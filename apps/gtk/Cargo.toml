@@ -20,3 +20,6 @@ tracing.workspace = true
 tracing-subscriber.workspace = true
 gtk = { package = "gtk4", version = "0.11", features = ["v4_18"] }
 adw = { package = "libadwaita", version = "0.9", features = ["v1_8"] }
+# The library's events reach the main loop through a channel it awaits (`events::start`).
+# Already built for gio; `recv` is from 0.3.34.
+futures-channel = "0.3.34"

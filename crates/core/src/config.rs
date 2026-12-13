@@ -1,7 +1,30 @@
-//! What `config.toml` sets, only the theme so far.
+//! `~/.config/colibri/config.toml`, after accent's config.
+//!
+//! The file is read at startup, watched while colibri runs and written back through `toml_edit`,
+//! so a write changes only the keys colibri changed and the user's comments, order and formatting
+//! stay as they wrote them. [`ConfigFile`] remembers the text it last read or wrote, which is how
+//! a hand edit is told from colibri's own write coming back, and it never writes over a change it
+//! has not taken in.
+//!
+//! ```toml
+//! theme = "solarized"
+//! focus_mode = false
+//! recent_libraries = ["/home/me/Pictures", "/home/me/Scans"]
+//! last_library = "/home/me/Pictures"
+//! ```
+
+use std::path::{Path, PathBuf};
+
+use serde::{Deserialize, Serialize};
+
+use crate::{Error, Result};
+
+/// How many libraries [`Config::recent_libraries`] keeps.
+pub const RECENT: usize = 10;
 
 /// The colour scheme: libadwaita's three, and Solarized over them.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
 pub enum Theme {
     /// Light or dark as the system says.
     #[default]
@@ -10,4 +33,472 @@ pub enum Theme {
     Dark,
     /// Solarized's light or dark half, as the system says.
     Solarized,
+}
+
+/// What `config.toml` sets. A key the file leaves out has its default.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Config {
+    pub theme: Theme,
+    /// Fade the header bars, the tab bar and the sidebar while photos are stepped through from
+    /// the keyboard. On by default.
+    pub focus_mode: bool,
+    /// The libraries opened before, newest first and at most [`RECENT`] of them.
+    pub recent_libraries: Vec<PathBuf>,
+    /// The library reopened at startup.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub last_library: Option<PathBuf>,
+}
+
+impl Default for Config {
+    fn default() -> Self {
+        Config {
+            theme: Theme::System,
+            focus_mode: true,
+            recent_libraries: Vec::new(),
+            last_library: None,
+        }
+    }
+}
+
+impl Config {
+    /// Put `root` first among the recent libraries, once and at most [`RECENT`] of them, and make
+    /// it the one reopened at startup.
+    pub fn touch_library(&mut self, root: &Path) {
+        self.recent_libraries.retain(|p| p != root);
+        self.recent_libraries.insert(0, root.to_path_buf());
+        self.recent_libraries.truncate(RECENT);
+        self.last_library = Some(root.to_path_buf());
+    }
+
+    /// Take `root` out of the recent libraries, and out of startup if it was the last one open.
+    pub fn forget_library(&mut self, root: &Path) {
+        self.recent_libraries.retain(|p| p != root);
+        if self.last_library.as_deref() == Some(root) {
+            self.last_library = None;
+        }
+    }
+}
+
+/// `config.toml` on disk, and the text colibri last read from it or wrote to it.
+pub struct ConfigFile {
+    path: PathBuf,
+    known: Option<String>,
+}
+
+/// A change to `config.toml` taken in by [`ConfigFile::reread`].
+#[derive(Debug)]
+pub struct Reread {
+    pub config: Config,
+    /// Whether it holds a change of colibri's the file does not, and so still wants a save.
+    pub unwritten: bool,
+}
+
+impl Default for ConfigFile {
+    /// `config.toml` in colibri's config directory.
+    fn default() -> Self {
+        ConfigFile::at(crate::paths::config_dir().join("config.toml"))
+    }
+}
+
+impl ConfigFile {
+    /// The config file at `path`, not read yet.
+    pub fn at(path: PathBuf) -> ConfigFile {
+        ConfigFile { path, known: None }
+    }
+
+    pub fn path(&self) -> &Path {
+        &self.path
+    }
+
+    /// The config, or the defaults for a file that is missing or does not parse, so a mistake in
+    /// a hand edit never stops colibri starting. A file that does not parse is moved aside to
+    /// `config.toml.broken` first, so the next save cannot write the defaults over it, and the
+    /// error says what was wrong with it.
+    pub fn load(&mut self) -> (Config, Option<Error>) {
+        let read = on_disk(&self.path).and_then(|text| match text {
+            Some(text) => parse(&text, &self.path).map(|config| (config, Some(text))),
+            None => Ok((Config::default(), None)),
+        });
+        let e = match read {
+            Ok((config, text)) => {
+                self.known = text;
+                return (config, None);
+            }
+            Err(e) => e,
+        };
+        self.known = None;
+        let aside = self.path.with_extension("toml.broken");
+        match std::fs::rename(&self.path, &aside) {
+            Ok(()) => tracing::warn!(
+                "{e}; using defaults, the file is kept as {}",
+                aside.display()
+            ),
+            Err(re) => tracing::warn!("{e}; using defaults, and cannot move it aside: {re}"),
+        }
+        (Config::default(), Some(e))
+    }
+
+    /// Write `config`, unless the file holds a change colibri has not taken in yet
+    /// ([`reread`](Self::reread)): then nothing is written and the answer is `false`. That is
+    /// what keeps a hand edit, or a file that no longer parses, from being written over.
+    pub fn save(&mut self, config: &Config) -> Result<bool> {
+        // An error rather than `None`: a file that cannot be read is not a file that is not
+        // there, and the defaults must never land over bytes nobody has seen.
+        let on_disk = on_disk(&self.path)?;
+        if on_disk.is_some() && on_disk != self.known {
+            return Ok(false);
+        }
+        let text = edited(on_disk.as_deref(), config).map_err(|e| unreadable(&self.path, e))?;
+        // Nothing moved, so the user's file is left as it is.
+        if on_disk.as_ref() == Some(&text) {
+            return Ok(true);
+        }
+        if let Some(dir) = self.path.parent() {
+            std::fs::create_dir_all(dir).map_err(|e| Error::io(dir.display(), e))?;
+        }
+        crate::fs::write(&self.path, text.as_bytes(), None)?;
+        self.known = Some(text);
+        Ok(true)
+    }
+
+    /// Take in a change someone else made to the file: its config, with whatever colibri changed
+    /// in `ours` since it last read or wrote the file kept on top, key by key. Where both changed
+    /// one key the file wins, since that is what someone just typed, and the log names the key.
+    /// `None` when the file holds nothing new, and an error when it does not parse, when nothing
+    /// is taken in and [`save`](Self::save) keeps refusing until it does.
+    pub fn reread(&mut self, ours: &Config) -> Result<Option<Reread>> {
+        let text = on_disk(&self.path)?;
+        let Some(file) = theirs(text.as_deref(), self.known.as_deref(), &self.path)? else {
+            return Ok(None);
+        };
+        // What colibri last had on disk, which is what both sides moved on from.
+        let base = (self.known.as_deref())
+            .and_then(|known| parse(known, &self.path).ok())
+            .unwrap_or_default();
+        let value = |c: &Config| toml::Value::try_from(c).map_err(|e| unreadable(&self.path, e));
+        let (base, ours, file) = (value(&base)?, value(ours)?, value(&file)?);
+        let mut lost = Vec::new();
+        let merged = merge(Some(&base), Some(&ours), Some(&file), "", &mut lost)
+            .ok_or_else(|| Error::Config("merging config.toml".to_string()))?;
+        for key in lost {
+            tracing::warn!(
+                "config.toml: `{key}` was changed by hand and here at once; the file's value is kept"
+            );
+        }
+        self.known = text;
+        Ok(Some(Reread {
+            unwritten: merged != file,
+            config: merged.try_into().map_err(|e| unreadable(&self.path, e))?,
+        }))
+    }
+}
+
+/// `text` as a config, `path` only naming it in the error.
+fn parse(text: &str, path: &Path) -> Result<Config> {
+    toml::from_str(text).map_err(|e| unreadable(path, e))
+}
+
+/// The file's text, or `None` if it is not there. A file that cannot be read or is not UTF-8 is
+/// an error, so its unknown contents are never written over.
+fn on_disk(path: &Path) -> Result<Option<String>> {
+    match std::fs::read_to_string(path) {
+        Ok(text) => Ok(Some(text)),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(e) => Err(Error::io(path.display(), e)),
+    }
+}
+
+/// The file's config when its `text` is not the `known` one colibri last read or wrote.
+fn theirs(text: Option<&str>, known: Option<&str>, path: &Path) -> Result<Option<Config>> {
+    match text {
+        Some(text) if Some(text) != known => parse(text, path).map(Some),
+        _ => Ok(None),
+    }
+}
+
+/// `config` as the text of `config.toml`: `file`, the text on disk, with only the keys whose value
+/// `config` changed rewritten, added or removed, so the comments, order and formatting of the
+/// rest stay as the user wrote them. With no file yet, or one that does not read as a config, the
+/// whole config pretty-printed.
+fn edited(file: Option<&str>, config: &Config) -> std::result::Result<String, String> {
+    let pretty = toml::to_string_pretty(config).map_err(|e| e.to_string())?;
+    let table = |c: &Config| match toml::Value::try_from(c) {
+        Ok(toml::Value::Table(table)) => Some(table),
+        _ => None,
+    };
+    let base = file.and_then(|f| toml::from_str::<Config>(f).ok());
+    let (Some(file), Some(was), Some(now)) = (file, base.as_ref().and_then(table), table(config))
+    else {
+        return Ok(pretty);
+    };
+    let mut doc: toml_edit::DocumentMut = file.parse().map_err(|e| format!("{e}"))?;
+    let fresh: toml_edit::DocumentMut = pretty.parse().map_err(|e| format!("{e}"))?;
+    update(doc.as_table_mut(), &was, &now, fresh.as_table());
+    Ok(doc.to_string())
+}
+
+/// Bring the table `doc` from `was` to `now`, both the config's values as it reads them, taking
+/// a changed or new key from `fresh`, the same table pretty-printed. A changed value keeps the
+/// comment and space around it, a key whose value did not change is left as written or left out
+/// where the file left it out, and a key the config does not hold goes.
+fn update(
+    doc: &mut dyn toml_edit::TableLike,
+    was: &toml::Table,
+    now: &toml::Table,
+    fresh: &dyn toml_edit::TableLike,
+) {
+    let gone: Vec<String> = doc
+        .iter()
+        .map(|(key, _)| key.to_string())
+        .filter(|key| !now.contains_key(key))
+        .collect();
+    for key in gone {
+        doc.remove(&key);
+    }
+    let empty = toml::Table::new();
+    for (key, value) in now {
+        let before = was.get(key);
+        let Some(new) = fresh.get(key) else {
+            continue;
+        };
+        // Down into a table the file has, to prune it too, or into one it lacks that changed.
+        if let toml::Value::Table(now) = value
+            && doc
+                .get(key)
+                .map_or(before != Some(value), toml_edit::Item::is_table_like)
+        {
+            if doc.get(key).is_none() {
+                let mut table = toml_edit::Table::new();
+                table.set_implicit(true);
+                doc.insert(key, toml_edit::Item::Table(table));
+            }
+            let was = match before {
+                Some(toml::Value::Table(was)) => was,
+                _ => &empty,
+            };
+            let old = doc
+                .get_mut(key)
+                .and_then(toml_edit::Item::as_table_like_mut);
+            if let (Some(old), Some(new)) = (old, new.as_table_like()) {
+                update(old, was, now, new);
+            }
+            continue;
+        }
+        if before == Some(value) {
+            continue;
+        }
+        match doc.get_mut(key) {
+            Some(old) => {
+                let decor = old.as_value().map(|v| v.decor().clone());
+                *old = placed(new.clone());
+                if let (Some(decor), Some(value)) = (decor, old.as_value_mut()) {
+                    *value.decor_mut() = decor;
+                }
+            }
+            None => {
+                doc.insert(key, placed(new.clone()));
+            }
+        }
+    }
+}
+
+/// `item` with no place of its own in the document, so the tables in it are written after the
+/// table they now follow rather than where the pretty-printed config had them.
+fn placed(mut item: toml_edit::Item) -> toml_edit::Item {
+    fn unplace(item: &mut toml_edit::Item) {
+        match item {
+            toml_edit::Item::Table(table) => {
+                table.set_position(None);
+                for (_, item) in table.iter_mut() {
+                    unplace(item);
+                }
+            }
+            toml_edit::Item::ArrayOfTables(tables) => {
+                for table in tables.iter_mut() {
+                    table.set_position(None);
+                    for (_, item) in table.iter_mut() {
+                        unplace(item);
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+    unplace(&mut item);
+    item
+}
+
+/// Three-way merge of two configs that both moved on from `base`, as TOML values, key by key down
+/// through the tables: a key the file (`theirs`) changed takes the file's value, every other key
+/// keeps colibri's. A key both changed differently is pushed to `lost` by its dotted path, `at`
+/// being where this value sits. `None` stands for a key that is absent.
+fn merge(
+    base: Option<&toml::Value>,
+    ours: Option<&toml::Value>,
+    theirs: Option<&toml::Value>,
+    at: &str,
+    lost: &mut Vec<String>,
+) -> Option<toml::Value> {
+    use toml::Value::Table;
+    // An empty map is not written at all, so a table on one side and nothing on the other is that
+    // table emptied there, and its keys still merge one by one. A table the merge leaves empty is
+    // left out again, as it would be written.
+    let empty = Table(toml::Table::new());
+    let (ours, theirs) = match (ours, theirs) {
+        (Some(Table(_)), None) => (ours, Some(&empty)),
+        (None, Some(Table(_))) => (Some(&empty), theirs),
+        sides => sides,
+    };
+    if let (Some(Table(o)), Some(Table(t))) = (ours, theirs) {
+        let b = match base {
+            Some(Table(b)) => b.clone(),
+            _ => toml::Table::new(),
+        };
+        let keys: std::collections::BTreeSet<&String> =
+            b.keys().chain(o.keys()).chain(t.keys()).collect();
+        let merged: toml::Table = keys
+            .into_iter()
+            .filter_map(|k| {
+                let at = match at {
+                    "" => k.clone(),
+                    at => format!("{at}.{k}"),
+                };
+                Some((k.clone(), merge(b.get(k), o.get(k), t.get(k), &at, lost)?))
+            })
+            .collect();
+        return (!merged.is_empty()).then_some(Table(merged));
+    }
+    if theirs == base {
+        return ours.cloned();
+    }
+    if ours != base && ours != theirs {
+        lost.push(at.to_string());
+    }
+    theirs.cloned()
+}
+
+/// A config file that does not parse, or a config that does not serialise, by its path.
+fn unreadable(path: &Path, e: impl std::fmt::Display) -> Error {
+    Error::Config(format!("{}: {e}", path.display()))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn file_in(dir: &tempfile::TempDir) -> ConfigFile {
+        ConfigFile::at(dir.path().join("colibri/config.toml"))
+    }
+
+    #[test]
+    fn a_missing_file_is_the_defaults_and_writes_nothing() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut file = file_in(&dir);
+        let (config, broken) = file.load();
+        assert!(broken.is_none());
+        assert_eq!(config, Config::default());
+        assert!(config.focus_mode, "focus mode is on by default");
+        assert!(!file.path().exists());
+    }
+
+    /// The user's file survives the save that follows a load which could not read it.
+    #[test]
+    fn a_broken_file_is_kept_aside_from_the_next_save() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut file = file_in(&dir);
+        std::fs::create_dir_all(file.path().parent().unwrap()).unwrap();
+        std::fs::write(file.path(), "theme = [ oops").unwrap();
+        let (config, broken) = file.load();
+        assert!(matches!(broken, Some(Error::Config(_))), "{broken:?}");
+        assert_eq!(config, Config::default());
+        assert!(file.save(&config).unwrap());
+        let aside = dir.path().join("colibri/config.toml.broken");
+        assert_eq!(std::fs::read_to_string(aside).unwrap(), "theme = [ oops");
+    }
+
+    /// colibri's own write changes the keys it changed and nothing else.
+    #[test]
+    fn a_save_keeps_the_files_comments_order_and_spacing() {
+        let text = "# Mine, by hand.\nfocus_mode   = true # for culling\ntheme = \"dark\"\n";
+        let mut config: Config = toml::from_str(text).unwrap();
+        assert_eq!(
+            edited(Some(text), &config).unwrap(),
+            text,
+            "nothing changed"
+        );
+
+        config.focus_mode = false;
+        config.touch_library(Path::new("/p"));
+        let written = edited(Some(text), &config).unwrap();
+        assert!(
+            written.starts_with(
+                "# Mine, by hand.\nfocus_mode   = false # for culling\ntheme = \"dark\"\n"
+            ),
+            "{written}"
+        );
+        assert_eq!(toml::from_str::<Config>(&written).unwrap(), config);
+    }
+
+    /// A hand edit made while colibri runs is never written over, and is taken in under
+    /// colibri's own change.
+    #[test]
+    fn a_hand_edit_is_taken_in_under_colibris_change() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut file = file_in(&dir);
+        std::fs::create_dir_all(file.path().parent().unwrap()).unwrap();
+        std::fs::write(file.path(), "theme = \"dark\"\n").unwrap();
+        let (mut config, _) = file.load();
+        assert!(file.reread(&config).unwrap().is_none(), "nothing new yet");
+
+        config.focus_mode = false;
+        std::fs::write(file.path(), "theme = \"light\"\n").unwrap();
+        assert!(
+            !file.save(&config).unwrap(),
+            "the hand edit is not written over"
+        );
+
+        let taken = file.reread(&config).unwrap().unwrap();
+        assert_eq!(taken.config.theme, Theme::Light);
+        assert!(!taken.config.focus_mode);
+        assert!(taken.unwritten);
+        assert!(file.save(&taken.config).unwrap(), "taken in, so it saves");
+        assert!(
+            file.reread(&taken.config).unwrap().is_none(),
+            "its own write"
+        );
+
+        std::fs::write(file.path(), "theme = [ oops").unwrap();
+        assert!(file.reread(&taken.config).is_err());
+        assert!(
+            !file.save(&taken.config).unwrap(),
+            "nor a file that does not parse"
+        );
+    }
+
+    #[test]
+    fn a_library_opened_goes_first_once_and_ten_are_kept() {
+        let mut config = Config::default();
+        for i in 0..12 {
+            config.touch_library(Path::new(&format!("/l{i}")));
+        }
+        config.touch_library(Path::new("/l5"));
+        let recent: Vec<_> = config
+            .recent_libraries
+            .iter()
+            .map(|p| p.display().to_string())
+            .collect();
+        assert_eq!(recent[..3], ["/l5", "/l11", "/l10"]);
+        assert_eq!(recent.len(), RECENT);
+        assert_eq!(config.last_library.as_deref(), Some(Path::new("/l5")));
+
+        config.forget_library(Path::new("/l5"));
+        assert!(
+            !config
+                .recent_libraries
+                .iter()
+                .any(|p| p == Path::new("/l5"))
+        );
+        assert_eq!(config.last_library, None);
+    }
 }

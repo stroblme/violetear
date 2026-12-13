@@ -1,9 +1,20 @@
-//! The window shell: a sidebar column and a tab column, each with a header bar of its own.
+//! The window: a sidebar column and a main column, each with a header bar of its own, and the
+//! library the window is open on.
+//!
+//! Later panes and tabs plug in here. A sidebar pane is a page of [`Window::panes`], named in
+//! `sidebar::PANES`, a photo view (the grid, the loupe, compare) is a page of [`Window::tabs`],
+//! and both hear of the library's changes in [`Window::on_event`] (`events.rs`).
 
-use crate::{actions, sidebar};
+use crate::settings::Preferences;
+use crate::shell::Shell;
+use crate::toasts::{Toast, Toasts};
+use crate::{actions, events, fade, sidebar, start};
 use adw::prelude::*;
-use gtk::{gdk, glib};
-use std::cell::Cell;
+use colibri_core::Library;
+use colibri_core::config::Config;
+use gtk::{gdk, gio, glib};
+use std::cell::{Cell, OnceCell, RefCell};
+use std::path::Path;
 use std::rc::Rc;
 
 /// Sidebar collapse width in sp: the default sidebar beside a 480 px column. Larger interface
@@ -11,105 +22,296 @@ use std::rc::Rc;
 const COLLAPSE: f64 = 760.0;
 const SIDEBAR_WIDTH: i32 = 280;
 
-pub fn build(gtk_app: &adw::Application) {
-    // Split headers, as GNOME Files has them: the sidebar is a full-height column with a header
-    // of its own, and the tab bar belongs to the main column. The two headers share the window
-    // controls, so they still read as one titlebar.
-    let (switcher, panes) = sidebar::build();
-    let sidebar_header = adw::HeaderBar::new();
-    sidebar_header.set_show_end_title_buttons(false);
-    sidebar_header.set_title_widget(Some(&switcher));
-    let sidebar_column = adw::ToolbarView::builder()
-        .width_request(200)
-        .content(&panes)
-        .build();
-    sidebar_column.add_top_bar(&sidebar_header);
-
-    let header = adw::HeaderBar::new();
-    header.set_title_widget(Some(&adw::WindowTitle::new("Colibri", "")));
-    // In the header that never goes away, so a hidden sidebar comes back without the keyboard.
-    let toggle = gtk::ToggleButton::builder()
-        .icon_name("sidebar-show-symbolic")
-        .tooltip_text(actions::label_of("win.sidebar"))
-        .valign(gtk::Align::Center)
-        .active(true)
-        .build();
-    toggle
-        .bind_property("active", &sidebar_column, "visible")
-        .bidirectional()
-        .sync_create()
-        .build();
-    // The start window controls sit in the sidebar header, so the main header takes them over
-    // while the sidebar is hidden.
-    sidebar_column
-        .bind_property("visible", &header, "show-start-title-buttons")
-        .invert_boolean()
-        .sync_create()
-        .build();
-    header.pack_start(&toggle);
-    header.pack_end(&actions::menu_button());
-    // The two headers end at the same height, whatever the text size makes of the window title.
-    // The widgets keep the group alive.
-    let headers = gtk::SizeGroup::new(gtk::SizeGroupMode::Vertical);
-    headers.add_widget(&sidebar_header);
-    headers.add_widget(&header);
-
-    let toolbar = adw::ToolbarView::new();
-    toolbar.add_top_bar(&header);
-    toolbar.set_content(Some(&tabs()));
-    // One flat background across the sidebar, the chrome and the photos.
-    sidebar_column.add_css_class("colibri-flat");
-    toolbar.add_css_class("colibri-flat");
-
-    // ponytail: a plain `GtkPaned`, so the sidebar can be dragged, which `AdwOverlaySplitView`
-    // cannot do. A narrow window hides the sidebar through a breakpoint of ours instead.
-    let split = gtk::Paned::builder()
-        .start_child(&sidebar_column)
-        .end_child(&toolbar)
-        .resize_start_child(false)
-        .shrink_start_child(false)
-        .position(SIDEBAR_WIDTH)
-        .build();
-    // The handle is the paned's own pixel, so the paned is flat too.
-    split.add_css_class("colibri-flat");
-
-    let window = adw::ApplicationWindow::builder()
-        .application(gtk_app)
-        .title("Colibri")
-        .default_width(1100)
-        .default_height(760)
-        .content(&split)
-        .build();
-    install_collapse(&window, &split, &sidebar_column);
-    actions::install(&window, &toggle);
-    window.present();
-    tracing::debug!(t_ms = crate::ms(), "window presented");
-    #[cfg(feature = "bench")]
-    crate::bench::install_bench_hooks(&window);
+pub struct Window {
+    pub window: adw::ApplicationWindow,
+    pub(crate) shell: Rc<Shell>,
+    /// The sidebar's panes, one page each.
+    pub panes: adw::ViewStack,
+    /// The main column's tabs, one page per photo view.
+    pub tabs: adw::TabView,
+    /// The bars and the panes focus mode fades (`fade.rs`).
+    sidebar_header: adw::HeaderBar,
+    header: adw::HeaderBar,
+    tab_bar: adw::TabBar,
+    title: adw::WindowTitle,
+    /// Shows and hides the sidebar, `F9`.
+    toggle: gtk::ToggleButton,
+    /// The empty state's list of recent folders.
+    recent: gtk::ListBox,
+    pub(crate) toasts: Rc<Toasts>,
+    /// The library the window is open on.
+    pub(crate) library: RefCell<Option<Library>>,
+    /// How many libraries the window has opened, which tells the open one's events from those of
+    /// one dropped before it (`events::start`).
+    pub(crate) opened: Cell<u64>,
+    /// Stands in the tab area for the photo grid: the library's name over its count of folders.
+    placeholder: adw::StatusPage,
+    /// Built once, on idle after the window opens, and presented again.
+    prefs: OnceCell<Preferences>,
 }
 
-/// The main column: one tab view under its bar, and a status page while no tab is open.
-fn tabs() -> gtk::Stack {
-    let view = adw::TabView::builder().vexpand(true).build();
-    // Hidden while it holds a single tab.
-    let bar = adw::TabBar::builder().view(&view).autohide(true).build();
-    bar.add_css_class("inline");
+impl Window {
+    pub fn build(app: &adw::Application, shell: &Rc<Shell>) -> Rc<Window> {
+        // Split headers, as GNOME Files has them: the sidebar is a full-height column with a
+        // header of its own, and the tab bar belongs to the main column. The two headers share
+        // the window controls, so they still read as one titlebar.
+        let (switcher, panes) = sidebar::build();
+        let sidebar_header = adw::HeaderBar::new();
+        sidebar_header.set_show_end_title_buttons(false);
+        sidebar_header.set_title_widget(Some(&switcher));
+        let sidebar_column = adw::ToolbarView::builder()
+            .width_request(200)
+            .content(&panes)
+            .build();
+        sidebar_column.add_top_bar(&sidebar_header);
+
+        let header = adw::HeaderBar::new();
+        let title = adw::WindowTitle::new("Colibri", "");
+        header.set_title_widget(Some(&title));
+        // In the header that never goes away, so a hidden sidebar comes back without the
+        // keyboard.
+        let toggle = gtk::ToggleButton::builder()
+            .icon_name("sidebar-show-symbolic")
+            .tooltip_text(actions::label_of("win.sidebar"))
+            .valign(gtk::Align::Center)
+            .active(true)
+            .build();
+        toggle
+            .bind_property("active", &sidebar_column, "visible")
+            .bidirectional()
+            .sync_create()
+            .build();
+        // The start window controls sit in the sidebar header, so the main header takes them
+        // over while the sidebar is hidden.
+        sidebar_column
+            .bind_property("visible", &header, "show-start-title-buttons")
+            .invert_boolean()
+            .sync_create()
+            .build();
+        header.pack_start(&toggle);
+        header.pack_end(&actions::menu_button());
+        // The two headers end at the same height, whatever the text size makes of the window
+        // title. The widgets keep the group alive.
+        let headers = gtk::SizeGroup::new(gtk::SizeGroupMode::Vertical);
+        headers.add_widget(&sidebar_header);
+        headers.add_widget(&header);
+
+        let tabs = adw::TabView::builder().vexpand(true).build();
+        // Hidden while it holds a single tab.
+        let tab_bar = adw::TabBar::builder().view(&tabs).autohide(true).build();
+        tab_bar.add_css_class("inline");
+        let (empty, recent) = start::page();
+        let toolbar = adw::ToolbarView::new();
+        toolbar.add_top_bar(&header);
+        toolbar.set_content(Some(&column(&tabs, &tab_bar, &empty)));
+        // One flat background across the sidebar, the chrome and the photos.
+        sidebar_column.add_css_class("colibri-flat");
+        toolbar.add_css_class("colibri-flat");
+
+        // ponytail: a plain `GtkPaned`, so the sidebar can be dragged, which
+        // `AdwOverlaySplitView` cannot do. A narrow window hides the sidebar through a
+        // breakpoint of ours instead.
+        let split = gtk::Paned::builder()
+            .start_child(&sidebar_column)
+            .end_child(&toolbar)
+            .resize_start_child(false)
+            .shrink_start_child(false)
+            .position(SIDEBAR_WIDTH)
+            .build();
+        // The handle is the paned's own pixel, so the paned is flat too.
+        split.add_css_class("colibri-flat");
+        let toasts = Toasts::new(&split);
+
+        let window = adw::ApplicationWindow::builder()
+            .application(app)
+            .title("Colibri")
+            .default_width(1100)
+            .default_height(760)
+            .content(toasts.widget())
+            .build();
+        install_collapse(&window, &split, &sidebar_column);
+        let placeholder = adw::StatusPage::builder()
+            .icon_name("folder-pictures-symbolic")
+            // It takes the keyboard on opening, as the photo grid will.
+            .focusable(true)
+            .build();
+        let window = Rc::new(Window {
+            window,
+            shell: shell.clone(),
+            panes,
+            tabs,
+            sidebar_header,
+            header,
+            tab_bar,
+            title,
+            toggle,
+            recent,
+            toasts,
+            library: RefCell::default(),
+            opened: Cell::new(0),
+            placeholder,
+            prefs: OnceCell::new(),
+        });
+        actions::install(&window);
+        fade::install(&window);
+        window.fill_recent();
+        let weak = Rc::downgrade(&window);
+        glib::idle_add_local_once(move || {
+            if let Some(window) = weak.upgrade() {
+                window.prefs();
+            }
+        });
+        window.window.present();
+        tracing::debug!(t_ms = crate::ms(), "window presented");
+        #[cfg(feature = "bench")]
+        crate::bench::install_bench_hooks(&window);
+        window
+    }
+
+    /// Open the library at `root`, dropping the one open before it, and make it the newest
+    /// recent library and the one reopened at startup. The library open is dropped and opened
+    /// again too, which is how one whose worker has gone gets a new one.
+    pub fn open(self: &Rc<Self>, root: &Path) {
+        let name = name_of(root);
+        let root = match root.canonicalize() {
+            Ok(root) if root.is_dir() => root,
+            Ok(_) => return self.toast(&format!("Cannot open {name}: it is not a folder")),
+            Err(e) => return self.toast(&format!("Cannot open {name}: {e}")),
+        };
+        // The same library is let go first, so two workers never write one index.
+        if (self.library.borrow().as_ref()).is_some_and(|open| open.root() == root) {
+            self.library.take();
+        }
+        let (library, events) = match Library::open(&root) {
+            Ok(opened) => opened,
+            Err(e) => return self.toast(&format!("Cannot open {name}: {e}")),
+        };
+        self.opened.set(self.opened.get() + 1);
+        // The library before it goes here, its worker with it.
+        self.library.replace(Some(library));
+        events::start(self, events, self.opened.get());
+        self.title.set_title(&name);
+        self.title.set_subtitle(&start::abbreviate(&root));
+        self.window.set_title(Some(&name));
+        self.show_placeholder();
+        // `AdwStatusPage` hands `grab_focus` on to its children, none of which takes it.
+        gtk::prelude::RootExt::set_focus(&self.window, Some(&self.placeholder));
+        self.shell.update(|c| c.touch_library(&root));
+    }
+
+    /// Take `root` out of the recent libraries.
+    pub(crate) fn forget(&self, root: &Path) {
+        self.shell.update(|c| c.forget_library(root));
+    }
+
+    /// Ask for a folder and open it.
+    pub(crate) fn choose_folder(self: &Rc<Self>) {
+        let weak = Rc::downgrade(self);
+        gtk::FileDialog::builder()
+            .title("Open Folder")
+            .build()
+            .select_folder(
+                Some(&self.window),
+                gio::Cancellable::NONE,
+                move |result| match result {
+                    Ok(folder) => {
+                        if let (Some(window), Some(path)) = (weak.upgrade(), folder.path()) {
+                            window.open(&path);
+                        }
+                    }
+                    // Dismissing the chooser lands here too, so this is not worth a message.
+                    Err(e) => tracing::debug!("select folder: {e}"),
+                },
+            );
+    }
+
+    /// The library's name over its count of folders, in the tab area until the photo grid
+    /// takes its place.
+    pub(crate) fn show_placeholder(&self) {
+        let library = self.library.borrow();
+        let Some(library) = library.as_ref() else {
+            return;
+        };
+        let folders = library.folders().map_or(0, |folders| folders.len());
+        self.placeholder.set_description(Some(&match folders {
+            1 => "1 folder".to_string(),
+            n => format!("{n} folders"),
+        }));
+        let name = name_of(library.root());
+        self.placeholder.set_title(&name);
+        if self.placeholder.parent().is_none() {
+            self.tabs.append(&self.placeholder);
+        }
+        self.tabs.page(&self.placeholder).set_title(&name);
+    }
+
+    /// Redo what a config change moved in this window.
+    pub(crate) fn apply_config(self: &Rc<Self>, old: &Config, new: &Config) {
+        if !new.focus_mode {
+            fade::show(self);
+        }
+        if old.recent_libraries != new.recent_libraries {
+            self.fill_recent();
+        }
+    }
+
+    fn fill_recent(self: &Rc<Self>) {
+        let recent = self.shell.config.borrow().recent_libraries.clone();
+        start::fill(&self.recent, &recent, &Rc::downgrade(self));
+    }
+
+    /// The window's Preferences, built at its first call.
+    pub(crate) fn prefs(&self) -> &Preferences {
+        self.prefs.get_or_init(|| Preferences::new(&self.shell))
+    }
+
+    /// Set an open Preferences to a config taken in from the file.
+    pub(crate) fn refresh_prefs(&self) {
+        if let Some(prefs) = self.prefs.get() {
+            prefs.refresh();
+        }
+    }
+
+    pub(crate) fn toggle_sidebar(&self) {
+        self.toggle.set_active(!self.toggle.is_active());
+    }
+
+    pub fn toast(&self, title: &str) {
+        self.toasts.add(Toast::new(title));
+    }
+
+    /// What focus mode fades: both header bars, the tab bar and the sidebar's panes.
+    pub(crate) fn chrome(&self) -> [gtk::Widget; 4] {
+        [
+            self.sidebar_header.clone().upcast(),
+            self.header.clone().upcast(),
+            self.tab_bar.clone().upcast(),
+            self.panes.clone().upcast(),
+        ]
+    }
+}
+
+/// A folder's name, or its whole path for the root.
+fn name_of(path: &Path) -> String {
+    path.file_name().map_or_else(
+        || path.display().to_string(),
+        |name| name.to_string_lossy().into_owned(),
+    )
+}
+
+/// The main column: the tab view under its bar, and `empty` while no tab is open.
+fn column(tabs: &adw::TabView, bar: &adw::TabBar, empty: &adw::StatusPage) -> gtk::Stack {
     let column = gtk::Box::new(gtk::Orientation::Vertical, 0);
-    column.append(&bar);
-    column.append(&view);
-    let empty = adw::StatusPage::builder()
-        .icon_name("image-x-generic-symbolic")
-        .title("No Folder Open")
-        .description("Pick a folder in the sidebar to see its photos")
-        .build();
+    column.append(bar);
+    column.append(tabs);
     let content = gtk::Stack::new();
     content.add_named(&column, Some("tabs"));
-    content.add_named(&empty, Some("empty"));
+    content.add_named(empty, Some("empty"));
     content.set_visible_child_name("empty");
-    view.connect_n_pages_notify(glib::clone!(
+    tabs.connect_n_pages_notify(glib::clone!(
         #[weak]
         content,
-        move |view| content.set_visible_child_name(match view.n_pages() {
+        move |tabs| content.set_visible_child_name(match tabs.n_pages() {
             0 => "empty",
             _ => "tabs",
         })
@@ -180,18 +382,21 @@ fn install_collapse(
 /// where the window's would band against it. A divider under the pointer takes the accent colour
 /// without changing size, so it says it can be dragged before it is. `box-shadow: none` is what
 /// makes that visible at all, as Adwaita draws the line as an inset shadow covering the handle.
+/// The toasts' pile spaces them itself, so each toast drops Adwaita's margin.
 pub fn install_css() {
     let Some(display) = gdk::Display::default() else {
         return;
     };
     let provider = gtk::CssProvider::new();
-    provider.load_from_string(
+    provider.load_from_string(&format!(
         ".colibri-flat, .colibri-flat:backdrop, \
-           .colibri-flat > revealer > box, .colibri-flat > revealer > box:backdrop { \
-           background-color: var(--view-bg-color); } \
-         .colibri-flat > revealer > box { box-shadow: none; } \
-         paned > separator:hover { box-shadow: none; background-color: var(--accent-bg-color); }",
-    );
+           .colibri-flat > revealer > box, .colibri-flat > revealer > box:backdrop {{ \
+           background-color: var(--view-bg-color); }} \
+         .colibri-flat > revealer > box {{ box-shadow: none; }} \
+         paned > separator:hover {{ box-shadow: none; background-color: var(--accent-bg-color); }} \
+         .colibri-toasts toast {{ margin: 0; }} {}",
+        fade::css()
+    ));
     gtk::style_context_add_provider_for_display(
         &display,
         &provider,

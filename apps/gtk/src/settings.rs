@@ -1,0 +1,192 @@
+//! Preferences, after accent's: an `AdwPreferencesDialog` each window builds once and presents
+//! again, whose rows follow the config.
+
+use crate::shell::Shell;
+use adw::prelude::*;
+use colibri_core::config::{Config, Theme};
+use gtk::glib;
+use std::cell::{Cell, RefCell};
+use std::rc::Rc;
+
+/// The theme choices, in the order the combo row lists them.
+const THEMES: [(Theme, &str); 4] = [
+    (Theme::System, "System"),
+    (Theme::Light, "Light"),
+    (Theme::Dark, "Dark"),
+    (Theme::Solarized, "Solarized"),
+];
+
+/// The dialog, built ahead of its first opening, since building it as it opened held the main
+/// thread before its animation could run (accent's `ACCENT_BENCH_SWITCHER=prefs`).
+pub struct Preferences {
+    dialog: adw::PreferencesDialog,
+    rows: Rc<Rows>,
+}
+
+impl Preferences {
+    pub fn new(shell: &Rc<Shell>) -> Preferences {
+        let dialog = adw::PreferencesDialog::builder()
+            .title("Preferences")
+            .build();
+        let rows = Rc::new(Rows {
+            shell: shell.clone(),
+            quiet: Cell::new(false),
+            setters: RefCell::default(),
+        });
+        let page = adw::PreferencesPage::new();
+        page.add(&appearance_group(&rows));
+        page.add(&reset_group(&rows));
+        dialog.add(&page);
+        close_on_outside_press(dialog.upcast_ref());
+        Preferences { dialog, rows }
+    }
+
+    /// Show the dialog, its rows set to the config first: a value moved while it was shut, by a
+    /// hand edit say, shows as it now is.
+    pub fn present(&self, parent: &impl IsA<gtk::Widget>) {
+        self.rows.refresh();
+        self.dialog.present(Some(parent));
+    }
+
+    /// Set the rows to a config taken in from the file, writing nothing back.
+    pub fn refresh(&self) {
+        self.rows.refresh();
+    }
+}
+
+/// What the rows write to, and how each is set from the config again. A row reads its value as
+/// it is built and follows the config from then on, so a value moved elsewhere changes only the
+/// row showing it.
+struct Rows {
+    shell: Rc<Shell>,
+    /// Set while the rows are set from the config, when what a row's handler would write is
+    /// already there.
+    quiet: Cell<bool>,
+    /// What sets each row from the config, holding it weakly: its handlers hold these rows.
+    setters: RefCell<Vec<Setter>>,
+}
+
+/// Sets a row from the config.
+type Setter = Box<dyn Fn(&Config)>;
+
+impl Rows {
+    /// Change the config as a row asks, unless the row is being set from it.
+    fn set(&self, change: impl FnOnce(&mut Config)) {
+        if !self.quiet.get() {
+            self.shell.update(change);
+        }
+    }
+
+    /// Set `row` from the config through `show` at each [`refresh`](Self::refresh).
+    fn follow<W: IsA<glib::Object>>(&self, row: &W, show: impl Fn(&W, &Config) + 'static) {
+        let row = row.downgrade();
+        self.setters.borrow_mut().push(Box::new(move |config| {
+            if let Some(row) = row.upgrade() {
+                show(&row, config);
+            }
+        }));
+    }
+
+    /// Set every row to what the config holds, writing nothing back. A row given the value it
+    /// shows changes nothing, so only the rows whose value moved are drawn again.
+    fn refresh(&self) {
+        let config = self.shell.config.borrow().clone();
+        self.quiet.set(true);
+        for set in self.setters.borrow().iter() {
+            set(&config);
+        }
+        self.quiet.set(false);
+    }
+}
+
+fn appearance_group(rows: &Rc<Rows>) -> adw::PreferencesGroup {
+    let group = adw::PreferencesGroup::builder().title("Appearance").build();
+    let config = rows.shell.config.borrow().clone();
+
+    let names: Vec<&str> = THEMES.iter().map(|(_, name)| *name).collect();
+    let theme = adw::ComboRow::builder()
+        .title("Theme")
+        .subtitle("Solarized follows system appearance")
+        .model(&gtk::StringList::new(&names))
+        .selected(theme_index(config.theme))
+        .build();
+    theme.connect_selected_notify({
+        let rows = rows.clone();
+        move |row| {
+            if let Some((theme, _)) = THEMES.get(row.selected() as usize) {
+                rows.set(|c| c.theme = *theme);
+            }
+        }
+    });
+    rows.follow(&theme, |row, c| row.set_selected(theme_index(c.theme)));
+    group.add(&theme);
+
+    let focus = adw::SwitchRow::builder()
+        .title("Focus Mode")
+        .subtitle("Fade toolbars and sidebar while browsing photos with the keyboard")
+        .active(config.focus_mode)
+        .build();
+    focus.connect_active_notify({
+        let rows = rows.clone();
+        move |row| rows.set(|c| c.focus_mode = row.is_active())
+    });
+    rows.follow(&focus, |row, c| row.set_active(c.focus_mode));
+    group.add(&focus);
+    group
+}
+
+/// Where `theme` sits in [`THEMES`].
+fn theme_index(theme: Theme) -> u32 {
+    THEMES.iter().position(|(t, _)| *t == theme).unwrap_or(0) as u32
+}
+
+/// Restore Defaults, which keeps the recent libraries and the one reopened at startup: they are
+/// the user's, not settings with a default.
+fn reset_group(rows: &Rc<Rows>) -> adw::PreferencesGroup {
+    let group = adw::PreferencesGroup::new();
+    let row = adw::ButtonRow::builder().title("Restore Defaults").build();
+    // Added, as the builder's `css-classes` would replace the row's own.
+    row.add_css_class("destructive-action");
+    let rows = rows.clone();
+    row.connect_activated(move |_| {
+        rows.set(|c| {
+            *c = Config {
+                recent_libraries: std::mem::take(&mut c.recent_libraries),
+                last_library: c.last_library.take(),
+                ..Config::default()
+            }
+        });
+        rows.refresh();
+    });
+    group.add(&row);
+    group
+}
+
+/// Close `dialog` on a primary press outside it, as Escape does. libadwaita does so only for a
+/// bottom sheet, so a capture gesture of the dialog's claims the press before the dimming does.
+/// A press in a popover comes from another surface and is left alone (accent's `dialogs`).
+fn close_on_outside_press(dialog: &adw::Dialog) {
+    let gesture = gtk::GestureClick::new();
+    gesture.set_propagation_phase(gtk::PropagationPhase::Capture);
+    gesture.connect_pressed(|gesture, _, x, y| {
+        let Some(dialog) = gesture.widget().and_downcast::<adw::Dialog>() else {
+            return;
+        };
+        let own_surface = gesture
+            .current_event()
+            .and_then(|event| event.surface())
+            .is_some_and(|surface| Some(surface) == dialog.native().and_then(|n| n.surface()));
+        let outside = own_surface
+            && dialog
+                .pick(x, y, gtk::PickFlags::DEFAULT)
+                .zip(dialog.child())
+                .is_some_and(|(hit, child)| hit != child && !hit.is_ancestor(&child));
+        if !outside {
+            gesture.set_state(gtk::EventSequenceState::Denied);
+            return;
+        }
+        gesture.set_state(gtk::EventSequenceState::Claimed);
+        dialog.close();
+    });
+    dialog.add_controller(gesture);
+}

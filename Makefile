@@ -17,6 +17,9 @@ TARGET_DIR := $(TARGET_ROOT)/$(PROFILE)
 
 # The library every test and drill uses. Never point it at real photos.
 LIBRARY   ?= testlibrary
+# What `make smoke` and `make shot` open: LIBRARY when it is given on the command line or in the
+# environment, and nothing for the default, which only `make library` writes.
+OPEN := $(if $(filter file,$(origin LIBRARY)),,$(abspath $(LIBRARY)))
 # Where `make shot` writes the window's picture.
 SHOT      ?= /tmp/colibri-shot.png
 
@@ -81,23 +84,28 @@ xvfb:
 	@kill -0 $$(cat /tmp/.X$(DISPLAY_NUM)-lock 2>/dev/null) 2>/dev/null || \
 		{ (Xvfb :$(DISPLAY_NUM) -screen 0 1400x900x24 >/dev/null 2>&1 &); sleep 2; }
 
-## smoke: headless start-up check, fails on any GTK critical
+## smoke: headless start-up check, fails on any GTK critical (LIBRARY=<folder> opens one)
 smoke: gtk-bench xvfb
-	build-aux/headless.sh COLIBRI_BENCH_SMOKE=1 timeout 60 $(TARGET_DIR)/colibri
+	build-aux/headless.sh COLIBRI_BENCH_SMOKE=1 timeout 60 $(TARGET_DIR)/colibri $(OPEN)
+
+# Run `build-aux/headless.sh $(1)` and fail, saying $(3), unless it printed a line starting $(2).
+# The output is kept first, since a pipe into grep would hide the launch's own exit status.
+drill = out=$$(build-aux/headless.sh $(1)) || { echo "$$out"; echo "drills: $(3)"; exit 1; }; \
+	echo "$$out"; \
+	echo "$$out" | grep -q '^$(2)' || { echo "drills: $(3)"; exit 1; }
 
 ## drills: run the drills that assert under Xvfb
 #
-# The output is kept first, since a pipe into grep would hide the launch's own exit status.
+# The second launch opens the scratch directory's empty library, which only the launch's own
+# shell can name.
 drills: gtk-bench xvfb
-	@out=$$(build-aux/headless.sh COLIBRI_BENCH_SMOKE=1 timeout 60 $(TARGET_DIR)/colibri) || \
-		{ echo "$$out"; echo "drills: the smoke launch failed"; exit 1; }; \
-	echo "$$out"; \
-	echo "$$out" | grep -q '^bench smoke first-frame [0-9]' || \
-		{ echo "drills: no first frame from the smoke drill"; exit 1; }
+	@$(call drill,COLIBRI_BENCH_SMOKE=1 timeout 60 $(TARGET_DIR)/colibri,bench smoke first-frame [0-9],no first frame from the smoke drill)
+	@$(call drill,COLIBRI_BENCH_SMOKE=1 sh -c 'exec timeout 60 "$$0" "$$HEADLESS_DIR/library"' $(TARGET_DIR)/colibri,bench smoke walked [0-9],the walk of the library named on the command line never landed)
+	@$(call drill,COLIBRI_BENCH_PREFS=1 timeout 60 $(TARGET_DIR)/colibri,bench prefs open [0-9],Preferences never opened)
 
-## shot: render the window to SHOT=<file.png> under Xvfb
+## shot: render the window to SHOT=<file.png> under Xvfb (LIBRARY=<folder> opens one)
 shot: gtk-bench xvfb
-	build-aux/headless.sh COLIBRI_BENCH_SHOT=$(abspath $(SHOT)) timeout 60 $(TARGET_DIR)/colibri
+	build-aux/headless.sh COLIBRI_BENCH_SHOT=$(abspath $(SHOT)) timeout 60 $(TARGET_DIR)/colibri $(OPEN)
 	@test -s $(SHOT) || { echo "shot: no picture at $(SHOT)"; exit 1; }
 
 ## help: list the targets

@@ -71,6 +71,8 @@ It follows the [GNOME Human Interface Guidelines](https://developer.gnome.org/hi
 ### Window shell
 
 - `AdwApplicationWindow` > `GtkPaned`, with one `AdwToolbarView` per side, each with its own `AdwHeaderBar`.
+- Each window is a `Window` holding its panes, its tabs, its toasts and the library it is open on, while the process's one `Shell` holds the config every window applies.
+  A sidebar pane is a page of `Window::panes` and a photo view a page of `Window::tabs`, and both hear of the library's changes in `Window::on_event`.
 
 ### Header bars
 
@@ -94,13 +96,44 @@ It follows the [GNOME Human Interface Guidelines](https://developer.gnome.org/hi
 
 ### Primary menu
 
-- It holds Preferences, Keyboard Shortcuts, About Colibri and Quit, and `F10` opens it.
+- It holds Open Folder… in a section of its own over Preferences, Keyboard Shortcuts, About Colibri and Quit, and `F10` opens it.
 - Labels come from the action table, so the menu and Keyboard Shortcuts cannot disagree.
 
 ### Empty states
 
 - An `AdwStatusPage` says what belongs where nothing is yet, in the main column while no tab is open and in each sidebar pane until it has content.
 - It is `.compact` in the sidebar, where the full size dwarfs a 200–420 px column.
+
+### Opening a library
+
+- A window is open on one library at a time, and opening another drops the one before it along with its worker.
+- Open Folder… (`Ctrl+O`, `win.open-folder`) asks for a folder in `GtkFileDialog`, and the main column's empty state offers it as a pill button over the recent folders.
+- Opening titles the window with the folder's name over its path, and makes the folder the newest recent library and the one reopened at startup.
+- The recent list keeps ten folders, newest first, each removable, and one found gone shows dimmed until it is removed.
+- `colibri <folder>` opens that folder, and since colibri is a single-instance GApplication a second launch hands its folder to the running window.
+  Launched without one, colibri reopens the last library if it is still there.
+- The library's events reach the main loop through a channel it awaits, never a polling timer, and those of a dropped library still on their way never reach the next one.
+- Until the photo grid exists, the tab area holds the library's name over its count of folders, counted again when the walk ends.
+
+### Preferences
+
+- An `AdwPreferencesDialog` holds an Appearance group, with Theme as an `AdwComboRow` (System, Light, Dark, Solarized) and Focus Mode as an `AdwSwitchRow`, on by default and subtitled with what it fades.
+- A destructive Restore Defaults `AdwButtonRow` ends it and keeps the recent libraries and the one reopened at startup, since they are the user's and not settings with a default.
+  It asks nothing first, as what it resets is two picks away from coming back.
+- A click outside it closes it.
+- Each window builds its dialog once, on idle after it opens, and presents that one again, since accent found that building it on the first opening held the main thread before its animation could run.
+  Its rows follow the config (`settings::Rows`), so a value moved while it was shut shows as it now is.
+- There is one config per process, so a change made anywhere takes effect in every window at once, and it is written a second after the last change, so a run of picks is one write.
+- `config.toml` is watched, so a hand edit is taken in as it lands and never written over, colibri's own changes not yet written staying on top key by key.
+  colibri's own write changes only the keys it changed, through `toml_edit`, so the file's comments, order and formatting stay as the user wrote them.
+- A file that does not parse is neither taken in nor written over, a toast says so once, and what changed meanwhile is written once the file parses again.
+  Only a file that fails to parse at startup is moved aside to `config.toml.broken`, which a toast says too.
+
+### Feedback
+
+- Toasts stand in a pile of our own at the bottom centre of the window (`toasts.rs`, accent's), the newest on top and three at most, since `AdwToastOverlay` shows one and queues the rest behind it.
+- Each goes on its own timeout, held while the pointer is over it or it has the keyboard, and Escape takes the newest away.
+- A library whose worker has gone says so in a toast with Reopen, which opens it again with a new worker.
 
 ## Colour
 
@@ -109,10 +142,22 @@ It follows the [GNOME Human Interface Guidelines](https://developer.gnome.org/hi
   libadwaita supplies the first three, and Solarized overrides only its background and foreground variables, so GNOME still supplies the accent, shades and borders.
 - A divider under the pointer takes the accent colour without changing size, so it says it can be dragged before it is.
 
+## Focus mode
+
+- While Focus Mode is on, the header bars, the tab bar and the sidebar's panes fade away as photos are stepped through from the keyboard, and come back the moment attention leaves them, as at accent's Medium level.
+- A navigation key heard at the window while the keyboard is on the photos hides them.
+  Those are the arrows, Page Up and Down, Home, End and Space, alone or with Shift or Ctrl, and the culling keys alone, `0`–`9`, `P`, `X` and `U`, and a view that steps through photos calls `fade::hide` itself too.
+- Pointer motion anywhere, a wheel or touchpad scroll, Escape, the keyboard leaving the photos and an open dialog, popover or menu bring them back, so hover is never the only way back.
+  The keyboard moving from one photo to the next stays on the photos, so it is a step and not a change of focus.
+- Toasts, banners and dialogs never fade, and nothing fades while a dialog is up or a popover holds the keyboard.
+- The chrome fades by a CSS opacity transition on `.chrome-hidden` over 250 ms, opacity only, so nothing moves, and with `gtk-enable-animations` off the class toggles with no transition.
+- Accent's High level, with its receding panes and text fading away from the caret, is about text and stays out.
+
 ## Keyboard
 
 | Action | Keys |
 | --- | --- |
+| Open Folder | `Ctrl+O` |
 | Toggle Sidebar | `F9` |
 | Primary Menu | `F10` |
 | Preferences | `Ctrl+,` |
