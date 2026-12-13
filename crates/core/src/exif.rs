@@ -6,7 +6,7 @@
 mod dimensions;
 
 use std::fs::File;
-use std::io::{BufReader, Read as _, Seek as _};
+use std::io::{BufRead as _, BufReader, Read as _, Seek as _};
 use std::path::Path;
 
 use ::exif::{In, Reader, Tag, Value};
@@ -44,14 +44,14 @@ fn parse(file: &mut BufReader<File>) -> Result<::exif::Exif, ::exif::Error> {
     let mut reader = Reader::new();
     // A damaged entry costs only itself.
     reader.continue_on_error(true);
-    let mut head = Vec::new();
-    file.by_ref().take(TIFF_HEAD).read_to_end(&mut head)?;
-    if (head.starts_with(b"II*\0") || head.starts_with(b"MM\0*"))
-        && let Ok(exif) = reader.read_raw(head)
-    {
-        return Ok(exif);
+    if matches!(file.fill_buf()?.get(..4), Some(b"II*\0" | b"MM\0*")) {
+        let mut head = Vec::new();
+        file.by_ref().take(TIFF_HEAD).read_to_end(&mut head)?;
+        if let Ok(exif) = reader.read_raw(head) {
+            return Ok(exif);
+        }
+        file.rewind()?;
     }
-    file.rewind()?;
     reader.read_from_container(file).or_else(|e| {
         e.distill_partial_result(|errors| tracing::debug!("EXIF read in part: {errors:?}"))
     })

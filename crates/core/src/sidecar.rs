@@ -121,7 +121,8 @@ fn edit(path: &Path, bytes: &[u8], meta: &Meta) -> Result<Option<String>> {
     let text = |s: &str| Some(Value::Text(s.to_string()));
     let stars = usize::from(new.rating.unwrap_or(0));
     let reject = new.flag == Flag::Reject;
-    if old.rating != new.rating || old.flag != new.flag {
+    // A pick leaves the stars alone, while a reject replaces them and lifting it restores them.
+    if old.rating != new.rating || (old.flag == Flag::Reject) != reject {
         let rating = if reject { "-1" } else { &stars.to_string() };
         xmp.set(RATING, text(rating), true);
     }
@@ -487,6 +488,14 @@ mod tests {
             assert_eq!(strip(&after, &owned), strip(&before, &owned), "{name}");
             assert_eq!(after.contains("\r\n"), before.contains("\r\n"), "{name}");
         }
+
+        // A pick alone gives an unrated photo no `xmp:Rating`.
+        let (_dir, photo) = photo_with("digikam.xmp");
+        let mut meta = read(&photo).unwrap();
+        meta.flag = Flag::Pick;
+        write(&photo, &meta).unwrap();
+        assert!(!sidecar_text(&photo).contains("xmp:Rating"));
+        assert_eq!(read(&photo).unwrap(), meta);
     }
 
     #[test]
