@@ -1,8 +1,17 @@
 //! A photo's pixels in linear light, the input of the editing pipeline.
+//!
+//! `image` decodes the rendered formats and hands out the ICC profile and EXIF it finds, the
+//! pixels are turned upright by the EXIF orientation, and [`crate::color`] converts them into
+//! linear Rec.2020.
 
 use std::path::Path;
 
-use crate::Result;
+use fast_image_resize::{ResizeOptions, Resizer};
+use image::metadata::Orientation;
+use image::{DynamicImage, ImageDecoder, ImageFormat, ImageReader, Rgba32FImage};
+
+use crate::photo::Kind;
+use crate::{Error, Result, color};
 
 /// Linear Rec.2020 RGBA in f32, four values a pixel, row by row from the top left.
 #[derive(Debug, Clone, PartialEq, Default)]
@@ -12,7 +21,241 @@ pub struct Rgba32F {
     pub data: Vec<f32>,
 }
 
+/// A photo decoded for the engine, with what a save carries over from its file.
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct Decoded {
+    /// Upright, straight alpha, values below 0 and above 1 kept.
+    pub pixels: Rgba32F,
+    /// The file's embedded ICC profile, `None` for a file read as sRGB.
+    pub icc: Option<Vec<u8>>,
+    /// The file's raw EXIF, a TIFF structure, its Orientation reset to upright as the pixels are.
+    pub exif: Option<Vec<u8>>,
+}
+
+/// The formats decoded so far. HEIF, AVIF and JPEG XL come next, RAW development after them.
+const FORMATS: [ImageFormat; 5] = [
+    ImageFormat::Jpeg,
+    ImageFormat::Png,
+    ImageFormat::Tiff,
+    ImageFormat::WebP,
+    ImageFormat::Gif,
+];
+
 /// Decode `path`, upright as its orientation says, into linear light.
-pub fn decode(_path: &Path) -> Result<Rgba32F> {
-    Ok(Rgba32F::default())
+pub fn decode(path: &Path) -> Result<Decoded> {
+    decode_scaled(path, u32::MAX)
+}
+
+/// [`decode`], then shrunk in linear light to fit `max_edge` × `max_edge`, so the engine works at
+/// screen size. A photo that fits comes back whole.
+pub fn decode_scaled(path: &Path, max_edge: u32) -> Result<Decoded> {
+    let Source {
+        mut image,
+        mut icc,
+        mut exif,
+        orientation,
+    } = read(path)?;
+    let alpha = image.color().has_alpha();
+    image.apply_orientation(orientation);
+    if let Some(exif) = &mut exif {
+        // A save carries this along, and the pixels must not be turned twice.
+        let _ = Orientation::remove_from_exif_chunk(exif);
+    }
+    let (width, height) = (image.width(), image.height());
+    // ponytail: the whole photo is converted before it is shrunk, in linear light, which costs a
+    // 24 MP JPEG about 100 ms and 100 MB more than the full decode. Shrinking first in the file's
+    // own space, as darktable's mipmaps do, would make a preview far cheaper.
+    let linear = color::to_linear(&image, &mut icc);
+    drop(image);
+    let linear = Rgba32FImage::from_raw(width, height, linear).expect("four values a pixel");
+    let linear = shrink(DynamicImage::ImageRgba32F(linear), max_edge, alpha)?.into_rgba32f();
+    let pixels = Rgba32F {
+        width: linear.width(),
+        height: linear.height(),
+        data: linear.into_raw(),
+    };
+    Ok(Decoded { pixels, icc, exif })
+}
+
+/// A photo as its file holds it, before it is turned or converted.
+pub(crate) struct Source {
+    pub image: DynamicImage,
+    pub icc: Option<Vec<u8>>,
+    pub exif: Option<Vec<u8>>,
+    pub orientation: Orientation,
+}
+
+/// Decode `path` as it is stored, the first frame of an animation.
+pub(crate) fn read(path: &Path) -> Result<Source> {
+    let opened = |e| Error::io(path.display(), e);
+    let reader = ImageReader::open(path)
+        .map_err(opened)?
+        .with_guessed_format()
+        .map_err(opened)?;
+    // A TIFF-based RAW reads as a TIFF, its small preview standing in for the photo.
+    if Kind::of(path) != Some(Kind::Image) || !reader.format().is_some_and(|f| FORMATS.contains(&f))
+    {
+        let ext = path.extension().unwrap_or_default().to_string_lossy();
+        return Err(Error::Decode(format!(
+            "{}: {} files are not supported yet",
+            path.display(),
+            ext.to_uppercase()
+        )));
+    }
+    let failed = |e: image::ImageError| Error::Decode(format!("{}: {e}", path.display()));
+    let mut decoder = reader.into_decoder().map_err(failed)?;
+    let icc = decoder.icc_profile().map_err(failed)?;
+    let exif = decoder.exif_metadata().map_err(failed)?;
+    // From the EXIF just read, or a TIFF's own tag.
+    let orientation = decoder.orientation().map_err(failed)?;
+    let image = DynamicImage::from_decoder(decoder).map_err(failed)?;
+    Ok(Source {
+        image,
+        icc,
+        exif,
+        orientation,
+    })
+}
+
+/// `width` × `height` shrunk to fit `edge` × `edge`, never grown.
+fn fit(width: u32, height: u32, edge: u32) -> (u32, u32) {
+    let long = width.max(height);
+    if long <= edge {
+        return (width, height);
+    }
+    let scale = |v: u32| (u64::from(v) * u64::from(edge) / u64::from(long)).max(1) as u32;
+    (scale(width), scale(height))
+}
+
+/// `image` shrunk to fit `edge` × `edge` with Lanczos3, its colours weighted by their alpha unless
+/// `alpha` says the photo has none.
+pub(crate) fn shrink(image: DynamicImage, edge: u32, alpha: bool) -> Result<DynamicImage> {
+    let (width, height) = fit(image.width(), image.height(), edge);
+    if (width, height) == (image.width(), image.height()) {
+        return Ok(image);
+    }
+    let mut out = DynamicImage::new(width, height, image.color());
+    Resizer::new()
+        .resize(&image, &mut out, &ResizeOptions::new().use_alpha(alpha))
+        .map_err(|e| Error::Decode(format!("shrinking a photo: {e}")))?;
+    Ok(out)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use image::codecs::jpeg::JpegEncoder;
+    use image::codecs::png::PngEncoder;
+    use image::{ExtendedColorType, ImageEncoder};
+
+    /// The sRGB transfer curve, decoded.
+    fn srgb_eotf(v: u8) -> f64 {
+        let v = f64::from(v) / 255.0;
+        if v <= 0.04045 {
+            v / 12.92
+        } else {
+            ((v + 0.055) / 1.055).powf(2.4)
+        }
+    }
+
+    /// Linear BT.709 (sRGB) to linear BT.2020, ITU-R BT.2087 to more places.
+    const BT709_TO_BT2020: [[f64; 3]; 3] = [
+        [0.627_403_896, 0.329_283_038, 0.043_313_066],
+        [0.069_097_289, 0.919_540_395, 0.011_362_316],
+        [0.016_391_439, 0.088_013_308, 0.895_595_253],
+    ];
+
+    /// An RGB8 JPEG at quality 100, with `exif` in it.
+    fn jpeg(path: &Path, (w, h): (u32, u32), rgb: &[u8], exif: Option<Vec<u8>>) {
+        let mut out = Vec::new();
+        let mut encoder = JpegEncoder::new_with_quality(&mut out, 100);
+        if let Some(exif) = exif {
+            encoder.set_exif_metadata(exif).unwrap();
+        }
+        encoder
+            .write_image(rgb, w, h, ExtendedColorType::Rgb8)
+            .unwrap();
+        std::fs::write(path, out).unwrap();
+    }
+
+    /// Every pixel is checked against the sRGB curve and BT.2087 applied to what `image` decodes,
+    /// to a tolerance far under moxcms's 14-bit tables' 7.5 % in deep shadows, which the
+    /// gradient's first values reach. Back to 8 bits, nothing moves by more than one step.
+    #[test]
+    fn an_srgb_jpeg_decodes_to_linear_rec2020_and_back() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("ramp.jpg");
+        let (w, h) = (64, 8);
+        let rgb: Vec<u8> = (0..w * h)
+            .flat_map(|i| {
+                let x = (i % w) as u8;
+                [x * 4, x * 2, x]
+            })
+            .collect();
+        jpeg(&path, (w, h), &rgb, None);
+        let srgb8 = image::open(&path).unwrap().into_rgba8().into_raw();
+
+        let decoded = decode(&path).unwrap();
+        assert_eq!((decoded.pixels.width, decoded.pixels.height), (w, h));
+        assert_eq!((decoded.icc, decoded.exif), (None, None));
+        for (got, src) in decoded.pixels.data.chunks(4).zip(srgb8.chunks(4)) {
+            let linear = [0, 1, 2].map(|c| srgb_eotf(src[c]));
+            for (c, row) in BT709_TO_BT2020.iter().enumerate() {
+                let want: f64 = row.iter().zip(linear).map(|(m, v)| m * v).sum();
+                let err = (f64::from(got[c]) - want).abs();
+                assert!(
+                    err <= 1e-3 * want + 1e-6,
+                    "{src:?} {c}: {} for {want}",
+                    got[c]
+                );
+            }
+            assert_eq!(got[3], 1.0);
+        }
+
+        let back = color::to_srgb8(&decoded.pixels);
+        for (b, s) in back.iter().zip(&srgb8) {
+            assert!(b.abs_diff(*s) <= 1, "{b} for {s}");
+        }
+    }
+
+    #[test]
+    fn a_display_p3_png_decodes_unlike_the_same_bytes_tagged_srgb() {
+        let dir = tempfile::tempdir().unwrap();
+        let red = |profile: moxcms::ColorProfile, name: &str| {
+            let path = dir.path().join(name);
+            let mut out = Vec::new();
+            let mut encoder = PngEncoder::new(&mut out);
+            encoder.set_icc_profile(profile.encode().unwrap()).unwrap();
+            encoder
+                .write_image(&[255, 0, 0], 1, 1, ExtendedColorType::Rgb8)
+                .unwrap();
+            std::fs::write(&path, out).unwrap();
+            decode(&path).unwrap().pixels.data
+        };
+        let srgb = red(moxcms::ColorProfile::new_srgb(), "srgb.png");
+        let p3 = red(moxcms::ColorProfile::new_display_p3(), "p3.png");
+        // sRGB's red is BT.2087's first column, and P3's lies further out.
+        assert!((srgb[0] - 0.6274).abs() < 1e-3, "{srgb:?}");
+        assert!(p3[0] - srgb[0] > 0.1, "{p3:?} against {srgb:?}");
+    }
+
+    #[test]
+    fn orientation_6_swaps_the_dimensions() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("turned.jpg");
+        // A big-endian TIFF structure whose one directory holds Orientation (0x0112) = 6.
+        let exif = vec![
+            b'M', b'M', 0, 42, 0, 0, 0, 8, 0, 1, 0x01, 0x12, 0, 3, 0, 0, 0, 1, 0, 6, 0, 0, 0, 0, 0,
+            0,
+        ];
+        jpeg(&path, (32, 16), &[128; 32 * 16 * 3], Some(exif));
+
+        let decoded = decode(&path).unwrap();
+        assert_eq!((decoded.pixels.width, decoded.pixels.height), (16, 32));
+        let exif = decoded.exif.unwrap();
+        assert_eq!(
+            Orientation::from_exif_chunk(&exif),
+            Some(Orientation::NoTransforms)
+        );
+    }
 }

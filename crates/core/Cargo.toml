@@ -28,12 +28,22 @@ toml = "1"
 # Edits config.toml in place, so colibri's own writes keep the user's comments, order and
 # formatting (`config`).
 toml_edit = { version = "0.25", default-features = false, features = ["parse", "display"] }
+# Decodes JPEG, PNG, TIFF, WebP and GIF with their ICC profiles and EXIF (`decode`).
+image = { version = "0.25", default-features = false, features = ["jpeg", "png", "tiff", "webp", "gif"] }
+# Colour conversion, exact in f32 with `extended_range` (`color`). 0.8 shares the copy `image` pulls in.
+moxcms = { version = "0.8", features = ["extended_range"] }
+# Previews and thumbnails shrunk on several threads, straight from a `DynamicImage`.
+fast_image_resize = { version = "6", features = ["image", "rayon"] }
+# A thumbnail's PNG and the tEXt chunks the freedesktop spec keys it by (`thumb`).
+png = "0.18"
+# A thumbnail's file name, the MD5 of its photo's URI.
+md5 = "0.8"
+# Colour conversion in bands and thumbnails one file per core.
+rayon = "1"
 
 [dev-dependencies]
 # The generator's own errors: repo tooling, which matches on none of them.
 anyhow = "1"
-# The generator's pixels, encoded as JPEG, PNG, TIFF and WebP.
-image = { version = "0.25", default-features = false, features = ["jpeg", "png", "tiff", "webp"] }
 # The generator's EXIF, written into the JPEGs it encoded.
 little_exif = "0.6"
 

@@ -17,11 +17,11 @@ It follows the [GNOME Human Interface Guidelines](https://developer.gnome.org/hi
 - The **stack** is GTK4 + libadwaita in Rust on Linux, with one core crate under the app.
   Code comes over from accent by copying and adapting it, and no crate is shared between the two.
 - The **crates** are `crates/core` (`colibri-core`), which holds no UI types, and `apps/gtk` (`colibri`), the desktop app.
-  The core's modules are the library and its worker (`library`), the photo types (`photo`), sidecars (`sidecar`), embedded EXIF (`exif`), pixels (`decode`), thumbnails (`thumb`), searches (`query`), safe saves (`fs`), colibri's own directories (`paths`) and the config (`config`).
+  The core's modules are the library and its worker (`library`), the photo types (`photo`), sidecars (`sidecar`), embedded EXIF (`exif`), pixels (`decode`), colour conversion (`color`), thumbnails (`thumb`), searches (`query`), safe saves (`fs`), colibri's own directories (`paths`) and the config (`config`).
 - **Errors** are one enum in the core whose messages read as the end of "Cannot <what>: <why>", their context formatted where they are made.
   Callers match on the kind and never on a message.
 - **Plain files and sidecars are the truth.**
-  The SQLite index is a disposable cache of what the files and sidecars say, kept in `~/.cache/colibri/` with the thumbnails and rebuilt whenever it is lost or its schema changes.
+  The SQLite index is a disposable cache of what the files and sidecars say, kept in `~/.cache/colibri/` and rebuilt whenever it is lost or its schema changes.
   The config lives in `~/.config/colibri/config.toml` and the sessions in `~/.local/state/colibri/`, so nothing but the user's photos and their sidecars is ever written into a library.
 - **Never block the UI** on the disk.
   `Library::open` starts one worker thread that walks and watches the library and writes the index, and it reports through `Event`s on a channel the window reads.
@@ -62,6 +62,15 @@ It follows the [GNOME Human Interface Guidelines](https://developer.gnome.org/hi
 - **The engine** is colibri's own CPU pipeline in the core, linear Rec.2020 in f32, in a fixed module order with one display transform at the end, as darktable's scene-referred model has it.
   It works in tiles on rayon and caches each stage's output, so moving a slider re-runs only the stages after it, and the result reaches GTK as a `GdkMemoryTexture`.
   A GPU path waits until the CPU one is measured too slow, and the CPU path then stays as its reference.
+- **Decoding** reads JPEG, PNG, TIFF, WebP and the first frame of a GIF through `image` in the core, with no system C library, so the remote `colibri-cli` decodes the same way.
+  Each photo is turned upright by its EXIF orientation and converted by `moxcms` from its embedded ICC profile, or from sRGB without one, into linear Rec.2020 f32 that keeps values outside 0–1.
+  The profile and the EXIF come back beside the pixels, the EXIF's orientation reset to upright, so a save can carry them along.
+  A screen preview is shrunk in linear light after the conversion, and HEIF, AVIF, JPEG XL, RAW and video are refused until each has a decoder of its own.
+- **Display output** goes back from linear Rec.2020 to sRGB, in 8 bits through moxcms's fast tables for the screen and exactly in 16 bits for a save.
+- **Thumbnails** live in the freedesktop thumbnail cache (`~/.cache/thumbnails`) that GNOME Files and Loupe share, named by the MD5 of the photo's URI escaped as GLib escapes it.
+  A thumbnail is valid while its `Thumb::URI` and `Thumb::MTime` match the photo, and its `Thumb::Size` too where it has one, so one another app made is used as it is.
+  A new one is written to a temp file renamed into place, at the spec's smallest size that holds the requested edge, in sRGB through moxcms's fast 8-bit path.
+  A batch makes one file per core, and RAW files and videos get no thumbnail of colibri's own yet.
 - **Drills** are `COLIBRI_BENCH_*` environment variables in a build with the gtk crate's `bench` feature, which a shipped build leaves out.
   They run headless under Xvfb on a private session bus with scratch XDG directories (`build-aux/headless.sh`), on a generated library only (`make library`).
 - Android, local masks and a GNOME Shell search provider are not planned.
