@@ -25,7 +25,22 @@ It follows the [GNOME Human Interface Guidelines](https://developer.gnome.org/hi
   The config lives in `~/.config/colibri/config.toml` and the sessions in `~/.local/state/colibri/`, so nothing but the user's photos and their sidecars is ever written into a library.
 - **Never block the UI** on the disk.
   `Library::open` starts one worker thread that walks and watches the library and writes the index, and it reports through `Event`s on a channel the window reads.
-  A worker that panics says why on its way out (`Event::WorkerGone`), since nothing indexes or watches the library after it.
+  A worker that panics or fails says why on its way out (`Event::WorkerGone`), since nothing indexes or watches the library after it.
+- **The index** (`index`) is SQLite with WAL, one file a library in `~/.cache/colibri/index/`, named by a hash of the library's canonical root.
+  It holds `folders`, `photos` (each file's stat, its EXIF and its sidecar's fields) and `tags`, indexed on a folder's order (capture time, then name) and on capture time and rating.
+  An index of another schema version, or one SQLite cannot read, is deleted and built anew, which costs the same however large it is.
+  Every write is `BEGIN IMMEDIATE`, so a second writer waits under the busy timeout and never fails at once with "database is locked".
+- **A walk reads on a pool and writes on one thread** (`walk`).
+  It skips hidden entries, lists only what `Kind::of` names and puts each sidecar's mtime on its photo's row, so a photo whose size, mtime and sidecar mtime match its row costs a stat and nothing more.
+  The others are read on a thread per core and written by the worker in transactions of 256 photos in walk order.
+  Each stat is taken before its file is read, so a file changed meanwhile keeps a stale stat and is read again on the watcher's news of it.
+  A link is followed as accent follows one, never into the library, a folder above the link, a kernel tree or a FUSE mount, and only once to each target.
+- **A walk reports what it wrote**, every row it wrote or deleted reaching the window as `Event::Changed` or `Event::Removed` before `Event::Walked`, since the watcher's news of the same change then finds the row up to date.
+- **The watch set** (`watch`) is one non-recursive inotify watch per folder the walk kept, added before the folder is listed and debounced for 300 ms.
+  Its news is only which paths changed, and the worker looks at the disk for what each one now is.
+  A path that is or was a folder is walked, a photo or a sidecar has its photo's row brought up to date, and the opens a walk's own reads cause are no news.
+- **Reads run on the caller's thread** through the library's own connection, and so does `set_meta`.
+  It writes the sidecar and then the row with the sidecar's new mtime, so the watcher's news of that write finds nothing to read.
 - **Library and culling come first.**
   Editing works on rendered formats (JPEG, PNG, HEIF, AVIF, TIFF, JPEG XL, WebP), and RAW development comes later as a decode stage in front of the same pipeline.
   A file's kind is told by its extension, any case, and a `.xmp` is never a photo.
@@ -38,7 +53,8 @@ It follows the [GNOME Human Interface Guidelines](https://developer.gnome.org/hi
 - **Albums are folders**, as in digiKam, and tags, smart albums and stacks are views.
   A smart album is a saved query kept in the config, and a stack groups RAW+JPEG pairs and bursts by name and capture time.
 - **A search is one text with qualifiers**, as `rating:>=4 tag:beach taken:2026 -flag:reject`.
-  The qualifiers are `rating:`, `flag:`, `label:`, `tag:` (the tag or one nested under it), `taken:` (a month, a day or a span `a..b`), `camera:`, `path:` and `kind:`, and a `-` before one leaves out what it names.
+  The qualifiers are `rating:`, `flag:`, `label:`, `tag:` (the tag or one nested under it), `taken:` (a year, a month, a day or a span `a..b`), `camera:`, `path:` and `kind:`, and a `-` before one leaves out what it names.
+  Each word that is no qualifier has to be in a photo's name, caption, tags or camera, a quoted text is matched whole, and case never matters.
 - **Edits are held in memory** with undo until they are saved to a new folder or written over the original on request.
   No slider values are recorded anywhere, so a saved photo does not reopen with its sliders, and overwriting a lossy format re-encodes it.
   A saved edit carries the original's embedded metadata, its colour profile and its sidecar along, so ratings and tags survive a Save As or an overwrite.
