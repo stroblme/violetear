@@ -48,6 +48,16 @@ It follows the [GNOME Human Interface Guidelines](https://developer.gnome.org/hi
   Ratings, flags, colour labels, tags and captions go into `<name>.<ext>.xmp` beside each file, RAW and video included, which digiKam and darktable read under the same name.
   A sidecar keeps whatever another tool wrote into it, so colibri rewrites only its own fields, in the forms digiKam, darktable and Lightroom write.
   The photo itself is never written for metadata until the app is stable.
+- **Sidecars** are read by a small XMP module of colibri's own over `roxmltree`, which finds each property by its namespace URI, whatever its prefix, its form or the `rdf:Description` it sits in.
+  colibri writes `<name>.<ext>.xmp` only and never Lightroom's `<name>.xmp`, so a RAW+JPEG pair keeps two sidecars.
+  Each field reads from the first property that holds it, since digiKam and darktable both read the first alias they find.
+  The flag comes from `xmp:Rating="-1"`, `xmpDM:pick`, `digiKam:PickLabel` and `xmpDM:good` in that order, the stars from `xmp:Rating`, and the colour label from `xmp:Label`, `digiKam:ColorLabel` and `darktable:colorlabels`.
+  Tags come from `lr:hierarchicalSubject` without darktable's own `darktable|…` entries, else `digiKam:TagsList`, else `dc:subject`, and the title and caption are the `x-default` items of `dc:title` and `dc:description`.
+  A write changes only the fields that differ from what the file reads as, in `xmp:Rating`, `xmpDM:pick`, `xmp:Label`, `lr:hierarchicalSubject`, `dc:subject`, `dc:title` and `dc:description`.
+  It also updates or removes each alias of a changed field that the file already holds, such as `digiKam:ColorLabel`, because digiKam would read the stale one first.
+  A reject is `xmp:Rating="-1"` as darktable writes it, so a rejected photo's sidecar keeps no stars, and a label name colibri does not know, such as digiKam's `Orange`, stays until the user sets another.
+  Each edit is spliced into the original text and read back before the safe save, so every other byte stays as another tool wrote it.
+  A sidecar that already says what colibri would write is left alone, and a changed one gets a new mtime, which darktable compares to notice it.
 - **Saves** write a temp file in the same folder, fsync it, give it the mode and owner of the file it replaces and rename it over that file.
   Each is gated on an etag `(mtime_ns, size, ino)` taken when the file was read, so a sidecar another tool or Syncthing changed meanwhile is never written over.
 - **Albums are folders**, as in digiKam, and tags, smart albums and stacks are views.

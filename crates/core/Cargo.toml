@@ -40,6 +40,11 @@ png = "0.18"
 md5 = "0.8"
 # Colour conversion in bands and thumbnails one file per core.
 rayon = "1"
+# A sidecar's XML as a namespace-resolved tree with the byte range of every element and attribute,
+# which edits are spliced into (`sidecar`).
+roxmltree = "0.21"
+# A photo's embedded EXIF (`exif`).
+kamadak-exif = "0.6.2"
 
 [dev-dependencies]
 # The generator's own errors: repo tooling, which matches on none of them.
