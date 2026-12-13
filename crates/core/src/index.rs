@@ -1,0 +1,490 @@
+//! The SQLite index of what a library's files and sidecars say, kept in the cache dir.
+//!
+//! It is a disposable cache, as accent's is. An index of another schema version, or a file SQLite
+//! cannot read, is deleted and built anew by the next walk, which costs the same however large
+//! the file is. Every write is `BEGIN IMMEDIATE` ([`Index::write_tx`]), so a second writer waits
+//! under the busy timeout and never fails at once with "database is locked".
+
+mod filter;
+
+use std::collections::HashMap;
+use std::path::{Path, PathBuf};
+
+use chrono::{DateTime, NaiveDateTime};
+use rusqlite::functions::FunctionFlags;
+use rusqlite::{Connection, OptionalExtension, Transaction, TransactionBehavior, params};
+
+use crate::photo::{Exif, Flag, Kind, Label, Meta, Photo};
+use crate::query::Query;
+use crate::walk::{File, Stat};
+use crate::{Error, Result};
+
+/// Bump on any change to [`SCHEMA`]: an index of another version is deleted and built anew.
+const SCHEMA_VERSION: i64 = 1;
+
+const SCHEMA: &str = r#"
+-- Every folder the walk kept, the root being ''.
+CREATE TABLE folders(rel TEXT PRIMARY KEY) WITHOUT ROWID;
+CREATE TABLE photos(
+    id           INTEGER PRIMARY KEY,
+    rel          TEXT UNIQUE NOT NULL,
+    folder       TEXT NOT NULL,
+    name         TEXT NOT NULL,
+    kind         INTEGER NOT NULL,
+    size         INTEGER NOT NULL,
+    mtime_ns     INTEGER NOT NULL,
+    ino          INTEGER NOT NULL,
+    -- NULL while the photo has no sidecar.
+    xmp_mtime_ns INTEGER,
+    -- Milliseconds since 1970 as if the capture time were UTC, since EXIF names no zone.
+    taken        INTEGER,
+    make         TEXT NOT NULL,
+    model        TEXT NOT NULL,
+    lens         TEXT NOT NULL,
+    focal_mm     REAL,
+    aperture     REAL,
+    exposure_s   REAL,
+    iso          INTEGER,
+    lat          REAL,
+    lon          REAL,
+    orientation  INTEGER NOT NULL,
+    width        INTEGER NOT NULL,
+    height       INTEGER NOT NULL,
+    -- 0 for unrated, so `rating:<2` takes the unrated along with one star.
+    rating       INTEGER NOT NULL,
+    flag         INTEGER NOT NULL,
+    label        INTEGER,
+    caption      TEXT NOT NULL
+);
+CREATE TABLE tags(photo INTEGER NOT NULL, tag TEXT NOT NULL);
+-- A folder's photos in the order they are shown, and the two filters a search narrows most by.
+CREATE INDEX photos_folder ON photos(folder, taken, name);
+CREATE INDEX photos_taken  ON photos(taken);
+CREATE INDEX photos_rating ON photos(rating);
+CREATE INDEX tags_photo    ON tags(photo);
+"#;
+
+/// What a [`Photo`] is read from, in [`photo`]'s order. Tags come joined by the unit separator.
+const COLUMNS: &str = "rel, kind, size, mtime_ns, taken, make, model, lens, focal_mm, aperture, \
+     exposure_s, iso, lat, lon, orientation, width, height, rating, flag, label, caption, \
+     (SELECT group_concat(tag, char(31)) FROM tags WHERE photo = photos.id)";
+
+/// One connection to a library's index.
+pub struct Index {
+    conn: Connection,
+}
+
+/// Where the index of the library at `root` lives under `cache`: `index/<hash>.db`, the hash
+/// taken of the canonical root, so two spellings of one folder share an index.
+pub fn path_in(cache: &Path, root: &Path) -> Result<PathBuf> {
+    let canonical = root
+        .canonicalize()
+        .map_err(|e| Error::io(root.display(), e))?;
+    let hash = blake3::hash(canonical.as_os_str().as_encoded_bytes()).to_hex();
+    Ok(cache.join("index").join(format!("{}.db", &hash[..16])))
+}
+
+impl Index {
+    /// Open the index at `db`, making it where there is none, and deleting it first where it
+    /// holds another schema version or is no SQLite file at all.
+    pub fn open_at(db: &Path) -> Result<Index> {
+        let failed = |e: rusqlite::Error| Error::Library(format!("{}: {e}", db.display()));
+        if let Some(parent) = db.parent() {
+            std::fs::create_dir_all(parent).map_err(|e| Error::io(parent.display(), e))?;
+        }
+        if let Some(why) = unusable(db) {
+            tracing::info!("{}: {why}, building a new index", db.display());
+            for suffix in ["", "-wal", "-shm"] {
+                let mut path = db.as_os_str().to_owned();
+                path.push(suffix);
+                match std::fs::remove_file(&path) {
+                    Err(e) if e.kind() != std::io::ErrorKind::NotFound => {
+                        return Err(Error::io(Path::new(&path).display(), e));
+                    }
+                    _ => {}
+                }
+            }
+        }
+        let mut conn = Connection::open(db).map_err(failed)?;
+        conn.pragma_update(None, "journal_mode", "WAL")
+            .map_err(failed)?;
+        conn.pragma_update(None, "synchronous", "NORMAL")
+            .map_err(failed)?;
+        conn.busy_timeout(std::time::Duration::from_secs(5))
+            .map_err(failed)?;
+        // Unicode lower case, which SQLite's own `lower()` gives ASCII alone: what a search
+        // compares names, captions, tags and paths by (`filter`).
+        conn.create_scalar_function(
+            "fold",
+            1,
+            FunctionFlags::SQLITE_UTF8
+                | FunctionFlags::SQLITE_DETERMINISTIC
+                | FunctionFlags::SQLITE_INNOCUOUS,
+            |ctx| Ok(ctx.get_raw(0).as_str_or_null()?.map(str::to_lowercase)),
+        )
+        .map_err(failed)?;
+        // Asked again inside the transaction, which a second opener of a new file waits for.
+        let tx = conn
+            .transaction_with_behavior(TransactionBehavior::Immediate)
+            .map_err(failed)?;
+        if version(&tx).map_err(failed)? != SCHEMA_VERSION {
+            tx.execute_batch(SCHEMA).map_err(failed)?;
+            tx.pragma_update(None, "user_version", SCHEMA_VERSION)
+                .map_err(failed)?;
+        }
+        tx.commit().map_err(failed)?;
+        Ok(Index { conn })
+    }
+
+    /// Every folder of the library, the root being `""`, sorted by path.
+    pub fn folders(&self) -> Result<Vec<String>> {
+        let mut stmt = self
+            .conn
+            .prepare_cached("SELECT rel FROM folders ORDER BY rel")?;
+        let rows = stmt.query_map([], |r| r.get(0))?;
+        Ok(rows.collect::<rusqlite::Result<_>>()?)
+    }
+
+    /// The photos directly in `folder`, or with `below` in every folder under it too, that `q`
+    /// matches, sorted by capture time and then name, the undated first.
+    pub fn photos(&self, folder: &str, below: bool, q: &Query) -> Result<Vec<Photo>> {
+        let (cond, mut values) = filter::condition(q);
+        let place = match below {
+            false => "folder = ?1",
+            true => "(?1 = '' OR folder = ?1 OR substr(folder, 1, length(?1) + 1) = ?1 || '/')",
+        };
+        values.insert(0, folder.to_string().into());
+        // The condition's own `?`s are numbered after the folder's `?1`.
+        let sql =
+            format!("SELECT {COLUMNS} FROM photos WHERE {place} AND {cond} ORDER BY taken, name");
+        let mut stmt = self.conn.prepare_cached(&sql)?;
+        let rows = stmt.query_map(rusqlite::params_from_iter(values), photo)?;
+        Ok(rows.collect::<rusqlite::Result<_>>()?)
+    }
+
+    /// The stat each photo's row was written from, at `dir` and below, `""` being the library.
+    pub(crate) fn stats_under(&self, dir: &str) -> Result<HashMap<String, Stat>> {
+        let mut stmt = self.conn.prepare_cached(
+            "SELECT rel, size, mtime_ns, xmp_mtime_ns FROM photos
+             WHERE ?1 = '' OR folder = ?1 OR substr(folder, 1, length(?1) + 1) = ?1 || '/'",
+        )?;
+        let rows = stmt.query_map([dir], |r| Ok((r.get(0)?, stat(r, 1)?)))?;
+        Ok(rows.collect::<rusqlite::Result<_>>()?)
+    }
+
+    /// The stat the row of the photo at `rel` was written from, `None` where it has none.
+    pub(crate) fn stat(&self, rel: &str) -> Result<Option<Stat>> {
+        let mut stmt = self
+            .conn
+            .prepare_cached("SELECT size, mtime_ns, xmp_mtime_ns FROM photos WHERE rel = ?1")?;
+        Ok(stmt.query_row([rel], |r| stat(r, 0)).optional()?)
+    }
+
+    /// Whether the folder `rel` has a row.
+    pub(crate) fn has_folder(&self, rel: &str) -> Result<bool> {
+        let mut stmt = self
+            .conn
+            .prepare_cached("SELECT 1 FROM folders WHERE rel = ?1")?;
+        Ok(stmt.exists([rel])?)
+    }
+
+    /// The folder rows at `dir` and below, `dir` itself included.
+    pub(crate) fn folders_under(&self, dir: &str) -> Result<Vec<String>> {
+        let mut stmt = self.conn.prepare_cached(
+            "SELECT rel FROM folders
+             WHERE ?1 = '' OR rel = ?1 OR substr(rel, 1, length(?1) + 1) = ?1 || '/'",
+        )?;
+        let rows = stmt.query_map([dir], |r| r.get(0))?;
+        Ok(rows.collect::<rusqlite::Result<_>>()?)
+    }
+
+    /// Write `meta` into the row of the photo at `rel`, its sidecar now at `xmp_mtime_ns`, so the
+    /// watcher's news of that sidecar finds the row up to date. False where there is no row.
+    pub(crate) fn set_meta(
+        &mut self,
+        rel: &str,
+        meta: &Meta,
+        xmp_mtime_ns: Option<i64>,
+    ) -> Result<bool> {
+        let tx = self.write_tx()?;
+        let id: Option<i64> = tx
+            .query_row("SELECT id FROM photos WHERE rel = ?1", [rel], |r| r.get(0))
+            .optional()?;
+        let Some(id) = id else {
+            return Ok(false);
+        };
+        tx.execute(
+            "UPDATE photos SET xmp_mtime_ns = ?2, rating = ?3, flag = ?4, label = ?5, caption = ?6
+             WHERE id = ?1",
+            params![
+                id,
+                xmp_mtime_ns,
+                meta.rating.unwrap_or(0),
+                flag_code(meta.flag),
+                meta.label.map(label_code),
+                meta.caption,
+            ],
+        )?;
+        put_tags(&tx, id, &meta.tags)?;
+        tx.commit()?;
+        Ok(true)
+    }
+
+    /// Begin a write transaction that takes the write lock at once, so contention waits under the
+    /// busy timeout. A deferred one that reads first fails with `SQLITE_BUSY` on promotion
+    /// without the busy handler ever running.
+    pub(crate) fn write_tx(&mut self) -> Result<Transaction<'_>> {
+        Ok(self
+            .conn
+            .transaction_with_behavior(TransactionBehavior::Immediate)?)
+    }
+}
+
+/// Write the row of `file`, read as `exif` and `meta`, over any row it had.
+pub(crate) fn put(tx: &Transaction, file: &File, exif: &Exif, meta: &Meta) -> Result<()> {
+    let (folder, name) = file.rel.rsplit_once('/').unwrap_or(("", &file.rel));
+    let id: i64 = tx
+        .prepare_cached(
+            "INSERT INTO photos(rel, folder, name, kind, size, mtime_ns, ino, xmp_mtime_ns, taken,
+             make, model, lens, focal_mm, aperture, exposure_s, iso, lat, lon, orientation, width,
+             height, rating, flag, label, caption)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18,
+             ?19, ?20, ?21, ?22, ?23, ?24, ?25)
+         ON CONFLICT(rel) DO UPDATE SET kind = excluded.kind, size = excluded.size,
+             mtime_ns = excluded.mtime_ns, ino = excluded.ino,
+             xmp_mtime_ns = excluded.xmp_mtime_ns, taken = excluded.taken,
+             make = excluded.make, model = excluded.model, lens = excluded.lens,
+             focal_mm = excluded.focal_mm, aperture = excluded.aperture,
+             exposure_s = excluded.exposure_s, iso = excluded.iso, lat = excluded.lat,
+             lon = excluded.lon, orientation = excluded.orientation, width = excluded.width,
+             height = excluded.height, rating = excluded.rating, flag = excluded.flag,
+             label = excluded.label, caption = excluded.caption
+         RETURNING id",
+        )?
+        .query_row(
+            params![
+                file.rel,
+                folder,
+                name,
+                kind_code(file.kind),
+                file.stat.size as i64,
+                file.stat.mtime_ns,
+                file.ino as i64,
+                file.stat.xmp_mtime_ns,
+                exif.taken.map(|t| t.and_utc().timestamp_millis()),
+                exif.make,
+                exif.model,
+                exif.lens,
+                exif.focal_mm.map(f64::from),
+                exif.aperture.map(f64::from),
+                exif.exposure_s.map(f64::from),
+                exif.iso,
+                exif.gps.map(|g| g.0),
+                exif.gps.map(|g| g.1),
+                exif.orientation,
+                exif.width,
+                exif.height,
+                meta.rating.unwrap_or(0),
+                flag_code(meta.flag),
+                meta.label.map(label_code),
+                meta.caption,
+            ],
+            |r| r.get(0),
+        )?;
+    put_tags(tx, id, &meta.tags)
+}
+
+/// Delete the row of the photo at `rel`, and its tags.
+pub(crate) fn remove(tx: &Transaction, rel: &str) -> Result<()> {
+    tx.prepare_cached("DELETE FROM tags WHERE photo IN (SELECT id FROM photos WHERE rel = ?1)")?
+        .execute([rel])?;
+    tx.prepare_cached("DELETE FROM photos WHERE rel = ?1")?
+        .execute([rel])?;
+    Ok(())
+}
+
+/// Record that the folder `rel` is there, or with `there` false that it is gone.
+pub(crate) fn put_folder(tx: &Transaction, rel: &str, there: bool) -> Result<()> {
+    let sql = match there {
+        true => "INSERT OR IGNORE INTO folders(rel) VALUES (?1)",
+        false => "DELETE FROM folders WHERE rel = ?1",
+    };
+    tx.prepare_cached(sql)?.execute([rel])?;
+    Ok(())
+}
+
+/// Replace the tags of the photo `id` with `tags`.
+fn put_tags(tx: &Transaction, id: i64, tags: &[String]) -> Result<()> {
+    tx.prepare_cached("DELETE FROM tags WHERE photo = ?1")?
+        .execute([id])?;
+    let mut insert = tx.prepare_cached("INSERT INTO tags(photo, tag) VALUES (?1, ?2)")?;
+    for tag in tags {
+        insert.execute(params![id, tag])?;
+    }
+    Ok(())
+}
+
+/// Why the file at `db` is no index this build can use, if it is not: a header or schema SQLite
+/// cannot read, or the tables of another schema version. `None` for a new or empty file.
+fn unusable(db: &Path) -> Option<String> {
+    let conn = Connection::open(db).ok()?;
+    let tables = conn.query_row("SELECT count(*) FROM sqlite_schema", [], |r| {
+        r.get::<_, i64>(0)
+    });
+    match tables {
+        Err(e) => Some(format!("it does not read ({e})")),
+        Ok(0) => None,
+        Ok(_) => match version(&conn) {
+            Ok(SCHEMA_VERSION) => None,
+            Ok(v) => Some(format!(
+                "it holds schema {v}, this build reads {SCHEMA_VERSION}"
+            )),
+            Err(e) => Some(format!("it does not read ({e})")),
+        },
+    }
+}
+
+fn version(conn: &Connection) -> rusqlite::Result<i64> {
+    conn.pragma_query_value(None, "user_version", |r| r.get(0))
+}
+
+fn stat(r: &rusqlite::Row, at: usize) -> rusqlite::Result<Stat> {
+    Ok(Stat {
+        size: r.get::<_, i64>(at)? as u64,
+        mtime_ns: r.get(at + 1)?,
+        xmp_mtime_ns: r.get(at + 2)?,
+    })
+}
+
+/// A row read in [`COLUMNS`]' order.
+// An added field of `Exif` or `Meta` keeps its default until the index stores it.
+#[allow(clippy::needless_update)]
+fn photo(r: &rusqlite::Row) -> rusqlite::Result<Photo> {
+    let real =
+        |at: usize| -> rusqlite::Result<_> { Ok(r.get::<_, Option<f64>>(at)?.map(|v| v as f32)) };
+    let lat: Option<f64> = r.get(12)?;
+    let lon: Option<f64> = r.get(13)?;
+    let rating: u8 = r.get(17)?;
+    let tags: Option<String> = r.get(21)?;
+    Ok(Photo {
+        rel: r.get(0)?,
+        kind: kind_of(r.get(1)?),
+        size: r.get::<_, i64>(2)? as u64,
+        mtime_ns: r.get(3)?,
+        exif: Exif {
+            taken: r.get::<_, Option<i64>>(4)?.and_then(taken),
+            make: r.get(5)?,
+            model: r.get(6)?,
+            lens: r.get(7)?,
+            focal_mm: real(8)?,
+            aperture: real(9)?,
+            exposure_s: real(10)?,
+            iso: r.get(11)?,
+            gps: lat.zip(lon),
+            orientation: r.get(14)?,
+            width: r.get(15)?,
+            height: r.get(16)?,
+            ..Default::default()
+        },
+        meta: Meta {
+            rating: (rating > 0).then_some(rating),
+            flag: flag_of(r.get(18)?),
+            label: r.get::<_, Option<i64>>(19)?.and_then(label_of),
+            tags: tags.map_or_else(Vec::new, |t| t.split('\u{1f}').map(String::from).collect()),
+            caption: r.get(20)?,
+            ..Default::default()
+        },
+    })
+}
+
+fn taken(ms: i64) -> Option<NaiveDateTime> {
+    DateTime::from_timestamp_millis(ms).map(|t| t.naive_utc())
+}
+
+fn kind_code(kind: Kind) -> i64 {
+    match kind {
+        Kind::Image => 0,
+        Kind::Raw => 1,
+        Kind::Video => 2,
+    }
+}
+
+fn kind_of(code: i64) -> Kind {
+    match code {
+        1 => Kind::Raw,
+        2 => Kind::Video,
+        _ => Kind::Image,
+    }
+}
+
+fn flag_code(flag: Flag) -> i64 {
+    match flag {
+        Flag::None => 0,
+        Flag::Pick => 1,
+        Flag::Reject => 2,
+    }
+}
+
+fn flag_of(code: i64) -> Flag {
+    match code {
+        1 => Flag::Pick,
+        2 => Flag::Reject,
+        _ => Flag::None,
+    }
+}
+
+fn label_code(label: Label) -> i64 {
+    match label {
+        Label::Red => 1,
+        Label::Yellow => 2,
+        Label::Green => 3,
+        Label::Blue => 4,
+        Label::Purple => 5,
+    }
+}
+
+fn label_of(code: i64) -> Option<Label> {
+    Some(match code {
+        1 => Label::Red,
+        2 => Label::Yellow,
+        3 => Label::Green,
+        4 => Label::Blue,
+        5 => Label::Purple,
+        _ => return None,
+    })
+}
+
+impl From<rusqlite::Error> for Error {
+    fn from(e: rusqlite::Error) -> Error {
+        Error::Library(format!("the index: {e}"))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_schema_mismatch_or_damage_rebuilds_the_index() {
+        let cache = tempfile::tempdir().unwrap();
+        let db = cache.path().join("index/a.db");
+        let index = Index::open_at(&db).unwrap();
+        index
+            .conn
+            .execute("INSERT INTO folders(rel) VALUES ('x')", [])
+            .unwrap();
+        index
+            .conn
+            .pragma_update(None, "user_version", SCHEMA_VERSION + 1)
+            .unwrap();
+        drop(index);
+        let index = Index::open_at(&db).unwrap();
+        assert_eq!(index.folders().unwrap(), Vec::<String>::new());
+        assert_eq!(version(&index.conn).unwrap(), SCHEMA_VERSION);
+        drop(index);
+
+        std::fs::write(&db, b"not an index, as a disk's damage leaves one").unwrap();
+        let index = Index::open_at(&db).unwrap();
+        assert_eq!(index.folders().unwrap(), Vec::<String>::new());
+    }
+}

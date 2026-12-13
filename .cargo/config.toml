@@ -1,0 +1,6 @@
+# Bundled SQLite without what the index never asks of it, as accent builds it: FTS3/4, R-tree and
+# the JSON functions. Every cargo build in the tree reads this, so the Flatpak and `make server`
+# builds get it too. libsqlite3-sys passes these after its own flags, so a `-U` takes back one of
+# its `-D`s.
+[env]
+LIBSQLITE3_FLAGS = "-USQLITE_ENABLE_FTS3 -USQLITE_ENABLE_FTS3_PARENTHESIS -USQLITE_ENABLE_RTREE -DSQLITE_OMIT_JSON"

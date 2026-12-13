@@ -1,0 +1,422 @@
+//! The walk: list a library's folders and photos, and bring the index up to what they say.
+//!
+//! A photo whose size, mtime and sidecar mtime match its row costs a stat and nothing more. The
+//! others are read on a thread per core (`exif::read`, `sidecar::read`) and written by the one
+//! thread that walks, in batched `BEGIN IMMEDIATE` transactions in walk order, a folder's photos
+//! before its subfolders'. Every stat is taken before its file is read, so a file changed during
+//! the read keeps a row whose stat is stale and is read again on the watcher's news of it.
+
+use std::collections::{HashMap, HashSet};
+use std::path::{Path, PathBuf};
+
+use crate::fs::Etag;
+use crate::index::{self, Index};
+use crate::photo::{Exif, Kind, Meta};
+use crate::{Error, Result, exif, sidecar};
+
+/// Photos per write transaction, enough to spread a commit's cost, few enough that the window's
+/// reads in between see the walk move.
+const BATCH: usize = 256;
+
+/// A photo as the walk finds it on disk.
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) struct File {
+    /// The path relative to the library root, with `/` between folders.
+    pub rel: String,
+    pub kind: Kind,
+    pub stat: Stat,
+    pub ino: u64,
+}
+
+/// What tells a changed photo from an unchanged one: its size and mtime and its sidecar's mtime,
+/// `None` while it has no sidecar.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct Stat {
+    pub size: u64,
+    pub mtime_ns: i64,
+    pub xmp_mtime_ns: Option<i64>,
+}
+
+/// What a walk wrote: the photos whose rows it wrote, read first, and those whose rows it deleted.
+#[derive(Debug, Default)]
+pub(crate) struct Walked {
+    pub changed: Vec<String>,
+    pub removed: Vec<String>,
+    /// The folders whose rows it deleted, which are watched no longer.
+    pub gone: Vec<String>,
+}
+
+/// Walk the folder `dir` of the library at `root`, `""` being the whole library, and bring its
+/// rows in the index up to what is on disk. `watch` is given each folder before it is listed, so
+/// a change made after the listing is heard.
+pub(crate) fn walk(
+    index: &mut Index,
+    root: &Path,
+    dir: &str,
+    watch: &mut dyn FnMut(&Path),
+) -> Result<Walked> {
+    let mut listing = Listing {
+        root,
+        canonical_root: root.canonicalize().unwrap_or_else(|_| root.to_path_buf()),
+        followed: Vec::new(),
+        folders: Vec::new(),
+        files: Vec::new(),
+        watch,
+    };
+    let path = root.join(dir);
+    // A root that does not list is unmounted or unreadable for now, and its rows wait for it.
+    if dir.is_empty() && !path.is_dir() {
+        return Err(Error::NotFound(root.display().to_string()));
+    }
+    // A folder the watcher names may be a link made since the walk, held to the same rules.
+    if dir.is_empty() || !path.is_symlink() || listing.admit(&path) {
+        listing.list(dir);
+    }
+    let Listing { folders, files, .. } = listing;
+
+    let known = index.stats_under(dir)?;
+    let found: HashSet<&str> = files.iter().map(|f| f.rel.as_str()).collect();
+    let mut removed: Vec<String> = (known.keys())
+        .filter(|rel| !found.contains(rel.as_str()))
+        .cloned()
+        .collect();
+    removed.sort_unstable();
+    let changed: Vec<File> = (files.into_iter())
+        .filter(|f| known.get(&f.rel) != Some(&f.stat))
+        .collect();
+
+    let had = index.folders_under(dir)?;
+    let kept: HashSet<&str> = folders.iter().map(String::as_str).collect();
+    let gone: Vec<String> = (had.iter())
+        .filter(|rel| !kept.contains(rel.as_str()))
+        .cloned()
+        .collect();
+    let had: HashSet<&str> = had.iter().map(String::as_str).collect();
+    let new: Vec<&String> = folders
+        .iter()
+        .filter(|rel| !had.contains(rel.as_str()))
+        .collect();
+    if !new.is_empty() || !gone.is_empty() {
+        let tx = index.write_tx()?;
+        for rel in new {
+            index::put_folder(&tx, rel, true)?;
+        }
+        for rel in &gone {
+            index::put_folder(&tx, rel, false)?;
+        }
+        tx.commit()?;
+    }
+
+    write(index, root, &changed, &removed)?;
+    Ok(Walked {
+        changed: changed.into_iter().map(|f| f.rel).collect(),
+        removed,
+        gone,
+    })
+}
+
+/// Bring the rows of the photos at `rels` up to what is on disk, as the watcher names them.
+pub(crate) fn sync(index: &mut Index, root: &Path, rels: &[String]) -> Result<Walked> {
+    let mut changed = Vec::new();
+    let mut removed = Vec::new();
+    for rel in rels {
+        match (stat(root, rel), index.stat(rel)?) {
+            (Some(file), known) if known != Some(file.stat) => changed.push(file),
+            (None, Some(_)) => removed.push(rel.clone()),
+            _ => {}
+        }
+    }
+    write(index, root, &changed, &removed)?;
+    Ok(Walked {
+        changed: changed.into_iter().map(|f| f.rel).collect(),
+        removed,
+        gone: Vec::new(),
+    })
+}
+
+/// The photo at `rel` as it is on disk, `None` where there is none.
+fn stat(root: &Path, rel: &str) -> Option<File> {
+    let path = root.join(rel);
+    let kind = Kind::of(&path)?;
+    let meta = std::fs::metadata(&path).ok().filter(|m| m.is_file())?;
+    let xmp = std::fs::metadata(sidecar::path_for(&path)).ok();
+    Some(file(rel.to_string(), kind, &meta, xmp.as_ref()))
+}
+
+fn file(
+    rel: String,
+    kind: Kind,
+    meta: &std::fs::Metadata,
+    xmp: Option<&std::fs::Metadata>,
+) -> File {
+    let etag = Etag::from_meta(meta);
+    File {
+        rel,
+        kind,
+        stat: Stat {
+            size: etag.size,
+            mtime_ns: etag.mtime_ns,
+            xmp_mtime_ns: xmp.map(|m| Etag::from_meta(m).mtime_ns),
+        },
+        ino: etag.ino,
+    }
+}
+
+/// Delete the rows of `removed`, then read `changed` on the pool and write their rows, a batch a
+/// transaction.
+fn write(index: &mut Index, root: &Path, changed: &[File], removed: &[String]) -> Result<()> {
+    if !removed.is_empty() {
+        let tx = index.write_tx()?;
+        for rel in removed {
+            index::remove(&tx, rel)?;
+        }
+        tx.commit()?;
+    }
+    for batch in changed.chunks(BATCH) {
+        let read = read_all(root, batch);
+        let tx = index.write_tx()?;
+        for (file, (exif, meta)) in batch.iter().zip(&read) {
+            index::put(&tx, file, exif, meta)?;
+        }
+        tx.commit()?;
+    }
+    Ok(())
+}
+
+/// Read each of `files` on a thread per core, the results in the order of `files`.
+// ponytail: the writer waits for each batch's reads, a reorder buffer if a cold walk's writes
+// ever show behind its reads.
+fn read_all(root: &Path, files: &[File]) -> Vec<(Exif, Meta)> {
+    let threads = std::thread::available_parallelism().map_or(4, |n| n.get());
+    let share = files.len().div_ceil(threads).max(1);
+    std::thread::scope(|s| {
+        let parts: Vec<_> = (files.chunks(share))
+            .map(|part| s.spawn(move || part.iter().map(|f| read(root, f)).collect::<Vec<_>>()))
+            .collect();
+        (parts.into_iter())
+            .flat_map(|part| part.join().unwrap_or_else(|p| std::panic::resume_unwind(p)))
+            .collect()
+    })
+}
+
+/// What `file` embeds and what its sidecar says, the defaults for what does not read.
+fn read(root: &Path, file: &File) -> (Exif, Meta) {
+    let path = root.join(&file.rel);
+    let exif = exif::read(&path).unwrap_or_else(|e| {
+        tracing::debug!("{}: {e}", file.rel);
+        Exif::default()
+    });
+    let meta = match file.stat.xmp_mtime_ns {
+        Some(_) => sidecar::read(&path).unwrap_or_else(|e| {
+            tracing::warn!("{}'s sidecar: {e}", file.rel);
+            Meta::default()
+        }),
+        None => Meta::default(),
+    };
+    (exif, meta)
+}
+
+/// A walk's listing as it goes.
+struct Listing<'a> {
+    root: &'a Path,
+    canonical_root: PathBuf,
+    /// The targets of the links followed so far, each walked once.
+    followed: Vec<PathBuf>,
+    folders: Vec<String>,
+    files: Vec<File>,
+    watch: &'a mut dyn FnMut(&Path),
+}
+
+impl Listing<'_> {
+    /// List the folder `rel` and the folders below it, depth first by name, skipping hidden
+    /// entries and anything that is no photo, a sidecar's mtime going onto its photo.
+    fn list(&mut self, rel: &str) {
+        let path = self.root.join(rel);
+        if !path.is_dir() {
+            return;
+        }
+        (self.watch)(&path);
+        let Ok(entries) = std::fs::read_dir(&path) else {
+            return;
+        };
+        self.folders.push(rel.to_string());
+        let mut entries: Vec<_> = (entries.flatten())
+            .filter_map(|e| {
+                let name = e.file_name().into_string().ok()?;
+                let link = e.file_type().ok()?.is_symlink();
+                // Following a link, whose target is what the walk lists.
+                let meta = std::fs::metadata(e.path()).ok()?;
+                (!name.starts_with('.')).then_some((name, link, meta))
+            })
+            .collect();
+        entries.sort_unstable_by(|a, b| a.0.cmp(&b.0));
+        let sidecars: HashMap<&str, &std::fs::Metadata> = (entries.iter())
+            .filter(|(name, _, meta)| name.ends_with(".xmp") && meta.is_file())
+            .map(|(name, _, meta)| (name.as_str(), meta))
+            .collect();
+        let mut below = Vec::new();
+        for (name, link, meta) in &entries {
+            let child = match rel {
+                "" => name.clone(),
+                _ => format!("{rel}/{name}"),
+            };
+            if meta.is_dir() {
+                if !link || self.admit(&path.join(name)) {
+                    below.push(child);
+                }
+            } else if let Some(kind) = Kind::of(Path::new(name)).filter(|_| meta.is_file()) {
+                let xmp = sidecars.get(format!("{name}.xmp").as_str()).copied();
+                self.files.push(file(child, kind, meta, xmp));
+            }
+        }
+        for rel in below {
+            self.list(&rel);
+        }
+    }
+
+    /// Whether the folder link at `link` is followed, as accent's walk decides: never into the
+    /// library itself or a folder above the link, which would list a folder twice or without end,
+    /// never into a kernel tree or a FUSE mount, and only once to each target.
+    fn admit(&mut self, link: &Path) -> bool {
+        let Ok(target) = link.canonicalize() else {
+            return false;
+        };
+        let here = link.parent().and_then(|p| p.canonicalize().ok());
+        let refused = here.is_some_and(|here| here.starts_with(&target))
+            || target.starts_with(&self.canonical_root)
+            || self.followed.iter().any(|t| target.starts_with(t))
+            || system_tree(&target);
+        if !refused {
+            self.followed.push(target);
+        }
+        !refused
+    }
+}
+
+/// Whether `path` is on a kernel pseudo filesystem (`/proc`, `/sys`) or a FUSE one (gvfs, the
+/// document portal, sshfs). Neither holds a library, and gvfs shows a remote host's links as
+/// folders, which no loop check tells from folders. A library on an sshfs mount is still walked,
+/// being the root and no link.
+#[cfg(target_os = "linux")]
+fn system_tree(path: &Path) -> bool {
+    use std::os::unix::ffi::OsStrExt;
+    const PROC: i64 = 0x9fa0;
+    const SYSFS: i64 = 0x6265_6572;
+    const FUSE: i64 = 0x6573_5546;
+    let Ok(path) = std::ffi::CString::new(path.as_os_str().as_bytes()) else {
+        return false;
+    };
+    let mut fs = std::mem::MaybeUninit::<libc::statfs>::uninit();
+    // SAFETY: a NUL-terminated path, and a buffer `statfs` fills whenever it returns 0.
+    if unsafe { libc::statfs(path.as_ptr(), fs.as_mut_ptr()) } != 0 {
+        return false;
+    }
+    // SAFETY: `statfs` returned 0, so it filled the buffer. Its width differs between platforms.
+    #[allow(clippy::unnecessary_cast)]
+    let kind = unsafe { fs.assume_init() }.f_type as i64;
+    matches!(kind, PROC | SYSFS | FUSE)
+}
+
+#[cfg(not(target_os = "linux"))]
+fn system_tree(_: &Path) -> bool {
+    false
+}
+
+#[cfg(test)]
+pub(crate) mod tests {
+    use super::*;
+    use std::fs;
+    use std::os::unix::fs::symlink;
+
+    /// A small library in the generator's shape: nested folders of JPEGs with a RAW+JPEG pair, a
+    /// video, scans, sidecars, and what the walk leaves out (a hidden folder, a text file, a
+    /// sidecar whose photo is gone).
+    pub(crate) fn library() -> tempfile::TempDir {
+        let root = tempfile::tempdir_in("/tmp").unwrap();
+        for rel in [
+            "2025/2025-08 Alps/IMG_0101.JPG",
+            "2025/2025-08 Alps/IMG_0102.JPG",
+            "2025/2025-08 Alps/IMG_0102.CR3",
+            "2025/2025-08 Alps/IMG_0102.CR3.xmp",
+            "2025/2025-08 Alps/Panoramas/IMG_0201.JPG",
+            "2026/2026-01 Family/PXL_1.jpg",
+            "2026/2026-01 Family/PXL_1.jpg.xmp",
+            "2026/2026-01 Family/PXL_2.mp4",
+            "Scans/postcard-1.png",
+            "Scans/negative-1.tif",
+            "Scans/gone.jpg.xmp",
+            "Scans/notes.txt",
+            ".trash/IMG_9.jpg",
+        ] {
+            let path = root.path().join(rel);
+            fs::create_dir_all(path.parent().unwrap()).unwrap();
+            fs::write(path, rel).unwrap();
+        }
+        root
+    }
+
+    fn walk_all(index: &mut Index, root: &Path) -> Walked {
+        walk(index, root, "", &mut |_| {}).unwrap()
+    }
+
+    #[test]
+    fn a_walk_lists_photos_and_reads_only_what_changed() {
+        let root = library();
+        let cache = tempfile::tempdir().unwrap();
+        let mut index = Index::open_at(&cache.path().join("i.db")).unwrap();
+        let first = walk_all(&mut index, root.path());
+        assert_eq!(first.changed.len(), 8, "{:?}", first.changed);
+        assert!(first.changed.iter().all(|rel| !rel.ends_with(".xmp")));
+        assert!(!first.changed.iter().any(|rel| rel.starts_with('.')));
+        assert_eq!(
+            index.folders().unwrap(),
+            [
+                "",
+                "2025",
+                "2025/2025-08 Alps",
+                "2025/2025-08 Alps/Panoramas",
+                "2026",
+                "2026/2026-01 Family",
+                "Scans"
+            ]
+        );
+        let q = crate::Query::default();
+        let alps = index.photos("2025/2025-08 Alps", false, &q).unwrap();
+        let kinds: Vec<_> = alps.iter().map(|p| (p.rel.as_str(), p.kind)).collect();
+        assert_eq!(
+            kinds,
+            [
+                ("2025/2025-08 Alps/IMG_0101.JPG", Kind::Image),
+                ("2025/2025-08 Alps/IMG_0102.CR3", Kind::Raw),
+                ("2025/2025-08 Alps/IMG_0102.JPG", Kind::Image),
+            ]
+        );
+        assert_eq!(index.photos("2025", true, &q).unwrap().len(), 4);
+
+        let again = walk_all(&mut index, root.path());
+        assert!(again.changed.is_empty() && again.removed.is_empty());
+
+        fs::write(root.path().join("Scans/gone.jpg"), "back").unwrap();
+        fs::write(root.path().join("Scans/postcard-1.png.xmp"), "x").unwrap();
+        fs::remove_dir_all(root.path().join("2026")).unwrap();
+        let after = walk_all(&mut index, root.path());
+        assert_eq!(after.changed, ["Scans/gone.jpg", "Scans/postcard-1.png"]);
+        assert_eq!(after.removed.len(), 2);
+        assert_eq!(after.gone.len(), 2);
+    }
+
+    #[test]
+    fn a_link_loop_or_a_link_into_the_library_is_not_followed() {
+        let root = library();
+        symlink(root.path(), root.path().join("Scans/up")).unwrap();
+        symlink(root.path().join("2026"), root.path().join("again")).unwrap();
+        let outside = tempfile::tempdir_in("/tmp").unwrap();
+        fs::write(outside.path().join("IMG_1.jpg"), "x").unwrap();
+        symlink(outside.path(), root.path().join("linked")).unwrap();
+        let cache = tempfile::tempdir().unwrap();
+        let mut index = Index::open_at(&cache.path().join("i.db")).unwrap();
+        let walked = walk_all(&mut index, root.path());
+        assert_eq!(walked.changed.len(), 9, "{:?}", walked.changed);
+        assert!(walked.changed.contains(&"linked/IMG_1.jpg".to_string()));
+    }
+}

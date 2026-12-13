@@ -2,16 +2,24 @@
 //! worker that keeps the index current.
 //!
 //! As accent's vault, one worker thread walks and watches the library and writes the index, and
-//! reports through [`Event`]s, so the window never waits on the disk.
+//! reports through [`Event`]s, so the window never waits on the disk. It paints from the stored
+//! index while the walk runs, and the reads it asks for run on its own thread through a
+//! connection of the library's own.
 
+use std::collections::HashSet;
 use std::panic::{AssertUnwindSafe, catch_unwind};
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf};
 use std::sync::mpsc::{self, Receiver, Sender};
+use std::sync::{Mutex, MutexGuard, PoisonError};
 use std::thread::JoinHandle;
 
-use crate::photo::{Meta, Photo};
+use crate::fs::Etag;
+use crate::index::{self, Index};
+use crate::photo::{Kind, Meta, Photo};
 use crate::query::Query;
-use crate::{Error, Result};
+use crate::walk::{self, Walked};
+use crate::watch::{News, Watcher};
+use crate::{Error, Result, paths, sidecar};
 
 /// What the worker reports, with paths relative to the library root.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -21,44 +29,65 @@ pub enum Event {
     /// A photo or its sidecar changed, or a photo appeared.
     Changed(String),
     Removed(String),
-    /// The worker ended by a panic, and why: nothing indexes or watches the library until it is
-    /// opened again.
+    /// The worker ended by an error or a panic, and why: nothing indexes or watches the library
+    /// until it is opened again.
     WorkerGone(String),
 }
 
-/// What the worker is asked to do. The walk, the watcher and the index writes bring theirs.
-enum Msg {}
+/// What the worker is asked to do.
+enum Msg {
+    News(News),
+    /// The library is gone. The watcher holds a sender too, so the inbox never closes by itself.
+    Stop,
+}
 
 pub struct Library {
     root: PathBuf,
-    /// Closed on drop, which ends the worker.
-    inbox: Option<Sender<Msg>>,
+    /// The caller's connection: the reads, and the rows [`Library::set_meta`] writes.
+    index: Mutex<Index>,
+    inbox: Sender<Msg>,
     worker: Option<JoinHandle<()>>,
 }
 
 impl Library {
-    /// Open the library at `root` and start its worker, whose events arrive on the receiver.
+    /// Open the library at `root`, its index in colibri's cache dir, and start its worker, whose
+    /// events arrive on the receiver.
     pub fn open(root: &Path) -> Result<(Library, Receiver<Event>)> {
+        Library::open_at(root, &paths::cache_dir())
+    }
+
+    /// [`open`](Self::open) with the index under `cache` in place of colibri's cache dir, as a
+    /// test or a drill keeps it.
+    pub fn open_at(root: &Path, cache: &Path) -> Result<(Library, Receiver<Event>)> {
+        let db = index::path_in(cache, root)?;
+        // Made here, so a read right after the open finds the tables.
+        let index = Index::open_at(&db)?;
         let (events, heard) = mpsc::channel();
         let (inbox, asked) = mpsc::channel();
+        let news = inbox.clone();
+        let worker_root = root.to_path_buf();
         let worker = std::thread::Builder::new()
             .name("colibri-library".to_string())
             .spawn(move || {
-                if let Err(panic) = catch_unwind(AssertUnwindSafe(|| work(&asked, &events))) {
-                    let why = panic
-                        .downcast_ref::<&str>()
-                        .copied()
+                let why = match catch_unwind(AssertUnwindSafe(|| {
+                    work(&worker_root, &db, news, &asked, &events)
+                })) {
+                    Ok(Ok(())) => return,
+                    Ok(Err(e)) => e.to_string(),
+                    Err(panic) => (panic.downcast_ref::<&str>().copied())
                         .or_else(|| panic.downcast_ref::<String>().map(String::as_str))
-                        .unwrap_or("a panic");
-                    let _ = events.send(Event::WorkerGone(format!(
-                        "indexing and watching the library stopped: {why}"
-                    )));
-                }
+                        .unwrap_or("a panic")
+                        .to_string(),
+                };
+                let _ = events.send(Event::WorkerGone(format!(
+                    "indexing and watching the library stopped: {why}"
+                )));
             })
             .map_err(|e| Error::io("the library worker", e))?;
         let library = Library {
             root: root.to_path_buf(),
-            inbox: Some(inbox),
+            index: Mutex::new(index),
+            inbox,
             worker: Some(worker),
         };
         Ok((library, heard))
@@ -68,52 +97,267 @@ impl Library {
         &self.root
     }
 
+    // ponytail: the reads run on the caller's thread, the window's main loop. Move them to a
+    // thread of their own if a 50k-photo query ever takes longer than a frame.
+
     /// Every folder of the library, relative to the root, the root itself being `""`.
     pub fn folders(&self) -> Result<Vec<String>> {
-        Ok(Vec::new())
+        self.index().folders()
     }
 
-    /// The photos directly in `folder` that `q` matches.
-    pub fn photos(&self, _folder: &str, _q: &Query) -> Result<Vec<Photo>> {
-        Ok(Vec::new())
+    /// The photos directly in `folder` that `q` matches, by capture time and then name.
+    pub fn photos(&self, folder: &str, q: &Query) -> Result<Vec<Photo>> {
+        self.index().photos(folder, false, q)
     }
 
-    /// Write `meta` into the sidecar of the photo at `rel` and into the index.
-    pub fn set_meta(&self, _rel: &str, _meta: &Meta) -> Result<()> {
+    /// The photos in `folder` and every folder below it that `q` matches, `""` searching the
+    /// whole library.
+    pub fn photos_under(&self, folder: &str, q: &Query) -> Result<Vec<Photo>> {
+        self.index().photos(folder, true, q)
+    }
+
+    /// Write `meta` into the sidecar of the photo at `rel` and into the index, so the next read
+    /// shows it without waiting for the watcher, whose news of the sidecar then finds the row up
+    /// to date.
+    // ponytail: on the caller's thread, so a walk's batch in progress holds it up to one
+    // transaction. A message to the worker would hold it up to the whole walk.
+    pub fn set_meta(&self, rel: &str, meta: &Meta) -> Result<()> {
+        let mut index = self.index();
+        if index.stat(rel)?.is_none() {
+            return Err(Error::NotFound(rel.to_string()));
+        }
+        let path = self.root.join(rel);
+        sidecar::write(&path, meta)?;
+        let xmp = Etag::of(&sidecar::path_for(&path)).ok();
+        index.set_meta(rel, meta, xmp.map(|e| e.mtime_ns))?;
         Ok(())
+    }
+
+    fn index(&self) -> MutexGuard<'_, Index> {
+        // A read that panicked leaves the connection as usable as before.
+        self.index.lock().unwrap_or_else(PoisonError::into_inner)
     }
 }
 
 impl Drop for Library {
-    /// Close the inbox and wait for the worker, so nothing writes the index once the library is
-    /// gone.
+    /// Stop the worker and wait for it, so nothing writes the index once the library is gone.
+    // ponytail: a walk in progress runs to its end first, a stop flag between its batches if a
+    // cold walk of a large library ever holds up quitting.
     fn drop(&mut self) {
-        drop(self.inbox.take());
+        let _ = self.inbox.send(Msg::Stop);
         if let Some(worker) = self.worker.take() {
             let _ = worker.join();
         }
     }
 }
 
-/// The worker's life: the walk, then whatever it is asked until the inbox closes.
-fn work(asked: &Receiver<Msg>, events: &Sender<Event>) {
-    // ponytail: there is no walk yet, so the library is walked at once.
+/// The worker's life: the walk, then the watcher's news until the library is dropped.
+fn work(
+    root: &Path,
+    db: &Path,
+    news: Sender<Msg>,
+    asked: &Receiver<Msg>,
+    events: &Sender<Event>,
+) -> Result<()> {
+    let mut worker = Worker {
+        root,
+        index: Index::open_at(db)?,
+        watcher: Watcher::new(move |n| {
+            let _ = news.send(Msg::News(n));
+        })?,
+        events,
+    };
+    worker.walk("")?;
     let _ = events.send(Event::Walked);
-    // Nothing can be asked yet, so this returns as the inbox closes.
-    let _ = asked.recv();
+    for msg in asked {
+        let done = match msg {
+            Msg::Stop => break,
+            Msg::News(News::Rescan) => worker.walk("").map(|()| {
+                let _ = events.send(Event::Walked);
+            }),
+            Msg::News(News::Paths(paths)) => worker.take(&paths),
+        };
+        if let Err(e) = done {
+            tracing::warn!("indexing {}: {e}", root.display());
+        }
+    }
+    Ok(())
+}
+
+struct Worker<'a> {
+    root: &'a Path,
+    index: Index,
+    watcher: Watcher,
+    events: &'a Sender<Event>,
+}
+
+impl Worker<'_> {
+    /// Walk the folder `dir`, `""` being the whole library, watching what it keeps.
+    fn walk(&mut self, dir: &str) -> Result<()> {
+        let started = std::time::Instant::now();
+        let watcher = &mut self.watcher;
+        let walked = walk::walk(&mut self.index, self.root, dir, &mut |d| watcher.watch(d))?;
+        tracing::debug!(
+            "walked {:?} of {}: {} read, {} removed in {:?}",
+            dir,
+            self.root.display(),
+            walked.changed.len(),
+            walked.removed.len(),
+            started.elapsed()
+        );
+        for rel in &walked.gone {
+            self.watcher.unwatch(&self.root.join(rel));
+        }
+        self.report(walked);
+        Ok(())
+    }
+
+    /// Take in what the watcher says changed: a path that is or was a folder is walked, and a
+    /// photo or sidecar has its photo's row brought up to date.
+    fn take(&mut self, paths: &[PathBuf]) -> Result<()> {
+        let mut photos = Vec::new();
+        let mut seen = HashSet::new();
+        for path in paths {
+            let Some(rel) = rel_of(self.root, path) else {
+                continue;
+            };
+            if path.is_dir() || self.index.has_folder(&rel)? {
+                self.walk(&rel)?;
+                continue;
+            }
+            let photo = match rel.strip_suffix(".xmp") {
+                Some(photo) => photo.to_string(),
+                None => rel,
+            };
+            if Kind::of(Path::new(&photo)).is_some() && seen.insert(photo.clone()) {
+                photos.push(photo);
+            }
+        }
+        let walked = walk::sync(&mut self.index, self.root, &photos)?;
+        self.report(walked);
+        Ok(())
+    }
+
+    /// Tell the window of every row a walk wrote or deleted, which the watcher's news of the same
+    /// change would no longer bring, the row being up to date by then.
+    fn report(&self, walked: Walked) {
+        let changed = walked.changed.into_iter().map(Event::Changed);
+        for event in changed.chain(walked.removed.into_iter().map(Event::Removed)) {
+            let _ = self.events.send(event);
+        }
+    }
+}
+
+/// `path` relative to `root` with `/` between folders, `None` outside it or under a hidden name.
+fn rel_of(root: &Path, path: &Path) -> Option<String> {
+    let names: Option<Vec<&str>> = (path.strip_prefix(root).ok()?.components())
+        .map(|c| match c {
+            Component::Normal(name) => name.to_str().filter(|n| !n.starts_with('.')),
+            _ => None,
+        })
+        .collect();
+    Some(names?.join("/"))
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::walk::tests::library;
+    use std::fs;
+    use std::time::Duration;
+
+    /// The events up to and with `want`, which has to come within a few seconds.
+    fn until(events: &Receiver<Event>, want: &Event) -> Vec<Event> {
+        let mut seen = Vec::new();
+        while seen.last() != Some(want) {
+            match events.recv_timeout(Duration::from_secs(10)) {
+                Ok(event) => seen.push(event),
+                Err(e) => panic!("no {want:?} ({e}), only {seen:?}"),
+            }
+        }
+        seen
+    }
 
     #[test]
     fn the_worker_walks_and_ends_with_the_library() {
-        let dir = tempfile::tempdir().unwrap();
-        let (library, events) = Library::open(dir.path()).unwrap();
-        let first = events.recv_timeout(std::time::Duration::from_secs(5));
+        let root = tempfile::tempdir().unwrap();
+        let cache = tempfile::tempdir().unwrap();
+        let (library, events) = Library::open_at(root.path(), cache.path()).unwrap();
+        let first = events.recv_timeout(Duration::from_secs(5));
         assert_eq!(first, Ok(Event::Walked));
         drop(library);
         assert!(events.recv().is_err(), "the worker is gone with its sender");
+    }
+
+    #[test]
+    fn reopening_reads_nothing() {
+        let root = library();
+        let cache = tempfile::tempdir().unwrap();
+        let (library, events) = Library::open_at(root.path(), cache.path()).unwrap();
+        let first = until(&events, &Event::Walked);
+        assert_eq!(
+            first.len(),
+            9,
+            "8 photos read, then the walk's end: {first:?}"
+        );
+        drop(library);
+        let (_library, events) = Library::open_at(root.path(), cache.path()).unwrap();
+        assert_eq!(until(&events, &Event::Walked), [Event::Walked]);
+    }
+
+    #[test]
+    fn the_watcher_sees_photos_sidecars_and_folders_change() {
+        let root = library();
+        let cache = tempfile::tempdir().unwrap();
+        let (library, events) = Library::open_at(root.path(), cache.path()).unwrap();
+        until(&events, &Event::Walked);
+        let path = |rel: &str| root.path().join(rel);
+        let changed = |rel: &str| Event::Changed(rel.to_string());
+        let removed = |rel: &str| Event::Removed(rel.to_string());
+
+        fs::write(path("Scans/new.jpg"), "x").unwrap();
+        until(&events, &changed("Scans/new.jpg"));
+        fs::write(path("Scans/new.jpg.xmp"), "x").unwrap();
+        until(&events, &changed("Scans/new.jpg"));
+        fs::remove_file(path("Scans/new.jpg")).unwrap();
+        until(&events, &removed("Scans/new.jpg"));
+
+        fs::create_dir(path("Trip")).unwrap();
+        fs::write(path("Trip/a.jpg"), "x").unwrap();
+        until(&events, &changed("Trip/a.jpg"));
+        assert!(library.folders().unwrap().contains(&"Trip".to_string()));
+        fs::remove_dir_all(path("Trip")).unwrap();
+        until(&events, &removed("Trip/a.jpg"));
+        assert!(!library.folders().unwrap().contains(&"Trip".to_string()));
+    }
+
+    #[test]
+    fn set_meta_is_read_back_and_searched() {
+        let root = library();
+        let cache = tempfile::tempdir().unwrap();
+        let (library, events) = Library::open_at(root.path(), cache.path()).unwrap();
+        until(&events, &Event::Walked);
+        let rel = "2025/2025-08 Alps/IMG_0101.JPG";
+        let meta = Meta {
+            rating: Some(4),
+            label: Some(crate::Label::Red),
+            tags: vec!["Places/Alps".to_string()],
+            caption: "Über the ridge".to_string(),
+            ..Default::default()
+        };
+        library.set_meta(rel, &meta).unwrap();
+        let found = |q: &str| -> Vec<String> {
+            let photos = library.photos_under("", &Query::parse(q)).unwrap();
+            photos.into_iter().map(|p| p.rel).collect()
+        };
+        assert_eq!(found("rating:>=3 tag:places über"), [rel]);
+        assert_eq!(found("ridge -label:red").len(), 0);
+        assert_eq!(found("-rating:4").len(), 7);
+        let alps = library.photos("2025/2025-08 Alps", &Query::default());
+        assert_eq!(alps.unwrap()[0].meta, meta);
+        assert_eq!(
+            library.set_meta("nowhere.jpg", &meta),
+            Err(Error::NotFound("nowhere.jpg".to_string()))
+        );
     }
 }

@@ -5,12 +5,15 @@ pub mod decode;
 pub mod error;
 pub mod exif;
 pub mod fs;
+pub mod index;
 pub mod library;
 pub mod paths;
 pub mod photo;
 pub mod query;
 pub mod sidecar;
 pub mod thumb;
+mod walk;
+mod watch;
 
 pub use error::{Error, Result};
 pub use library::{Event, Library};
