@@ -1,0 +1,24 @@
+[workspace]
+resolver = "3"
+members = ["crates/core", "apps/gtk"]
+# apps/gtk needs gtk4/libadwaita dev headers; build it explicitly with `cargo build -p colibri`.
+default-members = ["crates/core"]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.95"
+license = "GPL-3.0-or-later"
+repository = "https://github.com/stroblme/colibri"
+
+[workspace.dependencies]
+colibri-core = { path = "crates/core" }
+thiserror = "2"
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", features = ["env-filter"] }
+chrono = { version = "0.4", default-features = false, features = ["std", "clock"] }
+tempfile = "3"
+
+[profile.release]
+lto = "thin"
+codegen-units = 1

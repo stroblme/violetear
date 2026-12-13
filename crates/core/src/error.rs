@@ -1,0 +1,50 @@
+//! The core's one error type.
+//!
+//! Callers match the kind, and each message completes "Cannot <what>: <why>", its context
+//! formatted where the error is made.
+
+use std::fmt::Display;
+
+use crate::fs::Etag;
+
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+pub enum Error {
+    /// The requested file or folder does not exist.
+    #[error("{0} does not exist")]
+    NotFound(String),
+    /// A save refused because the file changed since it was read; `current` is what is there now.
+    #[error("the file changed on disk since it was read")]
+    ChangedOnDisk { current: Etag },
+    #[error("{0}")]
+    Io(String),
+    /// A sidecar that does not read as XMP.
+    #[error("{0}")]
+    Sidecar(String),
+    /// A photo's embedded metadata that does not read.
+    #[error("{0}")]
+    Exif(String),
+    /// Pixels that do not decode.
+    #[error("{0}")]
+    Decode(String),
+    /// A thumbnail that cannot be made or cached.
+    #[error("{0}")]
+    Thumb(String),
+    /// The index or its worker.
+    #[error("{0}")]
+    Library(String),
+    /// A `config.toml` that does not read.
+    #[error("{0}")]
+    Config(String),
+}
+
+pub type Result<T, E = Error> = std::result::Result<T, E>;
+
+impl Error {
+    /// Convert an I/O error for `what`, keeping a missing file as [`Error::NotFound`].
+    pub fn io(what: impl Display, e: std::io::Error) -> Error {
+        match e.kind() {
+            std::io::ErrorKind::NotFound => Error::NotFound(what.to_string()),
+            _ => Error::Io(format!("{what}: {e}")),
+        }
+    }
+}

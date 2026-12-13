@@ -1,0 +1,18 @@
+//! colibri's core: the library, its photos and their metadata, with no UI types.
+
+pub mod config;
+pub mod decode;
+pub mod error;
+pub mod exif;
+pub mod fs;
+pub mod library;
+pub mod paths;
+pub mod photo;
+pub mod query;
+pub mod sidecar;
+pub mod thumb;
+
+pub use error::{Error, Result};
+pub use library::{Event, Library};
+pub use photo::{Exif, Flag, Kind, Label, Meta, Photo};
+pub use query::Query;
