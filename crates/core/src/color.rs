@@ -3,6 +3,7 @@
 
 use std::sync::Arc;
 
+use image::DynamicImage;
 use moxcms::{
     CicpColorPrimaries, CicpProfile, CmsError, ColorProfile, DataColorSpace, Layout,
     MatrixCoefficients, TransferCharacteristics, TransformOptions,
@@ -52,18 +53,44 @@ fn options(precise: bool) -> TransformOptions {
     }
 }
 
-/// Convert straight RGBA `data` in 0–1 from `icc`'s profile to linear Rec.2020, exactly, a band of
-/// pixels per rayon task.
-pub(crate) fn to_linear(data: &mut [f32], icc: Option<&[u8]>) {
+/// `image` converted from `icc`'s profile into straight linear Rec.2020 RGBA, exactly.
+pub(crate) fn to_linear(image: &DynamicImage, icc: Option<&[u8]>) -> Vec<f32> {
+    let unit8 = |v: u8| f32::from(v) / 255.0;
+    let unit16 = |v: u16| f32::from(v) / 65535.0;
+    match image {
+        DynamicImage::ImageRgb8(i) => linear(i, Layout::Rgb, icc, unit8),
+        DynamicImage::ImageRgba8(i) => linear(i, Layout::Rgba, icc, unit8),
+        DynamicImage::ImageRgb16(i) => linear(i, Layout::Rgb, icc, unit16),
+        DynamicImage::ImageRgba16(i) => linear(i, Layout::Rgba, icc, unit16),
+        DynamicImage::ImageRgb32F(i) => linear(i, Layout::Rgb, icc, |v| v),
+        DynamicImage::ImageRgba32F(i) => linear(i, Layout::Rgba, icc, |v| v),
+        // Grey, which photos rarely are, as RGBA first.
+        grey => to_linear(&DynamicImage::ImageRgba32F(grey.to_rgba32f()), icc),
+    }
+}
+
+/// `samples`, RGB or RGBA as `layout` says, converted a band of pixels per rayon task, each
+/// band's samples brought to 0–1 by `unit` on the way.
+fn linear<T: Copy + Sync>(
+    samples: &[T],
+    layout: Layout,
+    icc: Option<&[u8]>,
+    unit: impl Fn(T) -> f32 + Sync,
+) -> Vec<f32> {
     let rec2020 = linear_rec2020();
     let transform = from_file(icc, |p| {
-        p.create_transform_f32(Layout::Rgba, &rec2020, Layout::Rgba, options(true))
+        p.create_transform_f32(layout, &rec2020, Layout::Rgba, options(true))
     });
-    data.par_chunks_mut(BAND).for_each(|band| {
-        let src = band.to_vec();
-        // Bands are whole pixels, the only thing a transform checks.
-        transform.transform(&src, band).expect("whole pixels");
-    });
+    let channels = layout.channels();
+    let mut out = vec![0.0; samples.len() / channels * 4];
+    out.par_chunks_mut(BAND)
+        .zip(samples.par_chunks(BAND / 4 * channels))
+        .for_each(|(out, samples)| {
+            let src: Vec<f32> = samples.iter().map(|&v| unit(v)).collect();
+            // Bands are whole pixels, the only thing a transform checks.
+            transform.transform(&src, out).expect("whole pixels");
+        });
+    out
 }
 
 /// Convert straight RGBA8 `data` from `icc`'s profile to sRGB through moxcms's 8-bit tables, which

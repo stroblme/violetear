@@ -8,7 +8,7 @@ use std::path::Path;
 
 use fast_image_resize::{ResizeOptions, Resizer};
 use image::metadata::Orientation;
-use image::{DynamicImage, ImageDecoder, ImageFormat, ImageReader};
+use image::{DynamicImage, ImageDecoder, ImageFormat, ImageReader, Rgba32FImage};
 
 use crate::photo::Kind;
 use crate::{Error, Result, color};
@@ -61,8 +61,10 @@ pub fn decode_scaled(path: &Path, max_edge: u32) -> Result<Decoded> {
         // A save carries this along, and the pixels must not be turned twice.
         let _ = Orientation::remove_from_exif_chunk(exif);
     }
-    let mut linear = image.into_rgba32f();
-    color::to_linear(&mut linear, icc.as_deref());
+    let (width, height) = (image.width(), image.height());
+    let linear = color::to_linear(&image, icc.as_deref());
+    drop(image);
+    let linear = Rgba32FImage::from_raw(width, height, linear).expect("four values a pixel");
     let linear = shrink(DynamicImage::ImageRgba32F(linear), max_edge, alpha)?.into_rgba32f();
     let pixels = Rgba32F {
         width: linear.width(),
