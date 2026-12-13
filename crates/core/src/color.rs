@@ -26,19 +26,21 @@ fn linear_rec2020() -> ColorProfile {
     })
 }
 
-/// What `create` makes from `icc`'s profile, or from sRGB for a file without one. A profile that
-/// does not parse or convert, or is grey or CMYK while `image` hands out RGB, is read as sRGB too.
+/// What `create` makes from the profile in `icc`, or from sRGB for a file without one. A profile
+/// that does not parse or convert, or is grey or CMYK while `image` hands out RGB, is read as sRGB
+/// too and taken out of `icc`, so that a save does not tag the pixels with it.
 fn from_file<T: ?Sized>(
-    icc: Option<&[u8]>,
+    icc: &mut Option<Vec<u8>>,
     create: impl Fn(&ColorProfile) -> Result<Arc<T>, CmsError>,
 ) -> Arc<T> {
     let parsed = icc
+        .as_deref()
         .and_then(|icc| ColorProfile::new_from_slice(icc).ok())
         .filter(|p| p.color_space == DataColorSpace::Rgb);
     if let Some(transform) = parsed.and_then(|p| create(&p).ok()) {
         return transform;
     }
-    if icc.is_some() {
+    if icc.take().is_some() {
         tracing::debug!("reading a colour profile moxcms cannot convert from as sRGB");
     }
     create(&ColorProfile::new_srgb()).expect("a transform between moxcms's own profiles")
@@ -53,8 +55,12 @@ fn options(precise: bool) -> TransformOptions {
     }
 }
 
-/// `image` converted from `icc`'s profile into straight linear Rec.2020 RGBA, exactly.
-pub(crate) fn to_linear(image: &DynamicImage, icc: Option<&[u8]>) -> Vec<f32> {
+/// `image` converted from `icc`'s profile into straight linear Rec.2020 RGBA.
+///
+/// The conversion is exact wherever moxcms recognises a profile's curve as a formula. A curve
+/// stored as samples, as older embedded sRGB profiles do, goes through tables instead, about
+/// 1.5 % off in deep shadows.
+pub(crate) fn to_linear(image: &DynamicImage, icc: &mut Option<Vec<u8>>) -> Vec<f32> {
     let unit8 = |v: u8| f32::from(v) / 255.0;
     let unit16 = |v: u16| f32::from(v) / 65535.0;
     match image {
@@ -74,7 +80,7 @@ pub(crate) fn to_linear(image: &DynamicImage, icc: Option<&[u8]>) -> Vec<f32> {
 fn linear<T: Copy + Sync>(
     samples: &[T],
     layout: Layout,
-    icc: Option<&[u8]>,
+    icc: &mut Option<Vec<u8>>,
     unit: impl Fn(T) -> f32 + Sync,
 ) -> Vec<f32> {
     let rec2020 = linear_rec2020();
@@ -95,7 +101,7 @@ fn linear<T: Copy + Sync>(
 
 /// Convert straight RGBA8 `data` from `icc`'s profile to sRGB through moxcms's 8-bit tables, which
 /// suit a thumbnail. A file without a profile is sRGB already.
-pub(crate) fn to_srgb8_fast(data: &mut [u8], icc: Option<&[u8]>) {
+pub(crate) fn to_srgb8_fast(data: &mut [u8], icc: &mut Option<Vec<u8>>) {
     if icc.is_none() {
         return;
     }

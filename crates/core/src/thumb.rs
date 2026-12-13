@@ -108,14 +108,14 @@ fn render(path: &Path, edge: u32, keys: &[(&str, String)]) -> Result<Vec<u8>> {
     }
     let Source {
         image,
-        icc,
+        mut icc,
         orientation,
         ..
     } = decode::read(path)?;
     let mut image = decode::shrink(image, edge, true)?;
     image.apply_orientation(orientation);
     let mut rgba = image.into_rgba8();
-    color::to_srgb8_fast(&mut rgba, icc.as_deref());
+    color::to_srgb8_fast(&mut rgba, &mut icc);
 
     let failed = |e: png::EncodingError| Error::Thumb(format!("{}: {e}", path.display()));
     let mut png = Vec::new();

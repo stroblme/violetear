@@ -51,7 +51,7 @@ pub fn decode(path: &Path) -> Result<Decoded> {
 pub fn decode_scaled(path: &Path, max_edge: u32) -> Result<Decoded> {
     let Source {
         mut image,
-        icc,
+        mut icc,
         mut exif,
         orientation,
     } = read(path)?;
@@ -62,7 +62,10 @@ pub fn decode_scaled(path: &Path, max_edge: u32) -> Result<Decoded> {
         let _ = Orientation::remove_from_exif_chunk(exif);
     }
     let (width, height) = (image.width(), image.height());
-    let linear = color::to_linear(&image, icc.as_deref());
+    // ponytail: the whole photo is converted before it is shrunk, in linear light, which costs a
+    // 24 MP JPEG about 100 ms and 100 MB more than the full decode. Shrinking first in the file's
+    // own space, as darktable's mipmaps do, would make a preview far cheaper.
+    let linear = color::to_linear(&image, &mut icc);
     drop(image);
     let linear = Rgba32FImage::from_raw(width, height, linear).expect("four values a pixel");
     let linear = shrink(DynamicImage::ImageRgba32F(linear), max_edge, alpha)?.into_rgba32f();
