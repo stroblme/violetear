@@ -12,6 +12,9 @@ tracing.workspace = true
 chrono.workspace = true
 # The temp file a safe save writes before its rename (`fs`).
 tempfile.workspace = true
+# A sidecar's XML as a namespace-resolved tree with the byte range of every element and attribute,
+# which edits are spliced into (`sidecar`).
+roxmltree = "0.21"
 # A photo's embedded EXIF (`exif`).
 kamadak-exif = "0.6.2"
 

@@ -65,6 +65,7 @@ pub struct Meta {
     /// Hierarchical with `/`, as `places/beach`.
     pub tags: Vec<String>,
     pub caption: String,
+    pub title: String,
 }
 
 /// What the file says about itself, read from its embedded EXIF.

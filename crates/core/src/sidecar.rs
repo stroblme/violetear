@@ -1,12 +1,73 @@
 //! A photo's XMP sidecar, `<name>.<ext>.xmp`, as digiKam and darktable name it.
 //!
-//! Reading takes colibri's fields out of it, and writing rewrites only those, keeping whatever
-//! else another tool put there, through [`crate::fs::write`].
+//! Each field reads from the first property that holds it, in the order digiKam, darktable and
+//! Lightroom write them (`docs/DESIGN.md`, Sidecars). A write changes only the fields that differ
+//! from what the file reads as, updates every alias of them another tool would read first, and
+//! keeps every other byte, through [`crate::fs::write`].
 
+mod xmp;
+
+use std::fmt::Display;
 use std::path::{Path, PathBuf};
 
-use crate::Result;
-use crate::photo::Meta;
+use roxmltree::Document;
+
+use crate::photo::{Flag, Label, Meta};
+use crate::{Error, Result};
+use xmp::{Found, Item, Prop, Value, Xmp};
+
+const XMP: &str = "http://ns.adobe.com/xap/1.0/";
+const XMP_DM: &str = "http://ns.adobe.com/xmp/1.0/DynamicMedia/";
+const DC: &str = "http://purl.org/dc/elements/1.1/";
+const DIGIKAM: &str = "http://www.digikam.org/ns/1.0/";
+const MICROSOFT: &str = "http://ns.microsoft.com/photo/1.0/";
+
+const RATING: Prop = Prop(XMP, "xmp", "Rating");
+const MICROSOFT_RATING: Prop = Prop(MICROSOFT, "MicrosoftPhoto", "Rating");
+const ACDSEE_RATING: Prop = Prop("http://ns.acdsee.com/iptc/1.0/", "acdsee", "rating");
+const PICK: Prop = Prop(XMP_DM, "xmpDM", "pick");
+const GOOD: Prop = Prop(XMP_DM, "xmpDM", "good");
+const PICK_LABEL: Prop = Prop(DIGIKAM, "digiKam", "PickLabel");
+const LABEL: Prop = Prop(XMP, "xmp", "Label");
+const COLOR_LABEL: Prop = Prop(DIGIKAM, "digiKam", "ColorLabel");
+const COLORLABELS: Prop = Prop("http://darktable.sf.net/", "darktable", "colorlabels");
+const HIERARCHICAL: Prop = Prop(
+    "http://ns.adobe.com/lightroom/1.0/",
+    "lr",
+    "hierarchicalSubject",
+);
+const TAGS_LIST: Prop = Prop(DIGIKAM, "digiKam", "TagsList");
+const LAST_KEYWORD: Prop = Prop(MICROSOFT, "MicrosoftPhoto", "LastKeywordXMP");
+const CATALOG_SETS: Prop = Prop(
+    "http://ns.iview-multimedia.com/mediapro/1.0/",
+    "mediapro",
+    "CatalogSets",
+);
+const SUBJECT: Prop = Prop(DC, "dc", "subject");
+const TITLE: Prop = Prop(DC, "dc", "title");
+const DESCRIPTION: Prop = Prop(DC, "dc", "description");
+
+/// Each label with its `xmp:Label` name, digiKam's `ColorLabel` and darktable's `colorlabels`.
+const LABELS: [(Label, &str, i64, i64); 5] = [
+    (Label::Red, "Red", 1, 0),
+    (Label::Yellow, "Yellow", 3, 1),
+    (Label::Green, "Green", 4, 2),
+    (Label::Blue, "Blue", 5, 3),
+    (Label::Purple, "Purple", 6, 4),
+];
+/// `MicrosoftPhoto:Rating` for 0 to 5 stars, as digiKam writes it.
+const MICROSOFT_STARS: [&str; 6] = ["0", "1", "25", "50", "75", "99"];
+/// darktable's internal tags, which `lr:hierarchicalSubject` holds beside the user's.
+const DARKTABLE_TAG: &str = "darktable|";
+
+/// What a new sidecar starts from.
+const TEMPLATE: &str = r#"<?xml version="1.0" encoding="UTF-8"?>
+<x:xmpmeta xmlns:x="adobe:ns:meta/">
+ <rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#">
+  <rdf:Description rdf:about=""/>
+ </rdf:RDF>
+</x:xmpmeta>
+"#;
 
 /// The sidecar beside `photo`: `IMG_1.CR3` has `IMG_1.CR3.xmp`.
 pub fn path_for(photo: &Path) -> PathBuf {
@@ -16,25 +77,513 @@ pub fn path_for(photo: &Path) -> PathBuf {
 }
 
 /// The metadata `photo`'s sidecar holds, the default where it has none.
-pub fn read(_photo: &Path) -> Result<Meta> {
-    Ok(Meta::default())
+pub fn read(photo: &Path) -> Result<Meta> {
+    let path = path_for(photo);
+    let bytes = match crate::fs::read(&path) {
+        Ok((bytes, _)) => bytes,
+        Err(Error::NotFound(_)) => return Ok(Meta::default()),
+        Err(e) => return Err(e),
+    };
+    let doc = parse(&path, &bytes)?;
+    let xmp = Xmp::new(&doc).ok_or_else(|| damaged(&path, "it holds no rdf:RDF"))?;
+    Ok(fields(&xmp))
 }
 
-/// Write `meta` into `photo`'s sidecar, making one where there is none.
-pub fn write(_photo: &Path, _meta: &Meta) -> Result<()> {
+/// Write `meta` into `photo`'s sidecar, making one where there is none and `meta` says anything.
+///
+/// The file is left alone where it already reads as `meta`, and refused as
+/// [`Error::ChangedOnDisk`] where another tool wrote it since it was read here.
+pub fn write(photo: &Path, meta: &Meta) -> Result<()> {
+    let path = path_for(photo);
+    let (bytes, etag) = match crate::fs::read(&path) {
+        Ok((bytes, etag)) => (bytes, Some(etag)),
+        Err(Error::NotFound(_)) => (TEMPLATE.as_bytes().to_vec(), None),
+        Err(e) => return Err(e),
+    };
+    if let Some(text) = edit(&path, &bytes, meta)? {
+        crate::fs::write(&path, text.as_bytes(), etag)?;
+    }
     Ok(())
+}
+
+/// The sidecar `bytes` at `path` with `meta` written into it, or `None` where they already read
+/// as `meta`.
+fn edit(path: &Path, bytes: &[u8], meta: &Meta) -> Result<Option<String>> {
+    let doc = parse(path, bytes)?;
+    let mut xmp = Xmp::new(&doc).ok_or_else(|| damaged(path, "it holds no rdf:RDF"))?;
+    let (old, new) = (normalized(&fields(&xmp)), normalized(meta));
+    if old == new {
+        return Ok(None);
+    }
+    if !xmp.has_description() {
+        return Err(damaged(path, "it holds no rdf:Description to write into"));
+    }
+    let text = |s: &str| Some(Value::Text(s.to_string()));
+    let stars = usize::from(new.rating.unwrap_or(0));
+    let reject = new.flag == Flag::Reject;
+    if old.rating != new.rating || old.flag != new.flag {
+        let rating = if reject { "-1" } else { &stars.to_string() };
+        xmp.set(RATING, text(rating), true);
+    }
+    if old.rating != new.rating && !reject {
+        xmp.set(MICROSOFT_RATING, text(MICROSOFT_STARS[stars]), false);
+        xmp.set(ACDSEE_RATING, text(&stars.to_string()), false);
+    }
+    if old.flag != new.flag {
+        let [pick, label, good] = match new.flag {
+            Flag::Pick => [Some("1"), Some("3"), Some("True")],
+            Flag::Reject => [Some("-1"), Some("1"), Some("False")],
+            Flag::None => [None; 3],
+        };
+        xmp.set(PICK, pick.and_then(text), true);
+        xmp.set(PICK_LABEL, label.and_then(text), false);
+        xmp.set(GOOD, good.and_then(text), false);
+    }
+    if old.label != new.label {
+        let named = new
+            .label
+            .and_then(|l| LABELS.iter().find(|(label, ..)| *label == l));
+        // A name colibri does not know, digiKam's `Orange` or a localised Lightroom one, is not
+        // colibri's to clear.
+        let known = xmp
+            .find(LABEL)
+            .is_some_and(|f| label_named(&first(f)).is_some());
+        if named.is_some() || known {
+            xmp.set(LABEL, named.and_then(|l| text(l.1)), true);
+        }
+        let digikam = named.map(|l| Value::Text(l.2.to_string()));
+        xmp.set(COLOR_LABEL, digikam, false);
+        let darktable = named.map(|l| Value::Array("Seq", vec![(None, l.3.to_string())]));
+        xmp.set(COLORLABELS, darktable, false);
+    }
+    if old.tags != new.tags {
+        let tags = unique(meta.tags.iter().map(String::as_str));
+        let bars: Vec<String> = tags.iter().map(|t| t.replace('/', "|")).collect();
+        let leaves = unique(tags.iter().filter_map(|t| t.rsplit('/').next()));
+        let darktables = values(xmp.find(HIERARCHICAL)).filter(|t| t.starts_with(DARKTABLE_TAG));
+        xmp.set(
+            HIERARCHICAL,
+            array("Bag", bars.clone().into_iter().chain(darktables)),
+            true,
+        );
+        xmp.set(SUBJECT, array("Bag", leaves), true);
+        xmp.set(TAGS_LIST, array("Seq", tags.clone()), false);
+        xmp.set(LAST_KEYWORD, array("Bag", tags), false);
+        xmp.set(CATALOG_SETS, array("Bag", bars), false);
+    }
+    if old.title != new.title {
+        xmp.set(TITLE, alt(xmp.find(TITLE), &new.title), true);
+    }
+    if old.caption != new.caption {
+        xmp.set(DESCRIPTION, alt(xmp.find(DESCRIPTION), &new.caption), true);
+    }
+    let Some(out) = xmp.finish() else {
+        return Ok(None);
+    };
+    let doc = parse(path, out.as_bytes())?;
+    if Xmp::new(&doc).map(|x| normalized(&fields(&x))) != Some(new) {
+        return Err(damaged(path, "the edit does not read back as written"));
+    }
+    Ok(Some(out))
+}
+
+/// colibri's fields as `xmp` holds them, each from the first property that sets it.
+fn fields(xmp: &Xmp) -> Meta {
+    let text = |p| xmp.find(p).map(first);
+    let int = |p| -> Option<i64> {
+        let n = text(p)?.trim().parse::<f64>().ok()?;
+        n.is_finite().then(|| n.round() as i64)
+    };
+    let rating = int(RATING);
+    let flag = if rating.is_some_and(|r| r < 0) {
+        Flag::Reject
+    } else if let Some(pick) = int(PICK) {
+        match pick {
+            1 => Flag::Pick,
+            -1 => Flag::Reject,
+            _ => Flag::None,
+        }
+    } else if let Some(label) = int(PICK_LABEL) {
+        match label {
+            1 => Flag::Reject,
+            3 => Flag::Pick,
+            _ => Flag::None,
+        }
+    } else {
+        match text(GOOD).map(|g| g.trim().to_ascii_lowercase()).as_deref() {
+            Some("true") => Flag::Pick,
+            Some("false") => Flag::Reject,
+            _ => Flag::None,
+        }
+    };
+    let label = text(LABEL)
+        .and_then(|name| label_named(&name))
+        .or_else(|| int(COLOR_LABEL).and_then(|n| LABELS.iter().find(|l| l.2 == n)))
+        .or_else(|| int(COLORLABELS).and_then(|n| LABELS.iter().find(|l| l.3 == n)))
+        .map(|l| l.0);
+    let tags = if let Some(found) = xmp.find(HIERARCHICAL) {
+        values(Some(found))
+            .filter(|t| !t.starts_with(DARKTABLE_TAG))
+            .map(|t| t.replace('|', "/"))
+            .collect()
+    } else {
+        values(xmp.find(TAGS_LIST).or_else(|| xmp.find(SUBJECT))).collect()
+    };
+    let alt_text = |p| xmp.find(p).map(alt_default).unwrap_or_default();
+    Meta {
+        rating: rating.filter(|r| *r > 0).map(|r| r.min(5) as u8),
+        flag,
+        label,
+        tags,
+        title: alt_text(TITLE),
+        caption: alt_text(DESCRIPTION),
+    }
+}
+
+/// `meta` as a sidecar can hold it: stars past 5 clamped, stars hidden under a reject, since
+/// `xmp:Rating="-1"` replaces them, and the tags as a sorted set.
+fn normalized(meta: &Meta) -> Meta {
+    let rejected = meta.flag == Flag::Reject;
+    let mut tags = unique(meta.tags.iter().map(String::as_str));
+    tags.sort();
+    Meta {
+        rating: meta
+            .rating
+            .filter(|r| *r > 0 && !rejected)
+            .map(|r| r.min(5)),
+        tags,
+        ..meta.clone()
+    }
+}
+
+/// The label `name` stands for, any case.
+fn label_named(name: &str) -> Option<&'static (Label, &'static str, i64, i64)> {
+    LABELS
+        .iter()
+        .find(|l| l.1.eq_ignore_ascii_case(name.trim()))
+}
+
+/// The first value `found` holds.
+fn first(found: Found) -> String {
+    xmp::items(found).into_iter().next().unwrap_or_default().1
+}
+
+/// The `x-default` item of a language alternative, else its first.
+fn alt_default(found: Found) -> String {
+    let items = xmp::items(found);
+    let default = items
+        .iter()
+        .position(|(lang, _)| lang.as_deref() == Some("x-default"));
+    items
+        .into_iter()
+        .nth(default.unwrap_or(0))
+        .unwrap_or_default()
+        .1
+}
+
+/// The non-empty values `found` holds, if anything.
+fn values(found: Option<Found>) -> impl Iterator<Item = String> {
+    found
+        .map(xmp::items)
+        .unwrap_or_default()
+        .into_iter()
+        .map(|(_, text)| text)
+        .filter(|text| !text.is_empty())
+}
+
+/// An array of `kind` holding `texts`, or `None` to remove it when there are none.
+fn array(kind: &'static str, texts: impl IntoIterator<Item = String>) -> Option<Value> {
+    let items: Vec<Item> = texts.into_iter().map(|t| (None, t)).collect();
+    (!items.is_empty()).then_some(Value::Array(kind, items))
+}
+
+/// The language alternative with `text` as its `x-default` item before the other languages
+/// `found` holds, or `None` for an empty `text`, which clears every language.
+fn alt(found: Option<Found>, text: &str) -> Option<Value> {
+    if text.is_empty() {
+        return None;
+    }
+    let others = found.map(xmp::items).unwrap_or_default().into_iter();
+    let others = others.filter(|(lang, _)| lang.as_deref().is_some_and(|l| l != "x-default"));
+    let default = (Some("x-default".to_string()), text.to_string());
+    Some(Value::Array(
+        "Alt",
+        std::iter::once(default).chain(others).collect(),
+    ))
+}
+
+/// The non-empty `texts` in order, each once.
+fn unique<'s>(texts: impl IntoIterator<Item = &'s str>) -> Vec<String> {
+    let mut out: Vec<String> = Vec::new();
+    for text in texts {
+        if !text.is_empty() && !out.iter().any(|o| o == text) {
+            out.push(text.to_string());
+        }
+    }
+    out
+}
+
+/// The sidecar `bytes` at `path` as an XML tree.
+fn parse<'b>(path: &Path, bytes: &'b [u8]) -> Result<Document<'b>> {
+    let text = std::str::from_utf8(bytes).map_err(|e| damaged(path, e))?;
+    Document::parse(text).map_err(|e| damaged(path, e))
+}
+
+fn damaged(path: &Path, why: impl Display) -> Error {
+    Error::Sidecar(format!("{}: {why}", path.display()))
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::fs::Etag;
+
+    /// A photo whose sidecar is a copy of the fixture `name`, in a folder of its own.
+    fn photo_with(name: &str) -> (tempfile::TempDir, PathBuf) {
+        let dir = tempfile::tempdir().unwrap();
+        let photo = dir.path().join("photo.jpg");
+        let fixtures = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures");
+        std::fs::copy(fixtures.join(name), path_for(&photo)).unwrap();
+        (dir, photo)
+    }
+
+    fn sidecar_text(photo: &Path) -> String {
+        std::fs::read_to_string(path_for(photo)).unwrap()
+    }
+
+    fn tags(tags: &[&str]) -> Vec<String> {
+        tags.iter().map(|t| t.to_string()).collect()
+    }
+
+    /// The fixtures, written by each tool or after its code: darktable's from its test repo,
+    /// digiKam's and Lightroom's from the metadata-extractor and imagemeta test images, Photoshop
+    /// CS2's from ExifTool's tests, ExifTool's element form and digiKam's labels after their code.
+    #[test]
+    fn each_tools_sidecar_reads_as_it_was_written() {
+        for (name, expected) in [
+            (
+                "darktable.xmp",
+                Meta {
+                    rating: Some(1),
+                    tags: tags(&["Folk", "toto"]),
+                    title: "t".into(),
+                    caption: "binary comment".into(),
+                    ..Meta::default()
+                },
+            ),
+            (
+                "digikam.xmp",
+                Meta {
+                    tags: tags(&["test3", "test", "test2"]),
+                    caption: "2014-Drachenfest-Waterfront-Bremen".into(),
+                    ..Meta::default()
+                },
+            ),
+            (
+                "lightroom.xmp",
+                Meta {
+                    tags: tags(&["Label A", "Label B", "Label C"]),
+                    ..Meta::default()
+                },
+            ),
+            (
+                "photoshop.xmp",
+                Meta {
+                    rating: Some(1),
+                    tags: tags(&["test1", "&-&amp;-&"]),
+                    ..Meta::default()
+                },
+            ),
+            (
+                "exiftool.xmp",
+                Meta {
+                    rating: Some(4),
+                    label: Some(Label::Blue),
+                    tags: tags(&["beach", "sea"]),
+                    title: "Beach".into(),
+                    ..Meta::default()
+                },
+            ),
+            (
+                "digikam-labels.xmp",
+                Meta {
+                    rating: Some(3),
+                    flag: Flag::Pick,
+                    label: Some(Label::Red),
+                    tags: tags(&["places/portugal/lisbon"]),
+                    ..Meta::default()
+                },
+            ),
+        ] {
+            let (_dir, photo) = photo_with(name);
+            assert_eq!(read(&photo).unwrap(), expected, "{name}");
+        }
+    }
+
+    /// `text` without each attribute or element named in `qnames`, and the whitespace before it.
+    fn strip(text: &str, qnames: &[&str]) -> String {
+        let mut text = text.to_string();
+        for q in qnames {
+            let (open, close, attr) = (format!("<{q}>"), format!("</{q}>"), format!("{q}=\""));
+            loop {
+                let span = match text.find(&open) {
+                    Some(s) => (s, s + text[s..].find(&close).unwrap() + close.len()),
+                    None => match text
+                        .match_indices(&attr)
+                        .find(|(s, _)| text[..*s].ends_with(char::is_whitespace))
+                    {
+                        Some((s, _)) => {
+                            let value = s + attr.len();
+                            (s, value + text[value..].find('"').unwrap() + 1)
+                        }
+                        None => break,
+                    },
+                };
+                let start = text[..span.0].trim_end().len();
+                text.replace_range(start..span.1, "");
+            }
+        }
+        text
+    }
 
     #[test]
-    fn the_sidecar_keeps_the_photos_extension() {
-        assert_eq!(
-            path_for(Path::new("a/IMG_1.CR3")),
-            Path::new("a/IMG_1.CR3.xmp")
+    fn a_rewrite_keeps_every_byte_outside_the_fields_it_changed() {
+        let new = Meta {
+            rating: Some(2),
+            flag: Flag::Pick,
+            label: Some(Label::Green),
+            tags: tags(&["places/beach", "trips"]),
+            title: "Dune".into(),
+            caption: "At low tide".into(),
+        };
+        let owned = [
+            "xmp:Rating",
+            "xap:Rating",
+            "xmlns:xmpDM",
+            "xmpDM:pick",
+            "xmp:Label",
+            "xap:Label",
+            "xmlns:lr",
+            "lr:hierarchicalSubject",
+            "digiKam:TagsList",
+            "MicrosoftPhoto:LastKeywordXMP",
+            "mediapro:CatalogSets",
+            "dc:subject",
+            "dc:title",
+            "dc:description",
+        ];
+        for name in [
+            "darktable.xmp",
+            "digikam.xmp",
+            "lightroom.xmp",
+            "photoshop.xmp",
+            "exiftool.xmp",
+        ] {
+            let (_dir, photo) = photo_with(name);
+            let before = sidecar_text(&photo);
+            write(&photo, &new).unwrap();
+            let after = sidecar_text(&photo);
+            assert_eq!(read(&photo).unwrap(), new, "{name}");
+            assert_eq!(strip(&after, &owned), strip(&before, &owned), "{name}");
+            assert_eq!(after.contains("\r\n"), before.contains("\r\n"), "{name}");
+        }
+    }
+
+    #[test]
+    fn a_write_of_what_the_file_says_leaves_it_alone() {
+        let (_dir, photo) = photo_with("darktable.xmp");
+        let before = Etag::of(&path_for(&photo)).unwrap();
+        write(&photo, &read(&photo).unwrap()).unwrap();
+        assert_eq!(Etag::of(&path_for(&photo)).unwrap(), before);
+
+        let bare = photo.with_file_name("bare.jpg");
+        write(&bare, &Meta::default()).unwrap();
+        assert!(!path_for(&bare).exists());
+    }
+
+    #[test]
+    fn a_label_change_updates_digikams_alias_and_keeps_a_name_colibri_does_not_know() {
+        let (_dir, photo) = photo_with("digikam-labels.xmp");
+        let mut meta = read(&photo).unwrap();
+        meta.label = Some(Label::Blue);
+        write(&photo, &meta).unwrap();
+        let text = sidecar_text(&photo);
+        assert!(text.contains(r#"xmp:Label="Blue""#), "{text}");
+        assert!(text.contains(r#"digiKam:ColorLabel="5""#), "{text}");
+        assert!(text.contains(r#"photoshop:Urgency="1""#), "{text}");
+
+        // digiKam's orange reads as no label, and clearing that keeps it.
+        let orange = text
+            .replace(r#"xmp:Label="Blue""#, r#"xmp:Label="Orange""#)
+            .replace(r#"digiKam:ColorLabel="5""#, r#"digiKam:ColorLabel="2""#);
+        std::fs::write(path_for(&photo), &orange).unwrap();
+        meta = read(&photo).unwrap();
+        assert_eq!(meta.label, None);
+        meta.rating = Some(4);
+        write(&photo, &meta).unwrap();
+        let text = sidecar_text(&photo);
+        assert!(text.contains(r#"xmp:Label="Orange""#) && text.contains(r#"ColorLabel="2""#));
+
+        meta.label = Some(Label::Red);
+        write(&photo, &meta).unwrap();
+        meta.label = None;
+        write(&photo, &meta).unwrap();
+        let text = sidecar_text(&photo);
+        assert!(
+            !text.contains("xmp:Label") && !text.contains("ColorLabel"),
+            "{text}"
         );
-        assert_eq!(path_for(Path::new("b.jpg")), Path::new("b.jpg.xmp"));
+    }
+
+    #[test]
+    fn a_reject_writes_minus_one_and_lifting_it_restores_the_stars() {
+        let (_dir, photo) = photo_with("digikam-labels.xmp");
+        let mut meta = read(&photo).unwrap();
+        meta.flag = Flag::Reject;
+        write(&photo, &meta).unwrap();
+        let text = sidecar_text(&photo);
+        for written in [
+            r#"xmp:Rating="-1""#,
+            r#"xmpDM:pick="-1""#,
+            r#"digiKam:PickLabel="1""#,
+            r#"xmpDM:good="False""#,
+            r#"MicrosoftPhoto:Rating="50""#,
+        ] {
+            assert!(text.contains(written), "{written} in {text}");
+        }
+        let rejected = Meta {
+            rating: None,
+            ..meta.clone()
+        };
+        assert_eq!(read(&photo).unwrap(), rejected);
+
+        meta.flag = Flag::None;
+        write(&photo, &meta).unwrap();
+        let text = sidecar_text(&photo);
+        assert!(text.contains(r#"xmp:Rating="3""#), "{text}");
+        assert!(!text.contains("pick") && !text.contains("PickLabel") && !text.contains("good"));
+        assert_eq!(read(&photo).unwrap(), meta);
+    }
+
+    #[test]
+    fn a_new_sidecar_starts_from_the_template_and_a_damaged_one_is_refused() {
+        let dir = tempfile::tempdir().unwrap();
+        let photo = dir.path().join("IMG_1.CR3");
+        assert_eq!(read(&photo).unwrap(), Meta::default());
+        let meta = Meta {
+            rating: Some(5),
+            label: Some(Label::Purple),
+            tags: tags(&["nature/sea"]),
+            title: "Swell".into(),
+            ..Meta::default()
+        };
+        write(&photo, &meta).unwrap();
+        assert!(sidecar_text(&photo).starts_with("<?xml"));
+        assert_eq!(read(&photo).unwrap(), meta);
+
+        std::fs::write(path_for(&photo), "<x:xmpmeta").unwrap();
+        assert!(matches!(read(&photo), Err(Error::Sidecar(m)) if m.contains("IMG_1.CR3.xmp")));
+        assert!(matches!(write(&photo, &meta), Err(Error::Sidecar(_))));
+        assert_eq!(sidecar_text(&photo), "<x:xmpmeta");
     }
 }
