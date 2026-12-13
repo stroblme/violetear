@@ -1,0 +1,106 @@
+# colibri: convenience wrapper around cargo and the headless checks.
+#
+# Cargo is the build system; this file exists for what cargo does not do, mostly driving the
+# headless checks. `make help` lists everything.
+#
+# The GTK app is not in the workspace's default-members (it needs gtk4/libadwaita dev headers),
+# so every target that touches it names `-p colibri` explicitly.
+
+CARGO     ?= cargo
+PROFILE   ?= release
+# Honours CARGO_TARGET_DIR, which parallel worktrees must each set to a directory of their own:
+# without this the drills look for a binary cargo never wrote there.
+TARGET_ROOT := $(or $(CARGO_TARGET_DIR),target)
+# `cargo build` puts a release build under target/release and a dev build under target/debug.
+CARGO_PROFILE_FLAG := $(if $(filter release,$(PROFILE)),--release,)
+TARGET_DIR := $(TARGET_ROOT)/$(PROFILE)
+
+# The library every test and drill uses. Never point it at real photos.
+LIBRARY   ?= testlibrary
+# Where `make shot` writes the window's picture.
+SHOT      ?= /tmp/colibri-shot.png
+
+# Headless runs need an X server; :99 is what CI uses. build-aux/headless.sh launches on it.
+export DISPLAY_NUM ?= 99
+
+.DEFAULT_GOAL := all
+.PHONY: all core gtk gtk-bench run test fmt fmt-check clippy check xvfb smoke drills shot library help
+
+## all: build everything, core plus the desktop app
+all: core gtk
+
+## core: build colibri-core
+core:
+	$(CARGO) build $(CARGO_PROFILE_FLAG)
+
+## gtk: build the desktop app (needs the gtk4 and libadwaita dev packages)
+gtk:
+	$(CARGO) build $(CARGO_PROFILE_FLAG) -p colibri
+
+## gtk-bench: build the desktop app with the COLIBRI_BENCH_* drills in, which a shipped build leaves out
+#
+# Same path as `gtk`'s binary: cargo keeps both builds and puts back whichever was asked for last.
+gtk-bench:
+	$(CARGO) build $(CARGO_PROFILE_FLAG) -p colibri --features bench
+
+## run: build and run the desktop app
+run: gtk
+	$(TARGET_DIR)/colibri
+
+## test: run the whole workspace test suite, desktop app included
+test:
+	$(CARGO) test --workspace --locked
+
+## fmt: format the whole workspace
+fmt:
+	$(CARGO) fmt --all
+
+## fmt-check: fail if anything is unformatted
+fmt-check:
+	$(CARGO) fmt --all --check
+
+## clippy: lint everything, warnings are errors
+#
+# The desktop app twice: without its drills, as it ships, and with them.
+clippy:
+	$(CARGO) clippy --workspace --all-targets --locked -- -D warnings
+	$(CARGO) clippy -p colibri --all-targets --locked --features bench -- -D warnings
+
+## check: the pre-flight gate
+check: fmt-check clippy test drills
+
+## library: generate the test library (LIBRARY=/tmp/<name> for a scratch copy a drill may write into)
+library:
+	$(CARGO) run $(CARGO_PROFILE_FLAG) -p colibri-core --example gen-library -- $(LIBRARY)
+
+## xvfb: start the X server the headless checks draw on, unless it is already up
+xvfb:
+	@command -v Xvfb >/dev/null || { echo "Xvfb is not installed"; exit 1; }
+	@# The pid in the display's lock file, not its socket, which a server that died uncleanly
+	@# leaves behind, nor `pgrep -f "Xvfb :N"`, which matches the shell running it.
+	@kill -0 $$(cat /tmp/.X$(DISPLAY_NUM)-lock 2>/dev/null) 2>/dev/null || \
+		{ (Xvfb :$(DISPLAY_NUM) -screen 0 1400x900x24 >/dev/null 2>&1 &); sleep 2; }
+
+## smoke: headless start-up check, fails on any GTK critical
+smoke: gtk-bench xvfb
+	build-aux/headless.sh COLIBRI_BENCH_SMOKE=1 timeout 60 $(TARGET_DIR)/colibri
+
+## drills: run the drills that assert under Xvfb
+#
+# The output is kept first, since a pipe into grep would hide the launch's own exit status.
+drills: gtk-bench xvfb
+	@out=$$(build-aux/headless.sh COLIBRI_BENCH_SMOKE=1 timeout 60 $(TARGET_DIR)/colibri) || \
+		{ echo "$$out"; echo "drills: the smoke launch failed"; exit 1; }; \
+	echo "$$out"; \
+	echo "$$out" | grep -q '^bench smoke first-frame [0-9]' || \
+		{ echo "drills: no first frame from the smoke drill"; exit 1; }
+
+## shot: render the window to SHOT=<file.png> under Xvfb
+shot: gtk-bench xvfb
+	build-aux/headless.sh COLIBRI_BENCH_SHOT=$(abspath $(SHOT)) timeout 60 $(TARGET_DIR)/colibri
+	@test -s $(SHOT) || { echo "shot: no picture at $(SHOT)"; exit 1; }
+
+## help: list the targets
+help:
+	@echo "colibri targets (override PROFILE, LIBRARY, SHOT, DISPLAY_NUM as needed):"
+	@sed -n 's/^## //p' $(MAKEFILE_LIST) | awk -F': ' '{printf "  \033[1m%-14s\033[0m %s\n", $$1, $$2}'
