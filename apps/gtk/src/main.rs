@@ -1,18 +1,26 @@
 //! colibri's desktop application: GTK4 and libadwaita.
 //!
-//! [`window::build`] lays out the shell, [`actions`] holds what its menu and keys run, and
+//! [`shell::Shell`] holds the config and answers the command line, [`window::Window`] lays out
+//! the shell of a window and holds its library, [`actions`] holds what its menu and keys run, and
 //! [`theme`] puts the colour scheme in force.
 
 mod actions;
 #[cfg(feature = "bench")]
 mod bench;
+mod events;
+mod fade;
+mod settings;
+mod shell;
 mod sidebar;
+mod start;
 mod theme;
+mod toasts;
 mod window;
 
 use adw::prelude::*;
-use colibri_core::config::Theme;
-use gtk::glib;
+use gtk::{gio, glib};
+use shell::Shell;
+use std::rc::Rc;
 use std::sync::OnceLock;
 use std::time::Instant;
 
@@ -34,18 +42,28 @@ fn main() -> glib::ExitCode {
         .init();
     tracing::debug!(t_ms = ms(), "main");
 
-    let app = adw::Application::builder().application_id(APP_ID).build();
-    app.connect_startup(|app| {
-        // System until the config picks one.
-        theme::apply(Theme::default());
-        adw::StyleManager::default().connect_dark_notify(|_| theme::refresh());
-        window::install_css();
-        actions::install_app_actions(app);
+    let app = adw::Application::builder()
+        .application_id(APP_ID)
+        // The folder comes from argv, which GApplication would otherwise parse itself.
+        .flags(gio::ApplicationFlags::HANDLES_COMMAND_LINE)
+        .build();
+    let shell = Rc::new(Shell::default());
+    app.connect_startup({
+        let shell = shell.clone();
+        move |app| {
+            shell.start();
+            adw::StyleManager::default().connect_dark_notify(|_| theme::refresh());
+            window::install_css();
+            actions::install_app_actions(app);
+        }
     });
-    // A second launch reaches this instance, which raises its window.
-    app.connect_activate(|app| match app.active_window() {
-        Some(window) => window.present(),
-        None => window::build(app),
+    // A second launch forwards its command line to this instance, which opens it here.
+    app.connect_command_line({
+        let shell = shell.clone();
+        move |app, command_line| shell.command_line(app, command_line)
     });
+    // The last window has gone, so a change made in the second before would otherwise die with
+    // the timer that was to write it.
+    app.connect_shutdown(move |_| shell.flush());
     app.run()
 }

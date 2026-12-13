@@ -1,11 +1,14 @@
 //! The action table and what the primary menu, Keyboard Shortcuts and About make of it.
 
+use crate::window::Window;
 use adw::prelude::*;
 use gtk::{gio, glib};
+use std::rc::Rc;
 
 /// Every action's name, label and accelerators, which the menu and Keyboard Shortcuts both read,
 /// so they cannot disagree.
 pub const ACTIONS: &[(&str, &str, &[&str])] = &[
+    ("win.open-folder", "Open Folder…", &["<Primary>o"]),
     ("win.sidebar", "Toggle Sidebar", &["F9"]),
     ("win.preferences", "Preferences", &["<Primary>comma"]),
     // GNOME's chord for it, `Ctrl+?`.
@@ -40,39 +43,46 @@ pub fn install_app_actions(app: &adw::Application) {
     }
 }
 
-/// The `win.` actions of `window`, whose sidebar is shown and hidden by `sidebar`.
-pub fn install(window: &adw::ApplicationWindow, sidebar: &gtk::ToggleButton) {
+/// The `win.` actions of `window`.
+pub fn install(window: &Rc<Window>) {
     for (full, _, _) in ACTIONS {
         let Some(name) = full.strip_prefix("win.") else {
             continue;
         };
         let action = gio::SimpleAction::new(name, None);
-        // Preferences arrives with the config, and its item stays greyed until then.
-        action.set_enabled(name != "preferences");
-        action.connect_activate(glib::clone!(
-            #[weak]
-            window,
-            #[weak]
-            sidebar,
-            move |_, _| match name {
-                "sidebar" => sidebar.set_active(!sidebar.is_active()),
-                "shortcuts" => shortcuts(&window),
-                "about" => about(&window),
+        let weak = Rc::downgrade(window);
+        action.connect_activate(move |_, _| {
+            let Some(window) = weak.upgrade() else {
+                return;
+            };
+            match name {
+                "open-folder" => window.choose_folder(),
+                "sidebar" => window.toggle_sidebar(),
+                "preferences" => window.prefs().present(&window.window),
+                "shortcuts" => shortcuts(&window.window),
+                "about" => about(&window.window),
                 _ => {}
             }
-        ));
-        window.add_action(&action);
+        });
+        window.window.add_action(&action);
     }
 }
 
 /// The primary menu's button. `primary` gives it GNOME's `F10`.
 pub fn menu_button() -> gtk::MenuButton {
     let menu = gio::Menu::new();
-    let section = gio::Menu::new();
-    for action in ["win.preferences", "win.shortcuts", "win.about", "app.quit"] {
-        section.append(Some(label_of(action)), Some(action));
+    // By what an item changes: which library the window is on, then the application.
+    let sections: [&[&str]; 2] = [
+        &["win.open-folder"],
+        &["win.preferences", "win.shortcuts", "win.about", "app.quit"],
+    ];
+    for actions in sections {
+        let section = gio::Menu::new();
+        for action in actions {
+            section.append(Some(label_of(action)), Some(action));
+        }
+        menu.append_section(None, &section);
     }
-    menu.append_section(None, &section);
     gtk::MenuButton::builder()
         .icon_name("open-menu-symbolic")
         .tooltip_text("Main Menu")

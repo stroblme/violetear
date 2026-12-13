@@ -1,0 +1,64 @@
+//! What the library's worker reports, and what the window does about it.
+
+use crate::toasts::Toast;
+use crate::window::Window;
+use colibri_core::Event;
+use gtk::glib;
+use std::rc::Rc;
+use std::sync::mpsc::Receiver;
+
+/// Bring the events of the window's `nth` library into the main loop, through a channel it
+/// awaits, as accent's `start_events` does. A thread waits on the worker's receiver and passes
+/// each event on, and the loop ends with the window, or once the library is dropped and a newer
+/// one is open, so a dropped library's events still on their way never reach the newer one.
+pub fn start(window: &Rc<Window>, events: Receiver<Event>, nth: u64) {
+    let window = Rc::downgrade(window);
+    let (tx, mut rx) = futures_channel::mpsc::unbounded();
+    let spawned = std::thread::Builder::new()
+        .name("colibri-events".to_string())
+        .spawn(move || {
+            for event in events {
+                if tx.unbounded_send(event).is_err() {
+                    break;
+                }
+            }
+        });
+    if let Err(e) = spawned {
+        tracing::warn!("Cannot hear the library: {e}");
+    }
+    glib::spawn_future_local(async move {
+        while let Ok(event) = rx.recv().await {
+            let Some(window) = window.upgrade().filter(|w| w.opened.get() == nth) else {
+                return;
+            };
+            #[cfg(feature = "bench")]
+            crate::bench::heard(&window, &event);
+            window.on_event(event);
+        }
+    });
+}
+
+impl Window {
+    /// The panes and tabs that show the library hear of its changes here.
+    fn on_event(self: &Rc<Self>, event: Event) {
+        match event {
+            Event::Walked => self.show_placeholder(),
+            Event::Changed(_) | Event::Removed(_) => {}
+            // Said once, since nothing indexes or watches the library after it.
+            Event::WorkerGone(why) => {
+                tracing::warn!("{why}");
+                let weak = Rc::downgrade(self);
+                self.toasts.add(
+                    Toast::new("This library is no longer watched or indexed").button(
+                        "_Reopen",
+                        move || {
+                            if let Some(window) = weak.upgrade() {
+                                window.reopen();
+                            }
+                        },
+                    ),
+                );
+            }
+        }
+    }
+}

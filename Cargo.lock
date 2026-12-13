@@ -163,6 +163,7 @@ name = "colibri"
 version = "0.1.0"
 dependencies = [
  "colibri-core",
+ "futures-channel",
  "gtk4",
  "libadwaita",
  "tracing",

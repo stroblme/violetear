@@ -1,0 +1,127 @@
+//! The empty state, after accent's start screen: what the main column shows while no library is
+//! open, with Open Folder… over the folders opened before.
+
+use crate::window::Window;
+use adw::prelude::*;
+use std::path::{Path, PathBuf};
+use std::rc::Weak;
+
+/// Keeps the button and the recent list a readable column instead of the window's full width.
+const COLUMN_WIDTH: i32 = 360;
+
+/// The status page, and the list of recent folders in it, which [`fill`] fills.
+pub fn page() -> (adw::StatusPage, gtk::ListBox) {
+    // The action, so the button, `Ctrl+O` and the primary menu open the one dialog.
+    let open = gtk::Button::builder()
+        .label("Open Folder…")
+        .action_name("win.open-folder")
+        .halign(gtk::Align::Center)
+        .build();
+    // Added, as the builder's `css-classes` would replace the button's own.
+    open.add_css_class("pill");
+    open.add_css_class("suggested-action");
+    let list = gtk::ListBox::builder()
+        .selection_mode(gtk::SelectionMode::None)
+        .css_classes(["boxed-list"])
+        .build();
+    let recent = gtk::Box::new(gtk::Orientation::Vertical, 12);
+    recent.append(
+        &gtk::Label::builder()
+            .label("Recent Folders")
+            .xalign(0.0)
+            .css_classes(["heading"])
+            .build(),
+    );
+    recent.append(&list);
+    let column = gtk::Box::new(gtk::Orientation::Vertical, 36);
+    column.append(&open);
+    column.append(&recent);
+    let page = adw::StatusPage::builder()
+        .icon_name("folder-pictures-symbolic")
+        .title("No Folder Open")
+        .description("Open a folder to see its photos")
+        .child(
+            &adw::Clamp::builder()
+                .maximum_size(COLUMN_WIDTH)
+                .child(&column)
+                .build(),
+        )
+        .build();
+    (page, list)
+}
+
+/// List `recent` in `list`, newest first, each row opening its folder in `window`. A folder that
+/// is gone shows dimmed until it is removed, and the heading goes with the last row.
+pub fn fill(list: &gtk::ListBox, recent: &[PathBuf], window: &Weak<Window>) {
+    list.remove_all();
+    for path in recent {
+        list.append(&row(path, window));
+    }
+    if let Some(section) = list.parent() {
+        section.set_visible(!recent.is_empty());
+    }
+}
+
+fn row(path: &Path, window: &Weak<Window>) -> adw::ActionRow {
+    let found = path.is_dir();
+    let name = path.file_name().map_or_else(
+        || path.display().to_string(),
+        |n| n.to_string_lossy().into_owned(),
+    );
+    let row = adw::ActionRow::builder()
+        .title(name)
+        .subtitle(abbreviate(path))
+        .activatable(found)
+        // Folder names are plain text, not Pango markup: an "R&D" folder must not warn.
+        .use_markup(false)
+        .build();
+    if found {
+        let (path, window) = (path.to_path_buf(), window.clone());
+        row.connect_activated(move |_| {
+            if let Some(window) = window.upgrade() {
+                window.open(&path);
+            }
+        });
+    } else {
+        row.add_css_class("dimmed");
+        row.set_tooltip_text(Some("Folder not found"));
+    }
+    // A cross rather than accent's trash: beside a folder of photos, a bin reads as deleting it.
+    let forget = gtk::Button::builder()
+        .icon_name("window-close-symbolic")
+        .tooltip_text("Remove from Recents")
+        .valign(gtk::Align::Center)
+        .build();
+    forget.add_css_class("flat");
+    forget.add_css_class("circular");
+    let (path, window) = (path.to_path_buf(), window.clone());
+    forget.connect_clicked(move |_| {
+        if let Some(window) = window.upgrade() {
+            window.forget(&path);
+        }
+    });
+    row.add_suffix(&forget);
+    row
+}
+
+/// The path as GNOME writes it: under the home folder, `/home/me/Pictures` becomes `~/Pictures`.
+pub fn abbreviate(path: &Path) -> String {
+    match path.strip_prefix(gtk::glib::home_dir()) {
+        Ok(rest) if rest.as_os_str().is_empty() => "~".to_string(),
+        Ok(rest) => format!("~/{}", rest.display()),
+        Err(_) => path.display().to_string(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_path_under_home_is_written_from_the_tilde() {
+        let home = gtk::glib::home_dir();
+        assert_eq!(abbreviate(&home.join("Pictures/2026")), "~/Pictures/2026");
+        assert_eq!(abbreviate(&home), "~");
+        assert_eq!(abbreviate(Path::new("/srv/photos")), "/srv/photos");
+    }
+}
