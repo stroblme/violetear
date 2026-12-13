@@ -66,6 +66,20 @@ pub(crate) fn to_linear(data: &mut [f32], icc: Option<&[u8]>) {
     });
 }
 
+/// Convert straight RGBA8 `data` from `icc`'s profile to sRGB through moxcms's 8-bit tables, which
+/// suit a thumbnail. A file without a profile is sRGB already.
+pub(crate) fn to_srgb8_fast(data: &mut [u8], icc: Option<&[u8]>) {
+    if icc.is_none() {
+        return;
+    }
+    let srgb = ColorProfile::new_srgb();
+    let transform = from_file(icc, |p| {
+        p.create_transform_8bit(Layout::Rgba, &srgb, Layout::Rgba, options(false))
+    });
+    let src = data.to_vec();
+    transform.transform(&src, data).expect("whole pixels");
+}
+
 /// `pixels` for an sRGB display, straight RGBA8, colours outside sRGB clipped.
 pub fn to_srgb8(pixels: &Rgba32F) -> Vec<u8> {
     to_srgb(pixels, false, |v| (v * 255.0).round() as u8)

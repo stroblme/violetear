@@ -22,7 +22,12 @@ pub fn state_dir() -> PathBuf {
     xdg("XDG_STATE_HOME", ".local/state").join("colibri")
 }
 
-/// `~/.cache/colibri`, for the index and the thumbnails, which can be deleted at any time.
+/// `~/.cache/colibri`, for the index, which can be deleted at any time.
 pub fn cache_dir() -> PathBuf {
     xdg("XDG_CACHE_HOME", ".cache").join("colibri")
+}
+
+/// `~/.cache/thumbnails`, the freedesktop thumbnail cache colibri shares with GNOME Files and Loupe.
+pub fn thumbnails_dir() -> PathBuf {
+    xdg("XDG_CACHE_HOME", ".cache").join("thumbnails")
 }

@@ -1,10 +1,193 @@
-//! Thumbnails, made once and kept in the cache dir until their photo changes.
+//! Thumbnails in the freedesktop cache that GNOME Files and Loupe share, kept until their photo
+//! changes.
+//!
+//! A thumbnail is `<root>/<size>/<MD5 of the photo's URI>.png`, and its tEXt chunks name the
+//! photo and the mtime it had, as the
+//! [thumbnail spec](https://specifications.freedesktop.org/thumbnail-spec/latest/) has it.
 
+use std::fmt::Write as _;
+use std::fs::{DirBuilder, File};
+use std::io::{BufReader, Write as _};
+use std::os::unix::ffi::OsStrExt;
+use std::os::unix::fs::{DirBuilderExt, MetadataExt};
 use std::path::{Path, PathBuf};
 
-use crate::Result;
+use rayon::prelude::*;
 
-/// The cached thumbnail of `path`, its longer edge `edge_px` long, made first if it is missing.
-pub fn thumbnail(_path: &Path, _edge_px: u32) -> Result<PathBuf> {
-    Ok(PathBuf::default())
+use crate::decode::{self, Source};
+use crate::photo::Kind;
+use crate::{Error, Result, color};
+
+/// The spec's sizes, each a folder of thumbnails no longer than it either way.
+const SIZES: [(&str, u32); 4] = [
+    ("normal", 128),
+    ("large", 256),
+    ("x-large", 512),
+    ("xx-large", 1024),
+];
+
+/// The thumbnail of `path` in the cache at `root` (`paths::thumbnails_dir()` for the user's),
+/// made first unless a valid one is there, by colibri or another app.
+///
+/// It is the spec's smallest size that holds `edge_px` × `edge_px`, 1024 at most, and a smaller
+/// photo is never grown.
+pub fn thumbnail(root: &Path, path: &Path, edge_px: u32) -> Result<PathBuf> {
+    let path = std::path::absolute(path).map_err(|e| Error::io(path.display(), e))?;
+    let meta = std::fs::metadata(&path).map_err(|e| Error::io(path.display(), e))?;
+    let (folder, edge) = SIZES
+        .into_iter()
+        .find(|&(_, edge)| edge_px <= edge)
+        .unwrap_or(SIZES[3]);
+    let uri = uri(&path);
+    let thumb = root
+        .join(folder)
+        .join(format!("{:x}.png", md5::compute(&uri)));
+    let keys = [
+        ("Thumb::URI", uri),
+        ("Thumb::MTime", meta.mtime().to_string()),
+        // Optional in the spec, and GNOME writes none.
+        ("Thumb::Size", meta.len().to_string()),
+    ];
+    if !valid(&thumb, &keys) {
+        save(&thumb, &render(&path, edge, &keys)?)?;
+    }
+    Ok(thumb)
+}
+
+/// [`thumbnail`] for each of `paths`, one file per core, handing each result to `done` as it is
+/// ready. It returns once all are, so a window calls it off its main thread.
+pub fn thumbnails(
+    root: &Path,
+    paths: &[PathBuf],
+    edge_px: u32,
+    done: impl Fn(&Path, Result<PathBuf>) + Sync,
+) {
+    paths
+        .par_iter()
+        .for_each(|path| done(path, thumbnail(root, path, edge_px)));
+}
+
+/// `path`'s `file://` URI, escaped as GLib's `g_filename_to_uri` does, so that its MD5 names the
+/// thumbnail GNOME's apps look for.
+fn uri(path: &Path) -> String {
+    let mut uri = String::from("file://");
+    for &b in path.as_os_str().as_bytes() {
+        if b.is_ascii_alphanumeric() || b"!$&'()*+,-./:=@_~".contains(&b) {
+            uri.push(char::from(b));
+        } else {
+            let _ = write!(uri, "%{b:02X}");
+        }
+    }
+    uri
+}
+
+/// Whether `thumb` says what `keys` do, `Thumb::Size` only where it has one. Read up to its pixels.
+fn valid(thumb: &Path, keys: &[(&str, String)]) -> bool {
+    let Ok(file) = File::open(thumb) else {
+        return false;
+    };
+    let Ok(reader) = png::Decoder::new(BufReader::new(file)).read_info() else {
+        return false;
+    };
+    let text = &reader.info().uncompressed_latin1_text;
+    keys.iter().all(
+        |(key, value)| match text.iter().find(|t| t.keyword == *key) {
+            Some(t) => t.text == *value,
+            None => *key == "Thumb::Size",
+        },
+    )
+}
+
+/// A PNG of `path` in sRGB no longer than `edge` either way, holding `keys` as tEXt chunks.
+fn render(path: &Path, edge: u32, keys: &[(&str, String)]) -> Result<Vec<u8>> {
+    let not_yet = |what| Error::Thumb(format!("{}: {what} have no thumbnails yet", path.display()));
+    match Kind::of(path) {
+        Some(Kind::Raw) => return Err(not_yet("RAW files")),
+        Some(Kind::Video) => return Err(not_yet("videos")),
+        _ => {}
+    }
+    let Source {
+        image,
+        icc,
+        orientation,
+        ..
+    } = decode::read(path)?;
+    let mut image = decode::shrink(image, edge, true)?;
+    image.apply_orientation(orientation);
+    let mut rgba = image.into_rgba8();
+    color::to_srgb8_fast(&mut rgba, icc.as_deref());
+
+    let failed = |e: png::EncodingError| Error::Thumb(format!("{}: {e}", path.display()));
+    let mut png = Vec::new();
+    let mut encoder = png::Encoder::new(&mut png, rgba.width(), rgba.height());
+    encoder.set_color(png::ColorType::Rgba);
+    encoder.set_depth(png::BitDepth::Eight);
+    encoder.set_compression(png::Compression::Fast);
+    for (key, value) in keys {
+        encoder
+            .add_text_chunk(key.to_string(), value.clone())
+            .map_err(failed)?;
+    }
+    let mut writer = encoder.write_header().map_err(failed)?;
+    writer.write_image_data(&rgba).map_err(failed)?;
+    writer.finish().map_err(failed)?;
+    Ok(png)
+}
+
+/// Write `png` to `thumb` through a temp file renamed over it, so no reader sees half of one.
+/// The spec asks for folders only the user can enter and files only the user can read.
+fn save(thumb: &Path, png: &[u8]) -> Result<()> {
+    let failed = |e: std::io::Error| Error::Thumb(format!("{}: {e}", thumb.display()));
+    let dir = thumb
+        .parent()
+        .expect("a thumbnail lies in its size's folder");
+    DirBuilder::new()
+        .recursive(true)
+        .mode(0o700)
+        .create(dir)
+        .map_err(failed)?;
+    // A temp file is 0600, and no fsync: a cache lost in a crash is made again.
+    let mut tmp = tempfile::NamedTempFile::new_in(dir).map_err(failed)?;
+    tmp.write_all(png).map_err(failed)?;
+    tmp.persist(thumb).map_err(|e| failed(e.error))?;
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::fs::Etag;
+    use std::time::{Duration, SystemTime};
+
+    #[test]
+    fn the_uri_is_escaped_as_glib_escapes_it() {
+        // What `GLib.filename_to_uri` returns for the same path.
+        assert_eq!(
+            uri(Path::new("/tmp/a b!$&'()*+,;=:@~[]#%?<>{}|^`\"é")),
+            "file:///tmp/a%20b!$&'()*+,%3B=:@~%5B%5D%23%25%3F%3C%3E%7B%7D%7C%5E%60%22%C3%A9"
+        );
+    }
+
+    #[test]
+    fn a_thumbnail_is_reused_until_its_photo_changes() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().join("thumbnails");
+        let photo = dir.path().join("a photo.jpg");
+        image::RgbImage::from_pixel(600, 400, image::Rgb([200, 100, 50]))
+            .save(&photo)
+            .unwrap();
+
+        let thumb = thumbnail(&root, &photo, 200).unwrap();
+        assert_eq!(thumb.parent(), Some(root.join("large").as_path()));
+        assert_eq!(image::image_dimensions(&thumb).unwrap(), (256, 170));
+        let made = Etag::of(&thumb).unwrap();
+        assert_eq!(thumbnail(&root, &photo, 200).unwrap(), thumb);
+        assert_eq!(Etag::of(&thumb).unwrap(), made, "reused");
+
+        let later = SystemTime::now() + Duration::from_secs(10);
+        let file = File::options().write(true).open(&photo).unwrap();
+        file.set_modified(later).unwrap();
+        assert_eq!(thumbnail(&root, &photo, 200).unwrap(), thumb);
+        assert_ne!(Etag::of(&thumb).unwrap(), made, "made again");
+    }
 }

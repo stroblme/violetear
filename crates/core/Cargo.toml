@@ -18,7 +18,11 @@ image = { version = "0.25", default-features = false, features = ["jpeg", "png",
 moxcms = { version = "0.8", features = ["extended_range"] }
 # Previews and thumbnails shrunk on several threads, straight from a `DynamicImage`.
 fast_image_resize = { version = "6", features = ["image", "rayon"] }
-# Colour conversion in bands.
+# A thumbnail's PNG and the tEXt chunks the freedesktop spec keys it by (`thumb`).
+png = "0.18"
+# A thumbnail's file name, the MD5 of its photo's URI.
+md5 = "0.8"
+# Colour conversion in bands and thumbnails one file per core.
 rayon = "1"
 
 [dev-dependencies]
