@@ -1,0 +1,13 @@
+NOTEPAD.md
+ISSUES.md
+AGENTS.md
+CLAUDE.md
+/target
+*.db
+*.db-wal
+*.db-shm
+/testlibrary
+/.codegraph
+/build-aux/build
+/.flatpak-builder
+/.claude/worktrees
