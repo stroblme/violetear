@@ -12,6 +12,8 @@ tracing.workspace = true
 chrono.workspace = true
 # The temp file a safe save writes before its rename (`fs`).
 tempfile.workspace = true
+# A photo's embedded EXIF (`exif`).
+kamadak-exif = "0.6.2"
 
 [dev-dependencies]
 # The generator's own errors: repo tooling, which matches on none of them.
