@@ -10,7 +10,7 @@
 //! forms. The same build always writes the same library.
 //!
 //! It wipes and rewrites its destination, so it refuses any but a folder inside `/tmp` or the
-//! repository's own `testlibrary/`, and never touches real photos.
+//! repository's own `testlibrary/`, and wipes only an empty folder or a library it wrote.
 
 mod sidecar;
 
@@ -87,6 +87,8 @@ const PLACEHOLDERS: [&str; 4] = [
     "2026/2026-01 Family/PXL_20260101_150300000.mp4",
     "2026/2026-01 Family/PXL_20260101_154500000.mp4",
 ];
+/// What marks a folder as this generator's, which it may wipe and write again.
+const MARKER: &str = ".gen-library";
 const WIDTH: u32 = 600;
 const HEIGHT: u32 = 400;
 
@@ -97,9 +99,7 @@ fn main() -> Result<()> {
         bail!("usage: gen-library [/tmp/<name> | testlibrary]");
     }
     let out = allowed(&out)?;
-    if out.exists() {
-        fs::remove_dir_all(&out).with_context(|| format!("wiping {}", out.display()))?;
-    }
+    clear(&out)?;
     let mut rng = Rng(42);
     let mut photos = 0;
     for (s, shoot) in SHOOTS.iter().enumerate() {
@@ -137,6 +137,7 @@ fn main() -> Result<()> {
     for rel in PLACEHOLDERS {
         fs::write(out.join(rel), b"")?;
     }
+    fs::write(out.join(MARKER), b"")?;
     let sidecars = sidecar::sidecars();
     for (rel, xmp) in &sidecars {
         let photo = out.join(rel);
@@ -180,6 +181,18 @@ fn allowed(out: &Path) -> Result<PathBuf> {
         resolved.display(),
         repo.display()
     )
+}
+
+/// Wipe `out` for a fresh library, if it is empty or a library this generator wrote, so another
+/// folder of the same name in `/tmp` is never lost.
+fn clear(out: &Path) -> Result<()> {
+    if !out.exists() {
+        return Ok(());
+    }
+    if out.read_dir()?.next().is_some() && !out.join(MARKER).exists() {
+        bail!("{} holds files this generator did not write", out.display());
+    }
+    fs::remove_dir_all(out).with_context(|| format!("wiping {}", out.display()))
 }
 
 /// A file name in each camera's own style, a phone's by its capture time.
@@ -307,5 +320,17 @@ mod tests {
         for refused in ["/tmp", "/tmp/..", "/tmp/../home", ".", "/", "crates"] {
             assert!(allowed(Path::new(refused)).is_err(), "{refused}");
         }
+    }
+
+    #[test]
+    fn only_an_empty_folder_or_a_generated_library_is_wiped() {
+        let dir = tempfile::tempdir().unwrap();
+        let theirs = dir.path().join("photos.jpg");
+        fs::write(&theirs, b"").unwrap();
+        assert!(clear(dir.path()).is_err());
+        assert!(theirs.exists());
+        fs::write(dir.path().join(MARKER), b"").unwrap();
+        clear(dir.path()).unwrap();
+        assert!(!dir.path().exists());
     }
 }
