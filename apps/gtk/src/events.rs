@@ -47,16 +47,16 @@ impl Window {
             // Said once, since nothing indexes or watches the library after it.
             Event::WorkerGone(why) => {
                 tracing::warn!("{why}");
+                let root = (self.library.borrow().as_ref()).map(|l| l.root().to_path_buf());
                 let weak = Rc::downgrade(self);
+                let reopen = move || {
+                    if let (Some(window), Some(root)) = (weak.upgrade(), &root) {
+                        window.open(root);
+                    }
+                };
                 self.toasts.add(
-                    Toast::new("This library is no longer watched or indexed").button(
-                        "_Reopen",
-                        move || {
-                            if let Some(window) = weak.upgrade() {
-                                window.reopen();
-                            }
-                        },
-                    ),
+                    Toast::new("This library is no longer watched or indexed")
+                        .button("_Reopen", reopen),
                 );
             }
         }

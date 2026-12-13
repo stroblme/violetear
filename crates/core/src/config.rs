@@ -150,6 +150,10 @@ impl ConfigFile {
             return Ok(false);
         }
         let text = edited(on_disk.as_deref(), config).map_err(|e| unreadable(&self.path, e))?;
+        // Nothing moved, so the user's file is left as it is.
+        if on_disk.as_ref() == Some(&text) {
+            return Ok(true);
+        }
         if let Some(dir) = self.path.parent() {
             std::fs::create_dir_all(dir).map_err(|e| Error::io(dir.display(), e))?;
         }

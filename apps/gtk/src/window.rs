@@ -169,7 +169,8 @@ impl Window {
     }
 
     /// Open the library at `root`, dropping the one open before it, and make it the newest
-    /// recent library and the one reopened at startup.
+    /// recent library and the one reopened at startup. The library open is dropped and opened
+    /// again too, which is how one whose worker has gone gets a new one.
     pub fn open(self: &Rc<Self>, root: &Path) {
         let name = name_of(root);
         let root = match root.canonicalize() {
@@ -177,8 +178,9 @@ impl Window {
             Ok(_) => return self.toast(&format!("Cannot open {name}: it is not a folder")),
             Err(e) => return self.toast(&format!("Cannot open {name}: {e}")),
         };
+        // The same library is let go first, so two workers never write one index.
         if (self.library.borrow().as_ref()).is_some_and(|open| open.root() == root) {
-            return;
+            self.library.take();
         }
         let (library, events) = match Library::open(&root) {
             Ok(opened) => opened,
@@ -195,17 +197,6 @@ impl Window {
         // `AdwStatusPage` hands `grab_focus` on to its children, none of which takes it.
         gtk::prelude::RootExt::set_focus(&self.window, Some(&self.placeholder));
         self.shell.update(|c| c.touch_library(&root));
-    }
-
-    /// Open the library again, with a worker of its own, after its last one ended.
-    pub(crate) fn reopen(self: &Rc<Self>) {
-        let root = self
-            .library
-            .take()
-            .map(|library| library.root().to_path_buf());
-        if let Some(root) = root {
-            self.open(&root);
-        }
     }
 
     /// Take `root` out of the recent libraries.
