@@ -1,5 +1,6 @@
 //! colibri's core: the library, its photos and their metadata, with no UI types.
 
+pub mod color;
 pub mod config;
 pub mod decode;
 pub mod error;

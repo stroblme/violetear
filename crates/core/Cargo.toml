@@ -12,12 +12,18 @@ tracing.workspace = true
 chrono.workspace = true
 # The temp file a safe save writes before its rename (`fs`).
 tempfile.workspace = true
+# Decodes JPEG, PNG, TIFF, WebP and GIF with their ICC profiles and EXIF (`decode`).
+image = { version = "0.25", default-features = false, features = ["jpeg", "png", "tiff", "webp", "gif"] }
+# Colour conversion, exact in f32 with `extended_range` (`color`). 0.8 shares the copy `image` pulls in.
+moxcms = { version = "0.8", features = ["extended_range"] }
+# Previews and thumbnails shrunk on several threads, straight from a `DynamicImage`.
+fast_image_resize = { version = "6", features = ["image", "rayon"] }
+# Colour conversion in bands.
+rayon = "1"
 
 [dev-dependencies]
 # The generator's own errors: repo tooling, which matches on none of them.
 anyhow = "1"
-# The generator's pixels, encoded as JPEG, PNG, TIFF and WebP.
-image = { version = "0.25", default-features = false, features = ["jpeg", "png", "tiff", "webp"] }
 # The generator's EXIF, written into the JPEGs it encoded.
 little_exif = "0.6"
 
