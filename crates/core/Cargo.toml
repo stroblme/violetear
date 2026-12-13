@@ -12,3 +12,17 @@ tracing.workspace = true
 chrono.workspace = true
 # The temp file a safe save writes before its rename (`fs`).
 tempfile.workspace = true
+
+[dev-dependencies]
+# The generator's own errors: repo tooling, which matches on none of them.
+anyhow = "1"
+# The generator's pixels, encoded as JPEG, PNG, TIFF and WebP.
+image = { version = "0.25", default-features = false, features = ["jpeg", "png", "tiff", "webp"] }
+# The generator's EXIF, written into the JPEGs it encoded.
+little_exif = "0.6"
+
+# Repo tooling, not a library target (see the example's own docs).
+[[example]]
+name = "gen-library"
+# Keeps its unit tests in `cargo test`.
+test = true
