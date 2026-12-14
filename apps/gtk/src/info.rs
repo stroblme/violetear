@@ -62,6 +62,8 @@ pub struct Info {
     label: adw::ToggleGroup,
     texts: [Text; 3],
     details: gtk::Grid,
+    /// What the details grid shows, so photos with the same details rebuild nothing.
+    facts: RefCell<Vec<Fact>>,
     items: RefCell<Vec<Item>>,
     followed: RefCell<Vec<(Item, glib::SignalHandlerId)>>,
     /// Set while the controls are set from the photos, when what they would write is there.
@@ -183,6 +185,7 @@ impl Info {
             label,
             texts,
             details,
+            facts: RefCell::default(),
             items: RefCell::default(),
             followed: RefCell::default(),
             quiet: Cell::new(false),
@@ -243,8 +246,12 @@ impl Info {
         }
     }
 
-    /// Show `items`, writing an edit still in an entry to the photos it was made for first.
+    /// Show `items`, writing an edit still in an entry to the photos it was made for first. The
+    /// same photos again change nothing, so an entry being typed into is left to its typing.
     pub fn set(self: &Rc<Self>, items: Vec<Item>) {
+        if *self.items.borrow() == items {
+            return;
+        }
         for field in [Field::Title, Field::Caption, Field::Tags] {
             self.commit(field);
         }
@@ -384,6 +391,19 @@ impl Info {
             let theirs = facts(&item.photo());
             shown.retain(|fact| theirs.contains(fact));
         }
+        if *self.facts.borrow() == shown {
+            return;
+        }
+        self.facts.replace(shown.clone());
+        // A value taking the keyboard lets go of it first, as GTK would while freeing it.
+        if self
+            .details
+            .state_flags()
+            .contains(gtk::StateFlags::FOCUS_WITHIN)
+            && let Some(root) = self.details.root()
+        {
+            root.set_focus(None::<&gtk::Widget>);
+        }
         while let Some(child) = self.details.first_child() {
             self.details.remove(&child);
         }
@@ -472,8 +492,11 @@ fn capitalized(name: &str) -> String {
         .map_or_else(String::new, |c| c.to_uppercase().chain(chars).collect())
 }
 
-/// What the photo's file says of it, as its group, name and value, in the order shown.
-fn facts(photo: &Photo) -> Vec<(&'static str, &'static str, String)> {
+/// One of the details: its group, its name and its value.
+type Fact = (&'static str, &'static str, String);
+
+/// What the photo's file says of it, in the order shown.
+fn facts(photo: &Photo) -> Vec<Fact> {
     let exif = &photo.exif;
     let mut facts = Vec::new();
     let mut add = |group, name, value: Option<String>| {

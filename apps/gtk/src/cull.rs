@@ -127,7 +127,7 @@ pub fn write(window: &Rc<Window>, metas: Vec<(Item, Meta)>) -> Vec<(Item, Meta)>
             continue;
         }
         item.set_meta(meta.clone());
-        item.writing(true);
+        item.writing();
         jobs.push((item.rel(), meta.clone()));
         before.push((item, old));
     }
@@ -147,10 +147,12 @@ pub fn write(window: &Rc<Window>, metas: Vec<(Item, Meta)>) -> Vec<(Item, Meta)>
             })
             .await
             .unwrap_or_default();
+        let window = weak.upgrade();
+        let ticket = (window.as_ref().and_then(|w| w.grid())).map_or(0, |g| g.ticket());
         for (item, _) in &written {
-            item.writing(false);
+            item.landed(ticket);
         }
-        let Some(window) = weak.upgrade() else {
+        let Some(window) = window else {
             return;
         };
         // A query asked before the write may land after it with the old values, so the views

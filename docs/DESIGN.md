@@ -144,13 +144,13 @@ It follows the [GNOME Human Interface Guidelines](https://developer.gnome.org/hi
 - One photo fitted to the tab until zoomed, decoded on a worker at the monitor's size (`decode::decode_scaled`), converted for the screen (`color::to_srgb8`) and shown as a `GdkMemoryTexture` in a `GtkPicture`.
   The photos either side of it are decoded ahead, so a step lands at once, and each photo starts fitted.
 - A file the core cannot decode shows as GDK reads it, else as its thumbnail, else as an `AdwStatusPage` saying why it cannot be shown yet.
-- Zoom and pan are accent's image tab's: `+` and `-` step a tenth, `Ctrl+0` fits and `Ctrl+1` is 100 %, Ctrl+scroll keeps what is under the pointer there, a pinch zooms between the fingers, and a drag moves a zoomed photo.
+- Zoom and pan follow accent's image tab, so `+` and `-` step a tenth, `Ctrl+0` fits and `Ctrl+1` is 100 %, Ctrl+scroll keeps what is under the pointer there, a pinch zooms between the fingers, and a drag moves a zoomed photo.
   A zoom counts the file's own pixels, 100 % being one of them to one of the display's, so a zoom past what the preview holds decodes the photo whole and swaps it in.
 - Left and Right step through the grid's photos in its order, and Escape goes back to the grid with the photo selected there.
 
 ### Culling
 
-- Lightroom's keys cull the grid's selection and the loupe's photo: `0`–`5` set the stars, `P` picks, `X` rejects and `U` lifts either, and `6`, `7`, `8` and `9` give the red, yellow, green and blue labels.
+- Lightroom's keys cull the grid's selection and the loupe's photo, where `0`–`5` set the stars, `P` picks, `X` rejects and `U` lifts either, and `6`, `7`, `8` and `9` give the red, yellow, green and blue labels.
   Purple and no label come from the Info pane.
 - Stars given to a rejected photo lift the reject and a reject takes the stars, since a sidecar keeps both in `xmp:Rating` as darktable writes it.
 - An edit shows on the photo at once and is written through `Library::set_meta` on the window's one writer thread, in order, so a slow disk never holds up typing and two quick edits of one photo land as they were made.

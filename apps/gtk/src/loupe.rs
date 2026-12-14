@@ -7,6 +7,7 @@
 //! a zoom past what the preview holds decodes the photo whole. A file the core cannot decode shows
 //! as GDK reads it, else as its thumbnail, else as a status page saying so.
 
+use crate::grid::Grid;
 use crate::item::Item;
 use crate::window::Window;
 use crate::work::off_thread;
@@ -41,6 +42,9 @@ pub struct Loupe {
     failed: adw::StatusPage,
     root: PathBuf,
     item: RefCell<Option<Item>>,
+    /// Where the photo shown last stood in the grid's list, which a step goes on from once a
+    /// search or a removal has taken it out.
+    at: Cell<u32>,
     /// The zoom asked for, `None` while fitted.
     zoom: Cell<Option<f64>>,
     /// What is decoded, of the photo shown and its neighbours, by path.
@@ -73,6 +77,7 @@ impl Loupe {
             failed,
             root: root.to_path_buf(),
             item: RefCell::default(),
+            at: Cell::new(0),
             zoom: Cell::new(None),
             decoded: RefCell::default(),
             asked: RefCell::default(),
@@ -174,10 +179,11 @@ impl Loupe {
         let Some(grid) = window.grid() else {
             return;
         };
-        let next = (grid.store.find(&item))
-            .and_then(|at| at.checked_add_signed(by))
-            .and_then(|at| grid.store.item(at))
-            .and_downcast::<Item>();
+        let (before, after) = self.neighbours(&grid, &item);
+        let next = match by < 0 {
+            true => before,
+            false => after,
+        };
         if let Some(next) = next {
             fade::hide(&window);
             self.show(&next);
@@ -297,12 +303,8 @@ impl Loupe {
         let Some(grid) = window.grid() else {
             return;
         };
-        let at = grid.store.find(&item);
-        let near: Vec<Item> = [at.and_then(|a| a.checked_sub(1)), at.map(|a| a + 1)]
-            .into_iter()
-            .flatten()
-            .filter_map(|a| grid.store.item(a).and_downcast::<Item>())
-            .collect();
+        let (before, after) = self.neighbours(&grid, &item);
+        let near: Vec<Item> = [before, after].into_iter().flatten().collect();
         let mut keep: HashSet<String> = near.iter().map(Item::rel).collect();
         keep.insert(item.rel());
         self.decoded
@@ -311,6 +313,20 @@ impl Loupe {
         for item in near.iter().filter(|i| self.decoded(&i.rel()).is_none()) {
             self.decode(item);
         }
+    }
+
+    /// The photos before and after `item` in the grid's list, from where it stands, or from where
+    /// it stood once the grid has let go of it.
+    fn neighbours(&self, grid: &Grid, item: &Item) -> (Option<Item>, Option<Item>) {
+        let (before, after) = match grid.store.find(item) {
+            Some(at) => {
+                self.at.set(at);
+                (at.checked_sub(1), at + 1)
+            }
+            None => (self.at.get().checked_sub(1), self.at.get()),
+        };
+        let item = |at: u32| grid.store.item(at).and_downcast::<Item>();
+        (before.and_then(item), item(after))
     }
 
     /// Let go of every decoded photo, as the tab closes.
@@ -449,9 +465,12 @@ fn load(path: &Path, edge: u32) -> Result<(gdk::Texture, bool), String> {
         Ok(decoded) => return Ok((texture(&decoded), true)),
         Err(e) => e,
     };
+    // Each size the spec has, largest first, as one GNOME made may be of any of them.
     let thumbnail = || {
-        let png = thumb::thumbnail(&paths::thumbnails_dir(), path, edge).ok()?;
-        gdk::Texture::from_filename(png).ok()
+        [1024, 512, 256, 128].into_iter().find_map(|size| {
+            let png = thumb::thumbnail(&paths::thumbnails_dir(), path, size).ok()?;
+            gdk::Texture::from_filename(png).ok()
+        })
     };
     match gdk::Texture::from_filename(path).ok().or_else(thumbnail) {
         Some(texture) => Ok((texture, false)),

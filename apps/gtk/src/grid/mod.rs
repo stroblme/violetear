@@ -178,16 +178,22 @@ impl Grid {
                 return;
             };
             match found {
-                Some(Ok(photos)) => grid.merge(photos),
+                Some(Ok(photos)) => grid.merge(photos, ticket),
                 Some(Err(e)) => window.toast(&format!("Cannot list the photos: {e}")),
                 None => {}
             }
         });
     }
 
-    /// Bring the store to `photos`, keeping each photo that stays as the same item, so its row,
-    /// selection and thumbnail stay, and splicing only the span that changed.
-    fn merge(&self, photos: Vec<Photo>) {
+    /// The number of the last query asked.
+    pub fn ticket(&self) -> u64 {
+        self.ticket.get()
+    }
+
+    /// Bring the store to `photos`, the answer to query `ticket`, keeping each photo that stays
+    /// as the same item, so its row, selection and thumbnail stay, and splicing only the span
+    /// that changed.
+    fn merge(&self, photos: Vec<Photo>, ticket: u64) {
         let old: Vec<Item> = self.items().collect();
         let mut by_rel: HashMap<String, Item> = old.iter().map(|i| (i.rel(), i.clone())).collect();
         let old_rels: Vec<String> = old.iter().map(Item::rel).collect();
@@ -199,7 +205,7 @@ impl Grid {
         for photo in photos {
             let item = match by_rel.remove(&photo.rel) {
                 Some(item) => {
-                    if item.update(photo) && item.is_shown() {
+                    if item.update(photo, ticket) && item.is_shown() {
                         self.thumbs.want(&item);
                     }
                     item

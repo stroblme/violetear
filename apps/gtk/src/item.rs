@@ -29,8 +29,11 @@ mod imp {
         pub asked: Cell<bool>,
         /// How many cells show it.
         pub bound: Cell<u32>,
-        /// Sidecar writes on their way, during which a query's older answer leaves it alone.
+        /// Sidecar writes on their way, during which a query's answer leaves it alone.
         pub writing: Cell<u32>,
+        /// The grid's last query asked before its last write landed, whose answer, and those of
+        /// the queries before it, may hold what it was before that write.
+        pub stale: Cell<u64>,
     }
 
     #[glib::object_subclass]
@@ -76,10 +79,12 @@ impl Item {
         self.bump();
     }
 
-    /// Take in `photo` as the index now has it, unless a write of ours is still on its way. A
-    /// file that changed loses its thumbnail, and the answer says so, to ask for it again.
-    pub fn update(&self, photo: Photo) -> bool {
-        if self.imp().writing.get() > 0 || *self.photo() == photo {
+    /// Take in `photo` as the grid's query `ticket` found it in the index, unless a write of
+    /// ours is on its way or landed after that query was asked. A file that changed loses its
+    /// thumbnail, and the answer says so, to ask for it again.
+    pub fn update(&self, photo: Photo, ticket: u64) -> bool {
+        let imp = self.imp();
+        if imp.writing.get() > 0 || ticket <= imp.stale.get() || *self.photo() == photo {
             return false;
         }
         let old = self.imp().photo.replace(Some(photo));
@@ -123,12 +128,17 @@ impl Item {
         self.imp().asked.get()
     }
 
-    /// Count a sidecar write on its way, or with `false` one landed.
-    pub fn writing(&self, on: bool) {
-        let n = self.imp().writing.get();
-        self.imp()
-            .writing
-            .set(if on { n + 1 } else { n.saturating_sub(1) });
+    /// Count a sidecar write on its way.
+    pub fn writing(&self) {
+        let imp = self.imp();
+        imp.writing.set(imp.writing.get() + 1);
+    }
+
+    /// Count a sidecar write landed while the grid's last query asked was `ticket`.
+    pub fn landed(&self, ticket: u64) {
+        let imp = self.imp();
+        imp.writing.set(imp.writing.get().saturating_sub(1));
+        imp.stale.set(ticket);
     }
 
     fn bump(&self) {
