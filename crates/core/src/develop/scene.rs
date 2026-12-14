@@ -1,10 +1,11 @@
 //! White balance and exposure, one 3×3 matrix on linear Rec.2020.
 //!
 //! White balance is a von Kries adaptation in Bradford's cone space (ICC.1:2022 Annex E, which
-//! LightCraft adapts by too). Temperature scales the S cones against L and M, blue against yellow,
-//! and tint scales M against L and S, green against magenta, each by a gain in EV. The matrix is
-//! then scaled so white keeps its luminance, and exposure multiplies it by 2^EV as darktable's
-//! exposure module multiplies linear light.
+//! LightCraft adapts by too), each cone scaled by a gain in EV. Temperature moves the gains along
+//! the line from daylight to tungsten light, mostly S against L and M, blue against yellow, and
+//! tint moves M against L and S, green against magenta. The matrix is then scaled so white keeps
+//! its luminance, and exposure multiplies it by 2^EV as darktable's exposure module multiplies
+//! linear light.
 
 use super::{Mat, Params, WhiteBalance, inverse, mul, times, to_f32};
 
@@ -22,9 +23,10 @@ const BRADFORD: Mat = [
     [0.0389, -0.0685, 1.0296],
 ];
 
-/// The EV a slider's full travel moves S against L and M (temperature) and M against L and S
-/// (tint), strong enough to take out a tungsten or fluorescent cast.
-const TEMPERATURE_EV: f64 = 0.4;
+/// The EV of L against S that temperature's full travel moves, which takes a photo lit by
+/// tungsten (CIE illuminant A, 2856 K) and balanced for daylight back to grey.
+const TEMPERATURE_EV: f64 = 1.4;
+/// The EV of M against L and S that tint's full travel moves, a cast of about 0.03 Δuv.
 const TINT_EV: f64 = 0.2;
 
 /// Rec.2020 RGB to Bradford cones.
@@ -32,13 +34,14 @@ fn to_cones() -> Mat {
     mul(&BRADFORD, &REC2020_TO_XYZ)
 }
 
-/// The cone gains `wb` sets, as EV of L, M and S.
+/// The cone gains `wb` sets, as EV of L, M and S. Temperature's direction is the one from D65 to
+/// illuminant A in log cone space, which holds for the lights between them to within 0.05 of tint.
 fn cone_ev(wb: WhiteBalance) -> [f64; 3] {
     let (t, g) = (
         f64::from(wb.temperature) * TEMPERATURE_EV,
         f64::from(wb.tint) * TINT_EV,
     );
-    [t / 2.0 + g / 2.0, t / 2.0 - g, -t + g / 2.0]
+    [0.625 * t + 0.5 * g, 0.25 * t - g, -0.875 * t + 0.5 * g]
 }
 
 pub(super) fn prepare(params: &Params) -> impl Fn([f32; 3]) -> [f32; 3] + Sync {
@@ -62,9 +65,12 @@ pub(super) fn neutralising(seen: [f64; 3]) -> WhiteBalance {
     let cone = |rgb: [f64; 3]| cones.map(|row| row.iter().zip(rgb).map(|(m, v)| m * v).sum());
     let (white, seen): ([f64; 3], [f64; 3]) = (cone([1.0; 3]), cone(seen));
     let ev: [f64; 3] = std::array::from_fn(|i| (white[i] / seen[i]).log2());
-    // L − S is 3/2 of the temperature's EV and L − M 3/2 of the tint's, whatever the overall gain.
+    // Whatever the overall gain, L − S is 3/2 of temperature's EV, and L − M is 3/8 of it plus
+    // 3/2 of tint's.
+    let t = 2.0 * (ev[0] - ev[2]) / 3.0;
+    let g = 2.0 * (ev[0] - ev[1]) / 3.0 - t / 4.0;
     WhiteBalance {
-        temperature: (2.0 * (ev[0] - ev[2]) / (3.0 * TEMPERATURE_EV)) as f32,
-        tint: (2.0 * (ev[0] - ev[1]) / (3.0 * TINT_EV)) as f32,
+        temperature: (t / TEMPERATURE_EV) as f32,
+        tint: (g / TINT_EV) as f32,
     }
 }

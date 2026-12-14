@@ -65,6 +65,10 @@ pub fn auto_white_balance(input: &Rgba32F, params: &Params) -> Params {
         return params.clone();
     }
     let wb = scene::neutralising(sum.map(|v| v / n as f64));
+    // A cone that sees nothing of a deep blue average leaves no ratio to correct.
+    if !(wb.temperature.is_finite() && wb.tint.is_finite()) {
+        return params.clone();
+    }
     Params {
         white_balance: WhiteBalance {
             temperature: wb.temperature.clamp(-1.0, 1.0),
@@ -79,13 +83,13 @@ mod tests {
     use super::super::Pipeline;
     use super::*;
 
-    /// A grey ramp under a warm light, cast channel by channel as a camera's wrong
-    /// white balance would, with a clipped highlight beside it.
+    /// A grey ramp lit by tungsten (CIE illuminant A) and balanced for daylight, the strongest
+    /// cast temperature's travel takes out, with a clipped highlight beside it.
     fn cast() -> Rgba32F {
-        let cast = [1.15, 1.0, 0.8];
+        let cast = [1.618, 1.0, 0.350];
         let mut data: Vec<f32> = (0..1000)
             .flat_map(|i| {
-                let grey = 0.05 + 0.75 * i as f32 / 1000.0;
+                let grey = 0.05 + 0.55 * i as f32 / 1000.0;
                 [grey * cast[0], grey * cast[1], grey * cast[2], 1.0]
             })
             .collect();
