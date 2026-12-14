@@ -394,12 +394,12 @@ impl Compare {
         self.key(key, state)
     }
 
-    /// Each side's photo, the zoom it is drawn at and its centre, select first.
+    /// The zoom each side's photo is drawn at and its centre, select first.
     #[cfg(feature = "bench")]
-    pub fn sides(&self) -> [(Option<Item>, Option<f64>, (f64, f64)); 2] {
+    pub fn sides(&self) -> [(Option<f64>, (f64, f64)); 2] {
         [SELECT, CANDIDATE].map(|i| {
             let viewer = &self.sides[i].viewer;
-            (viewer.item(), viewer.zoom_now(), viewer.centre())
+            (viewer.zoom_now(), viewer.centre())
         })
     }
 

@@ -45,7 +45,7 @@ pub fn compare(window: &Rc<Window>) {
             }
             // Both photos up: the select takes the keyboard's culling and zooms to 100 %.
             1 => {
-                if compare.sides().iter().any(|(_, zoom, _)| zoom.is_none()) {
+                if compare.sides().iter().any(|(zoom, _)| zoom.is_none()) {
                     window.window.queue_draw();
                     return false;
                 }
@@ -56,13 +56,11 @@ pub fn compare(window: &Rc<Window>) {
             2 => compare.pan_select(1000.0, 1000.0),
             3 => {
                 let sides = compare.sides();
-                let said = sides.each_ref().map(|(_, zoom, (x, y))| {
+                let said = sides.map(|(zoom, (x, y))| {
                     format!("scale={:.2} centre={x:.2},{y:.2}", zoom.unwrap_or(0.0))
                 });
                 println!("bench compare select {} candidate {}", said[0], said[1]);
-                let [(_, zs, cs), (Some(candidate), zc, cc)] = sides else {
-                    std::process::exit(1);
-                };
+                let [(zs, cs), (zc, cc)] = sides;
                 let near = |a: f64, b: f64| (a - b).abs() < 0.01;
                 let followed = zs
                     .zip(zc)
@@ -76,6 +74,9 @@ pub fn compare(window: &Rc<Window>) {
                 }
                 // Stars the candidate does not hold yet, as a write of what it holds is none.
                 compare.press(gdk::Key::Tab, none);
+                let Some(candidate) = compare.active_item() else {
+                    std::process::exit(1);
+                };
                 let stars = match candidate.meta().rating {
                     Some(2) => 3,
                     _ => 2,

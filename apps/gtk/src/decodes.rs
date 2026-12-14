@@ -28,14 +28,16 @@ pub enum Shown {
     Failed(String),
 }
 
+/// What hears of each decode as it lands, with its path and whether it is the photo whole.
+type Landed = Box<dyn Fn(&str, bool)>;
+
 /// The decoded photos of a view, by path, and the decodes on their way.
 pub struct Decodes {
     root: PathBuf,
     held: RefCell<Vec<(String, Shown)>>,
     /// The paths whose decode is on its way.
     asked: RefCell<HashSet<String>>,
-    /// Told of each decode as it lands, with its path and whether it is the photo whole.
-    landed: RefCell<Option<Box<dyn Fn(&str, bool)>>>,
+    landed: RefCell<Option<Landed>>,
 }
 
 impl Decodes {
