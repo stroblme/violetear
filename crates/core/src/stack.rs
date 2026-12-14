@@ -1,0 +1,149 @@
+//! Stacks: a RAW+JPEG pair and a burst shown as one photo.
+//!
+//! A stack is worked out from the photos a query returns each time it runs, so nothing about it
+//! is stored and it always holds just the photos the query matches. Partners, the files of one
+//! folder that share a stem, are stacked first under their rendered file, and a burst then
+//! chains those stacks of one folder and one camera whose tops were taken at most a gap apart.
+
+use std::collections::HashMap;
+use std::collections::hash_map::Entry;
+use std::path::Path;
+use std::time::Duration;
+
+use chrono::{NaiveDateTime, TimeDelta};
+
+use crate::photo::{Kind, Photo};
+
+/// Photos shown as one, its top standing for the others.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Stack {
+    /// The top first, the rendered file of a pair and the first shot of a burst, then the others
+    /// in capture order, each pair's rendered file before its partners.
+    pub photos: Vec<Photo>,
+}
+
+impl Stack {
+    pub fn top(&self) -> &Photo {
+        &self.photos[0]
+    }
+}
+
+/// `photos`, in capture order as the index returns them, as stacks in the order of their tops.
+/// A photo with no partner and no burst is a stack of its own.
+pub fn stacks(photos: Vec<Photo>, burst_gap: Duration) -> Vec<Stack> {
+    let gap = TimeDelta::from_std(burst_gap).unwrap_or(TimeDelta::MAX);
+    // Each photo's place in `photos`, which a stack takes from its top.
+    let mut pairs: Vec<Vec<(usize, Photo)>> = Vec::new();
+    let mut by_stem: HashMap<(String, String), usize> = HashMap::new();
+    for (at, photo) in photos.into_iter().enumerate() {
+        let path = Path::new(&photo.rel);
+        let stem = path.file_stem().unwrap_or_default().to_string_lossy();
+        let key = (folder(&photo.rel).to_string(), stem.into_owned());
+        match by_stem.entry(key) {
+            Entry::Occupied(e) => pairs[*e.get()].push((at, photo)),
+            Entry::Vacant(e) => {
+                e.insert(pairs.len());
+                pairs.push(vec![(at, photo)]);
+            }
+        }
+    }
+    for pair in &mut pairs {
+        if let Some(rendered) = pair.iter().position(|(_, p)| p.kind == Kind::Image) {
+            pair[..=rendered].rotate_right(1);
+        }
+    }
+    // A CR3 reads no capture time, so a pair sits where its rendered file does.
+    pairs.sort_by_key(|pair| pair[0].0);
+
+    let mut stacks: Vec<Stack> = Vec::new();
+    // The stack each folder's camera last shot into, and when its last top was taken.
+    let mut last: HashMap<(String, String, String), (usize, NaiveDateTime)> = HashMap::new();
+    for pair in pairs {
+        let top = &pair[0].1;
+        let camera = (
+            folder(&top.rel).to_string(),
+            top.exif.make.clone(),
+            top.exif.model.clone(),
+        );
+        let burst = top.exif.taken.and_then(|taken| {
+            let joined = match last.get(&camera) {
+                Some(&(at, before)) if taken - before <= gap => at,
+                _ => stacks.len(),
+            };
+            last.insert(camera, (joined, taken));
+            stacks.get_mut(joined)
+        });
+        let photos = pair.into_iter().map(|(_, photo)| photo);
+        match burst {
+            Some(burst) => burst.photos.extend(photos),
+            None => stacks.push(Stack {
+                photos: photos.collect(),
+            }),
+        }
+    }
+    stacks
+}
+
+/// The folder of the photo at `rel`, `""` for the root.
+fn folder(rel: &str) -> &str {
+    rel.rsplit_once('/').map_or("", |(folder, _)| folder)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::photo::Exif;
+
+    fn photo(rel: &str, camera: &str, taken: Option<&str>) -> Photo {
+        Photo {
+            rel: rel.to_string(),
+            kind: Kind::of(Path::new(rel)).unwrap(),
+            size: 1,
+            mtime_ns: 1,
+            exif: Exif {
+                taken: taken.map(|t| {
+                    let at = format!("2025-08-03 {t}");
+                    NaiveDateTime::parse_from_str(&at, "%Y-%m-%d %H:%M:%S").unwrap()
+                }),
+                model: camera.to_string(),
+                ..Default::default()
+            },
+            meta: Default::default(),
+        }
+    }
+
+    #[test]
+    fn a_pair_stacks_under_its_jpeg_and_a_burst_chains_one_cameras_shots() {
+        // In the index's order, the undated first and then by capture time and name.
+        let photos = vec![
+            photo("Alps/IMG_0102.CR3", "R6", None),
+            photo("Alps/scan.png", "", None),
+            photo("Alps/IMG_0101.JPG", "R6", Some("10:00:00")),
+            photo("Alps/DSCF0001.JPG", "X-T4", Some("10:00:01")),
+            photo("Alps/IMG_0102.JPG", "R6", Some("10:00:01")),
+            photo("Alps/IMG_0103.JPG", "R6", Some("10:00:02")),
+            photo("Alps/IMG_0104.JPG", "R6", Some("10:00:05")),
+            photo("Lisbon/IMG_0105.JPG", "R6", Some("10:00:05")),
+        ];
+        let stacks = stacks(photos, Duration::from_secs(1));
+        let rels: Vec<Vec<&str>> = (stacks.iter())
+            .map(|s| s.photos.iter().map(|p| p.rel.as_str()).collect())
+            .collect();
+        assert_eq!(
+            rels,
+            [
+                vec!["Alps/scan.png"],
+                vec![
+                    "Alps/IMG_0101.JPG",
+                    "Alps/IMG_0102.JPG",
+                    "Alps/IMG_0102.CR3",
+                    "Alps/IMG_0103.JPG"
+                ],
+                vec!["Alps/DSCF0001.JPG"],
+                vec!["Alps/IMG_0104.JPG"],
+                vec!["Lisbon/IMG_0105.JPG"],
+            ]
+        );
+        assert_eq!(stacks[1].top().rel, "Alps/IMG_0101.JPG");
+    }
+}

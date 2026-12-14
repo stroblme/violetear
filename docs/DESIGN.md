@@ -17,7 +17,7 @@ It follows the [GNOME Human Interface Guidelines](https://developer.gnome.org/hi
 - The **stack** is GTK4 + libadwaita in Rust on Linux, with one core crate under the app.
   Code comes over from accent by copying and adapting it, and no crate is shared between the two.
 - The **crates** are `crates/core` (`colibri-core`), which holds no UI types, and `apps/gtk` (`colibri`), the desktop app.
-  The core's modules are the library and its worker (`library`), the photo types (`photo`), sidecars (`sidecar`), embedded EXIF (`exif`), pixels (`decode`), colour conversion (`color`), the editing engine (`develop`), saves of an edit (`export`), imports (`import`), batch renames and their name templates (`rename`), thumbnails (`thumb`), searches (`query`), safe saves (`fs`), colibri's own directories (`paths`) and the config (`config`).
+  The core's modules are the library and its worker (`library`), the photo types (`photo`), sidecars (`sidecar`), embedded EXIF (`exif`), pixels (`decode`), colour conversion (`color`), the editing engine (`develop`), saves of an edit (`export`), imports (`import`), batch renames and their name templates (`rename`), thumbnails (`thumb`), searches (`query`), stacks (`stack`), duplicates and similar photos (`similar`), the quality scan (`quality`), safe saves (`fs`), colibri's own directories (`paths`) and the config (`config`).
 - **Errors** are one enum in the core whose messages read as the end of "Cannot <what>: <why>", their context formatted where they are made.
   Callers match on the kind and never on a message.
 - **Plain files and sidecars are the truth.**
@@ -27,7 +27,7 @@ It follows the [GNOME Human Interface Guidelines](https://developer.gnome.org/hi
   `Library::open` starts one worker thread that walks and watches the library and writes the index, and it reports through `Event`s on a channel the window reads.
   A worker that panics or fails says why on its way out (`Event::WorkerGone`), since nothing indexes or watches the library after it.
 - **The index** (`index`) is SQLite with WAL, one file a library in `~/.cache/colibri/index/`, named by a hash of the library's canonical root.
-  It holds `folders`, `photos` (each file's stat, its EXIF and its sidecar's fields) and `tags`, indexed on a folder's order (capture time, then name) and on capture time and rating.
+  It holds `folders`, `photos` (each file's stat, its EXIF, its sidecar's fields and what the analysis pass measured) and `tags`, indexed on a folder's order (capture time, then name) and on capture time and rating.
   An index of another schema version, or one SQLite cannot read, is deleted and built anew, which costs the same however large it is.
   Every write is `BEGIN IMMEDIATE`, so a second writer waits under the busy timeout and never fails at once with "database is locked".
 - **A walk reads on a pool and writes on one thread** (`walk`).
@@ -39,6 +39,12 @@ It follows the [GNOME Human Interface Guidelines](https://developer.gnome.org/hi
 - **The watch set** (`watch`) is one non-recursive inotify watch per folder the walk kept, added before the folder is listed and debounced for 300 ms.
   Its news is only which paths changed, and the worker looks at the disk for what each one now is.
   A path that is or was a folder is walked, a photo or a sidecar has its photo's row brought up to date, and the opens a walk's own reads cause are no news.
+- **The analysis pass** measures each rendered photo once the walk is done, a batch of 16 at a time whenever the watcher has no news, so a stop or a change waits for a few decodes at most.
+  It decodes the photo shrunk to 512 px, the thumbnail spec's x-large, in its own colours as a thumbnail is made, and never reads a cached thumbnail, since another app's would score differently.
+  Four threads of its own share the work, each holding one whole decoded photo, so its memory stays bounded and the window keeps the other cores and the global rayon pool.
+  The row keeps the photo's pHash, its sharpness, its share of clipped highlights and of crushed shadows and its mean luma, beside the mtime of the file they were measured from.
+  A photo whose mtime has moved on is measured again and its old measures are not read meanwhile, while a sidecar's change keeps them, and a file that does not decode is measured once and left empty.
+  Each batch reaches the window as `Event::Analysed` with its count, and RAW and video wait until they have decoders.
 - **Reads run on the caller's thread** through the library's own connection, and so does `set_meta`.
   It writes the sidecar and then the row with the sidecar's new mtime, so the watcher's news of that write finds nothing to read.
 - **Library and culling come first.**
@@ -62,8 +68,26 @@ It follows the [GNOME Human Interface Guidelines](https://developer.gnome.org/hi
   Each is gated on an etag `(mtime_ns, size, ino)` taken when the file was read, so a sidecar another tool or Syncthing changed meanwhile is never written over.
 - **Albums are folders**, as in digiKam, and tags, smart albums and stacks are views.
   A smart album is a saved query kept in the config, and a stack groups RAW+JPEG pairs and bursts by name and capture time.
+- **Smart albums** are `[[smart_album]]` tables in `config.toml`, each a `name` and a `query` run over the whole library.
+  The config writes them as a whole, so a comment inside one of them is lost once an album changes, while the rest of the file stays as the user wrote it.
+- **Stacks** (`stack`) are worked out from the photos a query returns each time it runs, so nothing about them is stored and a stack holds only what the query matched.
+  Partners stack first under their rendered file, the JPEG of a RAW+JPEG pair, and sit where it does, since a CR3 reads no capture time.
+  A burst then chains the stacks of one folder and one camera whose tops were taken at most `burst_gap_s` apart, a second by default, its first shot on top.
+- **The timeline** counts the photos a query matches on each day of their capture time in one grouped query, the undated apart, and sums the days into months and years.
+- **Duplicates** (`similar`) are files whose blake3 hashes match, and only files that share their size with another are read, an empty placeholder never.
+  **Similar photos** are those whose pHashes lie at most `similar_distance` bits apart, 10 by default, a group being every photo linked to another of it by such a pair.
+  A pHash is the 8 × 8 lowest frequencies of the luma's DCT at 32 × 32, each bit telling whether one lies above their median, as Python's ImageHash computes it, since a dHash compares neighbours along rows only and reads a gradient down as all but the same as one across.
+  The generated library's unrelated photos lie 16 bits apart or more.
+  Every pair is compared on rayon, 1.7 s for 100,000 photos on eight cores, a block of 256 rows at a time that leaves out the pairs already joined, so a timelapse of 20,000 alike frames holds about 80 MB of pairs and not 3 GB, and both lists come newest first from calls a window makes off its main thread.
+- **The quality scan** (`quality`) suggests rejecting a photo that is blurred, overexposed or underexposed, and writes nothing until the user rejects it through `set_meta`.
+  Sharpness is the energy of the luma's Laplacian over the energy of its gradient at 512 px, about 2 for a step across one pixel and 2/w for one spread over w pixels.
+  Contrast and how many edges a photo holds therefore cancel out, which the plain variance of the Laplacian does not do.
+  Blurred by a Gaussian whose σ is one or two pixels, 59 of the generated library's 64 photos fall under the default, and 56 at three pixels, while the misses are its flattest photos, judged by their 8-bit steps and noise, or lie just over the default.
+  Exposure is the share of pixels within 2 % of white or of black in the luma histogram and the mean luma.
+  The `[quality]` table's defaults call a photo blurred under 1.0, overexposed with a quarter of it clipped or a mean over 0.85, and underexposed with a quarter crushed or a mean under 0.15, about 3 EV under an average scene.
+  They are judged at read time (`Library::quality_suspects`), so a changed threshold needs no new pass.
 - **A search is one text with qualifiers**, as `rating:>=4 tag:beach taken:2026 -flag:reject`.
-  The qualifiers are `rating:`, `flag:`, `label:`, `tag:` (the tag or one nested under it), `taken:` (a year, a month, a day or a span `a..b`), `camera:`, `path:` and `kind:`, and a `-` before one leaves out what it names.
+  The qualifiers are `rating:`, `flag:`, `label:`, `tag:` (the tag or one nested under it), `taken:` (a year, a month, a day, a span `a..b` or the last days, weeks, months or years up to today as `last-30-days`), `camera:`, `path:` (a piece of the path), `folder:` (the folder or one below it, named from the root) and `kind:`, and a `-` before one leaves out what it names.
   Each word that is no qualifier has to be in a photo's name, title, caption, tags or camera, a quoted text is matched whole, and case never matters.
 - **Import** (`import`) copies from a camera or a card into the library, planned first so the window can preview it and run it after.
   On a card the source is the mount's `DCIM`, and a camera is the folder gvfs mounts it at through gphoto2.
@@ -293,7 +317,7 @@ It follows the [GNOME Human Interface Guidelines](https://developer.gnome.org/hi
 ### Preferences
 
 - An `AdwPreferencesDialog` holds an Appearance group, with Theme as an `AdwComboRow` (System, Light, Dark, Solarized) and Focus Mode as an `AdwSwitchRow`, on by default and subtitled with what it fades, and a Culling group with Auto Advance, off by default.
-- A destructive Restore Defaults `AdwButtonRow` ends it and keeps the recent libraries and the one reopened at startup, since they are the user's and not settings with a default.
+- A destructive Restore Defaults `AdwButtonRow` ends it and keeps the recent libraries, the one reopened at startup and the smart albums, since they are the user's and not settings with a default.
   It asks nothing first, as what it resets is two picks away from coming back.
 - A click outside it closes it.
 - Each window builds its dialog once, on idle after it opens, and presents that one again, since accent found that building it on the first opening held the main thread before its animation could run.

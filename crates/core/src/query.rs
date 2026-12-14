@@ -1,5 +1,10 @@
 //! A search as one text with qualifiers, as `rating:>=4 tag:beach taken:2026 -flag:reject`.
 //!
+//! The qualifiers are `rating:`, `flag:`, `label:`, `tag:` (the tag or one nested under it),
+//! `taken:` (a year, a month, a day, a span `a..b`, or the last days, weeks, months or years up to
+//! today as `last-30-days`), `camera:`, `path:` (a piece of the path), `folder:` (the folder or one
+//! below it, from the library root) and `kind:`.
+//!
 //! Every token that is no qualifier is a word of the text, and each word has to be in the
 //! photo's name, title, caption, tags or camera. A quoted token is one text whatever it says, its
 //! quotes taken off, which is how a phrase or a text that reads as a qualifier is looked for. A
@@ -10,7 +15,7 @@
 
 use std::ops::RangeInclusive;
 
-use chrono::{Months, NaiveDate};
+use chrono::{Days, Local, Months, NaiveDate};
 
 use crate::photo::{Flag, Kind, Label};
 
@@ -40,12 +45,15 @@ pub enum Term {
     Label(Label),
     /// `tag:a/b`, the tag or one nested under it.
     Tag(String),
-    /// `taken:2026-05` or `taken:2026-05-01..2026-05-14`, as the days it spans.
+    /// `taken:2026-05`, `taken:2026-05-01..2026-05-14` or `taken:last-30-days`, as the days it
+    /// spans, the last of them today.
     Taken(RangeInclusive<NaiveDate>),
     /// `camera:`, a piece of the make or model.
     Camera(String),
     /// `path:`, a piece of the path relative to the library root.
     Path(String),
+    /// `folder:2025/Alps`, the folder or one below it, from the library root.
+    Folder(String),
     /// `kind:raw`.
     Kind(Kind),
     /// `"a phrase"`, matched whole where the text's words are matched.
@@ -53,8 +61,8 @@ pub enum Term {
 }
 
 /// The qualifier names, as a query writes them.
-const NAMES: [&str; 8] = [
-    "rating", "flag", "label", "tag", "taken", "camera", "path", "kind",
+const NAMES: [&str; 9] = [
+    "rating", "flag", "label", "tag", "taken", "camera", "path", "folder", "kind",
 ];
 
 impl Query {
@@ -172,12 +180,13 @@ fn term(name: &str, value: &str) -> Option<Term> {
             _ => return None,
         }),
         "tag" => Term::Tag(value.to_string()),
-        "taken" => Term::Taken(match value.split_once("..") {
-            Some((from, to)) => *span(from)?.start()..=*span(to)?.end(),
-            None => span(value)?,
-        }),
+        "taken" => Term::Taken(taken(&word, Local::now().date_naive())?),
         "camera" => Term::Camera(value.to_string()),
         "path" => Term::Path(value.to_string()),
+        "folder" => match value.trim_matches('/') {
+            "" => return None,
+            folder => Term::Folder(folder.to_string()),
+        },
         "kind" => Term::Kind(match word.as_str() {
             "image" => Kind::Image,
             "raw" => Kind::Raw,
@@ -205,6 +214,27 @@ fn rating(value: &str) -> Option<RangeInclusive<u8>> {
         let n = stars(value)?;
         n..=n
     })
+}
+
+/// The days `taken:` names: a span `a..b` of two [`span`]s, or the last `n` days, weeks, months or
+/// years up to `today` as `last-n-days`, today being the last of them and `last-1-days` today alone.
+fn taken(value: &str, today: NaiveDate) -> Option<RangeInclusive<NaiveDate>> {
+    if let Some((from, to)) = value.split_once("..") {
+        return Some(*span(from)?.start()..=*span(to)?.end());
+    }
+    let Some(last) = value.strip_prefix("last-") else {
+        return span(value);
+    };
+    let (n, unit) = last.split_once('-')?;
+    let n = n.parse::<u32>().ok().filter(|n| *n > 0)?;
+    let before = match unit.strip_suffix('s').unwrap_or(unit) {
+        "day" => today.checked_sub_days(Days::new(n.into()))?,
+        "week" => today.checked_sub_days(Days::new(7 * u64::from(n)))?,
+        "month" => today.checked_sub_months(Months::new(n))?,
+        "year" => today.checked_sub_months(Months::new(n.checked_mul(12)?))?,
+        _ => return None,
+    };
+    Some(before.succ_opt()?..=today)
 }
 
 /// The days a year (`2026`), a month (`2026-05`) or a day (`2026-05-03`) spans.
@@ -289,6 +319,11 @@ mod tests {
             ("taken:soon", text("taken:soon")),
             ("camera:fuji", only(false, Term::Camera("fuji".into()))),
             ("path:Alps", only(false, Term::Path("Alps".into()))),
+            (
+                r#"folder:"2025/2025-08 Alps/""#,
+                only(false, Term::Folder("2025/2025-08 Alps".into())),
+            ),
+            ("folder:/", text("folder:/")),
             ("kind:raw", only(false, Term::Kind(Kind::Raw))),
             (r#"-"red eye""#, only(true, Term::Text("red eye".into()))),
             (r#""rating:5""#, only(false, Term::Text("rating:5".into()))),
@@ -299,6 +334,15 @@ mod tests {
         for (input, want) in cases {
             assert_eq!(Query::parse(input), want, "{input:?}");
         }
+        let today = day(2026, 12, 14);
+        let last = |value: &str| taken(value, today);
+        assert_eq!(last("last-1-days"), Some(today..=today));
+        assert_eq!(last("last-30-days"), Some(day(2026, 11, 15)..=today));
+        assert_eq!(last("last-2-weeks"), Some(day(2026, 12, 1)..=today));
+        assert_eq!(last("last-1-month"), Some(day(2026, 11, 15)..=today));
+        assert_eq!(last("last-1-year"), Some(day(2025, 12, 15)..=today));
+        assert_eq!(last("last-0-days"), None);
+        assert_eq!(last("last-days"), None);
         let both = Query::parse("lisbon rating:>=4 pixel");
         assert_eq!(both.text, "lisbon pixel");
         assert_eq!(both.filters.len(), 1);
