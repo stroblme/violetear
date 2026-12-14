@@ -83,7 +83,7 @@ It follows the [GNOME Human Interface Guidelines](https://developer.gnome.org/hi
   Red-eye pulls the red of a pixel towards the mean of its green and blue where red dominates, after GEGL's red-eye removal, and every disc fades out over one feather.
 - **Geometry** comes last, because the colour stages before it are pointwise, so moving the crop or the straighten re-runs it alone.
   Quarter turns, flips and crops copy whole pixels, while straighten and perspective are one homography about the centre, a rotation followed by a keystone, sampled with Catmull-Rom bicubic interpolation in linear light.
-  The warped photo is cut to the largest centred rectangle inside it, as darktable's rotate and perspective module crops, and an explicit crop shrinks about its centre until it fits inside the warped photo.
+  The warped photo is cut to the largest centred rectangle inside it, as darktable's rotate and perspective module crops, and an explicit crop is cut at the frame's edges and shrinks about its centre until it fits inside the warped photo.
 - **Every stage is the identity at its defaults** and is skipped there, so a photo looks exactly as it did the moment the editor opens.
   The roll-off's knee therefore sits at white by default, since a rendered photo already fits the display.
 - **Each stage's output is cached** by `Pipeline`, so a change re-runs only the stages from the first one whose adjustments changed.

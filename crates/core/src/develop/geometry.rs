@@ -6,8 +6,8 @@
 //! the projective map with the bottom row `(kx, ky, 1)` (Hartley and Zisserman, Multiple View
 //! Geometry, 2.3). Both keep the centre and its scale, so the output has the source's resolution
 //! there. The warped photo is cut to the largest centred axis-aligned rectangle inside it, as
-//! ashift's "largest area" cropping does, unless an explicit crop is set, which is shrunk about
-//! its centre until it fits inside the warped photo.
+//! ashift's "largest area" cropping does, unless an explicit crop is set, which is cut at the
+//! frame's edges and shrunk about its centre until it fits inside the warped photo.
 //!
 //! A warp is sampled with Catmull-Rom bicubic interpolation in linear light, which passes through
 //! the samples and softens a small straighten less than bilinear does, at 16 taps a pixel. Alpha
@@ -207,24 +207,37 @@ fn kept(g: &Geometry, forward: &Mat, width: f64, height: f64) -> [f64; 4] {
         planes.push([sign * normal[0], sign * normal[1], c.abs()]);
     }
 
-    let auto = if g.warps() {
+    let [ax, ay] = if g.warps() {
         largest(&planes)
     } else {
         [hw, hh]
     };
+    let auto = [-ax, -ay, ax, ay];
     let Some(crop) = g.crop else {
-        return [-auto[0], -auto[1], auto[0], auto[1]];
+        return auto;
     };
-    let half = [
-        f64::from(crop.width.max(0.0)) * hw,
-        f64::from(crop.height.max(0.0)) * hh,
-    ];
-    let centre = [
-        (f64::from(crop.x) * width - hw + half[0]).clamp(-auto[0], auto[0]),
-        (f64::from(crop.y) * height - hh + half[1]).clamp(-auto[1], auto[1]),
-    ];
-    let scale = reach(&planes, centre, half).min(1.0);
-    let half = half.map(|v| v * scale);
+    let (x, y) = (
+        f64::from(crop.x) * width - hw,
+        f64::from(crop.y) * height - hh,
+    );
+    let [left, right] = [x, x + f64::from(crop.width) * width].map(|v| v.clamp(-hw, hw));
+    let [top, bottom] = [y, y + f64::from(crop.height) * height].map(|v| v.clamp(-hh, hh));
+    if !g.warps() {
+        return [left, top, right, bottom];
+    }
+    // Under a warp it shrinks about its centre, keeping its aspect, until it lies inside the
+    // warped photo, and one centred off the photo gives way to the largest rectangle.
+    let centre = [(left + right) / 2.0, (top + bottom) / 2.0];
+    let scale = reach(
+        &planes,
+        centre,
+        [(right - left) / 2.0, (bottom - top) / 2.0],
+    )
+    .min(1.0);
+    if scale <= 0.0 {
+        return auto;
+    }
+    let half = [scale * (right - left) / 2.0, scale * (bottom - top) / 2.0];
     [
         centre[0] - half[0],
         centre[1] - half[1],
@@ -446,6 +459,23 @@ mod tests {
         assert!((back[0] - 0.2).abs() < 1e-6 && (back[1] - 0.25).abs() < 1e-6);
         let there = from_source(10, 8, &g, [0.7, 0.75]);
         assert!((there[0] - 1.0).abs() < 1e-6 && (there[1] - 1.0).abs() < 1e-6);
+
+        // A crop past the frame is cut at its edge.
+        let past = Geometry {
+            crop: Some(Crop {
+                x: 0.8,
+                y: 0.0,
+                width: 0.5,
+                height: 1.0,
+            }),
+            ..Geometry::default()
+        };
+        let out = render(&src, &past);
+        assert_eq!((out.width, out.height), (2, 8));
+        let want: Vec<f32> = (0..8)
+            .flat_map(|y| (8..10).map(move |x| (y * 10 + x) as f32))
+            .collect();
+        assert_eq!(reds(&out), want);
     }
 
     /// The warp path is skipped at a straighten and perspective of 0, so it is run here by force

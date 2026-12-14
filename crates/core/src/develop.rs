@@ -138,13 +138,18 @@ impl Stage {
     /// Whether `a` and `b` set this stage alike.
     fn same(self, a: &Params, b: &Params) -> bool {
         match self {
-            Stage::Retouch => a.retouch == b.retouch,
+            // Two that do nothing are alike, whatever their feather or number of turns says.
+            Stage::Retouch => {
+                a.retouch == b.retouch || (a.retouch.is_identity() && b.retouch.is_identity())
+            }
             Stage::Scene => a.white_balance == b.white_balance && a.exposure == b.exposure,
             Stage::Tone => a.tone == b.tone,
             Stage::Color => a.color == b.color,
             Stage::Curve => a.curves == b.curves,
             Stage::Display => a.rolloff == b.rolloff,
-            Stage::Geometry => a.geometry == b.geometry,
+            Stage::Geometry => {
+                a.geometry == b.geometry || (a.geometry.is_identity() && b.geometry.is_identity())
+            }
         }
     }
 
