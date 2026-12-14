@@ -63,9 +63,10 @@ pub fn ask(window: &Rc<Window>, server: Option<&str>, target: Option<&str>) {
             this.flow.set(this.flow.get() + 1);
         }
     });
-    let weak = Rc::downgrade(&this);
+    // The dialog holds its state until it closes, which lets go of it and stops a sign-in's poll.
+    let kept = RefCell::new(Some(this.clone()));
     this.dialog.connect_closed(move |_| {
-        if let Some(this) = weak.upgrade() {
+        if let Some(this) = kept.take() {
             this.flow.set(this.flow.get() + 1);
         }
     });
@@ -428,6 +429,13 @@ impl Dialog {
             };
             let names = match listed {
                 Some(Ok(names)) => names,
+                // A revoked app password, which only signing in again replaces.
+                Some(Err(Error::Login(_))) => {
+                    if let Some(this) = weak.upgrade() {
+                        this.sign_in(&account.server);
+                    }
+                    return;
+                }
                 Some(Err(e)) => return say(&why, &format!("Cannot list the folders: {e}")),
                 None => return,
             };

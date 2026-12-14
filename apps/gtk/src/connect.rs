@@ -14,7 +14,7 @@ use adw::prelude::*;
 use colibri_api::RemoteLibrary;
 use colibri_api::ssh::{self, Url};
 use gtk::glib;
-use std::cell::Cell;
+use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 use std::time::Duration;
 
@@ -40,9 +40,11 @@ struct Connect {
 /// Ask for a remote library's address, `address` filled in, and connect at once where `now`.
 pub fn ask(window: &Rc<Window>, address: Option<&str>, now: bool) {
     let connect = Rc::new(build(address.unwrap_or("ssh://")));
-    let weak = Rc::downgrade(&connect);
+    // The dialog holds its state until it closes, which lets go of it, so the two do not keep
+    // each other alive after.
+    let kept = RefCell::new(Some(connect.clone()));
     connect.dialog.connect_closed(move |_| {
-        if let Some(connect) = weak.upgrade() {
+        if let Some(connect) = kept.take() {
             connect.closed.set(true);
         }
     });
@@ -188,15 +190,16 @@ impl Connect {
         self.progress.set_visible(true);
         self.step.set_label(&format!("Connecting to {}", url.host));
         let pulsing = Rc::new(Cell::new(true));
-        let bar = self.bar.downgrade();
-        let pulse = pulsing.clone();
-        glib::timeout_add_local(PULSE, move || match bar.upgrade() {
-            Some(bar) if pulse.get() => {
-                bar.pulse();
+        let (this, pulse) = (Rc::downgrade(self), pulsing.clone());
+        // Until the connection lands or the dialog goes, so a second attempt has a timer alone.
+        glib::timeout_add_local(PULSE, move || match this.upgrade() {
+            Some(connect) if connect.busy.get() => {
+                if pulse.get() {
+                    connect.bar.pulse();
+                }
                 glib::ControlFlow::Continue
             }
-            Some(_) => glib::ControlFlow::Continue,
-            None => glib::ControlFlow::Break,
+            _ => glib::ControlFlow::Break,
         });
         let (tx, mut rx) = futures_channel::mpsc::unbounded::<(String, Option<f64>)>();
         let (step, bar, steps) = (self.step.downgrade(), self.bar.downgrade(), pulsing.clone());

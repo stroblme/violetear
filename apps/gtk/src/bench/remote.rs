@@ -4,21 +4,25 @@
 //! pipe (`RemoteLibrary::on_pipe`), since neither development machine logs into itself over ssh
 //! without a prompt, so only ssh itself is left out. The WebDAV drill serves it through
 //! colibri-dav's test server on a local port. Each shows the grid, opens the loupe and rates a
-//! photo, then reads the sidecar the server wrote back.
+//! photo, reads the sidecar the server wrote back, then saves the photo edited into a folder here
+//! with the rating in a sidecar beside it, as Save As does.
 
 use super::WALKED;
 use super::dialogs::{only_in_tmp, poll};
+use crate::edit::save;
+use crate::item::Item;
 use crate::source::{Detached, Source};
 use crate::window::Window;
 use crate::work::off_thread;
 use adw::prelude::*;
 use colibri_api::{RemoteLibrary, ssh};
+use colibri_core::export::ExportOptions;
 use colibri_core::{Event, paths};
 use colibri_dav::DavLibrary;
 use colibri_dav::test_server::Dav;
 use gtk::{gdk, glib};
 use std::cell::RefCell;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::sync::mpsc::Receiver;
 use std::time::Instant;
@@ -123,23 +127,22 @@ fn drive(window: &Rc<Window>, name: &'static str, start: Instant, root: PathBuf)
                 return false;
             };
             println!("bench {name} loupe {} ms", at.elapsed().as_millis());
-            let rel = loupe.item().map(|item| item.rel()).unwrap_or_default();
+            let Some(item) = loupe.item() else {
+                return false;
+            };
+            let rel = item.rel();
             loupe.press(gdk::Key::_3);
-            let (writes, app, root, rated) = (
-                window.writes.clone(),
-                window.window.application(),
-                root.clone(),
-                Instant::now(),
-            );
+            let (window, root, rated) = (window.clone(), root.clone(), Instant::now());
             glib::spawn_future_local(async move {
-                writes.run(|| ()).await;
+                window.writes.run(|| ()).await;
                 let meta = colibri_core::sidecar::read(&root.join(&rel)).unwrap_or_default();
                 println!(
                     "bench {name} rated {rel} rating={} {} ms",
                     meta.rating.unwrap_or(0),
                     rated.elapsed().as_millis()
                 );
-                if let Some(app) = app {
+                save_as(&window, name, &item, &root).await;
+                if let Some(app) = window.window.application() {
                     app.quit();
                 }
             });
@@ -148,6 +151,39 @@ fn drive(window: &Rc<Window>, name: &'static str, start: Instant, root: PathBuf)
         }
         _ => false,
     });
+}
+
+/// Save `item`, brightened, beside the library at `root` from the copy the editor decoded, as
+/// Save As does into a folder here, and fail unless its sidecar carries the rating along.
+async fn save_as(window: &Rc<Window>, name: &str, item: &Item, root: &Path) {
+    let folder = root.with_file_name("saved");
+    let stem = Path::new(&item.rel())
+        .file_stem()
+        .unwrap_or_default()
+        .to_owned();
+    let dest = folder.join(stem).with_extension("jpg");
+    let _ = std::fs::create_dir_all(&folder);
+    window.edit.change("exposure", |p| p.exposure = 0.5);
+    let params = window.edit.params(&item.rel());
+    let at = Instant::now();
+    let opts = ExportOptions::default();
+    if let Err(why) = save::save_to(window, item, params, dest.clone(), opts).await {
+        eprintln!("bench {name} failed: Save As: {why}");
+        std::process::exit(1);
+    }
+    let rating = colibri_core::sidecar::read(&dest).map(|m| m.rating.unwrap_or(0));
+    if !dest.is_file() || !matches!(rating, Ok(3)) {
+        eprintln!(
+            "bench {name} failed: Save As left {rating:?} beside {}",
+            dest.display()
+        );
+        std::process::exit(1);
+    }
+    println!(
+        "bench {name} saved {} rating=3 {} ms",
+        dest.display(),
+        at.elapsed().as_millis()
+    );
 }
 
 /// Serve the library open through the test server and open Add Nextcloud Account… on it, which

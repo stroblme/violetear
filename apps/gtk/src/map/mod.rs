@@ -141,6 +141,9 @@ impl Map {
             .halign(gtk::Align::Center)
             .css_classes(["pill"])
             .build();
+        // Why it is off for a library elsewhere, which the map is made for and goes with.
+        let library = window.library();
+        geotag.set_tooltip_text(library.as_ref().and_then(|l| l.unoffered("win.geotag")));
         let empty = adw::StatusPage::builder()
             .icon_name("mark-location-symbolic")
             .title("No Places")

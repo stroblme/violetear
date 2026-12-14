@@ -112,7 +112,9 @@
 //!   itself over ssh without a prompt, and prints `bench remote opened <ms>`, `bench remote grid
 //!   <ms> painted=<n>` once the grid's thumbnails came through the server, `bench remote offered
 //!   import=false`, `bench remote loupe <ms>` once the loupe decoded the fetched copy, and `bench
-//!   remote rated <rel> rating=3 <ms>` once `3` there reached the sidecar the server wrote.
+//!   remote rated <rel> rating=3 <ms>` once `3` there reached the sidecar the server wrote. It
+//!   then saves the photo brightened beside the copy as Save As does and prints `bench remote
+//!   saved <path> rating=3 <ms>` once the rating is in the sidecar beside it.
 //! - `COLIBRI_BENCH_DAV=<library>` with a library inside `/tmp`: the same through colibri-dav's
 //!   test server on a local port, with the password passed in directly, as `bench dav …` lines.
 //!   `COLIBRI_BENCH_HOLD=1` stops either at the grid and stays, for a picture.
