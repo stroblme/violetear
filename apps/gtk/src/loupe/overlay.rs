@@ -9,6 +9,7 @@
 
 use super::Loupe;
 use super::stage::{Edges, Grab, MIN_CROP, Stage, fitted, levelling, stroke};
+use crate::decodes::Shown;
 use colibri_core::develop::{Disc, Params, Spot, SpotKind};
 use gtk::prelude::*;
 use gtk::{cairo, gdk};
@@ -143,6 +144,22 @@ impl Loupe {
         self.overlay.tool.get()
     }
 
+    /// Leave `room` pixels around the photo.
+    pub(super) fn set_room(&self, room: i32) {
+        let picture = self.viewer.picture();
+        picture.set_margin_start(room);
+        picture.set_margin_end(room);
+        picture.set_margin_top(room);
+        picture.set_margin_bottom(room);
+    }
+
+    /// Draw the tools again, while one is up, as each redraw repaints the photo under them.
+    pub(super) fn redraw_tools(&self) {
+        if self.overlay.tool.get() != Tool::None {
+            self.overlay.area.queue_draw();
+        }
+    }
+
     /// Take up `tool`, the area taking the pointer from the photo while one is up, and render
     /// the photo as the tool shows it.
     pub fn set_tool(self: &Rc<Self>, tool: Tool) {
@@ -152,11 +169,7 @@ impl Loupe {
         self.overlay.left_photo();
         self.overlay.area.set_can_target(tool != Tool::None);
         // Room around an uncropped photo, so the crop's handles at its edges can be taken.
-        let room = if tool.uncropped() { 24 } else { 0 };
-        self.picture.set_margin_start(room);
-        self.picture.set_margin_end(room);
-        self.picture.set_margin_top(room);
-        self.picture.set_margin_bottom(room);
+        self.set_room(if tool.uncropped() { 24 } else { 0 });
         let cursor = match tool {
             Tool::None | Tool::Crop => None,
             _ => Some("crosshair"),
@@ -300,15 +313,17 @@ impl Loupe {
 
     /// Where the photo lies in the area, as `[x, y, width, height]` in its pixels.
     fn image_rect(&self) -> Option<[f64; 4]> {
-        let (texture, _, _) = self.view()?;
-        let b = self.picture.compute_bounds(&self.overlay.area)?;
+        let Some(Shown::Photo { texture, .. }) = self.viewer.shown() else {
+            return None;
+        };
+        let b = self.viewer.picture().compute_bounds(&self.overlay.area)?;
         let (x, y, pw, ph) = (
             f64::from(b.x()),
             f64::from(b.y()),
             f64::from(b.width()),
             f64::from(b.height()),
         );
-        if self.zoom.get().is_some() {
+        if self.viewer.zoomed() {
             return Some([x, y, pw, ph]);
         }
         // Fitted as `ContentFit::ScaleDown` fits, never past the texture's own size.

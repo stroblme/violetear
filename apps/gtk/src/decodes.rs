@@ -1,0 +1,313 @@
+//! What the photo views hold of their photos: each decoded on a worker at the monitor's size
+//! (`decode::decode_scaled`), converted for the screen and kept as a `GdkMemoryTexture`, and
+//! decoded whole for a zoom past that preview. A file the core cannot decode is read as GDK reads
+//! it, else as its thumbnail, else held as the reason it cannot be shown.
+//!
+//! The loupe, compare and survey each hold their own, told of each decode as it lands, and the
+//! loupe's keeps each preview in linear light too, which the editor renders from.
+
+use crate::item::Item;
+use crate::work::off_thread;
+use colibri_core::decode::Rgba32F;
+use colibri_core::{color, decode, paths, thumb};
+use gtk::prelude::*;
+use gtk::{gdk, glib};
+use std::cell::{Cell, RefCell};
+use std::collections::HashSet;
+use std::path::{Path, PathBuf};
+use std::rc::Rc;
+use std::sync::Arc;
+
+/// A photo as a view holds it.
+#[derive(Clone)]
+pub enum Shown {
+    Photo {
+        texture: gdk::Texture,
+        /// The photo's upright size in its file, which a zoom counts in.
+        full: (i32, i32),
+        /// Whether decoding it whole would give more pixels than `texture` has.
+        more: bool,
+        /// The preview in linear light where the store keeps it and the core decoded the photo.
+        pixels: Option<Arc<Rgba32F>>,
+    },
+    Failed(String),
+}
+
+/// What hears of each decode as it lands, with its path and whether it is the photo whole.
+type Landed = Box<dyn Fn(&str, bool)>;
+
+/// The decoded photos of a view, by path, and the decodes on their way.
+pub struct Decodes {
+    root: PathBuf,
+    held: RefCell<Vec<(String, Shown)>>,
+    /// The paths whose decode is on its way.
+    asked: RefCell<HashSet<String>>,
+    landed: RefCell<Option<Landed>>,
+    /// Whether each preview's linear pixels are kept beside its texture.
+    pixels: Cell<bool>,
+}
+
+impl Decodes {
+    pub fn new(root: &Path) -> Rc<Decodes> {
+        Rc::new(Decodes {
+            root: root.to_path_buf(),
+            held: RefCell::default(),
+            asked: RefCell::default(),
+            landed: RefCell::default(),
+            pixels: Cell::new(false),
+        })
+    }
+
+    /// Keep each preview's linear pixels beside its texture, as the loupe's editor renders them.
+    pub fn keep_pixels(&self) {
+        self.pixels.set(true);
+    }
+
+    /// Let go of what is held for `rel`, so the next show decodes it again, as after it was
+    /// written over.
+    pub fn forget(&self, rel: &str) {
+        self.held.borrow_mut().retain(|(r, _)| r != rel);
+    }
+
+    /// Tell `landed` of each decode as it lands, with its path and whether it is the photo whole.
+    pub fn on_landed(&self, landed: impl Fn(&str, bool) + 'static) {
+        self.landed.replace(Some(Box::new(landed)));
+    }
+
+    pub fn get(&self, rel: &str) -> Option<Shown> {
+        let held = self.held.borrow();
+        held.iter().find(|(r, _)| r == rel).map(|(_, s)| s.clone())
+    }
+
+    /// Hold `shown` for `rel`, in place of what was held for it.
+    fn keep(&self, rel: &str, shown: Shown) {
+        let mut held = self.held.borrow_mut();
+        held.retain(|(r, _)| r != rel);
+        held.push((rel.to_string(), shown));
+    }
+
+    /// Let go of every photo but those in `rels`.
+    pub fn keep_only(&self, rels: &HashSet<String>) {
+        self.held.borrow_mut().retain(|(rel, _)| rels.contains(rel));
+    }
+
+    /// Keep what is held for the photos `moves` renames, each `(from, to)`, under their new names,
+    /// all at once so a swap's two photos keep their own.
+    pub fn renamed(&self, moves: &[(String, String)]) {
+        for (rel, _) in self.held.borrow_mut().iter_mut() {
+            if let Some((_, to)) = moves.iter().find(|(from, _)| from == rel) {
+                rel.clone_from(to);
+            }
+        }
+    }
+
+    /// Let go of every photo, as the view's tab closes.
+    pub fn clear(&self) {
+        self.held.borrow_mut().clear();
+    }
+
+    /// Decode `item` on a worker at most `edge` pixels either way, unless it is held or on its
+    /// way already.
+    pub fn decode(self: &Rc<Self>, item: &Item, edge: u32) {
+        let rel = item.rel();
+        if self.get(&rel).is_some() || !self.asked.borrow_mut().insert(rel.clone()) {
+            return;
+        }
+        let path = self.root.join(&rel);
+        let file = upright(&item.photo().exif);
+        let keep = self.pixels.get();
+        let weak = Rc::downgrade(self);
+        glib::spawn_future_local(async move {
+            let loaded = off_thread("decode", move || {
+                load(&path, edge)
+                    .map(|(texture, pixels)| (texture, pixels.is_some(), pixels.filter(|_| keep)))
+            })
+            .await;
+            let Some(decodes) = weak.upgrade() else {
+                return;
+            };
+            decodes.asked.borrow_mut().remove(&rel);
+            let shown = match loaded {
+                Some(Ok((texture, core, pixels))) => {
+                    let own = (texture.width(), texture.height());
+                    let full = if core {
+                        full_size(own, edge, file)
+                    } else {
+                        own
+                    };
+                    Shown::Photo {
+                        texture,
+                        full,
+                        more: core && full.0 > own.0,
+                        pixels,
+                    }
+                }
+                Some(Err(why)) => Shown::Failed(why),
+                None => Shown::Failed("Its decoder stopped".to_string()),
+            };
+            decodes.keep(&rel, shown);
+            decodes.tell(&rel, false);
+        });
+    }
+
+    /// Decode `rel` whole, for a zoom past its preview, and hold it in place of the preview where
+    /// it lands. A photo with no more pixels than its preview, or whose decode is on its way, asks
+    /// nothing.
+    pub fn decode_whole(self: &Rc<Self>, rel: &str) {
+        let Some(Shown::Photo {
+            texture: preview,
+            full,
+            more: true,
+            pixels,
+        }) = self.get(rel)
+        else {
+            return;
+        };
+        if !self.asked.borrow_mut().insert(rel.to_string()) {
+            return;
+        }
+        // Held as it was asked for, so a second zoom meanwhile asks nothing more.
+        self.keep(
+            rel,
+            Shown::Photo {
+                texture: preview,
+                full,
+                more: false,
+                pixels,
+            },
+        );
+        let (path, rel) = (self.root.join(rel), rel.to_string());
+        let weak = Rc::downgrade(self);
+        glib::spawn_future_local(async move {
+            let whole =
+                off_thread("decode", move || decode::decode(&path).map(|d| texture(&d))).await;
+            let Some(decodes) = weak.upgrade() else {
+                return;
+            };
+            decodes.asked.borrow_mut().remove(&rel);
+            let (Some(Ok(texture)), Some(Shown::Photo { full, pixels, .. })) =
+                (whole, decodes.get(&rel))
+            else {
+                return;
+            };
+            decodes.keep(
+                &rel,
+                Shown::Photo {
+                    texture,
+                    full,
+                    more: false,
+                    pixels,
+                },
+            );
+            decodes.tell(&rel, true);
+        });
+    }
+
+    fn tell(&self, rel: &str, whole: bool) {
+        if let Some(landed) = self.landed.borrow().as_ref() {
+            landed(rel, whole);
+        }
+    }
+}
+
+/// The longest side a preview for `widget` is decoded at: its monitor's, in that monitor's pixels.
+pub fn edge(widget: &impl IsA<gtk::Widget>) -> u32 {
+    let monitor = (widget.native())
+        .and_then(|n| n.surface())
+        .and_then(|s| widget.display().monitor_at_surface(&s));
+    let side = monitor.map_or(2560, |m| m.geometry().width().max(m.geometry().height()));
+    (side * widget.scale_factor().max(1)) as u32
+}
+
+/// `path` for the screen at most `edge` pixels either way: through the core, else as GDK reads
+/// it, else its thumbnail. The core's decode comes with its linear pixels, which tell a zoom it
+/// can ask the core for every pixel.
+fn load(path: &Path, edge: u32) -> Result<(gdk::Texture, Option<Arc<Rgba32F>>), String> {
+    let e = match decode::decode_scaled(path, edge) {
+        Ok(decoded) => return Ok((texture(&decoded), Some(Arc::new(decoded.pixels)))),
+        Err(e) => e,
+    };
+    // Each size the spec has, largest first, as one GNOME made may be of any of them.
+    let thumbnail = || {
+        [1024, 512, 256, 128].into_iter().find_map(|size| {
+            let png = thumb::thumbnail(&paths::thumbnails_dir(), path, size).ok()?;
+            gdk::Texture::from_filename(png).ok()
+        })
+    };
+    match gdk::Texture::from_filename(path).ok().or_else(thumbnail) {
+        Some(texture) => Ok((texture, None)),
+        // The reason, without the path the error leads with.
+        None => Err(e
+            .to_string()
+            .rsplit(": ")
+            .next()
+            .unwrap_or_default()
+            .to_string()),
+    }
+}
+
+/// Decoded pixels as a texture for the screen: sRGB in 8 bits, straight alpha.
+fn texture(decoded: &decode::Decoded) -> gdk::Texture {
+    let (w, h) = (decoded.pixels.width, decoded.pixels.height);
+    let bytes = glib::Bytes::from_owned(color::to_srgb8(&decoded.pixels));
+    let format = gdk::MemoryFormat::R8g8b8a8;
+    gdk::MemoryTexture::new(w as i32, h as i32, format, &bytes, w as usize * 4).upcast()
+}
+
+/// The photo's upright size as its EXIF or header gives it, `None` where neither does.
+pub fn upright(exif: &colibri_core::Exif) -> Option<(i32, i32)> {
+    let (w, h) = (exif.width as i32, exif.height as i32);
+    match (w, h, exif.orientation) {
+        (0, _, _) | (_, 0, _) => None,
+        (_, _, 5..=8) => Some((h, w)),
+        _ => Some((w, h)),
+    }
+}
+
+/// The file's upright size, from a preview `own` decoded to fit `edge`: the preview itself where
+/// it was not shrunk, else the size the file gives when it has the preview's shape.
+fn full_size(own: (i32, i32), edge: u32, file: Option<(i32, i32)>) -> (i32, i32) {
+    let shrunk = own.0.max(own.1) as u32 >= edge;
+    let shaped = |(w, h): (i32, i32)| {
+        let (a, b) = (
+            f64::from(w) / f64::from(h),
+            f64::from(own.0) / f64::from(own.1),
+        );
+        (a - b).abs() < 0.02 * b && w >= own.0
+    };
+    match file {
+        Some(file) if shrunk && shaped(file) => file,
+        _ => own,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_shrunk_preview_counts_in_the_files_pixels() {
+        assert_eq!(
+            full_size((600, 400), 1400, Some((6000, 4000))),
+            (600, 400),
+            "not shrunk"
+        );
+        assert_eq!(
+            full_size((1400, 933), 1400, Some((6000, 4000))),
+            (6000, 4000)
+        );
+        assert_eq!(
+            full_size((1400, 933), 1400, Some((160, 120))),
+            (1400, 933),
+            "a thumbnail's size"
+        );
+        assert_eq!(full_size((1400, 933), 1400, None), (1400, 933));
+        let turned = colibri_core::Exif {
+            width: 600,
+            height: 400,
+            orientation: 6,
+            ..Default::default()
+        };
+        assert_eq!(upright(&turned), Some((400, 600)));
+    }
+}

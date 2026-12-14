@@ -8,7 +8,9 @@
 //! latest values and never queues stale ones. Each render comes back as a `GdkMemoryTexture` with
 //! the histogram of its bytes, and is shown if nothing newer has been shown.
 
-use super::{Loupe, Shown};
+use super::Loupe;
+use crate::decodes::Shown;
+use crate::item::Item;
 use colibri_core::color;
 use colibri_core::develop::{Geometry, Histogram, LensInfo, Params, Pipeline, Rgba32F, geometry};
 use futures_channel::mpsc::{UnboundedReceiver, UnboundedSender};
@@ -270,7 +272,7 @@ impl Loupe {
         let Some(Shown::Photo {
             pixels: Some(input),
             ..
-        }) = self.decoded(&rel)
+        }) = self.decodes.get(&rel)
         else {
             return;
         };
@@ -329,30 +331,34 @@ impl Loupe {
         self.paint();
     }
 
-    /// What the picture shows of the photo, with the size in the file's pixels that a zoom
-    /// counts in and whether the core could decode more of it: its render once it is edited or a
-    /// tool is open, its decode otherwise and while `\` holds the original.
-    pub(super) fn view(&self) -> Option<(gdk::Texture, (i32, i32), bool)> {
-        let (rel, params) = self.adjustments()?;
-        let Some(Shown::Photo {
-            texture,
+    /// What the viewer shows of `item`'s `decoded` photo: its render once it is edited, with the
+    /// size in the file's pixels its geometry leaves, which a zoom counts in, and no more to
+    /// decode, and the decode itself otherwise and while `\` holds the original.
+    pub(super) fn show_as(&self, item: &Item, decoded: Shown) -> Option<Shown> {
+        let rel = item.rel();
+        let Shown::Photo {
             full,
-            more,
-            pixels,
-        }) = self.decoded(&rel)
+            pixels: Some(_),
+            ..
+        } = &decoded
         else {
-            return None;
+            // A photo the engine cannot read shows as it is, whatever it holds.
+            return Some(decoded);
         };
-        // A photo the engine cannot read shows as it is, whatever it holds.
-        let edited = params != Params::default() && pixels.is_some();
-        if self.preview.before.get() || !edited {
-            return Some((texture, full, more));
+        let params = self.adjustments().map(|(_, p)| p).unwrap_or_default();
+        if self.preview.before.get() || params == Params::default() {
+            return Some(decoded);
         }
-        // An edited photo waits for its render rather than flash as it was.
+        // An edited photo stays blank until its render lands, so it never flashes as it was.
         let rendered = self.preview.rendered.borrow();
         let rendered = rendered.as_ref().filter(|r| r.rel == rel)?;
         let (w, h) = geometry::frame_size(full.0 as u32, full.1 as u32, &rendered.geometry);
-        Some((rendered.texture.clone(), (w as i32, h as i32), false))
+        Some(Shown::Photo {
+            texture: rendered.texture.clone(),
+            full: (w as i32, h as i32),
+            more: false,
+            pixels: None,
+        })
     }
 
     /// The geometry of what the picture shows, which the tools draw through.
@@ -364,9 +370,10 @@ impl Loupe {
         }
     }
 
-    /// Draw what [`Self::view`] gives again, at the zoom it has.
-    pub(super) fn paint(self: &Rc<Self>) {
-        self.set_zoom(self.zoom.get(), None);
+    /// Draw what [`Self::show_as`] gives again, at the zoom it has, and the tools over it.
+    pub(super) fn paint(&self) {
+        self.viewer.repaint();
+        self.redraw_tools();
     }
 
     /// Show the original in place of the edit, or the edit again, as `\` does.
@@ -397,7 +404,7 @@ impl Loupe {
     #[cfg(feature = "bench")]
     pub fn renders(&self) -> (u64, u64, (u32, u32), f64) {
         let size = (self.item())
-            .and_then(|item| match self.decoded(&item.rel()) {
+            .and_then(|item| match self.decodes.get(&item.rel()) {
                 Some(Shown::Photo {
                     pixels: Some(p), ..
                 }) => Some((p.width, p.height)),

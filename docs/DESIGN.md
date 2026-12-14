@@ -155,7 +155,7 @@ It follows the [GNOME Human Interface Guidelines](https://developer.gnome.org/hi
 - Each window is a `Window` holding its panes, its tabs, its toasts and the library it is open on, while the process's one `Shell` holds the config every window applies.
   A sidebar pane is a page of `Window::panes` and a photo view a page of `Window::tabs`, and both hear of the library's changes in `Window::on_event`.
 - The views share each photo as one `Item`, a GObject in the grid's `gio::ListStore`, so a change made through one view shows in every other at once (`item.rs`, `views.rs`).
-  The loupe steps through that store, and `Window::current` names the photos the Info pane shows and the culling keys act on, the loupe's photo while it is in front and the grid's selection otherwise.
+  The loupe steps through that store, and `Window::current` names the photos the Info pane shows and the culling keys act on, the photo of the loupe or of the active side of compare or survey while that view is in front, and the grid's selection otherwise.
 - A burst of the library's news is gathered for 200 ms, and the grid and the folders are then asked again on a worker, so a walk's thousands of changes cost a query every so often and never one each.
 
 ### Header bars
@@ -185,7 +185,7 @@ It follows the [GNOME Human Interface Guidelines](https://developer.gnome.org/hi
 
 - One `AdwTabView` + `AdwTabBar` fill the main column, the bar styled `.inline` and hidden while it holds a single tab.
 - The grid's tab is pinned, an icon at the start of the bar with no close button, since a library always has its grid.
-- The loupe is one tab, opened right after the grid's and reused by every photo opened, as accent reuses its preview tab, and closing it lets go of what it decoded.
+- The loupe, Compare and Survey are one tab each, opened right after the grid's and reused by every photo opened, as accent reuses its preview tab, and closing one lets go of what it decoded.
 
 ### Grid
 
@@ -209,7 +209,7 @@ It follows the [GNOME Human Interface Guidelines](https://developer.gnome.org/hi
 - Zoom and pan follow accent's image tab, so `+` and `-` step a tenth, `Ctrl+0` fits and `Ctrl+1` is 100 %, Ctrl+scroll keeps what is under the pointer there, a pinch zooms between the fingers, and a drag moves a zoomed photo.
   A zoom counts the file's own pixels, 100 % being one of them to one of the display's, so a zoom past what the preview holds decodes the photo whole and swaps it in.
 - Left and Right step through the grid's photos in its order, and Escape goes back to the grid with the photo selected there.
-- An edited photo shows as the engine renders the loupe's own preview, on one thread holding one `Pipeline`, so each stage's output is kept from one render to the next.
+- An edited photo shows in the loupe's photo view in place of its decode, as the engine renders the preview the loupe's store keeps in linear light, on one thread holding one `Pipeline`, so each stage's output is kept from one render to the next.
   The loupe puts its newest adjustments in a slot that holds one, which the thread takes whenever it is free, so a drag that outruns the renders skips to its latest values and never queues stale ones.
   Each render comes back as a `GdkMemoryTexture` with the histogram of its bytes, and an edited photo stays blank until its first render lands, so it never flashes as it was.
 - `\` shows the original in place of the edit until it is pressed again, as in Lightroom, and a step to another photo shows that photo's edit.
@@ -217,10 +217,30 @@ It follows the [GNOME Human Interface Guidelines](https://developer.gnome.org/hi
 - The tools draw over the photo in the engine's own normalised points, so nothing is kept in screen pixels once a drag ends.
   The crop tool (`R`) shows the photo uncropped under its rectangle, thirds and handles, held to an aspect when one is picked, and a line drawn with the straighten tool, or with Ctrl in the crop tool, is made level or upright.
   Heal (`Q`), clone and red-eye place a disc by click, a spot's source beside it, a drag moves the disc or its source, `[` and `]` size it and Delete removes the one picked.
+- The loupe and each side of compare are one photo view (`viewer.rs`), and the loupe, compare and survey each decode through a store of their own (`decodes.rs`), told of each decode as it lands.
+
+### Compare
+
+- `C` in the grid or the loupe shows two photos side by side, as Lightroom's Compare view does, the select on the left and the candidate on the right, each over its name, stars, label and flag.
+  With two or more photos selected the candidate steps through the rest of the selection, and with one it steps through the folder from the photo after it.
+- Zoom and pan are linked between the sides, so `+`, `-`, `Ctrl+0`, `Ctrl+1`, Ctrl+scroll, a pinch or a drag on one side brings the other to the same zoom and the same point, counted in fractions of each photo's width and height.
+  The Link Zoom toggle under the photos or `L` unlinks them, and linking again brings the other side to the active one.
+  A zoom counts file pixels and decodes a photo whole past its preview, as the loupe's does.
+- Left and Right step the candidate, Up makes it the select and the next photo the candidate, and Down swaps the two, as Lightroom's arrows do, and the Make Select and Swap buttons do the same.
+- The culling keys act on the active side, outlined in the accent colour, which a click or Tab picks, and the Info pane shows its photo.
+- Escape goes back to the grid with the select selected alone.
+
+### Survey
+
+- `N` with two or more photos selected lays them out to fill the tab, as Lightroom's Survey view does, in the rows and columns that show them largest for their average shape, with the last row centred (`survey::layout`).
+  Each photo sits over its name and badges, decoded at half the monitor's size, and a reject is dimmed.
+- The arrows and a click move the active photo, outlined in the accent colour, which the culling keys act on and the Info pane shows.
+- `/` or the close button a photo shows under the pointer drops it from the survey and from the grid's selection, and dropping the last one closes the tab.
+- Enter or a double-click opens the active photo in the loupe, and Escape goes back to the grid with the selection as it is.
 
 ### Culling
 
-- Lightroom's keys cull the grid's selection and the loupe's photo, where `0`–`5` set the stars, `P` picks, `X` rejects and `U` lifts either, and `6`, `7`, `8` and `9` give the red, yellow, green and blue labels.
+- Lightroom's keys cull the grid's selection and the photo of the loupe or of compare's or survey's active side, where `0`–`5` set the stars, `P` picks, `X` rejects and `U` lifts either, and `6`, `7`, `8` and `9` give the red, yellow, green and blue labels.
   Purple and no label come from the Info pane.
 - Stars given to a rejected photo lift the reject and a reject takes the stars, since a sidecar keeps both in `xmp:Rating` as darktable writes it.
 - An edit shows on the photo at once and is written through `Library::set_meta` on the window's one writer thread, in order, so a slow disk never holds up typing and two quick edits of one photo land as they were made.
@@ -353,6 +373,13 @@ It follows the [GNOME Human Interface Guidelines](https://developer.gnome.org/hi
 | Search Photos | `Ctrl+F` |
 | Open Photo in the Loupe | `Enter` |
 | Next or Previous Photo in the Loupe | `Right`, `Left` |
+| Compare, Survey | `C`, `N` |
+| Next or Previous Candidate in Compare | `Right`, `Left` |
+| Make the Candidate the Select, Swap Them | `Up`, `Down` |
+| Other Side in Compare | `Tab` |
+| Link or Unlink Zoom in Compare | `L` |
+| Move in Survey | arrows |
+| Drop From Survey | `/` |
 | Back to the Grid | `Escape` |
 | Zoom In, Zoom Out | `+`, `-`, Ctrl+scroll |
 | Fit, 100 % | `Ctrl+0`, `Ctrl+1` |

@@ -29,13 +29,23 @@
 //!   into the grid, prints the selection's names as `bench rename renamed <names>`. Then it runs
 //!   the toast's Undo and prints `bench rename undone <names>` the same way, and exits 1 unless the
 //!   selection followed both. It writes, so it refuses a library outside `/tmp`.
+//! - `COLIBRI_BENCH_COMPARE=1` with a folder inside `/tmp`: compares the grid's first two images,
+//!   zooms the select to 100 % and pans it, and prints each side's zoom and centre as
+//!   `bench compare select scale=<z> centre=<x>,<y> candidate …`, exiting 1 unless the candidate
+//!   followed. Then it rates the candidate and prints `bench compare rated <rel> rating=<n>` as
+//!   the sidecar reads back. It writes, so it refuses a library outside `/tmp`.
+//! - `COLIBRI_BENCH_SURVEY=1` with a folder inside `/tmp`: surveys the grid's first six images and
+//!   prints `bench survey layout <rows>x<columns> tile=<w>x<h> painted <ms>`, from asking for the
+//!   survey to the first frame with every photo painted. Then it drops the active photo and prints
+//!   `bench survey dropped count=<n> selected=<m>`, exiting 1 unless both are five. It refuses a
+//!   library outside `/tmp`, as the compare drill does.
 //! - `COLIBRI_BENCH_EDIT=1` with a folder: opens its `DSCF0401.JPG`, the generated photo at a
 //!   camera's size, in the loupe with the Edit pane in front, and prints `bench edit preview
 //!   <w>x<h>`, then for exposure and noise reduction moved through their sliders and for the
 //!   curve's middle point `bench edit <slider> median <ms> worst <ms> render median <ms> worst
 //!   <ms> n=<moves>`, each move timed from the change to the frame that shows it before the next
-//!   is made, and last
-//!   `bench edit burst <moves> moves <n> renders last-frame <ms>` for moves made all at once.
+//!   is made, and last `bench edit burst <moves> moves <n> renders last-frame <ms>` for moves made
+//!   all at once.
 //! - `COLIBRI_BENCH_EXPORT=1` with a folder inside `/tmp`: edits that photo with an exposure and
 //!   a crop, saves it as a JPEG into `export/` beside the library through Save As's own save,
 //!   then over the original through Overwrite's, and prints `bench export <file> <w>x<h> <ms>
@@ -45,6 +55,7 @@
 
 mod dialogs;
 mod edit;
+mod views;
 
 pub use dialogs::{imported, renamed};
 
@@ -105,6 +116,12 @@ pub fn install_bench_hooks(window: &Rc<Window>) {
     }
     if std::env::var_os("COLIBRI_BENCH_RENAME").is_some() {
         dialogs::rename(window);
+    }
+    if std::env::var_os("COLIBRI_BENCH_COMPARE").is_some() {
+        views::compare(window);
+    }
+    if std::env::var_os("COLIBRI_BENCH_SURVEY").is_some() {
+        views::survey(window);
     }
     if std::env::var_os("COLIBRI_BENCH_EDIT").is_some() {
         edit::latency(window);

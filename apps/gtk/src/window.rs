@@ -60,6 +60,9 @@ pub struct Window {
     pub(crate) grid: RefCell<Option<Rc<Grid>>>,
     /// The one loupe, made at its first opening and reused.
     pub(crate) loupe: RefCell<Option<Rc<Loupe>>>,
+    /// Compare and survey, each made with the grid and reused (`compare.rs`, `survey.rs`).
+    pub(crate) compare: RefCell<Option<Rc<crate::compare::Compare>>>,
+    pub(crate) survey: RefCell<Option<Rc<crate::survey::Survey>>>,
     /// The sidecar writes, one after another (`cull::write`).
     pub(crate) writes: Serial,
     /// The refresh a burst of the library's news is gathering for (`views.rs`).
@@ -188,6 +191,8 @@ impl Window {
             edit,
             grid: RefCell::default(),
             loupe: RefCell::default(),
+            compare: RefCell::default(),
+            survey: RefCell::default(),
             writes,
             soon: RefCell::default(),
             prefs: OnceCell::new(),
@@ -460,9 +465,12 @@ pub fn install_css() {
            background-color: var(--view-bg-color); }} \
          .colibri-flat > revealer > box {{ box-shadow: none; }} \
          paned > separator:hover {{ box-shadow: none; background-color: var(--accent-bg-color); }} \
-         .colibri-toasts toast {{ margin: 0; }} {} {} {}",
+         .colibri-toasts toast {{ margin: 0; }} {} {} {} {} {} {}",
         fade::css(),
         grid::css(),
+        crate::badges::css(),
+        crate::compare::css(),
+        crate::survey::css(),
         edit::css()
     ));
     gtk::style_context_add_provider_for_display(

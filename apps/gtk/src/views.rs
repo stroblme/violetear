@@ -1,15 +1,19 @@
 //! How the window's views work together: the Folders pane picks what the grid shows, the grid
-//! opens the loupe, and the Info pane and the culling keys act on [`Window::current`], the
-//! loupe's photo while it is in front and the grid's selection otherwise.
+//! opens the loupe, compare and survey, and the Info pane and the culling keys act on
+//! [`Window::current`], the photo of the loupe, compare or survey while it is in front and the
+//! grid's selection otherwise.
 
+use crate::compare::Compare;
 use crate::grid::Grid;
 use crate::item::Item;
 use crate::loupe::Loupe;
+use crate::survey::Survey;
 use crate::window::{Window, name_of};
 use crate::work::off_thread;
+use crate::{compare, cull, survey};
 use adw::prelude::*;
 use colibri_core::Library;
-use gtk::{gio, glib};
+use gtk::{gdk, gio, glib};
 use std::path::Path;
 use std::rc::Rc;
 use std::sync::Arc;
@@ -39,12 +43,14 @@ impl Window {
             .filter(|l| front.as_ref() == Some(l.page.upcast_ref()))
     }
 
-    /// Put the grid of the library at `root` in the tabs, in place of the last library's grid
-    /// and loupe, and list its folders.
+    /// Put the grid of the library at `root` in the tabs, in place of the last library's grid,
+    /// loupe, compare and survey, and list its folders.
     pub(crate) fn show_library(self: &Rc<Self>, root: &Path, name: &str) {
         let grid = self.grid.take().map(|g| g.page.clone().upcast());
         let loupe = self.loupe.take().map(|l| l.page.clone().upcast());
-        for page in [grid, loupe]
+        let compare = self.compare.take().map(|c| c.page.clone().upcast());
+        let survey = self.survey.take().map(|s| s.page.clone().upcast());
+        for page in [grid, loupe, compare, survey]
             .into_iter()
             .flatten()
             .filter_map(|child: gtk::Widget| child.parent().map(|_| self.tabs.page(&child)))
@@ -59,6 +65,8 @@ impl Window {
         self.tabs.set_page_pinned(&page, true);
         self.grid.replace(Some(grid.clone()));
         self.loupe.replace(Some(Loupe::new(self, root)));
+        self.compare.replace(Some(Compare::new(self, root)));
+        self.survey.replace(Some(Survey::new(self, root)));
         self.folders.open(self, name);
         self.show_folder("");
         grid.refresh();
@@ -124,11 +132,21 @@ impl Window {
         });
     }
 
-    /// The photos the Info pane shows and the culling keys act on: the loupe's while it is in
-    /// front, the grid's selection otherwise.
+    /// The photos the Info pane shows and the culling keys act on: the photo of the loupe, or of
+    /// compare's or survey's active side, while it is in front, the grid's selection otherwise.
     pub fn current(&self) -> Vec<Item> {
-        if let Some(loupe) = self.front_loupe() {
+        let front = self.tabs.selected_page().map(|page| page.child());
+        let in_front = |page: &gtk::Widget| front.as_ref() == Some(page);
+        if let Some(loupe) = self.loupe().filter(|l| in_front(l.page.upcast_ref())) {
             return loupe.item().into_iter().collect();
+        }
+        let compare = self.compare.borrow().clone();
+        if let Some(compare) = compare.filter(|c| in_front(c.page.upcast_ref())) {
+            return compare.active_item().into_iter().collect();
+        }
+        let survey = self.survey.borrow().clone();
+        if let Some(survey) = survey.filter(|s| in_front(s.page.upcast_ref())) {
+            return survey.active_item().into_iter().collect();
         }
         self.grid().map(|grid| grid.selected()).unwrap_or_default()
     }
@@ -192,14 +210,60 @@ impl Window {
 
     /// Bring the grid back to the front with the loupe's photo selected in it.
     pub(crate) fn back_to_grid(&self) {
+        self.grid_with(self.loupe().and_then(|l| l.item()).as_ref());
+    }
+
+    /// Bring the grid back to the front with `item` selected alone in it, or its selection as it
+    /// is with `None`.
+    pub(crate) fn grid_with(&self, item: Option<&Item>) {
         let Some(grid) = self.grid() else {
             return;
         };
         self.tabs.set_selected_page(&self.tabs.page(&grid.page));
-        if let Some(item) = self.loupe().and_then(|l| l.item()) {
-            grid.select(&item);
+        if let Some(item) = item {
+            grid.select(item);
         }
         grid.view.grab_focus();
+    }
+
+    /// Open compare on `C` and survey on `N`, pressed alone in the grid or the loupe, and answer
+    /// whether the key was one of them.
+    pub(crate) fn view_key(self: &Rc<Self>, key: gdk::Key, state: gdk::ModifierType) -> bool {
+        if !cull::alone(state) {
+            return false;
+        }
+        match key.to_unicode().map(|c| c.to_ascii_lowercase()) {
+            Some('c') => compare::open(self),
+            Some('n') => survey::open(self),
+            _ => return false,
+        }
+        true
+    }
+
+    /// Bring `page` to the front in its one tab, opened right after the grid's with `icon` and
+    /// `title` where it is not open yet, and give it the keyboard.
+    pub(crate) fn bring_up(&self, page: &impl IsA<gtk::Widget>, icon: &str, title: &str) {
+        let Some(grid) = self.grid() else {
+            return;
+        };
+        let tab = match page.parent() {
+            Some(_) => self.tabs.page(page),
+            None => self.tabs.insert(
+                page,
+                self.tabs.page_position(&self.tabs.page(&grid.page)) + 1,
+            ),
+        };
+        tab.set_icon(Some(&gio::ThemedIcon::new(icon)));
+        tab.set_title(title);
+        self.tabs.set_selected_page(&tab);
+        // On idle, as a click on the key's way may take the keyboard back after it.
+        let page = page.upcast_ref::<gtk::Widget>().downgrade();
+        glib::idle_add_local_once(move || {
+            if let Some(page) = page.upgrade() {
+                page.grab_focus();
+            }
+        });
+        self.sync_info();
     }
 
     /// Put the keyboard in the grid's search, the grid brought to the front.
@@ -210,8 +274,8 @@ impl Window {
         }
     }
 
-    /// The Info pane follows the tab in front, a closed loupe lets go of what it decoded, and
-    /// the Edit pane brought to the front has the loupe render for its histogram.
+    /// The Info pane follows the tab in front, a closed loupe, compare or survey lets go of what
+    /// it decoded, and the Edit pane brought to the front has the loupe render for its histogram.
     pub(crate) fn connect_tabs(self: &Rc<Self>) {
         let weak = Rc::downgrade(self);
         self.panes.connect_visible_child_name_notify(move |_| {
@@ -235,6 +299,16 @@ impl Window {
                 .filter(|l| page.child() == *l.page.upcast_ref::<gtk::Widget>())
             {
                 loupe.clear();
+            }
+            let child = page.child();
+            let compare = window.compare.borrow().clone();
+            if let Some(compare) = compare.filter(|c| child == *c.page.upcast_ref::<gtk::Widget>())
+            {
+                compare.clear();
+            }
+            let survey = window.survey.borrow().clone();
+            if let Some(survey) = survey.filter(|s| child == *s.page.upcast_ref::<gtk::Widget>()) {
+                survey.clear();
             }
         });
     }

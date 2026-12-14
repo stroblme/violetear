@@ -22,11 +22,9 @@ pub enum Edit {
 }
 
 impl Edit {
-    /// The edit `key` makes alone. Ctrl, Alt and Super make a chord, which is a command.
+    /// The edit `key` makes alone.
     pub fn of(key: gdk::Key, state: gdk::ModifierType) -> Option<Edit> {
-        use gdk::ModifierType as M;
-        let chord = M::CONTROL_MASK | M::ALT_MASK | M::SUPER_MASK | M::META_MASK | M::HYPER_MASK;
-        if state.intersects(chord) {
+        if !alone(state) {
             return None;
         }
         Some(match key.to_unicode()?.to_ascii_lowercase() {
@@ -74,6 +72,13 @@ impl Edit {
             Edit::Label(label) => format!("Labelled {n} photos {}", label_name(label)),
         }
     }
+}
+
+/// Whether a key pressed with `state` is pressed alone, as Ctrl, Alt and Super make a chord, which
+/// is a command.
+pub fn alone(state: gdk::ModifierType) -> bool {
+    use gdk::ModifierType as M;
+    !state.intersects(M::CONTROL_MASK | M::ALT_MASK | M::SUPER_MASK | M::META_MASK | M::HYPER_MASK)
 }
 
 /// A label's name as the toasts and the Info pane say it.

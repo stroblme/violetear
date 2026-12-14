@@ -4,8 +4,8 @@
 //! With several photos current it shows what they share and writes an edit to all of them, a tag
 //! added or removed being added to or removed from each, so the tags they do not share stay.
 
+use crate::badges::label_class;
 use crate::cull::{self, Edit};
-use crate::grid::label_class;
 use crate::item::Item;
 use crate::window::Window;
 use adw::prelude::*;

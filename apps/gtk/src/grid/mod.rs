@@ -12,8 +12,6 @@
 mod cell;
 mod thumbs;
 
-pub use cell::label_class;
-
 use crate::cull;
 use crate::item::Item;
 use crate::window::Window;
@@ -127,6 +125,9 @@ impl Grid {
             let Some(window) = weak.upgrade() else {
                 return glib::Propagation::Proceed;
             };
+            if window.view_key(key, state) {
+                return glib::Propagation::Stop;
+            }
             let selected = window.grid().map(|g| g.selected()).unwrap_or_default();
             match cull::key(&window, &selected, key, state) {
                 true => glib::Propagation::Stop,
@@ -310,10 +311,29 @@ impl Grid {
         }
     }
 
+    /// Take `item` out of the selection, as survey drops it.
+    pub fn deselect(&self, item: &Item) {
+        if let Some(at) = self.store.find(item) {
+            self.selection.unselect_item(at);
+        }
+    }
+
     /// Select the first `n` photos alone, as `COLIBRI_BENCH_RENAME` does.
     #[cfg(feature = "bench")]
     pub fn select_first(&self, n: u32) {
         self.selection.select_range(0, n, true);
+    }
+
+    /// Select the first `n` photos that are images alone, which decode where the generated
+    /// library's RAW and video placeholders do not, as the compare and survey drills do.
+    #[cfg(feature = "bench")]
+    pub fn select_images(&self, n: usize) {
+        let images = self.items().enumerate();
+        let images = images.filter(|(_, item)| item.photo().kind == colibri_core::Kind::Image);
+        self.selection.unselect_all();
+        for (at, _) in images.take(n) {
+            self.selection.select_item(at as u32, false);
+        }
     }
 
     /// How many renamed photos the index has yet to answer with under their new names.
