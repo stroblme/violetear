@@ -13,11 +13,6 @@ mod holder;
 mod links;
 mod tabs;
 
-/// What `colibri-cli held` prints, for `COLIBRI_BENCH_SHELL`.
-#[cfg(feature = "bench")]
-pub fn held_listing() -> String {
-    holder::listing()
-}
 pub use tabs::{focused, install, let_go, reattach, repaint};
 
 use crate::window::Window;
@@ -295,6 +290,12 @@ fn paint(view: &vte4::Terminal) {
     view.set_colors(rgba(fg).as_ref(), rgba(bg).as_ref(), &palette);
     let font = adw::StyleManager::default().monospace_font_name();
     view.set_font(Some(&pango::FontDescription::from_string(&font)));
+}
+
+/// What `colibri-cli held` prints, for `COLIBRI_BENCH_SHELL`.
+#[cfg(feature = "bench")]
+pub fn held_listing() -> String {
+    holder::listing()
 }
 
 /// What a window keeps of its terminals.
