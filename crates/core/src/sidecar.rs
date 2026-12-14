@@ -46,6 +46,7 @@ const CATALOG_SETS: Prop = Prop(
 const SUBJECT: Prop = Prop(DC, "dc", "subject");
 const TITLE: Prop = Prop(DC, "dc", "title");
 const DESCRIPTION: Prop = Prop(DC, "dc", "description");
+const RIGHTS: Prop = Prop(DC, "dc", "rights");
 const EXIF: &str = "http://ns.adobe.com/exif/1.0/";
 const GPS_LATITUDE: Prop = Prop(EXIF, "exif", "GPSLatitude");
 const GPS_LONGITUDE: Prop = Prop(EXIF, "exif", "GPSLongitude");
@@ -343,6 +344,31 @@ fn quantized(gps: Gps) -> Gps {
         lon: round(gps.lon, 1e7),
         ele: gps.ele.map(|e| round(e, 10.0)),
     }
+}
+
+/// The sidecar `bytes` at `path` without the place, every `exif:GPS…` property gone, for a copy
+/// that leaves it out.
+pub(crate) fn without_gps(path: &Path, bytes: &[u8]) -> Result<Vec<u8>> {
+    let doc = parse(path, bytes)?;
+    let mut xmp = Xmp::new(&doc).ok_or_else(|| damaged(path, "it holds no rdf:RDF"))?;
+    xmp.remove_all(EXIF, "GPS");
+    Ok(xmp
+        .finish()
+        .map_or_else(|| bytes.to_vec(), String::into_bytes))
+}
+
+/// A new sidecar holding only the copyright notice (`dc:rights`) of the sidecar `bytes` at
+/// `path`, `None` where they hold none.
+pub(crate) fn rights_only(path: &Path, bytes: &[u8]) -> Result<Option<String>> {
+    let doc = parse(path, bytes)?;
+    let xmp = Xmp::new(&doc).ok_or_else(|| damaged(path, "it holds no rdf:RDF"))?;
+    let Some(rights) = xmp.find(RIGHTS) else {
+        return Ok(None);
+    };
+    let template = Document::parse(TEMPLATE).expect("the template parses");
+    let mut new = Xmp::new(&template).expect("the template holds rdf:RDF");
+    new.set(RIGHTS, Some(Value::Array("Alt", xmp::items(rights))), true);
+    Ok(new.finish())
 }
 
 /// The label `name` stands for, any case.

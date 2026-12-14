@@ -1,25 +1,35 @@
-//! Saving an edit, the photo decoded whole, rendered, encoded and written beside its sidecar.
+//! Saving an edit, the photo decoded whole, rendered, resized, watermarked, encoded and written
+//! beside its sidecar.
 //!
 //! The output is sRGB in this slice, converted exactly from linear Rec.2020 through moxcms and
 //! tagged with moxcms's own sRGB profile. A JPEG and a PNG carry the original's EXIF along, its
 //! Orientation upright as the pixels already are, while a TIFF does not yet. JPEGs are written by
-//! jpeg-encoder, which is based in part on the work of the Independent JPEG Group.
+//! jpeg-encoder, which is based in part on the work of the Independent JPEG Group. A watermark is
+//! set in DejaVu Sans Bold, whose licence lies beside it in `fonts/`.
 
+use std::collections::HashMap;
 use std::io::Cursor;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 use image::codecs::png::PngEncoder;
 use image::codecs::tiff::TiffEncoder;
-use image::{DynamicImage, ImageBuffer, ImageEncoder};
+use image::{DynamicImage, ImageBuffer, ImageEncoder, Rgba32FImage};
 use rayon::prelude::*;
+use serde::{Deserialize, Serialize};
 
 use crate::decode::{self, Rgba32F};
 use crate::develop::{self, LensInfo, Params};
 use crate::fs::Etag;
+use crate::rename::{self, Template};
 use crate::{Error, Result, color, sidecar};
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+/// The watermark's typeface, DejaVu Sans Bold 2.37, under the Bitstream Vera licence.
+const FONT: &[u8] = include_bytes!("../fonts/DejaVuSans-Bold.ttf");
+
+/// An export preset's format is its `format` key, a JPEG's quality beside it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "format", rename_all = "lowercase")]
 pub enum Format {
     /// 8-bit and 4:2:0, at a `quality` from 1 to 100.
     Jpeg { quality: u8 },
@@ -40,13 +50,153 @@ impl Format {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+/// How large a save is, never larger than what its crop leaves. An export preset's size is its
+/// `size` key, its pixels beside it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "size", rename_all = "snake_case")]
+pub enum Size {
+    /// The long edge this many pixels.
+    LongEdge { pixels: u32 },
+    /// The short edge this many pixels.
+    ShortEdge { pixels: u32 },
+    /// Inside `width` × `height`.
+    Fit { width: u32, height: u32 },
+}
+
+impl Size {
+    /// The size a `width` × `height` photo is saved at.
+    pub fn of(self, width: u32, height: u32) -> (u32, u32) {
+        let (w, h) = (f64::from(width), f64::from(height));
+        let scale = match self {
+            Size::LongEdge { pixels } => f64::from(pixels) / w.max(h),
+            Size::ShortEdge { pixels } => f64::from(pixels) / w.min(h),
+            Size::Fit { width, height } => (f64::from(width) / w).min(f64::from(height) / h),
+        };
+        if scale >= 1.0 {
+            return (width, height);
+        }
+        let side = |v: f64| (v * scale).round().max(1.0) as u32;
+        (side(w), side(h))
+    }
+}
+
+/// Text set in white in a corner of a save.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Watermark {
+    pub text: String,
+    /// The text's height, from its font's ascent to its descent, as a share of the photo's short
+    /// edge.
+    pub size: f32,
+    /// From 0, unseen, to 1, opaque.
+    pub opacity: f32,
+    pub corner: Corner,
+    /// The gap between the text and the photo's edges, as a share of its short edge.
+    pub margin: f32,
+}
+
+impl Default for Watermark {
+    fn default() -> Watermark {
+        Watermark {
+            text: String::new(),
+            size: 0.04,
+            opacity: 0.6,
+            corner: Corner::BottomRight,
+            margin: 0.02,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Corner {
+    TopLeft,
+    TopRight,
+    BottomLeft,
+    BottomRight,
+}
+
+/// What a save carries of the original's EXIF and sidecar.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Metadata {
+    #[default]
+    All,
+    /// All but the place, the EXIF's GPS directory and the sidecar's `exif:GPS…` properties.
+    NoGps,
+    /// The copyright notice alone, the EXIF's `Copyright` and the sidecar's `dc:rights`.
+    CopyrightOnly,
+}
+
+/// A saved way to export, an `[[export_preset]]` table in `config.toml`.
+///
+/// ```toml
+/// [[export_preset]]
+/// name = "Web"
+/// format = "jpeg"
+/// quality = 85
+/// size = "long_edge"
+/// pixels = 2048
+/// template = "{year}/{name}-web"
+/// metadata = "no_gps"
+///
+/// [export_preset.watermark]
+/// text = "© Jane Doe"
+/// size = 0.04
+/// opacity = 0.6
+/// corner = "bottom_right"
+/// margin = 0.02
+/// ```
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ExportPreset {
+    pub name: String,
+    #[serde(flatten)]
+    pub format: Format,
+    /// `None`, no `size` key, for the size the crop leaves.
+    #[serde(flatten)]
+    pub size: Option<Size>,
+    /// What [`export_batch`] names each file by, as [`ExportOptions::template`].
+    #[serde(default = "name_template")]
+    pub template: String,
+    #[serde(default)]
+    pub metadata: Metadata,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub watermark: Option<Watermark>,
+}
+
+impl ExportPreset {
+    /// The options this preset saves with, writing over nothing.
+    pub fn options(&self) -> ExportOptions {
+        ExportOptions {
+            format: self.format,
+            size: self.size,
+            template: self.template.clone(),
+            watermark: self.watermark.clone(),
+            metadata: self.metadata,
+            ..ExportOptions::default()
+        }
+    }
+}
+
+/// A batch's files named as their sources are.
+fn name_template() -> String {
+    "{name}".to_string()
+}
+
+#[derive(Debug, Clone, PartialEq)]
 pub struct ExportOptions {
     pub format: Format,
     /// Whether an existing file may be written over, the source among them.
     pub overwrite: bool,
-    /// What [`export_batch`] puts after each source's name.
+    /// What [`export_batch`] puts after each name its template makes.
     pub suffix: String,
+    /// `None` for the size the crop leaves.
+    pub size: Option<Size>,
+    /// The name template [`export_batch`] names each file by, relative to its folder, with
+    /// import's tokens and `{seq}` counting the batch in capture order (`rename::Template`).
+    pub template: String,
+    pub watermark: Option<Watermark>,
+    pub metadata: Metadata,
 }
 
 impl Default for ExportOptions {
@@ -55,15 +205,20 @@ impl Default for ExportOptions {
             format: Format::Jpeg { quality: 90 },
             overwrite: false,
             suffix: String::new(),
+            size: None,
+            template: name_template(),
+            watermark: None,
+            metadata: Metadata::All,
         }
     }
 }
 
-/// Render `source` with `params` and save it as `dest`, with the source's sidecar beside it.
+/// Render `source` with `params` and save it as `dest`, at `opts.size` with `opts.watermark`,
+/// with what `opts.metadata` keeps of the source's EXIF and sidecar beside it.
 ///
 /// A `dest` that exists, or whose sidecar does, is refused as [`Error::Exists`] unless
-/// `opts.overwrite` allows it. Writing over the source leaves its sidecar where it is, and is
-/// refused as [`Error::ChangedOnDisk`] if the source changed after it was read.
+/// `opts.overwrite` allows it. Writing over the source leaves its sidecar where it is and as it
+/// is, and is refused as [`Error::ChangedOnDisk`] if the source changed after it was read.
 pub fn export(source: &Path, params: &Params, dest: &Path, opts: &ExportOptions) -> Result<()> {
     let ext = dest.extension().and_then(|e| e.to_str()).unwrap_or("");
     let exts = opts.format.extensions();
@@ -83,6 +238,11 @@ pub fn export(source: &Path, params: &Params, dest: &Path, opts: &ExportOptions)
     }
     let canonical = |p: &Path| p.canonicalize().map_err(|e| Error::io(p.display(), e));
     let same = expected.is_some() && canonical(source)? == canonical(dest)?;
+    // Made before the photo is, so a sidecar that cannot be stripped leaves nothing written.
+    let carried = match same {
+        true => None,
+        false => carried_sidecar(source, opts.metadata)?,
+    };
 
     let decoded = decode::decode(source)?;
     let mut pixels = decoded.pixels;
@@ -92,24 +252,126 @@ pub fn export(source: &Path, params: &Params, dest: &Path, opts: &ExportOptions)
         false => LensInfo::default(),
     };
     develop::apply(&mut pixels, params, &lens);
-    let bytes = encode(pixels, decoded.exif.as_deref(), opts.format)
+    if let Some(size) = opts.size {
+        pixels = resized(pixels, size)?;
+    }
+    if let Some(mark) = &opts.watermark {
+        watermark(&mut pixels, mark);
+    }
+    let exif = match opts.metadata {
+        Metadata::All => decoded.exif,
+        Metadata::NoGps => decoded.exif.and_then(crate::exif::without_gps),
+        Metadata::CopyrightOnly => decoded
+            .exif
+            .as_deref()
+            .and_then(crate::exif::copyright_only),
+    };
+    let bytes = encode(pixels, exif.as_deref(), opts.format)
         .map_err(|e| Error::Encode(format!("{}: {e}", dest.display())))?;
     crate::fs::write(dest, &bytes, expected)?;
-
-    if !same {
-        match crate::fs::read(&sidecar::path_for(source)) {
-            Ok((xmp, _)) => {
-                crate::fs::write(&dest_sidecar, &xmp, None)?;
-            }
-            Err(Error::NotFound(_)) => {}
-            Err(e) => return Err(e),
-        }
+    if let Some(xmp) = carried {
+        crate::fs::write(&dest_sidecar, &xmp, None)?;
     }
     Ok(())
 }
 
-/// [`export`] for each of `sources` into `dest_dir`, one file per core, each named
-/// `{name}{suffix}.{ext}` after its source's name without the extension.
+/// What `metadata` keeps of `source`'s sidecar, `None` where it has none or none is kept.
+fn carried_sidecar(source: &Path, metadata: Metadata) -> Result<Option<Vec<u8>>> {
+    let path = sidecar::path_for(source);
+    let xmp = match crate::fs::read(&path) {
+        Ok((xmp, _)) => xmp,
+        Err(Error::NotFound(_)) => return Ok(None),
+        Err(e) => return Err(e),
+    };
+    Ok(match metadata {
+        Metadata::All => Some(xmp),
+        Metadata::NoGps => Some(sidecar::without_gps(&path, &xmp)?),
+        Metadata::CopyrightOnly => sidecar::rights_only(&path, &xmp)?.map(String::into_bytes),
+    })
+}
+
+/// `pixels` at the size `size` gives them, in linear light by [`decode::resize`].
+fn resized(pixels: Rgba32F, size: Size) -> Result<Rgba32F> {
+    let (width, height) = size.of(pixels.width, pixels.height);
+    if (width, height) == (pixels.width, pixels.height) {
+        return Ok(pixels);
+    }
+    let alpha = pixels.data.as_chunks::<4>().0.iter().any(|p| p[3] < 1.0);
+    let image = Rgba32FImage::from_raw(pixels.width, pixels.height, pixels.data)
+        .expect("four values a pixel");
+    let image = decode::resize(DynamicImage::ImageRgba32F(image), width, height, alpha)?;
+    Ok(Rgba32F {
+        width,
+        height,
+        data: image.into_rgba32f().into_raw(),
+    })
+}
+
+/// Set `mark`'s text into `pixels` in white at its opacity, blended in linear light.
+fn watermark(pixels: &mut Rgba32F, mark: &Watermark) {
+    use ab_glyph::{Font, FontRef, OutlinedGlyph, PxScale, ScaleFont, point};
+    let font = FontRef::try_from_slice(FONT).expect("the bundled font reads");
+    let short = pixels.width.min(pixels.height) as f32;
+    let scaled = font.as_scaled(PxScale::from(mark.size * short));
+    // One line along a baseline at 0, each glyph after the last one's advance and kerning.
+    let (mut x, mut last) = (0.0, None);
+    let glyphs: Vec<OutlinedGlyph> = (mark.text.chars())
+        .filter_map(|c| {
+            let id = scaled.glyph_id(c);
+            x += last.map_or(0.0, |last| scaled.kern(last, id));
+            let glyph = id.with_scale_and_position(scaled.scale(), point(x, 0.0));
+            (x, last) = (x + scaled.h_advance(id), Some(id));
+            font.outline_glyph(glyph)
+        })
+        .collect();
+    let Some((min, max)) = (glyphs.iter())
+        .map(|g| (g.px_bounds().min, g.px_bounds().max))
+        .reduce(|(lo, hi), (min, max)| {
+            let lo = point(lo.x.min(min.x), lo.y.min(min.y));
+            (lo, point(hi.x.max(max.x), hi.y.max(max.y)))
+        })
+    else {
+        return;
+    };
+    let margin = mark.margin * short;
+    let (width, height) = (pixels.width as f32, pixels.height as f32);
+    let left = match mark.corner {
+        Corner::TopLeft | Corner::BottomLeft => margin,
+        Corner::TopRight | Corner::BottomRight => width - margin - (max.x - min.x),
+    };
+    let top = match mark.corner {
+        Corner::TopLeft | Corner::TopRight => margin,
+        Corner::BottomLeft | Corner::BottomRight => height - margin - (max.y - min.y),
+    };
+    let (dx, dy) = ((left - min.x).round() as i64, (top - min.y).round() as i64);
+    for glyph in &glyphs {
+        let at = glyph.px_bounds().min;
+        glyph.draw(|gx, gy, coverage| {
+            let x = u32::try_from(dx + at.x as i64 + i64::from(gx));
+            let y = u32::try_from(dy + at.y as i64 + i64::from(gy));
+            let a = coverage * mark.opacity.clamp(0.0, 1.0);
+            let (Ok(x), Ok(y)) = (x, y) else {
+                return;
+            };
+            if a <= 0.0 || x >= pixels.width || y >= pixels.height {
+                return;
+            }
+            let i = (y as usize * pixels.width as usize + x as usize) * 4;
+            let px = &mut pixels.data[i..i + 4];
+            // White over the pixel, its straight alpha kept.
+            let under = px[3] * (1.0 - a);
+            let alpha = a + under;
+            for c in &mut px[..3] {
+                *c = (a + *c * under) / alpha;
+            }
+            px[3] = alpha;
+        });
+    }
+}
+
+/// [`export`] for each of `sources` into `dest_dir`, one file per core, each named by
+/// `opts.template` with `opts.suffix` after it and the format's extension, `{name}` by default,
+/// in the folders the template's `/` makes.
 ///
 /// The results come in the order of `sources`, and a name two sources share goes to the first of
 /// them, the others refused as [`Error::Exists`]. `progress` hears how many are done after each.
@@ -120,16 +382,10 @@ pub fn export_batch(
     opts: &ExportOptions,
     progress: impl Fn(usize) + Sync,
 ) -> Vec<Result<PathBuf>> {
-    let dests: Vec<PathBuf> = sources
-        .iter()
-        .map(|source| {
-            let mut name = source.file_stem().unwrap_or_default().to_owned();
-            name.push(&opts.suffix);
-            name.push(".");
-            name.push(opts.format.extensions()[0]);
-            dest_dir.join(name)
-        })
-        .collect();
+    let dests = match destinations(sources, dest_dir, opts) {
+        Ok(dests) => dests,
+        Err(e) => return vec![Err(e); sources.len()],
+    };
     let done = AtomicUsize::new(0);
     sources
         .par_iter()
@@ -139,12 +395,32 @@ pub fn export_batch(
             let result = if dests[..i].contains(dest) {
                 Err(Error::Exists(dest.display().to_string()))
             } else {
-                export(source, params, dest, opts).map(|()| dest.clone())
+                let dir = dest.parent().unwrap_or(dest_dir);
+                (std::fs::create_dir_all(dir).map_err(|e| Error::io(dir.display(), e)))
+                    .and_then(|()| export(source, params, dest, opts))
+                    .map(|()| dest.clone())
             };
             progress(done.fetch_add(1, Ordering::Relaxed) + 1);
             result
         })
         .collect()
+}
+
+/// Where each of `sources` goes in `dest_dir`, named as [`export_batch`] says. Partners, files of
+/// one folder that share a stem, are named alike, as an import names them.
+fn destinations(
+    sources: &[PathBuf],
+    dest_dir: &Path,
+    opts: &ExportOptions,
+) -> Result<Vec<PathBuf>> {
+    let template = Template::parse(&format!("{}{}", opts.template, opts.suffix))?;
+    let ext = opts.format.extensions()[0];
+    let mut named = HashMap::new();
+    for group in rename::groups(sources.to_vec())? {
+        let rel = template.render(&group.fields, ext, 0)?;
+        named.extend(group.files.into_iter().map(|file| (file, rel.clone())));
+    }
+    Ok(sources.iter().map(|s| dest_dir.join(&named[s])).collect())
 }
 
 /// The etag of `path`, `None` where nothing is there.
@@ -398,6 +674,146 @@ mod tests {
         assert_eq!(results[0], Ok(named.clone()));
         assert_eq!(results[1], Err(Error::Exists(named.display().to_string())));
         assert_eq!(calls.into_inner(), 2);
+    }
+
+    /// The fixture is 400 × 600 upright, and a save is never grown.
+    #[test]
+    fn a_size_shrinks_by_its_edge_and_never_grows() {
+        let dir = tempfile::tempdir().unwrap();
+        let source = photo(dir.path());
+        for (size, expected) in [
+            (Size::LongEdge { pixels: 300 }, (200, 300)),
+            (Size::ShortEdge { pixels: 100 }, (100, 150)),
+            (
+                Size::Fit {
+                    width: 100,
+                    height: 100,
+                },
+                (67, 100),
+            ),
+            (Size::LongEdge { pixels: 1000 }, (400, 600)),
+        ] {
+            let dest = dir.path().join("sized.jpg");
+            let opts = ExportOptions {
+                size: Some(size),
+                overwrite: true,
+                ..ExportOptions::default()
+            };
+            export(&source, &Params::default(), &dest, &opts).unwrap();
+            assert_eq!(icc_and_size(&dest).1, expected, "{size:?}");
+        }
+    }
+
+    /// White text in the bottom-right corner of a grey photo brightens that corner alone, inside
+    /// its margin.
+    #[test]
+    fn a_watermark_shows_in_its_corner_inside_its_margin() {
+        let dir = tempfile::tempdir().unwrap();
+        let source = dir.path().join("grey.png");
+        let (w, h) = (400u32, 300u32);
+        image::RgbImage::from_pixel(w, h, image::Rgb([100, 100, 100]))
+            .save(&source)
+            .unwrap();
+        let dest = dir.path().join("marked.png");
+        let opts = ExportOptions {
+            format: Format::Png,
+            watermark: Some(Watermark {
+                text: "colibri".into(),
+                size: 0.1,
+                opacity: 1.0,
+                corner: Corner::BottomRight,
+                margin: 0.05,
+            }),
+            ..ExportOptions::default()
+        };
+        export(&source, &Params::default(), &dest, &opts).unwrap();
+        let out = image::open(&dest).unwrap().into_rgb8();
+        let margin = 15;
+        let lit: Vec<(u32, u32)> = (out.enumerate_pixels())
+            .filter(|(_, _, p)| p[0] > 110)
+            .map(|(x, y, _)| (x, y))
+            .collect();
+        assert!(
+            lit.iter().any(|p| out.get_pixel(p.0, p.1)[0] > 250),
+            "white text"
+        );
+        assert!(
+            lit.iter()
+                .all(|&(x, y)| x > w / 2 && y > h * 3 / 4 && x < w - margin && y < h - margin),
+            "{:?}",
+            lit.iter().find(|&&(x, y)| x <= w / 2 || y <= h * 3 / 4)
+        );
+    }
+
+    /// The place goes from the EXIF's bytes and from the sidecar, and copyright alone keeps
+    /// nothing of a photo and sidecar that name no copyright.
+    #[test]
+    fn stripping_takes_the_place_from_the_exif_and_the_sidecar() {
+        let dir = tempfile::tempdir().unwrap();
+        let source = photo(dir.path());
+        let fixture =
+            Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/darktable-gps.xmp");
+        std::fs::copy(fixture, sidecar::path_for(&source)).unwrap();
+        let dest = dir.path().join("out.jpg");
+        let opts = ExportOptions {
+            metadata: Metadata::NoGps,
+            ..ExportOptions::default()
+        };
+        export(&source, &Params::default(), &dest, &opts).unwrap();
+
+        let exif = crate::exif::read(&dest).unwrap();
+        assert_eq!((exif.gps, exif.make.as_str()), (None, "Canon"));
+        let raw = |path: &Path| decode::read(path).unwrap().exif.unwrap();
+        let (before, after) = (raw(&source), raw(&dest));
+        let parsed = ::exif::Reader::new().read_raw(before.clone()).unwrap();
+        let field = parsed.get_field(::exif::Tag::GPSLatitude, ::exif::In::PRIMARY);
+        let Some(::exif::Value::Rational(lat)) = field.map(|f| &f.value) else {
+            panic!("the fixture has a latitude");
+        };
+        let big = before.starts_with(b"MM");
+        let bytes: Vec<u8> = (lat.iter().flat_map(|r| [r.num, r.denom]))
+            .flat_map(|v| {
+                if big {
+                    v.to_be_bytes()
+                } else {
+                    v.to_le_bytes()
+                }
+            })
+            .collect();
+        let holds = |exif: &[u8]| exif.windows(bytes.len()).any(|w| w == bytes);
+        assert!(holds(&before) && !holds(&after));
+        let xmp = std::fs::read_to_string(sidecar::path_for(&dest)).unwrap();
+        assert!(
+            !xmp.contains("GPS") && xmp.contains(r#"xmp:Rating="1""#),
+            "{xmp}"
+        );
+
+        let bare = dir.path().join("bare.jpg");
+        let opts = ExportOptions {
+            metadata: Metadata::CopyrightOnly,
+            ..ExportOptions::default()
+        };
+        export(&source, &Params::default(), &bare, &opts).unwrap();
+        assert_eq!(crate::exif::read(&bare).unwrap().make, "");
+        assert!(!sidecar::path_for(&bare).exists());
+    }
+
+    #[test]
+    fn a_batch_template_makes_folders_and_counts_in_capture_order() {
+        let dir = tempfile::tempdir().unwrap();
+        let first = photo(dir.path());
+        let second = dir.path().join("scan.png");
+        image::RgbImage::new(8, 8).save(&second).unwrap();
+        let out = dir.path().join("out");
+        let opts = ExportOptions {
+            template: "{year}/trip_{seq:2}".into(),
+            ..ExportOptions::default()
+        };
+        let results = export_batch(&[second, first], &Params::default(), &out, &opts, |_| {});
+        // The scan's capture time is its mtime, today, after the photo's 2025.
+        let year = chrono::Local::now().format("%Y").to_string();
+        assert_eq!(results[1], Ok(out.join("2025/trip_01.jpg")));
+        assert_eq!(results[0], Ok(out.join(year).join("trip_02.jpg")));
     }
 
     /// A 24 MP JPEG export on the P-cores of a release build:

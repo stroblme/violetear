@@ -6,7 +6,7 @@
 
 use std::path::Path;
 
-use fast_image_resize::{ResizeOptions, Resizer};
+use fast_image_resize::{FilterType, ResizeAlg, ResizeOptions, Resizer};
 use image::metadata::Orientation;
 use image::{DynamicImage, ImageDecoder, ImageFormat, ImageReader, Rgba32FImage};
 
@@ -127,17 +127,31 @@ fn fit(width: u32, height: u32, edge: u32) -> (u32, u32) {
     (scale(width), scale(height))
 }
 
-/// `image` shrunk to fit `edge` × `edge` with Lanczos3, its colours weighted by their alpha unless
-/// `alpha` says the photo has none.
+/// `image` shrunk to fit `edge` × `edge` by [`resize`].
 pub(crate) fn shrink(image: DynamicImage, edge: u32, alpha: bool) -> Result<DynamicImage> {
     let (width, height) = fit(image.width(), image.height(), edge);
+    resize(image, width, height, alpha)
+}
+
+/// `image` resized to `width` × `height` with Lanczos3, its colours weighted by their alpha unless
+/// `alpha` says the photo has none. Lanczos3 is the sharpest of the usual windowed sincs and the
+/// filter darktable scales an export with by default, at the cost of a faint ring beside a hard
+/// edge.
+pub(crate) fn resize(
+    image: DynamicImage,
+    width: u32,
+    height: u32,
+    alpha: bool,
+) -> Result<DynamicImage> {
     if (width, height) == (image.width(), image.height()) {
         return Ok(image);
     }
     let mut out = DynamicImage::new(width, height, image.color());
+    let lanczos = ResizeAlg::Convolution(FilterType::Lanczos3);
+    let options = ResizeOptions::new().resize_alg(lanczos).use_alpha(alpha);
     Resizer::new()
-        .resize(&image, &mut out, &ResizeOptions::new().use_alpha(alpha))
-        .map_err(|e| Error::Decode(format!("shrinking a photo: {e}")))?;
+        .resize(&image, &mut out, &options)
+        .map_err(|e| Error::Decode(format!("resizing a photo: {e}")))?;
     Ok(out)
 }
 
