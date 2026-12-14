@@ -68,6 +68,10 @@
 //!   no tiles, and prints `bench geotag matched=<n> unmatched=<m>` from its plan. Then it applies
 //!   the plan, prints `bench geotag <rel> lat=<..> lon=<..> written=<n>` as the first photo's
 //!   sidecar reads back, and runs the toast's Undo until `bench geotag undone <rel> place=none`.
+//! - `COLIBRI_BENCH_OPEN=<map|info|geotag|export>` with a folder inside `/tmp`: opens the Map tab
+//!   with its tiles, the Info pane on a photo placed in Zürich, the Geotag dialog with the geotag
+//!   drill's track, or the batch dialog with the preset export drill's preset, and leaves it to
+//!   the pointer for a screenshot. It prints nothing and does not quit.
 
 mod dialogs;
 mod edit;
@@ -150,6 +154,9 @@ pub fn install_bench_hooks(window: &Rc<Window>) {
     }
     if std::env::var_os("COLIBRI_BENCH_PRESET_EXPORT").is_some() {
         edit::preset_export(window);
+    }
+    if let Some(what) = std::env::var_os("COLIBRI_BENCH_OPEN") {
+        places::open(window, what.to_string_lossy().into_owned());
     }
     if std::env::var_os("COLIBRI_BENCH_MAP").is_some() {
         places::map(window);

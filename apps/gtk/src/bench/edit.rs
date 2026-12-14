@@ -276,7 +276,27 @@ pub fn export(window: &Rc<Window>) {
 }
 
 /// The export preset the preset export drill saves with.
-const WEB: &str = "Web 800";
+pub const WEB: &str = "Web 800";
+
+/// Keep the [`WEB`] preset in the config: a JPEG at a long edge of 800 with a watermark and no
+/// place.
+pub fn keep_web_preset(window: &Window) {
+    window.shell.update(|c| {
+        c.export_presets.retain(|p| p.name != WEB);
+        c.export_presets.push(ExportPreset {
+            name: WEB.to_string(),
+            format: Format::Jpeg { quality: 85 },
+            size: Some(Size::LongEdge { pixels: 800 }),
+            template: "{name}-web".to_string(),
+            metadata: Metadata::NoGps,
+            watermark: Some(Watermark {
+                text: "colibri".to_string(),
+                corner: Corner::BottomRight,
+                ..Watermark::default()
+            }),
+        })
+    });
+}
 
 /// `COLIBRI_BENCH_PRESET_EXPORT`, with a library inside `/tmp`: give the large photo and the one
 /// after it a place in their sidecars, keep an export preset of a JPEG at a long edge of 800 with a
@@ -318,20 +338,7 @@ pub fn preset_export(window: &Rc<Window>) {
                     fail(&e.to_string());
                 }
             }
-            window.shell.update(|c| {
-                c.export_presets.push(ExportPreset {
-                    name: WEB.to_string(),
-                    format: Format::Jpeg { quality: 85 },
-                    size: Some(Size::LongEdge { pixels: 800 }),
-                    template: "{name}-web".to_string(),
-                    metadata: Metadata::NoGps,
-                    watermark: Some(Watermark {
-                        text: "colibri".to_string(),
-                        corner: Corner::BottomRight,
-                        ..Watermark::default()
-                    }),
-                })
-            });
+            keep_web_preset(window);
             grid.select_items(&pair);
             let Some((output, button)) = save::batch(window) else {
                 fail("the batch dialog did not open");

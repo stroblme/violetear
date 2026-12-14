@@ -6,9 +6,12 @@ use super::dialogs::{only_in_tmp, poll};
 use crate::item::Item;
 use crate::window::Window;
 use colibri_core::{Gps, Meta};
+use gtk::glib;
+use gtk::prelude::*;
 use std::cell::RefCell;
 use std::fmt::Write as _;
 use std::rc::Rc;
+use std::time::Duration;
 
 /// The generated library's folder without places, which the drills place.
 const FAMILY: &str = "2026/2026-01 Family";
@@ -218,4 +221,77 @@ fn track(items: &[Item]) -> String {
     }
     gpx.push_str("</trkseg></trk></gpx>\n");
     gpx
+}
+
+/// `COLIBRI_BENCH_OPEN=<map|info|geotag|export>`: once the walk has landed, open the Map tab with
+/// its tiles, the Info pane on a photo placed in Zürich, the Geotag dialog on the Family folder
+/// with the drill's track, or the batch dialog on two photos with an export preset picked, and
+/// leave it to the pointer for a screenshot. It prints nothing and does not quit.
+pub fn open(window: &Rc<Window>, what: String) {
+    let weak = Rc::downgrade(window);
+    let mut step = 0;
+    glib::timeout_add_local(Duration::from_millis(20), move || {
+        let Some(window) = weak.upgrade() else {
+            return glib::ControlFlow::Break;
+        };
+        let Some(library) = window.library().filter(|_| WALKED.get()) else {
+            return glib::ControlFlow::Continue;
+        };
+        only_in_tmp("open", library.root());
+        let shown = |folder| shown_in(&window, folder);
+        match (what.as_str(), step) {
+            ("map", _) => crate::map::open(&window),
+            ("export", _) => {
+                let Some(grid) = window.grid().filter(|g| g.store.n_items() > 0) else {
+                    return glib::ControlFlow::Continue;
+                };
+                super::edit::keep_web_preset(&window);
+                let pair: Vec<Item> = (grid.items())
+                    .filter(|i| {
+                        i.rel().ends_with("DSCF0401.JPG") || i.rel().ends_with("DSCF0402.JPG")
+                    })
+                    .collect();
+                grid.select_items(&pair);
+                if let Some((output, _)) = crate::edit::save::batch(&window) {
+                    output.pick_preset(super::edit::WEB);
+                }
+            }
+            (_, 0) => {
+                window.show_folder(FAMILY);
+                step = 1;
+                return glib::ControlFlow::Continue;
+            }
+            ("info", _) => {
+                let Some(items) = shown(FAMILY) else {
+                    return glib::ControlFlow::Continue;
+                };
+                let gps = Gps {
+                    lat: ZURICH.0,
+                    lon: ZURICH.1,
+                    ele: Some(408.5),
+                };
+                let meta = Meta {
+                    gps: Some(gps),
+                    ..items[0].meta()
+                };
+                crate::cull::write(&window, vec![(items[0].clone(), meta)]);
+                if let Some(grid) = window.grid() {
+                    grid.select_items(&items[..1]);
+                }
+                window.show_sidebar();
+                window.panes.set_visible_child_name("info");
+            }
+            (_, _) => {
+                let Some(items) = shown(FAMILY) else {
+                    return glib::ControlFlow::Continue;
+                };
+                let gpx = library.root().with_file_name("track.gpx");
+                let _ = std::fs::write(&gpx, track(&items));
+                if let Some(dialog) = crate::geotag::open_with(&window, true) {
+                    dialog.load(gpx);
+                }
+            }
+        }
+        glib::ControlFlow::Break
+    });
 }
