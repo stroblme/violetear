@@ -15,7 +15,7 @@ use crate::{Error, Result};
 ///
 /// `ino` is part of it on purpose: every save replaces the file through a rename, so a save by
 /// us or by Syncthing changes the inode even where mtime granularity would hide the write.
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+#[derive(Clone, Copy, PartialEq, Eq, Debug, serde::Serialize, serde::Deserialize)]
 pub struct Etag {
     pub mtime_ns: i64,
     pub size: u64,

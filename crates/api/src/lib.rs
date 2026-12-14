@@ -1,0 +1,51 @@
+//! A colibri library on a host over ssh, after accent's remote vaults.
+//!
+//! The host runs `colibri-cli serve`, uploaded over an ssh ControlMaster, which opens the
+//! library there and answers JSON-RPC over the session's stdio (`rpc`). [`RemoteLibrary`] is the
+//! window's side, with the reads and writes of `colibri_core::Library`, and the bytes of a photo
+//! or a thumbnail come by `cat` over the same master into a local cache keyed by etag
+//! (`transfer`). `ssh` builds the ssh command lines and makes the host ready.
+
+pub mod remote;
+pub mod rpc;
+pub mod ssh;
+pub mod transfer;
+
+#[cfg(test)]
+mod tests;
+
+use std::sync::{Mutex, MutexGuard, PoisonError};
+
+pub use remote::RemoteLibrary;
+
+/// What a remote call fails with: the library's own error, its kind kept across the wire, or
+/// what only a link meets. Each message completes "Cannot <what>: <why>", as the core's do.
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error, serde::Serialize, serde::Deserialize)]
+pub enum Error {
+    /// What the library on the host answered.
+    #[error(transparent)]
+    Core(#[from] colibri_core::Error),
+    /// The connection to the host closed, or a call went out on one that had.
+    #[error("{0}")]
+    Lost(String),
+    /// The host cannot serve the library: a machine the server is not built for, or a root the
+    /// server cannot open.
+    #[error("{0}")]
+    Refused(String),
+    /// ssh or a command on the host failed, or a call ran out of time.
+    #[error("{0}")]
+    Remote(String),
+    /// The host's server has no such method, an older build than the window's.
+    #[error("the host's colibri-cli has no method {0}")]
+    UnknownMethod(String),
+    /// A request or an answer that does not read.
+    #[error("{0}")]
+    Protocol(String),
+}
+
+pub type Result<T, E = Error> = std::result::Result<T, E>;
+
+/// A lock that a panic on another thread leaves as usable as it was.
+pub(crate) fn locked<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
+    m.lock().unwrap_or_else(PoisonError::into_inner)
+}

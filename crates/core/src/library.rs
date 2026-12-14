@@ -28,7 +28,7 @@ use crate::watch::{News, Watcher};
 use crate::{Error, Result, paths, sidecar};
 
 /// What the worker reports, with paths relative to the library root.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum Event {
     /// The walk over the whole library has finished.
     Walked,

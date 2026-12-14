@@ -4,8 +4,9 @@
 //! writes sidecars through `Library::set_meta` as the app does, and `edit` renders photos with a
 //! set of adjustments and saves them through `export`, since the app holds its edits in memory.
 //! Each command prints a table, or one JSON object a line with `--json`. An error exits with 1
-//! and a line on stderr, and a usage error with 2, as clap does. `hold` and `attach` keep the
-//! app's terminal shells alive across its windows.
+//! and a line on stderr, and a usage error with 2, as clap does. `serve` is the server a window
+//! on another machine uploads over ssh, answering JSON-RPC on stdin and stdout, and `hold` and
+//! `attach` keep the app's terminal shells alive across its windows.
 
 mod edit;
 mod hold;
@@ -68,6 +69,12 @@ enum Cmd {
     Looks,
     /// List the presets in the config, which `edit --preset` applies.
     Presets,
+    /// Serve a library as JSON-RPC on stdin and stdout, for a window on another machine that
+    /// reaches this one over ssh. It ends when stdin closes, and logs to stderr only.
+    Serve {
+        /// The library's root folder.
+        library: PathBuf,
+    },
     /// Hold the app's terminal shells, one holder a user and machine. It leaves after the last
     /// shell, or after ten idle seconds where none was started.
     Hold,
@@ -255,6 +262,10 @@ fn run(cmd: Cmd, json: bool) -> Result<ExitCode> {
         }
         Cmd::Looks => print_names(json, looks().iter().map(|&(name, _)| name))?,
         Cmd::Presets => print_names(json, edit::presets()?.keys().map(String::as_str))?,
+        Cmd::Serve { library } => {
+            colibri_api::rpc::serve(&library, std::io::stdin(), std::io::stdout())
+                .with_context(|| format!("cannot serve the library {}", library.display()))?
+        }
         Cmd::Hold => hold::daemon::run().context("cannot hold the shells")?,
         Cmd::Attach { cwd, owner, id } => {
             let code = hold::client::attach(&id, cwd, &owner);

@@ -100,7 +100,7 @@ const WIDTH: usize = 27;
 const LOCATED: &str = "(xmp_lat IS NOT NULL OR lat IS NOT NULL)";
 
 /// How many photos were taken on each day, for a timeline by year, month and day.
-#[derive(Debug, Clone, PartialEq, Eq, Default)]
+#[derive(Debug, Clone, PartialEq, Eq, Default, serde::Serialize, serde::Deserialize)]
 pub struct Timeline {
     /// Each day with photos, oldest first, and how many it has.
     pub days: Vec<(NaiveDate, u32)>,

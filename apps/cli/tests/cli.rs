@@ -205,3 +205,36 @@ fn an_error_exits_with_1_and_a_usage_error_with_2() {
     let out = scratch.run(&["edit", "a.jpg", "--overwrite"]);
     assert_eq!(out.status.code(), Some(2), "--overwrite asks for --yes");
 }
+
+/// `serve` answers on stdout, keeps its index in the XDG cache and ends with 0 once stdin closes.
+#[test]
+fn serve_answers_on_stdout_and_ends_with_stdin() {
+    use std::io::{BufRead, BufReader, Write};
+
+    let scratch = Scratch::new();
+    let library = scratch.path("library");
+    std::fs::create_dir(&library).unwrap();
+    let mut serve = Command::new(env!("CARGO_BIN_EXE_colibri-cli"));
+    for var in ["XDG_CACHE_HOME", "XDG_CONFIG_HOME", "XDG_STATE_HOME"] {
+        serve.env(var, scratch.path(var));
+    }
+    let mut serve = (serve.arg("serve").arg(&library))
+        .stdin(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut stdin = serve.stdin.take().unwrap();
+    stdin
+        .write_all(b"{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"hello\",\"params\":[]}\n")
+        .unwrap();
+    let mut line = String::new();
+    BufReader::new(serve.stdout.take().unwrap())
+        .read_line(&mut line)
+        .unwrap();
+    let answer: serde_json::Value = serde_json::from_str(&line).unwrap();
+    let root = library.canonicalize().unwrap();
+    assert_eq!(answer["result"]["root"], root.to_str().unwrap());
+    assert!(scratch.path("XDG_CACHE_HOME/colibri/index").is_dir());
+    drop(stdin);
+    assert!(serve.wait().unwrap().success());
+}
