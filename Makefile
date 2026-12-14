@@ -94,14 +94,25 @@ drill = out=$$(build-aux/headless.sh $(1)) || { echo "$$out"; echo "drills: $(3)
 	echo "$$out"; \
 	echo "$$out" | grep -q '^$(2)' || { echo "drills: $(3)"; exit 1; }
 
+# A launch on a scratch copy of the generated library, made in the launch's own scratch directory
+# under /tmp, which only its shell can name.
+on_copy = sh -c 'cp -r "$$0" "$$HEADLESS_DIR/copy" && exec timeout 60 "$$1" "$$HEADLESS_DIR/copy"' \
+	$(abspath $(LIBRARY)) $(TARGET_DIR)/colibri
+
 ## drills: run the drills that assert under Xvfb
 #
 # The second launch opens the scratch directory's empty library, which only the launch's own
-# shell can name.
-drills: gtk-bench xvfb
+# shell can name, and the grid and culling drills a copy of the generated library.
+drills: gtk-bench xvfb $(LIBRARY)/.gen-library
 	@$(call drill,COLIBRI_BENCH_SMOKE=1 timeout 60 $(TARGET_DIR)/colibri,bench smoke first-frame [0-9],no first frame from the smoke drill)
 	@$(call drill,COLIBRI_BENCH_SMOKE=1 sh -c 'exec timeout 60 "$$0" "$$HEADLESS_DIR/library"' $(TARGET_DIR)/colibri,bench smoke walked [0-9],the walk of the library named on the command line never landed)
 	@$(call drill,COLIBRI_BENCH_PREFS=1 timeout 60 $(TARGET_DIR)/colibri,bench prefs open [0-9],Preferences never opened)
+	@$(call drill,COLIBRI_BENCH_GRID=1 $(on_copy),bench grid painted [0-9]* [1-9],the grid never painted its thumbnails)
+	@$(call drill,COLIBRI_BENCH_CULL=1 $(on_copy),bench cull .* rating=3 flag=pick,the loupe's culling keys never reached the sidecar)
+
+# The generated library the drills copy, made once.
+$(LIBRARY)/.gen-library:
+	$(CARGO) run $(CARGO_PROFILE_FLAG) -p colibri-core --example gen-library -- $(LIBRARY)
 
 ## shot: render the window to SHOT=<file.png> under Xvfb (LIBRARY=<folder> opens one)
 shot: gtk-bench xvfb
