@@ -22,6 +22,9 @@ mod imp {
         /// Whether the photo has no thumbnail to show, a RAW, a video or a file that does not read.
         #[property(get, set)]
         pub missing: Cell<bool>,
+        /// Whether the photo holds edits not saved as they stand, which its cell marks.
+        #[property(get, set)]
+        pub edited: Cell<bool>,
         /// Bumped at each change of the photo, which the cells and the Info pane redraw on.
         #[property(get)]
         pub revision: Cell<u32>,

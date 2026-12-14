@@ -210,6 +210,7 @@ impl Grid {
             &photos.iter().map(|p| p.rel.as_str()).collect::<Vec<_>>(),
         );
         let mut items = Vec::with_capacity(photos.len());
+        let edit = self.window.upgrade().map(|w| w.edit.clone());
         for photo in photos {
             let item = match by_rel.remove(&photo.rel) {
                 Some(item) => {
@@ -218,7 +219,12 @@ impl Grid {
                     }
                     item
                 }
-                None => Item::new(photo),
+                // A photo the grid let go of and finds again keeps its badge.
+                None => {
+                    let item = Item::new(photo);
+                    item.set_edited(edit.as_ref().is_some_and(|e| e.unsaved(&item.rel())));
+                    item
+                }
             };
             items.push(item);
         }

@@ -1,5 +1,6 @@
-//! A cell of the grid: the thumbnail, a RAW or video badge over its corner, and a strip under it
-//! with the stars, the colour label's dot and the flag. A rejected photo is dimmed.
+//! A cell of the grid: the thumbnail, a RAW or video badge over its corner and an edited one over
+//! the other, and a strip under it with the stars, the colour label's dot and the flag. A
+//! rejected photo is dimmed.
 //!
 //! The strip sits under the thumbnail rather than over it, so it reads in the theme's own colours
 //! on any photo, light or dark. Only the badge lies over the photo, on Adwaita's `.osd` pill.
@@ -59,7 +60,8 @@ pub fn factory(thumbs: &Rc<Thumbs>) -> gtk::SignalListItemFactory {
             }
         };
         let handlers = vec![
-            item.connect_revision_notify(redraw),
+            item.connect_revision_notify(redraw.clone()),
+            item.connect_edited_notify(redraw),
             item.connect_thumbnail_notify(repaint.clone()),
             item.connect_missing_notify(repaint),
         ];
@@ -96,6 +98,8 @@ struct Cell {
     /// Over a photo that has no thumbnail.
     broken: gtk::Image,
     badge: gtk::Label,
+    /// Over a photo with edits not saved.
+    edited: gtk::Image,
     stars: gtk::Label,
     dot: gtk::Box,
     flag: gtk::Image,
@@ -118,6 +122,16 @@ impl Cell {
             .visible(false)
             .css_classes(["osd", "colibri-badge", "caption-heading"])
             .build();
+        let edited = gtk::Image::builder()
+            .icon_name("document-edit-symbolic")
+            .tooltip_text("Edited, Not Saved")
+            .halign(gtk::Align::End)
+            .valign(gtk::Align::Start)
+            .margin_end(6)
+            .margin_top(6)
+            .visible(false)
+            .css_classes(["osd", "colibri-edited"])
+            .build();
         let frame = gtk::Overlay::builder()
             .child(&picture)
             .width_request(THUMB)
@@ -127,6 +141,7 @@ impl Cell {
             .build();
         frame.add_overlay(&broken);
         frame.add_overlay(&badge);
+        frame.add_overlay(&edited);
 
         let stars = gtk::Label::builder()
             .xalign(0.0)
@@ -161,6 +176,7 @@ impl Cell {
             picture,
             broken,
             badge,
+            edited,
             stars,
             dot,
             flag,
@@ -195,6 +211,7 @@ impl Cell {
         };
         self.badge.set_label(badge.unwrap_or_default());
         self.badge.set_visible(badge.is_some());
+        self.edited.set_visible(item.edited());
         match meta.flag == Flag::Reject {
             true => self.root.add_css_class("colibri-rejected"),
             false => self.root.remove_css_class("colibri-rejected"),
@@ -240,6 +257,7 @@ pub fn css() -> &'static str {
     ".colibri-thumb { border-radius: 6px; } \
      .colibri-loading { background-color: alpha(currentColor, 0.06); } \
      .colibri-badge { padding: 0 6px; border-radius: 9px; } \
+     .colibri-edited { padding: 4px; border-radius: 99px; } \
      .colibri-rejected { opacity: 0.4; } \
      .colibri-dot { min-width: 10px; min-height: 10px; border-radius: 5px; } \
      .colibri-red { background-color: var(--red-3); } \

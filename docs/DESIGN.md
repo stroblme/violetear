@@ -106,7 +106,8 @@ It follows the [GNOME Human Interface Guidelines](https://developer.gnome.org/hi
   A save keeps no stage's output and runs the stages in place on the whole photo.
 - **Adjustments** (`Params`) are plain data with serde, each slider from −1 to 1 and exposure in EV, so a preset is their TOML and an older preset reads with defaults for what it lacks.
   Every point in them is normalised, centres to the photo's width and height and radii to its short edge, so an edit made on the preview applies to the whole photo unchanged.
-  `geometry::to_source` and `geometry::from_source` carry a point between the output and the source, for the crop overlay and the spots.
+  `geometry::to_source` and `geometry::from_source` carry a point between the output and the source, for the crop overlay and the spots, and `Geometry::turned` and `Geometry::mirrored` turn or mirror what the screen shows with the crop and keystone carried along.
+  A preset in `config.toml` holds only what differs from the defaults, each value written as the f32 it is, so it reads as what it changes.
   The automatic fixes are pure functions of the pipeline's input, auto exposure taking the median luminance to middle grey and auto white balance turning the average colour grey.
 - **A save** (`export`) decodes the whole photo again, renders it at the size its crop leaves and writes it through the safe save as an 8-bit 4:2:0 JPEG, a 16-bit PNG or a 16-bit TIFF.
   Its pixels are sRGB, converted exactly through moxcms and tagged with moxcms's sRGB profile, and the original's EXIF goes along into a JPEG or a PNG.
@@ -148,7 +149,7 @@ It follows the [GNOME Human Interface Guidelines](https://developer.gnome.org/hi
 
 ### Sidebar
 
-- An `AdwInlineViewSwitcher` in icon mode sits over an `AdwViewStack` of the panes, Folders and Info so far.
+- An `AdwInlineViewSwitcher` in icon mode sits over an `AdwViewStack` of the panes, Folders, Info and Edit.
   Each toggle has its pane's title as its tooltip, so the icons stay discoverable.
 - Its width is dragged on the `GtkPaned` handle, from 280 px by default down to 200 px.
 - Below 760 sp an `AdwBreakpoint` hides the sidebar, which is the default sidebar beside a 480 px column.
@@ -173,7 +174,7 @@ It follows the [GNOME Human Interface Guidelines](https://developer.gnome.org/hi
   Escape empties it and Enter keeps it, and both hand the keyboard back to the photos.
 - A query runs on a worker, and its answer is merged into the store by path, keeping each photo that stays as the same item, so a change, a removal or a walk's end changes only the rows it touches and never moves the scroll, the selection or the thumbnails.
 - A cell is the thumbnail in a 168 px square over a strip with the stars, the colour label's dot in GNOME's palette and a pick's check or a reject's cross, and a rejected photo is dimmed.
-  The strip sits under the photo, so it reads in the theme's own colours over any photo, and only a RAW or Video badge lies over it, on Adwaita's `.osd` pill.
+  The strip sits under the photo, so it reads in the theme's own colours over any photo, and only a RAW or Video badge and an edited photo's pencil lie over it, on Adwaita's `.osd` pill.
 - Thumbnails come from the shared cache for the cells GTK keeps, about thirty rows around the view with the columns held to what fits the width, asked for in batches of a thread per core on a worker that makes their textures too, one batch at a time, so a fast scroll leaves what it passed behind.
   A cell is tinted until its thumbnail lands, and a photo without one (RAW, video or HEIC with no thumbnail GNOME made) shows the broken-image sign.
   The last 256 photos scrolled away keep theirs, so scrolling back is instant while the memory stays bounded.
@@ -189,6 +190,14 @@ It follows the [GNOME Human Interface Guidelines](https://developer.gnome.org/hi
 - Zoom and pan follow accent's image tab, so `+` and `-` step a tenth, `Ctrl+0` fits and `Ctrl+1` is 100 %, Ctrl+scroll keeps what is under the pointer there, a pinch zooms between the fingers, and a drag moves a zoomed photo.
   A zoom counts the file's own pixels, 100 % being one of them to one of the display's, so a zoom past what the preview holds decodes the photo whole and swaps it in.
 - Left and Right step through the grid's photos in its order, and Escape goes back to the grid with the photo selected there.
+- An edited photo shows as the engine renders the loupe's own preview, on one thread holding one `Pipeline`, so each stage's output is kept from one render to the next.
+  The loupe puts its newest adjustments in a slot that holds one, which the thread takes whenever it is free, so a drag that outruns the renders skips to its latest values and never queues stale ones.
+  Each render comes back as a `GdkMemoryTexture` with the histogram of its bytes, and an edited photo waits for its first render rather than flash as it was.
+- `\` shows the original in place of the edit until it is pressed again, as in Lightroom, and a step to another photo shows that photo's edit.
+  A zoom past the preview leaves an edited photo at its preview's pixels, since the whole decode is not edited.
+- The tools draw over the photo in the engine's own normalised points, so nothing is kept in screen pixels once a drag ends.
+  The crop tool (`R`) shows the photo uncropped under its rectangle, thirds and handles, held to an aspect when one is picked, and a line drawn with the straighten tool, or with Ctrl in the crop tool, is made level or upright.
+  Heal (`Q`), clone and red-eye place a disc by click, a spot's source beside it, a drag moves the disc or its source, `[` and `]` size it and Delete removes the one picked.
 
 ### Culling
 
@@ -208,9 +217,31 @@ It follows the [GNOME Human Interface Guidelines](https://developer.gnome.org/hi
 - With several photos current it shows what they share, says Mixed where a text differs and writes an edit to all of them, a tag added or removed going onto or off each, so the tags they do not share stay.
 - An edit still in an entry is written to the photos it was made for before the pane moves on to others.
 
+### Edit
+
+- The Edit pane edits the loupe's photo while the loupe is in front, and says so in a compact status page otherwise.
+- The histogram of the latest render heads it over Auto Exposure and Auto White Balance, then collapsible groups after Lightroom's Develop panel follow, White Balance, Light, Color with the HSL mixer, Curve, Geometry and Retouch, each with a button that resets it.
+  The presets, Save As…, Reset All and Overwrite… end the pane.
+- A slider shows its value beside its name and resets on a double-click of either.
+  One table holds every slider's step, name, range, unit and the adjustment it reads and writes, so a new adjustment is one entry.
+- The curve editor draws the engine's own spline over its channel's histogram.
+  A press on a point drags it and a press elsewhere adds one, while a double-click or a drag off the editor removes one, and Page Up, Page Down, the arrows and Delete do the same from the keyboard.
+- Geometry holds the quarter turns and mirrors, the crop's aspect and the crop and straighten tools, and Retouch the heal, clone and red-eye tools with a new disc's size and every disc's feather.
+
+### Undo and saving
+
+- Each photo's edits live in memory with undo and redo (`Ctrl+Z`, `Ctrl+Shift+Z`) and survive a step to another photo and back, while a photo with edits not saved shows a pencil over its grid cell.
+- A slider's drag is one step, as the pane holds the step open while a press is down and ends it a double-click's time after, so a reset by double-click joins the press before it.
+  A text being typed into keeps `Ctrl+Z` for its own typing.
+- Closing the window, quitting and opening another library ask first in an `AdwAlertDialog` while edits are not saved.
+- Save As… (`Ctrl+Shift+S`) asks for a name, a folder, a format and a JPEG's quality and saves on a worker, and the photo then holds nothing unsaved until it changes again.
+- Overwrite Original… asks first and drops the photo's edits once the file holds them, and it is offered only for the formats colibri writes.
+- Copy Edits and Paste Edits (`Ctrl+Shift+C`, `Ctrl+Shift+V`) carry the adjustments from one photo onto the loupe's photo or the grid's selection, leaving out the spots and the geometry, which belong to the photo they were placed on.
+- A preset holds the same, saved by name from the Edit pane into the config's `presets`, and Apply a Preset to the Selection… saves the grid's selection with one into a folder, a bar counting the photos and a toast saying how it went.
+
 ### Primary menu
 
-- It holds Open Folder… in a section of its own over Preferences, Keyboard Shortcuts, About Colibri and Quit, and `F10` opens it.
+- It holds Open Folder… in a section of its own, then Save As…, Overwrite Original… and Apply a Preset to the Selection…, over Preferences, Keyboard Shortcuts, About Colibri and Quit, and `F10` opens it.
 - Labels come from the action table, so the menu and Keyboard Shortcuts cannot disagree.
 
 ### Empty states
@@ -280,6 +311,14 @@ It follows the [GNOME Human Interface Guidelines](https://developer.gnome.org/hi
 | Stars | `0`–`5` |
 | Pick, Reject, Unflag | `P`, `X`, `U` |
 | Red, Yellow, Green, Blue Label | `6`, `7`, `8`, `9` |
+| Show the Original | `\` |
+| Edit Pane | `D` |
+| Crop, Heal | `R`, `Q` |
+| Put the Tool Down | `Escape`, `Enter` |
+| Size the Disc, Remove It | `[`, `]`, `Delete` |
+| Undo Edit, Redo Edit | `Ctrl+Z`, `Ctrl+Shift+Z` |
+| Copy Edits, Paste Edits | `Ctrl+Shift+C`, `Ctrl+Shift+V` |
+| Save As | `Ctrl+Shift+S` |
 | Toggle Sidebar | `F9` |
 | Primary Menu | `F10` |
 | Preferences | `Ctrl+,` |

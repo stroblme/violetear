@@ -4,12 +4,14 @@
 //! the shell of a window and holds its library, [`actions`] holds what its menu and keys run, and
 //! [`theme`] puts the colour scheme in force. The library's views are the [`folders`] and
 //! [`info`] panes and the [`grid`] and [`loupe`] tabs, which share each photo as an
-//! [`item::Item`] (`views.rs`), and [`cull`] writes what the keys and the Info pane change.
+//! [`item::Item`] (`views.rs`), [`cull`] writes what the keys and the Info pane change, and
+//! [`edit`] holds the Edit pane and the session's edits.
 
 mod actions;
 #[cfg(feature = "bench")]
 mod bench;
 mod cull;
+mod edit;
 mod events;
 mod fade;
 mod folders;

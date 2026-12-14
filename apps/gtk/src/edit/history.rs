@@ -1,0 +1,149 @@
+//! A photo's edits as the session holds them: its adjustments, the steps to undo and redo, and
+//! what was last saved, none of it written anywhere.
+
+use colibri_core::develop::Params;
+
+#[derive(Debug, Default)]
+pub struct History {
+    params: Params,
+    undo: Vec<Params>,
+    redo: Vec<Params>,
+    /// The control the step under way is for, whose further changes join it, as a slider's drag
+    /// is one step.
+    step: Option<&'static str>,
+    /// What a save last wrote, so a photo saved as it stands has nothing unsaved.
+    saved: Option<Params>,
+}
+
+impl History {
+    pub fn params(&self) -> &Params {
+        &self.params
+    }
+
+    /// Change the adjustments, as part of the step under way when it is for the same `step`,
+    /// else as a new step. The answer is whether anything changed.
+    pub fn change(&mut self, step: &'static str, change: impl FnOnce(&mut Params)) -> bool {
+        let mut next = self.params.clone();
+        change(&mut next);
+        if next == self.params {
+            return false;
+        }
+        if self.step != Some(step) {
+            self.undo.push(std::mem::replace(&mut self.params, next));
+            self.redo.clear();
+            self.step = Some(step);
+        } else {
+            self.params = next;
+        }
+        true
+    }
+
+    /// End the step under way, so the next change is a step of its own.
+    pub fn end_step(&mut self) {
+        self.step = None;
+    }
+
+    pub fn undo(&mut self) -> bool {
+        let Some(before) = self.undo.pop() else {
+            return false;
+        };
+        self.redo.push(std::mem::replace(&mut self.params, before));
+        self.step = None;
+        true
+    }
+
+    pub fn redo(&mut self) -> bool {
+        let Some(after) = self.redo.pop() else {
+            return false;
+        };
+        self.undo.push(std::mem::replace(&mut self.params, after));
+        self.step = None;
+        true
+    }
+
+    /// Note that `params` were saved.
+    pub fn saved(&mut self, params: &Params) {
+        self.saved = Some(params.clone());
+    }
+
+    /// Whether the photo is edited and not saved as it now stands.
+    pub fn unsaved(&self) -> bool {
+        self.params != Params::default() && self.saved.as_ref() != Some(&self.params)
+    }
+}
+
+/// What a preset or a paste carries from `params`: everything but the spots and the geometry,
+/// which belong to the photo they were placed on.
+pub fn portable(params: &Params) -> Params {
+    Params {
+        retouch: Default::default(),
+        geometry: Default::default(),
+        ..params.clone()
+    }
+}
+
+/// `settings` laid onto a photo whose adjustments are `own`, which keeps its spots and geometry.
+pub fn onto(settings: &Params, own: &Params) -> Params {
+    Params {
+        retouch: own.retouch.clone(),
+        geometry: own.geometry,
+        ..portable(settings)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_drag_is_one_step_and_another_control_starts_the_next() {
+        let mut h = History::default();
+        for v in [0.1, 0.2, 0.3] {
+            assert!(h.change("exposure", |p| p.exposure = v));
+        }
+        assert!(!h.change("exposure", |p| p.exposure = 0.3), "no change");
+        h.change("contrast", |p| p.tone.contrast = 0.5);
+        h.end_step();
+        h.change("contrast", |p| p.tone.contrast = 0.6);
+        assert!(h.unsaved());
+
+        assert!(h.undo());
+        assert_eq!(h.params().tone.contrast, 0.5);
+        assert!(h.undo());
+        assert_eq!((h.params().exposure, h.params().tone.contrast), (0.3, 0.0));
+        assert!(h.undo());
+        assert_eq!(*h.params(), Params::default());
+        assert!(!h.undo() && !h.unsaved());
+
+        assert!(h.redo());
+        assert_eq!(h.params().exposure, 0.3);
+        // A change after an undo drops what was undone.
+        h.change("exposure", |p| p.exposure = 1.0);
+        assert!(!h.redo());
+    }
+
+    #[test]
+    fn a_save_leaves_nothing_unsaved_until_the_next_change() {
+        let mut h = History::default();
+        h.change("exposure", |p| p.exposure = 0.5);
+        let now = h.params().clone();
+        h.saved(&now);
+        assert!(!h.unsaved());
+        h.change("exposure", |p| p.exposure = 0.6);
+        assert!(h.unsaved());
+    }
+
+    #[test]
+    fn settings_carry_everything_but_the_spots_and_the_geometry() {
+        let mut theirs = Params {
+            exposure: 1.0,
+            ..Params::default()
+        };
+        theirs.geometry.rotate = 1;
+        let mut own = Params::default();
+        own.geometry.straighten = 2.0;
+        let laid = onto(&theirs, &own);
+        assert_eq!(laid.exposure, 1.0);
+        assert_eq!(laid.geometry, own.geometry);
+    }
+}

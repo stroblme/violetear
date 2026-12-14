@@ -6,6 +6,17 @@
 //! once. A zoom counts the file's own pixels, 100 % being one of them to one of the display's, and
 //! a zoom past what the preview holds decodes the photo whole. A file the core cannot decode shows
 //! as GDK reads it, else as its thumbnail, else as a status page saying so.
+//!
+//! An edited photo shows as the engine renders its preview (`preview.rs`), with the crop and
+//! retouching tools drawn over it (`overlay.rs`, placed by `stage.rs`), and `\` shows the
+//! original.
+
+mod load;
+mod overlay;
+mod preview;
+mod stage;
+
+pub use overlay::Tool;
 
 use crate::grid::Grid;
 use crate::item::Item;
@@ -14,12 +25,14 @@ use crate::work::off_thread;
 use crate::zoom::{self, clamp_scale, stepped_zoom};
 use crate::{cull, fade};
 use adw::prelude::*;
-use colibri_core::{color, decode, paths, thumb};
+use colibri_core::decode::{self, Rgba32F};
 use gtk::{gdk, glib};
+use load::{full_size, load, texture, upright};
 use std::cell::{Cell, RefCell};
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 use std::rc::{Rc, Weak};
+use std::sync::Arc;
 
 /// A photo as the loupe holds it.
 #[derive(Clone)]
@@ -30,6 +43,9 @@ enum Shown {
         full: (i32, i32),
         /// Whether decoding it whole would give more pixels than `texture` has.
         more: bool,
+        /// The preview in linear light, which the editor renders from, `None` for a file only GDK
+        /// or the thumbnail cache could show.
+        pixels: Option<Arc<Rgba32F>>,
     },
     Failed(String),
 }
@@ -40,6 +56,10 @@ pub struct Loupe {
     scroller: gtk::ScrolledWindow,
     picture: gtk::Picture,
     failed: adw::StatusPage,
+    /// Says the original is shown, while `\` holds it.
+    before_label: gtk::Label,
+    overlay: overlay::Overlay,
+    preview: preview::Preview,
     root: PathBuf,
     item: RefCell<Option<Item>>,
     /// Where the photo shown last stood in the grid's list, which a step goes on from once a
@@ -67,14 +87,34 @@ impl Loupe {
             .icon_name("image-missing-symbolic")
             .title("Can’t Show This Photo Yet")
             .build();
+        let before_label = gtk::Label::builder()
+            .label("Before")
+            .halign(gtk::Align::Start)
+            .valign(gtk::Align::Start)
+            .margin_start(12)
+            .margin_top(12)
+            .visible(false)
+            .can_target(false)
+            .css_classes(["osd", "colibri-badge", "heading"])
+            .build();
+        let overlay = overlay::Overlay::new();
+        // The tools draw over the scroller rather than inside it, so a zoomed photo never makes
+        // their drawing as large as itself.
+        let stage = gtk::Overlay::builder().child(&scroller).build();
+        stage.add_overlay(&overlay.area);
+        stage.add_overlay(&before_label);
         let page = gtk::Stack::builder().focusable(true).build();
-        page.add_named(&scroller, Some("photo"));
+        page.add_named(&stage, Some("photo"));
         page.add_named(&failed, Some("failed"));
+        let (preview, frames) = preview::Preview::new();
         let loupe = Rc::new(Loupe {
             page,
             scroller,
             picture,
             failed,
+            before_label,
+            overlay,
+            preview,
             root: root.to_path_buf(),
             item: RefCell::default(),
             at: Cell::new(0),
@@ -83,11 +123,13 @@ impl Loupe {
             asked: RefCell::default(),
             window: Rc::downgrade(window),
         });
-        loupe.connect();
+        loupe.connect(&stage);
+        loupe.hear_renders(frames);
+        loupe.connect_overlay();
         loupe
     }
 
-    fn connect(self: &Rc<Self>) {
+    fn connect(self: &Rc<Self>, stage: &gtk::Overlay) {
         let keys = gtk::EventControllerKey::new();
         let weak = Rc::downgrade(self);
         keys.connect_key_pressed(move |_, key, _, state| match weak.upgrade() {
@@ -104,16 +146,17 @@ impl Loupe {
             }
         });
         self.page.add_controller(click);
-        // On the scroller, so a wheel over the space around a fitted photo zooms too.
-        let (weak, pointer) = (Rc::downgrade(self), zoom::track_pointer(&self.scroller));
-        zoom::zoom_on_wheel(&self.scroller, move |out| {
+        // Over the whole stage, so a wheel over the space around a fitted photo zooms too, and so
+        // does one over a tool's drawing. The stage is the scroller's size and place.
+        let (weak, pointer) = (Rc::downgrade(self), zoom::track_pointer(stage));
+        zoom::zoom_on_wheel(stage, move |out| {
             if let Some(loupe) = weak.upgrade() {
                 loupe.step_zoom(out, pointer.get());
             }
         });
         let (from, to) = (Rc::downgrade(self), Rc::downgrade(self));
         zoom::zoom_on_pinch(
-            &self.scroller,
+            stage,
             move || from.upgrade().and_then(|l| l.zoom_now()).unwrap_or(1.0),
             move |zoom, at| {
                 if let Some(loupe) = to.upgrade() {
@@ -154,12 +197,22 @@ impl Loupe {
         self.item.borrow().clone()
     }
 
+    /// The preview of the photo shown in linear light, which the engine renders from and the
+    /// automatic fixes read.
+    pub fn pixels(&self) -> Option<Arc<Rgba32F>> {
+        match self.decoded(&self.item()?.rel())? {
+            Shown::Photo { pixels, .. } => pixels,
+            Shown::Failed(_) => None,
+        }
+    }
+
     /// Show `item`, fitted, from what is decoded already or once its decode lands, and decode its
     /// neighbours in the grid ahead.
     pub fn show(self: &Rc<Self>, item: &Item) {
         let rel = item.rel();
         self.item.replace(Some(item.clone()));
         self.zoom.set(None);
+        self.left_photo();
         match self.decoded(&rel) {
             Some(shown) => self.display(&shown),
             None => {
@@ -191,18 +244,23 @@ impl Loupe {
         }
     }
 
-    /// What a key does in the loupe: the arrows step, Escape goes back to the grid, `+`, `-`,
-    /// `Ctrl+0` and `Ctrl+1` zoom, and the culling keys cull the photo shown.
+    /// What a key does in the loupe: the arrows step, Escape leaves a tool or goes back to the
+    /// grid, `+`, `-`, `Ctrl+0` and `Ctrl+1` zoom, `\` shows the original, the tool keys pick a
+    /// tool, and the culling keys cull the photo shown.
     fn key(self: &Rc<Self>, key: gdk::Key, state: gdk::ModifierType) -> bool {
         use gdk::Key;
         let Some(window) = self.window.upgrade() else {
             return false;
         };
         let ctrl = state.contains(gdk::ModifierType::CONTROL_MASK);
+        if !ctrl && self.tool_key(key) {
+            return true;
+        }
         match key {
             Key::Left | Key::KP_Left => self.step(-1),
             Key::Right | Key::KP_Right => self.step(1),
             Key::Escape => window.back_to_grid(),
+            Key::backslash if !ctrl => self.toggle_before(),
             Key::plus | Key::equal | Key::KP_Add => self.step_zoom(false, None),
             Key::minus | Key::KP_Subtract => self.step_zoom(true, None),
             Key::_0 | Key::KP_0 if ctrl => self.set_zoom(None, None),
@@ -226,12 +284,12 @@ impl Loupe {
         self.key(key, gdk::ModifierType::empty())
     }
 
-    /// Show `shown`, fitted.
+    /// Show `shown`, fitted, and ask for its render where the editor wants one.
     fn display(self: &Rc<Self>, shown: &Shown) {
         match shown {
-            Shown::Photo { texture, .. } => {
-                self.picture.set_paintable(Some(texture));
+            Shown::Photo { .. } => {
                 self.page.set_visible_child_name("photo");
+                self.render();
                 self.set_zoom(None, None);
             }
             Shown::Failed(why) => {
@@ -265,17 +323,17 @@ impl Loupe {
             };
             loupe.asked.borrow_mut().remove(&rel);
             let shown = match loaded {
-                Some(Ok((texture, core))) => {
+                Some(Ok((texture, pixels))) => {
                     let own = (texture.width(), texture.height());
-                    let full = if core {
-                        full_size(own, edge, file)
-                    } else {
-                        own
+                    let full = match pixels {
+                        Some(_) => full_size(own, edge, file),
+                        None => own,
                     };
                     Shown::Photo {
                         texture,
                         full,
-                        more: core && full.0 > own.0,
+                        more: pixels.is_some() && full.0 > own.0,
+                        pixels,
                     }
                 }
                 Some(Err(why)) => Shown::Failed(why),
@@ -329,11 +387,21 @@ impl Loupe {
         (before.and_then(item), item(after))
     }
 
-    /// Let go of every decoded photo, as the tab closes.
+    /// Let go of every decoded photo and the editor's render, as the tab closes.
     pub fn clear(&self) {
         self.decoded.borrow_mut().clear();
         self.picture.set_paintable(None::<&gdk::Paintable>);
         self.item.take();
+        self.preview.clear();
+    }
+
+    /// Decode `rel` again, as after it was written over, showing it anew if it is shown.
+    pub fn forget(self: &Rc<Self>, rel: &str) {
+        self.decoded.borrow_mut().retain(|(r, _)| r != rel);
+        self.preview.clear();
+        if let Some(item) = self.item().filter(|i| i.rel() == rel) {
+            self.show(&item);
+        }
     }
 
     /// The longest side a preview is decoded at: the monitor's, in its pixels.
@@ -350,9 +418,7 @@ impl Loupe {
         if let Some(zoom) = self.zoom.get() {
             return Some(zoom);
         }
-        let Some(Shown::Photo { texture, full, .. }) = self.shown() else {
-            return None;
-        };
+        let (texture, full, _) = self.view()?;
         let (tw, th) = (f64::from(texture.width()), f64::from(texture.height()));
         let (pw, ph) = (
             f64::from(self.picture.width()),
@@ -362,27 +428,27 @@ impl Loupe {
         Some(tw * fitted * f64::from(self.picture.scale_factor()) / f64::from(full.0.max(1)))
     }
 
-    fn shown(&self) -> Option<Shown> {
-        self.item().and_then(|item| self.decoded(&item.rel()))
-    }
-
     fn step_zoom(self: &Rc<Self>, out: bool, at: Option<(f64, f64)>) {
         if let Some(zoom) = self.zoom_now() {
             self.set_zoom(Some(stepped_zoom(zoom, out)), at);
         }
     }
 
-    /// Draw the photo at `zoom`, or fitted with `None`, keeping what is under `at`, or the middle
-    /// of the view, where it is. A zoom past the preview's pixels decodes the photo whole.
+    /// Draw what [`Self::view`] gives at `zoom`, or fitted with `None`, keeping what is under
+    /// `at`, or the middle of the view, where it is. A zoom past the preview's pixels decodes the
+    /// photo whole.
     fn set_zoom(self: &Rc<Self>, zoom: Option<f64>, at: Option<(f64, f64)>) {
-        let Some(Shown::Photo {
-            texture,
-            full,
-            more,
-        }) = self.shown()
-        else {
+        // Only while a tool draws, as each redraw of it repaints the photo under it.
+        if self.overlay.tool.get() != Tool::None {
+            self.overlay.area.queue_draw();
+        }
+        let Some((texture, full, more)) = self.view() else {
+            self.picture.set_paintable(None::<&gdk::Paintable>);
             return;
         };
+        if self.picture.paintable().as_ref() != Some(texture.upcast_ref()) {
+            self.picture.set_paintable(Some(&texture));
+        }
         let zoom = zoom.map(clamp_scale);
         self.zoom.set(zoom);
         let Some(zoom) = zoom else {
@@ -419,13 +485,20 @@ impl Loupe {
             return;
         }
         // Held as it was asked for, so a second zoom meanwhile asks nothing more.
-        if let Some(Shown::Photo { texture, full, .. }) = self.decoded(&rel) {
+        if let Some(Shown::Photo {
+            texture,
+            full,
+            pixels,
+            ..
+        }) = self.decoded(&rel)
+        {
             self.keep(
                 &rel,
                 Shown::Photo {
                     texture,
                     full,
                     more: false,
+                    pixels,
                 },
             );
         }
@@ -438,114 +511,24 @@ impl Loupe {
                 return;
             };
             loupe.asked.borrow_mut().remove(&rel);
-            let (Some(Ok(texture)), Some(Shown::Photo { full, .. })) = (whole, loupe.decoded(&rel))
+            let (Some(Ok(texture)), Some(Shown::Photo { full, pixels, .. })) =
+                (whole, loupe.decoded(&rel))
             else {
                 return;
             };
             loupe.keep(
                 &rel,
                 Shown::Photo {
-                    texture: texture.clone(),
+                    texture,
                     full,
                     more: false,
+                    pixels,
                 },
             );
+            // An edited photo keeps its render, which the whole decode is not.
             if loupe.item().is_some_and(|i| i.rel() == rel) {
-                loupe.picture.set_paintable(Some(&texture));
+                loupe.paint();
             }
         });
-    }
-}
-
-/// `path` for the screen at most `edge` pixels either way: through the core, else as GDK reads
-/// it, else its thumbnail. The flag says whether the core decoded it, so a zoom can ask it for
-/// every pixel.
-fn load(path: &Path, edge: u32) -> Result<(gdk::Texture, bool), String> {
-    let e = match decode::decode_scaled(path, edge) {
-        Ok(decoded) => return Ok((texture(&decoded), true)),
-        Err(e) => e,
-    };
-    // Each size the spec has, largest first, as one GNOME made may be of any of them.
-    let thumbnail = || {
-        [1024, 512, 256, 128].into_iter().find_map(|size| {
-            let png = thumb::thumbnail(&paths::thumbnails_dir(), path, size).ok()?;
-            gdk::Texture::from_filename(png).ok()
-        })
-    };
-    match gdk::Texture::from_filename(path).ok().or_else(thumbnail) {
-        Some(texture) => Ok((texture, false)),
-        // The reason, without the path the error leads with.
-        None => Err(e
-            .to_string()
-            .rsplit(": ")
-            .next()
-            .unwrap_or_default()
-            .to_string()),
-    }
-}
-
-/// Decoded pixels as a texture for the screen: sRGB in 8 bits, straight alpha.
-fn texture(decoded: &decode::Decoded) -> gdk::Texture {
-    let (w, h) = (decoded.pixels.width, decoded.pixels.height);
-    let bytes = glib::Bytes::from_owned(color::to_srgb8(&decoded.pixels));
-    let format = gdk::MemoryFormat::R8g8b8a8;
-    gdk::MemoryTexture::new(w as i32, h as i32, format, &bytes, w as usize * 4).upcast()
-}
-
-/// The photo's upright size as its EXIF or header gives it, `None` where neither does.
-fn upright(exif: &colibri_core::Exif) -> Option<(i32, i32)> {
-    let (w, h) = (exif.width as i32, exif.height as i32);
-    match (w, h, exif.orientation) {
-        (0, _, _) | (_, 0, _) => None,
-        (_, _, 5..=8) => Some((h, w)),
-        _ => Some((w, h)),
-    }
-}
-
-/// The file's upright size, from a preview `own` decoded to fit `edge`: the preview itself where
-/// it was not shrunk, else the size the file gives when it has the preview's shape.
-fn full_size(own: (i32, i32), edge: u32, file: Option<(i32, i32)>) -> (i32, i32) {
-    let shrunk = own.0.max(own.1) as u32 >= edge;
-    let shaped = |(w, h): (i32, i32)| {
-        let (a, b) = (
-            f64::from(w) / f64::from(h),
-            f64::from(own.0) / f64::from(own.1),
-        );
-        (a - b).abs() < 0.02 * b && w >= own.0
-    };
-    match file {
-        Some(file) if shrunk && shaped(file) => file,
-        _ => own,
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn a_shrunk_preview_counts_in_the_files_pixels() {
-        assert_eq!(
-            full_size((600, 400), 1400, Some((6000, 4000))),
-            (600, 400),
-            "not shrunk"
-        );
-        assert_eq!(
-            full_size((1400, 933), 1400, Some((6000, 4000))),
-            (6000, 4000)
-        );
-        assert_eq!(
-            full_size((1400, 933), 1400, Some((160, 120))),
-            (1400, 933),
-            "a thumbnail's size"
-        );
-        assert_eq!(full_size((1400, 933), 1400, None), (1400, 933));
-        let turned = colibri_core::Exif {
-            width: 600,
-            height: 400,
-            orientation: 6,
-            ..Default::default()
-        };
-        assert_eq!(upright(&turned), Some((400, 600)));
     }
 }

@@ -1,5 +1,6 @@
 //! The action table and what the primary menu, Keyboard Shortcuts and About make of it.
 
+use crate::edit;
 use crate::window::Window;
 use adw::prelude::*;
 use gtk::{gio, glib};
@@ -10,6 +11,13 @@ use std::rc::Rc;
 pub const ACTIONS: &[(&str, &str, &[&str])] = &[
     ("win.open-folder", "Open Folder…", &["<Primary>o"]),
     ("win.find", "Search Photos", &["<Primary>f"]),
+    ("win.undo-edit", "Undo Edit", &["<Primary>z"]),
+    ("win.redo-edit", "Redo Edit", &["<Primary><Shift>z"]),
+    ("win.copy-edits", "Copy Edits", &["<Primary><Shift>c"]),
+    ("win.paste-edits", "Paste Edits", &["<Primary><Shift>v"]),
+    ("win.save-as", "Save As…", &["<Primary><Shift>s"]),
+    ("win.overwrite", "Overwrite Original…", &[]),
+    ("win.batch", "Apply a Preset to the Selection…", &[]),
     ("win.sidebar", "Toggle Sidebar", &["F9"]),
     ("win.preferences", "Preferences", &["<Primary>comma"]),
     // GNOME's chord for it, `Ctrl+?`.
@@ -31,12 +39,18 @@ pub fn label_of(action: &str) -> &str {
 }
 
 /// Quit, and every action's accelerators, which the application holds for all its windows.
+/// Quit closes each window, so one with edits not saved asks first, and the application ends
+/// with its last window.
 pub fn install_app_actions(app: &adw::Application) {
     let quit = gio::SimpleAction::new("quit", None);
     quit.connect_activate(glib::clone!(
         #[weak]
         app,
-        move |_, _| app.quit()
+        move |_, _| {
+            for window in app.windows() {
+                window.close();
+            }
+        }
     ));
     app.add_action(&quit);
     for (action, _, accels) in ACTIONS {
@@ -59,6 +73,16 @@ pub fn install(window: &Rc<Window>) {
             match name {
                 "open-folder" => window.choose_folder(),
                 "find" => window.find(),
+                "undo-edit" | "redo-edit" => undo(&window, name == "undo-edit"),
+                "copy-edits" => {
+                    if let Some(item) = window.current().first() {
+                        window.edit.copy(item);
+                    }
+                }
+                "paste-edits" => window.edit.paste(&window.current()),
+                "save-as" => edit::save::save_as(&window),
+                "overwrite" => edit::save::overwrite(&window),
+                "batch" => edit::save::batch(&window),
                 "sidebar" => window.toggle_sidebar(),
                 "preferences" => window.prefs().present(&window.window),
                 "shortcuts" => shortcuts(&window.window),
@@ -74,8 +98,9 @@ pub fn install(window: &Rc<Window>) {
 pub fn menu_button() -> gtk::MenuButton {
     let menu = gio::Menu::new();
     // By what an item changes: which library the window is on, then the application.
-    let sections: [&[&str]; 2] = [
+    let sections: [&[&str]; 3] = [
         &["win.open-folder"],
+        &["win.save-as", "win.overwrite", "win.batch"],
         &["win.preferences", "win.shortcuts", "win.about", "app.quit"],
     ];
     for actions in sections {
@@ -92,6 +117,21 @@ pub fn menu_button() -> gtk::MenuButton {
         .primary(true)
         .valign(gtk::Align::Center)
         .build()
+}
+
+/// Undo or redo the loupe's photo's last edit, or a text's own typing while one has the
+/// keyboard, since the application's chords come before a widget's own.
+fn undo(window: &Window, back: bool) {
+    let focus = gtk::prelude::GtkWindowExt::focus(&window.window);
+    if let Some(text) = focus.and_downcast::<gtk::Text>() {
+        let action = if back { "text.undo" } else { "text.redo" };
+        let _ = text.activate_action(action, None);
+        return;
+    }
+    match back {
+        true => window.edit.undo(),
+        false => window.edit.redo(),
+    }
 }
 
 /// Keyboard Shortcuts: every action that has a chord, as the table binds it.
