@@ -1,0 +1,211 @@
+//! Stacks in the grid: a RAW+JPEG pair or a burst as one cell, its top photo with a count, which
+//! opens in place to show the others after it.
+//!
+//! The grid keeps the stacks of its last answer, so opening or closing one lays the store out
+//! again without asking the library, and `S` switches between stacks and every photo on its own.
+//!
+//! A closed stack's top stands for its partners, the RAW beside its JPEG, so an edit of the top
+//! reaches them too and both sidecars say the same, as darktable and Lightroom each read their
+//! own. The rest of a burst is left as it was, since its shots are photos of their own.
+
+use super::Grid;
+use crate::cull;
+use crate::item::Item;
+use colibri_core::Photo;
+use colibri_core::stack::Stack;
+use gtk::gdk;
+use gtk::prelude::*;
+use std::collections::{HashMap, HashSet};
+use std::path::Path;
+use std::time::Duration;
+
+/// One cell of the grid as an answer lays it out: the photo, how many photos the stack it heads
+/// holds (0 for none) and whether it lies in a stack shown open.
+pub type Row = (Photo, u32, bool);
+
+impl Grid {
+    /// Whether the grid shows stacks, as its toggle says.
+    pub fn stacked(&self) -> bool {
+        self.stacks.is_active()
+    }
+
+    /// Lay the store out from the last answer, each stack its top alone or, opened, its top and
+    /// the rest after it.
+    pub(super) fn lay_out(&self) {
+        let rows = rows(&self.answer.borrow(), &self.opened.borrow());
+        self.merge(rows, self.answered.get());
+        self.hide_partners();
+    }
+
+    /// Keep an item for each partner a closed stack hides under its top, the item it had where
+    /// it had one, so an edit of the top reaches it.
+    fn hide_partners(&self) {
+        let ticket = self.answered.get();
+        let mut known: HashMap<String, Item> = (self.partners.borrow().values().flatten())
+            .map(|i| (i.rel(), i.clone()))
+            .collect();
+        let opened = self.opened.borrow();
+        let mut partners = HashMap::new();
+        for stack in self.answer.borrow().iter() {
+            let top = stack.top();
+            if stack.photos.len() < 2 || opened.contains(&top.rel) {
+                continue;
+            }
+            let hidden: Vec<Item> = (stack.photos[1..].iter())
+                .filter(|photo| partners_by_name(&top.rel, &photo.rel))
+                .map(|photo| match known.remove(&photo.rel) {
+                    Some(item) => {
+                        item.update(photo.clone(), ticket);
+                        item
+                    }
+                    None => Item::new(photo.clone()),
+                })
+                .collect();
+            if !hidden.is_empty() {
+                partners.insert(top.rel.clone(), hidden);
+            }
+        }
+        self.partners.replace(partners);
+    }
+
+    /// `items` with the partners each closed stack's top among them hides, which an edit of the
+    /// top writes to as well.
+    pub fn with_partners(&self, items: &[Item]) -> Vec<Item> {
+        let partners = self.partners.borrow();
+        let mut all = items.to_vec();
+        for item in items {
+            for partner in partners.get(&item.rel()).into_iter().flatten() {
+                if !all.contains(partner) {
+                    all.push(partner.clone());
+                }
+            }
+        }
+        all
+    }
+
+    /// What `S` does in the grid: alone it switches between stacks and every photo on its own,
+    /// and with Shift it opens or closes the stacks of the selected photos. Whether it was one.
+    pub(crate) fn stack_key(&self, key: gdk::Key, state: gdk::ModifierType) -> bool {
+        if !matches!(key, gdk::Key::s | gdk::Key::S) || !cull::alone(state) {
+            return false;
+        }
+        match state.contains(gdk::ModifierType::SHIFT_MASK) {
+            true => self.toggle_stacks(&self.selected()),
+            false => self.stacks.set_active(!self.stacks.is_active()),
+        }
+        true
+    }
+
+    /// Open the stacks `items` lie in, or close them all where every one is open already, and
+    /// select the first one's top.
+    pub fn toggle_stacks(&self, items: &[Item]) {
+        let rels: HashSet<String> = items.iter().map(Item::rel).collect();
+        let tops: Vec<String> = (self.answer.borrow().iter())
+            .filter(|s| s.photos.len() > 1 && s.photos.iter().any(|p| rels.contains(&p.rel)))
+            .map(|s| s.top().rel.clone())
+            .collect();
+        let Some(first) = tops.first().cloned() else {
+            return;
+        };
+        let mut opened = self.opened.borrow_mut();
+        if tops.iter().all(|top| opened.contains(top)) {
+            for top in &tops {
+                opened.remove(top);
+            }
+        } else {
+            opened.extend(tops);
+        }
+        drop(opened);
+        self.lay_out();
+        if let Some(top) = self.items().find(|i| i.rel() == first) {
+            self.select(&top);
+        }
+    }
+}
+
+/// The cells `stacks` make with the stacks whose tops `opened` names shown open.
+pub fn rows(stacks: &[Stack], opened: &HashSet<String>) -> Vec<Row> {
+    let mut rows = Vec::with_capacity(stacks.len());
+    for stack in stacks {
+        let n = stack.photos.len() as u32;
+        let open = n > 1 && opened.contains(&stack.top().rel);
+        rows.push((stack.top().clone(), if n > 1 { n } else { 0 }, open));
+        if open {
+            rows.extend(stack.photos[1..].iter().map(|p| (p.clone(), 0, true)));
+        }
+    }
+    rows
+}
+
+/// Whether the photos at `a` and `b` are partners, the files of one folder that share a stem, as
+/// `stack` pairs them.
+fn partners_by_name(a: &str, b: &str) -> bool {
+    Path::new(a).with_extension("") == Path::new(b).with_extension("")
+}
+
+/// The config's `burst_gap_s` as a gap, none for a negative or NaN one and the longest there is
+/// for one too large, since `Duration::from_secs_f64` panics on all of them.
+pub fn burst_gap(seconds: f64) -> Duration {
+    Duration::try_from_secs_f64(seconds.max(0.0)).unwrap_or(Duration::MAX)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use colibri_core::Kind;
+
+    fn photo(rel: &str) -> Photo {
+        Photo {
+            rel: rel.to_string(),
+            kind: Kind::Image,
+            size: 1,
+            mtime_ns: 1,
+            exif: Default::default(),
+            meta: Default::default(),
+        }
+    }
+
+    #[test]
+    fn a_stack_is_its_top_until_opened() {
+        let stacks = [
+            Stack {
+                photos: vec![photo("a"), photo("b"), photo("c")],
+            },
+            Stack {
+                photos: vec![photo("d")],
+            },
+        ];
+        let laid = |opened: &[&str]| -> Vec<(String, u32, bool)> {
+            let opened = opened.iter().map(|s| s.to_string()).collect();
+            (rows(&stacks, &opened).into_iter())
+                .map(|(p, n, open)| (p.rel, n, open))
+                .collect()
+        };
+        let row = |rel: &str, n, open| (rel.to_string(), n, open);
+        assert_eq!(laid(&[]), [row("a", 3, false), row("d", 0, false)]);
+        assert_eq!(
+            laid(&["a", "d"]),
+            [
+                row("a", 3, true),
+                row("b", 0, true),
+                row("c", 0, true),
+                row("d", 0, false)
+            ]
+        );
+    }
+
+    #[test]
+    fn partners_share_a_folder_and_a_stem() {
+        assert!(partners_by_name("Alps/IMG_1.JPG", "Alps/IMG_1.CR3"));
+        assert!(!partners_by_name("Alps/IMG_1.JPG", "Alps/IMG_2.JPG"));
+        assert!(!partners_by_name("Alps/IMG_1.JPG", "Lisbon/IMG_1.CR3"));
+    }
+
+    #[test]
+    fn a_gap_out_of_range_never_panics() {
+        assert_eq!(burst_gap(1.5), Duration::from_millis(1500));
+        assert_eq!(burst_gap(-1.0), Duration::ZERO);
+        assert_eq!(burst_gap(f64::NAN), Duration::ZERO);
+        assert_eq!(burst_gap(f64::INFINITY), Duration::MAX);
+    }
+}

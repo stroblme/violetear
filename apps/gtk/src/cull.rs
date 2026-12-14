@@ -62,14 +62,18 @@ impl Edit {
 
     /// What a batch's toast says the edit did to `n` photos.
     fn said(self, n: usize) -> String {
+        let photos = match n {
+            1 => "1 photo".to_string(),
+            n => format!("{n} photos"),
+        };
         match self {
-            Edit::Stars(0) => format!("Removed the stars of {n} photos"),
-            Edit::Stars(1) => format!("Rated {n} photos 1 star"),
-            Edit::Stars(stars) => format!("Rated {n} photos {stars} stars"),
-            Edit::Flag(Flag::Pick) => format!("Picked {n} photos"),
-            Edit::Flag(Flag::Reject) => format!("Rejected {n} photos"),
-            Edit::Flag(Flag::None) => format!("Unflagged {n} photos"),
-            Edit::Label(label) => format!("Labelled {n} photos {}", label_name(label)),
+            Edit::Stars(0) => format!("Removed the stars of {photos}"),
+            Edit::Stars(1) => format!("Rated {photos} 1 star"),
+            Edit::Stars(stars) => format!("Rated {photos} {stars} stars"),
+            Edit::Flag(Flag::Pick) => format!("Picked {photos}"),
+            Edit::Flag(Flag::Reject) => format!("Rejected {photos}"),
+            Edit::Flag(Flag::None) => format!("Unflagged {photos}"),
+            Edit::Label(label) => format!("Labelled {photos} {}", label_name(label)),
         }
     }
 }
@@ -99,22 +103,37 @@ pub fn key(window: &Rc<Window>, items: &[Item], key: gdk::Key, state: gdk::Modif
         return false;
     };
     fade::hide(window);
-    let metas = items.iter().map(|item| {
+    apply(window, items, edit, false);
+    true
+}
+
+/// Make `edit` on `items`, and on the partners a closed stack's top among them stands for, and
+/// say what it did in a toast with Undo, for a batch of them by how many there are, or with
+/// `counted` for any number by how many of them it changed, as a rejection the duplicate and
+/// quality views ask for.
+pub fn apply(window: &Rc<Window>, items: &[Item], edit: Edit, counted: bool) {
+    let metas = window.with_partners(items).into_iter().map(|item| {
         let mut meta = item.meta();
         edit.apply(&mut meta);
-        (item.clone(), meta)
+        (item, meta)
     });
     let before = write(window, metas.collect());
-    if items.len() > 1 && !before.is_empty() {
+    let n = match counted {
+        true => (before.iter())
+            .filter(|(item, _)| items.contains(item))
+            .count(),
+        false if items.len() > 1 => items.len(),
+        false => 0,
+    };
+    if n > 0 && !before.is_empty() {
         let weak = Rc::downgrade(window);
-        let toast = Toast::new(&edit.said(items.len())).button("_Undo", move || {
+        let toast = Toast::new(&edit.said(n)).button("_Undo", move || {
             if let Some(window) = weak.upgrade() {
                 write(&window, before.clone());
             }
         });
         window.toasts.add(toast);
     }
-    true
 }
 
 /// Give each item its meta at once, and write those that changed into their sidecars on the

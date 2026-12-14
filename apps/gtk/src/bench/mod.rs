@@ -52,9 +52,23 @@
 //!   overwrite <ms> ok` once both read back at the crop's size, the photo no longer reads as
 //!   unsaved and the overwrite dropped its edits. It writes, so it refuses a library outside
 //!   `/tmp`.
+//! - `COLIBRI_BENCH_STACKS=1` with a folder inside `/tmp`: prints the grid's cells as
+//!   `bench stacks stacked=<n> opened=<m> flat=<k>`, with stacks, with the first stack opened and
+//!   with every photo on its own, and exits 1 unless each holds more than the one before.
+//! - `COLIBRI_BENCH_SIMILAR=1` with a folder inside `/tmp`: adds an exact and a smaller copy of
+//!   one photo, waits for the analysis pass to measure them, lists the similar photos and prints
+//!   `bench similar groups=<n>` and each group's paths, then the duplicates the same way as
+//!   `bench similar duplicates=<n>`. It exits 1 unless both copies are grouped with their photo
+//!   and the exact copy is the one duplicate.
+//! - `COLIBRI_BENCH_QUALITY=1` with a folder inside `/tmp`: adds a copy of one photo blurred by a
+//!   Gaussian of σ 3, waits for the analysis pass, lists the quality suspects of the whole library
+//!   as `bench quality suspects=<n> <rel>:<reasons> …`, then rejects them all and prints
+//!   `bench quality rejected <rel> flag=<f>` as the blurred photo's sidecar reads back. It exits 1
+//!   unless the blurred photo is a suspect and its sidecar holds the reject.
 
 mod dialogs;
 mod edit;
+mod library;
 mod views;
 
 pub use dialogs::{imported, renamed};
@@ -128,6 +142,15 @@ pub fn install_bench_hooks(window: &Rc<Window>) {
     }
     if std::env::var_os("COLIBRI_BENCH_EXPORT").is_some() {
         edit::export(window);
+    }
+    if std::env::var_os("COLIBRI_BENCH_STACKS").is_some() {
+        library::stacks(window);
+    }
+    if std::env::var_os("COLIBRI_BENCH_SIMILAR").is_some() {
+        library::similar(window);
+    }
+    if std::env::var_os("COLIBRI_BENCH_QUALITY").is_some() {
+        library::quality(window);
     }
 }
 

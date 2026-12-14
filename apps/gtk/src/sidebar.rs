@@ -1,11 +1,19 @@
-//! The sidebar's panes, Folders, Info and Edit, and the switcher over them.
+//! The sidebar's panes, Folders, Library, Info and Edit, and the switcher over them.
+//!
+//! The Library pane holds the smart albums over the timeline, apart from the folder tree, since a
+//! tree that grows with the library would push them out of sight, and both search the whole
+//! library where a folder picks a place.
 
+use crate::albums::{self, Albums};
+use crate::timeline::Timeline;
 use adw::prelude::*;
 
-/// The pane switcher, for the sidebar header's title, and the panes it switches: `folders`,
-/// `info` and `edit`, each a status page until it has something to show.
+/// The pane switcher, for the sidebar header's title, and the panes it switches: `folders`, the
+/// Library pane of `albums` and `timeline`, `info` and `edit`, each a status page until it has
+/// something to show.
 pub fn build(
     folders: &impl IsA<gtk::Widget>,
+    (albums, timeline): (&Albums, &Timeline),
     info: &impl IsA<gtk::Widget>,
     edit: &impl IsA<gtk::Widget>,
 ) -> (adw::InlineViewSwitcher, adw::ViewStack) {
@@ -14,6 +22,16 @@ pub fn build(
         .enable_transitions(true)
         .build();
     stack.add_titled_with_icon(folders, Some("folders"), "Folders", "folder-symbolic");
+    let library = gtk::Box::new(gtk::Orientation::Vertical, 0);
+    library.append(&albums.root);
+    library.append(&albums::heading("Timeline", None));
+    library.append(&timeline.root);
+    stack.add_titled_with_icon(
+        &library,
+        Some("library"),
+        "Library",
+        "x-office-calendar-symbolic",
+    );
     stack.add_titled_with_icon(info, Some("info"), "Info", "dialog-information-symbolic");
     stack.add_titled_with_icon(edit, Some("edit"), "Edit", "document-edit-symbolic");
     // Icons, because labels stop fitting a 200 px sidebar as panes are added. The switcher gives

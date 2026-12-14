@@ -6,6 +6,7 @@
 //! (`events.rs`). The grid's store is the list every view works from, and [`Window::current`]
 //! says which of its photos the Info pane and the culling keys act on (`views.rs`).
 
+use crate::albums::Albums;
 use crate::edit::Edit;
 use crate::folders::Folders;
 use crate::grid::Grid;
@@ -13,6 +14,7 @@ use crate::info::Info;
 use crate::loupe::Loupe;
 use crate::settings::Preferences;
 use crate::shell::Shell;
+use crate::timeline::Timeline;
 use crate::toasts::{Toast, Toasts};
 use crate::work::Serial;
 use crate::{actions, edit, events, fade, grid, sidebar, start};
@@ -53,6 +55,9 @@ pub struct Window {
     /// one dropped before it (`events::start`).
     pub(crate) opened: Cell<u64>,
     pub(crate) folders: Folders,
+    /// The Library pane's smart albums and timeline.
+    pub(crate) albums: Rc<Albums>,
+    pub(crate) timeline: Rc<Timeline>,
     pub(crate) info: Rc<Info>,
     /// The Edit pane and the session's edits.
     pub(crate) edit: Rc<Edit>,
@@ -63,6 +68,13 @@ pub struct Window {
     /// Compare and survey, each made with the grid and reused (`compare.rs`, `survey.rs`).
     pub(crate) compare: RefCell<Option<Rc<crate::compare::Compare>>>,
     pub(crate) survey: RefCell<Option<Rc<crate::survey::Survey>>>,
+    /// The duplicates or similar photos and the quality suspects, each made with the grid and
+    /// reused (`groups.rs`, `quality.rs`).
+    pub(crate) groups: RefCell<Option<Rc<crate::groups::Groups>>>,
+    pub(crate) quality: RefCell<Option<Rc<crate::quality::Quality>>>,
+    /// The count of the photos left to measure a burst of the analysis pass is gathering for
+    /// (`analysis.rs`).
+    pub(crate) counting: RefCell<Option<glib::SourceId>>,
     /// The sidecar writes, one after another (`cull::write`).
     pub(crate) writes: Serial,
     /// The refresh a burst of the library's news is gathering for (`views.rs`).
@@ -81,7 +93,9 @@ impl Window {
         // header of its own, and the tab bar belongs to the main column. The two headers share
         // the window controls, so they still read as one titlebar.
         let (folders, info, edit) = (Folders::new(), Info::new(), Edit::new());
-        let (switcher, panes) = sidebar::build(&folders.root, &info.root, &edit.root);
+        let (albums, timeline) = (Albums::new(), Timeline::new());
+        let (switcher, panes) =
+            sidebar::build(&folders.root, (&albums, &timeline), &info.root, &edit.root);
         let sidebar_header = adw::HeaderBar::new();
         sidebar_header.set_show_end_title_buttons(false);
         sidebar_header.set_title_widget(Some(&switcher));
@@ -187,12 +201,17 @@ impl Window {
             library: RefCell::default(),
             opened: Cell::new(0),
             folders,
+            albums,
+            timeline,
             info,
             edit,
             grid: RefCell::default(),
             loupe: RefCell::default(),
             compare: RefCell::default(),
             survey: RefCell::default(),
+            groups: RefCell::default(),
+            quality: RefCell::default(),
+            counting: RefCell::default(),
             writes,
             soon: RefCell::default(),
             prefs: OnceCell::new(),
@@ -201,6 +220,7 @@ impl Window {
         });
         window.info.attach(&window);
         window.edit.attach(&window);
+        window.albums.attach(&window);
         // Edits not saved are asked about before the window goes with them.
         let weak = Rc::downgrade(&window);
         window.window.connect_close_request(move |closing| {
@@ -319,6 +339,14 @@ impl Window {
         }
         if old.presets != new.presets {
             self.edit.fill_presets();
+        }
+        if old.smart_albums != new.smart_albums {
+            self.albums.fill(&new.smart_albums);
+        }
+        if old.burst_gap_s != new.burst_gap_s
+            && let Some(grid) = self.grid()
+        {
+            grid.refresh();
         }
     }
 
@@ -465,9 +493,10 @@ pub fn install_css() {
            background-color: var(--view-bg-color); }} \
          .colibri-flat > revealer > box {{ box-shadow: none; }} \
          paned > separator:hover {{ box-shadow: none; background-color: var(--accent-bg-color); }} \
-         .colibri-toasts toast {{ margin: 0; }} {} {} {} {} {} {}",
+         .colibri-toasts toast {{ margin: 0; }} {} {} {} {} {} {} {}",
         fade::css(),
         grid::css(),
+        crate::tile::css(),
         crate::badges::css(),
         crate::compare::css(),
         crate::survey::css(),

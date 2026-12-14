@@ -43,8 +43,8 @@ impl Window {
     fn on_event(self: &Rc<Self>, event: Event) {
         match event {
             Event::Walked | Event::Changed(_) | Event::Removed(_) => self.refresh_soon(),
-            // Hashes and quality scores, which no view shows yet and the grid never does.
-            Event::Analysed(_) => {}
+            // Hashes and quality scores, which the similar photos and quality views wait for.
+            Event::Analysed(_) => self.analysed(),
             // Said once, since nothing indexes or watches the library after it.
             Event::WorkerGone(why) => {
                 tracing::warn!("{why}");
