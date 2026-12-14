@@ -112,11 +112,19 @@ import_twice = sh -c 'mkdir -p "$$HEADLESS_DIR/card/DCIM/100CANON" && \
 	for run in 1 2; do COLIBRI_BENCH_IMPORT="$$HEADLESS_DIR/card" timeout 60 "$$1" "$$HEADLESS_DIR/library" || exit 1; done' \
 	$(abspath $(LIBRARY)) $(TARGET_DIR)/colibri
 
+# A launch on a scratch copy whose first video is a real clip of two seconds, H.264 in MP4 as a
+# phone writes it, or a line saying the video drill is skipped where GStreamer cannot encode one.
+on_clip = sh -c 'cp -r "$$0" "$$HEADLESS_DIR/copy" && \
+	{ gst-launch-1.0 -q videotestsrc num-buffers=60 ! video/x-raw,format=I420,width=640,height=360 ! \
+		x264enc ! mp4mux ! filesink location="$$HEADLESS_DIR/copy/2026/2026-01 Family/PXL_20260101_150300000.mp4" \
+		>/dev/null 2>&1 || { echo "bench video skipped: gst-launch-1.0 cannot encode H.264 into MP4 here"; exit 0; }; } && \
+	exec timeout 60 "$$1" "$$HEADLESS_DIR/copy"' $(abspath $(LIBRARY)) $(TARGET_DIR)/colibri
+
 ## drills: run the drills that assert under Xvfb
 #
 # The second launch opens the scratch directory's empty library, which only the launch's own
 # shell can name, and the grid, culling, rename, compare, survey, edit, stacks, similar, quality,
-# preset export, map and geotag drills a copy of the generated library.
+# output, preset export, map and geotag drills a copy of the generated library.
 drills: gtk-bench xvfb $(LIBRARY)/.gen-library
 	@$(call drill,COLIBRI_BENCH_SMOKE=1 timeout 60 $(TARGET_DIR)/colibri,bench smoke first-frame [0-9],no first frame from the smoke drill)
 	@$(call drill,COLIBRI_BENCH_SMOKE=1 sh -c 'exec timeout 60 "$$0" "$$HEADLESS_DIR/library"' $(TARGET_DIR)/colibri,bench smoke walked [0-9],the walk of the library named on the command line never landed)
@@ -132,6 +140,9 @@ drills: gtk-bench xvfb $(LIBRARY)/.gen-library
 	@$(call drill,COLIBRI_BENCH_STACKS=1 $(on_copy),bench stacks stacked=[0-9]* opened=,the grid's stacks never opened or folded their photos)
 	@$(call drill,COLIBRI_BENCH_SIMILAR=1 $(on_copy),bench similar duplicates=1,the copies of a photo were never grouped with it)
 	@$(call drill,COLIBRI_BENCH_QUALITY=1 $(on_copy),bench quality rejected .* flag=Reject,the blurred photo was never a suspect or never rejected)
+	@$(call drill,COLIBRI_BENCH_VIDEO=1 $(on_clip),bench video .* released=true\|bench video skipped,the clip never played in the loupe or its file was never let go)
+	@$(call drill,COLIBRI_BENCH_SLIDESHOW=1 $(on_copy),bench slideshow done,the slideshow never showed its five photos)
+	@$(call drill,COLIBRI_BENCH_PRINT=1 $(on_copy),bench print pages=3\|bench print skipped,the print operation never wrote three pages turned to their photos)
 	@$(call drill,COLIBRI_BENCH_PRESET_EXPORT=1 $(on_copy),bench preset-export ok,the batch never saved its files at the export preset's size without their place)
 	@$(call drill,COLIBRI_BENCH_MAP=1 $(on_copy),bench map zoom=13 markers=,the map never clustered the located photos)
 	@$(call drill,COLIBRI_BENCH_GEOTAG=1 $(on_copy),bench geotag undone .* place=none,the GPX's places never reached the sidecars or their undo never took them back)

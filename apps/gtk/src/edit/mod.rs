@@ -62,8 +62,15 @@ impl Edit {
             .description("A photo opened in the loupe is edited here, RAW and video aside")
             .build();
         none.add_css_class("compact");
+        let video = adw::StatusPage::builder()
+            .icon_name("video-x-generic-symbolic")
+            .title("Videos Are Not Edited")
+            .description("Videos are played beside the photos and never changed")
+            .build();
+        video.add_css_class("compact");
         let root = gtk::Stack::new();
         root.add_named(&none, Some("none"));
+        root.add_named(&video, Some("video"));
         root.add_named(&pane.root, Some("photo"));
         let edit = Rc::new(Edit {
             root,
@@ -158,6 +165,15 @@ impl Edit {
         self.refresh();
         if let Some(loupe) = self.window().and_then(|w| w.loupe()) {
             loupe.rerender();
+        }
+    }
+
+    /// Say that videos are not edited in place of the pane while the loupe plays one, with no
+    /// photo to edit.
+    pub fn set_video(&self, video: bool) {
+        if self.item.borrow().is_none() {
+            self.root
+                .set_visible_child_name(if video { "video" } else { "none" });
         }
     }
 

@@ -9,7 +9,7 @@
 use crate::item::Item;
 use crate::work::off_thread;
 use colibri_core::decode::Rgba32F;
-use colibri_core::{color, decode, paths, thumb};
+use colibri_core::{Kind, color, decode, paths, thumb};
 use gtk::prelude::*;
 use gtk::{gdk, glib};
 use std::cell::{Cell, RefCell};
@@ -179,8 +179,10 @@ impl Decodes {
         let (path, rel) = (self.root.join(rel), rel.to_string());
         let weak = Rc::downgrade(self);
         glib::spawn_future_local(async move {
-            let whole =
-                off_thread("decode", move || decode::decode(&path).map(|d| texture(&d))).await;
+            let whole = off_thread("decode", move || {
+                decode::decode(&path).map(|d| texture(&d.pixels))
+            })
+            .await;
             let Some(decodes) = weak.upgrade() else {
                 return;
             };
@@ -221,10 +223,11 @@ pub fn edge(widget: &impl IsA<gtk::Widget>) -> u32 {
 
 /// `path` for the screen at most `edge` pixels either way: through the core, else as GDK reads
 /// it, else its thumbnail. The core's decode comes with its linear pixels, which tell a zoom it
-/// can ask the core for every pixel.
-fn load(path: &Path, edge: u32) -> Result<(gdk::Texture, Option<Arc<Rgba32F>>), String> {
+/// can ask the core for every pixel. A video is only ever its thumbnail, as GDK would read the
+/// whole file before finding it is no image.
+pub fn load(path: &Path, edge: u32) -> Result<(gdk::Texture, Option<Arc<Rgba32F>>), String> {
     let e = match decode::decode_scaled(path, edge) {
-        Ok(decoded) => return Ok((texture(&decoded), Some(Arc::new(decoded.pixels)))),
+        Ok(decoded) => return Ok((texture(&decoded.pixels), Some(Arc::new(decoded.pixels)))),
         Err(e) => e,
     };
     // Each size the spec has, largest first, as one GNOME made may be of any of them.
@@ -234,7 +237,11 @@ fn load(path: &Path, edge: u32) -> Result<(gdk::Texture, Option<Arc<Rgba32F>>), 
             gdk::Texture::from_filename(png).ok()
         })
     };
-    match gdk::Texture::from_filename(path).ok().or_else(thumbnail) {
+    let read = || match Kind::of(path) {
+        Some(Kind::Video) => None,
+        _ => gdk::Texture::from_filename(path).ok(),
+    };
+    match read().or_else(thumbnail) {
         Some(texture) => Ok((texture, None)),
         // The reason, without the path the error leads with.
         None => Err(e
@@ -246,10 +253,10 @@ fn load(path: &Path, edge: u32) -> Result<(gdk::Texture, Option<Arc<Rgba32F>>), 
     }
 }
 
-/// Decoded pixels as a texture for the screen: sRGB in 8 bits, straight alpha.
-fn texture(decoded: &decode::Decoded) -> gdk::Texture {
-    let (w, h) = (decoded.pixels.width, decoded.pixels.height);
-    let bytes = glib::Bytes::from_owned(color::to_srgb8(&decoded.pixels));
+/// Linear pixels as a texture for the screen: sRGB in 8 bits, straight alpha.
+pub fn texture(pixels: &Rgba32F) -> gdk::Texture {
+    let (w, h) = (pixels.width, pixels.height);
+    let bytes = glib::Bytes::from_owned(color::to_srgb8(pixels));
     let format = gdk::MemoryFormat::R8g8b8a8;
     gdk::MemoryTexture::new(w as i32, h as i32, format, &bytes, w as usize * 4).upcast()
 }

@@ -30,27 +30,36 @@ const SIZES: [(&str, u32); 4] = [
 /// made first unless a valid one is there, by colibri or another app.
 ///
 /// It is the spec's smallest size that holds `edge_px` × `edge_px`, 1024 at most, and a smaller
-/// photo is never grown.
+/// photo is never grown. colibri makes none for a RAW or a video yet, so for those one another
+/// app made at another size stands in, the nearest larger first.
 pub fn thumbnail(root: &Path, path: &Path, edge_px: u32) -> Result<PathBuf> {
     let path = std::path::absolute(path).map_err(|e| Error::io(path.display(), e))?;
     let meta = std::fs::metadata(&path).map_err(|e| Error::io(path.display(), e))?;
-    let (folder, edge) = SIZES
-        .into_iter()
-        .find(|&(_, edge)| edge_px <= edge)
-        .unwrap_or(SIZES[3]);
+    let at = (SIZES.iter())
+        .position(|&(_, edge)| edge_px <= edge)
+        .unwrap_or(SIZES.len() - 1);
+    let (folder, edge) = SIZES[at];
     let uri = uri(&path);
-    let thumb = root
-        .join(folder)
-        .join(format!("{:x}.png", md5::compute(&uri)));
+    let name = format!("{:x}.png", md5::compute(&uri));
+    let thumb = root.join(folder).join(&name);
     let keys = [
         ("Thumb::URI", uri),
         ("Thumb::MTime", meta.mtime().to_string()),
         // Optional in the spec, and GNOME writes none.
         ("Thumb::Size", meta.len().to_string()),
     ];
-    if !valid(&thumb, &keys) {
-        save(&thumb, &render(&path, edge, &keys)?)?;
+    if valid(&thumb, &keys) {
+        return Ok(thumb);
     }
+    if matches!(Kind::of(&path), Some(Kind::Raw | Kind::Video)) {
+        let others = SIZES[at + 1..].iter().chain(SIZES[..at].iter().rev());
+        let made =
+            (others.map(|(folder, _)| root.join(folder).join(&name))).find(|t| valid(t, &keys));
+        if let Some(made) = made {
+            return Ok(made);
+        }
+    }
+    save(&thumb, &render(&path, edge, &keys)?)?;
     Ok(thumb)
 }
 
@@ -196,5 +205,46 @@ mod tests {
         file.set_modified(later).unwrap();
         assert_eq!(thumbnail(&root, &photo, 200).unwrap(), thumb);
         assert_ne!(Etag::of(&thumb).unwrap(), made, "made again");
+    }
+
+    /// A video's thumbnail as GNOME's thumbnailers write one into `size`, with no `Thumb::Size`.
+    fn plant(root: &Path, video: &Path, size: &str) -> PathBuf {
+        let mtime = std::fs::metadata(video).unwrap().mtime().to_string();
+        let mut png = Vec::new();
+        let mut encoder = png::Encoder::new(&mut png, 1, 1);
+        encoder.set_color(png::ColorType::Rgba);
+        encoder
+            .add_text_chunk("Thumb::URI".to_string(), uri(video))
+            .unwrap();
+        encoder
+            .add_text_chunk("Thumb::MTime".to_string(), mtime)
+            .unwrap();
+        let mut writer = encoder.write_header().unwrap();
+        writer.write_image_data(&[0; 4]).unwrap();
+        writer.finish().unwrap();
+        let thumb = (root.join(size)).join(format!("{:x}.png", md5::compute(uri(video))));
+        save(&thumb, &png).unwrap();
+        thumb
+    }
+
+    #[test]
+    fn a_video_shows_the_thumbnail_another_app_made_at_any_size() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().join("thumbnails");
+        let video = dir.path().join("clip.mp4");
+        std::fs::write(&video, b"frames").unwrap();
+        assert!(
+            thumbnail(&root, &video, 168).is_err(),
+            "none of colibri's own"
+        );
+
+        let larger = plant(&root, &video, "x-large");
+        assert_eq!(thumbnail(&root, &video, 168).unwrap(), larger);
+        let asked = plant(&root, &video, "large");
+        assert_eq!(
+            thumbnail(&root, &video, 168).unwrap(),
+            asked,
+            "its own size first"
+        );
     }
 }

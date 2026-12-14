@@ -155,7 +155,11 @@ async fn fetch(
     let got = session
         .send_and_read_future(&message, glib::Priority::DEFAULT)
         .await;
-    tracing::debug!("TEMP got {url} {:?} {:?}", got.as_ref().map(|b| b.len()), message.status());
+    tracing::debug!(
+        "TEMP got {url} {:?} {:?}",
+        got.as_ref().map(|b| b.len()),
+        message.status()
+    );
     match (got, message.status()) {
         (Ok(bytes), soup::Status::Ok) => {
             let etag = message.response_headers().and_then(|h| h.one("ETag"));

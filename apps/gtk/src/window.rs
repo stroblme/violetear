@@ -499,7 +499,7 @@ pub fn install_css() {
            background-color: var(--view-bg-color); }} \
          .colibri-flat > revealer > box {{ box-shadow: none; }} \
          paned > separator:hover {{ box-shadow: none; background-color: var(--accent-bg-color); }} \
-         .colibri-toasts toast {{ margin: 0; }} {} {} {} {} {} {} {} {} {}",
+         .colibri-toasts toast {{ margin: 0; }} {} {} {} {} {} {} {} {} {} {}",
         fade::css(),
         grid::css(),
         crate::tile::css(),
@@ -507,6 +507,7 @@ pub fn install_css() {
         crate::compare::css(),
         crate::survey::css(),
         edit::css(),
+        crate::slideshow::css(),
         crate::map::css(),
         crate::geotag::css()
     ));

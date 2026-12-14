@@ -27,6 +27,8 @@ pub const ACTIONS: &[(&str, &str, &[&str])] = &[
     // `M` alone in the grid, which a chord here would take from the search entry.
     ("win.map", "Map", &[]),
     ("win.geotag", "Geotag from GPX…", &[]),
+    ("win.slideshow", "Slideshow", &["F5"]),
+    ("win.print", "Print…", &["<Primary>p"]),
     ("win.sidebar", "Toggle Sidebar", &["F9"]),
     ("win.preferences", "Preferences", &["<Primary>comma"]),
     // GNOME's chord for it, `Ctrl+?`.
@@ -100,6 +102,8 @@ pub fn install(window: &Rc<Window>) {
                 "batch" => drop(edit::save::batch(&window)),
                 "map" => crate::map::open(&window),
                 "geotag" => crate::geotag::open(&window),
+                "slideshow" => crate::slideshow::start(&window),
+                "print" => crate::print::print(&window),
                 "sidebar" => window.toggle_sidebar(),
                 "preferences" => window.prefs().present(&window.window),
                 "shortcuts" => shortcuts(&window.window),
@@ -115,8 +119,9 @@ pub fn install(window: &Rc<Window>) {
 pub fn menu_button() -> gtk::MenuButton {
     let menu = gio::Menu::new();
     // By what an item changes: which library the window is on, its photos, the views over the
-    // whole library, the places, the edits, then the application.
-    let sections: [&[&str]; 6] = [
+    // whole library, the places, the edits, what shows or prints the photos, then the
+    // application.
+    let sections: [&[&str]; 7] = [
         &["win.open-folder"],
         &["win.import", "win.rename"],
         &[
@@ -127,6 +132,7 @@ pub fn menu_button() -> gtk::MenuButton {
         ],
         &["win.map", "win.geotag"],
         &["win.save-as", "win.overwrite", "win.batch"],
+        &["win.slideshow", "win.print"],
         &["win.preferences", "win.shortcuts", "win.about", "app.quit"],
     ];
     for actions in sections {
@@ -186,6 +192,7 @@ const SHORTCUTS: &[(&str, &[Shortcut])] = &[
             Key("Open Photo in the Loupe", "Return"),
             Key("Next or Previous Photo in the Loupe", "Right Left"),
             Key("Back to the Grid", "Escape"),
+            Key("Play or Pause a Video", "space"),
             Key("Show Stacks or Every Photo", "s"),
             Key("Open or Close the Selected Stacks", "<Shift>s"),
             Key("Zoom In, Zoom Out", "plus minus"),
@@ -238,6 +245,16 @@ const SHORTCUTS: &[(&str, &[Shortcut])] = &[
             Action("win.copy-edits"),
             Action("win.paste-edits"),
             Action("win.save-as"),
+        ],
+    ),
+    (
+        "Slideshow and Printing",
+        &[
+            Action("win.slideshow"),
+            Key("Pause the Slideshow", "space"),
+            Key("Next or Previous Photo in the Slideshow", "Right Left"),
+            Key("End the Slideshow", "Escape"),
+            Action("win.print"),
         ],
     ),
     (

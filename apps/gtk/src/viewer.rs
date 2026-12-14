@@ -173,6 +173,13 @@ impl Viewer {
         self.decodes.decode(item, self.edge());
     }
 
+    /// Hold `item` as the one shown without decoding it, as the loupe plays a video in its place.
+    pub fn hold(&self, item: &Item) {
+        self.item.replace(Some(item.clone()));
+        self.zoom.set(None);
+        self.picture.set_paintable(None::<&gdk::Paintable>);
+    }
+
     /// Put up the decode of `rel` that has landed, if it is the photo shown: a preview fitted, or
     /// the photo whole in place of its preview at the zoom it has.
     pub fn landed(&self, rel: &str, whole: bool) {

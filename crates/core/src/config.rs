@@ -14,6 +14,7 @@
 //! import_move = false
 //! burst_gap_s = 1.0
 //! similar_distance = 10
+//! slideshow_interval_s = 4.0
 //! recent_libraries = ["/home/me/Pictures", "/home/me/Scans"]
 //! last_library = "/home/me/Pictures"
 //!
@@ -86,6 +87,8 @@ pub struct Config {
     pub burst_gap_s: f64,
     /// The most bits two photos' pHashes may differ in for them to be similar (`similar`).
     pub similar_distance: u32,
+    /// How long the slideshow shows each photo, in seconds.
+    pub slideshow_interval_s: f64,
     /// The libraries opened before, newest first and at most [`RECENT`] of them.
     pub recent_libraries: Vec<PathBuf>,
     /// The library reopened at startup.
@@ -125,6 +128,7 @@ impl Default for Config {
             burst_gap_s: 1.0,
             // The generated library's unrelated photos lie 16 bits apart or more.
             similar_distance: 10,
+            slideshow_interval_s: 4.0,
             recent_libraries: Vec::new(),
             last_library: None,
             quality: Thresholds::default(),
@@ -729,6 +733,13 @@ mod tests {
         let (reread, broken) = ConfigFile::at(file.path().to_path_buf()).load();
         assert!(broken.is_none(), "{written}");
         assert_eq!(reread, config);
+    }
+
+    #[test]
+    fn the_slideshow_shows_each_photo_four_seconds_unless_the_file_says_otherwise() {
+        assert_eq!(Config::default().slideshow_interval_s, 4.0);
+        let config: Config = toml::from_str("slideshow_interval_s = 2.5\n").unwrap();
+        assert_eq!(config.slideshow_interval_s, 2.5);
     }
 
     #[test]
