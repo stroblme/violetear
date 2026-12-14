@@ -4,7 +4,8 @@
 # headless checks. `make help` lists everything.
 #
 # The GTK app is not in the workspace's default-members (it needs gtk4/libadwaita dev headers),
-# so every target that touches it names `-p colibri` explicitly.
+# so every target that touches it names `-p colibri` explicitly, and so does `cli` for
+# colibri-cli. `test` and `clippy` take the whole workspace, so `check` covers both.
 
 CARGO     ?= cargo
 PROFILE   ?= release
@@ -27,10 +28,10 @@ SHOT      ?= /tmp/colibri-shot.png
 export DISPLAY_NUM ?= 99
 
 .DEFAULT_GOAL := all
-.PHONY: all core gtk gtk-bench run test fmt fmt-check clippy check xvfb smoke drills shot library help
+.PHONY: all core gtk gtk-bench cli run test fmt fmt-check clippy check xvfb smoke drills shot library help
 
-## all: build everything, core plus the desktop app
-all: core gtk
+## all: build everything, core plus the desktop app and colibri-cli
+all: core gtk cli
 
 ## core: build colibri-core
 core:
@@ -46,11 +47,15 @@ gtk:
 gtk-bench:
 	$(CARGO) build $(CARGO_PROFILE_FLAG) -p colibri --features bench
 
+## cli: build colibri-cli, the command line for scripts and agents
+cli:
+	$(CARGO) build $(CARGO_PROFILE_FLAG) -p colibri-cli
+
 ## run: build and run the desktop app
 run: gtk
 	$(TARGET_DIR)/colibri
 
-## test: run the whole workspace test suite, desktop app included
+## test: run the whole workspace test suite, desktop app and colibri-cli included
 test:
 	$(CARGO) test --workspace --locked
 

@@ -10,19 +10,19 @@ mod filter;
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
-use chrono::{DateTime, Datelike, NaiveDate, NaiveDateTime};
+use chrono::{DateTime, Datelike, FixedOffset, NaiveDate, NaiveDateTime};
 use rusqlite::functions::FunctionFlags;
 use rusqlite::types::Value;
 use rusqlite::{Connection, OptionalExtension, Transaction, TransactionBehavior, params};
 
-use crate::photo::{Exif, Flag, Kind, Label, Meta, Photo};
+use crate::photo::{Exif, Flag, Gps, Kind, Label, Meta, Photo};
 use crate::quality::{Measures, Reason, Suspect, Thresholds};
 use crate::query::Query;
 use crate::walk::{File, Stat};
 use crate::{Error, Result};
 
 /// Bump on any change to [`SCHEMA`]: an index of another version is deleted and built anew.
-const SCHEMA_VERSION: i64 = 3;
+const SCHEMA_VERSION: i64 = 4;
 
 const SCHEMA: &str = r#"
 -- Every folder the walk kept, the root being ''.
@@ -40,6 +40,8 @@ CREATE TABLE photos(
     xmp_mtime_ns INTEGER,
     -- Milliseconds since 1970 as if the capture time were UTC, since EXIF names no zone.
     taken        INTEGER,
+    -- Seconds east of UTC the capture time was in, NULL where EXIF names no zone.
+    zone         INTEGER,
     make         TEXT NOT NULL,
     model        TEXT NOT NULL,
     lens         TEXT NOT NULL,
@@ -47,8 +49,12 @@ CREATE TABLE photos(
     aperture     REAL,
     exposure_s   REAL,
     iso          INTEGER,
+    -- The EXIF's place, and the sidecar's, which a photo read from here shows before it.
     lat          REAL,
     lon          REAL,
+    xmp_lat      REAL,
+    xmp_lon      REAL,
+    xmp_ele      REAL,
     orientation  INTEGER NOT NULL,
     width        INTEGER NOT NULL,
     height       INTEGER NOT NULL,
@@ -80,10 +86,18 @@ CREATE INDEX tags_photo    ON tags(photo);
 CREATE INDEX photos_unanalysed ON photos(id) WHERE kind = 0 AND analysed_mtime_ns IS NOT mtime_ns;
 "#;
 
-/// What a [`Photo`] is read from, in [`photo`]'s order. Tags come joined by the unit separator.
+/// What a [`Photo`] is read from, in [`photo`]'s order, [`WIDTH`] of them. Tags come joined by
+/// the unit separator, and the place is the sidecar's where it has one, whose latitude and
+/// longitude are only ever set together.
 const COLUMNS: &str = "rel, kind, size, mtime_ns, taken, make, model, lens, focal_mm, aperture, \
-     exposure_s, iso, lat, lon, orientation, width, height, rating, flag, label, caption, title, \
-     (SELECT group_concat(tag, char(31)) FROM tags WHERE photo = photos.id)";
+     exposure_s, iso, IFNULL(xmp_lat, lat), IFNULL(xmp_lon, lon), orientation, width, height, \
+     rating, flag, label, caption, title, \
+     (SELECT group_concat(tag, char(31)) FROM tags WHERE photo = photos.id), \
+     zone, xmp_lat, xmp_lon, xmp_ele";
+const WIDTH: usize = 27;
+
+/// The condition that a row has a place, from its sidecar or its EXIF.
+const LOCATED: &str = "(xmp_lat IS NOT NULL OR lat IS NOT NULL)";
 
 /// How many photos were taken on each day, for a timeline by year, month and day.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
@@ -254,7 +268,7 @@ impl Index {
             let reasons = [Reason::Blurred, Reason::Overexposed, Reason::Underexposed];
             let mut why = Vec::new();
             for (at, reason) in reasons.into_iter().enumerate() {
-                if r.get::<_, Option<bool>>(23 + at)? == Some(true) {
+                if r.get::<_, Option<bool>>(WIDTH + at)? == Some(true) {
                     why.push(reason);
                 }
             }
@@ -262,6 +276,28 @@ impl Index {
                 photo: photo(r)?,
                 reasons: why,
             })
+        })?;
+        Ok(rows.collect::<rusqlite::Result<_>>()?)
+    }
+
+    /// The photo at `rel`, `None` where it has no row.
+    pub(crate) fn photo_at(&self, rel: &str) -> Result<Option<Photo>> {
+        let sql = format!("SELECT {COLUMNS} FROM photos WHERE rel = ?1");
+        let mut stmt = self.conn.prepare_cached(&sql)?;
+        Ok(stmt.query_row([rel], photo).optional()?)
+    }
+
+    /// Each photo in `folder` and every folder below it that `q` matches and that has a place,
+    /// as its path, latitude and longitude, the sidecar's place before the EXIF's.
+    pub fn located(&self, folder: &str, q: &Query) -> Result<Vec<(String, f64, f64)>> {
+        let (cond, values) = scope(folder, true, q);
+        let sql = format!(
+            "SELECT rel, IFNULL(xmp_lat, lat), IFNULL(xmp_lon, lon) FROM photos
+             WHERE {cond} AND {LOCATED} ORDER BY taken, name"
+        );
+        let mut stmt = self.conn.prepare_cached(&sql)?;
+        let rows = stmt.query_map(rusqlite::params_from_iter(values), |r| {
+            Ok((r.get(0)?, r.get(1)?, r.get(2)?))
         })?;
         Ok(rows.collect::<rusqlite::Result<_>>()?)
     }
@@ -362,7 +398,7 @@ impl Index {
         };
         tx.execute(
             "UPDATE photos SET xmp_mtime_ns = ?2, rating = ?3, flag = ?4, label = ?5, caption = ?6,
-             title = ?7 WHERE id = ?1",
+             title = ?7, xmp_lat = ?8, xmp_lon = ?9, xmp_ele = ?10 WHERE id = ?1",
             params![
                 id,
                 xmp_mtime_ns,
@@ -371,6 +407,9 @@ impl Index {
                 meta.label.map(label_code),
                 meta.caption,
                 meta.title,
+                meta.gps.map(|g| g.lat),
+                meta.gps.map(|g| g.lon),
+                meta.gps.and_then(|g| g.ele),
             ],
         )?;
         put_tags(&tx, id, &meta.tags)?;
@@ -408,9 +447,9 @@ pub(crate) fn put(tx: &Transaction, file: &File, exif: &Exif, meta: &Meta) -> Re
         .prepare_cached(
             "INSERT INTO photos(rel, folder, name, kind, size, mtime_ns, ino, xmp_mtime_ns, taken,
              make, model, lens, focal_mm, aperture, exposure_s, iso, lat, lon, orientation, width,
-             height, rating, flag, label, caption, title)
+             height, rating, flag, label, caption, title, zone, xmp_lat, xmp_lon, xmp_ele)
          VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18,
-             ?19, ?20, ?21, ?22, ?23, ?24, ?25, ?26)
+             ?19, ?20, ?21, ?22, ?23, ?24, ?25, ?26, ?27, ?28, ?29, ?30)
          ON CONFLICT(rel) DO UPDATE SET kind = excluded.kind, size = excluded.size,
              mtime_ns = excluded.mtime_ns, ino = excluded.ino,
              xmp_mtime_ns = excluded.xmp_mtime_ns, taken = excluded.taken,
@@ -419,7 +458,9 @@ pub(crate) fn put(tx: &Transaction, file: &File, exif: &Exif, meta: &Meta) -> Re
              exposure_s = excluded.exposure_s, iso = excluded.iso, lat = excluded.lat,
              lon = excluded.lon, orientation = excluded.orientation, width = excluded.width,
              height = excluded.height, rating = excluded.rating, flag = excluded.flag,
-             label = excluded.label, caption = excluded.caption, title = excluded.title
+             label = excluded.label, caption = excluded.caption, title = excluded.title,
+             zone = excluded.zone, xmp_lat = excluded.xmp_lat, xmp_lon = excluded.xmp_lon,
+             xmp_ele = excluded.xmp_ele
          RETURNING id",
         )?
         .query_row(
@@ -450,6 +491,10 @@ pub(crate) fn put(tx: &Transaction, file: &File, exif: &Exif, meta: &Meta) -> Re
                 meta.label.map(label_code),
                 meta.caption,
                 meta.title,
+                exif.zone.map(|z| z.local_minus_utc()),
+                meta.gps.map(|g| g.lat),
+                meta.gps.map(|g| g.lon),
+                meta.gps.and_then(|g| g.ele),
             ],
             |r| r.get(0),
         )?;
@@ -552,6 +597,9 @@ fn photo(r: &rusqlite::Row) -> rusqlite::Result<Photo> {
     let lon: Option<f64> = r.get(13)?;
     let rating: u8 = r.get(17)?;
     let tags: Option<String> = r.get(22)?;
+    let xmp_lat: Option<f64> = r.get(24)?;
+    let xmp_lon: Option<f64> = r.get(25)?;
+    let xmp_ele: Option<f64> = r.get(26)?;
     Ok(Photo {
         rel: r.get(0)?,
         kind: kind_of(r.get(1)?),
@@ -559,6 +607,7 @@ fn photo(r: &rusqlite::Row) -> rusqlite::Result<Photo> {
         mtime_ns: r.get(3)?,
         exif: Exif {
             taken: r.get::<_, Option<i64>>(4)?.and_then(taken),
+            zone: r.get::<_, Option<i32>>(23)?.and_then(FixedOffset::east_opt),
             make: r.get(5)?,
             model: r.get(6)?,
             lens: r.get(7)?,
@@ -579,6 +628,11 @@ fn photo(r: &rusqlite::Row) -> rusqlite::Result<Photo> {
             tags: tags.map_or_else(Vec::new, |t| t.split('\u{1f}').map(String::from).collect()),
             caption: r.get(20)?,
             title: r.get(21)?,
+            gps: xmp_lat.zip(xmp_lon).map(|(lat, lon)| Gps {
+                lat,
+                lon,
+                ele: xmp_ele,
+            }),
             ..Default::default()
         },
     })

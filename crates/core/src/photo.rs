@@ -2,7 +2,7 @@
 
 use std::path::Path;
 
-use chrono::NaiveDateTime;
+use chrono::{FixedOffset, NaiveDateTime};
 
 /// What the library lists, told by the file's extension.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -55,8 +55,19 @@ pub enum Label {
     Purple,
 }
 
+/// Where a photo was taken, north and east positive.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Gps {
+    /// Degrees from -90 to 90.
+    pub lat: f64,
+    /// Degrees from -180 to 180.
+    pub lon: f64,
+    /// Metres above sea level, negative below it.
+    pub ele: Option<f64>,
+}
+
 /// What the user says about a photo, kept in its XMP sidecar.
-#[derive(Debug, Clone, PartialEq, Eq, Default)]
+#[derive(Debug, Clone, PartialEq, Default)]
 pub struct Meta {
     /// 1 to 5 stars, `None` unrated.
     pub rating: Option<u8>,
@@ -66,12 +77,17 @@ pub struct Meta {
     pub tags: Vec<String>,
     pub caption: String,
     pub title: String,
+    /// The sidecar's place, which goes before the one the photo's EXIF holds.
+    pub gps: Option<Gps>,
 }
 
 /// What the file says about itself, read from its embedded EXIF.
 #[derive(Debug, Clone, PartialEq, Default)]
 pub struct Exif {
+    /// The camera's clock, in no zone.
     pub taken: Option<NaiveDateTime>,
+    /// The zone `taken` was in, where the EXIF names it (`OffsetTimeOriginal`).
+    pub zone: Option<FixedOffset>,
     pub make: String,
     pub model: String,
     pub lens: String,
@@ -79,7 +95,8 @@ pub struct Exif {
     pub aperture: Option<f32>,
     pub exposure_s: Option<f32>,
     pub iso: Option<u32>,
-    /// Latitude and longitude in degrees, north and east positive.
+    /// Latitude and longitude in degrees, north and east positive. A photo the index hands out
+    /// has its sidecar's place here where the sidecar holds one.
     pub gps: Option<(f64, f64)>,
     /// EXIF's 1 to 8, 1 being upright and 0 unknown.
     pub orientation: u8,

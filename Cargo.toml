@@ -1,7 +1,9 @@
 [workspace]
 resolver = "3"
-members = ["crates/core", "apps/gtk"]
+members = ["crates/core", "apps/gtk", "apps/cli"]
 # apps/gtk needs gtk4/libadwaita dev headers; build it explicitly with `cargo build -p colibri`.
+# apps/cli stays out as well, so a plain `cargo test` remains the core's own quick suite; build it
+# with `cargo build -p colibri-cli`, and `make test` tests the whole workspace.
 default-members = ["crates/core"]
 
 [workspace.package]

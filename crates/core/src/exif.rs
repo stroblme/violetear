@@ -10,7 +10,7 @@ use std::io::{BufRead as _, BufReader, Read as _, Seek as _};
 use std::path::Path;
 
 use ::exif::{In, Reader, Tag, Value};
-use chrono::NaiveDateTime;
+use chrono::{FixedOffset, NaiveDateTime};
 
 use crate::photo::Exif;
 use crate::{Error, Result};
@@ -62,6 +62,8 @@ fn fill(exif: &::exif::Exif) -> Exif {
     let real = |tag| reals(exif, tag)?.first().map(|&v| v as f32);
     let uint = |tag| value(exif, tag)?.get_uint(0);
     let taken = |tag| NaiveDateTime::parse_from_str(&text(exif, tag)?, "%Y:%m:%d %H:%M:%S").ok();
+    // Each time's zone, as `+02:00`, from EXIF 2.31 on.
+    let zone = |tag| text(exif, tag)?.parse::<FixedOffset>().ok();
     // Degrees, minutes and seconds, the sign in the reference letter.
     let degrees = |tag, reference, negative: &str| {
         let dms = reals(exif, tag)?;
@@ -75,8 +77,13 @@ fn fill(exif: &::exif::Exif) -> Exif {
             _ => sum,
         })
     };
+    let (taken, zone) = match taken(Tag::DateTimeOriginal) {
+        Some(t) => (Some(t), zone(Tag::OffsetTimeOriginal)),
+        None => (taken(Tag::DateTime), zone(Tag::OffsetTime)),
+    };
     Exif {
-        taken: taken(Tag::DateTimeOriginal).or_else(|| taken(Tag::DateTime)),
+        taken,
+        zone,
         make: text(exif, Tag::Make).unwrap_or_default(),
         model: text(exif, Tag::Model).unwrap_or_default(),
         lens: text(exif, Tag::LensModel).unwrap_or_default(),
@@ -96,6 +103,84 @@ fn fill(exif: &::exif::Exif) -> Exif {
         width: uint(Tag::PixelXDimension).unwrap_or(0),
         height: uint(Tag::PixelYDimension).unwrap_or(0),
     }
+}
+
+/// Raw EXIF, a TIFF structure, without its GPS directory: the first directory's pointer to it
+/// taken out and its bytes zeroed, so the place is gone from the bytes too. `None` for EXIF whose
+/// directories do not read, which a save then leaves out whole.
+pub(crate) fn without_gps(mut tiff: Vec<u8>) -> Option<Vec<u8>> {
+    let big = match tiff.get(..4)? {
+        b"MM\0*" => true,
+        b"II*\0" => false,
+        _ => return None,
+    };
+    let u16_at = |t: &[u8], at: usize| -> Option<usize> {
+        let b = [*t.get(at)?, *t.get(at + 1)?];
+        Some(usize::from(if big {
+            u16::from_be_bytes(b)
+        } else {
+            u16::from_le_bytes(b)
+        }))
+    };
+    let u32_at = |t: &[u8], at: usize| -> Option<usize> {
+        let b: [u8; 4] = t.get(at..at + 4)?.try_into().ok()?;
+        Some(
+            (if big {
+                u32::from_be_bytes(b)
+            } else {
+                u32::from_le_bytes(b)
+            }) as usize,
+        )
+    };
+    let ifd0 = u32_at(&tiff, 4)?;
+    let count = u16_at(&tiff, ifd0)?;
+    let (entries, end) = (ifd0 + 2, ifd0 + 2 + 12 * count);
+    tiff.get(end..end + 4)?;
+    let entry = |i: usize| entries + 12 * i;
+    let Some(i) = (0..count).find(|&i| u16_at(&tiff, entry(i)) == Some(0x8825)) else {
+        return Some(tiff);
+    };
+    let gps = u32_at(&tiff, entry(i) + 8)?;
+    let fields = u16_at(&tiff, gps)?;
+    let gps_end = gps + 2 + 12 * fields + 4;
+    tiff.get(gps..gps_end)?;
+    // A value over four bytes lies apart from its field, at the offset the field holds.
+    for at in (0..fields).map(|j| gps + 2 + 12 * j) {
+        let bytes = match u16_at(&tiff, at + 2)? {
+            1 | 2 | 6 | 7 => 1,
+            3 | 8 => 2,
+            4 | 9 | 11 => 4,
+            5 | 10 | 12 => 8,
+            _ => return None,
+        } * u32_at(&tiff, at + 4)?;
+        if bytes > 4 {
+            let value = u32_at(&tiff, at + 8)?;
+            tiff.get_mut(value..value + bytes)?.fill(0);
+        }
+    }
+    tiff[gps..gps_end].fill(0);
+    // The fields after the pointer and the next directory's offset move up over it.
+    tiff.copy_within(entry(i) + 12..end + 4, entry(i));
+    tiff[end - 8..end + 4].fill(0);
+    let less = (count - 1) as u16;
+    let less = if big {
+        less.to_be_bytes()
+    } else {
+        less.to_le_bytes()
+    };
+    tiff[ifd0..ifd0 + 2].copy_from_slice(&less);
+    Some(tiff)
+}
+
+/// Raw EXIF holding only the copyright `tiff` names, `None` where it names none.
+pub(crate) fn copyright_only(tiff: &[u8]) -> Option<Vec<u8>> {
+    let exif = Reader::new().read_raw(tiff.to_vec()).ok()?;
+    let field = exif.get_field(Tag::Copyright, In::PRIMARY)?;
+    let mut writer = ::exif::experimental::Writer::new();
+    writer.push_field(field);
+    let mut out = std::io::Cursor::new(Vec::new());
+    writer.write(&mut out, false).ok()?;
+    Some(out.into_inner())
 }
 
 /// The value of `tag` in the main image's directories.
@@ -139,6 +224,7 @@ mod tests {
             Exif {
                 taken: NaiveDateTime::parse_from_str("2025-08-03 06:43:56", "%Y-%m-%d %H:%M:%S")
                     .ok(),
+                zone: None,
                 make: "Canon".into(),
                 model: "Canon EOS R6".into(),
                 lens: "RF24-105mm F4 L IS USM".into(),
@@ -153,6 +239,25 @@ mod tests {
                 height: 400,
             }
         );
+    }
+
+    #[test]
+    fn copyright_only_keeps_the_copyright_alone() {
+        let field = |tag, text: &str| ::exif::Field {
+            tag,
+            ifd_num: In::PRIMARY,
+            value: Value::Ascii(vec![text.as_bytes().to_vec()]),
+        };
+        let (make, copyright) = (field(Tag::Make, "Canon"), field(Tag::Copyright, "Jane Doe"));
+        let mut writer = ::exif::experimental::Writer::new();
+        writer.push_field(&make);
+        writer.push_field(&copyright);
+        let mut tiff = std::io::Cursor::new(Vec::new());
+        writer.write(&mut tiff, true).unwrap();
+        let kept = copyright_only(&tiff.into_inner()).unwrap();
+        let kept = Reader::new().read_raw(kept).unwrap();
+        assert_eq!(text(&kept, Tag::Copyright).as_deref(), Some("Jane Doe"));
+        assert_eq!(kept.fields().count(), 1);
     }
 
     #[test]

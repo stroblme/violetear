@@ -8,6 +8,7 @@ pub mod error;
 pub mod exif;
 pub mod export;
 pub mod fs;
+pub mod geotag;
 pub mod import;
 pub mod index;
 pub mod library;
@@ -25,5 +26,5 @@ mod watch;
 
 pub use error::{Error, Result};
 pub use library::{Event, Library};
-pub use photo::{Exif, Flag, Kind, Label, Meta, Photo};
+pub use photo::{Exif, Flag, Gps, Kind, Label, Meta, Photo};
 pub use query::Query;
