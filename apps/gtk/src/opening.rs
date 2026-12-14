@@ -42,11 +42,11 @@ impl Window {
     }
 
     /// Run `go` once the library open may go for the one at `address`: at once for the same
-    /// library, which keeps its edits, else once edits not saved are given up and the sidecar
-    /// writes on their way have landed, awaited for a library elsewhere, whose writes cross a
-    /// link.
+    /// library, which keeps its edits, and where none is open, as at startup, so the first frame
+    /// already shows the library, else once edits not saved are given up and the sidecar writes
+    /// on their way have landed, awaited for a library elsewhere, whose writes cross a link.
     pub(crate) fn leave_for(self: &Rc<Self>, address: &str, go: impl Fn(&Rc<Self>) + 'static) {
-        if self.is_open(address) {
+        if self.library.borrow().is_none() || self.is_open(address) {
             return go(self);
         }
         let go = Rc::new(go);

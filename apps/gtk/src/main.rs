@@ -37,6 +37,7 @@ mod import;
 mod info;
 mod item;
 mod keyring;
+mod loading;
 mod loupe;
 mod map;
 mod menu;

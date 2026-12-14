@@ -257,6 +257,12 @@ impl Loupe {
         self.key(key, gdk::ModifierType::empty())
     }
 
+    /// The photo view, for `COLIBRI_BENCH_ZOOM` and `COLIBRI_BENCH_LOADING`.
+    #[cfg(feature = "bench")]
+    pub fn viewer(&self) -> &Rc<Viewer> {
+        &self.viewer
+    }
+
     /// The video's stream as `video::Video::state` gives it, for `COLIBRI_BENCH_VIDEO`.
     #[cfg(feature = "bench")]
     pub fn video_state(&self) -> Option<(bool, i64, i64, bool)> {

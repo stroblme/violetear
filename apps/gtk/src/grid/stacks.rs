@@ -35,6 +35,7 @@ impl Grid {
         let rows = rows(&self.answer.borrow(), &self.opened.borrow());
         self.merge(rows, self.answered.get());
         self.hide_partners();
+        self.landed(self.answered.get());
     }
 
     /// Keep an item for each partner a closed stack hides under its top, the item it had where

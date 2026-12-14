@@ -32,27 +32,35 @@ pub fn stepped_zoom(zoom: f64, out: bool) -> f64 {
     next as f64 / 100.0
 }
 
-/// The scroll offset that keeps the viewport point `at` over the same content as its size goes
-/// from `was` to `now`. The adjustment clamps where an edge stops it.
-pub fn zoomed_scroll(at: f64, offset: f64, was: f64, now: f64) -> f64 {
-    (offset + at) * now / was.max(1.0) - at
+/// The scroll offset that keeps the viewport point `at` over the same point of the picture as
+/// the picture goes from `was` to `now` long, in a viewport `page` long that centres a picture
+/// shorter than itself. The adjustment clamps where an edge stops it.
+pub fn zoomed_scroll(at: f64, offset: f64, page: f64, was: f64, now: f64) -> f64 {
+    let margin = |length: f64| ((page - length) / 2.0).max(0.0);
+    (offset + at - margin(was)) * now / was.max(1.0) + margin(now) - at
 }
 
-/// Resize the scroller's content to `size` keeping what is under `at` there. The extents are set
-/// before the values, as the allocation still has the old size and would clamp too early.
-pub fn keep_under(scroller: &gtk::ScrolledWindow, size: (i32, i32), at: (f64, f64)) {
+/// Resize the scroller's picture from `was` to `size` keeping what is under `at` there. The
+/// extents are set before the values, as the allocation still has the old size and would clamp
+/// too early.
+pub fn keep_under(
+    scroller: &gtk::ScrolledWindow,
+    was: (f64, f64),
+    size: (i32, i32),
+    at: (f64, f64),
+) {
     // A fling coasts in the pixels of the scale it began at, and would carry the point off.
     if scroller.is_kinetic_scrolling() {
         scroller.set_kinetic_scrolling(false);
         scroller.set_kinetic_scrolling(true);
     }
-    for (adjustment, size, at) in [
-        (scroller.hadjustment(), size.0, at.0),
-        (scroller.vadjustment(), size.1, at.1),
+    for (adjustment, was, size, at) in [
+        (scroller.hadjustment(), was.0, size.0, at.0),
+        (scroller.vadjustment(), was.1, size.1, at.1),
     ] {
-        let now = f64::from(size).max(adjustment.page_size());
-        let value = zoomed_scroll(at, adjustment.value(), adjustment.upper(), now);
-        adjustment.set_upper(now);
+        let (page, now) = (adjustment.page_size(), f64::from(size));
+        let value = zoomed_scroll(at, adjustment.value(), page, was, now);
+        adjustment.set_upper(now.max(page));
         adjustment.set_value(value);
     }
 }
@@ -71,9 +79,14 @@ pub fn wheel_steps(accum: &Cell<f64>, dy: f64, unit: gdk::ScrollUnit) -> i32 {
 
 /// Step the zoom on Ctrl+scroll over `widget`, `step(true)` zooming out. A scroll without Ctrl
 /// goes on to the scroller.
+///
+/// The wheel is heard in the capture phase, on its way down to the scroller inside `widget`,
+/// since the scroller hears it first in the bubble phase and would scroll the photo by it,
+/// passing it on only where it cannot scroll that way.
 pub fn zoom_on_wheel(widget: &impl IsA<gtk::Widget>, step: impl Fn(bool) + 'static) {
     let accum = Rc::new(Cell::new(0.0));
     let wheel = gtk::EventControllerScroll::new(gtk::EventControllerScrollFlags::VERTICAL);
+    wheel.set_propagation_phase(gtk::PropagationPhase::Capture);
     let held = accum.clone();
     wheel.connect_scroll(move |controller, _, dy| {
         if !controller
@@ -154,8 +167,14 @@ mod tests {
 
     #[test]
     fn a_zoom_keeps_what_is_under_the_pointer_under_it() {
-        assert_eq!(zoomed_scroll(300.0, 500.0, 2000.0, 4000.0), 1300.0);
-        assert_eq!(zoomed_scroll(300.0, 1300.0, 4000.0, 2000.0), 500.0);
+        assert_eq!(zoomed_scroll(300.0, 500.0, 800.0, 2000.0, 4000.0), 1300.0);
+        assert_eq!(zoomed_scroll(300.0, 1300.0, 800.0, 4000.0, 2000.0), 500.0);
+        // A picture 600 long centred in a viewport of 700, 550 of it under the pointer at 600,
+        // grown to 770: that point lies 705.83 into it, under the pointer once scrolled 105.83.
+        let offset = zoomed_scroll(600.0, 0.0, 700.0, 600.0, 770.0);
+        assert!((offset - 105.833).abs() < 0.001, "{offset}");
+        // Shrunk back it is centred again, the adjustment clamping what lies under 0.
+        assert!(zoomed_scroll(600.0, offset, 700.0, 770.0, 600.0).abs() < 0.001);
     }
 
     #[test]

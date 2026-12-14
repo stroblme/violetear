@@ -363,10 +363,20 @@ It follows the [GNOME Human Interface Guidelines](https://developer.gnome.org/hi
 ### Folders
 
 - The library's folders as a `GtkListView` over a `GtkTreeListModel` under one root row named after the library, after accent's Files tree, the root open and picked as a library opens.
+- Each folder lists its photos after its folders, sorted by name as its folders are, each a row with its file name and an icon by its kind, and a RAW or a video carries the grid's badge.
+  The rows come from the index, so a sidecar never shows, and the partners of a stack are rows of their own.
 - Picking a folder shows its photos and those of every folder below it in the grid, brought to the front, and Enter hands the keyboard to them.
-- Each folder's children are a store of their own, spliced as the folders change, so a row that stays keeps its expansion and its selection, and a folder's arrow shows only while it holds folders.
+- Picking a photo, by a click or the arrows, shows it in the loupe while the loupe is in front and selects it in the grid otherwise, as a click in accent's tree opens a preview, and Enter or a double-click opens it in the loupe, as a double-click keeps accent's preview.
+  A closed stack that hides the photo opens, and a photo the grid does not list, of another folder or left out by the search, has its folder shown with the search emptied first.
+- The selection follows the loupe's photo and the grid's folder while either is in front, as accent's follows the tab in front, so the row clicked keeps it until the tab in front changes or the loupe steps.
+  Following opens no folder, so a photo whose folder is closed leaves no row selected.
+- Each folder's rows are a store of their own, its folders spliced as the folders change and its photos as each listing of them lands, so a row that stays keeps its expansion and its selection.
+- A folder's photos are listed off the index on a worker each time it is opened, and again after each burst of the library's news while it is open, so only the open folders cost a query.
+  The tree drill opens a folder of 3000 photos in about 230 ms, most of it the query on a worker, and the main loop is never held for more than about 15 ms meanwhile.
+  A row makes its menu only as it opens, since a popover made with each row held the main loop for 40 to 80 ms as GTK made the 200 rows around the view.
+- A folder's arrow shows while it holds folders or photos, and until its photos are first listed.
 - The folders are read again with the grid, after a burst of the library's news.
-- A row's menu, by a right click, the Menu key or Shift+F10, holds Open in Terminal, which opens a shell in its folder.
+- A row's menu, by a right click, the Menu key or Shift+F10, holds Open in Terminal on a folder, which opens a shell in it, and is the photo menu on a photo, which it picks first, as the photo menu acts on the photos in front.
 
 ### Library pane
 
@@ -422,6 +432,8 @@ It follows the [GNOME Human Interface Guidelines](https://developer.gnome.org/hi
 - A file the core cannot decode shows as GDK reads it, else as its thumbnail, else as an `AdwStatusPage` saying why it cannot be shown yet.
 - Zoom and pan follow accent's image tab, so `+` and `-` step a tenth, `Ctrl+0` fits and `Ctrl+1` is 100 %, Ctrl+scroll keeps what is under the pointer there, a pinch zooms between the fingers, and a drag moves a zoomed photo.
   A zoom counts the file's own pixels, 100 % being one of them to one of the display's, so a zoom past what the preview holds decodes the photo whole and swaps it in.
+  The wheel is heard on its way down to the photo's scroller, since the scroller hears it first on its way back up and would scroll the photo by it wherever the photo fills the view.
+  A side of the photo shorter than the view is centred in it, so its point stays put only once the photo fills that side, and a zoom keeps the point from where the centring had put it.
 - Left and Right step through the grid's photos in its order, and Escape goes back to the grid with the photo selected there.
 - An edited photo shows in the loupe's photo view in place of its decode, as the engine renders the preview the loupe's store keeps in linear light, on one thread holding one `Pipeline`, so each stage's output is kept from one render to the next.
   The loupe puts its newest adjustments in a slot that holds one, which the thread takes whenever it is free, so a drag that outruns the renders skips to its latest values and never queues stale ones.
@@ -710,6 +722,15 @@ It follows the [GNOME Human Interface Guidelines](https://developer.gnome.org/hi
 - Toasts stand in a pile of our own at the bottom centre of the window (`toasts.rs`, accent's), the newest on top and three at most, since `AdwToastOverlay` shows one and queues the rest behind it.
 - Each goes on its own timeout, held while the pointer is over it or it has the keyboard, and Escape takes the newest away.
 - A library whose worker has gone says so in a toast with Reopen, which opens it again with a new worker, while a host's lost link has the reconnect banner instead.
+
+### Loading
+
+- A photo's view is up at once and blank, and once its decode has taken 160 ms it shows a centred 32 px `AdwSpinner` and nothing else until the photo lands or says why it cannot be shown, as accent's Loading has it (`loading.rs`).
+  It crossfades from the spinner to the photo, so a photo decoded ahead, or within 160 ms, never shows one.
+- The loupe, each side of compare and each tile of survey wait so, each photo with a wait of its own, which a step to another photo ends.
+- A zoom past the preview keeps the preview up while the photo is decoded whole, and once that has taken 160 ms a 16 px spinner on a badge's pill in the view's top right corner says a sharper photo is coming.
+  A centred spinner would hide the very part being zoomed into, while the preview enlarged is already the photo, only softer.
+- An edited photo stays blank while its first render is on its way, as it never shows as it was.
 
 ## Colour
 

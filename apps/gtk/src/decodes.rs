@@ -126,6 +126,8 @@ impl Decodes {
         let (weak, asked) = (Rc::downgrade(self), rel.clone());
         glib::spawn_future_local(async move {
             let loaded = off_thread("decode", move || {
+                #[cfg(feature = "bench")]
+                bench_delay();
                 load(&source, &asked, edge)
                     .map(|(texture, pixels)| (texture, pixels.is_some(), pixels.filter(|_| keep)))
             })
@@ -158,9 +160,9 @@ impl Decodes {
     }
 
     /// Decode `rel` whole, for a zoom past its preview, and hold it in place of the preview where
-    /// it lands. A photo with no more pixels than its preview, or whose decode is on its way, asks
-    /// nothing.
-    pub fn decode_whole(self: &Rc<Self>, rel: &str) {
+    /// it lands, answering whether it was asked for now. A photo with no more pixels than its
+    /// preview, or whose decode is on its way, asks nothing.
+    pub fn decode_whole(self: &Rc<Self>, rel: &str) -> bool {
         let Some(Shown::Photo {
             texture: preview,
             full,
@@ -168,13 +170,13 @@ impl Decodes {
             pixels,
         }) = self.get(rel)
         else {
-            return;
+            return false;
         };
         let Some(source) = self.source() else {
-            return;
+            return false;
         };
         if !self.asked.borrow_mut().insert(rel.to_string()) {
-            return;
+            return false;
         }
         // Held as it was asked for, so a second zoom meanwhile asks nothing more.
         self.keep(
@@ -190,6 +192,8 @@ impl Decodes {
         let weak = Rc::downgrade(self);
         glib::spawn_future_local(async move {
             let whole = off_thread("decode", move || {
+                #[cfg(feature = "bench")]
+                bench_delay();
                 let path = source.file(&asked).ok()?;
                 decode::decode(&path).ok().map(|d| texture(&d.pixels))
             })
@@ -198,22 +202,23 @@ impl Decodes {
                 return;
             };
             decodes.asked.borrow_mut().remove(&rel);
-            let (Some(Some(texture)), Some(Shown::Photo { full, pixels, .. })) =
+            if let (Some(Some(texture)), Some(Shown::Photo { full, pixels, .. })) =
                 (whole, decodes.get(&rel))
-            else {
-                return;
-            };
-            decodes.keep(
-                &rel,
-                Shown::Photo {
-                    texture,
-                    full,
-                    more: false,
-                    pixels,
-                },
-            );
+            {
+                decodes.keep(
+                    &rel,
+                    Shown::Photo {
+                        texture,
+                        full,
+                        more: false,
+                        pixels,
+                    },
+                );
+            }
+            // Told of one that failed too, so its view stops saying a sharper photo is coming.
             decodes.tell(&rel, true);
         });
+        true
     }
 
     fn source(&self) -> Option<Arc<Source>> {
@@ -225,6 +230,17 @@ impl Decodes {
             landed(rel, whole);
         }
     }
+}
+
+/// How long each decode waits before it starts, in milliseconds, which `COLIBRI_BENCH_LOADING`
+/// sets to see a decode that takes a moment.
+#[cfg(feature = "bench")]
+pub static DELAY_MS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+#[cfg(feature = "bench")]
+fn bench_delay() {
+    let ms = DELAY_MS.load(std::sync::atomic::Ordering::Relaxed);
+    std::thread::sleep(std::time::Duration::from_millis(ms));
 }
 
 /// The longest side a preview for `widget` is decoded at: its monitor's, in that monitor's pixels.

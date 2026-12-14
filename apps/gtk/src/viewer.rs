@@ -6,9 +6,13 @@
 //! the owner's hook, so compare can zoom both sides at once, and a press and drag moves a zoomed
 //! photo. The owner may draw over the photo (`add_overlay`) and show something of its own in
 //! place of the decode (`on_show_as`), as the loupe shows an edit.
+//!
+//! A decode that takes a moment shows a spinner in the photo's place (`loading.rs`), and a whole
+//! decode for a zoom a small one in the corner over the preview it sharpens.
 
 use crate::decodes::{self, Decodes, Shown};
 use crate::item::Item;
+use crate::loading::{self, Wait};
 use crate::zoom::{self, clamp_scale, stepped_zoom};
 use adw::prelude::*;
 use gtk::gdk;
@@ -19,17 +23,28 @@ use std::rc::Rc;
 /// of its width and height.
 pub type View = (Option<f64>, (f64, f64));
 
+/// The page that shows the spinner while the photo's decode takes a moment.
+const LOADING: &str = "loading";
+
 /// What a view shows of a photo's decode, `None` for nothing yet.
 type ShowAs = Box<dyn Fn(&Item, Shown) -> Option<Shown>>;
 
 pub struct Viewer {
-    /// The photo in its scroller, or a status page saying why it cannot be shown.
+    /// The photo in its scroller, a spinner while its decode takes a moment, or a status page
+    /// saying why it cannot be shown.
     pub page: gtk::Stack,
     /// The scroller with whatever the owner draws over it, the size and place of the scroller.
     stage: gtk::Overlay,
     scroller: gtk::ScrolledWindow,
     picture: gtk::Picture,
     failed: adw::StatusPage,
+    /// The preview's decode on its way, and the whole decode a zoom asked for with the corner
+    /// that says a sharper photo is coming.
+    wait: Wait,
+    sharpening: Wait,
+    sharper: gtk::Box,
+    /// Where the pointer is over the view, what Ctrl+scroll zooms around.
+    pointer: Rc<Cell<Option<(f64, f64)>>>,
     decodes: Rc<Decodes>,
     item: RefCell<Option<Item>>,
     /// The zoom asked for, `None` while fitted.
@@ -57,15 +72,39 @@ impl Viewer {
         // Drawn over the scroller rather than inside it, so a zoomed photo never makes what is
         // drawn over it as large as itself.
         let stage = gtk::Overlay::builder().child(&scroller).build();
-        let page = gtk::Stack::new();
+        let pointer = zoom::track_pointer(&stage);
+        // A spinner small and in a corner over the preview, which stays meanwhile, on the pill a
+        // badge over a photo has, so it reads over light and dark photos alike.
+        let sharpening = loading::spinner(16);
+        sharpening.set_margin_top(3);
+        sharpening.set_margin_bottom(3);
+        let sharper = gtk::Box::builder()
+            .halign(gtk::Align::End)
+            .valign(gtk::Align::Start)
+            .margin_top(12)
+            .margin_end(12)
+            .can_target(false)
+            .visible(false)
+            .css_classes(["osd", "colibri-badge"])
+            .build();
+        sharper.append(&sharpening);
+        stage.add_overlay(&sharper);
+        let page = gtk::Stack::builder()
+            .transition_duration(loading::FADE_MS)
+            .build();
         page.add_named(&stage, Some("photo"));
         page.add_named(&failed, Some("failed"));
+        page.add_named(&loading::spinner(32), Some(LOADING));
         let viewer = Rc::new(Viewer {
             page,
             stage,
             scroller,
             picture,
             failed,
+            wait: Wait::default(),
+            sharpening: Wait::default(),
+            sharper,
+            pointer,
             decodes: decodes.clone(),
             item: RefCell::default(),
             zoom: Cell::new(None),
@@ -83,11 +122,7 @@ impl Viewer {
         let zoom = Rc::new(zoom);
         // Over the whole stage, so a wheel over the space around a fitted photo zooms too, and so
         // does one over what is drawn over it.
-        let (weak, pointer, wheel) = (
-            Rc::downgrade(self),
-            zoom::track_pointer(&self.stage),
-            zoom.clone(),
-        );
+        let (weak, pointer, wheel) = (Rc::downgrade(self), self.pointer.clone(), zoom.clone());
         zoom::zoom_on_wheel(&self.stage, move |out| {
             if let Some(to) = weak.upgrade().and_then(|v| v.stepped(out)) {
                 wheel(Some(to), pointer.get());
@@ -174,23 +209,39 @@ impl Viewer {
         self.item.borrow().clone()
     }
 
-    /// Show `item`, fitted, from what is decoded already or once its decode lands.
+    /// Show `item`, fitted, from what is decoded already or once its decode lands, blank until
+    /// then and a spinner once the decode has taken a moment.
     pub fn show(&self, item: &Item) {
         self.item.replace(Some(item.clone()));
         self.zoom.set(None);
+        self.sharpened();
         if self.decoded().is_some() {
             return self.display();
         }
         self.picture.set_paintable(None::<&gdk::Paintable>);
         self.page.set_visible_child_name("photo");
         self.decodes.decode(item, self.edge());
+        let page = self.page.downgrade();
+        self.wait.start(move || {
+            if let Some(page) = page.upgrade() {
+                page.set_visible_child_name(LOADING);
+            }
+        });
     }
 
     /// Hold `item` as the one shown without decoding it, as the loupe plays a video in its place.
     pub fn hold(&self, item: &Item) {
         self.item.replace(Some(item.clone()));
         self.zoom.set(None);
+        self.wait.done();
+        self.sharpened();
         self.picture.set_paintable(None::<&gdk::Paintable>);
+    }
+
+    /// Stop saying a sharper photo is coming, as it has landed or the photo is no longer shown.
+    fn sharpened(&self) {
+        self.sharpening.done();
+        self.sharper.set_visible(false);
     }
 
     /// Put up the decode of `rel` that has landed, if it is the photo shown: a preview fitted, or
@@ -200,7 +251,10 @@ impl Viewer {
             return;
         }
         match whole {
-            true => self.repaint(),
+            true => {
+                self.sharpened();
+                self.repaint();
+            }
             false => self.display(),
         }
     }
@@ -210,19 +264,24 @@ impl Viewer {
         self.set_zoom(self.zoom.get(), None);
     }
 
-    /// Show what is decoded for the photo, fitted.
+    /// Show what is decoded for the photo, fitted, crossfading from the spinner where it is up.
     fn display(&self) {
+        let fade = match self.page.visible_child_name().as_deref() {
+            Some(LOADING) => gtk::StackTransitionType::Crossfade,
+            _ => gtk::StackTransitionType::None,
+        };
         match self.decoded() {
             Some(Shown::Photo { .. }) => {
-                self.page.set_visible_child_name("photo");
+                self.page.set_visible_child_full("photo", fade);
                 self.set_zoom(None, None);
             }
             Some(Shown::Failed(why)) => {
                 self.failed.set_description(Some(&why));
-                self.page.set_visible_child_name("failed");
+                self.page.set_visible_child_full("failed", fade);
             }
             None => return,
         }
+        self.wait.done();
         if let Some(shown) = self.on_shown.borrow().as_ref() {
             shown();
         }
@@ -289,6 +348,9 @@ impl Viewer {
             self.picture.set_paintable(None::<&gdk::Paintable>);
             return;
         };
+        // The zoom drawn at before, which a zoom keeps the point under `at` from, none before the
+        // picture is laid out.
+        let was = self.zoom_now().filter(|was| *was > 0.0);
         if self.picture.paintable().as_ref() != Some(texture.upcast_ref()) {
             self.picture.set_paintable(Some(&texture));
         }
@@ -302,8 +364,11 @@ impl Viewer {
             return;
         };
         let scale = f64::from(self.picture.scale_factor());
-        let side = |n: i32| (f64::from(n) * zoom / scale).round() as i32;
-        let size = (side(full.0), side(full.1));
+        let side = |n: i32, zoom: f64| (f64::from(n) * zoom / scale).round();
+        let size = (side(full.0, zoom) as i32, side(full.1, zoom) as i32);
+        let was = was.map_or((f64::from(size.0), f64::from(size.1)), |was| {
+            (side(full.0, was), side(full.1, was))
+        });
         self.picture.set_content_fit(gtk::ContentFit::Fill);
         self.picture.set_halign(gtk::Align::Center);
         self.picture.set_valign(gtk::Align::Center);
@@ -312,12 +377,18 @@ impl Viewer {
             f64::from(self.scroller.width()) / 2.0,
             f64::from(self.scroller.height()) / 2.0,
         );
-        zoom::keep_under(&self.scroller, size, at.unwrap_or(middle));
+        zoom::keep_under(&self.scroller, was, size, at.unwrap_or(middle));
         if more
             && f64::from(full.0) * zoom > f64::from(texture.width())
             && let Some(item) = self.item()
+            && self.decodes.decode_whole(&item.rel())
         {
-            self.decodes.decode_whole(&item.rel());
+            let sharper = self.sharper.downgrade();
+            self.sharpening.start(move || {
+                if let Some(sharper) = sharper.upgrade() {
+                    sharper.set_visible(true);
+                }
+            });
         }
     }
 
@@ -360,6 +431,72 @@ impl Viewer {
         self.picture.set_paintable(None::<&gdk::Paintable>);
         self.item.take();
         self.zoom.set(None);
+        self.wait.done();
+        self.sharpened();
+    }
+
+    /// Whether the spinner is up in the photo's place, and the one in the corner over it, for
+    /// `COLIBRI_BENCH_LOADING`.
+    #[cfg(feature = "bench")]
+    pub fn spinners(&self) -> (bool, bool) {
+        let loading = self.page.visible_child_name().as_deref() == Some(LOADING);
+        (loading, self.sharper.is_visible())
+    }
+
+    /// The point of the view at `at`, fractions of its width and height, in the window's
+    /// coordinates, where `COLIBRI_BENCH_ZOOM` puts the pointer.
+    #[cfg(feature = "bench")]
+    pub fn spot(&self, at: (f64, f64)) -> Option<(f64, f64)> {
+        let root = self.stage.root()?;
+        let (w, h) = (
+            f64::from(self.stage.width()),
+            f64::from(self.stage.height()),
+        );
+        let point = gtk::graphene::Point::new((w * at.0) as f32, (h * at.1) as f32);
+        let point = self.stage.compute_point(&root, &point)?;
+        Some((f64::from(point.x()), f64::from(point.y())))
+    }
+
+    /// Where the pointer is over the view, for `COLIBRI_BENCH_ZOOM`.
+    #[cfg(feature = "bench")]
+    pub fn pointer(&self) -> Option<(f64, f64)> {
+        self.pointer.get()
+    }
+
+    /// The point of the photo under the pointer, as fractions of its width and height, the size
+    /// the photo is drawn at and the size of the view, for `COLIBRI_BENCH_ZOOM`.
+    #[cfg(feature = "bench")]
+    pub fn under_pointer(&self) -> Option<[(f64, f64); 3]> {
+        let (x, y) = self.pointer.get()?;
+        let point = gtk::graphene::Point::new(x as f32, y as f32);
+        let at = self.stage.compute_point(&self.picture, &point)?;
+        let paintable = self.picture.paintable()?;
+        let (w, h) = (
+            f64::from(self.picture.width()),
+            f64::from(self.picture.height()),
+        );
+        let (pw, ph) = (
+            f64::from(paintable.intrinsic_width()),
+            f64::from(paintable.intrinsic_height()),
+        );
+        // Filled while zoomed, else fitted and centred, never enlarged.
+        let (sx, sy) = match self.picture.content_fit() {
+            gtk::ContentFit::Fill => (w / pw, h / ph),
+            _ => {
+                let s = (w / pw).min(h / ph).min(1.0);
+                (s, s)
+            }
+        };
+        let (dw, dh) = (pw * sx, ph * sy);
+        let (x0, y0) = ((w - dw) / 2.0, (h - dh) / 2.0);
+        Some([
+            ((f64::from(at.x()) - x0) / dw, (f64::from(at.y()) - y0) / dh),
+            (dw, dh),
+            (
+                f64::from(self.scroller.width()),
+                f64::from(self.scroller.height()),
+            ),
+        ])
     }
 
     /// Move the photo by `dx`, `dy` in the view, as a drag would, for `COLIBRI_BENCH_COMPARE`.

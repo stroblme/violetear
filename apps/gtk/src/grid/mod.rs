@@ -31,6 +31,9 @@ use thumbs::Thumbs;
 
 pub use stacks::{Row, burst_gap};
 
+/// What waits for an answer of the grid's ([`Grid::once_answered`]).
+type Then = Box<dyn FnOnce()>;
+
 pub struct Grid {
     /// The tab's page: the search entry over the photos, or a status page where there are none.
     pub page: gtk::Box,
@@ -57,6 +60,9 @@ pub struct Grid {
     /// top reaches too (`stacks.rs`).
     partners: RefCell<HashMap<String, Vec<Item>>>,
     renamed: RefCell<Renamed>,
+    /// What to do once the answer to the query numbered with it has landed, as the Folders pane
+    /// picks a photo the grid did not list.
+    then: RefCell<Option<(u64, Then)>>,
     window: Weak<Window>,
 }
 
@@ -148,6 +154,7 @@ impl Grid {
             opened: RefCell::default(),
             partners: RefCell::default(),
             renamed: RefCell::default(),
+            then: RefCell::default(),
             window: Rc::downgrade(window),
         });
         grid.connect(window);
@@ -356,6 +363,24 @@ impl Grid {
         }
     }
 
+    /// Run what waited for the answer to query `ticket`, once it is laid out.
+    fn landed(&self, ticket: u64) {
+        let due = (self.then.borrow().as_ref()).is_some_and(|(asked, _)| ticket >= *asked);
+        if let Some((_, then)) = self.then.take().filter(|_| due) {
+            then();
+        }
+    }
+
+    /// Run `then` once the answer to the newest query asked has landed, or now where it has.
+    pub fn once_answered(&self, then: impl FnOnce() + 'static) {
+        match self.answered.get() == self.ticket.get() {
+            true => then(),
+            false => {
+                self.then.replace(Some((self.ticket.get(), Box::new(then))));
+            }
+        }
+    }
+
     /// Give the photos `moves` renames, each `(from, to)` relative to the library, their new
     /// names at once. Their old names in the index's answers are taken as theirs until it answers
     /// with the new ones.
@@ -417,6 +442,31 @@ impl Grid {
         if let Some(at) = self.store.find(item) {
             let flags = gtk::ListScrollFlags::FOCUS | gtk::ListScrollFlags::SELECT;
             self.view.scroll_to(at, flags, None);
+        }
+    }
+
+    /// The item of the photo at `rel`, the closed stack that hides it opened where one does, as
+    /// a row of the Folders pane picks it.
+    pub fn reveal(&self, rel: &str) -> Option<Item> {
+        let find = || self.items().find(|i| i.rel() == rel);
+        if let Some(item) = find() {
+            return Some(item);
+        }
+        let top = (self.answer.borrow().iter())
+            .find(|stack| stack.photos.iter().any(|p| p.rel == rel))
+            .map(|stack| stack.top().rel.clone())?;
+        if !self.opened.borrow_mut().insert(top) {
+            return None;
+        }
+        self.lay_out();
+        find()
+    }
+
+    /// Select `item` alone, scrolled to, leaving the keyboard where it is, as a row of the
+    /// Folders pane picks it.
+    pub fn pick(&self, item: &Item) {
+        if let Some(at) = self.store.find(item) {
+            self.view.scroll_to(at, gtk::ListScrollFlags::SELECT, None);
         }
     }
 

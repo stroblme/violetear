@@ -136,15 +136,40 @@
 //!   geotag drill's track, the batch dialog with the preset export drill's preset, or Add
 //!   Nextcloud Account… signing in through the test server over the folder, and leaves it to the
 //!   pointer for a screenshot. It prints nothing and does not quit.
+//! - `COLIBRI_BENCH_ZOOM=1` with a folder: opens `DSCF0401.JPG` in the loupe and zooms it five
+//!   wheel notches in and five out with Ctrl held, through `build-aux/xtest.py`, at 100 % in the
+//!   middle of the view and near its corner and fitted off its middle, then through a pinch's
+//!   zooms. After each step it prints `bench zoom <leg> zoom=<z> drift=<dx>,<dy>`, how far in
+//!   pixels the point under the pointer before it moved, a side the photo does not fill being
+//!   `centred`, and then `bench zoom <leg> worst=<px>`, exiting 1 where that passes two pixels.
+//! - `COLIBRI_BENCH_LOADING=1` (or `<file.png>` for pictures of the loupe's spinners) with a
+//!   folder: opens a small photo in the loupe and prints `bench loading quick landed=<ms>
+//!   spinner=false`, then with every decode held back 400 ms another photo as `bench loading slow
+//!   spinner-at=<ms> landed=<ms>`, the large photo zoomed to 100 % as `bench loading sharper
+//!   spinner-at=<ms> landed=<ms>` for the corner's spinner, and three photos in survey as `bench
+//!   loading survey spinner-at=<ms> painted=<ms>`. It exits 1 where the quick photo showed a
+//!   spinner or a slow one showed none, or showed it before 160 ms.
+//! - `COLIBRI_BENCH_TREE=1` (or `<file.png>` for pictures of the tree) with a folder inside
+//!   `/tmp`: adds `Burst/` with 3000 photos, links to one, and once the watcher has brought them
+//!   in opens it in the Folders pane and prints `bench tree expanded rows=<n> photos=<m> <ms>
+//!   longest-stall <ms>`, from opening it to the first frame with its rows and the longest the
+//!   main loop went without a turn meanwhile. Then it opens one of them in the loupe
+//!   through the tree, steps on and prints `bench tree followed <rel>` once the tree's selection
+//!   has followed, and with the grid in front picks a photo of another folder and prints `bench
+//!   tree picked <rel> folder=<folder>` once the grid has it selected, and `bench tree menu
+//!   sections=<n>` once the Menu key has opened the photo menu on its row. It writes, so it
+//!   refuses a library outside `/tmp`.
 
 mod commands;
 mod dialogs;
 mod edit;
 mod library;
+mod loupe;
 mod output;
 mod places;
 mod remote;
 mod shell;
+mod tree;
 mod views;
 
 pub use dialogs::{imported, renamed};
@@ -269,6 +294,15 @@ pub fn install_bench_hooks(window: &Rc<Window>) {
     }
     if std::env::var_os("COLIBRI_BENCH_UNDO").is_some() {
         commands::undo(window);
+    }
+    if std::env::var_os("COLIBRI_BENCH_ZOOM").is_some() {
+        loupe::zoom(window);
+    }
+    if let Some(shot) = std::env::var_os("COLIBRI_BENCH_LOADING") {
+        loupe::loading(window, PathBuf::from(shot));
+    }
+    if let Some(shot) = std::env::var_os("COLIBRI_BENCH_TREE") {
+        tree::tree(window, PathBuf::from(shot));
     }
 }
 
@@ -399,7 +433,7 @@ fn prefs(window: &Rc<Window>) {
 
 /// Write the window as last painted to `path`, or ask for another frame while there is no
 /// picture of it yet.
-fn shot(window: &adw::ApplicationWindow, path: &Path) -> bool {
+pub(super) fn shot(window: &adw::ApplicationWindow, path: &Path) -> bool {
     let paintable = gtk::WidgetPaintable::new(Some(window));
     let (w, h) = (paintable.intrinsic_width(), paintable.intrinsic_height());
     let snapshot = gtk::Snapshot::new();

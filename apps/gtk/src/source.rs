@@ -100,6 +100,11 @@ impl Source {
         each!(self, l => l.folders())
     }
 
+    /// The photos directly in `folder` that `q` matches, as the Folders pane lists them.
+    pub fn photos(&self, folder: &str, q: &Query) -> Result<Vec<Photo>> {
+        each!(self, l => l.photos(folder, q))
+    }
+
     pub fn photos_under(&self, folder: &str, q: &Query) -> Result<Vec<Photo>> {
         each!(self, l => l.photos_under(folder, q))
     }
