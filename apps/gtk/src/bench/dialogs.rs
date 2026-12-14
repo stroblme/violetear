@@ -45,7 +45,7 @@ pub fn open_import(window: &Rc<Window>, source: PathBuf) {
 }
 
 /// Exit 1 unless `root` is inside `/tmp`, as a drill that writes into its library does.
-fn only_in_tmp(drill: &str, root: &Path) {
+pub(super) fn only_in_tmp(drill: &str, root: &Path) {
     if !root.starts_with("/tmp") {
         eprintln!(
             "bench {drill} writes, so it refuses {}: only a library inside /tmp",

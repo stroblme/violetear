@@ -1,0 +1,515 @@
+//! Compare: two photos side by side, as Lightroom's Compare view has them, the select kept on the
+//! left and a candidate on the right that steps through the rest of the selection, or of the
+//! folder when one photo was selected.
+//!
+//! Zoom and pan are linked between the sides until unlinked, so each side shows the same part of
+//! its photo, as fractions of the photo's width and height, at the same zoom in file pixels. The
+//! culling keys act on the active side, outlined in the accent colour, which a click or `Tab`
+//! picks.
+
+use crate::badges::Badges;
+use crate::decodes::Decodes;
+use crate::item::Item;
+use crate::viewer::Viewer;
+use crate::window::Window;
+use crate::{cull, fade};
+use adw::prelude::*;
+use gtk::{gdk, glib};
+use std::cell::{Cell, RefCell};
+use std::collections::HashSet;
+use std::path::Path;
+use std::rc::{Rc, Weak};
+
+const SELECT: usize = 0;
+const CANDIDATE: usize = 1;
+
+/// One side: the photo over its caption, outlined while it is the active side.
+struct Side {
+    root: gtk::Box,
+    viewer: Rc<Viewer>,
+    badges: Badges,
+    /// The photo shown and its handler that redraws the caption as the photo changes.
+    followed: RefCell<Option<(Item, glib::SignalHandlerId)>>,
+}
+
+pub struct Compare {
+    /// The tab's page, which holds the keyboard while compare is in front.
+    pub page: gtk::Box,
+    sides: [Side; 2],
+    /// What is decoded, of the select, the candidate and the candidate's neighbours.
+    decodes: Rc<Decodes>,
+    link: gtk::ToggleButton,
+    /// The photos the candidate steps through, the select among them.
+    pool: RefCell<Vec<Item>>,
+    active: Cell<usize>,
+    /// Set while one side follows the other, so the follower's moves are not followed back.
+    syncing: Cell<bool>,
+    window: Weak<Window>,
+}
+
+impl Compare {
+    pub fn new(window: &Rc<Window>, root: &Path) -> Rc<Compare> {
+        let decodes = Decodes::new(root);
+        let sides = ["Select", "Candidate"].map(|role| Side::new(&decodes, role));
+        let columns = gtk::Box::builder()
+            .homogeneous(true)
+            .spacing(6)
+            .vexpand(true)
+            .margin_start(6)
+            .margin_end(6)
+            .margin_top(6)
+            .build();
+        for side in &sides {
+            columns.append(&side.root);
+        }
+        let link = gtk::ToggleButton::builder()
+            .label("Link Zoom")
+            .tooltip_text("Link Zoom and Pan (L)")
+            .active(true)
+            .build();
+        let promote = gtk::Button::builder()
+            .label("Make Select")
+            .tooltip_text("Make the Candidate the Select (Up)")
+            .build();
+        let swap = gtk::Button::builder()
+            .label("Swap")
+            .tooltip_text("Swap Select and Candidate (Down)")
+            .build();
+        let bar = gtk::Box::builder()
+            .spacing(6)
+            .halign(gtk::Align::Center)
+            .margin_top(6)
+            .margin_bottom(6)
+            .build();
+        // Flat, and never taking the keyboard, which stays with the photos.
+        for button in [
+            promote.upcast_ref::<gtk::Button>(),
+            &swap,
+            link.upcast_ref(),
+        ] {
+            button.add_css_class("flat");
+            button.set_focus_on_click(false);
+            bar.append(button);
+        }
+        let page = gtk::Box::builder()
+            .orientation(gtk::Orientation::Vertical)
+            .focusable(true)
+            .build();
+        page.append(&columns);
+        page.append(&bar);
+        let compare = Rc::new(Compare {
+            page,
+            sides,
+            decodes,
+            link,
+            pool: RefCell::default(),
+            active: Cell::new(CANDIDATE),
+            syncing: Cell::new(false),
+            window: Rc::downgrade(window),
+        });
+        compare.connect(&promote, &swap);
+        compare
+    }
+
+    fn connect(self: &Rc<Self>, promote: &gtk::Button, swap: &gtk::Button) {
+        let keys = gtk::EventControllerKey::new();
+        let weak = Rc::downgrade(self);
+        keys.connect_key_pressed(move |_, key, _, state| match weak.upgrade() {
+            Some(compare) if compare.key(key, state) => glib::Propagation::Stop,
+            _ => glib::Propagation::Proceed,
+        });
+        self.page.add_controller(keys);
+        for (i, side) in self.sides.iter().enumerate() {
+            // A click picks the side and gives compare the keyboard.
+            let click = gtk::GestureClick::new();
+            let weak = Rc::downgrade(self);
+            click.connect_pressed(move |_, _, _, _| {
+                if let Some(compare) = weak.upgrade() {
+                    compare.set_active(i);
+                    compare.page.grab_focus();
+                }
+            });
+            side.root.add_controller(click);
+            let weak = Rc::downgrade(self);
+            side.viewer.on_zoom(move |zoom, at| {
+                if let Some(compare) = weak.upgrade() {
+                    compare.zoom(i, zoom, at);
+                }
+            });
+            let weak = Rc::downgrade(self);
+            side.viewer.on_panned(move || {
+                if let Some(compare) = weak.upgrade() {
+                    compare.follow(i);
+                }
+            });
+            let weak = Rc::downgrade(self);
+            side.viewer.on_shown(move || {
+                if let Some(compare) = weak.upgrade() {
+                    compare.relink(i);
+                }
+            });
+        }
+        let weak = Rc::downgrade(self);
+        self.decodes.on_landed(move |rel, whole| {
+            if let Some(compare) = weak.upgrade() {
+                for side in &compare.sides {
+                    side.viewer.landed(rel, whole);
+                }
+            }
+        });
+        // Linking again brings the other side to the active one.
+        let weak = Rc::downgrade(self);
+        self.link.connect_toggled(move |_| {
+            if let Some(compare) = weak.upgrade() {
+                compare.relink(1 - compare.active.get());
+            }
+        });
+        let weak = Rc::downgrade(self);
+        promote.connect_clicked(move |_| {
+            if let Some(compare) = weak.upgrade() {
+                compare.promote();
+            }
+        });
+        let weak = Rc::downgrade(self);
+        swap.connect_clicked(move |_| {
+            if let Some(compare) = weak.upgrade() {
+                compare.swap();
+            }
+        });
+    }
+
+    /// Compare `select` with `candidate`, the candidate stepping through `pool`, with the
+    /// candidate the active side.
+    pub fn open(self: &Rc<Self>, pool: Vec<Item>, select: &Item, candidate: &Item) {
+        self.pool.replace(pool);
+        // Fitted, whatever the last comparison was zoomed to.
+        for side in &self.sides {
+            side.viewer.clear();
+        }
+        self.show(select, candidate);
+        self.set_active(CANDIDATE);
+    }
+
+    fn item(&self, side: usize) -> Option<Item> {
+        self.sides[side].viewer.item()
+    }
+
+    /// The photo the culling keys act on, the active side's.
+    pub fn active_item(&self) -> Option<Item> {
+        self.item(self.active.get())
+    }
+
+    /// Put `select` and `candidate` up, each fitted, or at the zoom and the centre the sides were
+    /// at while they are linked, and decode the candidate's neighbours ahead.
+    fn show(self: &Rc<Self>, select: &Item, candidate: &Item) {
+        let linked = self.link.is_active();
+        let view = self.sides[self.active.get()].viewer.view();
+        self.quietly(|| {
+            for (i, item) in [select, candidate].into_iter().enumerate() {
+                if self.item(i).as_ref() != Some(item) {
+                    self.sides[i].show(item, self, i);
+                }
+            }
+            for side in self.sides.iter().filter(|_| linked) {
+                side.viewer.set_view(view);
+            }
+        });
+        self.ahead();
+        if let Some(window) = self.window.upgrade() {
+            window.sync_info();
+        }
+    }
+
+    /// Decode the photos either side of the candidate ahead, and let go of the rest.
+    fn ahead(&self) {
+        let (Some(select), Some(candidate)) = (self.item(SELECT), self.item(CANDIDATE)) else {
+            return;
+        };
+        let near: Vec<Item> = {
+            let pool = self.pool.borrow();
+            [true, false]
+                .into_iter()
+                .filter_map(|forward| beside(&pool, &candidate, &select, forward))
+                .collect()
+        };
+        let mut keep: HashSet<String> = near.iter().map(Item::rel).collect();
+        keep.extend([select.rel(), candidate.rel()]);
+        self.decodes.keep_only(&keep);
+        for item in &near {
+            self.decodes
+                .decode(item, self.sides[CANDIDATE].viewer.edge());
+        }
+    }
+
+    /// Step the candidate to the next photo of the pool, or the one before it, passing over the
+    /// select and staying at the pool's ends.
+    fn step(self: &Rc<Self>, forward: bool) {
+        let (Some(select), Some(candidate)) = (self.item(SELECT), self.item(CANDIDATE)) else {
+            return;
+        };
+        let next = beside(&self.pool.borrow(), &candidate, &select, forward);
+        if let (Some(next), Some(window)) = (next, self.window.upgrade()) {
+            fade::hide(&window);
+            self.show(&select, &next);
+        }
+    }
+
+    /// Make the candidate the select and the photo after it the candidate, or the one before it at
+    /// the pool's end, as Lightroom's Up arrow does.
+    fn promote(self: &Rc<Self>) {
+        let Some(candidate) = self.item(CANDIDATE) else {
+            return;
+        };
+        let next = {
+            let pool = self.pool.borrow();
+            beside(&pool, &candidate, &candidate, true)
+                .or_else(|| beside(&pool, &candidate, &candidate, false))
+        };
+        if let Some(next) = next {
+            self.show(&candidate, &next);
+        }
+    }
+
+    /// Swap the select and the candidate, as Lightroom's Down arrow does.
+    fn swap(self: &Rc<Self>) {
+        if let (Some(select), Some(candidate)) = (self.item(SELECT), self.item(CANDIDATE)) {
+            self.show(&candidate, &select);
+        }
+    }
+
+    /// Make `side` the one the culling keys act on and the Info pane shows.
+    fn set_active(&self, side: usize) {
+        self.active.set(side);
+        for (i, s) in self.sides.iter().enumerate() {
+            match i == side {
+                true => s.root.add_css_class("colibri-active"),
+                false => s.root.remove_css_class("colibri-active"),
+            }
+        }
+        if let Some(window) = self.window.upgrade() {
+            window.sync_info();
+        }
+    }
+
+    /// What a key does in compare: Left and Right step the candidate, Up makes it the select, Down
+    /// swaps the two, Tab picks the other side, `L` links and unlinks the zoom, Escape goes back
+    /// to the grid, `+`, `-`, `Ctrl+0` and `Ctrl+1` zoom, and the culling keys cull the active
+    /// side's photo.
+    fn key(self: &Rc<Self>, key: gdk::Key, state: gdk::ModifierType) -> bool {
+        use gdk::Key;
+        let Some(window) = self.window.upgrade() else {
+            return false;
+        };
+        let ctrl = state.contains(gdk::ModifierType::CONTROL_MASK);
+        let active = self.active.get();
+        match key {
+            Key::Left | Key::KP_Left => self.step(false),
+            Key::Right | Key::KP_Right => self.step(true),
+            Key::Up | Key::KP_Up => self.promote(),
+            Key::Down | Key::KP_Down => self.swap(),
+            Key::Tab | Key::ISO_Left_Tab if !ctrl => self.set_active(1 - active),
+            Key::Escape => window.grid_with(self.item(SELECT).as_ref()),
+            Key::plus | Key::equal | Key::KP_Add => self.step_zoom(false),
+            Key::minus | Key::KP_Subtract => self.step_zoom(true),
+            Key::_0 | Key::KP_0 if ctrl => self.zoom(active, None, None),
+            Key::_1 | Key::KP_1 if ctrl => self.zoom(active, Some(1.0), None),
+            Key::l | Key::L if cull::alone(state) => self.link.set_active(!self.link.is_active()),
+            _ => {
+                let items: Vec<Item> = self.item(active).into_iter().collect();
+                return cull::key(&window, &items, key, state);
+            }
+        }
+        true
+    }
+
+    fn step_zoom(&self, out: bool) {
+        let active = self.active.get();
+        if let Some(zoom) = self.sides[active].viewer.stepped(out) {
+            self.zoom(active, Some(zoom), None);
+        }
+    }
+
+    /// Draw `side`'s photo at `zoom`, or fitted with `None`, keeping what is under `at` where it
+    /// is, and the other side's at the same zoom and centre while they are linked.
+    fn zoom(&self, side: usize, zoom: Option<f64>, at: Option<(f64, f64)>) {
+        self.quietly(|| {
+            let this = &self.sides[side].viewer;
+            this.set_zoom(zoom, at);
+            if self.link.is_active() {
+                self.sides[1 - side].viewer.set_view(this.view());
+            }
+        });
+    }
+
+    /// Bring the other side to the centre `side` has panned to, while they are linked.
+    fn follow(&self, side: usize) {
+        if self.syncing.get() || !self.link.is_active() {
+            return;
+        }
+        self.quietly(|| {
+            let centre = self.sides[side].viewer.centre();
+            self.sides[1 - side].viewer.set_centre(centre);
+        });
+    }
+
+    /// Bring `side` to the other side's zoom and centre, while they are linked.
+    fn relink(&self, side: usize) {
+        if self.syncing.get() || !self.link.is_active() {
+            return;
+        }
+        self.quietly(|| {
+            let view = self.sides[1 - side].viewer.view();
+            self.sides[side].viewer.set_view(view);
+        });
+    }
+
+    /// Run `change` with the sides' own moves not followed.
+    fn quietly(&self, change: impl FnOnce()) {
+        let was = self.syncing.replace(true);
+        change();
+        self.syncing.set(was);
+    }
+
+    /// Keep what is decoded for the photos `moves` renames, each `(from, to)`, under their new
+    /// names.
+    pub fn renamed(&self, moves: &[(String, String)]) {
+        self.decodes.renamed(moves);
+    }
+
+    /// Let go of the photos and what is decoded of them, as the tab closes.
+    pub fn clear(&self) {
+        self.decodes.clear();
+        for side in &self.sides {
+            side.viewer.clear();
+            if let Some((item, handler)) = side.followed.take() {
+                item.disconnect(handler);
+            }
+        }
+        self.pool.take();
+    }
+
+    /// Press `key` with `state` in compare, as `COLIBRI_BENCH_COMPARE` does.
+    #[cfg(feature = "bench")]
+    pub fn press(self: &Rc<Self>, key: gdk::Key, state: gdk::ModifierType) -> bool {
+        self.key(key, state)
+    }
+
+    /// Each side's photo, the zoom it is drawn at and its centre, select first.
+    #[cfg(feature = "bench")]
+    pub fn sides(&self) -> [(Option<Item>, Option<f64>, (f64, f64)); 2] {
+        [SELECT, CANDIDATE].map(|i| {
+            let viewer = &self.sides[i].viewer;
+            (viewer.item(), viewer.zoom_now(), viewer.centre())
+        })
+    }
+
+    /// Move the select's photo by `dx`, `dy`, as a drag would.
+    #[cfg(feature = "bench")]
+    pub fn pan_select(&self, dx: f64, dy: f64) {
+        self.sides[SELECT].viewer.pan(dx, dy);
+    }
+}
+
+impl Side {
+    fn new(decodes: &Rc<Decodes>, role: &str) -> Side {
+        let viewer = Viewer::new(decodes);
+        viewer.page.set_vexpand(true);
+        let badges = Badges::new(true);
+        let role = gtk::Label::builder()
+            .label(role)
+            .css_classes(["caption-heading", "dimmed"])
+            .build();
+        badges.strip.prepend(&role);
+        badges.strip.set_margin_start(6);
+        badges.strip.set_margin_end(6);
+        let root = gtk::Box::builder()
+            .orientation(gtk::Orientation::Vertical)
+            .spacing(6)
+            .css_classes(["colibri-side"])
+            .build();
+        root.append(&viewer.page);
+        root.append(&badges.strip);
+        Side {
+            root,
+            viewer,
+            badges,
+            followed: RefCell::default(),
+        }
+    }
+
+    /// Show `item` with its caption, redrawn as it changes, as side `i` of `compare`.
+    fn show(&self, item: &Item, compare: &Rc<Compare>, i: usize) {
+        self.viewer.show(item);
+        self.badges.show(&item.photo());
+        if let Some((old, handler)) = self.followed.take() {
+            old.disconnect(handler);
+        }
+        let weak = Rc::downgrade(compare);
+        let handler = item.connect_revision_notify(move |item| {
+            if let Some(compare) = weak.upgrade() {
+                compare.sides[i].badges.show(&item.photo());
+            }
+        });
+        self.followed.replace(Some((item.clone(), handler)));
+    }
+}
+
+/// The photo of `pool` after `from`, or before it without `forward`, passing over `skip`.
+fn beside<T: PartialEq + Clone>(pool: &[T], from: &T, skip: &T, forward: bool) -> Option<T> {
+    let at = pool.iter().position(|i| i == from)?;
+    match forward {
+        true => pool[at + 1..].iter().find(|i| *i != skip),
+        false => pool[..at].iter().rev().find(|i| *i != skip),
+    }
+    .cloned()
+}
+
+/// Compare the grid's selection where it holds two or more photos, the current photo among them
+/// and the select, or else the current photo with the one after it in the grid, or before it at
+/// the grid's end.
+pub fn open(window: &Rc<Window>) {
+    let (Some(grid), Some(compare)) = (window.grid(), window.compare.borrow().clone()) else {
+        return;
+    };
+    let Some(select) = window.current().into_iter().next() else {
+        return;
+    };
+    let selected = grid.selected();
+    let pool = match selected.len() > 1 && selected.contains(&select) {
+        true => selected,
+        false => grid.items().collect(),
+    };
+    let candidate =
+        beside(&pool, &select, &select, true).or_else(|| beside(&pool, &select, &select, false));
+    let Some(candidate) = candidate else {
+        return window.toast("Compare needs a second photo");
+    };
+    compare.open(pool, &select, &candidate);
+    window.bring_up(&compare.page, "view-dual-symbolic", "Compare");
+}
+
+/// The outline of the active side, drawn inside it, so picking a side moves nothing.
+pub fn css() -> &'static str {
+    ".colibri-side { padding: 4px; border-radius: 10px; \
+       outline: 2px solid transparent; outline-offset: -2px; } \
+     .colibri-side.colibri-active { outline-color: var(--accent-color); }"
+}
+
+#[cfg(test)]
+mod tests {
+    use super::beside;
+
+    #[test]
+    fn the_candidate_steps_over_the_select_and_stops_at_the_ends() {
+        let pool = ["a", "b", "c", "d"];
+        assert_eq!(beside(&pool, &"b", &"a", true), Some("c"));
+        assert_eq!(
+            beside(&pool, &"b", &"a", false),
+            None,
+            "only the select before"
+        );
+        assert_eq!(beside(&pool, &"b", &"c", true), Some("d"));
+        assert_eq!(beside(&pool, &"d", &"a", true), None);
+        assert_eq!(beside(&pool, &"x", &"a", true), None, "not in the pool");
+    }
+}
