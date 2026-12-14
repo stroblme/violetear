@@ -126,7 +126,7 @@ It follows the [GNOME Human Interface Guidelines](https://developer.gnome.org/hi
   Each output pixel finds its source through the distortion model for green and the TCA model from there for red and blue, takes the vignetting gain of that point and is sampled with Catmull-Rom bicubic interpolation.
   The source points are worked out on a grid of 8 pixels and interpolated in between, and the photo is scaled about its centre until its border lands inside the source, the best fit darktable's auto scale finds.
   Without a profile, or without a focal length for a zoom, the stage does nothing, while a manual vignetting amount in EV at the corners needs no profile.
-  The database loads on the first lookup in about 40 ms, which only turning lens correction on causes.
+  The database loads on the first lookup in about 40 ms, which a save causes only with lens correction on and the editor once, on its render thread, to say whether the photo has a profile.
 - **Retouch** works right after lens correction and before any colour, so its spots stay on the content whatever the geometry does and lie in the corrected photo's coordinates.
   Turning lens correction on or off after placing spots moves the content under them by the distortion, a few pixels near the corners.
   A clone copies its source disc, and a heal lays the source's details over the light of the ring around the disc blurred inwards, a frequency separation that darktable's Poisson heal would improve on.
@@ -147,7 +147,8 @@ It follows the [GNOME Human Interface Guidelines](https://developer.gnome.org/hi
   Every point in them is normalised, centres to the photo's width and height and radii to its short edge, so an edit made on the preview applies to the whole photo unchanged.
   The detail stages' radii are normalised too, so a preview resembles the export shrunk to its size.
   A preview cannot show detail at the scale of the whole photo's pixels, though, since shrinking has averaged most of their noise away and a radius under a preview pixel still blurs one, so it overstates noise reduction and understates sharpening.
-  `geometry::to_source` and `geometry::from_source` carry a point between the output and the source, for the crop overlay and the spots.
+  `geometry::to_source` and `geometry::from_source` carry a point between the output and the source, for the crop overlay and the spots, and `Geometry::turned` and `Geometry::mirrored` turn or mirror what the screen shows with the crop and keystone carried along.
+  A preset in `config.toml` holds only what differs from the defaults, each value written as the f32 it is, so it reads as what it changes.
   The automatic fixes are pure functions of the pipeline's input, auto exposure taking the median luminance to middle grey and auto white balance turning the average colour grey.
 - **Looks** are six built-in presets, Black & White, Warm, Cool, Vivid, Matte and Vintage, each a function that sets only its own colour and tone fields.
   Applying one therefore keeps the photo's lens correction, retouching, detail and geometry, and a second look sets its fields over the first's.
@@ -206,7 +207,7 @@ It follows the [GNOME Human Interface Guidelines](https://developer.gnome.org/hi
 
 ### Sidebar
 
-- An `AdwInlineViewSwitcher` in icon mode sits over an `AdwViewStack` of the panes, Folders and Info so far.
+- An `AdwInlineViewSwitcher` in icon mode sits over an `AdwViewStack` of the panes, Folders, Info and Edit.
   Each toggle has its pane's title as its tooltip, so the icons stay discoverable.
 - Its width is dragged on the `GtkPaned` handle, from 280 px by default down to 200 px.
 - Below 760 sp an `AdwBreakpoint` hides the sidebar, which is the default sidebar beside a 480 px column.
@@ -231,7 +232,7 @@ It follows the [GNOME Human Interface Guidelines](https://developer.gnome.org/hi
   Escape empties it and Enter keeps it, and both hand the keyboard back to the photos.
 - A query runs on a worker, and its answer is merged into the store by path, keeping each photo that stays as the same item, so a change, a removal or a walk's end changes only the rows it touches and never moves the scroll, the selection or the thumbnails.
 - A cell is the thumbnail in a 168 px square over a strip with the stars, the colour label's dot in GNOME's palette and a pick's check or a reject's cross, and a rejected photo is dimmed.
-  The strip sits under the photo, so it reads in the theme's own colours over any photo, and only a RAW or Video badge lies over it, on Adwaita's `.osd` pill.
+  The strip sits under the photo, so it reads in the theme's own colours over any photo, and only a RAW or Video badge and an edited photo's pencil lie over it, on Adwaita's `.osd` pill.
 - Thumbnails come from the shared cache for the cells GTK keeps, about thirty rows around the view with the columns held to what fits the width, asked for in batches of a thread per core on a worker that makes their textures too, one batch at a time, so a fast scroll leaves what it passed behind.
   A cell is tinted until its thumbnail lands, and a photo without one (RAW, video or HEIC with no thumbnail GNOME made) shows the broken-image sign.
   The last 256 photos scrolled away keep theirs, so scrolling back is instant while the memory stays bounded.
@@ -247,6 +248,14 @@ It follows the [GNOME Human Interface Guidelines](https://developer.gnome.org/hi
 - Zoom and pan follow accent's image tab, so `+` and `-` step a tenth, `Ctrl+0` fits and `Ctrl+1` is 100 %, Ctrl+scroll keeps what is under the pointer there, a pinch zooms between the fingers, and a drag moves a zoomed photo.
   A zoom counts the file's own pixels, 100 % being one of them to one of the display's, so a zoom past what the preview holds decodes the photo whole and swaps it in.
 - Left and Right step through the grid's photos in its order, and Escape goes back to the grid with the photo selected there.
+- An edited photo shows in the loupe's photo view in place of its decode, as the engine renders the preview the loupe's store keeps in linear light, on one thread holding one `Pipeline`, so each stage's output is kept from one render to the next.
+  The loupe puts its newest adjustments in a slot that holds one, which the thread takes whenever it is free, so a drag that outruns the renders skips to its latest values and never queues stale ones.
+  Each render comes back as a `GdkMemoryTexture` with the histogram of its bytes, and an edited photo stays blank until its first render lands, so it never flashes as it was.
+- `\` shows the original in place of the edit until it is pressed again, as in Lightroom, and a step to another photo shows that photo's edit.
+  A zoom past the preview leaves an edited photo at its preview's pixels, since the whole decode is not edited.
+- The tools draw over the photo in the engine's own normalised points, so nothing is kept in screen pixels once a drag ends.
+  The crop tool (`R`) shows the photo uncropped under its rectangle, thirds and handles, held to an aspect when one is picked, and a line drawn with the straighten tool, or with Ctrl in the crop tool, is made level or upright.
+  Heal (`Q`), clone and red-eye place a disc by click, a spot's source beside it, a drag moves the disc or its source, `[` and `]` size it and Delete removes the one picked.
 - The loupe and each side of compare are one photo view (`viewer.rs`), and the loupe, compare and survey each decode through a store of their own (`decodes.rs`), told of each decode as it lands.
 
 ### Compare
@@ -286,6 +295,32 @@ It follows the [GNOME Human Interface Guidelines](https://developer.gnome.org/hi
 - With several photos current it shows what they share, says Mixed where a text differs and writes an edit to all of them, a tag added or removed going onto or off each, so the tags they do not share stay.
 - An edit still in an entry is written to the photos it was made for before the pane moves on to others.
 
+### Edit
+
+- The Edit pane edits the loupe's photo while the loupe is in front with its preview decoded, and says so in a compact status page otherwise, as for a RAW or a video.
+  `D` in the loupe brings it to the front with the keyboard on its first control, and Escape there hands the keyboard back to the photo.
+- The histogram of the latest render heads it over Auto Exposure and Auto White Balance and a strip of the built-in looks.
+  Collapsible groups after Lightroom's Develop panel follow, White Balance, Light with clarity, Color with the HSL mixer, Curve, Detail, Lens Correction, Geometry and Retouch, each with a button that resets it, and the presets, Save As…, Reset All and Overwrite… end the pane.
+- A look is laid on as one step, in place of the look before it while nothing else has changed since, so looks tried in turn never pile up.
+- A slider shows its value beside its name and resets on a double-click of either, or on Backspace or Delete while it has the keyboard.
+  One table holds every slider's step, name, range, unit and the adjustment it reads and writes, so a new adjustment is one entry.
+- The curve editor draws the engine's own spline over its channel's histogram.
+  A press on a point drags it and a press elsewhere adds one, while a double-click or a drag off the editor removes one, and Page Up, Page Down, the arrows and Delete do the same from the keyboard.
+- Lens Correction names the photo's LensFun profile, which its switches need, or says there is none for the lens, while its vignetting amount works on any photo.
+  The render thread makes each photo's pipeline with the lens its EXIF names and looks the profile up then.
+- Geometry holds the quarter turns and mirrors, the crop's aspect and the crop and straighten tools, and Retouch the heal, clone and red-eye tools with a new disc's size and every disc's feather.
+
+### Undo and saving
+
+- Each photo's edits live in memory with undo and redo (`Ctrl+Z`, `Ctrl+Shift+Z`) and survive a step to another photo and back, while a photo with edits not saved shows a pencil over its grid cell.
+- A slider's drag is one step, as the pane holds the step open while a press is down and ends it a double-click's time after, so a reset by double-click joins the press before it.
+  A text being typed into keeps `Ctrl+Z` for its own typing.
+- Closing the window, quitting and opening another library ask first in an `AdwAlertDialog` while edits are not saved.
+- Save As… (`Ctrl+Shift+S`) asks for a name, a folder, a format and a JPEG's quality and saves on a worker, and the photo then holds nothing unsaved until it changes again.
+- Overwrite Original… asks first and drops the photo's edits once the file holds them, and it is offered only for the formats colibri writes.
+- Copy Edits and Paste Edits (`Ctrl+Shift+C`, `Ctrl+Shift+V`) carry the adjustments from one photo onto the loupe's photo or the grid's selection, leaving out the spots and the geometry, which belong to the photo they were placed on.
+- A preset holds the same, saved by name from the Edit pane into the config's `presets`, and Apply a Preset to the Selection… saves the grid's selection with one into a folder, a bar counting the photos and a toast saying how it went.
+
 ### Import
 
 - An `AdwDialog` (`Ctrl+Shift+I`, `win.import`) lists the cards and cameras mounted in an `AdwComboRow`, a card being a mount with a `DCIM` folder and a camera one that gvfs mounts through gphoto2, read through its FUSE path.
@@ -311,7 +346,7 @@ It follows the [GNOME Human Interface Guidelines](https://developer.gnome.org/hi
 
 ### Primary menu
 
-- Its sections hold Open Folder…, then Import… and Rename…, then Preferences, Keyboard Shortcuts, About Colibri and Quit, and `F10` opens it.
+- Its sections hold Open Folder…, then Import… and Rename…, then Save As…, Overwrite Original… and Apply a Preset to the Selection…, then Preferences, Keyboard Shortcuts, About Colibri and Quit, and `F10` opens it.
 - Labels come from the action table, so the menu and Keyboard Shortcuts cannot disagree.
 
 ### Empty states
@@ -332,7 +367,7 @@ It follows the [GNOME Human Interface Guidelines](https://developer.gnome.org/hi
 ### Preferences
 
 - An `AdwPreferencesDialog` holds an Appearance group, with Theme as an `AdwComboRow` (System, Light, Dark, Solarized) and Focus Mode as an `AdwSwitchRow`, on by default and subtitled with what it fades, and a Culling group with Auto Advance, off by default.
-- A destructive Restore Defaults `AdwButtonRow` ends it and keeps the recent libraries, the one reopened at startup and the smart albums, since they are the user's and not settings with a default.
+- A destructive Restore Defaults `AdwButtonRow` ends it and keeps the recent libraries, the one reopened at startup, the smart albums and the presets, since they are the user's and not settings with a default.
   It asks nothing first, as what it resets is two picks away from coming back.
 - A click outside it closes it.
 - Each window builds its dialog once, on idle after it opens, and presents that one again, since accent found that building it on the first opening held the main thread before its animation could run.
@@ -390,6 +425,14 @@ It follows the [GNOME Human Interface Guidelines](https://developer.gnome.org/hi
 | Stars | `0`–`5` |
 | Pick, Reject, Unflag | `P`, `X`, `U` |
 | Red, Yellow, Green, Blue Label | `6`, `7`, `8`, `9` |
+| Show the Original | `\` |
+| Edit Pane | `D` |
+| Crop, Heal | `R`, `Q` |
+| Put the Tool Down | `Escape`, `Enter` |
+| Size the Disc, Remove It | `[`, `]`, `Delete` |
+| Undo Edit, Redo Edit | `Ctrl+Z`, `Ctrl+Shift+Z` |
+| Copy Edits, Paste Edits | `Ctrl+Shift+C`, `Ctrl+Shift+V` |
+| Save As | `Ctrl+Shift+S` |
 | Toggle Sidebar | `F9` |
 | Primary Menu | `F10` |
 | Preferences | `Ctrl+,` |

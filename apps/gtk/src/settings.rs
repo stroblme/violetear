@@ -157,8 +157,8 @@ fn theme_index(theme: Theme) -> u32 {
     THEMES.iter().position(|(t, _)| *t == theme).unwrap_or(0) as u32
 }
 
-/// Restore Defaults, which keeps the recent libraries, the one reopened at startup and the smart
-/// albums: they are the user's, not settings with a default.
+/// Restore Defaults, which keeps the recent libraries, the one reopened at startup, the smart
+/// albums and the presets: they are the user's, not settings with a default.
 fn reset_group(rows: &Rc<Rows>) -> adw::PreferencesGroup {
     let group = adw::PreferencesGroup::new();
     let row = adw::ButtonRow::builder().title("Restore Defaults").build();
@@ -171,6 +171,7 @@ fn reset_group(rows: &Rc<Rows>) -> adw::PreferencesGroup {
                 recent_libraries: std::mem::take(&mut c.recent_libraries),
                 last_library: c.last_library.take(),
                 smart_albums: std::mem::take(&mut c.smart_albums),
+                presets: std::mem::take(&mut c.presets),
                 ..Config::default()
             }
         });

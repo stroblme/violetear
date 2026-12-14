@@ -23,15 +23,21 @@
 //! dark = 0.15
 //! bright = 0.85
 //!
+//! [presets.Warm]
+//! exposure = 0.3
+//! white_balance = { temperature = 0.2 }
+//!
 //! [[smart_album]]
 //! name = "Best of the year"
 //! query = "rating:>=4 taken:last-1-year"
 //! ```
 
+use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 
+use crate::develop::Params;
 use crate::quality::Thresholds;
 use crate::{Error, Result};
 
@@ -78,6 +84,10 @@ pub struct Config {
     /// What the quality scan calls blurred or badly exposed. Tables go last, after every plain
     /// key.
     pub quality: Thresholds,
+    /// Saved adjustments by name, which the editor applies to a photo or a batch, each written
+    /// with only what differs from the defaults.
+    #[serde(skip_serializing_if = "BTreeMap::is_empty", serialize_with = "lean")]
+    pub presets: BTreeMap<String, Params>,
     /// Saved searches, each run over the whole library.
     #[serde(rename = "smart_album", skip_serializing_if = "Vec::is_empty")]
     pub smart_albums: Vec<SmartAlbum>,
@@ -105,8 +115,63 @@ impl Default for Config {
             recent_libraries: Vec::new(),
             last_library: None,
             quality: Thresholds::default(),
+            presets: BTreeMap::new(),
             smart_albums: Vec::new(),
         }
+    }
+}
+
+/// `presets` with only the values that differ from the defaults, so a preset reads as what it
+/// changes, each value written as the f32 it is. Every level of [`Params`] reads with its
+/// defaults, so the rest comes back as it was. A preset of defaults keeps its exposure, since an
+/// empty table is not written at all.
+fn lean<S: serde::Serializer>(
+    presets: &BTreeMap<String, Params>,
+    serializer: S,
+) -> std::result::Result<S::Ok, S::Error> {
+    use serde::ser::Error as _;
+    let value = |p: &Params| toml::Value::try_from(p).map_err(S::Error::custom);
+    let default = value(&Params::default())?;
+    let mut lean = BTreeMap::new();
+    for (name, params) in presets {
+        let mut kept = without(value(params)?, &default);
+        if let toml::Value::Table(table) = &mut kept
+            && table.is_empty()
+        {
+            table.insert("exposure".to_string(), toml::Value::Float(0.0));
+        }
+        lean.insert(name, kept);
+    }
+    lean.serialize(serializer)
+}
+
+/// `value` without the table keys whose value `default` shares, down through the tables and
+/// through arrays of the default's length, element by element so each keeps its place.
+fn without(value: toml::Value, default: &toml::Value) -> toml::Value {
+    use toml::Value::{Array, Float, Table};
+    // What a value with no default is compared with, which takes nothing out of it.
+    let none = Table(toml::Table::new());
+    match (value, default) {
+        (Table(table), Table(default)) => Table(
+            (table.into_iter())
+                .filter(|(key, v)| default.get(key) != Some(v))
+                .map(|(key, v)| {
+                    let d = default.get(&key).unwrap_or(&none);
+                    (key, without(v, d))
+                })
+                .collect(),
+        ),
+        (Array(items), Array(default)) if items.len() == default.len() => Array(
+            items
+                .into_iter()
+                .zip(default)
+                .map(|(v, d)| without(v, d))
+                .collect(),
+        ),
+        (Array(items), _) => Array(items.into_iter().map(|v| without(v, &none)).collect()),
+        // The shortest text that reads back as the same f32, `0.3` and not `0.30000001192…`.
+        (Float(f), _) => Float((f as f32).to_string().parse().unwrap_or(f)),
+        (v, _) => v,
     }
 }
 
@@ -525,6 +590,58 @@ mod tests {
             !file.save(&taken.config).unwrap(),
             "nor a file that does not parse"
         );
+    }
+
+    /// A preset is nested tables and arrays of tables, which colibri's own write adds and takes
+    /// out key by key around the user's comments, and a hand edit of one is taken in.
+    #[test]
+    fn presets_save_and_go_around_the_files_comments() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut file = file_in(&dir);
+        std::fs::create_dir_all(file.path().parent().unwrap()).unwrap();
+        let text = "# Mine, by hand.\ntheme = \"dark\" # night\n";
+        std::fs::write(file.path(), text).unwrap();
+        let (mut config, _) = file.load();
+
+        let mut warm = Params {
+            exposure: 0.3,
+            ..Params::default()
+        };
+        warm.white_balance.temperature = 0.2;
+        warm.color.mixer[2].hue = -0.1;
+        warm.curves.master = crate::develop::Curve(vec![[0.0, 0.05], [1.0, 1.0]]);
+        config.presets.insert("Warm".to_string(), warm.clone());
+        config
+            .presets
+            .insert("Plain".to_string(), Params::default());
+        assert!(file.save(&config).unwrap());
+        let written = std::fs::read_to_string(file.path()).unwrap();
+        assert!(written.starts_with(text), "{written}");
+        assert!(
+            written.contains("exposure = 0.3\n") && !written.contains("rolloff"),
+            "only what differs from the defaults, as the f32 it is: {written}"
+        );
+        assert_eq!(toml::from_str::<Config>(&written).unwrap(), config);
+
+        config.presets.remove("Warm");
+        assert!(file.save(&config).unwrap());
+        let written = std::fs::read_to_string(file.path()).unwrap();
+        assert!(
+            written.starts_with(text) && !written.contains("Warm"),
+            "{written}"
+        );
+        assert_eq!(toml::from_str::<Config>(&written).unwrap(), config);
+
+        // A hand edit of a preset, which reads with defaults for what it leaves out.
+        std::fs::write(
+            file.path(),
+            format!("{written}\n[presets.Cool]\nexposure = -0.5\n"),
+        )
+        .unwrap();
+        let taken = file.reread(&config).unwrap().unwrap();
+        assert_eq!(taken.config.presets["Cool"].exposure, -0.5);
+        assert_eq!(taken.config.presets["Plain"], Params::default());
+        assert!(!taken.unwritten);
     }
 
     /// Smart albums are tables after the plain keys, and adding one keeps the file's comments.

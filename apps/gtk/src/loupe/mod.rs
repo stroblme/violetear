@@ -2,27 +2,41 @@
 //! accent's image tab shows an image, and stepped through the grid's photos with the arrows.
 //!
 //! The photo is shown by a [`Viewer`] from the loupe's [`Decodes`], its neighbours decoded ahead
-//! so a step lands at once.
+//! so a step lands at once. An edited photo shows as the engine renders its preview
+//! (`preview.rs`), with the crop and retouching tools drawn over it (`overlay.rs`, placed by
+//! `stage.rs`), and `\` shows the original.
 
-use crate::decodes::Decodes;
+mod overlay;
+mod preview;
+mod stage;
+
+pub use overlay::Tool;
+
+use crate::decodes::{Decodes, Shown};
 use crate::grid::Grid;
 use crate::item::Item;
 use crate::viewer::Viewer;
 use crate::window::Window;
 use crate::{cull, fade};
 use adw::prelude::*;
+use colibri_core::decode::Rgba32F;
 use gtk::{gdk, glib};
 use std::cell::Cell;
 use std::collections::HashSet;
 use std::path::Path;
 use std::rc::{Rc, Weak};
+use std::sync::Arc;
 
 pub struct Loupe {
     /// The tab's page, which holds the keyboard while the loupe is in front.
     pub page: gtk::Stack,
     viewer: Rc<Viewer>,
-    /// What is decoded, of the photo shown and its neighbours.
+    /// What is decoded, of the photo shown and its neighbours, with their linear previews.
     decodes: Rc<Decodes>,
+    /// Says the original is shown, while `\` holds it.
+    before_label: gtk::Label,
+    overlay: overlay::Overlay,
+    preview: preview::Preview,
     /// Where the photo shown last stood in the grid's list, which a step goes on from once a
     /// search or a removal has taken it out.
     at: Cell<u32>,
@@ -32,17 +46,37 @@ pub struct Loupe {
 impl Loupe {
     pub fn new(window: &Rc<Window>, root: &Path) -> Rc<Loupe> {
         let decodes = Decodes::new(root);
+        decodes.keep_pixels();
         let viewer = Viewer::new(&decodes);
         let page = viewer.page.clone();
         page.set_focusable(true);
+        let before_label = gtk::Label::builder()
+            .label("Before")
+            .halign(gtk::Align::Start)
+            .valign(gtk::Align::Start)
+            .margin_start(12)
+            .margin_top(12)
+            .visible(false)
+            .can_target(false)
+            .css_classes(["osd", "colibri-badge", "heading"])
+            .build();
+        let overlay = overlay::Overlay::new();
+        viewer.add_overlay(&overlay.area);
+        viewer.add_overlay(&before_label);
+        let (preview, frames) = preview::Preview::new();
         let loupe = Rc::new(Loupe {
             page,
             viewer,
             decodes,
+            before_label,
+            overlay,
+            preview,
             at: Cell::new(0),
             window: Rc::downgrade(window),
         });
         loupe.connect();
+        loupe.hear_renders(frames);
+        loupe.connect_overlay();
         loupe
     }
 
@@ -63,10 +97,11 @@ impl Loupe {
             }
         });
         self.page.add_controller(click);
-        let weak = Rc::downgrade(&self.viewer);
+        let weak = Rc::downgrade(self);
         self.viewer.on_zoom(move |zoom, at| {
-            if let Some(viewer) = weak.upgrade() {
-                viewer.set_zoom(zoom, at);
+            if let Some(loupe) = weak.upgrade() {
+                loupe.viewer.set_zoom(zoom, at);
+                loupe.redraw_tools();
             }
         });
         let weak = Rc::downgrade(&self.viewer);
@@ -75,15 +110,50 @@ impl Loupe {
                 viewer.landed(rel, whole);
             }
         });
+        // An edited photo shows its render, and the Edit pane takes the photo once its preview
+        // is decoded, which it renders from.
+        let weak = Rc::downgrade(self);
+        self.viewer
+            .on_show_as(move |item, decoded| match weak.upgrade() {
+                Some(loupe) => loupe.show_as(item, decoded),
+                None => Some(decoded),
+            });
+        let weak = Rc::downgrade(self);
+        self.viewer.on_shown(move || {
+            let Some(loupe) = weak.upgrade() else {
+                return;
+            };
+            loupe.render();
+            loupe.redraw_tools();
+            if let Some(window) = loupe.window.upgrade() {
+                window.sync_edit();
+            }
+        });
+        let weak = Rc::downgrade(self);
+        self.viewer.on_panned(move || {
+            if let Some(loupe) = weak.upgrade() {
+                loupe.redraw_tools();
+            }
+        });
     }
 
     pub fn item(&self) -> Option<Item> {
         self.viewer.item()
     }
 
+    /// The preview of the photo shown in linear light, which the engine renders from and the
+    /// automatic fixes read.
+    pub fn pixels(&self) -> Option<Arc<Rgba32F>> {
+        match self.decodes.get(&self.item()?.rel())? {
+            Shown::Photo { pixels, .. } => pixels,
+            Shown::Failed(_) => None,
+        }
+    }
+
     /// Show `item`, fitted, from what is decoded already or once its decode lands, and decode its
     /// neighbours in the grid ahead.
     pub fn show(self: &Rc<Self>, item: &Item) {
+        self.left_photo();
         self.viewer.show(item);
         self.ahead();
     }
@@ -108,19 +178,23 @@ impl Loupe {
         }
     }
 
-    /// What a key does in the loupe: the arrows step, Escape goes back to the grid, `+`, `-`,
-    /// `Ctrl+0` and `Ctrl+1` zoom, `C` and `N` open compare and survey, and the culling keys cull
-    /// the photo shown.
+    /// What a key does in the loupe: the arrows step, Escape leaves a tool or goes back to the
+    /// grid, `+`, `-`, `Ctrl+0` and `Ctrl+1` zoom, `\` shows the original, the tool keys pick a
+    /// tool, `C` and `N` open compare and survey, and the culling keys cull the photo shown.
     fn key(self: &Rc<Self>, key: gdk::Key, state: gdk::ModifierType) -> bool {
         use gdk::Key;
         let Some(window) = self.window.upgrade() else {
             return false;
         };
         let ctrl = state.contains(gdk::ModifierType::CONTROL_MASK);
+        if !ctrl && self.tool_key(key) {
+            return true;
+        }
         match key {
             Key::Left | Key::KP_Left => self.step(-1),
             Key::Right | Key::KP_Right => self.step(1),
             Key::Escape => window.back_to_grid(),
+            Key::backslash if !ctrl => self.toggle_before(),
             Key::plus | Key::equal | Key::KP_Add => self.step_zoom(false),
             Key::minus | Key::KP_Subtract => self.step_zoom(true),
             Key::_0 | Key::KP_0 if ctrl => self.viewer.set_zoom(None, None),
@@ -136,6 +210,7 @@ impl Loupe {
                 }
             }
         }
+        self.redraw_tools();
         true
     }
 
@@ -187,11 +262,25 @@ impl Loupe {
     /// names, all at once so a swap's two photos keep their own.
     pub fn renamed(&self, moves: &[(String, String)]) {
         self.decodes.renamed(moves);
+        self.preview.renamed(moves);
     }
 
-    /// Let go of every decoded photo, as the tab closes.
+    /// Let go of every decoded photo and the editor's render, as the tab closes.
     pub fn clear(&self) {
         self.decodes.clear();
         self.viewer.clear();
+        self.preview.clear();
+        self.overlay.tool.set(Tool::None);
+        self.overlay.area.set_can_target(false);
+        self.set_room(0);
+    }
+
+    /// Decode `rel` again, as after it was written over, showing it anew if it is shown.
+    pub fn forget(self: &Rc<Self>, rel: &str) {
+        self.decodes.forget(rel);
+        self.preview.clear();
+        if let Some(item) = self.item().filter(|i| i.rel() == rel) {
+            self.show(&item);
+        }
     }
 }

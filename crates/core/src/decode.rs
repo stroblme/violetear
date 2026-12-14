@@ -77,6 +77,13 @@ pub fn decode_scaled(path: &Path, max_edge: u32) -> Result<Decoded> {
     Ok(Decoded { pixels, icc, exif })
 }
 
+/// Whether [`decode`] reads a file of `path`'s name, a rendered format it has a decoder for,
+/// told by the extension alone so a list of photos is sorted without opening any.
+pub fn decodes(path: &Path) -> bool {
+    Kind::of(path) == Some(Kind::Image)
+        && ImageFormat::from_path(path).is_ok_and(|f| FORMATS.contains(&f))
+}
+
 /// A photo as its file holds it, before it is turned or converted.
 pub(crate) struct Source {
     pub image: DynamicImage,
@@ -147,6 +154,20 @@ mod tests {
     use image::codecs::jpeg::JpegEncoder;
     use image::codecs::png::PngEncoder;
     use image::{ExtendedColorType, ImageEncoder};
+
+    #[test]
+    fn only_the_formats_with_a_decoder_are_decoded() {
+        for (name, decoded) in [
+            ("a.JPG", true),
+            ("a.webp", true),
+            ("a.heic", false),
+            ("a.avif", false),
+            ("a.CR3", false),
+            ("a.mp4", false),
+        ] {
+            assert_eq!(decodes(Path::new(name)), decoded, "{name}");
+        }
+    }
 
     /// The sRGB transfer curve, decoded.
     fn srgb_eotf(v: u8) -> f64 {

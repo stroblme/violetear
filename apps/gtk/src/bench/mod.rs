@@ -39,8 +39,22 @@
 //!   survey to the first frame with every photo painted. Then it drops the active photo and prints
 //!   `bench survey dropped count=<n> selected=<m>`, exiting 1 unless both are five. It refuses a
 //!   library outside `/tmp`, as the compare drill does.
+//! - `COLIBRI_BENCH_EDIT=1` with a folder: opens its `DSCF0401.JPG`, the generated photo at a
+//!   camera's size, in the loupe with the Edit pane in front, and prints `bench edit preview
+//!   <w>x<h>`, then for exposure and noise reduction moved through their sliders and for the
+//!   curve's middle point `bench edit <slider> median <ms> worst <ms> render median <ms> worst
+//!   <ms> n=<moves>`, each move timed from the change to the frame that shows it before the next
+//!   is made, and last `bench edit burst <moves> moves <n> renders last-frame <ms>` for moves made
+//!   all at once.
+//! - `COLIBRI_BENCH_EXPORT=1` with a folder inside `/tmp`: edits that photo with an exposure and
+//!   a crop, saves it as a JPEG into `export/` beside the library through Save As's own save,
+//!   then over the original through Overwrite's, and prints `bench export <file> <w>x<h> <ms>
+//!   overwrite <ms> ok` once both read back at the crop's size, the photo no longer reads as
+//!   unsaved and the overwrite dropped its edits. It writes, so it refuses a library outside
+//!   `/tmp`.
 
 mod dialogs;
+mod edit;
 mod views;
 
 pub use dialogs::{imported, renamed};
@@ -108,6 +122,12 @@ pub fn install_bench_hooks(window: &Rc<Window>) {
     }
     if std::env::var_os("COLIBRI_BENCH_SURVEY").is_some() {
         views::survey(window);
+    }
+    if std::env::var_os("COLIBRI_BENCH_EDIT").is_some() {
+        edit::latency(window);
+    }
+    if std::env::var_os("COLIBRI_BENCH_EXPORT").is_some() {
+        edit::export(window);
     }
 }
 

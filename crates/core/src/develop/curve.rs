@@ -85,6 +85,16 @@ impl Spline {
     }
 }
 
+impl Curve {
+    /// The curve's output at `n` even steps of its input from 0 to 1, as the pipeline applies
+    /// it, for the editor to draw.
+    pub fn samples(&self, n: usize) -> Vec<f32> {
+        let spline = Spline::new(self);
+        let last = n.saturating_sub(1).max(1) as f32;
+        (0..n).map(|i| spline.at(i as f32 / last)).collect()
+    }
+}
+
 /// The sRGB transfer curve, extended as straight lines below 0.
 fn encode(v: f32) -> f32 {
     if v <= 0.003_130_8 {
@@ -133,5 +143,13 @@ mod tests {
         assert!(ys.windows(2).all(|w| w[1] >= w[0]));
         assert!(ys.iter().all(|&y| (0.0..=1.0).contains(&y)));
         assert!((step.at(0.5) - 0.9).abs() < 1e-6);
+    }
+
+    #[test]
+    fn samples_run_from_end_to_end_through_the_points() {
+        assert_eq!(Curve::default().samples(3), [0.0, 0.5, 1.0]);
+        let lifted = Curve(vec![[0.0, 0.1], [0.5, 0.7], [1.0, 1.0]]);
+        let samples = lifted.samples(5);
+        assert_eq!((samples[0], samples[2], samples[4]), (0.1, 0.7, 1.0));
     }
 }

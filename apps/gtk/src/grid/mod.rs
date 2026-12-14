@@ -215,6 +215,7 @@ impl Grid {
         let mut renamed = self.renamed.borrow_mut();
         let mut items = Vec::with_capacity(photos.len());
         let mut placed = HashSet::new();
+        let edit = self.window.upgrade().map(|w| w.edit.clone());
         for photo in photos {
             let item = match renamed.take(&photo, &mut by_rel) {
                 Some((item, false)) => item,
@@ -224,7 +225,12 @@ impl Grid {
                     }
                     item
                 }
-                None => Item::new(photo),
+                // A photo the grid let go of and finds again keeps its badge.
+                None => {
+                    let item = Item::new(photo);
+                    item.set_edited(edit.as_ref().is_some_and(|e| e.unsaved(&item.rel())));
+                    item
+                }
             };
             // An answer between the two halves of a rename may hold both of its names.
             if placed.insert(item.clone()) {

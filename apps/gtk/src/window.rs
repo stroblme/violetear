@@ -6,6 +6,7 @@
 //! (`events.rs`). The grid's store is the list every view works from, and [`Window::current`]
 //! says which of its photos the Info pane and the culling keys act on (`views.rs`).
 
+use crate::edit::Edit;
 use crate::folders::Folders;
 use crate::grid::Grid;
 use crate::info::Info;
@@ -14,7 +15,7 @@ use crate::settings::Preferences;
 use crate::shell::Shell;
 use crate::toasts::{Toast, Toasts};
 use crate::work::Serial;
-use crate::{actions, events, fade, grid, sidebar, start};
+use crate::{actions, edit, events, fade, grid, sidebar, start};
 use adw::prelude::*;
 use colibri_core::Library;
 use colibri_core::config::Config;
@@ -53,6 +54,8 @@ pub struct Window {
     pub(crate) opened: Cell<u64>,
     pub(crate) folders: Folders,
     pub(crate) info: Rc<Info>,
+    /// The Edit pane and the session's edits.
+    pub(crate) edit: Rc<Edit>,
     /// The library's photos, one grid a window.
     pub(crate) grid: RefCell<Option<Rc<Grid>>>,
     /// The one loupe, made at its first opening and reused.
@@ -77,8 +80,8 @@ impl Window {
         // Split headers, as GNOME Files has them: the sidebar is a full-height column with a
         // header of its own, and the tab bar belongs to the main column. The two headers share
         // the window controls, so they still read as one titlebar.
-        let (folders, info) = (Folders::new(), Info::new());
-        let (switcher, panes) = sidebar::build(&folders.root, &info.root);
+        let (folders, info, edit) = (Folders::new(), Info::new(), Edit::new());
+        let (switcher, panes) = sidebar::build(&folders.root, &info.root, &edit.root);
         let sidebar_header = adw::HeaderBar::new();
         sidebar_header.set_show_end_title_buttons(false);
         sidebar_header.set_title_widget(Some(&switcher));
@@ -185,6 +188,7 @@ impl Window {
             opened: Cell::new(0),
             folders,
             info,
+            edit,
             grid: RefCell::default(),
             loupe: RefCell::default(),
             compare: RefCell::default(),
@@ -196,8 +200,24 @@ impl Window {
             renaming: RefCell::default(),
         });
         window.info.attach(&window);
+        window.edit.attach(&window);
+        // Edits not saved are asked about before the window goes with them.
+        let weak = Rc::downgrade(&window);
+        window.window.connect_close_request(move |closing| {
+            let Some(window) = weak.upgrade().filter(|w| w.edit.unsaved_count() > 0) else {
+                return glib::Propagation::Proceed;
+            };
+            let closing = closing.downgrade();
+            window.edit.ask_to_discard(move || {
+                if let Some(closing) = closing.upgrade() {
+                    closing.close();
+                }
+            });
+            glib::Propagation::Stop
+        });
         window.connect_tabs();
         actions::install(&window);
+        window.edit.sync_actions();
         crate::import::watch(&window);
         fade::install(&window);
         window.fill_recent();
@@ -216,7 +236,8 @@ impl Window {
 
     /// Open the library at `root`, dropping the one open before it, and make it the newest
     /// recent library and the one reopened at startup. The library open is dropped and opened
-    /// again too, which is how one whose worker has gone gets a new one.
+    /// again too, which is how one whose worker has gone gets a new one, and keeps its edits,
+    /// while another library's edits not saved are asked about first.
     pub fn open(self: &Rc<Self>, root: &Path) {
         let name = name_of(root);
         let root = match root.canonicalize() {
@@ -224,6 +245,23 @@ impl Window {
             Ok(_) => return self.toast(&format!("Cannot open {name}: it is not a folder")),
             Err(e) => return self.toast(&format!("Cannot open {name}: {e}")),
         };
+        let same = (self.library.borrow().as_ref()).is_some_and(|open| open.root() == root);
+        if same {
+            return self.open_now(&root);
+        }
+        let weak = Rc::downgrade(self);
+        self.edit.ask_to_discard(move || {
+            if let Some(window) = weak.upgrade() {
+                window.edit.discard_all();
+                window.open_now(&root);
+            }
+        });
+    }
+
+    /// Open the canonical folder `root` as [`Self::open`] says.
+    fn open_now(self: &Rc<Self>, root: &Path) {
+        let name = name_of(root);
+        let root = root.to_path_buf();
         // The edits made in the library before reach it first.
         self.writes.flush();
         // The same library is let go first, so two workers never write one index.
@@ -279,6 +317,9 @@ impl Window {
         if old.recent_libraries != new.recent_libraries {
             self.fill_recent();
         }
+        if old.presets != new.presets {
+            self.edit.fill_presets();
+        }
     }
 
     fn fill_recent(self: &Rc<Self>) {
@@ -300,6 +341,10 @@ impl Window {
 
     pub(crate) fn toggle_sidebar(&self) {
         self.toggle.set_active(!self.toggle.is_active());
+    }
+
+    pub(crate) fn show_sidebar(&self) {
+        self.toggle.set_active(true);
     }
 
     pub fn toast(&self, title: &str) {
@@ -420,12 +465,13 @@ pub fn install_css() {
            background-color: var(--view-bg-color); }} \
          .colibri-flat > revealer > box {{ box-shadow: none; }} \
          paned > separator:hover {{ box-shadow: none; background-color: var(--accent-bg-color); }} \
-         .colibri-toasts toast {{ margin: 0; }} {} {} {} {} {}",
+         .colibri-toasts toast {{ margin: 0; }} {} {} {} {} {} {}",
         fade::css(),
         grid::css(),
         crate::badges::css(),
         crate::compare::css(),
-        crate::survey::css()
+        crate::survey::css(),
+        edit::css()
     ));
     gtk::style_context_add_provider_for_display(
         &display,

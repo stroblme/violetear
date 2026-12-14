@@ -127,9 +127,11 @@ drills: gtk-bench xvfb $(LIBRARY)/.gen-library
 	@$(call drill,COLIBRI_BENCH_RENAME=1 $(on_copy),bench rename undone [a-zA-Z],the renamed photos never came back)
 	@$(call drill,COLIBRI_BENCH_COMPARE=1 $(on_copy),bench compare rated .* rating=[1-5],compare's sides never followed each other or its rating never reached the sidecar)
 	@$(call drill,COLIBRI_BENCH_SURVEY=1 $(on_copy),bench survey dropped count=5,survey never painted its photos or never dropped one)
+	@$(call drill,COLIBRI_BENCH_EDIT=1 $(on_copy),bench edit burst [0-9]* moves,the edit pane's slider moves never reached the loupe)
+	@$(call drill,COLIBRI_BENCH_EXPORT=1 $(on_copy),bench export .* ok,the edited photo was never saved at its crop's size)
 
-# The generated library the drills copy, made once.
-$(LIBRARY)/.gen-library:
+# The generated library the drills copy, made again when its generator changes.
+$(LIBRARY)/.gen-library: crates/core/examples/gen-library/main.rs
 	$(CARGO) run $(CARGO_PROFILE_FLAG) -p colibri-core --example gen-library -- $(LIBRARY)
 
 ## shot: render the window to SHOT=<file.png> under Xvfb (LIBRARY=<folder> opens one)
