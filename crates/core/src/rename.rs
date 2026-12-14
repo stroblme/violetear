@@ -41,7 +41,7 @@ pub struct Move {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Conflict {
-    /// Several photos would be named `to`.
+    /// Several photos, or the Lightroom sidecars of several RAWs, would be named `to`.
     Shared { to: String, from: Vec<String> },
     /// `to`, the new name of the photo `from` or of one of its sidecars, is held by a file that
     /// stays.

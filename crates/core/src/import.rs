@@ -52,11 +52,8 @@ impl Item {
     fn sidecars(&self) -> Vec<(&Path, PathBuf)> {
         let ours = (self.sidecar.iter()).map(|xmp| (xmp.as_path(), sidecar::path_for(&self.dest)));
         let lightroom = (self.lightroom.iter()).map(|xmp| {
-            (
-                xmp.as_path(),
-                self.dest
-                    .with_extension(xmp.extension().unwrap_or_default()),
-            )
+            let ext = xmp.extension().unwrap_or_default();
+            (xmp.as_path(), self.dest.with_extension(ext))
         });
         ours.chain(lightroom).collect()
     }
