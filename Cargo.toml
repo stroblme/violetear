@@ -28,8 +28,8 @@ lto = "thin"
 codegen-units = 1
 
 # What `make install` ships, built with full LTO as accent ships, while every build a developer
-# checks with stays on release, since full LTO lengthens a build by about half. Nothing was
-# measured for colibri yet, so no crate is built for size here.
+# checks with stays on release, since full LTO lengthened accent's build by about half. Nothing
+# was measured for colibri yet, so no crate is built for size here.
 [profile.dist]
 inherits = "release"
 lto = "fat"

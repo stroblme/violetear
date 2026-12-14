@@ -13,7 +13,7 @@ It is the little sister of my editor [Accent](https://github.com/stroblme/accent
 I wanted one fast, native app to sort, cull and edit my photos, on plain folders that any other tool can still read.
 Enjoy...
 
-- culling from the keyboard in a fullscreen loupe, with stars, pick and reject flags and colour labels.
+- culling from the keyboard in the grid or a loupe, with stars, pick and reject flags and colour labels.
 - comparing two photos with linked zoom and pan, or surveying several at once, just like in Lightroom.
 - editing white balance, light, HSL, curves, detail and lens correction, cropping, straightening and fixing perspective, and healing, cloning and removing red-eye.
 - importing from a card or a camera with a rename template, skipping duplicates, and renaming photos in batches along with their RAW partners.
@@ -22,7 +22,7 @@ Enjoy...
 - seeing your photos on a map and geotagging them from a GPX track.
 
 Some other cool features include
-- Ratings, tags and captions live in XMP sidecars beside each photo, so digiKam, darktable and Lightroom read them too, and the photos themselves are never written for metadata.
+- Ratings, tags and captions live in XMP sidecars beside each photo that digiKam and darktable read too, a RAW's kept in step with Lightroom's, and the photos themselves are never written for metadata.
 - Edits stay in memory with undo until you save them as a new file or over the original, and presets or Copy and Paste carry them over to other photos.
 - Built-in looks and Auto Exposure and Auto White Balance for a quick start.
 - Export presets with format, size, metadata, a watermark and a name template, for one photo or a whole batch.
