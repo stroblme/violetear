@@ -797,10 +797,6 @@ mod tests {
         });
         slider("rolloff-on-warp", &|p, v| p.rolloff = 0.3 + v);
         slider("heal-spot", &|p, v| p.retouch.spots = vec![heal(0.1 + v)]);
-        slider("luma-nr", &|p, v| p.detail.luma_nr = 0.3 + v);
-        slider("chroma-nr", &|p, v| p.detail.chroma_nr = 0.3 + v);
-        slider("sharpen", &|p, v| p.detail.sharpen_amount = 0.3 + v);
-        slider("clarity", &|p, v| p.detail.clarity = 0.1 + v);
         let shown = pipeline.render(&params).clone();
         let start = Instant::now();
         let bytes = crate::color::to_srgb8(&shown);
@@ -812,29 +808,7 @@ mod tests {
         let start = Instant::now();
         retouch::apply(&params.retouch, &mut source);
         println!("bench preview-2048 heal-spot stage {:.1} ms", ms(start));
-        let input = pipeline.input().clone();
-        let mut out = input.clone();
-        let mut stage = |name: &str, params: &Params| {
-            let runs = (0..9)
-                .map(|_| {
-                    let start = Instant::now();
-                    Stage::Color.run(params, None, Some(&input), &mut out);
-                    ms(start)
-                })
-                .collect();
-            println!("bench preview-2048 {name} {:.1} ms", median(runs));
-        };
-        stage("color stage", &params);
-        params.color.mixer = Default::default();
-        stage("color stage without mixer", &params);
-
-        // The stages before lens correction and detail came.
-        let without = Params {
-            lens: Lens::default(),
-            detail: Detail::default(),
-            ..busy()
-        };
-        // Every lens correction on the preview, through the RF 24-105's profile.
+        // Each stage alone, lens correction through the RF 24-105's profile.
         let canon = LensInfo {
             make: "Canon".into(),
             model: "Canon EOS R6".into(),
@@ -842,31 +816,80 @@ mod tests {
             focal_mm: Some(24.0),
             aperture: Some(4.0),
         };
-        let mut pipeline = Pipeline::new(synthetic(2048, 1365)).with_lens(canon.clone());
-        let mut params = Params {
-            lens: Lens {
-                enabled: true,
-                ..Lens::default()
-            },
+        let profile = lens::find(&canon);
+        let input = pipeline.input().clone();
+        let mut out = input.clone();
+        let mut stage = |name: &str, stage: Stage, params: &Params| {
+            let runs = (0..9)
+                .map(|_| {
+                    let start = Instant::now();
+                    stage.run(params, profile.as_ref(), Some(&input), &mut out);
+                    ms(start)
+                })
+                .collect();
+            println!("bench preview-2048 {name} stage {:.1} ms", median(runs));
+        };
+        stage("color", Stage::Color, &params);
+        params.color.mixer = Default::default();
+        stage("color without mixer", Stage::Color, &params);
+        let corrected = Lens {
+            enabled: true,
+            ..Lens::default()
+        };
+        let detail = Params {
+            lens: corrected,
+            detail: busy().detail,
+            ..Params::default()
+        };
+        stage("denoise", Stage::Denoise, &detail);
+        stage("sharpen and clarity", Stage::Sharpen, &detail);
+        stage("lens", Stage::Lens, &detail);
+
+        // The detail and lens sliders each on their own, over the colour stages of `busy`
+        // without retouching or geometry.
+        let without = Params {
+            lens: Lens::default(),
+            detail: Detail::default(),
+            ..busy()
+        };
+        let base = Params {
+            retouch: Retouch::default(),
+            geometry: Geometry::default(),
             ..without.clone()
         };
-        pipeline.render(&params);
-        let runs = (0..9)
-            .map(|i| {
-                params.lens.manual_vignetting = i as f32 / 20.0;
-                let start = Instant::now();
-                pipeline.render(&params);
-                ms(start)
-            })
-            .collect();
-        println!("bench preview-2048 lens {:.1} ms", median(runs));
+        let mut pipeline = Pipeline::new(synthetic(2048, 1365)).with_lens(canon.clone());
+        pipeline.lens_profile();
+        type Slider = (&'static str, fn(&mut Params, f32));
+        let sliders: [Slider; 5] = [
+            ("luma-nr", |p, v| p.detail.luma_nr = 0.3 + v),
+            ("chroma-nr", |p, v| p.detail.chroma_nr = 0.3 + v),
+            ("sharpen", |p, v| p.detail.sharpen_amount = 0.3 + v),
+            ("clarity", |p, v| p.detail.clarity = 0.1 + v),
+            ("lens", |p, v| {
+                p.lens = Lens {
+                    enabled: true,
+                    manual_vignetting: v,
+                    ..Lens::default()
+                }
+            }),
+        ];
+        for (name, change) in sliders {
+            let mut params = base.clone();
+            pipeline.render(&params);
+            let runs = (0..9)
+                .map(|i| {
+                    change(&mut params, i as f32 / 20.0);
+                    let start = Instant::now();
+                    pipeline.render(&params);
+                    ms(start)
+                })
+                .collect();
+            println!("bench preview-2048 {name} {:.1} ms", median(runs));
+        }
 
         let full = synthetic(6000, 4000);
         let everything = Params {
-            lens: Lens {
-                enabled: true,
-                ..Lens::default()
-            },
+            lens: corrected,
             ..busy()
         };
         for (name, params, lens) in [

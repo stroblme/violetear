@@ -98,7 +98,7 @@ It follows the [GNOME Human Interface Guidelines](https://developer.gnome.org/hi
   Each band of a pixel stage works with its own copy of the stage's closure, since with a shared one the compiler reads its tables again after every pixel's write, which made the colour stage three times as slow.
 - **Lens correction** comes first and looks the photo's profile up in LensFun's database by the camera and lens its EXIF names, through the `lensfun` crate, a pure-Rust port (LGPL-3.0) that bundles the database (CC-BY-SA 3.0) into the binary.
   Each output pixel finds its source through the distortion model for green and the TCA model from there for red and blue, takes the vignetting gain of that point and is sampled with Catmull-Rom bicubic interpolation.
-  The source points are worked out on a grid of 8 pixels and interpolated in between, and the photo is scaled about its centre until its border lands inside the source, as darktable scales it.
+  The source points are worked out on a grid of 8 pixels and interpolated in between, and the photo is scaled about its centre until its border lands inside the source, the best fit darktable's auto scale finds.
   Without a profile, or without a focal length for a zoom, the stage does nothing, while a manual vignetting amount in EV at the corners needs no profile.
   The database loads on the first lookup in about 40 ms, which only turning lens correction on causes.
 - **Retouch** works right after lens correction and before any colour, so its spots stay on the content whatever the geometry does and lie in the corrected photo's coordinates.

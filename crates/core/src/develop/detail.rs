@@ -1,5 +1,8 @@
 //! Noise reduction, sharpening and clarity, on Oklab's lightness and chroma.
 //!
+//! The controls are those of LightCraft's Detail panel, sharpening and luminance and colour noise
+//! reduction, with clarity beside them since it falls out of the same filter.
+//!
 //! Oklab spaces the tones about evenly to the eye, so one noise level fits the shadows and the
 //! highlights alike, where in linear light the shadows' noise would be a hundredth of the
 //! highlights'. Its a and b carry the colour apart from the lightness.
@@ -106,6 +109,9 @@ pub(super) fn denoise(detail: &Detail, image: &mut Rgba32F) {
     let short = image.width.min(image.height) as f32;
     let [mut l, mut a, mut b] = planes(image);
     if detail.luma_nr > 0.0 {
+        // ponytail: one guided filter over a small box smooths fine noise only. darktable's
+        // denoise (profiled) takes noise apart at several scales with a wavelet soft threshold,
+        // or by non-local means, which is the upgrade for heavy or coarse noise.
         let eps = (detail.luma_nr * LUMA_NOISE).powi(2);
         l = Guide::new(&l, width, radius(LUMA_RADIUS, short)).filter(None, eps);
     }

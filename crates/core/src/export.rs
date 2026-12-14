@@ -306,6 +306,25 @@ mod tests {
         assert_eq!(icc_and_size(&dest).1, (200, 300));
     }
 
+    /// The source's EXIF names a Canon EOS R6 with its RF 24-105, which LensFun holds, so turning
+    /// lens correction on changes the photo.
+    #[test]
+    fn lens_correction_finds_the_lens_the_sources_exif_names() {
+        let dir = tempfile::tempdir().unwrap();
+        let source = photo(dir.path());
+        let opts = ExportOptions {
+            format: Format::Png,
+            ..ExportOptions::default()
+        };
+        let mut params = Params::default();
+        let (plain, corrected) = (dir.path().join("plain.png"), dir.path().join("lens.png"));
+        export(&source, &params, &plain, &opts).unwrap();
+        params.lens.enabled = true;
+        export(&source, &params, &corrected, &opts).unwrap();
+        let pixels = |path: &Path| image::open(path).unwrap().into_rgb16().into_raw();
+        assert_ne!(pixels(&plain), pixels(&corrected));
+    }
+
     /// A 16-bit grey that is no 8-bit level comes back to within a step, which a byte-order slip
     /// or an 8-bit detour would miss by far.
     #[test]

@@ -9,8 +9,7 @@
 //! subpixel geometry distortion composes them. Each channel is sampled there with Catmull-Rom
 //! bicubic interpolation and takes the vignetting gain of that point of the source, where the
 //! vignetting model lies. The corrected photo is scaled about its centre until its border lands
-//! inside the source, as darktable scales it through LensFun's auto scale, so no corner is left
-//! empty.
+//! inside the source, the best fit darktable's auto scale finds, so no corner is left empty.
 //!
 //! The stage comes first, so the retouching's spots lie in the corrected photo's coordinates.
 //! Turning the correction on or off after placing spots moves the content under them by the
@@ -90,8 +89,8 @@ pub(super) struct Profile {
     aperture: Option<f32>,
 }
 
-/// The subject distance vignetting is corrected for, since EXIF rarely says, which darktable
-/// assumes too.
+/// The subject distance vignetting is corrected for, the farthest LensFun calibrates at, since
+/// EXIF rarely records one.
 const DISTANCE: f32 = 1000.0;
 
 /// The profile of the lens `info` names, `None` where LensFun holds none. The database is read
@@ -164,7 +163,8 @@ impl Correction {
             centre: [(width as f32 - 1.0) / 2.0, (height as f32 - 1.0) / 2.0],
         };
         if let Some(p) = profile {
-            // LensFun's `reverse` set false corrects the photo, as darktable's lens module has it.
+            // LensFun's `reverse` set false corrects the photo and true imitates the lens, which the
+            // tests below pin down.
             let mut m = lensfun::Modifier::new(p.lens, p.focal, p.crop, width, height, false);
             correction.distortion = lens.distortion && m.enable_distortion_correction(p.lens);
             correction.tca = lens.tca && m.enable_tca_correction(p.lens);
