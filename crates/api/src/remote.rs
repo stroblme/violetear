@@ -1,0 +1,199 @@
+//! A library on a host, whose reads and writes are those of `colibri_core::Library`, answered by
+//! the host's `colibri-cli serve`, so a window can hold either behind one type.
+//!
+//! The host indexes the library, watches it and makes its thumbnails, and its sidecars and files
+//! stay the truth there. A thumbnail or a photo's bytes come by `cat` over the master into the
+//! local cache (`transfer`), keyed by the etag the host answered, so the second time costs one
+//! round trip. Import, rename, duplicates, export and geotagging are not offered yet.
+
+use std::io::{BufRead, BufReader, Read, Write};
+use std::path::{Path, PathBuf};
+use std::process::{Child, Stdio};
+use std::sync::mpsc::{Receiver, channel};
+use std::time::{Duration, Instant};
+
+use colibri_core::fs::Etag;
+use colibri_core::index::Timeline;
+use colibri_core::stack::{self, Stack};
+use colibri_core::{Event, Meta, Photo, Query};
+use serde_json::json;
+
+use crate::rpc::{Bytes, Client, Hello};
+use crate::ssh::{self, Url};
+use crate::transfer::{self, Cache};
+use crate::{Error, Result};
+
+pub struct RemoteLibrary {
+    /// The library's canonical root on the host.
+    root: PathBuf,
+    client: Client,
+    /// ssh running the server, none for a server on a pipe in the tests.
+    child: Option<Child>,
+    /// The command line that runs a command on the host, to which the command is pushed.
+    shell: Vec<String>,
+    cache: Cache,
+}
+
+impl RemoteLibrary {
+    /// Make the host behind `url` ready, start its server on the library at `url.path` and open
+    /// it, its events arriving on the receiver as a local library's do. `say` hears each step,
+    /// the upload with how far it got. A link lost later comes as `Event::WorkerGone`, after which
+    /// the library is opened again.
+    pub fn connect(
+        url: &Url,
+        say: &dyn Fn(&str, Option<f64>),
+    ) -> Result<(RemoteLibrary, Receiver<Event>)> {
+        let ctl = ssh::control_path(url);
+        let hash = ssh::prepare(url, &ctl, say)?;
+        say("Opening the library", None);
+        let shell = ssh::shell(url, &ctl);
+        let mut argv = shell.clone();
+        argv.push(ssh::serve_cmd(&ssh::server_path(&hash), &url.path));
+        let mut child = ssh::command(&argv)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .map_err(ssh::no_ssh)?;
+        let (Some(stdin), Some(stdout), Some(stderr)) =
+            (child.stdin.take(), child.stdout.take(), child.stderr.take())
+        else {
+            return Err(Error::Remote("ssh has no pipes".to_string()));
+        };
+        log(stderr);
+        let cache = Cache::open(transfer::dir_for(url), transfer::LIMIT)?;
+        let lost = format!("lost the connection to {}", url.host);
+        RemoteLibrary::over(
+            Box::new(stdin),
+            Box::new(stdout),
+            Some(child),
+            shell,
+            cache,
+            lost,
+        )
+        .map_err(|e| match e {
+            Error::Refused(why) => {
+                Error::Refused(format!("cannot open the library on {}: {why}", url.host))
+            }
+            e => e,
+        })
+    }
+
+    /// A library whose server reads `out` and writes `input`, its bytes fetched with `shell`.
+    pub(crate) fn over(
+        out: Box<dyn Write + Send>,
+        input: Box<dyn Read + Send>,
+        child: Option<Child>,
+        shell: Vec<String>,
+        cache: Cache,
+        lost: String,
+    ) -> Result<(RemoteLibrary, Receiver<Event>)> {
+        let (events, heard) = channel();
+        let mut library = RemoteLibrary {
+            root: PathBuf::new(),
+            client: Client::new(out, input, events, lost),
+            child,
+            shell,
+            cache,
+        };
+        // A failure drops the library, which ends the server.
+        let hello: Hello = library.client.call("hello", json!([]))?;
+        library.root = hello.root;
+        Ok((library, heard))
+    }
+
+    /// The library's canonical root on the host.
+    pub fn root(&self) -> &Path {
+        &self.root
+    }
+
+    /// Every folder of the library, relative to the root, the root itself being `""`.
+    pub fn folders(&self) -> Result<Vec<String>> {
+        self.client.call("folders", json!([]))
+    }
+
+    /// The photos directly in `folder` that `q` matches, by capture time and then name.
+    pub fn photos(&self, folder: &str, q: &Query) -> Result<Vec<Photo>> {
+        self.client.call("photos", json!([folder, q]))
+    }
+
+    /// The photos in `folder` and every folder below it that `q` matches, `""` searching the
+    /// whole library.
+    pub fn photos_under(&self, folder: &str, q: &Query) -> Result<Vec<Photo>> {
+        self.client.call("photos_under", json!([folder, q]))
+    }
+
+    /// The photos [`photos_under`](Self::photos_under) answers as stacks, worked out here as a
+    /// local library works them out from its own answer.
+    pub fn stacks_under(&self, folder: &str, q: &Query, burst_gap: Duration) -> Result<Vec<Stack>> {
+        Ok(stack::stacks(self.photos_under(folder, q)?, burst_gap))
+    }
+
+    /// How many photos `q` matches on each day, in `folder` and every folder below it.
+    pub fn timeline(&self, folder: &str, q: &Query) -> Result<Timeline> {
+        self.client.call("timeline", json!([folder, q]))
+    }
+
+    /// Each photo in `folder` and below that `q` matches and that has a place, for a map.
+    pub fn located(&self, folder: &str, q: &Query) -> Result<Vec<(String, f64, f64)>> {
+        self.client.call("located", json!([folder, q]))
+    }
+
+    /// How many photos the host's analysis pass has yet to measure.
+    pub fn unanalysed(&self) -> Result<usize> {
+        self.client.call("unanalysed", json!([]))
+    }
+
+    /// Write `meta` into the sidecars of the photo at `rel` on the host and into its index.
+    pub fn set_meta(&self, rel: &str, meta: &Meta) -> Result<()> {
+        self.client.call("set_meta", json!([rel, meta]))
+    }
+
+    /// A local copy of the thumbnail of the photo at `rel`, the spec's smallest size that holds
+    /// `edge_px`, made on the host in its freedesktop cache where it has none.
+    pub fn thumbnail(&self, rel: &str, edge_px: u32) -> Result<PathBuf> {
+        let made: Bytes = self.client.call("thumbnail", json!([rel, edge_px]))?;
+        self.cache.fetch(&made.path, made.etag, &self.shell)
+    }
+
+    /// A local copy of the photo at `rel`, and the host's etag of the file it was fetched as.
+    pub fn read(&self, rel: &str) -> Result<(PathBuf, Etag)> {
+        let file: Bytes = self.client.call("read", json!([rel]))?;
+        Ok((
+            self.cache.fetch(&file.path, file.etag, &self.shell)?,
+            file.etag,
+        ))
+    }
+}
+
+impl Drop for RemoteLibrary {
+    /// Close the server's stdin so it ends, give ssh a second before it is killed and reaped, and
+    /// join the reader once ssh's stdout has closed. The master stays its ControlPersist minute,
+    /// so a reopen skips the handshake and the passphrase.
+    fn drop(&mut self) {
+        self.client.close();
+        if let Some(child) = &mut self.child {
+            let deadline = Instant::now() + Duration::from_secs(1);
+            while matches!(child.try_wait(), Ok(None)) && Instant::now() < deadline {
+                std::thread::sleep(Duration::from_millis(20));
+            }
+            let _ = child.kill();
+            let _ = child.wait();
+        }
+        self.client.join();
+    }
+}
+
+/// ssh's and the server's stderr, line by line into the log, so a full pipe never stops them.
+fn log(stderr: impl Read + Send + 'static) {
+    let _ = std::thread::Builder::new()
+        .name("colibri-ssh-log".to_string())
+        .spawn(move || {
+            for line in BufReader::new(stderr)
+                .lines()
+                .map_while(std::io::Result::ok)
+            {
+                tracing::debug!(target: "colibri_api::remote", "host: {line}");
+            }
+        });
+}

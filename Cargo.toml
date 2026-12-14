@@ -1,9 +1,10 @@
 [workspace]
 resolver = "3"
-members = ["crates/core", "apps/gtk", "apps/cli"]
+members = ["crates/core", "crates/api", "apps/gtk", "apps/cli"]
 # apps/gtk needs gtk4/libadwaita dev headers; build it explicitly with `cargo build -p colibri`.
-# apps/cli stays out as well, so a plain `cargo test` remains the core's own quick suite; build it
-# with `cargo build -p colibri-cli`, and `make test` tests the whole workspace.
+# apps/cli and crates/api stay out as well, so a plain `cargo test` remains the core's own quick
+# suite; build them with `cargo build -p colibri-cli -p colibri-api`, and `make test` tests the
+# whole workspace.
 default-members = ["crates/core"]
 
 [workspace.package]
@@ -15,6 +16,7 @@ repository = "https://github.com/stroblme/colibri"
 
 [workspace.dependencies]
 colibri-core = { path = "crates/core" }
+colibri-api = { path = "crates/api" }
 thiserror = "2"
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }
@@ -24,3 +26,39 @@ tempfile = "3"
 [profile.release]
 lto = "thin"
 codegen-units = 1
+
+# The static colibri-cli a remote library uploads to its host (`make server`), built for size where
+# speed does not matter, as accent builds its server. Full LTO with the command line, the RPC
+# layer, the log filter and the parsers of JSON, TOML, arguments and regexes at "s" took the x86_64 binary from 15.1 to
+# 13.6 MB, full LTO alone to 14.7 MB (2026-12-14). The core and the image crates stay at -O3,
+# since the host decodes for thumbnails and the analysis pass, and the wire's JSON is bound by the
+# link rather than its encoder.
+[profile.server]
+inherits = "release"
+lto = "fat"
+[profile.server.package.colibri-cli]
+opt-level = "s"
+[profile.server.package.colibri-api]
+opt-level = "s"
+[profile.server.package.serde_json]
+opt-level = "s"
+[profile.server.package.clap_builder]
+opt-level = "s"
+[profile.server.package.toml]
+opt-level = "s"
+[profile.server.package.toml_edit]
+opt-level = "s"
+[profile.server.package.toml_parser]
+opt-level = "s"
+[profile.server.package.tracing-subscriber]
+opt-level = "s"
+[profile.server.package.regex-automata]
+opt-level = "s"
+[profile.server.package.regex]
+opt-level = "s"
+[profile.server.package.regex-syntax]
+opt-level = "s"
+[profile.server.package.clap_lex]
+opt-level = "s"
+[profile.server.package.winnow]
+opt-level = "s"

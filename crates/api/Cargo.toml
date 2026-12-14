@@ -1,0 +1,19 @@
+[package]
+name = "colibri-api"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+
+[dependencies]
+colibri-core.workspace = true
+thiserror.workspace = true
+tracing.workspace = true
+serde = { version = "1", features = ["derive"] }
+# The JSON-RPC lines, where a place's f64 has to come back as the bit pattern it left as.
+serde_json = { version = "1", features = ["float_roundtrip"] }
+# Names the uploaded server by its content, the control socket and a cached file by what they
+# hold. Already in the core.
+blake3 = "1"
+# The temp file a fetched copy is written to before it is renamed into the cache.
+tempfile.workspace = true

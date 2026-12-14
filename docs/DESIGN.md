@@ -16,7 +16,7 @@ It follows the [GNOME Human Interface Guidelines](https://developer.gnome.org/hi
 
 - The **stack** is GTK4 + libadwaita in Rust on Linux, with one core crate under the app and the command line.
   Code comes over from accent by copying and adapting it, and no crate is shared between the two.
-- The **crates** are `crates/core` (`colibri-core`), which holds no UI types, `apps/gtk` (`colibri`), the desktop app, and `apps/cli` (`colibri-cli`), the command line.
+- The **crates** are `crates/core` (`colibri-core`), which holds no UI types, `crates/api` (`colibri-api`), a library on a host over ssh, `apps/gtk` (`colibri`), the desktop app, and `apps/cli` (`colibri-cli`), the command line.
   The core's modules are the library and its worker (`library`), the photo types (`photo`), sidecars (`sidecar`), embedded EXIF (`exif`), pixels (`decode`), colour conversion (`color`), the editing engine (`develop`), saves of an edit and export presets (`export`), geotagging from a GPX track (`geotag`), imports (`import`), batch renames and their name templates (`rename`), thumbnails (`thumb`), searches (`query`), stacks (`stack`), duplicates and similar photos (`similar`), the quality scan (`quality`), safe saves (`fs`), colibri's own directories (`paths`) and the config (`config`).
 - **Errors** are one enum in the core whose messages read as the end of "Cannot <what>: <why>", their context formatted where they are made.
   Callers match on the kind and never on a message.
@@ -218,7 +218,40 @@ It follows the [GNOME Human Interface Guidelines](https://developer.gnome.org/hi
 - Its adjustments are a preset from the config, then a TOML file of `Params` laid over it key by key, then a built-in look, then each `--set` by a dotted path such as `color.mixer.0.hue=0.1`, in that order, and `params` prints every key there is.
   A preset is laid onto the defaults as the Edit pane lays one onto a photo, so its spots and geometry stay out, and `presets` lists the config's.
   `--set` refuses a misspelt key and sets an unset crop whole, while a file's misspelt key is passed over.
+- `serve` is the server a remote library uploads to its host (Remote libraries).
 - Its tests run the binary on the generated library in a temp dir, with the XDG folders inside it.
+
+## Remote libraries
+
+- A library on a host over ssh follows accent's remote vaults (`crates/api`).
+  The system `ssh` holds one ControlMaster per host (`ControlMaster=auto`, `ControlPersist=60`), so `~/.ssh/config`, ProxyJump and the agent stay ssh's job and two libraries on one host share one login.
+  A library on an sshfs mount needs none of this, since it is read as a local one.
+- The host runs `colibri-cli serve <library>`, which opens the library with `Library::open` as the app does, so its index lives in the host's `~/.cache/colibri/` and its thumbnails in the host's `~/.cache/thumbnails`.
+  The host's files and sidecars stay the truth, and the server writes nothing into the library but the sidecars `set_meta` asks for.
+- **The server is uploaded** by a connection, the static musl `colibri-cli` built for the machine `uname -sm` names, to `~/.cache/colibri/server/colibri-cli-<hash>` on the host.
+  The hash is the blake3 of every build's hash, so the host's copy is named before the host says what it runs, a rebuild is uploaded once, and an upload removes the older builds no process runs.
+  It lands in a temp file of its own that is renamed into place only once its length checks out, so a cut upload never runs, and a host other than Linux on x86_64 or aarch64 is refused with what it runs.
+- **`make server`** builds both servers with `cargo zigbuild` into `target/<arch>-unknown-linux-musl/server/colibri-cli`, since the bundled SQLite needs a musl C compiler, which zig brings without root.
+  Cargo's `server` profile builds them with full LTO and the thin crates at "s", 13.6 MB for x86_64 and 10.4 MB for aarch64 (2026-12-14).
+  The app finds them as accent does, nothing embedded in it, looking up to four folders above its binary in `lib/colibri/colibri-cli-<arch>`, where an install puts them, and in a development build's target folder (`ssh::server_places`).
+- **Prompts** go to the program `ssh::set_askpass` names, which ssh runs with `COLIBRI_ASKPASS` set for a passphrase or an unknown host key, as accent's window answers them in a dialog.
+  Without one the master dials in BatchMode, so a test or a command line fails at a prompt rather than waiting on one nobody sees.
+  Every one-shot command runs in BatchMode over the master, and an address whose host or login begins with a dash is refused, since ssh would read it as an option.
+- **The protocol** is JSON-RPC 2.0 over the session's stdio, one object a line, and a failure carries the error itself as `data`, so its kind survives the wire.
+  The library's events come as `event` notifications, and a link lost unasked reaches the window as `Event::WorkerGone`, whose Reopen connects again.
+  The window pings every 10 s, and a host that has been pinged ends after 90 s without a line, so a link that died without closing leaves no server behind.
+  A call waits 30 s from the last byte either side read, so a long answer crossing a slow link is a busy link and not a lost one, and four threads answer on the host, so a thumbnail being made never holds up a query.
+- **The methods** are `hello`, `folders`, `photos`, `photos_under`, `timeline`, `located`, `unanalysed`, `set_meta`, `thumbnail` and `read`, each answered by the `Library` method or the core function of its name.
+  `RemoteLibrary` offers them as `Library` does, so the window can hold either behind one type, and works out `stacks_under` from the answer of `photos_under` as a local library does.
+  Its `thumbnail` and `read` answer the path of a local copy, as `thumb::thumbnail` does, since the core decodes from a path.
+- **Not offered yet** are import, which copies from a card on this machine and needs an upload, and batch rename, whose plan and undo need methods of their own.
+  Export and the editor's saves need the photo here and the result sent back, and geotagging reads a GPX track here and would write through `set_meta` photo by photo.
+  Duplicates read every file that shares its size on the host, which can outlast a call's deadline without saying how far it got, while the quality scan and similar photos are index reads that wait for the remote windows that show them.
+- **Bytes never travel in the protocol**, as in accent, since base64 through a JSON parser is neither fast nor debuggable.
+  `thumbnail` and `read` answer where the bytes are on the host and their etag, and a `cat` over the master fetches them into `~/.cache/colibri/remote/<host>/` unless a copy at that etag is there.
+  Each copy is named by a hash of its host path and its etag, so a hit costs one round trip, a changed file gets a new name, and nothing from the wire picks where a copy is written.
+  A copy lands in a temp file renamed into place once its length matches the etag, and four `cat`s run at once, well under the ten sessions sshd gives a connection.
+  The cache holds 2 GiB at most, and past that it removes the copies used least recently, by an mtime each hit sets to now, until three quarters are left.
 
 ## Layout map
 

@@ -4,7 +4,8 @@
 //! writes sidecars through `Library::set_meta` as the app does, and `edit` renders photos with a
 //! set of adjustments and saves them through `export`, since the app holds its edits in memory.
 //! Each command prints a table, or one JSON object a line with `--json`. An error exits with 1
-//! and a line on stderr, and a usage error with 2, as clap does.
+//! and a line on stderr, and a usage error with 2, as clap does. `serve` is the server a window
+//! on another machine uploads over ssh, answering JSON-RPC on stdin and stdout.
 
 mod edit;
 
@@ -65,6 +66,12 @@ enum Cmd {
     Looks,
     /// List the presets in the config, which `edit --preset` applies.
     Presets,
+    /// Serve a library as JSON-RPC on stdin and stdout, for a window on another machine that
+    /// reaches this one over ssh. It ends when stdin closes, and logs to stderr only.
+    Serve {
+        /// The library's root folder.
+        library: PathBuf,
+    },
 }
 
 /// Photos of a library, by their paths from its root.
@@ -236,6 +243,10 @@ fn run(cmd: Cmd, json: bool) -> Result<ExitCode> {
         }
         Cmd::Looks => print_names(json, looks().iter().map(|&(name, _)| name))?,
         Cmd::Presets => print_names(json, edit::presets()?.keys().map(String::as_str))?,
+        Cmd::Serve { library } => {
+            colibri_api::rpc::serve(&library, std::io::stdin(), std::io::stdout())
+                .with_context(|| format!("cannot serve the library {}", library.display()))?
+        }
     }
     Ok(ExitCode::SUCCESS)
 }

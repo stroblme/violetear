@@ -1,0 +1,537 @@
+//! JSON-RPC 2.0 between a window and `colibri-cli serve`, one JSON object a line over the ssh
+//! session's stdio, after accent's `rpc`.
+//!
+//! A request carries an id that its answer carries back, and the library's events come from the
+//! host as `event` notifications. A failure is `{code, message, data}` with the error itself as
+//! `data`, so its kind survives the wire. The client pings every [`PING`], and a host that has
+//! been pinged ends after [`SILENCE`] without a line, so a link that died without closing leaves
+//! no server behind. A call waits [`DEADLINE`] from the last byte either side read, so a long
+//! answer still crossing a slow link is a busy link and not a lost one.
+
+use std::collections::HashMap;
+use std::io::{BufRead, BufReader, Read, Write};
+use std::path::{Component, Path, PathBuf};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::mpsc::{RecvTimeoutError, Sender, channel, sync_channel};
+use std::sync::{Arc, Mutex};
+use std::thread::JoinHandle;
+use std::time::{Duration, Instant};
+
+use colibri_core::fs::Etag;
+use colibri_core::{Event, Library, paths, thumb};
+use serde::de::DeserializeOwned;
+use serde_json::{Value, json};
+
+use crate::{Error, Result, locked};
+
+/// How long a call waits on a quiet link, a bound on a host that stopped answering. A thumbnail
+/// of a large photo on a slow host stays well within it.
+pub const DEADLINE: Duration = Duration::from_secs(30);
+
+/// How often the client says it is still there.
+pub const PING: Duration = Duration::from_secs(10);
+
+/// How long a pinged host waits for a line before it ends, longer than ssh's 15 s ServerAlive
+/// timeout, so a short outage of a VPN keeps the server.
+pub const SILENCE: Duration = Duration::from_secs(90);
+
+/// The threads that answer requests on the host, so a thumbnail being made never holds up a
+/// query. The library's reads share one connection and take turns all the same.
+const WORKERS: usize = 4;
+
+/// Answers and events waiting for the host's writer, beyond which their threads wait.
+const UNWRITTEN: usize = 256;
+
+/// JSON-RPC's own code for a method the server does not have.
+const NO_METHOD: i64 = -32601;
+/// JSON-RPC's own code for arguments that do not read.
+const BAD_PARAMS: i64 = -32602;
+/// Every other failure, whose kind the `data` holds.
+const FAILED: i64 = -32000;
+
+/// What `hello` answers.
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+pub struct Hello {
+    /// The library's canonical root on the host.
+    pub root: PathBuf,
+    pub version: String,
+}
+
+/// Where the bytes of a photo or a thumbnail are on the host, for `cat`, and their etag.
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+pub struct Bytes {
+    pub path: PathBuf,
+    pub etag: Etag,
+}
+
+fn to_wire(e: &Error) -> Value {
+    let code = match e {
+        Error::UnknownMethod(_) => NO_METHOD,
+        Error::Protocol(_) => BAD_PARAMS,
+        _ => FAILED,
+    };
+    json!({"code": code, "message": e.to_string(), "data": e})
+}
+
+/// The error in `data`, or the message of a peer that sent none.
+fn from_wire(e: &Value) -> Error {
+    e.get("data")
+        .and_then(|data| serde_json::from_value(data.clone()).ok())
+        .unwrap_or_else(|| {
+            let said = e.get("message").and_then(Value::as_str);
+            Error::Protocol(said.unwrap_or("the host refused").to_string())
+        })
+}
+
+/// `msg` as the line it is sent as.
+fn encode(msg: &Value) -> Vec<u8> {
+    let mut line = serde_json::to_vec(msg).expect("a JSON value always serialises");
+    line.push(b'\n');
+    line
+}
+
+fn emit(out: &Mutex<Box<dyn Write + Send>>, line: &[u8]) -> std::io::Result<()> {
+    let mut out = locked(out);
+    out.write_all(line)?;
+    out.flush()
+}
+
+// ------------------------------------------------------------------- client
+
+/// The calls waiting for their answers, by request id.
+type Waiting = Arc<Mutex<HashMap<u64, Sender<Result<Value>>>>>;
+
+/// The window's end of a `serve`, which writes requests and hands each answer to its caller.
+pub struct Client {
+    /// Shared with the heartbeat, which writes its pings through the same lock.
+    out: Arc<Mutex<Box<dyn Write + Send>>>,
+    next_id: AtomicU64,
+    pending: Waiting,
+    dead: Arc<AtomicBool>,
+    /// Set by [`close`](Self::close), so the reader tells the end it was asked for from a lost link.
+    closing: Arc<AtomicBool>,
+    /// When the reader last read a byte, which a call's deadline counts from.
+    heard: Arc<Mutex<Instant>>,
+    /// Stops the heartbeat, as the reader does when the host has gone.
+    stop: Sender<()>,
+    /// The reader and the heartbeat.
+    threads: Mutex<Vec<JoinHandle<()>>>,
+}
+
+impl Client {
+    /// Write requests to `out`, read answers and events from `input`, and hand the events to
+    /// `events`. A link that closes unasked says so there as `Event::WorkerGone(lost)`, since
+    /// nothing indexes or watches the library for this window after it.
+    pub fn new(
+        out: Box<dyn Write + Send>,
+        input: Box<dyn Read + Send>,
+        events: Sender<Event>,
+        lost: String,
+    ) -> Client {
+        let out = Arc::new(Mutex::new(out));
+        let pending: Waiting = Arc::default();
+        let dead = Arc::new(AtomicBool::new(false));
+        let closing = Arc::new(AtomicBool::new(false));
+        let heard = Arc::new(Mutex::new(Instant::now()));
+        let (stop, stopped) = channel();
+        let reader = std::thread::Builder::new()
+            .name("colibri-rpc".to_string())
+            .spawn({
+                let (pending, dead, closing) = (pending.clone(), dead.clone(), closing.clone());
+                let (stop, heard) = (stop.clone(), heard.clone());
+                let input = Heard {
+                    input,
+                    heard: heard.clone(),
+                };
+                move || {
+                    for line in BufReader::new(input).lines() {
+                        let Ok(line) = line else { break };
+                        match serde_json::from_str::<Value>(&line) {
+                            Ok(msg) => route(msg, &pending, &events),
+                            Err(e) => tracing::warn!("unreadable line from the host: {e}"),
+                        }
+                    }
+                    // Everyone still waiting hears at once, their senders dropped, rather than
+                    // each waiting out its deadline.
+                    dead.store(true, Ordering::SeqCst);
+                    locked(&pending).clear();
+                    let _ = stop.send(());
+                    if !closing.load(Ordering::SeqCst) {
+                        let _ = events.send(Event::WorkerGone(lost));
+                    }
+                }
+            })
+            .ok();
+        let heartbeat = std::thread::Builder::new()
+            .name("colibri-ping".to_string())
+            .spawn({
+                let out = out.clone();
+                let ping = encode(&json!({"jsonrpc": "2.0", "method": "ping"}));
+                move || {
+                    while let Err(RecvTimeoutError::Timeout) = stopped.recv_timeout(PING) {
+                        if emit(&out, &ping).is_err() {
+                            break;
+                        }
+                    }
+                }
+            })
+            .ok();
+        Client {
+            out,
+            next_id: AtomicU64::new(1),
+            pending,
+            dead,
+            closing,
+            heard,
+            stop,
+            threads: Mutex::new(reader.into_iter().chain(heartbeat).collect()),
+        }
+    }
+
+    /// Ask the host, and wait for the answer until the link has been quiet for [`DEADLINE`].
+    pub fn call<T: DeserializeOwned>(&self, method: &str, params: Value) -> Result<T> {
+        let lost = || Error::Lost("the connection to the host closed".to_string());
+        if self.dead.load(Ordering::SeqCst) {
+            return Err(lost());
+        }
+        let id = self.next_id.fetch_add(1, Ordering::SeqCst);
+        let (tx, rx) = channel();
+        locked(&self.pending).insert(id, tx);
+        // The reader may have cleared the waiting calls just before this one joined them.
+        if self.dead.load(Ordering::SeqCst) {
+            locked(&self.pending).remove(&id);
+            return Err(lost());
+        }
+        let line = encode(&json!({"jsonrpc": "2.0", "id": id, "method": method, "params": params}));
+        if let Err(e) = emit(&self.out, &line) {
+            locked(&self.pending).remove(&id);
+            return Err(Error::Lost(format!("cannot reach the host: {e}")));
+        }
+        let sent = Instant::now();
+        let quiet = || (*locked(&self.heard)).max(sent).elapsed();
+        let answer = loop {
+            match rx.recv_timeout(DEADLINE.saturating_sub(quiet())) {
+                Ok(answer) => break answer?,
+                Err(RecvTimeoutError::Disconnected) => return Err(lost()),
+                // Something came meanwhile, so the deadline starts again from it.
+                Err(RecvTimeoutError::Timeout) if quiet() < DEADLINE => {}
+                Err(RecvTimeoutError::Timeout) => {
+                    locked(&self.pending).remove(&id);
+                    return Err(Error::Remote(format!("{method} timed out")));
+                }
+            }
+        };
+        serde_json::from_value(answer)
+            .map_err(|e| Error::Protocol(format!("{method} answered something unreadable: {e}")))
+    }
+
+    /// Close the pipe, so the host reads its end, without saying the link was lost.
+    pub fn close(&self) {
+        self.closing.store(true, Ordering::SeqCst);
+        let _ = self.stop.send(());
+        *locked(&self.out) = Box::new(std::io::sink());
+    }
+
+    /// Wait for the reader to see the host's end and for the heartbeat to stop.
+    pub fn join(&self) {
+        for thread in std::mem::take(&mut *locked(&self.threads)) {
+            let _ = thread.join();
+        }
+    }
+}
+
+impl Drop for Client {
+    /// The heartbeat shares the writer, so dropping the client alone would leave the pipe open.
+    fn drop(&mut self) {
+        self.close();
+    }
+}
+
+/// One line from the host, an answer for its caller or an event for the window.
+fn route(msg: Value, pending: &Waiting, events: &Sender<Event>) {
+    if let Some(id) = msg.get("id").and_then(Value::as_u64) {
+        let answer = match msg.get("error") {
+            Some(e) => Err(from_wire(e)),
+            None => Ok(msg.get("result").cloned().unwrap_or(Value::Null)),
+        };
+        if let Some(tx) = locked(pending).remove(&id) {
+            let _ = tx.send(answer);
+        }
+    } else if msg.get("method").and_then(Value::as_str) == Some("event") {
+        match serde_json::from_value::<Event>(msg["params"].clone()) {
+            Ok(event) => {
+                let _ = events.send(event);
+            }
+            Err(e) => tracing::warn!("unreadable event from the host: {e}"),
+        }
+    }
+}
+
+/// A reader that notes when it last brought bytes, so a line still arriving counts as the host
+/// talking.
+struct Heard {
+    input: Box<dyn Read + Send>,
+    heard: Arc<Mutex<Instant>>,
+}
+
+impl Read for Heard {
+    fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+        let read = self.input.read(buf)?;
+        if read > 0 {
+            *locked(&self.heard) = Instant::now();
+        }
+        Ok(read)
+    }
+}
+
+// ------------------------------------------------------------------- server
+
+/// The library a server answers for.
+struct Host {
+    /// The canonical root, which `hello` answers and the bytes' paths start from.
+    root: PathBuf,
+    library: Library,
+    /// The freedesktop thumbnail cache the thumbnails go into.
+    thumbs: PathBuf,
+}
+
+impl Host {
+    /// `rel` under the root, refused where it is not a plain path inside it.
+    fn inside(&self, rel: &str) -> Result<PathBuf> {
+        let path = Path::new(rel);
+        if rel.is_empty() || !path.components().all(|c| matches!(c, Component::Normal(_))) {
+            return Err(Error::Protocol(format!(
+                "{rel} is no path inside the library"
+            )));
+        }
+        Ok(self.root.join(path))
+    }
+}
+
+/// Serve the library at `root` over `input` and `output` until `input` ends
+/// (`colibri-cli serve`), with its index in colibri's cache and its thumbnails in the freedesktop
+/// cache, as a library opened on the host itself keeps them. It writes nothing into the library
+/// but the sidecars `set_meta` asks for, and logs to stderr only.
+pub fn serve(
+    root: &Path,
+    input: impl Read + Send + 'static,
+    output: impl Write + Send + 'static,
+) -> Result<()> {
+    serve_with(
+        root,
+        &paths::cache_dir(),
+        &paths::thumbnails_dir(),
+        input,
+        output,
+        SILENCE,
+    )
+}
+
+/// [`serve`] with the index under `cache` and the thumbnails under `thumbs`, as a test keeps
+/// them, ending after `silence` without a line once the client has pinged.
+pub(crate) fn serve_with(
+    root: &Path,
+    cache: &Path,
+    thumbs: &Path,
+    input: impl Read + Send + 'static,
+    mut output: impl Write + Send + 'static,
+    silence: Duration,
+) -> Result<()> {
+    let opened = root
+        .canonicalize()
+        .map_err(|e| colibri_core::Error::io(root.display(), e))
+        .and_then(|root| match root.is_dir() {
+            true => Library::open_at(&root, cache).map(|opened| (root, opened)),
+            false => Err(colibri_core::Error::Io(format!(
+                "{} is no folder",
+                root.display()
+            ))),
+        });
+    let (root, (library, events)) = match opened {
+        Ok(opened) => opened,
+        Err(e) => {
+            // The window hears why in its `hello`'s answer, where an exit would say only that
+            // the link closed.
+            let refused = Error::Refused(e.to_string());
+            refuse(&refused, input, &mut output);
+            return Err(refused);
+        }
+    };
+    let host = Arc::new(Host {
+        root,
+        library,
+        thumbs: thumbs.to_path_buf(),
+    });
+
+    // One writer takes every line out, so answers and events never interleave.
+    let (lines, unwritten) = sync_channel::<Vec<u8>>(UNWRITTEN);
+    let writer = std::thread::spawn(move || {
+        for line in unwritten {
+            if output
+                .write_all(&line)
+                .and_then(|()| output.flush())
+                .is_err()
+            {
+                break;
+            }
+        }
+    });
+    let forwarder = std::thread::spawn({
+        let lines = lines.clone();
+        move || {
+            for event in events {
+                let note = json!({"jsonrpc": "2.0", "method": "event", "params": event});
+                if lines.send(encode(&note)).is_err() {
+                    break;
+                }
+            }
+        }
+    });
+    let (jobs, queue) = channel::<Value>();
+    let queue = Arc::new(Mutex::new(queue));
+    let workers: Vec<JoinHandle<()>> = (0..WORKERS)
+        .map(|_| {
+            let (host, queue, lines) = (host.clone(), queue.clone(), lines.clone());
+            std::thread::spawn(move || {
+                loop {
+                    // The guard goes at the end of the statement, so the others take requests
+                    // while this one answers.
+                    let msg = locked(&queue).recv();
+                    let Ok(msg) = msg else { break };
+                    if let Some(line) = answer(&host, &msg) {
+                        let _ = lines.send(line);
+                    }
+                }
+            })
+        })
+        .collect();
+    // stdin on a thread of its own, so the loop below notices a silence.
+    let (read, said) = channel::<Vec<u8>>();
+    std::thread::spawn(move || {
+        for line in BufReader::new(input).split(b'\n') {
+            let Ok(line) = line else { break };
+            if read.send(line).is_err() {
+                break;
+            }
+        }
+    });
+
+    let mut pinged = false;
+    loop {
+        let line = match pinged {
+            true => said.recv_timeout(silence),
+            false => said.recv().map_err(RecvTimeoutError::from),
+        };
+        let line = match line {
+            Ok(line) => line,
+            Err(RecvTimeoutError::Disconnected) => break,
+            // The link died without closing, and nobody reads what the threads have left to
+            // write, so the process ends around them rather than waiting on a full pipe.
+            Err(RecvTimeoutError::Timeout) => {
+                tracing::info!("nothing from the window in {silence:?}, so the server ends");
+                return Ok(());
+            }
+        };
+        let Ok(msg) = serde_json::from_slice::<Value>(&line) else {
+            tracing::warn!("unreadable request");
+            continue;
+        };
+        match msg.get("method").and_then(Value::as_str) {
+            Some("ping") => pinged = true,
+            _ => {
+                let _ = jobs.send(msg);
+            }
+        }
+    }
+
+    // stdin closed, so the window has gone. The workers finish what they hold, the library then
+    // stops its worker, which ends the events, and the writer ends with what they all said.
+    drop(jobs);
+    for worker in workers {
+        let _ = worker.join();
+    }
+    drop(host);
+    let _ = forwarder.join();
+    drop(lines);
+    let _ = writer.join();
+    Ok(())
+}
+
+/// Answer the first request with `e`, then end, for a server that has no library to serve.
+fn refuse(e: &Error, input: impl Read, output: &mut impl Write) {
+    for line in BufReader::new(input)
+        .split(b'\n')
+        .map_while(std::io::Result::ok)
+    {
+        let id = serde_json::from_slice::<Value>(&line)
+            .ok()
+            .and_then(|msg| msg.get("id").cloned());
+        if let Some(id) = id {
+            let answer = json!({"jsonrpc": "2.0", "id": id, "error": to_wire(e)});
+            let _ = output
+                .write_all(&encode(&answer))
+                .and_then(|()| output.flush());
+            return;
+        }
+    }
+}
+
+/// The answer to `msg` as the line it is sent as, `None` for a notification.
+fn answer(host: &Host, msg: &Value) -> Option<Vec<u8>> {
+    let id = msg.get("id")?;
+    let method = msg
+        .get("method")
+        .and_then(Value::as_str)
+        .unwrap_or_default();
+    let params = msg.get("params").cloned().unwrap_or(json!([]));
+    let line = match dispatch(host, method, &params) {
+        Ok(result) => json!({"jsonrpc": "2.0", "id": id, "result": result}),
+        Err(e) => json!({"jsonrpc": "2.0", "id": id, "error": to_wire(&e)}),
+    };
+    Some(encode(&line))
+}
+
+/// Argument `n` of `params`, read as a `T`.
+fn arg<T: DeserializeOwned>(params: &Value, n: usize) -> Result<T> {
+    serde_json::from_value(params.get(n).cloned().unwrap_or(Value::Null))
+        .map_err(|e| Error::Protocol(format!("argument {n} is not what was expected: {e}")))
+}
+
+/// The method's answer as JSON, or the error it failed with.
+fn ok<T: serde::Serialize>(r: colibri_core::Result<T>) -> Result<Value> {
+    serde_json::to_value(r?).map_err(|e| Error::Protocol(format!("cannot answer: {e}")))
+}
+
+/// The methods a remote library offers, each named after the `Library` method it answers with.
+fn dispatch(host: &Host, method: &str, p: &Value) -> Result<Value> {
+    let library = &host.library;
+    match method {
+        "hello" => Ok(json!(Hello {
+            root: host.root.clone(),
+            version: env!("CARGO_PKG_VERSION").to_string(),
+        })),
+        "folders" => ok(library.folders()),
+        "photos" => ok(library.photos(&arg::<String>(p, 0)?, &arg(p, 1)?)),
+        "photos_under" => ok(library.photos_under(&arg::<String>(p, 0)?, &arg(p, 1)?)),
+        "timeline" => ok(library.timeline(&arg::<String>(p, 0)?, &arg(p, 1)?)),
+        "located" => ok(library.located(&arg::<String>(p, 0)?, &arg(p, 1)?)),
+        "unanalysed" => ok(library.unanalysed()),
+        "set_meta" => ok(library.set_meta(&arg::<String>(p, 0)?, &arg(p, 1)?)),
+        "read" => {
+            let path = host.inside(&arg::<String>(p, 0)?)?;
+            ok(Etag::of(&path).map(|etag| Bytes { path, etag }))
+        }
+        "thumbnail" => {
+            let photo = host.inside(&arg::<String>(p, 0)?)?;
+            ok(
+                thumb::thumbnail(&host.thumbs, &photo, arg(p, 1)?).and_then(|path| {
+                    Ok(Bytes {
+                        etag: Etag::of(&path)?,
+                        path,
+                    })
+                }),
+            )
+        }
+        _ => Err(Error::UnknownMethod(method.to_string())),
+    }
+}

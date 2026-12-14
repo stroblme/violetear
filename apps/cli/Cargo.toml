@@ -7,6 +7,8 @@ license.workspace = true
 
 [dependencies]
 colibri-core.workspace = true
+# `serve`, the server a remote library uploads to its host.
+colibri-api.workspace = true
 anyhow = "1"
 clap = { version = "4", features = ["derive"] }
 # The rows `--json` prints, one object a line.
