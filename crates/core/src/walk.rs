@@ -18,9 +18,9 @@ use crate::{Error, Result, exif, sidecar};
 /// reads in between see the walk move.
 const BATCH: usize = 256;
 
-/// A photo as the walk finds it on disk.
+/// A photo as the walk finds it on disk, or a library over WebDAV finds it on its server.
 #[derive(Debug, Clone, PartialEq)]
-pub(crate) struct File {
+pub struct File {
     /// The path relative to the library root, with `/` between folders.
     pub rel: String,
     pub kind: Kind,
@@ -31,7 +31,7 @@ pub(crate) struct File {
 /// What tells a changed photo from an unchanged one: its size and mtime and its sidecars' stamp
 /// ([`xmp_stamp`]), `None` while it has no sidecar.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) struct Stat {
+pub struct Stat {
     pub size: u64,
     pub mtime_ns: i64,
     pub xmp_mtime_ns: Option<i64>,

@@ -1,4 +1,5 @@
-//! The cache of the bytes fetched from a host, photos for the loupe and thumbnails for the grid.
+//! The cache of the bytes fetched from a host, photos for the loupe and thumbnails for the grid,
+//! which a library over WebDAV (`colibri-dav`) fills through [`Cache::get`] as well.
 //!
 //! Bytes never travel in the protocol, as in accent, since base64 through a JSON parser is
 //! neither fast nor debuggable. They come by `cat` over the master into
@@ -23,9 +24,9 @@ use crate::{Error, Result, locked};
 /// What a host's cache holds at most, about 200 photos of a 24 MP camera or 60,000 thumbnails.
 pub const LIMIT: u64 = 2 << 30;
 
-/// The `cat`s that run at once, well under the 10 sessions sshd's `MaxSessions` lets one master
-/// have, of which the server holds one.
-const SESSIONS: usize = 4;
+/// The fetches that run at once, the `cat`s well under the 10 sessions sshd's `MaxSessions` lets
+/// one master have, of which the server holds one.
+pub const SESSIONS: usize = 4;
 
 /// The cache folder of the host behind `url`, shared by its libraries, since each copy is named
 /// by its whole path on the host.
@@ -62,7 +63,47 @@ impl Cache {
     /// The local copy of the file at `path` on the host as it was at `etag`, fetched with
     /// `shell`, the command line that runs a command on the host, where the cache has none.
     pub fn fetch(&self, path: &Path, etag: Etag, shell: &[String]) -> Result<PathBuf> {
-        let copy = self.dir.join(name(path, etag));
+        self.get(&name(path, etag), |part| {
+            let mut argv = shell.to_vec();
+            argv.push(format!("cat {}", ssh::quote(&path.to_string_lossy())));
+            let mut cat = ssh::command(&argv)
+                .stdin(Stdio::null())
+                .stdout(Stdio::piped())
+                .stderr(Stdio::piped())
+                .spawn()
+                .map_err(ssh::no_ssh)?;
+            let copied = match cat.stdout.take() {
+                Some(mut stdout) => std::io::copy(&mut stdout, part),
+                None => Err(std::io::ErrorKind::BrokenPipe.into()),
+            };
+            let mut said = String::new();
+            if let Some(mut stderr) = cat.stderr.take() {
+                let _ = stderr.read_to_string(&mut said);
+            }
+            let status = cat.wait().map_err(ssh::no_ssh)?;
+            if !status.success() {
+                return Err(Error::Remote(said.trim().to_string()));
+            }
+            if copied.map_err(|e| cached(path, e))? != etag.size {
+                return Err(Error::Remote(format!(
+                    "{} changed on the host while it was fetched",
+                    path.display()
+                )));
+            }
+            Ok(())
+        })
+    }
+
+    /// The copy called `name`, written by `fill` where the cache has none, at most [`SESSIONS`]
+    /// at once. `fill` writes into a temp file of its own, which takes the copy's name only once
+    /// `fill` has succeeded, so a cut fetch never stands in for a whole one. `name` is the
+    /// caller's hash of what the copy holds, as [`fetch`](Self::fetch) names a host's file.
+    pub fn get(
+        &self,
+        name: &str,
+        fill: impl FnOnce(&mut std::fs::File) -> Result<()>,
+    ) -> Result<PathBuf> {
+        let copy = self.dir.join(name);
         if touch(&copy) {
             return Ok(copy);
         }
@@ -71,41 +112,14 @@ impl Cache {
         if touch(&copy) {
             return Ok(copy);
         }
-        let mut argv = shell.to_vec();
-        argv.push(format!("cat {}", ssh::quote(&path.to_string_lossy())));
-        let mut cat = ssh::command(&argv)
-            .stdin(Stdio::null())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped())
-            .spawn()
-            .map_err(ssh::no_ssh)?;
-        // A temp file of this fetch's own, renamed to the copy's name only once all of it came.
         let mut part =
             tempfile::NamedTempFile::new_in(&self.dir).map_err(|e| cached(&self.dir, e))?;
-        let copied = match cat.stdout.take() {
-            Some(mut stdout) => std::io::copy(&mut stdout, part.as_file_mut()),
-            None => Err(std::io::ErrorKind::BrokenPipe.into()),
-        };
-        let mut said = String::new();
-        if let Some(mut stderr) = cat.stderr.take() {
-            let _ = stderr.read_to_string(&mut said);
-        }
-        let status = cat.wait().map_err(ssh::no_ssh)?;
-        if !status.success() {
-            return Err(Error::Remote(said.trim().to_string()));
-        }
-        let copied = copied.map_err(|e| cached(part.path(), e))?;
-        if copied != etag.size {
-            return Err(Error::Remote(format!(
-                "{} changed on the host while it was fetched",
-                path.display()
-            )));
-        }
-        part.as_file_mut()
-            .flush()
-            .map_err(|e| cached(part.path(), e))?;
+        fill(part.as_file_mut())?;
+        (part.as_file_mut().flush()).map_err(|e| cached(part.path(), e))?;
+        let size = (part.as_file().metadata()).map_err(|e| cached(part.path(), e))?;
+        let size = size.len();
         part.persist(&copy).map_err(|e| cached(&copy, e.error))?;
-        self.landed(copied);
+        self.landed(size);
         Ok(copy)
     }
 

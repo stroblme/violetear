@@ -6,7 +6,7 @@
 mod dimensions;
 
 use std::fs::File;
-use std::io::{BufRead as _, BufReader, Read as _, Seek as _};
+use std::io::{BufRead, BufReader, Cursor, Read as _, Seek};
 use std::path::Path;
 
 use ::exif::{In, Reader, Tag, Value};
@@ -39,8 +39,25 @@ pub fn read(path: &Path) -> Result<Exif> {
     Ok(out)
 }
 
+/// What `head`, the first bytes of a photo, embeds as [`read`] reads it from the whole file, and
+/// whether the head may have ended inside its metadata, so that more of the file may read more,
+/// as a library over WebDAV reads a photo from a ranged request.
+pub fn read_head(head: &[u8]) -> (Exif, bool) {
+    let mut head = Cursor::new(head);
+    let (mut out, cut) = match parse(&mut head) {
+        Ok(exif) => (fill(&exif), false),
+        // The crate says a container ended without EXIF as `NotFound`, and one cut short, as a
+        // head is, or broken as any other error.
+        Err(e) => (Exif::default(), !matches!(e, ::exif::Error::NotFound(_))),
+    };
+    if out.width == 0 || out.height == 0 {
+        (out.width, out.height) = dimensions::read(&mut head).unwrap_or_default();
+    }
+    (out, cut)
+}
+
 /// The EXIF in `file`, from the head of a TIFF where that holds all of it.
-fn parse(file: &mut BufReader<File>) -> Result<::exif::Exif, ::exif::Error> {
+fn parse(file: &mut (impl BufRead + Seek)) -> Result<::exif::Exif, ::exif::Error> {
     let mut reader = Reader::new();
     // A damaged entry costs only itself.
     reader.continue_on_error(true);
@@ -239,6 +256,21 @@ mod tests {
                 height: 400,
             }
         );
+    }
+
+    /// The fixture's EXIF lies in its first kilobyte and its frame header after it.
+    #[test]
+    fn a_head_reads_as_the_file_does_and_says_when_it_was_cut_short() {
+        let photo = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/IMG_0104.JPG");
+        let bytes = std::fs::read(&photo).unwrap();
+        let whole = read(&photo).unwrap();
+        assert_eq!(read_head(&bytes), (whole.clone(), false));
+        assert_eq!(read_head(&bytes[..4096]), (whole, false));
+        let (cut, short) = read_head(&bytes[..64]);
+        assert!(short && cut.make.is_empty());
+        let png = b"\x89PNG\r\n\x1a\n\0\0\0\x0dIHDR\0\0\x0b\xb8\0\0\x07\xd0";
+        let (scan, short) = read_head(png);
+        assert!(short && (scan.width, scan.height) == (3000, 2000));
     }
 
     #[test]
