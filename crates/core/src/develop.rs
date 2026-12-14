@@ -4,22 +4,26 @@
 //! order of stages that ends in one display transform, after darktable's scene-referred pixelpipe.
 //!
 //! 1. `retouch` heals, clones and takes out red-eye on the source, where its spots are placed.
-//! 2. `scene` takes white balance and exposure as one 3×3 matrix.
-//! 3. `tone` takes contrast and the four tonal ranges as one gain on luminance.
-//! 4. `color` takes vibrance, saturation and the HSL mixer in OkLCh.
-//! 5. `curve` takes the tone curves on the display-encoded axis.
-//! 6. `display` rolls the highlights off into the display's range.
-//! 7. `geometry` turns, flips, straightens, corrects perspective and crops.
+//! 2. `denoise` smooths luminance and colour noise in Oklab, in the scene's light.
+//! 3. `scene` takes white balance and exposure as one 3×3 matrix.
+//! 4. `tone` takes contrast and the four tonal ranges as one gain on luminance.
+//! 5. `color` takes vibrance, saturation and the HSL mixer in OkLCh.
+//! 6. `curve` takes the tone curves on the display-encoded axis.
+//! 7. `sharpen` takes the unsharp mask and clarity on Oklab lightness.
+//! 8. `display` rolls the highlights off into the display's range.
+//! 9. `geometry` turns, flips, straightens, corrects perspective and crops.
 //!
 //! Every stage is the identity at its defaults and is skipped there, so a photo looks exactly as
 //! it did the moment the editor opens. The colour stages work pixel by pixel in bands on rayon,
-//! which is why geometry can come last, where moving the crop or the straighten re-runs it alone.
+//! and the detail stages read each pixel's neighbours within a few dozen pixels, which is why
+//! geometry can come last, where moving the crop or the straighten re-runs it alone.
 //! [`Pipeline`] keeps each stage's output, so a change re-runs only the stages from the first one
 //! it touches.
 
 mod auto;
 mod color;
 mod curve;
+mod detail;
 mod display;
 pub mod geometry;
 mod histogram;
@@ -32,6 +36,7 @@ use serde::{Deserialize, Serialize};
 
 pub use crate::decode::Rgba32F;
 pub use auto::{auto_exposure, auto_white_balance};
+pub use detail::Detail;
 pub use geometry::Geometry;
 pub use histogram::{Histogram, histogram};
 pub use retouch::{Disc, Retouch, Spot, SpotKind};
@@ -41,6 +46,7 @@ pub use retouch::{Disc, Retouch, Spot, SpotKind};
 #[serde(default)]
 pub struct Params {
     pub retouch: Retouch,
+    pub detail: Detail,
     pub white_balance: WhiteBalance,
     /// In EV, so +1 doubles the light.
     pub exposure: f32,
@@ -116,20 +122,24 @@ impl Default for Curve {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Stage {
     Retouch,
+    Denoise,
     Scene,
     Tone,
     Color,
     Curve,
+    Sharpen,
     Display,
     Geometry,
 }
 
-const STAGES: [Stage; 7] = [
+const STAGES: [Stage; 9] = [
     Stage::Retouch,
+    Stage::Denoise,
     Stage::Scene,
     Stage::Tone,
     Stage::Color,
     Stage::Curve,
+    Stage::Sharpen,
     Stage::Display,
     Stage::Geometry,
 ];
@@ -142,10 +152,14 @@ impl Stage {
             Stage::Retouch => {
                 a.retouch == b.retouch || (a.retouch.is_identity() && b.retouch.is_identity())
             }
+            Stage::Denoise => {
+                (a.detail.luma_nr, a.detail.chroma_nr) == (b.detail.luma_nr, b.detail.chroma_nr)
+            }
             Stage::Scene => a.white_balance == b.white_balance && a.exposure == b.exposure,
             Stage::Tone => a.tone == b.tone,
             Stage::Color => a.color == b.color,
             Stage::Curve => a.curves == b.curves,
+            Stage::Sharpen => Detail::same_sharpening(&a.detail, &b.detail),
             Stage::Display => a.rolloff == b.rolloff,
             Stage::Geometry => {
                 a.geometry == b.geometry || (a.geometry.is_identity() && b.geometry.is_identity())
@@ -156,6 +170,8 @@ impl Stage {
     fn is_identity(self, params: &Params) -> bool {
         match self {
             Stage::Retouch => params.retouch.is_identity(),
+            Stage::Denoise => !params.detail.denoises(),
+            Stage::Sharpen => !params.detail.sharpens(),
             Stage::Geometry => params.geometry.is_identity(),
             _ => self.same(params, &Params::default()),
         }
@@ -171,10 +187,22 @@ impl Stage {
                 }
                 retouch::apply(&params.retouch, dst);
             }
+            Stage::Denoise => {
+                if let Some(src) = src {
+                    dst.clone_from(src);
+                }
+                detail::denoise(&params.detail, dst);
+            }
             Stage::Scene => map(data, &mut dst.data, scene::prepare(params)),
             Stage::Tone => map(data, &mut dst.data, tone::prepare(params.tone)),
             Stage::Color => color::run(&params.color, data, &mut dst.data),
             Stage::Curve => map(data, &mut dst.data, curve::prepare(&params.curves)),
+            Stage::Sharpen => {
+                if let Some(src) = src {
+                    dst.clone_from(src);
+                }
+                detail::sharpen(&params.detail, dst);
+            }
             Stage::Display => map(data, &mut dst.data, display::prepare(params.rolloff)),
             // A new size cannot be written in place, so the input is moved out first.
             Stage::Geometry => match src {
@@ -367,6 +395,14 @@ mod tests {
     /// Params that set every stage away from its identity.
     fn busy() -> Params {
         let mut p = Params {
+            detail: Detail {
+                luma_nr: 0.3,
+                chroma_nr: 0.5,
+                sharpen_amount: 0.4,
+                sharpen_threshold: 0.1,
+                clarity: 0.2,
+                ..Detail::default()
+            },
             white_balance: WhiteBalance {
                 temperature: 0.3,
                 tint: -0.2,
@@ -550,6 +586,34 @@ mod tests {
                 Stage::Geometry
             ]
         );
+
+        // A sharpening radius without an amount does nothing, and an amount re-runs sharpening
+        // and what follows it.
+        pipeline.runs.clear();
+        params.detail.sharpen_radius = 0.001;
+        pipeline.render(&params);
+        params.detail.sharpen_amount = 0.5;
+        pipeline.render(&params);
+        assert_eq!(
+            pipeline.runs,
+            [Stage::Sharpen, Stage::Display, Stage::Geometry]
+        );
+
+        // Noise reduction sits right after retouching, so it re-runs all but that.
+        pipeline.runs.clear();
+        params.detail.luma_nr = 0.4;
+        pipeline.render(&params);
+        assert_eq!(
+            pipeline.runs,
+            [
+                Stage::Denoise,
+                Stage::Tone,
+                Stage::Curve,
+                Stage::Sharpen,
+                Stage::Display,
+                Stage::Geometry
+            ]
+        );
     }
 
     /// A preview shrunk with Lanczos3 holds negatives and values above 1 at hard edges.
@@ -608,9 +672,11 @@ mod tests {
         let ms = |start: Instant| start.elapsed().as_secs_f64() * 1e3;
 
         let mut pipeline = Pipeline::new(synthetic(2048, 1365));
-        // Without retouching or geometry, so the colour sliders time only their own stages.
+        // Without retouching, detail or geometry, so the colour sliders time only their own
+        // stages.
         let mut params = Params {
             retouch: Retouch::default(),
+            detail: Detail::default(),
             geometry: Geometry::default(),
             ..busy()
         };
@@ -647,6 +713,10 @@ mod tests {
         });
         slider("rolloff-on-warp", &|p, v| p.rolloff = 0.3 + v);
         slider("heal-spot", &|p, v| p.retouch.spots = vec![heal(0.1 + v)]);
+        slider("luma-nr", &|p, v| p.detail.luma_nr = 0.3 + v);
+        slider("chroma-nr", &|p, v| p.detail.chroma_nr = 0.3 + v);
+        slider("sharpen", &|p, v| p.detail.sharpen_amount = 0.3 + v);
+        slider("clarity", &|p, v| p.detail.clarity = 0.1 + v);
         let shown = pipeline.render(&params).clone();
         let start = Instant::now();
         let bytes = crate::color::to_srgb8(&shown);
@@ -674,9 +744,17 @@ mod tests {
         params.color.mixer = Default::default();
         stage("color stage without mixer", &params);
 
-        let mut full = synthetic(6000, 4000);
-        let start = Instant::now();
-        apply(&mut full, &busy());
-        println!("bench full-24mp all stages in place {:.0} ms", ms(start));
+        // The stages before detail came, and then with it.
+        let full = synthetic(6000, 4000);
+        let without = Params {
+            detail: Detail::default(),
+            ..busy()
+        };
+        for (name, params) in [("all stages", &without), ("with detail", &busy())] {
+            let mut pixels = full.clone();
+            let start = Instant::now();
+            apply(&mut pixels, params);
+            println!("bench full-24mp {name} in place {:.0} ms", ms(start));
+        }
     }
 }
