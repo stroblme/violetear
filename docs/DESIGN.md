@@ -72,6 +72,7 @@ It follows the [GNOME Human Interface Guidelines](https://developer.gnome.org/hi
   It belongs to the RAW whose extension its `photoshop:SidecarForExtension` names in any case, or to the only RAW of its stem in the folder where it names none.
   A `<stem>.xmp` that names no extension beside a CR3 and a DNG of one stem is therefore read and written for neither, and where none is there yet the first of them written makes one naming its own.
   A JPEG partner never reads or writes it, since Lightroom keeps a JPEG's metadata embedded, so a RAW+JPEG pair keeps a sidecar each and Lightroom's beside the RAW.
+  A RAW whose stem names a photo, as `a.jpg.CR3`, has none, because `a.jpg.xmp` is the JPEG's own.
   A write goes into the RAW's `<name>.<ext>.xmp` and then into `<stem>.xmp` through the same splice, so each file keeps what other tools wrote into it.
   A RAW's first sidecar of its own starts as a copy of Lightroom's, so darktable and digiKam see everything Lightroom wrote, and a new `<stem>.xmp` names the RAW's extension in upper case, as Lightroom 6 wrote `CR2`.
   Both edits are made before either file is written, and Lightroom's failing after the first landed keeps that one and names the file that failed.

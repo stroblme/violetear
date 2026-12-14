@@ -92,10 +92,14 @@ pub fn path_for(photo: &Path) -> PathBuf {
 }
 
 /// Where Lightroom's sidecar of `photo` may be, `<stem>.xmp` and then `<stem>.XMP`, as `IMG_1.CR3`
-/// has `IMG_1.xmp`. A RAW alone has one, and either may be missing or another RAW's.
+/// has `IMG_1.xmp`. A RAW alone has one, and either may be missing or another RAW's. A RAW whose
+/// stem names a photo, as `a.jpg.CR3`, has none, since that would be the photo's own sidecar.
 pub(crate) fn lightroom_paths(photo: &Path) -> Vec<PathBuf> {
+    let stem_is_photo = Kind::of(&photo.with_extension("")).is_some();
     match Kind::of(photo) {
-        Some(Kind::Raw) => ["xmp", "XMP"].map(|ext| photo.with_extension(ext)).into(),
+        Some(Kind::Raw) if !stem_is_photo => {
+            ["xmp", "XMP"].map(|ext| photo.with_extension(ext)).into()
+        }
         _ => Vec::new(),
     }
 }
@@ -207,6 +211,8 @@ fn new_lightroom(photo: &Path) -> Vec<u8> {
 }
 
 /// Whether another RAW beside `photo` shares its stem.
+// ponytail: lists the folder for each RAW whose `<stem>.xmp` names no extension, so a cold walk of
+// a folder of n of them lists it n times. The walk can hand in its listing if that ever shows.
 fn raw_partner(photo: &Path) -> Result<bool> {
     let dir = photo.parent().filter(|d| !d.as_os_str().is_empty());
     let dir = dir.unwrap_or(Path::new("."));
@@ -1000,5 +1006,13 @@ mod tests {
             write(raw, &rated).unwrap();
         }
         assert_eq!(std::fs::read_to_string(&upper).unwrap(), unnamed);
+
+        // `a.jpg.xmp` is the JPEG's own, never Lightroom's for `a.jpg.CR3`.
+        let jpegs = path_for(&dir.path().join("a.jpg"));
+        std::fs::write(&jpegs, &unnamed).unwrap();
+        let raw = dir.path().join("a.jpg.CR3");
+        assert_eq!(read(&raw).unwrap(), Meta::default());
+        write(&raw, &rated).unwrap();
+        assert_eq!(std::fs::read_to_string(&jpegs).unwrap(), unnamed);
     }
 }
