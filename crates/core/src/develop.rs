@@ -29,6 +29,7 @@ mod display;
 pub mod geometry;
 mod histogram;
 mod lens;
+mod looks;
 mod retouch;
 mod scene;
 mod tone;
@@ -44,6 +45,7 @@ pub use detail::Detail;
 pub use geometry::Geometry;
 pub use histogram::{Histogram, histogram};
 pub use lens::{Lens, LensInfo};
+pub use looks::{Look, looks};
 pub use retouch::{Disc, Retouch, Spot, SpotKind};
 
 /// A photo's adjustments, the identity by default. Sliders run from −1 to 1 unless said otherwise.
