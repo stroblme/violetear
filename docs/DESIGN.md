@@ -71,6 +71,7 @@ It follows the [GNOME Human Interface Guidelines](https://developer.gnome.org/hi
   A photo whose size and blake3 hash match a file in its destination folder is skipped as a duplicate, and a destination another file holds, by its name or its sidecar's, takes the first `-1`, `-2` … that frees every partner's.
   Each copy is a temp file in the destination folder, synced with the source's mtime and renamed in with `renameat2`'s `RENAME_NOREPLACE`, so nothing is ever written over.
   A run copies four photos at once, since cameras and cards are bound by their I/O, and a move deletes a source only once it and its sidecar are copied.
+  A library whose root is gone, as on a drive since unplugged, is refused before anything is copied, since the copies would make its folders afresh under the mount point.
 - **Name templates** are text with tokens in braces, `{name}`, `{ext}`, `{year}`, `{month}`, `{day}`, `{hour}`, `{minute}`, `{second}`, `{camera}` and `{seq}` or `{seq:N}`, as in `{year}/{year}-{month}-{day}/{camera}_{seq:4}`.
   A template names a file up to its extension, which every file keeps, so a RAW+JPEG pair stays a pair and its sidecars keep finding it.
   The capture time comes from EXIF or else the mtime, read once for a group so a CR3 takes its JPEG's, and `{seq}` counts the batch in capture order.

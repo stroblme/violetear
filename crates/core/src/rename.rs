@@ -25,6 +25,13 @@ pub struct Plan {
     pub conflicts: Vec<Conflict>,
 }
 
+/// What a run did.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Report {
+    /// The plan that puts every file back, which an Undo runs.
+    pub undo: Plan,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Move {
     pub from: String,
@@ -123,12 +130,12 @@ pub fn plan(root: &Path, rels: &[String], template: &str) -> Result<Plan> {
     })
 }
 
-/// Make `plan`'s renames and return the plan that undoes them.
+/// Make `plan`'s renames, reporting the plan that undoes them.
 ///
 /// Every file goes to a hidden temp name in its folder first and then on to its new name, so a
 /// swap or a cycle lands, each step a rename that never overwrites. A step that fails, on a name
 /// taken since the plan among others, puts every file back where it was before the error returns.
-pub fn run(plan: &Plan) -> Result<Plan> {
+pub fn run(plan: &Plan) -> Result<Report> {
     if let Some(Conflict::Shared { to, .. } | Conflict::Taken { to, .. }) = plan.conflicts.first() {
         return Err(Error::Exists(plan.root.join(to).display().to_string()));
     }
@@ -155,7 +162,7 @@ pub fn run(plan: &Plan) -> Result<Plan> {
         }
         done.push((from, to));
     }
-    Ok(Plan {
+    let undo = Plan {
         root: plan.root.clone(),
         moves: (plan.moves.iter())
             .map(|m| Move {
@@ -164,7 +171,8 @@ pub fn run(plan: &Plan) -> Result<Plan> {
             })
             .collect(),
         conflicts: Vec::new(),
-    })
+    };
+    Ok(Report { undo })
 }
 
 /// The names in each folder a plan looks into, each folder listed once.
@@ -257,7 +265,7 @@ mod tests {
                 ("2025/IMG_2.jpg", "2025/trip-02.jpg"),
             ])
         );
-        let undo = run(&plan).unwrap();
+        let undo = run(&plan).unwrap().undo;
         assert_eq!(read(&dir, "trip-01.CR3.xmp"), "raw's");
         assert_eq!(read(&dir, "trip-02.jpg"), "two");
         assert_eq!(names(&dir).len(), before.len());
@@ -277,7 +285,7 @@ mod tests {
         put(dir, "p1.jpg", "newer", 2000);
         let plan = plan(dir, &rels(&["p1.jpg", "p2.jpg"]), "p{seq}").unwrap();
         assert_eq!(plan.conflicts, []);
-        let undo = run(&plan).unwrap();
+        let undo = run(&plan).unwrap().undo;
         assert_eq!(read(dir, "p1.jpg"), "older");
         assert_eq!(read(dir, "p1.jpg.xmp"), "older's");
         assert_eq!(read(dir, "p2.jpg"), "newer");

@@ -21,6 +21,8 @@ const THREADS: usize = 4;
 /// What an import does with each photo of its source, which [`run`] carries out.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct Plan {
+    /// The library's root, which every destination is in.
+    pub library: PathBuf,
     /// Every photo of the source in capture order, partners side by side.
     pub files: Vec<Item>,
     /// How many photos are copied under the template's name.
@@ -80,7 +82,10 @@ pub fn plan(source: &Path, library: &Path, template: &str) -> Result<Plan> {
     let mut sizes = HashMap::new();
     walk(source, &mut sizes)?;
     let mut folders = Folders::default();
-    let mut plan = Plan::default();
+    let mut plan = Plan {
+        library: library.to_path_buf(),
+        ..Plan::default()
+    };
     for group in groups(sizes.keys().cloned().collect())? {
         let mut suffix = 0;
         let dests = loop {
@@ -127,15 +132,20 @@ pub fn plan(source: &Path, library: &Path, template: &str) -> Result<Plan> {
 /// Copy what `plan` copies on a few threads ([`THREADS`]), telling `progress` how many of how
 /// many are done after each photo, until every copy is made or `cancel` is set.
 ///
-/// Each copy never writes over a file, so a destination taken since the plan fails that photo
-/// alone, and a move deletes a source only once its copy and its sidecar's are complete. A
+/// A library whose root is gone, such as one on a drive since unplugged, is refused before
+/// anything is copied, where the copies would otherwise make its folders afresh under the mount
+/// point. Each copy never writes over a file, so a destination taken since the plan fails that
+/// photo alone, and a move deletes a source only once its copy and its sidecar's are complete. A
 /// duplicate stays where it is.
 pub fn run(
     plan: &Plan,
     opts: Options,
     progress: impl Fn(usize, usize) + Sync,
     cancel: &AtomicBool,
-) -> Report {
+) -> Result<Report> {
+    if !plan.library.is_dir() {
+        return Err(Error::NotFound(plan.library.display().to_string()));
+    }
     let work: Vec<&Item> = (plan.files.iter())
         .filter(|item| item.action != Action::Duplicate)
         .collect();
@@ -159,11 +169,11 @@ pub fn run(
     });
     let failed = failed.into_inner().unwrap_or_else(PoisonError::into_inner);
     let done = done.into_inner();
-    Report {
+    Ok(Report {
         copied: done - failed.len(),
         failed,
         cancelled: done < work.len(),
-    }
+    })
 }
 
 /// Copy `item`'s photo and then its sidecar, and for a move delete both sources after.
@@ -222,7 +232,7 @@ impl Folders {
     ) -> Result<bool> {
         for (file, dest) in files.iter().zip(dests) {
             let fits = match self.size_at(dest)? {
-                Some(size) => size == sizes[file] && self.hash(file)? == self.hash(dest)?,
+                Some(size) => size == sizes[file] && self.same(file, dest)?,
                 None => {
                     !self.claimed.contains(dest)
                         && self.size_at(&sidecar::path_for(dest))?.is_none()
@@ -244,11 +254,18 @@ impl Folders {
             .collect();
         same_size.sort_by_key(|path| path != dest);
         for held in same_size {
-            if self.hash(&held)? == self.hash(file)? {
+            if self.same(file, &held)? {
                 return Ok(Some(held));
             }
         }
         Ok(None)
+    }
+
+    /// Whether `held` has the content of `file`, which a folder or a file that does not read has
+    /// not.
+    fn same(&mut self, file: &Path, held: &Path) -> Result<bool> {
+        let hash = self.hash(file)?;
+        Ok(self.hash(held).is_ok_and(|held| held == hash))
     }
 
     /// The size of what is at `path`, `None` where nothing is.
@@ -366,6 +383,7 @@ mod tests {
         assert_eq!(
             plan,
             Plan {
+                library,
                 files: vec![
                     item(
                         "IMG_0001.JPG",
@@ -395,11 +413,23 @@ mod tests {
 
     #[test]
     fn a_run_keeps_mtimes_never_overwrites_and_stops_when_cancelled() {
-        let (_tmp, dcim, library, day) = card();
+        let (tmp, dcim, library, day) = card();
         let card = dcim.join("100CANON");
         let plan = plan(&dcim, &library, TEMPLATE).unwrap();
+        let unplugged = Plan {
+            library: tmp.path().join("unplugged"),
+            ..plan.clone()
+        };
+        let never = |_, _| panic!("copied into a library that is gone");
+        let gone = run(
+            &unplugged,
+            Options::default(),
+            never,
+            &AtomicBool::new(false),
+        );
+        assert!(matches!(gone, Err(Error::NotFound(_))));
         let listed = std::fs::read_dir(&day).unwrap().count();
-        let report = run(&plan, Options::default(), |_, _| {}, &AtomicBool::new(true));
+        let report = run(&plan, Options::default(), |_, _| {}, &AtomicBool::new(true)).unwrap();
         assert!(report.cancelled && report.copied == 0);
         assert_eq!(std::fs::read_dir(&day).unwrap().count(), listed);
 
@@ -413,7 +443,7 @@ mod tests {
             *seen = (seen.0.max(done), total);
         };
         let opts = Options { move_files: true };
-        let report = run(&plan, opts, progress, &AtomicBool::new(false));
+        let report = run(&plan, opts, progress, &AtomicBool::new(false)).unwrap();
         let taken = day.join("IMG_0001.CR3").display().to_string();
         assert_eq!(
             report,

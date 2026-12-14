@@ -48,9 +48,12 @@ pub(crate) struct Fields {
 
 impl Template {
     /// Read `text`, refusing a token it does not know and a `{` without its `}`.
+    ///
+    /// A trailing `.{ext}` is the extension every name keeps anyway, so it is left out, and
+    /// `{name}.{ext}` names a file as `{name}` does.
     pub fn parse(text: &str) -> Result<Template> {
         let mut parts = Vec::new();
-        let mut rest = text;
+        let mut rest = text.strip_suffix(".{ext}").unwrap_or(text);
         while let Some(open) = rest.find('{') {
             if open > 0 {
                 parts.push(Part::Text(rest[..open].to_string()));
@@ -238,6 +241,7 @@ mod tests {
         for (template, suffix, expected) in [
             ("{name}", 0, "IMG_0042.CR3"),
             ("{name}", 2, "IMG_0042-2.CR3"),
+            ("{name}.{ext}", 1, "IMG_0042-1.CR3"),
             ("{year}/{month}/{day}", 0, "2025/08/03.CR3"),
             ("{hour}{minute}{second}", 0, "060409.CR3"),
             ("{camera}", 0, "Canon EOS R6_II_ _mk2_.CR3"),
