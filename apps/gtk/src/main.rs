@@ -5,6 +5,8 @@
 //! [`theme`] puts the colour scheme in force. The library's views are the [`folders`] and
 //! [`info`] panes and the [`grid`] and [`loupe`] tabs, which share each photo as an
 //! [`item::Item`] (`views.rs`), and [`cull`] writes what the keys and the Info pane change.
+//! [`import`] and [`rename`] are the dialogs that bring photos in and name them, previewing their
+//! files in a [`moves`] list.
 
 mod actions;
 #[cfg(feature = "bench")]
@@ -14,9 +16,12 @@ mod events;
 mod fade;
 mod folders;
 mod grid;
+mod import;
 mod info;
 mod item;
 mod loupe;
+mod moves;
+mod rename;
 mod settings;
 mod shell;
 mod sidebar;

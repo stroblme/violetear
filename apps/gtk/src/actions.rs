@@ -10,6 +10,8 @@ use std::rc::Rc;
 pub const ACTIONS: &[(&str, &str, &[&str])] = &[
     ("win.open-folder", "Open Folder…", &["<Primary>o"]),
     ("win.find", "Search Photos", &["<Primary>f"]),
+    ("win.import", "Import…", &["<Primary><Shift>i"]),
+    ("win.rename", "Rename…", &["F2"]),
     ("win.sidebar", "Toggle Sidebar", &["F9"]),
     ("win.preferences", "Preferences", &["<Primary>comma"]),
     // GNOME's chord for it, `Ctrl+?`.
@@ -59,6 +61,8 @@ pub fn install(window: &Rc<Window>) {
             match name {
                 "open-folder" => window.choose_folder(),
                 "find" => window.find(),
+                "import" => crate::import::open(&window, None),
+                "rename" => crate::rename::open(&window),
                 "sidebar" => window.toggle_sidebar(),
                 "preferences" => window.prefs().present(&window.window),
                 "shortcuts" => shortcuts(&window.window),
@@ -73,9 +77,10 @@ pub fn install(window: &Rc<Window>) {
 /// The primary menu's button. `primary` gives it GNOME's `F10`.
 pub fn menu_button() -> gtk::MenuButton {
     let menu = gio::Menu::new();
-    // By what an item changes: which library the window is on, then the application.
-    let sections: [&[&str]; 2] = [
+    // By what an item changes: which library the window is on, its photos, then the application.
+    let sections: [&[&str]; 3] = [
         &["win.open-folder"],
+        &["win.import", "win.rename"],
         &["win.preferences", "win.shortcuts", "win.about", "app.quit"],
     ];
     for actions in sections {

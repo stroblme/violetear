@@ -5,7 +5,8 @@
 
 mod template;
 
-pub(crate) use template::{Template, ext, groups};
+pub use template::TOKENS;
+pub(crate) use template::{Group, Template, ext, groups};
 
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::path::{Path, PathBuf};

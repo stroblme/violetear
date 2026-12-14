@@ -10,7 +10,7 @@ use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Mutex, PoisonError};
 
 use crate::photo::Kind;
-use crate::rename::{Template, ext, groups};
+use crate::rename::{Group, Template, ext, groups};
 use crate::{Error, Result, sidecar};
 
 /// How many photos a run copies at once. Cameras and cards are bound by their I/O, so a few copies
@@ -71,62 +71,85 @@ pub struct Report {
     pub cancelled: bool,
 }
 
-/// Plan importing every photo under `source` into the library at `library`, named by `template`.
-///
-/// Partners, the files of one folder that share a stem, get one name and one suffix, and a
-/// sidecar goes with its photo. A photo is skipped as a duplicate where a file in its destination
-/// folder has the same size and content. A destination held by another file, by its name or its
-/// sidecar's, takes the first suffix that frees every partner's.
+/// Plan importing every photo under `source` into the library at `library`, named by `template`,
+/// as [`Scan::plan`] does.
 pub fn plan(source: &Path, library: &Path, template: &str) -> Result<Plan> {
-    let template = Template::parse(template)?;
-    let mut sizes = HashMap::new();
-    walk(source, &mut sizes)?;
-    let mut folders = Folders::default();
-    let mut plan = Plan {
-        library: library.to_path_buf(),
-        ..Plan::default()
-    };
-    for group in groups(sizes.keys().cloned().collect())? {
-        let mut suffix = 0;
-        let dests = loop {
-            let dests = (group.files.iter())
-                .map(|f| Ok(library.join(template.render(&group.fields, &ext(f), suffix)?)))
-                .collect::<Result<Vec<_>>>()?;
-            if folders.fit(&group.files, &dests, &sizes)? {
-                break dests;
-            }
-            suffix += 1;
-        };
-        for (file, dest) in group.files.into_iter().zip(dests) {
-            let size = sizes[&file];
-            let (action, dest) = match folders.copy_of(&file, size, &dest)? {
-                Some(held) => {
-                    plan.duplicates += 1;
-                    (Action::Duplicate, held)
-                }
-                None if suffix > 0 => {
-                    plan.suffixed += 1;
-                    (Action::Suffixed, dest)
-                }
-                None => {
-                    plan.copies += 1;
-                    (Action::Copy, dest)
-                }
-            };
-            if action != Action::Duplicate {
-                plan.bytes += size;
-                folders.claimed.insert(dest.clone());
-            }
-            let xmp = sidecar::path_for(&file);
-            plan.files.push(Item {
-                sidecar: xmp.is_file().then_some(xmp),
-                source: file,
-                dest,
-                action,
-            });
-        }
+    Scan::read(source)?.plan(library, template)
+}
+
+/// The photos of a source, grouped with their partners in capture order with what a template
+/// names for each, read once so that a plan for another template walks and reads nothing again.
+#[derive(Debug, Clone, Default)]
+pub struct Scan {
+    groups: Vec<Group>,
+    sizes: HashMap<PathBuf, u64>,
+}
+
+impl Scan {
+    /// Every photo under `source` with its size, and the EXIF its template fields come from.
+    pub fn read(source: &Path) -> Result<Scan> {
+        let mut sizes = HashMap::new();
+        walk(source, &mut sizes)?;
+        let groups = groups(sizes.keys().cloned().collect())?;
+        Ok(Scan { groups, sizes })
     }
-    Ok(plan)
+
+    /// Plan importing the photos into the library at `library`, named by `template`.
+    ///
+    /// Partners, the files of one folder that share a stem, get one name and one suffix, and a
+    /// sidecar goes with its photo. A photo is skipped as a duplicate where a file in its
+    /// destination folder has the same size and content. A destination held by another file, by
+    /// its name or its sidecar's, takes the first suffix that frees every partner's.
+    pub fn plan(&self, library: &Path, template: &str) -> Result<Plan> {
+        let template = Template::parse(template)?;
+        let sizes = &self.sizes;
+        let mut folders = Folders::default();
+        let mut plan = Plan {
+            library: library.to_path_buf(),
+            ..Plan::default()
+        };
+        for group in &self.groups {
+            let mut suffix = 0;
+            let dests = loop {
+                let dests = (group.files.iter())
+                    .map(|f| Ok(library.join(template.render(&group.fields, &ext(f), suffix)?)))
+                    .collect::<Result<Vec<_>>>()?;
+                if folders.fit(&group.files, &dests, sizes)? {
+                    break dests;
+                }
+                suffix += 1;
+            };
+            for (file, dest) in group.files.iter().zip(dests) {
+                let size = sizes[file];
+                let (action, dest) = match folders.copy_of(file, size, &dest)? {
+                    Some(held) => {
+                        plan.duplicates += 1;
+                        (Action::Duplicate, held)
+                    }
+                    None if suffix > 0 => {
+                        plan.suffixed += 1;
+                        (Action::Suffixed, dest)
+                    }
+                    None => {
+                        plan.copies += 1;
+                        (Action::Copy, dest)
+                    }
+                };
+                if action != Action::Duplicate {
+                    plan.bytes += size;
+                    folders.claimed.insert(dest.clone());
+                }
+                let xmp = sidecar::path_for(file);
+                plan.files.push(Item {
+                    sidecar: xmp.is_file().then_some(xmp),
+                    source: file.clone(),
+                    dest,
+                    action,
+                });
+            }
+        }
+        Ok(plan)
+    }
 }
 
 /// Copy what `plan` copies on a few threads ([`THREADS`]), telling `progress` how many of how
@@ -176,8 +199,20 @@ pub fn run(
     })
 }
 
-/// Copy `item`'s photo and then its sidecar, and for a move delete both sources after.
+/// Copy `item`'s photo and then its sidecar, and for a move delete both sources after. A move
+/// within one filesystem renames them instead, the photo put back if its sidecar cannot follow.
 fn copy(item: &Item, opts: Options) -> Result<()> {
+    if opts.move_files && crate::fs::move_new(&item.source, &item.dest)? {
+        if let Some(xmp) = &item.sidecar
+            && let Err(e) = crate::fs::rename_new(xmp, &sidecar::path_for(&item.dest))
+        {
+            if let Err(back) = crate::fs::rename_new(&item.dest, &item.source) {
+                tracing::error!("Cannot move {} back: {back}", item.dest.display());
+            }
+            return Err(e);
+        }
+        return Ok(());
+    }
     crate::fs::copy_new(&item.source, &item.dest)?;
     if let Some(xmp) = &item.sidecar {
         crate::fs::copy_new(xmp, &sidecar::path_for(&item.dest))?;
@@ -383,7 +418,7 @@ mod tests {
         assert_eq!(
             plan,
             Plan {
-                library,
+                library: library.clone(),
                 files: vec![
                     item(
                         "IMG_0001.JPG",
@@ -409,6 +444,14 @@ mod tests {
                 bytes: jpeg + 3 + 4 + 5,
             }
         );
+
+        // A scan plans for another template from the fields it read.
+        let by_camera = Scan::read(&dcim).unwrap().plan(&library, "{camera}/{name}");
+        let by_camera = by_camera.unwrap();
+        let canon = library.join("Canon EOS R6");
+        assert_eq!(by_camera.files[0].dest, canon.join("IMG_0001.JPG"));
+        assert_eq!(by_camera.files[1].dest, canon.join("IMG_0001.CR3"));
+        assert_eq!(by_camera.duplicates, 0);
     }
 
     #[test]
@@ -437,6 +480,8 @@ mod tests {
         put(&day, "IMG_0001.CR3", "intruder", "2025-08-03 06:00:00");
         let jpeg = std::fs::read(card.join("IMG_0001.JPG")).unwrap();
         let mtimes = [mtime(&card.join("IMG_0001.JPG")), at("2025-08-03 09:00:00")];
+        let inode = |path: &Path| std::os::unix::fs::MetadataExt::ino(&path.metadata().unwrap());
+        let moved = inode(&card.join("IMG_0003.JPG"));
         let seen = Mutex::new((0, 0));
         let progress = |done, total| {
             let mut seen = seen.lock().unwrap();
@@ -464,6 +509,8 @@ mod tests {
         assert_eq!(copies.map(|p| mtime(&p)), mtimes);
         // Four copies and the intruder, and no temp file left behind.
         assert_eq!(std::fs::read_dir(&day).unwrap().count(), listed + 5);
+        // On one filesystem a move renames rather than copies.
+        assert_eq!(inode(&day.join("IMG_0003-1.JPG")), moved);
 
         // A move took only what it copied.
         let mut left: Vec<_> = (std::fs::read_dir(&card).unwrap())

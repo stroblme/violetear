@@ -99,16 +99,26 @@ drill = out=$$(build-aux/headless.sh $(1)) || { echo "$$out"; echo "drills: $(3)
 on_copy = sh -c 'cp -r "$$0" "$$HEADLESS_DIR/copy" && exec timeout 60 "$$1" "$$HEADLESS_DIR/copy"' \
 	$(abspath $(LIBRARY)) $(TARGET_DIR)/colibri
 
+# A card in the launch's scratch directory, the generated library's Alps JPEGs under
+# DCIM/100CANON as a camera files them, imported twice into the scratch directory's empty library,
+# so the second import finds every photo there already.
+import_twice = sh -c 'mkdir -p "$$HEADLESS_DIR/card/DCIM/100CANON" && \
+	cp "$$0/2025/2025-08 Alps/"*.JPG "$$HEADLESS_DIR/card/DCIM/100CANON/" && \
+	for run in 1 2; do COLIBRI_BENCH_IMPORT="$$HEADLESS_DIR/card" timeout 60 "$$1" "$$HEADLESS_DIR/library" || exit 1; done' \
+	$(abspath $(LIBRARY)) $(TARGET_DIR)/colibri
+
 ## drills: run the drills that assert under Xvfb
 #
 # The second launch opens the scratch directory's empty library, which only the launch's own
-# shell can name, and the grid and culling drills a copy of the generated library.
+# shell can name, and the grid, culling and rename drills a copy of the generated library.
 drills: gtk-bench xvfb $(LIBRARY)/.gen-library
 	@$(call drill,COLIBRI_BENCH_SMOKE=1 timeout 60 $(TARGET_DIR)/colibri,bench smoke first-frame [0-9],no first frame from the smoke drill)
 	@$(call drill,COLIBRI_BENCH_SMOKE=1 sh -c 'exec timeout 60 "$$0" "$$HEADLESS_DIR/library"' $(TARGET_DIR)/colibri,bench smoke walked [0-9],the walk of the library named on the command line never landed)
 	@$(call drill,COLIBRI_BENCH_PREFS=1 timeout 60 $(TARGET_DIR)/colibri,bench prefs open [0-9],Preferences never opened)
 	@$(call drill,COLIBRI_BENCH_GRID=1 $(on_copy),bench grid painted [0-9]* [1-9],the grid never painted its thumbnails)
 	@$(call drill,COLIBRI_BENCH_CULL=1 $(on_copy),bench cull .* rating=3 flag=pick,the loupe's culling keys never reached the sidecar)
+	@$(call drill,$(import_twice),bench import copied=0 duplicates=[1-9],a second import of the same card copied something)
+	@$(call drill,COLIBRI_BENCH_RENAME=1 $(on_copy),bench rename undone [a-zA-Z],the renamed photos never came back)
 
 # The generated library the drills copy, made once.
 $(LIBRARY)/.gen-library:
