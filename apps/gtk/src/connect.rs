@@ -113,11 +113,13 @@ fn build(address: &str) -> Connect {
     let page = adw::PreferencesPage::new();
     page.add(&form);
     page.add(&progress);
-    let toolbar = adw::ToolbarView::builder().content(&page).build();
+    // 460 px wide, and as high as what it shows, as the progress and a reason come and go.
+    let width = adw::Clamp::builder().maximum_size(460).child(&page).build();
+    let toolbar = adw::ToolbarView::builder().content(&width).build();
     toolbar.add_top_bar(&header);
     let dialog = adw::Dialog::builder()
         .title("Open Remote Library")
-        .content_width(460)
+        .follows_content_size(true)
         .child(&toolbar)
         .default_widget(&connect)
         .focus_widget(&address)
