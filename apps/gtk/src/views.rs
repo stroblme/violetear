@@ -209,7 +209,7 @@ impl Window {
         let weak = Rc::downgrade(self);
         self.panes.connect_visible_child_name_notify(move |_| {
             if let Some(loupe) = weak.upgrade().and_then(|w| w.loupe()) {
-                loupe.render();
+                loupe.rerender();
             }
         });
         let weak = Rc::downgrade(self);

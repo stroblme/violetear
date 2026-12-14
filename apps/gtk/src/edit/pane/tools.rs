@@ -96,6 +96,8 @@ impl Pane {
             .adjustment(&radius)
             .digits(3)
             .draw_value(false)
+            // No fill from the left, which reads as a level on a slider that rests at its middle.
+            .has_origin(false)
             .hexpand(true)
             .build();
         size.update_property(&[gtk::accessible::Property::Label("Size")]);

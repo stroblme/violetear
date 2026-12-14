@@ -206,6 +206,7 @@ impl Window {
         });
         window.connect_tabs();
         actions::install(&window);
+        window.edit.sync_actions();
         fade::install(&window);
         window.fill_recent();
         let weak = Rc::downgrade(&window);

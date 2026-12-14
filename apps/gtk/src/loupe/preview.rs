@@ -269,6 +269,13 @@ impl Loupe {
         })));
     }
 
+    /// Render the photo again even with the adjustments of the last render, for a histogram
+    /// shown afresh.
+    pub fn rerender(&self) {
+        self.preview.last.take();
+        self.render();
+    }
+
     /// The photo's adjustments changed: render them, and redraw what shows them meanwhile.
     pub fn changed(self: &Rc<Self>) {
         self.render();

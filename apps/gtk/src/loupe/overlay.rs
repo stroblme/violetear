@@ -151,6 +151,12 @@ impl Loupe {
         }
         self.overlay.left_photo();
         self.overlay.area.set_can_target(tool != Tool::None);
+        // Room around an uncropped photo, so the crop's handles at its edges can be taken.
+        let room = if tool.uncropped() { 24 } else { 0 };
+        self.picture.set_margin_start(room);
+        self.picture.set_margin_end(room);
+        self.picture.set_margin_top(room);
+        self.picture.set_margin_bottom(room);
         let cursor = match tool {
             Tool::None | Tool::Crop => None,
             _ => Some("crosshair"),

@@ -210,7 +210,11 @@ pub fn batch(window: &Rc<Window>) {
     let here = first.parent().map(Path::to_path_buf).unwrap_or_default();
     let folder = window.edit.folder.borrow().clone().unwrap_or(here);
     let n = items.len();
-    let (dialog, page, save) = dialog(&format!("Apply a Preset to {n} Photos"), "_Save");
+    let title = match n {
+        1 => "Apply a Preset to One Photo".to_string(),
+        n => format!("Apply a Preset to {n} Photos"),
+    };
+    let (dialog, page, save) = dialog(&title, "_Save");
     let group = adw::PreferencesGroup::new();
     let preset = adw::ComboRow::builder()
         .title("Preset")
@@ -228,11 +232,10 @@ pub fn batch(window: &Rc<Window>) {
     page.add(&group);
     let progress = gtk::ProgressBar::builder()
         .show_text(true)
-        .visible(false)
         .margin_start(12)
         .margin_end(12)
         .build();
-    let progress_group = adw::PreferencesGroup::new();
+    let progress_group = adw::PreferencesGroup::builder().visible(false).build();
     progress_group.add(&progress);
     page.add(&progress_group);
     let weak = Rc::downgrade(window);
@@ -261,7 +264,7 @@ pub fn batch(window: &Rc<Window>) {
             save.set_sensitive(false);
             group.set_sensitive(false);
             dialog.set_can_close(false);
-            progress.set_visible(true);
+            progress_group.set_visible(true);
             progress.set_text(Some(&format!("0 of {n}")));
             run_batch(&window, &dialog, &progress, sources, params, folder, opts);
         }

@@ -21,7 +21,7 @@ use crate::toasts::Toast;
 use crate::window::Window;
 use adw::prelude::*;
 use colibri_core::develop::{self, Histogram, Params};
-use gtk::glib;
+use gtk::{gio, glib};
 use history::History;
 use std::cell::RefCell;
 use std::collections::HashMap;
@@ -101,7 +101,7 @@ impl Edit {
             .unwrap_or_default()
     }
 
-    /// Whether `item` holds edits not saved as they stand, which its grid cell marks.
+    /// Whether the photo at `rel` holds edits not saved as they stand, which its cell marks.
     pub fn unsaved(&self, rel: &str) -> bool {
         self.edits.borrow().get(rel).is_some_and(History::unsaved)
     }
@@ -134,14 +134,30 @@ impl Edit {
         self.end_step();
         self.root
             .set_visible_child_name(if item.is_some() { "photo" } else { "none" });
-        let overwritable =
-            (item.as_ref()).is_some_and(|i| save::format_of(i.rel().as_ref()).is_some());
-        self.pane.set_overwritable(overwritable);
         self.item.replace(item);
+        self.sync_actions();
         self.pane.set_histogram(None);
         self.refresh();
         if let Some(loupe) = self.window().and_then(|w| w.loupe()) {
-            loupe.render();
+            loupe.rerender();
+        }
+    }
+
+    /// Offer the saves only while there is a photo to save, as they act on the one the pane
+    /// edits, and Overwrite only in a format colibri writes.
+    pub fn sync_actions(&self) {
+        let Some(window) = self.window() else {
+            return;
+        };
+        let item = self.item();
+        let overwritable =
+            (item.as_ref()).is_some_and(|i| save::format_of(i.rel().as_ref()).is_some());
+        self.pane.set_overwritable(overwritable);
+        for (name, on) in [("save-as", item.is_some()), ("overwrite", overwritable)] {
+            let action = window.window.lookup_action(name);
+            if let Some(action) = action.and_downcast::<gio::SimpleAction>() {
+                action.set_enabled(on);
+            }
         }
     }
 

@@ -393,6 +393,12 @@ impl Loupe {
         self.picture.set_paintable(None::<&gdk::Paintable>);
         self.item.take();
         self.preview.clear();
+        self.overlay.tool.set(Tool::None);
+        self.overlay.area.set_can_target(false);
+        self.picture.set_margin_start(0);
+        self.picture.set_margin_end(0);
+        self.picture.set_margin_top(0);
+        self.picture.set_margin_bottom(0);
     }
 
     /// Decode `rel` again, as after it was written over, showing it anew if it is shown.
