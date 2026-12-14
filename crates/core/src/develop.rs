@@ -8,9 +8,11 @@
 //! 3. `color` takes vibrance, saturation and the HSL mixer in OkLCh.
 //! 4. `curve` takes the tone curves on the display-encoded axis.
 //! 5. `display` rolls the highlights off into the display's range.
+//! 6. `geometry` turns, flips, straightens, corrects perspective and crops.
 //!
 //! Every stage is the identity at its defaults and is skipped there, so a photo looks exactly as
-//! it did the moment the editor opens. Each stage works pixel by pixel in bands on rayon, and
+//! it did the moment the editor opens. The colour stages work pixel by pixel in bands on rayon,
+//! which is why geometry can come last, where moving the crop or the straighten re-runs it alone.
 //! [`Pipeline`] keeps each stage's output, so a change re-runs only the stages from the first one
 //! it touches.
 
@@ -18,6 +20,7 @@ mod auto;
 mod color;
 mod curve;
 mod display;
+pub mod geometry;
 mod histogram;
 mod scene;
 mod tone;
@@ -27,6 +30,7 @@ use serde::{Deserialize, Serialize};
 
 pub use crate::decode::Rgba32F;
 pub use auto::{auto_exposure, auto_white_balance};
+pub use geometry::Geometry;
 pub use histogram::{Histogram, histogram};
 
 /// A photo's adjustments, the identity by default. Sliders run from −1 to 1 unless said otherwise.
@@ -41,6 +45,7 @@ pub struct Params {
     pub curves: Curves,
     /// How far below white the highlights start to roll off, from 0 (not at all) to 1.
     pub rolloff: f32,
+    pub geometry: Geometry,
 }
 
 /// A shift of the photo's white, relative to how it was taken.
@@ -111,14 +116,16 @@ enum Stage {
     Color,
     Curve,
     Display,
+    Geometry,
 }
 
-const STAGES: [Stage; 5] = [
+const STAGES: [Stage; 6] = [
     Stage::Scene,
     Stage::Tone,
     Stage::Color,
     Stage::Curve,
     Stage::Display,
+    Stage::Geometry,
 ];
 
 impl Stage {
@@ -130,22 +137,31 @@ impl Stage {
             Stage::Color => a.color == b.color,
             Stage::Curve => a.curves == b.curves,
             Stage::Display => a.rolloff == b.rolloff,
+            Stage::Geometry => a.geometry == b.geometry,
         }
     }
 
     fn is_identity(self, params: &Params) -> bool {
-        self.same(params, &Params::default())
+        match self {
+            Stage::Geometry => params.geometry.is_identity(),
+            _ => self.same(params, &Params::default()),
+        }
     }
 
     /// Run the stage from `src` into `dst`, or on `dst` in place without a `src`.
     fn run(self, params: &Params, src: Option<&Rgba32F>, dst: &mut Rgba32F) {
-        let (src, dst) = (src.map(|s| s.data.as_slice()), &mut dst.data);
+        let data = src.map(|s| s.data.as_slice());
         match self {
-            Stage::Scene => map(src, dst, scene::prepare(params)),
-            Stage::Tone => map(src, dst, tone::prepare(params.tone)),
-            Stage::Color => map(src, dst, color::prepare(&params.color)),
-            Stage::Curve => map(src, dst, curve::prepare(&params.curves)),
-            Stage::Display => map(src, dst, display::prepare(params.rolloff)),
+            Stage::Scene => map(data, &mut dst.data, scene::prepare(params)),
+            Stage::Tone => map(data, &mut dst.data, tone::prepare(params.tone)),
+            Stage::Color => map(data, &mut dst.data, color::prepare(&params.color)),
+            Stage::Curve => map(data, &mut dst.data, curve::prepare(&params.curves)),
+            Stage::Display => map(data, &mut dst.data, display::prepare(params.rolloff)),
+            // A new size cannot be written in place, so the input is moved out first.
+            Stage::Geometry => match src {
+                Some(src) => geometry::apply(&params.geometry, src, dst),
+                None => geometry::apply(&params.geometry, &std::mem::take(dst), dst),
+            },
         }
     }
 }
@@ -177,7 +193,8 @@ fn map(src: Option<&[f32]>, dst: &mut [f32], pixel: impl Fn([f32; 3]) -> [f32; 3
     }
 }
 
-/// `params` rendered onto `pixels` in place, keeping no stage's output, as a save does.
+/// `params` rendered onto `pixels` in place, keeping no stage's output, as a save does. The
+/// geometry gives `pixels` the size of its crop.
 pub(crate) fn apply(pixels: &mut Rgba32F, params: &Params) {
     for stage in STAGES {
         if !stage.is_identity(params) {
@@ -339,6 +356,22 @@ mod tests {
                 ..Color::default()
             },
             rolloff: 0.5,
+            geometry: Geometry {
+                rotate: 1,
+                flip_h: true,
+                straighten: 2.5,
+                perspective: geometry::Perspective {
+                    vertical: 0.2,
+                    horizontal: -0.1,
+                },
+                crop: Some(geometry::Crop {
+                    x: 0.1,
+                    y: 0.1,
+                    width: 0.8,
+                    height: 0.7,
+                }),
+                ..Geometry::default()
+            },
             ..Params::default()
         };
         p.color.mixer[5] = Band {
@@ -441,6 +474,18 @@ mod tests {
         pipeline.runs.clear();
         pipeline.render(&params);
         assert_eq!(pipeline.runs, []);
+
+        // Geometry comes last, so a straighten or a crop re-runs it alone.
+        params.geometry.straighten = 1.5;
+        pipeline.render(&params);
+        params.geometry.crop = Some(geometry::Crop {
+            x: 0.2,
+            y: 0.2,
+            width: 0.5,
+            height: 0.5,
+        });
+        pipeline.render(&params);
+        assert_eq!(pipeline.runs, [Stage::Geometry, Stage::Geometry]);
     }
 
     /// A preview shrunk with Lanczos3 holds negatives and values above 1 at hard edges.
@@ -499,7 +544,11 @@ mod tests {
         let ms = |start: Instant| start.elapsed().as_secs_f64() * 1e3;
 
         let mut pipeline = Pipeline::new(synthetic(2048, 1365));
-        let mut params = busy();
+        // Without geometry, so the colour sliders time only their own stages.
+        let mut params = Params {
+            geometry: Geometry::default(),
+            ..busy()
+        };
         pipeline.render(&params);
         let mut slider = |name: &str, change: &dyn Fn(&mut Params, f32)| {
             let runs = (0..9)
@@ -519,6 +568,19 @@ mod tests {
         slider("hsl", &|p, v| p.color.mixer[2].hue = v);
         slider("tone", &|p, v| p.tone.shadows = v);
         slider("white-balance", &|p, v| p.white_balance.tint = v);
+        slider("straighten", &|p, v| p.geometry.straighten = 1.0 + v);
+        slider("perspective", &|p, v| {
+            p.geometry.perspective.vertical = 0.2 + v
+        });
+        slider("crop-on-warp", &|p, v| {
+            p.geometry.crop = Some(geometry::Crop {
+                x: v / 4.0,
+                y: 0.1,
+                width: 0.7,
+                height: 0.7,
+            })
+        });
+        slider("rolloff-on-warp", &|p, v| p.rolloff = 0.3 + v);
         let shown = pipeline.render(&params).clone();
         let start = Instant::now();
         let bytes = crate::color::to_srgb8(&shown);
