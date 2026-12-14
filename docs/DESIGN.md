@@ -345,10 +345,19 @@ It follows the [GNOME Human Interface Guidelines](https://developer.gnome.org/hi
 ### Folders
 
 - The library's folders as a `GtkListView` over a `GtkTreeListModel` under one root row named after the library, after accent's Files tree, the root open and picked as a library opens.
+- Each folder lists its photos after its folders, sorted by name as its folders are, each a row with its file name and an icon by its kind, and a RAW or a video carries the grid's badge.
+  The rows come from the index, so a sidecar never shows, and the partners of a stack are rows of their own.
 - Picking a folder shows its photos and those of every folder below it in the grid, brought to the front, and Enter hands the keyboard to them.
-- Each folder's children are a store of their own, spliced as the folders change, so a row that stays keeps its expansion and its selection, and a folder's arrow shows only while it holds folders.
+- Picking a photo, by a click or the arrows, shows it in the loupe while the loupe is in front and selects it in the grid otherwise, as a click in accent's tree opens a preview, and Enter or a double-click opens it in the loupe, as a double-click keeps accent's preview.
+  A closed stack that hides the photo opens, and a photo the grid does not list, of another folder or left out by the search, has its folder shown with the search emptied first.
+- The selection follows the loupe's photo and the grid's folder while either is in front, as accent's follows the tab in front, so the row clicked keeps it until the tab in front changes or the loupe steps.
+  Following opens no folder, so a photo whose folder is closed leaves no row selected.
+- Each folder's rows are a store of their own, its folders spliced as the folders change and its photos as each listing of them lands, so a row that stays keeps its expansion and its selection.
+- A folder's photos are listed off the index on a worker each time it is opened, and again after each burst of the library's news while it is open, so only the open folders cost a query.
+  Opening a folder of 3000 photos takes about one query and one splice, and the list view makes rows only for what is on screen.
+- A folder's arrow shows while it holds folders or photos, and until its photos are first listed.
 - The folders are read again with the grid, after a burst of the library's news.
-- A row's menu, by a right click, the Menu key or Shift+F10, holds Open in Terminal, which opens a shell in its folder.
+- A folder's menu, by a right click, the Menu key or Shift+F10, holds Open in Terminal, which opens a shell in its folder.
 
 ### Library pane
 

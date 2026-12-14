@@ -248,10 +248,17 @@ impl Window {
     /// Open the loupe on the grid's photo at `position`, in the one tab it reuses, right after
     /// the grid's.
     pub(crate) fn open_loupe(self: &Rc<Self>, position: u32) {
+        let item = self
+            .grid()
+            .and_then(|g| g.store.item(position).and_downcast::<Item>());
+        if let Some(item) = item {
+            self.open_loupe_on(&item);
+        }
+    }
+
+    /// Open the loupe on `item`, one of the grid's photos, as [`Self::open_loupe`] does.
+    fn open_loupe_on(self: &Rc<Self>, item: &Item) {
         let (Some(grid), Some(loupe)) = (self.grid(), self.loupe()) else {
-            return;
-        };
-        let Some(item) = grid.store.item(position).and_downcast::<Item>() else {
             return;
         };
         let page = match loupe.page.parent() {
@@ -261,7 +268,7 @@ impl Window {
                 self.tabs.page_position(&self.tabs.page(&grid.page)) + 1,
             ),
         };
-        loupe.show(&item);
+        loupe.show(item);
         self.tabs.set_selected_page(&page);
         // On idle, as a double-click's cell takes the keyboard back after it activates.
         let page = loupe.page.downgrade();
@@ -291,6 +298,65 @@ impl Window {
             page.set_icon(Some(&gio::ThemedIcon::new(icon)));
         }
         self.sync_info();
+        self.sync_tree();
+    }
+
+    /// Select in the Folders pane the row of the loupe's photo, or of the grid's folder, while
+    /// that view is in front.
+    pub(crate) fn sync_tree(&self) {
+        let front = self.tabs.selected_page().map(|page| page.child());
+        if let Some(item) = self.front_loupe().and_then(|l| l.item()) {
+            self.folders.follow(&item.rel());
+        } else if let Some(grid) = self.grid()
+            && front.as_ref() == Some(grid.page.upcast_ref())
+        {
+            self.folders.follow(&grid.folder());
+        }
+    }
+
+    /// Show the photo at `rel` as a row of the Folders pane picks it: in the loupe while the loupe
+    /// is in front, else selected in the grid, brought to the front, and with `open` in the loupe.
+    /// A closed stack that hides it opens, and a photo the grid does not list, of another folder
+    /// or left out by its search, has its folder shown unsearched first.
+    pub(crate) fn pick_photo(self: &Rc<Self>, rel: &str, open: bool) {
+        let Some(grid) = self.grid() else {
+            return;
+        };
+        if self.picked(rel, open) {
+            return;
+        }
+        grid.search.set_text("");
+        self.show_folder(rel.rsplit_once('/').map_or("", |(folder, _)| folder));
+        // The row picked keeps the selection while the grid asks.
+        self.folders.follow(rel);
+        let (weak, rel) = (Rc::downgrade(self), rel.to_string());
+        grid.once_answered(move || {
+            if let Some(window) = weak.upgrade() {
+                window.picked(&rel, open);
+            }
+        });
+    }
+
+    /// Show the photo at `rel` as [`Self::pick_photo`] does where the grid lists it, and answer
+    /// whether it does.
+    fn picked(self: &Rc<Self>, rel: &str, open: bool) -> bool {
+        let Some(grid) = self.grid() else {
+            return false;
+        };
+        let Some(item) = grid.reveal(rel) else {
+            return false;
+        };
+        if open {
+            self.open_loupe_on(&item);
+        } else if let Some(loupe) = self.front_loupe() {
+            loupe.show(&item);
+            self.loupe_moved();
+        } else {
+            self.tabs.set_selected_page(&self.tabs.page(&grid.page));
+            grid.pick(&item);
+            self.folders.follow(rel);
+        }
+        true
     }
 
     /// Bring the grid back to the front with the loupe's photo selected in it.
@@ -401,6 +467,7 @@ impl Window {
         self.tabs.connect_selected_page_notify(move |_| {
             if let Some(window) = weak.upgrade() {
                 window.sync_info();
+                window.sync_tree();
             }
         });
         let weak = Rc::downgrade(self);

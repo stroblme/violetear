@@ -124,6 +124,15 @@
 //!   spinner-at=<ms> landed=<ms>` for the corner's spinner, and three photos in survey as `bench
 //!   loading survey spinner-at=<ms> painted=<ms>`. It exits 1 where the quick photo showed a
 //!   spinner or a slow one showed none, or showed it before 160 ms.
+//! - `COLIBRI_BENCH_TREE=1` (or `<file.png>` for pictures of the tree) with a folder inside
+//!   `/tmp`: adds `Burst/` with 3000 photos, links to one, and once the watcher has brought them
+//!   in opens it in the Folders pane and prints `bench tree expanded rows=<n> photos=<m> <ms>
+//!   longest-stall <ms>`, from opening it to the first frame with its rows and the longest the
+//!   main loop went without a turn meanwhile. Then it opens one of them in the loupe
+//!   through the tree, steps on and prints `bench tree followed <rel>` once the tree's selection
+//!   has followed, and with the grid in front picks a photo of another folder and prints `bench
+//!   tree picked <rel> folder=<folder>` once the grid has it selected. It writes, so it refuses a
+//!   library outside `/tmp`.
 
 mod dialogs;
 mod edit;
@@ -132,6 +141,7 @@ mod loupe;
 mod output;
 mod places;
 mod shell;
+mod tree;
 mod views;
 
 pub use dialogs::{imported, renamed};
@@ -247,6 +257,9 @@ pub fn install_bench_hooks(window: &Rc<Window>) {
     }
     if let Some(shot) = std::env::var_os("COLIBRI_BENCH_LOADING") {
         loupe::loading(window, PathBuf::from(shot));
+    }
+    if let Some(shot) = std::env::var_os("COLIBRI_BENCH_TREE") {
+        tree::tree(window, PathBuf::from(shot));
     }
 }
 
