@@ -171,12 +171,20 @@ pub(crate) fn walk(server: &Server, index: &mut Index) -> Result<Option<Walked>>
     }
     tx.commit().map_err(colibri_core::Error::from)?;
 
+    // The folders of the photos that could not be read, whose etags, and their parents', stay
+    // as they were, so the next walk lists them again and reads those photos then.
+    let mut unread: Vec<&str> = Vec::new();
+    let mut written: Vec<String> = Vec::new();
     for batch in changed.chunks(BATCH) {
         let read = parallel(batch, |photo| read(server, photo));
         let tx = index.write_tx()?;
         for (photo, read) in batch.iter().zip(read) {
-            let (exif, meta) = read?;
             let entry = photo.entry;
+            let Some((exif, meta)) = read? else {
+                unread.push(entry.rel.rsplit_once('/').map_or("", |(dir, _)| dir));
+                continue;
+            };
+            written.push(entry.rel.clone());
             let file = File {
                 rel: entry.rel.clone(),
                 kind: photo.kind,
@@ -201,7 +209,12 @@ pub(crate) fn walk(server: &Server, index: &mut Index) -> Result<Option<Walked>>
 
     // Each listed folder's etag, now that the rows below it are in.
     let tx = index.write_tx()?;
-    for (dir, entries) in &listed {
+    let done = |dir: &str| {
+        !unread
+            .iter()
+            .any(|u| dir.is_empty() || *u == dir || below(u, dir))
+    };
+    for (dir, entries) in listed.iter().filter(|(dir, _)| done(dir)) {
         let etag = entries
             .iter()
             .find(|e| e.rel == *dir)
@@ -217,7 +230,7 @@ pub(crate) fn walk(server: &Server, index: &mut Index) -> Result<Option<Walked>>
     tx.commit().map_err(colibri_core::Error::from)?;
 
     Ok(Some(Walked {
-        changed: changed.into_iter().map(|f| f.entry.rel.clone()).collect(),
+        changed: written,
         removed,
     }))
 }
@@ -282,22 +295,23 @@ pub(crate) fn set_stamp(index: &Index, rel: &str, xmp: Option<i64>) -> Result<()
     Ok(())
 }
 
-/// What `photo` embeds, from a ranged read of its head grown once where that ended inside its
-/// metadata, and what its sidecars say, fetched whole. A file gone since the listing reads as the
-/// defaults, and the next walk removes its row.
-fn read(server: &Server, photo: &Found) -> Result<(Exif, Meta)> {
+/// What `photo` embeds and what its sidecars say, `None` where the server refused a file of it,
+/// as one gone since the listing, which the next walk then reads again. A link that broke off
+/// fails the walk, and a sidecar that does not read as XMP reads as the defaults, as on disk.
+fn read(server: &Server, photo: &Found) -> Result<Option<(Exif, Meta)>> {
     let (rel, size) = (&photo.entry.rel, photo.entry.size);
+    let skipped = |e: &dyn std::fmt::Display| tracing::warn!("{rel} is read at the next walk: {e}");
     let exif = match photo.kind {
         // The core reads none from a video, nor anything from an empty placeholder.
         Kind::Video => Exif::default(),
         _ if size == 0 => Exif::default(),
-        _ => match server.head(rel, HEAD) {
-            Ok(head) => match exif::read_head(&head) {
-                (_, true) if size > HEAD => exif::read_head(&server.head(rel, GROWN)?).0,
-                (exif, _) => exif,
-            },
-            Err(Error::Core(colibri_core::Error::NotFound(_))) => Exif::default(),
-            Err(e) => return Err(e),
+        _ => match head(server, rel, size) {
+            Ok(exif) => exif,
+            Err(e @ (Error::Lost(_) | Error::Refused(_))) => return Err(e),
+            Err(e) => {
+                skipped(&e);
+                return Ok(None);
+            }
         },
     };
     let meta = match photo.xmp {
@@ -310,11 +324,23 @@ fn read(server: &Server, photo: &Found) -> Result<(Exif, Meta)> {
                     tracing::warn!("{rel}'s sidecar: {e}");
                     Meta::default()
                 }
-                Err(e) => return Err(e.into()),
+                Err(e) => {
+                    skipped(&e);
+                    return Ok(None);
+                }
             }
         }
     };
-    Ok((exif, meta))
+    Ok(Some((exif, meta)))
+}
+
+/// The EXIF of the file at `rel`, `size` bytes long, from a ranged read of its head grown once
+/// where that ended inside its metadata.
+fn head(server: &Server, rel: &str, size: u64) -> Result<Exif> {
+    match exif::read_head(&server.head(rel, HEAD)?) {
+        (_, true) if size > HEAD => Ok(exif::read_head(&server.head(rel, GROWN)?).0),
+        (exif, _) => Ok(exif),
+    }
 }
 
 /// A photo's sidecars on the server, as the core's `sidecar` reads and writes them, each gated

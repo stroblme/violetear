@@ -50,6 +50,8 @@ struct Shared {
     requests: Mutex<Vec<Request>>,
     /// A path whose next `GET` is followed by another tool's write to it.
     meddled: Mutex<Option<String>>,
+    /// A path whose `GET`s fail with a 500.
+    failing: Mutex<Option<String>>,
 }
 
 impl Dav {
@@ -68,6 +70,7 @@ impl Dav {
             nextcloud,
             requests: Mutex::default(),
             meddled: Mutex::default(),
+            failing: Mutex::default(),
         });
         let serving = shared.clone();
         // It ends with the test's process.
@@ -92,6 +95,11 @@ impl Dav {
 
     pub fn forget(&self) {
         self.shared.requests.lock().unwrap().clear();
+    }
+
+    /// Answer each `GET` of the file at `rel` with a 500, or with `None` none.
+    pub fn fail(&self, rel: Option<&str>) {
+        *self.shared.failing.lock().unwrap() = rel.map(String::from);
     }
 
     /// Change the file at `rel` right after its next `GET`, as another tool would.
@@ -258,6 +266,9 @@ fn propfind(shared: &Shared, rel: &str, children: bool) -> Answer {
 }
 
 fn get(shared: &Shared, rel: &str, file: &Path, request: &Request) -> Answer {
+    if shared.failing.lock().unwrap().as_deref() == Some(rel) {
+        return (500, Vec::new(), Vec::new());
+    }
     if !file.is_file() {
         return (404, Vec::new(), Vec::new());
     }
@@ -354,6 +365,7 @@ fn reason(status: u16) -> &'static str {
         404 => "Not Found",
         409 => "Conflict",
         412 => "Precondition Failed",
+        500 => "Internal Server Error",
         _ => "Other",
     }
 }

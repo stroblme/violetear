@@ -133,6 +133,11 @@ impl Server {
         let base_path = (percent_decode_str(&path).decode_utf8())
             .map_err(|_| bad("its path is no UTF-8"))?
             .into_owned();
+        // Escaped part by part, whether it came escaped or as the user typed it.
+        let path = (base_path.split('/'))
+            .map(|part| utf8_percent_encode(part, SEGMENT).to_string())
+            .collect::<Vec<_>>()
+            .join("/");
         let previews = (path.find("/remote.php/")).map(|at| {
             format!(
                 "{scheme}://{authority}{}/index.php/core/preview",
@@ -300,9 +305,10 @@ impl Server {
         }
     }
 
-    /// What a request that did not get through, or whose answer broke off, fails with.
+    /// What a request that did not get through, or whose answer broke off, fails with, apart
+    /// from a status the server answered, which concerns the one file asked for.
     fn lost(&self, e: impl std::fmt::Display) -> Error {
-        Error::Remote(format!("{}: {e}", self.host))
+        Error::Lost(format!("{}: {e}", self.host))
     }
 }
 
@@ -457,16 +463,18 @@ mod tests {
         .unwrap();
         assert_eq!(
             server.base,
-            "https://cloud.example/nc/remote.php/dav/files/me/My Photos/"
+            "https://cloud.example/nc/remote.php/dav/files/me/My%20Photos/"
         );
         assert_eq!(server.base_path, "/nc/remote.php/dav/files/me/My Photos/");
+        let escaped = "https://cloud.example/nc/remote.php/dav/files/me/My%20Photos/";
+        assert_eq!(Server::new(escaped, "me", "pw").unwrap().base, server.base);
         assert_eq!(
             server.previews.as_deref(),
             Some("https://cloud.example/nc/index.php/core/preview")
         );
         assert_eq!(
             server.url("2025/Alps 1/a#b.jpg"),
-            "https://cloud.example/nc/remote.php/dav/files/me/My Photos/2025/Alps%201/a%23b.jpg"
+            "https://cloud.example/nc/remote.php/dav/files/me/My%20Photos/2025/Alps%201/a%23b.jpg"
         );
         assert!(
             Server::new("https://[::1]:8443/dav/", "me", "pw")

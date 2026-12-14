@@ -275,14 +275,15 @@ It follows the [GNOME Human Interface Guidelines](https://developer.gnome.org/hi
   A folder's etag goes in only once the rows below it are in, so a walk cut short lists the folder again and never skips it.
   A server that answers no `oc:fileid` has every folder listed at each walk, since a plain server's folder etag, as Apache's, may move with the folder's own entries alone.
   A photo is read again where its etag or the stamp of its sidecars has moved, the stamp being a hash of their etags, because `getlastmodified` counts whole seconds.
+  A photo the server refuses to send is left out, and its folder and those above it keep their old etags, so the next walk lists them again and reads it then, while a link that breaks off ends the walk.
   Four requests run at once, as the ssh remote's transfers do.
 - **A photo's EXIF** comes from a ranged `GET` of its first 64 KiB, a JPEG's largest APP1 segment, grown once to 1 MiB where the head ended inside its metadata (`exif::read_head`).
   A TIFF counts as cut short under 1 MiB, the core's own first read of one, since its directories may lie anywhere in it, and a TIFF whose EXIF lies past that reads none over WebDAV.
-  A JPEG without EXIF costs the grown read too, as the EXIF crate looks for it up to the file's end.
+  A JPEG, PNG or WebP without EXIF costs the grown read too, as the EXIF crate looks for it up to the file's end, while a format the crate does not parse, as a CR3, never does.
   Sidecars are fetched whole, and a video or an empty placeholder is not read, as the core reads nothing from either.
 - **Watching** has no inotify to go by, so the worker walks again every 30 s (`POLL`), as often as the Nextcloud desktop client asks, and finds the root's etag unmoved at the cost of one request.
   A walk that changed something reports each row as `Event::Changed` or `Event::Removed` and then `Event::Walked`, as a local walk does, while one that found nothing says nothing.
-  A walk that fails is tried again at the next poll, since a link that drops for a while comes back, while a login the server refuses ends the worker with `Event::WorkerGone`.
+  A walk whose link broke off is tried again at the next poll, since a link that drops for a while comes back, while a login the server refuses ends the worker with `Event::WorkerGone`.
 - **Sidecars** are read and written by the core's own code through a store of the server's (`sidecar::Store`), so a RAW's `<stem>.xmp` is kept in step exactly as on disk.
   A sidecar is written with `If-Match` on the etag it was read at, or with `If-None-Match: *` where none was there, so one changed on the server meanwhile is refused with a 412, which surfaces as `ChangedOnDisk` as a local save's refusal does.
   The etags the `PUT`s answer go into the row with the new metadata, so the walk that lists the folder for that write finds the photo up to date.

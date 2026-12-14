@@ -208,20 +208,38 @@ fn image_size(path: &Path) -> (u32, u32) {
     (be(16), be(20))
 }
 
-/// A photo added on the server shows at the next poll, which lists only the folders on its way,
-/// and one removed goes, while the photos of the folders left alone stay.
+/// A photo the server fails to send is left out of a walk that still ends, and read at a later
+/// one. A photo added on the server shows at the next poll, which lists only the folders on its
+/// way, and one removed goes, while the photos of the folders left alone stay.
 #[test]
 fn a_poll_picks_up_what_changed_on_the_server_and_lists_only_its_folders() {
     let scratch = tempfile::tempdir_in("/tmp").unwrap();
     let root = scratch.path().join("library");
     generate(&root);
     let dav = Dav::start(&root, true);
+    let failing = "2026/2026-05 Coast/DSCF0402.JPG";
+    assert!(
+        root.join(failing).exists(),
+        "the generator writes {failing}"
+    );
+    dav.fail(Some(failing));
     let poll = Duration::from_millis(100);
     let cache = scratch.path().join("cache");
     let (library, events) =
         DavLibrary::open_with(&dav.url, "test", "secret", &cache, poll).unwrap();
     wait(&events, |e| *e == Event::Walked);
     let count = || library.photos_under("", &Query::default()).unwrap().len();
+    let rels = || {
+        library
+            .photos_under("", &Query::default())
+            .unwrap()
+            .into_iter()
+            .map(|p| p.rel)
+    };
+    assert!(!rels().any(|rel| rel == failing));
+    dav.fail(None);
+    wait(&events, |e| *e == Event::Changed(failing.to_string()));
+    wait(&events, |e| *e == Event::Walked);
     let before = count();
 
     dav.forget();
@@ -234,19 +252,17 @@ fn a_poll_picks_up_what_changed_on_the_server_and_lists_only_its_folders() {
     wait(&events, |e| *e == Event::Changed(added.to_string()));
     wait(&events, |e| *e == Event::Walked);
     assert_eq!(count(), before + 1);
-    let mut listed: Vec<String> = (dav.requests().into_iter())
+    // Each folder listed, whichever poll listed it.
+    let listed: std::collections::BTreeSet<String> = (dav.requests().into_iter())
         .filter(|r| r.method == "PROPFIND")
         .map(|r| r.path)
         .collect();
-    listed.dedup();
-    assert_eq!(
-        listed,
-        [
-            "/remote.php/dav/files/test/?",
-            "/remote.php/dav/files/test/2025/?",
-            "/remote.php/dav/files/test/2025/2025-08 Alps/?",
-        ]
-    );
+    let on_its_way = [
+        "/remote.php/dav/files/test/2025/2025-08 Alps/?",
+        "/remote.php/dav/files/test/2025/?",
+        "/remote.php/dav/files/test/?",
+    ];
+    assert_eq!(listed.iter().collect::<Vec<_>>(), on_its_way);
 
     std::fs::remove_file(root.join(added)).unwrap();
     wait(&events, |e| *e == Event::Removed(added.to_string()));
@@ -279,6 +295,16 @@ fn a_plain_server_is_listed_whole_and_thumbnailed_here() {
         .filter(|r| r.method == "PROPFIND")
         .count();
     assert_eq!(listings, folders.len());
+
+    // A root whose address holds a space is escaped on the wire.
+    let alps = "2025/2025-08 Alps";
+    let at = format!("{}{alps}", dav.url);
+    let (sub, sub_events) =
+        DavLibrary::open_with(&at, "test", "secret", &scratch.path().join("sub"), HOUR).unwrap();
+    wait(&sub_events, |e| *e == Event::Walked);
+    let all = Query::default();
+    let under = |l: &DavLibrary, folder| l.photos_under(folder, &all).unwrap().len();
+    assert_eq!(under(&sub, ""), under(&library, alps));
 
     let rel = "2025/2025-08 Alps/IMG_0101.JPG";
     let thumb = library.thumbnail(rel, 128).unwrap();

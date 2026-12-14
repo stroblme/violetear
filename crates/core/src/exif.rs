@@ -52,9 +52,14 @@ pub fn read_head(head: &[u8]) -> (Exif, bool) {
     let mut head = Cursor::new(head);
     let (mut out, cut) = match parse(&mut head) {
         Ok(exif) => (fill(&exif), short_tiff),
-        // The crate says a container ended without EXIF as `NotFound`, and one cut short, as a
-        // head is, or broken as any other error.
-        Err(e) => (Exif::default(), !matches!(e, ::exif::Error::NotFound(_))),
+        // The crate says a container ended without EXIF as `NotFound`, and one it does not
+        // parse, as a CR3 or a GIF, by that message, while one cut short, as a head is, or broken
+        // fails with any other error.
+        Err(e) => {
+            use ::exif::Error::{InvalidFormat, NotFound};
+            let whole = matches!(e, NotFound(_) | InvalidFormat("Unknown image format"));
+            (Exif::default(), !whole)
+        }
     };
     if out.width == 0 || out.height == 0 {
         (out.width, out.height) = dimensions::read(&mut head).unwrap_or_default();
@@ -281,6 +286,15 @@ mod tests {
             read_head(b"II*\0\x08\0\0\0").1,
             "a TIFF's directories may lie further on"
         );
+        for unread in [
+            &b"\0\0\0\x18ftypcrx \0\0\0\x01crx isom"[..],
+            b"GIF89a\x10\0\x10\0",
+        ] {
+            assert!(
+                !read_head(unread).1,
+                "a format the crate does not parse is never cut short"
+            );
+        }
     }
 
     #[test]
