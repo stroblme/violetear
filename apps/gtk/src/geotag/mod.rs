@@ -543,12 +543,21 @@ impl Geotag {
         }
         let replace = self.replace.is_active();
         let plan = planned.plan.clone();
-        let weak = Rc::downgrade(self);
+        // A query asked before the places land would give the photos back without them, as a
+        // culling write keeps its photos from it.
+        for item in &self.items {
+            item.writing();
+        }
+        let (weak, items) = (Rc::downgrade(self), self.items.clone());
         glib::spawn_future_local(async move {
             let written = window
                 .writes
                 .run(move || library.geotag(&plan, replace))
                 .await;
+            let ticket = window.grid().map_or(0, |g| g.ticket());
+            for item in &items {
+                item.landed(ticket);
+            }
             let Some(geotag) = weak.upgrade() else {
                 return;
             };
