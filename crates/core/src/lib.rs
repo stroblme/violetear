@@ -13,6 +13,7 @@ pub mod index;
 pub mod library;
 pub mod paths;
 pub mod photo;
+pub mod print;
 pub mod quality;
 pub mod query;
 pub mod rename;
