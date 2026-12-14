@@ -344,12 +344,13 @@ impl Info {
         self.show_details(&items);
     }
 
-    /// Write `change` to every photo shown, unless the controls are being set from them.
+    /// Write `change` to every photo shown, and to the partners a closed stack's top among them
+    /// stands for, unless the controls are being set from them.
     fn edit(&self, change: impl Fn(&mut Meta)) {
         let Some(window) = self.window.borrow().upgrade().filter(|_| !self.quiet.get()) else {
             return;
         };
-        let items = self.items.borrow().clone();
+        let items = window.with_partners(&self.items.borrow());
         let metas = items.into_iter().map(|item| {
             let mut meta = item.meta();
             change(&mut meta);

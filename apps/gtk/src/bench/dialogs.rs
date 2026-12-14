@@ -22,6 +22,11 @@ thread_local! {
     static UNDO: RefCell<Option<rename::Plan>> = const { RefCell::new(None) };
 }
 
+/// Whether the library has reported the photo at `rel` changed since the drill started.
+pub(super) fn heard_of(rel: &str) -> bool {
+    HEARD.with_borrow(|h| h.contains(rel))
+}
+
 /// Note the photo a change of the library names.
 pub fn heard(event: &Event) {
     if let Event::Changed(rel) = event {
@@ -187,7 +192,7 @@ pub fn renamed(undo: rename::Plan) {
 /// Run `drill` every 20 ms until it says it is done, then quit. Unlike `after_paint` it runs
 /// whether or not a frame is painted, as a drill waiting for the watcher may change nothing on
 /// screen.
-fn poll(window: &Rc<Window>, mut drill: impl FnMut(&Rc<Window>) -> bool + 'static) {
+pub(super) fn poll(window: &Rc<Window>, mut drill: impl FnMut(&Rc<Window>) -> bool + 'static) {
     let window = Rc::downgrade(window);
     glib::timeout_add_local(Duration::from_millis(20), move || {
         let Some(window) = window.upgrade() else {

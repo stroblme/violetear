@@ -181,9 +181,11 @@ dependencies = [
 name = "colibri"
 version = "0.1.0"
 dependencies = [
+ "chrono",
  "colibri-core",
  "futures-channel",
  "gtk4",
+ "image",
  "libadwaita",
  "tracing",
  "tracing-subscriber",

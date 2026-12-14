@@ -3,7 +3,9 @@
 //! rejected photo is dimmed.
 //!
 //! The strip sits under the thumbnail rather than over it, so it reads in the theme's own colours
-//! on any photo, light or dark. Only the badge lies over the photo, on Adwaita's `.osd` pill.
+//! on any photo, light or dark. Only the badges lie over the photo, on Adwaita's `.osd` pill. A
+//! stack's top carries its count in a button that opens and closes it, and the cells of an open
+//! stack are tinted.
 
 use super::thumbs::Thumbs;
 use crate::badges::Badges;
@@ -21,15 +23,24 @@ pub const THUMB: i32 = 168;
 /// A list item's cell, and the photo it shows with the handlers it put on it.
 type Shown = (Rc<Cell>, Option<(Item, Vec<glib::SignalHandlerId>)>);
 
-/// The cells' factory. Binding a photo puts the cell's handlers on it and unbinding takes them
-/// off again, which GTK does before it frees a cell, as it may not tell the list item so.
-pub fn factory(thumbs: &Rc<Thumbs>) -> gtk::SignalListItemFactory {
+/// The cells' factory, `open` opening or closing the stack a cell's count button belongs to.
+/// Binding a photo puts the cell's handlers on it and unbinding takes them off again, which GTK
+/// does before it frees a cell, as it may not tell the list item so.
+pub fn factory(thumbs: &Rc<Thumbs>, open: impl Fn(&Item) + 'static) -> gtk::SignalListItemFactory {
     let factory = gtk::SignalListItemFactory::new();
     let cells: Rc<RefCell<HashMap<gtk::ListItem, Shown>>> = Rc::default();
     let made = cells.clone();
+    let open = Rc::new(open);
     factory.connect_setup(move |_, obj| {
         if let Some(list_item) = obj.downcast_ref::<gtk::ListItem>() {
             let cell = Rc::new(Cell::new());
+            let (weak, open) = (Rc::downgrade(&cell), open.clone());
+            cell.stack.connect_clicked(move |_| {
+                let item = weak.upgrade().and_then(|cell| cell.item.borrow().clone());
+                if let Some(item) = item {
+                    open(&item);
+                }
+            });
             list_item.set_child(Some(&cell.root));
             made.borrow_mut().insert(list_item.clone(), (cell, None));
         }
@@ -62,18 +73,24 @@ pub fn factory(thumbs: &Rc<Thumbs>) -> gtk::SignalListItemFactory {
         };
         let handlers = vec![
             item.connect_revision_notify(redraw.clone()),
+            item.connect_stack_notify(redraw.clone()),
+            item.connect_open_notify(redraw.clone()),
             item.connect_edited_notify(redraw),
             item.connect_thumbnail_notify(repaint.clone()),
             item.connect_missing_notify(repaint),
         ];
         thumbs_bound.bound(&item);
+        cell.item.replace(Some(item.clone()));
         *shown = Some((item, handlers));
     });
     let (unbound, thumbs) = (cells.clone(), thumbs.clone());
     factory.connect_unbind(move |_, obj| {
-        let shown = obj
-            .downcast_ref::<gtk::ListItem>()
-            .and_then(|list_item| unbound.borrow_mut().get_mut(list_item)?.1.take());
+        let shown = obj.downcast_ref::<gtk::ListItem>().and_then(|list_item| {
+            let mut cells = unbound.borrow_mut();
+            let (cell, shown) = cells.get_mut(list_item)?;
+            cell.item.take();
+            shown.take()
+        });
         if let Some((item, handlers)) = shown {
             for handler in handlers {
                 item.disconnect(handler);
@@ -102,6 +119,11 @@ struct Cell {
     badges: Badges,
     /// Over a photo with edits not saved.
     edited: gtk::Image,
+    /// Over a stack's top, its count, which opens and closes the stack.
+    stack: gtk::Button,
+    count: gtk::Label,
+    /// The photo the cell shows, for the count's button.
+    item: RefCell<Option<Item>>,
 }
 
 impl Cell {
@@ -131,6 +153,21 @@ impl Cell {
             .visible(false)
             .css_classes(["osd", "colibri-edited"])
             .build();
+        let count = gtk::Label::new(None);
+        let content = gtk::Box::builder().spacing(4).build();
+        content.append(&gtk::Image::from_icon_name("view-paged-symbolic"));
+        content.append(&count);
+        // Off the keyboard's way, which Shift+S covers.
+        let stack = gtk::Button::builder()
+            .child(&content)
+            .halign(gtk::Align::End)
+            .valign(gtk::Align::End)
+            .margin_end(6)
+            .margin_bottom(6)
+            .focusable(false)
+            .visible(false)
+            .css_classes(["osd", "colibri-stack", "caption-heading"])
+            .build();
         let frame = gtk::Overlay::builder()
             .child(&picture)
             .width_request(THUMB)
@@ -141,6 +178,7 @@ impl Cell {
         frame.add_overlay(&broken);
         frame.add_overlay(&badge);
         frame.add_overlay(&edited);
+        frame.add_overlay(&stack);
 
         let badges = Badges::new(false);
 
@@ -163,6 +201,9 @@ impl Cell {
             badge,
             badges,
             edited,
+            stack,
+            count,
+            item: RefCell::default(),
         }
     }
 
@@ -178,9 +219,26 @@ impl Cell {
         self.badge.set_label(badge.unwrap_or_default());
         self.badge.set_visible(badge.is_some());
         self.edited.set_visible(item.edited());
-        match photo.meta.flag == Flag::Reject {
-            true => self.root.add_css_class("colibri-rejected"),
-            false => self.root.remove_css_class("colibri-rejected"),
+        let (n, open) = (item.stack(), item.open());
+        self.stack.set_visible(n > 1);
+        self.count.set_label(&n.to_string());
+        self.stack.set_tooltip_text(Some(match open {
+            true => "Close Stack (Shift+S)",
+            false => "Open Stack (Shift+S)",
+        }));
+        for (on, class, widget) in [
+            (open, "colibri-open", self.stack.upcast_ref::<gtk::Widget>()),
+            (open, "colibri-open-stack", self.root.upcast_ref()),
+            (
+                photo.meta.flag == Flag::Reject,
+                "colibri-rejected",
+                self.root.upcast_ref(),
+            ),
+        ] {
+            match on {
+                true => widget.add_css_class(class),
+                false => widget.remove_css_class(class),
+            }
         }
         let name = photo.rel.rsplit('/').next().unwrap_or(&photo.rel);
         self.root.set_tooltip_text(Some(name));
@@ -198,13 +256,18 @@ impl Cell {
     }
 }
 
-/// The cells' CSS: the placeholder's tint, the badge and the dimmed reject, which survey dims its
-/// rejects with too.
+/// The cells' CSS: the placeholder's tint, the badges, an open stack's tint and the dimmed
+/// reject, which survey dims its rejects with too.
 pub fn css() -> &'static str {
     ".colibri-thumb { border-radius: 6px; } \
      .colibri-loading { background-color: alpha(currentColor, 0.06); } \
      .colibri-badge { padding: 0 6px; border-radius: 9px; } \
      .colibri-edited { padding: 4px; border-radius: 99px; } \
+     .colibri-stack { min-height: 0; padding: 2px 8px; border-radius: 99px; } \
+     .colibri-stack.colibri-open { background-color: var(--accent-bg-color); \
+       color: var(--accent-fg-color); } \
+     .colibri-open-stack { background-color: alpha(var(--accent-bg-color), 0.14); \
+       border-radius: 8px; box-shadow: 0 0 0 4px alpha(var(--accent-bg-color), 0.14); } \
      .colibri-rejected { opacity: 0.4; }"
 }
 
