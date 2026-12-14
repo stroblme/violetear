@@ -45,7 +45,7 @@ SERVER_ARCHES := x86_64 aarch64
 SERVER_BIN     = $(TARGET_ROOT)/$(1)-unknown-linux-musl/server/colibri-cli
 
 .DEFAULT_GOAL := all
-.PHONY: all core gtk gtk-bench cli dist server install uninstall run test fmt fmt-check clippy check xvfb \
+.PHONY: all core gtk gtk-bench cli dist server install uninstall icons run test fmt fmt-check clippy check xvfb \
         smoke drills shot library help
 
 ## all: build everything, core plus the desktop app and colibri-cli
@@ -139,12 +139,16 @@ uninstall:
 		$(DESTDIR)$(DATADIR)/icons/hicolor/scalable/apps/$(APP_ID).svg \
 		$(DESTDIR)$(DATADIR)/icons/hicolor/symbolic/apps/$(APP_ID)-symbolic.svg \
 		$(DESTDIR)$(LIBDIR)/colibri/colibri-cli-*
-	-@rmdir $(DESTDIR)$(LIBDIR)/colibri 2>/dev/null
+	@rmdir $(DESTDIR)$(LIBDIR)/colibri 2>/dev/null || true
 	@# Only where install refreshed it, never a DESTDIR's.
 ifndef DESTDIR
 	-@update-desktop-database $(DATADIR)/applications 2>/dev/null
 endif
 	@echo "Uninstalled from $(DESTDIR)$(PREFIX)"
+
+## icons: regenerate the installed icons from data/icons/logo.svg (needs inkscape)
+icons:
+	python3 build-aux/derive-icons.py
 
 ## run: build and run the desktop app
 run: gtk
