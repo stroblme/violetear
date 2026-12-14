@@ -175,6 +175,10 @@ impl Loupe {
         use gdk::Key;
         let tool = self.overlay.tool.get();
         let toggle = |on: Tool| if tool == on { Tool::None } else { on };
+        // A photo the engine cannot read has nothing for a tool to work on.
+        if matches!(key, Key::r | Key::R | Key::q | Key::Q) && self.pixels().is_none() {
+            return false;
+        }
         match key {
             Key::r | Key::R => self.set_tool(toggle(Tool::Crop)),
             Key::q | Key::Q => self.set_tool(match tool {

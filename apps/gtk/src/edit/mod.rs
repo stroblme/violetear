@@ -81,6 +81,20 @@ impl Edit {
     pub fn attach(&self, window: &Rc<Window>) {
         self.window.replace(Rc::downgrade(window));
         self.fill_presets();
+        // Escape hands the keyboard back to the photo, as `D` took it from there.
+        let keys = gtk::EventControllerKey::new();
+        let weak = Rc::downgrade(window);
+        keys.connect_key_pressed(move |_, key, _, _| {
+            let loupe = weak.upgrade().and_then(|w| w.loupe());
+            match loupe.filter(|_| key == gtk::gdk::Key::Escape) {
+                Some(loupe) if loupe.page.is_mapped() => {
+                    loupe.page.grab_focus();
+                    glib::Propagation::Stop
+                }
+                _ => glib::Propagation::Proceed,
+            }
+        });
+        self.root.add_controller(keys);
     }
 
     pub(crate) fn window(&self) -> Option<Rc<Window>> {
@@ -320,9 +334,9 @@ impl Edit {
         let Some(settings) = self.clipboard.borrow().clone() else {
             return;
         };
-        // RAW and video wait for decoders of their own.
+        // RAW, video and HEIF wait for decoders of their own.
         let items: Vec<Item> = (items.iter())
-            .filter(|i| i.photo().kind == colibri_core::Kind::Image)
+            .filter(|i| colibri_core::decode::decodes(i.rel().as_ref()))
             .cloned()
             .collect();
         self.apply(&items, &settings, "paste");

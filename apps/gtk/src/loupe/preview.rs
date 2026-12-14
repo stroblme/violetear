@@ -131,7 +131,6 @@ fn run(slot: &Slot, frames: &UnboundedSender<Frame>) {
 }
 
 fn render(held: &mut Held, job: Box<Job>) -> Frame {
-    let start = Instant::now();
     let same =
         (held.as_ref()).is_some_and(|(input, _, _)| input.as_ptr() == Arc::as_ptr(&job.input));
     if !same {
@@ -143,6 +142,8 @@ fn render(held: &mut Held, job: Box<Job>) -> Frame {
     }
     let (_, pipeline, profile) = held.as_mut().expect("made above");
     let profile = profile.clone();
+    // From here, so the copy of the preview and LensFun's first lookup are not counted.
+    let start = Instant::now();
     let out = pipeline.render(&job.params);
     let (width, height) = (out.width, out.height);
     let bytes = color::to_srgb8(out);
@@ -337,12 +338,13 @@ impl Loupe {
             texture,
             full,
             more,
-            ..
+            pixels,
         }) = self.decoded(&rel)
         else {
             return None;
         };
-        let edited = params != Params::default();
+        // A photo the engine cannot read shows as it is, whatever it holds.
+        let edited = params != Params::default() && pixels.is_some();
         if self.preview.before.get() || !edited {
             return Some((texture, full, more));
         }

@@ -239,7 +239,7 @@ It follows the [GNOME Human Interface Guidelines](https://developer.gnome.org/hi
 ### Edit
 
 - The Edit pane edits the loupe's photo while the loupe is in front with its preview decoded, and says so in a compact status page otherwise, as for a RAW or a video.
-  `D` in the loupe brings it to the front with the keyboard on its first control.
+  `D` in the loupe brings it to the front with the keyboard on its first control, and Escape there hands the keyboard back to the photo.
 - The histogram of the latest render heads it over Auto Exposure and Auto White Balance and a strip of the built-in looks.
   Collapsible groups after Lightroom's Develop panel follow, White Balance, Light with clarity, Color with the HSL mixer, Curve, Detail, Lens Correction, Geometry and Retouch, each with a button that resets it, and the presets, Save As…, Reset All and Overwrite… end the pane.
 - A look is laid on as one step, in place of the look before it while nothing else has changed since, so looks tried in turn never pile up.
