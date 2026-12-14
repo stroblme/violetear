@@ -220,8 +220,13 @@ fn factory(state: &Rc<State>) -> gtk::SignalListItemFactory {
             #[weak]
             popover,
             move |list_item| {
+                // A row recycled for a folder not selected lets go, so the keys never open the
+                // menu of a folder scrolled away.
+                let mine = selected.menu.borrow().upgrade().as_ref() == Some(&popover);
                 if list_item.is_selected() {
                     selected.menu.replace(popover.downgrade());
+                } else if mine {
+                    selected.menu.replace(glib::WeakRef::new());
                 }
             }
         ));
