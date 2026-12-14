@@ -87,9 +87,8 @@ pub fn export(source: &Path, params: &Params, dest: &Path, opts: &ExportOptions)
     let decoded = decode::decode(source)?;
     let mut pixels = decoded.pixels;
     develop::apply(&mut pixels, params);
-    let bytes = encode(&pixels, decoded.exif.as_deref(), opts.format)
+    let bytes = encode(pixels, decoded.exif.as_deref(), opts.format)
         .map_err(|e| Error::Encode(format!("{}: {e}", dest.display())))?;
-    drop(pixels);
     crate::fs::write(dest, &bytes, expected)?;
 
     if !same {
@@ -152,8 +151,9 @@ fn etag(path: &Path) -> Result<Option<Etag>> {
     }
 }
 
-/// `pixels` in sRGB as `format`, tagged with the sRGB profile and carrying `exif`.
-fn encode(pixels: &Rgba32F, exif: Option<&[u8]>, format: Format) -> Result<Vec<u8>, String> {
+/// `pixels` in sRGB as `format`, tagged with the sRGB profile and carrying `exif`. The linear
+/// pixels are dropped once quantised, before the encoder's own buffers grow.
+fn encode(pixels: Rgba32F, exif: Option<&[u8]>, format: Format) -> Result<Vec<u8>, String> {
     let icc = moxcms::ColorProfile::new_srgb()
         .encode()
         .map_err(|e| format!("encoding the sRGB profile: {e}"))?;
@@ -176,14 +176,17 @@ fn encode(pixels: &Rgba32F, exif: Option<&[u8]>, format: Format) -> Result<Vec<u
             if let Some(Err(e)) = exif.map(|exif| encoder.add_exif_metadata(exif)) {
                 tracing::warn!("leaving out EXIF too large for a JPEG: {e}");
             }
-            let rgba = color::to_srgb8_exact(pixels);
+            let rgba = color::to_srgb8_exact(&pixels);
+            drop(pixels);
             encoder
                 .encode(&rgba, w, h, jpeg_encoder::ColorType::Rgba)
                 .map_err(failed)?;
         }
         Format::Png | Format::Tiff => {
-            let rgba = color::to_srgb16(pixels);
-            let image = if pixels.data.as_chunks::<4>().0.iter().all(|p| p[3] >= 1.0) {
+            let opaque = pixels.data.as_chunks::<4>().0.iter().all(|p| p[3] >= 1.0);
+            let rgba = color::to_srgb16(&pixels);
+            drop(pixels);
+            let image = if opaque {
                 let rgb = rgba
                     .as_chunks::<4>()
                     .0
@@ -389,14 +392,23 @@ mod tests {
             rolloff: 0.3,
             ..Params::default()
         };
-        for run in 0..3 {
-            let dest = dir.path().join(format!("out{run}.jpg"));
+        let formats = [
+            ("jpeg", Format::Jpeg { quality: 90 }),
+            ("jpeg", Format::Jpeg { quality: 90 }),
+            ("jpeg", Format::Jpeg { quality: 90 }),
+            ("png", Format::Png),
+            ("tiff", Format::Tiff),
+        ];
+        for (run, (name, format)) in formats.into_iter().enumerate() {
+            let dest = dir.path().join(format!("{run}.{}", format.extensions()[0]));
+            let opts = ExportOptions {
+                format,
+                ..ExportOptions::default()
+            };
             let start = std::time::Instant::now();
-            export(&source, &params, &dest, &ExportOptions::default()).unwrap();
-            println!(
-                "bench export-24mp-jpeg {:.0} ms",
-                start.elapsed().as_secs_f64() * 1e3
-            );
+            export(&source, &params, &dest, &opts).unwrap();
+            let ms = start.elapsed().as_secs_f64() * 1e3;
+            println!("bench export-24mp-{name} {ms:.0} ms");
         }
     }
 }
