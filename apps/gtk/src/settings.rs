@@ -35,6 +35,7 @@ impl Preferences {
         });
         let page = adw::PreferencesPage::new();
         page.add(&appearance_group(&rows));
+        page.add(&culling_group(&rows));
         page.add(&reset_group(&rows));
         dialog.add(&page);
         close_on_outside_press(dialog.upcast_ref());
@@ -132,6 +133,22 @@ fn appearance_group(rows: &Rc<Rows>) -> adw::PreferencesGroup {
     });
     rows.follow(&focus, |row, c| row.set_active(c.focus_mode));
     group.add(&focus);
+    group
+}
+
+fn culling_group(rows: &Rc<Rows>) -> adw::PreferencesGroup {
+    let group = adw::PreferencesGroup::builder().title("Culling").build();
+    let advance = adw::SwitchRow::builder()
+        .title("Auto Advance")
+        .subtitle("Show the next photo after rating, flagging or labelling one in the loupe")
+        .active(rows.shell.config.borrow().auto_advance)
+        .build();
+    advance.connect_active_notify({
+        let rows = rows.clone();
+        move |row| rows.set(|c| c.auto_advance = row.is_active())
+    });
+    rows.follow(&advance, |row, c| row.set_active(c.auto_advance));
+    group.add(&advance);
     group
 }
 

@@ -1,14 +1,20 @@
 //! The window: a sidebar column and a main column, each with a header bar of its own, and the
 //! library the window is open on.
 //!
-//! Later panes and tabs plug in here. A sidebar pane is a page of [`Window::panes`], named in
-//! `sidebar::PANES`, a photo view (the grid, the loupe, compare) is a page of [`Window::tabs`],
-//! and both hear of the library's changes in [`Window::on_event`] (`events.rs`).
+//! A sidebar pane is a page of [`Window::panes`] and a photo view (the grid, the loupe) a page of
+//! [`Window::tabs`], and both hear of the library's changes in [`Window::on_event`]
+//! (`events.rs`). The grid's store is the list every view works from, and [`Window::current`]
+//! says which of its photos the Info pane and the culling keys act on (`views.rs`).
 
+use crate::folders::Folders;
+use crate::grid::Grid;
+use crate::info::Info;
+use crate::loupe::Loupe;
 use crate::settings::Preferences;
 use crate::shell::Shell;
 use crate::toasts::{Toast, Toasts};
-use crate::{actions, events, fade, sidebar, start};
+use crate::work::Serial;
+use crate::{actions, events, fade, grid, sidebar, start};
 use adw::prelude::*;
 use colibri_core::Library;
 use colibri_core::config::Config;
@@ -16,6 +22,7 @@ use gtk::{gdk, gio, glib};
 use std::cell::{Cell, OnceCell, RefCell};
 use std::path::Path;
 use std::rc::Rc;
+use std::sync::Arc;
 
 /// Sidebar collapse width in sp: the default sidebar beside a 480 px column. Larger interface
 /// fonts collapse sooner because the sidebar's rows grow.
@@ -39,13 +46,21 @@ pub struct Window {
     /// The empty state's list of recent folders.
     recent: gtk::ListBox,
     pub(crate) toasts: Rc<Toasts>,
-    /// The library the window is open on.
-    pub(crate) library: RefCell<Option<Library>>,
+    /// The library the window is open on, shared with the workers that read and write it.
+    pub(crate) library: RefCell<Option<Arc<Library>>>,
     /// How many libraries the window has opened, which tells the open one's events from those of
     /// one dropped before it (`events::start`).
     pub(crate) opened: Cell<u64>,
-    /// Stands in the tab area for the photo grid: the library's name over its count of folders.
-    placeholder: adw::StatusPage,
+    pub(crate) folders: Folders,
+    pub(crate) info: Rc<Info>,
+    /// The library's photos, one grid a window.
+    pub(crate) grid: RefCell<Option<Rc<Grid>>>,
+    /// The one loupe, made at its first opening and reused.
+    pub(crate) loupe: RefCell<Option<Rc<Loupe>>>,
+    /// The sidecar writes, one after another (`cull::write`).
+    pub(crate) writes: Serial,
+    /// The refresh a burst of the library's news is gathering for (`views.rs`).
+    pub(crate) soon: RefCell<Option<glib::SourceId>>,
     /// Built once, on idle after the window opens, and presented again.
     prefs: OnceCell<Preferences>,
 }
@@ -55,7 +70,8 @@ impl Window {
         // Split headers, as GNOME Files has them: the sidebar is a full-height column with a
         // header of its own, and the tab bar belongs to the main column. The two headers share
         // the window controls, so they still read as one titlebar.
-        let (switcher, panes) = sidebar::build();
+        let (folders, info) = (Folders::new(), Info::new());
+        let (switcher, panes) = sidebar::build(&folders.root, &info.root);
         let sidebar_header = adw::HeaderBar::new();
         sidebar_header.set_show_end_title_buttons(false);
         sidebar_header.set_title_widget(Some(&switcher));
@@ -97,8 +113,17 @@ impl Window {
         headers.add_widget(&header);
 
         let tabs = adw::TabView::builder().vexpand(true).build();
-        // Hidden while it holds a single tab.
-        let tab_bar = adw::TabBar::builder().view(&tabs).autohide(true).build();
+        // Hidden while it holds a single tab, the pinned grid's too, which `autohide` would show.
+        let tab_bar = adw::TabBar::builder()
+            .view(&tabs)
+            .autohide(false)
+            .visible(false)
+            .build();
+        tabs.connect_n_pages_notify(glib::clone!(
+            #[weak]
+            tab_bar,
+            move |tabs| tab_bar.set_visible(tabs.n_pages() > 1)
+        ));
         tab_bar.add_css_class("inline");
         let (empty, recent) = start::page();
         let toolbar = adw::ToolbarView::new();
@@ -130,11 +155,13 @@ impl Window {
             .content(toasts.widget())
             .build();
         install_collapse(&window, &split, &sidebar_column);
-        let placeholder = adw::StatusPage::builder()
-            .icon_name("folder-pictures-symbolic")
-            // It takes the keyboard on opening, as the photo grid will.
-            .focusable(true)
-            .build();
+        let writes = Serial::new("colibri-writes");
+        // The edits just made reach their sidecars before the window goes.
+        let flushed = writes.clone();
+        window.connect_close_request(move |_| {
+            flushed.flush();
+            glib::Propagation::Proceed
+        });
         let window = Rc::new(Window {
             window,
             shell: shell.clone(),
@@ -149,9 +176,16 @@ impl Window {
             toasts,
             library: RefCell::default(),
             opened: Cell::new(0),
-            placeholder,
+            folders,
+            info,
+            grid: RefCell::default(),
+            loupe: RefCell::default(),
+            writes,
+            soon: RefCell::default(),
             prefs: OnceCell::new(),
         });
+        window.info.attach(&window);
+        window.connect_tabs();
         actions::install(&window);
         fade::install(&window);
         window.fill_recent();
@@ -178,6 +212,8 @@ impl Window {
             Ok(_) => return self.toast(&format!("Cannot open {name}: it is not a folder")),
             Err(e) => return self.toast(&format!("Cannot open {name}: {e}")),
         };
+        // The edits made in the library before reach it first.
+        self.writes.flush();
         // The same library is let go first, so two workers never write one index.
         if (self.library.borrow().as_ref()).is_some_and(|open| open.root() == root) {
             self.library.take();
@@ -188,14 +224,12 @@ impl Window {
         };
         self.opened.set(self.opened.get() + 1);
         // The library before it goes here, its worker with it.
-        self.library.replace(Some(library));
+        self.library.replace(Some(Arc::new(library)));
         events::start(self, events, self.opened.get());
         self.title.set_title(&name);
         self.title.set_subtitle(&start::abbreviate(&root));
         self.window.set_title(Some(&name));
-        self.show_placeholder();
-        // `AdwStatusPage` hands `grab_focus` on to its children, none of which takes it.
-        gtk::prelude::RootExt::set_focus(&self.window, Some(&self.placeholder));
+        self.show_library(&root, &name);
         self.shell.update(|c| c.touch_library(&root));
     }
 
@@ -223,26 +257,6 @@ impl Window {
                     Err(e) => tracing::debug!("select folder: {e}"),
                 },
             );
-    }
-
-    /// The library's name over its count of folders, in the tab area until the photo grid
-    /// takes its place.
-    pub(crate) fn show_placeholder(&self) {
-        let library = self.library.borrow();
-        let Some(library) = library.as_ref() else {
-            return;
-        };
-        let folders = library.folders().map_or(0, |folders| folders.len());
-        self.placeholder.set_description(Some(&match folders {
-            1 => "1 folder".to_string(),
-            n => format!("{n} folders"),
-        }));
-        let name = name_of(library.root());
-        self.placeholder.set_title(&name);
-        if self.placeholder.parent().is_none() {
-            self.tabs.append(&self.placeholder);
-        }
-        self.tabs.page(&self.placeholder).set_title(&name);
     }
 
     /// Redo what a config change moved in this window.
@@ -292,7 +306,7 @@ impl Window {
 }
 
 /// A folder's name, or its whole path for the root.
-fn name_of(path: &Path) -> String {
+pub(crate) fn name_of(path: &Path) -> String {
     path.file_name().map_or_else(
         || path.display().to_string(),
         |name| name.to_string_lossy().into_owned(),
@@ -394,8 +408,9 @@ pub fn install_css() {
            background-color: var(--view-bg-color); }} \
          .colibri-flat > revealer > box {{ box-shadow: none; }} \
          paned > separator:hover {{ box-shadow: none; background-color: var(--accent-bg-color); }} \
-         .colibri-toasts toast {{ margin: 0; }} {}",
-        fade::css()
+         .colibri-toasts toast {{ margin: 0; }} {} {}",
+        fade::css(),
+        grid::css()
     ));
     gtk::style_context_add_provider_for_display(
         &display,
