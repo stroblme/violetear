@@ -15,7 +15,7 @@ use chrono::{NaiveDateTime, TimeDelta};
 use crate::photo::{Kind, Photo};
 
 /// Photos shown as one, its top standing for the others.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct Stack {
     /// The top first, the rendered file of a pair and the first shot of a burst, then the others
     /// in capture order, each pair's rendered file before its partners.
