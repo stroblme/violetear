@@ -114,7 +114,9 @@ fn build(address: &str) -> Connect {
     page.add(&form);
     page.add(&progress);
     // 460 px wide, and as high as what it shows, as the progress and a reason come and go.
-    let width = adw::Clamp::builder().maximum_size(460).child(&page).build();
+    let width = (adw::Clamp::builder().maximum_size(460).width_request(460))
+        .child(&page)
+        .build();
     let toolbar = adw::ToolbarView::builder().content(&width).build();
     toolbar.add_top_bar(&header);
     let dialog = adw::Dialog::builder()

@@ -643,8 +643,8 @@ It follows the [GNOME Human Interface Guidelines](https://developer.gnome.org/hi
   That sidecar holds colibri's own fields alone, so what another tool wrote into the original stays behind.
 - A video elsewhere shows as its thumbnail in the loupe, since playing it would fetch it whole into the cache.
 - The window's sidecar writes are awaited before it lets go of a library for another, so a write crossing a slow link is never cut off and the main loop never waits on it.
-- Over a link of 340 ms round trip, a first connection to a host took 72 s to its grid's 62 thumbnails, 30 s of it the server's upload, and a later one 34 s, most of it the thumbnails fetched four at a time at about a second each, while a rating reached the host's sidecar in under 0.2 s (2026-12-14).
-  A Nextcloud folder of 70 photos on Nextcloud 35 in a local container took 14 s from Open to its grid, the first walk included.
+- Over a link of 340 ms round trip, a first connection to a host took 72 s to its grid's 62 thumbnails, 30 s of it the server's upload, and a later one 34 s, most of it the thumbnails fetched four at a time at about a second each, while a rating was in the host's sidecar about 0.2 s after its key by the two machines' clocks (2026-12-14).
+  The generated library on Nextcloud 35 in a local container, beside the sample photos a new account gets, took 14 s from Open to its grid's 70 thumbnails, the first walk included.
 
 ### Preferences
 

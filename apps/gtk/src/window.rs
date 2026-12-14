@@ -18,11 +18,10 @@ use crate::source::Source;
 use crate::timeline::Timeline;
 use crate::toasts::{Toast, Toasts};
 use crate::work::Serial;
-use crate::{actions, edit, events, fade, grid, sidebar, start};
+use crate::{actions, edit, fade, grid, sidebar, start};
 use adw::prelude::*;
-use colibri_core::Library;
 use colibri_core::config::Config;
-use gtk::{gdk, gio, glib};
+use gtk::{gdk, glib};
 use std::cell::{Cell, OnceCell, RefCell};
 use std::path::Path;
 use std::rc::Rc;
@@ -44,7 +43,7 @@ pub struct Window {
     sidebar_header: adw::HeaderBar,
     header: adw::HeaderBar,
     tab_bar: adw::TabBar,
-    title: adw::WindowTitle,
+    pub(crate) title: adw::WindowTitle,
     /// Shows and hides the sidebar, `F9`.
     toggle: gtk::ToggleButton,
     /// The primary menu, whose items say why a library elsewhere does not offer them.
@@ -280,136 +279,6 @@ impl Window {
         #[cfg(feature = "bench")]
         crate::bench::install_bench_hooks(&window);
         window
-    }
-
-    /// Open the library at `root`, dropping the one open before it, and make it the newest
-    /// recent library and the one reopened at startup. The library open is dropped and opened
-    /// again too, which is how one whose worker has gone gets a new one, and keeps its edits,
-    /// while another library's edits not saved are asked about first.
-    pub fn open(self: &Rc<Self>, root: &Path) {
-        let name = name_of(root);
-        let root = match root.canonicalize() {
-            Ok(root) if root.is_dir() => root,
-            Ok(_) => return self.toast(&format!("Cannot open {name}: it is not a folder")),
-            Err(e) => return self.toast(&format!("Cannot open {name}: {e}")),
-        };
-        self.leave_for(&root.display().to_string(), move |window| {
-            window.open_now(&root)
-        });
-    }
-
-    /// Open the library at `address`, a folder's path, an `ssh://` address or a Nextcloud
-    /// folder's WebDAV address, as the recent libraries and the command line name them.
-    pub(crate) fn open_address(self: &Rc<Self>, address: &str) {
-        if colibri_api::ssh::is_remote(address) {
-            crate::connect::ask(self, Some(address), true);
-        } else if address.starts_with("https://") || address.starts_with("http://") {
-            crate::nextcloud::open(self, address);
-        } else {
-            self.open(Path::new(address));
-        }
-    }
-
-    /// Run `go` once the library open may go for the one at `address`: at once for the same
-    /// library, which keeps its edits, else once edits not saved are given up and the sidecar
-    /// writes on their way have landed, awaited for a library elsewhere, whose writes cross a
-    /// link.
-    pub(crate) fn leave_for(self: &Rc<Self>, address: &str, go: impl Fn(&Rc<Self>) + 'static) {
-        if self.is_open(address) {
-            return go(self);
-        }
-        let go = Rc::new(go);
-        let weak = Rc::downgrade(self);
-        self.edit.ask_to_discard(move || {
-            let (Some(window), go) = (weak.upgrade(), go.clone()) else {
-                return;
-            };
-            window.edit.discard_all();
-            let writes = window.writes.clone();
-            glib::spawn_future_local(async move {
-                writes.run(|| ()).await;
-                go(&window);
-            });
-        });
-    }
-
-    /// Put `source`, the library open connected again, in its place with its `events`, keeping
-    /// the views, which ask the new link from now on.
-    pub(crate) fn reconnected(
-        self: &Rc<Self>,
-        source: Source,
-        events: std::sync::mpsc::Receiver<colibri_core::Event>,
-    ) {
-        self.opened.set(self.opened.get() + 1);
-        self.library.replace(Some(Arc::new(source)));
-        events::start(self, events, self.opened.get());
-        self.refresh_soon();
-    }
-
-    /// Open the canonical folder `root` as [`Self::open`] says.
-    fn open_now(self: &Rc<Self>, root: &Path) {
-        let name = name_of(root);
-        // The edits made in the library before reach it first.
-        self.writes.flush();
-        // The same library is let go first, so two workers never write one index.
-        if self.is_open(&root.display().to_string()) {
-            self.library.take();
-        }
-        match Library::open(root) {
-            Ok((library, events)) => self.show_source(Source::Local(library), events),
-            Err(e) => self.toast(&format!("Cannot open {name}: {e}")),
-        }
-    }
-
-    /// Whether the library open is the one at `address`.
-    pub(crate) fn is_open(&self, address: &str) -> bool {
-        (self.library.borrow().as_ref()).is_some_and(|open| open.address() == address)
-    }
-
-    /// Show `source`, opened with its `events`, in place of the library before it, and make it
-    /// the newest recent library and the one reopened at startup.
-    pub(crate) fn show_source(
-        self: &Rc<Self>,
-        source: Source,
-        events: std::sync::mpsc::Receiver<colibri_core::Event>,
-    ) {
-        let (name, address) = (source.name(), source.address());
-        self.connection_up();
-        self.opened.set(self.opened.get() + 1);
-        // The library before it goes here, its worker with it.
-        self.library.replace(Some(Arc::new(source)));
-        events::start(self, events, self.opened.get());
-        self.title.set_title(&name);
-        self.title.set_subtitle(&crate::source::place_of(&address));
-        self.window.set_title(Some(&name));
-        self.show_library();
-        self.shell.update(|c| c.touch_library(Path::new(&address)));
-    }
-
-    /// Take `root` out of the recent libraries.
-    pub(crate) fn forget(&self, root: &Path) {
-        self.shell.update(|c| c.forget_library(root));
-    }
-
-    /// Ask for a folder and open it.
-    pub(crate) fn choose_folder(self: &Rc<Self>) {
-        let weak = Rc::downgrade(self);
-        gtk::FileDialog::builder()
-            .title("Open Folder")
-            .build()
-            .select_folder(
-                Some(&self.window),
-                gio::Cancellable::NONE,
-                move |result| match result {
-                    Ok(folder) => {
-                        if let (Some(window), Some(path)) = (weak.upgrade(), folder.path()) {
-                            window.open(&path);
-                        }
-                    }
-                    // Dismissing the chooser lands here too, so this is not worth a message.
-                    Err(e) => tracing::debug!("select folder: {e}"),
-                },
-            );
     }
 
     /// Redo what a config change moved in this window.

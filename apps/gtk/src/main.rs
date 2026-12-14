@@ -38,6 +38,7 @@ mod loupe;
 mod map;
 mod moves;
 mod nextcloud;
+mod opening;
 mod place;
 mod print;
 mod quality;
