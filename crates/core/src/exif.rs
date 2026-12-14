@@ -42,10 +42,16 @@ pub fn read(path: &Path) -> Result<Exif> {
 /// What `head`, the first bytes of a photo, embeds as [`read`] reads it from the whole file, and
 /// whether the head may have ended inside its metadata, so that more of the file may read more,
 /// as a library over WebDAV reads a photo from a ranged request.
+///
+/// A TIFF's directories lie anywhere in it, and the crate reads what it finds of them without
+/// saying it missed some, so a TIFF head shorter than the core's own read of a TIFF counts as cut
+/// short.
 pub fn read_head(head: &[u8]) -> (Exif, bool) {
+    let tiff = matches!(head.get(..4), Some(b"II*\0" | b"MM\0*"));
+    let short_tiff = tiff && (head.len() as u64) < TIFF_HEAD;
     let mut head = Cursor::new(head);
     let (mut out, cut) = match parse(&mut head) {
-        Ok(exif) => (fill(&exif), false),
+        Ok(exif) => (fill(&exif), short_tiff),
         // The crate says a container ended without EXIF as `NotFound`, and one cut short, as a
         // head is, or broken as any other error.
         Err(e) => (Exif::default(), !matches!(e, ::exif::Error::NotFound(_))),
@@ -271,6 +277,10 @@ mod tests {
         let png = b"\x89PNG\r\n\x1a\n\0\0\0\x0dIHDR\0\0\x0b\xb8\0\0\x07\xd0";
         let (scan, short) = read_head(png);
         assert!(short && (scan.width, scan.height) == (3000, 2000));
+        assert!(
+            read_head(b"II*\0\x08\0\0\0").1,
+            "a TIFF's directories may lie further on"
+        );
     }
 
     #[test]

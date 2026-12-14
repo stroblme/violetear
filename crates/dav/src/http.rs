@@ -1,0 +1,526 @@
+//! A WebDAV server over HTTP/1.1, through ureq and rustls: listings (`PROPFIND`), ranged and whole
+//! `GET`s, `PUT`s gated on the server's etags, and Nextcloud's previews.
+//!
+//! The login goes as HTTP Basic authentication on every request, so an `http://` address is
+//! refused unless it names this machine. TLS trusts the system's root certificates, as GNOME's own
+//! apps do, so a server with a certificate of the user's own CA is trusted once the system is.
+
+use std::io::{Read, Write};
+use std::net::IpAddr;
+use std::sync::{Arc, OnceLock};
+use std::time::Duration;
+
+use base64::Engine as _;
+use colibri_api::{Error, Result};
+use colibri_core::fs::Etag;
+use percent_encoding::{AsciiSet, NON_ALPHANUMERIC, percent_decode_str, utf8_percent_encode};
+use roxmltree::{Document, Node};
+use ureq::http::{self, Method, Response};
+use ureq::tls::{Certificate, RootCerts, TlsConfig, TlsProvider};
+use ureq::{AsSendBody, Body};
+
+/// How long a connection may take to open.
+const CONNECT: Duration = Duration::from_secs(10);
+
+/// How long a request waits for its next byte, as the ssh remote's calls wait from the last byte
+/// read, so a large photo crossing a slow link is a busy link and not a lost one.
+const QUIET: Duration = Duration::from_secs(30);
+
+/// The largest listing read, a folder of some 400,000 files.
+const LISTING: u64 = 256 << 20;
+
+/// What a listing asks of each entry, `oc:fileid` being Nextcloud's and ownCloud's.
+const PROPFIND: &str = r#"<?xml version="1.0" encoding="utf-8"?>
+<d:propfind xmlns:d="DAV:" xmlns:oc="http://owncloud.org/ns">
+ <d:prop><d:getetag/><d:getlastmodified/><d:getcontentlength/><d:resourcetype/><oc:fileid/></d:prop>
+</d:propfind>
+"#;
+
+const DAV: &str = "DAV:";
+const OC: &str = "http://owncloud.org/ns";
+
+/// What a path's segment keeps unescaped in a request, RFC 3986's unreserved characters.
+const SEGMENT: &AsciiSet = &NON_ALPHANUMERIC
+    .remove(b'-')
+    .remove(b'.')
+    .remove(b'_')
+    .remove(b'~');
+
+/// What a 412 says is on the server now, which it does not tell.
+const UNKNOWN: Etag = Etag {
+    mtime_ns: 0,
+    size: 0,
+    ino: 0,
+};
+
+/// One entry of a listing.
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) struct Entry {
+    /// The path relative to the library's root, `""` the root itself, with `/` between folders.
+    pub rel: String,
+    pub folder: bool,
+    /// The server's etag as it sends it, quotes and all, `None` where it sends none.
+    pub etag: Option<String>,
+    pub size: u64,
+    /// `getlastmodified`, which counts whole seconds.
+    pub mtime_ns: i64,
+    /// Nextcloud's and ownCloud's id of the file, which a preview is asked for by.
+    pub fileid: Option<i64>,
+}
+
+impl Entry {
+    /// What tells the file changed: its etag, or where the server sends none its size and mtime.
+    pub fn tag(&self) -> String {
+        (self.etag.clone()).unwrap_or_else(|| format!("{}:{}", self.size, self.mtime_ns))
+    }
+
+    /// The last part of the path.
+    pub fn name(&self) -> &str {
+        self.rel.rsplit('/').next().unwrap_or(&self.rel)
+    }
+}
+
+/// A library's server: the address of its root and the login every request carries.
+pub(crate) struct Server {
+    agent: ureq::Agent,
+    /// `Basic …`.
+    auth: String,
+    /// The root, ending in `/`, as `https://cloud.example/remote.php/dav/files/me/Photos/`.
+    pub base: String,
+    /// The root's path, percent-decoded, which a listing's hrefs start with.
+    base_path: String,
+    /// Nextcloud's preview endpoint, `https://cloud.example/index.php/core/preview`, for a root
+    /// under `/remote.php/`, and `None` for a plain WebDAV server.
+    previews: Option<String>,
+    /// The host, as errors name it.
+    host: String,
+}
+
+impl Server {
+    /// The server of the library at `url`, logging in as `login` with `password`, a Nextcloud
+    /// app password. Nothing is asked of it yet.
+    pub fn new(url: &str, login: &str, password: &str) -> Result<Server> {
+        let bad = |why: &str| Error::Refused(format!("{url} is no WebDAV address: {why}"));
+        let (scheme, rest) = url
+            .split_once("://")
+            .ok_or_else(|| bad("it has no scheme"))?;
+        let scheme = scheme.to_ascii_lowercase();
+        if scheme != "https" && scheme != "http" {
+            return Err(bad("it is neither https:// nor http://"));
+        }
+        let (authority, path) = rest.split_at(rest.find('/').unwrap_or(rest.len()));
+        if authority.is_empty() || authority.contains('@') {
+            return Err(bad("it names no host, or a login in the address"));
+        }
+        if path.contains(['?', '#']) {
+            return Err(bad("it holds a query or a fragment"));
+        }
+        // A bracketed IPv6 literal holds colons of its own, so its port comes after the bracket.
+        let host = match authority.strip_prefix('[') {
+            Some(v6) => v6.split(']').next().unwrap_or(v6),
+            None => authority.split(':').next().unwrap_or(authority),
+        };
+        let here = host == "localhost" || host.parse::<IpAddr>().is_ok_and(|ip| ip.is_loopback());
+        if scheme == "http" && !here {
+            return Err(Error::Refused(format!(
+                "{url} would send the password unencrypted, so only https:// is taken for another machine"
+            )));
+        }
+        let path = match path.ends_with('/') {
+            true => path.to_string(),
+            false => format!("{path}/"),
+        };
+        let base_path = (percent_decode_str(&path).decode_utf8())
+            .map_err(|_| bad("its path is no UTF-8"))?
+            .into_owned();
+        let previews = (path.find("/remote.php/")).map(|at| {
+            format!(
+                "{scheme}://{authority}{}/index.php/core/preview",
+                &path[..at]
+            )
+        });
+        let login = base64::engine::general_purpose::STANDARD.encode(format!("{login}:{password}"));
+        Ok(Server {
+            agent: agent(),
+            auth: format!("Basic {login}"),
+            base: format!("{scheme}://{authority}{path}"),
+            base_path,
+            previews,
+            host: host.to_string(),
+        })
+    }
+
+    /// The entries of the folder `dir`, itself among them, and with `depth` 1 those directly in
+    /// it. Each entry outside the root, or that is no plain path, is left out.
+    pub fn list(&self, dir: &str, depth: u8) -> Result<Vec<Entry>> {
+        let url = match dir {
+            "" => self.base.clone(),
+            dir => format!("{}/", self.url(dir)),
+        };
+        let request = self
+            .request("PROPFIND", &url)
+            .header("Depth", depth.to_string())
+            .header("Content-Type", "application/xml; charset=utf-8")
+            .body(PROPFIND);
+        let mut response = self.send(named(dir), request)?;
+        let body = (response.body_mut().with_config().limit(LISTING))
+            .read_to_vec()
+            .map_err(|e| self.lost(e))?;
+        let text = String::from_utf8(body).map_err(|_| {
+            Error::Protocol(format!("{} sent a listing that is no UTF-8", self.host))
+        })?;
+        listing(&text, &self.base_path)
+    }
+
+    /// The first `len` bytes of the file at `rel`, fewer of a shorter file.
+    pub fn head(&self, rel: &str, len: u64) -> Result<Vec<u8>> {
+        let request = (self.request("GET", &self.url(rel)))
+            .header("Range", format!("bytes=0-{}", len - 1))
+            .body(());
+        let mut response = self.send(rel, request)?;
+        let mut head = Vec::new();
+        // A server that ignores the range sends all of the file, of which the head is read alone.
+        (response.body_mut().as_reader().take(len))
+            .read_to_end(&mut head)
+            .map_err(|e| self.lost(e))?;
+        Ok(head)
+    }
+
+    /// The file at `rel` and the etag it was sent at, `None` where nothing is there.
+    pub fn load(&self, rel: &str) -> Result<Option<(Vec<u8>, String)>> {
+        let request = self.request("GET", &self.url(rel)).body(());
+        let mut response = match self.send(rel, request) {
+            Err(Error::Core(colibri_core::Error::NotFound(_))) => return Ok(None),
+            sent => sent?,
+        };
+        let etag = etag(&response).ok_or_else(|| {
+            Error::Remote(format!(
+                "{} sends {rel} without an etag, so it cannot be written over safely",
+                self.host
+            ))
+        })?;
+        let bytes = response
+            .body_mut()
+            .read_to_vec()
+            .map_err(|e| self.lost(e))?;
+        Ok(Some((bytes, etag)))
+    }
+
+    /// Write the file at `rel` into `into`, refused where it is no longer at `etag`.
+    pub fn download(&self, rel: &str, etag: &str, into: &mut impl Write) -> Result<()> {
+        let request = (self.request("GET", &self.url(rel)))
+            .header("If-Match", etag)
+            .body(());
+        let mut response = match self.send(rel, request) {
+            Err(Error::Core(colibri_core::Error::ChangedOnDisk { .. })) => {
+                return Err(Error::Remote(format!(
+                    "{rel} changed on the server since the library last looked"
+                )));
+            }
+            sent => sent?,
+        };
+        std::io::copy(&mut response.body_mut().as_reader(), into).map_err(|e| self.lost(e))?;
+        Ok(())
+    }
+
+    /// Write `bytes` to the file at `rel`, where it is still at `etag`, or with `None` where
+    /// nothing is there yet, and answer its new etag where the server says it. A change made
+    /// meanwhile is refused as [`colibri_core::Error::ChangedOnDisk`].
+    pub fn put(&self, rel: &str, bytes: &[u8], etag: Option<&str>) -> Result<Option<String>> {
+        let request = self.request("PUT", &self.url(rel));
+        let request = match etag {
+            Some(etag) => request.header("If-Match", etag),
+            None => request.header("If-None-Match", "*"),
+        };
+        let response = self.send(rel, request.body(bytes))?;
+        Ok(etag_of(&response, "etag").or_else(|| etag_of(&response, "oc-etag")))
+    }
+
+    /// Write Nextcloud's preview of the file `fileid`, `edge` pixels at most either way, into
+    /// `into`, refused as [`colibri_core::Error::NotFound`] where the server makes none, as for a
+    /// format it has no provider for, and for a plain WebDAV server.
+    pub fn preview(&self, fileid: i64, edge: u32, into: &mut impl Write) -> Result<()> {
+        let none = || {
+            Error::Core(colibri_core::Error::NotFound(format!(
+                "a preview of {fileid}"
+            )))
+        };
+        let Some(previews) = &self.previews else {
+            return Err(none());
+        };
+        let url = format!("{previews}?fileId={fileid}&x={edge}&y={edge}&a=1");
+        let mut response = self.send("a preview", self.request("GET", &url).body(()))?;
+        // A login page some proxy answers with is no preview.
+        let kind = response.headers().get("content-type");
+        if !kind
+            .and_then(|k| k.to_str().ok())
+            .is_some_and(|k| k.starts_with("image/"))
+        {
+            return Err(none());
+        }
+        std::io::copy(&mut response.body_mut().as_reader(), into).map_err(|e| self.lost(e))?;
+        Ok(())
+    }
+
+    /// The address of the file at `rel`, each part of it escaped.
+    fn url(&self, rel: &str) -> String {
+        let parts: Vec<String> = (rel.split('/'))
+            .map(|part| utf8_percent_encode(part, SEGMENT).to_string())
+            .collect();
+        format!("{}{}", self.base, parts.join("/"))
+    }
+
+    fn request(&self, method: &str, url: &str) -> http::request::Builder {
+        http::Request::builder()
+            .method(Method::from_bytes(method.as_bytes()).expect("a method is a token"))
+            .uri(url)
+            .header("Authorization", &self.auth)
+    }
+
+    /// Send `request` about `what`, and answer its response where its status says it succeeded,
+    /// else the error that status stands for.
+    fn send(
+        &self,
+        what: &str,
+        request: http::Result<http::Request<impl AsSendBody>>,
+    ) -> Result<Response<Body>> {
+        let request = request.map_err(|e| Error::Protocol(format!("a request for {what}: {e}")))?;
+        let response = self.agent.run(request).map_err(|e| self.lost(e))?;
+        match response.status().as_u16() {
+            200..=299 => Ok(response),
+            401 => Err(Error::Refused(format!("{} refused the login", self.host))),
+            404 => Err(Error::Core(colibri_core::Error::NotFound(what.to_string()))),
+            412 => Err(Error::Core(colibri_core::Error::ChangedOnDisk {
+                current: UNKNOWN,
+            })),
+            status => Err(Error::Remote(format!(
+                "{} answered {status} for {what}",
+                self.host
+            ))),
+        }
+    }
+
+    /// What a request that did not get through, or whose answer broke off, fails with.
+    fn lost(&self, e: impl std::fmt::Display) -> Error {
+        Error::Remote(format!("{}: {e}", self.host))
+    }
+}
+
+/// What errors call the folder `dir`.
+fn named(dir: &str) -> &str {
+    match dir {
+        "" => "the library's root",
+        dir => dir,
+    }
+}
+
+/// The client every server shares the setup of: TLS through rustls and aws-lc-rs with the
+/// system's roots, the statuses read here and not as errors, and WebDAV's methods allowed.
+fn agent() -> ureq::Agent {
+    let provider = Arc::new(rustls::crypto::aws_lc_rs::default_provider());
+    let tls = TlsConfig::builder()
+        .provider(TlsProvider::Rustls)
+        .root_certs(RootCerts::Specific(roots()))
+        .unversioned_rustls_crypto_provider(provider)
+        .build();
+    ureq::Agent::config_builder()
+        .tls_config(tls)
+        .http_status_as_error(false)
+        .allow_non_standard_methods(true)
+        .timeout_connect(Some(CONNECT))
+        .timeout_per_read(Some(QUIET))
+        // The walk's four requests and the window's thumbnails at once.
+        .max_idle_connections_per_host(8)
+        .build()
+        .new_agent()
+}
+
+/// The system's root certificates, read once.
+fn roots() -> Arc<Vec<Certificate<'static>>> {
+    static ROOTS: OnceLock<Arc<Vec<Certificate<'static>>>> = OnceLock::new();
+    let roots = ROOTS.get_or_init(|| {
+        let found = rustls_native_certs::load_native_certs();
+        for e in &found.errors {
+            tracing::warn!("a root certificate does not read: {e}");
+        }
+        let certs = found.certs.iter();
+        Arc::new(certs.map(|c| Certificate::from_der(c).to_owned()).collect())
+    });
+    roots.clone()
+}
+
+/// The response's `ETag`.
+fn etag(response: &Response<Body>) -> Option<String> {
+    etag_of(response, "etag")
+}
+
+fn etag_of(response: &Response<Body>, header: &str) -> Option<String> {
+    let value = response.headers().get(header)?.to_str().ok()?;
+    Some(value.to_string()).filter(|v| !v.is_empty())
+}
+
+/// The entries of a `multistatus` listing whose hrefs lie under `base_path`, each property read
+/// from a `propstat` whose status is 200, since a server answers one it does not know as 404.
+fn listing(text: &str, base_path: &str) -> Result<Vec<Entry>> {
+    let doc = Document::parse(text)
+        .map_err(|e| Error::Protocol(format!("a listing that does not read: {e}")))?;
+    let mut entries = Vec::new();
+    for response in doc
+        .descendants()
+        .filter(|n| n.has_tag_name((DAV, "response")))
+    {
+        let href = child(response, "href").and_then(|n| n.text()).unwrap_or("");
+        let Some(rel) = rel_of(href, base_path) else {
+            tracing::warn!("{href} is no path in the library, so it is left out");
+            continue;
+        };
+        let mut entry = Entry {
+            rel,
+            folder: false,
+            etag: None,
+            size: 0,
+            mtime_ns: 0,
+            fileid: None,
+        };
+        for propstat in response
+            .children()
+            .filter(|n| n.has_tag_name((DAV, "propstat")))
+        {
+            let status = child(propstat, "status")
+                .and_then(|n| n.text())
+                .unwrap_or("");
+            if status.split_whitespace().nth(1) != Some("200") {
+                continue;
+            }
+            let props = child(propstat, "prop")
+                .into_iter()
+                .flat_map(|p| p.children());
+            for prop in props.filter(Node::is_element) {
+                let text = prop.text().unwrap_or("").trim();
+                match (prop.tag_name().namespace(), prop.tag_name().name()) {
+                    (Some(DAV), "getetag") => entry.etag = Some(text.to_string()),
+                    (Some(DAV), "getlastmodified") => {
+                        entry.mtime_ns = chrono::DateTime::parse_from_rfc2822(text)
+                            .map_or(0, |t| t.timestamp().saturating_mul(1_000_000_000));
+                    }
+                    (Some(DAV), "getcontentlength") => entry.size = text.parse().unwrap_or(0),
+                    (Some(DAV), "resourcetype") => {
+                        entry.folder = child(prop, "collection").is_some()
+                    }
+                    (Some(OC), "fileid") => entry.fileid = text.parse().ok(),
+                    _ => {}
+                }
+            }
+        }
+        entry.etag = entry.etag.filter(|e| !e.is_empty());
+        entries.push(entry);
+    }
+    Ok(entries)
+}
+
+/// The element of DAV's `name` in `node`.
+fn child<'a, 'i>(node: Node<'a, 'i>, name: &str) -> Option<Node<'a, 'i>> {
+    node.children().find(|n| n.has_tag_name((DAV, name)))
+}
+
+/// The path relative to the root that `href` names, `None` for one outside the root or one with
+/// an empty, `.` or `..` part, which a server's answer never picks.
+fn rel_of(href: &str, base_path: &str) -> Option<String> {
+    // An href may be a whole address, its path starting at the first `/` after the host.
+    let path = match href.split_once("://") {
+        Some((_, rest)) => &rest[rest.find('/')?..],
+        None => href,
+    };
+    let path = percent_decode_str(path).decode_utf8().ok()?;
+    // The root may come without its slash.
+    let rel = match path.strip_prefix(base_path) {
+        Some(rel) => rel,
+        None if format!("{path}/") == base_path => "",
+        None => return None,
+    };
+    let rel = rel.strip_suffix('/').unwrap_or(rel);
+    let plain = rel.split('/').all(|part| !matches!(part, "" | "." | ".."));
+    (rel.is_empty() || plain).then(|| rel.to_string())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn an_address_names_its_root_and_its_previews_and_keeps_the_password_off_the_wire() {
+        let server = Server::new(
+            "https://cloud.example/nc/remote.php/dav/files/me/My Photos",
+            "me",
+            "pw",
+        )
+        .unwrap();
+        assert_eq!(
+            server.base,
+            "https://cloud.example/nc/remote.php/dav/files/me/My Photos/"
+        );
+        assert_eq!(server.base_path, "/nc/remote.php/dav/files/me/My Photos/");
+        assert_eq!(
+            server.previews.as_deref(),
+            Some("https://cloud.example/nc/index.php/core/preview")
+        );
+        assert_eq!(
+            server.url("2025/Alps 1/a#b.jpg"),
+            "https://cloud.example/nc/remote.php/dav/files/me/My Photos/2025/Alps%201/a%23b.jpg"
+        );
+        assert!(
+            Server::new("https://[::1]:8443/dav/", "me", "pw")
+                .unwrap()
+                .previews
+                .is_none()
+        );
+        assert!(Server::new("http://127.0.0.1:8080/dav/", "me", "pw").is_ok());
+        for refused in [
+            "http://cloud.example/dav/",
+            "ftp://cloud.example/",
+            "https://me@cloud.example/",
+        ] {
+            assert!(
+                matches!(Server::new(refused, "me", "pw"), Err(Error::Refused(_))),
+                "{refused}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_listing_reads_each_entry_and_leaves_out_what_is_not_the_librarys() {
+        let base = "/remote.php/dav/files/me/";
+        let text = r#"<?xml version="1.0"?>
+<d:multistatus xmlns:d="DAV:" xmlns:oc="http://owncloud.org/ns" xmlns:s="http://sabredav.org/ns">
+ <d:response><d:href>/remote.php/dav/files/me/</d:href>
+  <d:propstat><d:prop><d:getetag>"root"</d:getetag><d:resourcetype><d:collection/></d:resourcetype><oc:fileid>7</oc:fileid></d:prop><d:status>HTTP/1.1 200 OK</d:status></d:propstat></d:response>
+ <d:response><d:href>https://cloud.example/remote.php/dav/files/me/Alps%201/IMG_1.JPG</d:href>
+  <d:propstat><d:prop><d:getetag>&quot;a1&quot;</d:getetag><d:getlastmodified>Mon, 14 Dec 2026 10:00:00 GMT</d:getlastmodified><d:getcontentlength>1234</d:getcontentlength><d:resourcetype/></d:prop><d:status>HTTP/1.1 200 OK</d:status></d:propstat>
+  <d:propstat><d:prop><oc:fileid>9</oc:fileid></d:prop><d:status>HTTP/1.1 404 Not Found</d:status></d:propstat></d:response>
+ <d:response><d:href>/remote.php/dav/files/me/../other/</d:href></d:response>
+ <d:response><d:href>/remote.php/dav/files/you/</d:href></d:response>
+</d:multistatus>"#;
+        let entries = listing(text, base).unwrap();
+        assert_eq!(
+            entries,
+            [
+                Entry {
+                    rel: String::new(),
+                    folder: true,
+                    etag: Some("\"root\"".to_string()),
+                    size: 0,
+                    mtime_ns: 0,
+                    fileid: Some(7),
+                },
+                Entry {
+                    rel: "Alps 1/IMG_1.JPG".to_string(),
+                    folder: false,
+                    etag: Some("\"a1\"".to_string()),
+                    size: 1234,
+                    mtime_ns: 1_797_242_400_000_000_000,
+                    fileid: None,
+                },
+            ]
+        );
+    }
+}

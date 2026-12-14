@@ -1,0 +1,37 @@
+[package]
+name = "colibri-dav"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+
+# A crate of its own and not a module of colibri-api, since colibri-cli links colibri-api for
+# `serve` and is built static for every host a remote library is uploaded to, which then carried
+# an HTTP and TLS stack it never uses.
+[dependencies]
+colibri-core.workspace = true
+# The error a window's remote libraries share, and the etag cache the bytes go into.
+colibri-api.workspace = true
+tracing.workspace = true
+# The index's own engine, for the table of etags the walk keeps beside the core's rows. Already
+# in the core, bundled.
+rusqlite = "0.40"
+# HTTP/1.1 without an async runtime, over rustls with aws-lc-rs, its maintained provider with
+# post-quantum key exchange, since rustls 0.23.48 deprecated ring's. ureq's own `rustls` feature
+# would add Mozilla's roots, so the system's come through `rustls-native-certs` instead. About
+# 4.1 MB stripped and a C build of 90 s CPU (2026-12-14), where ring took 2.0 MB and 35 s.
+ureq = { version = "3.6", default-features = false, features = ["rustls-no-provider"] }
+rustls = { version = "0.23", default-features = false, features = ["aws_lc_rs", "std", "tls12"] }
+rustls-native-certs = "0.8"
+# The login's Basic header and the paths in requests and listings. Both already come with ureq.
+base64 = "0.23"
+percent-encoding = "2"
+# A listing's XML, namespace-resolved. Already in the core.
+roxmltree = "0.21"
+# A listing's `getlastmodified`.
+chrono.workspace = true
+# The stamp of a photo's sidecars, a hash of their etags. Already in the core.
+blake3 = "1"
+
+[dev-dependencies]
+tempfile.workspace = true
