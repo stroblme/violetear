@@ -10,6 +10,12 @@ use std::rc::Rc;
 /// so they cannot disagree.
 pub const ACTIONS: &[(&str, &str, &[&str])] = &[
     ("win.open-folder", "Open Folder…", &["<Primary>o"]),
+    (
+        "win.open-remote",
+        "Open Remote Library…",
+        &["<Primary><Shift>o"],
+    ),
+    ("win.nextcloud", "Add Nextcloud Account…", &[]),
     ("win.find", "Search Photos", &["<Primary>f"]),
     ("win.save-search", "Save Search as Smart Album…", &[]),
     ("win.find-duplicates", "Find Duplicates…", &[]),
@@ -115,6 +121,8 @@ pub fn install(window: &Rc<Window>) {
             };
             match name {
                 "open-folder" => window.choose_folder(),
+                "open-remote" => crate::connect::ask(&window, None, false),
+                "nextcloud" => crate::nextcloud::ask(&window, None, None),
                 "find" => window.find(),
                 "save-search" => crate::albums::save(&window),
                 "find-duplicates" => window.find_groups(crate::groups::Find::Duplicates),
@@ -217,7 +225,7 @@ pub fn menu_button() -> gtk::MenuButton {
     // whole library, the places, the edits, what shows or prints the photos, the shell beside
     // them, then the application.
     let sections: [&[&str]; 8] = [
-        &["win.open-folder"],
+        &["win.open-folder", "win.open-remote", "win.nextcloud"],
         &["win.import", "win.rename"],
         &[
             "win.save-search",
@@ -277,6 +285,7 @@ const SHORTCUTS: &[(&str, &[Shortcut])] = &[
         "Library",
         &[
             Action("win.open-folder"),
+            Action("win.open-remote"),
             Action("win.import"),
             Action("win.rename"),
             Action("win.find"),

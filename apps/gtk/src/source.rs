@@ -11,7 +11,6 @@
 
 use colibri_api::ssh::Url;
 use colibri_api::{RemoteLibrary, Result};
-use colibri_core::config::NextcloudAccount;
 use colibri_core::index::Timeline;
 use colibri_core::quality::{Suspect, Thresholds};
 use colibri_core::similar::Alike;
@@ -29,10 +28,7 @@ pub enum Source {
         library: Detached<RemoteLibrary>,
         url: Url,
     },
-    Dav {
-        library: Detached<DavLibrary>,
-        account: NextcloudAccount,
-    },
+    Dav(Detached<DavLibrary>),
 }
 
 /// Each method's call on whichever library it is, a local library's error taken into the remote
@@ -44,9 +40,7 @@ macro_rules! each {
             Source::Ssh {
                 library: $library, ..
             } => $call,
-            Source::Dav {
-                library: $library, ..
-            } => $call,
+            Source::Dav($library) => $call,
         }
     };
 }
@@ -66,7 +60,7 @@ impl Source {
         match self {
             Source::Local(library) => library.root().display().to_string(),
             Source::Ssh { url, .. } => url.to_string(),
-            Source::Dav { library, .. } => library.root().trim_end_matches('/').to_string(),
+            Source::Dav(library) => library.root().trim_end_matches('/').to_string(),
         }
     }
 
@@ -78,7 +72,7 @@ impl Source {
     /// What a library elsewhere does not offer yet of the action `action`, as its tooltip says
     /// it, and `None` for what this one offers.
     pub fn unoffered(&self, action: &str) -> Option<&'static str> {
-        let dav = matches!(self, Source::Dav { .. });
+        let dav = matches!(self, Source::Dav(_));
         match action {
             _ if self.local().is_some() => None,
             "win.import" => Some(
@@ -136,7 +130,7 @@ impl Source {
         match self {
             Source::Local(l) => Ok(l.quality_suspects(folder, q, t)?),
             Source::Ssh { library, .. } => library.quality_suspects(folder, q, t),
-            Source::Dav { .. } => Ok(Vec::new()),
+            Source::Dav(_) => Ok(Vec::new()),
         }
     }
 
@@ -145,7 +139,7 @@ impl Source {
         match self {
             Source::Local(l) => Ok(l.similar(max_distance)?),
             Source::Ssh { library, .. } => library.similar(max_distance),
-            Source::Dav { .. } => Ok(Vec::new()),
+            Source::Dav(_) => Ok(Vec::new()),
         }
     }
 
@@ -159,7 +153,7 @@ impl Source {
         match self {
             Source::Local(library) => Ok(library.root().join(rel)),
             Source::Ssh { library, .. } => Ok(library.read(rel)?.0),
-            Source::Dav { library, .. } => Ok(library.read(rel)?.0),
+            Source::Dav(library) => Ok(library.read(rel)?.0),
         }
     }
 
@@ -173,7 +167,7 @@ impl Source {
                 edge,
             )?),
             Source::Ssh { library, .. } => library.thumbnail(rel, edge),
-            Source::Dav { library, .. } => library.thumbnail(rel, edge),
+            Source::Dav(library) => library.thumbnail(rel, edge),
         }
     }
 

@@ -1,0 +1,45 @@
+//! The Nextcloud app passwords, in the keyring and never in the config, through oo7, a Secret
+//! Service client in pure Rust that goes through the secret portal inside a Flatpak.
+//!
+//! Each password is an item named by colibri's id, the server and the login, so removing an
+//! account removes exactly its own. Every call is asked for by the user, never at startup, and
+//! one with no Secret Service to answer fails with why, as under the drills' private bus.
+
+/// What each item is filed under beside the account, so colibri finds only its own.
+const APPLICATION: &str = "io.github.stroblme.Colibri";
+
+fn attributes<'a>(server: &'a str, login: &'a str) -> [(&'static str, &'a str); 3] {
+    [
+        ("application", APPLICATION),
+        ("server", server),
+        ("login", login),
+    ]
+}
+
+/// Keep `password`, the app password of `login` on `server`, in place of one kept before.
+pub async fn store(server: &str, login: &str, password: &str) -> Result<(), String> {
+    let keyring = oo7::Keyring::new().await.map_err(|e| e.to_string())?;
+    let label = format!("Colibri: {login} on {server}");
+    (keyring.create_item(&label, &attributes(server, login), password, true))
+        .await
+        .map_err(|e| e.to_string())
+}
+
+/// The app password of `login` on `server`, `None` where none is kept.
+pub async fn lookup(server: &str, login: &str) -> Result<Option<String>, String> {
+    let keyring = oo7::Keyring::new().await.map_err(|e| e.to_string())?;
+    let items =
+        (keyring.search_items(&attributes(server, login)).await).map_err(|e| e.to_string())?;
+    let Some(item) = items.first() else {
+        return Ok(None);
+    };
+    let secret = item.secret().await.map_err(|e| e.to_string())?;
+    let text = std::str::from_utf8(secret.as_bytes()).map_err(|e| e.to_string())?;
+    Ok(Some(text.to_string()))
+}
+
+/// Remove the app password of `login` on `server`.
+pub async fn forget(server: &str, login: &str) -> Result<(), String> {
+    let keyring = oo7::Keyring::new().await.map_err(|e| e.to_string())?;
+    (keyring.delete(&attributes(server, login)).await).map_err(|e| e.to_string())
+}

@@ -49,6 +49,10 @@ pub struct Window {
     toggle: gtk::ToggleButton,
     /// The primary menu, whose items say why a library elsewhere does not offer them.
     pub(crate) menu: gtk::MenuButton,
+    /// Says the link to a library's host is lost and counts down to reconnecting
+    /// (`reconnect.rs`).
+    pub(crate) banner: adw::Banner,
+    pub(crate) retry: crate::reconnect::Retry,
     /// The empty state's list of recent folders.
     recent: gtk::ListBox,
     pub(crate) toasts: Rc<Toasts>,
@@ -160,9 +164,10 @@ impl Window {
         ));
         tab_bar.add_css_class("inline");
         let (empty, recent) = start::page();
+        let banner = crate::reconnect::banner();
         let toolbar = adw::ToolbarView::new();
         toolbar.add_top_bar(&header);
-        toolbar.set_content(Some(&column(&tabs, &tab_bar, &empty)));
+        toolbar.set_content(Some(&column(&tabs, &tab_bar, &banner, &empty)));
         // One flat background across the sidebar, the chrome and the photos.
         sidebar_column.add_css_class("colibri-flat");
         toolbar.add_css_class("colibri-flat");
@@ -207,6 +212,8 @@ impl Window {
             title,
             toggle,
             menu,
+            banner,
+            retry: Default::default(),
             recent,
             toasts,
             library: RefCell::default(),
@@ -250,6 +257,12 @@ impl Window {
             glib::Propagation::Stop
         });
         window.connect_tabs();
+        let weak = Rc::downgrade(&window);
+        window.banner.connect_button_clicked(move |_| {
+            if let Some(window) = weak.upgrade() {
+                window.reconnect_now();
+            }
+        });
         actions::install(&window);
         crate::terminal::install(&window);
         window.edit.sync_actions();
@@ -280,22 +293,57 @@ impl Window {
             Ok(_) => return self.toast(&format!("Cannot open {name}: it is not a folder")),
             Err(e) => return self.toast(&format!("Cannot open {name}: {e}")),
         };
-        if self.is_open(&root.display().to_string()) {
-            return self.open_now(&root);
-        }
-        let weak = Rc::downgrade(self);
-        self.edit.ask_to_discard(move || {
-            if let Some(window) = weak.upgrade() {
-                window.edit.discard_all();
-                window.open_now(&root);
-            }
+        self.leave_for(&root.display().to_string(), move |window| {
+            window.open_now(&root)
         });
     }
 
     /// Open the library at `address`, a folder's path, an `ssh://` address or a Nextcloud
     /// folder's WebDAV address, as the recent libraries and the command line name them.
     pub(crate) fn open_address(self: &Rc<Self>, address: &str) {
-        self.open(Path::new(address));
+        if colibri_api::ssh::is_remote(address) {
+            crate::connect::ask(self, Some(address), true);
+        } else if address.starts_with("https://") || address.starts_with("http://") {
+            crate::nextcloud::open(self, address);
+        } else {
+            self.open(Path::new(address));
+        }
+    }
+
+    /// Run `go` once the library open may go for the one at `address`: at once for the same
+    /// library, which keeps its edits, else once edits not saved are given up and the sidecar
+    /// writes on their way have landed, awaited for a library elsewhere, whose writes cross a
+    /// link.
+    pub(crate) fn leave_for(self: &Rc<Self>, address: &str, go: impl Fn(&Rc<Self>) + 'static) {
+        if self.is_open(address) {
+            return go(self);
+        }
+        let go = Rc::new(go);
+        let weak = Rc::downgrade(self);
+        self.edit.ask_to_discard(move || {
+            let (Some(window), go) = (weak.upgrade(), go.clone()) else {
+                return;
+            };
+            window.edit.discard_all();
+            let writes = window.writes.clone();
+            glib::spawn_future_local(async move {
+                writes.run(|| ()).await;
+                go(&window);
+            });
+        });
+    }
+
+    /// Put `source`, the library open connected again, in its place with its `events`, keeping
+    /// the views, which ask the new link from now on.
+    pub(crate) fn reconnected(
+        self: &Rc<Self>,
+        source: Source,
+        events: std::sync::mpsc::Receiver<colibri_core::Event>,
+    ) {
+        self.opened.set(self.opened.get() + 1);
+        self.library.replace(Some(Arc::new(source)));
+        events::start(self, events, self.opened.get());
+        self.refresh_soon();
     }
 
     /// Open the canonical folder `root` as [`Self::open`] says.
@@ -326,6 +374,7 @@ impl Window {
         events: std::sync::mpsc::Receiver<colibri_core::Event>,
     ) {
         let (name, address) = (source.name(), source.address());
+        self.connection_up();
         self.opened.set(self.opened.get() + 1);
         // The library before it goes here, its worker with it.
         self.library.replace(Some(Arc::new(source)));
@@ -435,10 +484,17 @@ pub(crate) fn name_of(path: &Path) -> String {
     )
 }
 
-/// The main column: the tab view under its bar, and `empty` while no tab is open.
-fn column(tabs: &adw::TabView, bar: &adw::TabBar, empty: &adw::StatusPage) -> gtk::Stack {
+/// The main column: the tab view under its bar and the banner of a lost link, and `empty` while
+/// no tab is open.
+fn column(
+    tabs: &adw::TabView,
+    bar: &adw::TabBar,
+    banner: &adw::Banner,
+    empty: &adw::StatusPage,
+) -> gtk::Stack {
     let column = gtk::Box::new(gtk::Orientation::Vertical, 0);
     column.append(bar);
+    column.append(banner);
     column.append(tabs);
     let content = gtk::Stack::new();
     content.add_named(&column, Some("tabs"));
