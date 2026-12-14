@@ -90,6 +90,78 @@ pub fn write(path: &Path, bytes: &[u8], expected: Option<Etag>) -> Result<Etag> 
     Ok(Etag::from_meta(&file.metadata().map_err(failed)?))
 }
 
+/// Rename `from` to `to` unless something holds `to`, refusing a taken name as [`Error::Exists`].
+pub fn rename_new(from: &Path, to: &Path) -> Result<()> {
+    rename_noreplace(from, to).map_err(|e| match e.kind() {
+        io::ErrorKind::AlreadyExists => Error::Exists(to.display().to_string()),
+        _ => Error::io(from.display(), e),
+    })
+}
+
+/// Copy `from` to `to` where nothing is, making `to`'s folders as needed and keeping `from`'s
+/// mtime, refusing a taken name as [`Error::Exists`].
+///
+/// The copy is written to a temp file beside `to`, synced and renamed into place by
+/// [`rename_new`], so a crash or a refusal never leaves half a file under `to`'s name.
+pub fn copy_new(from: &Path, to: &Path) -> Result<()> {
+    let failed = |e| Error::io(to.display(), e);
+    let parent = to
+        .parent()
+        .ok_or_else(|| Error::Io(format!("{} has no parent", to.display())))?;
+    std::fs::create_dir_all(parent).map_err(failed)?;
+    let mut source = std::fs::File::open(from).map_err(|e| Error::io(from.display(), e))?;
+    let modified =
+        (source.metadata().and_then(|m| m.modified())).map_err(|e| Error::io(from.display(), e))?;
+    // A new file's mode, never the 0755 a FAT card hands every file.
+    let mut tmp = temp_file(parent, None).map_err(failed)?;
+    io::copy(&mut source, tmp.as_file_mut()).map_err(failed)?;
+    tmp.as_file().set_modified(modified).map_err(failed)?;
+    tmp.as_file().sync_all().map_err(failed)?;
+    // A temp file that does not land is removed as it drops.
+    let (_, temp) = tmp.into_parts();
+    rename_new(&temp, to)?;
+    let _ = temp.keep();
+    Ok(())
+}
+
+/// Rename `from` to `to` unless something holds `to`, a dangling link included, after accent.
+///
+/// The rename itself refuses a taken name (`renameat2`'s `RENAME_NOREPLACE`), so a file made there
+/// a moment before is never written over. Where the filesystem or the kernel cannot refuse it (NFS,
+/// a FUSE daemon without the flag), a check goes first instead, which a file made in between still
+/// beats.
+fn rename_noreplace(from: &Path, to: &Path) -> io::Result<()> {
+    #[cfg(target_os = "linux")]
+    {
+        use std::os::unix::ffi::OsStrExt;
+        let c = |path: &Path| std::ffi::CString::new(path.as_os_str().as_bytes());
+        let (c_from, c_to) = (c(from)?, c(to)?);
+        // SAFETY: both paths are NUL-terminated and outlive the call. The system call goes direct,
+        // since the musl a static `colibri-cli` links has no `renameat2` wrapper.
+        let done = unsafe {
+            libc::syscall(
+                libc::SYS_renameat2,
+                libc::AT_FDCWD,
+                c_from.as_ptr(),
+                libc::AT_FDCWD,
+                c_to.as_ptr(),
+                libc::RENAME_NOREPLACE,
+            )
+        };
+        if done == 0 {
+            return Ok(());
+        }
+        let e = io::Error::last_os_error();
+        if !matches!(e.raw_os_error(), Some(libc::EINVAL | libc::ENOSYS)) {
+            return Err(e);
+        }
+    }
+    if to.symlink_metadata().is_ok() {
+        return Err(io::ErrorKind::AlreadyExists.into());
+    }
+    std::fs::rename(from, to)
+}
+
 /// Give `tmp` the mode and owner of `existing`, the file it is to replace.
 fn keep_owner(tmp: &Path, existing: &std::fs::Metadata, canonical: &Path) {
     // Neither may fail the save: exFAT and SMB have no POSIX mode to set, and chown works only as
