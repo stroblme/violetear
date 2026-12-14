@@ -1,0 +1,21 @@
+[package]
+name = "colibri-cli"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+
+[dependencies]
+colibri-core.workspace = true
+anyhow = "1"
+clap = { version = "4", features = ["derive"] }
+# The rows `--json` prints, one object a line.
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+# The adjustments a `--params` file holds and `params` prints, the core's own.
+toml = "1"
+# The core's warnings, on stderr.
+tracing-subscriber.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true
