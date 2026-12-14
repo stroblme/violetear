@@ -2,20 +2,22 @@
 //! cameras mounted, previews where each photo goes under the name template, and copies or moves
 //! them under a progress bar.
 //!
-//! A card is a mount with a `DCIM` folder, and a camera one that gvfs mounts through gphoto2,
-//! read through its FUSE path. The source is scanned once on a worker (`import::Scan`), and each
-//! template is planned from that scan once typing pauses, one plan at a time, as a plan hashes the
-//! photos that may be duplicates. The library's watcher sees the copies land, so the index is not
-//! told.
+//! The source (`sources.rs`) is scanned once on a worker (`import::Scan`), and each template is
+//! planned from that scan once typing pauses, one plan at a time, as a plan hashes the photos that
+//! may be duplicates. The library's watcher sees the copies land, so the index is not told.
+
+mod sources;
+
+pub use sources::watch;
 
 use crate::moves::{self, Row};
-use crate::toasts::Toast;
 use crate::window::{Window, name_of};
 use crate::work::off_thread;
 use adw::prelude::*;
 use colibri_core::import::{self, Action, Options, Plan, Report, Scan};
 use gtk::{gio, glib};
-use std::cell::{Cell, OnceCell, RefCell};
+use sources::{Candidate, Kind, Source, probe};
+use std::cell::{Cell, RefCell};
 use std::path::{Path, PathBuf};
 use std::rc::{Rc, Weak};
 use std::sync::Arc;
@@ -24,35 +26,6 @@ use std::time::Duration;
 
 /// How long typing pauses before the template is planned again.
 const SETTLE: Duration = Duration::from_millis(300);
-
-thread_local! {
-    /// GIO's volume monitor, which lives only while it is held, so the process holds it.
-    static MOUNTS: OnceCell<gio::VolumeMonitor> = const { OnceCell::new() };
-}
-
-/// A place a dialog may import from, before it is looked at.
-struct Candidate {
-    name: String,
-    path: PathBuf,
-    kind: Kind,
-}
-
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum Kind {
-    /// A mount, a source where it holds a `DCIM` folder.
-    Card,
-    /// A gphoto2 mount, imported whole.
-    Camera,
-    /// A folder chosen, its `DCIM` taken where it is a card's root.
-    Folder,
-}
-
-/// A place the dialog imports from: a card's `DCIM`, a camera or a folder.
-#[derive(Clone)]
-struct Source {
-    name: String,
-    path: PathBuf,
-}
 
 /// Where the dialog is.
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -134,85 +107,8 @@ fn open_on(window: &Rc<Window>, first: Option<Candidate>) {
         }
     });
     import.dialog.present(Some(&window.window));
-    let mounts = MOUNTS.with(|m| m.get_or_init(gio::VolumeMonitor::get).mounts());
-    let candidates = first.into_iter().chain(mounts.iter().filter_map(candidate));
+    let candidates = first.into_iter().chain(sources::mounted());
     import.add(candidates.collect(), true);
-}
-
-/// Offer an import in a toast whenever a card or a camera is mounted while a library is open, or
-/// list it in the dialog open. On idle after the window opens, since GIO asks gvfs's volume
-/// monitors over D-Bus as it starts one.
-pub fn watch(window: &Rc<Window>) {
-    let weak = Rc::downgrade(window);
-    glib::idle_add_local_once(move || {
-        let monitor = MOUNTS.with(|m| m.get_or_init(gio::VolumeMonitor::get).clone());
-        monitor.connect_mount_added(move |_, mount| {
-            if let (Some(window), Some(found)) = (weak.upgrade(), candidate(mount)) {
-                offer(&window, found);
-            }
-        });
-    });
-}
-
-/// Look at `found`, a mount just added, on a worker, and offer it where it is a source.
-fn offer(window: &Rc<Window>, found: Candidate) {
-    let weak = Rc::downgrade(window);
-    glib::spawn_future_local(async move {
-        let found = off_thread("mounts", move || probe(vec![found])).await;
-        let source = found.and_then(|found| found.into_iter().next());
-        let (Some(window), Some(source)) = (weak.upgrade(), source) else {
-            return;
-        };
-        let open = window.importing.borrow().clone();
-        if let Some(import) = open {
-            return import.put(vec![source], false);
-        }
-        if window.library().is_none() {
-            return;
-        }
-        let weak = Rc::downgrade(&window);
-        let said = format!("{} is connected", source.name);
-        let toast = Toast::new(&said).button("_Import…", move || {
-            let Some(window) = weak.upgrade() else {
-                return;
-            };
-            let Source { name, path } = source.clone();
-            let kind = Kind::Folder;
-            open_on(&window, Some(Candidate { name, path, kind }));
-        });
-        window.toasts.add(toast);
-    });
-}
-
-/// `mount` as a place to import from, a camera where gphoto2 mounts it. One with no local path,
-/// as a camera has without gvfs's FUSE daemon, cannot be read.
-fn candidate(mount: &gio::Mount) -> Option<Candidate> {
-    let root = mount.root();
-    let kind = match root.uri_scheme().as_deref() {
-        Some("gphoto2") => Kind::Camera,
-        _ => Kind::Card,
-    };
-    Some(Candidate {
-        name: mount.name().to_string(),
-        path: root.path()?,
-        kind,
-    })
-}
-
-/// The sources among `candidates`, looked at on the disk, which a camera may be slow to answer.
-fn probe(candidates: Vec<Candidate>) -> Vec<Source> {
-    (candidates.into_iter())
-        .filter_map(|Candidate { name, path, kind }| {
-            let dcim = path.join("DCIM");
-            let path = match kind {
-                Kind::Camera => path,
-                _ if dcim.is_dir() => dcim,
-                Kind::Card => return None,
-                Kind::Folder => path,
-            };
-            Some(Source { name, path })
-        })
-        .collect()
 }
 
 impl Import {
