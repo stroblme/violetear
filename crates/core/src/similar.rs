@@ -15,7 +15,7 @@ use rayon::prelude::*;
 use crate::{Error, Result};
 
 /// One photo of a group of similar ones.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct Alike {
     pub rel: String,
     /// How many bits its pHash differs in from the group's first photo's, 0 for the first.

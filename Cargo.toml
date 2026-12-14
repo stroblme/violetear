@@ -17,6 +17,7 @@ repository = "https://github.com/stroblme/colibri"
 [workspace.dependencies]
 colibri-core = { path = "crates/core" }
 colibri-api = { path = "crates/api" }
+colibri-dav = { path = "crates/dav" }
 thiserror = "2"
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }

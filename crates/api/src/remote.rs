@@ -14,6 +14,8 @@ use std::time::{Duration, Instant};
 
 use colibri_core::fs::Etag;
 use colibri_core::index::Timeline;
+use colibri_core::quality::{Suspect, Thresholds};
+use colibri_core::similar::Alike;
 use colibri_core::stack::{self, Stack};
 use colibri_core::{Event, Meta, Photo, Query};
 use serde_json::json;
@@ -43,8 +45,26 @@ impl RemoteLibrary {
         url: &Url,
         say: &dyn Fn(&str, Option<f64>),
     ) -> Result<(RemoteLibrary, Receiver<Event>)> {
+        RemoteLibrary::connect_as(url, say, false)
+    }
+
+    /// [`connect`](Self::connect) without a prompt, as an automatic reconnect tries, so a
+    /// passphrase the master needs again fails it and is asked for only at a reconnect the user
+    /// asks for.
+    pub fn connect_quietly(
+        url: &Url,
+        say: &dyn Fn(&str, Option<f64>),
+    ) -> Result<(RemoteLibrary, Receiver<Event>)> {
+        RemoteLibrary::connect_as(url, say, true)
+    }
+
+    fn connect_as(
+        url: &Url,
+        say: &dyn Fn(&str, Option<f64>),
+        quiet: bool,
+    ) -> Result<(RemoteLibrary, Receiver<Event>)> {
         let ctl = ssh::control_path(url);
-        let hash = ssh::prepare(url, &ctl, say)?;
+        let hash = ssh::prepare_as(url, &ctl, say, quiet)?;
         say("Opening the library", None);
         let shell = ssh::shell(url, &ctl);
         let mut argv = shell.clone();
@@ -77,6 +97,42 @@ impl RemoteLibrary {
             }
             e => e,
         })
+    }
+
+    /// The library at `root` served by `colibri-cli serve` run here as `server`, its bytes
+    /// fetched by a local `sh` into a cache in `cache`, as the drills open a remote library with
+    /// no ssh, which neither machine logs into itself without a prompt.
+    #[cfg(feature = "test-server")]
+    pub fn on_pipe(
+        server: &Path,
+        root: &Path,
+        cache: PathBuf,
+    ) -> Result<(RemoteLibrary, Receiver<Event>)> {
+        let mut child = std::process::Command::new(server)
+            .arg("serve")
+            .arg(root)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .map_err(|e| Error::Remote(format!("cannot run {}: {e}", server.display())))?;
+        let (Some(stdin), Some(stdout), Some(stderr)) =
+            (child.stdin.take(), child.stdout.take(), child.stderr.take())
+        else {
+            return Err(Error::Remote("the server has no pipes".to_string()));
+        };
+        log(stderr);
+        let shell = ["sh", "-c"].map(String::from).to_vec();
+        let cache = Cache::open(cache, transfer::LIMIT)?;
+        let lost = "lost the connection to the server".to_string();
+        RemoteLibrary::over(
+            Box::new(stdin),
+            Box::new(stdout),
+            Some(child),
+            shell,
+            cache,
+            lost,
+        )
     }
 
     /// A library whose server reads `out` and writes `input`, its bytes fetched with `shell`.
@@ -139,9 +195,27 @@ impl RemoteLibrary {
         self.client.call("located", json!([folder, q]))
     }
 
+    /// The photos in `folder` and below that `q` matches and that the host's analysis pass found
+    /// blurred or badly exposed by `limits`.
+    pub fn quality_suspects(
+        &self,
+        folder: &str,
+        q: &Query,
+        limits: &Thresholds,
+    ) -> Result<Vec<Suspect>> {
+        self.client
+            .call("quality_suspects", json!([folder, q, limits]))
+    }
+
     /// How many photos the host's analysis pass has yet to measure.
     pub fn unanalysed(&self) -> Result<usize> {
         self.client.call("unanalysed", json!([]))
+    }
+
+    /// The groups of photos whose pHashes lie at most `max_distance` bits apart, worked out on
+    /// the host, whose index holds them.
+    pub fn similar(&self, max_distance: u32) -> Result<Vec<Vec<Alike>>> {
+        self.client.call("similar", json!([max_distance]))
     }
 
     /// Write `meta` into the sidecars of the photo at `rel` on the host and into its index.

@@ -1,9 +1,11 @@
 //! A WebDAV server on a thread, over a folder, for the protocol's paths: `PROPFIND` with
 //! Nextcloud's fileids and folder etags that move with anything below them, ranged and conditional
-//! `GET`s, conditional `PUT`s and Nextcloud's preview endpoint, one request a connection.
+//! `GET`s, conditional `PUT`s, Nextcloud's preview endpoint and its Login Flow v2, one request a
+//! connection. The tests and the window's drills (the `test-server` feature) run it, so neither
+//! reaches the network.
 //!
-//! A plain one sends no fileids, makes no previews and gives a folder an etag that moves with its
-//! own entries alone, as Apache's mod_dav does.
+//! A plain one sends no fileids, makes no previews, offers no login flow and gives a folder an
+//! etag that moves with its own entries alone, as Apache's mod_dav does.
 
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::{TcpListener, TcpStream};
@@ -14,8 +16,16 @@ use std::sync::{Arc, Mutex};
 use colibri_core::fs::Etag;
 use percent_encoding::{NON_ALPHANUMERIC, percent_decode_str, utf8_percent_encode};
 
-/// `test:secret`, the only login it takes.
+/// `test:secret`, the only login it takes, which its login flow hands out as `test` and the app
+/// password `secret`.
 const LOGIN: &str = "Basic dGVzdDpzZWNyZXQ=";
+
+/// The same login by the address its login flow names the user by, as Nextcloud takes an app
+/// password with the login name it was made for.
+const LOGIN_BY_MAIL: &str = "Basic dGVzdEBleGFtcGxlLm9yZzpzZWNyZXQ=";
+
+/// The token its login flow polls with.
+const TOKEN: &str = "t0k3n";
 
 /// A request as it came, for the tests to count and look into.
 #[derive(Debug, Clone)]
@@ -39,6 +49,8 @@ impl Request {
 pub struct Dav {
     /// The library's root, as a client is given it.
     pub url: String,
+    /// `http://127.0.0.1:<port>`, the address a user would type for its login flow.
+    pub origin: String,
     shared: Arc<Shared>,
 }
 
@@ -52,6 +64,8 @@ struct Shared {
     meddled: Mutex<Option<String>>,
     /// A path whose `GET`s fail with a 500.
     failing: Mutex<Option<String>>,
+    /// How often its login flow was polled, the first poll finding nobody signed in yet.
+    polls: Mutex<u32>,
 }
 
 impl Dav {
@@ -71,6 +85,7 @@ impl Dav {
             requests: Mutex::default(),
             meddled: Mutex::default(),
             failing: Mutex::default(),
+            polls: Mutex::default(),
         });
         let serving = shared.clone();
         // It ends with the test's process.
@@ -84,6 +99,7 @@ impl Dav {
         });
         Dav {
             url: format!("http://127.0.0.1:{port}{prefix}/"),
+            origin: format!("http://127.0.0.1:{port}"),
             shared,
         }
     }
@@ -155,12 +171,19 @@ fn serve(stream: TcpStream, shared: &Shared) -> std::io::Result<()> {
 type Answer = (u16, Vec<(&'static str, String)>, Vec<u8>);
 
 fn respond(shared: &Shared, request: &Request, body: &[u8]) -> Answer {
-    if request.header("authorization") != Some(LOGIN) {
+    let (path, query) = request.path.split_once('?').unwrap_or((&request.path, ""));
+    if shared.nextcloud && request.method == "POST" {
+        return login_flow(shared, path, request, body);
+    }
+    if !matches!(request.header("authorization"), Some(LOGIN | LOGIN_BY_MAIL)) {
         return (401, Vec::new(), Vec::new());
     }
-    let (path, query) = request.path.split_once('?').unwrap_or((&request.path, ""));
     if path == "/index.php/core/preview" && shared.nextcloud {
         return preview(shared, query);
+    }
+    if path == "/ocs/v2.php/cloud/user" && shared.nextcloud {
+        let user = r#"{"ocs":{"meta":{"status":"ok"},"data":{"id":"test","display-name":"Test"}}}"#;
+        return (200, vec![json()], user.as_bytes().to_vec());
     }
     let Some(rel) = path.strip_prefix(shared.prefix) else {
         return (404, Vec::new(), Vec::new());
@@ -337,6 +360,39 @@ fn preview(shared: &Shared, query: &str) -> Answer {
         }
         _ => (404, Vec::new(), Vec::new()),
     }
+}
+
+/// Nextcloud's Login Flow v2: the flow's start, which answers where to sign in and where to
+/// poll, and the poll, which finds nobody signed in the first time and the app password after.
+fn login_flow(shared: &Shared, path: &str, request: &Request, body: &[u8]) -> Answer {
+    let origin = format!("http://{}", request.header("host").unwrap_or("127.0.0.1"));
+    match path {
+        "/index.php/login/v2" => {
+            let started = format!(
+                r#"{{"poll":{{"token":"{TOKEN}","endpoint":"{origin}/login/v2/poll"}},"login":"{origin}/login/v2/flow/abc"}}"#
+            );
+            (200, vec![json()], started.into_bytes())
+        }
+        "/login/v2/poll" if body == format!("token={TOKEN}").as_bytes() => {
+            let mut polls = shared.polls.lock().unwrap();
+            *polls += 1;
+            if *polls == 1 {
+                return (404, Vec::new(), Vec::new());
+            }
+            let granted = format!(
+                r#"{{"server":"{origin}","loginName":"test@example.org","appPassword":"secret"}}"#
+            );
+            (200, vec![json()], granted.into_bytes())
+        }
+        _ => (404, Vec::new(), Vec::new()),
+    }
+}
+
+fn json() -> (&'static str, String) {
+    (
+        "Content-Type",
+        "application/json; charset=utf-8".to_string(),
+    )
 }
 
 /// The file below `dir` whose inode is `ino`.

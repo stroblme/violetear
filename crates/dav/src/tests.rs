@@ -1,6 +1,5 @@
-//! A library over WebDAV against the test server (`server`) on a generated library in a temp dir.
-
-mod server;
+//! A library over WebDAV against the test server (`test_server`) on a generated library in a temp
+//! dir.
 
 use std::path::Path;
 use std::sync::mpsc::Receiver;
@@ -10,7 +9,7 @@ use colibri_api::Error;
 use colibri_core::{Event, Flag, Label, Library, Meta, Query, sidecar};
 
 use crate::DavLibrary;
-use server::Dav;
+use crate::test_server::Dav;
 
 /// The core's `gen-library` written into `library`, which has to be inside `/tmp`.
 fn generate(library: &Path) {
@@ -280,7 +279,7 @@ fn a_plain_server_is_listed_whole_and_thumbnailed_here() {
     let dav = Dav::start(&root, false);
     let cache = scratch.path().join("cache");
     let refused = DavLibrary::open_with(&dav.url, "test", "wrong", &cache, HOUR);
-    assert!(matches!(refused, Err(Error::Refused(_))));
+    assert!(matches!(refused, Err(Error::Login(_))));
     let (library, events) =
         DavLibrary::open_with(&dav.url, "test", "secret", &cache, HOUR).unwrap();
     wait(&events, |e| *e == Event::Walked);
