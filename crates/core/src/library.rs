@@ -19,7 +19,7 @@ use std::time::Duration;
 
 use crate::fs::Etag;
 use crate::index::{self, Index, Timeline};
-use crate::photo::{Kind, Meta, Photo};
+use crate::photo::{Gps, Kind, Meta, Photo};
 use crate::quality::{self, Suspect, Thresholds};
 use crate::query::Query;
 use crate::similar::{self, Alike};
@@ -159,6 +159,12 @@ impl Library {
         self.index().suspects(folder, q, limits)
     }
 
+    /// Each photo in `folder` and every folder below it that `q` matches and that has a place,
+    /// as its path, latitude and longitude, for a map. A sidecar's place goes before the EXIF's.
+    pub fn located(&self, folder: &str, q: &Query) -> Result<Vec<(String, f64, f64)>> {
+        self.index().located(folder, q)
+    }
+
     /// The groups of files in the library that hold the same bytes, newest first. It reads every
     /// file that shares its size with another, so a window calls it off its main thread.
     pub fn duplicates(&self) -> Result<Vec<Vec<String>>> {
@@ -201,6 +207,31 @@ impl Library {
         let xmp = Etag::of(&sidecar::path_for(&path)).ok();
         index.set_meta(rel, meta, xmp.map(|e| e.mtime_ns))?;
         Ok(())
+    }
+
+    /// Write each place `planned` (`geotag::plan`) into its photo's sidecar and row through
+    /// [`set_meta`](Self::set_meta), leaving a photo that has a place already, from its sidecar or
+    /// its EXIF, as it is unless `replace`. The paths written, in order, and an error stops it.
+    pub fn geotag(&self, planned: &[(String, Option<Gps>)], replace: bool) -> Result<Vec<String>> {
+        let mut written = Vec::new();
+        for (rel, gps) in planned {
+            let Some(gps) = gps else {
+                continue;
+            };
+            // The guard is dropped here, before `set_meta` locks the index again.
+            let photo = self.index().photo_at(rel)?;
+            let photo = photo.ok_or_else(|| Error::NotFound(rel.clone()))?;
+            if photo.exif.gps.is_some() && !replace {
+                continue;
+            }
+            let meta = Meta {
+                gps: Some(*gps),
+                ..photo.meta
+            };
+            self.set_meta(rel, &meta)?;
+            written.push(rel.clone());
+        }
+        Ok(written)
     }
 
     fn index(&self) -> MutexGuard<'_, Index> {
@@ -579,13 +610,22 @@ mod tests {
     }
 
     /// A rating changed on the meta the index hands out leaves the sidecar's other fields as
-    /// they were, its title among them.
+    /// they were, its title and place among them, and gives a photo whose EXIF alone has a place
+    /// none in its sidecar.
     #[test]
-    fn a_rating_change_keeps_the_sidecars_title_and_tags() {
+    fn a_rating_change_keeps_the_sidecars_title_tags_and_place() {
         let root = library();
         let rel = "Scans/postcard-1.png";
-        let fixture = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/exiftool.xmp");
-        fs::copy(fixture, sidecar::path_for(&root.path().join(rel))).unwrap();
+        let fixtures = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures");
+        let into = |fixture: &str, path: PathBuf| fs::copy(fixtures.join(fixture), path).unwrap();
+        into("exiftool.xmp", sidecar::path_for(&root.path().join(rel)));
+        let placed = "Scans/negative-1.tif";
+        into(
+            "darktable-gps.xmp",
+            sidecar::path_for(&root.path().join(placed)),
+        );
+        let exif_only = "2025/2025-08 Alps/IMG_0101.JPG";
+        into("IMG_0104.JPG", root.path().join(exif_only));
         let cache = tempfile::tempdir().unwrap();
         let (library, events) = Library::open_at(root.path(), cache.path()).unwrap();
         until(&events, &Event::Walked);
@@ -601,5 +641,72 @@ mod tests {
         assert_eq!(read.rating, Some(2));
         assert_eq!(read.title, "Beach");
         assert_eq!(read.tags, ["beach", "sea"]);
+
+        let all = library.photos_under("", &Query::default()).unwrap();
+        let photo = |rel: &str| all.iter().find(|p| p.rel == rel).unwrap().clone();
+        let (placed, exif_only) = (photo(placed), photo(exif_only));
+        assert!(
+            placed.meta.gps.is_some() && placed.exif.gps == placed.meta.gps.map(|g| (g.lat, g.lon))
+        );
+        assert!(exif_only.exif.gps.is_some() && exif_only.meta.gps.is_none());
+        for photo in [placed, exif_only] {
+            let meta = Meta {
+                rating: Some(3),
+                ..photo.meta.clone()
+            };
+            library.set_meta(&photo.rel, &meta).unwrap();
+            let read = sidecar::read(&root.path().join(&photo.rel)).unwrap();
+            assert_eq!(
+                (read.rating, read.gps),
+                (Some(3), photo.meta.gps),
+                "{}",
+                photo.rel
+            );
+        }
+    }
+
+    #[test]
+    fn geotagging_writes_the_planned_places_and_the_map_finds_them() {
+        let root = library();
+        let exif_only = "2025/2025-08 Alps/IMG_0101.JPG";
+        let fixture = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/IMG_0104.JPG");
+        fs::copy(fixture, root.path().join(exif_only)).unwrap();
+        let cache = tempfile::tempdir().unwrap();
+        let (library, events) = Library::open_at(root.path(), cache.path()).unwrap();
+        until(&events, &Event::Walked);
+        let gps = |lat, lon| Gps {
+            lat,
+            lon,
+            ele: None,
+        };
+        let postcard = "Scans/postcard-1.png";
+        let planned = [
+            (postcard.to_string(), Some(gps(38.7223, -9.1393))),
+            (exif_only.to_string(), Some(gps(46.5, 8.0))),
+            ("Scans/negative-1.tif".to_string(), None),
+        ];
+        let located = |rel: &str| {
+            let all = library.located("", &Query::default()).unwrap();
+            all.into_iter().find(|l| l.0 == rel).map(|l| (l.1, l.2))
+        };
+        let exif_place = located(exif_only).unwrap();
+        assert!((exif_place.0 - 46.574_247).abs() < 1e-6, "{exif_place:?}");
+
+        assert_eq!(library.geotag(&planned, false).unwrap(), [postcard]);
+        assert_eq!(located(postcard), Some((38.7223, -9.1393)));
+        assert_eq!(
+            located(exif_only),
+            Some(exif_place),
+            "an EXIF place is kept"
+        );
+        assert_eq!(located("Scans/negative-1.tif"), None);
+        assert_eq!(library.geotag(&planned, true).unwrap().len(), 2);
+        assert_eq!(
+            located(exif_only),
+            Some((46.5, 8.0)),
+            "the sidecar's goes first"
+        );
+        let read = sidecar::read(&root.path().join(postcard)).unwrap();
+        assert_eq!(read.gps, Some(gps(38.7223, -9.1393)));
     }
 }

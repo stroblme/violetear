@@ -10,7 +10,7 @@ use std::io::{BufRead as _, BufReader, Read as _, Seek as _};
 use std::path::Path;
 
 use ::exif::{In, Reader, Tag, Value};
-use chrono::NaiveDateTime;
+use chrono::{FixedOffset, NaiveDateTime};
 
 use crate::photo::Exif;
 use crate::{Error, Result};
@@ -62,6 +62,8 @@ fn fill(exif: &::exif::Exif) -> Exif {
     let real = |tag| reals(exif, tag)?.first().map(|&v| v as f32);
     let uint = |tag| value(exif, tag)?.get_uint(0);
     let taken = |tag| NaiveDateTime::parse_from_str(&text(exif, tag)?, "%Y:%m:%d %H:%M:%S").ok();
+    // Each time's zone, as `+02:00`, from EXIF 2.31 on.
+    let zone = |tag| text(exif, tag)?.parse::<FixedOffset>().ok();
     // Degrees, minutes and seconds, the sign in the reference letter.
     let degrees = |tag, reference, negative: &str| {
         let dms = reals(exif, tag)?;
@@ -75,8 +77,13 @@ fn fill(exif: &::exif::Exif) -> Exif {
             _ => sum,
         })
     };
+    let (taken, zone) = match taken(Tag::DateTimeOriginal) {
+        Some(t) => (Some(t), zone(Tag::OffsetTimeOriginal)),
+        None => (taken(Tag::DateTime), zone(Tag::OffsetTime)),
+    };
     Exif {
-        taken: taken(Tag::DateTimeOriginal).or_else(|| taken(Tag::DateTime)),
+        taken,
+        zone,
         make: text(exif, Tag::Make).unwrap_or_default(),
         model: text(exif, Tag::Model).unwrap_or_default(),
         lens: text(exif, Tag::LensModel).unwrap_or_default(),
@@ -139,6 +146,7 @@ mod tests {
             Exif {
                 taken: NaiveDateTime::parse_from_str("2025-08-03 06:43:56", "%Y-%m-%d %H:%M:%S")
                     .ok(),
+                zone: None,
                 make: "Canon".into(),
                 model: "Canon EOS R6".into(),
                 lens: "RF24-105mm F4 L IS USM".into(),
