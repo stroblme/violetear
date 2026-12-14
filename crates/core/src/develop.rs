@@ -138,7 +138,8 @@ impl Stage {
     }
 
     /// Run the stage from `src` into `dst`, or on `dst` in place without a `src`.
-    fn run(self, params: &Params, src: Option<&[f32]>, dst: &mut [f32]) {
+    fn run(self, params: &Params, src: Option<&Rgba32F>, dst: &mut Rgba32F) {
+        let (src, dst) = (src.map(|s| s.data.as_slice()), &mut dst.data);
         match self {
             Stage::Scene => map(src, dst, scene::prepare(params)),
             Stage::Tone => map(src, dst, tone::prepare(params.tone)),
@@ -180,7 +181,7 @@ fn map(src: Option<&[f32]>, dst: &mut [f32], pixel: impl Fn([f32; 3]) -> [f32; 3
 pub(crate) fn apply(pixels: &mut Rgba32F, params: &Params) {
     for stage in STAGES {
         if !stage.is_identity(params) {
-            stage.run(params, None, &mut pixels.data);
+            stage.run(params, None, pixels);
         }
     }
 }
@@ -235,7 +236,7 @@ impl Pipeline {
                 data: vec![0.0; src.data.len()],
                 ..*src
             });
-            stage.run(params, Some(&src.data), &mut dst.data);
+            stage.run(params, Some(src), dst);
             #[cfg(test)]
             self.runs.push(*stage);
         }
@@ -364,10 +365,10 @@ mod tests {
     #[test]
     fn every_stage_run_at_its_defaults_is_the_identity() {
         let input = photo();
-        let mut out = input.data.clone();
+        let mut out = input.clone();
         for stage in STAGES {
-            stage.run(&Params::default(), Some(&input.data), &mut out);
-            for (o, i) in out.iter().zip(&input.data) {
+            stage.run(&Params::default(), Some(&input), &mut out);
+            for (o, i) in out.data.iter().zip(&input.data) {
                 assert!(
                     (o - i).abs() <= 1e-5 + 1e-5 * i.abs(),
                     "{stage:?}: {o} for {i}"
