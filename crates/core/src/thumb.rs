@@ -76,6 +76,13 @@ pub fn thumbnails(
         .for_each(|path| done(path, thumbnail(root, path, edge_px)));
 }
 
+/// A PNG of `path` in sRGB no longer than `edge` either way, as a thumbnail is made, for a cache of
+/// colibri's own that names no photo in its keys, as a library over WebDAV keeps one of a photo
+/// its server makes no preview of.
+pub fn png(path: &Path, edge: u32) -> Result<Vec<u8>> {
+    render(path, edge, &[])
+}
+
 /// `path`'s `file://` URI, escaped as GLib's `g_filename_to_uri` does, so that its MD5 names the
 /// thumbnail GNOME's apps look for.
 fn uri(path: &Path) -> String {
@@ -205,6 +212,16 @@ mod tests {
         file.set_modified(later).unwrap();
         assert_eq!(thumbnail(&root, &photo, 200).unwrap(), thumb);
         assert_ne!(Etag::of(&thumb).unwrap(), made, "made again");
+    }
+
+    #[test]
+    fn a_png_of_its_own_is_shrunk_to_the_edge_asked_for() {
+        let dir = tempfile::tempdir().unwrap();
+        let photo = dir.path().join("a.png");
+        image::RgbImage::new(600, 400).save(&photo).unwrap();
+        let png = png(&photo, 168).unwrap();
+        let size = image::load_from_memory(&png).unwrap();
+        assert_eq!((size.width(), size.height()), (168, 112));
     }
 
     /// A video's thumbnail as GNOME's thumbnailers write one into `size`, with no `Thumb::Size`.

@@ -1,0 +1,371 @@
+//! A WebDAV server on a thread, over a folder, for the protocol's paths: `PROPFIND` with
+//! Nextcloud's fileids and folder etags that move with anything below them, ranged and conditional
+//! `GET`s, conditional `PUT`s and Nextcloud's preview endpoint, one request a connection.
+//!
+//! A plain one sends no fileids, makes no previews and gives a folder an etag that moves with its
+//! own entries alone, as Apache's mod_dav does.
+
+use std::io::{BufRead, BufReader, Read, Write};
+use std::net::{TcpListener, TcpStream};
+use std::os::unix::fs::MetadataExt;
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex};
+
+use colibri_core::fs::Etag;
+use percent_encoding::{NON_ALPHANUMERIC, percent_decode_str, utf8_percent_encode};
+
+/// `test:secret`, the only login it takes.
+const LOGIN: &str = "Basic dGVzdDpzZWNyZXQ=";
+
+/// A request as it came, for the tests to count and look into.
+#[derive(Debug, Clone)]
+pub struct Request {
+    pub method: String,
+    /// The path, decoded, and the query.
+    pub path: String,
+    headers: Vec<(String, String)>,
+}
+
+impl Request {
+    pub fn header(&self, name: &str) -> Option<&str> {
+        let found = self
+            .headers
+            .iter()
+            .find(|(n, _)| n.eq_ignore_ascii_case(name));
+        found.map(|(_, value)| value.as_str())
+    }
+}
+
+pub struct Dav {
+    /// The library's root, as a client is given it.
+    pub url: String,
+    shared: Arc<Shared>,
+}
+
+struct Shared {
+    root: PathBuf,
+    /// Where its files are served, `/remote.php/dav/files/test` or a plain `/dav`.
+    prefix: &'static str,
+    nextcloud: bool,
+    requests: Mutex<Vec<Request>>,
+    /// A path whose next `GET` is followed by another tool's write to it.
+    meddled: Mutex<Option<String>>,
+    /// A path whose `GET`s fail with a 500.
+    failing: Mutex<Option<String>>,
+}
+
+impl Dav {
+    /// Serve `root`, as Nextcloud does or as a plain WebDAV server.
+    pub fn start(root: &Path, nextcloud: bool) -> Dav {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let prefix = if nextcloud {
+            "/remote.php/dav/files/test"
+        } else {
+            "/dav"
+        };
+        let shared = Arc::new(Shared {
+            root: root.to_path_buf(),
+            prefix,
+            nextcloud,
+            requests: Mutex::default(),
+            meddled: Mutex::default(),
+            failing: Mutex::default(),
+        });
+        let serving = shared.clone();
+        // It ends with the test's process.
+        std::thread::spawn(move || {
+            for stream in listener.incoming().flatten() {
+                let shared = serving.clone();
+                std::thread::spawn(move || {
+                    let _ = serve(stream, &shared);
+                });
+            }
+        });
+        Dav {
+            url: format!("http://127.0.0.1:{port}{prefix}/"),
+            shared,
+        }
+    }
+
+    /// The requests since the last [`forget`](Self::forget).
+    pub fn requests(&self) -> Vec<Request> {
+        self.shared.requests.lock().unwrap().clone()
+    }
+
+    pub fn forget(&self) {
+        self.shared.requests.lock().unwrap().clear();
+    }
+
+    /// Answer each `GET` of the file at `rel` with a 500, or with `None` none.
+    pub fn fail(&self, rel: Option<&str>) {
+        *self.shared.failing.lock().unwrap() = rel.map(String::from);
+    }
+
+    /// Change the file at `rel` right after its next `GET`, as another tool would.
+    pub fn meddle(&self, rel: &str) {
+        *self.shared.meddled.lock().unwrap() = Some(rel.to_string());
+    }
+}
+
+/// Read one request from `stream` and answer it.
+fn serve(stream: TcpStream, shared: &Shared) -> std::io::Result<()> {
+    let mut reader = BufReader::new(stream.try_clone()?);
+    let mut line = String::new();
+    reader.read_line(&mut line)?;
+    let mut words = line.split_whitespace();
+    let (method, target) = (words.next().unwrap_or(""), words.next().unwrap_or(""));
+    let mut headers = Vec::new();
+    loop {
+        let mut line = String::new();
+        reader.read_line(&mut line)?;
+        match line.trim_end().split_once(':') {
+            Some((name, value)) => headers.push((name.to_string(), value.trim().to_string())),
+            None => break,
+        }
+    }
+    let (path, query) = target.split_once('?').unwrap_or((target, ""));
+    let request = Request {
+        method: method.to_string(),
+        path: percent_decode_str(path).decode_utf8_lossy().into_owned() + "?" + query,
+        headers,
+    };
+    let length = request
+        .header("content-length")
+        .and_then(|l| l.parse().ok());
+    let mut body = vec![0; length.unwrap_or(0)];
+    reader.read_exact(&mut body)?;
+    shared.requests.lock().unwrap().push(request.clone());
+
+    let (status, headers, body) = respond(shared, &request, &body);
+    let mut out = stream;
+    write!(out, "HTTP/1.1 {status} {}\r\n", reason(status))?;
+    for (name, value) in headers {
+        write!(out, "{name}: {value}\r\n")?;
+    }
+    write!(
+        out,
+        "Content-Length: {}\r\nConnection: close\r\n\r\n",
+        body.len()
+    )?;
+    out.write_all(&body)?;
+    out.flush()
+}
+
+type Answer = (u16, Vec<(&'static str, String)>, Vec<u8>);
+
+fn respond(shared: &Shared, request: &Request, body: &[u8]) -> Answer {
+    if request.header("authorization") != Some(LOGIN) {
+        return (401, Vec::new(), Vec::new());
+    }
+    let (path, query) = request.path.split_once('?').unwrap_or((&request.path, ""));
+    if path == "/index.php/core/preview" && shared.nextcloud {
+        return preview(shared, query);
+    }
+    let Some(rel) = path.strip_prefix(shared.prefix) else {
+        return (404, Vec::new(), Vec::new());
+    };
+    let rel = rel.trim_matches('/');
+    let file = shared.root.join(rel);
+    match request.method.as_str() {
+        "PROPFIND" => propfind(shared, rel, request.header("depth") == Some("1")),
+        "GET" => get(shared, rel, &file, request),
+        "PUT" => put(&file, request, body),
+        _ => (405, Vec::new(), Vec::new()),
+    }
+}
+
+/// A file's etag, quoted as Nextcloud sends it.
+fn etag(path: &Path) -> String {
+    let Etag {
+        mtime_ns,
+        size,
+        ino,
+    } = Etag::of(path).unwrap();
+    format!("\"{mtime_ns:x}-{size:x}-{ino:x}\"")
+}
+
+/// A folder's etag: Nextcloud's moves with anything below it, a plain server's with the folder's
+/// own entries.
+fn folder_etag(shared: &Shared, dir: &Path) -> String {
+    if !shared.nextcloud {
+        return etag(dir);
+    }
+    let mut all = String::new();
+    let mut entries: Vec<_> = std::fs::read_dir(dir).unwrap().flatten().collect();
+    entries.sort_by_key(|e| e.file_name());
+    for entry in entries {
+        let path = entry.path();
+        let tag = match path.is_dir() {
+            true => folder_etag(shared, &path),
+            false => etag(&path),
+        };
+        all += &format!("{}={tag};", entry.file_name().to_string_lossy());
+    }
+    format!("\"{}\"", &blake3::hash(all.as_bytes()).to_hex()[..16])
+}
+
+fn propfind(shared: &Shared, rel: &str, children: bool) -> Answer {
+    let dir = shared.root.join(rel);
+    if !dir.exists() {
+        return (404, Vec::new(), Vec::new());
+    }
+    let mut rels = vec![rel.to_string()];
+    if children && dir.is_dir() {
+        let mut names: Vec<String> = (std::fs::read_dir(&dir).unwrap().flatten())
+            .map(|e| e.file_name().to_string_lossy().into_owned())
+            .collect();
+        names.sort();
+        rels.extend(names.into_iter().map(|name| match rel {
+            "" => name,
+            rel => format!("{rel}/{name}"),
+        }));
+    }
+    let mut xml = String::from(
+        r#"<?xml version="1.0"?><d:multistatus xmlns:d="DAV:" xmlns:oc="http://owncloud.org/ns">"#,
+    );
+    for rel in rels {
+        let path = shared.root.join(&rel);
+        let meta = std::fs::metadata(&path).unwrap();
+        let encoded: Vec<String> = (rel.split('/').filter(|p| !p.is_empty()))
+            .map(|p| utf8_percent_encode(p, NON_ALPHANUMERIC).to_string())
+            .collect();
+        let mut href = format!("{}/{}", shared.prefix, encoded.join("/"));
+        let (tag, kind) = match meta.is_dir() {
+            true => {
+                if !href.ends_with('/') {
+                    href.push('/');
+                }
+                (folder_etag(shared, &path), "<d:collection/>")
+            }
+            false => (etag(&path), ""),
+        };
+        let modified = chrono::DateTime::<chrono::Utc>::from(meta.modified().unwrap());
+        let modified = modified.format("%a, %d %b %Y %H:%M:%S GMT");
+        let length = match meta.is_dir() {
+            true => String::new(),
+            false => format!("<d:getcontentlength>{}</d:getcontentlength>", meta.len()),
+        };
+        let fileid = match shared.nextcloud {
+            true => format!("<oc:fileid>{}</oc:fileid>", meta.ino()),
+            false => String::new(),
+        };
+        xml += &format!(
+            "<d:response><d:href>{href}</d:href><d:propstat><d:prop><d:getetag>{tag}</d:getetag>\
+             <d:getlastmodified>{modified}</d:getlastmodified>{length}<d:resourcetype>{kind}</d:resourcetype>\
+             {fileid}</d:prop><d:status>HTTP/1.1 200 OK</d:status></d:propstat>"
+        );
+        if !shared.nextcloud {
+            xml += "<d:propstat><d:prop><oc:fileid/></d:prop><d:status>HTTP/1.1 404 Not Found</d:status></d:propstat>";
+        }
+        xml += "</d:response>";
+    }
+    xml += "</d:multistatus>";
+    let kind = ("Content-Type", "application/xml; charset=utf-8".to_string());
+    (207, vec![kind], xml.into_bytes())
+}
+
+fn get(shared: &Shared, rel: &str, file: &Path, request: &Request) -> Answer {
+    if shared.failing.lock().unwrap().as_deref() == Some(rel) {
+        return (500, Vec::new(), Vec::new());
+    }
+    if !file.is_file() {
+        return (404, Vec::new(), Vec::new());
+    }
+    let tag = etag(file);
+    if request.header("if-match").is_some_and(|m| m != tag) {
+        return (412, Vec::new(), Vec::new());
+    }
+    let bytes = std::fs::read(file).unwrap();
+    let mut meddled = shared.meddled.lock().unwrap();
+    if meddled.as_deref() == Some(rel) {
+        *meddled = None;
+        let mut changed = bytes.clone();
+        changed.extend_from_slice(b"<!-- meddled -->\n");
+        std::fs::write(file, changed).unwrap();
+    }
+    let headers = vec![("ETag", tag)];
+    let range = request
+        .header("range")
+        .and_then(|r| r.strip_prefix("bytes=0-"));
+    match range.and_then(|last| last.parse::<usize>().ok()) {
+        Some(last) => {
+            let end = (last + 1).min(bytes.len());
+            let mut headers = headers;
+            let range = format!("bytes 0-{}/{}", end - 1, bytes.len());
+            headers.push(("Content-Range", range));
+            (206, headers, bytes[..end].to_vec())
+        }
+        None => (200, headers, bytes),
+    }
+}
+
+fn put(file: &Path, request: &Request, body: &[u8]) -> Answer {
+    let there = file.is_file();
+    let refused = match (request.header("if-match"), request.header("if-none-match")) {
+        (Some(tag), _) => !there || etag(file) != tag,
+        (None, Some("*")) => there,
+        _ => false,
+    };
+    if refused {
+        return (412, Vec::new(), Vec::new());
+    }
+    if !file.parent().is_some_and(Path::is_dir) {
+        return (409, Vec::new(), Vec::new());
+    }
+    // In place, so the file keeps its inode and its fileid, as Nextcloud keeps a file's id.
+    std::fs::write(file, body).unwrap();
+    let status = if there { 204 } else { 201 };
+    (status, vec![("ETag", etag(file))], Vec::new())
+}
+
+/// The photo itself as its preview, for a JPEG, and none of any other file, as Nextcloud without
+/// a provider for its format answers.
+fn preview(shared: &Shared, query: &str) -> Answer {
+    let fileid = (query.split('&'))
+        .find_map(|pair| pair.strip_prefix("fileId="))
+        .and_then(|id| id.parse::<u64>().ok());
+    let found = fileid.and_then(|id| find(&shared.root, id));
+    match found {
+        Some(path)
+            if path
+                .extension()
+                .is_some_and(|e| e.eq_ignore_ascii_case("jpg")) =>
+        {
+            let kind = ("Content-Type", "image/jpeg".to_string());
+            (200, vec![kind], std::fs::read(path).unwrap())
+        }
+        _ => (404, Vec::new(), Vec::new()),
+    }
+}
+
+/// The file below `dir` whose inode is `ino`.
+fn find(dir: &Path, ino: u64) -> Option<PathBuf> {
+    for entry in std::fs::read_dir(dir).ok()?.flatten() {
+        let path = entry.path();
+        let found = match path.is_dir() {
+            true => find(&path, ino),
+            false => (entry.metadata().ok()?.ino() == ino).then_some(path),
+        };
+        if found.is_some() {
+            return found;
+        }
+    }
+    None
+}
+
+fn reason(status: u16) -> &'static str {
+    match status {
+        200 => "OK",
+        201 => "Created",
+        204 => "No Content",
+        206 => "Partial Content",
+        207 => "Multi-Status",
+        401 => "Unauthorized",
+        404 => "Not Found",
+        409 => "Conflict",
+        412 => "Precondition Failed",
+        500 => "Internal Server Error",
+        _ => "Other",
+    }
+}

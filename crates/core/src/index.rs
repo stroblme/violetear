@@ -18,8 +18,9 @@ use rusqlite::{Connection, OptionalExtension, Transaction, TransactionBehavior, 
 use crate::photo::{Exif, Flag, Gps, Kind, Label, Meta, Photo};
 use crate::quality::{Measures, Reason, Suspect, Thresholds};
 use crate::query::Query;
-use crate::walk::{File, Stat};
 use crate::{Error, Result};
+
+pub use crate::walk::{File, Stat};
 
 /// Bump on any change to [`SCHEMA`]: an index of another version is deleted and built anew.
 const SCHEMA_VERSION: i64 = 4;
@@ -281,7 +282,7 @@ impl Index {
     }
 
     /// The photo at `rel`, `None` where it has no row.
-    pub(crate) fn photo_at(&self, rel: &str) -> Result<Option<Photo>> {
+    pub fn photo_at(&self, rel: &str) -> Result<Option<Photo>> {
         let sql = format!("SELECT {COLUMNS} FROM photos WHERE rel = ?1");
         let mut stmt = self.conn.prepare_cached(&sql)?;
         Ok(stmt.query_row([rel], photo).optional()?)
@@ -383,12 +384,7 @@ impl Index {
 
     /// Write `meta` into the row of the photo at `rel`, its sidecars' stamp now `xmp_mtime_ns`, so
     /// the watcher's news of those sidecars finds the row up to date. False where there is no row.
-    pub(crate) fn set_meta(
-        &mut self,
-        rel: &str,
-        meta: &Meta,
-        xmp_mtime_ns: Option<i64>,
-    ) -> Result<bool> {
+    pub fn set_meta(&mut self, rel: &str, meta: &Meta, xmp_mtime_ns: Option<i64>) -> Result<bool> {
         let tx = self.write_tx()?;
         let id: Option<i64> = tx
             .query_row("SELECT id FROM photos WHERE rel = ?1", [rel], |r| r.get(0))
@@ -420,10 +416,16 @@ impl Index {
     /// Begin a write transaction that takes the write lock at once, so contention waits under the
     /// busy timeout. A deferred one that reads first fails with `SQLITE_BUSY` on promotion
     /// without the busy handler ever running.
-    pub(crate) fn write_tx(&mut self) -> Result<Transaction<'_>> {
+    pub fn write_tx(&mut self) -> Result<Transaction<'_>> {
         Ok(self
             .conn
             .transaction_with_behavior(TransactionBehavior::Immediate)?)
+    }
+
+    /// The connection, whose reads a library over WebDAV takes its own table through, the etags
+    /// its rows were read at. That table lives and dies with the file, as the rows do.
+    pub fn connection(&self) -> &Connection {
+        &self.conn
     }
 }
 
@@ -441,7 +443,7 @@ fn scope(folder: &str, below: bool, q: &Query) -> (String, Vec<Value>) {
 }
 
 /// Write the row of `file`, read as `exif` and `meta`, over any row it had.
-pub(crate) fn put(tx: &Transaction, file: &File, exif: &Exif, meta: &Meta) -> Result<()> {
+pub fn put(tx: &Transaction, file: &File, exif: &Exif, meta: &Meta) -> Result<()> {
     let (folder, name) = file.rel.rsplit_once('/').unwrap_or(("", &file.rel));
     let id: i64 = tx
         .prepare_cached(
@@ -526,7 +528,7 @@ pub(crate) fn put_measures(
 }
 
 /// Delete the row of the photo at `rel`, and its tags.
-pub(crate) fn remove(tx: &Transaction, rel: &str) -> Result<()> {
+pub fn remove(tx: &Transaction, rel: &str) -> Result<()> {
     tx.prepare_cached("DELETE FROM tags WHERE photo IN (SELECT id FROM photos WHERE rel = ?1)")?
         .execute([rel])?;
     tx.prepare_cached("DELETE FROM photos WHERE rel = ?1")?
@@ -535,7 +537,7 @@ pub(crate) fn remove(tx: &Transaction, rel: &str) -> Result<()> {
 }
 
 /// Record that the folder `rel` is there, or with `there` false that it is gone.
-pub(crate) fn put_folder(tx: &Transaction, rel: &str, there: bool) -> Result<()> {
+pub fn put_folder(tx: &Transaction, rel: &str, there: bool) -> Result<()> {
     let sql = match there {
         true => "INSERT OR IGNORE INTO folders(rel) VALUES (?1)",
         false => "DELETE FROM folders WHERE rel = ?1",

@@ -6,7 +6,7 @@
 mod dimensions;
 
 use std::fs::File;
-use std::io::{BufRead as _, BufReader, Read as _, Seek as _};
+use std::io::{BufRead, BufReader, Cursor, Read as _, Seek};
 use std::path::Path;
 
 use ::exif::{In, Reader, Tag, Value};
@@ -39,8 +39,36 @@ pub fn read(path: &Path) -> Result<Exif> {
     Ok(out)
 }
 
+/// What `head`, the first bytes of a photo, embeds as [`read`] reads it from the whole file, and
+/// whether the head may have ended inside its metadata, so that more of the file may read more,
+/// as a library over WebDAV reads a photo from a ranged request.
+///
+/// A TIFF's directories lie anywhere in it, and the crate reads what it finds of them without
+/// saying it missed some, so a TIFF head shorter than the core's own read of a TIFF counts as cut
+/// short.
+pub fn read_head(head: &[u8]) -> (Exif, bool) {
+    let tiff = matches!(head.get(..4), Some(b"II*\0" | b"MM\0*"));
+    let short_tiff = tiff && (head.len() as u64) < TIFF_HEAD;
+    let mut head = Cursor::new(head);
+    let (mut out, cut) = match parse(&mut head) {
+        Ok(exif) => (fill(&exif), short_tiff),
+        // The crate says a container ended without EXIF as `NotFound`, and one it does not
+        // parse, as a CR3 or a GIF, by that message, while one cut short, as a head is, or broken
+        // fails with any other error.
+        Err(e) => {
+            use ::exif::Error::{InvalidFormat, NotFound};
+            let whole = matches!(e, NotFound(_) | InvalidFormat("Unknown image format"));
+            (Exif::default(), !whole)
+        }
+    };
+    if out.width == 0 || out.height == 0 {
+        (out.width, out.height) = dimensions::read(&mut head).unwrap_or_default();
+    }
+    (out, cut)
+}
+
 /// The EXIF in `file`, from the head of a TIFF where that holds all of it.
-fn parse(file: &mut BufReader<File>) -> Result<::exif::Exif, ::exif::Error> {
+fn parse(file: &mut (impl BufRead + Seek)) -> Result<::exif::Exif, ::exif::Error> {
     let mut reader = Reader::new();
     // A damaged entry costs only itself.
     reader.continue_on_error(true);
@@ -239,6 +267,34 @@ mod tests {
                 height: 400,
             }
         );
+    }
+
+    /// The fixture's EXIF lies in its first kilobyte and its frame header after it.
+    #[test]
+    fn a_head_reads_as_the_file_does_and_says_when_it_was_cut_short() {
+        let photo = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/IMG_0104.JPG");
+        let bytes = std::fs::read(&photo).unwrap();
+        let whole = read(&photo).unwrap();
+        assert_eq!(read_head(&bytes), (whole.clone(), false));
+        assert_eq!(read_head(&bytes[..4096]), (whole, false));
+        let (cut, short) = read_head(&bytes[..64]);
+        assert!(short && cut.make.is_empty());
+        let png = b"\x89PNG\r\n\x1a\n\0\0\0\x0dIHDR\0\0\x0b\xb8\0\0\x07\xd0";
+        let (scan, short) = read_head(png);
+        assert!(short && (scan.width, scan.height) == (3000, 2000));
+        assert!(
+            read_head(b"II*\0\x08\0\0\0").1,
+            "a TIFF's directories may lie further on"
+        );
+        for unread in [
+            &b"\0\0\0\x18ftypcrx \0\0\0\x01crx isom"[..],
+            b"GIF89a\x10\0\x10\0",
+        ] {
+            assert!(
+                !read_head(unread).1,
+                "a format the crate does not parse is never cut short"
+            );
+        }
     }
 
     #[test]

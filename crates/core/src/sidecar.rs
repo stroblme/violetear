@@ -4,10 +4,12 @@
 //! Each field reads from the first property that holds it, in the order digiKam, darktable and
 //! Lightroom write them (`docs/DESIGN.md`, Sidecars). A write changes only the fields that differ
 //! from what the file reads as, updates every alias of them another tool would read first, and
-//! keeps every other byte, through [`crate::fs::write`].
+//! keeps every other byte, through [`crate::fs::write`] or a [`Store`] of the caller's, as a
+//! library over WebDAV writes through its server.
 
 mod xmp;
 
+use std::ffi::OsString;
 use std::fmt::Display;
 use std::path::{Path, PathBuf};
 
@@ -94,7 +96,7 @@ pub fn path_for(photo: &Path) -> PathBuf {
 /// Where Lightroom's sidecar of `photo` may be, `<stem>.xmp` and then `<stem>.XMP`, as `IMG_1.CR3`
 /// has `IMG_1.xmp`. A RAW alone has one, and either may be missing or another RAW's. A RAW whose
 /// stem names a photo, as `a.jpg.CR3`, has none, since that would be the photo's own sidecar.
-pub(crate) fn lightroom_paths(photo: &Path) -> Vec<PathBuf> {
+pub fn lightroom_paths(photo: &Path) -> Vec<PathBuf> {
     let stem_is_photo = Kind::of(&photo.with_extension("")).is_some();
     match Kind::of(photo) {
         Some(Kind::Raw) if !stem_is_photo => {
@@ -104,18 +106,68 @@ pub(crate) fn lightroom_paths(photo: &Path) -> Vec<PathBuf> {
     }
 }
 
+/// Where a photo's sidecars are read and written: the file system for a library on this machine
+/// ([`read`], [`write`]), or a server for a library over WebDAV, whose writes are gated on the
+/// server's etags.
+pub trait Store {
+    /// What a load hands back and a save is gated on, as an etag.
+    type Tag;
+    /// The bytes of the file at `path` and the tag they were read at, `None` where nothing is.
+    fn load(&self, path: &Path) -> Result<Option<(Vec<u8>, Self::Tag)>>;
+    /// Write `bytes` to `path`, refused as [`Error::ChangedOnDisk`] where the file changed since
+    /// it was loaded at `tag`. `None` is a file that was not there when it was loaded.
+    fn save(&self, path: &Path, bytes: &[u8], tag: Option<Self::Tag>) -> Result<()>;
+    /// The names in the folder `dir`, `""` being where relative paths start.
+    fn names(&self, dir: &Path) -> Result<Vec<OsString>>;
+}
+
+/// The file system, through the safe saves of [`crate::fs`]. A new sidecar is written over
+/// whatever is there by then.
+struct Disk;
+
+impl Store for Disk {
+    type Tag = Etag;
+
+    fn load(&self, path: &Path) -> Result<Option<(Vec<u8>, Etag)>> {
+        match crate::fs::read(path) {
+            Ok(read) => Ok(Some(read)),
+            Err(Error::NotFound(_)) => Ok(None),
+            Err(e) => Err(e),
+        }
+    }
+
+    fn save(&self, path: &Path, bytes: &[u8], tag: Option<Etag>) -> Result<()> {
+        crate::fs::write(path, bytes, tag).map(|_| ())
+    }
+
+    fn names(&self, dir: &Path) -> Result<Vec<OsString>> {
+        let dir = if dir.as_os_str().is_empty() {
+            Path::new(".")
+        } else {
+            dir
+        };
+        let entries = std::fs::read_dir(dir).map_err(|e| Error::io(dir.display(), e))?;
+        Ok(entries.flatten().map(|e| e.file_name()).collect())
+    }
+}
+
 /// Lightroom's sidecar of `photo` where it is there and belongs to it.
 pub(crate) fn lightroom_for(photo: &Path) -> Result<Option<PathBuf>> {
-    Ok(lightroom(photo)?.and_then(|(path, found)| found.map(|_| path)))
+    Ok(lightroom(photo, &Disk)?.and_then(|(path, found)| found.map(|_| path)))
 }
 
 /// The metadata `photo`'s sidecar holds, Lightroom's where a RAW has none of its own, and the
 /// default where it has neither.
 pub fn read(photo: &Path) -> Result<Meta> {
+    read_from(photo, &Disk)
+}
+
+/// [`read`] through `store`.
+pub fn read_from<S: Store>(photo: &Path, store: &S) -> Result<Meta> {
     let ours = path_for(photo);
-    let (path, bytes) = match load(&ours)? {
+    let (path, bytes) = match store.load(&ours)? {
         Some((bytes, _)) => (ours, bytes),
-        None => match lightroom(photo)? {
+        None => match lightroom(photo, store)? {
             Some((path, Some((bytes, _)))) => (path, bytes),
             _ => return Ok(Meta::default()),
         },
@@ -135,9 +187,14 @@ pub fn read(photo: &Path) -> Result<Meta> {
 /// written, and Lightroom's failing after colibri's own landed leaves that one written and says
 /// which file failed.
 pub fn write(photo: &Path, meta: &Meta) -> Result<()> {
+    write_to(photo, meta, &Disk)
+}
+
+/// [`write`] through `store`.
+pub fn write_to<S: Store>(photo: &Path, meta: &Meta, store: &S) -> Result<()> {
     let path = path_for(photo);
-    let lightroom = lightroom(photo)?;
-    let (bytes, etag) = match load(&path)? {
+    let lightroom = lightroom(photo, store)?;
+    let (bytes, etag) = match store.load(&path)? {
         Some((bytes, etag)) => (bytes, Some(etag)),
         None => match &lightroom {
             Some((_, Some((bytes, _)))) => (bytes.clone(), None),
@@ -154,14 +211,16 @@ pub fn write(photo: &Path, meta: &Meta) -> Result<()> {
         None => None,
     };
     if let Some(text) = ours {
-        crate::fs::write(&path, text.as_bytes(), etag)?;
+        store.save(&path, text.as_bytes(), etag)?;
     }
     if let Some((at, text, etag)) = theirs {
-        crate::fs::write(&at, text.as_bytes(), etag).map_err(|e| match e {
-            // The one failure that does not name its file.
-            Error::ChangedOnDisk { .. } => damaged(&at, e),
-            e => e,
-        })?;
+        store
+            .save(&at, text.as_bytes(), etag)
+            .map_err(|e| match e {
+                // The one failure that does not name its file.
+                Error::ChangedOnDisk { .. } => damaged(&at, e),
+                e => e,
+            })?;
     }
     Ok(())
 }
@@ -172,11 +231,11 @@ pub fn write(photo: &Path, meta: &Meta) -> Result<()> {
 /// A file is the RAW's where its `photoshop:SidecarForExtension` names the RAW's extension in any
 /// case, or names none while no other RAW beside it shares the stem, as a CR3 and its DNG do. A
 /// file that does not read as XMP is no photo's, so it is neither read nor written over.
-fn lightroom(photo: &Path) -> Result<Option<(PathBuf, Option<Loaded>)>> {
+fn lightroom<S: Store>(photo: &Path, store: &S) -> Result<Option<(PathBuf, Option<Loaded<S>>)>> {
     let paths = lightroom_paths(photo);
     let ext = photo.extension().unwrap_or_default().to_string_lossy();
     for path in &paths {
-        let Some((bytes, etag)) = load(path)? else {
+        let Some((bytes, etag)) = store.load(path)? else {
             continue;
         };
         let named = parse(path, &bytes).and_then(|doc| {
@@ -185,7 +244,7 @@ fn lightroom(photo: &Path) -> Result<Option<(PathBuf, Option<Loaded>)>> {
         });
         let ours = match named {
             Ok(Some(named)) => named.trim().eq_ignore_ascii_case(&ext),
-            Ok(None) => !raw_partner(photo)?,
+            Ok(None) => !raw_partner(photo, store)?,
             Err(e) => {
                 tracing::warn!("{e}, so it is no photo's sidecar");
                 false
@@ -213,28 +272,17 @@ fn new_lightroom(photo: &Path) -> Vec<u8> {
 /// Whether another RAW beside `photo` shares its stem.
 // ponytail: lists the folder for each RAW whose `<stem>.xmp` names no extension, so a cold walk of
 // a folder of n of them lists it n times. The walk can hand in its listing if that ever shows.
-fn raw_partner(photo: &Path) -> Result<bool> {
-    let dir = photo.parent().filter(|d| !d.as_os_str().is_empty());
-    let dir = dir.unwrap_or(Path::new("."));
-    let entries = std::fs::read_dir(dir).map_err(|e| Error::io(dir.display(), e))?;
-    Ok(entries.flatten().map(|e| e.path()).any(|other| {
+fn raw_partner(photo: &Path, store: &impl Store) -> Result<bool> {
+    let names = store.names(photo.parent().unwrap_or(Path::new("")))?;
+    Ok(names.iter().map(Path::new).any(|other| {
         other.file_stem() == photo.file_stem()
             && other.file_name() != photo.file_name()
-            && Kind::of(&other) == Some(Kind::Raw)
+            && Kind::of(other) == Some(Kind::Raw)
     }))
 }
 
-/// A file's bytes and the etag they were read at.
-type Loaded = (Vec<u8>, Etag);
-
-/// The file at `path`, `None` where nothing is there.
-fn load(path: &Path) -> Result<Option<Loaded>> {
-    match crate::fs::read(path) {
-        Ok(read) => Ok(Some(read)),
-        Err(Error::NotFound(_)) => Ok(None),
-        Err(e) => Err(e),
-    }
-}
+/// A file's bytes and the tag they were read at.
+type Loaded<S> = (Vec<u8>, <S as Store>::Tag);
 
 /// The sidecar `bytes` at `path` with `meta` written into it, or `None` where they already read
 /// as `meta`.
@@ -970,6 +1018,89 @@ mod tests {
         assert_eq!(read(&raw).unwrap(), meta);
         std::fs::remove_file(path_for(&raw)).unwrap();
         assert_eq!(read(&raw).unwrap(), meta, "Lightroom's reads the same");
+    }
+
+    /// Sidecars held in memory as a server holds them, each at a version a save is gated on, and
+    /// one path whose next load is followed by another tool's write, as a WebDAV server's ETag
+    /// moves under a write in flight.
+    #[derive(Default)]
+    struct Memory {
+        files: std::cell::RefCell<std::collections::BTreeMap<PathBuf, (Vec<u8>, u32)>>,
+        meddled: std::cell::RefCell<Option<PathBuf>>,
+    }
+
+    impl Store for Memory {
+        type Tag = u32;
+
+        fn load(&self, path: &Path) -> Result<Option<(Vec<u8>, u32)>> {
+            let mut files = self.files.borrow_mut();
+            let loaded = files.get(path).cloned();
+            if self.meddled.borrow().as_deref() == Some(path)
+                && let Some((_, version)) = files.get_mut(path)
+            {
+                *version += 1;
+            }
+            Ok(loaded)
+        }
+
+        fn save(&self, path: &Path, bytes: &[u8], tag: Option<u32>) -> Result<()> {
+            let mut files = self.files.borrow_mut();
+            let now = files.get(path).map(|(_, version)| *version);
+            if now != tag {
+                let current = Etag {
+                    mtime_ns: 0,
+                    size: 0,
+                    ino: now.unwrap_or(0).into(),
+                };
+                return Err(Error::ChangedOnDisk { current });
+            }
+            files.insert(
+                path.to_path_buf(),
+                (bytes.to_vec(), now.map_or(1, |v| v + 1)),
+            );
+            Ok(())
+        }
+
+        fn names(&self, dir: &Path) -> Result<Vec<OsString>> {
+            let files = self.files.borrow();
+            let here = files.keys().filter(|path| path.parent() == Some(dir));
+            Ok(here
+                .filter_map(|path| path.file_name())
+                .map(Into::into)
+                .collect())
+        }
+    }
+
+    /// A RAW written through a store of the caller's gets both sidecars, each new one saved with
+    /// no tag, and a change made between a load and its save is refused before either is written.
+    #[test]
+    fn a_store_takes_both_sidecars_of_a_raw_gated_on_its_tags() {
+        let store = Memory::default();
+        let raw = Path::new("Trip/IMG_1.CR3");
+        let rated = |stars| Meta {
+            rating: Some(stars),
+            ..Meta::default()
+        };
+        write_to(raw, &rated(4), &store).unwrap();
+        let versions = |store: &Memory| -> Vec<(PathBuf, u32)> {
+            let files = store.files.borrow();
+            files.iter().map(|(p, (_, v))| (p.clone(), *v)).collect()
+        };
+        let (ours, lightroom) = (path_for(raw), raw.with_extension("xmp"));
+        assert_eq!(
+            versions(&store),
+            [(ours.clone(), 1), (lightroom.clone(), 1)]
+        );
+        assert_eq!(read_from(raw, &store).unwrap(), rated(4));
+        let named = String::from_utf8(store.files.borrow()[&lightroom].0.clone()).unwrap();
+        assert!(named.contains(r#"photoshop:SidecarForExtension="CR3""#));
+
+        *store.meddled.borrow_mut() = Some(ours.clone());
+        assert!(matches!(
+            write_to(raw, &rated(2), &store),
+            Err(Error::ChangedOnDisk { .. })
+        ));
+        assert_eq!(versions(&store), [(ours, 2), (lightroom, 1)]);
     }
 
     /// A JPEG partner never takes Lightroom's sidecar, nor a RAW it does not name, while one that

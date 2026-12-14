@@ -16,7 +16,7 @@ It follows the [GNOME Human Interface Guidelines](https://developer.gnome.org/hi
 
 - The **stack** is GTK4 + libadwaita in Rust on Linux, with one core crate under the app and the command line.
   Code comes over from accent by copying and adapting it, and no crate is shared between the two.
-- The **crates** are `crates/core` (`colibri-core`), which holds no UI types, `crates/api` (`colibri-api`), a library on a host over ssh, `apps/gtk` (`colibri`), the desktop app, and `apps/cli` (`colibri-cli`), the command line.
+- The **crates** are `crates/core` (`colibri-core`), which holds no UI types, `crates/api` (`colibri-api`), a library on a host over ssh, `crates/dav` (`colibri-dav`), a library on Nextcloud or another WebDAV server, `apps/gtk` (`colibri`), the desktop app, and `apps/cli` (`colibri-cli`), the command line.
   The core's modules are the library and its worker (`library`), the photo types (`photo`), sidecars (`sidecar`), embedded EXIF (`exif`), pixels (`decode`), colour conversion (`color`), the editing engine (`develop`), saves of an edit and export presets (`export`), geotagging from a GPX track (`geotag`), a photo rendered for a printed page (`print`), imports (`import`), batch renames and their name templates (`rename`), thumbnails (`thumb`), searches (`query`), stacks (`stack`), duplicates and similar photos (`similar`), the quality scan (`quality`), safe saves (`fs`), colibri's own directories (`paths`) and the config (`config`).
 - **Errors** are one enum in the core whose messages read as the end of "Cannot <what>: <why>", their context formatted where they are made.
   Callers match on the kind and never on a message.
@@ -269,6 +269,50 @@ It follows the [GNOME Human Interface Guidelines](https://developer.gnome.org/hi
   Each copy is named by a hash of its host path and its etag, so a hit costs one round trip, a changed file gets a new name, and nothing from the wire picks where a copy is written.
   A copy lands in a temp file renamed into place once its length matches the etag, and four `cat`s run at once, well under the ten sessions sshd gives a connection.
   The cache holds 2 GiB at most, and past that it removes the copies used least recently, by an mtime each hit sets to now, until three quarters are left.
+
+## Nextcloud
+
+- A library on Nextcloud, or on any WebDAV server, opens through a client of colibri's own (`crates/dav`), so neither gvfs nor GNOME Online Accounts mounts it (user decision 2026-12-14).
+  It is a crate of its own, since `colibri-cli` links `colibri-api` and the static server uploaded to each host would otherwise carry an HTTP and TLS stack it never uses.
+- `DavLibrary` opens with the address of the library's root, as `https://cloud.example/remote.php/dav/files/me/Photos`, a login and an app password, which the window keeps in the keyring.
+  It offers the reads and writes of `Library` and `RemoteLibrary` with colibri-api's errors, so a window holds any of the three behind one type.
+  The server's files and sidecars stay the truth, and nothing but the sidecars `set_meta` writes is ever written there.
+- **HTTP** is ureq 3, blocking and with no async runtime, over rustls with aws-lc-rs, the provider rustls maintains since it deprecated ring's for lacking post-quantum key exchange.
+  TLS trusts the system's root certificates through `rustls-native-certs`, as GNOME's own apps do, so a server signed by the user's own CA works once the system trusts it.
+  The stack adds 18 crates and about 4.1 MB to a stripped binary, where ring would have added 2.0 MB (2026-12-14).
+  The login goes as HTTP Basic authentication with every request, so an `http://` address is refused unless it names this machine.
+  A request waits 10 s for its connection and 30 s for each next byte, as the ssh remote's calls wait from the last byte read.
+- **The index** is the core's own SQLite file in `~/.cache/colibri/index/`, named by a hash of the address and written through the core's `index::put` as a local walk writes it.
+  The walk keeps the etag of each folder it listed and of each photo it read in two tables of its own in that file, written in the same transactions as the rows, so an index the core rebuilds loses both at once.
+- **The walk** lists each folder with `PROPFIND` at `Depth: 1`, since Nextcloud refuses `infinity`, and asks for the etag, the mtime, the size, the kind and Nextcloud's `oc:fileid`.
+  Nextcloud's folder etags move whenever anything below them does, so a folder whose etag has not moved is skipped whole, and a walk of an unchanged library costs one request.
+  A folder's etag goes in only once the rows below it are in, so a walk cut short lists the folder again and never skips it.
+  A server that answers no `oc:fileid` has every folder listed at each walk, since a plain server's folder etag, as Apache's, may move with the folder's own entries alone.
+  A photo is read again where its etag or the stamp of its sidecars has moved, the stamp being a hash of their etags, because `getlastmodified` counts whole seconds.
+  A photo the server refuses to send is left out, and its folder and those above it keep their old etags, so the next walk lists them again and reads it then, while a link that breaks off ends the walk.
+  Four requests run at once, as the ssh remote's transfers do.
+- **Against a real server** the ignored test `crates/dav/tests/nextcloud.rs` times a generated library, run by hand.
+  On Nextcloud 35 in Docker on SQLite with an app password, its 68 photos took 9 s to walk first, at 80 requests, and a reopen 0.18 s, while a preview took 0.09 s and a rating 0.7 s (2026-12-14).
+  A request alone took about as long as one of four at once did, so that server gained little from the four, and a first walk there costs about 0.13 s a photo.
+  A login password in place of the app password made each request several times slower, the first walk taking 15 s, a reopen 1.2 s and a preview 0.6 s.
+- **A photo's EXIF** comes from a ranged `GET` of its first 64 KiB, a JPEG's largest APP1 segment, grown once to 1 MiB where the head ended inside its metadata (`exif::read_head`).
+  A TIFF counts as cut short under 1 MiB, the core's own first read of one, since its directories may lie anywhere in it, and a TIFF whose EXIF lies past that reads none over WebDAV.
+  A JPEG, PNG or WebP without EXIF costs the grown read too, as the EXIF crate looks for it up to the file's end, while a format the crate does not parse, as a CR3, never does.
+  Sidecars are fetched whole, and a video or an empty placeholder is not read, as the core reads nothing from either.
+- **Watching** has no inotify to go by, so the worker walks again every 30 s (`POLL`), as often as the Nextcloud desktop client asks, and finds the root's etag unmoved at the cost of one request.
+  A walk that listed anything reports each row it wrote as `Event::Changed` or `Event::Removed` and then `Event::Walked`, as a local walk does, while one that found the root's etag unmoved says nothing.
+  A walk whose link broke off is tried again at the next poll, since a link that drops for a while comes back, while a login the server refuses ends the worker with `Event::WorkerGone`.
+- **Sidecars** are read and written by the core's own code through a store of the server's (`sidecar::Store`), so a RAW's `<stem>.xmp` is kept in step exactly as on disk.
+  A sidecar is written with `If-Match` on the etag it was read at, or with `If-None-Match: *` where none was there, so one changed on the server meanwhile is refused with a 412, which surfaces as `ChangedOnDisk` as a local save's refusal does.
+  The etags the `PUT`s answer go into the row with the new metadata, so the walk that lists the folder for that write finds the photo up to date.
+- **Thumbnails** are Nextcloud's previews (`/index.php/core/preview?fileId=…&x=…&y=…&a=1`), asked for by the file's id from the walk.
+  Where the server makes none, as a plain WebDAV server or Nextcloud without a provider for the format, the photo is fetched and its thumbnail made here (`thumb::png`), never into the shared `~/.cache/thumbnails`, whose keys name local files.
+- **Bytes** go into colibri-api's etag cache in `~/.cache/colibri/dav/<hash of the address>/`, so the loupe and the editor decode a local copy.
+  A copy is named by a hash of its path and of the etag the last walk read, a preview by the size asked for too, so a hit costs no request.
+  A copy is fetched with `If-Match`, so its bytes are those its etag names, and a file changed on the server since the last walk is refused until the next poll has seen it.
+- **The analysis pass** does not run, since it would download every photo whole, so `unanalysed` answers 0 and the quality scan and similar photos find nothing.
+  Running it from the previews is left for later, as their resampling and compression would move the sharpness measure by an amount not measured yet.
+- **Not offered yet**, as for the ssh remote, are import, batch rename, duplicates, whose blake3 hashes need whole files, export and the editor's saves into the library, and geotagging.
 
 ## Layout map
 

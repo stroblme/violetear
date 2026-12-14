@@ -1,0 +1,513 @@
+//! The walk of a library over WebDAV: list its folders, skip each one whose etag has not moved,
+//! and bring the core's rows up to what the others hold.
+//!
+//! The walk keeps the etag of each folder it listed and of each photo it read in tables of its
+//! own in the library's index file, beside the core's rows and written in the same transactions,
+//! so an index the core rebuilds loses both at once. A folder's etag goes in only once the rows
+//! below it are in, so a walk cut short is listed again and never skipped. A photo is read again
+//! where its etag or the stamp of its sidecars, a hash of their etags, has moved, since
+//! `getlastmodified` counts whole seconds.
+
+use std::cell::RefCell;
+use std::collections::{HashMap, HashSet};
+use std::ffi::OsString;
+use std::path::{Path, PathBuf};
+use std::sync::OnceLock;
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+
+use colibri_api::transfer::SESSIONS;
+use colibri_api::{Error, Result};
+use colibri_core::index::{self, File, Index, Stat};
+use colibri_core::sidecar::{self, Store};
+use colibri_core::{Exif, Kind, Meta, exif};
+use rusqlite::{OptionalExtension, params};
+
+use crate::http::{Entry, Server};
+
+/// The walk's own tables: the etag of each folder whose rows are in, and of each photo with the
+/// stamp of its sidecars and Nextcloud's id of it.
+pub(crate) const TABLES: &str = "
+CREATE TABLE IF NOT EXISTS dav_folders(rel TEXT PRIMARY KEY, etag TEXT NOT NULL) WITHOUT ROWID;
+CREATE TABLE IF NOT EXISTS dav_files(rel TEXT PRIMARY KEY, etag TEXT NOT NULL, xmp INTEGER,
+    fileid INTEGER) WITHOUT ROWID;
+";
+
+/// Photos per write transaction, as the local walk writes them.
+const BATCH: usize = 256;
+
+/// The bytes of a photo its EXIF is first read from, a JPEG's largest APP1 segment.
+const HEAD: u64 = 64 << 10;
+
+/// The bytes read where the head ended inside its metadata, as much as the core reads of a TIFF.
+const GROWN: u64 = 1 << 20;
+
+/// What a walk wrote: the photos whose rows it wrote, read first, and those whose rows it deleted.
+#[derive(Debug, Default)]
+pub(crate) struct Walked {
+    pub changed: Vec<String>,
+    pub removed: Vec<String>,
+}
+
+/// A photo a listing holds, with the stamp of its sidecars.
+struct Found<'a> {
+    entry: &'a Entry,
+    kind: Kind,
+    xmp: Option<i64>,
+    /// The names of its folder, which its sidecars are looked up in.
+    names: &'a [OsString],
+}
+
+/// Walk the library on `server` into `index`, `None` where the root's etag has not moved since
+/// the last walk, which then cost one request.
+pub(crate) fn walk(server: &Server, index: &mut Index) -> Result<Option<Walked>> {
+    let root = server.list("", 1)?;
+    let this = (root.iter().find(|e| e.rel.is_empty()))
+        .ok_or_else(|| Error::Protocol("the root's listing leaves the root out".to_string()))?;
+    // Nextcloud's and ownCloud's folder etags move whenever anything below them does, which their
+    // fileids tell them by, while a plain server's may move with the folder's own entries alone.
+    let propagates = this.fileid.is_some();
+    let known_root = folder_etag(index, "")?;
+    if propagates && this.etag.is_some() && this.etag == known_root {
+        return Ok(None);
+    }
+    let known = Known::read(index)?;
+    let unmoved =
+        |e: &Entry| propagates && e.etag.is_some() && known.folders.get(&e.rel) == e.etag.as_ref();
+
+    // The folders listed, a level of them at a time, and those skipped whole.
+    let mut listed: Vec<(String, Vec<Entry>)> = vec![(String::new(), root)];
+    let mut skipped: Vec<String> = Vec::new();
+    let mut level = 0;
+    while level < listed.len() {
+        let mut next = Vec::new();
+        for (dir, entries) in &listed[level..] {
+            for entry in entries.iter().filter(|e| e.folder && in_folder(e, dir)) {
+                match unmoved(entry) {
+                    true => skipped.push(entry.rel.clone()),
+                    false => next.push(entry.rel.clone()),
+                }
+            }
+        }
+        level = listed.len();
+        let lists = parallel(&next, |dir| server.list(dir, 1));
+        for (dir, entries) in next.into_iter().zip(lists) {
+            listed.push((dir, entries?));
+        }
+    }
+
+    // What the listings hold, each folder's names for the sidecars of its photos.
+    let names: Vec<Vec<OsString>> = (listed.iter())
+        .map(|(dir, entries)| {
+            let files = entries.iter().filter(|e| !e.folder && in_folder(e, dir));
+            files.map(|e| e.name().into()).collect()
+        })
+        .collect();
+    let mut found = Vec::new();
+    for ((dir, entries), names) in listed.iter().zip(&names) {
+        let files: Vec<&Entry> = (entries.iter())
+            .filter(|e| !e.folder && in_folder(e, dir))
+            .collect();
+        let sidecars: HashMap<&str, &Entry> = (files.iter())
+            .filter(|e| e.name().ends_with(".xmp") || e.name().ends_with(".XMP"))
+            .map(|e| (e.name(), *e))
+            .collect();
+        let tag = |path: &Path| {
+            path.to_str()
+                .and_then(|name| sidecars.get(name))
+                .map(|e| e.tag())
+        };
+        for entry in files {
+            let Some(kind) = Kind::of(Path::new(&entry.rel)) else {
+                continue;
+            };
+            let name = Path::new(entry.name());
+            let ours = tag(&sidecar::path_for(name));
+            let lightroom = sidecar::lightroom_paths(name).iter().find_map(|p| tag(p));
+            found.push(Found {
+                entry,
+                kind,
+                xmp: stamp(ours.as_deref(), lightroom.as_deref()),
+                names,
+            });
+        }
+    }
+
+    // A known photo is gone from a listed folder that no longer holds it, or with a folder gone,
+    // and a known folder is gone where no listing holds it and no skipped folder lies above it.
+    let seen: HashSet<&str> = (listed.iter().map(|(dir, _)| dir.as_str()))
+        .chain(skipped.iter().map(String::as_str))
+        .collect();
+    let gone: HashSet<&str> = (known.index_folders.iter().map(String::as_str))
+        .filter(|rel| !seen.contains(rel) && !skipped.iter().any(|s| below(rel, s)))
+        .collect();
+    let listed_dirs: HashSet<&str> = listed.iter().map(|(dir, _)| dir.as_str()).collect();
+    let found_rels: HashSet<&str> = found.iter().map(|f| f.entry.rel.as_str()).collect();
+    let mut removed: Vec<String> = (known.files.keys())
+        .filter(|rel| {
+            let dir = rel.rsplit_once('/').map_or("", |(dir, _)| dir);
+            gone.contains(dir) || (listed_dirs.contains(dir) && !found_rels.contains(rel.as_str()))
+        })
+        .cloned()
+        .collect();
+    removed.sort_unstable();
+    let changed: Vec<&Found> = (found.iter())
+        .filter(|f| known.files.get(&f.entry.rel) != Some(&(f.entry.tag(), f.xmp)))
+        .collect();
+    let new: Vec<&str> = (seen.iter().copied())
+        .filter(|rel| !known.index_folders.iter().any(|k| k == rel))
+        .collect();
+
+    let tx = index.write_tx()?;
+    for rel in new {
+        index::put_folder(&tx, rel, true)?;
+    }
+    for rel in &gone {
+        index::put_folder(&tx, rel, false)?;
+        sql(tx.execute("DELETE FROM dav_folders WHERE rel = ?1", [rel]))?;
+    }
+    for rel in &removed {
+        index::remove(&tx, rel)?;
+        sql(tx.execute("DELETE FROM dav_files WHERE rel = ?1", [rel]))?;
+    }
+    tx.commit().map_err(colibri_core::Error::from)?;
+
+    // The folders of the photos that could not be read, whose etags, and their parents', stay
+    // as they were, so the next walk lists them again and reads those photos then.
+    let mut unread: Vec<&str> = Vec::new();
+    let mut written: Vec<String> = Vec::new();
+    // Set by the first read whose link broke off, so the rest of its batch asks nothing more and
+    // a walk on a dead link ends at once, not after a timeout for each photo.
+    let lost = AtomicBool::new(false);
+    for batch in changed.chunks(BATCH) {
+        let read = parallel(batch, |photo| {
+            if lost.load(Ordering::Relaxed) {
+                return Err(Error::Lost("the link broke off".to_string()));
+            }
+            let read = read(server, photo);
+            if matches!(read, Err(Error::Lost(_) | Error::Refused(_))) {
+                lost.store(true, Ordering::Relaxed);
+            }
+            read
+        });
+        let tx = index.write_tx()?;
+        for (photo, read) in batch.iter().zip(read) {
+            let entry = photo.entry;
+            let Some((exif, meta)) = read? else {
+                unread.push(entry.rel.rsplit_once('/').map_or("", |(dir, _)| dir));
+                continue;
+            };
+            written.push(entry.rel.clone());
+            let file = File {
+                rel: entry.rel.clone(),
+                kind: photo.kind,
+                stat: Stat {
+                    size: entry.size,
+                    mtime_ns: entry.mtime_ns,
+                    xmp_mtime_ns: photo.xmp,
+                },
+                // Nextcloud keeps a file's id through every write, as a file keeps its inode.
+                ino: entry.fileid.unwrap_or(0) as u64,
+            };
+            index::put(&tx, &file, &exif, &meta)?;
+            sql(tx.execute(
+                "INSERT INTO dav_files(rel, etag, xmp, fileid) VALUES (?1, ?2, ?3, ?4)
+                 ON CONFLICT(rel) DO UPDATE SET etag = excluded.etag, xmp = excluded.xmp,
+                     fileid = excluded.fileid",
+                params![entry.rel, entry.tag(), photo.xmp, entry.fileid],
+            ))?;
+        }
+        tx.commit().map_err(colibri_core::Error::from)?;
+    }
+
+    // Each listed folder's etag, now that the rows below it are in.
+    let tx = index.write_tx()?;
+    let done = |dir: &str| {
+        !unread
+            .iter()
+            .any(|u| dir.is_empty() || *u == dir || below(u, dir))
+    };
+    for (dir, entries) in listed.iter().filter(|(dir, _)| done(dir)) {
+        let etag = entries
+            .iter()
+            .find(|e| e.rel == *dir)
+            .and_then(|e| e.etag.as_ref());
+        if let Some(etag) = etag {
+            sql(tx.execute(
+                "INSERT INTO dav_folders(rel, etag) VALUES (?1, ?2)
+                 ON CONFLICT(rel) DO UPDATE SET etag = excluded.etag",
+                [dir, etag],
+            ))?;
+        }
+    }
+    tx.commit().map_err(colibri_core::Error::from)?;
+
+    Ok(Some(Walked {
+        changed: written,
+        removed,
+    }))
+}
+
+/// What the index holds: the walk's etags of folders and photos, and the core's folders.
+struct Known {
+    folders: HashMap<String, String>,
+    files: HashMap<String, (String, Option<i64>)>,
+    index_folders: Vec<String>,
+}
+
+impl Known {
+    fn read(index: &Index) -> Result<Known> {
+        let conn = index.connection();
+        let folders =
+            sql(conn.prepare("SELECT rel, etag FROM dav_folders")).and_then(|mut s| {
+                let rows = sql(s.query_map([], |r| Ok((r.get(0)?, r.get(1)?))))?;
+                sql(rows.collect::<rusqlite::Result<_>>())
+            })?;
+        let files =
+            sql(conn.prepare("SELECT rel, etag, xmp FROM dav_files")).and_then(|mut s| {
+                let rows = sql(s.query_map([], |r| Ok((r.get(0)?, (r.get(1)?, r.get(2)?)))))?;
+                sql(rows.collect::<rusqlite::Result<_>>())
+            })?;
+        Ok(Known {
+            folders,
+            files,
+            index_folders: index.folders()?,
+        })
+    }
+}
+
+/// The etag the folder `rel` was last listed at.
+fn folder_etag(index: &Index, rel: &str) -> Result<Option<String>> {
+    let conn = index.connection();
+    sql(conn
+        .query_row("SELECT etag FROM dav_folders WHERE rel = ?1", [rel], |r| {
+            r.get(0)
+        })
+        .optional())
+}
+
+/// The etag and Nextcloud's id of the photo at `rel` as the walk read it, `None` where it has not.
+pub(crate) fn file(index: &Index, rel: &str) -> Result<Option<(String, Option<i64>)>> {
+    let conn = index.connection();
+    sql(conn
+        .query_row(
+            "SELECT etag, fileid FROM dav_files WHERE rel = ?1",
+            [rel],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )
+        .optional())
+}
+
+/// Write the stamp of the sidecars of the photo at `rel`, after a write of them.
+pub(crate) fn set_stamp(index: &Index, rel: &str, xmp: Option<i64>) -> Result<()> {
+    let conn = index.connection();
+    sql(conn.execute(
+        "UPDATE dav_files SET xmp = ?2 WHERE rel = ?1",
+        params![rel, xmp],
+    ))?;
+    Ok(())
+}
+
+/// What `photo` embeds and what its sidecars say, `None` where the server refused a file of it,
+/// as one gone since the listing, which the next walk then reads again. A link that broke off
+/// fails the walk, and a sidecar that does not read as XMP reads as the defaults, as on disk.
+fn read(server: &Server, photo: &Found) -> Result<Option<(Exif, Meta)>> {
+    let (rel, size) = (&photo.entry.rel, photo.entry.size);
+    let skipped = |e: &dyn std::fmt::Display| tracing::warn!("{rel} is read at the next walk: {e}");
+    let exif = match photo.kind {
+        // The core reads none from a video, nor anything from an empty placeholder.
+        Kind::Video => Exif::default(),
+        _ if size == 0 => Exif::default(),
+        _ => match head(server, rel, size) {
+            Ok(exif) => exif,
+            Err(e @ (Error::Lost(_) | Error::Refused(_))) => return Err(e),
+            Err(e) => {
+                skipped(&e);
+                return Ok(None);
+            }
+        },
+    };
+    let meta = match photo.xmp {
+        None => Meta::default(),
+        Some(_) => {
+            let sidecars = Sidecars::new(server, Some(photo.names.to_vec()));
+            match sidecar::read_from(Path::new(rel), &sidecars) {
+                Ok(meta) => meta,
+                Err(colibri_core::Error::Sidecar(e)) => {
+                    tracing::warn!("{rel}'s sidecar: {e}");
+                    Meta::default()
+                }
+                Err(e) => {
+                    skipped(&e);
+                    return Ok(None);
+                }
+            }
+        }
+    };
+    Ok(Some((exif, meta)))
+}
+
+/// The EXIF of the file at `rel`, `size` bytes long, from a ranged read of its head grown once
+/// where that ended inside its metadata.
+fn head(server: &Server, rel: &str, size: u64) -> Result<Exif> {
+    match exif::read_head(&server.head(rel, HEAD)?) {
+        (_, true) if size > HEAD => Ok(exif::read_head(&server.head(rel, GROWN)?).0),
+        (exif, _) => Ok(exif),
+    }
+}
+
+/// A photo's sidecars on the server, as the core's `sidecar` reads and writes them, each gated
+/// on the etag it was loaded at.
+pub(crate) struct Sidecars<'a> {
+    server: &'a Server,
+    /// The names in the photo's folder, from the walk's listing or listed where needed.
+    names: OnceLock<Vec<OsString>>,
+    /// The etag each file was last loaded or written at.
+    tags: RefCell<HashMap<PathBuf, String>>,
+}
+
+impl<'a> Sidecars<'a> {
+    pub fn new(server: &'a Server, names: Option<Vec<OsString>>) -> Sidecars<'a> {
+        let known = OnceLock::new();
+        if let Some(names) = names {
+            let _ = known.set(names);
+        }
+        Sidecars {
+            server,
+            names: known,
+            tags: RefCell::default(),
+        }
+    }
+
+    /// The stamp of `photo`'s sidecars as this store last saw them, as the walk makes it from a
+    /// listing.
+    pub fn stamp(&self, photo: &Path) -> Option<i64> {
+        let tags = self.tags.borrow();
+        let ours = tags.get(&sidecar::path_for(photo));
+        let lightroom = sidecar::lightroom_paths(photo)
+            .iter()
+            .find_map(|p| tags.get(p));
+        stamp(ours.map(String::as_str), lightroom.map(String::as_str))
+    }
+}
+
+impl Store for Sidecars<'_> {
+    type Tag = String;
+
+    fn load(&self, path: &Path) -> colibri_core::Result<Option<(Vec<u8>, String)>> {
+        let listed = self.names.get().map(|names| {
+            let name = path.file_name().unwrap_or_default();
+            names.iter().any(|n| n == name)
+        });
+        // A file the folder's listing does not hold costs no request.
+        if listed == Some(false) {
+            return Ok(None);
+        }
+        let loaded = self.server.load(&rel(path)).map_err(to_core)?;
+        if let Some((_, etag)) = &loaded {
+            self.tags
+                .borrow_mut()
+                .insert(path.to_path_buf(), etag.clone());
+        }
+        Ok(loaded)
+    }
+
+    fn save(&self, path: &Path, bytes: &[u8], tag: Option<String>) -> colibri_core::Result<()> {
+        let etag = (self.server.put(&rel(path), bytes, tag.as_deref())).map_err(to_core)?;
+        let mut tags = self.tags.borrow_mut();
+        match etag {
+            Some(etag) => tags.insert(path.to_path_buf(), etag),
+            None => tags.remove(path),
+        };
+        Ok(())
+    }
+
+    fn names(&self, dir: &Path) -> colibri_core::Result<Vec<OsString>> {
+        if let Some(names) = self.names.get() {
+            return Ok(names.clone());
+        }
+        let listing = self.server.list(&rel(dir), 1).map_err(to_core)?;
+        let names: Vec<OsString> = (listing.iter())
+            .filter(|e| !e.rel.is_empty() && e.rel != rel(dir))
+            .map(|e| e.name().into())
+            .collect();
+        Ok(self.names.get_or_init(|| names).clone())
+    }
+}
+
+/// `path` as the walk names it, with `/` between folders.
+fn rel(path: &Path) -> String {
+    path.to_string_lossy().into_owned()
+}
+
+/// What the core's sidecar code takes from a store: the core's own errors kept, ChangedOnDisk
+/// above all, and the others as the I/O they are.
+fn to_core(e: Error) -> colibri_core::Error {
+    match e {
+        Error::Core(e) => e,
+        e => colibri_core::Error::Io(e.to_string()),
+    }
+}
+
+fn sql<T>(r: rusqlite::Result<T>) -> Result<T> {
+    r.map_err(|e| colibri_core::Error::from(e).into())
+}
+
+/// The stamp of a photo's sidecars, a hash of the etags of `<name>.<ext>.xmp` and of a RAW's
+/// `<stem>.xmp` whichever RAW it belongs to, `None` while neither is there.
+fn stamp(ours: Option<&str>, lightroom: Option<&str>) -> Option<i64> {
+    if ours.is_none() && lightroom.is_none() {
+        return None;
+    }
+    let both = format!("{}\0{}", ours.unwrap_or(""), lightroom.unwrap_or(""));
+    let hash = blake3::hash(both.as_bytes());
+    Some(i64::from_le_bytes(
+        hash.as_bytes()[..8].try_into().expect("8 bytes"),
+    ))
+}
+
+/// Whether `entry` lies directly in the folder `dir` and is no hidden one.
+fn in_folder(entry: &Entry, dir: &str) -> bool {
+    let parent = entry.rel.rsplit_once('/').map_or("", |(parent, _)| parent);
+    !entry.rel.is_empty() && entry.rel != dir && parent == dir && !entry.name().starts_with('.')
+}
+
+/// Whether the folder `rel` lies below the folder `dir`.
+fn below(rel: &str, dir: &str) -> bool {
+    rel.strip_prefix(dir)
+        .is_some_and(|rest| rest.starts_with('/'))
+}
+
+/// `f` of each of `items` on [`SESSIONS`] threads, so a walk keeps that many requests in flight,
+/// the answers in the order of `items`.
+fn parallel<T: Sync, R: Send>(items: &[T], f: impl Fn(&T) -> R + Sync) -> Vec<R> {
+    let next = AtomicUsize::new(0);
+    let mut answers: Vec<Option<R>> = items.iter().map(|_| None).collect();
+    std::thread::scope(|s| {
+        let threads: Vec<_> = (0..SESSIONS.min(items.len()))
+            .map(|_| {
+                s.spawn(|| {
+                    let mut done = Vec::new();
+                    loop {
+                        let at = next.fetch_add(1, Ordering::Relaxed);
+                        let Some(item) = items.get(at) else {
+                            return done;
+                        };
+                        done.push((at, f(item)));
+                    }
+                })
+            })
+            .collect();
+        for thread in threads {
+            let done = thread
+                .join()
+                .unwrap_or_else(|p| std::panic::resume_unwind(p));
+            for (at, answer) in done {
+                answers[at] = Some(answer);
+            }
+        }
+    });
+    answers
+        .into_iter()
+        .map(|a| a.expect("every item is answered"))
+        .collect()
+}
