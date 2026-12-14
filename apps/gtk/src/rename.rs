@@ -403,13 +403,19 @@ pub fn undo(window: &Rc<Window>, plan: Plan) {
     });
 }
 
-/// Have the grid, the loupe and the Info pane follow the photos `moves` renamed.
+/// Have the grid, the photo views and the Info pane follow the photos `moves` renamed.
 fn follow(window: &Window, moves: &[(String, String)]) {
     if let Some(grid) = window.grid() {
         grid.rename(moves);
     }
     if let Some(loupe) = window.loupe.borrow().clone() {
         loupe.renamed(moves);
+    }
+    if let Some(compare) = window.compare.borrow().clone() {
+        compare.renamed(moves);
+    }
+    if let Some(survey) = window.survey.borrow().clone() {
+        survey.renamed(moves);
     }
     // Retitles the loupe's tab after its photo's new name.
     window.loupe_moved();

@@ -5,8 +5,9 @@
 //! on any photo, light or dark. Only the badge lies over the photo, on Adwaita's `.osd` pill.
 
 use super::thumbs::Thumbs;
+use crate::badges::Badges;
 use crate::item::Item;
-use colibri_core::{Flag, Kind, Label};
+use colibri_core::{Flag, Kind};
 use gtk::glib;
 use gtk::prelude::*;
 use std::cell::RefCell;
@@ -96,9 +97,7 @@ struct Cell {
     /// Over a photo that has no thumbnail.
     broken: gtk::Image,
     badge: gtk::Label,
-    stars: gtk::Label,
-    dot: gtk::Box,
-    flag: gtk::Image,
+    badges: Badges,
 }
 
 impl Cell {
@@ -128,21 +127,7 @@ impl Cell {
         frame.add_overlay(&broken);
         frame.add_overlay(&badge);
 
-        let stars = gtk::Label::builder()
-            .xalign(0.0)
-            .hexpand(true)
-            .css_classes(["caption", "colibri-stars"])
-            .build();
-        let dot = gtk::Box::builder()
-            .valign(gtk::Align::Center)
-            .visible(false)
-            .css_classes(["colibri-dot"])
-            .build();
-        let flag = gtk::Image::builder().pixel_size(12).visible(false).build();
-        let strip = gtk::Box::builder().spacing(6).height_request(18).build();
-        strip.append(&stars);
-        strip.append(&dot);
-        strip.append(&flag);
+        let badges = Badges::new(false);
 
         let root = gtk::Box::builder()
             .orientation(gtk::Orientation::Vertical)
@@ -154,40 +139,21 @@ impl Cell {
             .halign(gtk::Align::Center)
             .build();
         root.append(&frame);
-        root.append(&strip);
+        root.append(&badges.strip);
         Cell {
             root,
             frame,
             picture,
             broken,
             badge,
-            stars,
-            dot,
-            flag,
+            badges,
         }
     }
 
     /// The photo's metadata: stars, label, flag, badge and the dimming of a reject.
     fn show(&self, item: &Item) {
         let photo = item.photo();
-        let meta = &photo.meta;
-        self.stars
-            .set_label(&"★".repeat(usize::from(meta.rating.unwrap_or(0))));
-        for class in LABEL_CLASSES {
-            self.dot.remove_css_class(class);
-        }
-        self.dot.set_visible(meta.label.is_some());
-        if let Some(label) = meta.label {
-            self.dot.add_css_class(label_class(label));
-        }
-        let (icon, tip) = match meta.flag {
-            Flag::Pick => (Some("object-select-symbolic"), "Picked"),
-            Flag::Reject => (Some("window-close-symbolic"), "Rejected"),
-            Flag::None => (None, ""),
-        };
-        self.flag.set_icon_name(icon);
-        self.flag.set_tooltip_text(Some(tip));
-        self.flag.set_visible(icon.is_some());
+        self.badges.show(&photo);
         let badge = match photo.kind {
             Kind::Raw => Some("RAW"),
             Kind::Video => Some("Video"),
@@ -195,7 +161,7 @@ impl Cell {
         };
         self.badge.set_label(badge.unwrap_or_default());
         self.badge.set_visible(badge.is_some());
-        match meta.flag == Flag::Reject {
+        match photo.meta.flag == Flag::Reject {
             true => self.root.add_css_class("colibri-rejected"),
             false => self.root.remove_css_class("colibri-rejected"),
         }
@@ -215,38 +181,13 @@ impl Cell {
     }
 }
 
-/// The CSS class of each label's dot.
-const LABEL_CLASSES: [&str; 5] = [
-    "colibri-red",
-    "colibri-yellow",
-    "colibri-green",
-    "colibri-blue",
-    "colibri-purple",
-];
-
-pub fn label_class(label: Label) -> &'static str {
-    LABEL_CLASSES[match label {
-        Label::Red => 0,
-        Label::Yellow => 1,
-        Label::Green => 2,
-        Label::Blue => 3,
-        Label::Purple => 4,
-    }]
-}
-
-/// The cells' CSS: the placeholder's tint, the label dots in GNOME's palette, the badge and the
-/// dimmed reject.
+/// The cells' CSS: the placeholder's tint, the badge and the dimmed reject, which survey dims its
+/// rejects with too.
 pub fn css() -> &'static str {
     ".colibri-thumb { border-radius: 6px; } \
      .colibri-loading { background-color: alpha(currentColor, 0.06); } \
      .colibri-badge { padding: 0 6px; border-radius: 9px; } \
-     .colibri-rejected { opacity: 0.4; } \
-     .colibri-dot { min-width: 10px; min-height: 10px; border-radius: 5px; } \
-     .colibri-red { background-color: var(--red-3); } \
-     .colibri-yellow { background-color: var(--yellow-4); } \
-     .colibri-green { background-color: var(--green-4); } \
-     .colibri-blue { background-color: var(--blue-3); } \
-     .colibri-purple { background-color: var(--purple-3); }"
+     .colibri-rejected { opacity: 0.4; }"
 }
 
 /// What a cell's thumbnail is read at: its square at the display's scale.
