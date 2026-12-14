@@ -31,8 +31,8 @@ codegen-units = 1
 # speed does not matter, as accent builds its server. Full LTO with the command line, the RPC
 # layer, the log filter and the parsers of JSON, TOML, arguments and regexes at "s" took the x86_64 binary from 15.1 to
 # 13.6 MB, full LTO alone to 14.7 MB (2026-12-14). The core and the image crates stay at -O3,
-# since the host decodes for thumbnails and the analysis pass, and the wire's JSON is bound by the
-# link rather than its encoder.
+# since the host decodes for thumbnails and the analysis pass. The JSON encoder at "s" was not
+# timed, as the remote queries tried so far spent their time on the link.
 [profile.server]
 inherits = "release"
 lto = "fat"

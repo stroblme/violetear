@@ -235,7 +235,7 @@ It follows the [GNOME Human Interface Guidelines](https://developer.gnome.org/hi
   Cargo's `server` profile builds them with full LTO and the thin crates at "s", 13.6 MB for x86_64 and 10.4 MB for aarch64 (2026-12-14).
   The app finds them as accent does, nothing embedded in it, looking up to four folders above its binary in `lib/colibri/colibri-cli-<arch>`, where an install puts them, and in a development build's target folder (`ssh::server_places`).
 - **Prompts** go to the program `ssh::set_askpass` names, which ssh runs with `COLIBRI_ASKPASS` set for a passphrase or an unknown host key, as accent's window answers them in a dialog.
-  Without one the master dials in BatchMode, so a test or a command line fails at a prompt rather than waiting on one nobody sees.
+  Without one the master dials in BatchMode, so a test or a command line fails at a prompt and never waits on one nobody sees.
   Every one-shot command runs in BatchMode over the master, and an address whose host or login begins with a dash is refused, since ssh would read it as an option.
 - **The protocol** is JSON-RPC 2.0 over the session's stdio, one object a line, and a failure carries the error itself as `data`, so its kind survives the wire.
   The library's events come as `event` notifications, and a link lost unasked reaches the window as `Event::WorkerGone`, whose Reopen connects again.

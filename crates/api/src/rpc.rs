@@ -151,8 +151,8 @@ impl Client {
                             Err(e) => tracing::warn!("unreadable line from the host: {e}"),
                         }
                     }
-                    // Everyone still waiting hears at once, their senders dropped, rather than
-                    // each waiting out its deadline.
+                    // Everyone still waiting hears at once, their senders dropped, so none waits
+                    // out its deadline.
                     dead.store(true, Ordering::SeqCst);
                     locked(&pending).clear();
                     let _ = stop.send(());
@@ -167,11 +167,12 @@ impl Client {
             .spawn({
                 let out = out.clone();
                 let ping = encode(&json!({"jsonrpc": "2.0", "method": "ping"}));
+                // The first goes at once, so a link that drops before the second still leaves a
+                // server that knows to end.
                 move || {
-                    while let Err(RecvTimeoutError::Timeout) = stopped.recv_timeout(PING) {
-                        if emit(&out, &ping).is_err() {
-                            break;
-                        }
+                    while emit(&out, &ping).is_ok()
+                        && let Err(RecvTimeoutError::Timeout) = stopped.recv_timeout(PING)
+                    {
                     }
                 }
             })
@@ -426,7 +427,7 @@ pub(crate) fn serve_with(
             Ok(line) => line,
             Err(RecvTimeoutError::Disconnected) => break,
             // The link died without closing, and nobody reads what the threads have left to
-            // write, so the process ends around them rather than waiting on a full pipe.
+            // write, so the process ends around them and never waits on a full pipe.
             Err(RecvTimeoutError::Timeout) => {
                 tracing::info!("nothing from the window in {silence:?}, so the server ends");
                 return Ok(());

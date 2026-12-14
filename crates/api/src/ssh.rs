@@ -97,7 +97,7 @@ pub fn parse(url: &str) -> Result<Url, String> {
     })
 }
 
-/// Whether a library's address names a host rather than a folder on this machine.
+/// Whether a library's address names a host and not a folder on this machine.
 pub fn is_remote(address: &str) -> bool {
     address
         .get(..6)
@@ -198,7 +198,7 @@ pub fn master(url: &Url, ctl: &Path, batch: bool) -> Vec<String> {
             // A host that does not answer fails in ten seconds and not the kernel's minute or two.
             "-o",
             "ConnectTimeout=10",
-            // A dropped link surfaces in 15 seconds as an error rather than a hung read.
+            // A dropped link surfaces in 15 seconds as an error, never as a hung read.
             "-o",
             "ServerAliveInterval=5",
             "-o",
@@ -251,14 +251,14 @@ fn run(url: &Url, ctl: &Path, command: &str) -> Vec<String> {
 // ------------------------------------------------------- the server binary
 
 /// The machines the server is built for, as `uname -m` names them, each as
-/// `<arch>-unknown-linux-musl`. Any other host is refused rather than sent a binary it cannot run.
+/// `<arch>-unknown-linux-musl`. Any other host is refused, since it could not run the binary.
 pub const SERVER_ARCHES: [&str; 2] = ["x86_64", "aarch64"];
 
 /// Where the uploaded `colibri-cli` lives on the host, from the login's home.
 const SERVER_DIR: &str = ".cache/colibri/server";
 
 /// The server's name on the host, after the hash of every build, so a rebuild is a missing file
-/// rather than a protocol error at the first request.
+/// and never a protocol error at the first request.
 fn server_name(hash: &str) -> String {
     format!("colibri-cli-{hash}")
 }
@@ -275,7 +275,7 @@ pub fn serve_cmd(server: &str, root: &Path) -> String {
 }
 
 /// Print `uname -sm`, then the installed server's size, 0 where it is missing. The answer is read
-/// off stdout rather than the exit status, so a session that failed is not taken for a missing
+/// off stdout and not the exit status, so a session that failed is not taken for a missing
 /// server, and a size that differs is a binary an upload left cut short.
 fn have_server_cmd(hash: &str) -> String {
     let installed = server_path(hash);
@@ -519,7 +519,7 @@ fn upload(
 }
 
 /// Run `argv` with `bytes` on its stdin a chunk at a time, telling `progress` how many went, and
-/// fail with what it said on stderr rather than the broken pipe a refusal leaves to write into.
+/// fail with what it said on stderr, since a refusal leaves only a broken pipe to write into.
 fn send(argv: &[String], bytes: &[u8], progress: &dyn Fn(usize)) -> Result<()> {
     const CHUNK: usize = 256 * 1024;
     let mut child = command(argv)
