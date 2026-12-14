@@ -63,6 +63,10 @@ pub struct Window {
     pub(crate) soon: RefCell<Option<glib::SourceId>>,
     /// Built once, on idle after the window opens, and presented again.
     prefs: OnceCell<Preferences>,
+    /// The Import dialog while it is open (`import.rs`).
+    pub(crate) importing: RefCell<Option<Rc<crate::import::Import>>>,
+    /// The Rename dialog while it is open (`rename.rs`).
+    pub(crate) renaming: RefCell<Option<Rc<crate::rename::Rename>>>,
 }
 
 impl Window {
@@ -183,10 +187,13 @@ impl Window {
             writes,
             soon: RefCell::default(),
             prefs: OnceCell::new(),
+            importing: RefCell::default(),
+            renaming: RefCell::default(),
         });
         window.info.attach(&window);
         window.connect_tabs();
         actions::install(&window);
+        crate::import::watch(&window);
         fade::install(&window);
         window.fill_recent();
         let weak = Rc::downgrade(&window);

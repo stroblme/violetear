@@ -16,12 +16,13 @@ dir=$(mktemp -d /tmp/colibri-headless-XXXXXX)
 trap 'rm -rf "$dir"' EXIT
 mkdir -p "$dir/tmp" "$dir/library" "$dir/config/glib-2.0/settings"
 # The accent colour, which a distribution may change (Ubuntu: orange), so a screenshot looks the
-# same everywhere. libadwaita reads it from GSettings only with ADW_DISABLE_PORTAL.
+# same everywhere. libadwaita reads it from GSettings only with ADW_DISABLE_PORTAL. GIO's own volume
+# monitor, as gvfs's would ask the private bus for services it never starts and say so on stderr.
 printf "[org/gnome/desktop/interface]\naccent-color='blue'\n" \
 	>"$dir/config/glib-2.0/settings/keyfile"
 export HEADLESS_DIR="$dir" XDG_CONFIG_HOME="$dir/config" XDG_CACHE_HOME="$dir/cache" \
 	XDG_STATE_HOME="$dir/state" XDG_DATA_HOME="$dir/data" TMPDIR="$dir/tmp" \
-	GSETTINGS_BACKEND=keyfile ADW_DISABLE_PORTAL=1
+	GSETTINGS_BACKEND=keyfile ADW_DISABLE_PORTAL=1 GIO_USE_VOLUME_MONITOR=unix
 # GDK_BACKEND=x11 because DISPLAY alone leaves GTK on a Wayland session; cairo because llvmpipe,
 # Xvfb's GL, costs more CPU and memory; no a11y because the private bus has no registry;
 # fatal-criticals so a GTK critical fails the check.

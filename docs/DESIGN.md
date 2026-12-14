@@ -68,9 +68,11 @@ It follows the [GNOME Human Interface Guidelines](https://developer.gnome.org/hi
 - **Import** (`import`) copies from a camera or a card into the library, planned first so the window can preview it and run it after.
   On a card the source is the mount's `DCIM`, and a camera is the folder gvfs mounts it at through gphoto2.
   A name template files each photo, and partners, the files of one folder that share a stem, get one name and one suffix while a sidecar travels with its photo.
+  The source is scanned once, its EXIF read on a thread per core, and each template is planned from that scan, so trying templates walks a camera only once.
   A photo whose size and blake3 hash match a file in its destination folder is skipped as a duplicate, and a destination another file holds, by its name or its sidecar's, takes the first `-1`, `-2` … that frees every partner's.
   Each copy is a temp file in the destination folder, synced with the source's mtime and renamed in with `renameat2`'s `RENAME_NOREPLACE`, so nothing is ever written over.
   A run copies four photos at once, since cameras and cards are bound by their I/O, and a move deletes a source only once it and its sidecar are copied.
+  A move within one filesystem renames the photo and its sidecar instead, and puts the photo back if its sidecar cannot follow.
   A library whose root is gone, as on a drive since unplugged, is refused before anything is copied, since the copies would make its folders afresh under the mount point.
 - **Name templates** are text with tokens in braces, `{name}`, `{ext}`, `{year}`, `{month}`, `{day}`, `{hour}`, `{minute}`, `{second}`, `{camera}` and `{seq}` or `{seq:N}`, as in `{year}/{year}-{month}-{day}/{camera}_{seq:4}`.
   A template names a file up to its extension, which every file keeps, so a RAW+JPEG pair stays a pair and its sidecars keep finding it.
@@ -208,9 +210,32 @@ It follows the [GNOME Human Interface Guidelines](https://developer.gnome.org/hi
 - With several photos current it shows what they share, says Mixed where a text differs and writes an edit to all of them, a tag added or removed going onto or off each, so the tags they do not share stay.
 - An edit still in an entry is written to the photos it was made for before the pane moves on to others.
 
+### Import
+
+- An `AdwDialog` (`Ctrl+Shift+I`, `win.import`) lists the cards and cameras mounted in an `AdwComboRow`, a card being a mount with a `DCIM` folder and a camera one that gvfs mounts through gphoto2, read through its FUSE path.
+  The row's folder button adds any folder, its `DCIM` taken where it is a card's root.
+- A card or a camera mounted while a library is open is offered in a toast with Import…, or listed in the dialog where it is open.
+- The source is scanned on a worker, and the template entry, the config's `import_template`, is planned from that scan once typing pauses for 300 ms.
+  One plan runs at a time, since a plan hashes every photo the library may hold already.
+- Under the entry the first photo's destination shows, or in the error colour why the template names no file.
+- The plan lists every photo with where it goes in a `GtkListView`, a duplicate dimmed beside the file the library holds and a suffixed name marked Renamed, over the count and the size of the copies.
+- Move Photos (`import_move`) deletes each source once it is copied, so its first press asks again in the dialog itself, the button turning destructive beside a warning, and any change takes the question back.
+- Import keeps the template and the mode in the config and runs on a worker under a progress bar with Cancel, the dialog staying up until it is done.
+- A toast says what was copied, skipped and failed, and the dialog closes, or stays with each failed photo listed with why.
+- The library's watcher sees the copies land, so the index is never told.
+
+### Batch rename
+
+- `F2` (`win.rename`) opens an `AdwDialog` on the current photos with a template entry, `{name}` by default, and the tokens as buttons that type themselves at the cursor without taking the keyboard.
+- Each pause in typing plans the template on a worker after 200 ms, and the preview lists each photo with its new name, then the partners that go along, each conflict in the error colour under its photo.
+- Rename waits while a conflict is listed, while no name changes and while the plan is on its way, and Enter in the entry presses it.
+- The renames run on the window's writer after the sidecar writes asked for before them, and a toast says "Renamed 3 photos" with Undo, which runs the plan back.
+- The grid's items take their new names the moment the renames land, so the selection, the loupe and the Info pane follow at once, and the loupe keeps what it decoded.
+- Until the watcher's news an answer from the index still holds the old names, and each is taken as its renamed item's while the file there is still that item's by size and mtime, which tells a swap's answers before and after the news apart.
+
 ### Primary menu
 
-- It holds Open Folder… in a section of its own over Preferences, Keyboard Shortcuts, About Colibri and Quit, and `F10` opens it.
+- Its sections hold Open Folder…, then Import… and Rename…, then Preferences, Keyboard Shortcuts, About Colibri and Quit, and `F10` opens it.
 - Labels come from the action table, so the menu and Keyboard Shortcuts cannot disagree.
 
 ### Empty states
@@ -271,6 +296,8 @@ It follows the [GNOME Human Interface Guidelines](https://developer.gnome.org/hi
 | Action | Keys |
 | --- | --- |
 | Open Folder | `Ctrl+O` |
+| Import | `Ctrl+Shift+I` |
+| Rename the Current Photos | `F2` |
 | Search Photos | `Ctrl+F` |
 | Open Photo in the Loupe | `Enter` |
 | Next or Previous Photo in the Loupe | `Right`, `Left` |
