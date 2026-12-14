@@ -6,7 +6,7 @@
 //! default's name, licence and address and fetches through a data source of its own. It copies
 //! them, since asking libshumate's registry for its sources makes that cache folder. A tile is
 //! used from the cache for a week, the least OpenStreetMap's tile policy asks, then asked for
-//! again with its etag, and a cached tile stands in while the network is down.
+//! again if it changed since, and a cached tile stands in while the network is down.
 
 use gtk::glib;
 use gtk::glib::subclass::prelude::*;
@@ -51,9 +51,16 @@ impl Tiles {
         let dir = colibri_core::paths::cache_dir().join("tiles");
         let imp = tiles.imp();
         let _ = imp.url.set(url.to_string());
-        let _ = imp
-            .cache
-            .set(shumate::FileCache::new_full(CACHE_BYTES, id, dir.to_str()));
+        let cache = shumate::FileCache::new_full(CACHE_BYTES, id, dir.to_str());
+        // The least wanted tiles go once the cache outgrows its size, as libshumate's own
+        // downloader never asks.
+        let purge = cache.purge_cache_future();
+        glib::spawn_future_local(async move {
+            if let Err(e) = purge.await {
+                tracing::debug!("cannot purge the tile cache: {e}");
+            }
+        });
+        let _ = imp.cache.set(cache);
         // Two at a time, as OpenStreetMap's tile policy asks.
         let session = soup::Session::builder()
             .user_agent(format!("colibri/{}", env!("CARGO_PKG_VERSION")))
@@ -94,7 +101,6 @@ mod imp {
             zoom: i32,
             cancellable: Option<gtk::gio::Cancellable>,
         ) -> Option<shumate::DataSourceRequest> {
-            tracing::debug!("TEMP asked {x} {y} {zoom}");
             let request = shumate::DataSourceRequest::new(x, y, zoom);
             let (answer, tile) = (request.clone(), self.tile_data_future(x, y, zoom));
             glib::spawn_future_local(async move {
@@ -138,28 +144,24 @@ async fn fetch(
     session: &soup::Session,
     (x, y, zoom): (i32, i32, i32),
 ) -> Result<glib::Bytes, glib::Error> {
-    let cached = cache.tile_future(x, y, zoom).await.ok();
-    let now = glib::DateTime::now_utc().ok();
-    if let Some((bytes, _, Some(at))) = &cached
-        && now.is_some_and(|now| now.difference(at) < glib::TimeSpan::from_days(FRESH_DAYS))
+    let cached = cached(cache, (x, y, zoom)).await;
+    let age = |at: &glib::DateTime| glib::DateTime::now_utc().map(|now| now.difference(at));
+    if let Some((bytes, at)) = &cached
+        && age(at).is_ok_and(|age| age < glib::TimeSpan::from_days(FRESH_DAYS))
     {
         return Ok(bytes.clone());
     }
     let message = soup::Message::new("GET", url).map_err(|e| failed(&e.to_string()))?;
-    if let (Some(etag), Some(headers)) = (
-        cached.as_ref().and_then(|c| c.1.as_deref()),
-        message.request_headers(),
-    ) {
-        headers.append("If-None-Match", etag);
+    // An HTTP date names its day and month in English, whatever the locale.
+    let since = (cached.as_ref())
+        .and_then(|(_, at)| chrono::DateTime::from_timestamp(at.to_unix(), 0))
+        .map(|at| at.format("%a, %d %b %Y %H:%M:%S GMT").to_string());
+    if let (Some(since), Some(headers)) = (since, message.request_headers()) {
+        headers.append("If-Modified-Since", &since);
     }
     let got = session
         .send_and_read_future(&message, glib::Priority::DEFAULT)
         .await;
-    tracing::debug!(
-        "TEMP got {url} {:?} {:?}",
-        got.as_ref().map(|b| b.len()),
-        message.status()
-    );
     match (got, message.status()) {
         (Ok(bytes), soup::Status::Ok) => {
             let etag = message.response_headers().and_then(|h| h.one("ETag"));
@@ -169,19 +171,46 @@ async fn fetch(
             }
             Ok(bytes)
         }
-        (Ok(_), soup::Status::NotModified) if let Some((bytes, _, _)) = cached => {
+        (Ok(_), soup::Status::NotModified) if let Some((bytes, _)) = cached => {
             cache.mark_up_to_date(x, y, zoom);
             Ok(bytes)
         }
         // A stale tile is better than none while the network is down.
         (got, status) => match cached {
-            Some((bytes, _, _)) => Ok(bytes),
+            Some((bytes, _)) => Ok(bytes),
             None => Err(got
                 .err()
                 .unwrap_or_else(|| failed(&format!("{url} answered {}", message.status_code())))),
         }
         .inspect_err(|_| tracing::debug!("no tile {url}: {status:?}")),
     }
+}
+
+/// The tile `cache` holds as `(x, y, zoom)` and when it was fetched, in UTC.
+///
+/// libshumate's file cache keeps a tile as `<dir>/<key>/<zoom>/<x>/<y>.png`, which is read here,
+/// since the bindings take the empty answer its own lookup gives for a missing tile for a tile
+/// and panic. A tile its purge takes away meanwhile reads as missing.
+async fn cached(
+    cache: &shumate::FileCache,
+    (x, y, zoom): (i32, i32, i32),
+) -> Option<(glib::Bytes, glib::DateTime)> {
+    let path = std::path::Path::new(cache.cache_dir()?.as_str())
+        .join(cache.cache_key()?.as_str())
+        .join(zoom.to_string())
+        .join(x.to_string())
+        .join(format!("{y}.png"));
+    let file = gtk::gio::File::for_path(path);
+    let info = file
+        .query_info_future(
+            "time::modified",
+            gtk::gio::FileQueryInfoFlags::NONE,
+            glib::Priority::DEFAULT,
+        )
+        .await
+        .ok()?;
+    let (bytes, _) = file.load_bytes_future().await.ok()?;
+    Some((bytes, info.modification_date_time()?.to_utc().ok()?))
 }
 
 fn failed(why: &str) -> glib::Error {

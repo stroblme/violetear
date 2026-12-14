@@ -262,9 +262,10 @@ pub fn open(window: &Rc<Window>, what: String) {
                 return glib::ControlFlow::Continue;
             }
             ("info", _) => {
-                let Some(items) = shown(FAMILY) else {
+                let Some(mut items) = shown(FAMILY) else {
                     return glib::ControlFlow::Continue;
                 };
+                items.retain(|i| i.photo().kind == colibri_core::Kind::Image);
                 let gps = Gps {
                     lat: ZURICH.0,
                     lon: ZURICH.1,

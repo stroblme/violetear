@@ -498,14 +498,23 @@ impl Map {
         marker.add_controller(keys);
     }
 
-    /// Outline the markers whose photos are all selected in the grid.
+    /// Outline the markers whose photos are all selected in the grid, of those it shows, since a
+    /// closed stack shows its top alone.
     fn mark_selected(&self) {
-        let selected: HashSet<String> = (self.window.upgrade())
-            .and_then(|w| w.grid())
-            .map(|g| g.selected().iter().map(Item::rel).collect())
-            .unwrap_or_default();
+        let Some(grid) = self.window.upgrade().and_then(|w| w.grid()) else {
+            return;
+        };
+        let selected: HashSet<String> = grid.selected().iter().map(Item::rel).collect();
+        let shown: HashSet<String> = match selected.is_empty() {
+            true => HashSet::new(),
+            false => grid.items().map(|i| i.rel()).collect(),
+        };
         for pin in self.pins.borrow().values() {
-            match pin.members.iter().all(|rel| selected.contains(rel)) {
+            let mut members = pin.members.iter().filter(|rel| shown.contains(*rel));
+            let first = members.next();
+            match first.is_some_and(|rel| selected.contains(rel))
+                && members.all(|rel| selected.contains(rel))
+            {
                 true => pin.frame.add_css_class("selected"),
                 false => pin.frame.remove_css_class("selected"),
             }

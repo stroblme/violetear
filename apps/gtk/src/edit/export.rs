@@ -71,7 +71,7 @@ impl Output {
     pub fn new(window: &Rc<Window>, folder: PathBuf, first: Option<PathBuf>) -> Rc<Output> {
         let preset = adw::ComboRow::builder().title("Export Preset").build();
         let save = gtk::Button::builder()
-            .icon_name("document-save-symbolic")
+            .icon_name("document-save-as-symbolic")
             .tooltip_text("Save as Preset…")
             .valign(gtk::Align::Center)
             .css_classes(["flat"])
@@ -254,13 +254,17 @@ impl Output {
     pub fn add_to(&self, page: &adw::PreferencesPage, rows: &[&gtk::Widget]) {
         let preset = adw::PreferencesGroup::new();
         preset.add(&self.preset);
+        // The template in a group of its own, so its example reads as its own.
+        let template = adw::PreferencesGroup::builder()
+            .visible(self.template.is_some())
+            .build();
+        if let Some((entry, example, _)) = &self.template {
+            template.add(entry);
+            template.add(example);
+        }
         let file = adw::PreferencesGroup::new();
         for row in rows {
             file.add(*row);
-        }
-        if let Some((entry, example, _)) = &self.template {
-            file.add(entry);
-            file.add(example);
         }
         file.add(&self.folder_row);
         let format = adw::PreferencesGroup::new();
@@ -279,7 +283,7 @@ impl Output {
         mark.add(&self.mark);
         mark.add(&self.corner);
         mark.add(&self.opacity);
-        for group in [preset, file, format, mark] {
+        for group in [preset, template, file, format, mark] {
             page.add(&group);
         }
     }

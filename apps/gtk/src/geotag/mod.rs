@@ -3,7 +3,7 @@
 //!
 //! The track is read on a worker, and each change of the clock offset, the time zone, the gap or
 //! Replace plans again once the changes pause, the preview saying how many photos match, which do
-//! not and why, with the track and the matched photos on a small map. Apply writes the places on
+//! not and why (`plan.rs`), with the track and the matched photos on a small map. Apply writes the places on
 //! the window's writer through `Library::geotag`, and the toast's Undo puts back what each photo
 //! held before.
 
@@ -74,9 +74,10 @@ pub(crate) fn open_with(window: &Rc<Window>, tiles: bool) -> Option<Rc<Geotag>> 
         return None;
     }
     let selected = grid.selected();
+    // How the description names the photos, one and several.
     let (items, scope) = match selected.len() {
-        2.. => (selected, "selected photo"),
-        _ => (grid.items().collect(), "photo shown"),
+        2.. => (selected, ("selected photo", "selected photos")),
+        _ => (grid.items().collect(), ("photo shown", "photos shown")),
     };
     if items.is_empty() {
         window.toast("There are no photos to geotag here");
@@ -95,7 +96,12 @@ pub(crate) fn open_with(window: &Rc<Window>, tiles: bool) -> Option<Rc<Geotag>> 
 }
 
 impl Geotag {
-    fn new(window: &Rc<Window>, items: Vec<Item>, scope: &str, tiles: bool) -> Rc<Geotag> {
+    fn new(
+        window: &Rc<Window>,
+        items: Vec<Item>,
+        (one, several): (&str, &str),
+        tiles: bool,
+    ) -> Rc<Geotag> {
         let cancel = gtk::Button::with_mnemonic("_Cancel");
         let apply = gtk::Button::builder()
             .label("_Apply")
@@ -114,8 +120,8 @@ impl Geotag {
         let track = adw::PreferencesGroup::builder()
             .title("Track")
             .description(match n {
-                1 => format!("Places the one {scope} where the track was when it was taken"),
-                n => format!("Places the {n} {scope}s where the track was when each was taken"),
+                1 => format!("Places the one {one} where the track was when it was taken"),
+                n => format!("Places the {n} {several} where the track was when each was taken"),
             })
             .build();
         let choose = gtk::Button::builder()
@@ -199,6 +205,8 @@ impl Geotag {
             scale.set_visible(false);
         }
         map.set_size_request(MAP_SIZE.0, MAP_SIZE.1);
+        // A preview that fits itself to the track, which a scroll down the dialog passes over.
+        map.set_can_target(false);
         map.set_overflow(gtk::Overflow::Hidden);
         map.add_css_class("card");
         let viewport = map.viewport().expect("a map has a viewport");
