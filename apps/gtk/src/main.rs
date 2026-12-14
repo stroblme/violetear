@@ -1,8 +1,10 @@
 //! colibri's desktop application: GTK4 and libadwaita.
 //!
 //! [`shell::Shell`] holds the config and answers the command line, [`window::Window`] lays out
-//! the shell of a window and holds its library, [`actions`] holds what its menu and keys run, and
-//! [`theme`] puts the colour scheme in force. The library's views are the [`folders`] and
+//! the shell of a window and holds its library, [`actions`] holds what its menus, its [`palette`]
+//! and its keys run, a photo's [`menu`] offers them, [`history`] keeps the culling and metadata
+//! writes Undo walks, [`statusbar`] shows the zoom, and [`theme`] puts the colour scheme in
+//! force. The library's views are the [`folders`] and
 //! [`info`] panes, the Library pane's [`albums`] and [`timeline`], and the [`grid`], [`loupe`],
 //! [`compare`], [`survey`], [`groups`] and [`quality`] tabs, which share each photo as an
 //! [`item::Item`] (`views.rs`), [`cull`] writes what the keys and the Info pane

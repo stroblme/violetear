@@ -164,6 +164,16 @@ pub fn install(window: &Rc<Window>) {
         });
         window.window.add_action(&action);
     }
+    // The header's pair walks the view's history even while a text has the keyboard, which a
+    // click leaves where it was.
+    for (button, back) in [(&window.undo, true), (&window.redo, false)] {
+        let weak = Rc::downgrade(window);
+        button.connect_clicked(move |_| {
+            if let Some(window) = weak.upgrade() {
+                walk(&window, back);
+            }
+        });
+    }
 }
 
 /// Run the `win.` action `name`, with `target` for one with a parameter.
@@ -184,9 +194,15 @@ fn run(window: &Rc<Window>, name: &str, target: Option<&glib::Variant>) {
             if let Some(item) = current().first() {
                 window.reveal(&item.rel());
             }
-            if name == "edit-photo" {
-                window.edit.present();
-            }
+            // After the loupe takes the keyboard on idle, so the pane's first control has it, as
+            // `D` gives it.
+            let weak = Rc::downgrade(window);
+            let edit = name == "edit-photo";
+            glib::idle_add_local_once(move || {
+                if let Some(window) = weak.upgrade().filter(|_| edit) {
+                    window.edit.present();
+                }
+            });
         }
         "compare" => crate::compare::open(window),
         "survey" => crate::survey::open(window),
@@ -296,9 +312,8 @@ pub fn menu_button() -> gtk::MenuButton {
         .build()
 }
 
-/// Undo or redo in the view in front: the photo's edits in the loupe, the window's history of
-/// culling and metadata writes elsewhere, and a text's own typing while one has the keyboard,
-/// since the application's chords come before a widget's own.
+/// Undo or redo a text's own typing while one has the keyboard, since the application's chords
+/// come before a widget's own, else in the view in front ([`walk`]).
 fn undo(window: &Rc<Window>, back: bool) {
     let focus = gtk::prelude::GtkWindowExt::focus(&window.window);
     if let Some(text) = focus.and_downcast::<gtk::Text>() {
@@ -306,6 +321,12 @@ fn undo(window: &Rc<Window>, back: bool) {
         let _ = text.activate_action(action, None);
         return;
     }
+    walk(window, back);
+}
+
+/// Undo or redo in the view in front, as the header's pair does: the photo's edits in the loupe,
+/// the window's history of culling and metadata writes elsewhere, and nothing in a terminal.
+fn walk(window: &Rc<Window>, back: bool) {
     match (window.front(), back) {
         (Front::Loupe, true) => window.edit.undo(),
         (Front::Loupe, false) => window.edit.redo(),
@@ -438,8 +459,12 @@ impl Window {
         }
         let (undo, redo) = facts.history;
         let edits = facts.front == Front::Loupe;
-        for (button, action) in [(&self.undo, "win.undo"), (&self.redo, "win.redo")] {
+        for (button, action, walks) in [
+            (&self.undo, "win.undo", undo),
+            (&self.redo, "win.redo", redo),
+        ] {
             button.set_visible(undo || redo);
+            button.set_sensitive(walks);
             let label = label_of(action);
             button.set_tooltip_text(Some(&match edits {
                 true => format!("{label} Edit"),

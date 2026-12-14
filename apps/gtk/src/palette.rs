@@ -751,10 +751,11 @@ impl Palette {
         (rows.collect(), self.photos.borrow().is_some())
     }
 
-    /// Whether a query typed is still waiting out its pause.
+    /// Whether the rows shown answer the query typed, which the entry hands on after a pause of
+    /// its own and the palette ranks after another.
     #[cfg(feature = "bench")]
     pub fn settled(&self) -> bool {
-        self.debounce.borrow().is_none()
+        *self.shown.borrow() == self.entry.text() && self.debounce.borrow().is_none()
     }
 
     /// Pick the highlighted row, as Enter does.

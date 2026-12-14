@@ -147,12 +147,11 @@ impl Window {
             .build();
         header.pack_start(&toggle);
         header.pack_end(&actions::menu_button());
-        // A pair, shown while the view in front has a history. A click leaves the keyboard on the
-        // photos, where `Ctrl+Z` is.
+        // A pair, shown while the view in front has a history (`Window::sync_front`). A click
+        // leaves the keyboard on the photos, where `Ctrl+Z` is.
         let history = |icon: &str, action: &str| {
             gtk::Button::builder()
                 .icon_name(icon)
-                .action_name(action)
                 .tooltip_text(actions::label_of(action))
                 .valign(gtk::Align::Center)
                 .focus_on_click(false)
