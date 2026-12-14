@@ -5,6 +5,9 @@
 //! and the Info pane shows what is selected in it. A query runs on a worker and is merged into the
 //! store by path, so an answer that changes a few photos changes only their rows, and the scroll,
 //! the selection and the thumbnails of the rest stay as they were.
+//!
+//! A renamed photo keeps its item under its new name from the moment the rename lands, and the
+//! index's answers still holding its old name, until the watcher's news of it, are taken as its.
 
 mod cell;
 mod thumbs;
@@ -38,6 +41,7 @@ pub struct Grid {
     folder: RefCell<String>,
     /// Counts the queries asked, so only the newest answer lands.
     ticket: Cell<u64>,
+    renamed: RefCell<Renamed>,
     window: Weak<Window>,
 }
 
@@ -97,6 +101,7 @@ impl Grid {
             thumbs,
             folder: RefCell::default(),
             ticket: Cell::new(0),
+            renamed: RefCell::default(),
             window: Rc::downgrade(window),
         });
         grid.connect(window);
@@ -201,19 +206,19 @@ impl Grid {
     /// Bring the store to `photos`, the answer to query `ticket`, keeping each photo that stays
     /// as the same item, so its row, selection and thumbnail stay, and splicing only the span
     /// that changed.
+    /// A photo renamed since is found under its old name until the index has caught up
+    /// ([`Renamed::take`]).
     fn merge(&self, photos: Vec<Photo>, ticket: u64) {
         let old: Vec<Item> = self.items().collect();
         let mut by_rel: HashMap<String, Item> = old.iter().map(|i| (i.rel(), i.clone())).collect();
-        let old_rels: Vec<String> = old.iter().map(Item::rel).collect();
-        let span = changed_span(
-            &old_rels.iter().map(String::as_str).collect::<Vec<_>>(),
-            &photos.iter().map(|p| p.rel.as_str()).collect::<Vec<_>>(),
-        );
+        let mut renamed = self.renamed.borrow_mut();
         let mut items = Vec::with_capacity(photos.len());
+        let mut placed = HashSet::new();
         let edit = self.window.upgrade().map(|w| w.edit.clone());
         for photo in photos {
-            let item = match by_rel.remove(&photo.rel) {
-                Some(item) => {
+            let item = match renamed.take(&photo, &mut by_rel) {
+                Some((item, false)) => item,
+                Some((item, true)) => {
                     if item.update(photo, ticket) && item.is_shown() {
                         self.thumbs.want(&item);
                     }
@@ -226,18 +231,22 @@ impl Grid {
                     item
                 }
             };
-            items.push(item);
+            // An answer between the two halves of a rename may hold both of its names.
+            if placed.insert(item.clone()) {
+                items.push(item);
+            }
         }
-        if let Some((at, removed, added)) = span {
+        drop(renamed);
+        if let Some((at, removed, added)) = changed_span(&old, &items) {
             let set = self.selection.selection();
-            let selected: HashSet<String> = (at..at + removed)
+            let selected: HashSet<&Item> = (at..at + removed)
                 .filter(|&i| set.contains(i as u32))
-                .map(|i| old_rels[i].clone())
+                .map(|i| &old[i])
                 .collect();
             self.store
                 .splice(at as u32, removed as u32, &items[at..at + added]);
             for (i, item) in items[at..at + added].iter().enumerate() {
-                if selected.contains(&item.rel()) {
+                if selected.contains(item) {
                     self.selection.select_item((at + i) as u32, false);
                 }
             }
@@ -251,6 +260,13 @@ impl Grid {
         if let Some(window) = self.window.upgrade() {
             window.sync_info();
         }
+    }
+
+    /// Give the photos `moves` renames, each `(from, to)` relative to the library, their new
+    /// names at once. Their old names in the index's answers are taken as theirs until it answers
+    /// with the new ones.
+    pub fn rename(&self, moves: &[(String, String)]) {
+        self.renamed.borrow_mut().rename(self.items(), moves);
     }
 
     /// The status page in place of the photos while there are none, saying why.
@@ -294,10 +310,62 @@ impl Grid {
         }
     }
 
+    /// Select the first `n` photos alone, as `COLIBRI_BENCH_RENAME` does.
+    #[cfg(feature = "bench")]
+    pub fn select_first(&self, n: u32) {
+        self.selection.select_range(0, n, true);
+    }
+
+    /// How many renamed photos the index has yet to answer with under their new names.
+    #[cfg(feature = "bench")]
+    pub fn renaming(&self) -> usize {
+        self.renamed.borrow().0.len()
+    }
+
     /// Whether the cells on screen are painted with their thumbnails, and how many have one.
     #[cfg(feature = "bench")]
     pub fn painted(&self) -> Option<usize> {
         self.thumbs.settled(self.items())
+    }
+}
+
+/// The photos renamed since the index last answered with their new names, by the name each had
+/// before.
+#[derive(Default)]
+struct Renamed(HashMap<String, Item>);
+
+impl Renamed {
+    /// Give `items`, the grid's, the new names `moves` give them, each `(from, to)`, and wait for
+    /// each under its old name.
+    fn rename(&mut self, items: impl Iterator<Item = Item>, moves: &[(String, String)]) {
+        // Looked up by the names before any of the renames, so a swap renames each item once.
+        let by_rel: HashMap<String, Item> = items.map(|i| (i.rel(), i)).collect();
+        for (from, to) in moves {
+            if let Some(item) = by_rel.get(from) {
+                item.set_rel(to);
+                // An undo before the watcher's news leaves no name it waited under before.
+                self.0.retain(|_, held| held != item);
+                self.0.insert(from.clone(), item.clone());
+            }
+        }
+    }
+
+    /// The item an answer's `photo` is, and whether the answer is news of it. That is the item
+    /// renamed away from the photo's name while the file there is still its file by size and
+    /// mtime, which a rename keeps, else the item `by_rel` gives that name, which has then caught
+    /// up with its rename. The file tells a swap's answers before the watcher's news and after it
+    /// apart.
+    fn take(&mut self, photo: &Photo, by_rel: &mut HashMap<String, Item>) -> Option<(Item, bool)> {
+        let same_file = |item: &&Item| {
+            let had = item.photo();
+            (had.size, had.mtime_ns) == (photo.size, photo.mtime_ns)
+        };
+        if let Some(item) = self.0.get(&photo.rel).filter(same_file) {
+            return Some((item.clone(), false));
+        }
+        let item = by_rel.remove(&photo.rel)?;
+        self.0.retain(|_, held| *held != item);
+        Some((item, true))
     }
 }
 
@@ -323,7 +391,48 @@ pub fn css() -> &'static str {
 
 #[cfg(test)]
 mod tests {
-    use super::changed_span;
+    use super::*;
+    use colibri_core::Kind;
+
+    #[test]
+    fn a_swap_waits_under_the_old_names_until_the_files_there_change() {
+        let photo = |rel: &str, size: u64| Photo {
+            rel: rel.to_string(),
+            kind: Kind::Image,
+            size,
+            mtime_ns: size as i64,
+            exif: Default::default(),
+            meta: Default::default(),
+        };
+        let (a, b) = (Item::new(photo("p1", 1)), Item::new(photo("p2", 2)));
+        let swap = [("p1", "p2"), ("p2", "p1")].map(|(f, t)| (f.to_string(), t.to_string()));
+        let mut renamed = Renamed::default();
+        renamed.rename([a.clone(), b.clone()].into_iter(), &swap);
+        assert_eq!((a.rel(), b.rel()), ("p2".to_string(), "p1".to_string()));
+        let by_rel = || HashMap::from([(a.rel(), a.clone()), (b.rel(), b.clone())]);
+
+        // Before the watcher's news the index holds each file under its old name.
+        let mut before = by_rel();
+        assert_eq!(
+            renamed.take(&photo("p1", 1), &mut before),
+            Some((a.clone(), false))
+        );
+        assert_eq!(
+            renamed.take(&photo("p2", 2), &mut before),
+            Some((b.clone(), false))
+        );
+        // After it each name holds the other file, which the item of that name has caught up with.
+        let mut after = by_rel();
+        assert_eq!(
+            renamed.take(&photo("p1", 2), &mut after),
+            Some((b.clone(), true))
+        );
+        assert_eq!(
+            renamed.take(&photo("p2", 1), &mut after),
+            Some((a.clone(), true))
+        );
+        assert!(renamed.0.is_empty());
+    }
 
     #[test]
     fn only_the_span_that_changed_is_spliced() {

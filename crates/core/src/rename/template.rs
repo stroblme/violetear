@@ -9,6 +9,7 @@ use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
 
 use chrono::{Datelike as _, NaiveDateTime, Timelike as _};
+use rayon::prelude::*;
 
 use crate::photo::Kind;
 use crate::{Error, Result, exif};
@@ -32,6 +33,12 @@ enum Part {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct Template(Vec<Part>);
+
+/// The tokens a window offers to insert, as they are written, the sequence padded to three digits.
+/// `{ext}` is left out, since every name keeps its extension anyway.
+pub const TOKENS: [&str; 9] = [
+    "{name}", "{seq:3}", "{year}", "{month}", "{day}", "{hour}", "{minute}", "{second}", "{camera}",
+];
 
 /// What a template's tokens name for one photo and its partners.
 #[derive(Debug, Clone, PartialEq)]
@@ -159,7 +166,7 @@ pub(crate) struct Group {
 /// A group's capture time and camera come from the first of its files whose EXIF has a capture
 /// time, a JPEG before its RAW as the cheaper read, and else from its first file's mtime with no
 /// camera, so a CR3, whose EXIF does not read, takes its JPEG's. Ties in capture time go by path,
-/// so a sequence is the same every time.
+/// so a sequence is the same every time. The groups are read on rayon's pool, a thread per core.
 pub(crate) fn groups(photos: Vec<PathBuf>) -> Result<Vec<Group>> {
     let mut by_stem: BTreeMap<(PathBuf, String), Vec<PathBuf>> = BTreeMap::new();
     for photo in photos {
@@ -170,7 +177,7 @@ pub(crate) fn groups(photos: Vec<PathBuf>) -> Result<Vec<Group>> {
             .push(photo);
     }
     let mut groups = by_stem
-        .into_iter()
+        .into_par_iter()
         .map(|((_, name), mut files)| {
             files.sort_by_key(|f| (Kind::of(f) != Some(Kind::Image), f.clone()));
             let exif = files.iter().find_map(|f| {
@@ -265,6 +272,9 @@ mod tests {
         );
         assert!(t.has_folders());
         assert!(!Template::parse("{year}-{name}").unwrap().has_folders());
+        for token in TOKENS {
+            assert!(Template::parse(token).is_ok(), "{token}");
+        }
 
         for template in [
             "{nme}",

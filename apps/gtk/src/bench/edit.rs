@@ -58,17 +58,18 @@ enum Phase {
     },
 }
 
-/// The sliders moved, each by a move's number: exposure through its slider, the master curve's
-/// middle point as its editor sets it.
-const SLIDERS: [&str; 2] = ["exposure", "curve"];
+/// The sliders moved, each by a move's number: exposure and luminance noise reduction, the
+/// slowest stage, through their sliders, and the master curve's middle point as its editor sets
+/// it.
+const SLIDERS: [&str; 3] = ["exposure", "curve", "luma-nr"];
 
 fn slide(window: &Window, which: usize, n: usize) {
     let v = 0.02 * (n + 1) as f64;
-    match which {
-        0 => window.edit.slide("exposure", v),
-        _ => window.edit.change("curve", |p: &mut Params| {
+    match SLIDERS[which] {
+        "curve" => window.edit.change("curve", |p: &mut Params| {
             p.curves.master = Curve(vec![[0.0, 0.0], [0.5, 0.5 + v as f32], [1.0, 1.0]]);
         }),
+        step => window.edit.slide(step, v),
     }
 }
 

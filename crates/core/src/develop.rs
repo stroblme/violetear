@@ -3,44 +3,58 @@
 //! The pipeline works on linear Rec.2020 in f32, as [`crate::decode`] hands it out, in a fixed
 //! order of stages that ends in one display transform, after darktable's scene-referred pixelpipe.
 //!
-//! 1. `retouch` heals, clones and takes out red-eye on the source, where its spots are placed.
-//! 2. `scene` takes white balance and exposure as one 3×3 matrix.
-//! 3. `tone` takes contrast and the four tonal ranges as one gain on luminance.
-//! 4. `color` takes vibrance, saturation and the HSL mixer in OkLCh.
-//! 5. `curve` takes the tone curves on the display-encoded axis.
-//! 6. `display` rolls the highlights off into the display's range.
-//! 7. `geometry` turns, flips, straightens, corrects perspective and crops.
+//! 1. `lens` corrects distortion, chromatic aberration and vignetting from the lens's profile.
+//! 2. `retouch` heals, clones and takes out red-eye, where its spots are placed.
+//! 3. `denoise` smooths luminance and colour noise in Oklab, in the scene's light.
+//! 4. `scene` takes white balance and exposure as one 3×3 matrix.
+//! 5. `tone` takes contrast and the four tonal ranges as one gain on luminance.
+//! 6. `color` takes vibrance, saturation and the HSL mixer in OkLCh.
+//! 7. `curve` takes the tone curves on the display-encoded axis.
+//! 8. `sharpen` takes the unsharp mask and clarity on Oklab lightness.
+//! 9. `display` rolls the highlights off into the display's range.
+//! 10. `geometry` turns, flips, straightens, corrects perspective and crops.
 //!
 //! Every stage is the identity at its defaults and is skipped there, so a photo looks exactly as
 //! it did the moment the editor opens. The colour stages work pixel by pixel in bands on rayon,
-//! which is why geometry can come last, where moving the crop or the straighten re-runs it alone.
+//! and the detail stages read each pixel's neighbours within a few dozen pixels, which is why
+//! geometry can come last, where moving the crop or the straighten re-runs it alone.
 //! [`Pipeline`] keeps each stage's output, so a change re-runs only the stages from the first one
 //! it touches.
 
 mod auto;
 mod color;
 mod curve;
+mod detail;
 mod display;
 pub mod geometry;
 mod histogram;
+mod lens;
+mod looks;
 mod retouch;
 mod scene;
 mod tone;
+
+use std::sync::OnceLock;
 
 use rayon::prelude::*;
 use serde::{Deserialize, Serialize};
 
 pub use crate::decode::Rgba32F;
 pub use auto::{auto_exposure, auto_white_balance};
+pub use detail::Detail;
 pub use geometry::Geometry;
 pub use histogram::{Histogram, histogram};
+pub use lens::{Lens, LensInfo};
+pub use looks::{Look, looks};
 pub use retouch::{Disc, Retouch, Spot, SpotKind};
 
 /// A photo's adjustments, the identity by default. Sliders run from −1 to 1 unless said otherwise.
 #[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Params {
+    pub lens: Lens,
     pub retouch: Retouch,
+    pub detail: Detail,
     pub white_balance: WhiteBalance,
     /// In EV, so +1 doubles the light.
     pub exposure: f32,
@@ -115,37 +129,50 @@ impl Default for Curve {
 /// The stages in the order they run.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Stage {
+    Lens,
     Retouch,
+    Denoise,
     Scene,
     Tone,
     Color,
     Curve,
+    Sharpen,
     Display,
     Geometry,
 }
 
-const STAGES: [Stage; 7] = [
+const STAGES: [Stage; 10] = [
+    Stage::Lens,
     Stage::Retouch,
+    Stage::Denoise,
     Stage::Scene,
     Stage::Tone,
     Stage::Color,
     Stage::Curve,
+    Stage::Sharpen,
     Stage::Display,
     Stage::Geometry,
 ];
 
 impl Stage {
-    /// Whether `a` and `b` set this stage alike.
-    fn same(self, a: &Params, b: &Params) -> bool {
+    /// Whether `a` and `b` set this stage alike, for a photo whose lens resolved to `lens`.
+    fn same(self, a: &Params, b: &Params, lens: Option<&lens::Profile>) -> bool {
         match self {
+            Stage::Lens => {
+                a.lens == b.lens || (a.lens.is_identity(lens) && b.lens.is_identity(lens))
+            }
             // Two that do nothing are alike, whatever their feather or number of turns says.
             Stage::Retouch => {
                 a.retouch == b.retouch || (a.retouch.is_identity() && b.retouch.is_identity())
+            }
+            Stage::Denoise => {
+                (a.detail.luma_nr, a.detail.chroma_nr) == (b.detail.luma_nr, b.detail.chroma_nr)
             }
             Stage::Scene => a.white_balance == b.white_balance && a.exposure == b.exposure,
             Stage::Tone => a.tone == b.tone,
             Stage::Color => a.color == b.color,
             Stage::Curve => a.curves == b.curves,
+            Stage::Sharpen => Detail::same_sharpening(&a.detail, &b.detail),
             Stage::Display => a.rolloff == b.rolloff,
             Stage::Geometry => {
                 a.geometry == b.geometry || (a.geometry.is_identity() && b.geometry.is_identity())
@@ -153,28 +180,54 @@ impl Stage {
         }
     }
 
-    fn is_identity(self, params: &Params) -> bool {
+    /// Whether the stage does nothing, for a photo whose lens resolved to `lens`.
+    fn is_identity(self, params: &Params, lens: Option<&lens::Profile>) -> bool {
         match self {
+            Stage::Lens => params.lens.is_identity(lens),
             Stage::Retouch => params.retouch.is_identity(),
+            Stage::Denoise => !params.detail.denoises(),
+            Stage::Sharpen => !params.detail.sharpens(),
             Stage::Geometry => params.geometry.is_identity(),
-            _ => self.same(params, &Params::default()),
+            _ => self.same(params, &Params::default(), lens),
         }
     }
 
     /// Run the stage from `src` into `dst`, or on `dst` in place without a `src`.
-    fn run(self, params: &Params, src: Option<&Rgba32F>, dst: &mut Rgba32F) {
+    fn run(
+        self,
+        params: &Params,
+        lens: Option<&lens::Profile>,
+        src: Option<&Rgba32F>,
+        dst: &mut Rgba32F,
+    ) {
         let data = src.map(|s| s.data.as_slice());
         match self {
+            Stage::Lens => match src {
+                Some(src) => lens::apply(&params.lens, lens, src, dst),
+                None => lens::apply(&params.lens, lens, &std::mem::take(dst), dst),
+            },
             Stage::Retouch => {
                 if let Some(src) = src {
                     dst.clone_from(src);
                 }
                 retouch::apply(&params.retouch, dst);
             }
+            Stage::Denoise => {
+                if let Some(src) = src {
+                    dst.clone_from(src);
+                }
+                detail::denoise(&params.detail, dst);
+            }
             Stage::Scene => map(data, &mut dst.data, scene::prepare(params)),
             Stage::Tone => map(data, &mut dst.data, tone::prepare(params.tone)),
-            Stage::Color => map(data, &mut dst.data, color::prepare(&params.color)),
+            Stage::Color => color::run(&params.color, data, &mut dst.data),
             Stage::Curve => map(data, &mut dst.data, curve::prepare(&params.curves)),
+            Stage::Sharpen => {
+                if let Some(src) = src {
+                    dst.clone_from(src);
+                }
+                detail::sharpen(&params.detail, dst);
+            }
             Stage::Display => map(data, &mut dst.data, display::prepare(params.rolloff)),
             // A new size cannot be written in place, so the input is moved out first.
             Stage::Geometry => match src {
@@ -190,34 +243,44 @@ const BAND: usize = 4 * 16 * 1024;
 
 /// `pixel` applied to the RGB of every pixel of `src` into `dst`, or of `dst` in place, alpha
 /// passed on, in bands on rayon.
-fn map(src: Option<&[f32]>, dst: &mut [f32], pixel: impl Fn([f32; 3]) -> [f32; 3] + Sync) {
-    let one = |out: &mut [f32; 4], [r, g, b, a]: [f32; 4]| {
-        let [r, g, b] = pixel([r, g, b]);
-        *out = [r, g, b, a];
-    };
+///
+/// Each band works with its own copy of `pixel`, which no write to `dst` can change. The compiler
+/// then keeps its matrices and tables at hand, where with a shared one it read them again after
+/// every pixel's write, which made the colour stage three times as slow.
+fn map(src: Option<&[f32]>, dst: &mut [f32], pixel: impl Fn([f32; 3]) -> [f32; 3] + Sync + Clone) {
     match src {
         Some(src) => dst
             .par_chunks_mut(BAND)
             .zip(src.par_chunks(BAND))
             .for_each(|(dst, src)| {
-                for (out, px) in dst.as_chunks_mut().0.iter_mut().zip(src.as_chunks().0) {
-                    one(out, *px);
+                let pixel = pixel.clone();
+                for (out, px) in dst
+                    .as_chunks_mut::<4>()
+                    .0
+                    .iter_mut()
+                    .zip(src.as_chunks::<4>().0)
+                {
+                    let [r, g, b] = pixel([px[0], px[1], px[2]]);
+                    *out = [r, g, b, px[3]];
                 }
             }),
         None => dst.par_chunks_mut(BAND).for_each(|dst| {
-            for out in dst.as_chunks_mut().0 {
-                one(out, *out);
+            let pixel = pixel.clone();
+            for out in dst.as_chunks_mut::<4>().0 {
+                let [r, g, b] = pixel([out[0], out[1], out[2]]);
+                *out = [r, g, b, out[3]];
             }
         }),
     }
 }
 
 /// `params` rendered onto `pixels` in place, keeping no stage's output, as a save does. The
-/// geometry gives `pixels` the size of its crop.
-pub(crate) fn apply(pixels: &mut Rgba32F, params: &Params) {
+/// geometry gives `pixels` the size of its crop, and `lens` names the lens it was taken with.
+pub(crate) fn apply(pixels: &mut Rgba32F, params: &Params, lens: &LensInfo) {
+    let profile = params.lens.enabled.then(|| lens::find(lens)).flatten();
     for stage in STAGES {
-        if !stage.is_identity(params) {
-            stage.run(params, None, pixels);
+        if !stage.is_identity(params, profile.as_ref()) {
+            stage.run(params, profile.as_ref(), None, pixels);
         }
     }
 }
@@ -225,6 +288,9 @@ pub(crate) fn apply(pixels: &mut Rgba32F, params: &Params) {
 /// The stages over one photo, each one's output kept for the next render.
 pub struct Pipeline {
     input: Rgba32F,
+    lens: LensInfo,
+    /// `lens`'s profile, looked up the first time lens correction is on.
+    profile: OnceLock<Option<lens::Profile>>,
     /// What `outputs` were rendered with, `None` before the first render.
     params: Option<Params>,
     /// Each stage's output, `None` for a stage at its identity, which passes its input on.
@@ -239,11 +305,30 @@ impl Pipeline {
     pub fn new(input: Rgba32F) -> Pipeline {
         Pipeline {
             input,
+            lens: LensInfo::default(),
+            profile: OnceLock::new(),
             params: None,
             outputs: Default::default(),
             #[cfg(test)]
             runs: Vec::new(),
         }
+    }
+
+    /// The pipeline with the lens the photo was taken with, which lens correction looks up.
+    pub fn with_lens(self, lens: LensInfo) -> Pipeline {
+        Pipeline {
+            lens,
+            profile: OnceLock::new(),
+            params: None,
+            ..self
+        }
+    }
+
+    /// The name of the lens profile LensFun holds for the photo, `None` where it holds none, in
+    /// which case lens correction does nothing. The first call reads LensFun's database.
+    pub fn lens_profile(&self) -> Option<&str> {
+        let profile = self.profile.get_or_init(|| lens::find(&self.lens));
+        profile.as_ref().map(|p| p.lens.model.as_str())
     }
 
     /// The photo before any stage, which the automatic fixes read.
@@ -254,15 +339,20 @@ impl Pipeline {
     /// The photo with `params` applied, re-running only the stages from the first one whose
     /// adjustments changed since the last render.
     pub fn render(&mut self, params: &Params) -> &Rgba32F {
+        // Looked up once lens correction is on, and known from then on.
+        let profile = match params.lens.enabled {
+            true => self.profile.get_or_init(|| lens::find(&self.lens)).as_ref(),
+            false => self.profile.get().and_then(Option::as_ref),
+        };
         let first = match &self.params {
             Some(last) => STAGES
                 .iter()
-                .position(|s| !s.same(last, params))
+                .position(|s| !s.same(last, params, profile))
                 .unwrap_or(STAGES.len()),
             None => 0,
         };
         for (i, stage) in STAGES.iter().enumerate().skip(first) {
-            if stage.is_identity(params) {
+            if stage.is_identity(params, profile) {
                 self.outputs[i] = None;
                 continue;
             }
@@ -272,7 +362,7 @@ impl Pipeline {
                 data: vec![0.0; src.data.len()],
                 ..*src
             });
-            stage.run(params, Some(src), dst);
+            stage.run(params, profile, Some(src), dst);
             #[cfg(test)]
             self.runs.push(*stage);
         }
@@ -289,6 +379,7 @@ impl Pipeline {
 /// A function of a value from 0 to 16, sampled at even steps of its square root and read by
 /// linear interpolation. Square-root steps space the samples about as the sRGB curve spaces its
 /// levels, so a stage that depends on one value pays a lookup per pixel in place of its maths.
+#[derive(Clone)]
 struct Lut(Vec<f32>);
 
 const LUT_STEPS: usize = 4096;
@@ -357,6 +448,14 @@ mod tests {
     /// Params that set every stage away from its identity.
     fn busy() -> Params {
         let mut p = Params {
+            detail: Detail {
+                luma_nr: 0.3,
+                chroma_nr: 0.5,
+                sharpen_amount: 0.4,
+                sharpen_threshold: 0.1,
+                clarity: 0.2,
+                ..Detail::default()
+            },
             white_balance: WhiteBalance {
                 temperature: 0.3,
                 tint: -0.2,
@@ -375,6 +474,11 @@ mod tests {
                 ..Color::default()
             },
             rolloff: 0.5,
+            lens: Lens {
+                enabled: true,
+                manual_vignetting: -0.3,
+                ..Lens::default()
+            },
             retouch: Retouch {
                 spots: vec![heal(0.3)],
                 red_eye: vec![Disc {
@@ -439,7 +543,7 @@ mod tests {
         let input = photo();
         let mut out = input.clone();
         for stage in STAGES {
-            stage.run(&Params::default(), Some(&input), &mut out);
+            stage.run(&Params::default(), None, Some(&input), &mut out);
             for (o, i) in out.data.iter().zip(&input.data) {
                 assert!(
                     (o - i).abs() <= 1e-5 + 1e-5 * i.abs(),
@@ -540,6 +644,59 @@ mod tests {
                 Stage::Geometry
             ]
         );
+
+        // A sharpening radius without an amount does nothing, and an amount re-runs sharpening
+        // and what follows it.
+        pipeline.runs.clear();
+        params.detail.sharpen_radius = 0.001;
+        pipeline.render(&params);
+        params.detail.sharpen_amount = 0.5;
+        pipeline.render(&params);
+        assert_eq!(
+            pipeline.runs,
+            [Stage::Sharpen, Stage::Display, Stage::Geometry]
+        );
+
+        // Noise reduction sits right after retouching, so it re-runs all but that.
+        pipeline.runs.clear();
+        params.detail.luma_nr = 0.4;
+        pipeline.render(&params);
+        assert_eq!(
+            pipeline.runs,
+            [
+                Stage::Denoise,
+                Stage::Tone,
+                Stage::Curve,
+                Stage::Sharpen,
+                Stage::Display,
+                Stage::Geometry
+            ]
+        );
+
+        // Without a lens profile, turning lens correction on leaves the photo as it was.
+        pipeline.runs.clear();
+        let before = pipeline.render(&params).clone();
+        params.lens.enabled = true;
+        assert_eq!(pipeline.render(&params), &before);
+        assert_eq!(pipeline.runs, []);
+        assert_eq!(pipeline.lens_profile(), None);
+
+        // The manual vignetting needs no profile, and comes first.
+        params.lens.manual_vignetting = 0.2;
+        pipeline.render(&params);
+        assert_eq!(
+            pipeline.runs,
+            [
+                Stage::Lens,
+                Stage::Retouch,
+                Stage::Denoise,
+                Stage::Tone,
+                Stage::Curve,
+                Stage::Sharpen,
+                Stage::Display,
+                Stage::Geometry
+            ]
+        );
     }
 
     /// A preview shrunk with Lanczos3 holds negatives and values above 1 at hard edges.
@@ -598,9 +755,12 @@ mod tests {
         let ms = |start: Instant| start.elapsed().as_secs_f64() * 1e3;
 
         let mut pipeline = Pipeline::new(synthetic(2048, 1365));
-        // Without retouching or geometry, so the colour sliders time only their own stages.
+        // Without retouching, detail or geometry, so the colour sliders time only their own
+        // stages.
         let mut params = Params {
+            lens: Lens::default(),
             retouch: Retouch::default(),
+            detail: Detail::default(),
             geometry: Geometry::default(),
             ..busy()
         };
@@ -648,10 +808,98 @@ mod tests {
         let start = Instant::now();
         retouch::apply(&params.retouch, &mut source);
         println!("bench preview-2048 heal-spot stage {:.1} ms", ms(start));
+        // Each stage alone, lens correction through the RF 24-105's profile.
+        let canon = LensInfo {
+            make: "Canon".into(),
+            model: "Canon EOS R6".into(),
+            lens: "RF24-105mm F4 L IS USM".into(),
+            focal_mm: Some(24.0),
+            aperture: Some(4.0),
+        };
+        let profile = lens::find(&canon);
+        let input = pipeline.input().clone();
+        let mut out = input.clone();
+        let mut stage = |name: &str, stage: Stage, params: &Params| {
+            let runs = (0..9)
+                .map(|_| {
+                    let start = Instant::now();
+                    stage.run(params, profile.as_ref(), Some(&input), &mut out);
+                    ms(start)
+                })
+                .collect();
+            println!("bench preview-2048 {name} stage {:.1} ms", median(runs));
+        };
+        stage("color", Stage::Color, &params);
+        params.color.mixer = Default::default();
+        stage("color without mixer", Stage::Color, &params);
+        let corrected = Lens {
+            enabled: true,
+            ..Lens::default()
+        };
+        let detail = Params {
+            lens: corrected,
+            detail: busy().detail,
+            ..Params::default()
+        };
+        stage("denoise", Stage::Denoise, &detail);
+        stage("sharpen and clarity", Stage::Sharpen, &detail);
+        stage("lens", Stage::Lens, &detail);
 
-        let mut full = synthetic(6000, 4000);
-        let start = Instant::now();
-        apply(&mut full, &busy());
-        println!("bench full-24mp all stages in place {:.0} ms", ms(start));
+        // The detail and lens sliders each on their own, over the colour stages of `busy`
+        // without retouching or geometry.
+        let without = Params {
+            lens: Lens::default(),
+            detail: Detail::default(),
+            ..busy()
+        };
+        let base = Params {
+            retouch: Retouch::default(),
+            geometry: Geometry::default(),
+            ..without.clone()
+        };
+        let mut pipeline = Pipeline::new(synthetic(2048, 1365)).with_lens(canon.clone());
+        pipeline.lens_profile();
+        type Slider = (&'static str, fn(&mut Params, f32));
+        let sliders: [Slider; 5] = [
+            ("luma-nr", |p, v| p.detail.luma_nr = 0.3 + v),
+            ("chroma-nr", |p, v| p.detail.chroma_nr = 0.3 + v),
+            ("sharpen", |p, v| p.detail.sharpen_amount = 0.3 + v),
+            ("clarity", |p, v| p.detail.clarity = 0.1 + v),
+            ("lens", |p, v| {
+                p.lens = Lens {
+                    enabled: true,
+                    manual_vignetting: v,
+                    ..Lens::default()
+                }
+            }),
+        ];
+        for (name, change) in sliders {
+            let mut params = base.clone();
+            pipeline.render(&params);
+            let runs = (0..9)
+                .map(|i| {
+                    change(&mut params, i as f32 / 20.0);
+                    let start = Instant::now();
+                    pipeline.render(&params);
+                    ms(start)
+                })
+                .collect();
+            println!("bench preview-2048 {name} {:.1} ms", median(runs));
+        }
+
+        let full = synthetic(6000, 4000);
+        let everything = Params {
+            lens: corrected,
+            ..busy()
+        };
+        for (name, params, lens) in [
+            ("all stages", &without, LensInfo::default()),
+            ("with lens and detail", &everything, canon),
+        ] {
+            let mut pixels = full.clone();
+            let start = Instant::now();
+            apply(&mut pixels, params, &lens);
+            println!("bench full-24mp {name} in place {:.0} ms", ms(start));
+        }
     }
 }

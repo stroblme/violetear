@@ -13,6 +13,9 @@ pub struct History {
     step: Option<&'static str>,
     /// What a save last wrote, so a photo saved as it stands has nothing unsaved.
     saved: Option<Params>,
+    /// The adjustments before the last look and with it, so the next look replaces it while
+    /// nothing else has changed.
+    look: Option<(Params, Params)>,
 }
 
 impl History {
@@ -59,6 +62,21 @@ impl History {
         self.undo.push(std::mem::replace(&mut self.params, after));
         self.step = None;
         true
+    }
+
+    /// Lay `look` onto the adjustments as one step, in place of the last look where nothing has
+    /// changed since it, so looks tried in turn never pile up.
+    pub fn look(&mut self, look: fn(&mut Params)) {
+        let base = match &self.look {
+            Some((before, after)) if *after == self.params => before.clone(),
+            _ => self.params.clone(),
+        };
+        let mut next = base.clone();
+        look(&mut next);
+        self.end_step();
+        self.change("look", |p| *p = next.clone());
+        self.end_step();
+        self.look = Some((base, next));
     }
 
     /// Note that `params` were saved.
@@ -120,6 +138,31 @@ mod tests {
         // A change after an undo drops what was undone.
         h.change("exposure", |p| p.exposure = 1.0);
         assert!(!h.redo());
+    }
+
+    #[test]
+    fn a_look_replaces_the_last_look_unless_something_changed_since() {
+        let mut h = History::default();
+        h.change("exposure", |p| p.exposure = 0.5);
+        h.look(|p| p.color.saturation = -1.0);
+        h.look(|p| p.white_balance.temperature = 0.2);
+        assert_eq!(h.params().color.saturation, 0.0, "the first look went");
+        assert_eq!(
+            (h.params().exposure, h.params().white_balance.temperature),
+            (0.5, 0.2)
+        );
+        h.change("contrast", |p| p.tone.contrast = 0.3);
+        h.look(|p| p.color.vibrance = 0.4);
+        assert_eq!(
+            h.params().white_balance.temperature,
+            0.2,
+            "kept under a change"
+        );
+        assert!(h.undo());
+        assert_eq!(
+            (h.params().color.vibrance, h.params().tone.contrast),
+            (0.0, 0.3)
+        );
     }
 
     #[test]

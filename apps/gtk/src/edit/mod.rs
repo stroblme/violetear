@@ -139,6 +139,7 @@ impl Edit {
         self.item.replace(item);
         self.sync_actions();
         self.pane.set_histogram(None);
+        self.pane.forget_lens_profile();
         self.refresh();
         if let Some(loupe) = self.window().and_then(|w| w.loupe()) {
             loupe.rerender();
@@ -359,6 +360,16 @@ impl Edit {
         }
     }
 
+    /// Keep the edits of the photos `moves` renames, each `(from, to)`, under their new names,
+    /// all taken out first so a swap's two photos keep their own.
+    pub fn renamed(&self, moves: &[(String, String)]) {
+        let mut edits = self.edits.borrow_mut();
+        let moved: Vec<(String, History)> = (moves.iter())
+            .filter_map(|(from, to)| Some((to.clone(), edits.remove(from)?)))
+            .collect();
+        edits.extend(moved);
+    }
+
     /// Drop every edit, as the library they were made in goes.
     pub fn discard_all(&self) {
         self.edits.borrow_mut().clear();
@@ -385,6 +396,27 @@ impl Edit {
                 .collect();
             self.pane.fill_presets(names);
         }
+    }
+
+    /// Lay the built-in look `index` onto the photo as one step, in place of the look laid on
+    /// last while nothing else has changed.
+    fn apply_look(&self, index: usize) {
+        let (Some(item), Some((_, look))) = (self.item(), develop::looks().get(index)) else {
+            return;
+        };
+        self.hold_step();
+        self.edits
+            .borrow_mut()
+            .entry(item.rel())
+            .or_default()
+            .look(*look);
+        self.edited(&item);
+        self.refresh();
+    }
+
+    /// The loupe found `profile`, the name of the photo's lens in LensFun, or none.
+    pub fn set_lens_profile(&self, profile: Option<&str>) {
+        self.pane.show_lens_profile(profile);
     }
 
     /// Lay the preset `name` onto the photo, as one step.

@@ -68,9 +68,11 @@ It follows the [GNOME Human Interface Guidelines](https://developer.gnome.org/hi
 - **Import** (`import`) copies from a camera or a card into the library, planned first so the window can preview it and run it after.
   On a card the source is the mount's `DCIM`, and a camera is the folder gvfs mounts it at through gphoto2.
   A name template files each photo, and partners, the files of one folder that share a stem, get one name and one suffix while a sidecar travels with its photo.
+  The source is scanned once, its EXIF read on a thread per core, and each template is planned from that scan, so trying templates walks a camera only once.
   A photo whose size and blake3 hash match a file in its destination folder is skipped as a duplicate, and a destination another file holds, by its name or its sidecar's, takes the first `-1`, `-2` … that frees every partner's.
   Each copy is a temp file in the destination folder, synced with the source's mtime and renamed in with `renameat2`'s `RENAME_NOREPLACE`, so nothing is ever written over.
   A run copies four photos at once, since cameras and cards are bound by their I/O, and a move deletes a source only once it and its sidecar are copied.
+  A move within one filesystem renames the photo and its sidecar instead, and puts the photo back if its sidecar cannot follow.
   A library whose root is gone, as on a drive since unplugged, is refused before anything is copied, since the copies would make its folders afresh under the mount point.
 - **Name templates** are text with tokens in braces, `{name}`, `{ext}`, `{year}`, `{month}`, `{day}`, `{hour}`, `{minute}`, `{second}`, `{camera}` and `{seq}` or `{seq:N}`, as in `{year}/{year}-{month}-{day}/{camera}_{seq:4}`.
   A template names a file up to its extension, which every file keeps, so a RAW+JPEG pair stays a pair and its sidecars keep finding it.
@@ -86,30 +88,47 @@ It follows the [GNOME Human Interface Guidelines](https://developer.gnome.org/hi
   A saved edit carries the original's EXIF and its sidecar along, so ratings and tags survive a Save As or an overwrite.
   A preset is a saved set of adjustments in the config, and batch editing applies one to a selection and writes the results to a folder.
 - **The engine** (`develop`) is colibri's own CPU pipeline in the core, linear Rec.2020 in f32, in a fixed order of stages with one display transform at the end, as darktable's scene-referred model has it.
-  The colour stages work pixel by pixel in bands on rayon, and the result reaches GTK as a `GdkMemoryTexture`.
+  The colour stages work pixel by pixel in bands on rayon, the detail stages filter whole planes, and the result reaches GTK as a `GdkMemoryTexture`.
   A GPU path waits until the CPU one is measured too slow, and the CPU path then stays as its reference.
-- **The stages** run as retouch, scene, tone, color, curve, display and geometry.
+- **The stages** run as lens, retouch, denoise, scene, tone, color, curve, sharpen, display and geometry.
   Scene is white balance and exposure in one matrix, a von Kries adaptation in Bradford's cone space times 2^EV.
   Tone is one gain on luminance, darktable's tone equalizer in four bands for blacks, shadows, highlights and whites followed by a sine S-curve on CIE L* for contrast.
   Color takes vibrance, saturation and the eight bands of the HSL mixer in one round trip through OkLCh.
   Curve holds the master curve and the red, green and blue ones, monotone cubic splines on the sRGB-encoded axis the histogram shows.
   Display rolls the highlights off with a shoulder on the largest channel, which keeps their hue.
-- **Retouch** works on the source before any colour, so its spots stay on the content whatever the geometry does.
+  Color's cube roots and hue come from fast approximations, fdlibm's guess refined by Halley's method and Hastings' arctangent, and the mixer is blended once into a table of half-degree hue steps.
+  Each band of a pixel stage works with its own copy of the stage's closure, since with a shared one the compiler reads its tables again after every pixel's write, which made the colour stage three times as slow.
+- **Lens correction** comes first and looks the photo's profile up in LensFun's database by the camera and lens its EXIF names, through the `lensfun` crate, a pure-Rust port (LGPL-3.0) that bundles the database (CC-BY-SA 3.0) into the binary.
+  Each output pixel finds its source through the distortion model for green and the TCA model from there for red and blue, takes the vignetting gain of that point and is sampled with Catmull-Rom bicubic interpolation.
+  The source points are worked out on a grid of 8 pixels and interpolated in between, and the photo is scaled about its centre until its border lands inside the source, the best fit darktable's auto scale finds.
+  Without a profile, or without a focal length for a zoom, the stage does nothing, while a manual vignetting amount in EV at the corners needs no profile.
+  The database loads on the first lookup in about 40 ms, which a save causes only with lens correction on and the editor once, on its render thread, to say whether the photo has a profile.
+- **Retouch** works right after lens correction and before any colour, so its spots stay on the content whatever the geometry does and lie in the corrected photo's coordinates.
+  Turning lens correction on or off after placing spots moves the content under them by the distortion, a few pixels near the corners.
   A clone copies its source disc, and a heal lays the source's details over the light of the ring around the disc blurred inwards, a frequency separation that darktable's Poisson heal would improve on.
   Red-eye pulls the red of a pixel towards the mean of its green and blue where red dominates, after GEGL's red-eye removal, and every disc fades out over one feather.
-- **Geometry** comes last, because the colour stages before it are pointwise, so moving the crop or the straighten re-runs it alone.
+- **Noise reduction** follows retouching in the scene's light and works in Oklab, whose lightness spaces the tones evenly enough for one noise level to fit shadows and highlights alike.
+  Luminance noise is smoothed by the guided filter of He, Sun and Tang on lightness by itself, the simplest edge-preserving filter whose cost does not grow with its radius, and colour noise by the same filter on a and b over a larger box, guided by lightness.
+  Colour therefore still bleeds across an edge between two colours of equal lightness, and darktable's wavelet or non-local means denoising is the upgrade where that or heavy noise shows.
+- **Sharpening** comes after the curves and before the display transform, darktable's unsharp mask on lightness with a threshold, and clarity adds or takes away the detail a guided filter leaves over a large box, which keeps it free of halos.
+  Both reach a pixel as a gain on R, G and B, which keeps its hue and saturation.
+- **Geometry** comes last, because every stage before it is pointwise or reads only pixels close by, so moving the crop or the straighten re-runs it alone.
   Quarter turns, flips and crops copy whole pixels, while straighten and perspective are one homography about the centre, a rotation followed by a keystone, sampled with Catmull-Rom bicubic interpolation in linear light.
   The warped photo is cut to the largest centred rectangle inside it, as darktable's rotate and perspective module crops, and an explicit crop is cut at the frame's edges and shrinks about its centre until it fits inside the warped photo.
 - **Every stage is the identity at its defaults** and is skipped there, so a photo looks exactly as it did the moment the editor opens.
-  The roll-off's knee therefore sits at white by default, since a rendered photo already fits the display.
+  The roll-off's knee therefore sits at white by default, since a rendered photo already fits the display, and lens correction starts off.
 - **Each stage's output is cached** by `Pipeline`, so a change re-runs only the stages from the first one whose adjustments changed.
   A save keeps no stage's output and runs the stages in place on the whole photo.
 - **Adjustments** (`Params`) are plain data with serde, each slider from −1 to 1 and exposure in EV, so a preset is their TOML and an older preset reads with defaults for what it lacks.
   Every point in them is normalised, centres to the photo's width and height and radii to its short edge, so an edit made on the preview applies to the whole photo unchanged.
+  The detail stages' radii are normalised too, so a preview resembles the export shrunk to its size.
+  A preview cannot show detail at the scale of the whole photo's pixels, though, since shrinking has averaged most of their noise away and a radius under a preview pixel still blurs one, so it overstates noise reduction and understates sharpening.
   `geometry::to_source` and `geometry::from_source` carry a point between the output and the source, for the crop overlay and the spots, and `Geometry::turned` and `Geometry::mirrored` turn or mirror what the screen shows with the crop and keystone carried along.
   A preset in `config.toml` holds only what differs from the defaults, each value written as the f32 it is, so it reads as what it changes.
   The automatic fixes are pure functions of the pipeline's input, auto exposure taking the median luminance to middle grey and auto white balance turning the average colour grey.
-- **A save** (`export`) decodes the whole photo again, renders it at the size its crop leaves and writes it through the safe save as an 8-bit 4:2:0 JPEG, a 16-bit PNG or a 16-bit TIFF.
+- **Looks** are six built-in presets, Black & White, Warm, Cool, Vivid, Matte and Vintage, each a function that sets only its own colour and tone fields.
+  Applying one therefore keeps the photo's lens correction, retouching, detail and geometry, and a second look sets its fields over the first's.
+- **A save** (`export`) decodes the whole photo again, reads its lens from the EXIF when lens correction is on, renders it at the size its crop leaves and writes it through the safe save as an 8-bit 4:2:0 JPEG, a 16-bit PNG or a 16-bit TIFF.
   Its pixels are sRGB, converted exactly through moxcms and tagged with moxcms's sRGB profile, and the original's EXIF goes along into a JPEG or a PNG.
   The source's sidecar is copied beside a new file and stays where it is on an overwrite.
   A file that exists, or whose sidecar does, is written over only on request, and writing over the source is gated on the etag taken before it was read.
@@ -221,12 +240,15 @@ It follows the [GNOME Human Interface Guidelines](https://developer.gnome.org/hi
 
 - The Edit pane edits the loupe's photo while the loupe is in front with its preview decoded, and says so in a compact status page otherwise, as for a RAW or a video.
   `D` in the loupe brings it to the front with the keyboard on its first control.
-- The histogram of the latest render heads it over Auto Exposure and Auto White Balance, then collapsible groups after Lightroom's Develop panel follow, White Balance, Light, Color with the HSL mixer, Curve, Geometry and Retouch, each with a button that resets it.
-  The presets, Save As…, Reset All and Overwrite… end the pane.
+- The histogram of the latest render heads it over Auto Exposure and Auto White Balance and a strip of the built-in looks.
+  Collapsible groups after Lightroom's Develop panel follow, White Balance, Light with clarity, Color with the HSL mixer, Curve, Detail, Lens Correction, Geometry and Retouch, each with a button that resets it, and the presets, Save As…, Reset All and Overwrite… end the pane.
+- A look is laid on as one step, in place of the look before it while nothing else has changed since, so looks tried in turn never pile up.
 - A slider shows its value beside its name and resets on a double-click of either, or on Backspace or Delete while it has the keyboard.
   One table holds every slider's step, name, range, unit and the adjustment it reads and writes, so a new adjustment is one entry.
 - The curve editor draws the engine's own spline over its channel's histogram.
   A press on a point drags it and a press elsewhere adds one, while a double-click or a drag off the editor removes one, and Page Up, Page Down, the arrows and Delete do the same from the keyboard.
+- Lens Correction names the photo's LensFun profile, which its switches need, or says there is none for the lens, while its vignetting amount works on any photo.
+  The render thread makes each photo's pipeline with the lens its EXIF names and looks the profile up then.
 - Geometry holds the quarter turns and mirrors, the crop's aspect and the crop and straighten tools, and Retouch the heal, clone and red-eye tools with a new disc's size and every disc's feather.
 
 ### Undo and saving
@@ -240,9 +262,32 @@ It follows the [GNOME Human Interface Guidelines](https://developer.gnome.org/hi
 - Copy Edits and Paste Edits (`Ctrl+Shift+C`, `Ctrl+Shift+V`) carry the adjustments from one photo onto the loupe's photo or the grid's selection, leaving out the spots and the geometry, which belong to the photo they were placed on.
 - A preset holds the same, saved by name from the Edit pane into the config's `presets`, and Apply a Preset to the Selection… saves the grid's selection with one into a folder, a bar counting the photos and a toast saying how it went.
 
+### Import
+
+- An `AdwDialog` (`Ctrl+Shift+I`, `win.import`) lists the cards and cameras mounted in an `AdwComboRow`, a card being a mount with a `DCIM` folder and a camera one that gvfs mounts through gphoto2, read through its FUSE path.
+  The row's folder button adds any folder, its `DCIM` taken where it is a card's root.
+- A card or a camera mounted while a library is open is offered in a toast with Import…, or listed in the dialog where it is open.
+- The source is scanned on a worker, and the template entry, the config's `import_template`, is planned from that scan once typing pauses for 300 ms.
+  One plan runs at a time, since a plan hashes every photo the library may hold already.
+- Under the entry the first photo's destination shows, or in the error colour why the template names no file.
+- The plan lists every photo with where it goes in a `GtkListView`, a duplicate dimmed beside the file the library holds and a suffixed name marked Renamed, and a line under it counts the copies, the suffixes and the duplicates and gives the size of the copies.
+- Move Photos (`import_move`) deletes each source once it is copied, so its first press asks again in the dialog itself, the button turning destructive beside a warning, and any change takes the question back.
+- Import keeps the template and the mode in the config and runs on a worker under a progress bar with Cancel, the dialog staying up until it is done.
+- A toast says what was copied, skipped and failed, and the dialog closes, or stays with each failed photo listed with why.
+- The library's watcher sees the copies land, so the index is never told.
+
+### Batch rename
+
+- `F2` (`win.rename`) opens an `AdwDialog` on the current photos with a template entry, `{name}` by default, and the tokens as buttons that type themselves at the cursor without taking the keyboard.
+- Each pause in typing plans the template on a worker after 200 ms, and the preview lists each photo with its new name, then the partners that go along, each conflict in the error colour under its photo.
+- Rename waits while a conflict is listed, while no name changes and while the plan is on its way, and Enter in the entry presses it.
+- The renames run on the window's writer after the sidecar writes asked for before them, and a toast says "Renamed 3 photos" with Undo, which runs the plan back.
+- The grid's items take their new names the moment the renames land, so the selection, the loupe and the Info pane follow at once, and the loupe keeps what it decoded.
+- Until the watcher's news an answer from the index still holds the old names, and each is taken as its renamed item's while the file there is still that item's by size and mtime, which tells a swap's answers before and after the news apart.
+
 ### Primary menu
 
-- It holds Open Folder… in a section of its own, then Save As…, Overwrite Original… and Apply a Preset to the Selection…, over Preferences, Keyboard Shortcuts, About Colibri and Quit, and `F10` opens it.
+- Its sections hold Open Folder…, then Import… and Rename…, then Save As…, Overwrite Original… and Apply a Preset to the Selection…, then Preferences, Keyboard Shortcuts, About Colibri and Quit, and `F10` opens it.
 - Labels come from the action table, so the menu and Keyboard Shortcuts cannot disagree.
 
 ### Empty states
@@ -303,6 +348,8 @@ It follows the [GNOME Human Interface Guidelines](https://developer.gnome.org/hi
 | Action | Keys |
 | --- | --- |
 | Open Folder | `Ctrl+O` |
+| Import | `Ctrl+Shift+I` |
+| Rename the Current Photos | `F2` |
 | Search Photos | `Ctrl+F` |
 | Open Photo in the Loupe | `Enter` |
 | Next or Previous Photo in the Loupe | `Right`, `Left` |

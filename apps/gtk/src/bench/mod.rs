@@ -16,11 +16,25 @@
 //!   presses `3` and `P` there, waits for the sidecar writes and prints
 //!   `bench cull <rel> rating=<n> flag=<f>` as the sidecar file reads back. It writes, so it
 //!   refuses a library outside `/tmp`.
+//! - `COLIBRI_BENCH_IMPORT=<source>` with a folder inside `/tmp`: imports the photos under
+//!   `<source>` into it through the Import dialog and prints
+//!   `bench import copied=<n> duplicates=<m> ms=<t>`, from opening the dialog to the run's end. A
+//!   source whose photos the library holds already copies nothing, so it prints `copied=0` from the
+//!   plan. It writes, so it refuses a library outside `/tmp`.
+//! - `COLIBRI_BENCH_OPEN_IMPORT=<source>` with a folder: opens the Import dialog on `<source>`
+//!   once the walk has landed and leaves it to the pointer, for a screenshot, since a
+//!   `GtkFileDialog` does nothing under Xvfb. It prints nothing and does not quit.
+//! - `COLIBRI_BENCH_RENAME=1` with a folder inside `/tmp`: renames the grid's first three photos
+//!   by `trip-{seq:2}` through the Rename dialog and, once the watcher has brought their new names
+//!   into the grid, prints the selection's names as `bench rename renamed <names>`. Then it runs
+//!   the toast's Undo and prints `bench rename undone <names>` the same way, and exits 1 unless the
+//!   selection followed both. It writes, so it refuses a library outside `/tmp`.
 //! - `COLIBRI_BENCH_EDIT=1` with a folder: opens its `DSCF0401.JPG`, the generated photo at a
 //!   camera's size, in the loupe with the Edit pane in front, and prints `bench edit preview
-//!   <w>x<h>`, then for exposure moved through its slider and for the curve's middle point
-//!   `bench edit <slider> median <ms> worst <ms> render median <ms> worst <ms> n=<moves>`, each
-//!   move timed from the change to the frame that shows it before the next is made, and last
+//!   <w>x<h>`, then for exposure and noise reduction moved through their sliders and for the
+//!   curve's middle point `bench edit <slider> median <ms> worst <ms> render median <ms> worst
+//!   <ms> n=<moves>`, each move timed from the change to the frame that shows it before the next
+//!   is made, and last
 //!   `bench edit burst <moves> moves <n> renders last-frame <ms>` for moves made all at once.
 //! - `COLIBRI_BENCH_EXPORT=1` with a folder inside `/tmp`: edits that photo with an exposure and
 //!   a crop, saves it as a JPEG into `export/` beside the library through Save As's own save,
@@ -29,7 +43,10 @@
 //!   unsaved and the overwrite dropped its edits. It writes, so it refuses a library outside
 //!   `/tmp`.
 
+mod dialogs;
 mod edit;
+
+pub use dialogs::{imported, renamed};
 
 use crate::window::Window;
 use adw::prelude::*;
@@ -79,6 +96,15 @@ pub fn install_bench_hooks(window: &Rc<Window>) {
     }
     if std::env::var_os("COLIBRI_BENCH_CULL").is_some() {
         cull(window);
+    }
+    if let Some(source) = std::env::var_os("COLIBRI_BENCH_IMPORT") {
+        dialogs::import(window, PathBuf::from(source));
+    }
+    if let Some(source) = std::env::var_os("COLIBRI_BENCH_OPEN_IMPORT") {
+        dialogs::open_import(window, PathBuf::from(source));
+    }
+    if std::env::var_os("COLIBRI_BENCH_RENAME").is_some() {
+        dialogs::rename(window);
     }
     if std::env::var_os("COLIBRI_BENCH_EDIT").is_some() {
         edit::latency(window);
@@ -143,6 +169,7 @@ fn cull(window: &Rc<Window>) {
 
 /// What the window hears of its library, as it hears it.
 pub fn heard(window: &Window, event: &Event) {
+    dialogs::heard(event);
     if *event == Event::Walked && !WALKED.replace(true) {
         if std::env::var_os("COLIBRI_BENCH_SMOKE").is_some() {
             println!("bench smoke walked {}", crate::ms());

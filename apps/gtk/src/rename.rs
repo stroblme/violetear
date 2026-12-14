@@ -1,0 +1,418 @@
+//! Batch rename: the current photos named by a template in their folders (`rename` in the core),
+//! previewed as the template is typed and undone from the toast that says it is done.
+//!
+//! The preview is planned on a worker once typing pauses, and the renames run on the window's
+//! writer, after the sidecar writes asked for before them. The views follow at once
+//! (`Grid::rename`), since the index hears of the new names only from the watcher.
+
+use crate::item::Item;
+use crate::moves::{self, Row};
+use crate::toasts::Toast;
+use crate::window::Window;
+use crate::work::off_thread;
+use adw::prelude::*;
+use colibri_core::Kind;
+use colibri_core::rename::{self, Conflict, Plan, TOKENS};
+use gtk::{gio, glib};
+use std::cell::{Cell, RefCell};
+use std::collections::{HashMap, HashSet};
+use std::path::{Path, PathBuf};
+use std::rc::{Rc, Weak};
+use std::time::Duration;
+
+/// How long typing pauses before the preview is planned again.
+const SETTLE: Duration = Duration::from_millis(200);
+
+pub struct Rename {
+    dialog: adw::Dialog,
+    entry: adw::EntryRow,
+    /// Why the template cannot be planned, under the entry.
+    error: gtk::Label,
+    summary: gtk::Label,
+    rows: gio::ListStore,
+    button: gtk::Button,
+    root: PathBuf,
+    /// The photos to rename, relative to the library.
+    rels: Vec<String>,
+    /// The plan for the entry's text, `None` while it is being planned or cannot be.
+    plan: RefCell<Option<Plan>>,
+    /// Counts the plans asked for, so only the newest lands.
+    ticket: Cell<u64>,
+    soon: RefCell<Option<glib::SourceId>>,
+    window: Weak<Window>,
+}
+
+/// Open the dialog on the window's current photos, unless another dialog is up.
+pub fn open(window: &Rc<Window>) {
+    let items = window.current();
+    let Some(library) = window.library().filter(|_| !items.is_empty()) else {
+        return;
+    };
+    if window.window.visible_dialog().is_some() {
+        return;
+    }
+    let rename = Rename::new(window, library.root(), &items);
+    window.renaming.replace(Some(rename.clone()));
+    let weak = Rc::downgrade(window);
+    rename.dialog.connect_closed(move |_| {
+        if let Some(window) = weak.upgrade() {
+            window.renaming.take();
+        }
+    });
+    rename.dialog.present(Some(&window.window));
+    rename.entry.grab_focus();
+    rename.replan();
+}
+
+impl Rename {
+    fn new(window: &Rc<Window>, root: &Path, items: &[Item]) -> Rc<Rename> {
+        let cancel = gtk::Button::with_label("Cancel");
+        let button = gtk::Button::builder()
+            .label("Rename")
+            .sensitive(false)
+            .css_classes(["suggested-action"])
+            .build();
+        let header = adw::HeaderBar::builder()
+            .show_start_title_buttons(false)
+            .show_end_title_buttons(false)
+            .build();
+        header.pack_start(&cancel);
+        header.pack_end(&button);
+
+        let entry = adw::EntryRow::builder()
+            .title("New Name")
+            .text("{name}")
+            .build();
+        let error = gtk::Label::builder()
+            .xalign(0.0)
+            .wrap(true)
+            .visible(false)
+            .margin_top(6)
+            .css_classes(["caption", "error"])
+            .build();
+        let group = adw::PreferencesGroup::new();
+        group.add(&entry);
+        group.add(&error);
+        let chips = adw::WrapBox::builder()
+            .child_spacing(6)
+            .line_spacing(6)
+            .build();
+        for token in TOKENS {
+            chips.append(&chip(&entry, token));
+        }
+        let summary = gtk::Label::builder()
+            .xalign(0.0)
+            .margin_top(6)
+            .css_classes(["heading"])
+            .build();
+        let (rows, list) = moves::list();
+        let content = gtk::Box::builder()
+            .orientation(gtk::Orientation::Vertical)
+            .spacing(12)
+            .margin_start(18)
+            .margin_end(18)
+            .margin_bottom(18)
+            .margin_top(6)
+            .build();
+        content.append(&group);
+        content.append(&chips);
+        content.append(&summary);
+        content.append(&list);
+        let view = adw::ToolbarView::new();
+        view.add_top_bar(&header);
+        view.set_content(Some(&content));
+        let dialog = adw::Dialog::builder()
+            .title(match items.len() {
+                1 => "Rename Photo".to_string(),
+                n => format!("Rename {n} Photos"),
+            })
+            .content_width(520)
+            .content_height(600)
+            .child(&view)
+            .build();
+
+        let rename = Rc::new(Rename {
+            dialog,
+            entry,
+            error,
+            summary,
+            rows,
+            button,
+            root: root.to_path_buf(),
+            rels: items.iter().map(Item::rel).collect(),
+            plan: RefCell::default(),
+            ticket: Cell::new(0),
+            soon: RefCell::default(),
+            window: Rc::downgrade(window),
+        });
+        let dialog = rename.dialog.downgrade();
+        cancel.connect_clicked(move |_| {
+            if let Some(dialog) = dialog.upgrade() {
+                dialog.close();
+            }
+        });
+        let weak = Rc::downgrade(&rename);
+        rename.button.connect_clicked(move |_| {
+            if let Some(rename) = weak.upgrade() {
+                rename.confirm();
+            }
+        });
+        let weak = Rc::downgrade(&rename);
+        rename.entry.connect_entry_activated(move |_| {
+            if let Some(rename) = weak.upgrade() {
+                rename.confirm();
+            }
+        });
+        let weak = Rc::downgrade(&rename);
+        rename.entry.connect_changed(move |_| {
+            if let Some(rename) = weak.upgrade() {
+                rename.replan_soon();
+            }
+        });
+        rename
+    }
+
+    /// Plan the entry's text once typing pauses for [`SETTLE`], Rename waiting for it.
+    fn replan_soon(self: &Rc<Self>) {
+        self.plan.take();
+        self.button.set_sensitive(false);
+        if let Some(id) = self.soon.take() {
+            id.remove();
+        }
+        let weak = Rc::downgrade(self);
+        let id = glib::timeout_add_local_once(SETTLE, move || {
+            if let Some(rename) = weak.upgrade() {
+                rename.soon.take();
+                rename.replan();
+            }
+        });
+        self.soon.replace(Some(id));
+    }
+
+    /// Plan the entry's text on a worker and show the newest plan as it lands.
+    fn replan(self: &Rc<Self>) {
+        let ticket = self.ticket.get() + 1;
+        self.ticket.set(ticket);
+        let (root, rels, template) = (self.root.clone(), self.rels.clone(), self.entry.text());
+        let weak = Rc::downgrade(self);
+        glib::spawn_future_local(async move {
+            let planned = off_thread("rename", move || rename::plan(&root, &rels, &template)).await;
+            if let Some(rename) = weak.upgrade().filter(|r| r.ticket.get() == ticket) {
+                match planned {
+                    Some(Ok(plan)) => rename.show(plan),
+                    Some(Err(e)) => rename.refuse(&e.to_string()),
+                    None => rename.refuse("Its worker stopped"),
+                }
+            }
+        });
+    }
+
+    /// Show `plan`: each photo with its new name and its conflicts, and Rename while it can run.
+    fn show(&self, plan: Plan) {
+        self.error.set_visible(false);
+        self.entry.remove_css_class("error");
+        let photos: Vec<&rename::Move> = (plan.moves.iter())
+            .filter(|m| Kind::of(Path::new(&m.from)).is_some())
+            .collect();
+        let selected: HashSet<&String> = self.rels.iter().collect();
+        let new: HashMap<&String, &String> = photos.iter().map(|m| (&m.from, &m.to)).collect();
+        let mut said = conflicts(&plan.conflicts);
+        // The photos asked for in their order, then the partners that go along.
+        let rels = (self.rels.iter()).chain(
+            (photos.iter())
+                .map(|m| &m.from)
+                .filter(|from| !selected.contains(from)),
+        );
+        let rows = rels.map(|rel| {
+            let to = new.get(rel).copied();
+            Row {
+                from: name(rel).to_string(),
+                to: name(to.unwrap_or(rel)).to_string(),
+                tag: to.is_none().then_some("Unchanged"),
+                dim: to.is_none(),
+                error: said.remove(rel.as_str()).map(|said| said.join("\n")),
+            }
+        });
+        moves::fill(&self.rows, rows);
+        self.summary
+            .set_label(&match (plan.conflicts.len(), photos.len()) {
+                (0, 0) => "Every photo keeps its name".to_string(),
+                (0, 1) => "1 photo gets a new name".to_string(),
+                (0, n) => format!("{n} photos get new names"),
+                (1, _) => "1 conflict to resolve".to_string(),
+                (n, _) => format!("{n} conflicts to resolve"),
+            });
+        self.button
+            .set_sensitive(plan.conflicts.is_empty() && !photos.is_empty());
+        self.plan.replace(Some(plan));
+    }
+
+    /// Say why the entry's text cannot be planned, under it.
+    fn refuse(&self, why: &str) {
+        self.error.set_label(why);
+        self.error.set_visible(true);
+        self.entry.add_css_class("error");
+        moves::fill(&self.rows, []);
+        self.summary.set_label("");
+        self.button.set_sensitive(false);
+    }
+
+    /// Rename by the plan shown, if it can run, and close once it has. The plan is taken, so a
+    /// second Enter meanwhile runs nothing.
+    pub(crate) fn confirm(self: &Rc<Self>) {
+        let runnable = |p: &Plan| p.conflicts.is_empty() && !p.moves.is_empty();
+        let plan = self.plan.take().filter(runnable);
+        let (Some(plan), Some(window)) = (plan, self.window.upgrade()) else {
+            return;
+        };
+        self.button.set_sensitive(false);
+        let weak = Rc::downgrade(self);
+        glib::spawn_future_local(async move {
+            let ran = run(&window, plan, false).await;
+            let Some(rename) = weak.upgrade() else {
+                return;
+            };
+            match ran {
+                true => {
+                    rename.dialog.close();
+                }
+                false => rename.replan(),
+            }
+        });
+    }
+
+    /// Type `template` into the entry, as `COLIBRI_BENCH_RENAME` does.
+    #[cfg(feature = "bench")]
+    pub fn set_template(&self, template: &str) {
+        self.entry.set_text(template);
+    }
+
+    /// Whether the plan shown can run.
+    #[cfg(feature = "bench")]
+    pub fn ready(&self) -> bool {
+        self.button.is_sensitive()
+    }
+}
+
+/// A button that types `token` into `entry` at its cursor, in place of what is selected there.
+/// It never takes the keyboard, so the cursor stays where it was.
+fn chip(entry: &adw::EntryRow, token: &'static str) -> gtk::Button {
+    let chip = gtk::Button::builder()
+        .label(token)
+        .focus_on_click(false)
+        .tooltip_text(format!("Insert {token}"))
+        .css_classes(["monospace"])
+        .build();
+    let entry = entry.downgrade();
+    chip.connect_clicked(move |_| {
+        if let Some(entry) = entry.upgrade() {
+            entry.delete_selection();
+            let mut at = entry.position();
+            entry.insert_text(token, &mut at);
+            entry.set_position(at);
+        }
+    });
+    chip
+}
+
+/// What keeps each photo from its new name, by its path.
+fn conflicts(conflicts: &[Conflict]) -> HashMap<&str, Vec<String>> {
+    let mut said: HashMap<&str, Vec<String>> = HashMap::new();
+    for conflict in conflicts {
+        match conflict {
+            Conflict::Shared { to, from } => {
+                for rel in from {
+                    let others: Vec<&str> = (from.iter())
+                        .filter(|f| *f != rel)
+                        .take(3)
+                        .map(|f| name(f))
+                        .collect();
+                    let others = match from.len() - 1 {
+                        n if n > others.len() => format!("{n} other photos"),
+                        _ => others.join(", "),
+                    };
+                    let shared = format!("{} is the new name of {others} too", name(to));
+                    said.entry(rel).or_default().push(shared);
+                }
+            }
+            Conflict::Taken { to, from } => {
+                let taken = format!("{} is taken by a file that stays", name(to));
+                said.entry(from).or_default().push(taken);
+            }
+        }
+    }
+    said
+}
+
+/// The file name of `rel`.
+fn name(rel: &str) -> &str {
+    rel.rsplit('/').next().unwrap_or(rel)
+}
+
+/// Make `plan`'s renames on the window's writer, after the sidecar writes asked for before them,
+/// have the views follow and say so in a toast, whose Undo runs the renames back. Answers whether
+/// they were made, a failure said in a toast too.
+async fn run(window: &Rc<Window>, plan: Plan, undoing: bool) -> bool {
+    let photos = (plan.moves.iter())
+        .filter(|m| Kind::of(Path::new(&m.from)).is_some())
+        .count();
+    let moves: Vec<(String, String)> = (plan.moves.iter())
+        .map(|m| (m.from.clone(), m.to.clone()))
+        .collect();
+    let ran = window.writes.run(move || rename::run(&plan)).await;
+    let report = match ran {
+        Some(Ok(report)) => report,
+        failed => {
+            let why = match failed {
+                Some(Err(e)) => e.to_string(),
+                _ => "its worker stopped".to_string(),
+            };
+            window.toast(&match undoing {
+                false => format!("Cannot rename the photos: {why}"),
+                true => format!("Cannot undo the rename: {why}"),
+            });
+            return false;
+        }
+    };
+    follow(window, &moves);
+    let photos = match photos {
+        1 => "1 photo".to_string(),
+        n => format!("{n} photos"),
+    };
+    if undoing {
+        window.toast(&format!("Gave {photos} their names back"));
+        return true;
+    }
+    #[cfg(feature = "bench")]
+    crate::bench::renamed(report.undo.clone());
+    let weak = Rc::downgrade(window);
+    let toast = Toast::new(&format!("Renamed {photos}")).button("_Undo", move || {
+        if let Some(window) = weak.upgrade() {
+            undo(&window, report.undo.clone());
+        }
+    });
+    window.toasts.add(toast);
+    true
+}
+
+/// Run `plan`, a rename's undo, as the toast's Undo does.
+pub fn undo(window: &Rc<Window>, plan: Plan) {
+    let window = window.clone();
+    glib::spawn_future_local(async move {
+        run(&window, plan, true).await;
+    });
+}
+
+/// Have the grid, the loupe and the Info pane follow the photos `moves` renamed.
+fn follow(window: &Window, moves: &[(String, String)]) {
+    if let Some(grid) = window.grid() {
+        grid.rename(moves);
+    }
+    if let Some(loupe) = window.loupe.borrow().clone() {
+        loupe.renamed(moves);
+    }
+    window.edit.renamed(moves);
+    // Retitles the loupe's tab after its photo's new name.
+    window.loupe_moved();
+    window.sync_info();
+}

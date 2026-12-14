@@ -391,6 +391,17 @@ impl Loupe {
         (before.and_then(item), item(after))
     }
 
+    /// Keep what is decoded for the photos `moves` renames, each `(from, to)`, under their new
+    /// names, all at once so a swap's two photos keep their own.
+    pub fn renamed(&self, moves: &[(String, String)]) {
+        for (rel, _) in self.decoded.borrow_mut().iter_mut() {
+            if let Some((_, to)) = moves.iter().find(|(from, _)| from == rel) {
+                rel.clone_from(to);
+            }
+        }
+        self.preview.renamed(moves);
+    }
+
     /// Let go of every decoded photo and the editor's render, as the tab closes.
     pub fn clear(&self) {
         self.decoded.borrow_mut().clear();

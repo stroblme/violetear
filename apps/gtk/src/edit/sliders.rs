@@ -18,6 +18,8 @@ pub enum Unit {
     /// A share of the photo's short edge, in percent.
     Percent,
     Degrees,
+    /// Pixels, one decimal.
+    Pixels,
 }
 
 impl Unit {
@@ -28,6 +30,7 @@ impl Unit {
             Unit::Amount => return format!("{:.0}", v * 100.0),
             Unit::Percent => return format!("{:.1} %", v * 100.0),
             Unit::Degrees => (v, 1, "°"),
+            Unit::Pixels => return format!("{v:.1} px"),
         };
         let text = format!("{:.*}", decimals, v.abs());
         // A sign on all but zero, which reads as the slider at rest.
@@ -45,7 +48,7 @@ impl Unit {
             Unit::Ev => (0.05, 0.5),
             Unit::Signed | Unit::Amount => (0.01, 0.1),
             Unit::Percent => (0.001, 0.01),
-            Unit::Degrees => (0.1, 1.0),
+            Unit::Degrees | Unit::Pixels => (0.1, 1.0),
         }
     }
 }
@@ -130,6 +133,14 @@ pub const LIGHT: &[Slider] = &[
         set: |p, v| p.tone.blacks = v,
     },
     Slider {
+        step: "clarity",
+        label: "Clarity",
+        range: (-1.0, 1.0),
+        unit: Unit::Signed,
+        get: |p| p.detail.clarity,
+        set: |p, v| p.detail.clarity = v,
+    },
+    Slider {
         step: "rolloff",
         label: "Highlight Roll-Off",
         range: (0.0, 1.0),
@@ -157,6 +168,62 @@ pub const COLOR: &[Slider] = &[
         set: |p, v| p.color.saturation = v,
     },
 ];
+
+/// A sharpening radius in pixels of a 24 MP photo's short edge, 4000 of them, the unit the
+/// engine's default of one pixel is given in.
+const RADIUS: f32 = 4000.0;
+
+pub const DETAIL: &[Slider] = &[
+    Slider {
+        step: "sharpen-amount",
+        label: "Sharpening",
+        range: (0.0, 1.0),
+        unit: Unit::Amount,
+        get: |p| p.detail.sharpen_amount,
+        set: |p, v| p.detail.sharpen_amount = v,
+    },
+    Slider {
+        step: "sharpen-radius",
+        label: "Radius",
+        range: (0.4, 3.0),
+        unit: Unit::Pixels,
+        get: |p| p.detail.sharpen_radius * RADIUS,
+        set: |p, v| p.detail.sharpen_radius = v / RADIUS,
+    },
+    Slider {
+        step: "sharpen-threshold",
+        label: "Threshold",
+        range: (0.0, 1.0),
+        unit: Unit::Amount,
+        get: |p| p.detail.sharpen_threshold,
+        set: |p, v| p.detail.sharpen_threshold = v,
+    },
+    Slider {
+        step: "luma-nr",
+        label: "Noise Reduction",
+        range: (0.0, 1.0),
+        unit: Unit::Amount,
+        get: |p| p.detail.luma_nr,
+        set: |p, v| p.detail.luma_nr = v,
+    },
+    Slider {
+        step: "chroma-nr",
+        label: "Color Noise Reduction",
+        range: (0.0, 1.0),
+        unit: Unit::Amount,
+        get: |p| p.detail.chroma_nr,
+        set: |p, v| p.detail.chroma_nr = v,
+    },
+];
+
+pub const LENS: &[Slider] = &[Slider {
+    step: "manual-vignetting",
+    label: "Vignetting Amount",
+    range: (-1.0, 1.0),
+    unit: Unit::Ev,
+    get: |p| p.lens.manual_vignetting,
+    set: |p, v| p.lens.manual_vignetting = v,
+}];
 
 pub const GEOMETRY: &[Slider] = &[
     Slider {
@@ -259,5 +326,6 @@ mod tests {
         assert_eq!(Unit::Signed.format(-0.001), "0");
         assert_eq!(Unit::Degrees.format(0.0), "0.0°");
         assert_eq!(Unit::Amount.format(0.5), "50");
+        assert_eq!(Unit::Pixels.format(1.0), "1.0 px");
     }
 }

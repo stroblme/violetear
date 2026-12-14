@@ -10,6 +10,7 @@
 use super::{Curve, Curves, Lut};
 
 /// A monotone cubic Hermite spline.
+#[derive(Clone)]
 pub(super) struct Spline {
     x: Vec<f32>,
     y: Vec<f32>,
@@ -111,7 +112,7 @@ fn decode(e: f32) -> f32 {
     }
 }
 
-pub(super) fn prepare(curves: &Curves) -> impl Fn([f32; 3]) -> [f32; 3] + Sync {
+pub(super) fn prepare(curves: &Curves) -> impl Fn([f32; 3]) -> [f32; 3] + Sync + Clone {
     let master = Spline::new(&curves.master);
     let channels = [&curves.red, &curves.green, &curves.blue].map(Spline::new);
     let chain = move |c: usize, v: f32| decode(channels[c].at(master.at(encode(v))));

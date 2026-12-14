@@ -11,6 +11,8 @@ use std::rc::Rc;
 pub const ACTIONS: &[(&str, &str, &[&str])] = &[
     ("win.open-folder", "Open Folder…", &["<Primary>o"]),
     ("win.find", "Search Photos", &["<Primary>f"]),
+    ("win.import", "Import…", &["<Primary><Shift>i"]),
+    ("win.rename", "Rename…", &["F2"]),
     ("win.undo-edit", "Undo Edit", &["<Primary>z"]),
     ("win.redo-edit", "Redo Edit", &["<Primary><Shift>z"]),
     ("win.copy-edits", "Copy Edits", &["<Primary><Shift>c"]),
@@ -73,6 +75,8 @@ pub fn install(window: &Rc<Window>) {
             match name {
                 "open-folder" => window.choose_folder(),
                 "find" => window.find(),
+                "import" => crate::import::open(&window, None),
+                "rename" => crate::rename::open(&window),
                 "undo-edit" | "redo-edit" => undo(&window, name == "undo-edit"),
                 "copy-edits" => {
                     if let Some(item) = window.current().first() {
@@ -97,9 +101,10 @@ pub fn install(window: &Rc<Window>) {
 /// The primary menu's button. `primary` gives it GNOME's `F10`.
 pub fn menu_button() -> gtk::MenuButton {
     let menu = gio::Menu::new();
-    // By what an item changes: which library the window is on, then the application.
-    let sections: [&[&str]; 3] = [
+    // By what an item changes: which library the window is on, its photos, then the application.
+    let sections: [&[&str]; 4] = [
         &["win.open-folder"],
+        &["win.import", "win.rename"],
         &["win.save-as", "win.overwrite", "win.batch"],
         &["win.preferences", "win.shortcuts", "win.about", "app.quit"],
     ];

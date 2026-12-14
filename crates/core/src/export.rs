@@ -15,7 +15,7 @@ use image::{DynamicImage, ImageBuffer, ImageEncoder};
 use rayon::prelude::*;
 
 use crate::decode::{self, Rgba32F};
-use crate::develop::{self, Params};
+use crate::develop::{self, LensInfo, Params};
 use crate::fs::Etag;
 use crate::{Error, Result, color, sidecar};
 
@@ -86,7 +86,12 @@ pub fn export(source: &Path, params: &Params, dest: &Path, opts: &ExportOptions)
 
     let decoded = decode::decode(source)?;
     let mut pixels = decoded.pixels;
-    develop::apply(&mut pixels, params);
+    // Lens correction looks its profile up by the camera and lens the source's EXIF names.
+    let lens = match params.lens.enabled {
+        true => LensInfo::from(&crate::exif::read(source)?),
+        false => LensInfo::default(),
+    };
+    develop::apply(&mut pixels, params, &lens);
     let bytes = encode(pixels, decoded.exif.as_deref(), opts.format)
         .map_err(|e| Error::Encode(format!("{}: {e}", dest.display())))?;
     crate::fs::write(dest, &bytes, expected)?;
@@ -299,6 +304,25 @@ mod tests {
         };
         export(&source, &params, &dest, &ExportOptions::default()).unwrap();
         assert_eq!(icc_and_size(&dest).1, (200, 300));
+    }
+
+    /// The source's EXIF names a Canon EOS R6 with its RF 24-105, which LensFun holds, so turning
+    /// lens correction on changes the photo.
+    #[test]
+    fn lens_correction_finds_the_lens_the_sources_exif_names() {
+        let dir = tempfile::tempdir().unwrap();
+        let source = photo(dir.path());
+        let opts = ExportOptions {
+            format: Format::Png,
+            ..ExportOptions::default()
+        };
+        let mut params = Params::default();
+        let (plain, corrected) = (dir.path().join("plain.png"), dir.path().join("lens.png"));
+        export(&source, &params, &plain, &opts).unwrap();
+        params.lens.enabled = true;
+        export(&source, &params, &corrected, &opts).unwrap();
+        let pixels = |path: &Path| image::open(path).unwrap().into_rgb16().into_raw();
+        assert_ne!(pixels(&plain), pixels(&corrected));
     }
 
     /// A 16-bit grey that is no 8-bit level comes back to within a step, which a byte-order slip

@@ -9,7 +9,7 @@
 /// How far below white the knee sits at full strength.
 const DEPTH: f32 = 0.5;
 
-pub(super) fn prepare(rolloff: f32) -> impl Fn([f32; 3]) -> [f32; 3] + Sync {
+pub(super) fn prepare(rolloff: f32) -> impl Fn([f32; 3]) -> [f32; 3] + Sync + Clone {
     let knee = 1.0 - DEPTH * rolloff.clamp(0.0, 1.0);
     let room = 1.0 - knee;
     move |rgb| {

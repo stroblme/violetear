@@ -82,6 +82,14 @@ impl Item {
         self.bump();
     }
 
+    /// Call the photo `rel` from now on, as a rename it was given has named it.
+    pub fn set_rel(&self, rel: &str) {
+        if let Some(photo) = self.imp().photo.borrow_mut().as_mut() {
+            photo.rel = rel.to_string();
+        }
+        self.bump();
+    }
+
     /// Take in `photo` as the grid's query `ticket` found it in the index, unless a write of
     /// ours is on its way or landed after that query was asked. A file that changed loses its
     /// thumbnail, and the answer says so, to ask for it again.

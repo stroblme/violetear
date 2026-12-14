@@ -10,7 +10,7 @@
 
 use super::{Loupe, Shown};
 use colibri_core::color;
-use colibri_core::develop::{Geometry, Histogram, Params, Pipeline, Rgba32F, geometry};
+use colibri_core::develop::{Geometry, Histogram, LensInfo, Params, Pipeline, Rgba32F, geometry};
 use futures_channel::mpsc::{UnboundedReceiver, UnboundedSender};
 use gtk::prelude::*;
 use gtk::{gdk, glib};
@@ -24,6 +24,8 @@ use std::time::Instant;
 struct Job {
     rel: String,
     input: Arc<Rgba32F>,
+    /// The camera and lens its EXIF names, which lens correction looks up.
+    lens: LensInfo,
     params: Params,
     seq: u64,
 }
@@ -38,6 +40,8 @@ pub(super) struct Frame {
     geometry: Geometry,
     /// How long the engine took, from the adjustments to the texture's bytes.
     ms: f64,
+    /// The photo's lens in LensFun, `None` where it holds none.
+    profile: Option<String>,
 }
 
 enum Ask {
@@ -95,11 +99,14 @@ impl Drop for Renderer {
     }
 }
 
+/// The pipeline of the photo shown, with the decode it was made over, held weakly so a photo
+/// let go of frees its pixels and its address cannot come back as another's, and its lens
+/// profile's name.
+type Held = Option<(std::sync::Weak<Rgba32F>, Pipeline, Option<String>)>;
+
 /// The thread's loop: each ask taken as it comes, the pipeline kept while the photo stays.
 fn run(slot: &Slot, frames: &UnboundedSender<Frame>) {
-    // Held with the decode it was made over, weakly, so a photo let go of frees its pixels and
-    // its address cannot come back as another's.
-    let mut held: Option<(std::sync::Weak<Rgba32F>, Pipeline)> = None;
+    let mut held: Held = None;
     loop {
         let job = match slot.take() {
             Ask::Render(job) => job,
@@ -123,18 +130,19 @@ fn run(slot: &Slot, frames: &UnboundedSender<Frame>) {
     }
 }
 
-fn render(held: &mut Option<(std::sync::Weak<Rgba32F>, Pipeline)>, job: Box<Job>) -> Frame {
+fn render(held: &mut Held, job: Box<Job>) -> Frame {
     let start = Instant::now();
-    let same = (held.as_ref()).is_some_and(|(input, _)| input.as_ptr() == Arc::as_ptr(&job.input));
+    let same =
+        (held.as_ref()).is_some_and(|(input, _, _)| input.as_ptr() == Arc::as_ptr(&job.input));
     if !same {
         // The old one goes first, so two photos' stages are never held at once.
         *held = None;
-        *held = Some((
-            Arc::downgrade(&job.input),
-            Pipeline::new((*job.input).clone()),
-        ));
+        let pipeline = Pipeline::new((*job.input).clone()).with_lens(job.lens);
+        let profile = pipeline.lens_profile().map(String::from);
+        *held = Some((Arc::downgrade(&job.input), pipeline, profile));
     }
-    let (_, pipeline) = held.as_mut().expect("made above");
+    let (_, pipeline, profile) = held.as_mut().expect("made above");
+    let profile = profile.clone();
     let out = pipeline.render(&job.params);
     let (width, height) = (out.width, out.height);
     let bytes = color::to_srgb8(out);
@@ -154,6 +162,7 @@ fn render(held: &mut Option<(std::sync::Weak<Rgba32F>, Pipeline)>, job: Box<Job>
         histogram,
         geometry: job.params.geometry,
         ms: start.elapsed().as_secs_f64() * 1e3,
+        profile,
     }
 }
 
@@ -200,6 +209,16 @@ impl Preview {
             frames: Cell::new(0),
         };
         (preview, frames)
+    }
+
+    /// Keep the render shown under its photo's new name, as [`Loupe::renamed`] does.
+    pub(super) fn renamed(&self, moves: &[(String, String)]) {
+        if let Some(rendered) = self.rendered.borrow_mut().as_mut()
+            && let Some((_, to)) = moves.iter().find(|(from, _)| *from == rendered.rel)
+        {
+            rendered.rel.clone_from(to);
+        }
+        self.last.take();
     }
 
     /// Let go of the render and the pipeline.
@@ -258,12 +277,15 @@ impl Loupe {
         if *self.preview.last.borrow() == asked {
             return;
         }
+        let lens =
+            (self.item()).map_or_else(LensInfo::default, |i| LensInfo::from(&i.photo().exif));
         self.preview.last.replace(asked);
         let seq = self.preview.asked.get() + 1;
         self.preview.asked.set(seq);
         self.preview.renderer.0.put(Ask::Render(Box::new(Job {
             rel,
             input,
+            lens,
             params,
             seq,
         })));
@@ -296,6 +318,7 @@ impl Loupe {
         tracing::trace!(ms = frame.ms, "render landed");
         if let Some(window) = self.window.upgrade() {
             window.edit.set_histogram(&frame.histogram);
+            window.edit.set_lens_profile(frame.profile.as_deref());
         }
         self.preview.rendered.replace(Some(Rendered {
             rel: frame.rel,

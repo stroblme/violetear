@@ -7,14 +7,15 @@
 //! a press is down and ends it a double-click's time after, which keeps a reset by double-click
 //! one step with the press before it.
 
+mod lens;
 mod tools;
 
 use super::curve::CurveEditor;
-use super::sliders::{BANDS, COLOR, LIGHT, Slider, Unit, WHITE_BALANCE, on_double_click};
+use super::sliders::{BANDS, COLOR, DETAIL, LIGHT, Slider, Unit, WHITE_BALANCE, on_double_click};
 use super::{Edit, histogram, presets, save};
 use crate::loupe::Tool;
 use adw::prelude::*;
-use colibri_core::develop::{Histogram, Params};
+use colibri_core::develop::{self, Detail, Histogram, Params};
 use gtk::{gdk, glib};
 use std::cell::{Cell, RefCell};
 use std::rc::{Rc, Weak};
@@ -43,6 +44,10 @@ pub struct Pane {
     presets: adw::ExpanderRow,
     preset_rows: RefCell<Vec<gtk::Widget>>,
     overwrite: gtk::Button,
+    /// The Lens Correction group's switches, the profile's first.
+    switches: RefCell<Vec<adw::SwitchRow>>,
+    /// Whether LensFun holds a profile for the photo's lens.
+    profile: Cell<bool>,
     column: gtk::Box,
     /// Set while the controls are set from the photo, when what they would write is there.
     quiet: Cell<bool>,
@@ -89,6 +94,8 @@ impl Pane {
             presets,
             preset_rows: RefCell::default(),
             overwrite: gtk::Button::with_label("Overwrite…"),
+            switches: RefCell::default(),
+            profile: Cell::new(false),
             column,
             quiet: Cell::new(false),
             edit: RefCell::default(),
@@ -119,6 +126,7 @@ impl Pane {
             autos.append(&button);
         }
         self.column.append(&autos);
+        self.looks();
 
         let group = self.group("White Balance", true, |p| {
             p.white_balance = Default::default()
@@ -127,6 +135,7 @@ impl Pane {
         let group = self.group("Light", true, |p| {
             p.exposure = 0.0;
             p.tone = Default::default();
+            p.detail.clarity = 0.0;
             p.rolloff = 0.0;
         });
         self.sliders(&group, LIGHT);
@@ -141,6 +150,15 @@ impl Pane {
                 edit.change_from_pane("curve", |p| p.curves = curves);
             }
         });
+        let group = self.group("Detail", false, |p| {
+            p.detail = Detail {
+                clarity: p.detail.clarity,
+                ..Detail::default()
+            }
+        });
+        self.sliders(&group, DETAIL);
+        let group = self.group("Lens Correction", false, |p| p.lens = Default::default());
+        self.lens(&group);
         let group = self.group("Geometry", false, |p| p.geometry = Default::default());
         self.geometry(&group);
         let group = self.group("Retouch", false, |p| p.retouch = Default::default());
@@ -149,6 +167,52 @@ impl Pane {
         list.append(&self.presets);
         self.column.append(&list);
         self.actions();
+    }
+
+    /// The built-in looks as a strip of buttons, each laid on as one step in place of the last.
+    fn looks(&self) {
+        let heading = gtk::Label::builder()
+            .label("Looks")
+            .xalign(0.0)
+            .css_classes(["heading", "dimmed"])
+            .build();
+        let strip = gtk::FlowBox::builder()
+            .selection_mode(gtk::SelectionMode::None)
+            .homogeneous(true)
+            .min_children_per_line(2)
+            .max_children_per_line(6)
+            .column_spacing(6)
+            .row_spacing(6)
+            .build();
+        for (index, (name, _)) in develop::looks().iter().enumerate() {
+            // Ellipsized, so the strip never holds the sidebar wider than it is dragged.
+            let label = gtk::Label::builder()
+                .label(*name)
+                .ellipsize(gtk::pango::EllipsizeMode::End)
+                .build();
+            let button = gtk::Button::builder()
+                .child(&label)
+                .tooltip_text(*name)
+                .build();
+            let weak = self.edit.borrow().clone();
+            button.connect_clicked(move |_| {
+                if let Some(edit) = weak.upgrade() {
+                    edit.apply_look(index);
+                }
+            });
+            strip.insert(&button, -1);
+            // The button takes the keyboard, so its slot in the strip does not as well.
+            if let Some(slot) = button.parent() {
+                slot.set_focusable(false);
+            }
+        }
+        let column = gtk::Box::builder()
+            .orientation(gtk::Orientation::Vertical)
+            .spacing(6)
+            .build();
+        column.append(&heading);
+        column.append(&strip);
+        self.column.append(&column);
     }
 
     /// Hold the step open while a press is down on the pane, and end it a double-click's time
@@ -495,6 +559,7 @@ impl Pane {
         }
         self.curves.set(&params.curves);
         self.quiet.set(false);
+        self.refresh_lens(params);
     }
 
     /// Draw `histogram`, in the pane and behind the curve, or nothing with `None`.
