@@ -27,8 +27,14 @@ SHOT      ?= /tmp/colibri-shot.png
 # Headless runs need an X server; :99 is what CI uses. build-aux/headless.sh launches on it.
 export DISPLAY_NUM ?= 99
 
+# The server a remote library uploads is colibri-cli built static, once per machine `uname -m`
+# names, under Cargo.toml's server profile. A connection finds it here from a development build
+# and in lib/colibri/colibri-cli-<arch> beside an installed one (`ssh::server_places`).
+SERVER_ARCHES := x86_64 aarch64
+SERVER_BIN     = $(TARGET_ROOT)/$(1)-unknown-linux-musl/server/colibri-cli
+
 .DEFAULT_GOAL := all
-.PHONY: all core gtk gtk-bench cli run test fmt fmt-check clippy check xvfb smoke drills shot library help
+.PHONY: all core gtk gtk-bench cli server run test fmt fmt-check clippy check xvfb smoke drills shot library help
 
 ## all: build everything, core plus the desktop app and colibri-cli
 all: core gtk cli
@@ -50,6 +56,23 @@ gtk-bench:
 ## cli: build colibri-cli, the command line for scripts and agents
 cli:
 	$(CARGO) build $(CARGO_PROFILE_FLAG) -p colibri-cli
+
+## server: build the static colibri-cli a remote library uploads to its host, for x86_64 and aarch64
+#
+# Static, since the host may run an older distribution than this machine, whose glibc a binary
+# linked here would need. The bundled SQLite is C, so each musl target needs a C compiler too,
+# which `cargo zigbuild` brings for both without root.
+server:
+	@command -v cargo-zigbuild >/dev/null && command -v zig >/dev/null || { \
+		echo "make server needs cargo-zigbuild and zig (no root needed):"; \
+		echo "    uv tool install cargo-zigbuild && ln -s \$$HOME/.local/share/uv/tools/cargo-zigbuild/bin/python-zig \$$HOME/.local/bin/zig"; \
+		exit 1; }
+	rustup target add $(SERVER_ARCHES:%=%-unknown-linux-musl)
+	@for arch in $(SERVER_ARCHES); do \
+		$(CARGO) zigbuild -p colibri-cli --profile server --target "$$arch-unknown-linux-musl" \
+			|| exit 1; \
+		echo "Server binary: $(call SERVER_BIN,$$arch)"; \
+	done
 
 ## run: build and run the desktop app
 run: gtk

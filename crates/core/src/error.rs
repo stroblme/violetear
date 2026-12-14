@@ -7,7 +7,7 @@ use std::fmt::Display;
 
 use crate::fs::Etag;
 
-#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error, serde::Serialize, serde::Deserialize)]
 pub enum Error {
     /// The requested file or folder does not exist.
     #[error("{0} does not exist")]

@@ -8,8 +8,9 @@ license.workspace = true
 [dependencies]
 thiserror.workspace = true
 tracing.workspace = true
-# A capture time, and the day spans a query's `taken:` names.
-chrono.workspace = true
+# A capture time, and the day spans a query's `taken:` names, with `serde` for the rows and
+# queries a remote library sends over its link.
+chrono = { workspace = true, features = ["serde"] }
 # The temp file a safe save writes before its rename (`fs`).
 tempfile.workspace = true
 # The index, SQLite built in, with `functions` for the case folding a search compares by (`index`).
