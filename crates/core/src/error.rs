@@ -44,6 +44,9 @@ pub enum Error {
     /// A name template that does not parse or makes no usable name.
     #[error("{0}")]
     Template(String),
+    /// A GPX track that does not read.
+    #[error("{0}")]
+    Gpx(String),
 }
 
 pub type Result<T, E = Error> = std::result::Result<T, E>;

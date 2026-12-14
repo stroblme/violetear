@@ -1,0 +1,182 @@
+//! `colibri-cli` run on a generated library in a temp dir, with its index and config in scratch
+//! XDG folders inside that dir, so nothing outside it is read or written.
+
+use std::path::{Path, PathBuf};
+use std::process::{Command, Output};
+
+/// A temp dir in `/tmp`, the only place the generator writes.
+struct Scratch(tempfile::TempDir);
+
+impl Scratch {
+    fn new() -> Scratch {
+        Scratch(tempfile::tempdir_in("/tmp").unwrap())
+    }
+
+    fn path(&self, rel: &str) -> PathBuf {
+        self.0.path().join(rel)
+    }
+
+    /// Write the generated library into `library`, by the core's `gen-library` example.
+    fn generate(&self) {
+        let made = Command::new(env!("CARGO"))
+            .args([
+                "run",
+                "-q",
+                "-p",
+                "colibri-core",
+                "--example",
+                "gen-library",
+                "--",
+            ])
+            .arg(self.path("library"))
+            .current_dir(Path::new(env!("CARGO_MANIFEST_DIR")).join("../.."))
+            .output()
+            .unwrap();
+        assert!(
+            made.status.success(),
+            "{}",
+            String::from_utf8_lossy(&made.stderr)
+        );
+    }
+
+    /// `colibri-cli` with `args`, its XDG folders inside the temp dir.
+    fn run(&self, args: &[&str]) -> Output {
+        let mut command = Command::new(env!("CARGO_BIN_EXE_colibri-cli"));
+        for var in [
+            "XDG_CACHE_HOME",
+            "XDG_CONFIG_HOME",
+            "XDG_STATE_HOME",
+            "XDG_DATA_HOME",
+        ] {
+            command.env(var, self.path(var));
+        }
+        command.args(args).output().unwrap()
+    }
+
+    /// The JSON lines `colibri-cli --json` prints for `args`, which have to succeed.
+    fn json(&self, args: &[&str]) -> Vec<serde_json::Value> {
+        let out = self.run(&[&["--json"], args].concat());
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        assert!(out.status.success(), "{args:?}: {stderr}");
+        let stdout = String::from_utf8(out.stdout).unwrap();
+        stdout
+            .lines()
+            .map(|l| serde_json::from_str(l).unwrap())
+            .collect()
+    }
+}
+
+/// The mean of a photo's linear RGB.
+fn brightness(path: &Path) -> f32 {
+    let pixels = colibri_core::decode::decode(path).unwrap().pixels;
+    let rgb = pixels.data.as_chunks::<4>().0.iter().flat_map(|p| &p[..3]);
+    rgb.sum::<f32>() / (3 * pixels.width * pixels.height) as f32
+}
+
+#[test]
+fn a_library_is_queried_tagged_and_edited() {
+    let scratch = Scratch::new();
+    scratch.generate();
+    let library = scratch.path("library");
+    let library = library.to_str().unwrap();
+
+    let canons = scratch.json(&["query", library, "camera:canon", "kind:image"]);
+    assert!(!canons.is_empty());
+    assert!(canons.iter().all(|row| row["camera"] == "Canon EOS R6"));
+
+    // A digiKam sidecar's rating, label and tags, of which a change keeps what it does not name.
+    let rel = "2026/2026-01 Family/IMG_0302.JPG";
+    scratch.json(&[
+        "meta", "set", library, rel, "--tag", "cli/test", "--title", "Ridge",
+    ]);
+    scratch.json(&["meta", "set", library, rel, "--rating", "4"]);
+    let meta = &scratch.json(&["meta", library, rel])[0];
+    assert_eq!(meta["rating"], 4);
+    assert_eq!(meta["label"], "yellow");
+    assert_eq!(meta["title"], "Ridge");
+    assert_eq!(
+        meta["tags"],
+        serde_json::json!(["people/family", "cli/test"])
+    );
+    let found = scratch.json(&["query", library, "tag:cli rating:4"]);
+    assert_eq!(found.len(), 1);
+    assert_eq!(found[0]["rel"], rel);
+
+    let source = Path::new(library).join(rel);
+    let out = scratch.path("out");
+    let saved = scratch.json(&[
+        "edit",
+        source.to_str().unwrap(),
+        "--out",
+        out.to_str().unwrap(),
+        "--set",
+        "exposure=1",
+    ]);
+    let edited = out.join("IMG_0302.jpg");
+    assert_eq!(saved[0]["saved"], edited.to_str().unwrap());
+    assert!(
+        out.join("IMG_0302.jpg.xmp").exists(),
+        "the sidecar goes along"
+    );
+    let (before, after) = (brightness(&source), brightness(&edited));
+    assert!(after > 1.3 * before, "{before} to {after}");
+
+    // A preset with a turn, which it leaves to the photo it is laid onto.
+    let config = scratch.path("XDG_CONFIG_HOME/colibri");
+    std::fs::create_dir_all(&config).unwrap();
+    let preset = "[presets.Bright]\nexposure = 1.0\ngeometry = { rotate = 1 }\n";
+    std::fs::write(config.join("config.toml"), preset).unwrap();
+    let presets = scratch.json(&["presets"]);
+    assert_eq!(presets, [serde_json::json!({ "name": "Bright" })]);
+    let out = scratch.path("preset");
+    let (source_text, out_text) = (source.to_str().unwrap(), out.to_str().unwrap());
+    scratch.json(&["edit", source_text, "--preset", "Bright", "--out", out_text]);
+    let preset = out.join("IMG_0302.jpg");
+    assert!(brightness(&preset) > 1.3 * before);
+    let width = |path: &Path| colibri_core::decode::decode(path).unwrap().pixels.width;
+    assert_eq!(width(&preset), width(&source), "the turn is left out");
+
+    let sidecar = std::fs::read(Path::new(library).join(format!("{rel}.xmp"))).unwrap();
+    let source = source.to_str().unwrap();
+    scratch.json(&[
+        "edit",
+        source,
+        "--overwrite",
+        "--yes",
+        "--set",
+        "exposure=-1",
+    ]);
+    let darker = brightness(Path::new(source));
+    assert!(darker < 0.8 * before, "{before} to {darker}");
+    let xmp = std::fs::read(format!("{source}.xmp")).unwrap();
+    assert_eq!(xmp, sidecar, "an overwrite leaves the sidecar as it was");
+    assert_eq!(scratch.json(&["meta", library, rel])[0]["rating"], 4);
+}
+
+#[test]
+fn an_error_exits_with_1_and_a_usage_error_with_2() {
+    let scratch = Scratch::new();
+    let missing = scratch.path("missing");
+    let out = scratch.run(&["meta", missing.to_str().unwrap(), "a.jpg"]);
+    assert_eq!(out.status.code(), Some(1));
+    let stderr = String::from_utf8(out.stderr).unwrap();
+    assert!(stderr.starts_with("colibri-cli: cannot "), "{stderr}");
+    assert_eq!(stderr.lines().count(), 1, "{stderr}");
+
+    // A TOML error's message, without the snippet of the file it would show under it.
+    let (bad, out) = (scratch.path("bad.toml"), scratch.path("out"));
+    std::fs::write(&bad, "exposure = \"bright\"\n").unwrap();
+    let edit = ["edit", "a.jpg", "--out", out.to_str().unwrap()];
+    for set in [
+        ["--params", bad.to_str().unwrap()],
+        ["--set", "exposure=bright"],
+    ] {
+        let out = scratch.run(&[&edit[..], &set].concat());
+        assert_eq!(out.status.code(), Some(1));
+        let stderr = String::from_utf8(out.stderr).unwrap();
+        assert_eq!(stderr.lines().count(), 1, "{stderr}");
+    }
+
+    let out = scratch.run(&["edit", "a.jpg", "--overwrite"]);
+    assert_eq!(out.status.code(), Some(2), "--overwrite asks for --yes");
+}

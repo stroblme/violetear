@@ -25,6 +25,7 @@ It follows the same design philosophy as the "Accent" editor.
 
 ## Build
 
-`make` builds the core and the desktop app, which needs the GTK 4.18 and libadwaita 1.8 development packages.
+`make` builds the core, the desktop app and `colibri-cli`, and the app needs the GTK 4.18 and libadwaita 1.8 development packages.
 `make run` starts the app, and `make library` writes a generated photo library to try it on.
+`make cli` builds `colibri-cli` alone, which searches, culls and edits a library without the window, and `colibri-cli --help` lists its commands.
 `make check` is the gate (formatting, clippy, tests and the headless drills), and `make help` lists every target.

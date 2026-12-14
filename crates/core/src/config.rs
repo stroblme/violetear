@@ -31,6 +31,15 @@
 //! [[smart_album]]
 //! name = "Best of the year"
 //! query = "rating:>=4 taken:last-1-year"
+//!
+//! [[export_preset]]
+//! name = "Web"
+//! format = "jpeg"
+//! quality = 85
+//! size = "long_edge"
+//! pixels = 2048
+//! template = "{name}-web"
+//! metadata = "no_gps"
 //! ```
 
 use std::collections::BTreeMap;
@@ -39,6 +48,7 @@ use std::path::{Path, PathBuf};
 use serde::{Deserialize, Serialize};
 
 use crate::develop::Params;
+use crate::export::ExportPreset;
 use crate::quality::Thresholds;
 use crate::{Error, Result};
 
@@ -94,6 +104,9 @@ pub struct Config {
     /// Saved searches, each run over the whole library.
     #[serde(rename = "smart_album", skip_serializing_if = "Vec::is_empty")]
     pub smart_albums: Vec<SmartAlbum>,
+    /// Saved ways to export (`export::ExportPreset`).
+    #[serde(rename = "export_preset", skip_serializing_if = "Vec::is_empty")]
+    pub export_presets: Vec<ExportPreset>,
 }
 
 /// A saved search, a `[[smart_album]]` table, whose query runs over the whole library.
@@ -121,6 +134,7 @@ impl Default for Config {
             quality: Thresholds::default(),
             presets: BTreeMap::new(),
             smart_albums: Vec::new(),
+            export_presets: Vec::new(),
         }
     }
 }
@@ -670,6 +684,52 @@ mod tests {
             written.starts_with("# Mine.\ntheme = \"dark\" # dim\n"),
             "{written}"
         );
+        let (reread, broken) = ConfigFile::at(file.path().to_path_buf()).load();
+        assert!(broken.is_none(), "{written}");
+        assert_eq!(reread, config);
+    }
+
+    /// An export preset reads with the defaults of what it leaves out, and adding one keeps the
+    /// file's comments.
+    #[test]
+    fn an_export_preset_round_trips_through_the_file() {
+        use crate::export::{Corner, Format, Metadata, Size, Watermark};
+        let dir = tempfile::tempdir().unwrap();
+        let mut file = file_in(&dir);
+        std::fs::create_dir_all(file.path().parent().unwrap()).unwrap();
+        let text = "# Mine.\ntheme = \"dark\" # dim\n\n[[export_preset]]\nname = \"Archive\"\nformat = \"tiff\"\n";
+        std::fs::write(file.path(), text).unwrap();
+        let (mut config, broken) = file.load();
+        assert!(broken.is_none(), "{broken:?}");
+        let archive = &config.export_presets[0];
+        assert_eq!((archive.format, archive.size), (Format::Tiff, None));
+        assert_eq!(
+            (archive.template.as_str(), archive.metadata),
+            ("{name}", Metadata::All)
+        );
+
+        config.export_presets.push(ExportPreset {
+            name: "Web".to_string(),
+            format: Format::Jpeg { quality: 85 },
+            size: Some(Size::Fit {
+                width: 1920,
+                height: 1080,
+            }),
+            template: "{year}/{name}-web".to_string(),
+            metadata: Metadata::NoGps,
+            watermark: Some(Watermark {
+                text: "© Jane Doe".to_string(),
+                corner: Corner::TopLeft,
+                ..Watermark::default()
+            }),
+        });
+        assert!(file.save(&config).unwrap());
+        let written = std::fs::read_to_string(file.path()).unwrap();
+        assert!(
+            written.starts_with("# Mine.\ntheme = \"dark\" # dim\n"),
+            "{written}"
+        );
+        assert!(written.contains("size = \"fit\""), "{written}");
         let (reread, broken) = ConfigFile::at(file.path().to_path_buf()).load();
         assert!(broken.is_none(), "{written}");
         assert_eq!(reread, config);

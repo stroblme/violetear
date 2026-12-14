@@ -14,10 +14,10 @@ It follows the [GNOME Human Interface Guidelines](https://developer.gnome.org/hi
 
 ## Architecture
 
-- The **stack** is GTK4 + libadwaita in Rust on Linux, with one core crate under the app.
+- The **stack** is GTK4 + libadwaita in Rust on Linux, with one core crate under the app and the command line.
   Code comes over from accent by copying and adapting it, and no crate is shared between the two.
-- The **crates** are `crates/core` (`colibri-core`), which holds no UI types, and `apps/gtk` (`colibri`), the desktop app.
-  The core's modules are the library and its worker (`library`), the photo types (`photo`), sidecars (`sidecar`), embedded EXIF (`exif`), pixels (`decode`), colour conversion (`color`), the editing engine (`develop`), saves of an edit (`export`), imports (`import`), batch renames and their name templates (`rename`), thumbnails (`thumb`), searches (`query`), stacks (`stack`), duplicates and similar photos (`similar`), the quality scan (`quality`), safe saves (`fs`), colibri's own directories (`paths`) and the config (`config`).
+- The **crates** are `crates/core` (`colibri-core`), which holds no UI types, `apps/gtk` (`colibri`), the desktop app, and `apps/cli` (`colibri-cli`), the command line.
+  The core's modules are the library and its worker (`library`), the photo types (`photo`), sidecars (`sidecar`), embedded EXIF (`exif`), pixels (`decode`), colour conversion (`color`), the editing engine (`develop`), saves of an edit and export presets (`export`), geotagging from a GPX track (`geotag`), imports (`import`), batch renames and their name templates (`rename`), thumbnails (`thumb`), searches (`query`), stacks (`stack`), duplicates and similar photos (`similar`), the quality scan (`quality`), safe saves (`fs`), colibri's own directories (`paths`) and the config (`config`).
 - **Errors** are one enum in the core whose messages read as the end of "Cannot <what>: <why>", their context formatted where they are made.
   Callers match on the kind and never on a message.
 - **Plain files and sidecars are the truth.**
@@ -51,7 +51,7 @@ It follows the [GNOME Human Interface Guidelines](https://developer.gnome.org/hi
   Editing works on rendered formats (JPEG, PNG, HEIF, AVIF, TIFF, JPEG XL, WebP), and RAW development comes later as a decode stage in front of the same pipeline.
   A file's kind is told by its extension, any case, and a `.xmp` is never a photo.
 - **Metadata lives in XMP sidecars.**
-  Ratings, flags, colour labels, tags and captions go into `<name>.<ext>.xmp` beside each file, RAW and video included, which digiKam and darktable read under the same name.
+  Ratings, flags, colour labels, tags, captions and places go into `<name>.<ext>.xmp` beside each file, RAW and video included, which digiKam and darktable read under the same name.
   A sidecar keeps whatever another tool wrote into it, so colibri rewrites only its own fields, in the forms digiKam, darktable and Lightroom write.
   The photo itself is never written for metadata until the app is stable.
 - **Sidecars** are read by a small XMP module of colibri's own over `roxmltree`, which finds each property by its namespace URI, whatever its prefix, its form or the `rdf:Description` it sits in.
@@ -64,12 +64,20 @@ It follows the [GNOME Human Interface Guidelines](https://developer.gnome.org/hi
   A reject is `xmp:Rating="-1"` as darktable writes it, so a rejected photo's sidecar keeps no stars, and a label name colibri does not know, such as digiKam's `Orange`, stays until the user sets another.
   Each edit is spliced into the original text and read back before the safe save, so every other byte stays as another tool wrote it.
   A sidecar that already says what colibri would write is left alone, and a changed one gets a new mtime, which darktable compares to notice it.
+- **A photo's place** in its sidecar is `exif:GPSLatitude` and `exif:GPSLongitude`, read in XMP's `DDD,MM.mmk` and `DDD,MM,SSk` forms or in decimal degrees as darktable also reads them, with `exif:GPSAltitude` and its `exif:GPSAltitudeRef`.
+  colibri writes them as darktable does, the minutes to a millionth and the altitude in tenths of a metre beside its reference, because digiKam reads no decimal degrees and darktable no altitude without its reference.
+  It adds `exif:GPSVersionID="2.2.0.0"` where the file holds none, and removing a place removes those five properties as darktable does.
+  A place compares to a ten-millionth of a degree, about a centimetre, so one written reads back the same.
+  The index keeps the sidecar's place apart from the EXIF's and hands out the sidecar's first, so a rating change neither drops the one nor copies the other into the sidecar.
 - **Saves** write a temp file in the same folder, fsync it, give it the mode and owner of the file it replaces and rename it over that file.
   Each is gated on an etag `(mtime_ns, size, ino)` taken when the file was read, so a sidecar another tool or Syncthing changed meanwhile is never written over.
 - **Albums are folders**, as in digiKam, and tags, smart albums and stacks are views.
   A smart album is a saved query kept in the config, and a stack groups RAW+JPEG pairs and bursts by name and capture time.
 - **Smart albums** are `[[smart_album]]` tables in `config.toml`, each a `name` and a `query` run over the whole library.
   The config writes them as a whole, so a comment inside one of them is lost once an album changes, while the rest of the file stays as the user wrote it.
+- **Export presets** are `[[export_preset]]` tables in `config.toml`, each a name, a format, a size, a name template, a watermark and what metadata goes along, written as a whole as smart albums are.
+  Their format and size are flat keys, as `format = "jpeg"` beside `quality = 85` and `size = "long_edge"` beside `pixels = 2048`, and a preset without a size keeps what its crop leaves.
+  Restore Defaults keeps them, since they are the user's and no setting with a default.
 - **Stacks** (`stack`) are worked out from the photos a query returns each time it runs, so nothing about them is stored and a stack holds only what the query matched.
   Partners stack first under their rendered file, the JPEG of a RAW+JPEG pair, and sit where it does, since a CR3 reads no capture time.
   A burst then chains the stacks of one folder and one camera whose tops were taken at most `burst_gap_s` apart, a second by default, its first shot on top.
@@ -153,11 +161,22 @@ It follows the [GNOME Human Interface Guidelines](https://developer.gnome.org/hi
 - **Looks** are six built-in presets, Black & White, Warm, Cool, Vivid, Matte and Vintage, each a function that sets only its own colour and tone fields.
   Applying one therefore keeps the photo's lens correction, retouching, detail and geometry, and a second look sets its fields over the first's.
 - **A save** (`export`) decodes the whole photo again, reads its lens from the EXIF when lens correction is on, renders it at the size its crop leaves and writes it through the safe save as an 8-bit 4:2:0 JPEG, a 16-bit PNG or a 16-bit TIFF.
+  A size then shrinks it in linear light to a long edge, a short edge or a box, never enlarging it, with Lanczos3, the sharpest of the usual windowed sincs and darktable's default for an export, whose faint ring beside a hard edge is the price.
+  A watermark is one line of white text in a corner, its height and margin a share of the short edge, set in the bundled DejaVu Sans Bold through `ab_glyph` and blended in linear light, which adds about 0.9 MB to the binary.
   Its pixels are sRGB, converted exactly through moxcms and tagged with moxcms's sRGB profile, and the original's EXIF goes along into a JPEG or a PNG.
-  The source's sidecar is copied beside a new file and stays where it is on an overwrite.
+  The source's sidecar is copied beside a new file and stays where it is, as it is, on an overwrite.
+  What goes along is all the metadata, all but the place, or the copyright alone.
+  Leaving the place out takes the GPS directory out of the EXIF, its bytes zeroed so no reader finds them, and every `exif:GPS…` property out of the sidecar's copy.
+  The copyright alone keeps the EXIF's `Copyright` and a sidecar holding only `dc:rights`, and EXIF whose directories do not read is left out whole.
   A file that exists, or whose sidecar does, is written over only on request, and writing over the source is gated on the etag taken before it was read.
-  A batch saves one file per core, each named after its source with a suffix, and a name two sources share goes to the first.
+  A batch saves one file per core, each named by a name template with the format's extension, `{name}` by default, and a name two sources share goes to the first.
+  The template's tokens are import's, so `{seq}` counts the batch in capture order and its `/` makes folders under the destination.
   JPEGs are written by jpeg-encoder, which is based in part on the work of the Independent JPEG Group.
+- **Geotagging** (`geotag`) places photos by the `trkpt`s of a GPX 1.0 or 1.1 track, read by their local name with their `time` and `ele`.
+  A capture time names no zone, so it is read in the zone its `OffsetTimeOriginal` names, else in one the user gives, less how far the camera's clock ran ahead.
+  Between two points at most five minutes apart the place is interpolated linearly, as darktable does, while across a longer gap, where the logger paused or lost its signal, the nearest point stands if it lies within those five minutes.
+  A plan comes first and writes nothing, and `Library::geotag` then writes each place through `set_meta`, leaving a photo that has a place already unless asked.
+  `Library::located` lists the photos with a place for a map, the sidecar's place before the EXIF's.
 - **Decoding** reads JPEG, PNG, TIFF, WebP and the first frame of a GIF through `image` in the core, with no system C library, so the remote `colibri-cli` decodes the same way.
   Each photo is turned upright by its EXIF orientation and converted by `moxcms` from its embedded ICC profile, or from sRGB without one, into linear Rec.2020 f32 that keeps values outside 0–1.
   The profile and the EXIF come back beside the pixels, the EXIF's orientation reset to upright, so a save can carry them along.
@@ -170,6 +189,21 @@ It follows the [GNOME Human Interface Guidelines](https://developer.gnome.org/hi
 - **Drills** are `COLIBRI_BENCH_*` environment variables in a build with the gtk crate's `bench` feature, which a shipped build leaves out.
   They run headless under Xvfb on a private session bus with scratch XDG directories (`build-aux/headless.sh`), on a generated library only (`make library`).
 - Android, local masks and a GNOME Shell search provider are not planned.
+
+## Command line
+
+- `colibri-cli` (`apps/cli`) searches, culls and edits a library without the window, so scripts and agents in a terminal can work on it, and it links no GTK.
+- Each command prints a table, or one JSON object a line with `--json`.
+  It exits with 0, with 1 after an error it explains in one line on stderr (`colibri-cli: cannot …`), and with 2 on a usage error, as clap does.
+- `query` and `meta` open the library as the window does and wait for the worker's walk, so they read an index brought up to date, at a stat a photo where it was current already.
+  The worker then starts the analysis pass, so until the library is measured a command waits for one batch of it as it quits.
+- `meta set` writes through `Library::set_meta`, so a sidecar takes exactly what the app writes, and stars lift a reject while a reject takes the stars, as the culling keys have it.
+- `edit` renders photos and saves them through `export` with their EXIF and sidecars, into `--out`, each named after its source, or over the originals with `--overwrite --yes`.
+  The app keeps its edits in memory, so this is how an agent edits a photo.
+- Its adjustments are a preset from the config, then a TOML file of `Params` laid over it key by key, then a built-in look, then each `--set` by a dotted path such as `color.mixer.0.hue=0.1`, in that order, and `params` prints every key there is.
+  A preset is laid onto the defaults as the Edit pane lays one onto a photo, so its spots and geometry stay out, and `presets` lists the config's.
+  `--set` refuses a misspelt key and sets an unset crop whole, while a file's misspelt key is passed over.
+- Its tests run the binary on the generated library in a temp dir, with the XDG folders inside it.
 
 ## Layout map
 
