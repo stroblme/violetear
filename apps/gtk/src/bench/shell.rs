@@ -32,9 +32,7 @@ pub fn drill(window: &Rc<Window>, step: String) {
     let window = window.clone();
     glib::spawn_future_local(async move {
         let Some(root) = until(Duration::from_secs(20), || {
-            WALKED
-                .get()
-                .then(|| window.library().map(|l| l.root().to_path_buf()))?
+            WALKED.get().then(|| super::root_of(&window))?
         })
         .await
         else {

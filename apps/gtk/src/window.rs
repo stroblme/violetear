@@ -14,6 +14,7 @@ use crate::info::Info;
 use crate::loupe::Loupe;
 use crate::settings::Preferences;
 use crate::shell::Shell;
+use crate::source::Source;
 use crate::timeline::Timeline;
 use crate::toasts::{Toast, Toasts};
 use crate::work::Serial;
@@ -46,11 +47,13 @@ pub struct Window {
     title: adw::WindowTitle,
     /// Shows and hides the sidebar, `F9`.
     toggle: gtk::ToggleButton,
+    /// The primary menu, whose items say why a library elsewhere does not offer them.
+    pub(crate) menu: gtk::MenuButton,
     /// The empty state's list of recent folders.
     recent: gtk::ListBox,
     pub(crate) toasts: Rc<Toasts>,
     /// The library the window is open on, shared with the workers that read and write it.
-    pub(crate) library: RefCell<Option<Arc<Library>>>,
+    pub(crate) library: RefCell<Option<Arc<Source>>>,
     /// How many libraries the window has opened, which tells the open one's events from those of
     /// one dropped before it (`events::start`).
     pub(crate) opened: Cell<u64>,
@@ -135,7 +138,8 @@ impl Window {
             .sync_create()
             .build();
         header.pack_start(&toggle);
-        header.pack_end(&actions::menu_button());
+        let menu = actions::menu_button();
+        header.pack_end(&menu);
         // The two headers end at the same height, whatever the text size makes of the window
         // title. The widgets keep the group alive.
         let headers = gtk::SizeGroup::new(gtk::SizeGroupMode::Vertical);
@@ -202,6 +206,7 @@ impl Window {
             tab_bar,
             title,
             toggle,
+            menu,
             recent,
             toasts,
             library: RefCell::default(),
@@ -275,8 +280,7 @@ impl Window {
             Ok(_) => return self.toast(&format!("Cannot open {name}: it is not a folder")),
             Err(e) => return self.toast(&format!("Cannot open {name}: {e}")),
         };
-        let same = (self.library.borrow().as_ref()).is_some_and(|open| open.root() == root);
-        if same {
+        if self.is_open(&root.display().to_string()) {
             return self.open_now(&root);
         }
         let weak = Rc::downgrade(self);
@@ -288,29 +292,49 @@ impl Window {
         });
     }
 
+    /// Open the library at `address`, a folder's path, an `ssh://` address or a Nextcloud
+    /// folder's WebDAV address, as the recent libraries and the command line name them.
+    pub(crate) fn open_address(self: &Rc<Self>, address: &str) {
+        self.open(Path::new(address));
+    }
+
     /// Open the canonical folder `root` as [`Self::open`] says.
     fn open_now(self: &Rc<Self>, root: &Path) {
         let name = name_of(root);
-        let root = root.to_path_buf();
         // The edits made in the library before reach it first.
         self.writes.flush();
         // The same library is let go first, so two workers never write one index.
-        if (self.library.borrow().as_ref()).is_some_and(|open| open.root() == root) {
+        if self.is_open(&root.display().to_string()) {
             self.library.take();
         }
-        let (library, events) = match Library::open(&root) {
-            Ok(opened) => opened,
-            Err(e) => return self.toast(&format!("Cannot open {name}: {e}")),
-        };
+        match Library::open(root) {
+            Ok((library, events)) => self.show_source(Source::Local(library), events),
+            Err(e) => self.toast(&format!("Cannot open {name}: {e}")),
+        }
+    }
+
+    /// Whether the library open is the one at `address`.
+    pub(crate) fn is_open(&self, address: &str) -> bool {
+        (self.library.borrow().as_ref()).is_some_and(|open| open.address() == address)
+    }
+
+    /// Show `source`, opened with its `events`, in place of the library before it, and make it
+    /// the newest recent library and the one reopened at startup.
+    pub(crate) fn show_source(
+        self: &Rc<Self>,
+        source: Source,
+        events: std::sync::mpsc::Receiver<colibri_core::Event>,
+    ) {
+        let (name, address) = (source.name(), source.address());
         self.opened.set(self.opened.get() + 1);
         // The library before it goes here, its worker with it.
-        self.library.replace(Some(Arc::new(library)));
+        self.library.replace(Some(Arc::new(source)));
         events::start(self, events, self.opened.get());
         self.title.set_title(&name);
-        self.title.set_subtitle(&start::abbreviate(&root));
+        self.title.set_subtitle(&crate::source::place_of(&address));
         self.window.set_title(Some(&name));
-        self.show_library(&root, &name);
-        self.shell.update(|c| c.touch_library(&root));
+        self.show_library();
+        self.shell.update(|c| c.touch_library(Path::new(&address)));
     }
 
     /// Take `root` out of the recent libraries.

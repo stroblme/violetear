@@ -241,7 +241,7 @@ fn cull(window: &Rc<Window>) {
         {
             return false;
         }
-        let Some(root) = window.library().map(|l| l.root().to_path_buf()) else {
+        let Some(root) = root_of(window) else {
             return false;
         };
         if !root.starts_with("/tmp") {
@@ -281,6 +281,11 @@ fn cull(window: &Rc<Window>) {
         });
         false
     });
+}
+
+/// The root of the folder the window is open on, which the drills read and write beside it.
+fn root_of(window: &Window) -> Option<PathBuf> {
+    Some(window.library()?.local()?.root().to_path_buf())
 }
 
 /// What the window hears of its library, as it hears it.

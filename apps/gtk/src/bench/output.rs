@@ -40,7 +40,7 @@ fn ready(window: &Window, n: u32, drill: &str) -> Option<PathBuf> {
     if !WALKED.get() || grid.store.n_items() < n {
         return None;
     }
-    let root = window.library()?.root().to_path_buf();
+    let root = super::root_of(window)?;
     only_in_tmp(drill, &root);
     Some(root)
 }

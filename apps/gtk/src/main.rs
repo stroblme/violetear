@@ -42,6 +42,7 @@ mod settings;
 mod shell;
 mod sidebar;
 mod slideshow;
+mod source;
 mod start;
 mod survey;
 mod terminal;

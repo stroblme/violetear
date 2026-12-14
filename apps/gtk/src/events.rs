@@ -48,11 +48,11 @@ impl Window {
             // Said once, since nothing indexes or watches the library after it.
             Event::WorkerGone(why) => {
                 tracing::warn!("{why}");
-                let root = (self.library.borrow().as_ref()).map(|l| l.root().to_path_buf());
+                let address = self.library().map(|l| l.address());
                 let weak = Rc::downgrade(self);
                 let reopen = move || {
-                    if let (Some(window), Some(root)) = (weak.upgrade(), &root) {
-                        window.open(root);
+                    if let (Some(window), Some(address)) = (weak.upgrade(), &address) {
+                        window.open_address(address);
                     }
                 };
                 self.toasts.add(

@@ -49,6 +49,9 @@ pub fn map(window: &Rc<Window>) {
         let Some(library) = window.library().filter(|_| WALKED.get()) else {
             return false;
         };
+        let Some(library) = library.local() else {
+            return false;
+        };
         only_in_tmp("map", library.root());
         match step {
             0 => {
@@ -116,10 +119,9 @@ pub fn geotag(window: &Rc<Window>) {
     let mut step = 0;
     let mut dialog: Option<Rc<crate::geotag::Geotag>> = None;
     poll(window, move |window| {
-        let Some(library) = window.library().filter(|_| WALKED.get()) else {
+        let Some(root) = super::root_of(window).filter(|_| WALKED.get()) else {
             return false;
         };
-        let root = library.root().to_path_buf();
         only_in_tmp("geotag", &root);
         match step {
             0 => {
@@ -234,10 +236,10 @@ pub fn open(window: &Rc<Window>, what: String) {
         let Some(window) = weak.upgrade() else {
             return glib::ControlFlow::Break;
         };
-        let Some(library) = window.library().filter(|_| WALKED.get()) else {
+        let Some(root) = super::root_of(&window).filter(|_| WALKED.get()) else {
             return glib::ControlFlow::Continue;
         };
-        only_in_tmp("open", library.root());
+        only_in_tmp("open", &root);
         let shown = |folder| shown_in(&window, folder);
         match (what.as_str(), step) {
             ("map", _) => crate::map::open(&window),
@@ -286,7 +288,7 @@ pub fn open(window: &Rc<Window>, what: String) {
                 let Some(items) = shown(FAMILY) else {
                     return glib::ControlFlow::Continue;
                 };
-                let gpx = library.root().with_file_name("track.gpx");
+                let gpx = root.with_file_name("track.gpx");
                 let _ = std::fs::write(&gpx, track(&items));
                 if let Some(dialog) = crate::geotag::open_with(&window, true) {
                     dialog.load(gpx);

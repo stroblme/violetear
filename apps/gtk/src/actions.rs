@@ -160,6 +160,56 @@ pub fn install(window: &Rc<Window>) {
     }
 }
 
+/// What a library elsewhere may not offer, which [`sync_offered`] turns off and explains.
+const MAY_NOT_OFFER: [&str; 7] = [
+    "win.import",
+    "win.rename",
+    "win.find-duplicates",
+    "win.find-similar",
+    "win.find-suspects",
+    "win.geotag",
+    "win.batch",
+];
+
+/// Turn off what the library open does not offer, so nothing fails late, and say why on its item
+/// of the primary menu. A `GMenu` item holds no tooltip, so it goes on the menu's own button for
+/// the item, which GTK shows while the item is insensitive. Overwrite Original follows the photo
+/// as well (`Edit::sync_actions`).
+pub fn sync_offered(window: &Window) {
+    let library = window.library();
+    let why = |action: &str| library.as_ref().and_then(|l| l.unoffered(action));
+    for action in MAY_NOT_OFFER {
+        let name = action.trim_start_matches("win.");
+        if let Some(action) = window
+            .window
+            .lookup_action(name)
+            .and_downcast::<gio::SimpleAction>()
+        {
+            action.set_enabled(why(&format!("win.{name}")).is_none());
+        }
+    }
+    let mut widgets: Vec<gtk::Widget> = window
+        .menu
+        .popover()
+        .into_iter()
+        .map(Cast::upcast)
+        .collect();
+    while let Some(widget) = widgets.pop() {
+        let action = widget
+            .dynamic_cast_ref::<gtk::Actionable>()
+            .and_then(|a| a.action_name());
+        if let Some(action) = action.filter(|a| MAY_NOT_OFFER.contains(&a.as_str())) {
+            widget.set_tooltip_text(why(&action));
+        }
+        let mut child = widget.first_child();
+        while let Some(widget) = child {
+            child = widget.next_sibling();
+            widgets.push(widget);
+        }
+    }
+    window.edit.sync_actions();
+}
+
 /// The primary menu's button. `primary` gives it GNOME's `F10`.
 pub fn menu_button() -> gtk::MenuButton {
     let menu = gio::Menu::new();
