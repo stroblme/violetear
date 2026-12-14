@@ -16,12 +16,13 @@ use rusqlite::types::Value;
 use rusqlite::{Connection, OptionalExtension, Transaction, TransactionBehavior, params};
 
 use crate::photo::{Exif, Flag, Kind, Label, Meta, Photo};
+use crate::quality::{Measures, Reason, Suspect, Thresholds};
 use crate::query::Query;
 use crate::walk::{File, Stat};
 use crate::{Error, Result};
 
 /// Bump on any change to [`SCHEMA`]: an index of another version is deleted and built anew.
-const SCHEMA_VERSION: i64 = 2;
+const SCHEMA_VERSION: i64 = 3;
 
 const SCHEMA: &str = r#"
 -- Every folder the walk kept, the root being ''.
@@ -56,7 +57,17 @@ CREATE TABLE photos(
     flag         INTEGER NOT NULL,
     label        INTEGER,
     caption      TEXT NOT NULL,
-    title        TEXT NOT NULL
+    title        TEXT NOT NULL,
+    -- The analysis pass's (`quality`): the mtime of the file it measured, NULL until it has, and
+    -- what it measured, NULL for a file it could not decode. A photo whose mtime has moved on is
+    -- measured again, and its old measures are not read meanwhile.
+    analysed_mtime_ns INTEGER,
+    -- The 64-bit pHash, as SQLite's signed integer.
+    phash        INTEGER,
+    sharpness    REAL,
+    highlights   REAL,
+    shadows      REAL,
+    brightness   REAL
 );
 CREATE TABLE tags(photo INTEGER NOT NULL, tag TEXT NOT NULL);
 -- A folder's photos in the order they are shown, and the two filters a search narrows most by.
@@ -64,6 +75,9 @@ CREATE INDEX photos_folder ON photos(folder, taken, name);
 CREATE INDEX photos_taken  ON photos(taken);
 CREATE INDEX photos_rating ON photos(rating);
 CREATE INDEX tags_photo    ON tags(photo);
+-- What the analysis pass has yet to measure, the rendered photos alone since RAW and video have
+-- no pixels yet. Empty once it is done, so finding its next batch costs nothing.
+CREATE INDEX photos_unanalysed ON photos(id) WHERE kind = 0 AND analysed_mtime_ns IS NOT mtime_ns;
 "#;
 
 /// What a [`Photo`] is read from, in [`photo`]'s order. Tags come joined by the unit separator.
@@ -218,6 +232,73 @@ impl Index {
         Ok(timeline)
     }
 
+    /// The photos in `folder` and every folder below it that `q` matches and that the analysis
+    /// pass found blurred or badly exposed by `limits`, sorted by capture time and then name.
+    pub fn suspects(&self, folder: &str, q: &Query, limits: &Thresholds) -> Result<Vec<Suspect>> {
+        let (cond, mut values) = scope(folder, true, q);
+        let mut param = |value: f64| {
+            values.push(value.into());
+            format!("?{}", values.len())
+        };
+        let (blur, clipped) = (param(limits.blur), param(limits.clipped));
+        let (dark, bright) = (param(limits.dark), param(limits.bright));
+        let sql = format!(
+            "SELECT {COLUMNS}, sharpness < {blur} AS blurred,
+                 highlights > {clipped} OR brightness > {bright} AS over,
+                 shadows > {clipped} OR brightness < {dark} AS under
+             FROM photos WHERE {cond} AND analysed_mtime_ns = mtime_ns AND (blurred OR over OR under)
+             ORDER BY taken, name"
+        );
+        let mut stmt = self.conn.prepare_cached(&sql)?;
+        let rows = stmt.query_map(rusqlite::params_from_iter(values), |r| {
+            let reasons = [Reason::Blurred, Reason::Overexposed, Reason::Underexposed];
+            let mut why = Vec::new();
+            for (at, reason) in reasons.into_iter().enumerate() {
+                if r.get::<_, Option<bool>>(23 + at)? == Some(true) {
+                    why.push(reason);
+                }
+            }
+            Ok(Suspect {
+                photo: photo(r)?,
+                reasons: why,
+            })
+        })?;
+        Ok(rows.collect::<rusqlite::Result<_>>()?)
+    }
+
+    /// The paths of the photos that share their size with another, newest first, which are all
+    /// an exact duplicate can be. An empty file, such as a placeholder, is no photo's duplicate.
+    pub(crate) fn same_size(&self) -> Result<Vec<String>> {
+        let mut stmt = self.conn.prepare_cached(
+            "SELECT rel FROM photos WHERE size IN
+                 (SELECT size FROM photos WHERE size > 0 GROUP BY size HAVING count(*) > 1)
+             ORDER BY taken DESC, rel",
+        )?;
+        let rows = stmt.query_map([], |r| r.get(0))?;
+        Ok(rows.collect::<rusqlite::Result<_>>()?)
+    }
+
+    /// Each measured photo's path and pHash, newest first.
+    pub(crate) fn hashes(&self) -> Result<Vec<(String, u64)>> {
+        let mut stmt = self.conn.prepare_cached(
+            "SELECT rel, phash FROM photos
+             WHERE analysed_mtime_ns = mtime_ns AND phash IS NOT NULL ORDER BY taken DESC, rel",
+        )?;
+        let rows = stmt.query_map([], |r| Ok((r.get(0)?, r.get::<_, i64>(1)? as u64)))?;
+        Ok(rows.collect::<rusqlite::Result<_>>()?)
+    }
+
+    /// Up to `limit` of the photos the analysis pass has yet to measure, by their id, path and
+    /// mtime.
+    pub(crate) fn unanalysed(&self, limit: usize) -> Result<Vec<(i64, String, i64)>> {
+        let mut stmt = self.conn.prepare_cached(
+            "SELECT id, rel, mtime_ns FROM photos
+             WHERE kind = 0 AND analysed_mtime_ns IS NOT mtime_ns LIMIT ?1",
+        )?;
+        let rows = stmt.query_map([limit as i64], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?;
+        Ok(rows.collect::<rusqlite::Result<_>>()?)
+    }
+
     /// The stat each photo's row was written from, at `dir` and below, `""` being the library.
     pub(crate) fn stats_under(&self, dir: &str) -> Result<HashMap<String, Stat>> {
         let mut stmt = self.conn.prepare_cached(
@@ -363,6 +444,30 @@ pub(crate) fn put(tx: &Transaction, file: &File, exif: &Exif, meta: &Meta) -> Re
             |r| r.get(0),
         )?;
     put_tags(tx, id, &meta.tags)
+}
+
+/// Write what the analysis pass `measured` of the photo `id`, its file at `mtime_ns`, `None` for
+/// a file it could not decode.
+pub(crate) fn put_measures(
+    tx: &Transaction,
+    id: i64,
+    mtime_ns: i64,
+    measured: Option<&Measures>,
+) -> Result<()> {
+    tx.prepare_cached(
+        "UPDATE photos SET analysed_mtime_ns = ?2, phash = ?3, sharpness = ?4, highlights = ?5,
+         shadows = ?6, brightness = ?7 WHERE id = ?1",
+    )?
+    .execute(params![
+        id,
+        mtime_ns,
+        measured.map(|m| m.phash as i64),
+        measured.map(|m| m.sharpness),
+        measured.map(|m| m.highlights),
+        measured.map(|m| m.shadows),
+        measured.map(|m| m.brightness),
+    ])?;
+    Ok(())
 }
 
 /// Delete the row of the photo at `rel`, and its tags.
