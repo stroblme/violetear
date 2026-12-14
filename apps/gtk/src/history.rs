@@ -118,3 +118,26 @@ impl Window {
         self.sync_front();
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_step_drops_the_undone_ones_and_the_oldest_past_the_limit() {
+        let history = History::default();
+        assert_eq!(history.can(), (false, false));
+        let first = history.push(|_| {}, |_| {});
+        let step = history.done.borrow_mut().pop().unwrap();
+        history.undone.borrow_mut().push(step);
+        assert_eq!(history.can(), (false, true));
+        for _ in 0..KEPT {
+            history.push(|_| {}, |_| {});
+        }
+        assert_eq!(history.can(), (true, false));
+        assert_eq!(history.done.borrow().len(), KEPT);
+        assert!(history.done.borrow().iter().all(|s| s.id != first));
+        history.clear();
+        assert_eq!(history.can(), (false, false));
+    }
+}

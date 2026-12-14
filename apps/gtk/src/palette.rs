@@ -670,6 +670,7 @@ impl Palette {
                 .build();
             let keys = adw::ShortcutLabel::new("");
             keys.add_css_class("dimmed");
+            keys.add_css_class("caption");
             row.append(&gtk::Image::new());
             row.append(&name);
             row.append(&place);
