@@ -291,9 +291,15 @@ impl Quality {
         cull::apply(&window, &selected, Edit::Flag(Flag::Reject), true);
     }
 
-    /// Give the suspects the keyboard, as the tab comes to the front.
+    /// Give the suspects the keyboard, as the tab comes to the front, after the idle that gives
+    /// it to the page's first control.
     pub fn focus(&self) {
-        self.view.grab_focus();
+        let view = self.view.downgrade();
+        glib::idle_add_local_once(move || {
+            if let Some(view) = view.upgrade() {
+                view.grab_focus();
+            }
+        });
     }
 
     /// Let go of the suspects, as the tab closes.
