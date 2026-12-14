@@ -42,8 +42,7 @@ impl Window {
     /// The panes and tabs that show the library hear of its changes here.
     fn on_event(self: &Rc<Self>, event: Event) {
         match event {
-            Event::Walked => self.show_placeholder(),
-            Event::Changed(_) | Event::Removed(_) => {}
+            Event::Walked | Event::Changed(_) | Event::Removed(_) => self.refresh_soon(),
             // Said once, since nothing indexes or watches the library after it.
             Event::WorkerGone(why) => {
                 tracing::warn!("{why}");

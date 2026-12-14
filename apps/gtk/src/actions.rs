@@ -9,6 +9,7 @@ use std::rc::Rc;
 /// so they cannot disagree.
 pub const ACTIONS: &[(&str, &str, &[&str])] = &[
     ("win.open-folder", "Open Folder…", &["<Primary>o"]),
+    ("win.find", "Search Photos", &["<Primary>f"]),
     ("win.sidebar", "Toggle Sidebar", &["F9"]),
     ("win.preferences", "Preferences", &["<Primary>comma"]),
     // GNOME's chord for it, `Ctrl+?`.
@@ -57,6 +58,7 @@ pub fn install(window: &Rc<Window>) {
             };
             match name {
                 "open-folder" => window.choose_folder(),
+                "find" => window.find(),
                 "sidebar" => window.toggle_sidebar(),
                 "preferences" => window.prefs().present(&window.window),
                 "shortcuts" => shortcuts(&window.window),

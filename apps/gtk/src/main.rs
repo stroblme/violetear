@@ -2,20 +2,31 @@
 //!
 //! [`shell::Shell`] holds the config and answers the command line, [`window::Window`] lays out
 //! the shell of a window and holds its library, [`actions`] holds what its menu and keys run, and
-//! [`theme`] puts the colour scheme in force.
+//! [`theme`] puts the colour scheme in force. The library's views are the [`folders`] and
+//! [`info`] panes and the [`grid`] and [`loupe`] tabs, which share each photo as an
+//! [`item::Item`] (`views.rs`), and [`cull`] writes what the keys and the Info pane change.
 
 mod actions;
 #[cfg(feature = "bench")]
 mod bench;
+mod cull;
 mod events;
 mod fade;
+mod folders;
+mod grid;
+mod info;
+mod item;
+mod loupe;
 mod settings;
 mod shell;
 mod sidebar;
 mod start;
 mod theme;
 mod toasts;
+mod views;
 mod window;
+mod work;
+mod zoom;
 
 use adw::prelude::*;
 use gtk::{gio, glib};

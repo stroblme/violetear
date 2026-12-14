@@ -46,9 +46,12 @@ fn busy(window: &Window) -> bool {
         || focus(window).is_some_and(|w| w.ancestor(gtk::Popover::static_type()).is_some())
 }
 
-/// Whether the keyboard is on the photos: in the main column's tabs, and not in a popover there.
+/// Whether the keyboard is on the photos: in the main column's tabs, and neither in a popover
+/// there nor in a text being typed into, such as the grid's search.
 fn on_photos(window: &Window, widget: &gtk::Widget) -> bool {
-    widget.is_ancestor(&window.tabs) && widget.ancestor(gtk::Popover::static_type()).is_none()
+    widget.is_ancestor(&window.tabs)
+        && widget.ancestor(gtk::Popover::static_type()).is_none()
+        && !widget.is::<gtk::Editable>()
 }
 
 /// `Root` and `GtkWindow` both spell this `focus`, so the window's one is named here once.

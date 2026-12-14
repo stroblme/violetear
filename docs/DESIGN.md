@@ -64,7 +64,7 @@ It follows the [GNOME Human Interface Guidelines](https://developer.gnome.org/hi
   A smart album is a saved query kept in the config, and a stack groups RAW+JPEG pairs and bursts by name and capture time.
 - **A search is one text with qualifiers**, as `rating:>=4 tag:beach taken:2026 -flag:reject`.
   The qualifiers are `rating:`, `flag:`, `label:`, `tag:` (the tag or one nested under it), `taken:` (a year, a month, a day or a span `a..b`), `camera:`, `path:` and `kind:`, and a `-` before one leaves out what it names.
-  Each word that is no qualifier has to be in a photo's name, caption, tags or camera, a quoted text is matched whole, and case never matters.
+  Each word that is no qualifier has to be in a photo's name, title, caption, tags or camera, a quoted text is matched whole, and case never matters.
 - **Import** (`import`) copies from a camera or a card into the library, planned first so the window can preview it and run it after.
   On a card the source is the mount's `DCIM`, and a camera is the folder gvfs mounts it at through gphoto2.
   A name template files each photo, and partners, the files of one folder that share a stem, get one name and one suffix while a sidecar travels with its photo.
@@ -134,6 +134,9 @@ It follows the [GNOME Human Interface Guidelines](https://developer.gnome.org/hi
 - `AdwApplicationWindow` > `GtkPaned`, with one `AdwToolbarView` per side, each with its own `AdwHeaderBar`.
 - Each window is a `Window` holding its panes, its tabs, its toasts and the library it is open on, while the process's one `Shell` holds the config every window applies.
   A sidebar pane is a page of `Window::panes` and a photo view a page of `Window::tabs`, and both hear of the library's changes in `Window::on_event`.
+- The views share each photo as one `Item`, a GObject in the grid's `gio::ListStore`, so a change made through one view shows in every other at once (`item.rs`, `views.rs`).
+  The loupe steps through that store, and `Window::current` names the photos the Info pane shows and the culling keys act on, the loupe's photo while it is in front and the grid's selection otherwise.
+- A burst of the library's news is gathered for 200 ms, and the grid and the folders are then asked again on a worker, so a walk's thousands of changes cost a query every so often and never one each.
 
 ### Header bars
 
@@ -151,9 +154,59 @@ It follows the [GNOME Human Interface Guidelines](https://developer.gnome.org/hi
 - Below 760 sp an `AdwBreakpoint` hides the sidebar, which is the default sidebar beside a 480 px column.
   Above it the sidebar comes back as it was, at its dragged width, and `F9` still shows it in a narrow window.
 
+### Folders
+
+- The library's folders as a `GtkListView` over a `GtkTreeListModel` under one root row named after the library, after accent's Files tree, the root open and picked as a library opens.
+- Picking a folder shows its photos and those of every folder below it in the grid, brought to the front, and Enter hands the keyboard to them.
+- Each folder's children are a store of their own, spliced as the folders change, so a row that stays keeps its expansion and its selection, and a folder's arrow shows only while it holds folders.
+- The folders are read again with the grid, after a burst of the library's news.
+
 ### Tabs
 
 - One `AdwTabView` + `AdwTabBar` fill the main column, the bar styled `.inline` and hidden while it holds a single tab.
+- The grid's tab is pinned, an icon at the start of the bar with no close button, since a library always has its grid.
+- The loupe is one tab, opened right after the grid's and reused by every photo opened, as accent reuses its preview tab, and closing it lets go of what it decoded.
+
+### Grid
+
+- A `GtkGridView` of the folder's photos in capture order, under a `GtkSearchEntry` (`Ctrl+F`) whose text is a search (`Query::parse`) over the folder, asked again as it is typed.
+  Escape empties it and Enter keeps it, and both hand the keyboard back to the photos.
+- A query runs on a worker, and its answer is merged into the store by path, keeping each photo that stays as the same item, so a change, a removal or a walk's end changes only the rows it touches and never moves the scroll, the selection or the thumbnails.
+- A cell is the thumbnail in a 168 px square over a strip with the stars, the colour label's dot in GNOME's palette and a pick's check or a reject's cross, and a rejected photo is dimmed.
+  The strip sits under the photo, so it reads in the theme's own colours over any photo, and only a RAW or Video badge lies over it, on Adwaita's `.osd` pill.
+- Thumbnails come from the shared cache for the cells GTK keeps, about thirty rows around the view with the columns held to what fits the width, asked for in batches of a thread per core on a worker that makes their textures too, one batch at a time, so a fast scroll leaves what it passed behind.
+  A cell is tinted until its thumbnail lands, and a photo without one (RAW, video or HEIC with no thumbnail GNOME made) shows the broken-image sign.
+  The last 256 photos scrolled away keep theirs, so scrolling back is instant while the memory stays bounded.
+- Selection is multiple, with rubber-band, Shift and Ctrl, and the first photo is selected whenever an answer leaves none selected, so the culling keys always have one.
+  Enter or a double-click opens the loupe.
+- A folder without photos and a search without matches each say so in an `AdwStatusPage`.
+
+### Loupe
+
+- One photo fitted to the tab until zoomed, decoded on a worker at the monitor's size (`decode::decode_scaled`), converted for the screen (`color::to_srgb8`) and shown as a `GdkMemoryTexture` in a `GtkPicture`.
+  The photos either side of it are decoded ahead, so a step lands at once, and each photo starts fitted.
+- A file the core cannot decode shows as GDK reads it, else as its thumbnail, else as an `AdwStatusPage` saying why it cannot be shown yet.
+- Zoom and pan follow accent's image tab, so `+` and `-` step a tenth, `Ctrl+0` fits and `Ctrl+1` is 100 %, Ctrl+scroll keeps what is under the pointer there, a pinch zooms between the fingers, and a drag moves a zoomed photo.
+  A zoom counts the file's own pixels, 100 % being one of them to one of the display's, so a zoom past what the preview holds decodes the photo whole and swaps it in.
+- Left and Right step through the grid's photos in its order, and Escape goes back to the grid with the photo selected there.
+
+### Culling
+
+- Lightroom's keys cull the grid's selection and the loupe's photo, where `0`–`5` set the stars, `P` picks, `X` rejects and `U` lifts either, and `6`, `7`, `8` and `9` give the red, yellow, green and blue labels.
+  Purple and no label come from the Info pane.
+- Stars given to a rejected photo lift the reject and a reject takes the stars, since a sidecar keeps both in `xmp:Rating` as darktable writes it.
+- An edit shows on the photo at once and is written through `Library::set_meta` on the window's one writer thread, in order, so a slow disk never holds up typing and two quick edits of one photo land as they were made.
+  A write that fails puts the photo back and says why in a toast, and the window waits for the writes on their way as it closes, opens another library or quits.
+- An edit of several photos says what it did in a toast with Undo ("Rated 12 photos 3 stars"), which writes back what each held before.
+- Auto Advance (Preferences, `auto_advance` in the config, off by default) shows the next photo after a culling key in the loupe.
+
+### Info
+
+- The current photo's metadata to edit over its details to read, its name heading the pane over its folder.
+- Stars, flag and colour label are compact `AdwToggleGroup`s, and the title, caption and tags are `AdwEntryRow`s, saved on Enter or as the keyboard leaves them, the tags written comma-separated as `a/b` paths.
+- The details are a grid of names and selectable values under Photo (taken, size, file size), Camera (camera, lens, focal length, aperture, shutter, ISO) and Location (coordinates), each only where the file says it.
+- With several photos current it shows what they share, says Mixed where a text differs and writes an edit to all of them, a tag added or removed going onto or off each, so the tags they do not share stay.
+- An edit still in an entry is written to the photos it was made for before the pane moves on to others.
 
 ### Primary menu
 
@@ -174,11 +227,10 @@ It follows the [GNOME Human Interface Guidelines](https://developer.gnome.org/hi
 - `colibri <folder>` opens that folder, and since colibri is a single-instance GApplication a second launch hands its folder to the running window.
   Launched without one, colibri reopens the last library if it is still there.
 - The library's events reach the main loop through a channel it awaits, never a polling timer, and those of a dropped library still on their way never reach the next one.
-- Until the photo grid exists, the tab area holds the library's name over its count of folders, counted again when the walk ends.
 
 ### Preferences
 
-- An `AdwPreferencesDialog` holds an Appearance group, with Theme as an `AdwComboRow` (System, Light, Dark, Solarized) and Focus Mode as an `AdwSwitchRow`, on by default and subtitled with what it fades.
+- An `AdwPreferencesDialog` holds an Appearance group, with Theme as an `AdwComboRow` (System, Light, Dark, Solarized) and Focus Mode as an `AdwSwitchRow`, on by default and subtitled with what it fades, and a Culling group with Auto Advance, off by default.
 - A destructive Restore Defaults `AdwButtonRow` ends it and keeps the recent libraries and the one reopened at startup, since they are the user's and not settings with a default.
   It asks nothing first, as what it resets is two picks away from coming back.
 - A click outside it closes it.
@@ -206,7 +258,7 @@ It follows the [GNOME Human Interface Guidelines](https://developer.gnome.org/hi
 ## Focus mode
 
 - While Focus Mode is on, the header bars, the tab bar and the sidebar's panes fade away as photos are stepped through from the keyboard, and come back the moment attention leaves them, as at accent's Medium level.
-- A navigation key heard at the window while the keyboard is on the photos hides them.
+- A navigation key heard at the window while the keyboard is on the photos, and not in a text such as the grid's search, hides them.
   Those are the arrows, Page Up and Down, Home, End and Space, alone or with Shift or Ctrl, and the culling keys alone, `0`–`9`, `P`, `X` and `U`, and a view that steps through photos calls `fade::hide` itself too.
 - Pointer motion anywhere, a wheel or touchpad scroll, Escape, the keyboard leaving the photos and an open dialog, popover or menu bring them back, so hover is never the only way back.
   The keyboard moving from one photo to the next stays on the photos, so it is a step and not a change of focus.
@@ -219,6 +271,15 @@ It follows the [GNOME Human Interface Guidelines](https://developer.gnome.org/hi
 | Action | Keys |
 | --- | --- |
 | Open Folder | `Ctrl+O` |
+| Search Photos | `Ctrl+F` |
+| Open Photo in the Loupe | `Enter` |
+| Next or Previous Photo in the Loupe | `Right`, `Left` |
+| Back to the Grid | `Escape` |
+| Zoom In, Zoom Out | `+`, `-`, Ctrl+scroll |
+| Fit, 100 % | `Ctrl+0`, `Ctrl+1` |
+| Stars | `0`–`5` |
+| Pick, Reject, Unflag | `P`, `X`, `U` |
+| Red, Yellow, Green, Blue Label | `6`, `7`, `8`, `9` |
 | Toggle Sidebar | `F9` |
 | Primary Menu | `F10` |
 | Preferences | `Ctrl+,` |

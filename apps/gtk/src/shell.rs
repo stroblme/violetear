@@ -125,11 +125,15 @@ impl Shell {
         self.write.replace(Some(id));
     }
 
-    /// Do a write [`Self::save_soon`] still has waiting, now, as the process is ending.
+    /// Do a write [`Self::save_soon`] still has waiting, and the windows' sidecar writes on
+    /// their way, now, as the process is ending.
     pub fn flush(&self) {
         if let Some(id) = self.write.take() {
             id.remove();
             self.save();
+        }
+        for window in self.windows.borrow().iter() {
+            window.writes.flush();
         }
     }
 

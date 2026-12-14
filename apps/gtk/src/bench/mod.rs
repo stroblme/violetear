@@ -9,11 +9,18 @@
 //!   `<file.png>`, then `bench shot <file.png>`. A picture that cannot be written exits 1.
 //! - `COLIBRI_BENCH_PREFS=1`: `bench prefs open <ms>`, from asking for Preferences to the first
 //!   frame that shows it, asked once the window has built the dialog on idle.
+//! - `COLIBRI_BENCH_GRID=1` with a folder: `bench grid painted <ms> <n>`, from `main` to the first
+//!   frame with a thumbnail, or the broken-image sign, in every cell on screen, `n` of them
+//!   thumbnails.
+//! - `COLIBRI_BENCH_CULL=1` with a folder inside `/tmp`: opens the loupe on the first photo,
+//!   presses `3` and `P` there, waits for the sidecar writes and prints
+//!   `bench cull <rel> rating=<n> flag=<f>` as the sidecar file reads back. It writes, so it
+//!   refuses a library outside `/tmp`.
 
 use crate::window::Window;
 use adw::prelude::*;
-use colibri_core::Event;
-use gtk::glib;
+use colibri_core::{Event, Flag};
+use gtk::{gdk, glib};
 use std::cell::Cell;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
@@ -43,6 +50,75 @@ pub fn install_bench_hooks(window: &Rc<Window>) {
     if std::env::var_os("COLIBRI_BENCH_PREFS").is_some() {
         prefs(window);
     }
+    if std::env::var_os("COLIBRI_BENCH_GRID").is_some() {
+        return after_paint(window, |window| {
+            let painted = window
+                .grid()
+                .filter(|_| WALKED.get())
+                .and_then(|g| g.painted());
+            let Some(n) = painted else {
+                return false;
+            };
+            println!("bench grid painted {} {n}", crate::ms());
+            true
+        });
+    }
+    if std::env::var_os("COLIBRI_BENCH_CULL").is_some() {
+        cull(window);
+    }
+}
+
+/// Open the loupe on the first photo once the walk has landed, press `3` and `P` through its key
+/// handling, and print what the sidecar holds once the writer is done.
+fn cull(window: &Rc<Window>) {
+    let pressed = Cell::new(false);
+    after_paint(window, move |window| {
+        if !window
+            .grid()
+            .is_some_and(|g| WALKED.get() && g.store.n_items() > 0)
+        {
+            return false;
+        }
+        let Some(root) = window.library().map(|l| l.root().to_path_buf()) else {
+            return false;
+        };
+        if !root.starts_with("/tmp") {
+            eprintln!(
+                "bench cull writes, so it refuses {}: only a library inside /tmp",
+                root.display()
+            );
+            std::process::exit(1);
+        }
+        if pressed.replace(true) {
+            return false;
+        }
+        window.open_loupe(0);
+        let Some(loupe) = window.loupe.borrow().clone() else {
+            return false;
+        };
+        let rel = loupe.item().map(|item| item.rel()).unwrap_or_default();
+        for key in [gdk::Key::_3, gdk::Key::p] {
+            loupe.press(key);
+        }
+        let (writes, app) = (window.writes.clone(), window.window.application());
+        glib::spawn_future_local(async move {
+            writes.run(|| ()).await;
+            let meta = colibri_core::sidecar::read(&root.join(&rel)).unwrap_or_default();
+            let flag = match meta.flag {
+                Flag::Pick => "pick",
+                Flag::Reject => "reject",
+                Flag::None => "none",
+            };
+            println!(
+                "bench cull {rel} rating={} flag={flag}",
+                meta.rating.unwrap_or(0)
+            );
+            if let Some(app) = app {
+                app.quit();
+            }
+        });
+        false
+    });
 }
 
 /// What the window hears of its library, as it hears it.
@@ -62,7 +138,7 @@ fn settled(window: &Window) -> bool {
 }
 
 /// Run `drill` after each painted frame until it says it is done, then quit.
-fn after_paint(window: &Rc<Window>, drill: impl Fn(&Window) -> bool + 'static) {
+fn after_paint(window: &Rc<Window>, drill: impl Fn(&Rc<Window>) -> bool + 'static) {
     let Some(clock) = window.window.frame_clock() else {
         eprintln!("bench: the window has no frame clock");
         std::process::exit(1);

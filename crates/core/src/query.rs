@@ -1,9 +1,9 @@
 //! A search as one text with qualifiers, as `rating:>=4 tag:beach taken:2026 -flag:reject`.
 //!
 //! Every token that is no qualifier is a word of the text, and each word has to be in the
-//! photo's name, caption, tags or camera. A quoted token is one text whatever it says, its quotes
-//! taken off, which is how a phrase or a text that reads as a qualifier is looked for. A `-`
-//! leaves out what a qualifier or a quoted text names, and before anything else it is text. A
+//! photo's name, title, caption, tags or camera. A quoted token is one text whatever it says, its
+//! quotes taken off, which is how a phrase or a text that reads as a qualifier is looked for. A
+//! `-` leaves out what a qualifier or a quoted text names, and before anything else it is text. A
 //! name this does not know is text (`IMG:`), and so is a known one with a value it cannot read
 //! (`rating:lots`), while a known one with nothing after it yet (`tag:` as it is typed) is passed
 //! over. Qualifier names are read in any case.
@@ -18,7 +18,7 @@ use crate::photo::{Flag, Kind, Label};
 #[derive(Debug, Clone, PartialEq, Default)]
 pub struct Query {
     /// The words left once the qualifiers are taken out, one space between them, each matched
-    /// against name, caption, tags and camera.
+    /// against name, title, caption, tags and camera.
     pub text: String,
     pub filters: Vec<Filter>,
 }

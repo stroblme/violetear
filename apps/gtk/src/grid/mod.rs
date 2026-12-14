@@ -1,0 +1,334 @@
+//! The grid tab: the photos of the folder picked in the Folders pane, its subfolders' included,
+//! that the search over them matches, as thumbnails in a `GtkGridView`.
+//!
+//! Its `gio::ListStore` of [`Item`]s is the list every view works from: the loupe steps through it
+//! and the Info pane shows what is selected in it. A query runs on a worker and is merged into the
+//! store by path, so an answer that changes a few photos changes only their rows, and the scroll,
+//! the selection and the thumbnails of the rest stay as they were.
+
+mod cell;
+mod thumbs;
+
+pub use cell::label_class;
+
+use crate::cull;
+use crate::item::Item;
+use crate::window::Window;
+use crate::work::off_thread;
+use adw::prelude::*;
+use colibri_core::{Photo, Query};
+use gtk::{gio, glib};
+use std::cell::{Cell, RefCell};
+use std::collections::{HashMap, HashSet};
+use std::path::Path;
+use std::rc::{Rc, Weak};
+use thumbs::Thumbs;
+
+pub struct Grid {
+    /// The tab's page: the search entry over the photos, or a status page where there are none.
+    pub page: gtk::Box,
+    pub view: gtk::GridView,
+    pub store: gio::ListStore,
+    selection: gtk::MultiSelection,
+    pub search: gtk::SearchEntry,
+    stack: gtk::Stack,
+    empty: adw::StatusPage,
+    thumbs: Rc<Thumbs>,
+    /// The folder shown, `""` for the whole library.
+    folder: RefCell<String>,
+    /// Counts the queries asked, so only the newest answer lands.
+    ticket: Cell<u64>,
+    window: Weak<Window>,
+}
+
+impl Grid {
+    pub fn new(window: &Rc<Window>, root: &Path) -> Rc<Grid> {
+        let store = gio::ListStore::new::<Item>();
+        let selection = gtk::MultiSelection::new(Some(store.clone()));
+        let thumbs = Thumbs::new(root.to_path_buf(), cell::edge(window.window.scale_factor()));
+        let view = gtk::GridView::builder()
+            .model(&selection)
+            .factory(&cell::factory(&thumbs))
+            .enable_rubberband(true)
+            .build();
+        let scroller = gtk::ScrolledWindow::builder()
+            .child(&view)
+            .hscrollbar_policy(gtk::PolicyType::Never)
+            .vexpand(true)
+            .build();
+        // GTK keeps the cells of about thirty rows of `max-columns` each around the view, so the
+        // columns are held to what fits the width, where a wide maximum would bind thousands.
+        let fitted = view.clone();
+        scroller
+            .hadjustment()
+            .connect_page_size_notify(move |width| {
+                let columns = (width.page_size() / f64::from(cell::THUMB)).ceil();
+                fitted.set_max_columns(columns.max(1.0) as u32);
+            });
+        let empty = adw::StatusPage::builder()
+            .icon_name("folder-pictures-symbolic")
+            .build();
+        let stack = gtk::Stack::new();
+        stack.add_named(&scroller, Some("photos"));
+        stack.add_named(&empty, Some("empty"));
+        let search = gtk::SearchEntry::builder()
+            .placeholder_text("Search photos, as rating:>=3 tag:beach")
+            .hexpand(true)
+            .build();
+        let bar = adw::Clamp::builder()
+            .maximum_size(560)
+            .child(&search)
+            .margin_start(12)
+            .margin_end(12)
+            .margin_top(6)
+            .margin_bottom(6)
+            .build();
+        let page = gtk::Box::new(gtk::Orientation::Vertical, 0);
+        page.append(&bar);
+        page.append(&stack);
+        let grid = Rc::new(Grid {
+            page,
+            view,
+            store,
+            selection,
+            search,
+            stack,
+            empty,
+            thumbs,
+            folder: RefCell::default(),
+            ticket: Cell::new(0),
+            window: Rc::downgrade(window),
+        });
+        grid.connect(window);
+        grid
+    }
+
+    fn connect(self: &Rc<Self>, window: &Rc<Window>) {
+        let weak = Rc::downgrade(window);
+        self.view.connect_activate(move |_, position| {
+            if let Some(window) = weak.upgrade() {
+                window.open_loupe(position);
+            }
+        });
+        let weak = Rc::downgrade(window);
+        self.selection.connect_selection_changed(move |_, _, _| {
+            if let Some(window) = weak.upgrade() {
+                window.sync_info();
+            }
+        });
+        let keys = gtk::EventControllerKey::new();
+        let weak = Rc::downgrade(window);
+        keys.connect_key_pressed(move |_, key, _, state| {
+            let Some(window) = weak.upgrade() else {
+                return glib::Propagation::Proceed;
+            };
+            let selected = window.grid().map(|g| g.selected()).unwrap_or_default();
+            match cull::key(&window, &selected, key, state) {
+                true => glib::Propagation::Stop,
+                false => glib::Propagation::Proceed,
+            }
+        });
+        self.view.add_controller(keys);
+
+        let grid = Rc::downgrade(self);
+        self.search.connect_search_changed(move |_| {
+            if let Some(grid) = grid.upgrade() {
+                grid.refresh();
+            }
+        });
+        // Escape empties the search and Enter keeps it, both handing the keyboard to the photos.
+        let grid = Rc::downgrade(self);
+        self.search.connect_stop_search(move |search| {
+            search.set_text("");
+            if let Some(grid) = grid.upgrade() {
+                grid.view.grab_focus();
+            }
+        });
+        let grid = Rc::downgrade(self);
+        self.search.connect_activate(move |_| {
+            if let Some(grid) = grid.upgrade() {
+                grid.view.grab_focus();
+            }
+        });
+        let thumbs = self.thumbs.clone();
+        self.view.connect_scale_factor_notify(move |view| {
+            thumbs.set_edge(cell::edge(view.scale_factor()));
+        });
+    }
+
+    /// Show the photos of `folder` and those below it, `""` for the whole library.
+    pub fn set_folder(&self, folder: &str) {
+        if self.folder.replace(folder.to_string()) != folder {
+            self.refresh();
+        }
+    }
+
+    pub fn folder(&self) -> String {
+        self.folder.borrow().clone()
+    }
+
+    /// Ask the library for the folder's photos that the search matches, on a worker, and merge
+    /// the newest answer into the store.
+    pub fn refresh(&self) {
+        let Some(library) = self.window.upgrade().and_then(|w| w.library()) else {
+            return;
+        };
+        let ticket = self.ticket.get() + 1;
+        self.ticket.set(ticket);
+        let (folder, query) = (self.folder(), Query::parse(&self.search.text()));
+        let window = self.window.clone();
+        glib::spawn_future_local(async move {
+            let found = off_thread("query", move || library.photos_under(&folder, &query)).await;
+            let Some(window) = window.upgrade() else {
+                return;
+            };
+            let Some(grid) = window.grid().filter(|g| g.ticket.get() == ticket) else {
+                return;
+            };
+            match found {
+                Some(Ok(photos)) => grid.merge(photos, ticket),
+                Some(Err(e)) => window.toast(&format!("Cannot list the photos: {e}")),
+                None => {}
+            }
+        });
+    }
+
+    /// The number of the last query asked.
+    pub fn ticket(&self) -> u64 {
+        self.ticket.get()
+    }
+
+    /// Bring the store to `photos`, the answer to query `ticket`, keeping each photo that stays
+    /// as the same item, so its row, selection and thumbnail stay, and splicing only the span
+    /// that changed.
+    fn merge(&self, photos: Vec<Photo>, ticket: u64) {
+        let old: Vec<Item> = self.items().collect();
+        let mut by_rel: HashMap<String, Item> = old.iter().map(|i| (i.rel(), i.clone())).collect();
+        let old_rels: Vec<String> = old.iter().map(Item::rel).collect();
+        let span = changed_span(
+            &old_rels.iter().map(String::as_str).collect::<Vec<_>>(),
+            &photos.iter().map(|p| p.rel.as_str()).collect::<Vec<_>>(),
+        );
+        let mut items = Vec::with_capacity(photos.len());
+        for photo in photos {
+            let item = match by_rel.remove(&photo.rel) {
+                Some(item) => {
+                    if item.update(photo, ticket) && item.is_shown() {
+                        self.thumbs.want(&item);
+                    }
+                    item
+                }
+                None => Item::new(photo),
+            };
+            items.push(item);
+        }
+        if let Some((at, removed, added)) = span {
+            let set = self.selection.selection();
+            let selected: HashSet<String> = (at..at + removed)
+                .filter(|&i| set.contains(i as u32))
+                .map(|i| old_rels[i].clone())
+                .collect();
+            self.store
+                .splice(at as u32, removed as u32, &items[at..at + added]);
+            for (i, item) in items[at..at + added].iter().enumerate() {
+                if selected.contains(&item.rel()) {
+                    self.selection.select_item((at + i) as u32, false);
+                }
+            }
+        }
+        // The first photo is picked whenever none is, so the culling keys always have one.
+        if !items.is_empty() && self.selection.selection().is_empty() {
+            self.selection.select_item(0, true);
+        }
+        self.show_empty(items.is_empty());
+        // A selected photo the answer left out leaves the selection with no word of it.
+        if let Some(window) = self.window.upgrade() {
+            window.sync_info();
+        }
+    }
+
+    /// The status page in place of the photos while there are none, saying why.
+    fn show_empty(&self, empty: bool) {
+        if empty {
+            let searched = !self.search.text().trim().is_empty();
+            self.empty.set_icon_name(Some(match searched {
+                true => "edit-find-symbolic",
+                false => "folder-pictures-symbolic",
+            }));
+            self.empty.set_title(match searched {
+                true => "No Results Found",
+                false => "No Photos",
+            });
+            self.empty.set_description(Some(match searched {
+                true => "No photo in this folder matches the search",
+                false => "Photos added to this folder show here",
+            }));
+        }
+        self.stack
+            .set_visible_child_name(if empty { "empty" } else { "photos" });
+    }
+
+    pub fn items(&self) -> impl Iterator<Item = Item> + '_ {
+        (0..self.store.n_items()).filter_map(|i| self.store.item(i).and_downcast::<Item>())
+    }
+
+    /// The selected photos, in the grid's order.
+    pub fn selected(&self) -> Vec<Item> {
+        let set = self.selection.selection();
+        (0..set.size())
+            .filter_map(|n| self.store.item(set.nth(n as u32)).and_downcast::<Item>())
+            .collect()
+    }
+
+    /// Select `item` alone, scrolled to and holding the keyboard, as the loupe hands back.
+    pub fn select(&self, item: &Item) {
+        if let Some(at) = self.store.find(item) {
+            let flags = gtk::ListScrollFlags::FOCUS | gtk::ListScrollFlags::SELECT;
+            self.view.scroll_to(at, flags, None);
+        }
+    }
+
+    /// Whether the cells on screen are painted with their thumbnails, and how many have one.
+    #[cfg(feature = "bench")]
+    pub fn painted(&self) -> Option<usize> {
+        self.thumbs.settled(self.items())
+    }
+}
+
+/// The span where `old` and `new` differ, as its start, the rows it removes and the rows it adds,
+/// after accent's: equal heads and tails are kept, and with them their rows. `None` where they
+/// are equal.
+pub fn changed_span<T: PartialEq>(old: &[T], new: &[T]) -> Option<(usize, usize, usize)> {
+    let head = old.iter().zip(new).take_while(|(a, b)| a == b).count();
+    let tail = (old[head..].iter().rev())
+        .zip(new[head..].iter().rev())
+        .take_while(|(a, b)| a == b)
+        .count();
+    match (old.len() - head - tail, new.len() - head - tail) {
+        (0, 0) => None,
+        (removed, added) => Some((head, removed, added)),
+    }
+}
+
+/// The grid's own CSS, its cells'.
+pub fn css() -> &'static str {
+    cell::css()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::changed_span;
+
+    #[test]
+    fn only_the_span_that_changed_is_spliced() {
+        let old = ["a", "b", "c", "d"];
+        assert_eq!(changed_span(&old, &["a", "b", "c", "d"]), None);
+        assert_eq!(changed_span(&old, &["a", "x", "c", "d"]), Some((1, 1, 1)));
+        assert_eq!(changed_span(&old, &["a", "b", "d"]), Some((2, 1, 0)));
+        assert_eq!(
+            changed_span(&old, &["a", "b", "c", "d", "e"]),
+            Some((4, 0, 1))
+        );
+        assert_eq!(changed_span(&[], &["a"]), Some((0, 0, 1)));
+    }
+}

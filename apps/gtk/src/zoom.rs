@@ -1,0 +1,170 @@
+//! Zoom steps, limits, the wheel and the pinch, after accent's `zoom.rs` for its image tab.
+
+use gtk::prelude::*;
+use gtk::{gdk, glib};
+use std::cell::Cell;
+use std::rc::Rc;
+
+/// One step of Zoom In or Zoom Out, in percent.
+const ZOOM_STEP: i64 = 10;
+/// A two-finger scroll's pixels to a wheel notch, about what a notch scrolls.
+const SWIPE_TURN: f64 = 40.0;
+/// Below a tenth a photo is a stamp, and past eight times its pixels are blocks.
+pub const MIN_SCALE: f64 = 0.1;
+pub const MAX_SCALE: f64 = 8.0;
+
+/// A zoom held to [`MIN_SCALE`]..=[`MAX_SCALE`], one that is not finite being 1.
+pub fn clamp_scale(scale: f64) -> f64 {
+    match scale.is_finite() {
+        true => scale.clamp(MIN_SCALE, MAX_SCALE),
+        false => 1.0,
+    }
+}
+
+/// `zoom` stepped to the next tenth, rounded to whole percent first, so a zoom a hair off its
+/// tenth still moves.
+pub fn stepped_zoom(zoom: f64, out: bool) -> f64 {
+    let percent = (zoom * 100.0).round() as i64;
+    let next = match out {
+        true => (percent - 1) / ZOOM_STEP * ZOOM_STEP,
+        false => (percent / ZOOM_STEP + 1) * ZOOM_STEP,
+    };
+    next as f64 / 100.0
+}
+
+/// The scroll offset that keeps the viewport point `at` over the same content as its size goes
+/// from `was` to `now`. The adjustment clamps where an edge stops it.
+pub fn zoomed_scroll(at: f64, offset: f64, was: f64, now: f64) -> f64 {
+    (offset + at) * now / was.max(1.0) - at
+}
+
+/// Resize the scroller's content to `size` keeping what is under `at` there. The extents are set
+/// before the values, as the allocation still has the old size and would clamp too early.
+pub fn keep_under(scroller: &gtk::ScrolledWindow, size: (i32, i32), at: (f64, f64)) {
+    // A fling coasts in the pixels of the scale it began at, and would carry the point off.
+    if scroller.is_kinetic_scrolling() {
+        scroller.set_kinetic_scrolling(false);
+        scroller.set_kinetic_scrolling(true);
+    }
+    for (adjustment, size, at) in [
+        (scroller.hadjustment(), size.0, at.0),
+        (scroller.vadjustment(), size.1, at.1),
+    ] {
+        let now = f64::from(size).max(adjustment.page_size());
+        let value = zoomed_scroll(at, adjustment.value(), adjustment.upper(), now);
+        adjustment.set_upper(now);
+        adjustment.set_value(value);
+    }
+}
+
+/// The whole notches in a scroll of `dy`, the rest kept in `accum`, a touchpad's pixels counting
+/// [`SWIPE_TURN`] to the notch so a swipe steps a few tenths and never one an event.
+pub fn wheel_steps(accum: &Cell<f64>, dy: f64, unit: gdk::ScrollUnit) -> i32 {
+    let notches = match unit {
+        gdk::ScrollUnit::Wheel => dy,
+        _ => dy / SWIPE_TURN,
+    };
+    let total = accum.get() + notches;
+    accum.set(total.fract());
+    total.trunc() as i32
+}
+
+/// Step the zoom on Ctrl+scroll over `widget`, `step(true)` zooming out. A scroll without Ctrl
+/// goes on to the scroller.
+pub fn zoom_on_wheel(widget: &impl IsA<gtk::Widget>, step: impl Fn(bool) + 'static) {
+    let accum = Rc::new(Cell::new(0.0));
+    let wheel = gtk::EventControllerScroll::new(gtk::EventControllerScrollFlags::VERTICAL);
+    let held = accum.clone();
+    wheel.connect_scroll(move |controller, _, dy| {
+        if !controller
+            .current_event_state()
+            .contains(gdk::ModifierType::CONTROL_MASK)
+        {
+            return glib::Propagation::Proceed;
+        }
+        let steps = wheel_steps(&held, dy, controller.unit());
+        for _ in 0..steps.abs() {
+            step(steps > 0);
+        }
+        glib::Propagation::Stop
+    });
+    // A swipe's remainder is not the next scroll's.
+    wheel.connect_scroll_end(move |_| accum.set(0.0));
+    widget.add_controller(wheel);
+}
+
+/// Where the pointer is over `widget` until it leaves, what a Ctrl+scroll zooms around.
+pub fn track_pointer(widget: &impl IsA<gtk::Widget>) -> Rc<Cell<Option<(f64, f64)>>> {
+    let at = Rc::new(Cell::new(None));
+    let motion = gtk::EventControllerMotion::new();
+    let moved = at.clone();
+    motion.connect_motion(move |_, x, y| moved.set(Some((x, y))));
+    let left = at.clone();
+    motion.connect_leave(move |_| left.set(None));
+    widget.add_controller(motion);
+    at
+}
+
+/// `start × scale` on the nearest tenth, a pinch's scale being the whole pinch so far.
+pub fn pinched_zoom(start: f64, scale: f64) -> f64 {
+    (start * scale * 10.0).round() / 10.0
+}
+
+/// Zoom from `from()` through `to(zoom, at)` as two fingers pinch, around the point between them,
+/// handing on only a new tenth.
+pub fn zoom_on_pinch(
+    widget: &impl IsA<gtk::Widget>,
+    from: impl Fn() -> f64 + 'static,
+    to: impl Fn(f64, (f64, f64)) + 'static,
+) {
+    let (start, last) = (Rc::new(Cell::new(1.0)), Rc::new(Cell::new(1.0)));
+    let pinch = gtk::GestureZoom::new();
+    let (began, landed) = (start.clone(), last.clone());
+    pinch.connect_begin(move |gesture, _| {
+        // Both fingers are the pinch's at once, or the scroller's touch drag would take the first.
+        gesture.set_state(gtk::EventSequenceState::Claimed);
+        began.set(from());
+        landed.set(pinched_zoom(began.get(), 1.0));
+    });
+    pinch.connect_scale_changed(move |gesture, scale| {
+        let zoom = pinched_zoom(start.get(), scale);
+        if let Some(at) = gesture.bounding_box_center()
+            && last.replace(zoom) != zoom
+        {
+            to(zoom, at);
+        }
+    });
+    widget.add_controller(pinch);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_step_lands_on_the_next_tenth() {
+        assert_eq!(stepped_zoom(1.0, false), 1.1);
+        assert_eq!(stepped_zoom(1.0, true), 0.9);
+        assert_eq!(stepped_zoom(1.37, false), 1.4);
+        assert_eq!(stepped_zoom(1.37, true), 1.3);
+        assert_eq!(stepped_zoom(2.2999998, false), 2.4);
+        assert_eq!(clamp_scale(f64::NAN), 1.0);
+        assert_eq!(clamp_scale(100.0), MAX_SCALE);
+    }
+
+    #[test]
+    fn a_zoom_keeps_what_is_under_the_pointer_under_it() {
+        assert_eq!(zoomed_scroll(300.0, 500.0, 2000.0, 4000.0), 1300.0);
+        assert_eq!(zoomed_scroll(300.0, 1300.0, 4000.0, 2000.0), 500.0);
+    }
+
+    #[test]
+    fn a_notch_or_forty_pixels_of_a_swipe_is_one_step() {
+        let accum = Cell::new(0.0);
+        assert_eq!(wheel_steps(&accum, 0.5, gdk::ScrollUnit::Wheel), 0);
+        assert_eq!(wheel_steps(&accum, 0.5, gdk::ScrollUnit::Wheel), 1);
+        assert_eq!(wheel_steps(&accum, 30.0, gdk::ScrollUnit::Surface), 0);
+        assert_eq!(wheel_steps(&accum, 15.0, gdk::ScrollUnit::Surface), 1);
+        assert_eq!(pinched_zoom(1.37, 1.0), 1.4);
+    }
+}
