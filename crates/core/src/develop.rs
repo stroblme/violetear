@@ -176,6 +176,15 @@ fn map(src: Option<&[f32]>, dst: &mut [f32], pixel: impl Fn([f32; 3]) -> [f32; 3
     }
 }
 
+/// `params` rendered onto `pixels` in place, keeping no stage's output, as a save does.
+pub(crate) fn apply(pixels: &mut Rgba32F, params: &Params) {
+    for stage in STAGES {
+        if !stage.is_identity(params) {
+            stage.run(params, None, &mut pixels.data);
+        }
+    }
+}
+
 /// The stages over one photo, each one's output kept for the next render.
 pub struct Pipeline {
     input: Rgba32F,
@@ -516,5 +525,10 @@ mod tests {
         let start = Instant::now();
         Histogram::from_srgb8(&bytes);
         println!("bench preview-2048 histogram {:.1} ms", ms(start));
+
+        let mut full = synthetic(6000, 4000);
+        let start = Instant::now();
+        apply(&mut full, &busy());
+        println!("bench full-24mp all stages in place {:.0} ms", ms(start));
     }
 }

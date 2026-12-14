@@ -6,6 +6,7 @@ pub mod decode;
 pub mod develop;
 pub mod error;
 pub mod exif;
+pub mod export;
 pub mod fs;
 pub mod index;
 pub mod library;

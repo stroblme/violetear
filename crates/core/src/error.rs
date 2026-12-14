@@ -35,6 +35,12 @@ pub enum Error {
     /// A `config.toml` that does not read.
     #[error("{0}")]
     Config(String),
+    /// A save refused because its destination exists and writing over it was not asked for.
+    #[error("{0} already exists")]
+    Exists(String),
+    /// Pixels that do not encode into the format asked for.
+    #[error("{0}")]
+    Encode(String),
 }
 
 pub type Result<T, E = Error> = std::result::Result<T, E>;

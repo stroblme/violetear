@@ -45,6 +45,9 @@ rayon = "1"
 roxmltree = "0.21"
 # A photo's embedded EXIF (`exif`).
 kamadak-exif = "0.6.2"
+# JPEG exports, 4:2:0 with the ICC profile and EXIF in APP segments (`export`); `simd` is AVX2 in
+# Rust, no C.
+jpeg-encoder = { version = "0.7", features = ["simd"] }
 
 [dev-dependencies]
 # The generator's own errors: repo tooling, which matches on none of them.
