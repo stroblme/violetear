@@ -93,7 +93,7 @@ fn landed<T>(
 }
 
 /// Wait for the grid's thumbnails, say what the library does not offer, open the loupe on the
-/// first photo, press `3` there and print what its sidecar under `root` holds once written.
+/// first JPEG, press `3` there and print what its sidecar under `root` holds once written.
 fn drive(window: &Rc<Window>, name: &'static str, start: Instant, root: PathBuf) {
     let mut step = 0;
     let mut at = Instant::now();
@@ -102,7 +102,7 @@ fn drive(window: &Rc<Window>, name: &'static str, start: Instant, root: PathBuf)
             let grid = window
                 .grid()
                 .filter(|g| WALKED.get() && g.store.n_items() > 0);
-            let Some(painted) = grid.and_then(|g| g.painted()) else {
+            let Some((grid, painted)) = grid.and_then(|g| Some((g.clone(), g.painted()?))) else {
                 return false;
             };
             println!(
@@ -117,7 +117,9 @@ fn drive(window: &Rc<Window>, name: &'static str, start: Instant, root: PathBuf)
                 step = 2;
                 return false;
             }
-            window.open_loupe(0);
+            // A JPEG, which the loupe decodes whole, where a video or a raw shows its thumbnail.
+            let jpeg = grid.items().position(|i| i.rel().ends_with(".JPG"));
+            window.open_loupe(jpeg.unwrap_or(0) as u32);
             at = Instant::now();
             step = 1;
             false
