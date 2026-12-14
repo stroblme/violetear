@@ -10,14 +10,16 @@ use crate::albums::Albums;
 use crate::edit::Edit;
 use crate::folders::Folders;
 use crate::grid::Grid;
+use crate::history::History;
 use crate::info::Info;
 use crate::loupe::Loupe;
 use crate::settings::Preferences;
 use crate::shell::Shell;
+use crate::statusbar::Bar;
 use crate::timeline::Timeline;
 use crate::toasts::{Toast, Toasts};
 use crate::work::Serial;
-use crate::{actions, edit, events, fade, grid, sidebar, start};
+use crate::{actions, edit, events, fade, grid, palette, sidebar, start};
 use adw::prelude::*;
 use colibri_core::Library;
 use colibri_core::config::Config;
@@ -46,6 +48,11 @@ pub struct Window {
     title: adw::WindowTitle,
     /// Shows and hides the sidebar, `F9`.
     toggle: gtk::ToggleButton,
+    /// Undo and Redo, left of the primary menu while the view in front has a history.
+    pub(crate) undo: gtk::Button,
+    pub(crate) redo: gtk::Button,
+    /// The bar under the main column (`statusbar.rs`).
+    pub(crate) status: Bar,
     /// The empty state's list of recent folders.
     recent: gtk::ListBox,
     pub(crate) toasts: Rc<Toasts>,
@@ -79,6 +86,10 @@ pub struct Window {
     pub(crate) map: RefCell<Option<Rc<crate::map::Map>>>,
     /// The sidecar writes, one after another (`cull::write`).
     pub(crate) writes: Serial,
+    /// The culling and metadata writes Undo and Redo walk outside the loupe (`history.rs`).
+    pub(crate) history: History,
+    /// The photos opened lately and the commands picked lately, for the palette (`palette.rs`).
+    pub(crate) palette: palette::State,
     /// The refresh a burst of the library's news is gathering for (`views.rs`).
     pub(crate) soon: RefCell<Option<glib::SourceId>>,
     /// Built once, on idle after the window opens, and presented again.
@@ -136,6 +147,24 @@ impl Window {
             .build();
         header.pack_start(&toggle);
         header.pack_end(&actions::menu_button());
+        // A pair, shown while the view in front has a history. A click leaves the keyboard on the
+        // photos, where `Ctrl+Z` is.
+        let history = |icon: &str, action: &str| {
+            gtk::Button::builder()
+                .icon_name(icon)
+                .action_name(action)
+                .tooltip_text(actions::label_of(action))
+                .valign(gtk::Align::Center)
+                .focus_on_click(false)
+                .visible(false)
+                .build()
+        };
+        let (undo, redo) = (
+            history("edit-undo-symbolic", "win.undo"),
+            history("edit-redo-symbolic", "win.redo"),
+        );
+        header.pack_end(&redo);
+        header.pack_end(&undo);
         // The two headers end at the same height, whatever the text size makes of the window
         // title. The widgets keep the group alive.
         let headers = gtk::SizeGroup::new(gtk::SizeGroupMode::Vertical);
@@ -158,6 +187,8 @@ impl Window {
         let (empty, recent) = start::page();
         let toolbar = adw::ToolbarView::new();
         toolbar.add_top_bar(&header);
+        let status = Bar::new();
+        toolbar.add_bottom_bar(status.widget());
         toolbar.set_content(Some(&column(&tabs, &tab_bar, &empty)));
         // One flat background across the sidebar, the chrome and the photos.
         sidebar_column.add_css_class("colibri-flat");
@@ -192,6 +223,12 @@ impl Window {
             flushed.flush();
             glib::Propagation::Proceed
         });
+        let palette = palette::State::default();
+        let kept = palette.clone();
+        window.connect_close_request(move |_| {
+            kept.save();
+            glib::Propagation::Proceed
+        });
         let window = Rc::new(Window {
             window,
             shell: shell.clone(),
@@ -202,6 +239,9 @@ impl Window {
             tab_bar,
             title,
             toggle,
+            undo,
+            redo,
+            status,
             recent,
             toasts,
             library: RefCell::default(),
@@ -220,6 +260,8 @@ impl Window {
             counting: RefCell::default(),
             map: RefCell::default(),
             writes,
+            history: History::default(),
+            palette,
             soon: RefCell::default(),
             prefs: OnceCell::new(),
             importing: RefCell::default(),
@@ -246,9 +288,11 @@ impl Window {
         });
         window.connect_tabs();
         actions::install(&window);
+        window.status.connect(&window);
         crate::terminal::install(&window);
         window.edit.sync_actions();
         crate::import::watch(&window);
+        window.sync_front();
         fade::install(&window);
         window.fill_recent();
         let weak = Rc::downgrade(&window);
@@ -303,6 +347,7 @@ impl Window {
             Err(e) => return self.toast(&format!("Cannot open {name}: {e}")),
         };
         self.opened.set(self.opened.get() + 1);
+        self.palette.open(&root);
         // The library before it goes here, its worker with it.
         self.library.replace(Some(Arc::new(library)));
         events::start(self, events, self.opened.get());
@@ -392,13 +437,15 @@ impl Window {
         self.toasts.add(Toast::new(title));
     }
 
-    /// What focus mode fades: both header bars, the tab bar and the sidebar's panes.
-    pub(crate) fn chrome(&self) -> [gtk::Widget; 4] {
+    /// What focus mode fades: both header bars, the tab bar, the sidebar's panes and the status
+    /// bar.
+    pub(crate) fn chrome(&self) -> [gtk::Widget; 5] {
         [
             self.sidebar_header.clone().upcast(),
             self.header.clone().upcast(),
             self.tab_bar.clone().upcast(),
             self.panes.clone().upcast(),
+            self.status.widget().clone(),
         ]
     }
 }
@@ -506,7 +553,7 @@ pub fn install_css() {
            background-color: var(--view-bg-color); }} \
          .colibri-flat > revealer > box {{ box-shadow: none; }} \
          paned > separator:hover {{ box-shadow: none; background-color: var(--accent-bg-color); }} \
-         .colibri-toasts toast {{ margin: 0; }} {} {} {} {} {} {} {} {} {} {}",
+         .colibri-toasts toast {{ margin: 0; }} {} {} {} {} {} {} {} {} {} {} {}",
         fade::css(),
         grid::css(),
         crate::tile::css(),
@@ -516,7 +563,8 @@ pub fn install_css() {
         edit::css(),
         crate::slideshow::css(),
         crate::map::css(),
-        crate::geotag::css()
+        crate::geotag::css(),
+        crate::statusbar::css()
     ));
     gtk::style_context_add_provider_for_display(
         &display,

@@ -139,6 +139,12 @@ impl Loupe {
             }
         });
         let weak = Rc::downgrade(self);
+        self.viewer.on_zoomed(move || {
+            if let Some(window) = weak.upgrade().and_then(|l| l.window.upgrade()) {
+                window.sync_front();
+            }
+        });
+        let weak = Rc::downgrade(self);
         self.viewer.on_panned(move || {
             if let Some(loupe) = weak.upgrade() {
                 loupe.redraw_tools();
@@ -264,6 +270,17 @@ impl Loupe {
         if let Some(zoom) = self.viewer.stepped(out) {
             self.viewer.set_zoom(Some(zoom), None);
         }
+    }
+
+    /// The zoom of the photo shown, `None` within while fitted, and `None` while no photo is.
+    pub fn zoom(&self) -> Option<Option<f64>> {
+        self.viewer.zoom()
+    }
+
+    /// Draw the photo at `zoom`, or fitted with `None`, as `Ctrl+1` and `Ctrl+0` do.
+    pub fn set_zoom(&self, zoom: Option<f64>) {
+        self.viewer.set_zoom(zoom, None);
+        self.redraw_tools();
     }
 
     /// Decode the photos either side of the one shown, and let go of the rest.

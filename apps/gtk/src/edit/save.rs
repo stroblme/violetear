@@ -52,9 +52,14 @@ pub async fn save_to(
     }
 }
 
-/// Ask where to save the edited photo and as what, then save it there.
+/// Ask where to save the edited photo, or the one photo in front where none is edited, and as
+/// what, then save it there.
 pub fn save_as(window: &Rc<Window>) {
-    let Some(item) = window.edit.item() else {
+    let current = || match window.current().as_slice() {
+        [item] if colibri_core::decode::decodes(item.rel().as_ref()) => Some(item.clone()),
+        _ => None,
+    };
+    let Some(item) = window.edit.item().or_else(current) else {
         return;
     };
     let rel = item.rel();

@@ -128,6 +128,12 @@ impl Edit {
         self.edits.borrow().get(rel).is_some_and(History::unsaved)
     }
 
+    /// Whether the photo the pane edits has a step to undo and one to redo.
+    pub fn can(&self) -> (bool, bool) {
+        let rel = self.item().map(|item| item.rel()).unwrap_or_default();
+        (self.edits.borrow().get(&rel)).map_or((false, false), History::can)
+    }
+
     /// How many photos hold edits not saved as they stand.
     pub fn unsaved_count(&self) -> usize {
         self.edits.borrow().values().filter(|h| h.unsaved()).count()
@@ -177,8 +183,8 @@ impl Edit {
         }
     }
 
-    /// Offer the saves only while there is a photo to save, as they act on the one the pane
-    /// edits, and Overwrite only in a format colibri writes.
+    /// Offer Overwrite only while the pane edits a photo in a format colibri writes, as it acts
+    /// on that one. Save As follows the photos in front (`Window::sync_front`).
     pub fn sync_actions(&self) {
         let Some(window) = self.window() else {
             return;
@@ -187,11 +193,9 @@ impl Edit {
         let overwritable =
             (item.as_ref()).is_some_and(|i| save::format_of(i.rel().as_ref()).is_some());
         self.pane.set_overwritable(overwritable);
-        for (name, on) in [("save-as", item.is_some()), ("overwrite", overwritable)] {
-            let action = window.window.lookup_action(name);
-            if let Some(action) = action.and_downcast::<gio::SimpleAction>() {
-                action.set_enabled(on);
-            }
+        let action = window.window.lookup_action("overwrite");
+        if let Some(action) = action.and_downcast::<gio::SimpleAction>() {
+            action.set_enabled(overwritable);
         }
     }
 
@@ -249,13 +253,17 @@ impl Edit {
         }
     }
 
-    /// `item`'s adjustments changed: mark its cell and render it if the loupe shows it.
+    /// `item`'s adjustments changed: mark its cell, render it if the loupe shows it and offer
+    /// Undo and Redo as its history now allows.
     fn edited(&self, item: &Item) {
         item.set_edited(self.unsaved(&item.rel()));
-        let loupe = self.window().and_then(|w| w.loupe());
-        if let Some(loupe) = loupe.filter(|l| l.item().as_ref() == Some(item)) {
+        let Some(window) = self.window() else {
+            return;
+        };
+        if let Some(loupe) = window.loupe().filter(|l| l.item().as_ref() == Some(item)) {
             loupe.changed();
         }
+        window.sync_front();
     }
 
     /// End the step under way, so the next change is a step of its own.
@@ -342,7 +350,13 @@ impl Edit {
             .replace(Some(history::portable(&self.params(&item.rel()))));
         if let Some(window) = self.window() {
             window.toast("Copied the edits");
+            window.sync_front();
         }
+    }
+
+    /// Whether Copy Edits took something for Paste Edits.
+    pub fn copied(&self) -> bool {
+        self.clipboard.borrow().is_some()
     }
 
     /// Lay the copied adjustments onto `items`, each keeping its own spots and geometry, as a
@@ -388,6 +402,9 @@ impl Edit {
         item.set_edited(false);
         if self.item().as_ref() == Some(item) {
             self.refresh();
+        }
+        if let Some(window) = self.window() {
+            window.sync_front();
         }
     }
 

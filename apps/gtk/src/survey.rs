@@ -6,10 +6,10 @@
 //! from the selection, Enter or a double-click opens it in the loupe, and a reject is dimmed.
 
 use crate::badges::Badges;
-use crate::cull;
 use crate::decodes::{self, Decodes, Shown};
 use crate::item::Item;
 use crate::window::Window;
+use crate::{cull, menu};
 use adw::prelude::*;
 use colibri_core::Flag;
 use gtk::subclass::prelude::*;
@@ -151,6 +151,16 @@ impl Survey {
             }
         });
         root.add_controller(click);
+        // A right click makes the tile the active one and opens its photo's menu.
+        let (weak, it) = (Rc::downgrade(self), item.clone());
+        menu::on_right_click(&root, move |root, at| {
+            if let Some(survey) = weak.upgrade()
+                && let Some(i) = survey.at(&it)
+            {
+                survey.set_active(i);
+                menu::popup(root, &menu::photo_menu(), Some(at));
+            }
+        });
         let (weak, it) = (Rc::downgrade(self), item.clone());
         close.connect_clicked(move |_| {
             if let Some(survey) = weak.upgrade()

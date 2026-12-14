@@ -1,0 +1,120 @@
+//! The window's history of culling and metadata writes, which Undo and Redo walk wherever the
+//! loupe is not in front: ratings, flags and labels, the Info pane's edits, a place cleared, a
+//! geotag and a batch rename.
+//!
+//! Each step is the pair of closures that put the photos back as they were and as the step left
+//! them, the same writes the toasts' Undo makes. A new step drops the steps undone before it, the
+//! oldest step goes past [`KEPT`], and every step goes with the library it was made in.
+
+use crate::window::Window;
+use std::cell::{Cell, RefCell};
+use std::rc::Rc;
+
+/// How many steps the history keeps.
+const KEPT: usize = 100;
+
+/// A write back or forth.
+type Walk = Rc<dyn Fn(&Rc<Window>)>;
+
+struct Step {
+    id: u64,
+    undo: Walk,
+    redo: Walk,
+}
+
+#[derive(Default)]
+pub struct History {
+    done: RefCell<Vec<Step>>,
+    undone: RefCell<Vec<Step>>,
+    /// The id the next step gets.
+    next: Cell<u64>,
+}
+
+impl History {
+    /// Keep a step that `undo` takes back and `redo` makes again, dropping the steps undone
+    /// before it, and answer its id.
+    fn push(
+        &self,
+        undo: impl Fn(&Rc<Window>) + 'static,
+        redo: impl Fn(&Rc<Window>) + 'static,
+    ) -> u64 {
+        let id = self.next.get();
+        self.next.set(id + 1);
+        self.undone.borrow_mut().clear();
+        let mut done = self.done.borrow_mut();
+        done.push(Step {
+            id,
+            undo: Rc::new(undo),
+            redo: Rc::new(redo),
+        });
+        if done.len() > KEPT {
+            done.remove(0);
+        }
+        id
+    }
+
+    /// Whether there is a step to undo and one to redo.
+    pub fn can(&self) -> (bool, bool) {
+        (
+            !self.done.borrow().is_empty(),
+            !self.undone.borrow().is_empty(),
+        )
+    }
+
+    /// Forget every step, as the library they were made in goes.
+    pub fn clear(&self) {
+        self.done.borrow_mut().clear();
+        self.undone.borrow_mut().clear();
+    }
+}
+
+impl Window {
+    /// Keep a step in the window's history that `undo` takes back and `redo` makes again, and
+    /// answer its id, which a toast's Undo names.
+    pub(crate) fn record(
+        &self,
+        undo: impl Fn(&Rc<Window>) + 'static,
+        redo: impl Fn(&Rc<Window>) + 'static,
+    ) -> u64 {
+        let id = self.history.push(undo, redo);
+        self.sync_front();
+        id
+    }
+
+    /// Undo the last step of the window's history, or redo the last undone one with `back`
+    /// false.
+    pub(crate) fn walk_history(self: &Rc<Self>, back: bool) {
+        let (from, to) = match back {
+            true => (&self.history.done, &self.history.undone),
+            false => (&self.history.undone, &self.history.done),
+        };
+        let Some(step) = from.borrow_mut().pop() else {
+            return;
+        };
+        let walk = match back {
+            true => step.undo.clone(),
+            false => step.redo.clone(),
+        };
+        to.borrow_mut().push(step);
+        walk(self);
+        self.sync_front();
+    }
+
+    /// Undo the step `id`, as its toast's Undo does: the last one as `Ctrl+Z` would, one made
+    /// before others with no redo, as the steps after it start from what it left, and nothing
+    /// for one undone already or gone with its library.
+    pub(crate) fn undo_step(self: &Rc<Self>, id: u64) {
+        let last = self.history.done.borrow().last().map(|s| s.id);
+        if last == Some(id) {
+            return self.walk_history(true);
+        }
+        let mut done = self.history.done.borrow_mut();
+        let Some(at) = done.iter().position(|s| s.id == id) else {
+            return;
+        };
+        let step = done.remove(at);
+        drop(done);
+        (step.undo)(self);
+        self.sync_front();
+    }
+}

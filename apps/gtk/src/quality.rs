@@ -54,9 +54,15 @@ impl Quality {
         let store = gio::ListStore::new::<Item>();
         let selection = gtk::MultiSelection::new(Some(store.clone()));
         let reasons = Reasons::default();
+        let weak = Rc::downgrade(window);
+        let menu = move |item: &Item, tile: &gtk::Widget, at| {
+            if let Some(quality) = weak.upgrade().and_then(|w| w.quality.borrow().clone()) {
+                quality.menu(item, tile, at);
+            }
+        };
         let view = gtk::GridView::builder()
             .model(&selection)
-            .factory(&factory(&thumbs, &reasons))
+            .factory(&factory(&thumbs, &reasons, menu))
             .enable_rubberband(true)
             .max_columns(12)
             .build();
@@ -128,6 +134,19 @@ impl Quality {
         });
         quality.connect(&all);
         quality
+    }
+
+    /// Open the menu of `item`, right-clicked at `at` in its `tile`: of the selection where the
+    /// photo is part of it, else of the photo alone, selected as a click would.
+    fn menu(&self, item: &Item, tile: &gtk::Widget, at: (f64, f64)) {
+        let Some(position) = self.store.find(item) else {
+            return;
+        };
+        if !self.selection.is_selected(position) {
+            self.selection.select_item(position, true);
+        }
+        let at = crate::menu::translate(tile, self.page.upcast_ref(), at);
+        crate::menu::popup(&self.page, &crate::menu::photo_menu(), Some(at));
     }
 
     fn connect(self: &Rc<Self>, all: &gtk::Button) {
@@ -334,14 +353,26 @@ impl Quality {
     }
 }
 
-/// The cells' factory: a tile with the suspect's folder and its reasons as chips.
-fn factory(thumbs: &Rc<Thumbs>, reasons: &Reasons) -> gtk::SignalListItemFactory {
+/// The cells' factory: a tile with the suspect's folder and its reasons as chips, `menu`
+/// opening a photo's menu on a right click at a point of its tile.
+fn factory(
+    thumbs: &Rc<Thumbs>,
+    reasons: &Reasons,
+    menu: impl Fn(&Item, &gtk::Widget, (f64, f64)) + 'static,
+) -> gtk::SignalListItemFactory {
     let factory = gtk::SignalListItemFactory::new();
     let tiles: Rc<RefCell<HashMap<gtk::ListItem, Rc<Tile>>>> = Rc::default();
     let made = tiles.clone();
+    let menu = Rc::new(menu);
     factory.connect_setup(move |_, obj| {
         if let Some(list_item) = obj.downcast_ref::<gtk::ListItem>() {
             let tile = Tile::new();
+            let (weak, menu) = (Rc::downgrade(&tile), menu.clone());
+            crate::menu::on_right_click(&tile.root, move |root, at| {
+                if let Some(item) = weak.upgrade().and_then(|t| t.item()) {
+                    menu(&item, root, at);
+                }
+            });
             list_item.set_child(Some(&tile.root));
             made.borrow_mut().insert(list_item.clone(), tile);
         }

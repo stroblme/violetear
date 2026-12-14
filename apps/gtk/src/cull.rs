@@ -107,17 +107,17 @@ pub fn key(window: &Rc<Window>, items: &[Item], key: gdk::Key, state: gdk::Modif
     true
 }
 
-/// Make `edit` on `items`, and on the partners a closed stack's top among them stands for, and
-/// say what it did in a toast with Undo, for a batch of them by how many there are, or with
-/// `counted` for any number by how many of them it changed, as a rejection the duplicate and
-/// quality views ask for.
+/// Make `edit` on `items`, and on the partners a closed stack's top among them stands for, as a
+/// step of the window's history, and say what it did in a toast with Undo, for a batch of them by
+/// how many there are, or with `counted` for any number by how many of them it changed, as a
+/// rejection the duplicate and quality views ask for.
 pub fn apply(window: &Rc<Window>, items: &[Item], edit: Edit, counted: bool) {
     let metas = window.with_partners(items).into_iter().map(|item| {
         let mut meta = item.meta();
         edit.apply(&mut meta);
         (item, meta)
     });
-    let before = write(window, metas.collect());
+    let before = store(window, metas.collect());
     let n = match counted {
         true => (before.iter())
             .filter(|(item, _)| items.contains(item))
@@ -125,21 +125,48 @@ pub fn apply(window: &Rc<Window>, items: &[Item], edit: Edit, counted: bool) {
         false if items.len() > 1 => items.len(),
         false => 0,
     };
-    if n > 0 && !before.is_empty() {
+    let Some(step) = record(window, before) else {
+        return;
+    };
+    if n > 0 {
         let weak = Rc::downgrade(window);
         let toast = Toast::new(&edit.said(n)).button("_Undo", move || {
             if let Some(window) = weak.upgrade() {
-                write(&window, before.clone());
+                window.undo_step(step);
             }
         });
         window.toasts.add(toast);
     }
 }
 
+/// Write `metas` as [`store`] does, as a step of the window's history, and answer its id, `None`
+/// where nothing changed.
+pub fn write(window: &Rc<Window>, metas: Vec<(Item, Meta)>) -> Option<u64> {
+    let before = store(window, metas);
+    record(window, before)
+}
+
+/// Keep the write that left the photos of `before` as they are now as a step of the window's
+/// history, whose undo writes `before` back and whose redo writes them as they are now, neither
+/// a step of its own.
+fn record(window: &Rc<Window>, before: Vec<(Item, Meta)>) -> Option<u64> {
+    if before.is_empty() {
+        return None;
+    }
+    let after: Vec<(Item, Meta)> = (before.iter())
+        .map(|(item, _)| (item.clone(), item.meta()))
+        .collect();
+    Some(window.record(
+        move |window| drop(store(window, before.clone())),
+        move |window| drop(store(window, after.clone())),
+    ))
+}
+
 /// Give each item its meta at once, and write those that changed into their sidecars on the
-/// window's writer. A write that fails puts the photo back as it was, unless it changed again
-/// meanwhile, and says why. The answer is what each changed photo held before, for an undo.
-pub fn write(window: &Rc<Window>, metas: Vec<(Item, Meta)>) -> Vec<(Item, Meta)> {
+/// window's writer, as no step of the window's history. A write that fails puts the photo back as
+/// it was, unless it changed again meanwhile, and says why. The answer is what each changed photo
+/// held before.
+pub fn store(window: &Rc<Window>, metas: Vec<(Item, Meta)>) -> Vec<(Item, Meta)> {
     let Some(library) = window.library() else {
         return Vec::new();
     };

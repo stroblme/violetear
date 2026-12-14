@@ -268,15 +268,15 @@ impl Rename {
         self.button.set_sensitive(false);
         let weak = Rc::downgrade(self);
         glib::spawn_future_local(async move {
-            let ran = run(&window, plan, false).await;
+            let ran = run(&window, plan, Run::New).await;
             let Some(rename) = weak.upgrade() else {
                 return;
             };
             match ran {
-                true => {
+                Some(_) => {
                     rename.dialog.close();
                 }
-                false => rename.replan(),
+                None => rename.replan(),
             }
         });
     }
@@ -349,10 +349,19 @@ fn name(rel: &str) -> &str {
     rel.rsplit('/').next().unwrap_or(rel)
 }
 
+/// What a run of a plan is: a rename asked for, or one undone or made again.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Run {
+    New,
+    Undo,
+    Redo,
+}
+
 /// Make `plan`'s renames on the window's writer, after the sidecar writes asked for before them,
-/// have the views follow and say so in a toast, whose Undo runs the renames back. Answers whether
-/// they were made, a failure said in a toast too.
-async fn run(window: &Rc<Window>, plan: Plan, undoing: bool) -> bool {
+/// have the views follow and say so in a toast. A new rename is a step of the window's history
+/// too, whose Undo the toast offers. Answers the plan that runs the renames back, `None` where
+/// they failed, which a toast says too.
+async fn run(window: &Rc<Window>, plan: Plan, how: Run) -> Option<Plan> {
     let photos = (plan.moves.iter())
         .filter(|m| Kind::of(Path::new(&m.from)).is_some())
         .count();
@@ -367,11 +376,11 @@ async fn run(window: &Rc<Window>, plan: Plan, undoing: bool) -> bool {
                 Some(Err(e)) => e.to_string(),
                 _ => "its worker stopped".to_string(),
             };
-            window.toast(&match undoing {
-                false => format!("Cannot rename the photos: {why}"),
-                true => format!("Cannot undo the rename: {why}"),
+            window.toast(&match how {
+                Run::New | Run::Redo => format!("Cannot rename the photos: {why}"),
+                Run::Undo => format!("Cannot undo the rename: {why}"),
             });
-            return false;
+            return None;
         }
     };
     follow(window, &moves);
@@ -379,27 +388,51 @@ async fn run(window: &Rc<Window>, plan: Plan, undoing: bool) -> bool {
         1 => "1 photo".to_string(),
         n => format!("{n} photos"),
     };
-    if undoing {
-        window.toast(&format!("Gave {photos} their names back"));
-        return true;
-    }
-    #[cfg(feature = "bench")]
-    crate::bench::renamed(report.undo.clone());
-    let weak = Rc::downgrade(window);
-    let toast = Toast::new(&format!("Renamed {photos}")).button("_Undo", move || {
-        if let Some(window) = weak.upgrade() {
-            undo(&window, report.undo.clone());
+    match how {
+        Run::Undo => window.toast(&format!("Gave {photos} their names back")),
+        Run::Redo => window.toast(&format!("Renamed {photos}")),
+        Run::New => {
+            #[cfg(feature = "bench")]
+            crate::bench::renamed(report.undo.clone());
+            let step = record(window, report.undo.clone());
+            let weak = Rc::downgrade(window);
+            let toast = Toast::new(&format!("Renamed {photos}")).button("_Undo", move || {
+                if let Some(window) = weak.upgrade() {
+                    window.undo_step(step);
+                }
+            });
+            window.toasts.add(toast);
         }
-    });
-    window.toasts.add(toast);
-    true
+    }
+    Some(report.undo)
 }
 
-/// Run `plan`, a rename's undo, as the toast's Undo does.
+/// Keep a rename as a step of the window's history, `back` being the plan that runs it back. Its
+/// undo and its redo each run the plan that reverses the run before, a run still on its way
+/// leaving the next one nothing to do.
+fn record(window: &Rc<Window>, back: Plan) -> u64 {
+    let back = Rc::new(RefCell::new(Some(back)));
+    let flip = move |how: Run| {
+        let back = back.clone();
+        move |window: &Rc<Window>| {
+            let Some(plan) = back.take() else {
+                return;
+            };
+            let (window, back) = (window.clone(), back.clone());
+            glib::spawn_future_local(async move {
+                back.replace(run(&window, plan, how).await);
+            });
+        }
+    };
+    window.record(flip(Run::Undo), flip(Run::Redo))
+}
+
+/// Run `plan`, a rename's undo, as no step of the window's history.
+#[cfg(feature = "bench")]
 pub fn undo(window: &Rc<Window>, plan: Plan) {
     let window = window.clone();
     glib::spawn_future_local(async move {
-        run(&window, plan, true).await;
+        run(&window, plan, Run::Undo).await;
     });
 }
 

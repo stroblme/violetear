@@ -26,6 +26,21 @@ use std::time::Duration;
 /// thousands of changes cost a query every so often rather than one each.
 const SETTLE: Duration = Duration::from_millis(200);
 
+/// The tab in front, by what it is.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Front {
+    /// No tab is open.
+    None,
+    Grid,
+    Loupe,
+    Compare,
+    Survey,
+    Groups,
+    Quality,
+    Map,
+    Terminal,
+}
+
 impl Window {
     pub fn library(&self) -> Option<Arc<Library>> {
         self.library.borrow().clone()
@@ -44,6 +59,48 @@ impl Window {
         let front = self.tabs.selected_page().map(|page| page.child());
         self.loupe()
             .filter(|l| front.as_ref() == Some(l.page.upcast_ref()))
+    }
+
+    /// What the tab in front is.
+    pub(crate) fn front(&self) -> Front {
+        let Some(front) = self.tabs.selected_page().map(|page| page.child()) else {
+            return Front::None;
+        };
+        let is = |page: Option<gtk::Widget>| page.as_ref() == Some(&front);
+        let views = [
+            (self.grid().map(|g| g.page.clone().upcast()), Front::Grid),
+            (self.loupe().map(|l| l.page.clone().upcast()), Front::Loupe),
+            (page_of(&self.compare, |c| &c.page), Front::Compare),
+            (page_of(&self.survey, |s| &s.page), Front::Survey),
+            (page_of(&self.groups, |g| &g.page), Front::Groups),
+            (page_of(&self.quality, |q| &q.page), Front::Quality),
+            (page_of(&self.map, |m| &m.page), Front::Map),
+        ];
+        let view = views.into_iter().find(|(page, _)| is(page.clone()));
+        view.map_or(Front::Terminal, |(_, front)| front)
+    }
+
+    /// The zoom of the photo in front, the loupe's or compare's active side's, `None` within for
+    /// a fitted photo, and `None` where no photo is shown.
+    pub(crate) fn front_zoom(&self) -> Option<Option<f64>> {
+        match self.front() {
+            Front::Loupe => self.loupe()?.zoom(),
+            Front::Compare => self.compare.borrow().as_ref()?.active_zoom(),
+            _ => None,
+        }
+    }
+
+    /// Fit the photo in front, or draw it at `zoom`, as `Ctrl+0` and `Ctrl+1` do, or fit the
+    /// map's places.
+    pub(crate) fn zoom_front(&self, zoom: Option<f64>) {
+        let compare = self.compare.borrow().clone();
+        let map = self.map.borrow().clone();
+        match (self.front(), self.loupe(), compare, map) {
+            (Front::Loupe, Some(loupe), _, _) => loupe.set_zoom(zoom),
+            (Front::Compare, _, Some(compare), _) => compare.set_zoom(zoom),
+            (Front::Map, _, _, Some(map)) => map.fit(),
+            _ => {}
+        }
     }
 
     /// Put the grid of the library at `root` in the tabs, in place of the last library's grid,
@@ -66,6 +123,7 @@ impl Window {
             self.tabs.set_page_pinned(&page, false);
             self.tabs.close_page(&page);
         }
+        self.history.clear();
         let grid = Grid::new(self, root);
         // Pinned, an icon at the start of the bar with no close button: a library always has it.
         let page = self.tabs.append(&grid.page);
@@ -120,6 +178,7 @@ impl Window {
         let id = glib::timeout_add_local_once(SETTLE, move || {
             if let Some(window) = weak.upgrade() {
                 window.soon.take();
+                window.palette.stale();
                 window.refresh_folders();
                 window.refresh_timeline();
                 if let Some(grid) = window.grid() {
@@ -231,6 +290,7 @@ impl Window {
     pub(crate) fn sync_info(&self) {
         self.info.set(self.current());
         self.sync_edit();
+        self.sync_front();
     }
 
     /// Show the loupe's photo in the Edit pane while the loupe is in front with its preview
@@ -262,6 +322,7 @@ impl Window {
             ),
         };
         loupe.show(&item);
+        self.opened(&item.rel());
         self.tabs.set_selected_page(&page);
         // On idle, as a double-click's cell takes the keyboard back after it activates.
         let page = loupe.page.downgrade();
@@ -439,4 +500,12 @@ impl Window {
             }
         });
     }
+}
+
+/// The page of the view `view` holds, if it holds one.
+fn page_of<T, P: IsA<gtk::Widget>>(
+    view: &std::cell::RefCell<Option<Rc<T>>>,
+    page: impl Fn(&T) -> &P,
+) -> Option<gtk::Widget> {
+    view.borrow().as_ref().map(|v| page(v).clone().upcast())
 }

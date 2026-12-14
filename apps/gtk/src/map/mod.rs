@@ -178,7 +178,13 @@ impl Map {
             }
         };
         let (zoomed, panned) = (moved.clone(), moved.clone());
-        viewport.connect_zoom_level_notify(move |_| zoomed());
+        let weak = Rc::downgrade(window);
+        viewport.connect_zoom_level_notify(move |_| {
+            zoomed();
+            if let Some(window) = weak.upgrade() {
+                window.sync_front();
+            }
+        });
         viewport.connect_latitude_notify(move |_| panned());
         viewport.connect_longitude_notify(move |_| moved());
         let weak = Rc::downgrade(self);
@@ -315,7 +321,7 @@ impl Map {
     }
 
     /// Fit every located photo into view, once the map has a size.
-    fn fit(self: &Rc<Self>) {
+    pub(crate) fn fit(self: &Rc<Self>) {
         let (width, height) = (self.map.width(), self.map.height());
         if width == 0 || height == 0 {
             let weak = Rc::downgrade(self);
@@ -525,7 +531,6 @@ impl Map {
     }
 
     /// The zoom level shown.
-    #[cfg(feature = "bench")]
     pub fn zoom(&self) -> f64 {
         self.map.viewport().map_or(0.0, |v| v.zoom_level())
     }
