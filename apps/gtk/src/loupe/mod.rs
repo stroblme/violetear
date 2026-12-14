@@ -4,11 +4,13 @@
 //! The photo is shown by a [`Viewer`] from the loupe's [`Decodes`], its neighbours decoded ahead
 //! so a step lands at once. An edited photo shows as the engine renders its preview
 //! (`preview.rs`), with the crop and retouching tools drawn over it (`overlay.rs`, placed by
-//! `stage.rs`), and `\` shows the original.
+//! `stage.rs`), and `\` shows the original. A video plays in place of the photo view
+//! (`video.rs`).
 
 mod overlay;
 mod preview;
 mod stage;
+mod video;
 
 pub use overlay::Tool;
 
@@ -19,11 +21,12 @@ use crate::viewer::Viewer;
 use crate::window::Window;
 use crate::{cull, fade};
 use adw::prelude::*;
+use colibri_core::Kind;
 use colibri_core::decode::Rgba32F;
 use gtk::{gdk, glib};
 use std::cell::Cell;
 use std::collections::HashSet;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::rc::{Rc, Weak};
 use std::sync::Arc;
 
@@ -37,6 +40,8 @@ pub struct Loupe {
     before_label: gtk::Label,
     overlay: overlay::Overlay,
     preview: preview::Preview,
+    video: Rc<video::Video>,
+    root: PathBuf,
     /// Where the photo shown last stood in the grid's list, which a step goes on from once a
     /// search or a removal has taken it out.
     at: Cell<u32>,
@@ -64,6 +69,8 @@ impl Loupe {
         viewer.add_overlay(&overlay.area);
         viewer.add_overlay(&before_label);
         let (preview, frames) = preview::Preview::new();
+        let video = video::Video::new();
+        page.add_named(&video.page, Some("video"));
         let loupe = Rc::new(Loupe {
             page,
             viewer,
@@ -71,6 +78,8 @@ impl Loupe {
             before_label,
             overlay,
             preview,
+            video,
+            root: root.to_path_buf(),
             at: Cell::new(0),
             window: Rc::downgrade(window),
         });
@@ -150,12 +159,24 @@ impl Loupe {
         }
     }
 
-    /// Show `item`, fitted, from what is decoded already or once its decode lands, and decode its
-    /// neighbours in the grid ahead.
+    /// Show `item`, fitted, from what is decoded already or once its decode lands, or play it if
+    /// it is a video, and decode its neighbours in the grid ahead.
     pub fn show(self: &Rc<Self>, item: &Item) {
         self.left_photo();
-        self.viewer.show(item);
+        if item.photo().kind == Kind::Video {
+            self.viewer.hold(item);
+            self.video.show(&self.root.join(item.rel()));
+            self.page.set_visible_child_name("video");
+        } else {
+            self.video.stop();
+            self.viewer.show(item);
+        }
         self.ahead();
+    }
+
+    /// Whether a video is shown in place of the photo view.
+    fn playing(&self) -> bool {
+        self.page.visible_child_name().as_deref() == Some("video")
     }
 
     /// Step `by` photos through the grid's list, staying at its ends.
@@ -179,8 +200,9 @@ impl Loupe {
     }
 
     /// What a key does in the loupe: the arrows step, Escape leaves a tool or goes back to the
-    /// grid, `+`, `-`, `Ctrl+0` and `Ctrl+1` zoom, `\` shows the original, the tool keys pick a
-    /// tool, `C` and `N` open compare and survey, and the culling keys cull the photo shown.
+    /// grid, Space plays and pauses a video, `+`, `-`, `Ctrl+0` and `Ctrl+1` zoom, `\` shows the
+    /// original, the tool keys pick a tool, `C` and `N` open compare and survey, and the culling
+    /// keys cull the photo shown.
     fn key(self: &Rc<Self>, key: gdk::Key, state: gdk::ModifierType) -> bool {
         use gdk::Key;
         let Some(window) = self.window.upgrade() else {
@@ -194,6 +216,7 @@ impl Loupe {
             Key::Left | Key::KP_Left => self.step(-1),
             Key::Right | Key::KP_Right => self.step(1),
             Key::Escape => window.back_to_grid(),
+            Key::space | Key::KP_Space if self.playing() => self.video.toggle(),
             Key::backslash if !ctrl => self.toggle_before(),
             Key::plus | Key::equal | Key::KP_Add => self.step_zoom(false),
             Key::minus | Key::KP_Subtract => self.step_zoom(true),
@@ -220,6 +243,18 @@ impl Loupe {
         self.key(key, gdk::ModifierType::empty())
     }
 
+    /// The video's stream as `video::Video::state` gives it, for `COLIBRI_BENCH_VIDEO`.
+    #[cfg(feature = "bench")]
+    pub fn video_state(&self) -> Option<(bool, i64, i64, bool)> {
+        self.video.state()
+    }
+
+    /// Why the video's stream failed, for `COLIBRI_BENCH_VIDEO`.
+    #[cfg(feature = "bench")]
+    pub fn video_error(&self) -> Option<String> {
+        self.video.error()
+    }
+
     fn step_zoom(&self, out: bool) {
         if let Some(zoom) = self.viewer.stepped(out) {
             self.viewer.set_zoom(Some(zoom), None);
@@ -235,7 +270,12 @@ impl Loupe {
             return;
         };
         let (before, after) = self.neighbours(&grid, &item);
-        let near: Vec<Item> = [before, after].into_iter().flatten().collect();
+        // A video is played, never decoded.
+        let near: Vec<Item> = [before, after]
+            .into_iter()
+            .flatten()
+            .filter(|i| i.photo().kind != Kind::Video)
+            .collect();
         let mut keep: HashSet<String> = near.iter().map(Item::rel).collect();
         keep.insert(item.rel());
         self.decodes.keep_only(&keep);
@@ -267,6 +307,7 @@ impl Loupe {
 
     /// Let go of every decoded photo and the editor's render, as the tab closes.
     pub fn clear(&self) {
+        self.video.stop();
         self.decodes.clear();
         self.viewer.clear();
         self.preview.clear();

@@ -52,9 +52,24 @@
 //!   overwrite <ms> ok` once both read back at the crop's size, the photo no longer reads as
 //!   unsaved and the overwrite dropped its edits. It writes, so it refuses a library outside
 //!   `/tmp`.
+//! - `COLIBRI_BENCH_VIDEO=1` with a folder inside `/tmp` whose first video `make drills` made a
+//!   real clip of: plays it in the loupe and prints `bench video <name> prepared <ms> duration
+//!   <s> playing=true paused=true released=true placeholder-error="<why>"` once it has played a
+//!   fifth of a second, Space paused it, the grid brought to the front let its file go and the
+//!   empty placeholder said why it cannot play. `hold` opens the clip and stays, for a picture.
+//! - `COLIBRI_BENCH_SLIDESHOW=1` with a folder inside `/tmp`: runs the slideshow over the grid's
+//!   first five images every half a second and prints `bench slideshow transition <n> <ms>
+//!   ready=<bool>` for each, the time since the one before and whether its decode was ready by
+//!   its turn, then `bench slideshow done photos=5 transitions=5 waited=<n>`. `hold` shows them
+//!   every six seconds with a slow crossfade and stays.
+//! - `COLIBRI_BENCH_PRINT=<file.pdf>` (or `1` for `print.pdf` beside the library) with a folder
+//!   inside `/tmp`: prints three images, one with an exposure and a crop made in memory and one
+//!   turned upright by its EXIF, to the PDF through the print operation and prints `bench print
+//!   pages=3 bytes=<n> ms=<t>`. `dialog` opens the print dialog on them and stays.
 
 mod dialogs;
 mod edit;
+mod output;
 mod views;
 
 pub use dialogs::{imported, renamed};
@@ -128,6 +143,16 @@ pub fn install_bench_hooks(window: &Rc<Window>) {
     }
     if std::env::var_os("COLIBRI_BENCH_EXPORT").is_some() {
         edit::export(window);
+    }
+    let hold = |name: &str| std::env::var(name).ok().map(|v| v == "hold");
+    if let Some(hold) = hold("COLIBRI_BENCH_VIDEO") {
+        output::video(window, hold);
+    }
+    if let Some(hold) = hold("COLIBRI_BENCH_SLIDESHOW") {
+        output::slideshow(window, hold);
+    }
+    if let Ok(to) = std::env::var("COLIBRI_BENCH_PRINT") {
+        output::print(window, to);
     }
 }
 

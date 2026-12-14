@@ -17,7 +17,7 @@ It follows the [GNOME Human Interface Guidelines](https://developer.gnome.org/hi
 - The **stack** is GTK4 + libadwaita in Rust on Linux, with one core crate under the app and the command line.
   Code comes over from accent by copying and adapting it, and no crate is shared between the two.
 - The **crates** are `crates/core` (`colibri-core`), which holds no UI types, `apps/gtk` (`colibri`), the desktop app, and `apps/cli` (`colibri-cli`), the command line.
-  The core's modules are the library and its worker (`library`), the photo types (`photo`), sidecars (`sidecar`), embedded EXIF (`exif`), pixels (`decode`), colour conversion (`color`), the editing engine (`develop`), saves of an edit and export presets (`export`), geotagging from a GPX track (`geotag`), imports (`import`), batch renames and their name templates (`rename`), thumbnails (`thumb`), searches (`query`), stacks (`stack`), duplicates and similar photos (`similar`), the quality scan (`quality`), safe saves (`fs`), colibri's own directories (`paths`) and the config (`config`).
+  The core's modules are the library and its worker (`library`), the photo types (`photo`), sidecars (`sidecar`), embedded EXIF (`exif`), pixels (`decode`), colour conversion (`color`), the editing engine (`develop`), saves of an edit and export presets (`export`), geotagging from a GPX track (`geotag`), a photo rendered for a printed page (`print`), imports (`import`), batch renames and their name templates (`rename`), thumbnails (`thumb`), searches (`query`), stacks (`stack`), duplicates and similar photos (`similar`), the quality scan (`quality`), safe saves (`fs`), colibri's own directories (`paths`) and the config (`config`).
 - **Errors** are one enum in the core whose messages read as the end of "Cannot <what>: <why>", their context formatted where they are made.
   Callers match on the kind and never on a message.
 - **Plain files and sidecars are the truth.**
@@ -177,6 +177,7 @@ It follows the [GNOME Human Interface Guidelines](https://developer.gnome.org/hi
   Between two points at most five minutes apart the place is interpolated linearly, as darktable does, while across a longer gap, where the logger paused or lost its signal, the nearest point stands if it lies within those five minutes.
   A plan comes first and writes nothing, and `Library::geotag` then writes each place through `set_meta`, leaving a photo that has a place already unless asked.
   `Library::located` lists the photos with a place for a map, the sidecar's place before the EXIF's.
+- **A print** (`print`) decodes the whole photo again, edits it as a save does and shrinks it in linear light to fit the page's printable area at the printer's resolution, or to cover it for a page it fills, never growing it, before it is converted exactly to 8-bit sRGB.
 - **Decoding** reads JPEG, PNG, TIFF, WebP and the first frame of a GIF through `image` in the core, with no system C library, so the remote `colibri-cli` decodes the same way.
   Each photo is turned upright by its EXIF orientation and converted by `moxcms` from its embedded ICC profile, or from sRGB without one, into linear Rec.2020 f32 that keeps values outside 0–1.
   The profile and the EXIF come back beside the pixels, the EXIF's orientation reset to upright, so a save can carry them along.
@@ -185,7 +186,8 @@ It follows the [GNOME Human Interface Guidelines](https://developer.gnome.org/hi
 - **Thumbnails** live in the freedesktop thumbnail cache (`~/.cache/thumbnails`) that GNOME Files and Loupe share, named by the MD5 of the photo's URI escaped as GLib escapes it.
   A thumbnail is valid while its `Thumb::URI` and `Thumb::MTime` match the photo, and its `Thumb::Size` too where it has one, so one another app made is used as it is.
   A new one is written to a temp file renamed into place, at the spec's smallest size that holds the requested edge, in sRGB through moxcms's fast 8-bit path.
-  A batch makes one file per core, and RAW files and videos get no thumbnail of colibri's own yet.
+  A batch makes one file per core, and RAW files and videos get no thumbnail of colibri's own yet, so for them one another app made at any size stands in, the nearest larger first.
+  Making a video's thumbnail takes the system's thumbnailers, which GNOME runs sandboxed in bubblewrap, so that is left to GNOME Files and the grid shows what it made.
 - **Drills** are `COLIBRI_BENCH_*` environment variables in a build with the gtk crate's `bench` feature, which a shipped build leaves out.
   They run headless under Xvfb on a private session bus with scratch XDG directories (`build-aux/headless.sh`), on a generated library only (`make library`).
 - Android, local masks and a GNOME Shell search provider are not planned.
@@ -276,6 +278,10 @@ It follows the [GNOME Human Interface Guidelines](https://developer.gnome.org/hi
   The crop tool (`R`) shows the photo uncropped under its rectangle, thirds and handles, held to an aspect when one is picked, and a line drawn with the straighten tool, or with Ctrl in the crop tool, is made level or upright.
   Heal (`Q`), clone and red-eye place a disc by click, a spot's source beside it, a drag moves the disc or its source, `[` and `]` size it and Delete removes the one picked.
 - The loupe and each side of compare are one photo view (`viewer.rs`), and the loupe, compare and survey each decode through a store of their own (`decodes.rs`), told of each decode as it lands.
+- A video plays in place of the photo view in a `GtkVideo` with its controls, through GTK's own GStreamer backend, and starts as it is shown.
+  Space plays and pauses it, and the video never takes the keyboard, so the arrows still step and the culling keys and the Info pane work on it as on a photo.
+  Its file is open only while it is on screen, opened as the video is mapped and let go as it is unmapped, so a step, the grid brought to the front and the tab closed all stop it.
+  A video is never decoded, and a stream that fails says why in a status page in its place.
 
 ### Compare
 
@@ -316,7 +322,7 @@ It follows the [GNOME Human Interface Guidelines](https://developer.gnome.org/hi
 
 ### Edit
 
-- The Edit pane edits the loupe's photo while the loupe is in front with its preview decoded, and says so in a compact status page otherwise, as for a RAW or a video.
+- The Edit pane edits the loupe's photo while the loupe is in front with its preview decoded, and says so in a compact status page otherwise, as for a RAW, while a video's says that videos are never edited.
   `D` in the loupe brings it to the front with the keyboard on its first control, and Escape there hands the keyboard back to the photo.
 - The histogram of the latest render heads it over Auto Exposure and Auto White Balance and a strip of the built-in looks.
   Collapsible groups after Lightroom's Develop panel follow, White Balance, Light with clarity, Color with the HSL mixer, Curve, Detail, Lens Correction, Geometry and Retouch, each with a button that resets it, and the presets, Save As…, Reset All and Overwrite… end the pane.
@@ -363,9 +369,28 @@ It follows the [GNOME Human Interface Guidelines](https://developer.gnome.org/hi
 - The grid's items take their new names the moment the renames land, so the selection, the loupe and the Info pane follow at once, and the loupe keeps what it decoded.
 - Until the watcher's news an answer from the index still holds the old names, and each is taken as its renamed item's while the file there is still that item's by size and mtime, which tells a swap's answers before and after the news apart.
 
+### Slideshow
+
+- `F5` (`win.slideshow`) shows the grid's selection, or with one photo or none selected the grid's photos from the current one, in a window of its own, fullscreen on black, so ending it leaves the main window as it was.
+- Each photo is fitted to the screen and crossfades into the next after the interval Preferences sets, 4 s by default, the fade lasting 600 ms or half a shorter interval.
+- Space pauses and says so, Left and Right step and wrap around, and Escape or the close button ends it.
+  The pointer and the close button show while the pointer moves and hide once it has been still for 2 s.
+- Each photo is decoded at the monitor's size on a worker with its edits rendered through the engine, so an edited photo shows as the loupe shows it, and the photos either side of the one shown are decoded while it shows.
+  A turn whose photo is not decoded yet waits for it, which the slideshow drill counts.
+- Videos are left out, which the first photo says, and a photo that cannot be shown takes its turn on black with the reason.
+
+### Printing
+
+- Print… (`Ctrl+P`, `win.print`) prints the current photos through `GtkPrintOperation`, one photo a page, and leaves out RAW, HEIF and video files until they decode.
+- Each page is turned to its photo's shape as its edits leave it, and the photo is centred and fitted to the printable area, or fills it and loses its edges with Fill the Page in the dialog's Layout tab.
+- A page is drawn once the dialog has named the printer and the paper, as `draw-page` defers its drawing while the core renders the photo whole with its unsaved edits on a worker.
+  The render is shrunk to the printable area at the printer's resolution but never under 300 dpi, since an export to a PDF reports its 72 points to the inch, and it is drawn with cairo as it lands.
+- The next print starts from the printer, settings and layout of the last one, while colibri runs.
+- Under Xvfb the dialog takes no input, so the print drill exports the same pages to a PDF through the operation's `export-filename`.
+
 ### Primary menu
 
-- Its sections hold Open Folder…, then Import… and Rename…, then Save As…, Overwrite Original… and Apply a Preset to the Selection…, then Preferences, Keyboard Shortcuts, About Colibri and Quit, and `F10` opens it.
+- Its sections hold Open Folder…, then Import… and Rename…, then Save As…, Overwrite Original… and Apply a Preset to the Selection…, then Slideshow and Print…, then Preferences, Keyboard Shortcuts, About Colibri and Quit, and `F10` opens it.
 - Labels come from the action table, so the menu and Keyboard Shortcuts cannot disagree.
 
 ### Empty states
@@ -385,7 +410,7 @@ It follows the [GNOME Human Interface Guidelines](https://developer.gnome.org/hi
 
 ### Preferences
 
-- An `AdwPreferencesDialog` holds an Appearance group, with Theme as an `AdwComboRow` (System, Light, Dark, Solarized) and Focus Mode as an `AdwSwitchRow`, on by default and subtitled with what it fades, and a Culling group with Auto Advance, off by default.
+- An `AdwPreferencesDialog` holds an Appearance group, with Theme as an `AdwComboRow` (System, Light, Dark, Solarized) and Focus Mode as an `AdwSwitchRow`, on by default and subtitled with what it fades, a Culling group with Auto Advance, off by default, and a Slideshow group with the Interval in seconds, 4 by default.
 - A destructive Restore Defaults `AdwButtonRow` ends it and keeps the recent libraries, the one reopened at startup, the smart albums and the presets, since they are the user's and not settings with a default.
   It asks nothing first, as what it resets is two picks away from coming back.
 - A click outside it closes it.
@@ -452,6 +477,10 @@ It follows the [GNOME Human Interface Guidelines](https://developer.gnome.org/hi
 | Undo Edit, Redo Edit | `Ctrl+Z`, `Ctrl+Shift+Z` |
 | Copy Edits, Paste Edits | `Ctrl+Shift+C`, `Ctrl+Shift+V` |
 | Save As | `Ctrl+Shift+S` |
+| Slideshow | `F5` |
+| Play or Pause a Video, Pause the Slideshow | `Space` |
+| Next or Previous Photo in the Slideshow, End It | `Right`, `Left`, `Escape` |
+| Print | `Ctrl+P` |
 | Toggle Sidebar | `F9` |
 | Primary Menu | `F10` |
 | Preferences | `Ctrl+,` |

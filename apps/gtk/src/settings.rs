@@ -36,6 +36,7 @@ impl Preferences {
         let page = adw::PreferencesPage::new();
         page.add(&appearance_group(&rows));
         page.add(&culling_group(&rows));
+        page.add(&slideshow_group(&rows));
         page.add(&reset_group(&rows));
         dialog.add(&page);
         close_on_outside_press(dialog.upcast_ref());
@@ -149,6 +150,29 @@ fn culling_group(rows: &Rc<Rows>) -> adw::PreferencesGroup {
     });
     rows.follow(&advance, |row, c| row.set_active(c.auto_advance));
     group.add(&advance);
+    group
+}
+
+fn slideshow_group(rows: &Rc<Rows>) -> adw::PreferencesGroup {
+    let group = adw::PreferencesGroup::builder().title("Slideshow").build();
+    let interval = adw::SpinRow::builder()
+        .title("Interval")
+        .subtitle("Seconds each photo shows")
+        .adjustment(&gtk::Adjustment::new(
+            rows.shell.config.borrow().slideshow_interval_s,
+            1.0,
+            60.0,
+            1.0,
+            5.0,
+            0.0,
+        ))
+        .build();
+    interval.connect_value_notify({
+        let rows = rows.clone();
+        move |row| rows.set(|c| c.slideshow_interval_s = row.value())
+    });
+    rows.follow(&interval, |row, c| row.set_value(c.slideshow_interval_s));
+    group.add(&interval);
     group
 }
 

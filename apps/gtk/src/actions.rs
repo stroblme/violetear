@@ -20,6 +20,8 @@ pub const ACTIONS: &[(&str, &str, &[&str])] = &[
     ("win.save-as", "Save As…", &["<Primary><Shift>s"]),
     ("win.overwrite", "Overwrite Original…", &[]),
     ("win.batch", "Apply a Preset to the Selection…", &[]),
+    ("win.slideshow", "Slideshow", &["F5"]),
+    ("win.print", "Print…", &["<Primary>p"]),
     ("win.sidebar", "Toggle Sidebar", &["F9"]),
     ("win.preferences", "Preferences", &["<Primary>comma"]),
     // GNOME's chord for it, `Ctrl+?`.
@@ -87,6 +89,8 @@ pub fn install(window: &Rc<Window>) {
                 "save-as" => edit::save::save_as(&window),
                 "overwrite" => edit::save::overwrite(&window),
                 "batch" => edit::save::batch(&window),
+                "slideshow" => crate::slideshow::start(&window),
+                "print" => crate::print::print(&window),
                 "sidebar" => window.toggle_sidebar(),
                 "preferences" => window.prefs().present(&window.window),
                 "shortcuts" => shortcuts(&window.window),
@@ -101,11 +105,13 @@ pub fn install(window: &Rc<Window>) {
 /// The primary menu's button. `primary` gives it GNOME's `F10`.
 pub fn menu_button() -> gtk::MenuButton {
     let menu = gio::Menu::new();
-    // By what an item changes: which library the window is on, its photos, then the application.
-    let sections: [&[&str]; 4] = [
+    // By what an item changes: which library the window is on, its photos, their edits, what
+    // shows or prints them, then the application.
+    let sections: [&[&str]; 5] = [
         &["win.open-folder"],
         &["win.import", "win.rename"],
         &["win.save-as", "win.overwrite", "win.batch"],
+        &["win.slideshow", "win.print"],
         &["win.preferences", "win.shortcuts", "win.about", "app.quit"],
     ];
     for actions in sections {

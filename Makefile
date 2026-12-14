@@ -112,11 +112,19 @@ import_twice = sh -c 'mkdir -p "$$HEADLESS_DIR/card/DCIM/100CANON" && \
 	for run in 1 2; do COLIBRI_BENCH_IMPORT="$$HEADLESS_DIR/card" timeout 60 "$$1" "$$HEADLESS_DIR/library" || exit 1; done' \
 	$(abspath $(LIBRARY)) $(TARGET_DIR)/colibri
 
+# A launch on a scratch copy whose first video is a real clip of two seconds, H.264 in MP4 as a
+# phone writes it, or a line saying the video drill is skipped where GStreamer cannot encode one.
+on_clip = sh -c 'cp -r "$$0" "$$HEADLESS_DIR/copy" && \
+	{ gst-launch-1.0 -q videotestsrc num-buffers=60 ! video/x-raw,format=I420,width=640,height=360 ! \
+		x264enc ! mp4mux ! filesink location="$$HEADLESS_DIR/copy/2026/2026-01 Family/PXL_20260101_150300000.mp4" \
+		>/dev/null 2>&1 || { echo "bench video skipped: gst-launch-1.0 cannot encode H.264 into MP4 here"; exit 0; }; } && \
+	exec timeout 60 "$$1" "$$HEADLESS_DIR/copy"' $(abspath $(LIBRARY)) $(TARGET_DIR)/colibri
+
 ## drills: run the drills that assert under Xvfb
 #
 # The second launch opens the scratch directory's empty library, which only the launch's own
-# shell can name, and the grid, culling, rename, compare and survey drills a copy of the generated
-# library.
+# shell can name, and the grid, culling, rename, compare, survey, editing and output drills a copy
+# of the generated library.
 drills: gtk-bench xvfb $(LIBRARY)/.gen-library
 	@$(call drill,COLIBRI_BENCH_SMOKE=1 timeout 60 $(TARGET_DIR)/colibri,bench smoke first-frame [0-9],no first frame from the smoke drill)
 	@$(call drill,COLIBRI_BENCH_SMOKE=1 sh -c 'exec timeout 60 "$$0" "$$HEADLESS_DIR/library"' $(TARGET_DIR)/colibri,bench smoke walked [0-9],the walk of the library named on the command line never landed)
@@ -129,6 +137,9 @@ drills: gtk-bench xvfb $(LIBRARY)/.gen-library
 	@$(call drill,COLIBRI_BENCH_SURVEY=1 $(on_copy),bench survey dropped count=5,survey never painted its photos or never dropped one)
 	@$(call drill,COLIBRI_BENCH_EDIT=1 $(on_copy),bench edit burst [0-9]* moves,the edit pane's slider moves never reached the loupe)
 	@$(call drill,COLIBRI_BENCH_EXPORT=1 $(on_copy),bench export .* ok,the edited photo was never saved at its crop's size)
+	@$(call drill,COLIBRI_BENCH_VIDEO=1 $(on_clip),bench video .* released=true\|bench video skipped,the clip never played in the loupe or its file was never let go)
+	@$(call drill,COLIBRI_BENCH_SLIDESHOW=1 $(on_copy),bench slideshow done,the slideshow never showed its five photos)
+	@$(call drill,COLIBRI_BENCH_PRINT=1 $(on_copy),bench print pages=3,the print operation never wrote three pages)
 
 # The generated library the drills copy, made again when its generator changes.
 $(LIBRARY)/.gen-library: crates/core/examples/gen-library/main.rs

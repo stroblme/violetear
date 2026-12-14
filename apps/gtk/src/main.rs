@@ -8,7 +8,7 @@
 //! change, and [`edit`] holds the Edit pane and the session's edits. The loupe and compare show a
 //! photo through a [`viewer`], and the three photo views decode through [`decodes`].
 //! [`import`] and [`rename`] are the dialogs that bring photos in and name them, previewing their
-//! files in a [`moves`] list.
+//! files in a [`moves`] list, and [`slideshow`] and [`print`] show and print the photos.
 
 mod actions;
 mod badges;
@@ -27,10 +27,12 @@ mod info;
 mod item;
 mod loupe;
 mod moves;
+mod print;
 mod rename;
 mod settings;
 mod shell;
 mod sidebar;
+mod slideshow;
 mod start;
 mod survey;
 mod theme;

@@ -159,10 +159,15 @@ impl Window {
     }
 
     /// Show the loupe's photo in the Edit pane while the loupe is in front with its preview
-    /// decoded, and nothing otherwise, as a RAW, a video or a photo only GDK reads.
+    /// decoded, and nothing otherwise, as a RAW, a video or a photo only GDK reads, saying a
+    /// video is never edited.
     pub(crate) fn sync_edit(&self) {
-        let loupe = self.front_loupe().filter(|l| l.pixels().is_some());
+        let front = self.front_loupe();
+        let shown = front.as_ref().and_then(|l| l.item());
+        let video = shown.is_some_and(|i| i.photo().kind == colibri_core::Kind::Video);
+        let loupe = front.filter(|l| l.pixels().is_some());
         self.edit.show(loupe.and_then(|l| l.item()));
+        self.edit.set_video(video);
     }
 
     /// Open the loupe on the grid's photo at `position`, in the one tab it reuses, right after
