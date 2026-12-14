@@ -1,6 +1,6 @@
 //! The walk: list a library's folders and photos, and bring the index up to what they say.
 //!
-//! A photo whose size, mtime and sidecar mtime match its row costs a stat and nothing more. The
+//! A photo whose size, mtime and sidecar stamp match its row costs a stat and nothing more. The
 //! others are read on a thread per core (`exif::read`, `sidecar::read`) and written by the one
 //! thread that walks, in batched `BEGIN IMMEDIATE` transactions in walk order, a folder's photos
 //! before its subfolders'. Every stat is taken before its file is read, so a file changed during
@@ -28,8 +28,8 @@ pub(crate) struct File {
     pub ino: u64,
 }
 
-/// What tells a changed photo from an unchanged one: its size and mtime and its sidecar's mtime,
-/// `None` while it has no sidecar.
+/// What tells a changed photo from an unchanged one: its size and mtime and its sidecars' stamp
+/// ([`xmp_stamp`]), `None` while it has no sidecar.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct Stat {
     pub size: u64,
@@ -139,16 +139,33 @@ fn stat(root: &Path, rel: &str) -> Option<File> {
     let path = root.join(rel);
     let kind = Kind::of(&path)?;
     let meta = std::fs::metadata(&path).ok().filter(|m| m.is_file())?;
-    let xmp = std::fs::metadata(sidecar::path_for(&path)).ok();
-    Some(file(rel.to_string(), kind, &meta, xmp.as_ref()))
+    Some(file(rel.to_string(), kind, &meta, xmp_stamp(&path)))
 }
 
-fn file(
-    rel: String,
-    kind: Kind,
-    meta: &std::fs::Metadata,
-    xmp: Option<&std::fs::Metadata>,
-) -> File {
+/// The stamp of `photo`'s sidecars as they are on disk, as [`stamp`] makes it.
+pub(crate) fn xmp_stamp(photo: &Path) -> Option<i64> {
+    let mtime = |path: &Path| {
+        let meta = std::fs::metadata(path).ok().filter(|m| m.is_file());
+        meta.map(|m| Etag::from_meta(&m).mtime_ns)
+    };
+    let lightroom = sidecar::lightroom_paths(photo)
+        .iter()
+        .find_map(|p| mtime(p));
+    stamp(mtime(&sidecar::path_for(photo)), lightroom)
+}
+
+/// What tells a photo's sidecars changed: the mtime of `<name>.<ext>.xmp`, plus that of a RAW's
+/// `<stem>.xmp` whichever RAW it belongs to, `None` while neither is there. The sum moves when
+/// either file changes or goes, where the newer of the two would miss the older one deleted or
+/// synced in with an older mtime.
+fn stamp(ours: Option<i64>, lightroom: Option<i64>) -> Option<i64> {
+    match (ours, lightroom) {
+        (Some(ours), Some(lightroom)) => Some(ours.wrapping_add(lightroom)),
+        (ours, lightroom) => ours.or(lightroom),
+    }
+}
+
+fn file(rel: String, kind: Kind, meta: &std::fs::Metadata, xmp_mtime_ns: Option<i64>) -> File {
     let etag = Etag::from_meta(meta);
     File {
         rel,
@@ -156,7 +173,7 @@ fn file(
         stat: Stat {
             size: etag.size,
             mtime_ns: etag.mtime_ns,
-            xmp_mtime_ns: xmp.map(|m| Etag::from_meta(m).mtime_ns),
+            xmp_mtime_ns,
         },
         ino: etag.ino,
     }
@@ -229,7 +246,7 @@ struct Listing<'a> {
 
 impl Listing<'_> {
     /// List the folder `rel` and the folders below it, depth first by name, skipping hidden
-    /// entries and anything that is no photo, a sidecar's mtime going onto its photo.
+    /// entries and anything that is no photo, the sidecars' stamp going onto their photo.
     fn list(&mut self, rel: &str) {
         let path = self.root.join(rel);
         if !path.is_dir() {
@@ -250,10 +267,13 @@ impl Listing<'_> {
             })
             .collect();
         entries.sort_unstable_by(|a, b| a.0.cmp(&b.0));
-        let sidecars: HashMap<&str, &std::fs::Metadata> = (entries.iter())
-            .filter(|(name, _, meta)| name.ends_with(".xmp") && meta.is_file())
-            .map(|(name, _, meta)| (name.as_str(), meta))
+        let sidecars: HashMap<&str, i64> = (entries.iter())
+            .filter(|(name, _, meta)| {
+                (name.ends_with(".xmp") || name.ends_with(".XMP")) && meta.is_file()
+            })
+            .map(|(name, _, meta)| (name.as_str(), Etag::from_meta(meta).mtime_ns))
             .collect();
+        let mtime = |path: &Path| path.to_str().and_then(|name| sidecars.get(name)).copied();
         let mut below = Vec::new();
         for (name, link, meta) in &entries {
             let child = match rel {
@@ -265,8 +285,11 @@ impl Listing<'_> {
                     below.push(child);
                 }
             } else if let Some(kind) = Kind::of(Path::new(name)).filter(|_| meta.is_file()) {
-                let xmp = sidecars.get(format!("{name}.xmp").as_str()).copied();
-                self.files.push(file(child, kind, meta, xmp));
+                let ours = mtime(&sidecar::path_for(Path::new(name)));
+                let lightroom = sidecar::lightroom_paths(Path::new(name));
+                let lightroom = lightroom.iter().find_map(|p| mtime(p));
+                self.files
+                    .push(file(child, kind, meta, stamp(ours, lightroom)));
             }
         }
         for rel in below {
@@ -398,9 +421,18 @@ pub(crate) mod tests {
 
         fs::write(root.path().join("Scans/gone.jpg"), "back").unwrap();
         fs::write(root.path().join("Scans/postcard-1.png.xmp"), "x").unwrap();
+        // Lightroom's sidecar is the RAW's alone, and never a photo.
+        fs::write(root.path().join("2025/2025-08 Alps/IMG_0102.xmp"), "x").unwrap();
         fs::remove_dir_all(root.path().join("2026")).unwrap();
         let after = walk_all(&mut index, root.path());
-        assert_eq!(after.changed, ["Scans/gone.jpg", "Scans/postcard-1.png"]);
+        assert_eq!(
+            after.changed,
+            [
+                "2025/2025-08 Alps/IMG_0102.CR3",
+                "Scans/gone.jpg",
+                "Scans/postcard-1.png"
+            ]
+        );
         assert_eq!(after.removed.len(), 2);
         assert_eq!(after.gone.len(), 2);
     }
