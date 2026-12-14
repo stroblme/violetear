@@ -152,12 +152,15 @@ impl Window {
                 false => RemoteLibrary::connect(&asked, &|_, _| ()),
             })
             .await;
+            // Done trying whatever the window has opened meanwhile, so its next drop is tried.
+            if let Some(window) = weak.upgrade() {
+                window.retry.trying.set(false);
+            }
             let window = weak.upgrade().filter(|w| w.opened.get() == nth);
             let Some(window) = window else {
                 drop(connected.map(|c| c.map(|(library, _)| Detached::new(library))));
                 return;
             };
-            window.retry.trying.set(false);
             match connected {
                 Some(Ok((library, events))) => {
                     let library = Detached::new(library);

@@ -45,7 +45,6 @@ impl Window {
             Event::Walked | Event::Changed(_) | Event::Removed(_) => self.refresh_soon(),
             // Hashes and quality scores, which the similar photos and quality views wait for.
             Event::Analysed(_) => self.analysed(),
-            // Said once, since nothing indexes or watches the library after it.
             // A host's link lost unasked, which the window connects again by itself.
             Event::WorkerGone(why)
                 if matches!(
@@ -56,6 +55,7 @@ impl Window {
                 tracing::warn!("{why}");
                 self.connection_down(&why);
             }
+            // Said once, since nothing indexes or watches the library after it.
             Event::WorkerGone(why) => {
                 tracing::warn!("{why}");
                 let address = self.library().map(|l| l.address());

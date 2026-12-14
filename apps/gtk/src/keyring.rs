@@ -2,8 +2,9 @@
 //! Service client in pure Rust that goes through the secret portal inside a Flatpak.
 //!
 //! Each password is an item named by colibri's id, the server and the login, so removing an
-//! account removes exactly its own. Every call is asked for by the user, never at startup, and
-//! one with no Secret Service to answer fails with why, as under the drills' private bus.
+//! account removes exactly its own. It is asked only as a Nextcloud folder opens or an account
+//! signs in, and a call with no Secret Service to answer fails with why, as under the drills'
+//! private bus.
 
 /// What each item is filed under beside the account, so colibri finds only its own.
 const APPLICATION: &str = "io.github.stroblme.Colibri";

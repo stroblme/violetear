@@ -221,8 +221,6 @@ impl Shell {
     }
 }
 
-/// The folder `arg` names, resolved against the launching process's directory, or `None`, said
-/// on stderr, for anything else.
 /// Whether `address` names a library elsewhere, over ssh or WebDAV, and not a folder here.
 pub fn elsewhere(address: &str) -> bool {
     colibri_api::ssh::is_remote(address)
@@ -230,6 +228,8 @@ pub fn elsewhere(address: &str) -> bool {
         || address.starts_with("http://")
 }
 
+/// The folder `arg` names, resolved against the launching process's directory, or `None`, said
+/// on stderr, for anything else.
 fn resolve(command_line: &gio::ApplicationCommandLine, arg: &std::ffi::OsStr) -> Option<PathBuf> {
     let Some(path) = command_line.create_file_for_arg(arg).path() else {
         eprintln!("Cannot resolve {}", arg.to_string_lossy());

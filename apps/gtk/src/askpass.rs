@@ -82,6 +82,8 @@ fn present(
         .close_response("cancel")
         .default_response(CONFIRM)
         .build();
+    // The heading says what is asked, and the title who asks, as the window switcher shows it.
+    dialog.set_title("Colibri");
     dialog.add_responses(&[("cancel", "_Cancel"), (CONFIRM, verb)]);
     dialog.set_response_appearance(CONFIRM, adw::ResponseAppearance::Suggested);
     if let Some(entry) = &entry {
