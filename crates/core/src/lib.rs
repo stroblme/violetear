@@ -8,6 +8,7 @@ pub mod error;
 pub mod exif;
 pub mod export;
 pub mod fs;
+pub mod import;
 pub mod index;
 pub mod library;
 pub mod paths;
