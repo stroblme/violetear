@@ -17,9 +17,11 @@ use vte4::TerminalExt;
 
 /// An `http`, `https` or `mailto` URL, stopping before the punctuation that ends a sentence.
 const URL: &str = r"(?:https?://|mailto:)[^\s<>\x22'`]*[^\s<>\x22'`.,:;!?)\]}]";
-/// A run of text between the line's ends, two blanks or a tab, with single spaces in it, as a
-/// cell of `colibri-cli`'s tables, a line of `find` or a name `ls` quotes: a path with spaces.
-const CELL: &str = r"(?:^|(?<=  )|(?<=\t))\S(?:\S| (?=\S))*";
+/// Words joined by single spaces, which two blanks or a line's end close, as a cell of
+/// `colibri-cli`'s tables, a line of `find` or a name `ls` quotes, so a path with spaces is found
+/// whole. It holds no lookahead in its repeat, as VTE 0.84's check under the pointer never
+/// matched `\S(?:\S| (?=\S))*`.
+const CELL: &str = r"\S+(?: \S+)*";
 /// A path without spaces as a compiler or grep prints one, accent's pattern without its `:line`.
 /// It is absolute, from home (`~/`), has a folder in it or is a name with an extension, and it
 /// starts a word, so neither a URL's path nor another path's tail is one, while a full stop, a
