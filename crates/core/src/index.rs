@@ -381,8 +381,8 @@ impl Index {
         Ok(rows.collect::<rusqlite::Result<_>>()?)
     }
 
-    /// Write `meta` into the row of the photo at `rel`, its sidecar now at `xmp_mtime_ns`, so the
-    /// watcher's news of that sidecar finds the row up to date. False where there is no row.
+    /// Write `meta` into the row of the photo at `rel`, its sidecars' stamp now `xmp_mtime_ns`, so
+    /// the watcher's news of those sidecars finds the row up to date. False where there is no row.
     pub(crate) fn set_meta(
         &mut self,
         rel: &str,

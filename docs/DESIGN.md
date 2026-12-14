@@ -31,7 +31,9 @@ It follows the [GNOME Human Interface Guidelines](https://developer.gnome.org/hi
   An index of another schema version, or one SQLite cannot read, is deleted and built anew, which costs the same however large it is.
   Every write is `BEGIN IMMEDIATE`, so a second writer waits under the busy timeout and never fails at once with "database is locked".
 - **A walk reads on a pool and writes on one thread** (`walk`).
-  It skips hidden entries, lists only what `Kind::of` names and puts each sidecar's mtime on its photo's row, so a photo whose size, mtime and sidecar mtime match its row costs a stat and nothing more.
+  It skips hidden entries, lists only what `Kind::of` names and puts a stamp of each photo's sidecars on its row, so a photo whose size, mtime and stamp match its row costs a stat and nothing more.
+  The stamp is the mtime of `<name>.<ext>.xmp`, plus that of a RAW's `<stem>.xmp` by its name alone, whichever RAW it belongs to, so the listing reads no file.
+  That sum moves when either file changes or goes, while the newer of the two would miss the older one deleted or synced in with its old mtime.
   The others are read on a thread per core and written by the worker in transactions of 256 photos in walk order.
   Each stat is taken before its file is read, so a file changed meanwhile keeps a stale stat and is read again on the watcher's news of it.
   A link is followed as accent follows one, never into the library, a folder above the link, a kernel tree or a FUSE mount, and only once to each target.
@@ -39,6 +41,7 @@ It follows the [GNOME Human Interface Guidelines](https://developer.gnome.org/hi
 - **The watch set** (`watch`) is one non-recursive inotify watch per folder the walk kept, added before the folder is listed and debounced for 300 ms.
   Its news is only which paths changed, and the worker looks at the disk for what each one now is.
   A path that is or was a folder is walked, a photo or a sidecar has its photo's row brought up to date, and the opens a walk's own reads cause are no news.
+  Lightroom's `<stem>.xmp` brings up to date each RAW of its stem that a listing of its folder finds.
 - **The analysis pass** measures each rendered photo once the walk is done, a batch of 16 at a time whenever the watcher has no news, so a stop or a change waits for a few decodes at most.
   It decodes the photo shrunk to 512 px, the thumbnail spec's x-large, in its own colours as a thumbnail is made, and never reads a cached thumbnail, since another app's would score differently.
   Four threads of its own share the work, each holding one whole decoded photo, so its memory stays bounded and the window keeps the other cores and the global rayon pool.
@@ -47,16 +50,17 @@ It follows the [GNOME Human Interface Guidelines](https://developer.gnome.org/hi
   Each batch reaches the window as `Event::Analysed` with its count, and RAW and video wait until they have decoders.
   No event marks the pass's end, so `Library::unanalysed` counts the photos it has yet to measure.
 - **Reads run on the caller's thread** through the library's own connection, and so does `set_meta`.
-  It writes the sidecar and then the row with the sidecar's new mtime, so the watcher's news of that write finds nothing to read.
+  It writes the sidecars and then the row with their new stamp, so the watcher's news of that write finds nothing to read.
+  Where Lightroom's sidecar fails after a RAW's own landed, the row waits for that news instead.
 - **Library and culling come first.**
   Editing works on rendered formats (JPEG, PNG, HEIF, AVIF, TIFF, JPEG XL, WebP), and RAW development comes later as a decode stage in front of the same pipeline.
   A file's kind is told by its extension, any case, and a `.xmp` is never a photo.
 - **Metadata lives in XMP sidecars.**
   Ratings, flags, colour labels, tags, captions and places go into `<name>.<ext>.xmp` beside each file, RAW and video included, which digiKam and darktable read under the same name.
+  A RAW also gets Lightroom's `<stem>.xmp`, kept in step with its own and read where that is missing.
   A sidecar keeps whatever another tool wrote into it, so colibri rewrites only its own fields, in the forms digiKam, darktable and Lightroom write.
   The photo itself is never written for metadata until the app is stable.
 - **Sidecars** are read by a small XMP module of colibri's own over `roxmltree`, which finds each property by its namespace URI, whatever its prefix, its form or the `rdf:Description` it sits in.
-  colibri writes `<name>.<ext>.xmp` only and never Lightroom's `<name>.xmp`, so a RAW+JPEG pair keeps two sidecars.
   Each field reads from the first property that holds it, since digiKam and darktable both read the first alias they find.
   The flag comes from `xmp:Rating="-1"`, `xmpDM:pick`, `digiKam:PickLabel` and `xmpDM:good` in that order, the stars from `xmp:Rating`, and the colour label from `xmp:Label`, `digiKam:ColorLabel` and `darktable:colorlabels`.
   Tags come from `lr:hierarchicalSubject` without darktable's own `darktable|…` entries, else `digiKam:TagsList`, else `dc:subject`, and the title and caption are the `x-default` items of `dc:title` and `dc:description`.
@@ -65,6 +69,15 @@ It follows the [GNOME Human Interface Guidelines](https://developer.gnome.org/hi
   A reject is `xmp:Rating="-1"` as darktable writes it, so a rejected photo's sidecar keeps no stars, and a label name colibri does not know, such as digiKam's `Orange`, stays until the user sets another.
   Each edit is spliced into the original text and read back before the safe save, so every other byte stays as another tool wrote it.
   A sidecar that already says what colibri would write is left alone, and a changed one gets a new mtime, which darktable compares to notice it.
+- **Lightroom's sidecar** of a RAW, DNG included, is `<stem>.xmp`, as `IMG_1.CR3` has `IMG_1.xmp`, and it is read as `.XMP` too.
+  It belongs to the RAW whose extension its `photoshop:SidecarForExtension` names in any case, or to the only RAW of its stem in the folder where it names none.
+  A `<stem>.xmp` that names no extension beside a CR3 and a DNG of one stem is therefore read and written for neither, and where none is there yet the first of them written makes one naming its own.
+  A JPEG partner never reads or writes it, since Lightroom keeps a JPEG's metadata embedded, so a RAW+JPEG pair keeps a sidecar each and Lightroom's beside the RAW.
+  A RAW whose stem names a photo, as `a.jpg.CR3`, has none, because `a.jpg.xmp` is the JPEG's own.
+  A write goes into the RAW's `<name>.<ext>.xmp` and then into `<stem>.xmp` through the same splice, so each file keeps what other tools wrote into it.
+  A RAW's first sidecar of its own starts as a copy of Lightroom's, so darktable and digiKam see everything Lightroom wrote, and a new `<stem>.xmp` names the RAW's extension in upper case, as Lightroom 6 wrote `CR2`.
+  Both edits are made before either file is written, and Lightroom's failing after the first landed keeps that one and names the file that failed.
+  A `<stem>.xmp` that does not read as XMP is no photo's, so it is neither read nor written over.
 - **A photo's place** in its sidecar is `exif:GPSLatitude` and `exif:GPSLongitude`, read in XMP's `DDD,MM.mmk` and `DDD,MM,SSk` forms or in decimal degrees as darktable also reads them, with `exif:GPSAltitude` and its `exif:GPSAltitudeRef`.
   colibri writes them as darktable does, the minutes to a millionth and the altitude in tenths of a metre beside its reference, because digiKam reads no decimal degrees and darktable no altitude without its reference.
   It adds `exif:GPSVersionID="2.2.0.0"` where the file holds none, and removing a place removes those five properties as darktable does.
@@ -100,19 +113,20 @@ It follows the [GNOME Human Interface Guidelines](https://developer.gnome.org/hi
   Each word that is no qualifier has to be in a photo's name, title, caption, tags or camera, a quoted text is matched whole, and case never matters.
 - **Import** (`import`) copies from a camera or a card into the library, planned first so the window can preview it and run it after.
   On a card the source is the mount's `DCIM`, and a camera is the folder gvfs mounts it at through gphoto2.
-  A name template files each photo, and partners, the files of one folder that share a stem, get one name and one suffix while a sidecar travels with its photo.
+  A name template files each photo, and partners, the files of one folder that share a stem, get one name and one suffix while sidecars travel with their photo.
+  Lightroom's goes along under the RAW's new stem, its `SidecarForExtension` left as it is.
   The source is scanned once, its EXIF read on a thread per core, and each template is planned from that scan, so trying templates walks a camera only once.
-  A photo whose size and blake3 hash match a file in its destination folder is skipped as a duplicate, and a destination another file holds, by its name or its sidecar's, takes the first `-1`, `-2` … that frees every partner's.
+  A photo whose size and blake3 hash match a file in its destination folder is skipped as a duplicate, and a destination another file holds, by its name or its sidecars', a RAW's `<stem>.xmp` among them, takes the first `-1`, `-2` … that frees every partner's.
   Each copy is a temp file in the destination folder, synced with the source's mtime and renamed in with `renameat2`'s `RENAME_NOREPLACE`, so nothing is ever written over.
-  A run copies four photos at once, since cameras and cards are bound by their I/O, and a move deletes a source only once it and its sidecar are copied.
-  A move within one filesystem renames the photo and its sidecar instead, and puts the photo back if its sidecar cannot follow.
+  A run copies four photos at once, since cameras and cards are bound by their I/O, and a move deletes a source only once it and its sidecars are copied.
+  A move within one filesystem renames the photo and its sidecars instead, and puts back what moved if a sidecar cannot follow.
   A library whose root is gone, as on a drive since unplugged, is refused before anything is copied, since the copies would make its folders afresh under the mount point.
 - **Name templates** are text with tokens in braces, `{name}`, `{ext}`, `{year}`, `{month}`, `{day}`, `{hour}`, `{minute}`, `{second}`, `{camera}` and `{seq}` or `{seq:N}`, as in `{year}/{year}-{month}-{day}/{camera}_{seq:4}`.
   A template names a file up to its extension, which every file keeps, so a RAW+JPEG pair stays a pair and its sidecars keep finding it.
   The capture time comes from EXIF or else the mtime, read once for a group so a CR3 takes its JPEG's, and `{seq}` counts the batch in capture order.
   An unknown token is refused, and so is a name with an empty part or one starting with a dot, which covers an empty, absolute or `..` path.
-- **Batch rename** (`rename`) names the selected photos in their folders by a template without `/`, each with its partners and every sidecar.
-  Its plan lists each conflict before anything moves, a name two photos would share or one held by a file that stays, its sidecar's name included.
+- **Batch rename** (`rename`) names the selected photos in their folders by a template without `/`, each with its partners and every sidecar, Lightroom's under the RAW's new stem.
+  Its plan lists each conflict before anything moves, a name two photos would share or one held by a file that stays, its sidecars' names included, and a `<stem>.xmp` two RAWs would share.
   A run moves every file to a hidden temp name and then on to its new one, so a swap or a cycle lands, and a failure on the way puts everything back.
   It returns the reverse plan, so an Undo is one more run.
   Neither an import nor a rename tells the index, since the watcher sees their files land.
