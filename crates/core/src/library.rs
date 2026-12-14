@@ -533,7 +533,7 @@ mod tests {
             .map(|g| g.iter().map(|a| a.rel.as_str()).collect())
             .collect();
         assert_eq!(rels, [["Small/a-small.jpg", "a-copy.jpg", "a.jpg"]]);
-        assert_eq!(similar[0][2].distance, similar[0][1].distance);
+        assert!(similar[0].iter().all(|a| a.distance <= 2), "{similar:?}");
     }
 
     #[test]

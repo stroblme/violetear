@@ -75,15 +75,15 @@ It follows the [GNOME Human Interface Guidelines](https://developer.gnome.org/hi
   A burst then chains the stacks of one folder and one camera whose tops were taken at most `burst_gap_s` apart, a second by default, its first shot on top.
 - **The timeline** counts the photos a query matches on each day of their capture time in one grouped query, the undated apart, and sums the days into months and years.
 - **Duplicates** (`similar`) are files whose blake3 hashes match, and only files that share their size with another are read, an empty placeholder never.
-  **Similar photos** are those whose pHashes lie at most 10 bits apart by default, a group being every photo linked to another of it by such a pair.
+  **Similar photos** are those whose pHashes lie at most `similar_distance` bits apart, 10 by default, a group being every photo linked to another of it by such a pair.
   A pHash is the 8 × 8 lowest frequencies of the luma's DCT at 32 × 32, each bit telling whether one lies above their median, as Python's ImageHash computes it.
   A dHash, which compares neighbours along rows only, read a photo with no change across, such as a gradient down, as all but the same as one with a gradient across.
-  The generated library's unrelated photos lie 16 to 52 bits apart, and a resized copy within a bit or two.
+  The generated library's unrelated photos lie 16 to 52 bits apart, while the tests' copy shrunk to 40 % keeps its hash.
   Every pair is compared on rayon, 1.5 s for 100,000 photos on eight cores, and both lists come newest first from calls a window makes off its main thread.
 - **The quality scan** (`quality`) suggests rejecting a photo that is blurred, overexposed or underexposed, and writes nothing until the user rejects it through `set_meta`.
   Sharpness is the energy of the luma's Laplacian over the energy of its gradient at 512 px, about 2 for a step across one pixel and 2/w for one spread over w pixels.
   Contrast and how many edges a photo holds therefore cancel out, which the plain variance of the Laplacian does not do.
-  On the generated library its variance ran from 1.3 to 240 for sharp photos and up to 29 for the same photos blurred by a Gaussian whose σ is a pixel, while their sharpness runs from 1.6 to 3.1 against a median of 0.65 blurred.
+  On the generated library the variance ran from 1.3 to 240 for sharp photos and up to 29 for them blurred by a Gaussian whose σ is a pixel, while their sharpness runs from 1.6 to 3.1, and 0.65 at the median blurred.
   Exposure is the share of pixels within 2 % of white or of black in the luma histogram and the mean luma.
   The `[quality]` table's defaults call a photo blurred under 1.0, overexposed with a quarter of it clipped or a mean over 0.85, and underexposed with a quarter crushed or a mean under 0.15, about 3 EV under an average scene.
   They are judged at read time (`Library::quality_suspects`), so a changed threshold needs no new pass.

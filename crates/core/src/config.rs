@@ -13,8 +13,15 @@
 //! import_template = "{year}/{year}-{month}-{day}/{name}"
 //! import_move = false
 //! burst_gap_s = 1.0
+//! similar_distance = 10
 //! recent_libraries = ["/home/me/Pictures", "/home/me/Scans"]
 //! last_library = "/home/me/Pictures"
+//!
+//! [quality]
+//! blur = 1.0
+//! clipped = 0.25
+//! dark = 0.15
+//! bright = 0.85
 //!
 //! [[smart_album]]
 //! name = "Best of the year"
@@ -25,6 +32,7 @@ use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 
+use crate::quality::Thresholds;
 use crate::{Error, Result};
 
 /// How many libraries [`Config::recent_libraries`] keeps.
@@ -60,12 +68,17 @@ pub struct Config {
     /// The longest gap in seconds between two shots of one camera in one folder that stacks
     /// them as a burst (`stack`).
     pub burst_gap_s: f64,
+    /// The most bits two photos' pHashes may differ in for them to be similar (`similar`).
+    pub similar_distance: u32,
     /// The libraries opened before, newest first and at most [`RECENT`] of them.
     pub recent_libraries: Vec<PathBuf>,
     /// The library reopened at startup.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub last_library: Option<PathBuf>,
-    /// Saved searches, each run over the whole library. Tables go last, after every plain key.
+    /// What the quality scan calls blurred or badly exposed. Tables go last, after every plain
+    /// key.
+    pub quality: Thresholds,
+    /// Saved searches, each run over the whole library.
     #[serde(rename = "smart_album", skip_serializing_if = "Vec::is_empty")]
     pub smart_albums: Vec<SmartAlbum>,
 }
@@ -87,8 +100,11 @@ impl Default for Config {
             import_template: "{year}/{year}-{month}-{day}/{name}".to_string(),
             import_move: false,
             burst_gap_s: 1.0,
+            // The generated library's unrelated photos lie 16 bits apart or more.
+            similar_distance: 10,
             recent_libraries: Vec::new(),
             last_library: None,
+            quality: Thresholds::default(),
             smart_albums: Vec::new(),
         }
     }
