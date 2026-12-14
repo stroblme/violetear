@@ -43,8 +43,9 @@ pub(crate) struct Measures {
 /// What the quality scan calls blurred or badly exposed, the config's `[quality]` table.
 ///
 /// The defaults leave every photo of the generated library alone, whose sharpness runs from 1.6
-/// to 3.1, its brightness from 0.23 to 0.72 and its clipping under 1 %, while the same photos
-/// blurred by a Gaussian whose σ is a pixel fall to a median sharpness of 0.65.
+/// to 3.1, its brightness from 0.23 to 0.72 and its clipping under 1 %. Blurred by a Gaussian
+/// whose σ is a pixel, 59 of its 64 photos fall under the blur threshold, and the five missed are
+/// nearly flat. The exposure thresholds are reasoned from middle grey, since none of them clips.
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Thresholds {
@@ -122,8 +123,10 @@ fn measures(rgba: &RgbaImage) -> Measures {
 /// How crisp the edges of a luma plane `width` pixels wide are: the energy of its 4-neighbour
 /// Laplacian over the energy of its gradient. Both grow alike with contrast and with how many
 /// edges a photo holds, so those cancel out and leave the width of its edges, a step across one
-/// pixel giving 2 and one spread over `w` pixels about 2/`w`. A plane with no edges at all has
-/// nothing to judge and reads as sharp.
+/// pixel giving 2 and one spread over `w` pixels about 2/`w`. A plane with few edges, such as a
+/// smooth gradient, is judged by its 8-bit steps and its noise, and a fine pattern blurred to a
+/// ripple by the ripple's width, so either may read as sharp, and one with no edges at all reads
+/// as sharp since it has nothing to judge.
 fn sharpness(luma: &[u8], width: usize) -> f64 {
     let height = luma.len() / width;
     let at = |x: usize, y: usize| f64::from(luma[y * width + x]);

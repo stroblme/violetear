@@ -64,24 +64,21 @@ fn span(nth: usize, cells: usize, len: usize) -> (usize, usize) {
     (start, ((nth + 1) * len / cells).max(start + 1))
 }
 
+/// Rows of the pair search joined at a time, so a run of thousands of alike frames, such as a
+/// timelapse, holds a block's pairs at most and never millions.
+const BLOCK: usize = 256;
+
 /// The groups of `hashes` linked by pairs at most `max_distance` bits apart, as indices into
 /// `hashes` with each one's distance from its group's first, all in the order of `hashes`.
-// ponytail: every pair is compared, n²/2 of them on rayon, 1.5 s for 100k photos on eight cores
+// ponytail: every pair is compared, n²/2 of them on rayon, 1.7 s for 100k photos on eight cores
 // (`groups_of_100k_hashes`), most of it a popcount in software, since x86-64's baseline has no
 // POPCNT. A BK-tree or multi-index hashing once a library outgrows it.
 pub(crate) fn groups(hashes: &[u64], max_distance: u32) -> Vec<Vec<(usize, u32)>> {
+    let n = hashes.len();
     let distance = |i: usize, j: usize| (hashes[i] ^ hashes[j]).count_ones();
-    let pairs: Vec<(usize, usize)> = (0..hashes.len())
-        .into_par_iter()
-        .flat_map_iter(|i| {
-            (i + 1..hashes.len())
-                .filter(move |&j| distance(i, j) <= max_distance)
-                .map(move |j| (i, j))
-        })
-        .collect();
     // Union-find, a union pointing the later root at the earlier, so each group's root is its
     // first photo.
-    let mut first: Vec<usize> = (0..hashes.len()).collect();
+    let mut first: Vec<usize> = (0..n).collect();
     fn root(first: &mut [usize], mut i: usize) -> usize {
         while first[i] != i {
             first[i] = first[first[i]];
@@ -89,12 +86,25 @@ pub(crate) fn groups(hashes: &[u64], max_distance: u32) -> Vec<Vec<(usize, u32)>
         }
         i
     }
-    for (i, j) in pairs {
-        let (a, b) = (root(&mut first, i), root(&mut first, j));
-        first[a.max(b)] = a.min(b);
+    for start in (0..n).step_by(BLOCK) {
+        // A pair the blocks before have joined already is neither compared nor kept.
+        let roots: Vec<usize> = (0..n).map(|i| root(&mut first, i)).collect();
+        let roots = &roots;
+        let pairs: Vec<(usize, usize)> = (start..(start + BLOCK).min(n))
+            .into_par_iter()
+            .flat_map_iter(|i| {
+                (i + 1..n)
+                    .filter(move |&j| roots[i] != roots[j] && distance(i, j) <= max_distance)
+                    .map(move |j| (i, j))
+            })
+            .collect();
+        for (i, j) in pairs {
+            let (a, b) = (root(&mut first, i), root(&mut first, j));
+            first[a.max(b)] = a.min(b);
+        }
     }
     let mut groups: HashMap<usize, Vec<(usize, u32)>> = HashMap::new();
-    for i in 0..hashes.len() {
+    for i in 0..n {
         let r = root(&mut first, i);
         groups.entry(r).or_default().push((i, distance(i, r)));
     }
@@ -161,7 +171,7 @@ mod tests {
     #[ignore = "a timing, run with --release --ignored --nocapture"]
     fn groups_of_100k_hashes() {
         let mut state = 42u64;
-        let hashes: Vec<u64> = (0..100_000)
+        let mut hashes: Vec<u64> = (0..100_000)
             .map(|_| {
                 state = state.wrapping_mul(6364136223846793005).wrapping_add(1);
                 state
@@ -169,10 +179,16 @@ mod tests {
             .collect();
         let started = std::time::Instant::now();
         let found = groups(&hashes, 8);
+        let random = started.elapsed();
+        // A timelapse of 20,000 alike frames among them.
+        hashes[..20_000].fill(7);
+        let started = std::time::Instant::now();
+        let alike = groups(&hashes, 8);
         println!(
-            "bench similar_groups 100000 hashes {:?} {} groups",
+            "bench similar_groups 100000 hashes {random:?} {} groups, with 20000 alike {:?} {} groups",
+            found.len(),
             started.elapsed(),
-            found.len()
+            alike.len()
         );
     }
 }
