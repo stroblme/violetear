@@ -242,6 +242,25 @@ mod tests {
     }
 
     #[test]
+    fn copyright_only_keeps_the_copyright_alone() {
+        let field = |tag, text: &str| ::exif::Field {
+            tag,
+            ifd_num: In::PRIMARY,
+            value: Value::Ascii(vec![text.as_bytes().to_vec()]),
+        };
+        let (make, copyright) = (field(Tag::Make, "Canon"), field(Tag::Copyright, "Jane Doe"));
+        let mut writer = ::exif::experimental::Writer::new();
+        writer.push_field(&make);
+        writer.push_field(&copyright);
+        let mut tiff = std::io::Cursor::new(Vec::new());
+        writer.write(&mut tiff, true).unwrap();
+        let kept = copyright_only(&tiff.into_inner()).unwrap();
+        let kept = Reader::new().read_raw(kept).unwrap();
+        assert_eq!(text(&kept, Tag::Copyright).as_deref(), Some("Jane Doe"));
+        assert_eq!(kept.fields().count(), 1);
+    }
+
+    #[test]
     fn a_file_without_exif_has_the_default_and_its_size() {
         let dir = tempfile::tempdir().unwrap();
         let png = [

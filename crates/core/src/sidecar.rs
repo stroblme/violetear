@@ -601,6 +601,21 @@ mod tests {
         assert_eq!(read(&bare).unwrap(), meta);
     }
 
+    #[test]
+    fn rights_only_keeps_the_copyright_alone() {
+        let path = Path::new("photo.jpg.xmp");
+        let xmp = TEMPLATE.replace(
+            r#"<rdf:Description rdf:about=""/>"#,
+            r#"<rdf:Description xmlns:dc="http://purl.org/dc/elements/1.1/" xmlns:xmp="http://ns.adobe.com/xap/1.0/" xmp:Rating="4"><dc:rights><rdf:Alt><rdf:li xml:lang="x-default">© Jane Doe</rdf:li></rdf:Alt></dc:rights></rdf:Description>"#,
+        );
+        let kept = rights_only(path, xmp.as_bytes()).unwrap().unwrap();
+        assert!(
+            kept.contains("© Jane Doe") && !kept.contains("Rating"),
+            "{kept}"
+        );
+        assert_eq!(rights_only(path, TEMPLATE.as_bytes()), Ok(None));
+    }
+
     /// `text` without each attribute or element named in `qnames`, and the whitespace before it.
     fn strip(text: &str, qnames: &[&str]) -> String {
         let mut text = text.to_string();

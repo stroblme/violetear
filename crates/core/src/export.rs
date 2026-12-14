@@ -32,7 +32,10 @@ const FONT: &[u8] = include_bytes!("../fonts/DejaVuSans-Bold.ttf");
 #[serde(tag = "format", rename_all = "lowercase")]
 pub enum Format {
     /// 8-bit and 4:2:0, at a `quality` from 1 to 100.
-    Jpeg { quality: u8 },
+    Jpeg {
+        #[serde(default = "jpeg_quality")]
+        quality: u8,
+    },
     /// 16-bit.
     Png,
     /// 16-bit and uncompressed.
@@ -178,6 +181,11 @@ impl ExportPreset {
     }
 }
 
+/// A JPEG's quality where none is named.
+fn jpeg_quality() -> u8 {
+    90
+}
+
 /// A batch's files named as their sources are.
 fn name_template() -> String {
     "{name}".to_string()
@@ -202,7 +210,9 @@ pub struct ExportOptions {
 impl Default for ExportOptions {
     fn default() -> ExportOptions {
         ExportOptions {
-            format: Format::Jpeg { quality: 90 },
+            format: Format::Jpeg {
+                quality: jpeg_quality(),
+            },
             overwrite: false,
             suffix: String::new(),
             size: None,
@@ -382,23 +392,23 @@ pub fn export_batch(
     opts: &ExportOptions,
     progress: impl Fn(usize) + Sync,
 ) -> Vec<Result<PathBuf>> {
-    let dests = match destinations(sources, dest_dir, opts) {
-        Ok(dests) => dests,
-        Err(e) => return vec![Err(e); sources.len()],
-    };
+    let dests = destinations(sources, dest_dir, opts);
     let done = AtomicUsize::new(0);
     sources
         .par_iter()
         .zip(dests.par_iter())
         .enumerate()
         .map(|(i, (source, dest))| {
-            let result = if dests[..i].contains(dest) {
-                Err(Error::Exists(dest.display().to_string()))
-            } else {
-                let dir = dest.parent().unwrap_or(dest_dir);
-                (std::fs::create_dir_all(dir).map_err(|e| Error::io(dir.display(), e)))
-                    .and_then(|()| export(source, params, dest, opts))
-                    .map(|()| dest.clone())
+            let taken = |dest| dests[..i].iter().any(|d| d.as_ref().ok() == Some(dest));
+            let result = match dest {
+                Err(e) => Err(e.clone()),
+                Ok(dest) if taken(dest) => Err(Error::Exists(dest.display().to_string())),
+                Ok(dest) => {
+                    let dir = dest.parent().unwrap_or(dest_dir);
+                    (std::fs::create_dir_all(dir).map_err(|e| Error::io(dir.display(), e)))
+                        .and_then(|()| export(source, params, dest, opts))
+                        .map(|()| dest.clone())
+                }
             };
             progress(done.fetch_add(1, Ordering::Relaxed) + 1);
             result
@@ -407,20 +417,30 @@ pub fn export_batch(
 }
 
 /// Where each of `sources` goes in `dest_dir`, named as [`export_batch`] says. Partners, files of
-/// one folder that share a stem, are named alike, as an import names them.
+/// one folder that share a stem, are named alike, as an import names them, and a source that is
+/// gone fails alone, as its export would.
 fn destinations(
     sources: &[PathBuf],
     dest_dir: &Path,
     opts: &ExportOptions,
-) -> Result<Vec<PathBuf>> {
-    let template = Template::parse(&format!("{}{}", opts.template, opts.suffix))?;
-    let ext = opts.format.extensions()[0];
+) -> Vec<Result<PathBuf>> {
+    let template = Template::parse(&format!("{}{}", opts.template, opts.suffix));
+    let there = sources.iter().filter(|s| s.exists()).cloned().collect();
+    let (template, groups) = match template.and_then(|t| Ok((t, rename::groups(there)?))) {
+        Ok(planned) => planned,
+        Err(e) => return vec![Err(e); sources.len()],
+    };
     let mut named = HashMap::new();
-    for group in rename::groups(sources.to_vec())? {
-        let rel = template.render(&group.fields, ext, 0)?;
+    for group in groups {
+        let rel = template.render(&group.fields, opts.format.extensions()[0], 0);
         named.extend(group.files.into_iter().map(|file| (file, rel.clone())));
     }
-    Ok(sources.iter().map(|s| dest_dir.join(&named[s])).collect())
+    (sources.iter())
+        .map(|s| match named.get(s) {
+            Some(rel) => rel.clone().map(|rel| dest_dir.join(rel)),
+            None => Err(Error::NotFound(s.display().to_string())),
+        })
+        .collect()
 }
 
 /// The etag of `path`, `None` where nothing is there.
@@ -667,13 +687,16 @@ mod tests {
             ..ExportOptions::default()
         };
         let calls = AtomicUsize::new(0);
-        let results = export_batch(&[first, second], &Params::default(), &out, &opts, |_| {
+        let gone = dir.path().join("gone.jpg");
+        let sources = [first, second, gone.clone()];
+        let results = export_batch(&sources, &Params::default(), &out, &opts, |_| {
             calls.fetch_add(1, Ordering::Relaxed);
         });
         let named = out.join("IMG_0104-edit.jpg");
         assert_eq!(results[0], Ok(named.clone()));
         assert_eq!(results[1], Err(Error::Exists(named.display().to_string())));
-        assert_eq!(calls.into_inner(), 2);
+        assert_eq!(results[2], Err(Error::NotFound(gone.display().to_string())));
+        assert_eq!(calls.into_inner(), 3);
     }
 
     /// The fixture is 400 × 600 upright, and a save is never grown.
@@ -787,6 +810,8 @@ mod tests {
             !xmp.contains("GPS") && xmp.contains(r#"xmp:Rating="1""#),
             "{xmp}"
         );
+        let meta = sidecar::read(&dest).unwrap();
+        assert_eq!((meta.gps, meta.rating), (None, Some(1)));
 
         let bare = dir.path().join("bare.jpg");
         let opts = ExportOptions {
