@@ -19,7 +19,7 @@ use template::stem;
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Plan {
     pub root: PathBuf,
-    /// Each file's rename, relative to `root` with `/` between folders, a photo's sidecar right
+    /// Each file's rename, relative to `root` with `/` between folders, a photo's sidecars right
     /// after it.
     pub moves: Vec<Move>,
     /// What keeps the plan from running, all of it found before anything moves.
@@ -41,16 +41,18 @@ pub struct Move {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Conflict {
-    /// Several photos would be named `to`.
+    /// Several photos, or the Lightroom sidecars of several RAWs, would be named `to`.
     Shared { to: String, from: Vec<String> },
-    /// `to`, the new name of the photo `from` or of its sidecar, is held by a file that stays.
+    /// `to`, the new name of the photo `from` or of one of its sidecars, is held by a file that
+    /// stays.
     Taken { to: String, from: String },
 }
 
 /// Plan renaming the photos `rels` of the library at `root` by `template`, each in its folder.
 ///
 /// A selected photo's partners, the files beside it that share its stem, go along, and every
-/// sidecar goes with its photo. A photo the template names as it is already named stays.
+/// sidecar goes with its photo, Lightroom's under the RAW's new stem. A photo the template names
+/// as it is already named stays.
 pub fn plan(root: &Path, rels: &[String], template: &str) -> Result<Plan> {
     let template = Template::parse(template)?;
     if template.has_folders() {
@@ -82,11 +84,18 @@ pub fn plan(root: &Path, rels: &[String], template: &str) -> Result<Plan> {
         }
     }
     let mut moves = Vec::new();
+    // Lightroom's sidecars by their new names, which two RAWs of one new stem would share.
+    let mut lightrooms: BTreeMap<PathBuf, Vec<&PathBuf>> = BTreeMap::new();
     for (from, to) in &renames {
         moves.push((from.clone(), to.clone()));
         let xmp = sidecar::path_for(from);
         if folders.holds(&xmp)? {
             moves.push((xmp, sidecar::path_for(to)));
+        }
+        if let Some(xmp) = sidecar::lightroom_for(from)? {
+            let new = to.with_extension(xmp.extension().unwrap_or_default());
+            lightrooms.entry(new.clone()).or_default().push(from);
+            moves.push((xmp, new));
         }
     }
 
@@ -104,7 +113,9 @@ pub fn plan(root: &Path, rels: &[String], template: &str) -> Result<Plan> {
     let mut conflicts = Vec::new();
     for (to, from) in targets {
         if let [from] = from[..] {
-            for taken in [to.clone(), sidecar::path_for(to)] {
+            let mut names = vec![to.clone(), sidecar::path_for(to)];
+            names.extend(sidecar::lightroom_paths(to));
+            for taken in names {
                 if folders.holds(&taken)? && !leaving.contains(&taken) {
                     conflicts.push(Conflict::Taken {
                         to: rel(&taken),
@@ -118,6 +129,12 @@ pub fn plan(root: &Path, rels: &[String], template: &str) -> Result<Plan> {
                 from: from.into_iter().map(|f| rel(f)).collect(),
             });
         }
+    }
+    for (to, from) in lightrooms.iter().filter(|(_, from)| from.len() > 1) {
+        conflicts.push(Conflict::Shared {
+            to: rel(to),
+            from: from.iter().map(|f| rel(f)).collect(),
+        });
     }
     Ok(Plan {
         root: root.to_path_buf(),
@@ -246,6 +263,9 @@ mod tests {
         put(&dir, "IMG_1.jpg.xmp", "one's", 1000);
         put(&dir, "IMG_1.CR3", "raw", 5000);
         put(&dir, "IMG_1.CR3.xmp", "raw's", 5000);
+        let fixture =
+            Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/lightroom-cr3.xmp");
+        std::fs::copy(&fixture, dir.join("IMG_1.xmp")).unwrap();
         put(&dir, "IMG_2.jpg", "two", 2000);
         let before = names(&dir);
 
@@ -263,11 +283,16 @@ mod tests {
                 ("2025/IMG_1.jpg.xmp", "2025/trip-01.jpg.xmp"),
                 ("2025/IMG_1.CR3", "2025/trip-01.CR3"),
                 ("2025/IMG_1.CR3.xmp", "2025/trip-01.CR3.xmp"),
+                ("2025/IMG_1.xmp", "2025/trip-01.xmp"),
                 ("2025/IMG_2.jpg", "2025/trip-02.jpg"),
             ])
         );
         let undo = run(&plan).unwrap().undo;
         assert_eq!(read(&dir, "trip-01.CR3.xmp"), "raw's");
+        assert_eq!(
+            read(&dir, "trip-01.xmp"),
+            std::fs::read_to_string(&fixture).unwrap()
+        );
         assert_eq!(read(&dir, "trip-02.jpg"), "two");
         assert_eq!(names(&dir).len(), before.len());
 
@@ -295,7 +320,16 @@ mod tests {
         assert_eq!(read(dir, "p2.jpg.xmp"), "older's");
         assert_eq!(names(dir).len(), 3);
 
-        for name in ["a.jpg", "b.jpg", "c.jpg", "c-x.jpg", "d.jpg", "d-x.jpg.xmp"] {
+        for name in [
+            "a.jpg",
+            "b.jpg",
+            "c.jpg",
+            "c-x.jpg",
+            "d.jpg",
+            "d-x.jpg.xmp",
+            "e.CR3",
+            "e-x.xmp",
+        ] {
             put(dir, name, name, 3000);
         }
         let before = names(dir);
@@ -307,7 +341,7 @@ mod tests {
                 from: rels(&["a.jpg", "b.jpg"]),
             }]
         );
-        let taken = super::plan(dir, &rels(&["c.jpg", "d.jpg"]), "{name}-x").unwrap();
+        let taken = super::plan(dir, &rels(&["c.jpg", "d.jpg", "e.CR3"]), "{name}-x").unwrap();
         assert_eq!(
             taken.conflicts,
             [
@@ -319,6 +353,10 @@ mod tests {
                 Conflict::Taken {
                     to: "d-x.jpg.xmp".into(),
                     from: "d.jpg".into(),
+                },
+                Conflict::Taken {
+                    to: "e-x.xmp".into(),
+                    from: "e.CR3".into(),
                 },
             ]
         );
