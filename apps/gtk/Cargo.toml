@@ -24,5 +24,14 @@ adw = { package = "libadwaita", version = "0.9", features = ["v1_8"] }
 # The library's events reach the main loop through a channel it awaits (`events::start`).
 # Already built for gio; `recv` is from 0.3.34.
 futures-channel = "0.3.34"
+# Terminal tabs. v0_76 for the context menu model and `check_match_at`, as accent has it: 0.78
+# deprecates `current_directory_uri`, which would fail the clippy gate, and its termprops serve
+# only a program's OSC 52 copy, which colibri leaves out. The build floor is libvte 0.76.
+vte4 = { version = "0.10", features = ["v0_76"] }
+# The holder's `held` listing, one JSON object a shell.
+serde_json = "1"
 # The quality and similar drills blur and shrink a copy of a photo, the core's own version.
 image = { version = "0.25", default-features = false, features = ["jpeg"], optional = true }
+
+[dev-dependencies]
+tempfile.workspace = true

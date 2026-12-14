@@ -120,12 +120,22 @@ on_clip = sh -c 'cp -r "$$0" "$$HEADLESS_DIR/copy" && \
 		>/dev/null 2>&1 || { echo "bench video skipped: gst-launch-1.0 cannot encode H.264 into MP4 here"; exit 0; }; } && \
 	exec timeout 60 "$$1" "$$HEADLESS_DIR/copy"' $(abspath $(LIBRARY)) $(TARGET_DIR)/colibri
 
+# Two launches on one scratch copy and state, a held shell's run and its reattach, with bash on a
+# scratch HOME, so the shell reads no rc file of the user's and writes no history of theirs. The
+# trap ends the holder by its lock in the scratch TMPDIR, whatever the drill did.
+on_shell = sh -c 'cp -r "$$0" "$$HEADLESS_DIR/copy" && mkdir -p "$$HEADLESS_DIR/home" && \
+	trap "fuser -k \"$$TMPDIR\"/colibri-*/hold-1.lock >/dev/null 2>&1" EXIT && \
+	for step in open back; do \
+		COLIBRI_BENCH_SHELL=$$step SHELL=/bin/bash HOME="$$HEADLESS_DIR/home" timeout 60 "$$1" "$$HEADLESS_DIR/copy" || exit 1; \
+	done' $(abspath $(LIBRARY)) $(TARGET_DIR)/colibri
+
 ## drills: run the drills that assert under Xvfb
 #
 # The second launch opens the scratch directory's empty library, which only the launch's own
-# shell can name, and the grid, culling, rename, compare, survey, edit, stacks, similar, quality
-# and output drills a copy of the generated library.
-drills: gtk-bench xvfb $(LIBRARY)/.gen-library
+# shell can name, and the grid, culling, rename, compare, survey, edit, stacks, similar, quality,
+# output and shell drills a copy of the generated library. The shell drill runs the colibri-cli
+# beside the app.
+drills: gtk-bench cli xvfb $(LIBRARY)/.gen-library
 	@$(call drill,COLIBRI_BENCH_SMOKE=1 timeout 60 $(TARGET_DIR)/colibri,bench smoke first-frame [0-9],no first frame from the smoke drill)
 	@$(call drill,COLIBRI_BENCH_SMOKE=1 sh -c 'exec timeout 60 "$$0" "$$HEADLESS_DIR/library"' $(TARGET_DIR)/colibri,bench smoke walked [0-9],the walk of the library named on the command line never landed)
 	@$(call drill,COLIBRI_BENCH_PREFS=1 timeout 60 $(TARGET_DIR)/colibri,bench prefs open [0-9],Preferences never opened)
@@ -143,6 +153,7 @@ drills: gtk-bench xvfb $(LIBRARY)/.gen-library
 	@$(call drill,COLIBRI_BENCH_VIDEO=1 $(on_clip),bench video .* released=true\|bench video skipped,the clip never played in the loupe or its file was never let go)
 	@$(call drill,COLIBRI_BENCH_SLIDESHOW=1 $(on_copy),bench slideshow done,the slideshow never showed its five photos)
 	@$(call drill,COLIBRI_BENCH_PRINT=1 $(on_copy),bench print pages=3\|bench print skipped,the print operation never wrote three pages turned to their photos)
+	@$(call drill,$(on_shell),bench shell ended held=0,the held shell never came back with its screen or never ended)
 
 # The generated library the drills copy, made again when its generator changes.
 $(LIBRARY)/.gen-library: crates/core/examples/gen-library/main.rs

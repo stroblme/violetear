@@ -3,12 +3,13 @@
 //! it, in the grid.
 //!
 //! Each folder's children are a `gio::ListStore` of their own, spliced as the folders change, so a
-//! row that stays keeps its expansion and its selection.
+//! row that stays keeps its expansion and its selection. A row's menu, by a right click, the Menu
+//! key or Shift+F10, opens a terminal in its folder.
 
 use crate::grid::changed_span;
 use crate::window::Window;
 use adw::prelude::*;
-use gtk::{gio, glib};
+use gtk::{gdk, gio, glib};
 use std::cell::RefCell;
 use std::collections::HashMap;
 use std::rc::{Rc, Weak};
@@ -30,6 +31,8 @@ struct State {
     children: RefCell<HashMap<String, Vec<String>>>,
     /// The store of each folder's children the tree has asked for.
     stores: RefCell<HashMap<String, gio::ListStore>>,
+    /// The menu of the row selected, which the Menu key and Shift+F10 open.
+    menu: RefCell<glib::WeakRef<gtk::PopoverMenu>>,
 }
 
 impl State {
@@ -70,6 +73,21 @@ impl Folders {
                 .build(),
             Some("tree"),
         );
+        let keys = gtk::EventControllerKey::new();
+        let menu_of = state.clone();
+        keys.connect_key_pressed(move |_, key, _, modifiers| {
+            let asked = key == gdk::Key::Menu
+                || (key == gdk::Key::F10 && modifiers.contains(gdk::ModifierType::SHIFT_MASK));
+            match asked.then(|| menu_of.menu.borrow().upgrade()).flatten() {
+                Some(menu) => {
+                    menu.set_pointing_to(None);
+                    menu.popup();
+                    glib::Propagation::Stop
+                }
+                None => glib::Propagation::Proceed,
+            }
+        });
+        view.add_controller(keys);
         // Enter on a folder hands the keyboard to its photos.
         let window: Rc<RefCell<Weak<Window>>> = Rc::default();
         let weak = window.clone();
@@ -177,8 +195,36 @@ fn factory(state: &Rc<State>) -> gtk::SignalListItemFactory {
             .ellipsize(gtk::pango::EllipsizeMode::Middle)
             .build();
         let row = gtk::Box::new(gtk::Orientation::Horizontal, 6);
+        row.set_hexpand(true);
         row.append(&icon);
         row.append(&label);
+        let menu = gio::Menu::new();
+        let popover = gtk::PopoverMenu::from_model(Some(&menu));
+        popover.set_has_arrow(false);
+        popover.set_parent(&row);
+        let click = gtk::GestureClick::builder()
+            .button(gdk::BUTTON_SECONDARY)
+            .build();
+        click.connect_pressed(glib::clone!(
+            #[weak]
+            popover,
+            move |_, _, x, y| {
+                let at = gdk::Rectangle::new(x as i32, y as i32, 1, 1);
+                popover.set_pointing_to(Some(&at));
+                popover.popup();
+            }
+        ));
+        row.add_controller(click);
+        let selected = state.clone();
+        list_item.connect_selected_notify(glib::clone!(
+            #[weak]
+            popover,
+            move |list_item| {
+                if list_item.is_selected() {
+                    selected.menu.replace(popover.downgrade());
+                }
+            }
+        ));
         let expander = gtk::TreeExpander::builder().child(&row).build();
         list_item.set_child(Some(&expander));
         let followed: RefCell<Option<(gio::ListStore, glib::SignalHandlerId)>> = RefCell::default();
@@ -198,6 +244,10 @@ fn factory(state: &Rc<State>) -> gtk::SignalListItemFactory {
                 None => rel.clone(),
             };
             label.set_label(&name);
+            menu.remove_all();
+            let open = gio::MenuItem::new(Some("Open in Terminal"), None);
+            open.set_action_and_target_value(Some("win.terminal-here"), Some(&rel.to_variant()));
+            menu.append_item(&open);
             icon.set_icon_name(Some(match rel.is_empty() {
                 true => "folder-pictures-symbolic",
                 false => "folder-symbolic",

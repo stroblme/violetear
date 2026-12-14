@@ -1,0 +1,241 @@
+//! Terminal tabs in the window: opened by `Ctrl+J` or a folder's Open in Terminal, ended by Close
+//! Tab, let go with the window or the library, and attached again as their library opens.
+//!
+//! The holder is the only record of which shells a library has (`--owner` is its root), so
+//! nothing is written down, and a shell the holder lost, as to a reboot, does not come back.
+
+use super::{Term, holder, open, paint, start};
+use crate::item::Item;
+use crate::window::Window;
+use crate::work::off_thread;
+use adw::prelude::*;
+use gtk::{gio, glib};
+use std::cell::RefCell;
+use std::path::{Path, PathBuf};
+use std::rc::Rc;
+use std::time::Duration;
+
+impl Window {
+    /// Open a shell in front, in the library's folder `rel`, at its root for `None`, or at home
+    /// without a library, the keyboard on it.
+    pub(crate) fn open_terminal(self: &Rc<Self>, rel: Option<&str>) {
+        let library = self.library().map(|l| l.root().to_path_buf());
+        let cwd = match &library {
+            Some(root) => root.join(rel.unwrap_or_default()),
+            None => glib::home_dir(),
+        };
+        let term = wire(self, holder::new_id(), library, cwd, None);
+        self.tabs.set_selected_page(&term.page);
+        // From an idle, as the page selected just now is not on screen to take the keyboard yet.
+        let view = term.view.downgrade();
+        glib::idle_add_local_once(move || {
+            if let Some(view) = view.upgrade() {
+                view.grab_focus();
+            }
+        });
+    }
+
+    /// The window's terminals, in the order they were opened.
+    #[cfg(feature = "bench")]
+    pub fn terminals(&self) -> Vec<Rc<Term>> {
+        self.terminals.open.borrow().clone()
+    }
+
+    /// Open the photo at `rel` in the loupe, showing its folder in the grid first where the grid
+    /// does not list it, with no search to leave it out.
+    pub(crate) fn reveal(self: &Rc<Self>, rel: &str) {
+        let Some(grid) = self.grid() else {
+            return;
+        };
+        if let Some(position) = position(&grid.store, rel) {
+            return self.open_loupe(position);
+        }
+        grid.search.set_text("");
+        self.show_folder(rel.rsplit_once('/').map_or("", |(folder, _)| folder));
+        // Once the grid's answer lists it, from an idle, as the store is still being changed.
+        let handler: Rc<RefCell<Option<glib::SignalHandlerId>>> = Rc::default();
+        let (weak, slot, wanted) = (Rc::downgrade(self), handler.clone(), rel.to_string());
+        let id = grid.store.connect_items_changed(move |store, _, _, _| {
+            if position(store, &wanted).is_none() {
+                return;
+            }
+            if let Some(id) = slot.take() {
+                store.disconnect(id);
+            }
+            let (weak, wanted) = (weak.clone(), wanted.clone());
+            glib::idle_add_local_once(move || {
+                if let Some(window) = weak.upgrade() {
+                    window.reveal(&wanted);
+                }
+            });
+        });
+        handler.replace(Some(id));
+        // A photo the grid never lists, as a partner a closed stack hides, is given up on.
+        let store = grid.store.downgrade();
+        glib::timeout_add_local_once(Duration::from_secs(5), move || {
+            if let (Some(store), Some(id)) = (store.upgrade(), handler.take()) {
+                store.disconnect(id);
+            }
+        });
+    }
+}
+
+/// Where `store` lists the photo at `rel`.
+fn position(store: &gio::ListStore, rel: &str) -> Option<u32> {
+    (0..store.n_items()).find(|&at| {
+        let item = store.item(at).and_downcast::<Item>();
+        item.is_some_and(|item| item.rel() == rel)
+    })
+}
+
+/// A shell's tab, opened behind the one in front and listed with the window's terminals. Any
+/// end of it closes its tab, but for an attach that failed on its own account, whose tab stays so
+/// its reason can be read.
+fn wire(
+    window: &Rc<Window>,
+    id: String,
+    library: Option<PathBuf>,
+    cwd: PathBuf,
+    title: Option<&str>,
+) -> Rc<Term> {
+    if holder::cli().is_none() && !window.terminals.told_unheld.replace(true) {
+        window.toast("Shells end with their tab, as colibri-cli is not installed beside colibri");
+    }
+    let term = open(window, id, library, cwd, title);
+    let weak = Rc::downgrade(window);
+    start(&term, move |term, status| {
+        let failed = status & 0x7f == 0 && (status >> 8) & 0xff == holder::FAILED;
+        let Some(window) = weak.upgrade().filter(|_| !failed) else {
+            return;
+        };
+        // A tab let go is no longer listed, and its page is gone already.
+        let listed = (window.terminals.open.borrow().iter()).any(|t| Rc::ptr_eq(t, term));
+        if listed {
+            window.tabs.close_page(&term.page);
+        }
+    });
+    window.terminals.open.borrow_mut().push(term.clone());
+    term
+}
+
+/// Wire the terminals into `window`: Open in Terminal, Close Tab, the keyboard a focused shell
+/// keeps, the window's going and the system's dark style.
+pub fn install(window: &Rc<Window>) {
+    // Open in Terminal on a folder's row names its folder.
+    let here = gio::SimpleAction::new("terminal-here", Some(glib::VariantTy::STRING));
+    let weak = Rc::downgrade(window);
+    here.connect_activate(move |_, rel| {
+        if let (Some(window), Some(rel)) = (weak.upgrade(), rel.and_then(|v| v.str())) {
+            window.open_terminal(Some(rel));
+        }
+    });
+    window.window.add_action(&here);
+
+    // Close Tab ends the tab's shell, the × and Ctrl+W alike, while a tab let go is listed no
+    // longer and ends nothing.
+    let weak = Rc::downgrade(window);
+    window.tabs.connect_close_page(move |_, page| {
+        let Some(window) = weak.upgrade() else {
+            return glib::Propagation::Proceed;
+        };
+        let mut open = window.terminals.open.borrow_mut();
+        if let Some(at) = open.iter().position(|t| &t.page == page) {
+            let term = open.remove(at);
+            if !term.ended.get() {
+                holder::kill(&term.id, false);
+            }
+        }
+        glib::Propagation::Proceed
+    });
+
+    // A focused shell keeps the keyboard, so the application's chords are taken away as it gets
+    // it and given back as it leaves.
+    window.window.connect_focus_widget_notify(|win| {
+        let focus = gtk::prelude::GtkWindowExt::focus(win);
+        if let Some(app) = win.application() {
+            crate::actions::sync_accels(&app, focus.is_some_and(|w| w.is::<vte4::Terminal>()));
+        }
+    });
+
+    // A window that goes ends the shells of no library, which nothing would attach again, and
+    // lets go of the rest. Connected after the question about unsaved edits, so only a window
+    // that really closes gets here, and at once, as the process may go with it.
+    let weak = Rc::downgrade(window);
+    window.window.connect_close_request(move |_| {
+        if let Some(window) = weak.upgrade() {
+            for term in window.terminals.open.take() {
+                if term.library.is_none() && !term.ended.get() {
+                    holder::kill(&term.id, true);
+                }
+            }
+        }
+        glib::Propagation::Proceed
+    });
+
+    // The system turning light or dark repaints them, as a theme picked does.
+    let weak = Rc::downgrade(window);
+    adw::StyleManager::default().connect_dark_notify(move |_| {
+        if let Some(window) = weak.upgrade() {
+            repaint(&window);
+        }
+    });
+}
+
+/// Let go of the shells of every library but the one at `root`, which `window` is about to show,
+/// ending those of no library.
+pub fn let_go(window: &Window, root: &Path) {
+    let gone: Vec<Rc<Term>> = {
+        let mut open = window.terminals.open.borrow_mut();
+        let (kept, gone) = (open.drain(..)).partition(|t| t.library.as_deref() == Some(root));
+        *open = kept;
+        gone
+    };
+    for term in gone {
+        if term.library.is_none() && !term.ended.get() {
+            holder::kill(&term.id, false);
+        }
+        window.tabs.close_page(&term.page);
+    }
+}
+
+/// Attach again, each in a tab behind the one in front, the shells the holder keeps for the
+/// library at `root` that no tab shows yet. Each attaches once it is first shown, so its screen
+/// is replayed at the size it keeps.
+pub fn reattach(window: &Rc<Window>, root: &Path) {
+    let (weak, nth, root) = (
+        Rc::downgrade(window),
+        window.opened.get(),
+        root.to_path_buf(),
+    );
+    glib::spawn_future_local(async move {
+        let Some(listing) = off_thread("held shells", holder::listing).await else {
+            return;
+        };
+        let Some(window) = weak.upgrade().filter(|w| w.opened.get() == nth) else {
+            return;
+        };
+        for held in holder::held_of(&listing, &root) {
+            let shown = (window.terminals.open.borrow().iter()).any(|t| t.id == held.id);
+            if !shown {
+                let title = Some(held.title.as_str()).filter(|t| !t.is_empty());
+                wire(&window, held.id, Some(root.clone()), root.clone(), title);
+            }
+        }
+    });
+}
+
+/// Give every terminal of `window` the theme's colours again.
+pub fn repaint(window: &Window) {
+    for term in window.terminals.open.borrow().iter() {
+        paint(&term.view);
+    }
+}
+
+/// The terminal that has the keyboard in `window`.
+pub fn focused(window: &Window) -> Option<Rc<Term>> {
+    let focus = gtk::prelude::GtkWindowExt::focus(&window.window)?;
+    let open = window.terminals.open.borrow();
+    open.iter()
+        .find(|t| focus == *t.view.upcast_ref::<gtk::Widget>())
+        .cloned()
+}

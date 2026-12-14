@@ -47,8 +47,10 @@ impl Window {
     }
 
     /// Put the grid of the library at `root` in the tabs, in place of the last library's grid,
-    /// loupe, compare, survey, duplicates and quality, and list its folders.
+    /// loupe, compare, survey, duplicates, quality and shells, list its folders and attach the
+    /// shells held for it again.
     pub(crate) fn show_library(self: &Rc<Self>, root: &Path, name: &str) {
+        crate::terminal::let_go(self, root);
         let grid = self.grid.take().map(|g| g.page.clone().upcast());
         let loupe = self.loupe.take().map(|l| l.page.clone().upcast());
         let compare = self.compare.take().map(|c| c.page.clone().upcast());
@@ -81,6 +83,7 @@ impl Window {
         self.refresh_folders();
         self.refresh_timeline();
         grid.view.grab_focus();
+        crate::terminal::reattach(self, root);
     }
 
     /// Show the photos of `folder`, and of the folders below it, in the grid, brought to the

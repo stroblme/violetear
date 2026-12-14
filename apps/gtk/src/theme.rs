@@ -17,6 +17,31 @@ const DARK_BASE: &str = "#002b36";
 const DARK_RAISED: &str = "#073642";
 const DARK_TEXT: &str = "#839496";
 
+/// libadwaita's own `--view-bg-color` and the text on it, spelled out for VTE, which takes colours
+/// and no CSS variable. Light's text is its translucent colour laid over white, as VTE drops alpha.
+const VIEW_LIGHT: &str = "#ffffff";
+const VIEW_LIGHT_TEXT: &str = "#333338";
+const VIEW_DARK: &str = "#1d1d20";
+const VIEW_DARK_TEXT: &str = "#ebebeb";
+
+/// The sixteen ANSI colours in their standard order, the bright ones after, as accent has them.
+/// Ayu by Ivan Demchenko (MIT), from `mbadolato/iTerm2-Color-Schemes` (MIT), since VTE's own blue
+/// stands at 1.41:1 on the dark background.
+const AYU_DARK_ANSI: [&str; 16] = [
+    "#11151c", "#ea6c73", "#7fd962", "#f9af4f", "#53bdfa", "#cda1fa", "#90e1c6", "#c7c7c7",
+    "#686868", "#f07178", "#aad94c", "#ffb454", "#59c2ff", "#d2a6ff", "#95e6cb", "#ffffff",
+];
+const AYU_LIGHT_ANSI: [&str; 16] = [
+    "#000000", "#ea6c6d", "#6cbf43", "#eca944", "#3199e1", "#9e75c7", "#46ba94", "#bababa",
+    "#686868", "#f07171", "#86b300", "#f2ae49", "#399ee6", "#a37acc", "#4cbf99", "#d1d1d1",
+];
+/// Solarized's own sixteen, the same for both halves, whose background decides which end reads
+/// as text.
+const SOLARIZED_ANSI: [&str; 16] = [
+    "#073642", "#dc322f", "#859900", "#b58900", "#268bd2", "#d33682", "#2aa198", "#eee8d5",
+    "#002b36", "#cb4b16", "#586e75", "#657b83", "#839496", "#6c71c4", "#93a1a1", "#fdf6e3",
+];
+
 /// Surfaces that take the flat background: the window and everything painted on it.
 const FLAT: [&str; 5] = [
     "window",
@@ -79,6 +104,16 @@ pub fn apply(theme: Theme) {
 /// Switch Solarized's halves after the system turns light or dark; other schemes need nothing.
 pub fn refresh() {
     apply(CHOICE.get());
+}
+
+/// A terminal's text, background and sixteen colours for the theme in force on its `dark` half.
+pub fn terminal_colors(dark: bool) -> (&'static str, &'static str, &'static [&'static str; 16]) {
+    match (CHOICE.get(), dark) {
+        (Theme::Solarized, true) => (DARK_TEXT, DARK_BASE, &SOLARIZED_ANSI),
+        (Theme::Solarized, false) => (LIGHT_TEXT, LIGHT_BASE, &SOLARIZED_ANSI),
+        (_, true) => (VIEW_DARK_TEXT, VIEW_DARK, &AYU_DARK_ANSI),
+        (_, false) => (VIEW_LIGHT_TEXT, VIEW_LIGHT, &AYU_LIGHT_ANSI),
+    }
 }
 
 /// The Solarized variable block. Only backgrounds and their foregrounds: accent, shade and border

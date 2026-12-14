@@ -85,6 +85,8 @@ pub struct Window {
     pub(crate) importing: RefCell<Option<Rc<crate::import::Import>>>,
     /// The Rename dialog while it is open (`rename.rs`).
     pub(crate) renaming: RefCell<Option<Rc<crate::rename::Rename>>>,
+    /// The shells in tabs (`terminal/`).
+    pub(crate) terminals: crate::terminal::Terminals,
 }
 
 impl Window {
@@ -217,6 +219,7 @@ impl Window {
             prefs: OnceCell::new(),
             importing: RefCell::default(),
             renaming: RefCell::default(),
+            terminals: Default::default(),
         });
         window.info.attach(&window);
         window.edit.attach(&window);
@@ -237,6 +240,7 @@ impl Window {
         });
         window.connect_tabs();
         actions::install(&window);
+        crate::terminal::install(&window);
         window.edit.sync_actions();
         crate::import::watch(&window);
         fade::install(&window);
@@ -333,6 +337,9 @@ impl Window {
     pub(crate) fn apply_config(self: &Rc<Self>, old: &Config, new: &Config) {
         if !new.focus_mode {
             fade::show(self);
+        }
+        if old.theme != new.theme {
+            crate::terminal::repaint(self);
         }
         if old.recent_libraries != new.recent_libraries {
             self.fill_recent();
