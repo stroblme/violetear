@@ -111,10 +111,16 @@
 //!   with its tiles, the Info pane on a photo placed in Zürich, the Geotag dialog with the geotag
 //!   drill's track, or the batch dialog with the preset export drill's preset, and leaves it to
 //!   the pointer for a screenshot. It prints nothing and does not quit.
+//! - `COLIBRI_BENCH_ZOOM=1` with a folder: opens `DSCF0401.JPG` in the loupe at 100 %, then zooms
+//!   it five wheel notches in and five out with Ctrl held, through `build-aux/xtest.py`, at the
+//!   middle of the view and near its corner. After each notch it prints `bench zoom <where>
+//!   zoom=<z> drift=<dx>,<dy>`, how far in pixels the point first under the pointer now lies from
+//!   it, and then `bench zoom <where> worst=<px>`, exiting 1 where that passes two pixels.
 
 mod dialogs;
 mod edit;
 mod library;
+mod loupe;
 mod output;
 mod places;
 mod shell;
@@ -227,6 +233,9 @@ pub fn install_bench_hooks(window: &Rc<Window>) {
     }
     if let Ok(step) = std::env::var("COLIBRI_BENCH_SHELL") {
         shell::drill(window, step);
+    }
+    if std::env::var_os("COLIBRI_BENCH_ZOOM").is_some() {
+        loupe::zoom(window);
     }
 }
 

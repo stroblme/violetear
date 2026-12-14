@@ -33,7 +33,8 @@ use std::sync::Arc;
 pub struct Loupe {
     /// The tab's page, which holds the keyboard while the loupe is in front.
     pub page: gtk::Stack,
-    viewer: Rc<Viewer>,
+    /// The photo view, whose `zoom_now` is the zoom the photo is drawn at.
+    pub(crate) viewer: Rc<Viewer>,
     /// What is decoded, of the photo shown and its neighbours, with their linear previews.
     decodes: Rc<Decodes>,
     /// Says the original is shown, while `\` holds it.

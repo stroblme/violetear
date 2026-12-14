@@ -30,6 +30,8 @@ pub struct Viewer {
     scroller: gtk::ScrolledWindow,
     picture: gtk::Picture,
     failed: adw::StatusPage,
+    /// Where the pointer is over the view, what Ctrl+scroll zooms around.
+    pointer: Rc<Cell<Option<(f64, f64)>>>,
     decodes: Rc<Decodes>,
     item: RefCell<Option<Item>>,
     /// The zoom asked for, `None` while fitted.
@@ -55,6 +57,7 @@ impl Viewer {
         // Drawn over the scroller rather than inside it, so a zoomed photo never makes what is
         // drawn over it as large as itself.
         let stage = gtk::Overlay::builder().child(&scroller).build();
+        let pointer = zoom::track_pointer(&stage);
         let page = gtk::Stack::new();
         page.add_named(&stage, Some("photo"));
         page.add_named(&failed, Some("failed"));
@@ -64,6 +67,7 @@ impl Viewer {
             scroller,
             picture,
             failed,
+            pointer,
             decodes: decodes.clone(),
             item: RefCell::default(),
             zoom: Cell::new(None),
@@ -80,11 +84,7 @@ impl Viewer {
         let zoom = Rc::new(zoom);
         // Over the whole stage, so a wheel over the space around a fitted photo zooms too, and so
         // does one over what is drawn over it.
-        let (weak, pointer, wheel) = (
-            Rc::downgrade(self),
-            zoom::track_pointer(&self.stage),
-            zoom.clone(),
-        );
+        let (weak, pointer, wheel) = (Rc::downgrade(self), self.pointer.clone(), zoom.clone());
         zoom::zoom_on_wheel(&self.stage, move |out| {
             if let Some(to) = weak.upgrade().and_then(|v| v.stepped(out)) {
                 wheel(Some(to), pointer.get());
@@ -269,6 +269,9 @@ impl Viewer {
             self.picture.set_paintable(None::<&gdk::Paintable>);
             return;
         };
+        // The zoom drawn at before, which a zoom keeps the point under `at` from, none before the
+        // picture is laid out.
+        let was = self.zoom_now().filter(|was| *was > 0.0);
         if self.picture.paintable().as_ref() != Some(texture.upcast_ref()) {
             self.picture.set_paintable(Some(&texture));
         }
@@ -282,8 +285,11 @@ impl Viewer {
             return;
         };
         let scale = f64::from(self.picture.scale_factor());
-        let side = |n: i32| (f64::from(n) * zoom / scale).round() as i32;
-        let size = (side(full.0), side(full.1));
+        let side = |n: i32, zoom: f64| (f64::from(n) * zoom / scale).round();
+        let size = (side(full.0, zoom) as i32, side(full.1, zoom) as i32);
+        let was = was.map_or((f64::from(size.0), f64::from(size.1)), |was| {
+            (side(full.0, was), side(full.1, was))
+        });
         self.picture.set_content_fit(gtk::ContentFit::Fill);
         self.picture.set_halign(gtk::Align::Center);
         self.picture.set_valign(gtk::Align::Center);
@@ -292,7 +298,7 @@ impl Viewer {
             f64::from(self.scroller.width()) / 2.0,
             f64::from(self.scroller.height()) / 2.0,
         );
-        zoom::keep_under(&self.scroller, size, at.unwrap_or(middle));
+        zoom::keep_under(&self.scroller, was, size, at.unwrap_or(middle));
         if more
             && f64::from(full.0) * zoom > f64::from(texture.width())
             && let Some(item) = self.item()
@@ -340,6 +346,62 @@ impl Viewer {
         self.picture.set_paintable(None::<&gdk::Paintable>);
         self.item.take();
         self.zoom.set(None);
+    }
+
+    /// The point of the view at `at`, fractions of its width and height, in the window's
+    /// coordinates, where `COLIBRI_BENCH_ZOOM` puts the pointer.
+    #[cfg(feature = "bench")]
+    pub fn spot(&self, at: (f64, f64)) -> Option<(f64, f64)> {
+        let root = self.stage.root()?;
+        let (w, h) = (
+            f64::from(self.stage.width()),
+            f64::from(self.stage.height()),
+        );
+        let point = gtk::graphene::Point::new((w * at.0) as f32, (h * at.1) as f32);
+        let point = self.stage.compute_point(&root, &point)?;
+        Some((f64::from(point.x()), f64::from(point.y())))
+    }
+
+    /// Where the pointer is over the view, for `COLIBRI_BENCH_ZOOM`.
+    #[cfg(feature = "bench")]
+    pub fn pointer(&self) -> Option<(f64, f64)> {
+        self.pointer.get()
+    }
+
+    /// The point of the photo under the pointer, as fractions of its width and height, the size
+    /// the photo is drawn at and the size of the view, for `COLIBRI_BENCH_ZOOM`.
+    #[cfg(feature = "bench")]
+    pub fn under_pointer(&self) -> Option<[(f64, f64); 3]> {
+        let (x, y) = self.pointer.get()?;
+        let point = gtk::graphene::Point::new(x as f32, y as f32);
+        let at = self.stage.compute_point(&self.picture, &point)?;
+        let paintable = self.picture.paintable()?;
+        let (w, h) = (
+            f64::from(self.picture.width()),
+            f64::from(self.picture.height()),
+        );
+        let (pw, ph) = (
+            f64::from(paintable.intrinsic_width()),
+            f64::from(paintable.intrinsic_height()),
+        );
+        // Filled while zoomed, else fitted and centred, never enlarged.
+        let (sx, sy) = match self.picture.content_fit() {
+            gtk::ContentFit::Fill => (w / pw, h / ph),
+            _ => {
+                let s = (w / pw).min(h / ph).min(1.0);
+                (s, s)
+            }
+        };
+        let (dw, dh) = (pw * sx, ph * sy);
+        let (x0, y0) = ((w - dw) / 2.0, (h - dh) / 2.0);
+        Some([
+            ((f64::from(at.x()) - x0) / dw, (f64::from(at.y()) - y0) / dh),
+            (dw, dh),
+            (
+                f64::from(self.scroller.width()),
+                f64::from(self.scroller.height()),
+            ),
+        ])
     }
 
     /// Move the photo by `dx`, `dy` in the view, as a drag would, for `COLIBRI_BENCH_COMPARE`.
