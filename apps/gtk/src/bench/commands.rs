@@ -20,7 +20,7 @@ fn ready(window: &Window, drill: &str) -> Option<PathBuf> {
     if !WALKED.get() || grid.store.n_items() == 0 {
         return None;
     }
-    let root = window.library()?.root().to_path_buf();
+    let root = window.library()?.local()?.root().to_path_buf();
     only_in_tmp(drill, &root);
     Some(root)
 }

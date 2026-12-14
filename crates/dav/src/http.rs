@@ -293,7 +293,7 @@ impl Server {
         let response = self.agent.run(request).map_err(|e| self.lost(e))?;
         match response.status().as_u16() {
             200..=299 => Ok(response),
-            401 => Err(Error::Refused(format!("{} refused the login", self.host))),
+            401 => Err(Error::Login(format!("{} refused the login", self.host))),
             404 => Err(Error::Core(colibri_core::Error::NotFound(what.to_string()))),
             412 => Err(Error::Core(colibri_core::Error::ChangedOnDisk {
                 current: UNKNOWN,
@@ -322,7 +322,7 @@ fn named(dir: &str) -> &str {
 
 /// The client every server shares the setup of: TLS through rustls and aws-lc-rs with the
 /// system's roots, the statuses read here and not as errors, and WebDAV's methods allowed.
-fn agent() -> ureq::Agent {
+pub(crate) fn agent() -> ureq::Agent {
     let provider = Arc::new(rustls::crypto::aws_lc_rs::default_provider());
     let tls = TlsConfig::builder()
         .provider(TlsProvider::Rustls)

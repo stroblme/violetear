@@ -516,7 +516,11 @@ fn dispatch(host: &Host, method: &str, p: &Value) -> Result<Value> {
         "photos_under" => ok(library.photos_under(&arg::<String>(p, 0)?, &arg(p, 1)?)),
         "timeline" => ok(library.timeline(&arg::<String>(p, 0)?, &arg(p, 1)?)),
         "located" => ok(library.located(&arg::<String>(p, 0)?, &arg(p, 1)?)),
+        "quality_suspects" => {
+            ok(library.quality_suspects(&arg::<String>(p, 0)?, &arg(p, 1)?, &arg(p, 2)?))
+        }
         "unanalysed" => ok(library.unanalysed()),
+        "similar" => ok(library.similar(arg(p, 0)?)),
         "set_meta" => ok(library.set_meta(&arg::<String>(p, 0)?, &arg(p, 1)?)),
         "read" => {
             let path = host.inside(&arg::<String>(p, 0)?)?;

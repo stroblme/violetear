@@ -17,7 +17,6 @@ use adw::prelude::*;
 use gtk::{gdk, glib};
 use std::cell::{Cell, RefCell};
 use std::collections::HashSet;
-use std::path::Path;
 use std::rc::{Rc, Weak};
 
 const SELECT: usize = 0;
@@ -48,8 +47,8 @@ pub struct Compare {
 }
 
 impl Compare {
-    pub fn new(window: &Rc<Window>, root: &Path) -> Rc<Compare> {
-        let decodes = Decodes::new(root);
+    pub fn new(window: &Rc<Window>) -> Rc<Compare> {
+        let decodes = Decodes::new(window);
         let sides = ["Select", "Candidate"].map(|role| Side::new(&decodes, role));
         let columns = gtk::Box::builder()
             .homogeneous(true)

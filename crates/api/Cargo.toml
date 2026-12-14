@@ -5,6 +5,11 @@ edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
 
+[features]
+# `RemoteLibrary::on_pipe`, a library served by `colibri-cli serve` here, which the window's drills
+# open, since neither machine logs into itself over ssh without a prompt.
+test-server = []
+
 [dependencies]
 colibri-core.workspace = true
 thiserror.workspace = true

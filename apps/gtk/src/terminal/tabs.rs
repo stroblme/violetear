@@ -18,11 +18,17 @@ impl Window {
     /// Open a shell in front, in the library's folder `rel`, at its root for `None`, or at home
     /// without a library, the keyboard on it.
     pub(crate) fn open_terminal(self: &Rc<Self>, rel: Option<&str>) {
-        let library = self.library().map(|l| l.root().to_path_buf());
+        let open = self.library();
+        let library = (open.as_ref().and_then(|l| l.local())).map(|l| l.root().to_path_buf());
         let cwd = match &library {
             Some(root) => root.join(rel.unwrap_or_default()),
             None => glib::home_dir(),
         };
+        // ponytail: a shell on the host waits for a later phase, so a library elsewhere gets one
+        // here in the home folder.
+        if open.is_some() && library.is_none() {
+            self.toast("Shells run on this machine, so this one starts in your home folder");
+        }
         let term = wire(self, holder::new_id(), library, cwd, None);
         self.tabs.set_selected_page(&term.page);
         // From an idle, as the page selected just now is not on screen to take the keyboard yet.
@@ -178,11 +184,12 @@ pub fn install(window: &Rc<Window>) {
 }
 
 /// Let go of the shells of every library but the one at `root`, which `window` is about to show,
-/// ending those of no library.
-pub fn let_go(window: &Window, root: &Path) {
+/// ending those of no library. A library elsewhere has no shells of its own (`None`).
+pub fn let_go(window: &Window, root: Option<&Path>) {
     let gone: Vec<Rc<Term>> = {
         let mut open = window.terminals.open.borrow_mut();
-        let (kept, gone) = (open.drain(..)).partition(|t| t.library.as_deref() == Some(root));
+        let (kept, gone) =
+            (open.drain(..)).partition(|t| root.is_some() && t.library.as_deref() == root);
         *open = kept;
         gone
     };

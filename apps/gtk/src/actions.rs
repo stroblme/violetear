@@ -14,6 +14,12 @@ use std::rc::Rc;
 /// choice of an action with a parameter.
 pub const ACTIONS: &[(&str, &str, &[&str])] = &[
     ("win.open-folder", "Open Folder…", &["<Primary>o"]),
+    (
+        "win.open-remote",
+        "Open Remote Library…",
+        &["<Primary><Shift>o"],
+    ),
+    ("win.nextcloud", "Add Nextcloud Account…", &[]),
     ("win.open-recent", "Open Recent…", &["<Primary>r"]),
     ("win.go-to-photo", "Go to Photo…", &["<Primary>e"]),
     (
@@ -181,6 +187,8 @@ fn run(window: &Rc<Window>, name: &str, target: Option<&glib::Variant>) {
     let current = || window.current();
     match name {
         "open-folder" => window.choose_folder(),
+        "open-remote" => crate::connect::ask(window, None, false),
+        "nextcloud" => crate::nextcloud::ask(window, None, None),
         "open-recent" => drop(palette::open(window, palette::Mode::Libraries)),
         "go-to-photo" => drop(palette::open(window, palette::Mode::Photos)),
         "commands" => drop(palette::open(window, palette::Mode::Commands)),
@@ -278,6 +286,51 @@ fn culling(name: &str, target: &glib::Variant) -> Option<cull::Edit> {
     })
 }
 
+/// What a library elsewhere may not offer, which [`sync_offered`] turns off and explains.
+const MAY_NOT_OFFER: [&str; 8] = [
+    "win.import",
+    "win.rename",
+    "win.find-duplicates",
+    "win.find-similar",
+    "win.find-suspects",
+    "win.geotag",
+    "win.overwrite",
+    "win.batch",
+];
+
+/// Turn off what the library open does not offer (`Window::sync_front`), so nothing fails late,
+/// a photo's menu hiding it and the palette leaving it out, and say why on its item of the
+/// primary menu. A `GMenu` item holds no tooltip, so it goes on the menu's own button for
+/// the item, which GTK shows while the item is insensitive. That button is a `GtkModelButton`,
+/// which activates its item without being `GtkActionable`, so it is found by its label. Overwrite
+/// Original then follows the photo as well (`Edit::sync_actions`).
+pub fn sync_offered(window: &Window) {
+    let library = window.library();
+    let why = |action: &str| library.as_ref().and_then(|l| l.unoffered(action));
+    window.sync_front();
+    let mut widgets: Vec<gtk::Widget> = window
+        .menu
+        .popover()
+        .into_iter()
+        .map(Cast::upcast)
+        .collect();
+    while let Some(widget) = widgets.pop() {
+        let text = (widget.type_().name() == "GtkModelButton")
+            .then(|| widget.property::<Option<String>>("text"))
+            .flatten();
+        let action = text.and_then(|text| MAY_NOT_OFFER.into_iter().find(|a| label_of(a) == text));
+        if let Some(action) = action {
+            widget.set_tooltip_text(why(action));
+        }
+        let mut child = widget.first_child();
+        while let Some(widget) = child {
+            child = widget.next_sibling();
+            widgets.push(widget);
+        }
+    }
+    window.edit.sync_actions();
+}
+
 /// The primary menu's button. `primary` gives it GNOME's `F10`.
 pub fn menu_button() -> gtk::MenuButton {
     let menu = gio::Menu::new();
@@ -285,7 +338,12 @@ pub fn menu_button() -> gtk::MenuButton {
     // library the window is on, what comes into it, the views over the whole library, the shell
     // beside it, then the application. A photo's commands are its menu's and the palette's.
     let sections: [&[&str]; 5] = [
-        &["win.open-folder", "win.open-recent"],
+        &[
+            "win.open-folder",
+            "win.open-remote",
+            "win.nextcloud",
+            "win.open-recent",
+        ],
         &["win.import"],
         &[
             "win.map",
@@ -338,6 +396,8 @@ fn walk(window: &Rc<Window>, back: bool) {
 /// What decides which commands apply, read afresh as the view in front or its photos change.
 struct Facts {
     library: bool,
+    /// Whether the library is a folder here, whose photos have paths and shells.
+    local: bool,
     front: Front,
     /// The photos the commands act on.
     current: Vec<Item>,
@@ -377,6 +437,7 @@ impl Facts {
         };
         Facts {
             library: window.library().is_some(),
+            local: window.library().is_some_and(|l| l.local().is_some()),
             front,
             current: window.current(),
             selected: grid.as_ref().map_or(0, |g| g.selected().len()),
@@ -413,13 +474,8 @@ impl Facts {
             "win.show-on-map" => (self.current.iter()).any(|i| i.photo().exif.gps.is_some()),
             "win.zoom-fit" => self.zoom != Zoom::None,
             "win.zoom-actual" => self.zoom == Zoom::Photo,
-            "win.open-photo"
-            | "win.rename"
-            | "win.rate"
-            | "win.flag"
-            | "win.label"
-            | "win.copy-path"
-            | "win.open-in-terminal" => any,
+            "win.copy-path" | "win.open-in-terminal" => self.local && any,
+            "win.open-photo" | "win.rename" | "win.rate" | "win.flag" | "win.label" => any,
             "win.go-to-photo"
             | "win.find"
             | "win.save-search"
@@ -446,6 +502,9 @@ impl Window {
     /// the pointer, and the status bar shows the view's zoom.
     pub(crate) fn sync_front(&self) {
         let facts = Facts::of(self);
+        let library = self.library();
+        // What a library elsewhere does not offer yet (`sync_offered`).
+        let offered = |name: &str| (library.as_ref()).is_none_or(|l| l.unoffered(name).is_none());
         for (full, _, _) in ACTIONS {
             let name = base(full);
             if OWN_SYNC.contains(&name) {
@@ -455,7 +514,7 @@ impl Window {
                 .strip_prefix("win.")
                 .and_then(|n| self.window.lookup_action(n));
             if let Some(action) = action.and_downcast::<gio::SimpleAction>() {
-                action.set_enabled(facts.applies(name));
+                action.set_enabled(facts.applies(name) && offered(name));
             }
         }
         let (undo, redo) = facts.history;
@@ -489,13 +548,14 @@ impl Window {
         }
     }
 
-    /// Put the paths of `items` on the clipboard, one a line.
+    /// Put the paths of `items` on the clipboard, one a line, for a library here.
     fn copy_paths(&self, items: &[Item]) {
-        let Some(library) = self.library() else {
+        let Some(root) = (self.library()).and_then(|l| Some(l.local()?.root().to_path_buf()))
+        else {
             return;
         };
         let paths: Vec<String> = (items.iter())
-            .map(|i| library.root().join(i.rel()).display().to_string())
+            .map(|i| root.join(i.rel()).display().to_string())
             .collect();
         self.window.clipboard().set_text(&paths.join("\n"));
         self.toast(&match paths.len() {
@@ -520,6 +580,7 @@ const SHORTCUTS: &[(&str, &[Shortcut])] = &[
         "Library",
         &[
             Action("win.open-folder"),
+            Action("win.open-remote"),
             Action("win.open-recent"),
             Action("win.import"),
             Action("win.rename"),

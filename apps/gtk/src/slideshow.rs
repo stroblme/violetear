@@ -11,6 +11,7 @@
 
 use crate::decodes;
 use crate::item::Item;
+use crate::source::Source;
 use crate::window::Window;
 use crate::work::off_thread;
 use adw::prelude::*;
@@ -19,7 +20,6 @@ use colibri_core::develop::{LensInfo, Params, Pipeline};
 use gtk::{gdk, glib};
 use std::cell::{Cell, RefCell};
 use std::collections::{HashMap, HashSet};
-use std::path::PathBuf;
 use std::rc::Rc;
 use std::sync::Arc;
 use std::time::Duration;
@@ -37,7 +37,9 @@ thread_local! {
 /// A photo of the slideshow: its file, and the adjustments and lens it is rendered with.
 #[derive(Clone)]
 struct Slide {
-    path: PathBuf,
+    /// The library it is in, which fetches it where it is elsewhere.
+    library: Arc<Source>,
+    rel: String,
     params: Params,
     lens: LensInfo,
 }
@@ -94,7 +96,8 @@ pub fn start(window: &Rc<Window>) {
     let at = (first.and_then(|first| items.iter().position(|i| *i == first))).unwrap_or(0);
     let slides = (items.iter())
         .map(|item| Slide {
-            path: library.root().join(item.rel()),
+            library: library.clone(),
+            rel: item.rel(),
             params: window.edit.params(&item.rel()),
             lens: LensInfo::from(&item.photo().exif),
         })
@@ -282,8 +285,8 @@ impl Slideshow {
         hidden.set_paintable(decoded.as_ref().ok());
         self.stack.set_visible_child(hidden);
         let failed = decoded.err().map(|why| {
-            let path = &self.slides[at].path;
-            let name = path.file_name().unwrap_or_default().to_string_lossy();
+            let rel = &self.slides[at].rel;
+            let name = rel.rsplit('/').next().unwrap_or(rel);
             format!("Can’t show {name}: {why}")
         });
         let note = failed.or_else(|| self.first_note.take());
@@ -412,7 +415,7 @@ pub fn showing() -> Option<Rc<Slideshow>> {
 
 /// `slide` at most `edge` pixels either way, with its edits rendered as the loupe renders them.
 fn render(slide: &Slide, edge: u32) -> Result<gdk::Texture, String> {
-    let (texture, pixels) = decodes::load(&slide.path, edge)?;
+    let (texture, pixels) = decodes::load(&slide.library, &slide.rel, edge)?;
     let Some(pixels) = pixels.filter(|_| slide.params != Params::default()) else {
         return Ok(texture);
     };

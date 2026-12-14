@@ -107,6 +107,17 @@
 //!   no tiles, and prints `bench geotag matched=<n> unmatched=<m>` from its plan. Then it applies
 //!   the plan, prints `bench geotag <rel> lat=<..> lon=<..> written=<n>` as the first photo's
 //!   sidecar reads back, and runs the toast's Undo until `bench geotag undone <rel> place=none`.
+//! - `COLIBRI_BENCH_REMOTE=<library>` with a library inside `/tmp`: opens it as a library on a
+//!   host through the `colibri-cli serve` beside the app on a local pipe, as no machine logs into
+//!   itself over ssh without a prompt, and prints `bench remote opened <ms>`, `bench remote grid
+//!   <ms> painted=<n>` once the grid's thumbnails came through the server, `bench remote offered
+//!   import=false`, `bench remote loupe <ms>` once the loupe decoded the fetched copy, and `bench
+//!   remote rated <rel> rating=3 <ms>` once `3` there reached the sidecar the server wrote. It
+//!   then saves the photo brightened beside the copy as Save As does and prints `bench remote
+//!   saved <path> rating=3 <ms>` once the rating is in the sidecar beside it.
+//! - `COLIBRI_BENCH_DAV=<library>` with a library inside `/tmp`: the same through colibri-dav's
+//!   test server on a local port, with the password passed in directly, as `bench dav …` lines.
+//!   `COLIBRI_BENCH_HOLD=1` stops either at the grid and stays, for a picture.
 //! - `COLIBRI_BENCH_PALETTE=1` with a folder inside `/tmp`: prints the library's photo count,
 //!   opens the palette on the commands and prints `bench palette commands first-rows <ms>
 //!   rows=<n>`, from asking for it to the first frame with rows, types `3 st` and prints the first
@@ -120,10 +131,11 @@
 //!   <rated|undone|redone> <rel> rating=<n> undo=<on|greyed|hidden> redo=…` as the sidecar reads
 //!   back each time, and exits 1 unless the stars and the header's Undo and Redo follow. It
 //!   writes, so it refuses a library outside `/tmp`.
-//! - `COLIBRI_BENCH_OPEN=<map|info|geotag|export>` with a folder inside `/tmp`: opens the Map tab
-//!   with its tiles, the Info pane on a photo placed in Zürich, the Geotag dialog with the geotag
-//!   drill's track, or the batch dialog with the preset export drill's preset, and leaves it to
-//!   the pointer for a screenshot. It prints nothing and does not quit.
+//! - `COLIBRI_BENCH_OPEN=<map|info|geotag|export|nextcloud>` with a folder inside `/tmp`: opens the
+//!   Map tab with its tiles, the Info pane on a photo placed in Zürich, the Geotag dialog with the
+//!   geotag drill's track, the batch dialog with the preset export drill's preset, or Add
+//!   Nextcloud Account… signing in through the test server over the folder, and leaves it to the
+//!   pointer for a screenshot. It prints nothing and does not quit.
 
 mod commands;
 mod dialogs;
@@ -131,6 +143,7 @@ mod edit;
 mod library;
 mod output;
 mod places;
+mod remote;
 mod shell;
 mod views;
 
@@ -231,7 +244,10 @@ pub fn install_bench_hooks(window: &Rc<Window>) {
         edit::preset_export(window);
     }
     if let Some(what) = std::env::var_os("COLIBRI_BENCH_OPEN") {
-        places::open(window, what.to_string_lossy().into_owned());
+        match what.to_str() {
+            Some("nextcloud") => remote::nextcloud(window),
+            _ => places::open(window, what.to_string_lossy().into_owned()),
+        }
     }
     if std::env::var_os("COLIBRI_BENCH_MAP").is_some() {
         places::map(window);
@@ -241,6 +257,12 @@ pub fn install_bench_hooks(window: &Rc<Window>) {
     }
     if let Ok(step) = std::env::var("COLIBRI_BENCH_SHELL") {
         shell::drill(window, step);
+    }
+    if let Some(root) = std::env::var_os("COLIBRI_BENCH_REMOTE") {
+        remote::ssh(window, PathBuf::from(root));
+    }
+    if let Some(root) = std::env::var_os("COLIBRI_BENCH_DAV") {
+        remote::dav(window, PathBuf::from(root));
     }
     if std::env::var_os("COLIBRI_BENCH_PALETTE").is_some() {
         commands::palette(window);
@@ -261,7 +283,7 @@ fn cull(window: &Rc<Window>) {
         {
             return false;
         }
-        let Some(root) = window.library().map(|l| l.root().to_path_buf()) else {
+        let Some(root) = root_of(window) else {
             return false;
         };
         if !root.starts_with("/tmp") {
@@ -301,6 +323,11 @@ fn cull(window: &Rc<Window>) {
         });
         false
     });
+}
+
+/// The root of the folder the window is open on, which the drills read and write beside it.
+fn root_of(window: &Window) -> Option<PathBuf> {
+    Some(window.library()?.local()?.root().to_path_buf())
 }
 
 /// What the window hears of its library, as it hears it.

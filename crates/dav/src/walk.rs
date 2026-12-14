@@ -184,7 +184,10 @@ pub(crate) fn walk(server: &Server, index: &mut Index) -> Result<Option<Walked>>
                 return Err(Error::Lost("the link broke off".to_string()));
             }
             let read = read(server, photo);
-            if matches!(read, Err(Error::Lost(_) | Error::Refused(_))) {
+            if matches!(
+                read,
+                Err(Error::Lost(_) | Error::Refused(_) | Error::Login(_))
+            ) {
                 lost.store(true, Ordering::Relaxed);
             }
             read
@@ -319,7 +322,7 @@ fn read(server: &Server, photo: &Found) -> Result<Option<(Exif, Meta)>> {
         _ if size == 0 => Exif::default(),
         _ => match head(server, rel, size) {
             Ok(exif) => exif,
-            Err(e @ (Error::Lost(_) | Error::Refused(_))) => return Err(e),
+            Err(e @ (Error::Lost(_) | Error::Refused(_) | Error::Login(_))) => return Err(e),
             Err(e) => {
                 skipped(&e);
                 return Ok(None);

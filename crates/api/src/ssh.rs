@@ -433,11 +433,22 @@ fn run_to_end(argv: &[String]) -> Result<()> {
 /// Make the host behind `url` ready, a master behind `ctl` and the server installed, and answer
 /// the server's [`server_path`] hash. `say` hears each step, the upload with how far it got.
 pub fn prepare(url: &Url, ctl: &Path, say: &dyn Fn(&str, Option<f64>)) -> Result<String> {
+    prepare_as(url, ctl, say, false)
+}
+
+/// [`prepare`], with a `quiet` master that asks nothing even where an askpass would answer, as a
+/// reconnect nobody asked for dials, so it never puts up a passphrase dialog every few seconds.
+pub(crate) fn prepare_as(
+    url: &Url,
+    ctl: &Path,
+    say: &dyn Fn(&str, Option<f64>),
+    quiet: bool,
+) -> Result<String> {
     say(&format!("Connecting to {}", url.host), None);
     // A live master skips the handshake, and a stale socket fails the check.
     let adopted = run_to_end(&control(url, ctl, "check")).is_ok();
     if !adopted {
-        dial(url, ctl)?;
+        dial(url, ctl, quiet)?;
     }
     let server = Server::find()?;
     let missing = match installed(url, ctl, &server, say) {
@@ -446,7 +457,7 @@ pub fn prepare(url: &Url, ctl: &Path, say: &dyn Fn(&str, Option<f64>)) -> Result
         Err(Error::Remote(why)) if adopted => {
             tracing::debug!("the master for {} opens no session: {why}", url.host);
             let _ = run_to_end(&control(url, ctl, "stop"));
-            dial(url, ctl)?;
+            dial(url, ctl, quiet)?;
             installed(url, ctl, &server, say)?
         }
         answer => answer?,
@@ -457,13 +468,13 @@ pub fn prepare(url: &Url, ctl: &Path, say: &dyn Fn(&str, Option<f64>)) -> Result
     Ok(server.hash)
 }
 
-/// Start the background master behind `ctl`, which is where a prompt can come up.
-fn dial(url: &Url, ctl: &Path) -> Result<()> {
+/// Start the background master behind `ctl`, which is where a prompt can come up, unless `quiet`.
+fn dial(url: &Url, ctl: &Path, quiet: bool) -> Result<()> {
     if let Some(dir) = ctl.parent() {
         std::fs::create_dir_all(dir)
             .map_err(|e| Error::Remote(format!("{}: {e}", dir.display())))?;
     }
-    run_to_end(&master(url, ctl, ASKPASS.get().is_none())).map_err(|e| match e {
+    run_to_end(&master(url, ctl, quiet || ASKPASS.get().is_none())).map_err(|e| match e {
         Error::Remote(why) if why.is_empty() => {
             Error::Remote(format!("cannot connect to {}", url.host))
         }

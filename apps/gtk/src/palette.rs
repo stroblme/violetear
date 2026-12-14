@@ -8,6 +8,7 @@
 //! as it stands (`Window::sync_front`), those picked lately first.
 
 use crate::actions::{ACTIONS, label_of};
+use crate::source;
 use crate::window::Window;
 use crate::work::off_thread;
 use adw::prelude::*;
@@ -36,7 +37,7 @@ const SIZE: (i32, i32) = (560, 420);
 /// How many photos opened lately a library keeps.
 const RECENT: usize = 50;
 /// The rows that end Open Recent, the ways to a library that is not in it.
-const OPENERS: [&str; 1] = ["win.open-folder"];
+const OPENERS: [&str; 3] = ["win.open-folder", "win.open-remote", "win.nextcloud"];
 
 /// Which of its lists the palette shows.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -135,8 +136,9 @@ enum Row {
         label: &'static str,
         accel: &'static str,
     },
-    /// A recent library to open.
-    Library(PathBuf),
+    /// A recent library to open, by its address: a folder's path, an `ssh://` address or a
+    /// Nextcloud folder's WebDAV address.
+    Library(String),
 }
 
 impl Row {
@@ -145,7 +147,7 @@ impl Row {
         match self {
             Row::Photo(rel) => rel.clone(),
             Row::Command { action, .. } => action.to_string(),
-            Row::Library(root) => root.display().to_string(),
+            Row::Library(address) => address.clone(),
         }
     }
 }
@@ -238,8 +240,8 @@ pub struct Palette {
     stack: gtk::Stack,
     /// The commands that applied as it opened, with their labels and first chords.
     commands: Vec<(&'static str, &'static str, &'static str)>,
-    /// The recent libraries but the one open.
-    libraries: Vec<PathBuf>,
+    /// The recent libraries but the one open, by their addresses.
+    libraries: Vec<String>,
     /// The library's photos, once listed, and those opened lately.
     photos: RefCell<Option<Rc<Vec<String>>>>,
     recent: Vec<String>,
@@ -260,10 +262,10 @@ pub fn open(window: &Rc<Window>, mode: Mode) -> Rc<Palette> {
         .filter(|(action, _, _)| window.listed(action))
         .map(|(action, label, accels)| (*action, *label, accels.first().copied().unwrap_or("")))
         .collect();
-    let here = window.library().map(|l| l.root().to_path_buf());
+    let here = window.library().map(|l| l.address());
     let libraries = (window.shell.config.borrow().recent_libraries.iter())
-        .filter(|root| Some(*root) != here.as_ref())
-        .cloned()
+        .map(|root| root.display().to_string())
+        .filter(|address| Some(address) != here.as_ref())
         .collect();
     let model = gio::ListStore::new::<glib::BoxedAnyObject>();
     // A list view makes a widget for each row it holds whatever it shows, so it sees a screenful
@@ -496,10 +498,7 @@ impl Palette {
                 && !fuzzy::rank(&[label_of(action)], &[], query, Corpus::Words).is_empty()
         };
         let (lead, end): (Vec<&str>, Vec<&str>) = OPENERS.into_iter().partition(named);
-        let paths: Vec<String> = (self.libraries.iter())
-            .map(|root| root.display().to_string())
-            .collect();
-        let hits = fuzzy::rank(&paths, &[], query, Corpus::Paths);
+        let hits = fuzzy::rank(&self.libraries, &[], query, Corpus::Paths);
         let libraries = hits
             .into_iter()
             .map(|i| Row::Library(self.libraries[i].clone()));
@@ -642,7 +641,7 @@ impl Palette {
                     let _ = WidgetExt::activate_action(&window.window, &name, target.as_ref());
                 }
             }
-            Row::Library(root) => window.open(root),
+            Row::Library(address) => window.open_address(address),
         }
     }
 
@@ -677,7 +676,6 @@ impl Palette {
             row.append(&keys);
             item.set_child(Some(&row));
         });
-        let home = glib::home_dir();
         factory.connect_bind(move |_, obj| {
             let Some(item) = obj.downcast_ref::<gtk::ListItem>() else {
                 return;
@@ -714,13 +712,18 @@ impl Palette {
                     (glyph, file.to_string(), folder.to_string(), "")
                 }
                 Row::Command { label, accel, .. } => ("", label.to_string(), String::new(), *accel),
-                Row::Library(root) => {
-                    let folder = crate::window::name_of(root);
-                    let place = match root.strip_prefix(&home) {
-                        Ok(rest) => format!("~/{}", rest.display()),
-                        Err(_) => root.display().to_string(),
+                // As the start page lists it, beside an icon of where it is.
+                Row::Library(address) => {
+                    let glyph = match (
+                        crate::shell::elsewhere(address),
+                        colibri_api::ssh::is_remote(address),
+                    ) {
+                        (_, true) => "network-server-symbolic",
+                        (true, false) => "folder-remote-symbolic",
+                        (false, _) => "folder-symbolic",
                     };
-                    ("folder-pictures-symbolic", folder, place, "")
+                    let (name, place) = (source::name_of(address), source::place_of(address));
+                    (glyph, name, place, "")
                 }
             };
             icon.set_icon_name(Some(glyph));
@@ -747,7 +750,7 @@ impl Palette {
         let rows = rows.map(|row| match &*row {
             Row::Photo(rel) => rel.clone(),
             Row::Command { label, .. } => label.to_string(),
-            Row::Library(root) => root.display().to_string(),
+            Row::Library(address) => address.clone(),
         });
         (rows.collect(), self.photos.borrow().is_some())
     }

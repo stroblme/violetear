@@ -10,14 +10,14 @@ use crate::groups::{Find, Groups};
 use crate::item::Item;
 use crate::loupe::Loupe;
 use crate::quality::Quality;
+use crate::source::Source;
 use crate::survey::Survey;
-use crate::window::{Window, name_of};
+use crate::window::Window;
 use crate::work::off_thread;
 use crate::{compare, cull, survey};
 use adw::prelude::*;
-use colibri_core::{Library, Query};
+use colibri_core::Query;
 use gtk::{gdk, gio, glib};
-use std::path::Path;
 use std::rc::Rc;
 use std::sync::Arc;
 use std::time::Duration;
@@ -42,7 +42,7 @@ pub enum Front {
 }
 
 impl Window {
-    pub fn library(&self) -> Option<Arc<Library>> {
+    pub fn library(&self) -> Option<Arc<Source>> {
         self.library.borrow().clone()
     }
 
@@ -103,11 +103,15 @@ impl Window {
         }
     }
 
-    /// Put the grid of the library at `root` in the tabs, in place of the last library's grid,
-    /// loupe, compare, survey, duplicates, quality and shells, list its folders and attach the
-    /// shells held for it again.
-    pub(crate) fn show_library(self: &Rc<Self>, root: &Path, name: &str) {
-        crate::terminal::let_go(self, root);
+    /// Put the grid of the library open in the tabs, in place of the last library's grid, loupe,
+    /// compare, survey, duplicates, quality and shells, list its folders and attach the shells
+    /// held for it again.
+    pub(crate) fn show_library(self: &Rc<Self>) {
+        let Some(library) = self.library() else {
+            return;
+        };
+        let root = library.local().map(|l| l.root().to_path_buf());
+        crate::terminal::let_go(self, root.as_deref());
         let grid = self.grid.take().map(|g| g.page.clone().upcast());
         let loupe = self.loupe.take().map(|l| l.page.clone().upcast());
         let compare = self.compare.take().map(|c| c.page.clone().upcast());
@@ -124,25 +128,28 @@ impl Window {
             self.tabs.close_page(&page);
         }
         self.history.clear();
-        let grid = Grid::new(self, root);
+        let grid = Grid::new(self);
         // Pinned, an icon at the start of the bar with no close button: a library always has it.
         let page = self.tabs.append(&grid.page);
         page.set_icon(Some(&gio::ThemedIcon::new("view-grid-symbolic")));
         self.tabs.set_page_pinned(&page, true);
         self.grid.replace(Some(grid.clone()));
-        self.loupe.replace(Some(Loupe::new(self, root)));
-        self.compare.replace(Some(Compare::new(self, root)));
-        self.survey.replace(Some(Survey::new(self, root)));
-        self.groups.replace(Some(Groups::new(self, root)));
-        self.quality.replace(Some(Quality::new(self, root)));
-        self.folders.open(self, name);
+        self.loupe.replace(Some(Loupe::new(self)));
+        self.compare.replace(Some(Compare::new(self)));
+        self.survey.replace(Some(Survey::new(self)));
+        self.groups.replace(Some(Groups::new(self)));
+        self.quality.replace(Some(Quality::new(self)));
+        self.folders.open(self, &library.name());
         self.timeline.open(self);
         self.show_folder("");
         grid.refresh();
         self.refresh_folders();
         self.refresh_timeline();
         grid.view.grab_focus();
-        crate::terminal::reattach(self, root);
+        crate::actions::sync_offered(self);
+        if let Some(root) = root {
+            crate::terminal::reattach(self, &root);
+        }
     }
 
     /// Show the photos of `folder`, and of the folders below it, in the grid, brought to the
@@ -157,10 +164,7 @@ impl Window {
         }
         let page = self.tabs.page(&grid.page);
         let title = match folder.rsplit_once('/') {
-            _ if folder.is_empty() => self
-                .library()
-                .map(|l| name_of(l.root()))
-                .unwrap_or_default(),
+            _ if folder.is_empty() => self.library().map(|l| l.name()).unwrap_or_default(),
             Some((_, name)) => name.to_string(),
             None => folder.to_string(),
         };

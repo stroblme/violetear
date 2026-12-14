@@ -32,7 +32,7 @@ Some other cool features include
 - Automatic light and dark theme with a Solarized option for both.
 - A terminal beside the photos whose shells outlive the window, a la `tmux`, for your scripts and agents.
 - `colibri-cli` searches, rates, tags and edits a library without the window, so an agent can work on your photos too.
-- Remote libraries have their core in place, a host over ssh through `colibri-cli serve` and Nextcloud over WebDAV, and the window learns to open them next.
+- Libraries elsewhere open beside your folders, one on a host over ssh and one on Nextcloud, whose sign-in leaves only an app password in your keyring.
 
 RAW development, AI tagging and person detection are on the way.
 Colibri is young and growing fast, so let me know if you find a bug or have a new idea.

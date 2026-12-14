@@ -22,7 +22,6 @@ use gtk::{gdk, gio, glib};
 use rows::{Row, all_but_best, details, row, with_photos};
 use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
-use std::path::Path;
 use std::rc::{Rc, Weak};
 
 /// The most photos a group's row shows, the rest counted under them, so a timelapse of thousands
@@ -77,9 +76,9 @@ pub struct Groups {
 }
 
 impl Groups {
-    pub fn new(window: &Rc<Window>, root: &Path) -> Rc<Groups> {
+    pub fn new(window: &Rc<Window>) -> Rc<Groups> {
         let thumbs = Thumbs::new(
-            root.to_path_buf(),
+            window,
             crate::grid::thumb_edge(window.window.scale_factor()),
         );
         let store = gio::ListStore::new::<glib::BoxedAnyObject>();
@@ -265,10 +264,13 @@ impl Groups {
         let distance = window.shell.config.borrow().similar_distance;
         let weak = Rc::downgrade(self);
         glib::spawn_future_local(async move {
-            let found = off_thread("find", move || -> colibri_core::Result<_> {
+            let found = off_thread("find", move || -> colibri_api::Result<_> {
                 let photos = library.photos_under("", &Query::default())?;
                 let groups: Vec<Vec<(String, Option<u32>)>> = match find {
-                    Find::Duplicates => (library.duplicates()?.into_iter())
+                    Find::Duplicates => (library.local().map(|l| l.duplicates()))
+                        .transpose()?
+                        .unwrap_or_default()
+                        .into_iter()
                         .map(|g| g.into_iter().map(|rel| (rel, None)).collect())
                         .collect(),
                     Find::Similar => (library.similar(distance)?.into_iter())

@@ -70,7 +70,7 @@ pub fn open(window: &Rc<Window>) {
 
 /// [`open`] with or without the small map's tiles, which a drill leaves out.
 pub(crate) fn open_with(window: &Rc<Window>, tiles: bool) -> Option<Rc<Geotag>> {
-    let grid = window.grid().filter(|_| window.library().is_some())?;
+    let grid = (window.grid()).filter(|_| window.library().is_some_and(|l| l.local().is_some()))?;
     if window.window.visible_dialog().is_some() {
         return None;
     }
@@ -570,7 +570,10 @@ impl Geotag {
         glib::spawn_future_local(async move {
             let written = window
                 .writes
-                .run(move || library.geotag(&plan, replace))
+                .run(move || match library.local() {
+                    Some(library) => library.geotag(&plan, replace),
+                    None => Ok(Vec::new()),
+                })
                 .await;
             let ticket = window.grid().map_or(0, |g| g.ticket());
             for item in &items {

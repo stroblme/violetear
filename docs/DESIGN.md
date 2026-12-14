@@ -216,6 +216,7 @@ It follows the [GNOME Human Interface Guidelines](https://developer.gnome.org/hi
   A library's shells name its root as their owner, which `colibri-cli held` lists, so the holder is their only record and nothing is written down.
 - **Drills** are `COLIBRI_BENCH_*` environment variables in a build with the gtk crate's `bench` feature, which a shipped build leaves out.
   They run headless under Xvfb on a private session bus with scratch XDG directories (`build-aux/headless.sh`), on a generated library only (`make library`).
+  A web address the app opens there, as a Nextcloud sign-in does, is only noted in `$HEADLESS_DIR/opened`, since with no portal GIO would start the user's own browser on their profile.
   A drill that opens a terminal ends its holder with `fuser -k` on the holder's lock in the scratch `TMPDIR`.
 - Android, local masks and a GNOME Shell search provider are not planned.
 
@@ -253,17 +254,21 @@ It follows the [GNOME Human Interface Guidelines](https://developer.gnome.org/hi
   The app finds them as accent does, nothing embedded in it, looking up to four folders above its binary in `lib/colibri/colibri-cli-<arch>`, where an install puts them, and in a development build's target folder (`ssh::server_places`).
 - **Prompts** go to the program `ssh::set_askpass` names, which ssh runs with `COLIBRI_ASKPASS` set for a passphrase or an unknown host key, as accent's window answers them in a dialog.
   Without one the master dials in BatchMode, so a test or a command line fails at a prompt and never waits on one nobody sees.
+  `RemoteLibrary::connect_quietly` dials in BatchMode whatever is set, so a reconnect nobody asked for never puts up a passphrase dialog.
   Every one-shot command runs in BatchMode over the master, and an address whose host or login begins with a dash is refused, since ssh would read it as an option.
 - **The protocol** is JSON-RPC 2.0 over the session's stdio, one object a line, and a failure carries the error itself as `data`, so its kind survives the wire.
   The library's events come as `event` notifications, and a link lost unasked reaches the window as `Event::WorkerGone`, whose Reopen connects again.
   The window pings every 10 s, and a host that has been pinged ends after 90 s without a line, so a link that died without closing leaves no server behind.
   A call waits 30 s from the last byte either side read, so a long answer crossing a slow link is a busy link and not a lost one, and four threads answer on the host, so a thumbnail being made never holds up a query.
-- **The methods** are `hello`, `folders`, `photos`, `photos_under`, `timeline`, `located`, `unanalysed`, `set_meta`, `thumbnail` and `read`, each answered by the `Library` method or the core function of its name.
+- **The methods** are `hello`, `folders`, `photos`, `photos_under`, `timeline`, `located`, `quality_suspects`, `unanalysed`, `similar`, `set_meta`, `thumbnail` and `read`, each answered by the `Library` method or the core function of its name.
   `RemoteLibrary` offers them as `Library` does, so the window can hold either behind one type, and works out `stacks_under` from the answer of `photos_under` as a local library does.
   Its `thumbnail` and `read` answer the path of a local copy, as `thumb::thumbnail` does, since the core decodes from a path.
 - **Not offered yet** are import, which copies from a card on this machine and needs an upload, and batch rename, whose plan and undo need methods of their own.
   Export and the editor's saves need the photo here and the result sent back, and geotagging reads a GPX track here and would write through `set_meta` photo by photo.
-  Duplicates read every file that shares its size on the host, which can outlast a call's deadline without saying how far it got, while the quality scan and similar photos are index reads that wait for the remote windows that show them.
+  Duplicates read every file that shares its size on the host, which can outlast a call's deadline without saying how far it got.
+  The quality scan and similar photos are reads of the host's index, so they work as on a local library.
+- **The drills** open a library through `RemoteLibrary::on_pipe` (the `test-server` feature), the `colibri-cli serve` beside the app on a local pipe with a local `sh` fetching the bytes, since neither development machine logs into itself over ssh without a prompt.
+  Only ssh itself is left out of what they run.
 - **Bytes never travel in the protocol**, as in accent, since base64 through a JSON parser is neither fast nor debuggable.
   `thumbnail` and `read` answer where the bytes are on the host and their etag, and a `cat` over the master fetches them into `~/.cache/colibri/remote/<host>/` unless a copy at that etag is there.
   Each copy is named by a hash of its host path and its etag, so a hit costs one round trip, a changed file gets a new name, and nothing from the wire picks where a copy is written.
@@ -275,6 +280,11 @@ It follows the [GNOME Human Interface Guidelines](https://developer.gnome.org/hi
 - A library on Nextcloud, or on any WebDAV server, opens through a client of colibri's own (`crates/dav`), so neither gvfs nor GNOME Online Accounts mounts it (user decision 2026-12-14).
   It is a crate of its own, since `colibri-cli` links `colibri-api` and the static server uploaded to each host would otherwise carry an HTTP and TLS stack it never uses.
 - `DavLibrary` opens with the address of the library's root, as `https://cloud.example/remote.php/dav/files/me/Photos`, a login and an app password, which the window keeps in the keyring.
+  A login the server refuses with a 401 fails as `Error::Login`, a kind of its own, so the window asks to sign in again and never mistakes it for an address that is no WebDAV folder.
+- **Signing in** follows Nextcloud's Login Flow v2 (`login`), where the server answers a page to sign in at in the browser and an address to poll, and the poll answers the server, the login name and an app password named after colibri.
+  Both addresses have to be on the server typed, so a server cannot send the password elsewhere.
+  A login name may be an email address while the files lie under the user's id, so the id comes from the OCS API with the new password before the library's address is made.
+- **`list_folders`** lists the folders directly in a folder, one level a request, as the window's folder chooser walks an account a level at a time.
   It offers the reads and writes of `Library` and `RemoteLibrary` with colibri-api's errors, so a window holds any of the three behind one type.
   The server's files and sidecars stay the truth, and nothing but the sidecars `set_meta` writes is ever written there.
 - **HTTP** is ureq 3, blocking and with no async runtime, over rustls with aws-lc-rs, the provider rustls maintains since it deprecated ring's for lacking post-quantum key exchange.
@@ -291,6 +301,7 @@ It follows the [GNOME Human Interface Guidelines](https://developer.gnome.org/hi
   A photo is read again where its etag or the stamp of its sidecars has moved, the stamp being a hash of their etags, because `getlastmodified` counts whole seconds.
   A photo the server refuses to send is left out, and its folder and those above it keep their old etags, so the next walk lists them again and reads it then, while a link that breaks off ends the walk.
   Four requests run at once, as the ssh remote's transfers do.
+- **The test server** (`test_server`) serves a folder as Nextcloud does, its previews and its login flow included, or as a plain WebDAV server, and the `test-server` feature lends it to the window's drills, so no test reaches the network.
 - **Against a real server** the ignored test `crates/dav/tests/nextcloud.rs` times a generated library, run by hand.
   On Nextcloud 35 in Docker on SQLite with an app password, its 68 photos took 9 s to walk first, at 80 requests, and a reopen 0.18 s, while a preview took 0.09 s and a rating 0.7 s (2026-12-14).
   A request alone took about as long as one of four at once did, so that server gained little from the four, and a first walk there costs about 0.13 s a photo.
@@ -320,6 +331,10 @@ It follows the [GNOME Human Interface Guidelines](https://developer.gnome.org/hi
 
 - `AdwApplicationWindow` > `GtkPaned`, with one `AdwToolbarView` per side, each with its own `AdwHeaderBar`.
 - Each window is a `Window` holding its panes, its tabs, its toasts and the library it is open on, while the process's one `Shell` holds the config every window applies.
+- The library is a `Source` (`source.rs`), a folder here, a library on a host over ssh or one over WebDAV, an enum and not a trait, since the three are fixed, their roots are of different types, and what only a folder here offers is reached through `Source::local`.
+  Every view asks the window for it at each read, so a reconnect puts a new link in place under the views as they stand.
+  `Source::file` and `Source::thumbnail` answer a local path, the file itself here and a copy in the cache for a library elsewhere, so the core decodes either alike, and only a worker calls them, as they wait on the network.
+  A library elsewhere drops on a thread of its own wherever its last handle goes, since reaping ssh takes up to a second and a WebDAV walk runs to its end.
   A sidebar pane is a page of `Window::panes` and a photo view a page of `Window::tabs`, and both hear of the library's changes in `Window::on_event`.
 - The views share each photo as one `Item`, a GObject in the grid's `gio::ListStore`, so a change made through one view shows in every other at once (`item.rs`, `views.rs`).
   The loupe steps through that store, and `Window::current` names the photos the Info pane shows and the culling keys act on, the photo of the loupe or of the active side of compare or survey while that view is in front, the active photo of the duplicates or the selected suspects of the quality view while that tab is, and the grid's selection otherwise.
@@ -600,6 +615,7 @@ It follows the [GNOME Human Interface Guidelines](https://developer.gnome.org/hi
   It lights up only once it is found, since VTE lights every match of a pattern it holds, and Ctrl+click shows the folder in the grid or opens the photo in the loupe.
 - A secondary click offers Copy and Paste, New Terminal and Close Tab, and over a link Open Link, Show Folder or Open Photo with Copy Link Address.
 - The title the shell sets names its tab.
+- Shells run on this machine, so for a library elsewhere New Terminal opens one in the home folder and says why in a toast.
 - A program's OSC 52 copy, the user's own commands, a sandbox for an agent's shell and shells on a remote library's host are not there yet.
 
 ### Palette
@@ -610,14 +626,14 @@ It follows the [GNOME Human Interface Guidelines](https://developer.gnome.org/hi
 - Go to Photo (`Ctrl+E`) lists the library's photos by name over their folders, the ones opened lately in the loupe or compare first while nothing is typed, and the rest in the library's order once a worker has listed them.
   The list is kept until the library's news, so a second opening is instant, and the photos opened lately are kept for each library in the state directory, a photo gone from the library leaving them.
   Picking one opens it in the loupe, showing its folder in the grid first where the grid does not list it.
-- Open Recent (`Ctrl+R`) lists the recent libraries but the one open, ending with Open Folder…, which leads where the query names it.
+- Open Recent (`Ctrl+R`) lists the recent libraries but the one open, here or elsewhere, ending with Open Folder…, Open Remote Library… and Add Nextcloud Account…, one of which leads where the query names it.
 - Enter or a click picks the highlighted row, which runs once the dialog has closed and given the keyboard back, the arrows and a page move the highlight, Home and End too while the entry is empty, and Escape or a click outside closes it.
 - The list is handed a screenful of rows as it opens and the rest a screenful a frame once it has opened, and each query draws the rows listed again in place, as accent found a list view's widgets cost about 0.7 ms each.
 
 ### Primary menu
 
 - It holds what the window does whichever photo is in front, after accent's `primary_actions`.
-  Its sections hold Open Folder… and Open Recent…, then Import…, then Map, Find Duplicates…, Find Similar Photos… and Find Blurred or Badly Exposed…, then New Terminal, then Preferences, Keyboard Shortcuts, About Colibri and Quit, and `F10` opens it.
+  Its sections hold Open Folder…, Open Remote Library…, Add Nextcloud Account… and Open Recent…, then Import…, then Map, Find Duplicates…, Find Similar Photos… and Find Blurred or Badly Exposed…, then New Terminal, then Preferences, Keyboard Shortcuts, About Colibri and Quit, and `F10` opens it.
 - A photo's commands are its menu's and the palette's, and Save Search as Smart Album… is its `+` button's beside Smart Albums and the palette's.
 - Labels come from the action table, so the menus, the palette and Keyboard Shortcuts cannot disagree.
 - Keyboard Shortcuts lists the action table's chords and the keys the views handle themselves in the groups of the keyboard table below, and a test keeps every chord of the table in it.
@@ -641,12 +657,39 @@ It follows the [GNOME Human Interface Guidelines](https://developer.gnome.org/hi
 ### Opening a library
 
 - A window is open on one library at a time, and opening another drops the one before it along with its worker.
-- Open Folder… (`Ctrl+O`, `win.open-folder`) asks for a folder in `GtkFileDialog`, and the main column's empty state offers it as a pill button over the recent folders.
-- Opening titles the window with the folder's name over its path, and makes the folder the newest recent library and the one reopened at startup.
-- The recent list keeps ten folders, newest first, each removable, and one found gone shows dimmed until it is removed.
-- `colibri <folder>` opens that folder, and since colibri is a single-instance GApplication a second launch hands its folder to the running window.
-  Launched without one, colibri reopens the last library if it is still there.
+- Open Folder… (`Ctrl+O`, `win.open-folder`) asks for a folder in `GtkFileDialog`, and the main column's empty state offers it as a pill button over Open Remote Library… and Add Nextcloud Account… and the recent libraries.
+- Opening titles the window with the library's name over where it is, a folder from home, `host:/path` over ssh or a Nextcloud folder on its server, and makes it the newest recent library and the one reopened at startup.
+- The recent list keeps ten libraries, newest first, each removable, a folder by its path beside a folder's icon and a library elsewhere by its address, `ssh://host/path` or a Nextcloud folder's WebDAV address, beside a server's.
+  A folder found gone shows dimmed until it is removed, while a library elsewhere is never looked for, since drawing the list would then reach the network.
+- `colibri <folder>` opens that folder, or `colibri ssh://host/path` that library, and since colibri is a single-instance GApplication a second launch hands it to the running window.
+  Launched without one, colibri reopens the last library if it is still there, or connects to it again where it is elsewhere.
 - The library's events reach the main loop through a channel it awaits, never a polling timer, and those of a dropped library still on their way never reach the next one.
+
+### Opening a library elsewhere
+
+- Open Remote Library… (`Ctrl+Shift+O`, `win.open-remote`) asks for an `ssh://[user@]host[:port]/path` address in a dialog that offers Connect only once the address reads, and says under it what is wrong otherwise.
+  Connect shows each step under the address, the master dialled, the server checked or uploaded with how much of it went, and the library opened, while `RemoteLibrary::connect` works on a worker, and the dialog stays until the library is open or says why it is not.
+  A recent library over ssh opens the same dialog and connects at once.
+- A passphrase or an unknown host key comes up in a dialog of its own (`askpass.rs`), the app run again by ssh with `COLIBRI_ASKPASS` set, which answers on stdout before anything else runs.
+- A link lost unasked shows a banner over the photos that counts down to the next attempt, after 1, 2, 4, 8 and 16 seconds and then every 30 seconds for ten minutes, with Reconnect Now, after accent's `reconnect.rs`.
+  Those attempts ask nothing, so a passphrase the master needs again waits for Reconnect Now, a host that refuses the library stops them, and the views stay as they are across a reconnect.
+- Add Nextcloud Account… (`win.nextcloud`) opens an `AdwNavigationView`, whose first page lists the accounts signed in, each opening its folders and removable, over a server address to sign in at.
+  Sign In opens the server's sign-in page in the browser through `GtkUriLauncher` and shows its address to open by hand, as where no portal answers, and polls every two seconds on a worker until the user has granted access, a page left behind stopping it.
+  The folder chooser then lists the account's folders a level at a time, each level a page of its own that Escape and the back button leave, and Open opens the level shown as the library.
+  A recent Nextcloud folder opens with the password the keyring keeps, and a server that refuses it, or a keyring that keeps none, has the account signed in again before the folder opens.
+- **The keyring** keeps each app password through oo7, a Secret Service client in pure Rust that goes through the secret portal inside a Flatpak, as libsecret's headers are installed on neither development machine.
+  Each item is filed under colibri's id, the server and the login, so removing an account removes its own password, its config table and its folders from the recent libraries.
+  The config's `[[nextcloud]]` tables keep the server, the login, the user's id and the folders opened, and never a password, and a keyring that does not take the password says so once the folder opens, so the next opening signs in again.
+  The keyring is asked only as a Nextcloud folder opens or an account signs in, the last library reopened at startup among them, and the drills pass their test password in directly, as no Secret Service answers on their private bus.
+- **What a library elsewhere does not offer** is turned off as it opens, so nothing fails late, and each item of the primary menu says why in its tooltip, set on the menu's own button for the item as a `GMenu` item holds none.
+  A photo's menu hides it and the palette leaves it out, as any command that does not apply (Palette).
+  Those are Import, Batch Rename, Find Duplicates, Geotag from GPX, Overwrite Original and Apply a Preset to the Selection, and over WebDAV Find Similar Photos and Find Blurred or Badly Exposed, whose analysis pass does not run there.
+- Save As saves a photo elsewhere from the copy the editor decoded into a folder here, the Pictures folder until another is picked, and writes the metadata the window holds into a sidecar of its own beside the file, since the copy has none beside it.
+  That sidecar holds colibri's own fields alone, so what another tool wrote into the original stays behind.
+- A video elsewhere shows as its thumbnail in the loupe, since playing it would fetch it whole into the cache.
+- The window's sidecar writes are awaited before it lets go of a library for another, so a write crossing a slow link is never cut off and the main loop never waits on it.
+- Over a link of 340 ms round trip, a first connection to a host took 72 s to its grid's 62 thumbnails, 30 s of it the server's upload, and a later one 34 s, most of it the thumbnails fetched four at a time at about a second each, while a rating was in the host's sidecar about 0.2 s after its key by the two machines' clocks (2026-12-14).
+  The generated library on Nextcloud 35 in a local container, beside the sample photos a new account gets, took 14 s from Open to its grid's 70 thumbnails, the first walk included.
 
 ### Preferences
 
@@ -666,7 +709,7 @@ It follows the [GNOME Human Interface Guidelines](https://developer.gnome.org/hi
 
 - Toasts stand in a pile of our own at the bottom centre of the window (`toasts.rs`, accent's), the newest on top and three at most, since `AdwToastOverlay` shows one and queues the rest behind it.
 - Each goes on its own timeout, held while the pointer is over it or it has the keyboard, and Escape takes the newest away.
-- A library whose worker has gone says so in a toast with Reopen, which opens it again with a new worker.
+- A library whose worker has gone says so in a toast with Reopen, which opens it again with a new worker, while a host's lost link has the reconnect banner instead.
 
 ## Colour
 
@@ -694,6 +737,7 @@ It follows the [GNOME Human Interface Guidelines](https://developer.gnome.org/hi
 | Action | Keys |
 | --- | --- |
 | Open Folder | `Ctrl+O` |
+| Open Remote Library | `Ctrl+Shift+O` |
 | Open Recent | `Ctrl+R` |
 | Import | `Ctrl+Shift+I` |
 | Rename the Current Photos | `F2` |

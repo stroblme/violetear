@@ -190,9 +190,11 @@ impl Edit {
             return;
         };
         let item = self.item();
-        let overwritable =
-            (item.as_ref()).is_some_and(|i| save::format_of(i.rel().as_ref()).is_some());
-        self.pane.set_overwritable(overwritable);
+        let library = window.library();
+        let unoffered = library.as_ref().and_then(|l| l.unoffered("win.overwrite"));
+        let overwritable = unoffered.is_none()
+            && (item.as_ref()).is_some_and(|i| save::format_of(i.rel().as_ref()).is_some());
+        self.pane.set_overwritable(overwritable, unoffered);
         let action = window.window.lookup_action("overwrite");
         if let Some(action) = action.and_downcast::<gio::SimpleAction>() {
             action.set_enabled(overwritable);

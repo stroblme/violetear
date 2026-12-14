@@ -45,7 +45,8 @@ pub struct Rename {
 /// Open the dialog on the window's current photos, unless another dialog is up.
 pub fn open(window: &Rc<Window>) {
     let items = window.current();
-    let Some(library) = window.library().filter(|_| !items.is_empty()) else {
+    let library = window.library().filter(|_| !items.is_empty());
+    let Some(library) = library.as_ref().and_then(|l| l.local()) else {
         return;
     };
     if window.window.visible_dialog().is_some() {

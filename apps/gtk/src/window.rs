@@ -15,15 +15,15 @@ use crate::info::Info;
 use crate::loupe::Loupe;
 use crate::settings::Preferences;
 use crate::shell::Shell;
+use crate::source::Source;
 use crate::statusbar::Bar;
 use crate::timeline::Timeline;
 use crate::toasts::{Toast, Toasts};
 use crate::work::Serial;
-use crate::{actions, edit, events, fade, grid, palette, sidebar, start};
+use crate::{actions, edit, fade, grid, palette, sidebar, start};
 use adw::prelude::*;
-use colibri_core::Library;
 use colibri_core::config::Config;
-use gtk::{gdk, gio, glib};
+use gtk::{gdk, glib};
 use std::cell::{Cell, OnceCell, RefCell};
 use std::path::Path;
 use std::rc::Rc;
@@ -45,9 +45,15 @@ pub struct Window {
     sidebar_header: adw::HeaderBar,
     header: adw::HeaderBar,
     tab_bar: adw::TabBar,
-    title: adw::WindowTitle,
+    pub(crate) title: adw::WindowTitle,
     /// Shows and hides the sidebar, `F9`.
     toggle: gtk::ToggleButton,
+    /// The primary menu, whose items say why a library elsewhere does not offer them.
+    pub(crate) menu: gtk::MenuButton,
+    /// Says the link to a library's host is lost and counts down to reconnecting
+    /// (`reconnect.rs`).
+    pub(crate) banner: adw::Banner,
+    pub(crate) retry: crate::reconnect::Retry,
     /// Undo and Redo, left of the primary menu while the view in front has a history.
     pub(crate) undo: gtk::Button,
     pub(crate) redo: gtk::Button,
@@ -57,7 +63,7 @@ pub struct Window {
     recent: gtk::ListBox,
     pub(crate) toasts: Rc<Toasts>,
     /// The library the window is open on, shared with the workers that read and write it.
-    pub(crate) library: RefCell<Option<Arc<Library>>>,
+    pub(crate) library: RefCell<Option<Arc<Source>>>,
     /// How many libraries the window has opened, which tells the open one's events from those of
     /// one dropped before it (`events::start`).
     pub(crate) opened: Cell<u64>,
@@ -146,7 +152,8 @@ impl Window {
             .sync_create()
             .build();
         header.pack_start(&toggle);
-        header.pack_end(&actions::menu_button());
+        let menu = actions::menu_button();
+        header.pack_end(&menu);
         // A pair, shown while the view in front has a history (`Window::sync_front`). A click
         // leaves the keyboard on the photos, where `Ctrl+Z` is.
         let history = |icon: &str, action: &str| {
@@ -184,11 +191,12 @@ impl Window {
         ));
         tab_bar.add_css_class("inline");
         let (empty, recent) = start::page();
+        let banner = crate::reconnect::banner();
         let toolbar = adw::ToolbarView::new();
         toolbar.add_top_bar(&header);
         let status = Bar::new();
         toolbar.add_bottom_bar(status.widget());
-        toolbar.set_content(Some(&column(&tabs, &tab_bar, &empty)));
+        toolbar.set_content(Some(&column(&tabs, &tab_bar, &banner, &empty)));
         // One flat background across the sidebar, the chrome and the photos.
         sidebar_column.add_css_class("colibri-flat");
         toolbar.add_css_class("colibri-flat");
@@ -238,6 +246,9 @@ impl Window {
             tab_bar,
             title,
             toggle,
+            menu,
+            banner,
+            retry: Default::default(),
             undo,
             redo,
             status,
@@ -286,6 +297,12 @@ impl Window {
             glib::Propagation::Stop
         });
         window.connect_tabs();
+        let weak = Rc::downgrade(&window);
+        window.banner.connect_button_clicked(move |_| {
+            if let Some(window) = weak.upgrade() {
+                window.reconnect_now();
+            }
+        });
         actions::install(&window);
         window.status.connect(&window);
         crate::terminal::install(&window);
@@ -305,82 +322,6 @@ impl Window {
         #[cfg(feature = "bench")]
         crate::bench::install_bench_hooks(&window);
         window
-    }
-
-    /// Open the library at `root`, dropping the one open before it, and make it the newest
-    /// recent library and the one reopened at startup. The library open is dropped and opened
-    /// again too, which is how one whose worker has gone gets a new one, and keeps its edits,
-    /// while another library's edits not saved are asked about first.
-    pub fn open(self: &Rc<Self>, root: &Path) {
-        let name = name_of(root);
-        let root = match root.canonicalize() {
-            Ok(root) if root.is_dir() => root,
-            Ok(_) => return self.toast(&format!("Cannot open {name}: it is not a folder")),
-            Err(e) => return self.toast(&format!("Cannot open {name}: {e}")),
-        };
-        let same = (self.library.borrow().as_ref()).is_some_and(|open| open.root() == root);
-        if same {
-            return self.open_now(&root);
-        }
-        let weak = Rc::downgrade(self);
-        self.edit.ask_to_discard(move || {
-            if let Some(window) = weak.upgrade() {
-                window.edit.discard_all();
-                window.open_now(&root);
-            }
-        });
-    }
-
-    /// Open the canonical folder `root` as [`Self::open`] says.
-    fn open_now(self: &Rc<Self>, root: &Path) {
-        let name = name_of(root);
-        let root = root.to_path_buf();
-        // The edits made in the library before reach it first.
-        self.writes.flush();
-        // The same library is let go first, so two workers never write one index.
-        if (self.library.borrow().as_ref()).is_some_and(|open| open.root() == root) {
-            self.library.take();
-        }
-        let (library, events) = match Library::open(&root) {
-            Ok(opened) => opened,
-            Err(e) => return self.toast(&format!("Cannot open {name}: {e}")),
-        };
-        self.opened.set(self.opened.get() + 1);
-        self.palette.open(&root);
-        // The library before it goes here, its worker with it.
-        self.library.replace(Some(Arc::new(library)));
-        events::start(self, events, self.opened.get());
-        self.title.set_title(&name);
-        self.title.set_subtitle(&start::abbreviate(&root));
-        self.window.set_title(Some(&name));
-        self.show_library(&root, &name);
-        self.shell.update(|c| c.touch_library(&root));
-    }
-
-    /// Take `root` out of the recent libraries.
-    pub(crate) fn forget(&self, root: &Path) {
-        self.shell.update(|c| c.forget_library(root));
-    }
-
-    /// Ask for a folder and open it.
-    pub(crate) fn choose_folder(self: &Rc<Self>) {
-        let weak = Rc::downgrade(self);
-        gtk::FileDialog::builder()
-            .title("Open Folder")
-            .build()
-            .select_folder(
-                Some(&self.window),
-                gio::Cancellable::NONE,
-                move |result| match result {
-                    Ok(folder) => {
-                        if let (Some(window), Some(path)) = (weak.upgrade(), folder.path()) {
-                            window.open(&path);
-                        }
-                    }
-                    // Dismissing the chooser lands here too, so this is not worth a message.
-                    Err(e) => tracing::debug!("select folder: {e}"),
-                },
-            );
     }
 
     /// Redo what a config change moved in this window.
@@ -457,10 +398,17 @@ pub(crate) fn name_of(path: &Path) -> String {
     )
 }
 
-/// The main column: the tab view under its bar, and `empty` while no tab is open.
-fn column(tabs: &adw::TabView, bar: &adw::TabBar, empty: &adw::StatusPage) -> gtk::Stack {
+/// The main column: the tab view under its bar and the banner of a lost link, and `empty` while
+/// no tab is open.
+fn column(
+    tabs: &adw::TabView,
+    bar: &adw::TabBar,
+    banner: &adw::Banner,
+    empty: &adw::StatusPage,
+) -> gtk::Stack {
     let column = gtk::Box::new(gtk::Orientation::Vertical, 0);
     column.append(bar);
+    column.append(banner);
     column.append(tabs);
     let content = gtk::Stack::new();
     content.add_named(&column, Some("tabs"));

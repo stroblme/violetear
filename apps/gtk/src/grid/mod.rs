@@ -26,7 +26,6 @@ use colibri_core::{Photo, Query};
 use gtk::{gio, glib};
 use std::cell::{Cell, RefCell};
 use std::collections::{HashMap, HashSet};
-use std::path::Path;
 use std::rc::{Rc, Weak};
 use thumbs::Thumbs;
 
@@ -62,10 +61,10 @@ pub struct Grid {
 }
 
 impl Grid {
-    pub fn new(window: &Rc<Window>, root: &Path) -> Rc<Grid> {
+    pub fn new(window: &Rc<Window>) -> Rc<Grid> {
         let store = gio::ListStore::new::<Item>();
         let selection = gtk::MultiSelection::new(Some(store.clone()));
-        let thumbs = Thumbs::new(root.to_path_buf(), cell::edge(window.window.scale_factor()));
+        let thumbs = Thumbs::new(window, cell::edge(window.window.scale_factor()));
         let weak = Rc::downgrade(window);
         let open = move |item: &Item| {
             if let Some(grid) = weak.upgrade().and_then(|w| w.grid()) {
