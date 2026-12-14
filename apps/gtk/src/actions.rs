@@ -392,6 +392,8 @@ impl Facts {
     fn applies(&self, name: &str) -> bool {
         let images = || (self.current.iter()).filter(|i| decode::decodes(i.rel().as_ref()));
         let any = !self.current.is_empty();
+        // What acts on the grid's selection, which the duplicates and quality views do not show.
+        let grid = !matches!(self.front, Front::Groups | Front::Quality);
         match name {
             "win.undo" => self.history.0,
             "win.redo" => self.history.1,
@@ -405,8 +407,9 @@ impl Facts {
             "win.print" => images().next().is_some(),
             "win.edit-photo" => self.current.len() == 1 && images().count() == 1,
             "win.compare" => any && self.shown > 1,
-            "win.survey" => self.selected > 1,
-            "win.batch" => self.selected > 0,
+            "win.survey" => grid && self.selected > 1,
+            "win.batch" => grid && self.selected > 0,
+            "win.geotag" | "win.slideshow" => grid && self.library,
             "win.show-on-map" => (self.current.iter()).any(|i| i.photo().exif.gps.is_some()),
             "win.zoom-fit" => self.zoom != Zoom::None,
             "win.zoom-actual" => self.zoom == Zoom::Photo,
@@ -424,9 +427,7 @@ impl Facts {
             | "win.find-similar"
             | "win.find-suspects"
             | "win.import"
-            | "win.map"
-            | "win.geotag"
-            | "win.slideshow" => self.library,
+            | "win.map" => self.library,
             _ => true,
         }
     }

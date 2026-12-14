@@ -630,6 +630,7 @@ It follows the [GNOME Human Interface Guidelines](https://developer.gnome.org/hi
   In survey and the duplicates it makes the photo the active one, and on the map it selects the marker's photos.
 - Its sections hold Open, Compare, Survey, Edit and Slideshow, then Rating, Flag and Label as submenus of the culling keys' choices, then Rename… and Geotag from GPX…, then Show on Map, Copy Path and Open in Terminal, which opens a shell in the photo's folder, then Save As…, Apply a Preset to the Selection… and Print….
 - A command that does not apply to the photos is hidden, as Edit for a RAW, a video or several photos, Survey for one photo and Show on Map for a photo with no place.
+  The duplicates and quality views hide the commands on the grid's selection, which they do not show, Survey, Slideshow, Geotag from GPX… and Apply a Preset to the Selection….
 - The popover hangs off a plain box, as GTK lays a popover out again only as its parent is allocated, gives the keyboard back as it closes and is let go of from an idle, since `closed` comes inside the item's own click.
 
 ### Empty states

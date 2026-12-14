@@ -290,12 +290,11 @@ impl Window {
     pub(crate) fn sync_info(&self) {
         self.info.set(self.current());
         self.sync_edit();
-        self.sync_front();
     }
 
     /// Show the loupe's photo in the Edit pane while the loupe is in front with its preview
     /// decoded, and nothing otherwise, as a RAW, a video or a photo only GDK reads, saying a
-    /// video is never edited.
+    /// video is never edited, and offer the commands as the view in front now allows.
     pub(crate) fn sync_edit(&self) {
         let front = self.front_loupe();
         let shown = front.as_ref().and_then(|l| l.item());
@@ -303,6 +302,8 @@ impl Window {
         let loupe = front.filter(|l| l.pixels().is_some());
         self.edit.show(loupe.and_then(|l| l.item()));
         self.edit.set_video(video);
+        // The photo's edits are what Undo and Redo walk in the loupe.
+        self.sync_front();
     }
 
     /// Open the loupe on the grid's photo at `position`, in the one tab it reuses, right after
