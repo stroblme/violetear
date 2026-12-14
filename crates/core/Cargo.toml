@@ -20,7 +20,7 @@ notify-debouncer-full = "0.7"
 # The index file's name, a hash of the library's canonical root (`index::path_in`).
 blake3 = "1"
 # Already in the lock through notify; `statfs`, which keeps the walk out of a FUSE mount or a
-# kernel tree a link leads to (`walk`).
+# kernel tree a link leads to (`walk`), and `renameat2`, a rename that never overwrites (`fs`).
 libc = "0.2"
 # `config.toml` read into `Config` and written out of it (`config`).
 serde = { version = "1", features = ["derive"] }
