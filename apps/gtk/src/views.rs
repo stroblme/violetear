@@ -186,7 +186,6 @@ impl Window {
                 self.tabs.page_position(&self.tabs.page(&grid.page)) + 1,
             ),
         };
-        page.set_icon(Some(&gio::ThemedIcon::new("image-x-generic-symbolic")));
         loupe.show(&item);
         self.tabs.set_selected_page(&page);
         // On idle, as a double-click's cell takes the keyboard back after it activates.
@@ -199,7 +198,8 @@ impl Window {
         self.loupe_moved();
     }
 
-    /// Title the loupe's tab after its photo and show it in the Info pane.
+    /// Title the loupe's tab after its photo, with a video's icon for a video, and show it in the
+    /// Info pane.
     pub(crate) fn loupe_moved(&self) {
         let Some((loupe, item)) = self.loupe().and_then(|l| Some((l.clone(), l.item()?))) else {
             return;
@@ -209,6 +209,11 @@ impl Window {
             let page = self.tabs.page(&loupe.page);
             page.set_title(rel.rsplit('/').next().unwrap_or(&rel));
             page.set_tooltip(&rel);
+            let icon = match item.photo().kind {
+                colibri_core::Kind::Video => "video-x-generic-symbolic",
+                _ => "image-x-generic-symbolic",
+            };
+            page.set_icon(Some(&gio::ThemedIcon::new(icon)));
         }
         self.sync_info();
     }

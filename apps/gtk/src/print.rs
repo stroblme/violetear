@@ -104,7 +104,13 @@ pub fn operation(
         }
     });
     let chosen = fill.clone();
-    op.connect_create_custom_widget(move |_| Some(layout(&chosen).upcast()));
+    op.connect_create_custom_widget(move |_| {
+        let tab = layout(&chosen);
+        // GTK takes over a reference to what the handler returns, while gtk4-rs 0.11 hands it a
+        // pointer it does not own, so one reference is given up here for GTK to hold.
+        std::mem::forget(tab.clone());
+        Some(tab.upcast())
+    });
     let (drawn, filled, failures) = (pages.clone(), fill.clone(), failed.clone());
     op.connect_draw_page(move |op, context, n| {
         if let Some(page) = drawn.get(n as usize) {
