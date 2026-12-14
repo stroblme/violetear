@@ -12,11 +12,13 @@ use std::path::{Component, Path, PathBuf};
 use std::sync::mpsc::{self, Receiver, Sender};
 use std::sync::{Mutex, MutexGuard, PoisonError};
 use std::thread::JoinHandle;
+use std::time::Duration;
 
 use crate::fs::Etag;
 use crate::index::{self, Index, Timeline};
 use crate::photo::{Kind, Meta, Photo};
 use crate::query::Query;
+use crate::stack::{self, Stack};
 use crate::walk::{self, Walked};
 use crate::watch::{News, Watcher};
 use crate::{Error, Result, paths, sidecar};
@@ -114,6 +116,13 @@ impl Library {
     /// whole library.
     pub fn photos_under(&self, folder: &str, q: &Query) -> Result<Vec<Photo>> {
         self.index().photos(folder, true, q)
+    }
+
+    /// The photos [`photos_under`](Self::photos_under) returns as stacks, each RAW+JPEG pair
+    /// one and each burst of photos taken at most `burst_gap` apart one, so the grid can show a
+    /// cell a stack and open it.
+    pub fn stacks_under(&self, folder: &str, q: &Query, burst_gap: Duration) -> Result<Vec<Stack>> {
+        Ok(stack::stacks(self.photos_under(folder, q)?, burst_gap))
     }
 
     /// How many photos `q` matches on each day, in `folder` and every folder below it, `""`
@@ -365,6 +374,19 @@ mod tests {
             library.set_meta("nowhere.jpg", &meta),
             Err(Error::NotFound("nowhere.jpg".to_string()))
         );
+    }
+
+    #[test]
+    fn a_folder_qualifier_takes_the_folder_and_those_below_it() {
+        let root = library();
+        let cache = tempfile::tempdir().unwrap();
+        let (library, events) = Library::open_at(root.path(), cache.path()).unwrap();
+        until(&events, &Event::Walked);
+        let count = |q: &str| library.photos_under("", &Query::parse(q)).unwrap().len();
+        assert_eq!(count("folder:2025"), 4);
+        assert_eq!(count(r#"folder:"2025/2025-08 alps/panoramas""#), 1);
+        assert_eq!(count("folder:2025/2025-08"), 0, "a folder is named whole");
+        assert_eq!(count("-folder:2025"), 4);
     }
 
     /// A rating changed on the meta the index hands out leaves the sidecar's other fields as

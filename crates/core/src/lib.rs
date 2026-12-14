@@ -16,6 +16,7 @@ pub mod photo;
 pub mod query;
 pub mod rename;
 pub mod sidecar;
+pub mod stack;
 pub mod thumb;
 mod walk;
 mod watch;
