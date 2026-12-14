@@ -299,6 +299,16 @@ impl Index {
         Ok(rows.collect::<rusqlite::Result<_>>()?)
     }
 
+    /// How many photos the analysis pass has yet to measure, those [`unanalysed`](Self::unanalysed)
+    /// hands out.
+    pub(crate) fn unanalysed_count(&self) -> Result<usize> {
+        let mut stmt = self.conn.prepare_cached(
+            "SELECT count(*) FROM photos WHERE kind = 0 AND analysed_mtime_ns IS NOT mtime_ns",
+        )?;
+        let count: i64 = stmt.query_row([], |r| r.get(0))?;
+        Ok(count as usize)
+    }
+
     /// The stat each photo's row was written from, at `dir` and below, `""` being the library.
     pub(crate) fn stats_under(&self, dir: &str) -> Result<HashMap<String, Stat>> {
         let mut stmt = self.conn.prepare_cached(
@@ -691,6 +701,22 @@ pub(crate) mod tests {
             (canon.years(), canon.undated),
             (vec![(2025, 2), (2026, 1)], 0)
         );
+        let count = |q: &str| index.photos("", true, &Query::parse(q)).unwrap().len();
+        assert_eq!((count("taken:none"), count("-taken:none")), (1, 4));
+    }
+
+    #[test]
+    fn the_photos_left_to_analyse_are_counted_until_measured() {
+        let cache = tempfile::tempdir().unwrap();
+        let mut index = Index::open_at(&cache.path().join("i.db")).unwrap();
+        put_image(&mut index, "a.jpg", &Exif::default());
+        put_image(&mut index, "b.jpg", &Exif::default());
+        assert_eq!(index.unanalysed_count().unwrap(), 2);
+        let (id, _, mtime_ns) = index.unanalysed(1).unwrap().remove(0);
+        let tx = index.write_tx().unwrap();
+        put_measures(&tx, id, mtime_ns, None).unwrap();
+        tx.commit().unwrap();
+        assert_eq!(index.unanalysed_count().unwrap(), 1);
     }
 
     #[test]

@@ -159,6 +159,12 @@ impl Library {
         self.index().suspects(folder, q, limits)
     }
 
+    /// How many photos the analysis pass has yet to measure, so a window can show its progress
+    /// and tell its end, which no event marks.
+    pub fn unanalysed(&self) -> Result<usize> {
+        self.index().unanalysed_count()
+    }
+
     /// The groups of files in the library that hold the same bytes, newest first. It reads every
     /// file that shares its size with another, so a window calls it off its main thread.
     pub fn duplicates(&self) -> Result<Vec<Vec<String>>> {
@@ -550,6 +556,7 @@ mod tests {
         let cache = tempfile::tempdir().unwrap();
         let (library, events) = Library::open_at(root.path(), cache.path()).unwrap();
         analysed(&events, 3);
+        assert_eq!(library.unanalysed().unwrap(), 0);
 
         let suspects =
             (library.quality_suspects("", &Query::default(), &Thresholds::default())).unwrap();
