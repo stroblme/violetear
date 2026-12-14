@@ -1,0 +1,45 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<component type="desktop-application">
+  <id>io.github.stroblme.Colibri</id>
+  <metadata_license>CC0-1.0</metadata_license>
+  <project_license>GPL-3.0-or-later</project_license>
+
+  <name>Colibri</name>
+  <summary>Cull, sort and edit your photos</summary>
+
+  <developer id="io.github.stroblme">
+    <name>Melvin Strobl</name>
+  </developer>
+
+  <description>
+    <p>
+      Colibri keeps a photo library in plain folders, where you rate, flag, label and tag photos from the keyboard in a loupe, side by side or across a survey of several.
+    </p>
+    <p>
+      Ratings, tags and captions go into XMP sidecars beside each photo, which digiKam and darktable read too, and a RAW's are kept in step with Lightroom's own sidecar.
+      The photos themselves are never written for metadata.
+    </p>
+    <p>
+      Its editor adjusts colour, tone, curves and crop, keeping every edit in memory until it is saved as a new file or over the original.
+    </p>
+  </description>
+
+  <launchable type="desktop-id">io.github.stroblme.Colibri.desktop</launchable>
+
+  <url type="homepage">https://github.com/stroblme/colibri</url>
+  <url type="bugtracker">https://github.com/stroblme/colibri/issues</url>
+  <url type="vcs-browser">https://github.com/stroblme/colibri</url>
+
+  <content_rating type="oars-1.1"/>
+
+  <supports>
+    <control>keyboard</control>
+    <control>pointing</control>
+  </supports>
+
+  <requires>
+    <display_length compare="ge">768</display_length>
+  </requires>
+
+  <releases/>
+</component>

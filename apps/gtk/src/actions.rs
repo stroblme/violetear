@@ -362,6 +362,7 @@ fn shortcuts(window: &adw::ApplicationWindow) {
 fn about(window: &adw::ApplicationWindow) {
     let about = adw::AboutDialog::builder()
         .application_name("Colibri")
+        .application_icon(crate::APP_ID)
         .version(env!("CARGO_PKG_VERSION"))
         .developer_name("stroblme")
         .license_type(gtk::License::Gpl30)

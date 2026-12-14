@@ -1,0 +1,12 @@
+[Desktop Entry]
+Type=Application
+Name=Colibri
+GenericName=Photo Manager
+Comment=Cull, sort and edit your photos
+Exec=colibri %f
+Icon=io.github.stroblme.Colibri
+Terminal=false
+Categories=Graphics;Photography;GTK;GNOME;
+Keywords=photo;picture;image;library;album;rating;culling;editor;xmp;
+MimeType=inode/directory;
+StartupNotify=true

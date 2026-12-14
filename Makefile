@@ -1,20 +1,31 @@
-# colibri: convenience wrapper around cargo and the headless checks.
+# colibri: convenience wrapper around cargo, the install and the headless checks.
 #
-# Cargo is the build system; this file exists for what cargo does not do, mostly driving the
-# headless checks. `make help` lists everything.
+# Cargo is the build system; this file exists for what cargo does not do, mostly installing the
+# data files and driving the headless checks. `make help` lists everything.
 #
 # The GTK app is not in the workspace's default-members (it needs gtk4/libadwaita dev headers),
 # so every target that touches it names `-p colibri` explicitly, and so does `cli` for
 # colibri-cli. `test` and `clippy` take the whole workspace, so `check` covers both.
 
+APP_ID    := io.github.stroblme.Colibri
 CARGO     ?= cargo
 PROFILE   ?= release
+# Installs into the user's home by default, so `make install` never needs sudo and the app still
+# shows up in the GNOME app grid. Override PREFIX=/usr/local (with sudo) or DESTDIR for packaging.
+DESTDIR   ?=
+PREFIX    ?= $(HOME)/.local
+BINDIR    ?= $(PREFIX)/bin
+LIBDIR    ?= $(PREFIX)/lib
+DATADIR   ?= $(PREFIX)/share
 # Honours CARGO_TARGET_DIR, which parallel worktrees must each set to a directory of their own:
 # without this the drills look for a binary cargo never wrote there.
 TARGET_ROOT := $(or $(CARGO_TARGET_DIR),target)
 # `cargo build` puts a release build under target/release and a dev build under target/debug.
 CARGO_PROFILE_FLAG := $(if $(filter release,$(PROFILE)),--release,)
 TARGET_DIR := $(TARGET_ROOT)/$(PROFILE)
+# What `install` ships is built with Cargo.toml's dist profile, full LTO, under target/dist, while
+# everything else here builds with PROFILE.
+DIST_DIR := $(TARGET_ROOT)/dist
 
 # The library every test and drill uses. Never point it at real photos.
 LIBRARY   ?= testlibrary
@@ -34,7 +45,8 @@ SERVER_ARCHES := x86_64 aarch64
 SERVER_BIN     = $(TARGET_ROOT)/$(1)-unknown-linux-musl/server/colibri-cli
 
 .DEFAULT_GOAL := all
-.PHONY: all core gtk gtk-bench cli server run test fmt fmt-check clippy check xvfb smoke drills shot library help
+.PHONY: all core gtk gtk-bench cli dist server install uninstall icons run test fmt fmt-check clippy check xvfb \
+        smoke drills shot library help
 
 ## all: build everything, core plus the desktop app and colibri-cli
 all: core gtk cli
@@ -57,6 +69,10 @@ gtk-bench:
 cli:
 	$(CARGO) build $(CARGO_PROFILE_FLAG) -p colibri-cli
 
+## dist: build what ships, the desktop app and colibri-cli, with the dist profile
+dist:
+	$(CARGO) build --profile dist -p colibri -p colibri-cli
+
 ## server: build the static colibri-cli a remote library uploads to its host, for x86_64 and aarch64
 #
 # Static, since the host may run an older distribution than this machine, whose glibc a binary
@@ -73,6 +89,66 @@ server:
 			|| exit 1; \
 		echo "Server binary: $(call SERVER_BIN,$$arch)"; \
 	done
+
+# An installed binary's symbols, in a file named by its build id under $(LIBDIR)/debug, where gdb
+# and coredumpctl look for them under /usr and what a debuginfo package ships.
+DEBUG_FILE = $(DESTDIR)$(LIBDIR)/debug/.build-id/$$(readelf -n $(1) | sed -n 's|.*Build ID: \(..\)|\1/|p').debug
+# Installs the build $(1) as $(2) stripped, its symbols kept in its DEBUG_FILE, while target/ keeps
+# the build whole. The copy it replaces takes its symbols along, so a reinstall leaves none behind.
+INSTALL_STRIPPED = { test ! -f $(2) || rm -f $(call DEBUG_FILE,$(2)); } && install -Dm755 $(1) $(2) && \
+	debug=$(call DEBUG_FILE,$(2)) && mkdir -p $$(dirname $$debug) && \
+	objcopy --only-keep-debug $(2) $$debug && chmod 644 $$debug && strip --strip-unneeded $(2)
+
+## install: install into ~/.local (no sudo), PREFIX=/usr/local for all users, DESTDIR for a package
+install: dist
+	$(call INSTALL_STRIPPED,$(DIST_DIR)/colibri,$(DESTDIR)$(BINDIR)/colibri)
+	$(call INSTALL_STRIPPED,$(DIST_DIR)/colibri-cli,$(DESTDIR)$(BINDIR)/colibri-cli)
+	install -Dm644 data/$(APP_ID).desktop $(DESTDIR)$(DATADIR)/applications/$(APP_ID).desktop
+	install -Dm644 data/$(APP_ID).metainfo.xml $(DESTDIR)$(DATADIR)/metainfo/$(APP_ID).metainfo.xml
+	install -Dm644 data/icons/hicolor/scalable/apps/$(APP_ID).svg \
+		$(DESTDIR)$(DATADIR)/icons/hicolor/scalable/apps/$(APP_ID).svg
+	install -Dm644 data/icons/hicolor/symbolic/apps/$(APP_ID)-symbolic.svg \
+		$(DESTDIR)$(DATADIR)/icons/hicolor/symbolic/apps/$(APP_ID)-symbolic.svg
+	@# Best effort: `make server` needs a musl toolchain, and everything but a library on another
+	@# machine works without it. $(LIBDIR)/colibri is `../lib/colibri` seen from the binary in
+	@# $(BINDIR), one of the places `ssh::server_places` looks.
+	-@for arch in $(SERVER_ARCHES); do \
+		test ! -f $(call SERVER_BIN,$$arch) || \
+			install -Dm644 $(call SERVER_BIN,$$arch) $(DESTDIR)$(LIBDIR)/colibri/colibri-cli-$$arch; \
+	done; true
+	@# Best effort: without these the launcher and icon can take a re-login to appear. Never into
+	@# a DESTDIR, whose caches would end up in a package and clash with the system's own.
+ifndef DESTDIR
+	-@update-desktop-database $(DATADIR)/applications 2>/dev/null
+	-@gtk-update-icon-cache -qtf $(DATADIR)/icons/hicolor 2>/dev/null
+endif
+	@echo "Installed to $(DESTDIR)$(PREFIX)"
+	@case ":$$PATH:" in *":$(BINDIR):"*) ;; \
+		*) echo "Note: $(BINDIR) is not in your PATH." ;; esac
+
+## uninstall: remove what install put in place, given the same PREFIX and DESTDIR
+uninstall:
+	@# The symbols first, found by the build ids of the binaries still in place.
+	-@for f in $(DESTDIR)$(BINDIR)/colibri $(DESTDIR)$(BINDIR)/colibri-cli; do \
+		test ! -f $$f || rm -f $(call DEBUG_FILE,$$f); \
+	done; rmdir $(DESTDIR)$(LIBDIR)/debug/.build-id/* $(DESTDIR)$(LIBDIR)/debug/.build-id \
+		$(DESTDIR)$(LIBDIR)/debug 2>/dev/null; true
+	rm -f $(DESTDIR)$(BINDIR)/colibri $(DESTDIR)$(BINDIR)/colibri-cli \
+		$(DESTDIR)$(DATADIR)/applications/$(APP_ID).desktop \
+		$(DESTDIR)$(DATADIR)/metainfo/$(APP_ID).metainfo.xml \
+		$(DESTDIR)$(DATADIR)/icons/hicolor/scalable/apps/$(APP_ID).svg \
+		$(DESTDIR)$(DATADIR)/icons/hicolor/symbolic/apps/$(APP_ID)-symbolic.svg \
+		$(DESTDIR)$(LIBDIR)/colibri/colibri-cli-*
+	@rmdir $(DESTDIR)$(LIBDIR)/colibri 2>/dev/null || true
+	@# Only where install refreshed it, never a DESTDIR's.
+ifndef DESTDIR
+	-@update-desktop-database $(DATADIR)/applications 2>/dev/null
+endif
+	@echo "Uninstalled from $(DESTDIR)$(PREFIX)"
+
+## icons: regenerate the installed icons from data/icons/logo.svg (needs inkscape)
+icons:
+	python3 build-aux/derive-icons.py
 
 ## run: build and run the desktop app
 run: gtk
@@ -192,5 +268,5 @@ shot: gtk-bench xvfb
 
 ## help: list the targets
 help:
-	@echo "colibri targets (override PROFILE, LIBRARY, SHOT, DISPLAY_NUM as needed):"
+	@echo "colibri targets (override PREFIX, DESTDIR, PROFILE, LIBRARY, SHOT, DISPLAY_NUM as needed):"
 	@sed -n 's/^## //p' $(MAKEFILE_LIST) | awk -F': ' '{printf "  \033[1m%-14s\033[0m %s\n", $$1, $$2}'
