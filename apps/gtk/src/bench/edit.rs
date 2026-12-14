@@ -1,16 +1,30 @@
-//! The editing drills: the time from a slider's move to the frame that shows it, and a save of
-//! an edited photo.
+//! The editing drills: the time from a slider's move to the frame that shows it, a save of an
+//! edited photo, and a batch saved with an export preset.
 
+use super::dialogs::{only_in_tmp, poll};
 use super::{WALKED, after_paint};
 use crate::edit::save;
 use crate::window::Window;
 use colibri_core::develop::{Curve, Params, geometry};
+use colibri_core::export::{Corner, ExportPreset, Format, Metadata, Size, Watermark};
+use colibri_core::{Gps, Meta};
 use gtk::glib;
 use gtk::prelude::*;
 use std::cell::{Cell, RefCell};
 use std::path::PathBuf;
 use std::rc::Rc;
 use std::time::Instant;
+
+thread_local! {
+    /// What the last batch saved, each file or why not.
+    static EXPORTED: RefCell<Option<Vec<Result<PathBuf, String>>>> = const { RefCell::new(None) };
+}
+
+/// What a batch just saved, as the batch dialog reports it.
+pub fn exported(results: &[colibri_core::Result<PathBuf>]) {
+    let results = results.iter().map(|r| r.clone().map_err(|e| e.to_string()));
+    EXPORTED.replace(Some(results.collect()));
+}
 
 /// The generated photo at a camera's size, whose preview fills the screen.
 const LARGE: &str = "DSCF0401.JPG";
@@ -32,7 +46,7 @@ fn open_large(window: &Rc<Window>) -> bool {
     true
 }
 
-/// Say why the export drill failed, and fail.
+/// Say why an export drill failed, and fail.
 fn fail(why: &str) -> ! {
     eprintln!("bench export failed: {why}");
     std::process::exit(1);
@@ -217,8 +231,8 @@ pub fn export(window: &Rc<Window>) {
         glib::spawn_future_local(async move {
             let at = Instant::now();
             let _ = std::fs::create_dir_all(&folder);
-            let format = colibri_core::export::Format::Jpeg { quality: 90 };
-            let saved = save::save_to(&window, &item, params.clone(), dest.clone(), format).await;
+            let opts = colibri_core::export::ExportOptions::default();
+            let saved = save::save_to(&window, &item, params.clone(), dest.clone(), opts).await;
             let ms = at.elapsed().as_secs_f64() * 1e3;
             let check = saved.and_then(|()| {
                 let src = colibri_core::decode::decode(&source).map_err(|e| e.to_string())?;
@@ -258,5 +272,104 @@ pub fn export(window: &Rc<Window>) {
             }
         });
         false
+    });
+}
+
+/// The export preset the preset export drill saves with.
+const WEB: &str = "Web 800";
+
+/// `COLIBRI_BENCH_PRESET_EXPORT`, with a library inside `/tmp`: give the large photo and the one
+/// after it a place in their sidecars, keep an export preset of a JPEG at a long edge of 800 with a
+/// watermark and no place, pick it in the batch dialog for the two and save them beside the
+/// library, then print each file's size and whether a place went along.
+pub fn preset_export(window: &Rc<Window>) {
+    let mut asked = false;
+    poll(window, move |window| {
+        let Some(library) = window.library().filter(|_| WALKED.get()) else {
+            return false;
+        };
+        let root = library.root().to_path_buf();
+        only_in_tmp("preset-export", &root);
+        if !asked {
+            let Some(grid) = window.grid() else {
+                return false;
+            };
+            let pair: Vec<_> = (grid.items())
+                .filter(|i| {
+                    ["DSCF0401.JPG", "DSCF0402.JPG"]
+                        .iter()
+                        .any(|n| i.rel().ends_with(n))
+                })
+                .collect();
+            if pair.len() < 2 {
+                return false;
+            }
+            for item in &pair {
+                let gps = Gps {
+                    lat: 43.36,
+                    lon: -8.41,
+                    ele: Some(12.0),
+                };
+                let meta = Meta {
+                    gps: Some(gps),
+                    ..item.meta()
+                };
+                if let Err(e) = library.set_meta(&item.rel(), &meta) {
+                    fail(&e.to_string());
+                }
+            }
+            window.shell.update(|c| {
+                c.export_presets.push(ExportPreset {
+                    name: WEB.to_string(),
+                    format: Format::Jpeg { quality: 85 },
+                    size: Some(Size::LongEdge { pixels: 800 }),
+                    template: "{name}-web".to_string(),
+                    metadata: Metadata::NoGps,
+                    watermark: Some(Watermark {
+                        text: "colibri".to_string(),
+                        corner: Corner::BottomRight,
+                        ..Watermark::default()
+                    }),
+                })
+            });
+            grid.select_items(&pair);
+            let Some((output, button)) = save::batch(window) else {
+                fail("the batch dialog did not open");
+            };
+            output.pick_preset(WEB);
+            let folder = root.with_file_name("preset-export");
+            let _ = std::fs::create_dir_all(&folder);
+            output.folder.replace(folder);
+            button.emit_clicked();
+            asked = true;
+            return false;
+        }
+        let Some(results) = EXPORTED.take() else {
+            return false;
+        };
+        let mut sizes = Vec::new();
+        for result in results {
+            let path = result.unwrap_or_else(|why| fail(&why));
+            let decoded =
+                colibri_core::decode::decode(&path).unwrap_or_else(|e| fail(&e.to_string()));
+            let exif = colibri_core::exif::read(&path).unwrap_or_default();
+            let sidecar = colibri_core::sidecar::read(&path).unwrap_or_default();
+            let stripped = exif.gps.is_none() && sidecar.gps.is_none();
+            let (w, h) = (decoded.pixels.width, decoded.pixels.height);
+            println!(
+                "bench preset-export {} {w}x{h} gps={}",
+                path.file_name().unwrap_or_default().to_string_lossy(),
+                if stripped { "stripped" } else { "kept" }
+            );
+            if !stripped || w.max(h) > 800 {
+                fail("a file kept its place or outgrew the preset's long edge");
+            }
+            sizes.push((w, h));
+        }
+        if sizes.len() != 2 || !sizes.iter().any(|s| s.0.max(s.1) == 800) {
+            fail(&format!("saved {sizes:?}, and the large photo not at 800"));
+        }
+        println!("bench preset-export ok");
+        true
     });
 }

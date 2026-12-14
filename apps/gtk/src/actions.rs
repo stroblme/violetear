@@ -89,7 +89,7 @@ pub fn install(window: &Rc<Window>) {
                 "paste-edits" => window.edit.paste(&window.current()),
                 "save-as" => edit::save::save_as(&window),
                 "overwrite" => edit::save::overwrite(&window),
-                "batch" => edit::save::batch(&window),
+                "batch" => drop(edit::save::batch(&window)),
                 "map" => crate::map::open(&window),
                 "geotag" => crate::geotag::open(&window),
                 "sidebar" => window.toggle_sidebar(),

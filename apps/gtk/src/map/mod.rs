@@ -591,13 +591,10 @@ impl Map {
         Some(self.spots.borrow().len())
     }
 
-    /// Zoom to `zoom` about the map's centre at once, as the map drill does.
+    /// Centre the map on `lat` and `lon` at `zoom` at once, as the map drill does.
     #[cfg(feature = "bench")]
-    pub fn zoom_to(&self, zoom: f64) {
-        if let Some(viewport) = self.map.viewport() {
-            viewport.set_zoom_level(zoom);
-        }
-        self.relayout();
+    pub fn go(&self, lat: f64, lon: f64, zoom: f64) {
+        self.go_to(lat, lon, zoom);
     }
 
     /// The zoom level shown.

@@ -8,6 +8,7 @@
 //! in the config (`presets.rs`).
 
 mod curve;
+mod export;
 mod histogram;
 mod history;
 mod pane;

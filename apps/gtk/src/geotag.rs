@@ -601,7 +601,7 @@ impl Geotag {
         }
         window.refresh_soon();
         #[cfg(feature = "bench")]
-        crate::bench::geotagged(written.len());
+        crate::bench::geotagged(written, &before);
         let weak = Rc::downgrade(window);
         let said = match written.len() {
             1 => "Placed 1 photo".to_string(),
@@ -622,14 +622,6 @@ impl Geotag {
         planned
             .as_ref()
             .map(|p| (p.placed, p.plan.len() - p.placed))
-    }
-
-    /// Pick the time zone `minutes` east of UTC, as the geotag drill does.
-    #[cfg(feature = "bench")]
-    pub fn set_zone(&self, minutes: i32) {
-        if let Some(at) = ZONES.iter().position(|&m| m == minutes) {
-            self.zone.set_selected(at as u32);
-        }
     }
 }
 
@@ -679,7 +671,7 @@ fn planned(
 }
 
 /// The system's offset from UTC at `at`, in minutes, which changes with daylight saving time.
-fn local_offset(at: DateTime<Utc>) -> i32 {
+pub(crate) fn local_offset(at: DateTime<Utc>) -> i32 {
     glib::DateTime::from_unix_local(at.timestamp())
         .map_or(0, |t| (t.utc_offset().as_seconds() / 60) as i32)
 }

@@ -187,7 +187,7 @@ pub fn renamed(undo: rename::Plan) {
 /// Run `drill` every 20 ms until it says it is done, then quit. Unlike `after_paint` it runs
 /// whether or not a frame is painted, as a drill waiting for the watcher may change nothing on
 /// screen.
-fn poll(window: &Rc<Window>, mut drill: impl FnMut(&Rc<Window>) -> bool + 'static) {
+pub(super) fn poll(window: &Rc<Window>, mut drill: impl FnMut(&Rc<Window>) -> bool + 'static) {
     let window = Rc::downgrade(window);
     glib::timeout_add_local(Duration::from_millis(20), move || {
         let Some(window) = window.upgrade() else {

@@ -5,21 +5,17 @@
 //! dialog sits over a function that saves without asking, which the export drill calls, since a
 //! dialog takes no response under Xvfb.
 
+use super::export::Output;
 use crate::item::Item;
-use crate::start::abbreviate;
 use crate::window::{Window, name_of};
 use crate::work::off_thread;
 use adw::prelude::*;
 use colibri_core::develop::Params;
 use colibri_core::export::{self, ExportOptions, Format};
-use gtk::{gio, glib};
-use std::cell::RefCell;
+use gtk::glib;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::sync::Mutex;
-
-/// The formats a save offers, as the format row lists them.
-const FORMATS: [&str; 3] = ["JPEG", "PNG, 16-bit", "TIFF, 16-bit"];
 
 /// The format of a source a save may write over, `None` for one colibri cannot encode.
 pub fn format_of(path: &Path) -> Option<Format> {
@@ -30,21 +26,17 @@ pub fn format_of(path: &Path) -> Option<Format> {
         .find(|f| f.extensions().contains(&ext.as_str()))
 }
 
-/// Render `item` with `params` into `dest`, off the main thread, answering what to say if it
-/// fails. A save marks the photo saved as it stands.
+/// Render `item` with `params` into `dest` as `opts` say, off the main thread, answering what to
+/// say if it fails. A save marks the photo saved as it stands.
 pub async fn save_to(
     window: &Rc<Window>,
     item: &Item,
     params: Params,
     dest: PathBuf,
-    format: Format,
+    opts: ExportOptions,
 ) -> Result<(), String> {
     let library = window.library().ok_or("the library is closed")?;
     let source = library.root().join(item.rel());
-    let opts = ExportOptions {
-        format,
-        ..ExportOptions::default()
-    };
     let saved = params.clone();
     let done = off_thread("save", move || {
         export::export(&source, &params, &dest, &opts)
@@ -78,11 +70,9 @@ pub fn save_as(window: &Rc<Window>) {
         false => stem,
     };
     let (dialog, page, save) = dialog("Save As", "_Save");
-    let group = adw::PreferencesGroup::new();
     let entry = adw::EntryRow::builder().title("Name").text(&name).build();
-    group.add(&entry);
-    let output = Output::new(window, folder, &group);
-    page.add(&group);
+    let output = Output::new(window, folder, None);
+    output.add_to(&page, &[entry.upcast_ref()]);
     let weak = Rc::downgrade(window);
     save.connect_clicked(glib::clone!(
         #[weak]
@@ -95,13 +85,13 @@ pub fn save_as(window: &Rc<Window>) {
             if name.is_empty() {
                 return;
             }
-            let (folder, format) = (output.folder.borrow().clone(), output.format());
-            let dest = folder.join(format!("{name}.{}", format.extensions()[0]));
+            let (folder, opts) = (output.folder.borrow().clone(), output.options());
+            let dest = folder.join(format!("{name}.{}", opts.format.extensions()[0]));
             dialog.close();
             let (item, params) = (item.clone(), window.edit.params(&item.rel()));
             glib::spawn_future_local(async move {
                 let file = name_of(&dest);
-                match save_to(&window, &item, params, dest, format).await {
+                match save_to(&window, &item, params, dest, opts).await {
                     Ok(()) => {
                         window.edit.folder.replace(Some(folder));
                         window.toast(&format!("Saved {file}"));
@@ -183,9 +173,10 @@ pub async fn overwrite_now(window: &Rc<Window>, item: &Item) -> Result<(), Strin
     }
 }
 
-/// Ask for a preset and a folder, then lay the preset onto each photo selected in the grid and
-/// save them all there, showing how far it got.
-pub fn batch(window: &Rc<Window>) {
+/// Ask for adjustments, an export preset and a folder, then lay the adjustments onto each photo
+/// selected in the grid and save them all there as the rows say, showing how far it got. The
+/// answer is the dialog's rows and its Save button, which the preset export drill presses.
+pub fn batch(window: &Rc<Window>) -> Option<(Rc<Output>, gtk::Button)> {
     let items = window.grid().map(|g| g.selected()).unwrap_or_default();
     let names: Vec<String> = window
         .shell
@@ -196,15 +187,11 @@ pub fn batch(window: &Rc<Window>) {
         .cloned()
         .collect();
     if items.is_empty() {
-        return window.toast("Select the photos to save first");
+        window.toast("Select the photos to save first");
+        return None;
     }
-    if names.is_empty() {
-        return window.toast("Save a preset in the Edit pane first");
-    }
-    let library = window.library();
-    let first = library
-        .map(|l| l.root().join(items[0].rel()))
-        .unwrap_or_default();
+    let root = window.library()?.root().to_path_buf();
+    let first = root.join(items[0].rel());
     let here = first.parent().map(Path::to_path_buf).unwrap_or_default();
     let folder = window.edit.folder.borrow().clone().unwrap_or(here);
     let n = items.len();
@@ -213,21 +200,20 @@ pub fn batch(window: &Rc<Window>) {
         n => format!("Apply a Preset to {n} Photos"),
     };
     let (dialog, page, save) = dialog(&title, "_Save");
-    let group = adw::PreferencesGroup::new();
+    let labels: Vec<&str> = std::iter::once("None")
+        .chain(names.iter().map(String::as_str))
+        .collect();
+    // The first preset, as before a batch could save without one.
     let preset = adw::ComboRow::builder()
-        .title("Preset")
-        .model(&gtk::StringList::new(
-            &names.iter().map(String::as_str).collect::<Vec<_>>(),
-        ))
+        .title("Adjustments")
+        .model(&gtk::StringList::new(&labels))
+        .selected(u32::from(!names.is_empty()))
         .build();
-    let suffix = adw::EntryRow::builder()
-        .title("Added to Each Name")
-        .text("-edit")
-        .build();
+    let group = adw::PreferencesGroup::new();
     group.add(&preset);
-    group.add(&suffix);
-    let output = Output::new(window, folder, &group);
     page.add(&group);
+    let output = Output::new(window, folder, Some(first));
+    output.add_to(&page, &[]);
     let progress = gtk::ProgressBar::builder()
         .show_text(true)
         .margin_start(12)
@@ -237,38 +223,53 @@ pub fn batch(window: &Rc<Window>) {
     progress_group.add(&progress);
     page.add(&progress_group);
     let weak = Rc::downgrade(window);
+    let form = output.clone();
     save.connect_clicked(glib::clone!(
         #[weak]
         dialog,
+        #[weak]
+        page,
         move |save| {
             let Some(window) = weak.upgrade() else {
                 return;
             };
-            let name = &names[preset.selected() as usize % names.len()];
-            let Some(params) = window.shell.config.borrow().presets.get(name).cloned() else {
-                return;
-            };
-            let library = window.library();
-            let Some(root) = library.map(|l| l.root().to_path_buf()) else {
-                return;
+            let params = match (preset.selected() as usize).checked_sub(1) {
+                Some(at) => {
+                    let config = window.shell.config.borrow();
+                    let params = names.get(at).and_then(|name| config.presets.get(name));
+                    let Some(params) = params.cloned() else {
+                        return;
+                    };
+                    params
+                }
+                None => Params::default(),
             };
             let sources: Vec<PathBuf> = items.iter().map(|i| root.join(i.rel())).collect();
-            let folder = output.folder.borrow().clone();
-            let opts = ExportOptions {
-                format: output.format(),
-                overwrite: false,
-                suffix: suffix.text().trim().to_string(),
-                ..ExportOptions::default()
-            };
+            let folder = form.folder.borrow().clone();
             save.set_sensitive(false);
-            group.set_sensitive(false);
+            // The progress stays readable while every row waits.
+            let mut row = page.first_child();
+            while let Some(child) = row {
+                row = child.next_sibling();
+                child.set_sensitive(false);
+            }
             dialog.set_can_close(false);
             progress_group.set_visible(true);
+            progress_group.set_sensitive(true);
             progress.set_text(Some(&format!("0 of {n}")));
-            run_batch(&window, &dialog, &progress, sources, params, folder, opts);
+            run_batch(
+                &window,
+                &dialog,
+                &progress,
+                sources,
+                params,
+                folder,
+                form.options(),
+            );
         }
     ));
     dialog.present(Some(&window.window));
+    Some((output, save))
 }
 
 /// Save `sources` with `params` into `folder` on the pool, the bar counting them, then close
@@ -314,6 +315,8 @@ fn run_batch(
         let Some(window) = weak.upgrade() else {
             return;
         };
+        #[cfg(feature = "bench")]
+        crate::bench::exported(&results);
         let saved = results.iter().filter(|r| r.is_ok()).count();
         let place = name_of(&folder);
         let failed = results.iter().find_map(|r| r.as_ref().err());
@@ -360,85 +363,4 @@ fn dialog(title: &str, action: &str) -> (adw::Dialog, adw::PreferencesPage, gtk:
         }
     ));
     (dialog, page, save)
-}
-
-/// The rows a save shares: the folder it goes to, with a button to choose another, the format
-/// and a JPEG's quality.
-struct Output {
-    folder: Rc<RefCell<PathBuf>>,
-    format: adw::ComboRow,
-    quality: adw::SpinRow,
-}
-
-impl Output {
-    fn new(window: &Rc<Window>, folder: PathBuf, group: &adw::PreferencesGroup) -> Output {
-        let row = adw::ActionRow::builder()
-            .title("Folder")
-            .subtitle(abbreviate(&folder))
-            .build();
-        let choose = gtk::Button::builder()
-            .icon_name("folder-open-symbolic")
-            .tooltip_text("Choose a Folder")
-            .valign(gtk::Align::Center)
-            .css_classes(["flat"])
-            .build();
-        row.add_suffix(&choose);
-        row.set_activatable_widget(Some(&choose));
-        let folder = Rc::new(RefCell::new(folder));
-        let (chosen, parent) = (folder.clone(), window.window.downgrade());
-        choose.connect_clicked(glib::clone!(
-            #[weak]
-            row,
-            move |_| {
-                let file = gio::File::for_path(&*chosen.borrow());
-                let chosen = chosen.clone();
-                gtk::FileDialog::builder()
-                    .title("Choose a Folder")
-                    .initial_folder(&file)
-                    .build()
-                    .select_folder(
-                        parent.upgrade().as_ref(),
-                        gio::Cancellable::NONE,
-                        // Dismissing the chooser answers an error, which changes nothing.
-                        move |picked| {
-                            if let Some(path) = picked.ok().and_then(|f| f.path()) {
-                                row.set_subtitle(&abbreviate(&path));
-                                chosen.replace(path);
-                            }
-                        },
-                    );
-            }
-        ));
-        let format = adw::ComboRow::builder()
-            .title("Format")
-            .model(&gtk::StringList::new(&FORMATS))
-            .build();
-        let quality = adw::SpinRow::builder()
-            .title("Quality")
-            .adjustment(&gtk::Adjustment::new(90.0, 1.0, 100.0, 1.0, 10.0, 0.0))
-            .build();
-        format
-            .bind_property("selected", &quality, "visible")
-            .transform_to(|_, selected: u32| Some(selected == 0))
-            .sync_create()
-            .build();
-        group.add(&row);
-        group.add(&format);
-        group.add(&quality);
-        Output {
-            folder,
-            format,
-            quality,
-        }
-    }
-
-    fn format(&self) -> Format {
-        match self.format.selected() {
-            1 => Format::Png,
-            2 => Format::Tiff,
-            _ => Format::Jpeg {
-                quality: self.quality.value().round() as u8,
-            },
-        }
-    }
 }

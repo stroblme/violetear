@@ -87,7 +87,7 @@ mod imp {
 
     #[glib::object_subclass]
     impl ObjectSubclass for Tiles {
-        const NAME: &'static str = "ColibriTiles";
+        const NAME: &'static str = "ColibriMapTiles";
         type Type = super::Tiles;
         type ParentType = shumate::DataSource;
     }
