@@ -114,6 +114,13 @@ impl Folders {
         self.root.set_visible_child_name("tree");
     }
 
+    /// Pick the root row, as a search of the whole library does.
+    pub fn pick_root(&self) {
+        if let Some(selection) = self.view.model().and_downcast::<gtk::SingleSelection>() {
+            selection.set_selected(0);
+        }
+    }
+
     /// Show `folders`, the library's every folder sorted by path, changing only the rows of the
     /// folders that came or went.
     pub fn set(&self, folders: &[String]) {

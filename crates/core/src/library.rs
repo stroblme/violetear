@@ -9,7 +9,7 @@
 //! Once a walk is done the worker measures each rendered photo it has not measured at its mtime
 //! (`quality`), a small batch at a time between the watcher's news.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::path::{Component, Path, PathBuf};
 use std::sync::mpsc::{self, Receiver, Sender, TryRecvError};
@@ -17,7 +17,6 @@ use std::sync::{Mutex, MutexGuard, PoisonError};
 use std::thread::JoinHandle;
 use std::time::Duration;
 
-use crate::fs::Etag;
 use crate::index::{self, Index, Timeline};
 use crate::photo::{Gps, Kind, Meta, Photo};
 use crate::quality::{self, Suspect, Thresholds};
@@ -159,6 +158,12 @@ impl Library {
         self.index().suspects(folder, q, limits)
     }
 
+    /// How many photos the analysis pass has yet to measure, so a window can show its progress
+    /// and tell its end, which no event marks.
+    pub fn unanalysed(&self) -> Result<usize> {
+        self.index().unanalysed_count()
+    }
+
     /// Each photo in `folder` and every folder below it that `q` matches and that has a place,
     /// as its path, latitude and longitude, for a map. A sidecar's place goes before the EXIF's.
     pub fn located(&self, folder: &str, q: &Query) -> Result<Vec<(String, f64, f64)>> {
@@ -192,9 +197,10 @@ impl Library {
             .collect())
     }
 
-    /// Write `meta` into the sidecar of the photo at `rel` and into the index, so the next read
-    /// shows it without waiting for the watcher, whose news of the sidecar then finds the row up
-    /// to date.
+    /// Write `meta` into the sidecars of the photo at `rel` and into the index, so the next read
+    /// shows it without waiting for the watcher, whose news of the sidecars then finds the row up
+    /// to date. Where a RAW's own sidecar was written and Lightroom's then failed, the row waits
+    /// for that news.
     // ponytail: on the caller's thread, so a walk's batch in progress holds it up to one
     // transaction. A message to the worker would hold it up to the whole walk.
     pub fn set_meta(&self, rel: &str, meta: &Meta) -> Result<()> {
@@ -204,8 +210,7 @@ impl Library {
         }
         let path = self.root.join(rel);
         sidecar::write(&path, meta)?;
-        let xmp = Etag::of(&sidecar::path_for(&path)).ok();
-        index.set_meta(rel, meta, xmp.map(|e| e.mtime_ns))?;
+        index.set_meta(rel, meta, walk::xmp_stamp(&path))?;
         Ok(())
     }
 
@@ -344,6 +349,7 @@ impl Worker<'_> {
     fn take(&mut self, paths: &[PathBuf]) -> Result<()> {
         let mut photos = Vec::new();
         let mut seen = HashSet::new();
+        let mut listed = HashMap::new();
         for path in paths {
             let Some(rel) = rel_of(self.root, path) else {
                 continue;
@@ -352,12 +358,10 @@ impl Worker<'_> {
                 self.walk(&rel)?;
                 continue;
             }
-            let photo = match rel.strip_suffix(".xmp") {
-                Some(photo) => photo.to_string(),
-                None => rel,
-            };
-            if Kind::of(Path::new(&photo)).is_some() && seen.insert(photo.clone()) {
-                photos.push(photo);
+            for photo in photos_of(self.root, rel, &mut listed) {
+                if seen.insert(photo.clone()) {
+                    photos.push(photo);
+                }
             }
         }
         let walked = walk::sync(&mut self.index, self.root, &photos)?;
@@ -400,6 +404,44 @@ impl Worker<'_> {
             let _ = self.events.send(event);
         }
     }
+}
+
+/// The photos whose rows a change at `rel` may touch: the photo itself, the photo of its
+/// `<name>.<ext>.xmp`, or each RAW of the stem of Lightroom's `<stem>.xmp`, whichever it belongs
+/// to, from a listing of their folder kept in `listed`.
+fn photos_of(root: &Path, rel: String, listed: &mut HashMap<String, Vec<String>>) -> Vec<String> {
+    if let Some(photo) = rel.strip_suffix(".xmp")
+        && Kind::of(Path::new(photo)).is_some()
+    {
+        return vec![photo.to_string()];
+    }
+    if Kind::of(Path::new(&rel)).is_some() {
+        return vec![rel];
+    }
+    let (folder, name) = rel.rsplit_once('/').unwrap_or(("", &rel));
+    let Some(stem) = name
+        .strip_suffix(".xmp")
+        .or_else(|| name.strip_suffix(".XMP"))
+    else {
+        return Vec::new();
+    };
+    let names = listed.entry(folder.to_string()).or_insert_with(|| {
+        let entries = std::fs::read_dir(root.join(folder)).into_iter().flatten();
+        (entries.flatten())
+            .filter_map(|e| e.file_name().into_string().ok())
+            .filter(|name| !name.starts_with('.'))
+            .collect()
+    });
+    (names.iter())
+        .filter(|name| {
+            let path = Path::new(name);
+            Kind::of(path) == Some(Kind::Raw) && path.file_stem() == Some(stem.as_ref())
+        })
+        .map(|name| match folder {
+            "" => name.clone(),
+            folder => format!("{folder}/{name}"),
+        })
+        .collect()
 }
 
 /// `path` relative to `root` with `/` between folders, `None` outside it or under a hidden name.
@@ -473,6 +515,8 @@ mod tests {
         until(&events, &changed("Scans/new.jpg"));
         fs::write(path("Scans/new.jpg.xmp"), "x").unwrap();
         until(&events, &changed("Scans/new.jpg"));
+        fs::write(path("2025/2025-08 Alps/IMG_0102.xmp"), "x").unwrap();
+        until(&events, &changed("2025/2025-08 Alps/IMG_0102.CR3"));
         fs::remove_file(path("Scans/new.jpg")).unwrap();
         until(&events, &removed("Scans/new.jpg"));
 
@@ -581,6 +625,7 @@ mod tests {
         let cache = tempfile::tempdir().unwrap();
         let (library, events) = Library::open_at(root.path(), cache.path()).unwrap();
         analysed(&events, 3);
+        assert_eq!(library.unanalysed().unwrap(), 0);
 
         let suspects =
             (library.quality_suspects("", &Query::default(), &Thresholds::default())).unwrap();

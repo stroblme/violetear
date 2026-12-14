@@ -1,0 +1,159 @@
+//! The rows of the duplicates and similar photos tab, and what goes into them: a group's heading
+//! and button over its tiles, the photos of each group, what a tile says under a photo's name and
+//! which photos Reject All but the Best rejects.
+
+use super::Groups;
+use crate::item::Item;
+use crate::tile::{self, Tile};
+use colibri_core::Photo;
+use gtk::prelude::*;
+use std::cell::{Cell, RefCell};
+use std::collections::HashMap;
+use std::rc::{Rc, Weak};
+
+/// A row of the list: the group's heading, its Reject All but the Best button and its tiles.
+pub(super) struct Row {
+    pub root: gtk::Box,
+    pub title: gtk::Label,
+    pub subtitle: gtk::Label,
+    pub tiles: gtk::FlowBox,
+    pub more: gtk::Label,
+    pub shown: RefCell<Vec<Rc<Tile>>>,
+    /// The group bound, which the button rejects in and a click on a tile picks in.
+    pub group: Rc<Cell<Option<usize>>>,
+}
+
+/// A row's widgets, its button rejecting in the group the row is bound to through `groups`.
+pub(super) fn row(groups: &Weak<Groups>) -> Row {
+    let title = gtk::Label::builder()
+        .xalign(0.0)
+        .css_classes(["heading"])
+        .build();
+    let subtitle = gtk::Label::builder()
+        .xalign(0.0)
+        .hexpand(true)
+        .css_classes(["dimmed"])
+        .build();
+    let reject = gtk::Button::builder()
+        .label("Reject All but the Best")
+        .tooltip_text("Keep the Highest Rated Photo and Reject the Rest (B)")
+        .build();
+    let header = gtk::Box::builder().spacing(12).build();
+    header.append(&title);
+    header.append(&subtitle);
+    header.append(&reject);
+    let tiles = gtk::FlowBox::builder()
+        .selection_mode(gtk::SelectionMode::None)
+        .homogeneous(true)
+        .max_children_per_line(64)
+        .column_spacing(6)
+        .row_spacing(6)
+        .build();
+    let more = gtk::Label::builder()
+        .xalign(0.0)
+        .css_classes(["dimmed"])
+        .build();
+    let root = gtk::Box::builder()
+        .orientation(gtk::Orientation::Vertical)
+        .spacing(6)
+        .margin_start(12)
+        .margin_end(12)
+        .margin_top(12)
+        .margin_bottom(6)
+        .build();
+    root.append(&header);
+    root.append(&tiles);
+    root.append(&more);
+    let row = Row {
+        root,
+        title,
+        subtitle,
+        tiles,
+        more,
+        shown: RefCell::default(),
+        group: Rc::default(),
+    };
+    let (weak, group) = (groups.clone(), row.group.clone());
+    reject.connect_clicked(move |_| {
+        if let (Some(groups), Some(at)) = (weak.upgrade(), group.get()) {
+            groups.keep_best(at);
+        }
+    });
+    row
+}
+
+/// `groups` of paths with the photos `photos` holds under them, a path the index no longer holds
+/// left out, and a group left with one photo with it.
+pub(super) fn with_photos(
+    groups: Vec<Vec<(String, Option<u32>)>>,
+    photos: Vec<Photo>,
+) -> Vec<Vec<(Photo, Option<u32>)>> {
+    let mut photos: HashMap<String, Photo> =
+        photos.into_iter().map(|p| (p.rel.clone(), p)).collect();
+    (groups.into_iter())
+        .map(|group| {
+            (group.into_iter())
+                .filter_map(|(rel, distance)| Some((photos.remove(&rel)?, distance)))
+                .collect::<Vec<_>>()
+        })
+        .filter(|group| group.len() > 1)
+        .collect()
+}
+
+/// What a tile says under a photo's name: its folder, its size and how far it lies from its
+/// group's first.
+pub(super) fn details(photo: &Photo, distance: Option<u32>) -> String {
+    let folder = match photo.rel.rsplit_once('/') {
+        Some((folder, _)) => folder,
+        None => "Library",
+    };
+    let size = tile::size(photo.size);
+    match distance {
+        Some(0) | None => format!("{folder} · {size}"),
+        Some(1) => format!("{folder} · {size} · 1 bit"),
+        Some(bits) => format!("{folder} · {size} · {bits} bits"),
+    }
+}
+
+/// Every item of a group but the one to keep, its highest rated, or its first of those rated
+/// alike, a rejected photo counting as unrated.
+pub(super) fn all_but_best(items: &[Item]) -> Vec<Item> {
+    let rating = |item: &Item| item.photo().meta.rating.unwrap_or(0);
+    let best = (items.iter().enumerate())
+        .rev()
+        .max_by_key(|(_, item)| rating(item))
+        .map(|(at, _)| at);
+    (items.iter().enumerate())
+        .filter(|(at, _)| Some(*at) != best)
+        .map(|(_, item)| item.clone())
+        .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use colibri_core::{Kind, Meta};
+
+    fn item(rel: &str, rating: Option<u8>) -> Item {
+        Item::new(Photo {
+            rel: rel.to_string(),
+            kind: Kind::Image,
+            size: 1,
+            mtime_ns: 1,
+            exif: Default::default(),
+            meta: Meta {
+                rating,
+                ..Meta::default()
+            },
+        })
+    }
+
+    #[test]
+    fn the_best_is_the_highest_rated_or_the_first() {
+        let rels = |items: Vec<Item>| items.iter().map(Item::rel).collect::<Vec<_>>();
+        let rated = [item("a", Some(2)), item("b", Some(4)), item("c", Some(4))];
+        assert_eq!(rels(all_but_best(&rated)), ["a", "c"]);
+        let unrated = [item("a", None), item("b", None)];
+        assert_eq!(rels(all_but_best(&unrated)), ["b"]);
+    }
+}

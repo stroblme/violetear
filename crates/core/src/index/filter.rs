@@ -52,6 +52,7 @@ pub(super) fn condition(q: &Query) -> (String, Vec<Value>) {
                     param(ms(after))
                 )
             }
+            Term::Undated => "taken IS NULL".to_string(),
             Term::Camera(camera) => {
                 let p = param(camera.to_lowercase().into());
                 format!("instr(fold(make), {p}) OR instr(fold(model), {p})")

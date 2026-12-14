@@ -22,6 +22,11 @@ thread_local! {
     static UNDO: RefCell<Option<rename::Plan>> = const { RefCell::new(None) };
 }
 
+/// Whether the library has reported the photo at `rel` changed since the drill started.
+pub(super) fn heard_of(rel: &str) -> bool {
+    HEARD.with_borrow(|h| h.contains(rel))
+}
+
 /// Note the photo a change of the library names.
 pub fn heard(event: &Event) {
     if let Event::Changed(rel) = event {

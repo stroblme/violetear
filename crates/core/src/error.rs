@@ -17,7 +17,8 @@ pub enum Error {
     ChangedOnDisk { current: Etag },
     #[error("{0}")]
     Io(String),
-    /// A sidecar that does not read as XMP.
+    /// A sidecar that does not read as XMP, or Lightroom's that changed on disk once colibri's
+    /// own was written.
     #[error("{0}")]
     Sidecar(String),
     /// A photo's embedded metadata that does not read.

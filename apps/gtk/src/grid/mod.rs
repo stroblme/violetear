@@ -8,15 +8,20 @@
 //!
 //! A renamed photo keeps its item under its new name from the moment the rename lands, and the
 //! index's answers still holding its old name, until the watcher's news of it, are taken as its.
+//!
+//! While the grid shows stacks a cell stands for a stack, its top's item marked with the count
+//! (`stacks.rs`).
 
 mod cell;
-mod thumbs;
+mod stacks;
+pub mod thumbs;
 
 use crate::cull;
 use crate::item::Item;
 use crate::window::Window;
 use crate::work::off_thread;
 use adw::prelude::*;
+use colibri_core::stack::Stack;
 use colibri_core::{Photo, Query};
 use gtk::{gio, glib};
 use std::cell::{Cell, RefCell};
@@ -25,6 +30,8 @@ use std::path::Path;
 use std::rc::{Rc, Weak};
 use thumbs::Thumbs;
 
+pub use stacks::{Row, burst_gap};
+
 pub struct Grid {
     /// The tab's page: the search entry over the photos, or a status page where there are none.
     pub page: gtk::Box,
@@ -32,6 +39,8 @@ pub struct Grid {
     pub store: gio::ListStore,
     selection: gtk::MultiSelection,
     pub search: gtk::SearchEntry,
+    /// Shows a stack as one cell while active, `S`.
+    stacks: gtk::ToggleButton,
     stack: gtk::Stack,
     empty: adw::StatusPage,
     thumbs: Rc<Thumbs>,
@@ -39,6 +48,15 @@ pub struct Grid {
     folder: RefCell<String>,
     /// Counts the queries asked, so only the newest answer lands.
     ticket: Cell<u64>,
+    /// The newest answer, every photo a stack of its own while the grid shows no stacks, and the
+    /// query it answered.
+    answer: RefCell<Vec<Stack>>,
+    answered: Cell<u64>,
+    /// The tops of the stacks shown open.
+    opened: RefCell<HashSet<String>>,
+    /// The partners a closed stack hides under its top, by the top's path, which an edit of the
+    /// top reaches too (`stacks.rs`).
+    partners: RefCell<HashMap<String, Vec<Item>>>,
     renamed: RefCell<Renamed>,
     window: Weak<Window>,
 }
@@ -48,9 +66,15 @@ impl Grid {
         let store = gio::ListStore::new::<Item>();
         let selection = gtk::MultiSelection::new(Some(store.clone()));
         let thumbs = Thumbs::new(root.to_path_buf(), cell::edge(window.window.scale_factor()));
+        let weak = Rc::downgrade(window);
+        let open = move |item: &Item| {
+            if let Some(grid) = weak.upgrade().and_then(|w| w.grid()) {
+                grid.toggle_stacks(std::slice::from_ref(item));
+            }
+        };
         let view = gtk::GridView::builder()
             .model(&selection)
-            .factory(&cell::factory(&thumbs))
+            .factory(&cell::factory(&thumbs, open))
             .enable_rubberband(true)
             .build();
         let scroller = gtk::ScrolledWindow::builder()
@@ -77,14 +101,28 @@ impl Grid {
             .placeholder_text("Search photos, as rating:>=3 tag:beach")
             .hexpand(true)
             .build();
-        let bar = adw::Clamp::builder()
+        let clamp = adw::Clamp::builder()
             .maximum_size(560)
             .child(&search)
+            .hexpand(true)
+            .build();
+        // Off the keyboard's way, which `S` covers.
+        let stacks = gtk::ToggleButton::builder()
+            .icon_name("view-paged-symbolic")
+            .tooltip_text("Show Stacks (S)")
+            .active(true)
+            .focus_on_click(false)
+            .css_classes(["flat"])
+            .build();
+        let bar = gtk::Box::builder()
+            .spacing(6)
             .margin_start(12)
-            .margin_end(12)
+            .margin_end(6)
             .margin_top(6)
             .margin_bottom(6)
             .build();
+        bar.append(&clamp);
+        bar.append(&stacks);
         let page = gtk::Box::new(gtk::Orientation::Vertical, 0);
         page.append(&bar);
         page.append(&stack);
@@ -94,11 +132,16 @@ impl Grid {
             store,
             selection,
             search,
+            stacks,
             stack,
             empty,
             thumbs,
             folder: RefCell::default(),
             ticket: Cell::new(0),
+            answer: RefCell::default(),
+            answered: Cell::new(0),
+            opened: RefCell::default(),
+            partners: RefCell::default(),
             renamed: RefCell::default(),
             window: Rc::downgrade(window),
         });
@@ -125,7 +168,8 @@ impl Grid {
             let Some(window) = weak.upgrade() else {
                 return glib::Propagation::Proceed;
             };
-            if window.view_key(key, state) {
+            let stacked = window.grid().is_some_and(|g| g.stack_key(key, state));
+            if stacked || window.view_key(key, state) {
                 return glib::Propagation::Stop;
             }
             let selected = window.grid().map(|g| g.selected()).unwrap_or_default();
@@ -137,9 +181,18 @@ impl Grid {
         self.view.add_controller(keys);
 
         let grid = Rc::downgrade(self);
-        self.search.connect_search_changed(move |_| {
+        self.stacks.connect_toggled(move |_| {
             if let Some(grid) = grid.upgrade() {
                 grid.refresh();
+            }
+        });
+        let grid = Rc::downgrade(self);
+        self.search.connect_search_changed(move |search| {
+            if let Some(grid) = grid.upgrade() {
+                grid.refresh();
+                if let Some(window) = grid.window.upgrade() {
+                    window.searched(&search.text());
+                }
             }
         });
         // Escape empties the search and Enter keeps it, both handing the keyboard to the photos.
@@ -173,18 +226,33 @@ impl Grid {
         self.folder.borrow().clone()
     }
 
-    /// Ask the library for the folder's photos that the search matches, on a worker, and merge
-    /// the newest answer into the store.
+    /// Ask the library for the folder's photos that the search matches, as stacks while the grid
+    /// shows them, on a worker, and merge the newest answer into the store.
     pub fn refresh(&self) {
-        let Some(library) = self.window.upgrade().and_then(|w| w.library()) else {
+        let Some(window) = self.window.upgrade() else {
+            return;
+        };
+        let Some(library) = window.library() else {
             return;
         };
         let ticket = self.ticket.get() + 1;
         self.ticket.set(ticket);
         let (folder, query) = (self.folder(), Query::parse(&self.search.text()));
+        let gap = self
+            .stacked()
+            .then(|| burst_gap(window.shell.config.borrow().burst_gap_s));
         let window = self.window.clone();
         glib::spawn_future_local(async move {
-            let found = off_thread("query", move || library.photos_under(&folder, &query)).await;
+            let found = off_thread("query", move || match gap {
+                Some(gap) => library.stacks_under(&folder, &query, gap),
+                None => (library.photos_under(&folder, &query)).map(|photos| {
+                    photos
+                        .into_iter()
+                        .map(|p| Stack { photos: vec![p] })
+                        .collect()
+                }),
+            })
+            .await;
             let Some(window) = window.upgrade() else {
                 return;
             };
@@ -192,7 +260,11 @@ impl Grid {
                 return;
             };
             match found {
-                Some(Ok(photos)) => grid.merge(photos, ticket),
+                Some(Ok(stacks)) => {
+                    grid.answer.replace(stacks);
+                    grid.answered.set(ticket);
+                    grid.lay_out();
+                }
                 Some(Err(e)) => window.toast(&format!("Cannot list the photos: {e}")),
                 None => {}
             }
@@ -204,19 +276,23 @@ impl Grid {
         self.ticket.get()
     }
 
-    /// Bring the store to `photos`, the answer to query `ticket`, keeping each photo that stays
-    /// as the same item, so its row, selection and thumbnail stay, and splicing only the span
-    /// that changed.
+    /// Bring the store to `rows`, from the answer to query `ticket`, keeping each photo that
+    /// stays as the same item, so its row, selection and thumbnail stay, and splicing only the
+    /// span that changed.
     /// A photo renamed since is found under its old name until the index has caught up
     /// ([`Renamed::take`]).
-    fn merge(&self, photos: Vec<Photo>, ticket: u64) {
+    fn merge(&self, rows: Vec<Row>, ticket: u64) {
         let old: Vec<Item> = self.items().collect();
-        let mut by_rel: HashMap<String, Item> = old.iter().map(|i| (i.rel(), i.clone())).collect();
+        // A partner a closed stack hid keeps its item as the stack opens.
+        let hidden: Vec<Item> = self.partners.borrow().values().flatten().cloned().collect();
+        let mut by_rel: HashMap<String, Item> = (old.iter().chain(&hidden))
+            .map(|i| (i.rel(), i.clone()))
+            .collect();
         let mut renamed = self.renamed.borrow_mut();
-        let mut items = Vec::with_capacity(photos.len());
+        let mut items = Vec::with_capacity(rows.len());
         let mut placed = HashSet::new();
         let edit = self.window.upgrade().map(|w| w.edit.clone());
-        for photo in photos {
+        for (photo, stack, open) in rows {
             let item = match renamed.take(&photo, &mut by_rel) {
                 Some((item, false)) => item,
                 Some((item, true)) => {
@@ -232,6 +308,13 @@ impl Grid {
                     item
                 }
             };
+            // Set apart from the photo, which `Item::update` may leave as it was.
+            if item.stack() != stack {
+                item.set_stack(stack);
+            }
+            if item.open() != open {
+                item.set_open(open);
+            }
             // An answer between the two halves of a rename may hold both of its names.
             if placed.insert(item.clone()) {
                 items.push(item);
@@ -282,9 +365,11 @@ impl Grid {
                 true => "No Results Found",
                 false => "No Photos",
             });
-            self.empty.set_description(Some(match searched {
-                true => "No photo in this folder matches the search",
-                false => "Photos added to this folder show here",
+            let library = self.folder.borrow().is_empty();
+            self.empty.set_description(Some(match (searched, library) {
+                (true, true) => "No photo in the library matches the search",
+                (true, false) => "No photo in this folder matches the search",
+                (false, _) => "Photos added to this folder show here",
             }));
         }
         self.stack
@@ -348,6 +433,12 @@ impl Grid {
         for (at, _) in images.take(n) {
             self.selection.select_item(at as u32, false);
         }
+    }
+
+    /// Whether the newest query asked has landed in the store.
+    #[cfg(feature = "bench")]
+    pub fn settled(&self) -> bool {
+        self.answered.get() == self.ticket.get()
     }
 
     /// How many renamed photos the index has yet to answer with under their new names.
@@ -421,6 +512,12 @@ pub fn changed_span<T: PartialEq>(old: &[T], new: &[T]) -> Option<(usize, usize,
 /// The grid's own CSS, its cells'.
 pub fn css() -> &'static str {
     cell::css()
+}
+
+/// What a thumbnail is read at for a display's `scale`, the grid's, so the views that show
+/// thumbnails share its cache.
+pub fn thumb_edge(scale: i32) -> u32 {
+    cell::edge(scale)
 }
 
 #[cfg(test)]

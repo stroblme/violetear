@@ -1,8 +1,8 @@
 //! A search as one text with qualifiers, as `rating:>=4 tag:beach taken:2026 -flag:reject`.
 //!
 //! The qualifiers are `rating:`, `flag:`, `label:`, `tag:` (the tag or one nested under it),
-//! `taken:` (a year, a month, a day, a span `a..b`, or the last days, weeks, months or years up to
-//! today as `last-30-days`), `camera:`, `path:` (a piece of the path), `folder:` (the folder or one
+//! `taken:` (a year, a month, a day, a span `a..b`, the last days, weeks, months or years up to
+//! today as `last-30-days`, or `none` for no capture time), `camera:`, `path:` (a piece of the path), `folder:` (the folder or one
 //! below it, from the library root) and `kind:`.
 //!
 //! Every token that is no qualifier is a word of the text, and each word has to be in the
@@ -48,6 +48,8 @@ pub enum Term {
     /// `taken:2026-05`, `taken:2026-05-01..2026-05-14` or `taken:last-30-days`, as the days it
     /// spans, the last of them today.
     Taken(RangeInclusive<NaiveDate>),
+    /// `taken:none`, a photo with no capture time.
+    Undated,
     /// `camera:`, a piece of the make or model.
     Camera(String),
     /// `path:`, a piece of the path relative to the library root.
@@ -180,6 +182,7 @@ fn term(name: &str, value: &str) -> Option<Term> {
             _ => return None,
         }),
         "tag" => Term::Tag(value.to_string()),
+        "taken" if word == "none" => Term::Undated,
         "taken" => Term::Taken(taken(&word, Local::now().date_naive())?),
         "camera" => Term::Camera(value.to_string()),
         "path" => Term::Path(value.to_string()),
@@ -317,6 +320,7 @@ mod tests {
                 only(false, Term::Taken(day(2025, 8, 1)..=day(2026, 1, 31))),
             ),
             ("taken:soon", text("taken:soon")),
+            ("-taken:None", only(true, Term::Undated)),
             ("camera:fuji", only(false, Term::Camera("fuji".into()))),
             ("path:Alps", only(false, Term::Path("Alps".into()))),
             (

@@ -115,8 +115,8 @@ import_twice = sh -c 'mkdir -p "$$HEADLESS_DIR/card/DCIM/100CANON" && \
 ## drills: run the drills that assert under Xvfb
 #
 # The second launch opens the scratch directory's empty library, which only the launch's own
-# shell can name, and the grid, culling, rename, compare and survey drills a copy of the generated
-# library.
+# shell can name, and the grid, culling, rename, compare, survey, edit, stacks, similar, quality,
+# preset export, map and geotag drills a copy of the generated library.
 drills: gtk-bench xvfb $(LIBRARY)/.gen-library
 	@$(call drill,COLIBRI_BENCH_SMOKE=1 timeout 60 $(TARGET_DIR)/colibri,bench smoke first-frame [0-9],no first frame from the smoke drill)
 	@$(call drill,COLIBRI_BENCH_SMOKE=1 sh -c 'exec timeout 60 "$$0" "$$HEADLESS_DIR/library"' $(TARGET_DIR)/colibri,bench smoke walked [0-9],the walk of the library named on the command line never landed)
@@ -129,6 +129,12 @@ drills: gtk-bench xvfb $(LIBRARY)/.gen-library
 	@$(call drill,COLIBRI_BENCH_SURVEY=1 $(on_copy),bench survey dropped count=5,survey never painted its photos or never dropped one)
 	@$(call drill,COLIBRI_BENCH_EDIT=1 $(on_copy),bench edit burst [0-9]* moves,the edit pane's slider moves never reached the loupe)
 	@$(call drill,COLIBRI_BENCH_EXPORT=1 $(on_copy),bench export .* ok,the edited photo was never saved at its crop's size)
+	@$(call drill,COLIBRI_BENCH_STACKS=1 $(on_copy),bench stacks stacked=[0-9]* opened=,the grid's stacks never opened or folded their photos)
+	@$(call drill,COLIBRI_BENCH_SIMILAR=1 $(on_copy),bench similar duplicates=1,the copies of a photo were never grouped with it)
+	@$(call drill,COLIBRI_BENCH_QUALITY=1 $(on_copy),bench quality rejected .* flag=Reject,the blurred photo was never a suspect or never rejected)
+	@$(call drill,COLIBRI_BENCH_PRESET_EXPORT=1 $(on_copy),bench preset-export ok,the batch never saved its files at the export preset's size without their place)
+	@$(call drill,COLIBRI_BENCH_MAP=1 $(on_copy),bench map zoom=13 markers=,the map never clustered the located photos)
+	@$(call drill,COLIBRI_BENCH_GEOTAG=1 $(on_copy),bench geotag undone .* place=none,the GPX's places never reached the sidecars or their undo never took them back)
 
 # The generated library the drills copy, made again when its generator changes.
 $(LIBRARY)/.gen-library: crates/core/examples/gen-library/main.rs

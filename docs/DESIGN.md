@@ -31,7 +31,9 @@ It follows the [GNOME Human Interface Guidelines](https://developer.gnome.org/hi
   An index of another schema version, or one SQLite cannot read, is deleted and built anew, which costs the same however large it is.
   Every write is `BEGIN IMMEDIATE`, so a second writer waits under the busy timeout and never fails at once with "database is locked".
 - **A walk reads on a pool and writes on one thread** (`walk`).
-  It skips hidden entries, lists only what `Kind::of` names and puts each sidecar's mtime on its photo's row, so a photo whose size, mtime and sidecar mtime match its row costs a stat and nothing more.
+  It skips hidden entries, lists only what `Kind::of` names and puts a stamp of each photo's sidecars on its row, so a photo whose size, mtime and stamp match its row costs a stat and nothing more.
+  The stamp is the mtime of `<name>.<ext>.xmp`, plus that of a RAW's `<stem>.xmp` by its name alone, whichever RAW it belongs to, so the listing reads no file.
+  That sum moves when either file changes or goes, while the newer of the two would miss the older one deleted or synced in with its old mtime.
   The others are read on a thread per core and written by the worker in transactions of 256 photos in walk order.
   Each stat is taken before its file is read, so a file changed meanwhile keeps a stale stat and is read again on the watcher's news of it.
   A link is followed as accent follows one, never into the library, a folder above the link, a kernel tree or a FUSE mount, and only once to each target.
@@ -39,23 +41,26 @@ It follows the [GNOME Human Interface Guidelines](https://developer.gnome.org/hi
 - **The watch set** (`watch`) is one non-recursive inotify watch per folder the walk kept, added before the folder is listed and debounced for 300 ms.
   Its news is only which paths changed, and the worker looks at the disk for what each one now is.
   A path that is or was a folder is walked, a photo or a sidecar has its photo's row brought up to date, and the opens a walk's own reads cause are no news.
+  Lightroom's `<stem>.xmp` brings up to date each RAW of its stem that a listing of its folder finds.
 - **The analysis pass** measures each rendered photo once the walk is done, a batch of 16 at a time whenever the watcher has no news, so a stop or a change waits for a few decodes at most.
   It decodes the photo shrunk to 512 px, the thumbnail spec's x-large, in its own colours as a thumbnail is made, and never reads a cached thumbnail, since another app's would score differently.
   Four threads of its own share the work, each holding one whole decoded photo, so its memory stays bounded and the window keeps the other cores and the global rayon pool.
   The row keeps the photo's pHash, its sharpness, its share of clipped highlights and of crushed shadows and its mean luma, beside the mtime of the file they were measured from.
   A photo whose mtime has moved on is measured again and its old measures are not read meanwhile, while a sidecar's change keeps them, and a file that does not decode is measured once and left empty.
   Each batch reaches the window as `Event::Analysed` with its count, and RAW and video wait until they have decoders.
+  No event marks the pass's end, so `Library::unanalysed` counts the photos it has yet to measure.
 - **Reads run on the caller's thread** through the library's own connection, and so does `set_meta`.
-  It writes the sidecar and then the row with the sidecar's new mtime, so the watcher's news of that write finds nothing to read.
+  It writes the sidecars and then the row with their new stamp, so the watcher's news of that write finds nothing to read.
+  Where Lightroom's sidecar fails after a RAW's own landed, the row waits for that news instead.
 - **Library and culling come first.**
   Editing works on rendered formats (JPEG, PNG, HEIF, AVIF, TIFF, JPEG XL, WebP), and RAW development comes later as a decode stage in front of the same pipeline.
   A file's kind is told by its extension, any case, and a `.xmp` is never a photo.
 - **Metadata lives in XMP sidecars.**
   Ratings, flags, colour labels, tags, captions and places go into `<name>.<ext>.xmp` beside each file, RAW and video included, which digiKam and darktable read under the same name.
+  A RAW also gets Lightroom's `<stem>.xmp`, kept in step with its own and read where that is missing.
   A sidecar keeps whatever another tool wrote into it, so colibri rewrites only its own fields, in the forms digiKam, darktable and Lightroom write.
   The photo itself is never written for metadata until the app is stable.
 - **Sidecars** are read by a small XMP module of colibri's own over `roxmltree`, which finds each property by its namespace URI, whatever its prefix, its form or the `rdf:Description` it sits in.
-  colibri writes `<name>.<ext>.xmp` only and never Lightroom's `<name>.xmp`, so a RAW+JPEG pair keeps two sidecars.
   Each field reads from the first property that holds it, since digiKam and darktable both read the first alias they find.
   The flag comes from `xmp:Rating="-1"`, `xmpDM:pick`, `digiKam:PickLabel` and `xmpDM:good` in that order, the stars from `xmp:Rating`, and the colour label from `xmp:Label`, `digiKam:ColorLabel` and `darktable:colorlabels`.
   Tags come from `lr:hierarchicalSubject` without darktable's own `darktable|…` entries, else `digiKam:TagsList`, else `dc:subject`, and the title and caption are the `x-default` items of `dc:title` and `dc:description`.
@@ -64,6 +69,15 @@ It follows the [GNOME Human Interface Guidelines](https://developer.gnome.org/hi
   A reject is `xmp:Rating="-1"` as darktable writes it, so a rejected photo's sidecar keeps no stars, and a label name colibri does not know, such as digiKam's `Orange`, stays until the user sets another.
   Each edit is spliced into the original text and read back before the safe save, so every other byte stays as another tool wrote it.
   A sidecar that already says what colibri would write is left alone, and a changed one gets a new mtime, which darktable compares to notice it.
+- **Lightroom's sidecar** of a RAW, DNG included, is `<stem>.xmp`, as `IMG_1.CR3` has `IMG_1.xmp`, and it is read as `.XMP` too.
+  It belongs to the RAW whose extension its `photoshop:SidecarForExtension` names in any case, or to the only RAW of its stem in the folder where it names none.
+  A `<stem>.xmp` that names no extension beside a CR3 and a DNG of one stem is therefore read and written for neither, and where none is there yet the first of them written makes one naming its own.
+  A JPEG partner never reads or writes it, since Lightroom keeps a JPEG's metadata embedded, so a RAW+JPEG pair keeps a sidecar each and Lightroom's beside the RAW.
+  A RAW whose stem names a photo, as `a.jpg.CR3`, has none, because `a.jpg.xmp` is the JPEG's own.
+  A write goes into the RAW's `<name>.<ext>.xmp` and then into `<stem>.xmp` through the same splice, so each file keeps what other tools wrote into it.
+  A RAW's first sidecar of its own starts as a copy of Lightroom's, so darktable and digiKam see everything Lightroom wrote, and a new `<stem>.xmp` names the RAW's extension in upper case, as Lightroom 6 wrote `CR2`.
+  Both edits are made before either file is written, and Lightroom's failing after the first landed keeps that one and names the file that failed.
+  A `<stem>.xmp` that does not read as XMP is no photo's, so it is neither read nor written over.
 - **A photo's place** in its sidecar is `exif:GPSLatitude` and `exif:GPSLongitude`, read in XMP's `DDD,MM.mmk` and `DDD,MM,SSk` forms or in decimal degrees as darktable also reads them, with `exif:GPSAltitude` and its `exif:GPSAltitudeRef`.
   colibri writes them as darktable does, the minutes to a millionth and the altitude in tenths of a metre beside its reference, because digiKam reads no decimal degrees and darktable no altitude without its reference.
   It adds `exif:GPSVersionID="2.2.0.0"` where the file holds none, and removing a place removes those five properties as darktable does.
@@ -95,23 +109,24 @@ It follows the [GNOME Human Interface Guidelines](https://developer.gnome.org/hi
   The `[quality]` table's defaults call a photo blurred under 1.0, overexposed with a quarter of it clipped or a mean over 0.85, and underexposed with a quarter crushed or a mean under 0.15, about 3 EV under an average scene.
   They are judged at read time (`Library::quality_suspects`), so a changed threshold needs no new pass.
 - **A search is one text with qualifiers**, as `rating:>=4 tag:beach taken:2026 -flag:reject`.
-  The qualifiers are `rating:`, `flag:`, `label:`, `tag:` (the tag or one nested under it), `taken:` (a year, a month, a day, a span `a..b` or the last days, weeks, months or years up to today as `last-30-days`), `camera:`, `path:` (a piece of the path), `folder:` (the folder or one below it, named from the root) and `kind:`, and a `-` before one leaves out what it names.
+  The qualifiers are `rating:`, `flag:`, `label:`, `tag:` (the tag or one nested under it), `taken:` (a year, a month, a day, a span `a..b`, the last days, weeks, months or years up to today as `last-30-days`, or `none` for a photo with no capture time), `camera:`, `path:` (a piece of the path), `folder:` (the folder or one below it, named from the root) and `kind:`, and a `-` before one leaves out what it names.
   Each word that is no qualifier has to be in a photo's name, title, caption, tags or camera, a quoted text is matched whole, and case never matters.
 - **Import** (`import`) copies from a camera or a card into the library, planned first so the window can preview it and run it after.
   On a card the source is the mount's `DCIM`, and a camera is the folder gvfs mounts it at through gphoto2.
-  A name template files each photo, and partners, the files of one folder that share a stem, get one name and one suffix while a sidecar travels with its photo.
+  A name template files each photo, and partners, the files of one folder that share a stem, get one name and one suffix while sidecars travel with their photo.
+  Lightroom's goes along under the RAW's new stem, its `SidecarForExtension` left as it is.
   The source is scanned once, its EXIF read on a thread per core, and each template is planned from that scan, so trying templates walks a camera only once.
-  A photo whose size and blake3 hash match a file in its destination folder is skipped as a duplicate, and a destination another file holds, by its name or its sidecar's, takes the first `-1`, `-2` … that frees every partner's.
+  A photo whose size and blake3 hash match a file in its destination folder is skipped as a duplicate, and a destination another file holds, by its name or its sidecars', a RAW's `<stem>.xmp` among them, takes the first `-1`, `-2` … that frees every partner's.
   Each copy is a temp file in the destination folder, synced with the source's mtime and renamed in with `renameat2`'s `RENAME_NOREPLACE`, so nothing is ever written over.
-  A run copies four photos at once, since cameras and cards are bound by their I/O, and a move deletes a source only once it and its sidecar are copied.
-  A move within one filesystem renames the photo and its sidecar instead, and puts the photo back if its sidecar cannot follow.
+  A run copies four photos at once, since cameras and cards are bound by their I/O, and a move deletes a source only once it and its sidecars are copied.
+  A move within one filesystem renames the photo and its sidecars instead, and puts back what moved if a sidecar cannot follow.
   A library whose root is gone, as on a drive since unplugged, is refused before anything is copied, since the copies would make its folders afresh under the mount point.
 - **Name templates** are text with tokens in braces, `{name}`, `{ext}`, `{year}`, `{month}`, `{day}`, `{hour}`, `{minute}`, `{second}`, `{camera}` and `{seq}` or `{seq:N}`, as in `{year}/{year}-{month}-{day}/{camera}_{seq:4}`.
   A template names a file up to its extension, which every file keeps, so a RAW+JPEG pair stays a pair and its sidecars keep finding it.
   The capture time comes from EXIF or else the mtime, read once for a group so a CR3 takes its JPEG's, and `{seq}` counts the batch in capture order.
   An unknown token is refused, and so is a name with an empty part or one starting with a dot, which covers an empty, absolute or `..` path.
-- **Batch rename** (`rename`) names the selected photos in their folders by a template without `/`, each with its partners and every sidecar.
-  Its plan lists each conflict before anything moves, a name two photos would share or one held by a file that stays, its sidecar's name included.
+- **Batch rename** (`rename`) names the selected photos in their folders by a template without `/`, each with its partners and every sidecar, Lightroom's under the RAW's new stem.
+  Its plan lists each conflict before anything moves, a name two photos would share or one held by a file that stays, its sidecars' names included, and a `<stem>.xmp` two RAWs would share.
   A run moves every file to a hidden temp name and then on to its new one, so a swap or a cycle lands, and a failure on the way puts everything back.
   It returns the reverse plan, so an Undo is one more run.
   Neither an import nor a rename tells the index, since the watcher sees their files land.
@@ -213,8 +228,9 @@ It follows the [GNOME Human Interface Guidelines](https://developer.gnome.org/hi
 - Each window is a `Window` holding its panes, its tabs, its toasts and the library it is open on, while the process's one `Shell` holds the config every window applies.
   A sidebar pane is a page of `Window::panes` and a photo view a page of `Window::tabs`, and both hear of the library's changes in `Window::on_event`.
 - The views share each photo as one `Item`, a GObject in the grid's `gio::ListStore`, so a change made through one view shows in every other at once (`item.rs`, `views.rs`).
-  The loupe steps through that store, and `Window::current` names the photos the Info pane shows and the culling keys act on, the photo of the loupe or of the active side of compare or survey while that view is in front, and the grid's selection otherwise.
-- A burst of the library's news is gathered for 200 ms, and the grid and the folders are then asked again on a worker, so a walk's thousands of changes cost a query every so often and never one each.
+  The loupe steps through that store, and `Window::current` names the photos the Info pane shows and the culling keys act on, the photo of the loupe or of the active side of compare or survey while that view is in front, the active photo of the duplicates or the selected suspects of the quality view while that tab is, and the grid's selection otherwise.
+  The duplicate and quality views take the grid's item of each photo it holds and make one for the rest.
+- A burst of the library's news is gathered for 200 ms, and the grid, the folders and the timeline are then asked again on a worker, so a walk's thousands of changes cost a query every so often and never one each.
 
 ### Header bars
 
@@ -226,7 +242,7 @@ It follows the [GNOME Human Interface Guidelines](https://developer.gnome.org/hi
 
 ### Sidebar
 
-- An `AdwInlineViewSwitcher` in icon mode sits over an `AdwViewStack` of the panes, Folders, Info and Edit.
+- An `AdwInlineViewSwitcher` in icon mode sits over an `AdwViewStack` of the panes, Folders, Library, Info and Edit.
   Each toggle has its pane's title as its tooltip, so the icons stay discoverable.
 - Its width is dragged on the `GtkPaned` handle, from 280 px by default down to 200 px.
 - Below 760 sp an `AdwBreakpoint` hides the sidebar, which is the default sidebar beside a 480 px column.
@@ -239,11 +255,22 @@ It follows the [GNOME Human Interface Guidelines](https://developer.gnome.org/hi
 - Each folder's children are a store of their own, spliced as the folders change, so a row that stays keeps its expansion and its selection, and a folder's arrow shows only while it holds folders.
 - The folders are read again with the grid, after a burst of the library's news.
 
+### Library pane
+
+- The smart albums sit over the timeline in a pane of their own and not under the folder tree, since a tree that grows with the library would push them out of sight, and both search the whole library where a folder picks a place.
+- Picking an album or a span of the timeline picks the tree's root row and puts its search in the grid's entry, so the grid, the tree and the entry agree, and Enter hands the keyboard to the photos.
+  A search typed since, or an album picked, takes the pick off the row it no longer matches.
+- Smart Albums lists the config's albums in its order, each with a menu to rename or delete it, which Delete and a right click reach too.
+  Save Search as Smart Album… (`win.save-search`, its `+` button and the primary menu) asks for a name for the grid's search, a name an album holds taking the new query, and a rename refuses a name another album holds.
+  A deleted album comes back from the toast's Undo, and every change goes through the shell into `config.toml`, so a hand edit of the file shows in the list too.
+- Timeline is a `GtkListView` over a `GtkTreeListModel` of years, their months and their days with each one's count, the undated last under No Date, which searches `taken:none`.
+  Each row's key is its span as `taken:` reads it, and each span's children are a store of their own, spliced as the counts change, so a row that stays keeps its expansion and only its count moves.
+
 ### Tabs
 
 - One `AdwTabView` + `AdwTabBar` fill the main column, the bar styled `.inline` and hidden while it holds a single tab.
 - The grid's tab is pinned, an icon at the start of the bar with no close button, since a library always has its grid.
-- The loupe, Compare and Survey are one tab each, opened right after the grid's and reused by every photo opened, as accent reuses its preview tab, and closing one lets go of what it decoded.
+- The loupe, Compare, Survey, the duplicates or similar photos and the quality suspects are one tab each, opened right after the grid's and reused by every photo opened or search run, as accent reuses its preview tab, and closing one lets go of what it decoded or listed.
 
 ### Grid
 
@@ -257,6 +284,10 @@ It follows the [GNOME Human Interface Guidelines](https://developer.gnome.org/hi
   The last 256 photos scrolled away keep theirs, so scrolling back is instant while the memory stays bounded.
 - Selection is multiple, with rubber-band, Shift and Ctrl, and the first photo is selected whenever an answer leaves none selected, so the culling keys always have one.
   Enter or a double-click opens the loupe.
+- Stacks show as one cell each by default, the stack's top with its count on an `.osd` pill over the thumbnail's corner, and the toggle beside the search or `S` shows every photo on its own instead.
+  A click on the count or Shift+S on the selection opens a stack in place, its photos after its top and every cell of it tinted, and closes it again.
+  The grid keeps the stacks of its last answer, so opening or closing one lays the store out again without asking the library, and the loupe, compare and survey step through the store, which shows a closed stack's top alone.
+- A config's `burst_gap_s` that is negative or NaN joins no burst and one too large for a `Duration` joins every shot of a camera in a folder.
 - A folder without photos and a search without matches each say so in an `AdwStatusPage`.
 
 ### Loupe
@@ -296,10 +327,28 @@ It follows the [GNOME Human Interface Guidelines](https://developer.gnome.org/hi
 - `/` or the close button a photo shows under the pointer drops it from the survey and from the grid's selection, and dropping the last one closes the tab.
 - Enter or a double-click opens the active photo in the loupe, and Escape goes back to the grid with the selection as it is.
 
+### Duplicates and similar photos
+
+- Find Duplicates… and Find Similar Photos… in the primary menu look through the whole library on a worker and list the groups in one tab, newest first, each a row of its photos with their names, folders and sizes, and for similar ones how many bits each lies from the group's first.
+  A `GtkListView` holds the groups, so only the rows on screen hold tiles, and a row shows its first 24 photos with a count of the rest, so a timelapse of thousands of alike frames stays one row.
+- The arrows, Home and End move the active photo, outlined in the accent colour, Left and Right through a group and on into the next, Up and Down to the group before or after, and the culling keys act on it.
+- Reject All but the Best, the button over each group or `B` for the active photo's, keeps the group's highest rated photo, or its first of those rated alike, and rejects the rest through the culling's writes, with Undo in the toast.
+- While the analysis pass still measures photos a banner counts them, and the similar photos are looked for again once it is done, since only a measured photo has a pHash, while duplicates need no pass.
+- A library without groups says so in an `AdwStatusPage`, and Escape goes back to the grid.
+
+### Quality
+
+- Find Blurred or Badly Exposed… lists the quality scan's suspects of the grid's folder or of the whole library, picked in a toggle group, as tiles in a `GtkGridView` with each reason as a chip in the warning colour, and the thresholds stay in the config's `[quality]` table.
+- Nothing is rejected without the user's say.
+  The suspects are selected as the grid's photos are, with the pointer, Shift, Ctrl, `Ctrl+A` or Select All, and Reject Selected or `X` rejects them through the culling's writes, with Undo in the toast.
+- The culling keys act on the selection, the Info pane shows it, and a banner counts the photos the analysis pass has yet to measure until it is done, when the scan runs again.
+
 ### Culling
 
 - Lightroom's keys cull the grid's selection and the photo of the loupe or of compare's or survey's active side, where `0`–`5` set the stars, `P` picks, `X` rejects and `U` lifts either, and `6`, `7`, `8` and `9` give the red, yellow, green and blue labels.
   Purple and no label come from the Info pane.
+- A closed stack's top stands for its partners, so a culling key or an Info edit of it reaches the RAW beside its JPEG too and both sidecars say the same, as darktable and Lightroom each read their own.
+  The other shots of a burst are left as they were, as in Lightroom, where a key on a closed stack acts on its top alone, since each shot is a photo of its own.
 - Stars given to a rejected photo lift the reject and a reject takes the stars, since a sidecar keeps both in `xmp:Rating` as darktable writes it.
 - An edit shows on the photo at once and is written through `Library::set_meta` on the window's one writer thread, in order, so a slow disk never holds up typing and two quick edits of one photo land as they were made.
   A write that fails puts the photo back and says why in a toast, and the window waits for the writes on their way as it closes, opens another library or quits.
@@ -365,8 +414,10 @@ It follows the [GNOME Human Interface Guidelines](https://developer.gnome.org/hi
 
 ### Primary menu
 
-- Its sections hold Open Folder…, then Import… and Rename…, then Save As…, Overwrite Original… and Apply a Preset to the Selection…, then Preferences, Keyboard Shortcuts, About Colibri and Quit, and `F10` opens it.
+- Its sections hold Open Folder…, then Import… and Rename…, then Save Search as Smart Album…, Find Duplicates…, Find Similar Photos… and Find Blurred or Badly Exposed…, then Save As…, Overwrite Original… and Apply a Preset to the Selection…, then Preferences, Keyboard Shortcuts, About Colibri and Quit, and `F10` opens it.
 - Labels come from the action table, so the menu and Keyboard Shortcuts cannot disagree.
+- Keyboard Shortcuts lists the action table's chords and the keys the views handle themselves in the groups of the keyboard table below, and a test keeps every chord of the table in it.
+  A key pressed alone is never an application accelerator, which would take it from a text being typed into, so each view handles its own.
 
 ### Empty states
 
@@ -423,14 +474,31 @@ It follows the [GNOME Human Interface Guidelines](https://developer.gnome.org/hi
 
 ## Keyboard
 
+### Library
+
 | Action | Keys |
 | --- | --- |
 | Open Folder | `Ctrl+O` |
 | Import | `Ctrl+Shift+I` |
 | Rename the Current Photos | `F2` |
 | Search Photos | `Ctrl+F` |
+
+### Grid and loupe
+
+| Action | Keys |
+| --- | --- |
 | Open Photo in the Loupe | `Enter` |
 | Next or Previous Photo in the Loupe | `Right`, `Left` |
+| Back to the Grid | `Escape` |
+| Show Stacks or Every Photo | `S` |
+| Open or Close the Selected Stacks | `Shift+S` |
+| Zoom In, Zoom Out | `+`, `-`, Ctrl+scroll |
+| Fit, 100 % | `Ctrl+0`, `Ctrl+1` |
+
+### Compare and survey
+
+| Action | Keys |
+| --- | --- |
 | Compare, Survey | `C`, `N` |
 | Next or Previous Candidate in Compare | `Right`, `Left` |
 | Make the Candidate the Select, Swap Them | `Up`, `Down` |
@@ -438,12 +506,20 @@ It follows the [GNOME Human Interface Guidelines](https://developer.gnome.org/hi
 | Link or Unlink Zoom in Compare | `L` |
 | Move in Survey | arrows |
 | Drop From Survey | `/` |
-| Back to the Grid | `Escape` |
-| Zoom In, Zoom Out | `+`, `-`, Ctrl+scroll |
-| Fit, 100 % | `Ctrl+0`, `Ctrl+1` |
+
+### Culling
+
+| Action | Keys |
+| --- | --- |
 | Stars | `0`–`5` |
 | Pick, Reject, Unflag | `P`, `X`, `U` |
 | Red, Yellow, Green, Blue Label | `6`, `7`, `8`, `9` |
+| Reject All but the Best of a Group | `B` |
+
+### Editing
+
+| Action | Keys |
+| --- | --- |
 | Show the Original | `\` |
 | Edit Pane | `D` |
 | Crop, Heal | `R`, `Q` |
@@ -452,6 +528,11 @@ It follows the [GNOME Human Interface Guidelines](https://developer.gnome.org/hi
 | Undo Edit, Redo Edit | `Ctrl+Z`, `Ctrl+Shift+Z` |
 | Copy Edits, Paste Edits | `Ctrl+Shift+C`, `Ctrl+Shift+V` |
 | Save As | `Ctrl+Shift+S` |
+
+### Application
+
+| Action | Keys |
+| --- | --- |
 | Toggle Sidebar | `F9` |
 | Primary Menu | `F10` |
 | Preferences | `Ctrl+,` |

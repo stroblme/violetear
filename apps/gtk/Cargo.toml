@@ -12,10 +12,11 @@ path = "src/main.rs"
 [features]
 # The `COLIBRI_BENCH_*` drills (`src/bench/`) and what only they call. Off in a shipped build;
 # `make smoke`, `make drills` and `make check` turn it on.
-bench = []
+bench = ["dep:image"]
 
 [dependencies]
 colibri-core.workspace = true
+chrono.workspace = true
 tracing.workspace = true
 tracing-subscriber.workspace = true
 gtk = { package = "gtk4", version = "0.11", features = ["v4_18"] }
@@ -25,8 +26,8 @@ shumate = { package = "libshumate", version = "0.8", features = ["v1_5"] }
 # The map's tiles, fetched with colibri's own user agent into colibri's cache (`map/tiles.rs`).
 # libshumate links libsoup already.
 soup = { package = "soup3", version = "0.9" }
-# The geotag dialog's clock offset and time zone, `geotag::plan`'s types.
-chrono.workspace = true
 # The library's events reach the main loop through a channel it awaits (`events::start`).
 # Already built for gio; `recv` is from 0.3.34.
 futures-channel = "0.3.34"
+# The quality and similar drills blur and shrink a copy of a photo, the core's own version.
+image = { version = "0.25", default-features = false, features = ["jpeg"], optional = true }

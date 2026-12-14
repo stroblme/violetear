@@ -1,0 +1,193 @@
+//! A photo as the duplicate, similar and quality views show it: its thumbnail over its name, a
+//! line of details, chips saying why it is listed and its stars, label and flag, dimmed while it
+//! is rejected and outlined while it is the one the keys act on.
+//!
+//! A tile is bound to an item and unbound again as its list reuses it, following the item's
+//! changes in between, and asks for the item's thumbnail from the view's [`Thumbs`].
+
+use crate::badges::Badges;
+use crate::grid::thumbs::Thumbs;
+use crate::item::Item;
+use colibri_core::Flag;
+use gtk::glib;
+use gtk::prelude::*;
+use std::cell::RefCell;
+use std::rc::Rc;
+
+/// The thumbnail's square, in logical pixels, the grid's.
+pub const THUMB: i32 = 144;
+
+pub struct Tile {
+    pub root: gtk::Box,
+    /// The thumbnail's square, tinted while it waits for one.
+    frame: gtk::Overlay,
+    picture: gtk::Image,
+    /// Over a photo that has no thumbnail.
+    broken: gtk::Image,
+    name: gtk::Label,
+    details: gtk::Label,
+    chips: gtk::Box,
+    badges: Badges,
+    /// The photo shown and the handlers that redraw the tile as it changes.
+    followed: RefCell<Option<(Item, Vec<glib::SignalHandlerId>)>>,
+}
+
+impl Tile {
+    pub fn new() -> Rc<Tile> {
+        let picture = gtk::Image::builder().pixel_size(THUMB).build();
+        let broken = gtk::Image::builder()
+            .icon_name("image-missing-symbolic")
+            .pixel_size(48)
+            .visible(false)
+            .css_classes(["dimmed"])
+            .build();
+        let frame = gtk::Overlay::builder()
+            .child(&picture)
+            .width_request(THUMB)
+            .height_request(THUMB)
+            .halign(gtk::Align::Center)
+            .overflow(gtk::Overflow::Hidden)
+            .css_classes(["colibri-thumb"])
+            .build();
+        frame.add_overlay(&broken);
+        let label = |classes: &[&str]| {
+            gtk::Label::builder()
+                .xalign(0.0)
+                .max_width_chars(1)
+                .ellipsize(gtk::pango::EllipsizeMode::Middle)
+                .css_classes(classes)
+                .build()
+        };
+        let (name, details) = (label(&[]), label(&["caption", "dimmed"]));
+        let chips = gtk::Box::builder().spacing(4).visible(false).build();
+        let badges = Badges::new(false);
+        let root = gtk::Box::builder()
+            .orientation(gtk::Orientation::Vertical)
+            .spacing(2)
+            .width_request(THUMB + 12)
+            .css_classes(["colibri-tile"])
+            .build();
+        root.append(&frame);
+        root.append(&name);
+        root.append(&details);
+        root.append(&chips);
+        root.append(&badges.strip);
+        Rc::new(Tile {
+            root,
+            frame,
+            picture,
+            broken,
+            name,
+            details,
+            chips,
+            badges,
+            followed: RefCell::default(),
+        })
+    }
+
+    /// Show `item` over `details` and `chips` until [`unbind`](Self::unbind), its thumbnail
+    /// asked of `thumbs`.
+    pub fn bind(self: &Rc<Self>, item: &Item, details: &str, chips: &[&str], thumbs: &Rc<Thumbs>) {
+        self.unbind(thumbs);
+        self.details.set_label(details);
+        while let Some(chip) = self.chips.first_child() {
+            self.chips.remove(&chip);
+        }
+        for chip in chips {
+            self.chips.append(
+                &gtk::Label::builder()
+                    .label(*chip)
+                    .css_classes(["caption", "colibri-chip"])
+                    .build(),
+            );
+        }
+        self.chips.set_visible(!chips.is_empty());
+        let weak = Rc::downgrade(self);
+        let redraw = move |_: &Item| {
+            if let Some(tile) = weak.upgrade() {
+                tile.redraw();
+            }
+        };
+        let weak = Rc::downgrade(self);
+        let repaint = move |_: &Item| {
+            if let Some(tile) = weak.upgrade() {
+                tile.repaint();
+            }
+        };
+        let handlers = vec![
+            item.connect_revision_notify(redraw),
+            item.connect_thumbnail_notify(repaint.clone()),
+            item.connect_missing_notify(repaint),
+        ];
+        self.followed.replace(Some((item.clone(), handlers)));
+        self.redraw();
+        self.repaint();
+        thumbs.bound(item);
+    }
+
+    /// Stop showing the photo bound, letting go of its handlers and of its thumbnail's ask.
+    pub fn unbind(&self, thumbs: &Thumbs) {
+        if let Some((item, handlers)) = self.followed.take() {
+            for handler in handlers {
+                item.disconnect(handler);
+            }
+            thumbs.unbound(&item);
+        }
+    }
+
+    pub fn item(&self) -> Option<Item> {
+        self.followed
+            .borrow()
+            .as_ref()
+            .map(|(item, _)| item.clone())
+    }
+
+    /// Outline the tile as the one the keys act on, or not.
+    pub fn set_active(&self, active: bool) {
+        match active {
+            true => self.root.add_css_class("colibri-active"),
+            false => self.root.remove_css_class("colibri-active"),
+        }
+    }
+
+    /// The photo's name, stars, label and flag, and the dimming of a reject.
+    fn redraw(&self) {
+        let Some(item) = self.item() else {
+            return;
+        };
+        let photo = item.photo();
+        let name = photo.rel.rsplit('/').next().unwrap_or(&photo.rel);
+        self.name.set_label(name);
+        self.root.set_tooltip_text(Some(&photo.rel));
+        self.badges.show(&photo);
+        match photo.meta.flag == Flag::Reject {
+            true => self.frame.add_css_class("colibri-rejected"),
+            false => self.frame.remove_css_class("colibri-rejected"),
+        }
+    }
+
+    /// The thumbnail, a placeholder while it is on its way, or the broken-image sign.
+    fn repaint(&self) {
+        let Some(item) = self.item() else {
+            return;
+        };
+        let texture = item.thumbnail();
+        self.picture.set_paintable(texture.as_ref());
+        self.broken.set_visible(item.missing());
+        match texture.is_some() {
+            true => self.frame.remove_css_class("colibri-loading"),
+            false => self.frame.add_css_class("colibri-loading"),
+        }
+    }
+}
+
+/// A file's size as a person reads it, in the decimal units GNOME uses.
+pub fn size(bytes: u64) -> String {
+    glib::format_size(bytes).to_string()
+}
+
+/// The chips' CSS, in the warning colour, since each says why a photo may be one to reject.
+pub fn css() -> &'static str {
+    ".colibri-chip { padding: 0 6px; border-radius: 99px; color: var(--warning-color); \
+       background-color: alpha(var(--warning-color), 0.12); }"
+}

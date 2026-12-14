@@ -291,6 +291,7 @@ dependencies = [
  "colibri-core",
  "futures-channel",
  "gtk4",
+ "image",
  "libadwaita",
  "libshumate",
  "soup3",
