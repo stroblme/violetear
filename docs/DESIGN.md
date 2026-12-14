@@ -78,11 +78,11 @@ It follows the [GNOME Human Interface Guidelines](https://developer.gnome.org/hi
   **Similar photos** are those whose pHashes lie at most `similar_distance` bits apart, 10 by default, a group being every photo linked to another of it by such a pair.
   A pHash is the 8 × 8 lowest frequencies of the luma's DCT at 32 × 32, each bit telling whether one lies above their median, as Python's ImageHash computes it, since a dHash compares neighbours along rows only and reads a gradient down as all but the same as one across.
   The generated library's unrelated photos lie 16 bits apart or more.
-  Every pair is compared on rayon, a block of rows at a time so a timelapse of thousands of alike frames never holds millions of pairs, 1.7 s for 100,000 photos on eight cores, and both lists come newest first from calls a window makes off its main thread.
+  Every pair is compared on rayon, 1.7 s for 100,000 photos on eight cores, a block of 256 rows at a time that leaves out the pairs already joined, so a timelapse of 20,000 alike frames holds about 80 MB of pairs and not 3 GB, and both lists come newest first from calls a window makes off its main thread.
 - **The quality scan** (`quality`) suggests rejecting a photo that is blurred, overexposed or underexposed, and writes nothing until the user rejects it through `set_meta`.
   Sharpness is the energy of the luma's Laplacian over the energy of its gradient at 512 px, about 2 for a step across one pixel and 2/w for one spread over w pixels.
   Contrast and how many edges a photo holds therefore cancel out, which the plain variance of the Laplacian does not do.
-  Blurred by a Gaussian whose σ is a pixel, 59 of the generated library's 64 photos fall under the default, and the five missed are nearly flat, since a photo with few edges is judged by its 8-bit steps and noise.
+  Blurred by a Gaussian whose σ is one or two pixels, 59 of the generated library's 64 photos fall under the default, and 56 at three pixels, while the misses are its flattest photos, judged by their 8-bit steps and noise, or lie just over the default.
   Exposure is the share of pixels within 2 % of white or of black in the luma histogram and the mean luma.
   The `[quality]` table's defaults call a photo blurred under 1.0, overexposed with a quarter of it clipped or a mean over 0.85, and underexposed with a quarter crushed or a mean under 0.15, about 3 EV under an average scene.
   They are judged at read time (`Library::quality_suspects`), so a changed threshold needs no new pass.

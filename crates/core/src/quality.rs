@@ -44,8 +44,9 @@ pub(crate) struct Measures {
 ///
 /// The defaults leave every photo of the generated library alone, whose sharpness runs from 1.6
 /// to 3.1, its brightness from 0.23 to 0.72 and its clipping under 1 %. Blurred by a Gaussian
-/// whose σ is a pixel, 59 of its 64 photos fall under the blur threshold, and the five missed are
-/// nearly flat. The exposure thresholds are reasoned from middle grey, since none of them clips.
+/// whose σ is one or two pixels, 59 of its 64 photos fall under the blur threshold, and 56 at
+/// three, while the misses are its flattest photos or lie just over it. The exposure thresholds
+/// are reasoned from middle grey, since none of the photos clips.
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Thresholds {

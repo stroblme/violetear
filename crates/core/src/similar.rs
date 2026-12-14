@@ -64,8 +64,9 @@ fn span(nth: usize, cells: usize, len: usize) -> (usize, usize) {
     (start, ((nth + 1) * len / cells).max(start + 1))
 }
 
-/// Rows of the pair search joined at a time, so a run of thousands of alike frames, such as a
-/// timelapse, holds a block's pairs at most and never millions.
+/// Rows of the pair search joined at a time. A pair the blocks before have joined is left out, so a
+/// group holds pairs only while its first block is searched, at most this many times its size,
+/// about 80 MB for a timelapse of 20,000 alike frames where keeping every pair would take 3 GB.
 const BLOCK: usize = 256;
 
 /// The groups of `hashes` linked by pairs at most `max_distance` bits apart, as indices into
@@ -154,6 +155,25 @@ fn content(path: &Path) -> Result<blake3::Hash> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A pair found in a later block joins the group an earlier block made.
+    #[test]
+    fn a_chain_across_blocks_is_one_group() {
+        let mut state = 1u64;
+        let mut hashes: Vec<u64> = (0..BLOCK + 50)
+            .map(|_| {
+                state = state.wrapping_mul(6364136223846793005).wrapping_add(1);
+                state
+            })
+            .collect();
+        // Row 3's block finds the first, and the next block the second link.
+        hashes[BLOCK + 40] = hashes[3] ^ 0b001;
+        hashes[BLOCK + 44] = hashes[3] ^ 0b111;
+        assert_eq!(
+            groups(&hashes, 2),
+            [vec![(3, 0), (BLOCK + 40, 1), (BLOCK + 44, 3)]]
+        );
+    }
 
     #[test]
     fn groups_link_every_pair_within_the_distance() {
