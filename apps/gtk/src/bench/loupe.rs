@@ -106,7 +106,7 @@ pub fn zoom(window: &Rc<Window>) {
             window.loupe()
         })
         .await;
-        let viewer = loupe.viewer.clone();
+        let viewer = loupe.viewer().clone();
         until(&win, || viewer.zoom_now()).await;
         let mut failed = false;
         for leg in LEGS {
@@ -230,7 +230,7 @@ pub fn loading(window: &Rc<Window>, shot: PathBuf) {
         let Some(loupe) = window.loupe() else {
             fail("no loupe");
         };
-        let viewer = loupe.viewer.clone();
+        let viewer = loupe.viewer().clone();
         // Decoded at once: never a spinner.
         let (start, before) = (Instant::now(), shown());
         window.open_loupe(quick);

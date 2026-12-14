@@ -51,6 +51,8 @@ pub struct Viewer {
     zoom: Cell<Option<f64>>,
     /// Told each time a photo is put up, fitted.
     on_shown: RefCell<Option<Box<dyn Fn()>>>,
+    /// Told each time the photo is drawn at a zoom, fitted included, for the status bar.
+    on_zoomed: RefCell<Option<Box<dyn Fn()>>>,
     show_as: RefCell<Option<ShowAs>>,
 }
 
@@ -107,6 +109,7 @@ impl Viewer {
             item: RefCell::default(),
             zoom: Cell::new(None),
             on_shown: RefCell::default(),
+            on_zoomed: RefCell::default(),
             show_as: RefCell::default(),
         });
         viewer.drag_to_pan();
@@ -155,6 +158,16 @@ impl Viewer {
     /// Call `shown` each time a photo is put up, fitted.
     pub fn on_shown(&self, shown: impl Fn() + 'static) {
         self.on_shown.replace(Some(Box::new(shown)));
+    }
+
+    /// Call `zoomed` each time the photo is drawn at a zoom, fitted included.
+    pub fn on_zoomed(&self, zoomed: impl Fn() + 'static) {
+        self.on_zoomed.replace(Some(Box::new(zoomed)));
+    }
+
+    /// The zoom asked for, `None` within while fitted, and `None` while no photo is shown.
+    pub fn zoom(&self) -> Option<Option<f64>> {
+        matches!(self.shown(), Some(Shown::Photo { .. })).then(|| self.zoom.get())
     }
 
     /// Call `panned` whenever the photo moves in its view, by a drag, a scroll or a zoom.
@@ -318,6 +331,13 @@ impl Viewer {
     /// Draw the photo at `zoom`, or fitted with `None`, keeping what is under `at`, or the middle
     /// of the view, where it is. A zoom past the preview's pixels decodes the photo whole.
     pub fn set_zoom(&self, zoom: Option<f64>, at: Option<(f64, f64)>) {
+        self.draw_zoom(zoom, at);
+        if let Some(zoomed) = self.on_zoomed.borrow().as_ref() {
+            zoomed();
+        }
+    }
+
+    fn draw_zoom(&self, zoom: Option<f64>, at: Option<(f64, f64)>) {
         let Some(Shown::Photo {
             texture,
             full,

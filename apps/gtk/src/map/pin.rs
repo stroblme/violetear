@@ -80,9 +80,16 @@ impl Pin {
     }
 }
 
-/// A click or Space selects the marker's photos in the grid, and a double-click or Enter
-/// opens the loupe on its top photo.
+/// A click or Space selects the marker's photos in the grid, a double-click or Enter opens the
+/// loupe on its top photo, and a right click selects them and opens their menu.
 fn connect(marker: &shumate::Marker, members: &[String], top: &str, window: &Weak<Window>) {
+    let (weak, rels) = (window.clone(), members.to_vec());
+    crate::menu::on_right_click(marker, move |marker, at| {
+        if let Some(window) = weak.upgrade() {
+            select(&window, &rels, None);
+            crate::menu::popup(marker, &crate::menu::photo_menu(), Some(at));
+        }
+    });
     let click = gtk::GestureClick::new();
     let (weak, rels, first) = (window.clone(), members.to_vec(), top.to_string());
     click.connect_pressed(move |click, n, _, _| {

@@ -23,14 +23,19 @@ pub const THUMB: i32 = 168;
 /// A list item's cell, and the photo it shows with the handlers it put on it.
 type Shown = (Rc<Cell>, Option<(Item, Vec<glib::SignalHandlerId>)>);
 
-/// The cells' factory, `open` opening or closing the stack a cell's count button belongs to.
-/// Binding a photo puts the cell's handlers on it and unbinding takes them off again, which GTK
-/// does before it frees a cell, as it may not tell the list item so.
-pub fn factory(thumbs: &Rc<Thumbs>, open: impl Fn(&Item) + 'static) -> gtk::SignalListItemFactory {
+/// The cells' factory, `open` opening or closing the stack a cell's count button belongs to and
+/// `menu` opening a photo's menu on a right click at a point of its cell. Binding a photo puts
+/// the cell's handlers on it and unbinding takes them off again, which GTK does before it frees a
+/// cell, as it may not tell the list item so.
+pub fn factory(
+    thumbs: &Rc<Thumbs>,
+    open: impl Fn(&Item) + 'static,
+    menu: impl Fn(&Item, &gtk::Widget, (f64, f64)) + 'static,
+) -> gtk::SignalListItemFactory {
     let factory = gtk::SignalListItemFactory::new();
     let cells: Rc<RefCell<HashMap<gtk::ListItem, Shown>>> = Rc::default();
     let made = cells.clone();
-    let open = Rc::new(open);
+    let (open, menu) = (Rc::new(open), Rc::new(menu));
     factory.connect_setup(move |_, obj| {
         if let Some(list_item) = obj.downcast_ref::<gtk::ListItem>() {
             let cell = Rc::new(Cell::new());
@@ -41,6 +46,21 @@ pub fn factory(thumbs: &Rc<Thumbs>, open: impl Fn(&Item) + 'static) -> gtk::Sign
                     open(&item);
                 }
             });
+            let press = gtk::GestureClick::builder()
+                .button(gtk::gdk::BUTTON_SECONDARY)
+                .build();
+            let (weak, menu) = (Rc::downgrade(&cell), menu.clone());
+            press.connect_pressed(move |gesture, _, x, y| {
+                let Some(cell) = weak.upgrade() else {
+                    return;
+                };
+                let item = cell.item.borrow().clone();
+                if let Some(item) = item {
+                    gesture.set_state(gtk::EventSequenceState::Claimed);
+                    menu(&item, cell.root.upcast_ref(), (x, y));
+                }
+            });
+            cell.root.add_controller(press);
             list_item.set_child(Some(&cell.root));
             made.borrow_mut().insert(list_item.clone(), (cell, None));
         }

@@ -17,7 +17,7 @@ It follows the [GNOME Human Interface Guidelines](https://developer.gnome.org/hi
 - The **stack** is GTK4 + libadwaita in Rust on Linux, with one core crate under the app and the command line.
   Code comes over from accent by copying and adapting it, and no crate is shared between the two.
 - The **crates** are `crates/core` (`colibri-core`), which holds no UI types, `crates/api` (`colibri-api`), a library on a host over ssh, `crates/dav` (`colibri-dav`), a library on Nextcloud or another WebDAV server, `apps/gtk` (`colibri`), the desktop app, and `apps/cli` (`colibri-cli`), the command line.
-  The core's modules are the library and its worker (`library`), the photo types (`photo`), sidecars (`sidecar`), embedded EXIF (`exif`), pixels (`decode`), colour conversion (`color`), the editing engine (`develop`), saves of an edit and export presets (`export`), geotagging from a GPX track (`geotag`), a photo rendered for a printed page (`print`), imports (`import`), batch renames and their name templates (`rename`), thumbnails (`thumb`), searches (`query`), stacks (`stack`), duplicates and similar photos (`similar`), the quality scan (`quality`), safe saves (`fs`), colibri's own directories (`paths`) and the config (`config`).
+  The core's modules are the library and its worker (`library`), the photo types (`photo`), sidecars (`sidecar`), embedded EXIF (`exif`), pixels (`decode`), colour conversion (`color`), the editing engine (`develop`), saves of an edit and export presets (`export`), geotagging from a GPX track (`geotag`), a photo rendered for a printed page (`print`), imports (`import`), batch renames and their name templates (`rename`), thumbnails (`thumb`), searches (`query`), the palette's fuzzy matching (`fuzzy`), stacks (`stack`), duplicates and similar photos (`similar`), the quality scan (`quality`), safe saves (`fs`), colibri's own directories (`paths`) and the config (`config`).
 - **Errors** are one enum in the core whose messages read as the end of "Cannot <what>: <why>", their context formatted where they are made.
   Callers match on the kind and never on a message.
 - **Plain files and sidecars are the truth.**
@@ -345,8 +345,11 @@ It follows the [GNOME Human Interface Guidelines](https://developer.gnome.org/hi
 
 - There are two, so the sidebar reaches the top of the window and the tab bar spans only the main column.
 - The sidebar header holds the start window controls and the pane switcher.
-- The main header holds the sidebar toggle, an `AdwWindowTitle`, the primary menu and the end window controls.
+- The main header holds the sidebar toggle, an `AdwWindowTitle`, Undo and Redo, the primary menu and the end window controls.
   The toggle is always visible, so a hidden sidebar comes back without the keyboard, and the main header takes the start window controls while the sidebar is hidden.
+- Undo and Redo sit left of the primary menu as a pair of buttons while the view in front has a history, the empty one greyed so neither moves under the pointer, as accent's do.
+  In the loupe they walk the photo's edits (Undo and saving), and in every other view the window's history of culling and metadata writes (Culling), while a terminal in front has none.
+  A click leaves the keyboard on the photos, where `Ctrl+Z` and `Ctrl+Shift+Z` do the same.
 - Both headers share one height, whatever the text size makes of the title.
 
 ### Sidebar
@@ -380,7 +383,7 @@ It follows the [GNOME Human Interface Guidelines](https://developer.gnome.org/hi
 - Picking an album or a span of the timeline picks the tree's root row and puts its search in the grid's entry, so the grid, the tree and the entry agree, and Enter hands the keyboard to the photos.
   A search typed since, or an album picked, takes the pick off the row it no longer matches.
 - Smart Albums lists the config's albums in its order, each with a menu to rename or delete it, which Delete and a right click reach too.
-  Save Search as Smart Album… (`win.save-search`, its `+` button and the primary menu) asks for a name for the grid's search, a name an album holds taking the new query, and a rename refuses a name another album holds.
+  Save Search as Smart Album… (`win.save-search`, its `+` button and the palette) asks for a name for the grid's search, a name an album holds taking the new query, and a rename refuses a name another album holds.
   A deleted album comes back from the toast's Undo, and every change goes through the shell into `config.toml`, so a hand edit of the file shows in the list too.
 - Timeline is a `GtkListView` over a `GtkTreeListModel` of years, their months and their days with each one's count, the undated last under No Date, which searches `taken:none`.
   Each row's key is its span as `taken:` reads it, and each span's children are a store of their own, spliced as the counts change, so a row that stays keeps its expansion and only its count moves.
@@ -392,6 +395,15 @@ It follows the [GNOME Human Interface Guidelines](https://developer.gnome.org/hi
 - The loupe, Compare, Survey, the map, the duplicates or similar photos and the quality suspects are one tab each, opened right after the grid's and reused by every photo opened or search run, as accent reuses its preview tab, and closing one lets go of what it decoded or listed.
 - Terminals are tabs of their own, as many as are opened, at the end of the bar.
 - Close Tab (`Ctrl+W`, `win.close-tab`) closes the tab in front, any but the grid's.
+
+### Status bar
+
+- A row under the main column, the main column's `AdwToolbarView` bottom bar as accent's, its text `.caption` and `.dimmed` with 6 px of padding.
+- At its end it holds the zoom of the view in front, the loupe's or compare's active side's as "Fit" or "120 %" in tabular digits, so it never jitters, and the map's zoom level, while the grid and every other view show nothing.
+- The readout is the control that fits, so a click is Zoom to Fit, `Ctrl+0`'s, and a right click opens Zoom to Fit and Zoom to 100 % upward over a photo, the press taken whatever the view so it never reaches the window under the bar.
+  On the map a click fits every place into view.
+- A readout with nothing to say keeps its room, so the bar is one height in every view and the photo above it never moves as a video or the grid comes to the front.
+- It fades with the rest of the chrome in focus mode.
 
 ### Grid
 
@@ -405,6 +417,7 @@ It follows the [GNOME Human Interface Guidelines](https://developer.gnome.org/hi
   The last 256 photos scrolled away keep theirs, so scrolling back is instant while the memory stays bounded.
 - Selection is multiple, with rubber-band, Shift and Ctrl, and the first photo is selected whenever an answer leaves none selected, so the culling keys always have one.
   Enter or a double-click opens the loupe.
+- A right click on a cell, or the Menu key or Shift+F10, opens the photo's menu (Photo menu).
 - Stacks show as one cell each by default, the stack's top with its count on an `.osd` pill over the thumbnail's corner, and the toggle beside the search or `S` shows every photo on its own instead.
   A click on the count or Shift+S on the selection opens a stack in place, its photos after its top and every cell of it tinted, and closes it again.
   The grid keeps the stacks of its last answer, so opening or closing one lays the store out again without asking the library, and the loupe, compare and survey step through the store, which shows a closed stack's top alone.
@@ -452,6 +465,7 @@ It follows the [GNOME Human Interface Guidelines](https://developer.gnome.org/hi
   Each photo sits over its name and badges, decoded at half the monitor's size, and a reject is dimmed.
 - The arrows and a click move the active photo, outlined in the accent colour, which the culling keys act on and the Info pane shows.
 - `/` or the close button a photo shows under the pointer drops it from the survey and from the grid's selection, and dropping the last one closes the tab.
+- A right click on a photo makes it the active one and opens its menu (Photo menu).
 - Enter or a double-click opens the active photo in the loupe, and Escape goes back to the grid with the selection as it is.
 
 ### Map
@@ -461,6 +475,7 @@ It follows the [GNOME Human Interface Guidelines](https://developer.gnome.org/hi
   Each cluster is a marker with its best-rated photo's thumbnail, the first in capture order among equals, and a count of its photos on a dark pill.
 - Only the clusters on screen or within half a screen of it get a marker, and a marker whose photos did not change is kept, so a large library costs a few dozen widgets and a pan adds only the markers it brings in.
 - A click on a marker, or Space on the one with the keyboard, selects its photos in the grid, where the Info pane and the culling keys act on them, and a double-click or Enter opens the loupe on its top photo, or on the first one the grid shows where a closed stack hides the top.
+  A right click selects them and opens their menu (Photo menu).
   A marker whose photos are all selected is outlined in the accent colour.
 - The map fits every place into view whenever the folder or the search changes, or places come where there were none, and then the arrows pan, `+` and `-` zoom, Tab reaches the markers and Escape goes back to the grid.
 - A folder without places says so in an `AdwStatusPage` that offers Geotag from GPX….
@@ -470,6 +485,7 @@ It follows the [GNOME Human Interface Guidelines](https://developer.gnome.org/hi
 - Find Duplicates… and Find Similar Photos… in the primary menu look through the whole library on a worker and list the groups in one tab, newest first, each a row of its photos with their names, folders and sizes, and for similar ones how many bits each lies from the group's first.
   A `GtkListView` holds the groups, so only the rows on screen hold tiles, and a row shows its first 24 photos with a count of the rest, so a timelapse of thousands of alike frames stays one row.
 - The arrows, Home and End move the active photo, outlined in the accent colour, Left and Right through a group and on into the next, Up and Down to the group before or after, and the culling keys act on it.
+  A right click on a photo makes it the active one and opens its menu (Photo menu).
 - Reject All but the Best, the button over each group or `B` for the active photo's, keeps the group's highest rated photo, or its first of those rated alike, and rejects the rest through the culling's writes, with Undo in the toast.
 - While the analysis pass still measures photos a banner counts them, and the similar photos are looked for again once it is done, since only a measured photo has a pHash, while duplicates need no pass.
 - A library without groups says so in an `AdwStatusPage`, and Escape goes back to the grid.
@@ -479,6 +495,7 @@ It follows the [GNOME Human Interface Guidelines](https://developer.gnome.org/hi
 - Find Blurred or Badly Exposed… lists the quality scan's suspects of the grid's folder or of the whole library, picked in a toggle group, as tiles in a `GtkGridView` with each reason as a chip in the warning colour, and the thresholds stay in the config's `[quality]` table.
 - Nothing is rejected without the user's say.
   The suspects are selected as the grid's photos are, with the pointer, Shift, Ctrl, `Ctrl+A` or Select All, and Reject Selected or `X` rejects them through the culling's writes, with Undo in the toast.
+- A right click on a suspect opens the menu of the selection where it is part of it, else of the suspect alone, selected as a click would (Photo menu).
 - The culling keys act on the selection, the Info pane shows it, and a banner counts the photos the analysis pass has yet to measure until it is done, when the scan runs again.
 
 ### Culling
@@ -491,6 +508,9 @@ It follows the [GNOME Human Interface Guidelines](https://developer.gnome.org/hi
 - An edit shows on the photo at once and is written through `Library::set_meta` on the window's one writer thread, in order, so a slow disk never holds up typing and two quick edits of one photo land as they were made.
   A write that fails puts the photo back and says why in a toast, and the window waits for the writes on their way as it closes, opens another library or quits.
 - An edit of several photos says what it did in a toast with Undo ("Rated 12 photos 3 stars"), which writes back what each held before.
+- Every culling and metadata write is a step of the window's history (`history.rs`), a rating or a flag, a label, an Info pane edit, a place cleared, a geotag and a batch rename, which Undo and Redo walk wherever the loupe is not in front.
+  A step is the pair of writes that put the photos back and forth, the same writes a toast's Undo makes, so a toast's Undo is the history's Undo of its step, and one made before others is undone with no redo, as the steps after it start from what it left.
+  The history keeps a hundred steps, a new step drops those undone before it, and every step goes with the library it was made in.
 - Auto Advance (Preferences, `auto_advance` in the config, off by default) shows the next photo after a culling key in the loupe.
 
 ### Info
@@ -520,11 +540,11 @@ It follows the [GNOME Human Interface Guidelines](https://developer.gnome.org/hi
 
 ### Undo and saving
 
-- Each photo's edits live in memory with undo and redo (`Ctrl+Z`, `Ctrl+Shift+Z`) and survive a step to another photo and back, while a photo with edits not saved shows a pencil over its grid cell.
+- Each photo's edits live in memory with undo and redo, which `Ctrl+Z`, `Ctrl+Shift+Z` and the header's pair walk while the loupe is in front, and survive a step to another photo and back, while a photo with edits not saved shows a pencil over its grid cell.
 - A slider's drag is one step, as the pane holds the step open while a press is down and ends it a double-click's time after, so a reset by double-click joins the press before it.
   A text being typed into keeps `Ctrl+Z` for its own typing.
 - Closing the window, quitting and opening another library ask first in an `AdwAlertDialog` while edits are not saved.
-- Save As… (`Ctrl+Shift+S`) asks for a name, a folder and how to save and saves on a worker, and the photo then holds nothing unsaved until it changes again.
+- Save As… (`Ctrl+Shift+S`) saves the loupe's photo, or the one photo in front with its edits where the loupe is not, asking for a name, a folder and how to save, and saves on a worker, and the photo then holds nothing unsaved until it changes again.
 - Overwrite Original… asks first and drops the photo's edits once the file holds them, and it is offered only for the formats colibri writes.
 - Copy Edits and Paste Edits (`Ctrl+Shift+C`, `Ctrl+Shift+V`) carry the adjustments from one photo onto the loupe's photo or the grid's selection, leaving out the spots and the geometry, which belong to the photo they were placed on.
 - A preset holds the same, saved by name from the Edit pane into the config's `presets`, and Apply a Preset to the Selection… lays one, or none, onto the grid's selection and saves the photos into a folder, a bar counting the photos and a toast saying how it went.
@@ -559,7 +579,7 @@ It follows the [GNOME Human Interface Guidelines](https://developer.gnome.org/hi
 
 ### Geotag from GPX
 
-- Geotag from GPX… in the primary menu opens an `AdwDialog` on the grid's selection with each RAW's partner, or on every photo of the grid's folder and search while one or none is selected, those closed stacks hide among them.
+- Geotag from GPX…, in a photo's menu, the palette and the map's empty state, opens an `AdwDialog` on the grid's selection with each RAW's partner, or on every photo of the grid's folder and search while one or none is selected, those closed stacks hide among them.
 - The track chosen in `GtkFileDialog` is read on a worker, and its row then gives the track's span and how many points it holds.
 - The camera clock's lead in hours, minutes and seconds, negative where it ran behind, the time zone for photos whose EXIF names none, the largest gap and Replace Existing Places plan again on a worker once changes pause for 200 ms.
   The time zone starts at the system's offset on the day the track begins, so daylight saving time is right for the photos and not for today.
@@ -579,7 +599,7 @@ It follows the [GNOME Human Interface Guidelines](https://developer.gnome.org/hi
 
 ### Printing
 
-- Print… (`Ctrl+P`, `win.print`) prints the current photos through `GtkPrintOperation`, one photo a page, and leaves out RAW, HEIF and video files until they decode.
+- Print… (`win.print`, a photo's menu and the palette) prints the current photos through `GtkPrintOperation`, one photo a page, and leaves out RAW, HEIF and video files until they decode.
 - Each page is turned to its photo's shape as its edits leave it, and the photo is fitted to the printable area and centred in it, or fills it and loses its edges with Fill the Page in the dialog's Layout tab.
 - A page is drawn once the dialog has named the printer and the paper, as `draw-page` defers its drawing while the core renders the photo whole with its unsaved edits on a worker.
   The render is shrunk to the printable area at the printer's resolution but never under 300 dpi, since an export to a PDF reports its 72 points to the inch, and it is drawn with cairo as it lands.
@@ -609,12 +629,36 @@ It follows the [GNOME Human Interface Guidelines](https://developer.gnome.org/hi
 - Shells run on this machine, so for a library elsewhere New Terminal opens one in the home folder and says why in a toast.
 - A program's OSC 52 copy, the user's own commands, a sandbox for an agent's shell and shells on a remote library's host are not there yet.
 
+### Palette
+
+- One `AdwDialog` with a `GtkSearchEntry` over a `GtkListView`, after accent's, matching what is typed fuzzily with accent's matcher (`fuzzy`), and a leading `>` switches to the commands.
+- Run a Command (`Ctrl+P`, `Ctrl+Shift+P`) lists the action table's commands that apply to the window as it stands, each with its label and chord, the ones picked in it lately first.
+  A command that would do nothing is disabled (`Window::sync_front`), so the palette leaves it out, a photo's menu hides it and its chord goes on to the widget with the keyboard, as accent's `sync_applicable` does.
+- Go to Photo (`Ctrl+E`) lists the library's photos by name over their folders, the ones opened lately in the loupe or compare first while nothing is typed, and the rest in the library's order once a worker has listed them.
+  The list is kept until the library's news, so a second opening is instant, and the photos opened lately are kept for each library in the state directory, a photo gone from the library leaving them.
+  Picking one opens it in the loupe, showing its folder in the grid first where the grid does not list it.
+- Open Recent (`Ctrl+R`) lists the recent libraries but the one open, here or elsewhere, ending with Open Folder…, Open Remote Library… and Add Nextcloud Account…, one of which leads where the query names it.
+- Enter or a click picks the highlighted row, which runs once the dialog has closed and given the keyboard back, the arrows and a page move the highlight, Home and End too while the entry is empty, and Escape or a click outside closes it.
+- The list is handed a screenful of rows as it opens and the rest a screenful a frame once it has opened, and each query draws the rows listed again in place, as accent found a list view's widgets cost about 0.7 ms each.
+
 ### Primary menu
 
-- Its sections hold Open Folder…, Open Remote Library… and Add Nextcloud Account…, then Import… and Rename…, then Save Search as Smart Album…, Find Duplicates…, Find Similar Photos… and Find Blurred or Badly Exposed…, then Map and Geotag from GPX…, then Save As…, Overwrite Original… and Apply a Preset to the Selection…, then Slideshow and Print…, then New Terminal, then Preferences, Keyboard Shortcuts, About Colibri and Quit, and `F10` opens it.
-- Labels come from the action table, so the menu and Keyboard Shortcuts cannot disagree.
+- It holds what the window does whichever photo is in front, after accent's `primary_actions`.
+  Its sections hold Open Folder…, Open Remote Library…, Add Nextcloud Account… and Open Recent…, then Import…, then Map, Find Duplicates…, Find Similar Photos… and Find Blurred or Badly Exposed…, then New Terminal, then Preferences, Keyboard Shortcuts, About Colibri and Quit, and `F10` opens it.
+- A photo's commands are its menu's and the palette's, and Save Search as Smart Album… is its `+` button's beside Smart Albums and the palette's.
+- Labels come from the action table, so the menus, the palette and Keyboard Shortcuts cannot disagree.
 - Keyboard Shortcuts lists the action table's chords and the keys the views handle themselves in the groups of the keyboard table below, and a test keeps every chord of the table in it.
   A key pressed alone is never an application accelerator, which would take it from a text being typed into, so each view handles its own.
+
+### Photo menu
+
+- A `GtkPopoverMenu` of the action table's commands on the current photos, after accent's file menus, opened by a right click on a grid cell, a survey, duplicate or quality tile or a map marker, and by the Menu key or Shift+F10 in the grid.
+- A right click on a photo of the selection opens the menu of the whole selection, and one on another photo selects it alone first, as a click would, so every command acts on what the menu was opened for through `Window::current`.
+  In survey and the duplicates it makes the photo the active one, and on the map it selects the marker's photos.
+- Its sections hold Open, Compare, Survey, Edit and Slideshow, then Rating, Flag and Label as submenus of the culling keys' choices, then Rename… and Geotag from GPX…, then Show on Map, Copy Path and Open in Terminal, which opens a shell in the photo's folder, then Save As…, Apply a Preset to the Selection… and Print….
+- A command that does not apply to the photos is hidden, as Edit for a RAW, a video or several photos, Survey for one photo and Show on Map for a photo with no place.
+  The duplicates and quality views hide the commands on the grid's selection, which they do not show, Survey, Slideshow, Geotag from GPX… and Apply a Preset to the Selection….
+- The popover hangs off a plain box, as GTK lays a popover out again only as its parent is allocated, gives the keyboard back as it closes and is let go of from an idle, since `closed` comes inside the item's own click.
 
 ### Empty states
 
@@ -649,6 +693,7 @@ It follows the [GNOME Human Interface Guidelines](https://developer.gnome.org/hi
   The config's `[[nextcloud]]` tables keep the server, the login, the user's id and the folders opened, and never a password, and a keyring that does not take the password says so once the folder opens, so the next opening signs in again.
   The keyring is asked only as a Nextcloud folder opens or an account signs in, the last library reopened at startup among them, and the drills pass their test password in directly, as no Secret Service answers on their private bus.
 - **What a library elsewhere does not offer** is turned off as it opens, so nothing fails late, and each item of the primary menu says why in its tooltip, set on the menu's own button for the item as a `GMenu` item holds none.
+  A photo's menu hides it and the palette leaves it out, as any command that does not apply (Palette).
   Those are Import, Batch Rename, Find Duplicates, Geotag from GPX, Overwrite Original and Apply a Preset to the Selection, and over WebDAV Find Similar Photos and Find Blurred or Badly Exposed, whose analysis pass does not run there.
 - Save As saves a photo elsewhere from the copy the editor decoded into a folder here, the Pictures folder until another is picked, and writes the metadata the window holds into a sidecar of its own beside the file, since the copy has none beside it.
   That sidecar holds colibri's own fields alone, so what another tool wrote into the original stays behind.
@@ -696,7 +741,7 @@ It follows the [GNOME Human Interface Guidelines](https://developer.gnome.org/hi
 
 ## Focus mode
 
-- While Focus Mode is on, the header bars, the tab bar and the sidebar's panes fade away as photos are stepped through from the keyboard, and come back the moment attention leaves them, as at accent's Medium level.
+- While Focus Mode is on, the header bars, the tab bar, the sidebar's panes and the status bar fade away as photos are stepped through from the keyboard, and come back the moment attention leaves them, as at accent's Medium level.
 - A navigation key heard at the window while the keyboard is on the photos, and not in a text such as the grid's search or a terminal, hides them.
   Those are the arrows, Page Up and Down, Home, End and Space, alone or with Shift or Ctrl, and the culling keys alone, `0`–`9`, `P`, `X` and `U`, and a view that steps through photos calls `fade::hide` itself too.
 - Pointer motion anywhere, a wheel or touchpad scroll, Escape, the keyboard leaving the photos and an open dialog, popover or menu bring them back, so hover is never the only way back.
@@ -713,8 +758,17 @@ It follows the [GNOME Human Interface Guidelines](https://developer.gnome.org/hi
 | --- | --- |
 | Open Folder | `Ctrl+O` |
 | Open Remote Library | `Ctrl+Shift+O` |
+| Open Recent | `Ctrl+R` |
 | Import | `Ctrl+Shift+I` |
 | Rename the Current Photos | `F2` |
+| Undo, Redo | `Ctrl+Z`, `Ctrl+Shift+Z` |
+
+### Palette and search
+
+| Action | Keys |
+| --- | --- |
+| Run a Command | `Ctrl+P`, `Ctrl+Shift+P` |
+| Go to Photo | `Ctrl+E` |
 | Search Photos | `Ctrl+F` |
 
 ### Grid and loupe
@@ -729,6 +783,7 @@ It follows the [GNOME Human Interface Guidelines](https://developer.gnome.org/hi
 | Open or Close the Selected Stacks | `Shift+S` |
 | Zoom In, Zoom Out | `+`, `-`, Ctrl+scroll |
 | Fit, 100 % | `Ctrl+0`, `Ctrl+1` |
+| A Photo's Menu | `Menu`, `Shift+F10` |
 
 ### Map
 
@@ -770,11 +825,10 @@ It follows the [GNOME Human Interface Guidelines](https://developer.gnome.org/hi
 | Crop, Heal | `R`, `Q` |
 | Put the Tool Down | `Escape`, `Enter` |
 | Size the Disc, Remove It | `[`, `]`, `Delete` |
-| Undo Edit, Redo Edit | `Ctrl+Z`, `Ctrl+Shift+Z` |
 | Copy Edits, Paste Edits | `Ctrl+Shift+C`, `Ctrl+Shift+V` |
 | Save As | `Ctrl+Shift+S` |
 
-### Slideshow and printing
+### Slideshow
 
 | Action | Keys |
 | --- | --- |
@@ -782,7 +836,6 @@ It follows the [GNOME Human Interface Guidelines](https://developer.gnome.org/hi
 | Pause the Slideshow | `Space` |
 | Next or Previous Photo in the Slideshow | `Right`, `Left` |
 | End the Slideshow | `Escape` |
-| Print | `Ctrl+P` |
 
 ### Terminal
 

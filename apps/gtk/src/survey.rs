@@ -7,11 +7,11 @@
 //! photo whose decode takes a moment shows a spinner in its place (`loading.rs`).
 
 use crate::badges::Badges;
-use crate::cull;
 use crate::decodes::{self, Decodes, Shown};
 use crate::item::Item;
 use crate::loading::{self, Wait};
 use crate::window::Window;
+use crate::{cull, menu};
 use adw::prelude::*;
 use colibri_core::Flag;
 use gtk::subclass::prelude::*;
@@ -171,6 +171,16 @@ impl Survey {
             }
         });
         root.add_controller(click);
+        // A right click makes the tile the active one and opens its photo's menu.
+        let (weak, it) = (Rc::downgrade(self), item.clone());
+        menu::on_right_click(&root, move |root, at| {
+            if let Some(survey) = weak.upgrade()
+                && let Some(i) = survey.at(&it)
+            {
+                survey.set_active(i);
+                menu::popup(root, &menu::photo_menu(), Some(at));
+            }
+        });
         let (weak, it) = (Rc::downgrade(self), item.clone());
         close.connect_clicked(move |_| {
             if let Some(survey) = weak.upgrade()

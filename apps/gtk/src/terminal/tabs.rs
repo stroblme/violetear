@@ -5,7 +5,6 @@
 //! nothing is written down, and a shell the holder lost, as to a reboot, does not come back.
 
 use super::{Term, holder, open, paint, start};
-use crate::item::Item;
 use crate::window::Window;
 use crate::work::off_thread;
 use adw::prelude::*;
@@ -48,35 +47,40 @@ impl Window {
     }
 
     /// Open the photo at `rel` in the loupe, showing its folder in the grid first where the grid
-    /// does not list it, with no search to leave it out.
+    /// does not list it, with no search to leave it out, or the top of the closed stack that
+    /// hides it, which stands for it.
     pub(crate) fn reveal(self: &Rc<Self>, rel: &str) {
         let Some(grid) = self.grid() else {
             return;
         };
-        if let Some(position) = position(&grid.store, rel) {
+        if let Some(position) = grid.shown_at(rel) {
             return self.open_loupe(position);
         }
         grid.search.set_text("");
         self.show_folder(rel.rsplit_once('/').map_or("", |(folder, _)| folder));
-        // Once the grid's answer lists it, from an idle, as the store is still being changed.
+        // Once the grid's answer lists it, from an idle, as the store is still being changed and
+        // the stacks are laid out after it.
         let handler: Rc<RefCell<Option<glib::SignalHandlerId>>> = Rc::default();
         let (weak, slot, wanted) = (Rc::downgrade(self), handler.clone(), rel.to_string());
-        let id = grid.store.connect_items_changed(move |store, _, _, _| {
-            if position(store, &wanted).is_none() {
-                return;
-            }
-            if let Some(id) = slot.take() {
-                store.disconnect(id);
-            }
-            let (weak, wanted) = (weak.clone(), wanted.clone());
+        let id = grid.store.connect_items_changed(move |_, _, _, _| {
+            let (weak, slot, wanted) = (weak.clone(), slot.clone(), wanted.clone());
             glib::idle_add_local_once(move || {
-                if let Some(window) = weak.upgrade() {
-                    window.reveal(&wanted);
+                let Some(window) = weak.upgrade() else {
+                    return;
+                };
+                let Some(grid) = window.grid() else {
+                    return;
+                };
+                if let Some(at) = grid.shown_at(&wanted)
+                    && let Some(id) = slot.take()
+                {
+                    grid.store.disconnect(id);
+                    window.open_loupe(at);
                 }
             });
         });
         handler.replace(Some(id));
-        // A photo the grid never lists, as a partner a closed stack hides, is given up on.
+        // A photo the grid never lists is given up on.
         let store = grid.store.downgrade();
         glib::timeout_add_local_once(Duration::from_secs(5), move || {
             if let (Some(store), Some(id)) = (store.upgrade(), handler.take()) {
@@ -84,14 +88,6 @@ impl Window {
             }
         });
     }
-}
-
-/// Where `store` lists the photo at `rel`.
-fn position(store: &gio::ListStore, rel: &str) -> Option<u32> {
-    (0..store.n_items()).find(|&at| {
-        let item = store.item(at).and_downcast::<Item>();
-        item.is_some_and(|item| item.rel() == rel)
-    })
 }
 
 /// A shell's tab, opened behind the one in front and listed with the window's terminals. Any

@@ -32,8 +32,7 @@ use std::sync::Arc;
 pub struct Loupe {
     /// The tab's page, which holds the keyboard while the loupe is in front.
     pub page: gtk::Stack,
-    /// The photo view, whose `zoom_now` is the zoom the photo is drawn at.
-    pub(crate) viewer: Rc<Viewer>,
+    viewer: Rc<Viewer>,
     /// What is decoded, of the photo shown and its neighbours, with their linear previews.
     decodes: Rc<Decodes>,
     /// Says the original is shown, while `\` holds it.
@@ -134,6 +133,12 @@ impl Loupe {
             loupe.redraw_tools();
             if let Some(window) = loupe.window.upgrade() {
                 window.sync_edit();
+            }
+        });
+        let weak = Rc::downgrade(self);
+        self.viewer.on_zoomed(move || {
+            if let Some(window) = weak.upgrade().and_then(|l| l.window.upgrade()) {
+                window.sync_front();
             }
         });
         let weak = Rc::downgrade(self);
@@ -252,6 +257,12 @@ impl Loupe {
         self.key(key, gdk::ModifierType::empty())
     }
 
+    /// The photo view, for `COLIBRI_BENCH_ZOOM` and `COLIBRI_BENCH_LOADING`.
+    #[cfg(feature = "bench")]
+    pub fn viewer(&self) -> &Rc<Viewer> {
+        &self.viewer
+    }
+
     /// The video's stream as `video::Video::state` gives it, for `COLIBRI_BENCH_VIDEO`.
     #[cfg(feature = "bench")]
     pub fn video_state(&self) -> Option<(bool, i64, i64, bool)> {
@@ -268,6 +279,17 @@ impl Loupe {
         if let Some(zoom) = self.viewer.stepped(out) {
             self.viewer.set_zoom(Some(zoom), None);
         }
+    }
+
+    /// The zoom of the photo shown, `None` within while fitted, and `None` while no photo is.
+    pub fn zoom(&self) -> Option<Option<f64>> {
+        self.viewer.zoom()
+    }
+
+    /// Draw the photo at `zoom`, or fitted with `None`, as `Ctrl+1` and `Ctrl+0` do.
+    pub fn set_zoom(&self, zoom: Option<f64>) {
+        self.viewer.set_zoom(zoom, None);
+        self.redraw_tools();
     }
 
     /// Decode the photos either side of the one shown, and let go of the rest.

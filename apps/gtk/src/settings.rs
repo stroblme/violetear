@@ -209,7 +209,7 @@ fn reset_group(rows: &Rc<Rows>) -> adw::PreferencesGroup {
 /// Close `dialog` on a primary press outside it, as Escape does. libadwaita does so only for a
 /// bottom sheet, so a capture gesture of the dialog's claims the press before the dimming does.
 /// A press in a popover comes from another surface and is left alone (accent's `dialogs`).
-fn close_on_outside_press(dialog: &adw::Dialog) {
+pub(crate) fn close_on_outside_press(dialog: &adw::Dialog) {
     let gesture = gtk::GestureClick::new();
     gesture.set_propagation_phase(gtk::PropagationPhase::Capture);
     gesture.connect_pressed(|gesture, _, x, y| {

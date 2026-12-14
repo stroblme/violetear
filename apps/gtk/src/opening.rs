@@ -107,6 +107,7 @@ impl Window {
         let (name, address) = (source.name(), source.address());
         self.connection_up();
         self.opened.set(self.opened.get() + 1);
+        self.palette.open(Path::new(&address));
         // The library before it goes here, its worker with it.
         self.library.replace(Some(Arc::new(source)));
         events::start(self, events, self.opened.get());

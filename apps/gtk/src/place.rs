@@ -117,14 +117,13 @@ impl Place {
             [(item, _)] => format!("Cleared the place of {}", name(&item.rel())),
             metas => format!("Cleared the places of {} photos", metas.len()),
         };
-        let before = crate::cull::write(&window, metas);
-        if before.is_empty() {
+        let Some(step) = crate::cull::write(&window, metas) else {
             return;
-        }
+        };
         let weak = Rc::downgrade(&window);
         let toast = Toast::new(&said).button("_Undo", move || {
             if let Some(window) = weak.upgrade() {
-                crate::cull::write(&window, before.clone());
+                window.undo_step(step);
             }
         });
         window.toasts.add(toast);

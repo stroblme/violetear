@@ -24,6 +24,7 @@ Enjoy...
 Some other cool features include
 - Ratings, tags and captions live in XMP sidecars beside each photo that digiKam and darktable read too, a RAW's kept in step with Lightroom's, and the photos themselves are never written for metadata.
 - Edits stay in memory with undo until you save them as a new file or over the original, and presets or Copy and Paste carry them over to other photos.
+- A command palette and Go to Photo as in Accent, a menu on every photo, and Undo and Redo for every rating, flag, label, tag and rename.
 - Built-in looks and Auto Exposure and Auto White Balance for a quick start.
 - Export presets with format, size, metadata, a watermark and a name template, for one photo or a whole batch.
 - Videos are listed and played beside the photos, though never edited.

@@ -46,6 +46,11 @@ impl History {
         self.step = None;
     }
 
+    /// Whether there is a step to undo and one to redo.
+    pub fn can(&self) -> (bool, bool) {
+        (!self.undo.is_empty(), !self.redo.is_empty())
+    }
+
     pub fn undo(&mut self) -> bool {
         let Some(before) = self.undo.pop() else {
             return false;
