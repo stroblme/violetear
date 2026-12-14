@@ -134,7 +134,7 @@ pub fn write(window: &Rc<Window>, metas: Vec<(Item, Meta)>) -> Vec<(Item, Meta)>
     if jobs.is_empty() {
         return before;
     }
-    let (writes, written, toasts) = (window.writes.clone(), before.clone(), window.toasts.clone());
+    let (writes, written, weak) = (window.writes.clone(), before.clone(), Rc::downgrade(window));
     glib::spawn_future_local(async move {
         let failed = writes
             .run(move || {
@@ -150,6 +150,12 @@ pub fn write(window: &Rc<Window>, metas: Vec<(Item, Meta)>) -> Vec<(Item, Meta)>
         for (item, _) in &written {
             item.writing(false);
         }
+        let Some(window) = weak.upgrade() else {
+            return;
+        };
+        // A query asked before the write may land after it with the old values, so the views
+        // ask once more.
+        window.refresh_soon();
         for (rel, meta, _) in &failed {
             let back = written.iter().find(|(item, _)| item.rel() == *rel);
             if let Some((item, old)) = back.filter(|(item, _)| item.meta() == *meta) {
@@ -162,9 +168,7 @@ pub fn write(window: &Rc<Window>, metas: Vec<(Item, Meta)>) -> Vec<(Item, Meta)>
                 1 => String::new(),
                 n => format!(" and {} more", n - 1),
             };
-            toasts.add(Toast::new(&format!(
-                "Cannot save the metadata of {name}{more}: {e}"
-            )));
+            window.toast(&format!("Cannot save the metadata of {name}{more}: {e}"));
         }
     });
     before

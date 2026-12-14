@@ -294,11 +294,11 @@ impl Info {
                 let (folder, name) = rel.rsplit_once('/').unwrap_or(("", &rel));
                 self.heading.set_label(name);
                 self.place.set_label(folder);
-                self.place.set_visible(!folder.is_empty());
             }
+            // The folder's line kept, empty, so the controls under it stay where they were.
             _ => {
                 self.heading.set_label(&format!("{} Photos", items.len()));
-                self.place.set_visible(false);
+                self.place.set_label("");
             }
         }
         let stars = shared(&items, |p| p.meta.rating.unwrap_or(0).to_string());

@@ -135,7 +135,7 @@ It follows the [GNOME Human Interface Guidelines](https://developer.gnome.org/hi
 - Thumbnails come from the shared cache for the cells on screen alone, asked for in batches of a thread per core on a worker that makes their textures too, one batch at a time, so a fast scroll leaves what it passed behind.
   A cell is tinted until its thumbnail lands, and a photo without one (RAW, video or HEIC with no thumbnail GNOME made) shows the broken-image sign.
   The last 256 photos scrolled away keep theirs, so scrolling back is instant while the memory stays bounded.
-- Selection is multiple, with rubber-band, Shift and Ctrl, and the first photo is selected as a folder's photos first land.
+- Selection is multiple, with rubber-band, Shift and Ctrl, and the first photo is selected whenever an answer leaves none selected, so the culling keys always have one.
   Enter or a double-click opens the loupe.
 - A folder without photos and a search without matches each say so in an `AdwStatusPage`.
 

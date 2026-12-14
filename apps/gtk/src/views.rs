@@ -154,7 +154,13 @@ impl Window {
         page.set_icon(Some(&gio::ThemedIcon::new("image-x-generic-symbolic")));
         loupe.show(&item);
         self.tabs.set_selected_page(&page);
-        loupe.page.grab_focus();
+        // On idle, as a double-click's cell takes the keyboard back after it activates.
+        let page = loupe.page.downgrade();
+        glib::idle_add_local_once(move || {
+            if let Some(page) = page.upgrade() {
+                page.grab_focus();
+            }
+        });
         self.loupe_moved();
     }
 

@@ -188,7 +188,6 @@ impl Grid {
     /// Bring the store to `photos`, keeping each photo that stays as the same item, so its row,
     /// selection and thumbnail stay, and splicing only the span that changed.
     fn merge(&self, photos: Vec<Photo>) {
-        let was_empty = self.store.n_items() == 0;
         let old: Vec<Item> = self.items().collect();
         let mut by_rel: HashMap<String, Item> = old.iter().map(|i| (i.rel(), i.clone())).collect();
         let old_rels: Vec<String> = old.iter().map(Item::rel).collect();
@@ -223,7 +222,8 @@ impl Grid {
                 }
             }
         }
-        if was_empty && !items.is_empty() && self.selection.selection().is_empty() {
+        // The first photo is picked whenever none is, so the culling keys always have one.
+        if !items.is_empty() && self.selection.selection().is_empty() {
             self.selection.select_item(0, true);
         }
         self.show_empty(items.is_empty());
