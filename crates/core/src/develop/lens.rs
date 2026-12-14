@@ -1,0 +1,443 @@
+//! Lens correction of distortion, transverse chromatic aberration and vignetting from the photo's
+//! LensFun profile, and a manual vignetting amount.
+//!
+//! The profile is looked up in LensFun's database by the camera and lens the EXIF names, as
+//! darktable's lens correction module looks it up, through the `lensfun` crate, a pure-Rust port
+//! of the library (LGPL-3.0) with its database (CC-BY-SA 3.0, by the LensFun contributors).
+//! Each output pixel finds where its light fell, the distortion model mapping it into the source
+//! for green and the TCA model mapping that point on for red and blue, in the order LensFun's
+//! subpixel geometry distortion composes them. Each channel is sampled there with Catmull-Rom
+//! bicubic interpolation and takes the vignetting gain of that point of the source, where the
+//! vignetting model lies. The corrected photo is scaled about its centre until its border lands
+//! inside the source, as darktable scales it through LensFun's auto scale, so no corner is left
+//! empty.
+//!
+//! The stage comes first, so the retouching's spots lie in the corrected photo's coordinates.
+//! Turning the correction on or off after placing spots moves the content under them by the
+//! distortion, a few pixels near the corners.
+
+use std::sync::OnceLock;
+
+use rayon::prelude::*;
+use serde::{Deserialize, Serialize};
+
+use super::Rgba32F;
+use super::geometry::catmull_rom;
+use crate::photo::Exif;
+
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Lens {
+    /// Whether the photo's LensFun profile corrects it, where the database holds one.
+    pub enabled: bool,
+    pub distortion: bool,
+    pub tca: bool,
+    pub vignetting: bool,
+    /// Light added to the corners in EV, from −1 to 1, for a lens without a profile or for effect.
+    pub manual_vignetting: f32,
+}
+
+impl Default for Lens {
+    fn default() -> Lens {
+        Lens {
+            enabled: false,
+            distortion: true,
+            tca: true,
+            vignetting: true,
+            manual_vignetting: 0.0,
+        }
+    }
+}
+
+impl Lens {
+    fn corrects(&self) -> bool {
+        self.enabled && (self.distortion || self.tca || self.vignetting)
+    }
+
+    /// Whether the stage does nothing to a photo whose lens resolved to `profile`.
+    pub(super) fn is_identity(&self, profile: Option<&Profile>) -> bool {
+        self.manual_vignetting == 0.0 && !(self.corrects() && profile.is_some())
+    }
+}
+
+/// The camera and lens a photo was taken with, as its EXIF names them.
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct LensInfo {
+    pub make: String,
+    pub model: String,
+    pub lens: String,
+    pub focal_mm: Option<f32>,
+    pub aperture: Option<f32>,
+}
+
+impl From<&Exif> for LensInfo {
+    fn from(exif: &Exif) -> LensInfo {
+        LensInfo {
+            make: exif.make.clone(),
+            model: exif.model.clone(),
+            lens: exif.lens.clone(),
+            focal_mm: exif.focal_mm,
+            aperture: exif.aperture,
+        }
+    }
+}
+
+/// A photo's lens in LensFun's database, with how it was shot.
+pub(super) struct Profile {
+    pub(super) lens: &'static lensfun::Lens,
+    crop: f32,
+    focal: f32,
+    aperture: Option<f32>,
+}
+
+/// The subject distance vignetting is corrected for, since EXIF rarely says, which darktable
+/// assumes too.
+const DISTANCE: f32 = 1000.0;
+
+/// The profile of the lens `info` names, `None` where LensFun holds none. The database is read
+/// on the first call, in about 40 ms.
+pub(super) fn find(info: &LensInfo) -> Option<Profile> {
+    static DATABASE: OnceLock<Option<lensfun::Database>> = OnceLock::new();
+    if info.lens.is_empty() {
+        return None;
+    }
+    let database = DATABASE
+        .get_or_init(|| {
+            lensfun::Database::load_bundled()
+                .inspect_err(|e| tracing::warn!("cannot read LensFun's database: {e}"))
+                .ok()
+        })
+        .as_ref()?;
+    let camera = database
+        .find_cameras(Some(&info.make), &info.model)
+        .into_iter()
+        .next();
+    let lens = database
+        .find_lenses(camera, &info.lens)
+        .into_iter()
+        .next()?;
+    // A prime's focal length goes without saying, a zoom's does not.
+    let prime = (lens.focal_min == lens.focal_max).then_some(lens.focal_min);
+    Some(Profile {
+        lens,
+        crop: camera.map_or(lens.crop_factor, |c| c.crop_factor),
+        focal: info.focal_mm.or(prime)?,
+        aperture: info.aperture,
+    })
+}
+
+/// `src` corrected as `lens` and its `profile` say, into `dst`.
+pub(super) fn apply(lens: &Lens, profile: Option<&Profile>, src: &Rgba32F, dst: &mut Rgba32F) {
+    let profile = profile.filter(|_| lens.corrects());
+    Correction::new(lens, profile, src.width, src.height).run(src, dst);
+}
+
+/// The corrections set up for a photo's size, those of its profile that LensFun holds
+/// calibrations for and the manual vignetting.
+struct Correction {
+    modifier: Option<lensfun::Modifier>,
+    distortion: bool,
+    tca: bool,
+    vignetting: bool,
+    manual: f32,
+    /// What the output's distances from the centre are divided by before they are corrected.
+    scale: f32,
+    centre: [f32; 2],
+}
+
+/// The points along each edge of the frame that the auto scale checks.
+const BORDER: usize = 64;
+
+/// The pixels between the points whose sources are worked out exactly.
+const CELL: usize = 8;
+
+impl Correction {
+    fn new(lens: &Lens, profile: Option<&Profile>, width: u32, height: u32) -> Correction {
+        let mut correction = Correction {
+            modifier: None,
+            distortion: false,
+            tca: false,
+            vignetting: false,
+            manual: lens.manual_vignetting,
+            scale: 1.0,
+            // LensFun's pixel coordinates put pixel centres at whole numbers.
+            centre: [(width as f32 - 1.0) / 2.0, (height as f32 - 1.0) / 2.0],
+        };
+        if let Some(p) = profile {
+            // LensFun's `reverse` set false corrects the photo, as darktable's lens module has it.
+            let mut m = lensfun::Modifier::new(p.lens, p.focal, p.crop, width, height, false);
+            correction.distortion = lens.distortion && m.enable_distortion_correction(p.lens);
+            correction.tca = lens.tca && m.enable_tca_correction(p.lens);
+            correction.vignetting = lens.vignetting
+                && p.aperture
+                    .is_some_and(|f| m.enable_vignetting_correction(p.lens, f, DISTANCE));
+            correction.modifier = Some(m);
+        }
+        if correction.distortion {
+            correction.scale = correction.auto_scale();
+        }
+        correction
+    }
+
+    /// The scale under which the frame's border lands inside the source: the largest ratio of
+    /// how far from the centre a border point's sample lies to how far the point does, which
+    /// holds for any radial distortion.
+    fn auto_scale(&self) -> f32 {
+        let [cx, cy] = self.centre;
+        let (right, bottom) = (2.0 * cx, 2.0 * cy);
+        (0..=BORDER)
+            .flat_map(|i| {
+                let t = i as f32 / BORDER as f32;
+                [
+                    [t * right, 0.0],
+                    [t * right, bottom],
+                    [0.0, t * bottom],
+                    [right, t * bottom],
+                ]
+            })
+            .map(|p| {
+                let [sx, sy] = self.distort(p);
+                (sx - cx).hypot(sy - cy) / (p[0] - cx).hypot(p[1] - cy)
+            })
+            .fold(0.0, f32::max)
+    }
+
+    /// Where the light of the corrected photo's point `p` fell in the source, for green.
+    fn distort(&self, p: [f32; 2]) -> [f32; 2] {
+        let mut out = p;
+        if let Some(m) = &self.modifier {
+            m.apply_geometry_distortion(p[0], p[1], 1, 1, &mut out);
+        }
+        out
+    }
+
+    /// For the output pixel at `(x, y)`, the source points of red, green and blue, and the gain
+    /// that corrects the vignetting at green's.
+    fn sources(&self, x: f32, y: f32) -> [f32; 7] {
+        let [cx, cy] = self.centre;
+        let p = [cx + (x - cx) / self.scale, cy + (y - cy) / self.scale];
+        let [gx, gy] = if self.distortion { self.distort(p) } else { p };
+        let mut out = [gx, gy, gx, gy, gx, gy, 1.0];
+        if let Some(m) = self.modifier.as_ref().filter(|_| self.tca) {
+            m.apply_subpixel_distortion(gx, gy, 1, 1, &mut out[..6]);
+        }
+        if let Some(m) = self.modifier.as_ref().filter(|_| self.vignetting) {
+            m.apply_color_modification_f32(&mut out[6..], gx, gy, 1, 1, 1);
+        }
+        let r2 = ((gx - cx).powi(2) + (gy - cy).powi(2)) / (cx * cx + cy * cy);
+        out[6] *= (self.manual * r2).exp2();
+        out
+    }
+
+    /// `src` corrected into `dst`. The source points and gains are worked out on a grid of
+    /// `CELL` pixels and interpolated bilinearly in between, which the smooth lens models allow
+    /// within a thousandth of a pixel at 24 MP. Without distortion or TCA each pixel keeps its
+    /// place and takes only its gain.
+    fn run(&self, src: &Rgba32F, dst: &mut Rgba32F) {
+        let columns = src.width as usize / CELL + 2;
+        let rows = src.height as usize / CELL + 2;
+        let grid: Vec<[f32; 7]> = (0..columns * rows)
+            .into_par_iter()
+            .map(|i| self.sources(((i % columns) * CELL) as f32, ((i / columns) * CELL) as f32))
+            .collect();
+        let warps = self.distortion || self.tca;
+        let (w, h) = (src.width as isize, src.height as isize);
+        dst.width = src.width;
+        dst.height = src.height;
+        dst.data.resize(src.data.len(), 0.0);
+        dst.data
+            .par_chunks_mut(4 * src.width as usize)
+            .enumerate()
+            .for_each(|(y, row)| {
+                let (grid, data) = (grid.as_slice(), src.data.as_slice());
+                let (j, ty) = (y / CELL, (y % CELL) as f32 / CELL as f32);
+                for (x, out) in row.as_chunks_mut::<4>().0.iter_mut().enumerate() {
+                    let (i, tx) = (x / CELL, (x % CELL) as f32 / CELL as f32);
+                    let cell = |i: usize, j: usize| grid[j * columns + i];
+                    let top = mix(cell(i, j), cell(i + 1, j), tx);
+                    let s = mix(top, mix(cell(i, j + 1), cell(i + 1, j + 1), tx), ty);
+                    let at = |c: usize| bicubic(data, w, h, [s[2 * c], s[2 * c + 1]]);
+                    let rgb = if self.tca {
+                        [at(0)[0], at(1)[1], at(2)[2]]
+                    } else if warps {
+                        let [r, g, b, _] = at(1);
+                        [r, g, b]
+                    } else {
+                        let i = index(w, h, x as isize, y as isize);
+                        [data[i], data[i + 1], data[i + 2]]
+                    };
+                    // Alpha from the nearest pixel, which keeps an opaque photo opaque.
+                    let nearest = index(w, h, s[2].round() as isize, s[3].round() as isize);
+                    *out = [
+                        rgb[0] * s[6],
+                        rgb[1] * s[6],
+                        rgb[2] * s[6],
+                        data[nearest + 3],
+                    ];
+                }
+            });
+    }
+}
+
+fn mix(a: [f32; 7], b: [f32; 7], t: f32) -> [f32; 7] {
+    std::array::from_fn(|k| a[k] + t * (b[k] - a[k]))
+}
+
+/// Where pixel `(x, y)` of a `w` × `h` photo starts, the nearest pixel's for one outside it.
+fn index(w: isize, h: isize, x: isize, y: isize) -> usize {
+    (y.clamp(0, h - 1) * w + x.clamp(0, w - 1)) as usize * 4
+}
+
+/// `data`, a `w` × `h` photo, at the point `[u, v]`, by Catmull-Rom over the 4 × 4 pixels around
+/// it.
+fn bicubic(data: &[f32], w: isize, h: isize, [u, v]: [f32; 2]) -> [f32; 4] {
+    let (fx, fy) = (u.floor(), v.floor());
+    let (wx, wy) = (catmull_rom(u - fx), catmull_rom(v - fy));
+    let (x0, y0) = (fx as isize - 1, fy as isize - 1);
+    let xs: [usize; 4] = std::array::from_fn(|i| index(w, h, x0 + i as isize, 0));
+    let mut sum = [0.0; 4];
+    for (j, wy) in wy.iter().enumerate() {
+        let row = index(w, h, 0, y0 + j as isize);
+        for (x, wx) in xs.iter().zip(wx) {
+            let p = &data[row + x..row + x + 4];
+            for c in 0..4 {
+                sum[c] += wy * wx * p[c];
+            }
+        }
+    }
+    sum
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use lensfun::DistortionModel;
+
+    /// The generated library's Canon EOS R6 with its RF 24-105 at 24 mm and f/4.
+    fn canon() -> LensInfo {
+        LensInfo {
+            make: "Canon".into(),
+            model: "Canon EOS R6".into(),
+            lens: "RF24-105mm F4 L IS USM".into(),
+            focal_mm: Some(24.0),
+            aperture: Some(4.0),
+        }
+    }
+
+    /// A 3:2 photo whose red is `x / 300` and green `y / 200`, so a sample's colour says where it
+    /// was taken from: Catmull-Rom reproduces a straight line exactly.
+    fn ramp() -> Rgba32F {
+        let (w, h) = (300u32, 200u32);
+        Rgba32F {
+            width: w,
+            height: h,
+            data: (0..w * h)
+                .flat_map(|i| [(i % w) as f32 / 300.0, (i / w) as f32 / 200.0, 0.5, 1.0])
+                .collect(),
+        }
+    }
+
+    /// The database's PTLens coefficients `a`, `b`, `c` model the source radius as
+    /// `R(u) = a·u⁴ + b·u³ + c·u² + d·u`, `d = 1 − a − b − c`, in units of half the short edge,
+    /// and LensFun keeps the centre's scale, so a corrected point at `ρ` pixels takes its light
+    /// from `h·R(ρ / (h·d))`, with `h` the half short edge.
+    #[test]
+    fn a_profile_maps_a_grid_as_its_distortion_model_says() {
+        let profile = find(&canon()).expect("the RF 24-105 is in LensFun");
+        assert_eq!(profile.lens.model, "Canon RF 24-105mm F4L IS USM");
+        let calibration = profile
+            .lens
+            .calib_distortion
+            .iter()
+            .find(|c| c.focal == 24.0);
+        let Some(DistortionModel::Ptlens { a, b, c }) = calibration.map(|c| c.model) else {
+            panic!("a PTLens calibration at 24 mm");
+        };
+        let lens = Lens {
+            enabled: true,
+            tca: false,
+            vignetting: false,
+            ..Lens::default()
+        };
+        let src = ramp();
+        let mut out = Rgba32F::default();
+        apply(&lens, Some(&profile), &src, &mut out);
+
+        let correction = Correction::new(&lens, Some(&profile), 300, 200);
+        let (h, d, centre) = (100.0, 1.0 - a - b - c, [149.5f32, 99.5]);
+        let model = |rho: f32| {
+            let u = rho / (h * d);
+            h * (a * u.powi(4) + b * u.powi(3) + c * u * u + d * u)
+        };
+        for (x, y) in [10, 75, 150, 225, 289]
+            .into_iter()
+            .flat_map(|x| [10, 50, 100, 150, 189].map(|y| (x, y)))
+        {
+            let p = [x as f32, y as f32];
+            let q = [0, 1].map(|i| centre[i] + (p[i] - centre[i]) / correction.scale);
+            let rho = (q[0] - centre[0]).hypot(q[1] - centre[1]);
+            let k = if rho > 0.0 { model(rho) / rho } else { 1.0 };
+            let want = [0, 1].map(|i| centre[i] + (q[i] - centre[i]) * k);
+            let i = ((y * 300 + x) * 4) as usize;
+            let got = [out.data[i] * 300.0, out.data[i + 1] * 200.0];
+            for axis in 0..2 {
+                assert!(
+                    (got[axis] - want[axis]).abs() < 0.01,
+                    "({x}, {y}): {got:?} for {want:?}"
+                );
+            }
+        }
+        // The scale brings every border point's sample inside the source, and one onto its edge.
+        let inside = (0..=BORDER).flat_map(|i| {
+            let t = i as f32 / BORDER as f32;
+            [[t * 299.0, 0.0], [0.0, t * 199.0]]
+        });
+        let reach = inside
+            .map(|p| correction.sources(p[0], p[1]))
+            .map(|s| {
+                ((s[2] - centre[0]) / 149.5)
+                    .abs()
+                    .max(((s[3] - centre[1]) / 99.5).abs())
+            })
+            .fold(0.0, f32::max);
+        assert!((reach - 1.0).abs() < 1e-3, "{reach}");
+    }
+
+    #[test]
+    fn vignetting_brightens_the_corners_and_the_manual_amount_is_in_ev() {
+        let grey = Rgba32F {
+            width: 300,
+            height: 200,
+            data: [0.2, 0.2, 0.2, 1.0].repeat(300 * 200),
+        };
+        let at = |image: &Rgba32F, x: usize, y: usize| image.data[(y * 300 + x) * 4];
+        let profile = find(&canon()).unwrap();
+        let lens = Lens {
+            enabled: true,
+            distortion: false,
+            tca: false,
+            ..Lens::default()
+        };
+        let mut out = Rgba32F::default();
+        apply(&lens, Some(&profile), &grey, &mut out);
+        assert!(at(&out, 0, 0) > 1.5 * 0.2, "{}", at(&out, 0, 0));
+        assert!((at(&out, 150, 100) - 0.2).abs() < 1e-3);
+
+        let manual = Lens {
+            manual_vignetting: -1.0,
+            ..Lens::default()
+        };
+        apply(&manual, None, &grey, &mut out);
+        assert!((at(&out, 0, 0) - 0.1).abs() < 1e-6, "{}", at(&out, 0, 0));
+    }
+
+    #[test]
+    fn an_unknown_lens_finds_no_profile() {
+        assert!(find(&LensInfo::default()).is_none());
+        let unknown = LensInfo {
+            lens: "Nonexistent 13-17mm f/9".into(),
+            ..canon()
+        };
+        assert!(find(&unknown).is_none());
+    }
+}

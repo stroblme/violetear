@@ -15,7 +15,7 @@ use image::{DynamicImage, ImageBuffer, ImageEncoder};
 use rayon::prelude::*;
 
 use crate::decode::{self, Rgba32F};
-use crate::develop::{self, Params};
+use crate::develop::{self, LensInfo, Params};
 use crate::fs::Etag;
 use crate::{Error, Result, color, sidecar};
 
@@ -86,7 +86,12 @@ pub fn export(source: &Path, params: &Params, dest: &Path, opts: &ExportOptions)
 
     let decoded = decode::decode(source)?;
     let mut pixels = decoded.pixels;
-    develop::apply(&mut pixels, params);
+    // Lens correction looks its profile up by the camera and lens the source's EXIF names.
+    let lens = match params.lens.enabled {
+        true => LensInfo::from(&crate::exif::read(source)?),
+        false => LensInfo::default(),
+    };
+    develop::apply(&mut pixels, params, &lens);
     let bytes = encode(pixels, decoded.exif.as_deref(), opts.format)
         .map_err(|e| Error::Encode(format!("{}: {e}", dest.display())))?;
     crate::fs::write(dest, &bytes, expected)?;
