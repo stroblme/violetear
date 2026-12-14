@@ -216,6 +216,7 @@ It follows the [GNOME Human Interface Guidelines](https://developer.gnome.org/hi
   A library's shells name its root as their owner, which `colibri-cli held` lists, so the holder is their only record and nothing is written down.
 - **Drills** are `COLIBRI_BENCH_*` environment variables in a build with the gtk crate's `bench` feature, which a shipped build leaves out.
   They run headless under Xvfb on a private session bus with scratch XDG directories (`build-aux/headless.sh`), on a generated library only (`make library`).
+  A web address the app opens there, as a Nextcloud sign-in does, is only noted in `$HEADLESS_DIR/opened`, since with no portal GIO would start the user's own browser on their profile.
   A drill that opens a terminal ends its holder with `fuser -k` on the holder's lock in the scratch `TMPDIR`.
 - Android, local masks and a GNOME Shell search provider are not planned.
 
@@ -642,6 +643,8 @@ It follows the [GNOME Human Interface Guidelines](https://developer.gnome.org/hi
   That sidecar holds colibri's own fields alone, so what another tool wrote into the original stays behind.
 - A video elsewhere shows as its thumbnail in the loupe, since playing it would fetch it whole into the cache.
 - The window's sidecar writes are awaited before it lets go of a library for another, so a write crossing a slow link is never cut off and the main loop never waits on it.
+- Over a link of 340 ms round trip, a first connection to a host took 72 s to its grid's 62 thumbnails, 30 s of it the server's upload, and a later one 34 s, most of it the thumbnails fetched four at a time at about a second each, while a rating reached the host's sidecar in under 0.2 s (2026-12-14).
+  A Nextcloud folder of 70 photos on Nextcloud 35 in a local container took 14 s from Open to its grid, the first walk included.
 
 ### Preferences
 

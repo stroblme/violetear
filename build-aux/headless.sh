@@ -21,6 +21,16 @@ mkdir -p "$dir/tmp" "$dir/library" "$dir/config/glib-2.0/settings"
 # stderr.
 printf "[org/gnome/desktop/interface]\naccent-color='blue'\n" \
 	>"$dir/config/glib-2.0/settings/keyfile"
+# A web address the app opens, as a Nextcloud sign-in does, goes to a handler that only notes it
+# in $HEADLESS_DIR/opened, since with no portal GIO would start the user's own browser on their
+# profile.
+mkdir -p "$dir/data/applications"
+printf '#!/bin/sh\necho "$1" >>"%s/opened"\n' "$dir" >"$dir/opened.sh"
+chmod +x "$dir/opened.sh"
+printf "[Desktop Entry]\nType=Application\nName=Opened\nExec=%s/opened.sh %%u\nMimeType=x-scheme-handler/http;x-scheme-handler/https;\n" \
+	"$dir" >"$dir/data/applications/opened.desktop"
+printf "[Default Applications]\nx-scheme-handler/http=opened.desktop\nx-scheme-handler/https=opened.desktop\n" \
+	>"$dir/config/mimeapps.list"
 export HEADLESS_DIR="$dir" XDG_CONFIG_HOME="$dir/config" XDG_CACHE_HOME="$dir/cache" \
 	XDG_STATE_HOME="$dir/state" XDG_DATA_HOME="$dir/data" TMPDIR="$dir/tmp" \
 	GSETTINGS_BACKEND=keyfile ADW_DISABLE_PORTAL=1 GVFS_REMOTE_VOLUME_MONITOR_IGNORE=1
