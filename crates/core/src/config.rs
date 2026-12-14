@@ -9,6 +9,7 @@
 //! ```toml
 //! theme = "solarized"
 //! focus_mode = false
+//! auto_advance = true
 //! recent_libraries = ["/home/me/Pictures", "/home/me/Scans"]
 //! last_library = "/home/me/Pictures"
 //! ```
@@ -43,6 +44,8 @@ pub struct Config {
     /// Fade the header bars, the tab bar and the sidebar while photos are stepped through from
     /// the keyboard. On by default.
     pub focus_mode: bool,
+    /// Show the next photo after one is culled in the loupe. Off by default.
+    pub auto_advance: bool,
     /// The libraries opened before, newest first and at most [`RECENT`] of them.
     pub recent_libraries: Vec<PathBuf>,
     /// The library reopened at startup.
@@ -55,6 +58,7 @@ impl Default for Config {
         Config {
             theme: Theme::System,
             focus_mode: true,
+            auto_advance: false,
             recent_libraries: Vec::new(),
             last_library: None,
         }
