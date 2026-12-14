@@ -258,6 +258,7 @@ pub fn batch(window: &Rc<Window>) {
                 format: output.format(),
                 overwrite: false,
                 suffix: suffix.text().trim().to_string(),
+                ..ExportOptions::default()
             };
             save.set_sensitive(false);
             group.set_sensitive(false);

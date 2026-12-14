@@ -12,7 +12,7 @@ use std::path::{Path, PathBuf};
 
 use roxmltree::Document;
 
-use crate::photo::{Flag, Label, Meta};
+use crate::photo::{Flag, Gps, Label, Meta};
 use crate::{Error, Result};
 use xmp::{Found, Item, Prop, Value, Xmp};
 
@@ -46,6 +46,13 @@ const CATALOG_SETS: Prop = Prop(
 const SUBJECT: Prop = Prop(DC, "dc", "subject");
 const TITLE: Prop = Prop(DC, "dc", "title");
 const DESCRIPTION: Prop = Prop(DC, "dc", "description");
+const RIGHTS: Prop = Prop(DC, "dc", "rights");
+const EXIF: &str = "http://ns.adobe.com/exif/1.0/";
+const GPS_LATITUDE: Prop = Prop(EXIF, "exif", "GPSLatitude");
+const GPS_LONGITUDE: Prop = Prop(EXIF, "exif", "GPSLongitude");
+const GPS_ALTITUDE: Prop = Prop(EXIF, "exif", "GPSAltitude");
+const GPS_ALTITUDE_REF: Prop = Prop(EXIF, "exif", "GPSAltitudeRef");
+const GPS_VERSION: Prop = Prop(EXIF, "exif", "GPSVersionID");
 
 /// Each label with its `xmp:Label` name, digiKam's `ColorLabel` and darktable's `colorlabels`.
 const LABELS: [(Label, &str, i64, i64); 5] = [
@@ -178,6 +185,24 @@ fn edit(path: &Path, bytes: &[u8], meta: &Meta) -> Result<Option<String>> {
     if old.caption != new.caption {
         xmp.set(DESCRIPTION, alt(xmp.find(DESCRIPTION), &new.caption), true);
     }
+    if old.gps != new.gps {
+        let gps = new.gps;
+        let place = |g: Option<String>| g.map(Value::Text);
+        let lat = gps.map(|g| coordinate_text(g.lat, 'N', 'S'));
+        xmp.set(GPS_LATITUDE, place(lat), true);
+        let lon = gps.map(|g| coordinate_text(g.lon, 'E', 'W'));
+        xmp.set(GPS_LONGITUDE, place(lon), true);
+        // darktable reads an altitude only beside its reference, and digiKam only as a fraction.
+        let ele = gps.and_then(|g| g.ele);
+        let decimetres = ele.map(|e| format!("{}/10", (e.abs() * 10.0).round() as i64));
+        xmp.set(GPS_ALTITUDE, place(decimetres), true);
+        let below = ele.map(|e| if e < 0.0 { "1" } else { "0" });
+        xmp.set(GPS_ALTITUDE_REF, below.and_then(text), true);
+        // Another tool's version stays, and goes only with the place, as darktable removes it.
+        if gps.is_none() || xmp.find(GPS_VERSION).is_none() {
+            xmp.set(GPS_VERSION, gps.and_then(|_| text("2.2.0.0")), true);
+        }
+    }
     let Some(out) = xmp.finish() else {
         return Ok(None);
     };
@@ -231,6 +256,15 @@ fn fields(xmp: &Xmp) -> Meta {
         values(xmp.find(TAGS_LIST).or_else(|| xmp.find(SUBJECT))).collect()
     };
     let alt_text = |p| xmp.find(p).map(alt_default).unwrap_or_default();
+    let lat = text(GPS_LATITUDE).and_then(|t| coordinate(&t, 'N', 'S'));
+    let lon = text(GPS_LONGITUDE).and_then(|t| coordinate(&t, 'E', 'W'));
+    let gps = (lat.filter(|l| l.abs() <= 90.0))
+        .zip(lon.filter(|l| l.abs() <= 180.0))
+        .map(|(lat, lon)| Gps {
+            lat,
+            lon,
+            ele: text(GPS_ALTITUDE).and_then(|a| altitude(&a, text(GPS_ALTITUDE_REF))),
+        });
     Meta {
         rating: rating.filter(|r| *r > 0).map(|r| r.min(5) as u8),
         flag,
@@ -238,11 +272,13 @@ fn fields(xmp: &Xmp) -> Meta {
         tags,
         title: alt_text(TITLE),
         caption: alt_text(DESCRIPTION),
+        gps: gps.map(quantized),
     }
 }
 
 /// `meta` as a sidecar can hold it: stars past 5 clamped, stars hidden under a reject, since
-/// `xmp:Rating="-1"` replaces them, and the tags as a sorted set.
+/// `xmp:Rating="-1"` replaces them, the tags as a sorted set and the place as precise as it is
+/// written.
 fn normalized(meta: &Meta) -> Meta {
     let rejected = meta.flag == Flag::Reject;
     let mut tags = unique(meta.tags.iter().map(String::as_str));
@@ -253,8 +289,86 @@ fn normalized(meta: &Meta) -> Meta {
             .filter(|r| *r > 0 && !rejected)
             .map(|r| r.min(5)),
         tags,
+        gps: meta.gps.map(quantized),
         ..meta.clone()
     }
+}
+
+/// A coordinate in XMP's `DDD,MM.mmk` or `DDD,MM,SSk`, or in decimal degrees as darktable also
+/// reads it, `positive` and `negative` being the letters for its two directions.
+fn coordinate(text: &str, positive: char, negative: char) -> Option<f64> {
+    let text = text.trim();
+    let (number, sign) = match text.chars().last()?.to_ascii_uppercase() {
+        c if c == positive => (&text[..text.len() - 1], 1.0),
+        c if c == negative => (&text[..text.len() - 1], -1.0),
+        _ => (text, 1.0),
+    };
+    let parts: Vec<f64> = (number.split(','))
+        .map(|p| p.trim().parse().ok())
+        .collect::<Option<_>>()?;
+    let degrees: f64 = (parts.iter().zip([1.0, 60.0, 3600.0]))
+        .map(|(v, per)| v / per)
+        .sum();
+    (parts.len() <= 3 && degrees.is_finite()).then_some(sign * degrees)
+}
+
+/// `degrees` in XMP's `DDD,MM.mmmmmmk`, to a millionth of a minute as darktable writes it.
+fn coordinate_text(degrees: f64, positive: char, negative: char) -> String {
+    let micro = (degrees.abs() * 60e6).round() as u64;
+    let letter = if degrees < 0.0 { negative } else { positive };
+    let (whole, minutes, millionths) = (
+        micro / 60_000_000,
+        micro / 1_000_000 % 60,
+        micro % 1_000_000,
+    );
+    format!("{whole},{minutes}.{millionths:06}{letter}")
+}
+
+/// An altitude in metres from XMP's fraction or a decimal, below sea level where `reference`
+/// is `1`.
+fn altitude(text: &str, reference: Option<String>) -> Option<f64> {
+    let (number, per) = text.split_once('/').unwrap_or((text, "1"));
+    let metres = number.trim().parse::<f64>().ok()? / per.trim().parse::<f64>().ok()?;
+    let below = reference.is_some_and(|r| r.trim() == "1");
+    metres
+        .is_finite()
+        .then_some(if below { -metres } else { metres })
+}
+
+/// `gps` to a ten-millionth of a degree, about a centimetre, and to a tenth of a metre, which its
+/// written form holds, so a place reads back as it was written.
+fn quantized(gps: Gps) -> Gps {
+    let round = |v: f64, per: f64| (v * per).round() / per;
+    Gps {
+        lat: round(gps.lat, 1e7),
+        lon: round(gps.lon, 1e7),
+        ele: gps.ele.map(|e| round(e, 10.0)),
+    }
+}
+
+/// The sidecar `bytes` at `path` without the place, every `exif:GPS…` property gone, for a copy
+/// that leaves it out.
+pub(crate) fn without_gps(path: &Path, bytes: &[u8]) -> Result<Vec<u8>> {
+    let doc = parse(path, bytes)?;
+    let mut xmp = Xmp::new(&doc).ok_or_else(|| damaged(path, "it holds no rdf:RDF"))?;
+    xmp.remove_all(EXIF, "GPS");
+    Ok(xmp
+        .finish()
+        .map_or_else(|| bytes.to_vec(), String::into_bytes))
+}
+
+/// A new sidecar holding only the copyright notice (`dc:rights`) of the sidecar `bytes` at
+/// `path`, `None` where they hold none.
+pub(crate) fn rights_only(path: &Path, bytes: &[u8]) -> Result<Option<String>> {
+    let doc = parse(path, bytes)?;
+    let xmp = Xmp::new(&doc).ok_or_else(|| damaged(path, "it holds no rdf:RDF"))?;
+    let Some(rights) = xmp.find(RIGHTS) else {
+        return Ok(None);
+    };
+    let template = Document::parse(TEMPLATE).expect("the template parses");
+    let mut new = Xmp::new(&template).expect("the template holds rdf:RDF");
+    new.set(RIGHTS, Some(Value::Array("Alt", xmp::items(rights))), true);
+    Ok(new.finish())
 }
 
 /// The label `name` stands for, any case.
@@ -421,6 +535,87 @@ mod tests {
         }
     }
 
+    /// darktable's and digiKam's forms are written after their code, `_set_xmp_exif_geotag` and
+    /// `MetaEngine::setGPSInfo`, since no sidecar collected from either holds a place.
+    #[test]
+    fn a_place_reads_from_each_form_and_writes_as_darktable_and_digikam_read_it() {
+        let gps = |lat, lon, ele| Some(Gps { lat, lon, ele });
+        for (name, expected) in [
+            (
+                "darktable-gps.xmp",
+                gps(46.5742472, 8.0131917, Some(2134.5)),
+            ),
+            ("digikam-gps.xmp", gps(31.559, 35.4732, Some(-430.0))),
+        ] {
+            let (_dir, photo) = photo_with(name);
+            assert_eq!(read(&photo).unwrap().gps, expected, "{name}");
+        }
+        // Seconds as XMP allows them, and decimal degrees as some tools write them, in elements.
+        let dir = tempfile::tempdir().unwrap();
+        let photo = dir.path().join("photo.jpg");
+        for (lat, lon) in [("22,57,6.84S", "43,12,37.8W"), ("-22.9519", "-43.2105")] {
+            let props = format!(
+                "<exif:GPSLatitude>{lat}</exif:GPSLatitude><exif:GPSLongitude>{lon}</exif:GPSLongitude>"
+            );
+            let xmp = TEMPLATE.replace(
+                r#"<rdf:Description rdf:about=""/>"#,
+                &format!(
+                    r#"<rdf:Description xmlns:exif="http://ns.adobe.com/exif/1.0/">{props}</rdf:Description>"#
+                ),
+            );
+            std::fs::write(path_for(&photo), xmp).unwrap();
+            assert_eq!(
+                read(&photo).unwrap().gps,
+                gps(-22.9519, -43.2105, None),
+                "{lat}"
+            );
+        }
+
+        let (_dir, photo) = photo_with("digikam-gps.xmp");
+        let mut meta = read(&photo).unwrap();
+        meta.gps = gps(46.5742472, -8.0131917, Some(-2.5));
+        write(&photo, &meta).unwrap();
+        let text = sidecar_text(&photo);
+        for written in [
+            r#"exif:GPSLatitude="46,34.454832N""#,
+            r#"exif:GPSLongitude="8,0.791502W""#,
+            r#"exif:GPSAltitude="25/10""#,
+            r#"exif:GPSAltitudeRef="1""#,
+            r#"exif:GPSVersionID="2.0.0.0""#,
+        ] {
+            assert!(text.contains(written), "{written} in {text}");
+        }
+        assert_eq!(read(&photo).unwrap(), meta);
+        meta.gps = None;
+        write(&photo, &meta).unwrap();
+        let text = sidecar_text(&photo);
+        assert!(
+            !text.contains("GPSLatitude") && !text.contains("GPSVersionID"),
+            "{text}"
+        );
+
+        let bare = photo.with_file_name("bare.jpg");
+        meta.gps = gps(-22.9519, -43.2105, None);
+        write(&bare, &meta).unwrap();
+        assert!(sidecar_text(&bare).contains(r#"exif:GPSVersionID="2.2.0.0""#));
+        assert_eq!(read(&bare).unwrap(), meta);
+    }
+
+    #[test]
+    fn rights_only_keeps_the_copyright_alone() {
+        let path = Path::new("photo.jpg.xmp");
+        let xmp = TEMPLATE.replace(
+            r#"<rdf:Description rdf:about=""/>"#,
+            r#"<rdf:Description xmlns:dc="http://purl.org/dc/elements/1.1/" xmlns:xmp="http://ns.adobe.com/xap/1.0/" xmp:Rating="4"><dc:rights><rdf:Alt><rdf:li xml:lang="x-default">© Jane Doe</rdf:li></rdf:Alt></dc:rights></rdf:Description>"#,
+        );
+        let kept = rights_only(path, xmp.as_bytes()).unwrap().unwrap();
+        assert!(
+            kept.contains("© Jane Doe") && !kept.contains("Rating"),
+            "{kept}"
+        );
+        assert_eq!(rights_only(path, TEMPLATE.as_bytes()), Ok(None));
+    }
+
     /// `text` without each attribute or element named in `qnames`, and the whitespace before it.
     fn strip(text: &str, qnames: &[&str]) -> String {
         let mut text = text.to_string();
@@ -456,6 +651,7 @@ mod tests {
             tags: tags(&["places/beach", "trips"]),
             title: "Dune".into(),
             caption: "At low tide".into(),
+            gps: None,
         };
         let owned = [
             "xmp:Rating",

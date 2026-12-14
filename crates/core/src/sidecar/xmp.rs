@@ -113,6 +113,23 @@ impl<'a, 'input> Xmp<'a, 'input> {
         })
     }
 
+    /// Remove every property of the namespace `ns` whose name starts with `start`, from every
+    /// top-level description.
+    pub fn remove_all(&mut self, ns: &str, start: &str) {
+        let ours = |n: Option<&str>, name: &str| n == Some(ns) && name.starts_with(start);
+        let found: Vec<Found> = (self.descs.iter())
+            .flat_map(|desc| {
+                let attrs = desc.attributes().filter(|a| ours(a.namespace(), a.name()));
+                let elems = (desc.children())
+                    .filter(|c| ours(c.tag_name().namespace(), c.tag_name().name()));
+                attrs.map(Found::Attr).chain(elems.map(Found::Elem))
+            })
+            .collect();
+        for found in found {
+            self.remove(found);
+        }
+    }
+
     /// Set `p` to `value` where the file holds another, or remove it for `None`. A missing `p` is
     /// added only if `add`, since an alias is kept up to date but never introduced.
     ///
