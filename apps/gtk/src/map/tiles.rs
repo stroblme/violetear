@@ -1,0 +1,170 @@
+//! The maps' tiles: libshumate's default OpenStreetMap source, fetched with colibri's own user
+//! agent and kept in `~/.cache/colibri/tiles` by libshumate's file cache.
+//!
+//! libshumate's own downloader names itself `libshumate/<version>` whatever
+//! `shumate::set_user_agent` says and caches under `~/.cache/shumate`, so the source keeps the
+//! default's name, licence and address and fetches through a data source of its own. A tile is
+//! used from the cache for a week, the least OpenStreetMap's tile policy asks, then asked for
+//! again with its etag, and a cached tile stands in while the network is down.
+
+use gtk::glib;
+use gtk::glib::subclass::prelude::*;
+use shumate::prelude::*;
+use shumate::subclass::prelude::*;
+use soup::prelude::*;
+use std::cell::OnceCell;
+use std::future::Future;
+use std::pin::Pin;
+
+/// How many days a cached tile is used before it is asked for again.
+const FRESH_DAYS: i64 = 7;
+/// The cache's size, libshumate's own default.
+const CACHE_BYTES: u32 = 100_000_000;
+
+/// The OpenStreetMap source every map draws its tiles from.
+pub fn osm() -> shumate::MapSource {
+    let registry = shumate::MapSourceRegistry::with_defaults();
+    let stock = registry
+        .by_id(shumate::MAP_SOURCE_OSM_MAPNIK)
+        .expect("libshumate has an OpenStreetMap source");
+    let url = (stock.downcast_ref::<shumate::RasterRenderer>())
+        .and_then(|r| r.data_source())
+        .and_downcast::<shumate::TileDownloader>()
+        .and_then(|d| d.url_template())
+        .map_or_else(
+            || "https://tile.openstreetmap.org/{z}/{x}/{y}.png".to_string(),
+            String::from,
+        );
+    let text = |s: Option<glib::GString>| s.map(String::from).unwrap_or_default();
+    let id = text(stock.id());
+    shumate::RasterRenderer::new_full(
+        &id,
+        &text(stock.name()),
+        &text(stock.license()),
+        &text(stock.license_uri()),
+        stock.min_zoom_level(),
+        stock.max_zoom_level(),
+        stock.tile_size(),
+        stock.projection(),
+        &Tiles::new(&url, &id),
+    )
+    .upcast()
+}
+
+glib::wrapper! {
+    /// Tiles from `url`, kept in colibri's cache.
+    pub struct Tiles(ObjectSubclass<imp::Tiles>) @extends shumate::DataSource;
+}
+
+impl Tiles {
+    fn new(url: &str, id: &str) -> Tiles {
+        let tiles: Tiles = glib::Object::new();
+        let dir = colibri_core::paths::cache_dir().join("tiles");
+        let imp = tiles.imp();
+        let _ = imp.url.set(url.to_string());
+        let _ = imp
+            .cache
+            .set(shumate::FileCache::new_full(CACHE_BYTES, id, dir.to_str()));
+        // Two at a time, as OpenStreetMap's tile policy asks.
+        let session = soup::Session::builder()
+            .user_agent(format!("colibri/{}", env!("CARGO_PKG_VERSION")))
+            .max_conns_per_host(2)
+            .build();
+        let _ = imp.session.set(session);
+        tiles
+    }
+}
+
+mod imp {
+    use super::*;
+
+    #[derive(Default)]
+    pub struct Tiles {
+        pub url: OnceCell<String>,
+        pub cache: OnceCell<shumate::FileCache>,
+        pub session: OnceCell<soup::Session>,
+    }
+
+    #[glib::object_subclass]
+    impl ObjectSubclass for Tiles {
+        const NAME: &'static str = "ColibriTiles";
+        type Type = super::Tiles;
+        type ParentType = shumate::DataSource;
+    }
+
+    impl ObjectImpl for Tiles {}
+
+    impl DataSourceImpl for Tiles {
+        fn tile_data_future(
+            &self,
+            x: i32,
+            y: i32,
+            zoom: i32,
+        ) -> Pin<Box<dyn Future<Output = Result<glib::Bytes, glib::Error>> + 'static>> {
+            let url = (self.url.get().cloned().unwrap_or_default())
+                .replace("{x}", &x.to_string())
+                .replace("{y}", &y.to_string())
+                .replace("{z}", &zoom.to_string());
+            let (cache, session) = (self.cache.get().cloned(), self.session.get().cloned());
+            Box::pin(async move {
+                let (Some(cache), Some(session)) = (cache, session) else {
+                    return Err(failed("the tile source is not set up"));
+                };
+                fetch(&url, &cache, &session, (x, y, zoom)).await
+            })
+        }
+    }
+}
+
+/// The tile at `url`, which `cache` holds as `(x, y, zoom)`, from the cache while it is fresh and
+/// from the network otherwise.
+async fn fetch(
+    url: &str,
+    cache: &shumate::FileCache,
+    session: &soup::Session,
+    (x, y, zoom): (i32, i32, i32),
+) -> Result<glib::Bytes, glib::Error> {
+    let cached = cache.tile_future(x, y, zoom).await.ok();
+    let now = glib::DateTime::now_utc().ok();
+    if let Some((bytes, _, Some(at))) = &cached
+        && now.is_some_and(|now| now.difference(at) < glib::TimeSpan::from_days(FRESH_DAYS))
+    {
+        return Ok(bytes.clone());
+    }
+    let message = soup::Message::new("GET", url).map_err(|e| failed(&e.to_string()))?;
+    if let (Some(etag), Some(headers)) = (
+        cached.as_ref().and_then(|c| c.1.as_deref()),
+        message.request_headers(),
+    ) {
+        headers.append("If-None-Match", etag);
+    }
+    let got = session
+        .send_and_read_future(&message, glib::Priority::DEFAULT)
+        .await;
+    match (got, message.status()) {
+        (Ok(bytes), soup::Status::Ok) => {
+            let etag = message.response_headers().and_then(|h| h.one("ETag"));
+            let stored = cache.store_tile_future(x, y, zoom, &bytes, etag.as_deref());
+            if let Err(e) = stored.await {
+                tracing::debug!("cannot keep the tile {url}: {e}");
+            }
+            Ok(bytes)
+        }
+        (Ok(_), soup::Status::NotModified) if let Some((bytes, _, _)) = cached => {
+            cache.mark_up_to_date(x, y, zoom);
+            Ok(bytes)
+        }
+        // A stale tile is better than none while the network is down.
+        (got, status) => match cached {
+            Some((bytes, _, _)) => Ok(bytes),
+            None => Err(got
+                .err()
+                .unwrap_or_else(|| failed(&format!("{url} answered {}", message.status_code())))),
+        }
+        .inspect_err(|_| tracing::debug!("no tile {url}: {status:?}")),
+    }
+}
+
+fn failed(why: &str) -> glib::Error {
+    glib::Error::new(gtk::gio::IOErrorEnum::Failed, why)
+}

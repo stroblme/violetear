@@ -20,6 +20,9 @@ pub const ACTIONS: &[(&str, &str, &[&str])] = &[
     ("win.save-as", "Save As…", &["<Primary><Shift>s"]),
     ("win.overwrite", "Overwrite Original…", &[]),
     ("win.batch", "Apply a Preset to the Selection…", &[]),
+    // `M` alone in the grid, which a chord here would take from the search entry.
+    ("win.map", "Map", &[]),
+    ("win.geotag", "Geotag from GPX…", &[]),
     ("win.sidebar", "Toggle Sidebar", &["F9"]),
     ("win.preferences", "Preferences", &["<Primary>comma"]),
     // GNOME's chord for it, `Ctrl+?`.
@@ -87,6 +90,8 @@ pub fn install(window: &Rc<Window>) {
                 "save-as" => edit::save::save_as(&window),
                 "overwrite" => edit::save::overwrite(&window),
                 "batch" => edit::save::batch(&window),
+                "map" => crate::map::open(&window),
+                "geotag" => crate::geotag::open(&window),
                 "sidebar" => window.toggle_sidebar(),
                 "preferences" => window.prefs().present(&window.window),
                 "shortcuts" => shortcuts(&window.window),
@@ -102,9 +107,10 @@ pub fn install(window: &Rc<Window>) {
 pub fn menu_button() -> gtk::MenuButton {
     let menu = gio::Menu::new();
     // By what an item changes: which library the window is on, its photos, then the application.
-    let sections: [&[&str]; 4] = [
+    let sections: [&[&str]; 5] = [
         &["win.open-folder"],
         &["win.import", "win.rename"],
+        &["win.map", "win.geotag"],
         &["win.save-as", "win.overwrite", "win.batch"],
         &["win.preferences", "win.shortcuts", "win.about", "app.quit"],
     ];
