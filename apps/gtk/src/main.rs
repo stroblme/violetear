@@ -31,6 +31,7 @@ mod groups;
 mod import;
 mod info;
 mod item;
+mod loading;
 mod loupe;
 mod map;
 mod moves;

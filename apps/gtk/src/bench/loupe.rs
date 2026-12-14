@@ -1,12 +1,15 @@
 //! The loupe's drills: `COLIBRI_BENCH_ZOOM`, which zooms the large photo by Ctrl+scroll with real
-//! input through `build-aux/xtest.py` and measures how far the point under the pointer moves.
+//! input through `build-aux/xtest.py` and measures how far the point under the pointer moves, and
+//! `COLIBRI_BENCH_LOADING`, which times the spinners of decodes held back on purpose.
 
 use super::WALKED;
 use crate::window::Window;
 use adw::prelude::*;
 use gtk::{gio, glib};
+use std::path::{Path, PathBuf};
 use std::rc::Rc;
-use std::time::Duration;
+use std::sync::atomic::Ordering;
+use std::time::{Duration, Instant};
 
 /// The generated photo at a camera's size, whose preview fills the screen.
 const LARGE: &str = "DSCF0401.JPG";
@@ -164,6 +167,143 @@ pub fn zoom(window: &Rc<Window>) {
             eprintln!("bench zoom: the point under the pointer moved");
             std::process::exit(1);
         }
+        if let Some(app) = win.upgrade().and_then(|w| w.application()) {
+            app.quit();
+        }
+    });
+}
+
+/// Milliseconds since `start`.
+fn ms(start: Instant) -> f64 {
+    start.elapsed().as_secs_f64() * 1000.0
+}
+
+/// How many spinners have come up so far.
+fn shown() -> u32 {
+    crate::loading::SHOWN.load(Ordering::Relaxed)
+}
+
+/// Exit 1 saying `why`.
+fn fail(why: &str) -> ! {
+    eprintln!("bench loading: {why}");
+    std::process::exit(1);
+}
+
+/// Look every 10 ms until `ready` answers, giving up after ten seconds.
+async fn soon<T>(ready: impl Fn() -> Option<T>) -> T {
+    let start = Instant::now();
+    loop {
+        if let Some(found) = ready() {
+            return found;
+        }
+        if start.elapsed() > Duration::from_secs(10) {
+            fail("what it waited for never came");
+        }
+        glib::timeout_future(Duration::from_millis(10)).await;
+    }
+}
+
+/// `COLIBRI_BENCH_LOADING`: a small photo in the loupe with no spinner, then with each decode
+/// held back 400 ms another photo, the large one zoomed past its preview and three photos in
+/// survey, each with its spinner, timed from the ask. A `shot` that is no `1` gets the window
+/// while the loupe's spinner is up, and as `<shot>.sharper.png` while the corner's is.
+pub fn loading(window: &Rc<Window>, shot: PathBuf) {
+    let (weak, win) = (Rc::downgrade(window), window.window.downgrade());
+    glib::spawn_future_local(async move {
+        let images = until(&win, || {
+            let window = weak.upgrade()?;
+            let grid = window
+                .grid()
+                .filter(|g| WALKED.get() && g.store.n_items() > 0)?;
+            let images = grid.items().enumerate();
+            let images = images.filter(|(_, i)| i.photo().kind == colibri_core::Kind::Image);
+            Some(
+                images
+                    .map(|(at, i)| (at as u32, i.rel()))
+                    .collect::<Vec<_>>(),
+            )
+        })
+        .await;
+        let (Some(window), Some(&(quick, _))) = (weak.upgrade(), images.first()) else {
+            fail("the library holds no image");
+        };
+        let Some(loupe) = window.loupe() else {
+            fail("no loupe");
+        };
+        let viewer = loupe.viewer.clone();
+        // Decoded at once: never a spinner.
+        let (start, before) = (Instant::now(), shown());
+        window.open_loupe(quick);
+        soon(|| viewer.zoom_now()).await;
+        let landed = ms(start);
+        // Past the spinner's wait, so one late to come up would be counted.
+        glib::timeout_future(crate::loading::OPENING).await;
+        let spun = shown() > before;
+        println!("bench loading quick landed={landed:.0} spinner={spun}");
+        if spun && landed < crate::loading::OPENING.as_secs_f64() * 1000.0 {
+            fail("a decode quicker than the spinner's wait showed it");
+        }
+        crate::decodes::DELAY_MS.store(400, Ordering::Relaxed);
+        // Far enough from the first that the loupe has not decoded it ahead.
+        let Some(&(slow, _)) = images
+            .iter()
+            .find(|(at, rel)| *at > quick + 2 && !rel.ends_with(LARGE))
+        else {
+            fail("the library holds too few images");
+        };
+        let start = Instant::now();
+        window.open_loupe(slow);
+        soon(|| viewer.spinners().0.then_some(())).await;
+        let spun = ms(start);
+        if shot != Path::new("1") {
+            glib::timeout_future(Duration::from_millis(60)).await;
+            super::shot(&window.window, &shot);
+        }
+        soon(|| (!viewer.spinners().0 && viewer.zoom_now().is_some()).then_some(())).await;
+        println!(
+            "bench loading slow spinner-at={spun:.0} landed={:.0}",
+            ms(start)
+        );
+        if spun < crate::loading::OPENING.as_secs_f64() * 1000.0 - 1.0 {
+            fail("the spinner came up before its wait was over");
+        }
+        // The large photo past its preview: the corner's spinner while it is decoded whole.
+        let Some(&(large, _)) = images.iter().find(|(_, rel)| rel.ends_with(LARGE)) else {
+            fail("the library holds no large photo");
+        };
+        window.open_loupe(large);
+        soon(|| (!viewer.spinners().0 && viewer.zoom_now().is_some()).then_some(())).await;
+        let start = Instant::now();
+        viewer.set_zoom(Some(1.0), None);
+        soon(|| viewer.spinners().1.then_some(())).await;
+        let spun = ms(start);
+        if shot != Path::new("1") {
+            glib::timeout_future(Duration::from_millis(60)).await;
+            super::shot(&window.window, &shot.with_extension("sharper.png"));
+        }
+        soon(|| (!viewer.spinners().1).then_some(())).await;
+        println!(
+            "bench loading sharper spinner-at={spun:.0} landed={:.0}",
+            ms(start)
+        );
+        // Three photos in survey, which decodes its own.
+        let (Some(grid), Some(survey)) = (window.grid(), window.survey.borrow().clone()) else {
+            fail("no survey");
+        };
+        grid.select_images(3);
+        let (start, before) = (Instant::now(), shown());
+        crate::survey::open(&window);
+        soon(|| (shown() > before).then_some(())).await;
+        let spun = ms(start);
+        soon(|| {
+            let (_, painted, tiles) = survey.laid();
+            (painted == tiles).then_some(())
+        })
+        .await;
+        println!(
+            "bench loading survey spinner-at={spun:.0} painted={:.0}",
+            ms(start)
+        );
         if let Some(app) = win.upgrade().and_then(|w| w.application()) {
             app.quit();
         }

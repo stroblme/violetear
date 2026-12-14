@@ -3,12 +3,14 @@
 //!
 //! The arrows and a click move the active photo, outlined in the accent colour, which the culling
 //! keys act on and the Info pane shows. `/` or a photo's close button drops it from the survey and
-//! from the selection, Enter or a double-click opens it in the loupe, and a reject is dimmed.
+//! from the selection, Enter or a double-click opens it in the loupe, and a reject is dimmed. A
+//! photo whose decode takes a moment shows a spinner in its place (`loading.rs`).
 
 use crate::badges::Badges;
 use crate::cull;
 use crate::decodes::{self, Decodes, Shown};
 use crate::item::Item;
+use crate::loading::{self, Wait};
 use crate::window::Window;
 use adw::prelude::*;
 use colibri_core::Flag;
@@ -36,6 +38,8 @@ struct Tile {
     picture: gtk::Picture,
     /// Over a photo that cannot be shown, with why as its tooltip.
     broken: gtk::Image,
+    /// In the photo's place once its decode has taken a moment.
+    spinner: adw::Spinner,
     badges: Badges,
     /// Redraws the caption as the photo changes.
     handler: glib::SignalHandlerId,
@@ -46,6 +50,8 @@ pub struct Survey {
     pub page: Tiles,
     tiles: RefCell<Vec<Tile>>,
     decodes: Rc<Decodes>,
+    /// The tiles' decodes on their way.
+    wait: Wait,
     active: Cell<usize>,
     window: Weak<Window>,
 }
@@ -58,6 +64,7 @@ impl Survey {
             page,
             tiles: RefCell::default(),
             decodes: Decodes::new(root),
+            wait: Wait::default(),
             active: Cell::new(0),
             window: Rc::downgrade(window),
         });
@@ -99,6 +106,17 @@ impl Survey {
         }
         self.decodes
             .keep_only(&items.iter().map(Item::rel).collect::<HashSet<_>>());
+        let weak = Rc::downgrade(self);
+        self.wait.start(move || {
+            let Some(survey) = weak.upgrade() else {
+                return;
+            };
+            for tile in survey.tiles.borrow().iter() {
+                if survey.decodes.get(&tile.item.rel()).is_none() {
+                    tile.spinner.set_visible(true);
+                }
+            }
+        });
         self.reshape();
         self.set_active(0);
     }
@@ -127,11 +145,14 @@ impl Survey {
             .visible(false)
             .css_classes(["dimmed"])
             .build();
+        let spinner = loading::spinner(32);
+        spinner.set_visible(false);
         let frame = gtk::Overlay::builder()
             .child(&picture)
             .vexpand(true)
             .build();
         frame.add_overlay(&broken);
+        frame.add_overlay(&spinner);
         frame.add_overlay(&close);
         let badges = Badges::new(true);
         let content = gtk::Box::builder()
@@ -173,6 +194,7 @@ impl Survey {
             content,
             picture,
             broken,
+            spinner,
             badges,
             handler,
         }
@@ -192,6 +214,9 @@ impl Survey {
             Some(Shown::Failed(why)) => (None, Some(why)),
             None => (None, None),
         };
+        if texture.is_some() || why.is_some() {
+            tile.spinner.set_visible(false);
+        }
         tile.picture.set_paintable(texture.as_ref());
         tile.broken.set_visible(why.is_some());
         tile.broken.set_tooltip_text(why.as_deref());
@@ -334,6 +359,7 @@ impl Survey {
 
     /// Let go of the tiles and what is decoded of them, as the tab closes.
     pub fn clear(&self) {
+        self.wait.done();
         self.drop_tiles();
         self.decodes.clear();
     }

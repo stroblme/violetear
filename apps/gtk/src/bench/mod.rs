@@ -111,11 +111,19 @@
 //!   with its tiles, the Info pane on a photo placed in Zürich, the Geotag dialog with the geotag
 //!   drill's track, or the batch dialog with the preset export drill's preset, and leaves it to
 //!   the pointer for a screenshot. It prints nothing and does not quit.
-//! - `COLIBRI_BENCH_ZOOM=1` with a folder: opens `DSCF0401.JPG` in the loupe at 100 %, then zooms
-//!   it five wheel notches in and five out with Ctrl held, through `build-aux/xtest.py`, at the
-//!   middle of the view and near its corner. After each notch it prints `bench zoom <where>
-//!   zoom=<z> drift=<dx>,<dy>`, how far in pixels the point first under the pointer now lies from
-//!   it, and then `bench zoom <where> worst=<px>`, exiting 1 where that passes two pixels.
+//! - `COLIBRI_BENCH_ZOOM=1` with a folder: opens `DSCF0401.JPG` in the loupe and zooms it five
+//!   wheel notches in and five out with Ctrl held, through `build-aux/xtest.py`, at 100 % in the
+//!   middle of the view and near its corner and fitted off its middle, then through a pinch's
+//!   zooms. After each step it prints `bench zoom <leg> zoom=<z> drift=<dx>,<dy>`, how far in
+//!   pixels the point under the pointer before it moved, a side the photo does not fill being
+//!   `centred`, and then `bench zoom <leg> worst=<px>`, exiting 1 where that passes two pixels.
+//! - `COLIBRI_BENCH_LOADING=1` (or `<file.png>` for pictures of the loupe's spinners) with a
+//!   folder: opens a small photo in the loupe and prints `bench loading quick landed=<ms>
+//!   spinner=false`, then with every decode held back 400 ms another photo as `bench loading slow
+//!   spinner-at=<ms> landed=<ms>`, the large photo zoomed to 100 % as `bench loading sharper
+//!   spinner-at=<ms> landed=<ms>` for the corner's spinner, and three photos in survey as `bench
+//!   loading survey spinner-at=<ms> painted=<ms>`. It exits 1 where the quick photo showed a
+//!   spinner or a slow one showed none, or showed it before 160 ms.
 
 mod dialogs;
 mod edit;
@@ -236,6 +244,9 @@ pub fn install_bench_hooks(window: &Rc<Window>) {
     }
     if std::env::var_os("COLIBRI_BENCH_ZOOM").is_some() {
         loupe::zoom(window);
+    }
+    if let Some(shot) = std::env::var_os("COLIBRI_BENCH_LOADING") {
+        loupe::loading(window, PathBuf::from(shot));
     }
 }
 
@@ -361,7 +372,7 @@ fn prefs(window: &Rc<Window>) {
 
 /// Write the window as last painted to `path`, or ask for another frame while there is no
 /// picture of it yet.
-fn shot(window: &adw::ApplicationWindow, path: &Path) -> bool {
+pub(super) fn shot(window: &adw::ApplicationWindow, path: &Path) -> bool {
     let paintable = gtk::WidgetPaintable::new(Some(window));
     let (w, h) = (paintable.intrinsic_width(), paintable.intrinsic_height());
     let snapshot = gtk::Snapshot::new();

@@ -626,6 +626,15 @@ It follows the [GNOME Human Interface Guidelines](https://developer.gnome.org/hi
 - Each goes on its own timeout, held while the pointer is over it or it has the keyboard, and Escape takes the newest away.
 - A library whose worker has gone says so in a toast with Reopen, which opens it again with a new worker.
 
+### Loading
+
+- A photo's view is up at once and blank, and once its decode has taken 160 ms it shows a centred 32 px `AdwSpinner` and nothing else until the photo lands or says why it cannot be shown, as accent's Loading has it (`loading.rs`).
+  It crossfades from the spinner to the photo, so a photo decoded ahead, or within 160 ms, never shows one.
+- The loupe, each side of compare and each tile of survey wait so, each photo with a wait of its own, which a step to another photo ends.
+- A zoom past the preview keeps the preview up while the photo is decoded whole, and once that has taken 160 ms a 16 px spinner on a badge's pill in the view's top right corner says a sharper photo is coming.
+  A centred spinner would hide the very part being zoomed into, while the preview enlarged is already the photo, only softer.
+- An edited photo stays blank while its first render is on its way, as it never shows as it was.
+
 ## Colour
 
 - One flat background, the view's, runs across the sidebar, the chrome and the photos, so the columns never band against each other.
