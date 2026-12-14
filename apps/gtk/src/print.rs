@@ -200,6 +200,7 @@ fn draw_page(
     op.set_defer_drawing();
     let resolution = op.print_settings().map_or(0, |s| s.resolution());
     let dpi = DPI.max(f64::from(resolution)).max(context.dpi_x());
+    tracing::debug!(context = context.dpi_x(), resolution, dpi, "drawing a page");
     let pixels = |points: f64| (points / 72.0 * dpi).round().max(1.0) as u32;
     let area = (pixels(context.width()), pixels(context.height()));
     let (path, params) = (page.path.clone(), page.params.clone());

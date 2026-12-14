@@ -28,6 +28,13 @@ mod imp {
         /// Bumped at each change of the photo, which the cells and the Info pane redraw on.
         #[property(get)]
         pub revision: Cell<u32>,
+        /// How many photos the stack it heads holds while the grid shows stacks, 0 for a photo
+        /// that heads none.
+        #[property(get, set)]
+        pub stack: Cell<u32>,
+        /// Whether it lies in a stack the grid shows open, its top included.
+        #[property(get, set)]
+        pub open: Cell<bool>,
         /// Whether its thumbnail has been asked for since it last lost one.
         pub asked: Cell<bool>,
         /// How many cells show it.

@@ -107,6 +107,10 @@ pub fn start(window: &Rc<Window>) {
         n => Some(format!("{n} videos are left out")),
     });
     SHOWING.set(Some(show.clone()));
+    // The loupe stays on screen under the slideshow, so its video would play on.
+    if let Some(loupe) = window.loupe() {
+        loupe.pause_video();
+    }
     show.window.present();
     show.show(at);
 }

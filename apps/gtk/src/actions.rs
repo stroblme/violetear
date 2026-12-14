@@ -11,6 +11,10 @@ use std::rc::Rc;
 pub const ACTIONS: &[(&str, &str, &[&str])] = &[
     ("win.open-folder", "Open Folder…", &["<Primary>o"]),
     ("win.find", "Search Photos", &["<Primary>f"]),
+    ("win.save-search", "Save Search as Smart Album…", &[]),
+    ("win.find-duplicates", "Find Duplicates…", &[]),
+    ("win.find-similar", "Find Similar Photos…", &[]),
+    ("win.find-suspects", "Find Blurred or Badly Exposed…", &[]),
     ("win.import", "Import…", &["<Primary><Shift>i"]),
     ("win.rename", "Rename…", &["F2"]),
     ("win.undo-edit", "Undo Edit", &["<Primary>z"]),
@@ -77,6 +81,10 @@ pub fn install(window: &Rc<Window>) {
             match name {
                 "open-folder" => window.choose_folder(),
                 "find" => window.find(),
+                "save-search" => crate::albums::save(&window),
+                "find-duplicates" => window.find_groups(crate::groups::Find::Duplicates),
+                "find-similar" => window.find_groups(crate::groups::Find::Similar),
+                "find-suspects" => window.find_suspects(),
                 "import" => crate::import::open(&window, None),
                 "rename" => crate::rename::open(&window),
                 "undo-edit" | "redo-edit" => undo(&window, name == "undo-edit"),
@@ -105,11 +113,17 @@ pub fn install(window: &Rc<Window>) {
 /// The primary menu's button. `primary` gives it GNOME's `F10`.
 pub fn menu_button() -> gtk::MenuButton {
     let menu = gio::Menu::new();
-    // By what an item changes: which library the window is on, its photos, their edits, what
-    // shows or prints them, then the application.
-    let sections: [&[&str]; 5] = [
+    // By what an item changes: which library the window is on, its photos, the views over the
+    // whole library, the edits, what shows or prints the photos, then the application.
+    let sections: [&[&str]; 6] = [
         &["win.open-folder"],
         &["win.import", "win.rename"],
+        &[
+            "win.save-search",
+            "win.find-duplicates",
+            "win.find-similar",
+            "win.find-suspects",
+        ],
         &["win.save-as", "win.overwrite", "win.batch"],
         &["win.slideshow", "win.print"],
         &["win.preferences", "win.shortcuts", "win.about", "app.quit"],
@@ -145,14 +159,121 @@ fn undo(window: &Window, back: bool) {
     }
 }
 
-/// Keyboard Shortcuts: every action that has a chord, as the table binds it.
+/// A line of Keyboard Shortcuts: an action, its label and chords read from [`ACTIONS`], or a
+/// key a view handles itself, which no accelerator may take from a text being typed into.
+enum Shortcut {
+    Action(&'static str),
+    Key(&'static str, &'static str),
+}
+
+use Shortcut::{Action, Key};
+
+/// Keyboard Shortcuts' sections, in the groups of DESIGN.md's keyboard table.
+const SHORTCUTS: &[(&str, &[Shortcut])] = &[
+    (
+        "Library",
+        &[
+            Action("win.open-folder"),
+            Action("win.import"),
+            Action("win.rename"),
+            Action("win.find"),
+        ],
+    ),
+    (
+        "Grid and Loupe",
+        &[
+            Key("Open Photo in the Loupe", "Return"),
+            Key("Next or Previous Photo in the Loupe", "Right Left"),
+            Key("Back to the Grid", "Escape"),
+            Key("Play or Pause a Video", "space"),
+            Key("Show Stacks or Every Photo", "s"),
+            Key("Open or Close the Selected Stacks", "<Shift>s"),
+            Key("Zoom In, Zoom Out", "plus minus"),
+            Key("Fit, 100 %", "<Primary>0 <Primary>1"),
+        ],
+    ),
+    (
+        "Compare and Survey",
+        &[
+            Key("Compare, Survey", "c n"),
+            Key("Next or Previous Candidate", "Right Left"),
+            Key("Make the Candidate the Select, Swap Them", "Up Down"),
+            Key("Other Side in Compare", "Tab"),
+            Key("Link or Unlink Zoom in Compare", "l"),
+            Key("Move in Survey", "Left Right Up Down"),
+            Key("Drop From Survey", "slash"),
+        ],
+    ),
+    (
+        "Culling",
+        &[
+            Key("Stars", "0...5"),
+            Key("Pick, Reject, Unflag", "p x u"),
+            Key("Red, Yellow, Green, Blue Label", "6...9"),
+            Key("Reject All but the Best of a Group", "b"),
+        ],
+    ),
+    (
+        "Editing",
+        &[
+            Key("Show the Original", "backslash"),
+            Key("Edit Pane", "d"),
+            Key("Crop, Heal", "r q"),
+            Key("Put the Tool Down", "Escape Return"),
+            Key(
+                "Size the Disc, Remove It",
+                "bracketleft bracketright Delete",
+            ),
+            Action("win.undo-edit"),
+            Action("win.redo-edit"),
+            Action("win.copy-edits"),
+            Action("win.paste-edits"),
+            Action("win.save-as"),
+        ],
+    ),
+    (
+        "Slideshow and Printing",
+        &[
+            Action("win.slideshow"),
+            Key("Pause the Slideshow", "space"),
+            Key("Next or Previous Photo in the Slideshow", "Right Left"),
+            Key("End the Slideshow", "Escape"),
+            Action("win.print"),
+        ],
+    ),
+    (
+        "Application",
+        &[
+            Action("win.sidebar"),
+            Key("Primary Menu", "F10"),
+            Action("win.preferences"),
+            Action("win.shortcuts"),
+            Action("app.quit"),
+        ],
+    ),
+];
+
+/// The chords [`ACTIONS`] gives `action`.
+fn accels_of(action: &str) -> &'static [&'static str] {
+    (ACTIONS.iter())
+        .find(|(name, _, _)| *name == action)
+        .map_or(&[], |(_, _, accels)| *accels)
+}
+
+/// Keyboard Shortcuts: every chord and key, in [`SHORTCUTS`]' sections.
 fn shortcuts(window: &adw::ApplicationWindow) {
-    let section = adw::ShortcutsSection::new(None);
-    for (_, label, accels) in ACTIONS.iter().filter(|(_, _, a)| !a.is_empty()) {
-        section.add(adw::ShortcutsItem::new(label, &accels.join(" ")));
-    }
     let dialog = adw::ShortcutsDialog::new();
-    dialog.add(section);
+    for (title, lines) in SHORTCUTS {
+        let section = adw::ShortcutsSection::new(Some(title));
+        for line in *lines {
+            let (label, keys) = match line {
+                Action(action) => (label_of(action), accels_of(action).join(" ")),
+                Key(label, keys) => (*label, keys.to_string()),
+            };
+            section.add(adw::ShortcutsItem::new(label, &keys));
+        }
+        dialog.add(section);
+    }
     dialog.present(Some(window));
 }
 
@@ -166,4 +287,24 @@ fn about(window: &adw::ApplicationWindow) {
         .comments("Photo manager and light editor.")
         .build()
         .present(Some(window));
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Keyboard Shortcuts lists every action that has a chord.
+    #[test]
+    fn every_chord_is_in_keyboard_shortcuts() {
+        let listed: Vec<&str> = (SHORTCUTS.iter())
+            .flat_map(|(_, lines)| lines.iter())
+            .filter_map(|line| match line {
+                Action(action) => Some(*action),
+                Key(..) => None,
+            })
+            .collect();
+        for (action, _, accels) in ACTIONS {
+            assert!(accels.is_empty() || listed.contains(action), "{action}");
+        }
+    }
 }

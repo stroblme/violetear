@@ -86,6 +86,13 @@ impl Video {
         });
     }
 
+    /// Pause, as the slideshow starts over it.
+    pub(super) fn pause(&self) {
+        if let Some(stream) = self.video.media_stream() {
+            stream.pause();
+        }
+    }
+
     /// Play or pause, as Space does.
     pub(super) fn toggle(&self) {
         if let Some(stream) = self.video.media_stream() {

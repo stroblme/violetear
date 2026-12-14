@@ -52,6 +52,19 @@
 //!   overwrite <ms> ok` once both read back at the crop's size, the photo no longer reads as
 //!   unsaved and the overwrite dropped its edits. It writes, so it refuses a library outside
 //!   `/tmp`.
+//! - `COLIBRI_BENCH_STACKS=1` with a folder inside `/tmp`: prints the grid's cells as
+//!   `bench stacks stacked=<n> opened=<m> flat=<k>`, with stacks, with the first stack opened and
+//!   with every photo on its own, and exits 1 unless each holds more than the one before.
+//! - `COLIBRI_BENCH_SIMILAR=1` with a folder inside `/tmp`: adds an exact and a smaller copy of
+//!   one photo, waits for the analysis pass to measure them, lists the similar photos and prints
+//!   `bench similar groups=<n>` and each group's paths, then the duplicates the same way as
+//!   `bench similar duplicates=<n>`. It exits 1 unless both copies are grouped with their photo
+//!   and the exact copy is the one duplicate.
+//! - `COLIBRI_BENCH_QUALITY=1` with a folder inside `/tmp`: adds a copy of one photo blurred by a
+//!   Gaussian of σ 3, waits for the analysis pass, lists the quality suspects of the whole library
+//!   as `bench quality suspects=<n> <rel>:<reasons> …`, then rejects them all and prints
+//!   `bench quality rejected <rel> flag=<f>` as the blurred photo's sidecar reads back. It exits 1
+//!   unless the blurred photo is a suspect and its sidecar holds the reject.
 //! - `COLIBRI_BENCH_VIDEO=1` with a folder inside `/tmp` whose first video `make drills` made a
 //!   real clip of: plays it in the loupe and prints `bench video <name> prepared <ms> duration
 //!   <s> playing=true paused=true released=true placeholder-error="<why>"` once it has played a
@@ -63,12 +76,15 @@
 //!   its turn, then `bench slideshow done photos=5 transitions=5 waited=<n>`. `hold` shows them
 //!   every six seconds with a slow crossfade and stays.
 //! - `COLIBRI_BENCH_PRINT=<file.pdf>` (or `1` for `print.pdf` beside the library) with a folder
-//!   inside `/tmp`: prints three images, one with an exposure and a crop made in memory and one
-//!   turned upright by its EXIF, to the PDF through the print operation and prints `bench print
-//!   pages=3 bytes=<n> ms=<t>`. `dialog` opens the print dialog on them and stays.
+//!   inside `/tmp`: prints three images, one with an exposure and a crop made in memory, one
+//!   turned upright by its EXIF and `DSCF0401.JPG`, to the PDF through the print operation and
+//!   prints `bench print pages=3 turns=portrait,portrait,landscape bytes=<n> ms=<t>` as poppler's
+//!   `pdfinfo` reads the file, or `bench print skipped` without `pdfinfo`. `dialog` opens the
+//!   print dialog on them and stays.
 
 mod dialogs;
 mod edit;
+mod library;
 mod output;
 mod views;
 
@@ -143,6 +159,15 @@ pub fn install_bench_hooks(window: &Rc<Window>) {
     }
     if std::env::var_os("COLIBRI_BENCH_EXPORT").is_some() {
         edit::export(window);
+    }
+    if std::env::var_os("COLIBRI_BENCH_STACKS").is_some() {
+        library::stacks(window);
+    }
+    if std::env::var_os("COLIBRI_BENCH_SIMILAR").is_some() {
+        library::similar(window);
+    }
+    if std::env::var_os("COLIBRI_BENCH_QUALITY").is_some() {
+        library::quality(window);
     }
     let hold = |name: &str| std::env::var(name).ok().map(|v| v == "hold");
     if let Some(hold) = hold("COLIBRI_BENCH_VIDEO") {

@@ -174,6 +174,11 @@ impl Loupe {
         self.ahead();
     }
 
+    /// Pause the video shown, which a window over the loupe leaves on screen.
+    pub fn pause_video(&self) {
+        self.video.pause();
+    }
+
     /// Whether a video is shown in place of the photo view.
     fn playing(&self) -> bool {
         self.page.visible_child_name().as_deref() == Some("video")

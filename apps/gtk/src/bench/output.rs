@@ -205,10 +205,11 @@ pub fn slideshow(window: &Rc<Window>, hold: bool) {
 }
 
 /// `COLIBRI_BENCH_PRINT=<file.pdf>` (or `1` for `print.pdf` beside the library): print the first
-/// image with an exposure and a crop made in memory, the first photo turned upright by its EXIF
-/// and one more image to the PDF through the print operation, and print its page count and size,
-/// exiting 1 unless it holds three pages. `dialog` opens the print dialog on them instead and
-/// stays, for a picture.
+/// upright image with an exposure and a crop made in memory, the first photo turned upright by its
+/// EXIF and `DSCF0401.JPG` to the PDF through the print operation, and print each page's turn as
+/// `pdfinfo` reads it and the file's size, exiting 1 unless the pages are portrait, portrait and
+/// landscape. Without `pdfinfo` it says it is skipped. `dialog` opens the print dialog on them
+/// instead and stays, for a picture.
 pub fn print(window: &Rc<Window>, to: String) {
     let asked = Cell::new(false);
     every_tick(window, move |window| {
@@ -268,7 +269,10 @@ pub fn print(window: &Rc<Window>, to: String) {
         let quitting = window.clone();
         op.connect_done(move |_, result| {
             let bytes = std::fs::metadata(&pdf).map_or(0, |m| m.len());
-            let turns = page_turns(&pdf);
+            let Some(turns) = page_turns(&pdf) else {
+                println!("bench print skipped: pdfinfo, of poppler-utils, reads the PDF's pages");
+                return quit(&quitting);
+            };
             println!(
                 "bench print pages={} turns={} bytes={bytes} ms={:.0} result={result:?}",
                 turns.len(),
@@ -292,18 +296,13 @@ pub fn print(window: &Rc<Window>, to: String) {
 }
 
 /// Each page of the PDF at `path`, `portrait` or `landscape`, as poppler's `pdfinfo` reads them,
-/// since cairo packs the page objects into compressed streams.
-fn page_turns(path: &std::path::Path) -> Vec<&'static str> {
+/// since cairo packs the page objects into compressed streams, and `None` without `pdfinfo`.
+fn page_turns(path: &std::path::Path) -> Option<Vec<&'static str>> {
     let read = std::process::Command::new("pdfinfo")
         .args(["-l", "999"])
         .arg(path)
-        .output();
-    let Ok(read) = read else {
-        fail(
-            "print",
-            "pdfinfo, of poppler-utils, is needed to read the PDF",
-        );
-    };
+        .output()
+        .ok()?;
     // `Page    1 size: 595.276 x 841.89 pts (A4)`
     let size = |line: &str| {
         let (_, size) = line.strip_prefix("Page ")?.split_once("size:")?;
@@ -312,8 +311,9 @@ fn page_turns(path: &std::path::Path) -> Vec<&'static str> {
             .filter_map(|w| w.parse::<f64>().ok());
         Some((sides.next()?, sides.next()?))
     };
-    (String::from_utf8_lossy(&read.stdout).lines())
+    let turns = (String::from_utf8_lossy(&read.stdout).lines())
         .filter_map(size)
         .map(|(w, h)| if w > h { "landscape" } else { "portrait" })
-        .collect()
+        .collect();
+    Some(turns)
 }

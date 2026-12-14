@@ -3,14 +3,17 @@
 //! [`shell::Shell`] holds the config and answers the command line, [`window::Window`] lays out
 //! the shell of a window and holds its library, [`actions`] holds what its menu and keys run, and
 //! [`theme`] puts the colour scheme in force. The library's views are the [`folders`] and
-//! [`info`] panes and the [`grid`], [`loupe`], [`compare`] and [`survey`] tabs, which share each
-//! photo as an [`item::Item`] (`views.rs`), [`cull`] writes what the keys and the Info pane
+//! [`info`] panes, the Library pane's [`albums`] and [`timeline`], and the [`grid`], [`loupe`],
+//! [`compare`], [`survey`], [`groups`] and [`quality`] tabs, which share each photo as an
+//! [`item::Item`] (`views.rs`), [`cull`] writes what the keys and the Info pane
 //! change, and [`edit`] holds the Edit pane and the session's edits. The loupe and compare show a
 //! photo through a [`viewer`], and the three photo views decode through [`decodes`].
 //! [`import`] and [`rename`] are the dialogs that bring photos in and name them, previewing their
 //! files in a [`moves`] list, and [`slideshow`] and [`print`] show and print the photos.
 
 mod actions;
+mod albums;
+mod analysis;
 mod badges;
 #[cfg(feature = "bench")]
 mod bench;
@@ -22,12 +25,14 @@ mod events;
 mod fade;
 mod folders;
 mod grid;
+mod groups;
 mod import;
 mod info;
 mod item;
 mod loupe;
 mod moves;
 mod print;
+mod quality;
 mod rename;
 mod settings;
 mod shell;
@@ -36,6 +41,8 @@ mod slideshow;
 mod start;
 mod survey;
 mod theme;
+mod tile;
+mod timeline;
 mod toasts;
 mod viewer;
 mod views;

@@ -1,0 +1,387 @@
+//! The quality view: a tab of the photos the quality scan calls blurred or badly exposed, in the
+//! grid's folder or the whole library, each with its reasons as chips.
+//!
+//! Nothing is rejected until the user says so. The suspects are selected as the grid's photos
+//! are, with the pointer, Shift, Ctrl and `Ctrl+A` or Select All, and Reject Selected, or `X`,
+//! rejects them through the culling's writes with Undo in its toast. The thresholds are the
+//! config's `[quality]` table.
+
+use crate::analysis;
+use crate::cull::{self, Edit};
+use crate::grid::thumbs::Thumbs;
+use crate::item::Item;
+use crate::tile::Tile;
+use crate::window::Window;
+use crate::work::off_thread;
+use adw::prelude::*;
+use colibri_core::quality::Reason;
+use colibri_core::{Flag, Query};
+use gtk::{gio, glib};
+use std::cell::{Cell, RefCell};
+use std::collections::HashMap;
+use std::path::Path;
+use std::rc::{Rc, Weak};
+
+/// Each suspect's reasons, by its path, which the cells read as they bind.
+type Reasons = Rc<RefCell<HashMap<String, Vec<Reason>>>>;
+
+pub struct Quality {
+    /// The tab's page: the scope and the actions over the suspects.
+    pub page: gtk::Box,
+    view: gtk::GridView,
+    store: gio::ListStore,
+    selection: gtk::MultiSelection,
+    reasons: Reasons,
+    /// The grid's folder or the whole library.
+    scope: adw::ToggleGroup,
+    reject: gtk::Button,
+    banner: adw::Banner,
+    stack: gtk::Stack,
+    empty: adw::StatusPage,
+    /// The folder the scan looks in while the scope is the folder's.
+    folder: RefCell<String>,
+    /// Counts the scans asked, so only the newest answer lands.
+    ticket: Cell<u64>,
+    window: Weak<Window>,
+}
+
+impl Quality {
+    pub fn new(window: &Rc<Window>, root: &Path) -> Rc<Quality> {
+        let thumbs = Thumbs::new(
+            root.to_path_buf(),
+            crate::grid::thumb_edge(window.window.scale_factor()),
+        );
+        let store = gio::ListStore::new::<Item>();
+        let selection = gtk::MultiSelection::new(Some(store.clone()));
+        let reasons = Reasons::default();
+        let view = gtk::GridView::builder()
+            .model(&selection)
+            .factory(&factory(&thumbs, &reasons))
+            .enable_rubberband(true)
+            .max_columns(12)
+            .build();
+        let scroller = gtk::ScrolledWindow::builder()
+            .child(&view)
+            .hscrollbar_policy(gtk::PolicyType::Never)
+            .vexpand(true)
+            .build();
+        let scope = adw::ToggleGroup::builder()
+            .valign(gtk::Align::Center)
+            .css_classes(["round"])
+            .build();
+        for (name, label) in [("folder", "This Folder"), ("library", "Whole Library")] {
+            scope.add(adw::Toggle::builder().name(name).label(label).build());
+        }
+        scope.set_active_name(Some("library"));
+        let all = gtk::Button::builder()
+            .label("Select All")
+            .tooltip_text("Select All (Ctrl+A)")
+            .build();
+        let reject = gtk::Button::builder()
+            .label("Reject Selected")
+            .tooltip_text("Reject the Selected Photos (X)")
+            .css_classes(["destructive-action"])
+            .build();
+        let bar = gtk::Box::builder()
+            .spacing(6)
+            .margin_start(12)
+            .margin_end(12)
+            .margin_top(6)
+            .margin_bottom(6)
+            .build();
+        let spacer = gtk::Box::builder().hexpand(true).build();
+        bar.append(&scope);
+        bar.append(&spacer);
+        bar.append(&all);
+        bar.append(&reject);
+        let empty = adw::StatusPage::builder()
+            .icon_name("emblem-ok-symbolic")
+            .title("No Blurred or Badly Exposed Photos")
+            .build();
+        let busy = adw::StatusPage::builder()
+            .paintable(&adw::SpinnerPaintable::new(None::<&gtk::Widget>))
+            .title("Looking Through the Photos")
+            .build();
+        let stack = gtk::Stack::new();
+        stack.add_named(&scroller, Some("suspects"));
+        stack.add_named(&empty, Some("empty"));
+        stack.add_named(&busy, Some("busy"));
+        let banner = analysis::banner();
+        let page = gtk::Box::new(gtk::Orientation::Vertical, 0);
+        page.append(&bar);
+        page.append(&banner);
+        page.append(&stack);
+        let quality = Rc::new(Quality {
+            page,
+            view,
+            store,
+            selection,
+            reasons,
+            scope,
+            reject,
+            banner,
+            stack,
+            empty,
+            folder: RefCell::default(),
+            ticket: Cell::new(0),
+            window: Rc::downgrade(window),
+        });
+        quality.connect(&all);
+        quality
+    }
+
+    fn connect(self: &Rc<Self>, all: &gtk::Button) {
+        let weak = Rc::downgrade(self);
+        self.scope.connect_active_name_notify(move |_| {
+            if let Some(quality) = weak.upgrade() {
+                quality.scan();
+            }
+        });
+        let selection = self.selection.clone();
+        all.connect_clicked(move |_| {
+            selection.select_all();
+        });
+        let weak = Rc::downgrade(self);
+        self.reject.connect_clicked(move |_| {
+            if let Some(quality) = weak.upgrade() {
+                quality.reject_selected();
+            }
+        });
+        let weak = self.window.clone();
+        self.selection.connect_selection_changed(move |_, _, _| {
+            if let Some(window) = weak.upgrade() {
+                window.sync_info();
+            }
+        });
+        let keys = gtk::EventControllerKey::new();
+        let weak = Rc::downgrade(self);
+        keys.connect_key_pressed(move |_, key, _, state| {
+            let Some(quality) = weak.upgrade() else {
+                return glib::Propagation::Proceed;
+            };
+            let Some(window) = quality.window.upgrade() else {
+                return glib::Propagation::Proceed;
+            };
+            if key == gtk::gdk::Key::Escape {
+                window.grid_with(None);
+                return glib::Propagation::Stop;
+            }
+            match cull::key(&window, &quality.selected(), key, state) {
+                true => glib::Propagation::Stop,
+                false => glib::Propagation::Proceed,
+            }
+        });
+        self.view.add_controller(keys);
+    }
+
+    /// Scan the grid's folder, or the whole library as the scope says.
+    pub fn open(self: &Rc<Self>, folder: &str) {
+        self.folder.replace(folder.to_string());
+        let named = folder.rsplit('/').next().unwrap_or(folder);
+        if let Some(toggle) = self.scope.toggle_by_name("folder") {
+            // The grid shows the whole library, which the other toggle names.
+            toggle.set_enabled(!folder.is_empty());
+            match folder.is_empty() {
+                true => toggle.set_label(Some("This Folder")),
+                false => toggle.set_label(Some(&format!("In {named}"))),
+            }
+            toggle.set_tooltip(&format!("Only the photos in {named} and its folders"));
+        }
+        if folder.is_empty() {
+            self.scope.set_active_name(Some("library"));
+        }
+        self.scan();
+    }
+
+    /// Ask the library for the suspects in the scope on a worker, and list the newest answer.
+    fn scan(self: &Rc<Self>) {
+        let Some(window) = self.window.upgrade() else {
+            return;
+        };
+        let Some(library) = window.library() else {
+            return;
+        };
+        let ticket = self.ticket.get() + 1;
+        self.ticket.set(ticket);
+        if self.store.n_items() == 0 {
+            self.stack.set_visible_child_name("busy");
+        }
+        let folder = match self.scope.active_name().as_deref() {
+            Some("folder") => self.folder.borrow().clone(),
+            _ => String::new(),
+        };
+        let limits = window.shell.config.borrow().quality;
+        let weak = Rc::downgrade(self);
+        glib::spawn_future_local(async move {
+            let found = off_thread("quality", move || {
+                library.quality_suspects(&folder, &Query::default(), &limits)
+            });
+            let found = found.await;
+            let Some(quality) = weak.upgrade().filter(|q| q.ticket.get() == ticket) else {
+                return;
+            };
+            let Some(window) = quality.window.upgrade() else {
+                return;
+            };
+            match found {
+                Some(Ok(suspects)) => quality.show(&window, suspects),
+                Some(Err(e)) => window.toast(&format!("Cannot look for blurred photos: {e}")),
+                None => {}
+            }
+        });
+        window.count_unanalysed();
+    }
+
+    /// List `suspects`, each photo the grid's item where it has one, so an edit shows in both.
+    fn show(&self, window: &Window, suspects: Vec<colibri_core::quality::Suspect>) {
+        let shared: HashMap<String, Item> = (window.grid().into_iter())
+            .flat_map(|g| g.items().collect::<Vec<_>>())
+            .map(|i| (i.rel(), i))
+            .collect();
+        let mut reasons = HashMap::new();
+        let items: Vec<Item> = (suspects.into_iter())
+            .map(|suspect| {
+                let rel = suspect.photo.rel.clone();
+                reasons.insert(rel.clone(), suspect.reasons);
+                shared
+                    .get(&rel)
+                    .cloned()
+                    .unwrap_or_else(|| Item::new(suspect.photo))
+            })
+            .collect();
+        self.reasons.replace(reasons);
+        self.store.splice(0, self.store.n_items(), &items);
+        self.empty
+            .set_description(Some(match self.scope.active_name().as_deref() {
+                Some("folder") => {
+                    "Every measured photo in this folder looks sharp and well exposed"
+                }
+                _ => "Every measured photo in the library looks sharp and well exposed",
+            }));
+        self.stack.set_visible_child_name(match items.is_empty() {
+            true => "empty",
+            false => "suspects",
+        });
+        window.sync_info();
+    }
+
+    /// Say how many photos the analysis pass has yet to measure, and scan again once it is done.
+    pub fn analysing(self: &Rc<Self>, left: usize) {
+        if self.page.parent().is_some() && analysis::show_left(&self.banner, left) {
+            self.scan();
+        }
+    }
+
+    /// The suspects selected, which the Info pane shows and the culling keys act on.
+    pub fn selected(&self) -> Vec<Item> {
+        let set = self.selection.selection();
+        (0..set.size())
+            .filter_map(|n| self.store.item(set.nth(n as u32)).and_downcast::<Item>())
+            .collect()
+    }
+
+    /// Reject the selected suspects, saying so in a toast with Undo.
+    fn reject_selected(&self) {
+        let (Some(window), selected) = (self.window.upgrade(), self.selected()) else {
+            return;
+        };
+        if selected.is_empty() {
+            return window.toast("Select the photos to reject");
+        }
+        cull::apply(&window, &selected, Edit::Flag(Flag::Reject), true);
+    }
+
+    /// Give the suspects the keyboard, as the tab comes to the front, after the idle that gives
+    /// it to the page's first control.
+    pub fn focus(&self) {
+        let view = self.view.downgrade();
+        glib::idle_add_local_once(move || {
+            if let Some(view) = view.upgrade() {
+                view.grab_focus();
+            }
+        });
+    }
+
+    /// Let go of the suspects, as the tab closes.
+    pub fn clear(&self) {
+        self.store.remove_all();
+        self.reasons.borrow_mut().clear();
+        self.ticket.set(self.ticket.get() + 1);
+    }
+
+    /// Select every suspect and reject them, as Select All and Reject Selected do.
+    #[cfg(feature = "bench")]
+    pub fn reject_all(&self) {
+        self.selection.select_all();
+        self.reject_selected();
+    }
+
+    /// The suspects listed, each as its path and its reasons, once the newest scan has landed.
+    #[cfg(feature = "bench")]
+    pub fn listed(&self) -> Option<Vec<(String, Vec<Reason>)>> {
+        let landed = self.stack.visible_child_name().is_some_and(|n| n != "busy");
+        let reasons = self.reasons.borrow();
+        landed.then(|| {
+            (0..self.store.n_items())
+                .filter_map(|i| self.store.item(i).and_downcast::<Item>())
+                .map(|item| {
+                    let rel = item.rel();
+                    let why = reasons.get(&rel).cloned().unwrap_or_default();
+                    (rel, why)
+                })
+                .collect()
+        })
+    }
+}
+
+/// The cells' factory: a tile with the suspect's folder and its reasons as chips.
+fn factory(thumbs: &Rc<Thumbs>, reasons: &Reasons) -> gtk::SignalListItemFactory {
+    let factory = gtk::SignalListItemFactory::new();
+    let tiles: Rc<RefCell<HashMap<gtk::ListItem, Rc<Tile>>>> = Rc::default();
+    let made = tiles.clone();
+    factory.connect_setup(move |_, obj| {
+        if let Some(list_item) = obj.downcast_ref::<gtk::ListItem>() {
+            let tile = Tile::new();
+            list_item.set_child(Some(&tile.root));
+            made.borrow_mut().insert(list_item.clone(), tile);
+        }
+    });
+    let (bound, thumbs_bound, reasons) = (tiles.clone(), thumbs.clone(), reasons.clone());
+    factory.connect_bind(move |_, obj| {
+        let Some(list_item) = obj.downcast_ref::<gtk::ListItem>() else {
+            return;
+        };
+        let (Some(item), Some(tile)) = (
+            list_item.item().and_downcast::<Item>(),
+            bound.borrow().get(list_item).cloned(),
+        ) else {
+            return;
+        };
+        let rel = item.rel();
+        let folder = rel.rsplit_once('/').map_or("Library", |(folder, _)| folder);
+        let reasons = reasons.borrow();
+        let chips: Vec<&str> = (reasons.get(&rel).into_iter().flatten())
+            .map(|reason| match reason {
+                Reason::Blurred => "Blurred",
+                Reason::Overexposed => "Overexposed",
+                Reason::Underexposed => "Underexposed",
+            })
+            .collect();
+        tile.bind(&item, folder, &chips, &thumbs_bound);
+    });
+    let (unbound, thumbs) = (tiles.clone(), thumbs.clone());
+    factory.connect_unbind(move |_, obj| {
+        let tile = obj
+            .downcast_ref::<gtk::ListItem>()
+            .and_then(|list_item| unbound.borrow().get(list_item).cloned());
+        if let Some(tile) = tile {
+            tile.unbind(&thumbs);
+        }
+    });
+    factory.connect_teardown(move |_, obj| {
+        if let Some(list_item) = obj.downcast_ref::<gtk::ListItem>() {
+            tiles.borrow_mut().remove(list_item);
+        }
+    });
+    factory
+}

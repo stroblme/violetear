@@ -1,18 +1,21 @@
-//! How the window's views work together: the Folders pane picks what the grid shows, the grid
-//! opens the loupe, compare and survey, and the Info pane and the culling keys act on
+//! How the window's views work together: the Folders pane picks what the grid shows, as the
+//! Library pane's smart albums and timeline search the whole library, the grid opens the loupe,
+//! compare and survey, and the Info pane and the culling keys act on
 //! [`Window::current`], the photo of the loupe, compare or survey while it is in front and the
 //! grid's selection otherwise.
 
 use crate::compare::Compare;
 use crate::grid::Grid;
+use crate::groups::{Find, Groups};
 use crate::item::Item;
 use crate::loupe::Loupe;
+use crate::quality::Quality;
 use crate::survey::Survey;
 use crate::window::{Window, name_of};
 use crate::work::off_thread;
 use crate::{compare, cull, survey};
 use adw::prelude::*;
-use colibri_core::Library;
+use colibri_core::{Library, Query};
 use gtk::{gdk, gio, glib};
 use std::path::Path;
 use std::rc::Rc;
@@ -44,13 +47,15 @@ impl Window {
     }
 
     /// Put the grid of the library at `root` in the tabs, in place of the last library's grid,
-    /// loupe, compare and survey, and list its folders.
+    /// loupe, compare, survey, duplicates and quality, and list its folders.
     pub(crate) fn show_library(self: &Rc<Self>, root: &Path, name: &str) {
         let grid = self.grid.take().map(|g| g.page.clone().upcast());
         let loupe = self.loupe.take().map(|l| l.page.clone().upcast());
         let compare = self.compare.take().map(|c| c.page.clone().upcast());
         let survey = self.survey.take().map(|s| s.page.clone().upcast());
-        for page in [grid, loupe, compare, survey]
+        let groups = self.groups.take().map(|g| g.page.clone().upcast());
+        let quality = self.quality.take().map(|q| q.page.clone().upcast());
+        for page in [grid, loupe, compare, survey, groups, quality]
             .into_iter()
             .flatten()
             .filter_map(|child: gtk::Widget| child.parent().map(|_| self.tabs.page(&child)))
@@ -67,10 +72,14 @@ impl Window {
         self.loupe.replace(Some(Loupe::new(self, root)));
         self.compare.replace(Some(Compare::new(self, root)));
         self.survey.replace(Some(Survey::new(self, root)));
+        self.groups.replace(Some(Groups::new(self, root)));
+        self.quality.replace(Some(Quality::new(self, root)));
         self.folders.open(self, name);
+        self.timeline.open(self);
         self.show_folder("");
         grid.refresh();
         self.refresh_folders();
+        self.refresh_timeline();
         grid.view.grab_focus();
     }
 
@@ -105,6 +114,7 @@ impl Window {
             if let Some(window) = weak.upgrade() {
                 window.soon.take();
                 window.refresh_folders();
+                window.refresh_timeline();
                 if let Some(grid) = window.grid() {
                     grid.refresh();
                 }
@@ -132,6 +142,45 @@ impl Window {
         });
     }
 
+    /// Count the library's photos by the day they were taken on a worker, for the timeline.
+    fn refresh_timeline(self: &Rc<Self>) {
+        let Some(library) = self.library() else {
+            return;
+        };
+        let (weak, nth) = (Rc::downgrade(self), self.opened.get());
+        glib::spawn_future_local(async move {
+            let found = off_thread("timeline", move || library.timeline("", &Query::default()));
+            let found = found.await;
+            let Some(window) = weak.upgrade().filter(|w| w.opened.get() == nth) else {
+                return;
+            };
+            match found {
+                Some(Ok(counts)) => window.timeline.set(&counts),
+                Some(Err(e)) => window.toast(&format!("Cannot count the photos by date: {e}")),
+                None => {}
+            }
+        });
+    }
+
+    /// Search the whole library for `query` in the grid, brought to the front, as a smart album
+    /// or the timeline does.
+    pub(crate) fn search_library(&self, query: &str) {
+        let Some(grid) = self.grid() else {
+            return;
+        };
+        // The text first, so the folder's own refresh already asks with it.
+        grid.search.set_text(query);
+        self.folders.pick_root();
+        self.show_folder("");
+    }
+
+    /// Pick the smart album or the span of the timeline whose search `text` is, and none
+    /// otherwise.
+    pub(crate) fn searched(&self, text: &str) {
+        self.albums.sync(text);
+        self.timeline.sync(text);
+    }
+
     /// The photos the Info pane shows and the culling keys act on: the photo of the loupe, or of
     /// compare's or survey's active side, while it is in front, the grid's selection otherwise.
     pub fn current(&self) -> Vec<Item> {
@@ -148,7 +197,23 @@ impl Window {
         if let Some(survey) = survey.filter(|s| in_front(s.page.upcast_ref())) {
             return survey.active_item().into_iter().collect();
         }
+        let groups = self.groups.borrow().clone();
+        if let Some(groups) = groups.filter(|g| in_front(g.page.upcast_ref())) {
+            return groups.active_item().into_iter().collect();
+        }
+        let quality = self.quality.borrow().clone();
+        if let Some(quality) = quality.filter(|q| in_front(q.page.upcast_ref())) {
+            return quality.selected();
+        }
         self.grid().map(|grid| grid.selected()).unwrap_or_default()
+    }
+
+    /// `items` with the partners each closed stack's top among them stands for in the grid.
+    pub(crate) fn with_partners(&self, items: &[Item]) -> Vec<Item> {
+        match self.grid() {
+            Some(grid) => grid.with_partners(items),
+            None => items.to_vec(),
+        }
     }
 
     /// Show the current photos in the Info pane, and the loupe's in the Edit pane while it is in
@@ -276,6 +341,34 @@ impl Window {
         self.sync_info();
     }
 
+    /// Look for the library's duplicates or similar photos in their tab.
+    pub(crate) fn find_groups(self: &Rc<Self>, find: Find) {
+        let Some(groups) = self.groups.borrow().clone() else {
+            return;
+        };
+        groups.start(find);
+        let icon = match find {
+            Find::Duplicates => "edit-copy-symbolic",
+            Find::Similar => "view-dual-symbolic",
+        };
+        self.bring_up(&groups.page, icon, find.title());
+    }
+
+    /// List the blurred or badly exposed photos of the grid's folder, or of the whole library, in
+    /// their tab.
+    pub(crate) fn find_suspects(self: &Rc<Self>) {
+        let (Some(quality), Some(grid)) = (self.quality.borrow().clone(), self.grid()) else {
+            return;
+        };
+        quality.open(&grid.folder());
+        self.bring_up(
+            &quality.page,
+            "camera-photo-symbolic",
+            "Blurred or Badly Exposed",
+        );
+        quality.focus();
+    }
+
     /// Put the keyboard in the grid's search, the grid brought to the front.
     pub(crate) fn find(&self) {
         if let Some(grid) = self.grid() {
@@ -319,6 +412,15 @@ impl Window {
             let survey = window.survey.borrow().clone();
             if let Some(survey) = survey.filter(|s| child == *s.page.upcast_ref::<gtk::Widget>()) {
                 survey.clear();
+            }
+            let groups = window.groups.borrow().clone();
+            if let Some(groups) = groups.filter(|g| child == *g.page.upcast_ref::<gtk::Widget>()) {
+                groups.clear();
+            }
+            let quality = window.quality.borrow().clone();
+            if let Some(quality) = quality.filter(|q| child == *q.page.upcast_ref::<gtk::Widget>())
+            {
+                quality.clear();
             }
         });
     }

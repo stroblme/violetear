@@ -158,6 +158,12 @@ impl Library {
         self.index().suspects(folder, q, limits)
     }
 
+    /// How many photos the analysis pass has yet to measure, so a window can show its progress
+    /// and tell its end, which no event marks.
+    pub fn unanalysed(&self) -> Result<usize> {
+        self.index().unanalysed_count()
+    }
+
     /// Each photo in `folder` and every folder below it that `q` matches and that has a place,
     /// as its path, latitude and longitude, for a map. A sidecar's place goes before the EXIF's.
     pub fn located(&self, folder: &str, q: &Query) -> Result<Vec<(String, f64, f64)>> {
@@ -619,6 +625,7 @@ mod tests {
         let cache = tempfile::tempdir().unwrap();
         let (library, events) = Library::open_at(root.path(), cache.path()).unwrap();
         analysed(&events, 3);
+        assert_eq!(library.unanalysed().unwrap(), 0);
 
         let suspects =
             (library.quality_suspects("", &Query::default(), &Thresholds::default())).unwrap();

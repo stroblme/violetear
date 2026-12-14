@@ -48,6 +48,7 @@ It follows the [GNOME Human Interface Guidelines](https://developer.gnome.org/hi
   The row keeps the photo's pHash, its sharpness, its share of clipped highlights and of crushed shadows and its mean luma, beside the mtime of the file they were measured from.
   A photo whose mtime has moved on is measured again and its old measures are not read meanwhile, while a sidecar's change keeps them, and a file that does not decode is measured once and left empty.
   Each batch reaches the window as `Event::Analysed` with its count, and RAW and video wait until they have decoders.
+  No event marks the pass's end, so `Library::unanalysed` counts the photos it has yet to measure.
 - **Reads run on the caller's thread** through the library's own connection, and so does `set_meta`.
   It writes the sidecars and then the row with their new stamp, so the watcher's news of that write finds nothing to read.
   Where Lightroom's sidecar fails after a RAW's own landed, the row waits for that news instead.
@@ -108,7 +109,7 @@ It follows the [GNOME Human Interface Guidelines](https://developer.gnome.org/hi
   The `[quality]` table's defaults call a photo blurred under 1.0, overexposed with a quarter of it clipped or a mean over 0.85, and underexposed with a quarter crushed or a mean under 0.15, about 3 EV under an average scene.
   They are judged at read time (`Library::quality_suspects`), so a changed threshold needs no new pass.
 - **A search is one text with qualifiers**, as `rating:>=4 tag:beach taken:2026 -flag:reject`.
-  The qualifiers are `rating:`, `flag:`, `label:`, `tag:` (the tag or one nested under it), `taken:` (a year, a month, a day, a span `a..b` or the last days, weeks, months or years up to today as `last-30-days`), `camera:`, `path:` (a piece of the path), `folder:` (the folder or one below it, named from the root) and `kind:`, and a `-` before one leaves out what it names.
+  The qualifiers are `rating:`, `flag:`, `label:`, `tag:` (the tag or one nested under it), `taken:` (a year, a month, a day, a span `a..b`, the last days, weeks, months or years up to today as `last-30-days`, or `none` for a photo with no capture time), `camera:`, `path:` (a piece of the path), `folder:` (the folder or one below it, named from the root) and `kind:`, and a `-` before one leaves out what it names.
   Each word that is no qualifier has to be in a photo's name, title, caption, tags or camera, a quoted text is matched whole, and case never matters.
 - **Import** (`import`) copies from a camera or a card into the library, planned first so the window can preview it and run it after.
   On a card the source is the mount's `DCIM`, and a camera is the folder gvfs mounts it at through gphoto2.
@@ -229,8 +230,9 @@ It follows the [GNOME Human Interface Guidelines](https://developer.gnome.org/hi
 - Each window is a `Window` holding its panes, its tabs, its toasts and the library it is open on, while the process's one `Shell` holds the config every window applies.
   A sidebar pane is a page of `Window::panes` and a photo view a page of `Window::tabs`, and both hear of the library's changes in `Window::on_event`.
 - The views share each photo as one `Item`, a GObject in the grid's `gio::ListStore`, so a change made through one view shows in every other at once (`item.rs`, `views.rs`).
-  The loupe steps through that store, and `Window::current` names the photos the Info pane shows and the culling keys act on, the photo of the loupe or of the active side of compare or survey while that view is in front, and the grid's selection otherwise.
-- A burst of the library's news is gathered for 200 ms, and the grid and the folders are then asked again on a worker, so a walk's thousands of changes cost a query every so often and never one each.
+  The loupe steps through that store, and `Window::current` names the photos the Info pane shows and the culling keys act on, the photo of the loupe or of the active side of compare or survey while that view is in front, the active photo of the duplicates or the selected suspects of the quality view while that tab is, and the grid's selection otherwise.
+  The duplicate and quality views take the grid's item of each photo it holds and make one for the rest.
+- A burst of the library's news is gathered for 200 ms, and the grid, the folders and the timeline are then asked again on a worker, so a walk's thousands of changes cost a query every so often and never one each.
 
 ### Header bars
 
@@ -242,7 +244,7 @@ It follows the [GNOME Human Interface Guidelines](https://developer.gnome.org/hi
 
 ### Sidebar
 
-- An `AdwInlineViewSwitcher` in icon mode sits over an `AdwViewStack` of the panes, Folders, Info and Edit.
+- An `AdwInlineViewSwitcher` in icon mode sits over an `AdwViewStack` of the panes, Folders, Library, Info and Edit.
   Each toggle has its pane's title as its tooltip, so the icons stay discoverable.
 - Its width is dragged on the `GtkPaned` handle, from 280 px by default down to 200 px.
 - Below 760 sp an `AdwBreakpoint` hides the sidebar, which is the default sidebar beside a 480 px column.
@@ -255,11 +257,22 @@ It follows the [GNOME Human Interface Guidelines](https://developer.gnome.org/hi
 - Each folder's children are a store of their own, spliced as the folders change, so a row that stays keeps its expansion and its selection, and a folder's arrow shows only while it holds folders.
 - The folders are read again with the grid, after a burst of the library's news.
 
+### Library pane
+
+- The smart albums sit over the timeline in a pane of their own and not under the folder tree, since a tree that grows with the library would push them out of sight, and both search the whole library where a folder picks a place.
+- Picking an album or a span of the timeline picks the tree's root row and puts its search in the grid's entry, so the grid, the tree and the entry agree, and Enter hands the keyboard to the photos.
+  A search typed since, or an album picked, takes the pick off the row it no longer matches.
+- Smart Albums lists the config's albums in its order, each with a menu to rename or delete it, which Delete and a right click reach too.
+  Save Search as Smart Album… (`win.save-search`, its `+` button and the primary menu) asks for a name for the grid's search, a name an album holds taking the new query, and a rename refuses a name another album holds.
+  A deleted album comes back from the toast's Undo, and every change goes through the shell into `config.toml`, so a hand edit of the file shows in the list too.
+- Timeline is a `GtkListView` over a `GtkTreeListModel` of years, their months and their days with each one's count, the undated last under No Date, which searches `taken:none`.
+  Each row's key is its span as `taken:` reads it, and each span's children are a store of their own, spliced as the counts change, so a row that stays keeps its expansion and only its count moves.
+
 ### Tabs
 
 - One `AdwTabView` + `AdwTabBar` fill the main column, the bar styled `.inline` and hidden while it holds a single tab.
 - The grid's tab is pinned, an icon at the start of the bar with no close button, since a library always has its grid.
-- The loupe, Compare and Survey are one tab each, opened right after the grid's and reused by every photo opened, as accent reuses its preview tab, and closing one lets go of what it decoded.
+- The loupe, Compare, Survey, the duplicates or similar photos and the quality suspects are one tab each, opened right after the grid's and reused by every photo opened or search run, as accent reuses its preview tab, and closing one lets go of what it decoded or listed.
 
 ### Grid
 
@@ -273,6 +286,10 @@ It follows the [GNOME Human Interface Guidelines](https://developer.gnome.org/hi
   The last 256 photos scrolled away keep theirs, so scrolling back is instant while the memory stays bounded.
 - Selection is multiple, with rubber-band, Shift and Ctrl, and the first photo is selected whenever an answer leaves none selected, so the culling keys always have one.
   Enter or a double-click opens the loupe.
+- Stacks show as one cell each by default, the stack's top with its count on an `.osd` pill over the thumbnail's corner, and the toggle beside the search or `S` shows every photo on its own instead.
+  A click on the count or Shift+S on the selection opens a stack in place, its photos after its top and every cell of it tinted, and closes it again.
+  The grid keeps the stacks of its last answer, so opening or closing one lays the store out again without asking the library, and the loupe, compare and survey step through the store, which shows a closed stack's top alone.
+- A config's `burst_gap_s` that is negative or NaN joins no burst and one too large for a `Duration` joins every shot of a camera in a folder.
 - A folder without photos and a search without matches each say so in an `AdwStatusPage`.
 
 ### Loupe
@@ -316,10 +333,28 @@ It follows the [GNOME Human Interface Guidelines](https://developer.gnome.org/hi
 - `/` or the close button a photo shows under the pointer drops it from the survey and from the grid's selection, and dropping the last one closes the tab.
 - Enter or a double-click opens the active photo in the loupe, and Escape goes back to the grid with the selection as it is.
 
+### Duplicates and similar photos
+
+- Find Duplicates… and Find Similar Photos… in the primary menu look through the whole library on a worker and list the groups in one tab, newest first, each a row of its photos with their names, folders and sizes, and for similar ones how many bits each lies from the group's first.
+  A `GtkListView` holds the groups, so only the rows on screen hold tiles, and a row shows its first 24 photos with a count of the rest, so a timelapse of thousands of alike frames stays one row.
+- The arrows, Home and End move the active photo, outlined in the accent colour, Left and Right through a group and on into the next, Up and Down to the group before or after, and the culling keys act on it.
+- Reject All but the Best, the button over each group or `B` for the active photo's, keeps the group's highest rated photo, or its first of those rated alike, and rejects the rest through the culling's writes, with Undo in the toast.
+- While the analysis pass still measures photos a banner counts them, and the similar photos are looked for again once it is done, since only a measured photo has a pHash, while duplicates need no pass.
+- A library without groups says so in an `AdwStatusPage`, and Escape goes back to the grid.
+
+### Quality
+
+- Find Blurred or Badly Exposed… lists the quality scan's suspects of the grid's folder or of the whole library, picked in a toggle group, as tiles in a `GtkGridView` with each reason as a chip in the warning colour, and the thresholds stay in the config's `[quality]` table.
+- Nothing is rejected without the user's say.
+  The suspects are selected as the grid's photos are, with the pointer, Shift, Ctrl, `Ctrl+A` or Select All, and Reject Selected or `X` rejects them through the culling's writes, with Undo in the toast.
+- The culling keys act on the selection, the Info pane shows it, and a banner counts the photos the analysis pass has yet to measure until it is done, when the scan runs again.
+
 ### Culling
 
 - Lightroom's keys cull the grid's selection and the photo of the loupe or of compare's or survey's active side, where `0`–`5` set the stars, `P` picks, `X` rejects and `U` lifts either, and `6`, `7`, `8` and `9` give the red, yellow, green and blue labels.
   Purple and no label come from the Info pane.
+- A closed stack's top stands for its partners, so a culling key or an Info edit of it reaches the RAW beside its JPEG too and both sidecars say the same, as darktable and Lightroom each read their own.
+  The other shots of a burst are left as they were, as in Lightroom, where a key on a closed stack acts on its top alone, since each shot is a photo of its own.
 - Stars given to a rejected photo lift the reject and a reject takes the stars, since a sidecar keeps both in `xmp:Rating` as darktable writes it.
 - An edit shows on the photo at once and is written through `Library::set_meta` on the window's one writer thread, in order, so a slow disk never holds up typing and two quick edits of one photo land as they were made.
   A write that fails puts the photo back and says why in a toast, and the window waits for the writes on their way as it closes, opens another library or quits.
@@ -396,7 +431,7 @@ It follows the [GNOME Human Interface Guidelines](https://developer.gnome.org/hi
 ### Printing
 
 - Print… (`Ctrl+P`, `win.print`) prints the current photos through `GtkPrintOperation`, one photo a page, and leaves out RAW, HEIF and video files until they decode.
-- Each page is turned to its photo's shape as its edits leave it, and the photo is centred and fitted to the printable area, or fills it and loses its edges with Fill the Page in the dialog's Layout tab.
+- Each page is turned to its photo's shape as its edits leave it, and the photo is fitted to the printable area and centred in it, or fills it and loses its edges with Fill the Page in the dialog's Layout tab.
 - A page is drawn once the dialog has named the printer and the paper, as `draw-page` defers its drawing while the core renders the photo whole with its unsaved edits on a worker.
   The render is shrunk to the printable area at the printer's resolution but never under 300 dpi, since an export to a PDF reports its 72 points to the inch, and it is drawn with cairo as it lands.
 - The next print starts from the printer, settings and layout of the last one, while colibri runs.
@@ -404,8 +439,10 @@ It follows the [GNOME Human Interface Guidelines](https://developer.gnome.org/hi
 
 ### Primary menu
 
-- Its sections hold Open Folder…, then Import… and Rename…, then Save As…, Overwrite Original… and Apply a Preset to the Selection…, then Slideshow and Print…, then Preferences, Keyboard Shortcuts, About Colibri and Quit, and `F10` opens it.
+- Its sections hold Open Folder…, then Import… and Rename…, then Save Search as Smart Album…, Find Duplicates…, Find Similar Photos… and Find Blurred or Badly Exposed…, then Save As…, Overwrite Original… and Apply a Preset to the Selection…, then Slideshow and Print…, then Preferences, Keyboard Shortcuts, About Colibri and Quit, and `F10` opens it.
 - Labels come from the action table, so the menu and Keyboard Shortcuts cannot disagree.
+- Keyboard Shortcuts lists the action table's chords and the keys the views handle themselves in the groups of the keyboard table below, and a test keeps every chord of the table in it.
+  A key pressed alone is never an application accelerator, which would take it from a text being typed into, so each view handles its own.
 
 ### Empty states
 
@@ -445,6 +482,7 @@ It follows the [GNOME Human Interface Guidelines](https://developer.gnome.org/hi
 ## Colour
 
 - One flat background, the view's, runs across the sidebar, the chrome and the photos, so the columns never band against each other.
+  Only a video and the slideshow sit on black, as a player letterboxes its frames.
 - The theme is System, Light, Dark or Solarized.
   libadwaita supplies the first three, and Solarized overrides only its background and foreground variables, so GNOME still supplies the accent, shades and borders.
 - A divider under the pointer takes the accent colour without changing size, so it says it can be dragged before it is.
@@ -462,14 +500,32 @@ It follows the [GNOME Human Interface Guidelines](https://developer.gnome.org/hi
 
 ## Keyboard
 
+### Library
+
 | Action | Keys |
 | --- | --- |
 | Open Folder | `Ctrl+O` |
 | Import | `Ctrl+Shift+I` |
 | Rename the Current Photos | `F2` |
 | Search Photos | `Ctrl+F` |
+
+### Grid and loupe
+
+| Action | Keys |
+| --- | --- |
 | Open Photo in the Loupe | `Enter` |
 | Next or Previous Photo in the Loupe | `Right`, `Left` |
+| Back to the Grid | `Escape` |
+| Play or Pause a Video | `Space` |
+| Show Stacks or Every Photo | `S` |
+| Open or Close the Selected Stacks | `Shift+S` |
+| Zoom In, Zoom Out | `+`, `-`, Ctrl+scroll |
+| Fit, 100 % | `Ctrl+0`, `Ctrl+1` |
+
+### Compare and survey
+
+| Action | Keys |
+| --- | --- |
 | Compare, Survey | `C`, `N` |
 | Next or Previous Candidate in Compare | `Right`, `Left` |
 | Make the Candidate the Select, Swap Them | `Up`, `Down` |
@@ -477,12 +533,20 @@ It follows the [GNOME Human Interface Guidelines](https://developer.gnome.org/hi
 | Link or Unlink Zoom in Compare | `L` |
 | Move in Survey | arrows |
 | Drop From Survey | `/` |
-| Back to the Grid | `Escape` |
-| Zoom In, Zoom Out | `+`, `-`, Ctrl+scroll |
-| Fit, 100 % | `Ctrl+0`, `Ctrl+1` |
+
+### Culling
+
+| Action | Keys |
+| --- | --- |
 | Stars | `0`–`5` |
 | Pick, Reject, Unflag | `P`, `X`, `U` |
 | Red, Yellow, Green, Blue Label | `6`, `7`, `8`, `9` |
+| Reject All but the Best of a Group | `B` |
+
+### Editing
+
+| Action | Keys |
+| --- | --- |
 | Show the Original | `\` |
 | Edit Pane | `D` |
 | Crop, Heal | `R`, `Q` |
@@ -491,10 +555,21 @@ It follows the [GNOME Human Interface Guidelines](https://developer.gnome.org/hi
 | Undo Edit, Redo Edit | `Ctrl+Z`, `Ctrl+Shift+Z` |
 | Copy Edits, Paste Edits | `Ctrl+Shift+C`, `Ctrl+Shift+V` |
 | Save As | `Ctrl+Shift+S` |
+
+### Slideshow and printing
+
+| Action | Keys |
+| --- | --- |
 | Slideshow | `F5` |
-| Play or Pause a Video, Pause the Slideshow | `Space` |
-| Next or Previous Photo in the Slideshow, End It | `Right`, `Left`, `Escape` |
+| Pause the Slideshow | `Space` |
+| Next or Previous Photo in the Slideshow | `Right`, `Left` |
+| End the Slideshow | `Escape` |
 | Print | `Ctrl+P` |
+
+### Application
+
+| Action | Keys |
+| --- | --- |
 | Toggle Sidebar | `F9` |
 | Primary Menu | `F10` |
 | Preferences | `Ctrl+,` |
