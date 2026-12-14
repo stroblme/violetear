@@ -106,16 +106,7 @@ fn render(path: &Path, edge: u32, keys: &[(&str, String)]) -> Result<Vec<u8>> {
         Some(Kind::Video) => return Err(not_yet("videos")),
         _ => {}
     }
-    let Source {
-        image,
-        mut icc,
-        orientation,
-        ..
-    } = decode::read(path)?;
-    let mut image = decode::shrink(image, edge, true)?;
-    image.apply_orientation(orientation);
-    let mut rgba = image.into_rgba8();
-    color::to_srgb8_fast(&mut rgba, &mut icc);
+    let rgba = pixels(path, edge)?;
 
     let failed = |e: png::EncodingError| Error::Thumb(format!("{}: {e}", path.display()));
     let mut png = Vec::new();
@@ -132,6 +123,22 @@ fn render(path: &Path, edge: u32, keys: &[(&str, String)]) -> Result<Vec<u8>> {
     writer.write_image_data(&rgba).map_err(failed)?;
     writer.finish().map_err(failed)?;
     Ok(png)
+}
+
+/// `path` upright in sRGB no longer than `edge` either way, as a thumbnail holds it, shrunk in
+/// the file's own colours before they are converted.
+pub(crate) fn pixels(path: &Path, edge: u32) -> Result<image::RgbaImage> {
+    let Source {
+        image,
+        mut icc,
+        orientation,
+        ..
+    } = decode::read(path)?;
+    let mut image = decode::shrink(image, edge, true)?;
+    image.apply_orientation(orientation);
+    let mut rgba = image.into_rgba8();
+    color::to_srgb8_fast(&mut rgba, &mut icc);
+    Ok(rgba)
 }
 
 /// Write `png` to `thumb` through a temp file renamed over it, so no reader sees half of one.

@@ -10,17 +10,19 @@ mod filter;
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
-use chrono::{DateTime, NaiveDateTime};
+use chrono::{DateTime, Datelike, NaiveDate, NaiveDateTime};
 use rusqlite::functions::FunctionFlags;
+use rusqlite::types::Value;
 use rusqlite::{Connection, OptionalExtension, Transaction, TransactionBehavior, params};
 
 use crate::photo::{Exif, Flag, Kind, Label, Meta, Photo};
+use crate::quality::{Measures, Reason, Suspect, Thresholds};
 use crate::query::Query;
 use crate::walk::{File, Stat};
 use crate::{Error, Result};
 
 /// Bump on any change to [`SCHEMA`]: an index of another version is deleted and built anew.
-const SCHEMA_VERSION: i64 = 2;
+const SCHEMA_VERSION: i64 = 3;
 
 const SCHEMA: &str = r#"
 -- Every folder the walk kept, the root being ''.
@@ -55,7 +57,17 @@ CREATE TABLE photos(
     flag         INTEGER NOT NULL,
     label        INTEGER,
     caption      TEXT NOT NULL,
-    title        TEXT NOT NULL
+    title        TEXT NOT NULL,
+    -- The analysis pass's (`quality`): the mtime of the file it measured, NULL until it has, and
+    -- what it measured, NULL for a file it could not decode. A photo whose mtime has moved on is
+    -- measured again, and its old measures are not read meanwhile.
+    analysed_mtime_ns INTEGER,
+    -- The 64-bit pHash, as SQLite's signed integer.
+    phash        INTEGER,
+    sharpness    REAL,
+    highlights   REAL,
+    shadows      REAL,
+    brightness   REAL
 );
 CREATE TABLE tags(photo INTEGER NOT NULL, tag TEXT NOT NULL);
 -- A folder's photos in the order they are shown, and the two filters a search narrows most by.
@@ -63,12 +75,49 @@ CREATE INDEX photos_folder ON photos(folder, taken, name);
 CREATE INDEX photos_taken  ON photos(taken);
 CREATE INDEX photos_rating ON photos(rating);
 CREATE INDEX tags_photo    ON tags(photo);
+-- What the analysis pass has yet to measure, the rendered photos alone since RAW and video have
+-- no pixels yet. Empty once it is done, so finding its next batch costs nothing.
+CREATE INDEX photos_unanalysed ON photos(id) WHERE kind = 0 AND analysed_mtime_ns IS NOT mtime_ns;
 "#;
 
 /// What a [`Photo`] is read from, in [`photo`]'s order. Tags come joined by the unit separator.
 const COLUMNS: &str = "rel, kind, size, mtime_ns, taken, make, model, lens, focal_mm, aperture, \
      exposure_s, iso, lat, lon, orientation, width, height, rating, flag, label, caption, title, \
      (SELECT group_concat(tag, char(31)) FROM tags WHERE photo = photos.id)";
+
+/// How many photos were taken on each day, for a timeline by year, month and day.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct Timeline {
+    /// Each day with photos, oldest first, and how many it has.
+    pub days: Vec<(NaiveDate, u32)>,
+    /// The photos with no capture time.
+    pub undated: u32,
+}
+
+impl Timeline {
+    /// How many photos each year has, oldest first.
+    pub fn years(&self) -> Vec<(i32, u32)> {
+        self.sum_by(|day| day.year())
+    }
+
+    /// How many photos each month has, as its year and month, oldest first.
+    pub fn months(&self) -> Vec<((i32, u32), u32)> {
+        self.sum_by(|day| (day.year(), day.month()))
+    }
+
+    /// The days' counts summed over each run of days that share a `key`.
+    fn sum_by<K: PartialEq>(&self, key: impl Fn(NaiveDate) -> K) -> Vec<(K, u32)> {
+        let mut sums: Vec<(K, u32)> = Vec::new();
+        for &(day, count) in &self.days {
+            let key = key(day);
+            match sums.last_mut() {
+                Some((last, sum)) if *last == key => *sum += count,
+                _ => sums.push((key, count)),
+            }
+        }
+        sums
+    }
+}
 
 /// One connection to a library's index.
 pub struct Index {
@@ -149,17 +198,104 @@ impl Index {
     /// The photos directly in `folder`, or with `below` in every folder under it too, that `q`
     /// matches, sorted by capture time and then name, the undated first.
     pub fn photos(&self, folder: &str, below: bool, q: &Query) -> Result<Vec<Photo>> {
-        let (cond, mut values) = filter::condition(q);
-        let place = match below {
-            false => "folder = ?1",
-            true => "(?1 = '' OR folder = ?1 OR substr(folder, 1, length(?1) + 1) = ?1 || '/')",
-        };
-        values.insert(0, folder.to_string().into());
-        // The condition's own `?`s are numbered after the folder's `?1`.
-        let sql =
-            format!("SELECT {COLUMNS} FROM photos WHERE {place} AND {cond} ORDER BY taken, name");
+        let (cond, values) = scope(folder, below, q);
+        let sql = format!("SELECT {COLUMNS} FROM photos WHERE {cond} ORDER BY taken, name");
         let mut stmt = self.conn.prepare_cached(&sql)?;
         let rows = stmt.query_map(rusqlite::params_from_iter(values), photo)?;
+        Ok(rows.collect::<rusqlite::Result<_>>()?)
+    }
+
+    /// How many photos `q` matches on each day, in `folder` and every folder below it, `""`
+    /// being the whole library.
+    pub fn timeline(&self, folder: &str, q: &Query) -> Result<Timeline> {
+        let (cond, values) = scope(folder, true, q);
+        // `taken` is the capture time read as UTC, so its UTC date is the day the camera said.
+        let sql = format!(
+            "SELECT date(taken / 1000.0, 'unixepoch'), count(*) FROM photos WHERE {cond}
+             GROUP BY 1 ORDER BY 1"
+        );
+        let mut stmt = self.conn.prepare_cached(&sql)?;
+        let rows = stmt.query_map(rusqlite::params_from_iter(values), |r| {
+            Ok((r.get::<_, Option<String>>(0)?, r.get::<_, u32>(1)?))
+        })?;
+        let mut timeline = Timeline::default();
+        for row in rows {
+            match row? {
+                (Some(day), count) => {
+                    let day = NaiveDate::parse_from_str(&day, "%Y-%m-%d")
+                        .map_err(|e| Error::Library(format!("the index's day {day}: {e}")))?;
+                    timeline.days.push((day, count));
+                }
+                (None, count) => timeline.undated = count,
+            }
+        }
+        Ok(timeline)
+    }
+
+    /// The photos in `folder` and every folder below it that `q` matches and that the analysis
+    /// pass found blurred or badly exposed by `limits`, sorted by capture time and then name.
+    pub fn suspects(&self, folder: &str, q: &Query, limits: &Thresholds) -> Result<Vec<Suspect>> {
+        let (cond, mut values) = scope(folder, true, q);
+        let mut param = |value: f64| {
+            values.push(value.into());
+            format!("?{}", values.len())
+        };
+        let (blur, clipped) = (param(limits.blur), param(limits.clipped));
+        let (dark, bright) = (param(limits.dark), param(limits.bright));
+        let sql = format!(
+            "SELECT {COLUMNS}, sharpness < {blur} AS blurred,
+                 highlights > {clipped} OR brightness > {bright} AS over,
+                 shadows > {clipped} OR brightness < {dark} AS under
+             FROM photos WHERE {cond} AND analysed_mtime_ns = mtime_ns AND (blurred OR over OR under)
+             ORDER BY taken, name"
+        );
+        let mut stmt = self.conn.prepare_cached(&sql)?;
+        let rows = stmt.query_map(rusqlite::params_from_iter(values), |r| {
+            let reasons = [Reason::Blurred, Reason::Overexposed, Reason::Underexposed];
+            let mut why = Vec::new();
+            for (at, reason) in reasons.into_iter().enumerate() {
+                if r.get::<_, Option<bool>>(23 + at)? == Some(true) {
+                    why.push(reason);
+                }
+            }
+            Ok(Suspect {
+                photo: photo(r)?,
+                reasons: why,
+            })
+        })?;
+        Ok(rows.collect::<rusqlite::Result<_>>()?)
+    }
+
+    /// The paths of the photos that share their size with another, newest first, which are all
+    /// an exact duplicate can be. An empty file, such as a placeholder, is no photo's duplicate.
+    pub(crate) fn same_size(&self) -> Result<Vec<String>> {
+        let mut stmt = self.conn.prepare_cached(
+            "SELECT rel FROM photos WHERE size IN
+                 (SELECT size FROM photos WHERE size > 0 GROUP BY size HAVING count(*) > 1)
+             ORDER BY taken DESC, rel",
+        )?;
+        let rows = stmt.query_map([], |r| r.get(0))?;
+        Ok(rows.collect::<rusqlite::Result<_>>()?)
+    }
+
+    /// Each measured photo's path and pHash, newest first.
+    pub(crate) fn hashes(&self) -> Result<Vec<(String, u64)>> {
+        let mut stmt = self.conn.prepare_cached(
+            "SELECT rel, phash FROM photos
+             WHERE analysed_mtime_ns = mtime_ns AND phash IS NOT NULL ORDER BY taken DESC, rel",
+        )?;
+        let rows = stmt.query_map([], |r| Ok((r.get(0)?, r.get::<_, i64>(1)? as u64)))?;
+        Ok(rows.collect::<rusqlite::Result<_>>()?)
+    }
+
+    /// Up to `limit` of the photos the analysis pass has yet to measure, by their id, path and
+    /// mtime.
+    pub(crate) fn unanalysed(&self, limit: usize) -> Result<Vec<(i64, String, i64)>> {
+        let mut stmt = self.conn.prepare_cached(
+            "SELECT id, rel, mtime_ns FROM photos
+             WHERE kind = 0 AND analysed_mtime_ns IS NOT mtime_ns LIMIT ?1",
+        )?;
+        let rows = stmt.query_map([limit as i64], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?;
         Ok(rows.collect::<rusqlite::Result<_>>()?)
     }
 
@@ -242,6 +378,19 @@ impl Index {
     }
 }
 
+/// The condition that a row lies in `folder`, or with `below` in any folder under it too, and
+/// that `q` matches, with the values of its `?1` (the folder), `?2`…
+fn scope(folder: &str, below: bool, q: &Query) -> (String, Vec<Value>) {
+    let (cond, mut values) = filter::condition(q);
+    let place = match below {
+        false => "folder = ?1",
+        true => "(?1 = '' OR folder = ?1 OR substr(folder, 1, length(?1) + 1) = ?1 || '/')",
+    };
+    // The condition's own `?`s are numbered after the folder's `?1`.
+    values.insert(0, folder.to_string().into());
+    (format!("{place} AND {cond}"), values)
+}
+
 /// Write the row of `file`, read as `exif` and `meta`, over any row it had.
 pub(crate) fn put(tx: &Transaction, file: &File, exif: &Exif, meta: &Meta) -> Result<()> {
     let (folder, name) = file.rel.rsplit_once('/').unwrap_or(("", &file.rel));
@@ -295,6 +444,30 @@ pub(crate) fn put(tx: &Transaction, file: &File, exif: &Exif, meta: &Meta) -> Re
             |r| r.get(0),
         )?;
     put_tags(tx, id, &meta.tags)
+}
+
+/// Write what the analysis pass `measured` of the photo `id`, its file at `mtime_ns`, `None` for
+/// a file it could not decode.
+pub(crate) fn put_measures(
+    tx: &Transaction,
+    id: i64,
+    mtime_ns: i64,
+    measured: Option<&Measures>,
+) -> Result<()> {
+    tx.prepare_cached(
+        "UPDATE photos SET analysed_mtime_ns = ?2, phash = ?3, sharpness = ?4, highlights = ?5,
+         shadows = ?6, brightness = ?7 WHERE id = ?1",
+    )?
+    .execute(params![
+        id,
+        mtime_ns,
+        measured.map(|m| m.phash as i64),
+        measured.map(|m| m.sharpness),
+        measured.map(|m| m.highlights),
+        measured.map(|m| m.shadows),
+        measured.map(|m| m.brightness),
+    ])?;
+    Ok(())
 }
 
 /// Delete the row of the photo at `rel`, and its tags.
@@ -465,8 +638,60 @@ impl From<rusqlite::Error> for Error {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
+
+    /// Write a row for an image at `rel` with `exif`, as a walk would have read it.
+    pub(crate) fn put_image(index: &mut Index, rel: &str, exif: &Exif) {
+        let file = File {
+            rel: rel.to_string(),
+            kind: Kind::Image,
+            stat: Stat {
+                size: 1,
+                mtime_ns: 1,
+                xmp_mtime_ns: None,
+            },
+            ino: 1,
+        };
+        let tx = index.write_tx().unwrap();
+        put(&tx, &file, exif, &Meta::default()).unwrap();
+        tx.commit().unwrap();
+    }
+
+    #[test]
+    fn the_timeline_counts_photos_a_day_month_and_year() {
+        let cache = tempfile::tempdir().unwrap();
+        let mut index = Index::open_at(&cache.path().join("i.db")).unwrap();
+        let taken = |at: &str, make: &str| Exif {
+            taken: Some(NaiveDateTime::parse_from_str(at, "%Y-%m-%d %H:%M").unwrap()),
+            make: make.to_string(),
+            ..Default::default()
+        };
+        put_image(&mut index, "a.jpg", &taken("2025-08-03 06:15", "Canon"));
+        put_image(&mut index, "b.jpg", &taken("2025-08-03 23:59", "FUJIFILM"));
+        put_image(&mut index, "c.jpg", &taken("2025-08-29 12:00", "Canon"));
+        put_image(&mut index, "d.jpg", &taken("2026-01-01 00:00", "Canon"));
+        put_image(&mut index, "scan.png", &Exif::default());
+
+        let timeline = index.timeline("", &Query::default()).unwrap();
+        let day = |y, m, d| NaiveDate::from_ymd_opt(y, m, d).unwrap();
+        assert_eq!(
+            timeline.days,
+            [
+                (day(2025, 8, 3), 2),
+                (day(2025, 8, 29), 1),
+                (day(2026, 1, 1), 1)
+            ]
+        );
+        assert_eq!(timeline.months(), [((2025, 8), 3), ((2026, 1), 1)]);
+        assert_eq!(timeline.years(), [(2025, 3), (2026, 1)]);
+        assert_eq!(timeline.undated, 1);
+        let canon = index.timeline("", &Query::parse("camera:canon")).unwrap();
+        assert_eq!(
+            (canon.years(), canon.undated),
+            (vec![(2025, 2), (2026, 1)], 0)
+        );
+    }
 
     #[test]
     fn a_schema_mismatch_or_damage_rebuilds_the_index() {

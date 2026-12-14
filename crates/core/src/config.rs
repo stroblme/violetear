@@ -12,12 +12,24 @@
 //! auto_advance = true
 //! import_template = "{year}/{year}-{month}-{day}/{name}"
 //! import_move = false
+//! burst_gap_s = 1.0
+//! similar_distance = 10
 //! recent_libraries = ["/home/me/Pictures", "/home/me/Scans"]
 //! last_library = "/home/me/Pictures"
+//!
+//! [quality]
+//! blur = 1.0
+//! clipped = 0.25
+//! dark = 0.15
+//! bright = 0.85
 //!
 //! [presets.Warm]
 //! exposure = 0.3
 //! white_balance = { temperature = 0.2 }
+//!
+//! [[smart_album]]
+//! name = "Best of the year"
+//! query = "rating:>=4 taken:last-1-year"
 //! ```
 
 use std::collections::BTreeMap;
@@ -26,6 +38,7 @@ use std::path::{Path, PathBuf};
 use serde::{Deserialize, Serialize};
 
 use crate::develop::Params;
+use crate::quality::Thresholds;
 use crate::{Error, Result};
 
 /// How many libraries [`Config::recent_libraries`] keeps.
@@ -58,15 +71,34 @@ pub struct Config {
     pub import_template: String,
     /// Whether the last import moved its photos, deleting each source once it was copied.
     pub import_move: bool,
+    /// The longest gap in seconds between two shots of one camera in one folder that stacks
+    /// them as a burst (`stack`).
+    pub burst_gap_s: f64,
+    /// The most bits two photos' pHashes may differ in for them to be similar (`similar`).
+    pub similar_distance: u32,
     /// The libraries opened before, newest first and at most [`RECENT`] of them.
     pub recent_libraries: Vec<PathBuf>,
     /// The library reopened at startup.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub last_library: Option<PathBuf>,
+    /// What the quality scan calls blurred or badly exposed. Tables go last, after every plain
+    /// key.
+    pub quality: Thresholds,
     /// Saved adjustments by name, which the editor applies to a photo or a batch, each written
     /// with only what differs from the defaults.
     #[serde(skip_serializing_if = "BTreeMap::is_empty", serialize_with = "lean")]
     pub presets: BTreeMap<String, Params>,
+    /// Saved searches, each run over the whole library.
+    #[serde(rename = "smart_album", skip_serializing_if = "Vec::is_empty")]
+    pub smart_albums: Vec<SmartAlbum>,
+}
+
+/// A saved search, a `[[smart_album]]` table, whose query runs over the whole library.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SmartAlbum {
+    pub name: String,
+    /// The search, as `Query::parse` reads it.
+    pub query: String,
 }
 
 impl Default for Config {
@@ -77,9 +109,14 @@ impl Default for Config {
             auto_advance: false,
             import_template: "{year}/{year}-{month}-{day}/{name}".to_string(),
             import_move: false,
+            burst_gap_s: 1.0,
+            // The generated library's unrelated photos lie 16 bits apart or more.
+            similar_distance: 10,
             recent_libraries: Vec::new(),
             last_library: None,
+            quality: Thresholds::default(),
             presets: BTreeMap::new(),
+            smart_albums: Vec::new(),
         }
     }
 }
@@ -605,6 +642,33 @@ mod tests {
         assert_eq!(taken.config.presets["Cool"].exposure, -0.5);
         assert_eq!(taken.config.presets["Plain"], Params::default());
         assert!(!taken.unwritten);
+    }
+
+    /// Smart albums are tables after the plain keys, and adding one keeps the file's comments.
+    #[test]
+    fn a_smart_album_round_trips_through_the_file() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut file = file_in(&dir);
+        std::fs::create_dir_all(file.path().parent().unwrap()).unwrap();
+        let text = "# Mine.\ntheme = \"dark\" # dim\n\n[[smart_album]]\nname = \"Picks\"\nquery = \"flag:pick\"\n";
+        std::fs::write(file.path(), text).unwrap();
+        let (mut config, _) = file.load();
+        assert_eq!(config.smart_albums[0].query, "flag:pick");
+
+        config.smart_albums.push(SmartAlbum {
+            name: "Recent".to_string(),
+            query: "taken:last-30-days".to_string(),
+        });
+        config.focus_mode = false;
+        assert!(file.save(&config).unwrap());
+        let written = std::fs::read_to_string(file.path()).unwrap();
+        assert!(
+            written.starts_with("# Mine.\ntheme = \"dark\" # dim\n"),
+            "{written}"
+        );
+        let (reread, broken) = ConfigFile::at(file.path().to_path_buf()).load();
+        assert!(broken.is_none(), "{written}");
+        assert_eq!(reread, config);
     }
 
     #[test]

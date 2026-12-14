@@ -5,18 +5,25 @@
 //! reports through [`Event`]s, so the window never waits on the disk. It paints from the stored
 //! index while the walk runs, and the reads it asks for run on its own thread through a
 //! connection of the library's own.
+//!
+//! Once a walk is done the worker measures each rendered photo it has not measured at its mtime
+//! (`quality`), a small batch at a time between the watcher's news.
 
 use std::collections::HashSet;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::path::{Component, Path, PathBuf};
-use std::sync::mpsc::{self, Receiver, Sender};
+use std::sync::mpsc::{self, Receiver, Sender, TryRecvError};
 use std::sync::{Mutex, MutexGuard, PoisonError};
 use std::thread::JoinHandle;
+use std::time::Duration;
 
 use crate::fs::Etag;
-use crate::index::{self, Index};
+use crate::index::{self, Index, Timeline};
 use crate::photo::{Kind, Meta, Photo};
+use crate::quality::{self, Suspect, Thresholds};
 use crate::query::Query;
+use crate::similar::{self, Alike};
+use crate::stack::{self, Stack};
 use crate::walk::{self, Walked};
 use crate::watch::{News, Watcher};
 use crate::{Error, Result, paths, sidecar};
@@ -29,10 +36,21 @@ pub enum Event {
     /// A photo or its sidecar changed, or a photo appeared.
     Changed(String),
     Removed(String),
+    /// The analysis pass measured this many photos, so their hashes and quality scores are in
+    /// the index and the duplicate, similar and quality views can be asked again.
+    Analysed(usize),
     /// The worker ended by an error or a panic, and why: nothing indexes or watches the library
     /// until it is opened again.
     WorkerGone(String),
 }
+
+/// Photos the analysis pass measures between two looks at the worker's inbox, so a stop or the
+/// watcher's news waits for a few decodes at most.
+const ANALYSE_BATCH: usize = 16;
+
+/// The analysis pass's threads, each holding a whole decoded photo, about 72 MB for a 24 MP
+/// JPEG, so four keep its memory bounded and leave the other cores to the window.
+const ANALYSE_THREADS: usize = 4;
 
 /// What the worker is asked to do.
 enum Msg {
@@ -116,6 +134,58 @@ impl Library {
         self.index().photos(folder, true, q)
     }
 
+    /// The photos [`photos_under`](Self::photos_under) returns as stacks, each RAW+JPEG pair
+    /// one and each burst of photos taken at most `burst_gap` apart one, so the grid can show a
+    /// cell a stack and open it.
+    pub fn stacks_under(&self, folder: &str, q: &Query, burst_gap: Duration) -> Result<Vec<Stack>> {
+        Ok(stack::stacks(self.photos_under(folder, q)?, burst_gap))
+    }
+
+    /// How many photos `q` matches on each day, in `folder` and every folder below it, `""`
+    /// being the whole library, and how many have no capture time.
+    pub fn timeline(&self, folder: &str, q: &Query) -> Result<Timeline> {
+        self.index().timeline(folder, q)
+    }
+
+    /// The photos in `folder` and every folder below it that `q` matches and that the analysis
+    /// pass found blurred or badly exposed by `limits`, by capture time and then name. Nothing is
+    /// rejected by it, which is the user's call through [`set_meta`](Self::set_meta).
+    pub fn quality_suspects(
+        &self,
+        folder: &str,
+        q: &Query,
+        limits: &Thresholds,
+    ) -> Result<Vec<Suspect>> {
+        self.index().suspects(folder, q, limits)
+    }
+
+    /// The groups of files in the library that hold the same bytes, newest first. It reads every
+    /// file that shares its size with another, so a window calls it off its main thread.
+    pub fn duplicates(&self) -> Result<Vec<Vec<String>>> {
+        let rels = self.index().same_size()?;
+        Ok(similar::duplicates(&self.root, rels))
+    }
+
+    /// The groups of photos whose pHashes lie at most `max_distance` bits apart, linked through
+    /// any chain of such pairs, newest first. Only the photos the analysis pass has measured take
+    /// part, so RAW and video never do. It compares every pair, so a window calls it off its main
+    /// thread.
+    pub fn similar(&self, max_distance: u32) -> Result<Vec<Vec<Alike>>> {
+        let hashed = self.index().hashes()?;
+        let hashes: Vec<u64> = hashed.iter().map(|(_, hash)| *hash).collect();
+        let groups = similar::groups(&hashes, max_distance);
+        Ok((groups.into_iter())
+            .map(|group| {
+                (group.into_iter())
+                    .map(|(at, distance)| Alike {
+                        rel: hashed[at].0.clone(),
+                        distance,
+                    })
+                    .collect()
+            })
+            .collect())
+    }
+
     /// Write `meta` into the sidecar of the photo at `rel` and into the index, so the next read
     /// shows it without waiting for the watcher, whose news of the sidecar then finds the row up
     /// to date.
@@ -151,7 +221,8 @@ impl Drop for Library {
     }
 }
 
-/// The worker's life: the walk, then the watcher's news until the library is dropped.
+/// The worker's life: the walk, then the watcher's news until the library is dropped, with the
+/// analysis pass a batch at a time whenever no news waits.
 fn work(
     root: &Path,
     db: &Path,
@@ -166,10 +237,32 @@ fn work(
             let _ = news.send(Msg::News(n));
         })?,
         events,
+        analysers: rayon::ThreadPoolBuilder::new()
+            .num_threads(ANALYSE_THREADS)
+            .thread_name(|i| format!("colibri-analyse-{i}"))
+            .build()
+            .map_err(|e| Error::Library(format!("the analysis threads: {e}")))?,
     };
     worker.walk("")?;
     let _ = events.send(Event::Walked);
-    for msg in asked {
+    // Whether photos may wait for the analysis pass: any news may have brought some.
+    let mut unanalysed = true;
+    loop {
+        let msg = match asked.try_recv() {
+            Ok(msg) => msg,
+            Err(TryRecvError::Empty) if unanalysed => {
+                unanalysed = worker.analyse().unwrap_or_else(|e| {
+                    tracing::warn!("analysing {}: {e}", root.display());
+                    false
+                });
+                continue;
+            }
+            Err(TryRecvError::Empty) => match asked.recv() {
+                Ok(msg) => msg,
+                Err(_) => break,
+            },
+            Err(TryRecvError::Disconnected) => break,
+        };
         let done = match msg {
             Msg::Stop => break,
             Msg::News(News::Rescan) => worker.walk("").map(|()| {
@@ -177,6 +270,7 @@ fn work(
             }),
             Msg::News(News::Paths(paths)) => worker.take(&paths),
         };
+        unanalysed = true;
         if let Err(e) = done {
             tracing::warn!("indexing {}: {e}", root.display());
         }
@@ -189,6 +283,8 @@ struct Worker<'a> {
     index: Index,
     watcher: Watcher,
     events: &'a Sender<Event>,
+    /// The analysis pass's own threads, apart from the global pool the window's work runs on.
+    analysers: rayon::ThreadPool,
 }
 
 impl Worker<'_> {
@@ -236,6 +332,33 @@ impl Worker<'_> {
         let walked = walk::sync(&mut self.index, self.root, &photos)?;
         self.report(walked);
         Ok(())
+    }
+
+    /// Measure a batch of the photos the analysis pass has yet to, on its own threads, and write
+    /// what it found. Whether more may wait.
+    fn analyse(&mut self) -> Result<bool> {
+        use rayon::prelude::*;
+        let batch = self.index.unanalysed(ANALYSE_BATCH)?;
+        if batch.is_empty() {
+            return Ok(false);
+        }
+        let root = self.root;
+        let measured: Vec<_> = self.analysers.install(|| {
+            (batch.par_iter())
+                .map(|(_, rel, _)| {
+                    (quality::measure(&root.join(rel)))
+                        .inspect_err(|e| tracing::debug!("not analysed: {e}"))
+                        .ok()
+                })
+                .collect()
+        });
+        let tx = self.index.write_tx()?;
+        for ((id, _, mtime_ns), measures) in batch.iter().zip(&measured) {
+            index::put_measures(&tx, *id, *mtime_ns, measures.as_ref())?;
+        }
+        tx.commit()?;
+        let _ = self.events.send(Event::Analysed(batch.len()));
+        Ok(batch.len() == ANALYSE_BATCH)
     }
 
     /// Tell the window of every row a walk wrote or deleted, which the watcher's news of the same
@@ -359,6 +482,100 @@ mod tests {
             library.set_meta("nowhere.jpg", &meta),
             Err(Error::NotFound("nowhere.jpg".to_string()))
         );
+    }
+
+    /// Wait until the analysis pass has measured `photos` photos, those it cannot decode too.
+    fn analysed(events: &Receiver<Event>, photos: usize) {
+        let mut seen = 0;
+        while seen < photos {
+            match events.recv_timeout(Duration::from_secs(20)) {
+                Ok(Event::Analysed(n)) => seen += n,
+                Ok(_) => {}
+                Err(e) => panic!("{seen} of {photos} photos analysed ({e})"),
+            }
+        }
+    }
+
+    /// A gradient across or down with a dark disc in it.
+    fn picture(across: bool, (width, height): (u32, u32)) -> image::RgbImage {
+        image::RgbImage::from_fn(width, height, |x, y| {
+            let (u, v) = (x as f32 / width as f32, y as f32 / height as f32);
+            let disc = (u - 0.3).powi(2) + (v - 0.5).powi(2) < 0.04;
+            let level = if disc {
+                20
+            } else {
+                (40.0 + 180.0 * if across { u } else { v }) as u8
+            };
+            image::Rgb([level, level, level / 2])
+        })
+    }
+
+    #[test]
+    fn a_copy_is_a_duplicate_and_a_smaller_one_similar() {
+        let root = tempfile::tempdir_in("/tmp").unwrap();
+        let path = |rel: &str| root.path().join(rel);
+        fs::create_dir(path("Small")).unwrap();
+        picture(true, (600, 400)).save(path("a.jpg")).unwrap();
+        fs::copy(path("a.jpg"), path("a-copy.jpg")).unwrap();
+        let small = picture(true, (240, 160));
+        small.save(path("Small/a-small.jpg")).unwrap();
+        picture(false, (600, 400)).save(path("b.jpg")).unwrap();
+        // Placeholders share their empty size, and no pixels.
+        fs::write(path("IMG_1.CR3"), "").unwrap();
+        fs::write(path("IMG_2.CR3"), "").unwrap();
+        let cache = tempfile::tempdir().unwrap();
+        let (library, events) = Library::open_at(root.path(), cache.path()).unwrap();
+        analysed(&events, 4);
+
+        assert_eq!(library.duplicates().unwrap(), [["a-copy.jpg", "a.jpg"]]);
+        let similar = library.similar(8).unwrap();
+        let rels: Vec<Vec<&str>> = (similar.iter())
+            .map(|g| g.iter().map(|a| a.rel.as_str()).collect())
+            .collect();
+        assert_eq!(rels, [["Small/a-small.jpg", "a-copy.jpg", "a.jpg"]]);
+        assert!(similar[0].iter().all(|a| a.distance <= 2), "{similar:?}");
+    }
+
+    #[test]
+    fn a_blurred_and_a_clipped_photo_are_suspects_and_a_sharp_one_is_not() {
+        let root = tempfile::tempdir_in("/tmp").unwrap();
+        let sharp = picture(true, (600, 400));
+        sharp.save(root.path().join("sharp.jpg")).unwrap();
+        (image::imageops::blur(&sharp, 2.0))
+            .save(root.path().join("blurred.jpg"))
+            .unwrap();
+        (image::imageops::brighten(&sharp, 120))
+            .save(root.path().join("clipped.jpg"))
+            .unwrap();
+        let cache = tempfile::tempdir().unwrap();
+        let (library, events) = Library::open_at(root.path(), cache.path()).unwrap();
+        analysed(&events, 3);
+
+        let suspects =
+            (library.quality_suspects("", &Query::default(), &Thresholds::default())).unwrap();
+        let why: Vec<(&str, &[quality::Reason])> = (suspects.iter())
+            .map(|s| (s.photo.rel.as_str(), s.reasons.as_slice()))
+            .collect();
+        assert_eq!(
+            why,
+            [
+                ("blurred.jpg", &[quality::Reason::Blurred][..]),
+                ("clipped.jpg", &[quality::Reason::Overexposed][..]),
+            ]
+        );
+    }
+
+    #[test]
+    fn a_folder_qualifier_takes_the_folder_and_those_below_it() {
+        let root = library();
+        let cache = tempfile::tempdir().unwrap();
+        let (library, events) = Library::open_at(root.path(), cache.path()).unwrap();
+        until(&events, &Event::Walked);
+        let count = |q: &str| library.photos_under("", &Query::parse(q)).unwrap().len();
+        assert_eq!(count("folder:2025"), 4);
+        assert_eq!(count(r#"folder:"2025/2025-08 alps/panoramas""#), 1);
+        assert_eq!(count("folder:2025/2025-08"), 0, "a folder is named whole");
+        assert_eq!(count("-folder:2025"), 4);
     }
 
     /// A rating changed on the meta the index hands out leaves the sidecar's other fields as

@@ -57,6 +57,14 @@ pub(super) fn condition(q: &Query) -> (String, Vec<Value>) {
                 format!("instr(fold(make), {p}) OR instr(fold(model), {p})")
             }
             Term::Path(path) => format!("instr(fold(rel), {})", param(path.to_lowercase().into())),
+            Term::Folder(folder) => {
+                let folder = folder.to_lowercase();
+                let below = param(format!("{folder}/").into());
+                format!(
+                    "fold(folder) = {} OR substr(fold(folder), 1, length({below})) = {below}",
+                    param(folder.into())
+                )
+            }
             Term::Kind(kind) => format!("kind = {}", param(kind_code(*kind).into())),
             Term::Text(phrase) => text(&param(phrase.to_lowercase().into())),
         };
