@@ -74,7 +74,7 @@ impl Timeline {
             let model = gtk::TreeListModel::new(top, false, false, move |item| {
                 let key = item.downcast_ref::<Span>()?.key();
                 // A year holds months and a month days.
-                if !matches!(key.len(), 4 | 7) {
+                if key == UNDATED || !matches!(key.len(), 4 | 7) {
                     return None;
                 }
                 Some(weak.upgrade()?.store(&key).upcast())

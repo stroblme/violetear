@@ -177,14 +177,18 @@ impl Quality {
     /// Scan the grid's folder, or the whole library as the scope says.
     pub fn open(self: &Rc<Self>, folder: &str) {
         self.folder.replace(folder.to_string());
-        let named = match folder.rsplit_once('/') {
-            _ if folder.is_empty() => "the library",
-            Some((_, name)) => name,
-            None => folder,
-        };
+        let named = folder.rsplit('/').next().unwrap_or(folder);
         if let Some(toggle) = self.scope.toggle_by_name("folder") {
-            toggle.set_label(Some(&format!("In {named}")));
+            // The grid shows the whole library, which the other toggle names.
+            toggle.set_enabled(!folder.is_empty());
+            match folder.is_empty() {
+                true => toggle.set_label(Some("This Folder")),
+                false => toggle.set_label(Some(&format!("In {named}"))),
+            }
             toggle.set_tooltip(&format!("Only the photos in {named} and its folders"));
+        }
+        if folder.is_empty() {
+            self.scope.set_active_name(Some("library"));
         }
         self.scan();
     }

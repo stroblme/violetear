@@ -365,9 +365,11 @@ impl Grid {
                 true => "No Results Found",
                 false => "No Photos",
             });
-            self.empty.set_description(Some(match searched {
-                true => "No photo in this folder matches the search",
-                false => "Photos added to this folder show here",
+            let library = self.folder.borrow().is_empty();
+            self.empty.set_description(Some(match (searched, library) {
+                (true, true) => "No photo in the library matches the search",
+                (true, false) => "No photo in this folder matches the search",
+                (false, _) => "Photos added to this folder show here",
             }));
         }
         self.stack

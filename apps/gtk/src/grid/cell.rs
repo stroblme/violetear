@@ -266,8 +266,8 @@ pub fn css() -> &'static str {
      .colibri-stack { min-height: 0; padding: 2px 8px; border-radius: 99px; } \
      .colibri-stack.colibri-open { background-color: var(--accent-bg-color); \
        color: var(--accent-fg-color); } \
-     .colibri-open-stack { background-color: alpha(var(--accent-bg-color), 0.14); \
-       border-radius: 8px; box-shadow: 0 0 0 4px alpha(var(--accent-bg-color), 0.14); } \
+     .colibri-open-stack { background-color: alpha(currentColor, 0.08); \
+       border-radius: 8px; box-shadow: 0 0 0 4px alpha(currentColor, 0.08); } \
      .colibri-rejected { opacity: 0.4; }"
 }
 
