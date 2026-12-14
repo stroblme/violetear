@@ -3,14 +3,17 @@
 //! The pipeline works on linear Rec.2020 in f32, as [`crate::decode`] hands it out, in a fixed
 //! order of stages that ends in one display transform, after darktable's scene-referred pixelpipe.
 //!
-//! 1. `scene` takes white balance and exposure as one 3×3 matrix.
-//! 2. `tone` takes contrast and the four tonal ranges as one gain on luminance.
-//! 3. `color` takes vibrance, saturation and the HSL mixer in OkLCh.
-//! 4. `curve` takes the tone curves on the display-encoded axis.
-//! 5. `display` rolls the highlights off into the display's range.
+//! 1. `retouch` heals, clones and takes out red-eye on the source, where its spots are placed.
+//! 2. `scene` takes white balance and exposure as one 3×3 matrix.
+//! 3. `tone` takes contrast and the four tonal ranges as one gain on luminance.
+//! 4. `color` takes vibrance, saturation and the HSL mixer in OkLCh.
+//! 5. `curve` takes the tone curves on the display-encoded axis.
+//! 6. `display` rolls the highlights off into the display's range.
+//! 7. `geometry` turns, flips, straightens, corrects perspective and crops.
 //!
 //! Every stage is the identity at its defaults and is skipped there, so a photo looks exactly as
-//! it did the moment the editor opens. Each stage works pixel by pixel in bands on rayon, and
+//! it did the moment the editor opens. The colour stages work pixel by pixel in bands on rayon,
+//! which is why geometry can come last, where moving the crop or the straighten re-runs it alone.
 //! [`Pipeline`] keeps each stage's output, so a change re-runs only the stages from the first one
 //! it touches.
 
@@ -18,7 +21,9 @@ mod auto;
 mod color;
 mod curve;
 mod display;
+pub mod geometry;
 mod histogram;
+mod retouch;
 mod scene;
 mod tone;
 
@@ -27,12 +32,15 @@ use serde::{Deserialize, Serialize};
 
 pub use crate::decode::Rgba32F;
 pub use auto::{auto_exposure, auto_white_balance};
+pub use geometry::Geometry;
 pub use histogram::{Histogram, histogram};
+pub use retouch::{Disc, Retouch, Spot, SpotKind};
 
 /// A photo's adjustments, the identity by default. Sliders run from −1 to 1 unless said otherwise.
 #[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Params {
+    pub retouch: Retouch,
     pub white_balance: WhiteBalance,
     /// In EV, so +1 doubles the light.
     pub exposure: f32,
@@ -41,6 +49,7 @@ pub struct Params {
     pub curves: Curves,
     /// How far below white the highlights start to roll off, from 0 (not at all) to 1.
     pub rolloff: f32,
+    pub geometry: Geometry,
 }
 
 /// A shift of the photo's white, relative to how it was taken.
@@ -106,45 +115,72 @@ impl Default for Curve {
 /// The stages in the order they run.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Stage {
+    Retouch,
     Scene,
     Tone,
     Color,
     Curve,
     Display,
+    Geometry,
 }
 
-const STAGES: [Stage; 5] = [
+const STAGES: [Stage; 7] = [
+    Stage::Retouch,
     Stage::Scene,
     Stage::Tone,
     Stage::Color,
     Stage::Curve,
     Stage::Display,
+    Stage::Geometry,
 ];
 
 impl Stage {
     /// Whether `a` and `b` set this stage alike.
     fn same(self, a: &Params, b: &Params) -> bool {
         match self {
+            // Two that do nothing are alike, whatever their feather or number of turns says.
+            Stage::Retouch => {
+                a.retouch == b.retouch || (a.retouch.is_identity() && b.retouch.is_identity())
+            }
             Stage::Scene => a.white_balance == b.white_balance && a.exposure == b.exposure,
             Stage::Tone => a.tone == b.tone,
             Stage::Color => a.color == b.color,
             Stage::Curve => a.curves == b.curves,
             Stage::Display => a.rolloff == b.rolloff,
+            Stage::Geometry => {
+                a.geometry == b.geometry || (a.geometry.is_identity() && b.geometry.is_identity())
+            }
         }
     }
 
     fn is_identity(self, params: &Params) -> bool {
-        self.same(params, &Params::default())
+        match self {
+            Stage::Retouch => params.retouch.is_identity(),
+            Stage::Geometry => params.geometry.is_identity(),
+            _ => self.same(params, &Params::default()),
+        }
     }
 
     /// Run the stage from `src` into `dst`, or on `dst` in place without a `src`.
-    fn run(self, params: &Params, src: Option<&[f32]>, dst: &mut [f32]) {
+    fn run(self, params: &Params, src: Option<&Rgba32F>, dst: &mut Rgba32F) {
+        let data = src.map(|s| s.data.as_slice());
         match self {
-            Stage::Scene => map(src, dst, scene::prepare(params)),
-            Stage::Tone => map(src, dst, tone::prepare(params.tone)),
-            Stage::Color => map(src, dst, color::prepare(&params.color)),
-            Stage::Curve => map(src, dst, curve::prepare(&params.curves)),
-            Stage::Display => map(src, dst, display::prepare(params.rolloff)),
+            Stage::Retouch => {
+                if let Some(src) = src {
+                    dst.clone_from(src);
+                }
+                retouch::apply(&params.retouch, dst);
+            }
+            Stage::Scene => map(data, &mut dst.data, scene::prepare(params)),
+            Stage::Tone => map(data, &mut dst.data, tone::prepare(params.tone)),
+            Stage::Color => map(data, &mut dst.data, color::prepare(&params.color)),
+            Stage::Curve => map(data, &mut dst.data, curve::prepare(&params.curves)),
+            Stage::Display => map(data, &mut dst.data, display::prepare(params.rolloff)),
+            // A new size cannot be written in place, so the input is moved out first.
+            Stage::Geometry => match src {
+                Some(src) => geometry::apply(&params.geometry, src, dst),
+                None => geometry::apply(&params.geometry, &std::mem::take(dst), dst),
+            },
         }
     }
 }
@@ -176,11 +212,12 @@ fn map(src: Option<&[f32]>, dst: &mut [f32], pixel: impl Fn([f32; 3]) -> [f32; 3
     }
 }
 
-/// `params` rendered onto `pixels` in place, keeping no stage's output, as a save does.
+/// `params` rendered onto `pixels` in place, keeping no stage's output, as a save does. The
+/// geometry gives `pixels` the size of its crop.
 pub(crate) fn apply(pixels: &mut Rgba32F, params: &Params) {
     for stage in STAGES {
         if !stage.is_identity(params) {
-            stage.run(params, None, &mut pixels.data);
+            stage.run(params, None, pixels);
         }
     }
 }
@@ -235,7 +272,7 @@ impl Pipeline {
                 data: vec![0.0; src.data.len()],
                 ..*src
             });
-            stage.run(params, Some(&src.data), &mut dst.data);
+            stage.run(params, Some(src), dst);
             #[cfg(test)]
             self.runs.push(*stage);
         }
@@ -338,6 +375,30 @@ mod tests {
                 ..Color::default()
             },
             rolloff: 0.5,
+            retouch: Retouch {
+                spots: vec![heal(0.3)],
+                red_eye: vec![Disc {
+                    centre: [0.5, 0.5],
+                    radius: 0.02,
+                }],
+                feather: 0.01,
+            },
+            geometry: Geometry {
+                rotate: 1,
+                flip_h: true,
+                straighten: 2.5,
+                perspective: geometry::Perspective {
+                    vertical: 0.2,
+                    horizontal: -0.1,
+                },
+                crop: Some(geometry::Crop {
+                    x: 0.1,
+                    y: 0.1,
+                    width: 0.8,
+                    height: 0.7,
+                }),
+                ..Geometry::default()
+            },
             ..Params::default()
         };
         p.color.mixer[5] = Band {
@@ -348,6 +409,18 @@ mod tests {
         p.curves.master = Curve(vec![[0.0, 0.05], [0.5, 0.55], [1.0, 1.0]]);
         p.curves.red = Curve(vec![[0.0, 0.0], [0.4, 0.45], [1.0, 1.0]]);
         p
+    }
+
+    /// A heal spot at `x` across, painted from further right.
+    fn heal(x: f32) -> Spot {
+        Spot {
+            kind: SpotKind::Heal,
+            dst: Disc {
+                centre: [x, 0.4],
+                radius: 0.05,
+            },
+            src: [x + 0.3, 0.4],
+        }
     }
 
     #[test]
@@ -364,10 +437,10 @@ mod tests {
     #[test]
     fn every_stage_run_at_its_defaults_is_the_identity() {
         let input = photo();
-        let mut out = input.data.clone();
+        let mut out = input.clone();
         for stage in STAGES {
-            stage.run(&Params::default(), Some(&input.data), &mut out);
-            for (o, i) in out.iter().zip(&input.data) {
+            stage.run(&Params::default(), Some(&input), &mut out);
+            for (o, i) in out.data.iter().zip(&input.data) {
                 assert!(
                     (o - i).abs() <= 1e-5 + 1e-5 * i.abs(),
                     "{stage:?}: {o} for {i}"
@@ -440,6 +513,33 @@ mod tests {
         pipeline.runs.clear();
         pipeline.render(&params);
         assert_eq!(pipeline.runs, []);
+
+        // Geometry comes last, so a straighten or a crop re-runs it alone.
+        params.geometry.straighten = 1.5;
+        pipeline.render(&params);
+        params.geometry.crop = Some(geometry::Crop {
+            x: 0.2,
+            y: 0.2,
+            width: 0.5,
+            height: 0.5,
+        });
+        pipeline.render(&params);
+        assert_eq!(pipeline.runs, [Stage::Geometry, Stage::Geometry]);
+
+        // A spot sits on the source, so it re-runs every stage not at its identity.
+        pipeline.runs.clear();
+        params.retouch.spots.push(heal(0.3));
+        pipeline.render(&params);
+        assert_eq!(
+            pipeline.runs,
+            [
+                Stage::Retouch,
+                Stage::Tone,
+                Stage::Curve,
+                Stage::Display,
+                Stage::Geometry
+            ]
+        );
     }
 
     /// A preview shrunk with Lanczos3 holds negatives and values above 1 at hard edges.
@@ -498,7 +598,12 @@ mod tests {
         let ms = |start: Instant| start.elapsed().as_secs_f64() * 1e3;
 
         let mut pipeline = Pipeline::new(synthetic(2048, 1365));
-        let mut params = busy();
+        // Without retouching or geometry, so the colour sliders time only their own stages.
+        let mut params = Params {
+            retouch: Retouch::default(),
+            geometry: Geometry::default(),
+            ..busy()
+        };
         pipeline.render(&params);
         let mut slider = |name: &str, change: &dyn Fn(&mut Params, f32)| {
             let runs = (0..9)
@@ -518,6 +623,20 @@ mod tests {
         slider("hsl", &|p, v| p.color.mixer[2].hue = v);
         slider("tone", &|p, v| p.tone.shadows = v);
         slider("white-balance", &|p, v| p.white_balance.tint = v);
+        slider("straighten", &|p, v| p.geometry.straighten = 1.0 + v);
+        slider("perspective", &|p, v| {
+            p.geometry.perspective.vertical = 0.2 + v
+        });
+        slider("crop-on-warp", &|p, v| {
+            p.geometry.crop = Some(geometry::Crop {
+                x: v / 4.0,
+                y: 0.1,
+                width: 0.7,
+                height: 0.7,
+            })
+        });
+        slider("rolloff-on-warp", &|p, v| p.rolloff = 0.3 + v);
+        slider("heal-spot", &|p, v| p.retouch.spots = vec![heal(0.1 + v)]);
         let shown = pipeline.render(&params).clone();
         let start = Instant::now();
         let bytes = crate::color::to_srgb8(&shown);
@@ -525,6 +644,10 @@ mod tests {
         let start = Instant::now();
         Histogram::from_srgb8(&bytes);
         println!("bench preview-2048 histogram {:.1} ms", ms(start));
+        let mut source = pipeline.input().clone();
+        let start = Instant::now();
+        retouch::apply(&params.retouch, &mut source);
+        println!("bench preview-2048 heal-spot stage {:.1} ms", ms(start));
 
         let mut full = synthetic(6000, 4000);
         let start = Instant::now();

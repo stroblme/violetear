@@ -86,21 +86,29 @@ It follows the [GNOME Human Interface Guidelines](https://developer.gnome.org/hi
   A saved edit carries the original's EXIF and its sidecar along, so ratings and tags survive a Save As or an overwrite.
   A preset is a saved set of adjustments in the config, and batch editing applies one to a selection and writes the results to a folder.
 - **The engine** (`develop`) is colibri's own CPU pipeline in the core, linear Rec.2020 in f32, in a fixed order of stages with one display transform at the end, as darktable's scene-referred model has it.
-  Each stage works pixel by pixel in bands on rayon, and the result reaches GTK as a `GdkMemoryTexture`.
+  The colour stages work pixel by pixel in bands on rayon, and the result reaches GTK as a `GdkMemoryTexture`.
   A GPU path waits until the CPU one is measured too slow, and the CPU path then stays as its reference.
-- **The stages** run as scene, tone, color, curve and display.
+- **The stages** run as retouch, scene, tone, color, curve, display and geometry.
   Scene is white balance and exposure in one matrix, a von Kries adaptation in Bradford's cone space times 2^EV.
   Tone is one gain on luminance, darktable's tone equalizer in four bands for blacks, shadows, highlights and whites followed by a sine S-curve on CIE L* for contrast.
   Color takes vibrance, saturation and the eight bands of the HSL mixer in one round trip through OkLCh.
   Curve holds the master curve and the red, green and blue ones, monotone cubic splines on the sRGB-encoded axis the histogram shows.
   Display rolls the highlights off with a shoulder on the largest channel, which keeps their hue.
+- **Retouch** works on the source before any colour, so its spots stay on the content whatever the geometry does.
+  A clone copies its source disc, and a heal lays the source's details over the light of the ring around the disc blurred inwards, a frequency separation that darktable's Poisson heal would improve on.
+  Red-eye pulls the red of a pixel towards the mean of its green and blue where red dominates, after GEGL's red-eye removal, and every disc fades out over one feather.
+- **Geometry** comes last, because the colour stages before it are pointwise, so moving the crop or the straighten re-runs it alone.
+  Quarter turns, flips and crops copy whole pixels, while straighten and perspective are one homography about the centre, a rotation followed by a keystone, sampled with Catmull-Rom bicubic interpolation in linear light.
+  The warped photo is cut to the largest centred rectangle inside it, as darktable's rotate and perspective module crops, and an explicit crop is cut at the frame's edges and shrinks about its centre until it fits inside the warped photo.
 - **Every stage is the identity at its defaults** and is skipped there, so a photo looks exactly as it did the moment the editor opens.
   The roll-off's knee therefore sits at white by default, since a rendered photo already fits the display.
 - **Each stage's output is cached** by `Pipeline`, so a change re-runs only the stages from the first one whose adjustments changed.
   A save keeps no stage's output and runs the stages in place on the whole photo.
 - **Adjustments** (`Params`) are plain data with serde, each slider from −1 to 1 and exposure in EV, so a preset is their TOML and an older preset reads with defaults for what it lacks.
+  Every point in them is normalised, centres to the photo's width and height and radii to its short edge, so an edit made on the preview applies to the whole photo unchanged.
+  `geometry::to_source` and `geometry::from_source` carry a point between the output and the source, for the crop overlay and the spots.
   The automatic fixes are pure functions of the pipeline's input, auto exposure taking the median luminance to middle grey and auto white balance turning the average colour grey.
-- **A save** (`export`) decodes the whole photo again, renders it and writes it through the safe save as an 8-bit 4:2:0 JPEG, a 16-bit PNG or a 16-bit TIFF.
+- **A save** (`export`) decodes the whole photo again, renders it at the size its crop leaves and writes it through the safe save as an 8-bit 4:2:0 JPEG, a 16-bit PNG or a 16-bit TIFF.
   Its pixels are sRGB, converted exactly through moxcms and tagged with moxcms's sRGB profile, and the original's EXIF goes along into a JPEG or a PNG.
   The source's sidecar is copied beside a new file and stays where it is on an overwrite.
   A file that exists, or whose sidecar does, is written over only on request, and writing over the source is gated on the etag taken before it was read.

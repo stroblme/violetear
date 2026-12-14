@@ -280,6 +280,27 @@ mod tests {
         );
     }
 
+    #[test]
+    fn an_export_takes_the_size_of_its_crop() {
+        let dir = tempfile::tempdir().unwrap();
+        let source = photo(dir.path());
+        let dest = dir.path().join("cropped.jpg");
+        let params = Params {
+            geometry: develop::Geometry {
+                crop: Some(develop::geometry::Crop {
+                    x: 0.25,
+                    y: 0.25,
+                    width: 0.5,
+                    height: 0.5,
+                }),
+                ..Default::default()
+            },
+            ..Params::default()
+        };
+        export(&source, &params, &dest, &ExportOptions::default()).unwrap();
+        assert_eq!(icc_and_size(&dest).1, (200, 300));
+    }
+
     /// A 16-bit grey that is no 8-bit level comes back to within a step, which a byte-order slip
     /// or an 8-bit detour would miss by far.
     #[test]
