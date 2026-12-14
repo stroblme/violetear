@@ -614,7 +614,7 @@ It follows the [GNOME Human Interface Guidelines](https://developer.gnome.org/hi
 - A window is open on one library at a time, and opening another drops the one before it along with its worker.
 - Open Folder… (`Ctrl+O`, `win.open-folder`) asks for a folder in `GtkFileDialog`, and the main column's empty state offers it as a pill button over Open Remote Library… and Add Nextcloud Account… and the recent libraries.
 - Opening titles the window with the library's name over where it is, a folder from home, `host:/path` over ssh or a Nextcloud folder on its server, and makes it the newest recent library and the one reopened at startup.
-- The recent list keeps ten libraries, newest first, each removable, a folder by its path and a library elsewhere by its address, `ssh://host/path` or a Nextcloud folder's WebDAV address, beside a server's icon.
+- The recent list keeps ten libraries, newest first, each removable, a folder by its path beside a folder's icon and a library elsewhere by its address, `ssh://host/path` or a Nextcloud folder's WebDAV address, beside a server's.
   A folder found gone shows dimmed until it is removed, while a library elsewhere is never looked for, since drawing the list would then reach the network.
 - `colibri <folder>` opens that folder, or `colibri ssh://host/path` that library, and since colibri is a single-instance GApplication a second launch hands it to the running window.
   Launched without one, colibri reopens the last library if it is still there, or connects to it again where it is elsewhere.

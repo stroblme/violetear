@@ -182,8 +182,9 @@ const MAY_NOT_OFFER: [&str; 8] = [
 
 /// Turn off what the library open does not offer, so nothing fails late, and say why on its item
 /// of the primary menu. A `GMenu` item holds no tooltip, so it goes on the menu's own button for
-/// the item, which GTK shows while the item is insensitive. Overwrite Original then follows the
-/// photo as well (`Edit::sync_actions`).
+/// the item, which GTK shows while the item is insensitive. That button is a `GtkModelButton`,
+/// which activates its item without being `GtkActionable`, so it is found by its label. Overwrite
+/// Original then follows the photo as well (`Edit::sync_actions`).
 pub fn sync_offered(window: &Window) {
     let library = window.library();
     let why = |action: &str| library.as_ref().and_then(|l| l.unoffered(action));
@@ -204,11 +205,12 @@ pub fn sync_offered(window: &Window) {
         .map(Cast::upcast)
         .collect();
     while let Some(widget) = widgets.pop() {
-        let action = widget
-            .dynamic_cast_ref::<gtk::Actionable>()
-            .and_then(|a| a.action_name());
-        if let Some(action) = action.filter(|a| MAY_NOT_OFFER.contains(&a.as_str())) {
-            widget.set_tooltip_text(why(&action));
+        let text = (widget.type_().name() == "GtkModelButton")
+            .then(|| widget.property::<Option<String>>("text"))
+            .flatten();
+        let action = text.and_then(|text| MAY_NOT_OFFER.into_iter().find(|a| label_of(a) == text));
+        if let Some(action) = action {
+            widget.set_tooltip_text(why(action));
         }
         let mut child = widget.first_child();
         while let Some(widget) = child {

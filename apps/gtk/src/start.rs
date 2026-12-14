@@ -94,13 +94,13 @@ fn row(path: &Path, window: &Weak<Window>) -> adw::ActionRow {
         // Folder names are plain text, not Pango markup: an "R&D" folder must not warn.
         .use_markup(false)
         .build();
-    if elsewhere {
-        let icon = match colibri_api::ssh::is_remote(&address) {
-            true => "network-server-symbolic",
-            false => "folder-remote-symbolic",
-        };
-        row.add_prefix(&gtk::Image::from_icon_name(icon));
-    }
+    // Each beside an icon of where it is, so the names line up.
+    let icon = match (elsewhere, colibri_api::ssh::is_remote(&address)) {
+        (_, true) => "network-server-symbolic",
+        (true, false) => "folder-remote-symbolic",
+        (false, _) => "folder-symbolic",
+    };
+    row.add_prefix(&gtk::Image::from_icon_name(icon));
     if found {
         let window = window.clone();
         row.connect_activated(move |_| {
