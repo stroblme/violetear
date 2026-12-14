@@ -17,7 +17,7 @@ It follows the [GNOME Human Interface Guidelines](https://developer.gnome.org/hi
 - The **stack** is GTK4 + libadwaita in Rust on Linux, with one core crate under the app.
   Code comes over from accent by copying and adapting it, and no crate is shared between the two.
 - The **crates** are `crates/core` (`colibri-core`), which holds no UI types, and `apps/gtk` (`colibri`), the desktop app.
-  The core's modules are the library and its worker (`library`), the photo types (`photo`), sidecars (`sidecar`), embedded EXIF (`exif`), pixels (`decode`), colour conversion (`color`), the editing engine (`develop`), saves of an edit (`export`), thumbnails (`thumb`), searches (`query`), safe saves (`fs`), colibri's own directories (`paths`) and the config (`config`).
+  The core's modules are the library and its worker (`library`), the photo types (`photo`), sidecars (`sidecar`), embedded EXIF (`exif`), pixels (`decode`), colour conversion (`color`), the editing engine (`develop`), saves of an edit (`export`), imports (`import`), batch renames and their name templates (`rename`), thumbnails (`thumb`), searches (`query`), safe saves (`fs`), colibri's own directories (`paths`) and the config (`config`).
 - **Errors** are one enum in the core whose messages read as the end of "Cannot <what>: <why>", their context formatted where they are made.
   Callers match on the kind and never on a message.
 - **Plain files and sidecars are the truth.**
@@ -65,6 +65,21 @@ It follows the [GNOME Human Interface Guidelines](https://developer.gnome.org/hi
 - **A search is one text with qualifiers**, as `rating:>=4 tag:beach taken:2026 -flag:reject`.
   The qualifiers are `rating:`, `flag:`, `label:`, `tag:` (the tag or one nested under it), `taken:` (a year, a month, a day or a span `a..b`), `camera:`, `path:` and `kind:`, and a `-` before one leaves out what it names.
   Each word that is no qualifier has to be in a photo's name, caption, tags or camera, a quoted text is matched whole, and case never matters.
+- **Import** (`import`) copies from a camera or a card into the library, planned first so the window can preview it and run it after.
+  On a card the source is the mount's `DCIM`, and a camera is the folder gvfs mounts it at through gphoto2.
+  A name template files each photo, and partners, the files of one folder that share a stem, get one name and one suffix while a sidecar travels with its photo.
+  A photo whose size and blake3 hash match a file in its destination folder is skipped as a duplicate, and a destination another file holds, by its name or its sidecar's, takes the first `-1`, `-2` … that frees every partner's.
+  Each copy is a temp file in the destination folder, synced with the source's mtime and renamed in with `renameat2`'s `RENAME_NOREPLACE`, so nothing is ever written over.
+  A run copies four photos at once, since cameras and cards are bound by their I/O, and a move deletes a source only once it and its sidecar are copied.
+- **Name templates** are text with tokens in braces, `{name}`, `{ext}`, `{year}`, `{month}`, `{day}`, `{hour}`, `{minute}`, `{second}`, `{camera}` and `{seq}` or `{seq:N}`, as in `{year}/{year}-{month}-{day}/{camera}_{seq:4}`.
+  A template names a file up to its extension, which every file keeps, so a RAW+JPEG pair stays a pair and its sidecars keep finding it.
+  The capture time comes from EXIF or else the mtime, read once for a group so a CR3 takes its JPEG's, and `{seq}` counts the batch in capture order.
+  An unknown token is refused, and so is a name with an empty part or one starting with a dot, which covers an empty, absolute or `..` path.
+- **Batch rename** (`rename`) names the selected photos in their folders by a template without `/`, each with its partners and every sidecar.
+  Its plan lists each conflict before anything moves, a name two photos would share or one held by a file that stays, its sidecar's name included.
+  A run moves every file to a hidden temp name and then on to its new one, so a swap or a cycle lands, and a failure on the way puts everything back.
+  It returns the reverse plan, so an Undo is one more run.
+  Neither an import nor a rename tells the index, since the watcher sees their files land.
 - **Edits are held in memory** with undo until they are saved to a new folder or written over the original on request.
   No slider values are recorded anywhere, so a saved photo does not reopen with its sliders, and overwriting a lossy format re-encodes it.
   A saved edit carries the original's EXIF and its sidecar along, so ratings and tags survive a Save As or an overwrite.
