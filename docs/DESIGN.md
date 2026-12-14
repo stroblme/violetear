@@ -76,6 +76,7 @@ It follows the [GNOME Human Interface Guidelines](https://developer.gnome.org/hi
   A RAW whose stem names a photo, as `a.jpg.CR3`, has none, because `a.jpg.xmp` is the JPEG's own.
   A write goes into the RAW's `<name>.<ext>.xmp` and then into `<stem>.xmp` through the same splice, so each file keeps what other tools wrote into it.
   A RAW's first sidecar of its own starts as a copy of Lightroom's, so darktable and digiKam see everything Lightroom wrote, and a new `<stem>.xmp` names the RAW's extension in upper case, as Lightroom 6 wrote `CR2`.
+  Once a RAW has a sidecar of its own, colibri always reads that one, so a later change made in Lightroom is not seen and colibri's next write puts its own values over it in `<stem>.xmp` (user decision 2026-12-14).
   Both edits are made before either file is written, and Lightroom's failing after the first landed keeps that one and names the file that failed.
   A `<stem>.xmp` that does not read as XMP is no photo's, so it is neither read nor written over.
 - **A photo's place** in its sidecar is `exif:GPSLatitude` and `exif:GPSLongitude`, read in XMP's `DDD,MM.mmk` and `DDD,MM,SSk` forms or in decimal degrees as darktable also reads them, with `exif:GPSAltitude` and its `exif:GPSAltitudeRef`.
