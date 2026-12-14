@@ -27,6 +27,13 @@ tempfile = "3"
 lto = "thin"
 codegen-units = 1
 
+# What `make install` ships, built with full LTO as accent ships, while every build a developer
+# checks with stays on release, since full LTO lengthens a build by about half. Nothing was
+# measured for colibri yet, so no crate is built for size here.
+[profile.dist]
+inherits = "release"
+lto = "fat"
+
 # The static colibri-cli a remote library uploads to its host (`make server`), built for size where
 # speed does not matter, as accent builds its server. Full LTO with the command line, the RPC
 # layer, the log filter and the parsers of JSON, TOML, arguments and regexes at "s" took the x86_64 binary from 15.1 to

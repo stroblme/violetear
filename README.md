@@ -30,3 +30,5 @@ It follows the same design philosophy as the "Accent" editor.
 `make run` starts the app, and `make library` writes a generated photo library to try it on.
 `make cli` builds `colibri-cli` alone, which searches, culls and edits a library without the window, and `colibri-cli --help` lists its commands.
 `make check` is the gate (formatting, clippy, tests and the headless drills), and `make help` lists every target.
+`make install` builds the app and `colibri-cli` with full LTO and installs them with their launcher and icons into `~/.local`, which needs no sudo.
+`PREFIX=/usr/local` installs them for every user instead and `DESTDIR` stages them for a package, and `make uninstall` given the same values removes them again.
