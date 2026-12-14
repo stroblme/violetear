@@ -1,0 +1,218 @@
+//! `edit`, photos rendered with a set of adjustments and saved through `export` as the app saves
+//! them, the EXIF and the sidecar going along, since the app holds its own edits in memory.
+
+use std::path::PathBuf;
+use std::process::ExitCode;
+
+use anyhow::{Context, Result, anyhow};
+use clap::ValueEnum;
+use clap::builder::PossibleValuesParser;
+use colibri_core::develop::{Params, looks};
+use colibri_core::export::{self, ExportOptions, Format};
+use serde::Serialize;
+use toml::Value;
+
+#[derive(clap::Args)]
+pub struct Args {
+    /// The photos to edit, in or out of a library.
+    #[arg(required = true, value_name = "FILE")]
+    files: Vec<PathBuf>,
+    /// The folder to save into, made where it is missing, each photo named after its source.
+    #[arg(long, required_unless_present = "overwrite")]
+    out: Option<PathBuf>,
+    /// Save over the originals in their own formats, which needs --yes.
+    #[arg(long, conflicts_with_all = ["out", "format"], requires = "yes")]
+    overwrite: bool,
+    /// Confirm --overwrite.
+    #[arg(long, requires = "overwrite")]
+    yes: bool,
+    /// Adjustments as TOML in the form `colibri-cli params` prints, any key left out at its
+    /// default.
+    #[arg(long, value_name = "FILE")]
+    params: Option<PathBuf>,
+    /// A built-in look, applied over the adjustments.
+    #[arg(long, ignore_case = true,
+          value_parser = PossibleValuesParser::new(looks().iter().map(|&(name, _)| name)))]
+    look: Option<String>,
+    /// Set one adjustment last, by its dotted path in `colibri-cli params`, as in `exposure=0.5`,
+    /// `tone.contrast=0.2` or `color.mixer.0.hue=0.1`. An unset crop is set whole, as in
+    /// `geometry.crop={x=0.1, y=0, width=0.8, height=1}`.
+    #[arg(long = "set", value_name = "KEY=VALUE", value_parser = assignment)]
+    sets: Vec<(String, String)>,
+    #[arg(long, value_enum, default_value_t = FormatArg::Jpeg)]
+    format: FormatArg,
+    /// The JPEG quality, from 1 to 100.
+    #[arg(long, default_value_t = 90, value_parser = clap::value_parser!(u8).range(1..=100))]
+    quality: u8,
+}
+
+#[derive(Clone, Copy, ValueEnum)]
+enum FormatArg {
+    Jpeg,
+    Png,
+    Tiff,
+}
+
+/// `key=value`, split at the first `=`.
+fn assignment(text: &str) -> Result<(String, String), String> {
+    let (key, value) = text.split_once('=').ok_or("expected KEY=VALUE")?;
+    Ok((key.to_string(), value.to_string()))
+}
+
+/// One saved photo as `edit` prints it.
+#[derive(Serialize)]
+struct Saved {
+    source: PathBuf,
+    saved: PathBuf,
+}
+
+/// Save each of `args.files` with the adjustments the flags name, and say what was saved. A
+/// photo that fails says why on stderr after the others are saved, and the exit code is 1.
+pub fn run(args: &Args, json: bool) -> Result<ExitCode> {
+    let params = params(args)?;
+    let jpeg = Format::Jpeg {
+        quality: args.quality,
+    };
+    let opts = |format| ExportOptions {
+        format,
+        overwrite: args.overwrite,
+        ..ExportOptions::default()
+    };
+    let results: Vec<colibri_core::Result<PathBuf>> = match &args.out {
+        Some(out) => {
+            std::fs::create_dir_all(out)
+                .with_context(|| format!("cannot make the folder {}", out.display()))?;
+            let format = match args.format {
+                FormatArg::Jpeg => jpeg,
+                FormatArg::Png => Format::Png,
+                FormatArg::Tiff => Format::Tiff,
+            };
+            export::export_batch(&args.files, &params, out, &opts(format), |_| {})
+        }
+        None => (args.files.iter())
+            .map(|file| {
+                let ext = (file.extension().and_then(|e| e.to_str()))
+                    .unwrap_or("")
+                    .to_ascii_lowercase();
+                let format = [jpeg, Format::Png, Format::Tiff]
+                    .into_iter()
+                    .find(|f| f.extensions().contains(&ext.as_str()))
+                    .ok_or_else(|| {
+                        colibri_core::Error::Encode(format!(
+                            "colibri saves JPEG, PNG and TIFF, not .{ext}"
+                        ))
+                    })?;
+                export::export(file, &params, file, &opts(format)).map(|()| file.clone())
+            })
+            .collect(),
+    };
+    let mut saved = Vec::new();
+    let mut failed = false;
+    for (source, result) in args.files.iter().zip(results) {
+        match result {
+            Ok(path) => saved.push(Saved {
+                source: source.clone(),
+                saved: path,
+            }),
+            Err(e) => {
+                eprintln!("colibri-cli: cannot save {}: {e}", source.display());
+                failed = true;
+            }
+        }
+    }
+    crate::print(json, &["SOURCE", "SAVED"], &saved, |s| {
+        vec![
+            s.source.display().to_string(),
+            s.saved.display().to_string(),
+        ]
+    })?;
+    Ok(if failed {
+        ExitCode::FAILURE
+    } else {
+        ExitCode::SUCCESS
+    })
+}
+
+/// The adjustments the flags name, the file's, then the look over them, then each `--set`.
+fn params(args: &Args) -> Result<Params> {
+    let mut params = match &args.params {
+        Some(path) => {
+            let cannot = || format!("cannot read the adjustments in {}", path.display());
+            let text = std::fs::read_to_string(path).with_context(cannot)?;
+            toml::from_str(&text).with_context(cannot)?
+        }
+        None => Params::default(),
+    };
+    if let Some(name) = &args.look {
+        let (_, look) = (looks().iter())
+            .find(|(n, _)| n.eq_ignore_ascii_case(name))
+            .expect("clap checks the name");
+        look(&mut params);
+    }
+    for (key, value) in &args.sets {
+        params = set(&params, key, value)?;
+    }
+    Ok(params)
+}
+
+/// `params` with the value at the dotted `key` replaced by `value`, read as TOML or else as a
+/// string.
+fn set(params: &Params, key: &str, value: &str) -> Result<Params> {
+    let unknown = || anyhow!("cannot set {key}: the adjustments have no such key");
+    let value = (toml::from_str::<toml::Table>(&format!("v = {value}")).ok())
+        .and_then(|mut t| t.remove("v"))
+        .unwrap_or_else(|| Value::String(value.to_string()));
+    let mut tree = Value::try_from(params)?;
+    *at(&mut tree, key, true).ok_or_else(unknown)? = value;
+    let params: Params = tree
+        .try_into()
+        .with_context(|| format!("cannot set {key}"))?;
+    // Serde passes over a key `Params` does not have, so a misspelt one would set nothing.
+    at(&mut Value::try_from(&params)?, key, false).ok_or_else(unknown)?;
+    Ok(params)
+}
+
+/// The value at the dotted `key` in `tree`, an array's items named by their index. With `make`
+/// a table's last key is made where it is missing, as an unset crop's is.
+fn at<'a>(tree: &'a mut Value, key: &str, make: bool) -> Option<&'a mut Value> {
+    let (first, rest) = match key.split_once('.') {
+        Some((first, rest)) => (first, Some(rest)),
+        None => (key, None),
+    };
+    let next = match tree {
+        Value::Table(table) => match make && rest.is_none() {
+            true => Some(table.entry(first).or_insert(Value::Boolean(false))),
+            false => table.get_mut(first),
+        },
+        Value::Array(items) => items.get_mut(first.parse::<usize>().ok()?),
+        _ => None,
+    }?;
+    match rest {
+        Some(rest) => at(next, rest, make),
+        None => Some(next),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_dotted_key_sets_one_adjustment_and_a_misspelt_one_is_refused() {
+        let params = Params::default();
+        let hue = set(&params, "color.mixer.2.hue", "0.1").unwrap();
+        assert_eq!(hue.color.mixer[2].hue, 0.1);
+        let exposure = set(&params, "exposure", "1").unwrap();
+        assert_eq!(exposure.exposure, 1.0, "an integer reads as a float");
+        let crop = set(&params, "geometry.crop", "{x=0.1, width=0.5}").unwrap();
+        assert_eq!(crop.geometry.crop.map(|c| (c.x, c.width)), Some((0.1, 0.5)));
+        for (key, value) in [
+            ("tone.contrst", "0.2"),
+            ("color.mixer.8.hue", "0.1"),
+            ("geometry.crop.x", "0.1"),
+            ("exposure", "bright"),
+        ] {
+            assert!(set(&params, key, value).is_err(), "{key}={value}");
+        }
+    }
+}

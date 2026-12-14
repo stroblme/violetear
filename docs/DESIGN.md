@@ -14,9 +14,9 @@ It follows the [GNOME Human Interface Guidelines](https://developer.gnome.org/hi
 
 ## Architecture
 
-- The **stack** is GTK4 + libadwaita in Rust on Linux, with one core crate under the app.
+- The **stack** is GTK4 + libadwaita in Rust on Linux, with one core crate under the app and the command line.
   Code comes over from accent by copying and adapting it, and no crate is shared between the two.
-- The **crates** are `crates/core` (`colibri-core`), which holds no UI types, and `apps/gtk` (`colibri`), the desktop app.
+- The **crates** are `crates/core` (`colibri-core`), which holds no UI types, `apps/gtk` (`colibri`), the desktop app, and `apps/cli` (`colibri-cli`), the command line.
   The core's modules are the library and its worker (`library`), the photo types (`photo`), sidecars (`sidecar`), embedded EXIF (`exif`), pixels (`decode`), colour conversion (`color`), the editing engine (`develop`), saves of an edit (`export`), imports (`import`), batch renames and their name templates (`rename`), thumbnails (`thumb`), searches (`query`), stacks (`stack`), duplicates and similar photos (`similar`), the quality scan (`quality`), safe saves (`fs`), colibri's own directories (`paths`) and the config (`config`).
 - **Errors** are one enum in the core whose messages read as the end of "Cannot <what>: <why>", their context formatted where they are made.
   Callers match on the kind and never on a message.
@@ -169,6 +169,21 @@ It follows the [GNOME Human Interface Guidelines](https://developer.gnome.org/hi
 - **Drills** are `COLIBRI_BENCH_*` environment variables in a build with the gtk crate's `bench` feature, which a shipped build leaves out.
   They run headless under Xvfb on a private session bus with scratch XDG directories (`build-aux/headless.sh`), on a generated library only (`make library`).
 - Android, local masks and a GNOME Shell search provider are not planned.
+
+## Command line
+
+- `colibri-cli` (`apps/cli`) searches, culls and edits a library without the window, so scripts and agents in a terminal can work on it, and it links no GTK.
+- Each command prints a table, or one JSON object a line with `--json`.
+  It exits with 0, with 1 after an error it explains in one line on stderr (`colibri-cli: cannot …`), and with 2 on a usage error, as clap does.
+- `query` and `meta` open the library as the window does and wait for the worker's walk, so they read an index brought up to date, at a stat a photo where it was current already.
+  The worker then starts the analysis pass, so until the library is measured a command waits for one batch of it as it quits.
+- `meta set` writes through `Library::set_meta`, so a sidecar takes exactly what the app writes, and stars lift a reject while a reject takes the stars, as the culling keys have it.
+- `edit` renders photos and saves them through `export` with their EXIF and sidecars, into `--out`, each named after its source, or over the originals with `--overwrite --yes`.
+  The app keeps its edits in memory, so this is how an agent edits a photo.
+- Its adjustments are a TOML file of `Params`, then a built-in look, then each `--set` by a dotted path such as `color.mixer.0.hue=0.1`, in that order, and `params` prints every key there is.
+  A misspelt key is refused, and an unset crop is set whole.
+- Presets come once the config holds them.
+- Its tests run the binary on the generated library in a temp dir, with the XDG folders inside it.
 
 ## Layout map
 
