@@ -3,7 +3,8 @@
 //!
 //! libshumate's own downloader names itself `libshumate/<version>` whatever
 //! `shumate::set_user_agent` says and caches under `~/.cache/shumate`, so the source keeps the
-//! default's name, licence and address and fetches through a data source of its own. A tile is
+//! default's name, licence and address and fetches through a data source of its own. It copies
+//! them, since asking libshumate's registry for its sources makes that cache folder. A tile is
 //! used from the cache for a week, the least OpenStreetMap's tile policy asks, then asked for
 //! again with its etag, and a cached tile stands in while the network is down.
 
@@ -21,32 +22,20 @@ const FRESH_DAYS: i64 = 7;
 /// The cache's size, libshumate's own default.
 const CACHE_BYTES: u32 = 100_000_000;
 
-/// The OpenStreetMap source every map draws its tiles from.
+/// The OpenStreetMap source every map draws its tiles from, as libshumate's
+/// `shumate_map_source_registry_populate_defaults` makes its own.
 pub fn osm() -> shumate::MapSource {
-    let registry = shumate::MapSourceRegistry::with_defaults();
-    let stock = registry
-        .by_id(shumate::MAP_SOURCE_OSM_MAPNIK)
-        .expect("libshumate has an OpenStreetMap source");
-    let url = (stock.downcast_ref::<shumate::RasterRenderer>())
-        .and_then(|r| r.data_source())
-        .and_downcast::<shumate::TileDownloader>()
-        .and_then(|d| d.url_template())
-        .map_or_else(
-            || "https://tile.openstreetmap.org/{z}/{x}/{y}.png".to_string(),
-            String::from,
-        );
-    let text = |s: Option<glib::GString>| s.map(String::from).unwrap_or_default();
-    let id = text(stock.id());
+    let id = shumate::MAP_SOURCE_OSM_MAPNIK.as_str();
     shumate::RasterRenderer::new_full(
-        &id,
-        &text(stock.name()),
-        &text(stock.license()),
-        &text(stock.license_uri()),
-        stock.min_zoom_level(),
-        stock.max_zoom_level(),
-        stock.tile_size(),
-        stock.projection(),
-        &Tiles::new(&url, &id),
+        id,
+        "OpenStreetMap Mapnik",
+        "Map Data ODBL OpenStreetMap Contributors, Map Imagery CC-BY-SA 2.0 OpenStreetMap",
+        "http://creativecommons.org/licenses/by-sa/2.0/",
+        0,
+        18,
+        256,
+        shumate::MapProjection::Mercator,
+        &Tiles::new("https://tile.openstreetmap.org/{z}/{x}/{y}.png", id),
     )
     .upcast()
 }
@@ -95,6 +84,31 @@ mod imp {
     impl ObjectImpl for Tiles {}
 
     impl DataSourceImpl for Tiles {
+        /// The tile at `x`, `y` and `zoom`, handed to the request as it lands. libshumate's own
+        /// `start_request` would hear of it from the bindings' task with no source object, and
+        /// fail to finish it.
+        fn start_request(
+            &self,
+            x: i32,
+            y: i32,
+            zoom: i32,
+            cancellable: Option<gtk::gio::Cancellable>,
+        ) -> Option<shumate::DataSourceRequest> {
+            tracing::debug!("TEMP asked {x} {y} {zoom}");
+            let request = shumate::DataSourceRequest::new(x, y, zoom);
+            let (answer, tile) = (request.clone(), self.tile_data_future(x, y, zoom));
+            glib::spawn_future_local(async move {
+                if cancellable.is_some_and(|c| c.is_cancelled()) {
+                    return answer.emit_error(&failed("the tile is no longer wanted"));
+                }
+                match tile.await {
+                    Ok(bytes) => answer.emit_data(&bytes, true),
+                    Err(e) => answer.emit_error(&e),
+                }
+            });
+            Some(request)
+        }
+
         fn tile_data_future(
             &self,
             x: i32,
@@ -141,6 +155,7 @@ async fn fetch(
     let got = session
         .send_and_read_future(&message, glib::Priority::DEFAULT)
         .await;
+    tracing::debug!("TEMP got {url} {:?} {:?}", got.as_ref().map(|b| b.len()), message.status());
     match (got, message.status()) {
         (Ok(bytes), soup::Status::Ok) => {
             let etag = message.response_headers().and_then(|h| h.one("ETag"));

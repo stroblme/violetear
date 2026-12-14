@@ -334,7 +334,9 @@ impl Map {
             return;
         }
         let places: Vec<(f64, f64)> = self.spots.borrow().iter().map(|s| (s.lat, s.lon)).collect();
-        match fit(&places, f64::from(width), f64::from(height), CLOSE) {
+        // Less a marker each side, so the outermost markers show whole.
+        let inner = |size: i32| f64::from((size - 2 * PIN).max(PIN));
+        match fit(&places, inner(width), inner(height), CLOSE) {
             Some((lat, lon, zoom)) => self.go_to(lat, lon, zoom),
             None => self.relayout(),
         }

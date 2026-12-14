@@ -7,7 +7,6 @@
 //! first photo planned on a worker as it is typed.
 
 use crate::start::abbreviate;
-use crate::toasts::Toast;
 use crate::window::Window;
 use crate::work::off_thread;
 use adw::prelude::*;
@@ -478,34 +477,33 @@ impl Output {
         self.fill_presets(Some(&name));
     }
 
-    /// Delete the preset picked, with Undo in the toast that says so.
+    /// Ask before the preset picked is deleted, as a toast's Undo could not be reached behind
+    /// the dialog, then delete it.
     fn delete_preset(self: &Rc<Self>) {
-        let (Some(window), Some(preset)) = (self.window.upgrade(), self.chosen()) else {
+        let Some(name) = self.chosen().map(|p| p.name) else {
             return;
         };
-        let name = preset.name.clone();
-        let at = (window.shell.config.borrow().export_presets.iter())
-            .position(|p| p.name == name)
-            .unwrap_or(0);
-        window
-            .shell
-            .update(|c| c.export_presets.retain(|p| p.name != name));
-        self.fill_presets(None);
-        let (weak, output) = (Rc::downgrade(&window), Rc::downgrade(self));
-        let toast =
-            Toast::new(&format!("Deleted the export preset {name}")).button("_Undo", move || {
-                if let Some(window) = weak.upgrade() {
-                    let preset = preset.clone();
-                    window.shell.update(move |c| {
-                        let at = at.min(c.export_presets.len());
-                        c.export_presets.insert(at, preset);
-                    });
-                }
-                if let Some(output) = output.upgrade() {
-                    output.fill_presets(None);
-                }
-            });
-        window.toasts.add(toast);
+        let dialog = adw::AlertDialog::builder()
+            .heading("Delete Export Preset?")
+            .body(format!("{name} will be taken out of the config"))
+            .close_response("cancel")
+            .default_response("cancel")
+            .build();
+        dialog.add_responses(&[("cancel", "_Cancel"), ("delete", "_Delete")]);
+        dialog.set_response_appearance("delete", adw::ResponseAppearance::Destructive);
+        let weak = Rc::downgrade(self);
+        dialog.connect_response(None, move |_, response| {
+            let Some(output) = weak.upgrade().filter(|_| response == "delete") else {
+                return;
+            };
+            if let Some(window) = output.window.upgrade() {
+                window
+                    .shell
+                    .update(|c| c.export_presets.retain(|p| p.name != name));
+            }
+            output.fill_presets(None);
+        });
+        dialog.present(Some(&self.preset));
     }
 
     /// Plan the template's example once typing pauses for [`SETTLE`].
