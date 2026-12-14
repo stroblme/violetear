@@ -319,6 +319,7 @@ impl Pipeline {
         Pipeline {
             lens,
             profile: OnceLock::new(),
+            params: None,
             ..self
         }
     }
