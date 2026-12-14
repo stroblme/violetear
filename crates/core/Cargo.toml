@@ -49,6 +49,9 @@ kamadak-exif = "0.6.2"
 # JPEG exports, 4:2:0 with the ICC profile and EXIF in APP segments (`export`); `simd` is AVX2 in
 # Rust, no C.
 jpeg-encoder = { version = "0.7", features = ["simd"] }
+# Lens correction (`develop::lens`): a pure-Rust port of LensFun (LGPL-3.0) with its database
+# (CC-BY-SA 3.0) gzipped into the binary, about 2.3 MB.
+lensfun = "0.7"
 
 [dev-dependencies]
 # The generator's own errors: repo tooling, which matches on none of them.

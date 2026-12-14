@@ -44,7 +44,7 @@ fn cone_ev(wb: WhiteBalance) -> [f64; 3] {
     [0.625 * t + 0.5 * g, 0.25 * t - g, -0.875 * t + 0.5 * g]
 }
 
-pub(super) fn prepare(params: &Params) -> impl Fn([f32; 3]) -> [f32; 3] + Sync {
+pub(super) fn prepare(params: &Params) -> impl Fn([f32; 3]) -> [f32; 3] + Sync + Clone {
     let cones = to_cones();
     let gains = cone_ev(params.white_balance).map(f64::exp2);
     let scaled = std::array::from_fn(|r| cones[r].map(|v| v * gains[r]));

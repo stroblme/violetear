@@ -345,7 +345,7 @@ fn resample(src: &Rgba32F, plan: &Plan, warps: bool, dst: &mut Rgba32F) {
 
 /// The Catmull-Rom weights of the four samples around a point `t` past the second of them (Keys'
 /// cubic convolution with a = −0.5), which reproduce a straight line exactly.
-fn catmull_rom(t: f32) -> [f32; 4] {
+pub(super) fn catmull_rom(t: f32) -> [f32; 4] {
     let (t2, t3) = (t * t, t * t * t);
     [
         (-t3 + 2.0 * t2 - t) / 2.0,
