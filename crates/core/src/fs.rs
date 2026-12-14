@@ -98,6 +98,22 @@ pub fn rename_new(from: &Path, to: &Path) -> Result<()> {
     })
 }
 
+/// Move `from` to `to` where nothing is by a rename, making `to`'s folders as needed, and answer
+/// `false` where the two are on different filesystems, which a rename cannot cross.
+pub fn move_new(from: &Path, to: &Path) -> Result<bool> {
+    if let Some(parent) = to.parent() {
+        std::fs::create_dir_all(parent).map_err(|e| Error::io(to.display(), e))?;
+    }
+    match rename_noreplace(from, to) {
+        Ok(()) => Ok(true),
+        Err(e) if e.raw_os_error() == Some(libc::EXDEV) => Ok(false),
+        Err(e) if e.kind() == io::ErrorKind::AlreadyExists => {
+            Err(Error::Exists(to.display().to_string()))
+        }
+        Err(e) => Err(Error::io(from.display(), e)),
+    }
+}
+
 /// Copy `from` to `to` where nothing is, making `to`'s folders as needed and keeping `from`'s
 /// mtime, refusing a taken name as [`Error::Exists`].
 ///
