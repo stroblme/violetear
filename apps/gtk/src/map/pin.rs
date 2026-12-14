@@ -119,7 +119,12 @@ fn select(window: &Rc<Window>, rels: &[String], open: Option<&str>) {
         .filter(|i| wanted.contains(i.rel().as_str()))
         .collect();
     grid.select_items(&items);
-    if let Some(at) = open.and_then(|rel| grid.items().position(|i| i.rel() == rel)) {
+    let Some(rel) = open else {
+        return;
+    };
+    let position = |rel: &str| grid.items().position(|i| i.rel() == rel);
+    // A top that a closed stack hides opens as the first of the photos the grid shows.
+    if let Some(at) = position(rel).or_else(|| items.first().and_then(|i| position(&i.rel()))) {
         window.open_loupe(at as u32);
     }
 }

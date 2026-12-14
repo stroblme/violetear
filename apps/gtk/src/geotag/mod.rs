@@ -22,6 +22,7 @@ use colibri_core::geotag::{self, Point};
 use colibri_core::{Gps, Meta, Photo};
 use gtk::{gio, glib};
 use std::cell::{Cell, RefCell};
+use std::collections::HashMap;
 use std::path::PathBuf;
 use std::rc::{Rc, Weak};
 
@@ -74,10 +75,27 @@ pub(crate) fn open_with(window: &Rc<Window>, tiles: bool) -> Option<Rc<Geotag>> 
         return None;
     }
     let selected = grid.selected();
-    // How the description names the photos, one and several.
+    // How the description names the photos, one and several. A RAW goes with its JPEG, and the
+    // folder takes the photos closed stacks hide, each the grid's item where it holds one.
     let (items, scope) = match selected.len() {
-        2.. => (selected, ("selected photo", "selected photos")),
-        _ => (grid.items().collect(), ("photo shown", "photos shown")),
+        2.. => (
+            window.with_partners(&selected),
+            ("selected photo", "selected photos"),
+        ),
+        _ => {
+            let shown = window.with_partners(&grid.items().collect::<Vec<_>>());
+            let mut by_rel: HashMap<String, Item> =
+                shown.into_iter().map(|i| (i.rel(), i)).collect();
+            let items = (grid.photos().into_iter()).map(|photo| {
+                by_rel
+                    .remove(&photo.rel)
+                    .unwrap_or_else(|| Item::new(photo))
+            });
+            (
+                items.collect(),
+                ("photo in the folder", "photos in the folder"),
+            )
+        }
     };
     if items.is_empty() {
         window.toast("There are no photos to geotag here");

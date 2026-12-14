@@ -292,7 +292,9 @@ impl Map {
             true => "empty",
             false => "map",
         });
-        let changed = self.scope.replace(Some(scope.clone())) != Some(scope);
+        // A scope that had no places yet, as before a geotag, is fitted too.
+        let changed = self.scope.replace(Some(scope.clone())) != Some(scope)
+            || self.spots.borrow().is_empty();
         self.spots.replace(spots);
         self.clusters.take();
         match self.wanted.take() {

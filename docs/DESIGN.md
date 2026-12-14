@@ -193,9 +193,10 @@ It follows the [GNOME Human Interface Guidelines](https://developer.gnome.org/hi
   A plan comes first and writes nothing, and `Library::geotag` then writes each place through `set_meta`, leaving a photo that has a place already unless asked.
   `Library::located` lists the photos with a place for a map, the sidecar's place before the EXIF's.
 - **A print** (`print`) decodes the whole photo again, edits it as a save does and shrinks it in linear light to fit the page's printable area at the printer's resolution, or to cover it for a page it fills, never growing it, before it is converted exactly to 8-bit sRGB.
-- **Map tiles** come from OpenStreetMap's tile servers through libshumate, whose default source keeps its name, licence and address while colibri fetches each tile itself (`map/tiles.rs`).
+- **Map tiles** come from OpenStreetMap's tile servers through a copy of libshumate's default source, its name, licence and address, while colibri fetches each tile itself (`map/tiles.rs`).
   libshumate's own downloader names itself `libshumate/<version>` whatever `shumate_set_user_agent` says and caches under `~/.cache/shumate`, so a data source of colibri's own asks as `colibri/<version>` and keeps the tiles in `~/.cache/colibri/tiles` through libshumate's file cache.
-  A tile is used from the cache for a week, the least OpenStreetMap's tile policy asks, then asked for again with its etag, and at most two downloads run at once.
+  The source is a copy, since asking libshumate's registry for its sources makes that folder, and a cached tile is read from the cache's own file by its path, since the Rust bindings panic on the empty answer the cache's lookup gives for a missing tile.
+  A tile is used from the cache for a week, the least OpenStreetMap's tile policy asks, then asked for again if it changed since, at most two downloads run at once, and the cache is purged to 100 MB as a map first draws.
   The map data is © OpenStreetMap contributors under the Open Database License, which the attribution in the map's corner and the About dialog say.
   The drills build their maps without a tile layer, so they never reach the network.
 - **Decoding** reads JPEG, PNG, TIFF, WebP and the first frame of a GIF through `image` in the core, with no system C library, so the remote `colibri-cli` decodes the same way.
@@ -344,9 +345,9 @@ It follows the [GNOME Human Interface Guidelines](https://developer.gnome.org/hi
 - Photos close together gather into one cluster by the 64-pixel squares of a grid laid on the world at each whole zoom level, so panning never moves a photo from one cluster to another.
   Each cluster is a marker with its best-rated photo's thumbnail, the first in capture order among equals, and a count of its photos on a dark pill.
 - Only the clusters on screen or within half a screen of it get a marker, and a marker whose photos did not change is kept, so a large library costs a few dozen widgets and a pan adds only the markers it brings in.
-- A click on a marker, or Space on the one with the keyboard, selects its photos in the grid, where the Info pane and the culling keys act on them, and a double-click or Enter opens the loupe on its top photo.
+- A click on a marker, or Space on the one with the keyboard, selects its photos in the grid, where the Info pane and the culling keys act on them, and a double-click or Enter opens the loupe on its top photo, or on the first one the grid shows where a closed stack hides the top.
   A marker whose photos are all selected is outlined in the accent colour.
-- The map fits every place into view whenever the folder or the search changes, and then the arrows pan, `+` and `-` zoom, Tab reaches the markers and Escape goes back to the grid.
+- The map fits every place into view whenever the folder or the search changes, or places come where there were none, and then the arrows pan, `+` and `-` zoom, Tab reaches the markers and Escape goes back to the grid.
 - A folder without places says so in an `AdwStatusPage` that offers Geotag from GPX….
 
 ### Duplicates and similar photos
@@ -443,7 +444,7 @@ It follows the [GNOME Human Interface Guidelines](https://developer.gnome.org/hi
 
 ### Geotag from GPX
 
-- Geotag from GPX… in the primary menu opens an `AdwDialog` on the grid's selection, or on every photo the grid shows while one or none is selected.
+- Geotag from GPX… in the primary menu opens an `AdwDialog` on the grid's selection with each RAW's partner, or on every photo of the grid's folder and search while one or none is selected, those closed stacks hide among them.
 - The track chosen in `GtkFileDialog` is read on a worker, and its row then gives the track's span and how many points it holds.
 - The camera clock's lead in hours, minutes and seconds, negative where it ran behind, the time zone for photos whose EXIF names none, the largest gap and Replace Existing Places plan again on a worker once changes pause for 200 ms.
   The time zone starts at the system's offset on the day the track begins, so daylight saving time is right for the photos and not for today.
