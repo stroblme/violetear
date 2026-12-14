@@ -209,7 +209,7 @@ It follows the [GNOME Human Interface Guidelines](https://developer.gnome.org/hi
 - `N` with two or more photos selected lays them out to fill the tab, as Lightroom's Survey view does, in the rows and columns that show them largest for their average shape, with the last row centred (`survey::layout`).
   Each photo sits over its name and badges, decoded at half the monitor's size, and a reject is dimmed.
 - The arrows and a click move the active photo, outlined in the accent colour, which the culling keys act on and the Info pane shows.
-- `/` or the close button a photo shows under the pointer drops it from the survey and from the grid's selection, and dropping the last one goes back to the grid.
+- `/` or the close button a photo shows under the pointer drops it from the survey and from the grid's selection, and dropping the last one closes the tab.
 - Enter or a double-click opens the active photo in the loupe, and Escape goes back to the grid with the selection as it is.
 
 ### Culling

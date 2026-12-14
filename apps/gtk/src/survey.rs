@@ -262,8 +262,8 @@ impl Survey {
         }
     }
 
-    /// Drop tile `at` from the survey and its photo from the grid's selection, and go back to the
-    /// grid once none is left.
+    /// Drop tile `at` from the survey and its photo from the grid's selection, and close the tab
+    /// once none is left.
     fn drop_at(&self, at: usize) {
         let Some(window) = self.window.upgrade() else {
             return;
@@ -273,6 +273,9 @@ impl Survey {
         tile.root.unparent();
         let left = self.tiles.borrow().len();
         if left == 0 {
+            if self.page.parent().is_some() {
+                window.tabs.close_page(&window.tabs.page(&self.page));
+            }
             window.grid_with(None);
         } else {
             self.reshape();
@@ -369,7 +372,8 @@ pub fn open(window: &Rc<Window>) {
 /// as large, the one with fewer columns wins.
 pub fn layout(n: usize, width: i32, height: i32, aspect: f64) -> (usize, usize, i32, i32) {
     let tile = |columns: usize| {
-        let rows = n.div_ceil(columns);
+        // One row even for no photos, as an empty survey is still laid out until its tab goes.
+        let rows = n.div_ceil(columns).max(1);
         let w = (width - GAP * (columns as i32 - 1)) / columns as i32;
         let h = (height - GAP * (rows as i32 - 1)) / rows as i32;
         (rows, columns, w, h)
@@ -483,6 +487,7 @@ mod tests {
         assert_eq!(rows_columns(9), (3, 3));
         assert_eq!(layout(2, 400, 1200, 1.5).0, 2, "a tall view stacks them");
         assert_eq!(layout(1, 1200, 800, 1.5), (1, 1, 1200, 800));
+        assert_eq!(layout(0, 1200, 800, 1.5), (1, 1, 1200, 800), "none left");
     }
 
     #[test]
