@@ -49,7 +49,6 @@ impl Grid {
         let view = gtk::GridView::builder()
             .model(&selection)
             .factory(&cell::factory(&thumbs))
-            .max_columns(64)
             .enable_rubberband(true)
             .build();
         let scroller = gtk::ScrolledWindow::builder()
@@ -57,6 +56,15 @@ impl Grid {
             .hscrollbar_policy(gtk::PolicyType::Never)
             .vexpand(true)
             .build();
+        // GTK keeps the cells of about thirty rows of `max-columns` each around the view, so the
+        // columns are held to what fits the width, where a wide maximum would bind thousands.
+        let fitted = view.clone();
+        scroller
+            .hadjustment()
+            .connect_page_size_notify(move |width| {
+                let columns = (width.page_size() / f64::from(cell::THUMB)).ceil();
+                fitted.set_max_columns(columns.max(1.0) as u32);
+            });
         let empty = adw::StatusPage::builder()
             .icon_name("folder-pictures-symbolic")
             .build();

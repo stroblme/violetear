@@ -10,56 +10,78 @@ use colibri_core::{Flag, Kind, Label};
 use gtk::glib;
 use gtk::prelude::*;
 use std::cell::RefCell;
+use std::collections::HashMap;
 use std::rc::Rc;
 
 /// The thumbnail's square, in logical pixels.
 pub const THUMB: i32 = 168;
 
-/// The cells' factory. Each cell follows the photo it shows through its list item's `item`, so
-/// the handlers it puts on one photo come off before it shows the next.
+/// A list item's cell, and the photo it shows with the handlers it put on it.
+type Shown = (Rc<Cell>, Option<(Item, Vec<glib::SignalHandlerId>)>);
+
+/// The cells' factory. Binding a photo puts the cell's handlers on it and unbinding takes them
+/// off again, which GTK does before it frees a cell, as it may not tell the list item so.
 pub fn factory(thumbs: &Rc<Thumbs>) -> gtk::SignalListItemFactory {
     let factory = gtk::SignalListItemFactory::new();
-    let thumbs = thumbs.clone();
+    let cells: Rc<RefCell<HashMap<gtk::ListItem, Shown>>> = Rc::default();
+    let made = cells.clone();
     factory.connect_setup(move |_, obj| {
+        if let Some(list_item) = obj.downcast_ref::<gtk::ListItem>() {
+            let cell = Rc::new(Cell::new());
+            list_item.set_child(Some(&cell.root));
+            made.borrow_mut().insert(list_item.clone(), (cell, None));
+        }
+    });
+    let (bound, thumbs_bound) = (cells.clone(), thumbs.clone());
+    factory.connect_bind(move |_, obj| {
         let Some(list_item) = obj.downcast_ref::<gtk::ListItem>() else {
             return;
         };
-        let cell = Rc::new(Cell::new());
-        list_item.set_child(Some(&cell.root));
-        let shown: RefCell<Option<(Item, Vec<glib::SignalHandlerId>)>> = RefCell::default();
-        let thumbs = thumbs.clone();
-        list_item.connect_item_notify(move |list_item| {
-            if let Some((old, handlers)) = shown.take() {
-                for handler in handlers {
-                    old.disconnect(handler);
-                }
-                thumbs.unbound(&old);
+        let Some(item) = list_item.item().and_downcast::<Item>() else {
+            return;
+        };
+        let mut cells = bound.borrow_mut();
+        let Some((cell, shown)) = cells.get_mut(list_item) else {
+            return;
+        };
+        cell.show(&item);
+        cell.show_thumbnail(&item);
+        let weak = Rc::downgrade(cell);
+        let redraw = move |item: &Item| {
+            if let Some(cell) = weak.upgrade() {
+                cell.show(item);
             }
-            let Some(item) = list_item.item().and_downcast::<Item>() else {
-                return;
-            };
-            cell.show(&item);
-            cell.show_thumbnail(&item);
-            let weak = Rc::downgrade(&cell);
-            let redraw = move |item: &Item| {
-                if let Some(cell) = weak.upgrade() {
-                    cell.show(item);
-                }
-            };
-            let weak = Rc::downgrade(&cell);
-            let repaint = move |item: &Item| {
-                if let Some(cell) = weak.upgrade() {
-                    cell.show_thumbnail(item);
-                }
-            };
-            let handlers = vec![
-                item.connect_revision_notify(redraw),
-                item.connect_thumbnail_notify(repaint.clone()),
-                item.connect_missing_notify(repaint),
-            ];
-            thumbs.bound(&item);
-            shown.replace(Some((item, handlers)));
-        });
+        };
+        let weak = Rc::downgrade(cell);
+        let repaint = move |item: &Item| {
+            if let Some(cell) = weak.upgrade() {
+                cell.show_thumbnail(item);
+            }
+        };
+        let handlers = vec![
+            item.connect_revision_notify(redraw),
+            item.connect_thumbnail_notify(repaint.clone()),
+            item.connect_missing_notify(repaint),
+        ];
+        thumbs_bound.bound(&item);
+        *shown = Some((item, handlers));
+    });
+    let (unbound, thumbs) = (cells.clone(), thumbs.clone());
+    factory.connect_unbind(move |_, obj| {
+        let shown = obj
+            .downcast_ref::<gtk::ListItem>()
+            .and_then(|list_item| unbound.borrow_mut().get_mut(list_item)?.1.take());
+        if let Some((item, handlers)) = shown {
+            for handler in handlers {
+                item.disconnect(handler);
+            }
+            thumbs.unbound(&item);
+        }
+    });
+    factory.connect_teardown(move |_, obj| {
+        if let Some(list_item) = obj.downcast_ref::<gtk::ListItem>() {
+            cells.borrow_mut().remove(list_item);
+        }
     });
     factory
 }

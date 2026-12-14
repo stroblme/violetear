@@ -74,19 +74,20 @@ impl Thumbs {
         self.pump();
     }
 
-    /// Whether every photo a cell shows has its thumbnail or is known to have none: the cells
-    /// painted with them, and their count.
+    /// How many cells show a thumbnail once every cell shows its thumbnail or the sign that its
+    /// photo has none, and some cell shows a photo.
     #[cfg(feature = "bench")]
     pub fn settled(&self, items: impl Iterator<Item = Item>) -> Option<usize> {
-        let mut shown = 0;
+        let (mut cells, mut painted) = (0, 0);
         for item in items.filter(Item::is_shown) {
+            cells += 1;
             if item.thumbnail().is_some() {
-                shown += 1;
+                painted += 1;
             } else if !item.missing() {
                 return None;
             }
         }
-        (!self.busy.get() && shown > 0).then_some(shown)
+        (!self.busy.get() && cells > 0).then_some(painted)
     }
 
     /// Send the next batch, of the photos still on screen, unless one is on its way.
