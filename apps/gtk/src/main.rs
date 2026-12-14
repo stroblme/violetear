@@ -10,6 +10,7 @@
 //! photo through a [`viewer`], and the three photo views decode through [`decodes`].
 //! [`import`] and [`rename`] are the dialogs that bring photos in and name them, previewing their
 //! files in a [`moves`] list, and [`slideshow`] and [`print`] show and print the photos.
+//! [`terminal`] puts shells beside them, which `colibri-cli` holds across windows.
 
 mod actions;
 mod albums;
@@ -43,6 +44,7 @@ mod sidebar;
 mod slideshow;
 mod start;
 mod survey;
+mod terminal;
 mod theme;
 mod tile;
 mod timeline;

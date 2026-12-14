@@ -29,6 +29,8 @@ pub const ACTIONS: &[(&str, &str, &[&str])] = &[
     ("win.geotag", "Geotag from GPX…", &[]),
     ("win.slideshow", "Slideshow", &["F5"]),
     ("win.print", "Print…", &["<Primary>p"]),
+    ("win.terminal", "New Terminal", &["<Primary>j"]),
+    ("win.close-tab", "Close Tab", &["<Primary>w"]),
     ("win.sidebar", "Toggle Sidebar", &["F9"]),
     ("win.preferences", "Preferences", &["<Primary>comma"]),
     // GNOME's chord for it, `Ctrl+?`.
@@ -64,9 +66,39 @@ pub fn install_app_actions(app: &adw::Application) {
         }
     ));
     app.add_action(&quit);
+    set_accels(app.upcast_ref(), false);
+}
+
+thread_local! {
+    /// Whether the chords installed are those a focused terminal keeps.
+    static IN_TERMINAL: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// Install every action's chords, or only those a terminal keeps while one has the keyboard.
+fn set_accels(app: &gtk::Application, in_terminal: bool) {
+    IN_TERMINAL.set(in_terminal);
     for (action, _, accels) in ACTIONS {
-        app.set_accels_for_action(action, accels);
+        let kept: Vec<&str> = (accels.iter().copied())
+            .filter(|accel| !in_terminal || kept_in_terminal(action, accel))
+            .collect();
+        app.set_accels_for_action(action, &kept);
     }
+}
+
+/// Take the chords away as a terminal gets the keyboard and give them back as it leaves, since
+/// the application's chords come before a widget's own and would take Ctrl+Z, Ctrl+P and the
+/// rest from the shell.
+pub fn sync_accels(app: &gtk::Application, in_terminal: bool) {
+    if IN_TERMINAL.get() != in_terminal {
+        set_accels(app, in_terminal);
+    }
+}
+
+/// Whether a focused terminal keeps `accel` for `action`: New Terminal, Close Tab and the chords
+/// with Control and Shift, which a shell does not use, as accent's terminal keeps them.
+fn kept_in_terminal(action: &str, accel: &str) -> bool {
+    matches!(action, "win.terminal" | "win.close-tab")
+        || (accel.contains("<Primary>") && accel.contains("<Shift>"))
 }
 
 /// The `win.` actions of `window`.
@@ -91,12 +123,19 @@ pub fn install(window: &Rc<Window>) {
                 "import" => crate::import::open(&window, None),
                 "rename" => crate::rename::open(&window),
                 "undo-edit" | "redo-edit" => undo(&window, name == "undo-edit"),
-                "copy-edits" => {
-                    if let Some(item) = window.current().first() {
-                        window.edit.copy(item);
+                // A focused terminal copies and pastes text with the same chords.
+                "copy-edits" => match crate::terminal::focused(&window) {
+                    Some(term) => term.copy(),
+                    None => {
+                        if let Some(item) = window.current().first() {
+                            window.edit.copy(item);
+                        }
                     }
-                }
-                "paste-edits" => window.edit.paste(&window.current()),
+                },
+                "paste-edits" => match crate::terminal::focused(&window) {
+                    Some(term) => term.paste(),
+                    None => window.edit.paste(&window.current()),
+                },
                 "save-as" => edit::save::save_as(&window),
                 "overwrite" => edit::save::overwrite(&window),
                 "batch" => drop(edit::save::batch(&window)),
@@ -104,6 +143,12 @@ pub fn install(window: &Rc<Window>) {
                 "geotag" => crate::geotag::open(&window),
                 "slideshow" => crate::slideshow::start(&window),
                 "print" => crate::print::print(&window),
+                "terminal" => window.open_terminal(None),
+                "close-tab" => {
+                    if let Some(page) = window.tabs.selected_page() {
+                        window.tabs.close_page(&page);
+                    }
+                }
                 "sidebar" => window.toggle_sidebar(),
                 "preferences" => window.prefs().present(&window.window),
                 "shortcuts" => shortcuts(&window.window),
@@ -119,9 +164,9 @@ pub fn install(window: &Rc<Window>) {
 pub fn menu_button() -> gtk::MenuButton {
     let menu = gio::Menu::new();
     // By what an item changes: which library the window is on, its photos, the views over the
-    // whole library, the places, the edits, what shows or prints the photos, then the
-    // application.
-    let sections: [&[&str]; 7] = [
+    // whole library, the places, the edits, what shows or prints the photos, the shell beside
+    // them, then the application.
+    let sections: [&[&str]; 8] = [
         &["win.open-folder"],
         &["win.import", "win.rename"],
         &[
@@ -133,6 +178,7 @@ pub fn menu_button() -> gtk::MenuButton {
         &["win.map", "win.geotag"],
         &["win.save-as", "win.overwrite", "win.batch"],
         &["win.slideshow", "win.print"],
+        &["win.terminal"],
         &["win.preferences", "win.shortcuts", "win.about", "app.quit"],
     ];
     for actions in sections {
@@ -258,6 +304,26 @@ const SHORTCUTS: &[(&str, &[Shortcut])] = &[
         ],
     ),
     (
+        "Terminal",
+        &[
+            Action("win.terminal"),
+            Action("win.close-tab"),
+            Key(
+                "Copy, Paste in a Terminal",
+                "<Primary><Shift>c <Primary><Shift>v",
+            ),
+            Key(
+                "Zoom a Terminal In, Out, Back",
+                "<Primary>plus <Primary>minus <Primary>0",
+            ),
+            Key(
+                "Previous or Next Tab",
+                "<Primary>Page_Up <Primary>Page_Down",
+            ),
+            Key("Open in Terminal on a Folder's Row", "Menu <Shift>F10"),
+        ],
+    ),
+    (
         "Application",
         &[
             Action("win.sidebar"),
@@ -330,6 +396,22 @@ mod tests {
             .collect();
         for (action, _, accels) in ACTIONS {
             assert!(accels.is_empty() || listed.contains(action), "{action}");
+        }
+    }
+
+    /// A focused terminal keeps its own chords and Control+Shift ones, and the shell gets the rest.
+    #[test]
+    fn a_terminal_keeps_only_its_own_chords() {
+        assert!(kept_in_terminal("win.terminal", "<Primary>j"));
+        assert!(kept_in_terminal("win.close-tab", "<Primary>w"));
+        assert!(kept_in_terminal("win.copy-edits", "<Primary><Shift>c"));
+        for (action, accel) in [
+            ("win.undo-edit", "<Primary>z"),
+            ("win.print", "<Primary>p"),
+            ("app.quit", "<Primary>q"),
+            ("win.rename", "F2"),
+        ] {
+            assert!(!kept_in_terminal(action, accel), "{action}");
         }
     }
 }

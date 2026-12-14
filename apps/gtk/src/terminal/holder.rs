@@ -1,0 +1,149 @@
+//! The holder, `colibri-cli`: the command line a tab runs, the shells it holds and their ends.
+
+use gtk::glib;
+use std::path::{Path, PathBuf};
+use std::process::{Command, Stdio};
+
+/// What `colibri-cli attach` exits with when it fails on its own account.
+pub(super) const FAILED: i32 = 254;
+
+/// `colibri-cli` beside the app's executable, where an installation puts it and where a build
+/// writes it, so a development build reaches its own. `None` where it is missing.
+pub fn cli() -> Option<PathBuf> {
+    let cli = std::env::current_exe().ok()?.with_file_name("colibri-cli");
+    cli.is_file().then_some(cli)
+}
+
+/// A new shell's id, sixteen hex digits, unique enough across windows and launches.
+pub fn new_id() -> String {
+    format!("{:08x}{:08x}", glib::random_int(), glib::random_int())
+}
+
+/// What a tab runs for shell `id` of `library`, started in `cwd`: the command line, the variables
+/// it adds to the environment and the folder VTE starts it in. With `colibri-cli` that is its
+/// `attach`, which tells the holder the folder itself, and without it the user's shell, unheld.
+///
+/// The shell gets `COLIBRI_LIBRARY`, empty without a library, and the app's folder first on its
+/// `PATH`, so the `colibri-cli` there is the one an agent in it runs.
+pub(super) fn command(
+    id: &str,
+    library: Option<&Path>,
+    cwd: &Path,
+) -> (Vec<String>, Vec<String>, Option<PathBuf>) {
+    let root = library.map_or_else(String::new, |root| root.to_string_lossy().into_owned());
+    let mut env = vec![format!("COLIBRI_LIBRARY={root}")];
+    let Some(cli) = cli() else {
+        let shell = std::env::var("SHELL").unwrap_or_else(|_| "/bin/sh".to_string());
+        return (vec![shell], env, Some(cwd.to_path_buf()));
+    };
+    if let Some(folder) = cli.parent() {
+        let path = std::env::var("PATH").unwrap_or_default();
+        env.push(format!("PATH={}:{path}", folder.display()));
+    }
+    let (cli, cwd) = (cli.to_string_lossy(), cwd.to_string_lossy());
+    let argv = [&*cli, "attach", "--cwd", &*cwd, "--owner", &root, id];
+    (argv.map(str::to_string).to_vec(), env, None)
+}
+
+/// A held shell of a library, as `colibri-cli held` lists it.
+#[derive(Debug, PartialEq)]
+pub(super) struct Held {
+    pub id: String,
+    /// The title the shell last set, empty where it set none.
+    pub title: String,
+}
+
+/// What `colibri-cli held` prints, empty where no holder runs or `colibri-cli` is missing.
+pub(super) fn listing() -> String {
+    let Some(cli) = cli() else {
+        return String::new();
+    };
+    match Command::new(cli).arg("held").stdin(Stdio::null()).output() {
+        Ok(out) if out.status.success() => String::from_utf8_lossy(&out.stdout).into_owned(),
+        Ok(out) => {
+            let why = String::from_utf8_lossy(&out.stderr);
+            tracing::warn!("Cannot list the held shells: {}", why.trim());
+            String::new()
+        }
+        Err(e) => {
+            tracing::warn!("Cannot list the held shells: {e}");
+            String::new()
+        }
+    }
+}
+
+/// The shells `listing` holds for the library at `root`, oldest first, so their tabs come back
+/// in the order they were opened. A shell attached elsewhere is among them, as attaching takes it
+/// over, and an attach of the window before may not have let go yet.
+pub(super) fn held_of(listing: &str, root: &Path) -> Vec<Held> {
+    let root = root.to_string_lossy();
+    let mut held: Vec<(u64, Held)> = (listing.lines())
+        .filter_map(|line| serde_json::from_str::<serde_json::Value>(line).ok())
+        .filter(|shell| shell["owner"].as_str() == Some(&root))
+        .filter_map(|shell| {
+            let id = shell["id"].as_str()?;
+            let ours = id.len() == 16 && id.bytes().all(|b| b.is_ascii_hexdigit());
+            let title = shell["title"].as_str().unwrap_or_default().to_string();
+            let started = shell["started"].as_u64().unwrap_or_default();
+            ours.then(|| {
+                (
+                    started,
+                    Held {
+                        id: id.into(),
+                        title,
+                    },
+                )
+            })
+        })
+        .collect();
+    held.sort_by_key(|(started, _)| *started);
+    held.into_iter().map(|(_, held)| held).collect()
+}
+
+/// End shell `id`, on a thread of its own so Close Tab never waits on the holder, or at once with
+/// `wait`, as a window that is going does, the process perhaps with it.
+pub(super) fn kill(id: &str, wait: bool) {
+    let Some(cli) = cli() else {
+        // Unheld, the shell ends with its tab's pty.
+        return;
+    };
+    let mut command = Command::new(cli);
+    command.args(["kill", id]).stdin(Stdio::null());
+    let mut end = move || match command.status() {
+        Ok(status) if !status.success() => tracing::warn!("Cannot end the shell: {status}"),
+        Ok(_) => {}
+        Err(e) => tracing::warn!("Cannot end the shell: {e}"),
+    };
+    match wait {
+        true => end(),
+        false => {
+            let _ = std::thread::Builder::new()
+                .name("colibri-kill".into())
+                .spawn(end);
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A library's shells come back oldest first, with their titles, and every other line stays
+    /// out: another library's, a shell of no library and one attached by hand under its own name.
+    #[test]
+    fn a_library_takes_back_its_own_shells_in_order() {
+        let listing = [
+            r#"{"id":"00000000000000b2","owner":"/p/lib","started":20,"title":"vim"}"#,
+            r#"{"id":"00000000000000b1","owner":"/p/lib","started":10,"title":""}"#,
+            r#"{"id":"00000000000000c1","owner":"/p/other","started":5,"title":""}"#,
+            r#"{"id":"00000000000000c2","owner":"","started":5,"title":""}"#,
+            r#"{"id":"demo","owner":"/p/lib","started":1,"title":""}"#,
+            "not json",
+        ]
+        .join("\n");
+        let held = held_of(&listing, Path::new("/p/lib"));
+        let ids: Vec<&str> = held.iter().map(|h| h.id.as_str()).collect();
+        assert_eq!(ids, ["00000000000000b1", "00000000000000b2"]);
+        assert_eq!(held[1].title, "vim");
+    }
+}

@@ -39,8 +39,13 @@ impl Scratch {
         );
     }
 
-    /// `colibri-cli` with `args`, its XDG folders inside the temp dir.
+    /// `colibri-cli` with `args`, its XDG folders inside the temp dir, outside any colibri
+    /// terminal's library.
     fn run(&self, args: &[&str]) -> Output {
+        self.command(args).output().unwrap()
+    }
+
+    fn command(&self, args: &[&str]) -> Command {
         let mut command = Command::new(env!("CARGO_BIN_EXE_colibri-cli"));
         for var in [
             "XDG_CACHE_HOME",
@@ -50,12 +55,24 @@ impl Scratch {
         ] {
             command.env(var, self.path(var));
         }
-        command.args(args).output().unwrap()
+        command.env_remove("COLIBRI_LIBRARY").args(args);
+        command
     }
 
     /// The JSON lines `colibri-cli --json` prints for `args`, which have to succeed.
     fn json(&self, args: &[&str]) -> Vec<serde_json::Value> {
-        let out = self.run(&[&["--json"], args].concat());
+        self.json_of(self.command(&[&["--json"], args].concat()), args)
+    }
+
+    /// [`Self::json`] as a colibri terminal at the root of `library` runs it.
+    fn json_in(&self, library: &str, args: &[&str]) -> Vec<serde_json::Value> {
+        let mut command = self.command(&[&["--json"], args].concat());
+        command.env("COLIBRI_LIBRARY", library).current_dir(library);
+        self.json_of(command, args)
+    }
+
+    fn json_of(&self, mut command: Command, args: &[&str]) -> Vec<serde_json::Value> {
+        let out = command.output().unwrap();
         let stderr = String::from_utf8_lossy(&out.stderr);
         assert!(out.status.success(), "{args:?}: {stderr}");
         let stdout = String::from_utf8(out.stdout).unwrap();
@@ -101,6 +118,14 @@ fn a_library_is_queried_tagged_and_edited() {
     let found = scratch.json(&["query", library, "tag:cli rating:4"]);
     assert_eq!(found.len(), 1);
     assert_eq!(found[0]["rel"], rel);
+
+    // In a colibri terminal `$COLIBRI_LIBRARY` stands for a library left out, while a folder of
+    // the library is a search word, which no photo's name holds.
+    let inside = |args: &[&str]| scratch.json_in(library, args);
+    assert_eq!(inside(&["query", "tag:cli", "rating:4"]), found);
+    assert_eq!(inside(&["meta", rel])[0]["rating"], 4);
+    assert!(inside(&["query", "2025/2025-08 Alps"]).is_empty());
+    assert_eq!(inside(&["query", library, "tag:cli"]), found);
 
     let source = Path::new(library).join(rel);
     let out = scratch.path("out");
