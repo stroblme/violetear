@@ -80,10 +80,12 @@ struct Widgets {
 
 impl Widgets {
     fn new() -> Widgets {
+        // As wide in every row, so the arrows stand in a column.
         let from = gtk::Label::builder()
             .xalign(0.0)
             .ellipsize(gtk::pango::EllipsizeMode::Middle)
-            .max_width_chars(28)
+            .width_chars(24)
+            .max_width_chars(24)
             .build();
         let arrow = gtk::Image::builder()
             .icon_name("go-next-symbolic")
@@ -92,7 +94,7 @@ impl Widgets {
         let to = gtk::Label::builder()
             .xalign(0.0)
             .hexpand(true)
-            .ellipsize(gtk::pango::EllipsizeMode::Start)
+            .ellipsize(gtk::pango::EllipsizeMode::Middle)
             .build();
         let tag = gtk::Label::builder()
             .css_classes(["caption", "dimmed"])

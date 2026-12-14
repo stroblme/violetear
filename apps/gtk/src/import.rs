@@ -622,7 +622,11 @@ impl Import {
         for class in ["suggested-action", "destructive-action"] {
             self.button.remove_css_class(class);
         }
-        let photos = photos(copies);
+        // In header capitals, as a button's label is.
+        let photos = match copies {
+            1 => "1 Photo".to_string(),
+            n => format!("{n} Photos"),
+        };
         let (label, class) = match stage {
             Stage::Choosing if self.moving.is_active() => {
                 (format!("Move {photos}"), "suggested-action")
