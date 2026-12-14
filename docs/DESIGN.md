@@ -17,7 +17,7 @@ It follows the [GNOME Human Interface Guidelines](https://developer.gnome.org/hi
 - The **stack** is GTK4 + libadwaita in Rust on Linux, with one core crate under the app.
   Code comes over from accent by copying and adapting it, and no crate is shared between the two.
 - The **crates** are `crates/core` (`colibri-core`), which holds no UI types, and `apps/gtk` (`colibri`), the desktop app.
-  The core's modules are the library and its worker (`library`), the photo types (`photo`), sidecars (`sidecar`), embedded EXIF (`exif`), pixels (`decode`), colour conversion (`color`), thumbnails (`thumb`), searches (`query`), safe saves (`fs`), colibri's own directories (`paths`) and the config (`config`).
+  The core's modules are the library and its worker (`library`), the photo types (`photo`), sidecars (`sidecar`), embedded EXIF (`exif`), pixels (`decode`), colour conversion (`color`), the editing engine (`develop`), saves of an edit (`export`), thumbnails (`thumb`), searches (`query`), safe saves (`fs`), colibri's own directories (`paths`) and the config (`config`).
 - **Errors** are one enum in the core whose messages read as the end of "Cannot <what>: <why>", their context formatted where they are made.
   Callers match on the kind and never on a message.
 - **Plain files and sidecars are the truth.**
@@ -67,16 +67,34 @@ It follows the [GNOME Human Interface Guidelines](https://developer.gnome.org/hi
   Each word that is no qualifier has to be in a photo's name, caption, tags or camera, a quoted text is matched whole, and case never matters.
 - **Edits are held in memory** with undo until they are saved to a new folder or written over the original on request.
   No slider values are recorded anywhere, so a saved photo does not reopen with its sliders, and overwriting a lossy format re-encodes it.
-  A saved edit carries the original's embedded metadata, its colour profile and its sidecar along, so ratings and tags survive a Save As or an overwrite.
+  A saved edit carries the original's EXIF and its sidecar along, so ratings and tags survive a Save As or an overwrite.
   A preset is a saved set of adjustments in the config, and batch editing applies one to a selection and writes the results to a folder.
-- **The engine** is colibri's own CPU pipeline in the core, linear Rec.2020 in f32, in a fixed module order with one display transform at the end, as darktable's scene-referred model has it.
-  It works in tiles on rayon and caches each stage's output, so moving a slider re-runs only the stages after it, and the result reaches GTK as a `GdkMemoryTexture`.
+- **The engine** (`develop`) is colibri's own CPU pipeline in the core, linear Rec.2020 in f32, in a fixed order of stages with one display transform at the end, as darktable's scene-referred model has it.
+  Each stage works pixel by pixel in bands on rayon, and the result reaches GTK as a `GdkMemoryTexture`.
   A GPU path waits until the CPU one is measured too slow, and the CPU path then stays as its reference.
+- **The stages** run as scene, tone, color, curve and display.
+  Scene is white balance and exposure in one matrix, a von Kries adaptation in Bradford's cone space times 2^EV.
+  Tone is one gain on luminance, darktable's tone equalizer in four bands for blacks, shadows, highlights and whites followed by a sine S-curve on CIE L* for contrast.
+  Color takes vibrance, saturation and the eight bands of the HSL mixer in one round trip through OkLCh.
+  Curve holds the master curve and the red, green and blue ones, monotone cubic splines on the sRGB-encoded axis the histogram shows.
+  Display rolls the highlights off with a shoulder on the largest channel, which keeps their hue.
+- **Every stage is the identity at its defaults** and is skipped there, so a photo looks exactly as it did the moment the editor opens.
+  The roll-off's knee therefore sits at white by default, since a rendered photo already fits the display.
+- **Each stage's output is cached** by `Pipeline`, so a change re-runs only the stages from the first one whose adjustments changed.
+  A save keeps no stage's output and runs the stages in place on the whole photo.
+- **Adjustments** (`Params`) are plain data with serde, each slider from −1 to 1 and exposure in EV, so a preset is their TOML and an older preset reads with defaults for what it lacks.
+  The automatic fixes are pure functions of the pipeline's input, auto exposure taking the median luminance to middle grey and auto white balance turning the average colour grey.
+- **A save** (`export`) decodes the whole photo again, renders it and writes it through the safe save as an 8-bit 4:2:0 JPEG, a 16-bit PNG or a 16-bit TIFF.
+  Its pixels are sRGB, converted exactly through moxcms and tagged with moxcms's sRGB profile, and the original's EXIF goes along into a JPEG or a PNG.
+  The source's sidecar is copied beside a new file and stays where it is on an overwrite.
+  A file that exists, or whose sidecar does, is written over only on request, and writing over the source is gated on the etag taken before it was read.
+  A batch saves one file per core, each named after its source with a suffix, and a name two sources share goes to the first.
+  JPEGs are written by jpeg-encoder, which is based in part on the work of the Independent JPEG Group.
 - **Decoding** reads JPEG, PNG, TIFF, WebP and the first frame of a GIF through `image` in the core, with no system C library, so the remote `colibri-cli` decodes the same way.
   Each photo is turned upright by its EXIF orientation and converted by `moxcms` from its embedded ICC profile, or from sRGB without one, into linear Rec.2020 f32 that keeps values outside 0–1.
   The profile and the EXIF come back beside the pixels, the EXIF's orientation reset to upright, so a save can carry them along.
   A screen preview is shrunk in linear light after the conversion, and HEIF, AVIF, JPEG XL, RAW and video are refused until each has a decoder of its own.
-- **Display output** goes back from linear Rec.2020 to sRGB, in 8 bits through moxcms's fast tables for the screen and exactly in 16 bits for a save.
+- **Display output** goes back from linear Rec.2020 to sRGB, in 8 bits through moxcms's fast tables for the screen and exactly in 8 or 16 bits for a save.
 - **Thumbnails** live in the freedesktop thumbnail cache (`~/.cache/thumbnails`) that GNOME Files and Loupe share, named by the MD5 of the photo's URI escaped as GLib escapes it.
   A thumbnail is valid while its `Thumb::URI` and `Thumb::MTime` match the photo, and its `Thumb::Size` too where it has one, so one another app made is used as it is.
   A new one is written to a temp file renamed into place, at the spec's smallest size that holds the requested edge, in sRGB through moxcms's fast 8-bit path.
