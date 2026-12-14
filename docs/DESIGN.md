@@ -372,10 +372,11 @@ It follows the [GNOME Human Interface Guidelines](https://developer.gnome.org/hi
   Following opens no folder, so a photo whose folder is closed leaves no row selected.
 - Each folder's rows are a store of their own, its folders spliced as the folders change and its photos as each listing of them lands, so a row that stays keeps its expansion and its selection.
 - A folder's photos are listed off the index on a worker each time it is opened, and again after each burst of the library's news while it is open, so only the open folders cost a query.
-  The tree drill opens a folder of 3000 photos in about 280 ms, most of it the query on a worker, while GTK's splice of the rows holds the main loop for about 50 ms.
+  The tree drill opens a folder of 3000 photos in about 230 ms, most of it the query on a worker, and the main loop is never held for more than about 15 ms meanwhile.
+  A row makes its menu only as it opens, since a popover made with each row held the main loop for 40 to 80 ms as GTK made the 200 rows around the view.
 - A folder's arrow shows while it holds folders or photos, and until its photos are first listed.
 - The folders are read again with the grid, after a burst of the library's news.
-- A folder's menu, by a right click, the Menu key or Shift+F10, holds Open in Terminal, which opens a shell in its folder.
+- A row's menu, by a right click, the Menu key or Shift+F10, holds Open in Terminal on a folder, which opens a shell in it, and is the photo menu on a photo, which it picks first, as the photo menu acts on the photos in front.
 
 ### Library pane
 

@@ -156,8 +156,9 @@
 //!   main loop went without a turn meanwhile. Then it opens one of them in the loupe
 //!   through the tree, steps on and prints `bench tree followed <rel>` once the tree's selection
 //!   has followed, and with the grid in front picks a photo of another folder and prints `bench
-//!   tree picked <rel> folder=<folder>` once the grid has it selected. It writes, so it refuses a
-//!   library outside `/tmp`.
+//!   tree picked <rel> folder=<folder>` once the grid has it selected, and `bench tree menu
+//!   sections=<n>` once the Menu key has opened the photo menu on its row. It writes, so it
+//!   refuses a library outside `/tmp`.
 
 mod commands;
 mod dialogs;

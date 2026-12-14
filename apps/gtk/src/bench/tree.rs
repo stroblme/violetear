@@ -30,12 +30,13 @@ fn fail(why: &str) -> ! {
 /// `COLIBRI_BENCH_TREE`: adds `Burst/` with 3000 photos, links to one, waits for the watcher to
 /// bring them into the index and the folder into the tree, then opens it and prints `bench tree
 /// expanded rows=<n> photos=<m> <ms> longest-stall <ms>`, from opening it to the first frame with
-/// its rows, and the longest the main loop went without a turn meanwhile. Then it
-/// opens the loupe on one of its photos through the tree and prints `bench tree followed <rel>`
-/// once the tree's selection has followed the loupe a step. With the grid in front on `Burst/` it
-/// picks a photo of the Alps folder and prints `bench tree picked <rel> folder=<folder>` once the
-/// grid shows that folder with the photo selected. A `shot` that is no `1` gets pictures of the tree with the
-/// Alps folder open, in light as `<shot>` and in dark as `<shot>.dark.png`.
+/// its rows, and the longest the main loop went without a turn meanwhile. Then it opens the loupe
+/// on one of its photos through the tree and prints `bench tree followed <rel>` once the tree's
+/// selection has followed the loupe a step. With the grid in front on `Burst/` it picks a photo
+/// of the Alps folder and prints `bench tree picked <rel> folder=<folder>` once the grid shows
+/// that folder with the photo selected, and then `bench tree menu sections=<n>` once the Menu
+/// key has opened the photo menu on its row. A `shot` that is no `1` gets pictures of the tree
+/// with the Alps folder open, in light as `<shot>` and in dark as `<shot>.dark.png`.
 pub fn tree(window: &Rc<Window>, shot: PathBuf) {
     let (weak, win) = (Rc::downgrade(window), window.window.downgrade());
     glib::spawn_future_local(async move {
@@ -122,6 +123,15 @@ pub fn tree(window: &Rc<Window>, shot: PathBuf) {
         .await;
         let folder = window.grid().map(|g| g.folder()).unwrap_or_default();
         println!("bench tree picked {SOURCE} folder={folder}");
+        // The photo menu on the row picked, by the Menu key with the tree holding the keyboard.
+        super::loupe::xtest("move 150 400; focus").await;
+        window.folders.focus();
+        super::loupe::xtest("key Menu; sleep 0.4").await;
+        let Some(items) = window.folders.menu_open() else {
+            fail("the Menu key opened no menu on the photo's row");
+        };
+        println!("bench tree menu sections={items}");
+        super::loupe::xtest("key Escape; sleep 0.2").await;
         if shot != Path::new("1") {
             window.folders.expand(BURST, false);
             // The chrome the loupe's step faded, back as a pointer's motion brings it.

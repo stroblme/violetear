@@ -8,15 +8,16 @@
 //! and its selection. A folder's photos are listed off the index on a worker each time it is
 //! opened and after each burst of the library's news while it is open, so only the folders open
 //! cost a query. The selection follows the photo of the loupe and the folder of the grid while
-//! either is in front. A folder's menu, by a right click, the Menu key or Shift+F10, opens a
-//! terminal in it.
+//! either is in front. A row's menu, by a right click, the Menu key or Shift+F10, opens a
+//! terminal in a folder and is the photo menu on a photo, which it picks first.
 
 use crate::grid::changed_span;
+use crate::menu;
 use crate::window::Window;
 use crate::work::off_thread;
 use adw::prelude::*;
 use colibri_core::{Kind, Query};
-use gtk::{gdk, gio, glib};
+use gtk::{gio, glib};
 use std::cell::{Cell, RefCell};
 use std::collections::{HashMap, HashSet};
 use std::path::Path;
@@ -46,8 +47,6 @@ struct State {
     tickets: Cell<u64>,
     /// The store of each folder's rows the tree has asked for.
     stores: RefCell<HashMap<String, gio::ListStore>>,
-    /// The menu of the row selected, which the Menu key and Shift+F10 open.
-    menu: RefCell<glib::WeakRef<gtk::PopoverMenu>>,
     /// Set while the selection follows the view in front, which picks nothing.
     following: Cell<bool>,
     window: RefCell<Weak<Window>>,
@@ -60,6 +59,18 @@ impl State {
 
     fn is_folder(&self, rel: &str) -> bool {
         rel.is_empty() || self.folders.borrow().contains(rel)
+    }
+
+    /// The menu of the row of `rel`: Open in Terminal on a folder, the photo menu on a photo.
+    fn menu(&self, rel: &str) -> gio::Menu {
+        if !self.is_folder(rel) {
+            return menu::photo_menu();
+        }
+        let menu = gio::Menu::new();
+        let open = gio::MenuItem::new(Some("Open in Terminal"), None);
+        open.set_action_and_target_value(Some("win.terminal-here"), Some(&rel.to_variant()));
+        menu.append_item(&open);
+        menu
     }
 
     /// The rows of the folder `rel` as the tree lists them, made at its first asking.
@@ -155,17 +166,25 @@ impl Folders {
             Some("tree"),
         );
         let keys = gtk::EventControllerKey::new();
-        let menu_of = state.clone();
-        keys.connect_key_pressed(move |_, key, _, modifiers| {
-            let asked = key == gdk::Key::Menu
-                || (key == gdk::Key::F10 && modifiers.contains(gdk::ModifierType::SHIFT_MASK));
-            match asked.then(|| menu_of.menu.borrow().upgrade()).flatten() {
-                Some(menu) if has_items(&menu) => {
-                    menu.set_pointing_to(None);
-                    menu.popup();
+        let (menu_of, host) = (state.clone(), root.downgrade());
+        keys.connect_key_pressed(move |keys, key, _, state| {
+            let (Some(host), Some(view)) = (host.upgrade(), keys.widget()) else {
+                return glib::Propagation::Proceed;
+            };
+            let selected = view.downcast_ref::<gtk::ListView>().and_then(|view| {
+                rel_of(
+                    view.model()
+                        .and_downcast::<gtk::SingleSelection>()?
+                        .selected_item(),
+                )
+            });
+            match selected.filter(|_| menu::asked(key, state)) {
+                Some(rel) => {
+                    let at = menu::focus_in(host.upcast_ref(), &view);
+                    menu::popup(&host, &menu_of.menu(&rel), at);
                     glib::Propagation::Stop
                 }
-                _ => glib::Propagation::Proceed,
+                None => glib::Propagation::Proceed,
             }
         });
         view.add_controller(keys);
@@ -369,6 +388,21 @@ impl Folders {
         self.row_of(rel).map(|row| row.set_expanded(open)).is_some()
     }
 
+    /// Give the tree the keyboard, for `COLIBRI_BENCH_TREE`.
+    #[cfg(feature = "bench")]
+    pub fn focus(&self) {
+        self.view.grab_focus();
+    }
+
+    /// The items of the row's menu that is open, for `COLIBRI_BENCH_TREE`.
+    #[cfg(feature = "bench")]
+    pub fn menu_open(&self) -> Option<i32> {
+        let children = std::iter::successors(self.root.first_child(), |c| c.next_sibling());
+        let open = children.filter_map(|c| c.downcast::<gtk::PopoverMenu>().ok());
+        let open = open.into_iter().find(|p| p.is_visible())?;
+        Some(open.menu_model()?.n_items())
+    }
+
     /// The path of the row selected, for `COLIBRI_BENCH_TREE`.
     #[cfg(feature = "bench")]
     pub fn selected(&self) -> Option<String> {
@@ -390,11 +424,6 @@ fn rel_of(row: Option<glib::Object>) -> Option<String> {
             .string()
             .into(),
     )
-}
-
-/// Whether `menu` has anything to offer, as a photo's row has no menu.
-fn has_items(menu: &gtk::PopoverMenu) -> bool {
-    menu.menu_model().is_some_and(|m| m.n_items() > 0)
 }
 
 /// What a row shows of a photo of `kind`: its icon and the badge the grid's cell has.
@@ -431,40 +460,22 @@ fn factory(state: &Rc<State>) -> gtk::SignalListItemFactory {
         row.append(&icon);
         row.append(&label);
         row.append(&badge);
-        let menu = gio::Menu::new();
-        let popover = gtk::PopoverMenu::from_model(Some(&menu));
-        popover.set_has_arrow(false);
-        popover.set_parent(&row);
-        let click = gtk::GestureClick::builder()
-            .button(gdk::BUTTON_SECONDARY)
-            .build();
-        click.connect_pressed(glib::clone!(
-            #[weak]
-            popover,
-            move |_, _, x, y| {
-                if has_items(&popover) {
-                    let at = gdk::Rectangle::new(x as i32, y as i32, 1, 1);
-                    popover.set_pointing_to(Some(&at));
-                    popover.popup();
-                }
+        // Made as it opens, so a row costs no popover of its own. A photo is picked first, as a
+        // click picks it, since the photo menu acts on the photos in front.
+        let (bound, menu_of, item) = (
+            Rc::new(RefCell::new(String::new())),
+            state.clone(),
+            list_item.downgrade(),
+        );
+        let clicked = bound.clone();
+        menu::on_right_click(&row, move |row, at| {
+            let rel = clicked.borrow().clone();
+            if item.upgrade().is_some_and(|i| !i.is_selected()) {
+                let select = (false, false).to_variant();
+                let _ = row.activate_action("listitem.select", Some(&select));
             }
-        ));
-        row.add_controller(click);
-        let selected = state.clone();
-        list_item.connect_selected_notify(glib::clone!(
-            #[weak]
-            popover,
-            move |list_item| {
-                // A row recycled for a folder not selected lets go, so the keys never open the
-                // menu of a folder scrolled away.
-                let mine = selected.menu.borrow().upgrade().as_ref() == Some(&popover);
-                if list_item.is_selected() {
-                    selected.menu.replace(popover.downgrade());
-                } else if mine {
-                    selected.menu.replace(glib::WeakRef::new());
-                }
-            }
-        ));
+            menu::popup(row, &menu_of.menu(&rel), Some(at));
+        });
         let expander = gtk::TreeExpander::builder().child(&row).build();
         list_item.set_child(Some(&expander));
         // The rows of the folder bound and the row itself, each with the handler that follows it.
@@ -486,7 +497,7 @@ fn factory(state: &Rc<State>) -> gtk::SignalListItemFactory {
                 None => rel.clone(),
             };
             label.set_label(&name);
-            menu.remove_all();
+            bound.replace(rel.clone());
             if !state.is_folder(&rel) {
                 let (name, mark) = look(Kind::of(Path::new(&rel)));
                 icon.set_icon_name(Some(name));
@@ -496,9 +507,6 @@ fn factory(state: &Rc<State>) -> gtk::SignalListItemFactory {
                 return;
             }
             badge.set_visible(false);
-            let open = gio::MenuItem::new(Some("Open in Terminal"), None);
-            open.set_action_and_target_value(Some("win.terminal-here"), Some(&rel.to_variant()));
-            menu.append_item(&open);
             icon.set_icon_name(Some(match rel.is_empty() {
                 true => "folder-pictures-symbolic",
                 false => "folder-symbolic",
