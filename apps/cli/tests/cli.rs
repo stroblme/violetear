@@ -120,6 +120,22 @@ fn a_library_is_queried_tagged_and_edited() {
     );
     let (before, after) = (brightness(&source), brightness(&edited));
     assert!(after > 1.3 * before, "{before} to {after}");
+
+    let sidecar = std::fs::read(Path::new(library).join(format!("{rel}.xmp"))).unwrap();
+    let source = source.to_str().unwrap();
+    scratch.json(&[
+        "edit",
+        source,
+        "--overwrite",
+        "--yes",
+        "--set",
+        "exposure=-1",
+    ]);
+    let darker = brightness(Path::new(source));
+    assert!(darker < 0.8 * before, "{before} to {darker}");
+    let xmp = std::fs::read(format!("{source}.xmp")).unwrap();
+    assert_eq!(xmp, sidecar, "an overwrite leaves the sidecar as it was");
+    assert_eq!(scratch.json(&["meta", library, rel])[0]["rating"], 4);
 }
 
 #[test]
@@ -131,6 +147,20 @@ fn an_error_exits_with_1_and_a_usage_error_with_2() {
     let stderr = String::from_utf8(out.stderr).unwrap();
     assert!(stderr.starts_with("colibri-cli: cannot "), "{stderr}");
     assert_eq!(stderr.lines().count(), 1, "{stderr}");
+
+    // A TOML error's message, without the snippet of the file it would show under it.
+    let (bad, out) = (scratch.path("bad.toml"), scratch.path("out"));
+    std::fs::write(&bad, "exposure = \"bright\"\n").unwrap();
+    let edit = ["edit", "a.jpg", "--out", out.to_str().unwrap()];
+    for set in [
+        ["--params", bad.to_str().unwrap()],
+        ["--set", "exposure=bright"],
+    ] {
+        let out = scratch.run(&[&edit[..], &set].concat());
+        assert_eq!(out.status.code(), Some(1));
+        let stderr = String::from_utf8(out.stderr).unwrap();
+        assert_eq!(stderr.lines().count(), 1, "{stderr}");
+    }
 
     let out = scratch.run(&["edit", "a.jpg", "--overwrite"]);
     assert_eq!(out.status.code(), Some(2), "--overwrite asks for --yes");

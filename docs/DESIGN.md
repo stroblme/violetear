@@ -181,7 +181,7 @@ It follows the [GNOME Human Interface Guidelines](https://developer.gnome.org/hi
 - `edit` renders photos and saves them through `export` with their EXIF and sidecars, into `--out`, each named after its source, or over the originals with `--overwrite --yes`.
   The app keeps its edits in memory, so this is how an agent edits a photo.
 - Its adjustments are a TOML file of `Params`, then a built-in look, then each `--set` by a dotted path such as `color.mixer.0.hue=0.1`, in that order, and `params` prints every key there is.
-  A misspelt key is refused, and an unset crop is set whole.
+  `--set` refuses a misspelt key and sets an unset crop whole, while a file's misspelt key is passed over.
 - Presets come once the config holds them.
 - Its tests run the binary on the generated library in a temp dir, with the XDG folders inside it.
 

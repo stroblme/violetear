@@ -139,7 +139,12 @@ fn params(args: &Args) -> Result<Params> {
         Some(path) => {
             let cannot = || format!("cannot read the adjustments in {}", path.display());
             let text = std::fs::read_to_string(path).with_context(cannot)?;
-            toml::from_str(&text).with_context(cannot)?
+            // The message alone, without the snippet of the file that spans several lines.
+            toml::from_str(&text).map_err(|e| {
+                let line = (e.span()).map(|s| text[..s.start].matches('\n').count() + 1);
+                let at = line.map(|n| format!(" at line {n}")).unwrap_or_default();
+                anyhow!("{}{at}: {}", cannot(), e.message())
+            })?
         }
         None => Params::default(),
     };
@@ -164,9 +169,8 @@ fn set(params: &Params, key: &str, value: &str) -> Result<Params> {
         .unwrap_or_else(|| Value::String(value.to_string()));
     let mut tree = Value::try_from(params)?;
     *at(&mut tree, key, true).ok_or_else(unknown)? = value;
-    let params: Params = tree
-        .try_into()
-        .with_context(|| format!("cannot set {key}"))?;
+    let params: Params = (tree.try_into())
+        .map_err(|e: toml::de::Error| anyhow!("cannot set {key}: {}", e.message()))?;
     // Serde passes over a key `Params` does not have, so a misspelt one would set nothing.
     at(&mut Value::try_from(&params)?, key, false).ok_or_else(unknown)?;
     Ok(params)
