@@ -4,16 +4,19 @@
 //! writes sidecars through `Library::set_meta` as the app does, and `edit` renders photos with a
 //! set of adjustments and saves them through `export`, since the app holds its edits in memory.
 //! Each command prints a table, or one JSON object a line with `--json`. An error exits with 1
-//! and a line on stderr, and a usage error with 2, as clap does.
+//! and a line on stderr, and a usage error with 2, as clap does. `hold` and `attach` keep the
+//! app's terminal shells alive across its windows.
 
 mod edit;
+mod hold;
 
+use std::ffi::OsString;
 use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
 use anyhow::{Context, Result, bail};
-use clap::{Parser, Subcommand, ValueEnum};
+use clap::{CommandFactory, Parser, Subcommand, ValueEnum};
 use colibri_core::develop::{Params, looks};
 use colibri_core::{Event, Flag, Label, Library, Meta, Photo, Query};
 use serde::Serialize;
@@ -36,11 +39,11 @@ struct Cli {
 enum Cmd {
     /// List the photos a search matches, by capture time.
     Query {
-        /// The library's root folder.
-        library: PathBuf,
-        /// Words and qualifiers as the app's search reads them, such as
-        /// `rating:>=4 tag:beach taken:2026 -flag:reject`, quoted for the shell.
-        query: Vec<String>,
+        /// The library's root folder, then words and qualifiers as the app's search reads them,
+        /// such as `rating:>=4 tag:beach taken:2026 -flag:reject`, quoted for the shell. The
+        /// library may be left out where `$COLIBRI_LIBRARY` names one, as in a colibri terminal.
+        #[arg(value_name = "[LIBRARY] QUERY")]
+        args: Vec<OsString>,
         /// Search only this folder and those below it, named from the library root.
         #[arg(long)]
         folder: Option<String>,
@@ -65,16 +68,33 @@ enum Cmd {
     Looks,
     /// List the presets in the config, which `edit --preset` applies.
     Presets,
+    /// Hold the app's terminal shells, one holder a user and machine. It leaves after the last
+    /// shell, or after ten idle seconds where none was started.
+    Hold,
+    /// Attach this terminal to a held shell, starting the holder and the shell where needed.
+    /// Closing the terminal detaches. Exits with the shell's status, 0 on a detach, or 254.
+    Attach {
+        /// The folder a new shell starts in, the current one by default.
+        #[arg(long)]
+        cwd: Option<PathBuf>,
+        /// Whom a new shell is for, as `held` lists it: the app passes the library's root.
+        #[arg(long, default_value = "")]
+        owner: String,
+        id: String,
+    },
+    /// End a held shell, and an attach still on its way to start it.
+    Kill { id: String },
+    /// List the held shells as JSON lines.
+    Held,
 }
 
 /// Photos of a library, by their paths from its root.
 #[derive(clap::Args)]
 struct Photos {
-    /// The library's root folder.
-    library: PathBuf,
-    /// Photos by their paths from the library root.
-    #[arg(required = true, value_name = "PATH")]
-    rels: Vec<String>,
+    /// The library's root folder, then photos by their paths from it. The library may be left out
+    /// where `$COLIBRI_LIBRARY` names one, as in a colibri terminal.
+    #[arg(required = true, value_name = "[LIBRARY] PATH")]
+    args: Vec<OsString>,
 }
 
 #[derive(Subcommand)]
@@ -190,11 +210,8 @@ fn main() -> ExitCode {
 
 fn run(cmd: Cmd, json: bool) -> Result<ExitCode> {
     match cmd {
-        Cmd::Query {
-            library,
-            query,
-            folder,
-        } => {
+        Cmd::Query { args, folder } => {
+            let (library, query) = library_and(args);
             let library = open(&library)?;
             let folder = folder.as_deref().unwrap_or("").trim_matches('/');
             let photos = library
@@ -206,21 +223,23 @@ fn run(cmd: Cmd, json: bool) -> Result<ExitCode> {
             set: None,
             photos: Some(photos),
         } => {
-            let library = open(&photos.library)?;
-            print_photos(&found(&library, &photos.rels)?, json)?;
+            let (library, rels) = photos.split();
+            let library = open(&library)?;
+            print_photos(&found(&library, &rels)?, json)?;
         }
         Cmd::Meta {
             set: Some(MetaCmd::Set { photos, change }),
             ..
         } => {
-            let library = open(&photos.library)?;
-            for photo in found(&library, &photos.rels)? {
+            let (library, rels) = photos.split();
+            let library = open(&library)?;
+            for photo in found(&library, &rels)? {
                 let mut meta = photo.meta;
                 change.apply(&mut meta);
                 (library.set_meta(&photo.rel, &meta))
                     .with_context(|| format!("cannot write the metadata of {}", photo.rel))?;
             }
-            print_photos(&found(&library, &photos.rels)?, json)?;
+            print_photos(&found(&library, &rels)?, json)?;
         }
         Cmd::Meta { .. } => unreachable!("clap asks for photos or `set`"),
         Cmd::Edit(args) => return edit::run(&args, json),
@@ -236,8 +255,62 @@ fn run(cmd: Cmd, json: bool) -> Result<ExitCode> {
         }
         Cmd::Looks => print_names(json, looks().iter().map(|&(name, _)| name))?,
         Cmd::Presets => print_names(json, edit::presets()?.keys().map(String::as_str))?,
+        Cmd::Hold => hold::daemon::run().context("cannot hold the shells")?,
+        Cmd::Attach { cwd, owner, id } => {
+            let code = hold::client::attach(&id, cwd, &owner);
+            return Ok(ExitCode::from(u8::try_from(code).unwrap_or(1)));
+        }
+        Cmd::Kill { id } => hold::client::kill(&id).context("cannot end the shell")?,
+        Cmd::Held => hold::client::held().context("cannot list the held shells")?,
     }
     Ok(ExitCode::SUCCESS)
+}
+
+impl Photos {
+    /// The library and the photos' paths, of which there has to be one.
+    fn split(self) -> (PathBuf, Vec<String>) {
+        let (library, rels) = library_and(self.args);
+        if rels.is_empty() {
+            usage("no photo given, only the library");
+        }
+        (library, rels)
+    }
+}
+
+/// The library `args` start with and the words after it. Where `$COLIBRI_LIBRARY` names one, as
+/// in a colibri terminal, the library may be left out: the first argument then names the library
+/// only where it is that library or a folder outside it, so neither a search word nor a folder of
+/// the library reads as one.
+fn library_and(mut args: Vec<OsString>) -> (PathBuf, Vec<String>) {
+    let env = std::env::var_os("COLIBRI_LIBRARY").filter(|env| !env.is_empty());
+    let named = match (&env, args.first()) {
+        (_, None) => false,
+        (None, Some(_)) => true,
+        (Some(env), Some(first)) => names_library(Path::new(first), Path::new(env)),
+    };
+    let library = match (named, env) {
+        (true, _) => PathBuf::from(args.remove(0)),
+        (false, Some(env)) => PathBuf::from(env),
+        (false, None) => usage("no library given, and $COLIBRI_LIBRARY names none"),
+    };
+    let words = args.iter().map(|a| a.to_string_lossy().into_owned());
+    (library, words.collect())
+}
+
+/// Whether `arg` names a library beside `$COLIBRI_LIBRARY`'s `env`: that library itself, or a
+/// folder outside it.
+fn names_library(arg: &Path, env: &Path) -> bool {
+    match (arg.canonicalize(), env.canonicalize()) {
+        (Ok(arg), Ok(env)) => arg.is_dir() && (arg == env || !arg.starts_with(&env)),
+        _ => false,
+    }
+}
+
+/// Exit with 2 and clap's usage, as a missing argument does.
+fn usage(why: &str) -> ! {
+    Cli::command()
+        .error(clap::error::ErrorKind::MissingRequiredArgument, why)
+        .exit()
 }
 
 /// The library at `root` once its worker's walk has brought the index up to date, which costs a
