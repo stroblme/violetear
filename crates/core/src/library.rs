@@ -14,7 +14,7 @@ use std::sync::{Mutex, MutexGuard, PoisonError};
 use std::thread::JoinHandle;
 
 use crate::fs::Etag;
-use crate::index::{self, Index};
+use crate::index::{self, Index, Timeline};
 use crate::photo::{Kind, Meta, Photo};
 use crate::query::Query;
 use crate::walk::{self, Walked};
@@ -114,6 +114,12 @@ impl Library {
     /// whole library.
     pub fn photos_under(&self, folder: &str, q: &Query) -> Result<Vec<Photo>> {
         self.index().photos(folder, true, q)
+    }
+
+    /// How many photos `q` matches on each day, in `folder` and every folder below it, `""`
+    /// being the whole library, and how many have no capture time.
+    pub fn timeline(&self, folder: &str, q: &Query) -> Result<Timeline> {
+        self.index().timeline(folder, q)
     }
 
     /// Write `meta` into the sidecar of the photo at `rel` and into the index, so the next read

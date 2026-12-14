@@ -10,8 +10,9 @@ mod filter;
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
-use chrono::{DateTime, NaiveDateTime};
+use chrono::{DateTime, Datelike, NaiveDate, NaiveDateTime};
 use rusqlite::functions::FunctionFlags;
+use rusqlite::types::Value;
 use rusqlite::{Connection, OptionalExtension, Transaction, TransactionBehavior, params};
 
 use crate::photo::{Exif, Flag, Kind, Label, Meta, Photo};
@@ -69,6 +70,40 @@ CREATE INDEX tags_photo    ON tags(photo);
 const COLUMNS: &str = "rel, kind, size, mtime_ns, taken, make, model, lens, focal_mm, aperture, \
      exposure_s, iso, lat, lon, orientation, width, height, rating, flag, label, caption, title, \
      (SELECT group_concat(tag, char(31)) FROM tags WHERE photo = photos.id)";
+
+/// How many photos were taken on each day, for a timeline by year, month and day.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct Timeline {
+    /// Each day with photos, oldest first, and how many it has.
+    pub days: Vec<(NaiveDate, u32)>,
+    /// The photos with no capture time.
+    pub undated: u32,
+}
+
+impl Timeline {
+    /// How many photos each year has, oldest first.
+    pub fn years(&self) -> Vec<(i32, u32)> {
+        self.sum_by(|day| day.year())
+    }
+
+    /// How many photos each month has, as its year and month, oldest first.
+    pub fn months(&self) -> Vec<((i32, u32), u32)> {
+        self.sum_by(|day| (day.year(), day.month()))
+    }
+
+    /// The days' counts summed over each run of days that share a `key`.
+    fn sum_by<K: PartialEq>(&self, key: impl Fn(NaiveDate) -> K) -> Vec<(K, u32)> {
+        let mut sums: Vec<(K, u32)> = Vec::new();
+        for &(day, count) in &self.days {
+            let key = key(day);
+            match sums.last_mut() {
+                Some((last, sum)) if *last == key => *sum += count,
+                _ => sums.push((key, count)),
+            }
+        }
+        sums
+    }
+}
 
 /// One connection to a library's index.
 pub struct Index {
@@ -149,18 +184,38 @@ impl Index {
     /// The photos directly in `folder`, or with `below` in every folder under it too, that `q`
     /// matches, sorted by capture time and then name, the undated first.
     pub fn photos(&self, folder: &str, below: bool, q: &Query) -> Result<Vec<Photo>> {
-        let (cond, mut values) = filter::condition(q);
-        let place = match below {
-            false => "folder = ?1",
-            true => "(?1 = '' OR folder = ?1 OR substr(folder, 1, length(?1) + 1) = ?1 || '/')",
-        };
-        values.insert(0, folder.to_string().into());
-        // The condition's own `?`s are numbered after the folder's `?1`.
-        let sql =
-            format!("SELECT {COLUMNS} FROM photos WHERE {place} AND {cond} ORDER BY taken, name");
+        let (cond, values) = scope(folder, below, q);
+        let sql = format!("SELECT {COLUMNS} FROM photos WHERE {cond} ORDER BY taken, name");
         let mut stmt = self.conn.prepare_cached(&sql)?;
         let rows = stmt.query_map(rusqlite::params_from_iter(values), photo)?;
         Ok(rows.collect::<rusqlite::Result<_>>()?)
+    }
+
+    /// How many photos `q` matches on each day, in `folder` and every folder below it, `""`
+    /// being the whole library.
+    pub fn timeline(&self, folder: &str, q: &Query) -> Result<Timeline> {
+        let (cond, values) = scope(folder, true, q);
+        // `taken` is the capture time read as UTC, so its UTC date is the day the camera said.
+        let sql = format!(
+            "SELECT date(taken / 1000.0, 'unixepoch'), count(*) FROM photos WHERE {cond}
+             GROUP BY 1 ORDER BY 1"
+        );
+        let mut stmt = self.conn.prepare_cached(&sql)?;
+        let rows = stmt.query_map(rusqlite::params_from_iter(values), |r| {
+            Ok((r.get::<_, Option<String>>(0)?, r.get::<_, u32>(1)?))
+        })?;
+        let mut timeline = Timeline::default();
+        for row in rows {
+            match row? {
+                (Some(day), count) => {
+                    let day = NaiveDate::parse_from_str(&day, "%Y-%m-%d")
+                        .map_err(|e| Error::Library(format!("the index's day {day}: {e}")))?;
+                    timeline.days.push((day, count));
+                }
+                (None, count) => timeline.undated = count,
+            }
+        }
+        Ok(timeline)
     }
 
     /// The stat each photo's row was written from, at `dir` and below, `""` being the library.
@@ -240,6 +295,19 @@ impl Index {
             .conn
             .transaction_with_behavior(TransactionBehavior::Immediate)?)
     }
+}
+
+/// The condition that a row lies in `folder`, or with `below` in any folder under it too, and
+/// that `q` matches, with the values of its `?1` (the folder), `?2`…
+fn scope(folder: &str, below: bool, q: &Query) -> (String, Vec<Value>) {
+    let (cond, mut values) = filter::condition(q);
+    let place = match below {
+        false => "folder = ?1",
+        true => "(?1 = '' OR folder = ?1 OR substr(folder, 1, length(?1) + 1) = ?1 || '/')",
+    };
+    // The condition's own `?`s are numbered after the folder's `?1`.
+    values.insert(0, folder.to_string().into());
+    (format!("{place} AND {cond}"), values)
 }
 
 /// Write the row of `file`, read as `exif` and `meta`, over any row it had.
@@ -465,8 +533,60 @@ impl From<rusqlite::Error> for Error {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
+
+    /// Write a row for an image at `rel` with `exif`, as a walk would have read it.
+    pub(crate) fn put_image(index: &mut Index, rel: &str, exif: &Exif) {
+        let file = File {
+            rel: rel.to_string(),
+            kind: Kind::Image,
+            stat: Stat {
+                size: 1,
+                mtime_ns: 1,
+                xmp_mtime_ns: None,
+            },
+            ino: 1,
+        };
+        let tx = index.write_tx().unwrap();
+        put(&tx, &file, exif, &Meta::default()).unwrap();
+        tx.commit().unwrap();
+    }
+
+    #[test]
+    fn the_timeline_counts_photos_a_day_month_and_year() {
+        let cache = tempfile::tempdir().unwrap();
+        let mut index = Index::open_at(&cache.path().join("i.db")).unwrap();
+        let taken = |at: &str, make: &str| Exif {
+            taken: Some(NaiveDateTime::parse_from_str(at, "%Y-%m-%d %H:%M").unwrap()),
+            make: make.to_string(),
+            ..Default::default()
+        };
+        put_image(&mut index, "a.jpg", &taken("2025-08-03 06:15", "Canon"));
+        put_image(&mut index, "b.jpg", &taken("2025-08-03 23:59", "FUJIFILM"));
+        put_image(&mut index, "c.jpg", &taken("2025-08-29 12:00", "Canon"));
+        put_image(&mut index, "d.jpg", &taken("2026-01-01 00:00", "Canon"));
+        put_image(&mut index, "scan.png", &Exif::default());
+
+        let timeline = index.timeline("", &Query::default()).unwrap();
+        let day = |y, m, d| NaiveDate::from_ymd_opt(y, m, d).unwrap();
+        assert_eq!(
+            timeline.days,
+            [
+                (day(2025, 8, 3), 2),
+                (day(2025, 8, 29), 1),
+                (day(2026, 1, 1), 1)
+            ]
+        );
+        assert_eq!(timeline.months(), [((2025, 8), 3), ((2026, 1), 1)]);
+        assert_eq!(timeline.years(), [(2025, 3), (2026, 1)]);
+        assert_eq!(timeline.undated, 1);
+        let canon = index.timeline("", &Query::parse("camera:canon")).unwrap();
+        assert_eq!(
+            (canon.years(), canon.undated),
+            (vec![(2025, 2), (2026, 1)], 0)
+        );
+    }
 
     #[test]
     fn a_schema_mismatch_or_damage_rebuilds_the_index() {
