@@ -77,6 +77,74 @@ impl Geometry {
     fn warps(&self) -> bool {
         self.straighten != 0.0 || self.perspective != Perspective::default()
     }
+
+    /// The geometry that shows the output turned a quarter further, clockwise or anticlockwise,
+    /// with its crop and keystone turned along. A screen turn carries a mirror over to the other
+    /// axis, as turning after a left to right mirror is mirroring top to bottom after the turn,
+    /// and it leaves the straighten as it is, since rotations commute.
+    pub fn turned(&self, clockwise: bool) -> Geometry {
+        let Perspective {
+            vertical: v,
+            horizontal: h,
+        } = self.perspective;
+        let (perspective, crop) = match clockwise {
+            true => (
+                Perspective {
+                    vertical: -h,
+                    horizontal: v,
+                },
+                self.crop.map(|c| Crop {
+                    x: 1.0 - c.y - c.height,
+                    y: c.x,
+                    width: c.height,
+                    height: c.width,
+                }),
+            ),
+            false => (
+                Perspective {
+                    vertical: h,
+                    horizontal: -v,
+                },
+                self.crop.map(|c| Crop {
+                    x: c.y,
+                    y: 1.0 - c.x - c.width,
+                    width: c.height,
+                    height: c.width,
+                }),
+            ),
+        };
+        Geometry {
+            rotate: (self.rotate % 4 + if clockwise { 1 } else { 3 }) % 4,
+            flip_h: self.flip_v,
+            flip_v: self.flip_h,
+            perspective,
+            crop,
+            ..*self
+        }
+    }
+
+    /// The geometry that shows the output mirrored left to right, or top to bottom, which turns
+    /// the straighten the other way and mirrors the crop and the keystone along that axis.
+    pub fn mirrored(&self, horizontal: bool) -> Geometry {
+        let mut g = Geometry {
+            straighten: -self.straighten,
+            ..*self
+        };
+        if horizontal {
+            g.flip_h = !g.flip_h;
+            g.perspective.horizontal = -g.perspective.horizontal;
+            if let Some(c) = &mut g.crop {
+                c.x = 1.0 - c.x - c.width;
+            }
+        } else {
+            g.flip_v = !g.flip_v;
+            g.perspective.vertical = -g.perspective.vertical;
+            if let Some(c) = &mut g.crop {
+                c.y = 1.0 - c.y - c.height;
+            }
+        }
+        g
+    }
 }
 
 /// The size of the output of a `width` × `height` photo under `geometry`.
@@ -378,6 +446,48 @@ mod tests {
 
     fn reds(img: &Rgba32F) -> Vec<f32> {
         img.data.iter().step_by(4).copied().collect()
+    }
+
+    /// A source point lands where the screen turn or mirror of the output would put it, crop,
+    /// straighten and keystone included.
+    #[test]
+    fn a_turn_or_a_mirror_moves_the_output_as_the_screen_sees_it() {
+        let (w, h) = (6000, 4000);
+        let busy = Geometry {
+            rotate: 1,
+            flip_h: true,
+            straighten: 3.0,
+            perspective: Perspective {
+                vertical: 0.3,
+                horizontal: -0.2,
+            },
+            crop: Some(Crop {
+                x: 0.1,
+                y: 0.2,
+                width: 0.5,
+                height: 0.6,
+            }),
+            ..Geometry::default()
+        };
+        let auto = Geometry { crop: None, ..busy };
+        for g in [busy, auto, Geometry::default()] {
+            for s in [[0.5, 0.5], [0.4, 0.6], [0.55, 0.45]] {
+                let [x, y] = from_source(w, h, &g, s);
+                let moved = [
+                    (g.turned(true), [1.0 - y, x]),
+                    (g.turned(false), [y, 1.0 - x]),
+                    (g.mirrored(true), [1.0 - x, y]),
+                    (g.mirrored(false), [x, 1.0 - y]),
+                ];
+                for (moved, want) in moved {
+                    let got = from_source(w, h, &moved, s);
+                    assert!(
+                        (got[0] - want[0]).abs() < 1e-3 && (got[1] - want[1]).abs() < 1e-3,
+                        "{g:?} → {moved:?}: {got:?} for {want:?}"
+                    );
+                }
+            }
+        }
     }
 
     #[test]

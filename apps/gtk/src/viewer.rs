@@ -4,7 +4,8 @@
 //! A zoom counts the file's own pixels, 100 % being one of them to one of the display's, and a
 //! zoom past what the preview holds decodes the photo whole. Ctrl+scroll and a pinch zoom through
 //! the owner's hook, so compare can zoom both sides at once, and a press and drag moves a zoomed
-//! photo.
+//! photo. The owner may draw over the photo (`add_overlay`) and show something of its own in
+//! place of the decode (`on_show_as`), as the loupe shows an edit.
 
 use crate::decodes::{self, Decodes, Shown};
 use crate::item::Item;
@@ -18,9 +19,14 @@ use std::rc::Rc;
 /// of its width and height.
 pub type View = (Option<f64>, (f64, f64));
 
+/// What a view shows of a photo's decode, `None` for nothing yet.
+type ShowAs = Box<dyn Fn(&Item, Shown) -> Option<Shown>>;
+
 pub struct Viewer {
     /// The photo in its scroller, or a status page saying why it cannot be shown.
     pub page: gtk::Stack,
+    /// The scroller with whatever the owner draws over it, the size and place of the scroller.
+    stage: gtk::Overlay,
     scroller: gtk::ScrolledWindow,
     picture: gtk::Picture,
     failed: adw::StatusPage,
@@ -30,6 +36,7 @@ pub struct Viewer {
     zoom: Cell<Option<f64>>,
     /// Told each time a photo is put up, fitted.
     on_shown: RefCell<Option<Box<dyn Fn()>>>,
+    show_as: RefCell<Option<ShowAs>>,
 }
 
 impl Viewer {
@@ -45,11 +52,15 @@ impl Viewer {
             .icon_name("image-missing-symbolic")
             .title("Can’t Show This Photo Yet")
             .build();
+        // Drawn over the scroller rather than inside it, so a zoomed photo never makes what is
+        // drawn over it as large as itself.
+        let stage = gtk::Overlay::builder().child(&scroller).build();
         let page = gtk::Stack::new();
-        page.add_named(&scroller, Some("photo"));
+        page.add_named(&stage, Some("photo"));
         page.add_named(&failed, Some("failed"));
         let viewer = Rc::new(Viewer {
             page,
+            stage,
             scroller,
             picture,
             failed,
@@ -57,6 +68,7 @@ impl Viewer {
             item: RefCell::default(),
             zoom: Cell::new(None),
             on_shown: RefCell::default(),
+            show_as: RefCell::default(),
         });
         viewer.drag_to_pan();
         viewer
@@ -66,23 +78,43 @@ impl Viewer {
     /// where it is.
     pub fn on_zoom(self: &Rc<Self>, zoom: impl Fn(Option<f64>, Option<(f64, f64)>) + 'static) {
         let zoom = Rc::new(zoom);
-        // On the scroller, so a wheel over the space around a fitted photo zooms too.
+        // Over the whole stage, so a wheel over the space around a fitted photo zooms too, and so
+        // does one over what is drawn over it.
         let (weak, pointer, wheel) = (
             Rc::downgrade(self),
-            zoom::track_pointer(&self.scroller),
+            zoom::track_pointer(&self.stage),
             zoom.clone(),
         );
-        zoom::zoom_on_wheel(&self.scroller, move |out| {
+        zoom::zoom_on_wheel(&self.stage, move |out| {
             if let Some(to) = weak.upgrade().and_then(|v| v.stepped(out)) {
                 wheel(Some(to), pointer.get());
             }
         });
         let from = Rc::downgrade(self);
         zoom::zoom_on_pinch(
-            &self.scroller,
+            &self.stage,
             move || from.upgrade().and_then(|v| v.zoom_now()).unwrap_or(1.0),
             move |to, at| zoom(Some(to), Some(at)),
         );
+    }
+
+    /// Draw `widget` over the photo, the size and place of its view.
+    pub fn add_overlay(&self, widget: &impl IsA<gtk::Widget>) {
+        self.stage.add_overlay(widget);
+    }
+
+    /// Show what `show_as` makes of each photo's decode in its place, `None` for nothing yet.
+    pub fn on_show_as(&self, show_as: impl Fn(&Item, Shown) -> Option<Shown> + 'static) {
+        self.show_as.replace(Some(Box::new(show_as)));
+    }
+
+    pub fn picture(&self) -> &gtk::Picture {
+        &self.picture
+    }
+
+    /// Whether the photo is zoomed rather than fitted.
+    pub fn zoomed(&self) -> bool {
+        self.zoom.get().is_some()
     }
 
     /// Call `shown` each time a photo is put up, fitted.
@@ -147,20 +179,21 @@ impl Viewer {
         if !self.item().is_some_and(|i| i.rel() == rel) {
             return;
         }
-        match (whole, self.decoded()) {
-            (true, Some(Shown::Photo { texture, .. })) => {
-                self.picture.set_paintable(Some(&texture))
-            }
-            (true, _) => {}
-            (false, _) => self.display(),
+        match whole {
+            true => self.repaint(),
+            false => self.display(),
         }
+    }
+
+    /// Draw what [`Self::shown`] gives again, at the zoom it has.
+    pub fn repaint(&self) {
+        self.set_zoom(self.zoom.get(), None);
     }
 
     /// Show what is decoded for the photo, fitted.
     fn display(&self) {
         match self.decoded() {
-            Some(Shown::Photo { texture, .. }) => {
-                self.picture.set_paintable(Some(&texture));
+            Some(Shown::Photo { .. }) => {
                 self.page.set_visible_child_name("photo");
                 self.set_zoom(None, None);
             }
@@ -179,6 +212,16 @@ impl Viewer {
         self.item().and_then(|item| self.decodes.get(&item.rel()))
     }
 
+    /// What the view draws of the photo: its decode, or what the owner makes of it.
+    pub fn shown(&self) -> Option<Shown> {
+        let item = self.item()?;
+        let decoded = self.decodes.get(&item.rel())?;
+        match (self.show_as.borrow().as_ref(), &decoded) {
+            (Some(show_as), Shown::Photo { .. }) => show_as(&item, decoded),
+            _ => Some(decoded),
+        }
+    }
+
     /// The longest side the photo's preview is decoded at.
     pub fn edge(&self) -> u32 {
         decodes::edge(&self.page)
@@ -189,7 +232,7 @@ impl Viewer {
         if let Some(zoom) = self.zoom.get() {
             return Some(zoom);
         }
-        let Some(Shown::Photo { texture, full, .. }) = self.decoded() else {
+        let Some(Shown::Photo { texture, full, .. }) = self.shown() else {
             return None;
         };
         let (tw, th) = (f64::from(texture.width()), f64::from(texture.height()));
@@ -213,10 +256,15 @@ impl Viewer {
             texture,
             full,
             more,
-        }) = self.decoded()
+            ..
+        }) = self.shown()
         else {
+            self.picture.set_paintable(None::<&gdk::Paintable>);
             return;
         };
+        if self.picture.paintable().as_ref() != Some(texture.upcast_ref()) {
+            self.picture.set_paintable(Some(&texture));
+        }
         let zoom = zoom.map(clamp_scale);
         self.zoom.set(zoom);
         let Some(zoom) = zoom else {

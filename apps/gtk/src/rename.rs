@@ -417,6 +417,7 @@ fn follow(window: &Window, moves: &[(String, String)]) {
     if let Some(survey) = window.survey.borrow().clone() {
         survey.renamed(moves);
     }
+    window.edit.renamed(moves);
     // Retitles the loupe's tab after its photo's new name.
     window.loupe_moved();
     window.sync_info();

@@ -32,8 +32,15 @@ impl Window {
         self.grid.borrow().clone()
     }
 
-    fn loupe(&self) -> Option<Rc<Loupe>> {
+    pub(crate) fn loupe(&self) -> Option<Rc<Loupe>> {
         self.loupe.borrow().clone()
+    }
+
+    /// The loupe, while it is the tab in front.
+    fn front_loupe(&self) -> Option<Rc<Loupe>> {
+        let front = self.tabs.selected_page().map(|page| page.child());
+        self.loupe()
+            .filter(|l| front.as_ref() == Some(l.page.upcast_ref()))
     }
 
     /// Put the grid of the library at `root` in the tabs, in place of the last library's grid,
@@ -144,9 +151,18 @@ impl Window {
         self.grid().map(|grid| grid.selected()).unwrap_or_default()
     }
 
-    /// Show the current photos in the Info pane.
+    /// Show the current photos in the Info pane, and the loupe's in the Edit pane while it is in
+    /// front.
     pub(crate) fn sync_info(&self) {
         self.info.set(self.current());
+        self.sync_edit();
+    }
+
+    /// Show the loupe's photo in the Edit pane while the loupe is in front with its preview
+    /// decoded, and nothing otherwise, as a RAW, a video or a photo only GDK reads.
+    pub(crate) fn sync_edit(&self) {
+        let loupe = self.front_loupe().filter(|l| l.pixels().is_some());
+        self.edit.show(loupe.and_then(|l| l.item()));
     }
 
     /// Open the loupe on the grid's photo at `position`, in the one tab it reuses, right after
@@ -258,9 +274,15 @@ impl Window {
         }
     }
 
-    /// The Info pane follows the tab in front, and a closed loupe, compare or survey lets go of
-    /// what it decoded.
+    /// The Info pane follows the tab in front, a closed loupe, compare or survey lets go of what
+    /// it decoded, and the Edit pane brought to the front has the loupe render for its histogram.
     pub(crate) fn connect_tabs(self: &Rc<Self>) {
+        let weak = Rc::downgrade(self);
+        self.panes.connect_visible_child_name_notify(move |_| {
+            if let Some(loupe) = weak.upgrade().and_then(|w| w.loupe()) {
+                loupe.rerender();
+            }
+        });
         let weak = Rc::downgrade(self);
         self.tabs.connect_selected_page_notify(move |_| {
             if let Some(window) = weak.upgrade() {

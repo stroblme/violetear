@@ -3,17 +3,20 @@
 //! decoded whole for a zoom past that preview. A file the core cannot decode is read as GDK reads
 //! it, else as its thumbnail, else held as the reason it cannot be shown.
 //!
-//! The loupe, compare and survey each hold their own, told of each decode as it lands.
+//! The loupe, compare and survey each hold their own, told of each decode as it lands, and the
+//! loupe's keeps each preview in linear light too, which the editor renders from.
 
 use crate::item::Item;
 use crate::work::off_thread;
+use colibri_core::decode::Rgba32F;
 use colibri_core::{color, decode, paths, thumb};
 use gtk::prelude::*;
 use gtk::{gdk, glib};
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
+use std::sync::Arc;
 
 /// A photo as a view holds it.
 #[derive(Clone)]
@@ -24,6 +27,8 @@ pub enum Shown {
         full: (i32, i32),
         /// Whether decoding it whole would give more pixels than `texture` has.
         more: bool,
+        /// The preview in linear light where the store keeps it and the core decoded the photo.
+        pixels: Option<Arc<Rgba32F>>,
     },
     Failed(String),
 }
@@ -38,6 +43,8 @@ pub struct Decodes {
     /// The paths whose decode is on its way.
     asked: RefCell<HashSet<String>>,
     landed: RefCell<Option<Landed>>,
+    /// Whether each preview's linear pixels are kept beside its texture.
+    pixels: Cell<bool>,
 }
 
 impl Decodes {
@@ -47,7 +54,19 @@ impl Decodes {
             held: RefCell::default(),
             asked: RefCell::default(),
             landed: RefCell::default(),
+            pixels: Cell::new(false),
         })
+    }
+
+    /// Keep each preview's linear pixels beside its texture, as the loupe's editor renders them.
+    pub fn keep_pixels(&self) {
+        self.pixels.set(true);
+    }
+
+    /// Let go of what is held for `rel`, so the next show decodes it again, as after it was
+    /// written over.
+    pub fn forget(&self, rel: &str) {
+        self.held.borrow_mut().retain(|(r, _)| r != rel);
     }
 
     /// Tell `landed` of each decode as it lands, with its path and whether it is the photo whole.
@@ -96,15 +115,20 @@ impl Decodes {
         }
         let path = self.root.join(&rel);
         let file = upright(&item.photo().exif);
+        let keep = self.pixels.get();
         let weak = Rc::downgrade(self);
         glib::spawn_future_local(async move {
-            let loaded = off_thread("decode", move || load(&path, edge)).await;
+            let loaded = off_thread("decode", move || {
+                load(&path, edge)
+                    .map(|(texture, pixels)| (texture, pixels.is_some(), pixels.filter(|_| keep)))
+            })
+            .await;
             let Some(decodes) = weak.upgrade() else {
                 return;
             };
             decodes.asked.borrow_mut().remove(&rel);
             let shown = match loaded {
-                Some(Ok((texture, core))) => {
+                Some(Ok((texture, core, pixels))) => {
                     let own = (texture.width(), texture.height());
                     let full = if core {
                         full_size(own, edge, file)
@@ -115,6 +139,7 @@ impl Decodes {
                         texture,
                         full,
                         more: core && full.0 > own.0,
+                        pixels,
                     }
                 }
                 Some(Err(why)) => Shown::Failed(why),
@@ -133,6 +158,7 @@ impl Decodes {
             texture: preview,
             full,
             more: true,
+            pixels,
         }) = self.get(rel)
         else {
             return;
@@ -147,6 +173,7 @@ impl Decodes {
                 texture: preview,
                 full,
                 more: false,
+                pixels,
             },
         );
         let (path, rel) = (self.root.join(rel), rel.to_string());
@@ -158,7 +185,8 @@ impl Decodes {
                 return;
             };
             decodes.asked.borrow_mut().remove(&rel);
-            let (Some(Ok(texture)), Some(Shown::Photo { full, .. })) = (whole, decodes.get(&rel))
+            let (Some(Ok(texture)), Some(Shown::Photo { full, pixels, .. })) =
+                (whole, decodes.get(&rel))
             else {
                 return;
             };
@@ -168,6 +196,7 @@ impl Decodes {
                     texture,
                     full,
                     more: false,
+                    pixels,
                 },
             );
             decodes.tell(&rel, true);
@@ -191,11 +220,11 @@ pub fn edge(widget: &impl IsA<gtk::Widget>) -> u32 {
 }
 
 /// `path` for the screen at most `edge` pixels either way: through the core, else as GDK reads
-/// it, else its thumbnail. The flag says whether the core decoded it, so a zoom can ask it for
-/// every pixel.
-fn load(path: &Path, edge: u32) -> Result<(gdk::Texture, bool), String> {
+/// it, else its thumbnail. The core's decode comes with its linear pixels, which tell a zoom it
+/// can ask the core for every pixel.
+fn load(path: &Path, edge: u32) -> Result<(gdk::Texture, Option<Arc<Rgba32F>>), String> {
     let e = match decode::decode_scaled(path, edge) {
-        Ok(decoded) => return Ok((texture(&decoded), true)),
+        Ok(decoded) => return Ok((texture(&decoded), Some(Arc::new(decoded.pixels)))),
         Err(e) => e,
     };
     // Each size the spec has, largest first, as one GNOME made may be of any of them.
@@ -206,7 +235,7 @@ fn load(path: &Path, edge: u32) -> Result<(gdk::Texture, bool), String> {
         })
     };
     match gdk::Texture::from_filename(path).ok().or_else(thumbnail) {
-        Some(texture) => Ok((texture, false)),
+        Some(texture) => Ok((texture, None)),
         // The reason, without the path the error leads with.
         None => Err(e
             .to_string()

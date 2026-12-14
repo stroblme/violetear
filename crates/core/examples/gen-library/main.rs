@@ -5,7 +5,8 @@
 //! ```
 //!
 //! Invoked by `make library`. It writes 60 JPEGs over five nested folders, with EXIF from three
-//! cameras over two years (GPS on some, two turned by Orientation 6), a few PNG, TIFF and WebP
+//! cameras over two years (GPS on some, two turned by Orientation 6, one at a camera's full size
+//! for the editing drills), a few PNG, TIFF and WebP
 //! scans, zero-byte RAW and video placeholders, and XMP sidecars in darktable's and digiKam's
 //! forms. The same build always writes the same library.
 //!
@@ -79,6 +80,9 @@ const SHOOTS: [Shoot; 5] = [
 
 /// Photos turned by Orientation 6, as a camera held upright writes them: `(shoot, index)`.
 const TURNED: [(usize, usize); 2] = [(1, 3), (3, 5)];
+/// The photo written at a camera's size, `DSCF0401.JPG`, so the editing drills render a preview
+/// that fills the screen.
+const LARGE: (usize, usize) = (4, 0);
 /// Zero-byte placeholders: two RAWs beside their JPEGs, as a RAW+JPEG camera writes them, and
 /// two videos.
 const PLACEHOLDERS: [&str; 4] = [
@@ -114,7 +118,11 @@ fn main() -> Result<()> {
                 _ => 60 + rng.below(1800) as i64,
             });
             let path = dir.join(name(camera, &taken, 100 * s + i + 1));
-            picture(&mut rng).save(&path)?;
+            let size = match (s, i) == LARGE {
+                true => (3000, 2000),
+                false => (WIDTH, HEIGHT),
+            };
+            picture(&mut rng, size).save(&path)?;
             let gps = shoot
                 .gps
                 .filter(|_| i % 3 != 2)
@@ -132,7 +140,7 @@ fn main() -> Result<()> {
         "negative-1.tif",
         "shared.webp",
     ] {
-        picture(&mut rng).save(scans.join(name))?;
+        picture(&mut rng, (WIDTH, HEIGHT)).save(scans.join(name))?;
     }
     for rel in PLACEHOLDERS {
         fs::write(out.join(rel), b"")?;
@@ -204,28 +212,30 @@ fn name(camera: Camera, taken: &chrono::NaiveDateTime, number: usize) -> String 
     }
 }
 
-/// A gradient in a random direction with a disc and a bar over it, so thumbnails tell apart.
-fn picture(rng: &mut Rng) -> RgbImage {
+/// A gradient in a random direction with a disc and a bar over it, so thumbnails tell apart,
+/// drawn alike at any size, since each draw takes the same numbers from `rng`.
+fn picture(rng: &mut Rng, (width, height): (u32, u32)) -> RgbImage {
     let [from, to, disc, bar] = [(); 4].map(|_| [rng.byte(), rng.byte(), rng.byte()]);
     let (dx, dy) = (rng.unit() * 2.0 - 1.0, rng.unit() * 2.0 - 1.0);
+    let scale = f64::from(width) / f64::from(WIDTH);
     let (cx, cy, r) = (
-        rng.unit() * f64::from(WIDTH),
-        rng.unit() * f64::from(HEIGHT),
-        30.0 + rng.unit() * 120.0,
+        rng.unit() * f64::from(width),
+        rng.unit() * f64::from(height),
+        (30.0 + rng.unit() * 120.0) * scale,
     );
-    let (top, height) = (
-        rng.below(HEIGHT as usize - 40) as u32,
-        10 + rng.below(30) as u32,
+    let (top, bar_height) = (
+        (rng.below(HEIGHT as usize - 40) as f64 * scale) as u32,
+        ((10 + rng.below(30)) as f64 * scale) as u32,
     );
-    RgbImage::from_fn(WIDTH, HEIGHT, |x, y| {
+    RgbImage::from_fn(width, height, |x, y| {
         let (fx, fy) = (f64::from(x), f64::from(y));
         if (fx - cx).powi(2) + (fy - cy).powi(2) < r * r {
             return Rgb(disc);
         }
-        if (top..top + height).contains(&y) {
+        if (top..top + bar_height).contains(&y) {
             return Rgb(bar);
         }
-        let t = ((fx / f64::from(WIDTH) - 0.5) * dx + (fy / f64::from(HEIGHT) - 0.5) * dy + 0.5)
+        let t = ((fx / f64::from(width) - 0.5) * dx + (fy / f64::from(height) - 0.5) * dy + 0.5)
             .clamp(0.0, 1.0);
         Rgb([0, 1, 2].map(|c| (f64::from(from[c]) * (1.0 - t) + f64::from(to[c]) * t) as u8))
     })
