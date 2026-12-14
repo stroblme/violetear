@@ -9,8 +9,11 @@
 //! the editor decode a local copy (`http` speaks to the server).
 
 mod http;
+pub mod login;
 mod walk;
 
+#[cfg(any(test, feature = "test-server"))]
+pub mod test_server;
 #[cfg(test)]
 mod tests;
 
@@ -250,6 +253,18 @@ impl DavLibrary {
     }
 }
 
+/// The names of the folders directly in the folder at `url`, by name, as a folder chooser lists
+/// an account's folders one level at a time, since Nextcloud refuses a listing of every level.
+pub fn list_folders(url: &str, login: &str, password: &str) -> Result<Vec<String>> {
+    let server = Server::new(url, login, password)?;
+    let mut names: Vec<String> = (server.list("", 1)?.into_iter())
+        .filter(|e| e.folder && !e.rel.is_empty() && !e.rel.starts_with('.'))
+        .map(|e| e.rel)
+        .collect();
+    names.sort_by_key(|name| name.to_lowercase());
+    Ok(names)
+}
+
 impl Drop for DavLibrary {
     /// Stop the worker and wait for it, so nothing writes the index once the library is gone. A
     /// walk in progress runs to its end first.
@@ -289,7 +304,7 @@ fn work(
                 }
                 first = false;
             }
-            Err(e @ Error::Refused(_)) => return Err(e),
+            Err(e @ (Error::Refused(_) | Error::Login(_))) => return Err(e),
             Err(e) => tracing::warn!("walking {}: {e}", server.base),
         }
         match stop.recv_timeout(poll) {

@@ -20,13 +20,12 @@ use crate::item::Item;
 use crate::window::Window;
 use crate::work::off_thread;
 use adw::prelude::*;
-use colibri_core::{Query, paths, thumb};
+use colibri_core::Query;
 use gtk::{gdk, glib};
 use pin::{PIN, Pin};
 use shumate::prelude::*;
 use std::cell::{Cell, RefCell};
 use std::collections::{HashMap, HashSet};
-use std::path::PathBuf;
 use std::rc::{Rc, Weak};
 
 /// The grid square that gathers a cluster, a little larger than a marker so two seldom overlap.
@@ -142,6 +141,9 @@ impl Map {
             .halign(gtk::Align::Center)
             .css_classes(["pill"])
             .build();
+        // Why it is off for a library elsewhere, which the map is made for and goes with.
+        let library = window.library();
+        geotag.set_tooltip_text(library.as_ref().and_then(|l| l.unoffered("win.geotag")));
         let empty = adw::StatusPage::builder()
             .icon_name("mark-location-symbolic")
             .title("No Places")
@@ -453,38 +455,31 @@ impl Map {
         let rels: Vec<String> = (rels.into_iter())
             .filter(|rel| textures.insert(rel.clone(), None).is_none())
             .collect();
-        let Some(root) = (self.window.upgrade())
-            .and_then(|w| w.library())
-            .map(|l| l.root().to_path_buf())
-        else {
+        let Some(source) = self.window.upgrade().and_then(|w| w.library()) else {
             return;
         };
         if rels.is_empty() {
             return;
         }
-        let paths: Vec<PathBuf> = rels.iter().map(|rel| root.join(rel)).collect();
         let (tx, mut rx) = futures_channel::mpsc::unbounded();
         glib::spawn_future_local(off_thread("thumbnail", move || {
-            thumb::thumbnails(&paths::thumbnails_dir(), &paths, THUMB, |path, made| {
+            source.thumbnails(&rels, THUMB, |rel, made| {
                 let texture = made
                     .ok()
                     .and_then(|png| gdk::Texture::from_filename(png).ok());
-                let _ = tx.unbounded_send((path.to_path_buf(), texture));
+                let _ = tx.unbounded_send((rel.to_string(), texture));
             });
         }));
         let window = self.window.clone();
         glib::spawn_future_local(async move {
-            while let Ok((path, texture)) = rx.recv().await {
+            while let Ok((rel, texture)) = rx.recv().await {
                 let Some(map) = window.upgrade().and_then(|w| w.map.borrow().clone()) else {
                     return;
-                };
-                let Some(rel) = rels.iter().find(|rel| root.join(rel) == path) else {
-                    continue;
                 };
                 map.textures
                     .borrow_mut()
                     .insert(rel.clone(), texture.clone());
-                for pin in map.pins.borrow().values().filter(|p| p.top == *rel) {
+                for pin in map.pins.borrow().values().filter(|p| p.top == rel) {
                     pin.picture.set_paintable(texture.as_ref());
                 }
             }

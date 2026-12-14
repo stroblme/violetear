@@ -77,7 +77,8 @@ fn offer(window: &Rc<Window>, found: Candidate) {
         if let Some(import) = open {
             return import.put(vec![source], false);
         }
-        if window.library().is_none() {
+        // A card goes into a folder here, never into a library elsewhere.
+        if window.library().is_none_or(|l| l.local().is_none()) {
             return;
         }
         let weak = Rc::downgrade(&window);

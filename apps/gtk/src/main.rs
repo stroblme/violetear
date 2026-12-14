@@ -15,10 +15,12 @@
 mod actions;
 mod albums;
 mod analysis;
+mod askpass;
 mod badges;
 #[cfg(feature = "bench")]
 mod bench;
 mod compare;
+mod connect;
 mod cull;
 mod decodes;
 mod edit;
@@ -31,18 +33,23 @@ mod groups;
 mod import;
 mod info;
 mod item;
+mod keyring;
 mod loading;
 mod loupe;
 mod map;
 mod moves;
+mod nextcloud;
+mod opening;
 mod place;
 mod print;
 mod quality;
+mod reconnect;
 mod rename;
 mod settings;
 mod shell;
 mod sidebar;
 mod slideshow;
+mod source;
 mod start;
 mod survey;
 mod terminal;
@@ -74,8 +81,15 @@ fn ms() -> u128 {
 }
 
 fn main() -> glib::ExitCode {
+    // ssh asking for a passphrase, before anything else writes to stdout, which is its answer.
+    if let Some(code) = askpass::maybe_run() {
+        return code;
+    }
     // Here, as `tracing` leaves a disabled event's fields unevaluated.
     START.get_or_init(Instant::now);
+    if let Ok(exe) = std::env::current_exe() {
+        colibri_api::ssh::set_askpass(exe);
+    }
     tracing_subscriber::fmt()
         .with_env_filter(tracing_subscriber::EnvFilter::from_default_env())
         .init();

@@ -19,7 +19,6 @@ use colibri_core::{Flag, Query};
 use gtk::{gio, glib};
 use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
-use std::path::Path;
 use std::rc::{Rc, Weak};
 
 /// Each suspect's reasons, by its path, which the cells read as they bind.
@@ -46,9 +45,9 @@ pub struct Quality {
 }
 
 impl Quality {
-    pub fn new(window: &Rc<Window>, root: &Path) -> Rc<Quality> {
+    pub fn new(window: &Rc<Window>) -> Rc<Quality> {
         let thumbs = Thumbs::new(
-            root.to_path_buf(),
+            window,
             crate::grid::thumb_edge(window.window.scale_factor()),
         );
         let store = gio::ListStore::new::<Item>();

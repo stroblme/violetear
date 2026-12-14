@@ -47,7 +47,9 @@ pub fn tree(window: &Rc<Window>, shot: PathBuf) {
             window.library()
         })
         .await;
-        let root = library.root().to_path_buf();
+        let Some(root) = library.local().map(|l| l.root().to_path_buf()) else {
+            fail("the library is no folder here");
+        };
         only_in_tmp("tree", &root);
         let burst = root.join(BURST);
         if let Err(e) = std::fs::create_dir(&burst) {

@@ -108,6 +108,10 @@ fn a_library_is_read_rated_and_fetched_over_the_wire() {
     );
     assert!(!library.located("", &Query::default()).unwrap().is_empty());
     library.unanalysed().unwrap();
+    // The analysis pass's answers cross the wire too, whatever it has measured so far.
+    library.similar(10).unwrap();
+    let limits = colibri_core::quality::Thresholds::default();
+    (library.quality_suspects("", &Query::default(), &limits)).unwrap();
 
     // A rating written on the host reads back from its sidecar there, beside the digiKam label
     // the generator wrote.

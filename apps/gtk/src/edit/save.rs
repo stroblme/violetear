@@ -3,7 +3,9 @@
 //!
 //! The core's `export` does the work and carries the original's EXIF and sidecar along. Each
 //! dialog sits over a function that saves without asking, which the export drill calls, since a
-//! dialog takes no response under Xvfb.
+//! dialog takes no response under Xvfb. A photo of a library elsewhere saves from the copy the
+//! editor decoded, whose sidecar is not beside it, so its metadata as the window holds it goes
+//! along in a sidecar of its own.
 
 use super::export::Output;
 use crate::item::Item;
@@ -11,7 +13,8 @@ use crate::window::{Window, name_of};
 use crate::work::off_thread;
 use adw::prelude::*;
 use colibri_core::develop::Params;
-use colibri_core::export::{self, ExportOptions, Format};
+use colibri_core::export::{self, ExportOptions, Format, Metadata};
+use colibri_core::{Meta, sidecar};
 use gtk::glib;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
@@ -36,10 +39,14 @@ pub async fn save_to(
     opts: ExportOptions,
 ) -> Result<(), String> {
     let library = window.library().ok_or("the library is closed")?;
-    let source = library.root().join(item.rel());
-    let saved = params.clone();
+    let (rel, meta, saved) = (item.rel(), item.meta(), params.clone());
     let done = off_thread("save", move || {
-        export::export(&source, &params, &dest, &opts)
+        let source = library.file(&rel).map_err(|e| e.to_string())?;
+        export::export(&source, &params, &dest, &opts).map_err(|e| e.to_string())?;
+        if library.local().is_none() {
+            carry(&dest, meta, opts.metadata).map_err(|e| e.to_string())?;
+        }
+        Ok(())
     })
     .await;
     match done {
@@ -47,9 +54,20 @@ pub async fn save_to(
             window.edit.saved(item, &saved);
             Ok(())
         }
-        Some(Err(e)) => Err(e.to_string()),
+        Some(Err(e)) => Err(e),
         None => Err("its encoder stopped".to_string()),
     }
+}
+
+/// Write `meta` into a sidecar beside the saved file `dest`, without its place for `NoGps` and
+/// not at all for the copyright alone, which a sidecar of colibri's own does not hold.
+fn carry(dest: &Path, meta: Meta, what: Metadata) -> colibri_core::Result<()> {
+    let meta = match what {
+        Metadata::All => meta,
+        Metadata::NoGps => Meta { gps: None, ..meta },
+        Metadata::CopyrightOnly => return Ok(()),
+    };
+    sidecar::write(dest, &meta)
 }
 
 /// Ask where to save the edited photo and as what, then save it there.
@@ -59,10 +77,19 @@ pub fn save_as(window: &Rc<Window>) {
     };
     let rel = item.rel();
     let library = window.library();
-    let source = library.map(|l| l.root().join(&rel)).unwrap_or_default();
-    let here = source.parent().map(Path::to_path_buf).unwrap_or_default();
+    let local = library.as_ref().and_then(|l| l.local());
+    let source = local.map(|l| l.root().join(&rel)).unwrap_or_default();
+    // A photo elsewhere saves into the Pictures folder here until another is picked.
+    let here = match local {
+        Some(_) => source.parent().map(Path::to_path_buf).unwrap_or_default(),
+        None => {
+            glib::user_special_dir(glib::UserDirectory::Pictures).unwrap_or_else(glib::home_dir)
+        }
+    };
     let folder = window.edit.folder.borrow().clone().unwrap_or(here.clone());
-    let stem = source.file_stem().map(|s| s.to_string_lossy().into_owned());
+    let stem = Path::new(&rel)
+        .file_stem()
+        .map(|s| s.to_string_lossy().into_owned());
     let stem = stem.unwrap_or_default();
     // Beside the original a name of its own, so the save never meets it.
     let name = match folder == here {
@@ -147,6 +174,7 @@ pub fn overwrite(window: &Rc<Window>) {
 /// it fails. The edits then go, as the file now holds them, and the loupe decodes it again.
 pub async fn overwrite_now(window: &Rc<Window>, item: &Item) -> Result<(), String> {
     let library = window.library().ok_or("the library is closed")?;
+    let library = library.local().ok_or("it is in a library elsewhere")?;
     let format = format_of(Path::new(&item.rel())).ok_or("colibri cannot write its format yet")?;
     let source = library.root().join(item.rel());
     let opts = ExportOptions {
@@ -190,7 +218,7 @@ pub fn batch(window: &Rc<Window>) -> Option<(Rc<Output>, gtk::Button)> {
         window.toast("Select the photos to save first");
         return None;
     }
-    let root = window.library()?.root().to_path_buf();
+    let root = window.library()?.local()?.root().to_path_buf();
     let first = root.join(items[0].rel());
     let here = first.parent().map(Path::to_path_buf).unwrap_or_default();
     let folder = window.edit.folder.borrow().clone().unwrap_or(here);

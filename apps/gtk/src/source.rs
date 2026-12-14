@@ -1,0 +1,300 @@
+//! The library a window is open on: a folder here (`colibri_core::Library`), a library on a host
+//! over ssh (`colibri_api::RemoteLibrary`) or one on Nextcloud or another WebDAV server
+//! (`colibri_dav::DavLibrary`), behind one type every view asks alike.
+//!
+//! It is an enum and not a trait, since the three are known and fixed, their roots are of
+//! different types, and what only a folder here offers, import, rename, duplicates and
+//! geotagging, is reached through [`Source::local`], so a view asks for it once and never meets
+//! a refusal late. [`Source::file`] and [`Source::thumbnail`] answer a local path, the file itself
+//! here and a copy in the cache for a library elsewhere, which the core decodes as it decodes any
+//! file. They wait on the network, so only a worker calls them.
+
+use colibri_api::ssh::Url;
+use colibri_api::{RemoteLibrary, Result};
+use colibri_core::index::Timeline;
+use colibri_core::quality::{Suspect, Thresholds};
+use colibri_core::similar::Alike;
+use colibri_core::stack::Stack;
+use colibri_core::{Library, Meta, Photo, Query, paths, thumb};
+use colibri_dav::DavLibrary;
+use std::ops::Deref;
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::time::Duration;
+
+pub enum Source {
+    Local(Library),
+    Ssh {
+        library: Detached<RemoteLibrary>,
+        url: Url,
+    },
+    Dav(Detached<DavLibrary>),
+}
+
+/// Each method's call on whichever library it is, a local library's error taken into the remote
+/// ones' type.
+macro_rules! each {
+    ($source:expr, $library:ident => $call:expr) => {
+        match $source {
+            Source::Local($library) => Ok($call?),
+            Source::Ssh {
+                library: $library, ..
+            } => $call,
+            Source::Dav($library) => $call,
+        }
+    };
+}
+
+impl Source {
+    /// The library, where it is a folder on this machine.
+    pub fn local(&self) -> Option<&Library> {
+        match self {
+            Source::Local(library) => Some(library),
+            _ => None,
+        }
+    }
+
+    /// The address it is known by among the recent libraries: a folder's canonical path, an
+    /// `ssh://` address or a WebDAV folder's address without its trailing slash.
+    pub fn address(&self) -> String {
+        match self {
+            Source::Local(library) => library.root().display().to_string(),
+            Source::Ssh { url, .. } => url.to_string(),
+            Source::Dav(library) => library.root().trim_end_matches('/').to_string(),
+        }
+    }
+
+    /// Its name, the last part of its path, or the host or the login for a whole one.
+    pub fn name(&self) -> String {
+        name_of(&self.address())
+    }
+
+    /// What a library elsewhere does not offer yet of the action `action`, as its tooltip says
+    /// it, and `None` for what this one offers.
+    pub fn unoffered(&self, action: &str) -> Option<&'static str> {
+        let dav = matches!(self, Source::Dav(_));
+        match action {
+            _ if self.local().is_some() => None,
+            "win.import" => Some(
+                "Import copies photos from this machine, which a library elsewhere cannot take in yet",
+            ),
+            "win.rename" => Some("Renaming photos in a library elsewhere is not offered yet"),
+            "win.find-duplicates" => Some(
+                "Finding duplicates reads every photo whole, which a library elsewhere does not offer yet",
+            ),
+            "win.find-similar" | "win.find-suspects" if dav => {
+                Some("The analysis pass does not run over WebDAV, as it would download every photo")
+            }
+            "win.geotag" => Some("Geotagging a library elsewhere is not offered yet"),
+            "win.overwrite" => Some(
+                "Saving over a photo elsewhere is not offered yet, so Save As keeps the edit on this machine",
+            ),
+            "win.batch" => Some(
+                "Saving a preset into a folder fetches each photo, which a library elsewhere does not offer yet",
+            ),
+            _ => None,
+        }
+    }
+
+    pub fn folders(&self) -> Result<Vec<String>> {
+        each!(self, l => l.folders())
+    }
+
+    /// The photos directly in `folder` that `q` matches, as the Folders pane lists them.
+    pub fn photos(&self, folder: &str, q: &Query) -> Result<Vec<Photo>> {
+        each!(self, l => l.photos(folder, q))
+    }
+
+    pub fn photos_under(&self, folder: &str, q: &Query) -> Result<Vec<Photo>> {
+        each!(self, l => l.photos_under(folder, q))
+    }
+
+    pub fn stacks_under(&self, folder: &str, q: &Query, gap: Duration) -> Result<Vec<Stack>> {
+        each!(self, l => l.stacks_under(folder, q, gap))
+    }
+
+    pub fn timeline(&self, folder: &str, q: &Query) -> Result<Timeline> {
+        each!(self, l => l.timeline(folder, q))
+    }
+
+    pub fn located(&self, folder: &str, q: &Query) -> Result<Vec<(String, f64, f64)>> {
+        each!(self, l => l.located(folder, q))
+    }
+
+    pub fn unanalysed(&self) -> Result<usize> {
+        each!(self, l => l.unanalysed())
+    }
+
+    /// The quality scan's suspects, none over WebDAV, where the analysis pass does not run.
+    pub fn quality_suspects(
+        &self,
+        folder: &str,
+        q: &Query,
+        t: &Thresholds,
+    ) -> Result<Vec<Suspect>> {
+        match self {
+            Source::Local(l) => Ok(l.quality_suspects(folder, q, t)?),
+            Source::Ssh { library, .. } => library.quality_suspects(folder, q, t),
+            Source::Dav(_) => Ok(Vec::new()),
+        }
+    }
+
+    /// The similar photos, none over WebDAV, where the analysis pass does not run.
+    pub fn similar(&self, max_distance: u32) -> Result<Vec<Vec<Alike>>> {
+        match self {
+            Source::Local(l) => Ok(l.similar(max_distance)?),
+            Source::Ssh { library, .. } => library.similar(max_distance),
+            Source::Dav(_) => Ok(Vec::new()),
+        }
+    }
+
+    pub fn set_meta(&self, rel: &str, meta: &Meta) -> Result<()> {
+        each!(self, l => l.set_meta(rel, meta))
+    }
+
+    /// The photo at `rel` as a file here: itself in a local library, else a copy fetched into
+    /// the cache.
+    pub fn file(&self, rel: &str) -> Result<PathBuf> {
+        match self {
+            Source::Local(library) => Ok(library.root().join(rel)),
+            Source::Ssh { library, .. } => Ok(library.read(rel)?.0),
+            Source::Dav(library) => Ok(library.read(rel)?.0),
+        }
+    }
+
+    /// A thumbnail of the photo at `rel`, the spec's smallest size that holds `edge` pixels: the
+    /// freedesktop cache's for a local photo, else the host's or the server's copied here.
+    pub fn thumbnail(&self, rel: &str, edge: u32) -> Result<PathBuf> {
+        match self {
+            Source::Local(library) => Ok(thumb::thumbnail(
+                &paths::thumbnails_dir(),
+                &library.root().join(rel),
+                edge,
+            )?),
+            Source::Ssh { library, .. } => library.thumbnail(rel, edge),
+            Source::Dav(library) => library.thumbnail(rel, edge),
+        }
+    }
+
+    /// The thumbnails of the photos at `rels`, each told to `made` as it lands, a thread per core
+    /// making them for a local library and as many fetches as a host or a server takes at once
+    /// for one elsewhere.
+    pub fn thumbnails(
+        &self,
+        rels: &[String],
+        edge: u32,
+        made: impl Fn(&str, Result<PathBuf>) + Sync,
+    ) {
+        if let Source::Local(library) = self {
+            let root = library.root();
+            let paths: Vec<PathBuf> = rels.iter().map(|rel| root.join(rel)).collect();
+            return thumb::thumbnails(&paths::thumbnails_dir(), &paths, edge, |path, png| {
+                if let Some(rel) = path.strip_prefix(root).ok().and_then(Path::to_str) {
+                    made(rel, png.map_err(Into::into));
+                }
+            });
+        }
+        let next = AtomicUsize::new(0);
+        std::thread::scope(|scope| {
+            for _ in 0..colibri_api::transfer::SESSIONS.min(rels.len()) {
+                scope.spawn(|| {
+                    while let Some(rel) = rels.get(next.fetch_add(1, Ordering::Relaxed)) {
+                        made(rel, self.thumbnail(rel, edge));
+                    }
+                });
+            }
+        });
+    }
+}
+
+/// A library's name from its address, the last part of its path, or the host of a whole one.
+pub fn name_of(address: &str) -> String {
+    let path = match address.split_once("://") {
+        Some((_, rest)) => rest.split_once('/').map_or("", |(_, path)| path),
+        None => address,
+    };
+    match path.trim_end_matches('/').rsplit('/').next() {
+        Some(name) if !name.is_empty() => decoded(name),
+        _ => host_of(address).to_string(),
+    }
+}
+
+/// Where the library at `address` is: a folder from home, `host:/path` over ssh, or a Nextcloud
+/// folder's path on its server.
+pub fn place_of(address: &str) -> String {
+    if let Ok(url) = colibri_api::ssh::parse(address) {
+        return format!("{}:{}", url.authority(), url.path.display());
+    }
+    match address.split_once("/remote.php/dav/files/") {
+        // `/remote.php/dav/files/<user>/<folder>` is `<folder>` in the user's files.
+        Some((server, files)) => {
+            let folder = files.split_once('/').map_or("", |(_, folder)| folder);
+            format!("{}/{}", host_of(server), decoded(folder))
+        }
+        None if address.contains("://") => address.to_string(),
+        None => crate::start::abbreviate(Path::new(address)),
+    }
+}
+
+/// The host part of an address, the address itself where it has none.
+fn host_of(address: &str) -> &str {
+    let rest = address.split_once("://").map_or(address, |(_, rest)| rest);
+    rest.split('/').next().unwrap_or(rest)
+}
+
+/// A WebDAV path's part as a user reads it, its escapes undone.
+fn decoded(part: &str) -> String {
+    gtk::glib::Uri::unescape_string(part, None::<&str>)
+        .map_or_else(|| part.to_string(), |s| s.to_string())
+}
+
+/// A library whose drop blocks, as a remote one's reaps ssh or waits for a walk to end, dropped on
+/// a thread of its own wherever its last handle goes, so the main loop never waits for it.
+pub struct Detached<T: Send + 'static>(Option<T>);
+
+impl<T: Send + 'static> Detached<T> {
+    pub fn new(library: T) -> Detached<T> {
+        Detached(Some(library))
+    }
+}
+
+impl<T: Send + 'static> Deref for Detached<T> {
+    type Target = T;
+
+    fn deref(&self) -> &T {
+        self.0.as_ref().expect("taken only as it drops")
+    }
+}
+
+impl<T: Send + 'static> Drop for Detached<T> {
+    fn drop(&mut self) {
+        if let Some(library) = self.0.take() {
+            // A thread that cannot start drops it here, as the closure goes with the error.
+            let _ = std::thread::Builder::new()
+                .name("colibri-drop".to_string())
+                .spawn(move || drop(library));
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_library_is_named_and_placed_by_its_address() {
+        let home = gtk::glib::home_dir();
+        let pictures = home.join("Pictures").display().to_string();
+        assert_eq!(name_of(&pictures), "Pictures");
+        assert_eq!(place_of(&pictures), "~/Pictures");
+        assert_eq!(name_of("ssh://me@box:2222/srv/photos"), "photos");
+        assert_eq!(
+            place_of("ssh://me@box:2222/srv/photos"),
+            "me@box:2222:/srv/photos"
+        );
+        assert_eq!(name_of("ssh://box/"), "box");
+        let photos = "https://cloud.example/remote.php/dav/files/me/My%20Photos";
+        assert_eq!(name_of(photos), "My Photos");
+        assert_eq!(place_of(photos), "cloud.example/My Photos");
+    }
+}

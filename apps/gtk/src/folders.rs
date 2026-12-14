@@ -106,10 +106,11 @@ impl State {
         glib::spawn_future_local(async move {
             let asked = folder.clone();
             let listed = off_thread("tree", move || {
-                let photos = library.photos(&asked, &Query::default())?;
-                let mut rels: Vec<String> = photos.into_iter().map(|p| p.rel).collect();
-                rels.sort_unstable();
-                Ok::<_, colibri_core::Error>(rels)
+                library.photos(&asked, &Query::default()).map(|photos| {
+                    let mut rels: Vec<String> = photos.into_iter().map(|p| p.rel).collect();
+                    rels.sort_unstable();
+                    rels
+                })
             })
             .await;
             let Some(state) = state.upgrade() else {

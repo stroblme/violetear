@@ -194,7 +194,7 @@ pub fn export(window: &Rc<Window>) {
     // Whether the photo is asked for, and whether its edit has begun.
     let (opened, started) = (Cell::new(false), Cell::new(false));
     after_paint(window, move |window| {
-        let Some(root) = window.library().map(|l| l.root().to_path_buf()) else {
+        let Some(root) = super::root_of(window) else {
             return false;
         };
         if !root.starts_with("/tmp") {
@@ -305,10 +305,9 @@ pub fn keep_web_preset(window: &Window) {
 pub fn preset_export(window: &Rc<Window>) {
     let mut asked = false;
     poll(window, move |window| {
-        let Some(library) = window.library().filter(|_| WALKED.get()) else {
+        let Some(root) = super::root_of(window).filter(|_| WALKED.get()) else {
             return false;
         };
-        let root = library.root().to_path_buf();
         only_in_tmp("preset-export", &root);
         if !asked {
             let Some(grid) = window.grid() else {
@@ -334,7 +333,9 @@ pub fn preset_export(window: &Rc<Window>) {
                     gps: Some(gps),
                     ..item.meta()
                 };
-                if let Err(e) = library.set_meta(&item.rel(), &meta) {
+                let library = window.library();
+                let written = library.map(|l| l.set_meta(&item.rel(), &meta));
+                if let Some(Err(e)) = written {
                     fail(&e.to_string());
                 }
             }

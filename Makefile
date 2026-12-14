@@ -228,13 +228,17 @@ on_shell = sh -c 'cp -r "$$0" "$$HEADLESS_DIR/copy" && mkdir -p "$$HEADLESS_DIR/
 		COLIBRI_BENCH_SHELL=$$step SHELL=/bin/bash HOME="$$HEADLESS_DIR/home" timeout 60 "$$1" "$$HEADLESS_DIR/copy" || exit 1; \
 	done' $(abspath $(LIBRARY)) $(TARGET_DIR)/colibri
 
+# A launch that names no library on its command line, with the variable $(1) naming a scratch copy
+# of the generated library, which the drill opens itself as a library elsewhere.
+elsewhere = sh -c 'cp -r "$$0" "$$HEADLESS_DIR/copy" && exec env "$$1=$$HEADLESS_DIR/copy" timeout 60 "$$2"' \
+	$(abspath $(LIBRARY)) $(1) $(TARGET_DIR)/colibri
+
 ## drills: run the drills that assert under Xvfb
 #
 # The second launch opens the scratch directory's empty library, which only the launch's own
-# shell can name, and the grid, culling, rename, compare, survey, zoom, loading, edit, stacks,
-# similar, quality, output, preset export, map, geotag and shell drills a copy of the generated
-# library.
-# The shell drill runs the colibri-cli beside the app.
+# shell can name, and the grid, culling, rename, compare, survey, zoom, loading, tree, edit,
+# stacks, similar, quality, output, preset export, map, geotag, shell, remote and WebDAV drills a
+# copy of the generated library. The shell and remote drills run the colibri-cli beside the app.
 drills: gtk-bench cli xvfb $(LIBRARY)/.gen-library
 	@$(call drill,COLIBRI_BENCH_SMOKE=1 timeout 60 $(TARGET_DIR)/colibri,bench smoke first-frame [0-9],no first frame from the smoke drill)
 	@$(call drill,COLIBRI_BENCH_SMOKE=1 sh -c 'exec timeout 60 "$$0" "$$HEADLESS_DIR/library"' $(TARGET_DIR)/colibri,bench smoke walked [0-9],the walk of the library named on the command line never landed)
@@ -247,6 +251,7 @@ drills: gtk-bench cli xvfb $(LIBRARY)/.gen-library
 	@$(call drill,COLIBRI_BENCH_SURVEY=1 $(on_copy),bench survey dropped count=5,survey never painted its photos or never dropped one)
 	@$(call drill,COLIBRI_BENCH_ZOOM=1 $(on_copy),bench zoom pinch worst=,Ctrl+scroll or a pinch moved the point under the pointer)
 	@$(call drill,COLIBRI_BENCH_LOADING=1 $(on_copy),bench loading survey spinner-at=,a slow decode showed no spinner or a quick one showed it)
+	@$(call drill,COLIBRI_BENCH_TREE=1 $(on_copy),bench tree picked .* folder=,the Folders pane never listed a folder's photos or never followed the loupe)
 	@$(call drill,COLIBRI_BENCH_EDIT=1 $(on_copy),bench edit burst [0-9]* moves,the edit pane's slider moves never reached the loupe)
 	@$(call drill,COLIBRI_BENCH_EXPORT=1 $(on_copy),bench export .* ok,the edited photo was never saved at its crop's size)
 	@$(call drill,COLIBRI_BENCH_STACKS=1 $(on_copy),bench stacks stacked=[0-9]* opened=,the grid's stacks never opened or folded their photos)
@@ -259,6 +264,8 @@ drills: gtk-bench cli xvfb $(LIBRARY)/.gen-library
 	@$(call drill,COLIBRI_BENCH_MAP=1 $(on_copy),bench map zoom=13 markers=,the map never clustered the located photos)
 	@$(call drill,COLIBRI_BENCH_GEOTAG=1 $(on_copy),bench geotag undone .* place=none,the GPX's places never reached the sidecars or their undo never took them back)
 	@$(call drill,$(on_shell),bench shell ended held=0,the held shell never came back with its screen or never ended)
+	@$(call drill,$(call elsewhere,COLIBRI_BENCH_REMOTE),bench remote rated .* rating=3,the library served over a pipe never showed its photos or its rating never reached the sidecar)
+	@$(call drill,$(call elsewhere,COLIBRI_BENCH_DAV),bench dav rated .* rating=3,the library over WebDAV never showed its photos or its rating never reached the sidecar)
 
 # The generated library the drills copy, made again when its generator changes.
 $(LIBRARY)/.gen-library: crates/core/examples/gen-library/main.rs

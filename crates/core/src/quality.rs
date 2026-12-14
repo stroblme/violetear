@@ -74,7 +74,7 @@ impl Default for Thresholds {
 }
 
 /// Why the quality scan suggests rejecting a photo.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Reason {
     Blurred,
     Overexposed,
@@ -82,7 +82,7 @@ pub enum Reason {
 }
 
 /// A photo the quality scan suggests rejecting, and why.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Suspect {
     pub photo: Photo,
     pub reasons: Vec<Reason>,
