@@ -13,6 +13,7 @@ pub mod library;
 pub mod paths;
 pub mod photo;
 pub mod query;
+pub mod rename;
 pub mod sidecar;
 pub mod thumb;
 mod walk;

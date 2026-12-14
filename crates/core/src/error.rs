@@ -41,6 +41,9 @@ pub enum Error {
     /// Pixels that do not encode into the format asked for.
     #[error("{0}")]
     Encode(String),
+    /// A name template that does not parse or makes no usable name.
+    #[error("{0}")]
+    Template(String),
 }
 
 pub type Result<T, E = Error> = std::result::Result<T, E>;

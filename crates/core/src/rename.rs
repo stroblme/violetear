@@ -1,0 +1,324 @@
+//! Batch renaming in place: the selected photos named by a template, each with its RAW+JPEG
+//! partners and their sidecars, planned first so that every conflict shows before anything moves.
+//!
+//! The library's watcher sees the renames, so nothing here tells the index.
+
+mod template;
+
+pub(crate) use template::{Template, ext, groups};
+
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
+use std::path::{Path, PathBuf};
+
+use crate::photo::Kind;
+use crate::{Error, Result, sidecar};
+use template::stem;
+
+/// The renames of one batch, which [`run`] makes.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Plan {
+    pub root: PathBuf,
+    /// Each file's rename, relative to `root` with `/` between folders, a photo's sidecar right
+    /// after it.
+    pub moves: Vec<Move>,
+    /// What keeps the plan from running, all of it found before anything moves.
+    pub conflicts: Vec<Conflict>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Move {
+    pub from: String,
+    pub to: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Conflict {
+    /// Several photos would be named `to`.
+    Shared { to: String, from: Vec<String> },
+    /// `to`, the new name of the photo `from` or of its sidecar, is held by a file that stays.
+    Taken { to: String, from: String },
+}
+
+/// Plan renaming the photos `rels` of the library at `root` by `template`, each in its folder.
+///
+/// A selected photo's partners, the files beside it that share its stem, go along, and every
+/// sidecar goes with its photo. A photo the template names as it is already named stays.
+pub fn plan(root: &Path, rels: &[String], template: &str) -> Result<Plan> {
+    let template = Template::parse(template)?;
+    if template.has_folders() {
+        return Err(Error::Template(
+            "a rename keeps photos in their folders, so its template has no /".into(),
+        ));
+    }
+    let mut folders = Folders::default();
+    let mut photos = BTreeSet::new();
+    for rel in rels {
+        let path = root.join(rel);
+        let dir = path.parent().unwrap_or(root);
+        if !folders.holds(&path)? {
+            return Err(Error::NotFound(rel.clone()));
+        }
+        let partners = (folders.names(dir)?.iter())
+            .map(|name| dir.join(name))
+            .filter(|p| Kind::of(p).is_some() && stem(p) == stem(&path));
+        photos.extend(partners);
+    }
+
+    let mut renames = Vec::new();
+    for group in groups(photos.into_iter().collect())? {
+        for file in group.files {
+            let to = file.with_file_name(template.render(&group.fields, &ext(&file), 0)?);
+            if to != file {
+                renames.push((file, to));
+            }
+        }
+    }
+    let mut moves = Vec::new();
+    for (from, to) in &renames {
+        moves.push((from.clone(), to.clone()));
+        let xmp = sidecar::path_for(from);
+        if folders.holds(&xmp)? {
+            moves.push((xmp, sidecar::path_for(to)));
+        }
+    }
+
+    let leaving: HashSet<&PathBuf> = moves.iter().map(|(from, _)| from).collect();
+    let mut targets: BTreeMap<&PathBuf, Vec<&PathBuf>> = BTreeMap::new();
+    for (from, to) in &renames {
+        targets.entry(to).or_default().push(from);
+    }
+    let rel = |path: &Path| {
+        path.strip_prefix(root)
+            .unwrap_or(path)
+            .display()
+            .to_string()
+    };
+    let mut conflicts = Vec::new();
+    for (to, from) in targets {
+        if let [from] = from[..] {
+            for taken in [to.clone(), sidecar::path_for(to)] {
+                if folders.holds(&taken)? && !leaving.contains(&taken) {
+                    conflicts.push(Conflict::Taken {
+                        to: rel(&taken),
+                        from: rel(from),
+                    });
+                }
+            }
+        } else {
+            conflicts.push(Conflict::Shared {
+                to: rel(to),
+                from: from.into_iter().map(|f| rel(f)).collect(),
+            });
+        }
+    }
+    Ok(Plan {
+        root: root.to_path_buf(),
+        moves: (moves.iter())
+            .map(|(from, to)| Move {
+                from: rel(from),
+                to: rel(to),
+            })
+            .collect(),
+        conflicts,
+    })
+}
+
+/// Make `plan`'s renames and return the plan that undoes them.
+///
+/// Every file goes to a hidden temp name in its folder first and then on to its new name, so a
+/// swap or a cycle lands, each step a rename that never overwrites. A step that fails, on a name
+/// taken since the plan among others, puts every file back where it was before the error returns.
+pub fn run(plan: &Plan) -> Result<Plan> {
+    if let Some(Conflict::Shared { to, .. } | Conflict::Taken { to, .. }) = plan.conflicts.first() {
+        return Err(Error::Exists(plan.root.join(to).display().to_string()));
+    }
+    let pid = std::process::id();
+    let paths: Vec<_> = (plan.moves.iter().enumerate())
+        .map(|(i, m)| {
+            let from = plan.root.join(&m.from);
+            let temp = from.with_file_name(format!(".colibri-rename-{pid}-{i}"));
+            (from, temp, plan.root.join(&m.to))
+        })
+        .collect();
+    let there = paths.iter().map(|(from, temp, _)| (from, temp));
+    let on = paths.iter().map(|(_, temp, to)| (temp, to));
+    let mut done = Vec::new();
+    for (from, to) in there.chain(on) {
+        if let Err(e) = crate::fs::rename_new(from, to) {
+            for (from, to) in done.into_iter().rev() {
+                if let Err(e) = crate::fs::rename_new(to, from) {
+                    let (to, from) = (to.display(), from.display());
+                    tracing::error!("Cannot move {to} back to {from}: {e}");
+                }
+            }
+            return Err(e);
+        }
+        done.push((from, to));
+    }
+    Ok(Plan {
+        root: plan.root.clone(),
+        moves: (plan.moves.iter())
+            .map(|m| Move {
+                from: m.to.clone(),
+                to: m.from.clone(),
+            })
+            .collect(),
+        conflicts: Vec::new(),
+    })
+}
+
+/// The names in each folder a plan looks into, each folder listed once.
+#[derive(Default)]
+struct Folders(HashMap<PathBuf, HashSet<String>>);
+
+impl Folders {
+    fn names(&mut self, dir: &Path) -> Result<&HashSet<String>> {
+        if !self.0.contains_key(dir) {
+            let failed = |e| Error::io(dir.display(), e);
+            let names = (std::fs::read_dir(dir).map_err(failed)?)
+                .map(|entry| Ok(entry?.file_name().to_string_lossy().into_owned()))
+                .collect::<std::io::Result<_>>()
+                .map_err(failed)?;
+            self.0.insert(dir.to_path_buf(), names);
+        }
+        Ok(&self.0[dir])
+    }
+
+    /// Whether anything is at `path`.
+    fn holds(&mut self, path: &Path) -> Result<bool> {
+        let (Some(dir), Some(name)) = (path.parent(), path.file_name()) else {
+            return Ok(false);
+        };
+        Ok(self.names(dir)?.contains(&*name.to_string_lossy()))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::time::{Duration, SystemTime};
+
+    /// Write `bytes` to `name` in `dir` with an mtime `secs` after the epoch.
+    fn put(dir: &Path, name: &str, bytes: &str, secs: u64) {
+        let file = std::fs::File::create(dir.join(name)).unwrap();
+        std::io::Write::write_all(&mut &file, bytes.as_bytes()).unwrap();
+        (file.set_modified(SystemTime::UNIX_EPOCH + Duration::from_secs(secs))).unwrap();
+    }
+
+    fn read(dir: &Path, name: &str) -> String {
+        std::fs::read_to_string(dir.join(name)).unwrap_or_default()
+    }
+
+    fn names(dir: &Path) -> BTreeSet<String> {
+        (std::fs::read_dir(dir).unwrap())
+            .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+            .collect()
+    }
+
+    fn rels(names: &[&str]) -> Vec<String> {
+        names.iter().map(|n| n.to_string()).collect()
+    }
+
+    fn moves(pairs: &[(&str, &str)]) -> Vec<Move> {
+        (pairs.iter())
+            .map(|(from, to)| Move {
+                from: from.to_string(),
+                to: to.to_string(),
+            })
+            .collect()
+    }
+
+    #[test]
+    fn a_rename_takes_partners_and_sidecars_along_and_its_undo_puts_them_back() {
+        let lib = tempfile::tempdir().unwrap();
+        let dir = lib.path().join("2025");
+        std::fs::create_dir(&dir).unwrap();
+        put(&dir, "IMG_1.jpg", "one", 1000);
+        put(&dir, "IMG_1.jpg.xmp", "one's", 1000);
+        put(&dir, "IMG_1.CR3", "raw", 5000);
+        put(&dir, "IMG_1.CR3.xmp", "raw's", 5000);
+        put(&dir, "IMG_2.jpg", "two", 2000);
+        let before = names(&dir);
+
+        let plan = plan(
+            lib.path(),
+            &rels(&["2025/IMG_1.jpg", "2025/IMG_2.jpg"]),
+            "trip-{seq:2}",
+        );
+        let plan = plan.unwrap();
+        assert_eq!(plan.conflicts, []);
+        assert_eq!(
+            plan.moves,
+            moves(&[
+                ("2025/IMG_1.jpg", "2025/trip-01.jpg"),
+                ("2025/IMG_1.jpg.xmp", "2025/trip-01.jpg.xmp"),
+                ("2025/IMG_1.CR3", "2025/trip-01.CR3"),
+                ("2025/IMG_1.CR3.xmp", "2025/trip-01.CR3.xmp"),
+                ("2025/IMG_2.jpg", "2025/trip-02.jpg"),
+            ])
+        );
+        let undo = run(&plan).unwrap();
+        assert_eq!(read(&dir, "trip-01.CR3.xmp"), "raw's");
+        assert_eq!(read(&dir, "trip-02.jpg"), "two");
+        assert_eq!(names(&dir).len(), before.len());
+
+        run(&undo).unwrap();
+        assert_eq!(names(&dir), before);
+        assert_eq!(read(&dir, "IMG_1.jpg.xmp"), "one's");
+    }
+
+    #[test]
+    fn a_rename_lands_a_swap_and_refuses_conflicts_before_anything_moves() {
+        let lib = tempfile::tempdir().unwrap();
+        let dir = lib.path();
+        // In capture order p2 comes first, so `p{seq}` swaps the two.
+        put(dir, "p2.jpg", "older", 1000);
+        put(dir, "p2.jpg.xmp", "older's", 1000);
+        put(dir, "p1.jpg", "newer", 2000);
+        let plan = plan(dir, &rels(&["p1.jpg", "p2.jpg"]), "p{seq}").unwrap();
+        assert_eq!(plan.conflicts, []);
+        let undo = run(&plan).unwrap();
+        assert_eq!(read(dir, "p1.jpg"), "older");
+        assert_eq!(read(dir, "p1.jpg.xmp"), "older's");
+        assert_eq!(read(dir, "p2.jpg"), "newer");
+        assert!(!dir.join("p2.jpg.xmp").exists());
+        run(&undo).unwrap();
+        assert_eq!(read(dir, "p2.jpg.xmp"), "older's");
+        assert_eq!(names(dir).len(), 3);
+
+        for name in ["a.jpg", "b.jpg", "c.jpg", "c-x.jpg", "d.jpg", "d-x.jpg.xmp"] {
+            put(dir, name, name, 3000);
+        }
+        let before = names(dir);
+        let shared = super::plan(dir, &rels(&["a.jpg", "b.jpg"]), "same").unwrap();
+        assert_eq!(
+            shared.conflicts,
+            [Conflict::Shared {
+                to: "same.jpg".into(),
+                from: rels(&["a.jpg", "b.jpg"]),
+            }]
+        );
+        let taken = super::plan(dir, &rels(&["c.jpg", "d.jpg"]), "{name}-x").unwrap();
+        assert_eq!(
+            taken.conflicts,
+            [
+                Conflict::Taken {
+                    to: "c-x.jpg".into(),
+                    from: "c.jpg".into(),
+                },
+                // An orphaned sidecar would hand its metadata to the photo renamed beside it.
+                Conflict::Taken {
+                    to: "d-x.jpg.xmp".into(),
+                    from: "d.jpg".into(),
+                },
+            ]
+        );
+        assert!(matches!(run(&shared), Err(Error::Exists(_))));
+        assert!(matches!(run(&taken), Err(Error::Exists(_))));
+        assert_eq!(names(dir), before);
+        assert!(matches!(
+            super::plan(dir, &rels(&["a.jpg"]), "{year}/{name}"),
+            Err(Error::Template(_))
+        ));
+    }
+}
