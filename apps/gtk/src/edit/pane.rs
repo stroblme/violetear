@@ -278,7 +278,17 @@ impl Pane {
             move || adjustment.set_value(default)
         };
         on_double_click(&line, reset.clone());
-        on_double_click(&scale, reset);
+        on_double_click(&scale, reset.clone());
+        // And from the keyboard, as nothing else clears a slider.
+        let keys = gtk::EventControllerKey::new();
+        keys.connect_key_pressed(move |_, key, _, _| match key {
+            gdk::Key::BackSpace | gdk::Key::Delete => {
+                reset();
+                glib::Propagation::Stop
+            }
+            _ => glib::Propagation::Proceed,
+        });
+        scale.add_controller(keys);
         self.rows.borrow_mut().push(Row {
             adjustment,
             get,

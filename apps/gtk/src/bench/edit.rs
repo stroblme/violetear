@@ -32,6 +32,12 @@ fn open_large(window: &Rc<Window>) -> bool {
     true
 }
 
+/// Say why the export drill failed, and fail.
+fn fail(why: &str) -> ! {
+    eprintln!("bench export failed: {why}");
+    std::process::exit(1);
+}
+
 /// What the editing drill is doing.
 enum Phase {
     Opening,
@@ -167,9 +173,11 @@ fn report(name: &str, times: &[(f64, f64)]) {
 }
 
 /// `COLIBRI_BENCH_EXPORT`, with a library inside `/tmp`: edit the large photo, save it beside
-/// the library through Save As's own save, and check the file's size is the crop's.
+/// the library through Save As's own save and then over the original through Overwrite's, and
+/// check each file's size is the crop's and the edits went with the overwrite.
 pub fn export(window: &Rc<Window>) {
-    let started = Cell::new(false);
+    // Whether the photo is asked for, and whether its edit has begun.
+    let (opened, started) = (Cell::new(false), Cell::new(false));
     after_paint(window, move |window| {
         let Some(root) = window.library().map(|l| l.root().to_path_buf()) else {
             return false;
@@ -181,13 +189,15 @@ pub fn export(window: &Rc<Window>) {
             );
             std::process::exit(1);
         }
-        if started.get() || !open_large(window) {
+        if !opened.get() {
+            opened.set(open_large(window));
             return false;
         }
-        started.set(true);
-        let Some(item) = window.loupe().and_then(|l| l.item()) else {
+        // The Edit pane takes the photo once its preview is decoded.
+        let Some(item) = window.edit.item().filter(|_| !started.get()) else {
             return false;
         };
+        started.set(true);
         window.edit.change("exposure", |p| p.exposure = 0.5);
         window.edit.change("crop", |p| {
             p.geometry.crop = Some(geometry::Crop {
@@ -212,22 +222,36 @@ pub fn export(window: &Rc<Window>) {
             let check = saved.and_then(|()| {
                 let src = colibri_core::decode::decode(&source).map_err(|e| e.to_string())?;
                 let out = colibri_core::decode::decode(&dest).map_err(|e| e.to_string())?;
-                let want =
-                    geometry::frame_size(src.pixels.width, src.pixels.height, &params.geometry);
+                let (w, h) = (src.pixels.width, src.pixels.height);
+                let want = geometry::frame_size(w, h, &params.geometry);
                 let got = (out.pixels.width, out.pixels.height);
-                match (got == want, window.edit.unsaved(&item.rel())) {
+                match (
+                    got == want && want != (w, h),
+                    window.edit.unsaved(&item.rel()),
+                ) {
                     (true, false) => Ok(got),
-                    (false, _) => Err(format!("saved {got:?}, the crop is {want:?}")),
+                    (false, _) => Err(format!("saved {got:?} of {w}x{h}, the crop is {want:?}")),
                     (true, true) => Err("the photo still reads as unsaved".to_string()),
                 }
             });
-            match check {
-                Ok((w, h)) => println!("bench export {} {w}x{h} {ms:.0} ok", dest.display()),
-                Err(why) => {
-                    eprintln!("bench export failed: {why}");
-                    std::process::exit(1);
-                }
+            let (w, h) = check.unwrap_or_else(|why| fail(&why));
+            // Then over the original itself, which takes the crop's size and drops the edits.
+            let at = Instant::now();
+            save::overwrite_now(&window, &item)
+                .await
+                .unwrap_or_else(|why| fail(&why));
+            let over = at.elapsed().as_secs_f64() * 1e3;
+            let read = colibri_core::decode::decode(&source).map_err(|e| e.to_string());
+            let size = read
+                .map(|d| (d.pixels.width, d.pixels.height))
+                .unwrap_or_else(|why| fail(&why));
+            if size != (w, h) || window.edit.params(&item.rel()) != Params::default() {
+                fail(&format!("the original reads {size:?} with its edits kept"));
             }
+            println!(
+                "bench export {} {w}x{h} {ms:.0} overwrite {over:.0} ok",
+                dest.display()
+            );
             if let Some(app) = gtk::prelude::GtkWindowExt::application(&window.window) {
                 gtk::prelude::ApplicationExt::quit(&app);
             }

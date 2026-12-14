@@ -297,6 +297,10 @@ impl Loupe {
                 self.page.set_visible_child_name("failed");
             }
         }
+        // The Edit pane takes the photo once its preview is decoded, which it renders from.
+        if let Some(window) = self.window.upgrade() {
+            window.sync_edit();
+        }
     }
 
     fn decoded(&self, rel: &str) -> Option<Shown> {

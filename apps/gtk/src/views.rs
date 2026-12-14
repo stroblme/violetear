@@ -137,7 +137,14 @@ impl Window {
     /// front.
     pub(crate) fn sync_info(&self) {
         self.info.set(self.current());
-        self.edit.show(self.front_loupe().and_then(|l| l.item()));
+        self.sync_edit();
+    }
+
+    /// Show the loupe's photo in the Edit pane while the loupe is in front with its preview
+    /// decoded, and nothing otherwise, as a RAW, a video or a photo only GDK reads.
+    pub(crate) fn sync_edit(&self) {
+        let loupe = self.front_loupe().filter(|l| l.pixels().is_some());
+        self.edit.show(loupe.and_then(|l| l.item()));
     }
 
     /// Open the loupe on the grid's photo at `position`, in the one tab it reuses, right after

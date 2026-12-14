@@ -354,6 +354,8 @@ impl Loupe {
 
     /// A step to another photo shows its edit, not its original.
     pub(super) fn left_photo(&self) {
+        // A render landing after the step is dropped, so coming back asks again.
+        self.preview.last.take();
         self.preview.before.set(false);
         self.before_label.set_visible(false);
         self.overlay.left_photo();

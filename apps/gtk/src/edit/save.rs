@@ -139,19 +139,25 @@ pub fn overwrite(window: &Rc<Window>) {
     dialog.set_response_appearance("overwrite", adw::ResponseAppearance::Destructive);
     let weak = Rc::downgrade(window);
     dialog.connect_response(None, move |_, response| {
-        if let Some(window) = weak.upgrade().filter(|_| response == "overwrite") {
-            overwrite_now(&window, &item);
-        }
+        let Some(window) = weak.upgrade().filter(|_| response == "overwrite") else {
+            return;
+        };
+        let (item, name) = (item.clone(), name.clone());
+        glib::spawn_future_local(async move {
+            match overwrite_now(&window, &item).await {
+                Ok(()) => window.toast(&format!("Saved over {name}")),
+                Err(why) => window.toast(&format!("Cannot overwrite {name}: {why}")),
+            }
+        });
     });
     dialog.present(Some(&window.window));
 }
 
-/// Save `item` over its original with its edits, which then go, as the file now holds them.
-pub fn overwrite_now(window: &Rc<Window>, item: &Item) {
-    let (Some(library), Some(format)) = (window.library(), format_of(Path::new(&item.rel())))
-    else {
-        return;
-    };
+/// Save `item` over its original with its edits, off the main thread, answering what to say if
+/// it fails. The edits then go, as the file now holds them, and the loupe decodes it again.
+pub async fn overwrite_now(window: &Rc<Window>, item: &Item) -> Result<(), String> {
+    let library = window.library().ok_or("the library is closed")?;
+    let format = format_of(Path::new(&item.rel())).ok_or("colibri cannot write its format yet")?;
     let source = library.root().join(item.rel());
     let opts = ExportOptions {
         format,
@@ -159,30 +165,22 @@ pub fn overwrite_now(window: &Rc<Window>, item: &Item) {
         ..ExportOptions::default()
     };
     let params = window.edit.params(&item.rel());
-    let (weak, item) = (Rc::downgrade(window), item.clone());
-    glib::spawn_future_local(async move {
-        let dest = source.clone();
-        let done = off_thread("save", move || {
-            export::export(&source, &params, &dest, &opts)
-        })
-        .await;
-        let Some(window) = weak.upgrade() else {
-            return;
-        };
-        let rel = item.rel();
-        let name = rel.rsplit('/').next().unwrap_or(&rel);
-        match done {
-            Some(Ok(())) => {
-                window.edit.forget(&item);
-                if let Some(loupe) = window.loupe() {
-                    loupe.forget(&rel);
-                }
-                window.toast(&format!("Saved over {name}"));
+    let dest = source.clone();
+    let done = off_thread("save", move || {
+        export::export(&source, &params, &dest, &opts)
+    })
+    .await;
+    match done {
+        Some(Ok(())) => {
+            window.edit.forget(item);
+            if let Some(loupe) = window.loupe() {
+                loupe.forget(&item.rel());
             }
-            Some(Err(e)) => window.toast(&format!("Cannot overwrite {name}: {e}")),
-            None => window.toast(&format!("Cannot overwrite {name}: its encoder stopped")),
+            Ok(())
         }
-    });
+        Some(Err(e)) => Err(e.to_string()),
+        None => Err("its encoder stopped".to_string()),
+    }
 }
 
 /// Ask for a preset and a folder, then lay the preset onto each photo selected in the grid and
@@ -319,6 +317,7 @@ fn run_batch(
         let place = name_of(&folder);
         let failed = results.iter().find_map(|r| r.as_ref().err());
         let said = match (saved, failed) {
+            (1, None) => format!("Saved one photo to {place}"),
             (_, None) => format!("Saved {saved} photos to {place}"),
             (saved, Some(e)) => {
                 format!("Saved {saved} of {n} photos to {place}. Cannot save the rest: {e}")

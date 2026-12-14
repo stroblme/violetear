@@ -192,7 +192,7 @@ It follows the [GNOME Human Interface Guidelines](https://developer.gnome.org/hi
 - Left and Right step through the grid's photos in its order, and Escape goes back to the grid with the photo selected there.
 - An edited photo shows as the engine renders the loupe's own preview, on one thread holding one `Pipeline`, so each stage's output is kept from one render to the next.
   The loupe puts its newest adjustments in a slot that holds one, which the thread takes whenever it is free, so a drag that outruns the renders skips to its latest values and never queues stale ones.
-  Each render comes back as a `GdkMemoryTexture` with the histogram of its bytes, and an edited photo waits for its first render rather than flash as it was.
+  Each render comes back as a `GdkMemoryTexture` with the histogram of its bytes, and an edited photo stays blank until its first render lands, so it never flashes as it was.
 - `\` shows the original in place of the edit until it is pressed again, as in Lightroom, and a step to another photo shows that photo's edit.
   A zoom past the preview leaves an edited photo at its preview's pixels, since the whole decode is not edited.
 - The tools draw over the photo in the engine's own normalised points, so nothing is kept in screen pixels once a drag ends.
@@ -219,10 +219,11 @@ It follows the [GNOME Human Interface Guidelines](https://developer.gnome.org/hi
 
 ### Edit
 
-- The Edit pane edits the loupe's photo while the loupe is in front, and says so in a compact status page otherwise.
+- The Edit pane edits the loupe's photo while the loupe is in front with its preview decoded, and says so in a compact status page otherwise, as for a RAW or a video.
+  `D` in the loupe brings it to the front with the keyboard on its first control.
 - The histogram of the latest render heads it over Auto Exposure and Auto White Balance, then collapsible groups after Lightroom's Develop panel follow, White Balance, Light, Color with the HSL mixer, Curve, Geometry and Retouch, each with a button that resets it.
   The presets, Save As…, Reset All and Overwrite… end the pane.
-- A slider shows its value beside its name and resets on a double-click of either.
+- A slider shows its value beside its name and resets on a double-click of either, or on Backspace or Delete while it has the keyboard.
   One table holds every slider's step, name, range, unit and the adjustment it reads and writes, so a new adjustment is one entry.
 - The curve editor draws the engine's own spline over its channel's histogram.
   A press on a point drags it and a press elsewhere adds one, while a double-click or a drag off the editor removes one, and Page Up, Page Down, the arrows and Delete do the same from the keyboard.

@@ -24,8 +24,10 @@
 //!   `bench edit burst <moves> moves <n> renders last-frame <ms>` for moves made all at once.
 //! - `COLIBRI_BENCH_EXPORT=1` with a folder inside `/tmp`: edits that photo with an exposure and
 //!   a crop, saves it as a JPEG into `export/` beside the library through Save As's own save,
-//!   and prints `bench export <file> <w>x<h> <ms> ok` once the file reads back at the crop's size
-//!   and the photo no longer reads as unsaved. It writes, so it refuses a library outside `/tmp`.
+//!   then over the original through Overwrite's, and prints `bench export <file> <w>x<h> <ms>
+//!   overwrite <ms> ok` once both read back at the crop's size, the photo no longer reads as
+//!   unsaved and the overwrite dropped its edits. It writes, so it refuses a library outside
+//!   `/tmp`.
 
 mod edit;
 

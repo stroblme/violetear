@@ -57,8 +57,8 @@ impl Edit {
         let pane = pane::Pane::new();
         let none = adw::StatusPage::builder()
             .icon_name("document-edit-symbolic")
-            .title("No Photo Open")
-            .description("Open a photo to edit it")
+            .title("No Photo to Edit")
+            .description("A photo opened in the loupe is edited here, RAW and video aside")
             .build();
         none.add_css_class("compact");
         let root = gtk::Stack::new();
@@ -121,8 +121,10 @@ impl Edit {
     /// Bring the pane to the front of the sidebar, the sidebar shown.
     pub fn present(&self) {
         if let Some(window) = self.window() {
+            crate::fade::show(&window);
             window.show_sidebar();
             window.panes.set_visible_child_name("edit");
+            self.root.child_focus(gtk::DirectionType::TabForward);
         }
     }
 
@@ -317,7 +319,12 @@ impl Edit {
         let Some(settings) = self.clipboard.borrow().clone() else {
             return;
         };
-        self.apply(items, &settings, "paste");
+        // RAW and video wait for decoders of their own.
+        let items: Vec<Item> = (items.iter())
+            .filter(|i| i.photo().kind == colibri_core::Kind::Image)
+            .cloned()
+            .collect();
+        self.apply(&items, &settings, "paste");
         if let (Some(window), n @ 2..) = (self.window(), items.len()) {
             window.toast(&format!("Pasted the edits onto {n} photos"));
         }
