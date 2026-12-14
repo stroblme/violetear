@@ -208,6 +208,14 @@ impl Groups {
                 }
             });
             tile.root.add_controller(click);
+            // A right click makes the tile the active one and opens its photo's menu.
+            let (weak, group) = (Rc::downgrade(self), row.group.clone());
+            crate::menu::on_right_click(&tile.root, move |root, at| {
+                if let (Some(groups), Some(row)) = (weak.upgrade(), group.get()) {
+                    groups.set_active((row, place));
+                    crate::menu::popup(root, &crate::menu::photo_menu(), Some(at));
+                }
+            });
             row.tiles.append(&child);
             shown.push(tile);
         }

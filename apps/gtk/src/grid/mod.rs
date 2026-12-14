@@ -16,10 +16,10 @@ mod cell;
 mod stacks;
 pub mod thumbs;
 
-use crate::cull;
 use crate::item::Item;
 use crate::window::Window;
 use crate::work::off_thread;
+use crate::{cull, menu};
 use adw::prelude::*;
 use colibri_core::stack::Stack;
 use colibri_core::{Photo, Query};
@@ -71,9 +71,15 @@ impl Grid {
                 grid.toggle_stacks(std::slice::from_ref(item));
             }
         };
+        let weak = Rc::downgrade(window);
+        let menu = move |item: &Item, cell: &gtk::Widget, at| {
+            if let Some(grid) = weak.upgrade().and_then(|w| w.grid()) {
+                grid.menu(item, cell, at);
+            }
+        };
         let view = gtk::GridView::builder()
             .model(&selection)
-            .factory(&cell::factory(&thumbs, open))
+            .factory(&cell::factory(&thumbs, open, menu))
             .enable_rubberband(true)
             .build();
         let scroller = gtk::ScrolledWindow::builder()
@@ -167,6 +173,11 @@ impl Grid {
             let Some(window) = weak.upgrade() else {
                 return glib::Propagation::Proceed;
             };
+            if let Some(grid) = window.grid().filter(|_| menu::asked(key, state)) {
+                let at = menu::focus_in(grid.page.upcast_ref(), grid.view.upcast_ref());
+                menu::popup(&grid.page, &menu::photo_menu(), at);
+                return glib::Propagation::Stop;
+            }
             let stacked = window.grid().is_some_and(|g| g.stack_key(key, state));
             if stacked || window.view_key(key, state) {
                 return glib::Propagation::Stop;
@@ -387,12 +398,37 @@ impl Grid {
             .collect()
     }
 
+    /// Where the grid shows the photo at `rel`: its own cell, or the cell of the top of the
+    /// closed stack that hides it.
+    pub fn shown_at(&self, rel: &str) -> Option<u32> {
+        let at = |rel: &str| self.items().position(|i| i.rel() == rel);
+        let top = || {
+            let answer = self.answer.borrow();
+            let stack = answer
+                .iter()
+                .find(|s| s.photos.iter().any(|p| p.rel == rel))?;
+            at(&stack.top().rel)
+        };
+        at(rel).or_else(top).map(|at| at as u32)
+    }
+
     /// Select `item` alone, scrolled to and holding the keyboard, as the loupe hands back.
     pub fn select(&self, item: &Item) {
         if let Some(at) = self.store.find(item) {
             let flags = gtk::ListScrollFlags::FOCUS | gtk::ListScrollFlags::SELECT;
             self.view.scroll_to(at, flags, None);
         }
+    }
+
+    /// Open the menu of `item`, right-clicked at `at` in its `cell`: of the selection where the
+    /// photo is part of it, else of the photo alone, selected as a click would.
+    fn menu(&self, item: &Item, cell: &gtk::Widget, at: (f64, f64)) {
+        let selected = (self.store.find(item)).is_some_and(|i| self.selection.is_selected(i));
+        if !selected {
+            self.select(item);
+        }
+        let at = menu::translate(cell, self.page.upcast_ref(), at);
+        menu::popup(&self.page, &menu::photo_menu(), Some(at));
     }
 
     /// Select `items` alone, the first scrolled to, as a cluster of the map selects its photos.

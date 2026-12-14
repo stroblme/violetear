@@ -118,12 +118,26 @@
 //! - `COLIBRI_BENCH_DAV=<library>` with a library inside `/tmp`: the same through colibri-dav's
 //!   test server on a local port, with the password passed in directly, as `bench dav …` lines.
 //!   `COLIBRI_BENCH_HOLD=1` stops either at the grid and stays, for a picture.
+//! - `COLIBRI_BENCH_PALETTE=1` with a folder inside `/tmp`: prints the library's photo count,
+//!   opens the palette on the commands and prints `bench palette commands first-rows <ms>
+//!   rows=<n>`, from asking for it to the first frame with rows, types `3 st` and prints the first
+//!   rows, and picks 3 Stars, printing `bench palette ran "3 Stars" <rel> rating=3` as the grid's
+//!   photo's sidecar reads back. Then it opens Go to Photo and prints `bench palette photos listed
+//!   <ms> rows=<n>`, to the first frame with the library's photos listed, types `dscf0401` and
+//!   prints the first rows, and picks the first, printing `bench palette opened <rel>` once the
+//!   loupe shows it. It writes, so it refuses a library outside `/tmp`.
+//! - `COLIBRI_BENCH_UNDO=1` with a folder inside `/tmp`: rates the grid's photo through its culling
+//!   key, then undoes and redoes it through the window's history, printing `bench undo
+//!   <rated|undone|redone> <rel> rating=<n> undo=<on|greyed|hidden> redo=…` as the sidecar reads
+//!   back each time, and exits 1 unless the stars and the header's Undo and Redo follow. It
+//!   writes, so it refuses a library outside `/tmp`.
 //! - `COLIBRI_BENCH_OPEN=<map|info|geotag|export|nextcloud>` with a folder inside `/tmp`: opens the
 //!   Map tab with its tiles, the Info pane on a photo placed in Zürich, the Geotag dialog with the
 //!   geotag drill's track, the batch dialog with the preset export drill's preset, or Add
 //!   Nextcloud Account… signing in through the test server over the folder, and leaves it to the
 //!   pointer for a screenshot. It prints nothing and does not quit.
 
+mod commands;
 mod dialogs;
 mod edit;
 mod library;
@@ -249,6 +263,12 @@ pub fn install_bench_hooks(window: &Rc<Window>) {
     }
     if let Some(root) = std::env::var_os("COLIBRI_BENCH_DAV") {
         remote::dav(window, PathBuf::from(root));
+    }
+    if std::env::var_os("COLIBRI_BENCH_PALETTE").is_some() {
+        commands::palette(window);
+    }
+    if std::env::var_os("COLIBRI_BENCH_UNDO").is_some() {
+        commands::undo(window);
     }
 }
 

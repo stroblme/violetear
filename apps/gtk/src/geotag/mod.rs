@@ -595,17 +595,22 @@ impl Geotag {
     /// Give the photos at `written` the places `plan` gave them at once, since every later
     /// metadata edit writes a photo's whole sidecar, and say so with Undo.
     fn placed(&self, window: &Rc<Window>, plan: &[(String, Option<Gps>)], written: &[String]) {
-        let mut before = Vec::new();
+        let (mut before, mut after) = (Vec::new(), Vec::new());
         for (rel, gps) in plan.iter().filter(|(rel, _)| written.contains(rel)) {
             if let Some(item) = self.items.iter().find(|i| i.rel() == *rel) {
                 let meta = item.meta();
                 before.push((item.clone(), meta.clone()));
                 item.set_meta(Meta { gps: *gps, ..meta });
+                after.push((item.clone(), item.meta()));
             }
         }
         window.refresh_soon();
         #[cfg(feature = "bench")]
         crate::bench::geotagged(written, &before);
+        let step = window.record(
+            move |window| undo(window, &before),
+            move |window| undo(window, &after),
+        );
         let weak = Rc::downgrade(window);
         let said = match written.len() {
             1 => "Placed 1 photo".to_string(),
@@ -613,7 +618,7 @@ impl Geotag {
         };
         let toast = Toast::new(&said).button("_Undo", move || {
             if let Some(window) = weak.upgrade() {
-                undo(&window, &before);
+                window.undo_step(step);
             }
         });
         window.toasts.add(toast);
@@ -629,16 +634,17 @@ impl Geotag {
     }
 }
 
-/// Give each photo back the place it held before a geotag, as the toast's Undo does.
-pub fn undo(window: &Rc<Window>, before: &[(Item, Meta)]) {
-    let metas = before.iter().map(|(item, old)| {
+/// Give each photo the place `places` holds for it, the one it held before a geotag as the
+/// toast's Undo does, or the geotag's again as a redo does, as no step of the window's history.
+pub fn undo(window: &Rc<Window>, places: &[(Item, Meta)]) {
+    let metas = places.iter().map(|(item, old)| {
         let meta = Meta {
             gps: old.gps,
             ..item.meta()
         };
         (item.clone(), meta)
     });
-    crate::cull::write(window, metas.collect());
+    crate::cull::store(window, metas.collect());
 }
 
 /// The dots' CSS: a disc in the accent colour with a white rim.

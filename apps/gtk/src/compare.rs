@@ -136,6 +136,12 @@ impl Compare {
                 }
             });
             let weak = Rc::downgrade(self);
+            side.viewer.on_zoomed(move || {
+                if let Some(window) = weak.upgrade().and_then(|c| c.window.upgrade()) {
+                    window.sync_front();
+                }
+            });
+            let weak = Rc::downgrade(self);
             side.viewer.on_panned(move || {
                 if let Some(compare) = weak.upgrade() {
                     compare.follow(i);
@@ -328,6 +334,18 @@ impl Compare {
         }
     }
 
+    /// The zoom of the active side's photo, `None` within while fitted, and `None` while no
+    /// photo is shown there.
+    pub fn active_zoom(&self) -> Option<Option<f64>> {
+        self.sides[self.active.get()].viewer.zoom()
+    }
+
+    /// Draw the active side's photo at `zoom`, or fitted with `None`, as `Ctrl+1` and `Ctrl+0`
+    /// do.
+    pub fn set_zoom(&self, zoom: Option<f64>) {
+        self.zoom(self.active.get(), zoom, None);
+    }
+
     /// Draw `side`'s photo at `zoom`, or fitted with `None`, keeping what is under `at` where it
     /// is, and the other side's at the same zoom and centre while they are linked.
     fn zoom(&self, side: usize, zoom: Option<f64>, at: Option<(f64, f64)>) {
@@ -483,6 +501,7 @@ pub fn open(window: &Rc<Window>) {
     let Some(candidate) = candidate else {
         return window.toast("Compare needs a second photo");
     };
+    window.opened(&select.rel());
     compare.open(pool, &select, &candidate);
     window.bring_up(&compare.page, "view-dual-symbolic", "Compare");
 }

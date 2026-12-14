@@ -1,13 +1,17 @@
 //! The action table and what the primary menu, Keyboard Shortcuts and About make of it.
 
-use crate::edit;
+use crate::item::Item;
+use crate::views::Front;
 use crate::window::Window;
+use crate::{cull, edit, palette};
 use adw::prelude::*;
+use colibri_core::{Flag, Label, decode};
 use gtk::{gio, glib};
 use std::rc::Rc;
 
-/// Every action's name, label and accelerators, which the menu and Keyboard Shortcuts both read,
-/// so they cannot disagree.
+/// Every action's name, label and accelerators, which the menus, the palette and Keyboard
+/// Shortcuts all read, so they cannot disagree. A name with a target, as `win.rate(3)`, is one
+/// choice of an action with a parameter.
 pub const ACTIONS: &[(&str, &str, &[&str])] = &[
     ("win.open-folder", "Open Folder…", &["<Primary>o"]),
     (
@@ -16,15 +20,41 @@ pub const ACTIONS: &[(&str, &str, &[&str])] = &[
         &["<Primary><Shift>o"],
     ),
     ("win.nextcloud", "Add Nextcloud Account…", &[]),
+    ("win.open-recent", "Open Recent…", &["<Primary>r"]),
+    ("win.go-to-photo", "Go to Photo…", &["<Primary>e"]),
+    (
+        "win.commands",
+        "Run a Command…",
+        &["<Primary>p", "<Primary><Shift>p"],
+    ),
     ("win.find", "Search Photos", &["<Primary>f"]),
     ("win.save-search", "Save Search as Smart Album…", &[]),
     ("win.find-duplicates", "Find Duplicates…", &[]),
     ("win.find-similar", "Find Similar Photos…", &[]),
     ("win.find-suspects", "Find Blurred or Badly Exposed…", &[]),
     ("win.import", "Import…", &["<Primary><Shift>i"]),
+    // What a photo's menu offers for the current photos. `C`, `N` and `D` alone in the views and
+    // the culling keys, which a chord here would take from a text being typed into.
+    ("win.open-photo", "Open", &[]),
+    ("win.compare", "Compare", &[]),
+    ("win.survey", "Survey", &[]),
+    ("win.edit-photo", "Edit", &[]),
+    ("win.rate(0)", "No Stars", &[]),
+    ("win.rate(1)", "1 Star", &[]),
+    ("win.rate(2)", "2 Stars", &[]),
+    ("win.rate(3)", "3 Stars", &[]),
+    ("win.rate(4)", "4 Stars", &[]),
+    ("win.rate(5)", "5 Stars", &[]),
+    ("win.flag('pick')", "Pick", &[]),
+    ("win.flag('reject')", "Reject", &[]),
+    ("win.flag('none')", "Unflag", &[]),
+    ("win.label('red')", "Red Label", &[]),
+    ("win.label('yellow')", "Yellow Label", &[]),
+    ("win.label('green')", "Green Label", &[]),
+    ("win.label('blue')", "Blue Label", &[]),
     ("win.rename", "Rename…", &["F2"]),
-    ("win.undo-edit", "Undo Edit", &["<Primary>z"]),
-    ("win.redo-edit", "Redo Edit", &["<Primary><Shift>z"]),
+    ("win.undo", "Undo", &["<Primary>z"]),
+    ("win.redo", "Redo", &["<Primary><Shift>z"]),
     ("win.copy-edits", "Copy Edits", &["<Primary><Shift>c"]),
     ("win.paste-edits", "Paste Edits", &["<Primary><Shift>v"]),
     ("win.save-as", "Save As…", &["<Primary><Shift>s"]),
@@ -32,9 +62,16 @@ pub const ACTIONS: &[(&str, &str, &[&str])] = &[
     ("win.batch", "Apply a Preset to the Selection…", &[]),
     // `M` alone in the grid, which a chord here would take from the search entry.
     ("win.map", "Map", &[]),
+    ("win.show-on-map", "Show on Map", &[]),
     ("win.geotag", "Geotag from GPX…", &[]),
     ("win.slideshow", "Slideshow", &["F5"]),
-    ("win.print", "Print…", &["<Primary>p"]),
+    ("win.print", "Print…", &[]),
+    ("win.copy-path", "Copy Path", &[]),
+    ("win.open-in-terminal", "Open in Terminal", &[]),
+    // `Ctrl+0` and `Ctrl+1`, which the loupe and compare handle themselves, as a terminal zooms
+    // its font with `Ctrl+0`.
+    ("win.zoom-fit", "Zoom to Fit", &[]),
+    ("win.zoom-actual", "Zoom to 100 %", &[]),
     ("win.terminal", "New Terminal", &["<Primary>j"]),
     ("win.close-tab", "Close Tab", &["<Primary>w"]),
     ("win.sidebar", "Toggle Sidebar", &["F9"]),
@@ -48,6 +85,9 @@ pub const ACTIONS: &[(&str, &str, &[&str])] = &[
     ("win.about", "About Colibri", &[]),
     ("app.quit", "Quit", &["<Primary>q"]),
 ];
+
+/// The actions whose own sync enables them, the Edit pane's for Overwrite Original.
+const OWN_SYNC: &[&str] = &["win.overwrite"];
 
 /// The label [`ACTIONS`] gives `action`, or the name itself for one it does not list.
 pub fn label_of(action: &str) -> &str {
@@ -107,65 +147,143 @@ fn kept_in_terminal(action: &str, accel: &str) -> bool {
         || (accel.contains("<Primary>") && accel.contains("<Shift>"))
 }
 
-/// The `win.` actions of `window`.
+/// The `win.` actions of `window`, one for each name of [`ACTIONS`] and one for all the choices
+/// of an action with a parameter.
 pub fn install(window: &Rc<Window>) {
     for (full, _, _) in ACTIONS {
-        let Some(name) = full.strip_prefix("win.") else {
+        let Some(detailed) = full.strip_prefix("win.") else {
             continue;
         };
-        let action = gio::SimpleAction::new(name, None);
+        let Ok((name, target)) = gio::Action::parse_detailed_name(detailed) else {
+            continue;
+        };
+        if window.window.lookup_action(&name).is_some() {
+            continue;
+        }
+        let action = gio::SimpleAction::new(&name, target.as_ref().map(|t| t.type_()));
         let weak = Rc::downgrade(window);
-        action.connect_activate(move |_, _| {
-            let Some(window) = weak.upgrade() else {
-                return;
-            };
-            match name {
-                "open-folder" => window.choose_folder(),
-                "open-remote" => crate::connect::ask(&window, None, false),
-                "nextcloud" => crate::nextcloud::ask(&window, None, None),
-                "find" => window.find(),
-                "save-search" => crate::albums::save(&window),
-                "find-duplicates" => window.find_groups(crate::groups::Find::Duplicates),
-                "find-similar" => window.find_groups(crate::groups::Find::Similar),
-                "find-suspects" => window.find_suspects(),
-                "import" => crate::import::open(&window, None),
-                "rename" => crate::rename::open(&window),
-                "undo-edit" | "redo-edit" => undo(&window, name == "undo-edit"),
-                // A focused terminal copies and pastes text with the same chords.
-                "copy-edits" => match crate::terminal::focused(&window) {
-                    Some(term) => term.copy(),
-                    None => {
-                        if let Some(item) = window.current().first() {
-                            window.edit.copy(item);
-                        }
-                    }
-                },
-                "paste-edits" => match crate::terminal::focused(&window) {
-                    Some(term) => term.paste(),
-                    None => window.edit.paste(&window.current()),
-                },
-                "save-as" => edit::save::save_as(&window),
-                "overwrite" => edit::save::overwrite(&window),
-                "batch" => drop(edit::save::batch(&window)),
-                "map" => crate::map::open(&window),
-                "geotag" => crate::geotag::open(&window),
-                "slideshow" => crate::slideshow::start(&window),
-                "print" => crate::print::print(&window),
-                "terminal" => window.open_terminal(None),
-                "close-tab" => {
-                    if let Some(page) = window.tabs.selected_page() {
-                        window.tabs.close_page(&page);
-                    }
-                }
-                "sidebar" => window.toggle_sidebar(),
-                "preferences" => window.prefs().present(&window.window),
-                "shortcuts" => shortcuts(&window.window),
-                "about" => about(&window.window),
-                _ => {}
+        let name = name.to_string();
+        action.connect_activate(move |_, target| {
+            if let Some(window) = weak.upgrade() {
+                run(&window, &name, target);
             }
         });
         window.window.add_action(&action);
     }
+    // The header's pair walks the view's history even while a text has the keyboard, which a
+    // click leaves where it was.
+    for (button, back) in [(&window.undo, true), (&window.redo, false)] {
+        let weak = Rc::downgrade(window);
+        button.connect_clicked(move |_| {
+            if let Some(window) = weak.upgrade() {
+                walk(&window, back);
+            }
+        });
+    }
+}
+
+/// Run the `win.` action `name`, with `target` for one with a parameter.
+fn run(window: &Rc<Window>, name: &str, target: Option<&glib::Variant>) {
+    let current = || window.current();
+    match name {
+        "open-folder" => window.choose_folder(),
+        "open-remote" => crate::connect::ask(window, None, false),
+        "nextcloud" => crate::nextcloud::ask(window, None, None),
+        "open-recent" => drop(palette::open(window, palette::Mode::Libraries)),
+        "go-to-photo" => drop(palette::open(window, palette::Mode::Photos)),
+        "commands" => drop(palette::open(window, palette::Mode::Commands)),
+        "find" => window.find(),
+        "save-search" => crate::albums::save(window),
+        "find-duplicates" => window.find_groups(crate::groups::Find::Duplicates),
+        "find-similar" => window.find_groups(crate::groups::Find::Similar),
+        "find-suspects" => window.find_suspects(),
+        "import" => crate::import::open(window, None),
+        "open-photo" | "edit-photo" => {
+            if let Some(item) = current().first() {
+                window.reveal(&item.rel());
+            }
+            // After the loupe takes the keyboard on idle, so the pane's first control has it, as
+            // `D` gives it.
+            let weak = Rc::downgrade(window);
+            let edit = name == "edit-photo";
+            glib::idle_add_local_once(move || {
+                if let Some(window) = weak.upgrade().filter(|_| edit) {
+                    window.edit.present();
+                }
+            });
+        }
+        "compare" => crate::compare::open(window),
+        "survey" => crate::survey::open(window),
+        "rate" | "flag" | "label" => {
+            if let Some(edit) = target.and_then(|t| culling(name, t)) {
+                cull::apply(window, &current(), edit, false);
+            }
+        }
+        "rename" => crate::rename::open(window),
+        "undo" | "redo" => undo(window, name == "undo"),
+        // A focused terminal copies and pastes text with the same chords.
+        "copy-edits" => match crate::terminal::focused(window) {
+            Some(term) => term.copy(),
+            None => {
+                if let Some(item) = current().first() {
+                    window.edit.copy(item);
+                }
+            }
+        },
+        "paste-edits" => match crate::terminal::focused(window) {
+            Some(term) => term.paste(),
+            None => window.edit.paste(&current()),
+        },
+        "save-as" => edit::save::save_as(window),
+        "overwrite" => edit::save::overwrite(window),
+        "batch" => drop(edit::save::batch(window)),
+        "map" => crate::map::open(window),
+        "show-on-map" => {
+            if let Some((lat, lon)) = current().iter().find_map(|i| i.photo().exif.gps) {
+                crate::map::show_place(window, lat, lon);
+            }
+        }
+        "geotag" => crate::geotag::open(window),
+        "slideshow" => crate::slideshow::start(window),
+        "print" => crate::print::print(window),
+        "copy-path" => window.copy_paths(&current()),
+        "open-in-terminal" => {
+            if let Some(item) = current().first() {
+                let rel = item.rel();
+                window.open_terminal(Some(rel.rsplit_once('/').map_or("", |(folder, _)| folder)));
+            }
+        }
+        "zoom-fit" => window.zoom_front(None),
+        "zoom-actual" => window.zoom_front(Some(1.0)),
+        "terminal" => window.open_terminal(None),
+        "close-tab" => {
+            if let Some(page) = window.tabs.selected_page() {
+                window.tabs.close_page(&page);
+            }
+        }
+        "sidebar" => window.toggle_sidebar(),
+        "preferences" => window.prefs().present(&window.window),
+        "shortcuts" => shortcuts(&window.window),
+        "about" => about(&window.window),
+        _ => {}
+    }
+}
+
+/// The culling edit a choice of Rate, Flag or Label names.
+fn culling(name: &str, target: &glib::Variant) -> Option<cull::Edit> {
+    if name == "rate" {
+        return Some(cull::Edit::Stars(u8::try_from(target.get::<i32>()?).ok()?));
+    }
+    Some(match target.str()? {
+        "pick" => cull::Edit::Flag(Flag::Pick),
+        "reject" => cull::Edit::Flag(Flag::Reject),
+        "none" => cull::Edit::Flag(Flag::None),
+        "red" => cull::Edit::Label(Label::Red),
+        "yellow" => cull::Edit::Label(Label::Yellow),
+        "green" => cull::Edit::Label(Label::Green),
+        "blue" => cull::Edit::Label(Label::Blue),
+        _ => return None,
+    })
 }
 
 /// What a library elsewhere may not offer, which [`sync_offered`] turns off and explains.
@@ -180,24 +298,16 @@ const MAY_NOT_OFFER: [&str; 8] = [
     "win.batch",
 ];
 
-/// Turn off what the library open does not offer, so nothing fails late, and say why on its item
-/// of the primary menu. A `GMenu` item holds no tooltip, so it goes on the menu's own button for
+/// Turn off what the library open does not offer (`Window::sync_front`), so nothing fails late,
+/// a photo's menu hiding it and the palette leaving it out, and say why on its item of the
+/// primary menu. A `GMenu` item holds no tooltip, so it goes on the menu's own button for
 /// the item, which GTK shows while the item is insensitive. That button is a `GtkModelButton`,
 /// which activates its item without being `GtkActionable`, so it is found by its label. Overwrite
 /// Original then follows the photo as well (`Edit::sync_actions`).
 pub fn sync_offered(window: &Window) {
     let library = window.library();
     let why = |action: &str| library.as_ref().and_then(|l| l.unoffered(action));
-    for action in MAY_NOT_OFFER {
-        let name = action.trim_start_matches("win.");
-        if let Some(action) = window
-            .window
-            .lookup_action(name)
-            .and_downcast::<gio::SimpleAction>()
-        {
-            action.set_enabled(why(&format!("win.{name}")).is_none());
-        }
-    }
+    window.sync_front();
     let mut widgets: Vec<gtk::Widget> = window
         .menu
         .popover()
@@ -224,21 +334,23 @@ pub fn sync_offered(window: &Window) {
 /// The primary menu's button. `primary` gives it GNOME's `F10`.
 pub fn menu_button() -> gtk::MenuButton {
     let menu = gio::Menu::new();
-    // By what an item changes: which library the window is on, its photos, the views over the
-    // whole library, the places, the edits, what shows or prints the photos, the shell beside
-    // them, then the application.
-    let sections: [&[&str]; 8] = [
-        &["win.open-folder", "win.open-remote", "win.nextcloud"],
-        &["win.import", "win.rename"],
+    // What the window does whichever photo is in front, after accent's `primary_actions`: which
+    // library the window is on, what comes into it, the views over the whole library, the shell
+    // beside it, then the application. A photo's commands are its menu's and the palette's.
+    let sections: [&[&str]; 5] = [
         &[
-            "win.save-search",
+            "win.open-folder",
+            "win.open-remote",
+            "win.nextcloud",
+            "win.open-recent",
+        ],
+        &["win.import"],
+        &[
+            "win.map",
             "win.find-duplicates",
             "win.find-similar",
             "win.find-suspects",
         ],
-        &["win.map", "win.geotag"],
-        &["win.save-as", "win.overwrite", "win.batch"],
-        &["win.slideshow", "win.print"],
         &["win.terminal"],
         &["win.preferences", "win.shortcuts", "win.about", "app.quit"],
     ];
@@ -258,18 +370,198 @@ pub fn menu_button() -> gtk::MenuButton {
         .build()
 }
 
-/// Undo or redo the loupe's photo's last edit, or a text's own typing while one has the
-/// keyboard, since the application's chords come before a widget's own.
-fn undo(window: &Window, back: bool) {
+/// Undo or redo a text's own typing while one has the keyboard, since the application's chords
+/// come before a widget's own, else in the view in front ([`walk`]).
+fn undo(window: &Rc<Window>, back: bool) {
     let focus = gtk::prelude::GtkWindowExt::focus(&window.window);
     if let Some(text) = focus.and_downcast::<gtk::Text>() {
         let action = if back { "text.undo" } else { "text.redo" };
         let _ = text.activate_action(action, None);
         return;
     }
-    match back {
-        true => window.edit.undo(),
-        false => window.edit.redo(),
+    walk(window, back);
+}
+
+/// Undo or redo in the view in front, as the header's pair does: the photo's edits in the loupe,
+/// the window's history of culling and metadata writes elsewhere, and nothing in a terminal.
+fn walk(window: &Rc<Window>, back: bool) {
+    match (window.front(), back) {
+        (Front::Loupe, true) => window.edit.undo(),
+        (Front::Loupe, false) => window.edit.redo(),
+        (Front::Terminal, _) => {}
+        _ => window.walk_history(back),
+    }
+}
+
+/// What decides which commands apply, read afresh as the view in front or its photos change.
+struct Facts {
+    library: bool,
+    /// Whether the library is a folder here, whose photos have paths and shells.
+    local: bool,
+    front: Front,
+    /// The photos the commands act on.
+    current: Vec<Item>,
+    /// How many photos the grid selects and shows.
+    selected: usize,
+    shown: usize,
+    /// Whether the history of the view in front has a step to undo and one to redo.
+    history: (bool, bool),
+    /// Whether Copy Edits took something.
+    copied: bool,
+    /// Whether the Edit pane holds a photo, which Save As saves.
+    editing: bool,
+    zoom: Zoom,
+}
+
+/// What the view in front zooms.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Zoom {
+    None,
+    Photo,
+    Map,
+}
+
+impl Facts {
+    fn of(window: &Window) -> Facts {
+        let front = window.front();
+        let grid = window.grid();
+        let history = match front {
+            Front::Loupe => window.edit.can(),
+            Front::Terminal | Front::None => (false, false),
+            _ => window.history.can(),
+        };
+        let zoom = match front {
+            Front::Map => Zoom::Map,
+            _ if window.front_zoom().is_some() => Zoom::Photo,
+            _ => Zoom::None,
+        };
+        Facts {
+            library: window.library().is_some(),
+            local: window.library().is_some_and(|l| l.local().is_some()),
+            front,
+            current: window.current(),
+            selected: grid.as_ref().map_or(0, |g| g.selected().len()),
+            shown: grid.as_ref().map_or(0, |g| g.store.n_items() as usize),
+            history,
+            copied: window.edit.copied(),
+            editing: window.edit.item().is_some(),
+            zoom,
+        }
+    }
+
+    /// Whether the action `name`, with no target, applies.
+    fn applies(&self, name: &str) -> bool {
+        let images = || (self.current.iter()).filter(|i| decode::decodes(i.rel().as_ref()));
+        let any = !self.current.is_empty();
+        // What acts on the grid's selection, which the duplicates and quality views do not show.
+        let grid = !matches!(self.front, Front::Groups | Front::Quality);
+        match name {
+            "win.undo" => self.history.0,
+            "win.redo" => self.history.1,
+            "win.close-tab" => !matches!(self.front, Front::Grid | Front::None),
+            // A focused terminal copies and pastes its text with them.
+            "win.copy-edits" => self.front == Front::Terminal || images().next().is_some(),
+            "win.paste-edits" => {
+                self.front == Front::Terminal || (self.copied && images().next().is_some())
+            }
+            "win.save-as" => self.editing || (self.current.len() == 1 && images().count() == 1),
+            "win.print" => images().next().is_some(),
+            "win.edit-photo" => self.current.len() == 1 && images().count() == 1,
+            "win.compare" => any && self.shown > 1,
+            "win.survey" => grid && self.selected > 1,
+            "win.batch" => grid && self.selected > 0,
+            "win.geotag" | "win.slideshow" => grid && self.library,
+            "win.show-on-map" => (self.current.iter()).any(|i| i.photo().exif.gps.is_some()),
+            "win.zoom-fit" => self.zoom != Zoom::None,
+            "win.zoom-actual" => self.zoom == Zoom::Photo,
+            "win.copy-path" | "win.open-in-terminal" => self.local && any,
+            "win.open-photo" | "win.rename" | "win.rate" | "win.flag" | "win.label" => any,
+            "win.go-to-photo"
+            | "win.find"
+            | "win.save-search"
+            | "win.find-duplicates"
+            | "win.find-similar"
+            | "win.find-suspects"
+            | "win.import"
+            | "win.map" => self.library,
+            _ => true,
+        }
+    }
+}
+
+/// `action` without the target a choice of an action with a parameter names.
+fn base(action: &str) -> &str {
+    action.split_once('(').map_or(action, |(name, _)| name)
+}
+
+impl Window {
+    /// Offer the commands as the view in front and its photos allow, each disabled where it
+    /// would do nothing, so a menu hides it, the palette leaves it out and its chord goes on to
+    /// the widget with the keyboard, as accent's `sync_applicable` does. Undo and Redo show as a
+    /// pair while the view in front has a history, the empty one greyed so neither moves under
+    /// the pointer, and the status bar shows the view's zoom.
+    pub(crate) fn sync_front(&self) {
+        let facts = Facts::of(self);
+        let library = self.library();
+        // What a library elsewhere does not offer yet (`sync_offered`).
+        let offered = |name: &str| (library.as_ref()).is_none_or(|l| l.unoffered(name).is_none());
+        for (full, _, _) in ACTIONS {
+            let name = base(full);
+            if OWN_SYNC.contains(&name) {
+                continue;
+            }
+            let action = name
+                .strip_prefix("win.")
+                .and_then(|n| self.window.lookup_action(n));
+            if let Some(action) = action.and_downcast::<gio::SimpleAction>() {
+                action.set_enabled(facts.applies(name) && offered(name));
+            }
+        }
+        let (undo, redo) = facts.history;
+        let edits = facts.front == Front::Loupe;
+        for (button, action, walks) in [
+            (&self.undo, "win.undo", undo),
+            (&self.redo, "win.redo", redo),
+        ] {
+            button.set_visible(undo || redo);
+            button.set_sensitive(walks);
+            let label = label_of(action);
+            button.set_tooltip_text(Some(&match edits {
+                true => format!("{label} Edit"),
+                false => label.to_string(),
+            }));
+        }
+        let zoom = match facts.zoom {
+            Zoom::Photo => self.front_zoom().map(crate::statusbar::zoom_text),
+            Zoom::Map => (self.map.borrow().as_ref()).map(|m| format!("Zoom {}", m.zoom().round())),
+            Zoom::None => None,
+        };
+        self.status.set_zoom(zoom.as_deref());
+    }
+
+    /// Whether the palette lists `action`: the window's own while enabled, the application's
+    /// always.
+    pub(crate) fn listed(&self, action: &str) -> bool {
+        match base(action).strip_prefix("win.") {
+            Some(name) => (self.window.lookup_action(name)).is_some_and(|a| a.is_enabled()),
+            None => true,
+        }
+    }
+
+    /// Put the paths of `items` on the clipboard, one a line, for a library here.
+    fn copy_paths(&self, items: &[Item]) {
+        let Some(root) = (self.library()).and_then(|l| Some(l.local()?.root().to_path_buf()))
+        else {
+            return;
+        };
+        let paths: Vec<String> = (items.iter())
+            .map(|i| root.join(i.rel()).display().to_string())
+            .collect();
+        self.window.clipboard().set_text(&paths.join("\n"));
+        self.toast(&match paths.len() {
+            1 => "Copied the path".to_string(),
+            n => format!("Copied {n} paths"),
+        });
     }
 }
 
@@ -289,8 +581,18 @@ const SHORTCUTS: &[(&str, &[Shortcut])] = &[
         &[
             Action("win.open-folder"),
             Action("win.open-remote"),
+            Action("win.open-recent"),
             Action("win.import"),
             Action("win.rename"),
+            Action("win.undo"),
+            Action("win.redo"),
+        ],
+    ),
+    (
+        "Palette and Search",
+        &[
+            Action("win.commands"),
+            Action("win.go-to-photo"),
             Action("win.find"),
         ],
     ),
@@ -305,6 +607,7 @@ const SHORTCUTS: &[(&str, &[Shortcut])] = &[
             Key("Open or Close the Selected Stacks", "<Shift>s"),
             Key("Zoom In, Zoom Out", "plus minus"),
             Key("Fit, 100 %", "<Primary>0 <Primary>1"),
+            Key("A Photo’s Menu", "Menu <Shift>F10"),
         ],
     ),
     (
@@ -348,21 +651,18 @@ const SHORTCUTS: &[(&str, &[Shortcut])] = &[
                 "Size the Disc, Remove It",
                 "bracketleft bracketright Delete",
             ),
-            Action("win.undo-edit"),
-            Action("win.redo-edit"),
             Action("win.copy-edits"),
             Action("win.paste-edits"),
             Action("win.save-as"),
         ],
     ),
     (
-        "Slideshow and Printing",
+        "Slideshow",
         &[
             Action("win.slideshow"),
             Key("Pause the Slideshow", "space"),
             Key("Next or Previous Photo in the Slideshow", "Right Left"),
             Key("End the Slideshow", "Escape"),
-            Action("win.print"),
         ],
     ),
     (
@@ -468,9 +768,10 @@ mod tests {
         assert!(kept_in_terminal("win.terminal", "<Primary>j"));
         assert!(kept_in_terminal("win.close-tab", "<Primary>w"));
         assert!(kept_in_terminal("win.copy-edits", "<Primary><Shift>c"));
+        assert!(kept_in_terminal("win.commands", "<Primary><Shift>p"));
         for (action, accel) in [
-            ("win.undo-edit", "<Primary>z"),
-            ("win.print", "<Primary>p"),
+            ("win.undo", "<Primary>z"),
+            ("win.commands", "<Primary>p"),
             ("app.quit", "<Primary>q"),
             ("win.rename", "F2"),
         ] {

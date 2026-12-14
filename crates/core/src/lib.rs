@@ -8,6 +8,7 @@ pub mod error;
 pub mod exif;
 pub mod export;
 pub mod fs;
+pub mod fuzzy;
 pub mod geotag;
 pub mod import;
 pub mod index;

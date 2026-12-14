@@ -203,6 +203,12 @@ drill = out=$$(build-aux/headless.sh $(1)) || { echo "$$out"; echo "drills: $(3)
 on_copy = sh -c 'cp -r "$$0" "$$HEADLESS_DIR/copy" && exec timeout 60 "$$1" "$$HEADLESS_DIR/copy"' \
 	$(abspath $(LIBRARY)) $(TARGET_DIR)/colibri
 
+# A launch on a scratch copy holding 3000 more photos, hard links of one JPEG in a folder of their
+# own, which the palette drill finds a photo among.
+on_bulk = sh -c 'cp -r "$$0" "$$HEADLESS_DIR/copy" && mkdir "$$HEADLESS_DIR/copy/Bulk" && \
+	for i in $$(seq 1000 3999); do ln "$$HEADLESS_DIR/copy/2025/2025-08 Alps/IMG_0105.JPG" "$$HEADLESS_DIR/copy/Bulk/IMG_$$i.JPG"; done && \
+	exec timeout 60 "$$1" "$$HEADLESS_DIR/copy"' $(abspath $(LIBRARY)) $(TARGET_DIR)/colibri
+
 # A card in the launch's scratch directory, the generated library's Alps JPEGs under
 # DCIM/100CANON as a camera files them, imported twice into the scratch directory's empty library,
 # so the second import finds every photo there already.
@@ -237,8 +243,9 @@ elsewhere = sh -c 'cp -r "$$0" "$$HEADLESS_DIR/copy" && exec env "$$1=$$HEADLESS
 #
 # The second launch opens the scratch directory's empty library, which only the launch's own
 # shell can name, and the grid, culling, rename, compare, survey, edit, stacks, similar, quality,
-# output, preset export, map, geotag, shell, remote and WebDAV drills a copy of the generated
-# library. The shell and remote drills run the colibri-cli beside the app.
+# output, preset export, map, geotag, shell, remote, WebDAV, palette and undo drills a copy of the
+# generated library, the palette's a second time with 3000 more photos. The shell and remote drills
+# run the colibri-cli beside the app.
 drills: gtk-bench cli xvfb $(LIBRARY)/.gen-library
 	@$(call drill,COLIBRI_BENCH_SMOKE=1 timeout 60 $(TARGET_DIR)/colibri,bench smoke first-frame [0-9],no first frame from the smoke drill)
 	@$(call drill,COLIBRI_BENCH_SMOKE=1 sh -c 'exec timeout 60 "$$0" "$$HEADLESS_DIR/library"' $(TARGET_DIR)/colibri,bench smoke walked [0-9],the walk of the library named on the command line never landed)
@@ -263,6 +270,9 @@ drills: gtk-bench cli xvfb $(LIBRARY)/.gen-library
 	@$(call drill,$(on_shell),bench shell ended held=0,the held shell never came back with its screen or never ended)
 	@$(call drill,$(call elsewhere,COLIBRI_BENCH_REMOTE),bench remote rated .* rating=3,the library served over a pipe never showed its photos or its rating never reached the sidecar)
 	@$(call drill,$(call elsewhere,COLIBRI_BENCH_DAV),bench dav rated .* rating=3,the library over WebDAV never showed its photos or its rating never reached the sidecar)
+	@$(call drill,COLIBRI_BENCH_PALETTE=1 $(on_copy),bench palette opened .*DSCF0401,the palette never ran its command or never opened the photo it found)
+	@$(call drill,COLIBRI_BENCH_PALETTE=1 $(on_bulk),bench palette opened .*DSCF0401,the palette never found its photo among a few thousand)
+	@$(call drill,COLIBRI_BENCH_UNDO=1 $(on_copy),bench undo redone .* rating=,the window's history never undid or redid a rating)
 
 # The generated library the drills copy, made again when its generator changes.
 $(LIBRARY)/.gen-library: crates/core/examples/gen-library/main.rs
