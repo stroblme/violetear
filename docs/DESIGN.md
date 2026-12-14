@@ -64,7 +64,7 @@ It follows the [GNOME Human Interface Guidelines](https://developer.gnome.org/hi
   A smart album is a saved query kept in the config, and a stack groups RAW+JPEG pairs and bursts by name and capture time.
 - **A search is one text with qualifiers**, as `rating:>=4 tag:beach taken:2026 -flag:reject`.
   The qualifiers are `rating:`, `flag:`, `label:`, `tag:` (the tag or one nested under it), `taken:` (a year, a month, a day or a span `a..b`), `camera:`, `path:` and `kind:`, and a `-` before one leaves out what it names.
-  Each word that is no qualifier has to be in a photo's name, caption, tags or camera, a quoted text is matched whole, and case never matters.
+  Each word that is no qualifier has to be in a photo's name, title, caption, tags or camera, a quoted text is matched whole, and case never matters.
 - **Edits are held in memory** with undo until they are saved to a new folder or written over the original on request.
   No slider values are recorded anywhere, so a saved photo does not reopen with its sliders, and overwriting a lossy format re-encodes it.
   A saved edit carries the original's embedded metadata, its colour profile and its sidecar along, so ratings and tags survive a Save As or an overwrite.

@@ -360,4 +360,29 @@ mod tests {
             Err(Error::NotFound("nowhere.jpg".to_string()))
         );
     }
+
+    /// A rating changed on the meta the index hands out leaves the sidecar's other fields as
+    /// they were, its title among them.
+    #[test]
+    fn a_rating_change_keeps_the_sidecars_title_and_tags() {
+        let root = library();
+        let rel = "Scans/postcard-1.png";
+        let fixture = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/exiftool.xmp");
+        fs::copy(fixture, sidecar::path_for(&root.path().join(rel))).unwrap();
+        let cache = tempfile::tempdir().unwrap();
+        let (library, events) = Library::open_at(root.path(), cache.path()).unwrap();
+        until(&events, &Event::Walked);
+        let photos = library.photos("Scans", &Query::parse("beach")).unwrap();
+        let mut meta = photos[0].meta.clone();
+        assert_eq!(
+            (photos[0].rel.as_str(), meta.title.as_str()),
+            (rel, "Beach")
+        );
+        meta.rating = Some(2);
+        library.set_meta(rel, &meta).unwrap();
+        let read = sidecar::read(&root.path().join(rel)).unwrap();
+        assert_eq!(read.rating, Some(2));
+        assert_eq!(read.title, "Beach");
+        assert_eq!(read.tags, ["beach", "sea"]);
+    }
 }

@@ -73,11 +73,11 @@ pub(super) fn condition(q: &Query) -> (String, Vec<Value>) {
     }
 }
 
-/// The photo's name, caption, camera or one of its tags holds the folded text at `p`.
+/// The photo's name, title, caption, camera or one of its tags holds the folded text at `p`.
 fn text(p: &str) -> String {
     format!(
-        "(instr(fold(name), {p}) OR instr(fold(caption), {p}) OR instr(fold(make), {p}) \
-         OR instr(fold(model), {p}) \
+        "(instr(fold(name), {p}) OR instr(fold(title), {p}) OR instr(fold(caption), {p}) \
+         OR instr(fold(make), {p}) OR instr(fold(model), {p}) \
          OR EXISTS (SELECT 1 FROM tags WHERE photo = photos.id AND instr(fold(tag), {p})))"
     )
 }

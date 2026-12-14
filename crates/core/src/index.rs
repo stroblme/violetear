@@ -20,7 +20,7 @@ use crate::walk::{File, Stat};
 use crate::{Error, Result};
 
 /// Bump on any change to [`SCHEMA`]: an index of another version is deleted and built anew.
-const SCHEMA_VERSION: i64 = 1;
+const SCHEMA_VERSION: i64 = 2;
 
 const SCHEMA: &str = r#"
 -- Every folder the walk kept, the root being ''.
@@ -54,7 +54,8 @@ CREATE TABLE photos(
     rating       INTEGER NOT NULL,
     flag         INTEGER NOT NULL,
     label        INTEGER,
-    caption      TEXT NOT NULL
+    caption      TEXT NOT NULL,
+    title        TEXT NOT NULL
 );
 CREATE TABLE tags(photo INTEGER NOT NULL, tag TEXT NOT NULL);
 -- A folder's photos in the order they are shown, and the two filters a search narrows most by.
@@ -66,7 +67,7 @@ CREATE INDEX tags_photo    ON tags(photo);
 
 /// What a [`Photo`] is read from, in [`photo`]'s order. Tags come joined by the unit separator.
 const COLUMNS: &str = "rel, kind, size, mtime_ns, taken, make, model, lens, focal_mm, aperture, \
-     exposure_s, iso, lat, lon, orientation, width, height, rating, flag, label, caption, \
+     exposure_s, iso, lat, lon, orientation, width, height, rating, flag, label, caption, title, \
      (SELECT group_concat(tag, char(31)) FROM tags WHERE photo = photos.id)";
 
 /// One connection to a library's index.
@@ -214,8 +215,8 @@ impl Index {
             return Ok(false);
         };
         tx.execute(
-            "UPDATE photos SET xmp_mtime_ns = ?2, rating = ?3, flag = ?4, label = ?5, caption = ?6
-             WHERE id = ?1",
+            "UPDATE photos SET xmp_mtime_ns = ?2, rating = ?3, flag = ?4, label = ?5, caption = ?6,
+             title = ?7 WHERE id = ?1",
             params![
                 id,
                 xmp_mtime_ns,
@@ -223,6 +224,7 @@ impl Index {
                 flag_code(meta.flag),
                 meta.label.map(label_code),
                 meta.caption,
+                meta.title,
             ],
         )?;
         put_tags(&tx, id, &meta.tags)?;
@@ -247,9 +249,9 @@ pub(crate) fn put(tx: &Transaction, file: &File, exif: &Exif, meta: &Meta) -> Re
         .prepare_cached(
             "INSERT INTO photos(rel, folder, name, kind, size, mtime_ns, ino, xmp_mtime_ns, taken,
              make, model, lens, focal_mm, aperture, exposure_s, iso, lat, lon, orientation, width,
-             height, rating, flag, label, caption)
+             height, rating, flag, label, caption, title)
          VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18,
-             ?19, ?20, ?21, ?22, ?23, ?24, ?25)
+             ?19, ?20, ?21, ?22, ?23, ?24, ?25, ?26)
          ON CONFLICT(rel) DO UPDATE SET kind = excluded.kind, size = excluded.size,
              mtime_ns = excluded.mtime_ns, ino = excluded.ino,
              xmp_mtime_ns = excluded.xmp_mtime_ns, taken = excluded.taken,
@@ -258,7 +260,7 @@ pub(crate) fn put(tx: &Transaction, file: &File, exif: &Exif, meta: &Meta) -> Re
              exposure_s = excluded.exposure_s, iso = excluded.iso, lat = excluded.lat,
              lon = excluded.lon, orientation = excluded.orientation, width = excluded.width,
              height = excluded.height, rating = excluded.rating, flag = excluded.flag,
-             label = excluded.label, caption = excluded.caption
+             label = excluded.label, caption = excluded.caption, title = excluded.title
          RETURNING id",
         )?
         .query_row(
@@ -288,6 +290,7 @@ pub(crate) fn put(tx: &Transaction, file: &File, exif: &Exif, meta: &Meta) -> Re
                 flag_code(meta.flag),
                 meta.label.map(label_code),
                 meta.caption,
+                meta.title,
             ],
             |r| r.get(0),
         )?;
@@ -365,7 +368,7 @@ fn photo(r: &rusqlite::Row) -> rusqlite::Result<Photo> {
     let lat: Option<f64> = r.get(12)?;
     let lon: Option<f64> = r.get(13)?;
     let rating: u8 = r.get(17)?;
-    let tags: Option<String> = r.get(21)?;
+    let tags: Option<String> = r.get(22)?;
     Ok(Photo {
         rel: r.get(0)?,
         kind: kind_of(r.get(1)?),
@@ -392,6 +395,7 @@ fn photo(r: &rusqlite::Row) -> rusqlite::Result<Photo> {
             label: r.get::<_, Option<i64>>(19)?.and_then(label_of),
             tags: tags.map_or_else(Vec::new, |t| t.split('\u{1f}').map(String::from).collect()),
             caption: r.get(20)?,
+            title: r.get(21)?,
             ..Default::default()
         },
     })
