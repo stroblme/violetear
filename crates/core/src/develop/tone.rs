@@ -28,7 +28,7 @@ pub(super) fn luminance(rgb: [f32; 3]) -> f32 {
     LUMA[0] * rgb[0] + LUMA[1] * rgb[1] + LUMA[2] * rgb[2]
 }
 
-pub(super) fn prepare(tone: Tone) -> impl Fn([f32; 3]) -> [f32; 3] + Sync {
+pub(super) fn prepare(tone: Tone) -> impl Fn([f32; 3]) -> [f32; 3] + Sync + Clone {
     let lut = Lut::new(|y| gain(tone, y));
     move |rgb| {
         let y = luminance(rgb);

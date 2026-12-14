@@ -173,7 +173,7 @@ impl Stage {
             }
             Stage::Scene => map(data, &mut dst.data, scene::prepare(params)),
             Stage::Tone => map(data, &mut dst.data, tone::prepare(params.tone)),
-            Stage::Color => map(data, &mut dst.data, color::prepare(&params.color)),
+            Stage::Color => color::run(&params.color, data, &mut dst.data),
             Stage::Curve => map(data, &mut dst.data, curve::prepare(&params.curves)),
             Stage::Display => map(data, &mut dst.data, display::prepare(params.rolloff)),
             // A new size cannot be written in place, so the input is moved out first.
@@ -190,23 +190,32 @@ const BAND: usize = 4 * 16 * 1024;
 
 /// `pixel` applied to the RGB of every pixel of `src` into `dst`, or of `dst` in place, alpha
 /// passed on, in bands on rayon.
-fn map(src: Option<&[f32]>, dst: &mut [f32], pixel: impl Fn([f32; 3]) -> [f32; 3] + Sync) {
-    let one = |out: &mut [f32; 4], [r, g, b, a]: [f32; 4]| {
-        let [r, g, b] = pixel([r, g, b]);
-        *out = [r, g, b, a];
-    };
+///
+/// Each band works with its own copy of `pixel`, which no write to `dst` can change. The compiler
+/// then keeps its matrices and tables at hand, where with a shared one it read them again after
+/// every pixel's write, which made the colour stage three times as slow.
+fn map(src: Option<&[f32]>, dst: &mut [f32], pixel: impl Fn([f32; 3]) -> [f32; 3] + Sync + Clone) {
     match src {
         Some(src) => dst
             .par_chunks_mut(BAND)
             .zip(src.par_chunks(BAND))
             .for_each(|(dst, src)| {
-                for (out, px) in dst.as_chunks_mut().0.iter_mut().zip(src.as_chunks().0) {
-                    one(out, *px);
+                let pixel = pixel.clone();
+                for (out, px) in dst
+                    .as_chunks_mut::<4>()
+                    .0
+                    .iter_mut()
+                    .zip(src.as_chunks::<4>().0)
+                {
+                    let [r, g, b] = pixel([px[0], px[1], px[2]]);
+                    *out = [r, g, b, px[3]];
                 }
             }),
         None => dst.par_chunks_mut(BAND).for_each(|dst| {
-            for out in dst.as_chunks_mut().0 {
-                one(out, *out);
+            let pixel = pixel.clone();
+            for out in dst.as_chunks_mut::<4>().0 {
+                let [r, g, b] = pixel([out[0], out[1], out[2]]);
+                *out = [r, g, b, out[3]];
             }
         }),
     }
@@ -289,6 +298,7 @@ impl Pipeline {
 /// A function of a value from 0 to 16, sampled at even steps of its square root and read by
 /// linear interpolation. Square-root steps space the samples about as the sRGB curve spaces its
 /// levels, so a stage that depends on one value pays a lookup per pixel in place of its maths.
+#[derive(Clone)]
 struct Lut(Vec<f32>);
 
 const LUT_STEPS: usize = 4096;
@@ -648,6 +658,21 @@ mod tests {
         let start = Instant::now();
         retouch::apply(&params.retouch, &mut source);
         println!("bench preview-2048 heal-spot stage {:.1} ms", ms(start));
+        let input = pipeline.input().clone();
+        let mut out = input.clone();
+        let mut stage = |name: &str, params: &Params| {
+            let runs = (0..9)
+                .map(|_| {
+                    let start = Instant::now();
+                    Stage::Color.run(params, Some(&input), &mut out);
+                    ms(start)
+                })
+                .collect();
+            println!("bench preview-2048 {name} {:.1} ms", median(runs));
+        };
+        stage("color stage", &params);
+        params.color.mixer = Default::default();
+        stage("color stage without mixer", &params);
 
         let mut full = synthetic(6000, 4000);
         let start = Instant::now();
