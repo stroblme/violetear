@@ -204,8 +204,13 @@ It follows the [GNOME Human Interface Guidelines](https://developer.gnome.org/hi
   A new one is written to a temp file renamed into place, at the spec's smallest size that holds the requested edge, in sRGB through moxcms's fast 8-bit path.
   A batch makes one file per core, and RAW files and videos get no thumbnail of colibri's own yet, so for them one another app made at any size stands in, the nearest larger first.
   Making a video's thumbnail takes the system's thumbnailers, which GNOME runs sandboxed in bubblewrap, so that is left to GNOME Files and the grid shows what it made.
+- **Terminal shells are held** by `colibri-cli hold`, accent's holder, one process a user and machine that owns each shell's pty and a `vt100` model of its screen, and a tab reaches its shell through `colibri-cli attach <id>` in its own pty, as dtach does.
+  The holder starts on demand, leaves after its last shell, and keeps its socket and lock in `$TMPDIR/colibri-<uid>/`, so a run on a scratch `TMPDIR` never reaches the user's shells.
+  An attach sends the shell's id, folder, owner and environment, and the holder starts the shell where it holds none of that id and otherwise replays its history, screen, title and reporting modes, handing the shell to the newest terminal.
+  A library's shells name its root as their owner, which `colibri-cli held` lists, so the holder is their only record and nothing is written down.
 - **Drills** are `COLIBRI_BENCH_*` environment variables in a build with the gtk crate's `bench` feature, which a shipped build leaves out.
   They run headless under Xvfb on a private session bus with scratch XDG directories (`build-aux/headless.sh`), on a generated library only (`make library`).
+  A drill that opens a terminal ends its holder with `fuser -k` on the holder's lock in the scratch `TMPDIR`.
 - Android, local masks and a GNOME Shell search provider are not planned.
 
 ## Command line
@@ -213,6 +218,8 @@ It follows the [GNOME Human Interface Guidelines](https://developer.gnome.org/hi
 - `colibri-cli` (`apps/cli`) searches, culls and edits a library without the window, so scripts and agents in a terminal can work on it, and it links no GTK.
 - Each command prints a table, or one JSON object a line with `--json`.
   It exits with 0, with 1 after an error it explains in one line on stderr (`colibri-cli: cannot …`), and with 2 on a usage error, as clap does.
+- `query` and `meta` take the library first, which may be left out where `$COLIBRI_LIBRARY` names one, as in a colibri terminal.
+  The first argument then names the library only where it is that library or a folder outside it, so neither a search word nor a folder of the library, as `2025/2025-08 Alps`, reads as one.
 - `query` and `meta` open the library as the window does and wait for the worker's walk, so they read an index brought up to date, at a stat a photo where it was current already.
   The worker then starts the analysis pass, so until the library is measured a command waits for one batch of it as it quits.
 - `meta set` writes through `Library::set_meta`, so a sidecar takes exactly what the app writes, and stars lift a reject while a reject takes the stars, as the culling keys have it.
@@ -222,6 +229,7 @@ It follows the [GNOME Human Interface Guidelines](https://developer.gnome.org/hi
   A preset is laid onto the defaults as the Edit pane lays one onto a photo, so its spots and geometry stay out, and `presets` lists the config's.
   `--set` refuses a misspelt key and sets an unset crop whole, while a file's misspelt key is passed over.
 - `serve` is the server a remote library uploads to its host (Remote libraries).
+- `hold`, `attach`, `kill` and `held` are the holder of the app's shells (Terminal), and `attach` exits with the shell's status, with 0 when another terminal takes the shell over and with 254 when it fails on its own account.
 - Its tests run the binary on the generated library in a temp dir, with the XDG folders inside it.
 
 ## Remote libraries
@@ -290,6 +298,7 @@ It follows the [GNOME Human Interface Guidelines](https://developer.gnome.org/hi
 - Picking a folder shows its photos and those of every folder below it in the grid, brought to the front, and Enter hands the keyboard to them.
 - Each folder's children are a store of their own, spliced as the folders change, so a row that stays keeps its expansion and its selection, and a folder's arrow shows only while it holds folders.
 - The folders are read again with the grid, after a burst of the library's news.
+- A row's menu, by a right click, the Menu key or Shift+F10, holds Open in Terminal, which opens a shell in its folder.
 
 ### Library pane
 
@@ -307,6 +316,8 @@ It follows the [GNOME Human Interface Guidelines](https://developer.gnome.org/hi
 - One `AdwTabView` + `AdwTabBar` fill the main column, the bar styled `.inline` and hidden while it holds a single tab.
 - The grid's tab is pinned, an icon at the start of the bar with no close button, since a library always has its grid.
 - The loupe, Compare, Survey, the duplicates or similar photos and the quality suspects are one tab each, opened right after the grid's and reused by every photo opened or search run, as accent reuses its preview tab, and closing one lets go of what it decoded or listed.
+- Terminals are tabs of their own, as many as are opened, at the end of the bar.
+- Close Tab (`Ctrl+W`, `win.close-tab`) closes the tab in front, any but the grid's.
 
 ### Grid
 
@@ -471,9 +482,31 @@ It follows the [GNOME Human Interface Guidelines](https://developer.gnome.org/hi
 - The next print starts from the printer, settings and layout of the last one, while colibri runs.
 - Under Xvfb the dialog takes no input, so the print drill exports the same pages to a PDF through the operation's `export-filename`.
 
+### Terminal
+
+- A `vte4::Terminal` in a tab, after accent's, so a user or an agent can work on the library's files beside the photos.
+  New Terminal (`Ctrl+J`, `win.terminal`, the primary menu) opens one in front at the library root, or at home without a library, and Open in Terminal on a folder's row opens one in that folder, the keyboard on it either way.
+- Every shell is held by `colibri-cli hold` (Architecture) and reached through `colibri-cli attach` in the tab's pty, so Close Tab or the tab's × ends the shell, while closing the window or opening another library only lets go of it.
+  Opening the library again puts each of its held shells back in a tab behind the one in front, oldest first and titled with the title it last set, and attaches it once it is first shown, so its screen is replayed at the size it keeps.
+  A shell of no library ends with its window or as a library opens, since nothing would attach it again, and a shell the holder lost, as to a reboot, does not come back.
+- The shell gets `COLIBRI_LIBRARY`, the library's root, and the app's own folder first on its `PATH`, so it runs the `colibri-cli` beside the app, an installation's or a build's in `target/`, and `colibri-cli query 'rating:>=4'` searches the library it was opened on.
+  Without `colibri-cli` there the tab runs `$SHELL` unheld and says so once a window.
+- A focused shell keeps the keyboard, so the application's chords are taken away as it gets the keyboard, all but New Terminal, Close Tab and those with Control and Shift, and Ctrl+Z, Ctrl+P or F2 reach the shell.
+  `Ctrl+Shift+C` and `Ctrl+Shift+V`, which copy and paste edits elsewhere, copy and paste its text, and `Ctrl+Page Up` and `Ctrl+Page Down` step through the tabs.
+- Its text, background and sixteen colours come from the theme (`theme::terminal_colors`), Ayu's for Light and Dark and Solarized's own for Solarized, since VTE's palette is arithmetic and its blue stands at 1.41:1 on the dark background.
+  They follow a theme picked and the system turning dark, and the font is the system's monospace one, which `Ctrl+plus`, `Ctrl+minus`, `Ctrl+0` and Ctrl+scroll zoom.
+  The cursor is an underline, so the character under it stays readable, and the view is inset 12 px either side, as a terminal is a grid and not prose.
+- `http`, `https` and `mailto` URLs, OSC 8 links among them, are links that Ctrl+click opens, while no other scheme is ever launched, as a shell's output is untrusted.
+- A path to a folder or a photo of the library is a link too, absolute, from home, from the shell's folder or from the library root, as `colibri-cli` prints its paths.
+  A cell of a table, a run of text between two blanks, is tried whole first, so a path with spaces in it is found, and a path without spaces after it.
+  It lights up only once it is found, since VTE lights every match of a pattern it holds, and Ctrl+click shows the folder in the grid or opens the photo in the loupe.
+- A secondary click offers Copy and Paste, New Terminal and Close Tab, and over a link Open Link, Show Folder or Open Photo with Copy Link Address.
+- The title the shell sets names its tab.
+- A program's OSC 52 copy, the user's own commands, a sandbox for an agent's shell and shells on a remote library's host are not there yet.
+
 ### Primary menu
 
-- Its sections hold Open Folder…, then Import… and Rename…, then Save Search as Smart Album…, Find Duplicates…, Find Similar Photos… and Find Blurred or Badly Exposed…, then Save As…, Overwrite Original… and Apply a Preset to the Selection…, then Slideshow and Print…, then Preferences, Keyboard Shortcuts, About Colibri and Quit, and `F10` opens it.
+- Its sections hold Open Folder…, then Import… and Rename…, then Save Search as Smart Album…, Find Duplicates…, Find Similar Photos… and Find Blurred or Badly Exposed…, then Save As…, Overwrite Original… and Apply a Preset to the Selection…, then Slideshow and Print…, then New Terminal, then Preferences, Keyboard Shortcuts, About Colibri and Quit, and `F10` opens it.
 - Labels come from the action table, so the menu and Keyboard Shortcuts cannot disagree.
 - Keyboard Shortcuts lists the action table's chords and the keys the views handle themselves in the groups of the keyboard table below, and a test keeps every chord of the table in it.
   A key pressed alone is never an application accelerator, which would take it from a text being typed into, so each view handles its own.
@@ -524,7 +557,7 @@ It follows the [GNOME Human Interface Guidelines](https://developer.gnome.org/hi
 ## Focus mode
 
 - While Focus Mode is on, the header bars, the tab bar and the sidebar's panes fade away as photos are stepped through from the keyboard, and come back the moment attention leaves them, as at accent's Medium level.
-- A navigation key heard at the window while the keyboard is on the photos, and not in a text such as the grid's search, hides them.
+- A navigation key heard at the window while the keyboard is on the photos, and not in a text such as the grid's search or a terminal, hides them.
   Those are the arrows, Page Up and Down, Home, End and Space, alone or with Shift or Ctrl, and the culling keys alone, `0`–`9`, `P`, `X` and `U`, and a view that steps through photos calls `fade::hide` itself too.
 - Pointer motion anywhere, a wheel or touchpad scroll, Escape, the keyboard leaving the photos and an open dialog, popover or menu bring them back, so hover is never the only way back.
   The keyboard moving from one photo to the next stays on the photos, so it is a step and not a change of focus.
@@ -599,6 +632,18 @@ It follows the [GNOME Human Interface Guidelines](https://developer.gnome.org/hi
 | Next or Previous Photo in the Slideshow | `Right`, `Left` |
 | End the Slideshow | `Escape` |
 | Print | `Ctrl+P` |
+
+### Terminal
+
+| Action | Keys |
+| --- | --- |
+| New Terminal | `Ctrl+J` |
+| Close Tab | `Ctrl+W` |
+| Copy, Paste in a Terminal | `Ctrl+Shift+C`, `Ctrl+Shift+V` |
+| Zoom a Terminal In, Out, Back | `Ctrl+plus`, `Ctrl+minus`, `Ctrl+0`, Ctrl+scroll |
+| Previous or Next Tab | `Ctrl+Page Up`, `Ctrl+Page Down` |
+| Open a Link | Ctrl+click |
+| Open in Terminal on a Folder's Row | `Menu`, `Shift+F10` |
 
 ### Application
 

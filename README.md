@@ -18,6 +18,7 @@ The main features (to be extended) should cover
   - histogram curve editing
   - (filters and automatic fixes)
 - extras
+  - a terminal beside the photos whose shells outlive the window, for scripts and agents using `colibri-cli`
   - (Worldmap for geolocations)
   - (remote integration: Nextcloud, sshfs)
 

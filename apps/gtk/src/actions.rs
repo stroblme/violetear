@@ -305,6 +305,7 @@ const SHORTCUTS: &[(&str, &[Shortcut])] = &[
                 "Previous or Next Tab",
                 "<Primary>Page_Up <Primary>Page_Down",
             ),
+            Key("Open in Terminal on a Folder's Row", "Menu <Shift>F10"),
         ],
     ),
     (
