@@ -452,8 +452,10 @@ impl Pane {
     }
 
     /// Offer Overwrite only for a photo whose format colibri can write.
-    pub fn set_overwritable(&self, on: bool) {
+    /// Offer Overwrite… or not, saying `why` where the library does not offer it at all.
+    pub fn set_overwritable(&self, on: bool, why: Option<&str>) {
         self.overwrite.set_sensitive(on);
+        (self.overwrite).set_tooltip_text(Some(why.unwrap_or("Overwrite the Original")));
     }
 
     /// Reset All and the saves, at the foot of the pane.

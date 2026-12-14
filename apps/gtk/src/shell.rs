@@ -10,7 +10,7 @@ use adw::prelude::*;
 use colibri_core::config::{Config, ConfigFile};
 use gtk::{gio, glib};
 use std::cell::{Cell, RefCell};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::time::Duration;
 
@@ -55,8 +55,12 @@ impl Shell {
     ) -> glib::ExitCode {
         let args = command_line.arguments();
         let folder = match args.get(1) {
+            // A library elsewhere is its address, as typed.
+            Some(arg) if elsewhere(&arg.to_string_lossy()) => {
+                Some(arg.to_string_lossy().into_owned())
+            }
             Some(arg) => match resolve(command_line, arg) {
-                Some(folder) => Some(folder),
+                Some(folder) => Some(folder.display().to_string()),
                 None => return glib::ExitCode::FAILURE,
             },
             None => None,
@@ -65,9 +69,10 @@ impl Shell {
         let window = open.clone().unwrap_or_else(|| self.new_window(app));
         // Only a window built here picks up the library it was last on.
         let last = (self.config.borrow().last_library.clone())
-            .filter(|last| open.is_none() && last.is_dir());
-        if let Some(root) = folder.or(last) {
-            window.open(&root);
+            .map(|last| last.display().to_string())
+            .filter(|last| open.is_none() && (elsewhere(last) || Path::new(last).is_dir()));
+        if let Some(address) = folder.or(last) {
+            window.open_address(&address);
         }
         window.window.present();
         glib::ExitCode::SUCCESS
@@ -214,6 +219,13 @@ impl Shell {
             }
         }
     }
+}
+
+/// Whether `address` names a library elsewhere, over ssh or WebDAV, and not a folder here.
+pub fn elsewhere(address: &str) -> bool {
+    colibri_api::ssh::is_remote(address)
+        || address.starts_with("https://")
+        || address.starts_with("http://")
 }
 
 /// The folder `arg` names, resolved against the launching process's directory, or `None`, said

@@ -10,6 +10,7 @@
 
 use crate::decodes;
 use crate::item::Item;
+use crate::source::Source;
 use crate::window::Window;
 use crate::work::off_thread;
 use colibri_core::develop::{Params, geometry};
@@ -17,8 +18,8 @@ use colibri_core::{decode, print};
 use gtk::prelude::*;
 use gtk::{cairo, glib};
 use std::cell::{Cell, RefCell};
-use std::path::{Path, PathBuf};
 use std::rc::Rc;
+use std::sync::Arc;
 
 /// The least resolution a photo is rendered at, since a PDF's 72 points to the inch are its unit
 /// and not a resolution.
@@ -33,7 +34,9 @@ thread_local! {
 
 /// A photo to print.
 struct Page {
-    path: PathBuf,
+    /// The library it is in, which fetches it where it is elsewhere.
+    library: Arc<Source>,
+    rel: String,
     name: String,
     params: Params,
     /// Whether the photo, as its edits leave it, is wider than tall.
@@ -75,7 +78,7 @@ pub fn operation(
     }
     let pages: Rc<Vec<Page>> = Rc::new(
         (printable.iter())
-            .map(|item| page(window, item, library.root()))
+            .map(|item| page(window, item, &library))
             .collect(),
     );
     let job = match pages.len() {
@@ -146,15 +149,16 @@ pub fn operation(
 }
 
 /// `item` as a page: its file, its edits and the shape they leave it.
-fn page(window: &Window, item: &Item, root: &Path) -> Page {
+fn page(window: &Window, item: &Item, library: &Arc<Source>) -> Page {
     let rel = item.rel();
     let params = window.edit.params(&rel);
     // A photo whose size is unknown prints upright.
     let (w, h) = decodes::upright(&item.photo().exif).unwrap_or((2, 3));
     let (w, h) = geometry::frame_size(w as u32, h as u32, &params.geometry);
     Page {
-        path: root.join(&rel),
+        library: library.clone(),
         name: rel.rsplit('/').next().unwrap_or(&rel).to_string(),
+        rel,
         params,
         landscape: w > h,
     }
@@ -203,18 +207,19 @@ fn draw_page(
     tracing::debug!(context = context.dpi_x(), resolution, dpi, "drawing a page");
     let pixels = |points: f64| (points / 72.0 * dpi).round().max(1.0) as u32;
     let area = (pixels(context.width()), pixels(context.height()));
-    let (path, params) = (page.path.clone(), page.params.clone());
+    let (library, rel, params) = (page.library.clone(), page.rel.clone(), page.params.clone());
     let (op, context, failed) = (op.clone(), context.clone(), failed.clone());
     let name = page.name.clone();
     glib::spawn_future_local(async move {
         let rendered = off_thread("print", move || {
-            let printed = print::render(&path, &params, area, fill)?;
-            Ok::<_, colibri_core::Error>((printed.width, printed.height, on_paper(&printed.rgba)))
+            let path = library.file(&rel).map_err(|e| e.to_string())?;
+            let printed = print::render(&path, &params, area, fill).map_err(|e| e.to_string())?;
+            Ok::<_, String>((printed.width, printed.height, on_paper(&printed.rgba)))
         })
         .await;
         let drawn = match rendered {
             Some(Ok(image)) => paint(&context, image, fill).map_err(|e| e.to_string()),
-            Some(Err(e)) => Err(e.to_string()),
+            Some(Err(e)) => Err(e),
             None => Err("its renderer stopped".to_string()),
         };
         if let Err(why) = drawn {

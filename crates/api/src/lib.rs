@@ -32,6 +32,9 @@ pub enum Error {
     /// server cannot open.
     #[error("{0}")]
     Refused(String),
+    /// The server refused the login, so the window asks for it again.
+    #[error("{0}")]
+    Login(String),
     /// ssh or a command on the host failed, or a call ran out of time.
     #[error("{0}")]
     Remote(String),

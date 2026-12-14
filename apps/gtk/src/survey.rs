@@ -16,7 +16,6 @@ use gtk::subclass::prelude::*;
 use gtk::{gdk, glib};
 use std::cell::{Cell, RefCell};
 use std::collections::HashSet;
-use std::path::Path;
 use std::rc::{Rc, Weak};
 
 /// The room between two tiles, in logical pixels.
@@ -51,13 +50,13 @@ pub struct Survey {
 }
 
 impl Survey {
-    pub fn new(window: &Rc<Window>, root: &Path) -> Rc<Survey> {
+    pub fn new(window: &Rc<Window>) -> Rc<Survey> {
         let page: Tiles = glib::Object::new();
         page.set_focusable(true);
         let survey = Rc::new(Survey {
             page,
             tiles: RefCell::default(),
-            decodes: Decodes::new(root),
+            decodes: Decodes::new(window),
             active: Cell::new(0),
             window: Rc::downgrade(window),
         });

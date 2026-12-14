@@ -66,10 +66,7 @@ pub fn import(window: &Rc<Window>, source: PathBuf) {
     let mut opened: Option<Instant> = None;
     let mut started = false;
     poll(window, move |window| {
-        let Some(root) = (window.library())
-            .filter(|_| WALKED.get())
-            .map(|l| l.root().to_path_buf())
-        else {
+        let Some(root) = super::root_of(window).filter(|_| WALKED.get()) else {
             return false;
         };
         only_in_tmp("import", &root);
@@ -118,7 +115,7 @@ pub fn rename(window: &Rc<Window>) {
         else {
             return false;
         };
-        let Some(root) = window.library().map(|l| l.root().to_path_buf()) else {
+        let Some(root) = super::root_of(window) else {
             return false;
         };
         only_in_tmp("rename", &root);

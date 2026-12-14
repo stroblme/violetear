@@ -1,5 +1,6 @@
 //! The empty state, after accent's start screen: what the main column shows while no library is
-//! open, with Open Folder… over the folders opened before.
+//! open, with Open Folder…, Open Remote Library… and Add Nextcloud Account… over the libraries
+//! opened before, folders here and libraries elsewhere by their addresses.
 
 use crate::window::Window;
 use adw::prelude::*;
@@ -20,6 +21,25 @@ pub fn page() -> (adw::StatusPage, gtk::ListBox) {
     // Added, as the builder's `css-classes` would replace the button's own.
     open.add_css_class("pill");
     open.add_css_class("suggested-action");
+    let elsewhere = gtk::Box::builder()
+        .spacing(12)
+        .halign(gtk::Align::Center)
+        .homogeneous(true)
+        .build();
+    for (label, action) in [
+        ("Open Remote Library…", "win.open-remote"),
+        ("Add Nextcloud Account…", "win.nextcloud"),
+    ] {
+        let button = gtk::Button::builder()
+            .label(label)
+            .action_name(action)
+            .build();
+        button.add_css_class("pill");
+        elsewhere.append(&button);
+    }
+    let buttons = gtk::Box::new(gtk::Orientation::Vertical, 12);
+    buttons.append(&open);
+    buttons.append(&elsewhere);
     let list = gtk::ListBox::builder()
         .selection_mode(gtk::SelectionMode::None)
         .css_classes(["boxed-list"])
@@ -27,19 +47,19 @@ pub fn page() -> (adw::StatusPage, gtk::ListBox) {
     let recent = gtk::Box::new(gtk::Orientation::Vertical, 12);
     recent.append(
         &gtk::Label::builder()
-            .label("Recent Folders")
+            .label("Recent Libraries")
             .xalign(0.0)
             .css_classes(["heading"])
             .build(),
     );
     recent.append(&list);
     let column = gtk::Box::new(gtk::Orientation::Vertical, 36);
-    column.append(&open);
+    column.append(&buttons);
     column.append(&recent);
     let page = adw::StatusPage::builder()
         .icon_name("folder-pictures-symbolic")
-        .title("No Folder Open")
-        .description("Open a folder to see its photos")
+        .title("No Library Open")
+        .description("Open a folder, a library on a host or a Nextcloud folder to see its photos")
         .child(
             &adw::Clamp::builder()
                 .maximum_size(COLUMN_WIDTH)
@@ -63,23 +83,29 @@ pub fn fill(list: &gtk::ListBox, recent: &[PathBuf], window: &Weak<Window>) {
 }
 
 fn row(path: &Path, window: &Weak<Window>) -> adw::ActionRow {
-    let found = path.is_dir();
-    let name = path.file_name().map_or_else(
-        || path.display().to_string(),
-        |n| n.to_string_lossy().into_owned(),
-    );
+    let address = path.display().to_string();
+    // A library elsewhere is never looked for, as that would reach the network to draw a list.
+    let elsewhere = crate::shell::elsewhere(&address);
+    let found = elsewhere || path.is_dir();
     let row = adw::ActionRow::builder()
-        .title(name)
-        .subtitle(abbreviate(path))
+        .title(crate::source::name_of(&address))
+        .subtitle(crate::source::place_of(&address))
         .activatable(found)
         // Folder names are plain text, not Pango markup: an "R&D" folder must not warn.
         .use_markup(false)
         .build();
+    // Each beside an icon of where it is, so the names line up.
+    let icon = match (elsewhere, colibri_api::ssh::is_remote(&address)) {
+        (_, true) => "network-server-symbolic",
+        (true, false) => "folder-remote-symbolic",
+        (false, _) => "folder-symbolic",
+    };
+    row.add_prefix(&gtk::Image::from_icon_name(icon));
     if found {
-        let (path, window) = (path.to_path_buf(), window.clone());
+        let window = window.clone();
         row.connect_activated(move |_| {
             if let Some(window) = window.upgrade() {
-                window.open(&path);
+                window.open_address(&address);
             }
         });
     } else {

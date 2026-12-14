@@ -24,7 +24,7 @@ fn ready(window: &Window, drill: &str) -> Option<std::path::PathBuf> {
     if !WALKED.get() || grid.store.n_items() == 0 {
         return None;
     }
-    let root = window.library()?.root().to_path_buf();
+    let root = super::root_of(window)?;
     only_in_tmp(drill, &root);
     Some(root)
 }

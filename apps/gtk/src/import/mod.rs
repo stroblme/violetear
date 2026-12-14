@@ -92,7 +92,8 @@ fn open_on(window: &Rc<Window>, first: Option<Candidate>) {
         }
         return;
     }
-    let Some(library) = window.library() else {
+    let library = window.library();
+    let Some(library) = library.as_ref().and_then(|l| l.local()) else {
         return window.toast("Open a folder to import into first");
     };
     if window.window.visible_dialog().is_some() {

@@ -4,18 +4,21 @@
 //! it, else as its thumbnail, else held as the reason it cannot be shown.
 //!
 //! The loupe, compare and survey each hold their own, told of each decode as it lands, and the
-//! loupe's keeps each preview in linear light too, which the editor renders from.
+//! loupe's keeps each preview in linear light too, which the editor renders from. A photo of a
+//! library elsewhere is decoded from the copy [`Source::file`] fetches, on the same worker.
 
 use crate::item::Item;
+use crate::source::Source;
+use crate::window::Window;
 use crate::work::off_thread;
 use colibri_core::decode::Rgba32F;
-use colibri_core::{Kind, color, decode, paths, thumb};
+use colibri_core::{Kind, color, decode};
 use gtk::prelude::*;
 use gtk::{gdk, glib};
 use std::cell::{Cell, RefCell};
 use std::collections::HashSet;
-use std::path::{Path, PathBuf};
-use std::rc::Rc;
+use std::path::Path;
+use std::rc::{Rc, Weak};
 use std::sync::Arc;
 
 /// A photo as a view holds it.
@@ -38,7 +41,9 @@ type Landed = Box<dyn Fn(&str, bool)>;
 
 /// The decoded photos of a view, by path, and the decodes on their way.
 pub struct Decodes {
-    root: PathBuf,
+    /// Whose library the photos are fetched from, asked at each decode, so a reconnect's new
+    /// link serves the next one.
+    window: Weak<Window>,
     held: RefCell<Vec<(String, Shown)>>,
     /// The paths whose decode is on its way.
     asked: RefCell<HashSet<String>>,
@@ -48,9 +53,9 @@ pub struct Decodes {
 }
 
 impl Decodes {
-    pub fn new(root: &Path) -> Rc<Decodes> {
+    pub fn new(window: &Rc<Window>) -> Rc<Decodes> {
         Rc::new(Decodes {
-            root: root.to_path_buf(),
+            window: Rc::downgrade(window),
             held: RefCell::default(),
             asked: RefCell::default(),
             landed: RefCell::default(),
@@ -110,16 +115,18 @@ impl Decodes {
     /// way already.
     pub fn decode(self: &Rc<Self>, item: &Item, edge: u32) {
         let rel = item.rel();
+        let Some(source) = self.source() else {
+            return;
+        };
         if self.get(&rel).is_some() || !self.asked.borrow_mut().insert(rel.clone()) {
             return;
         }
-        let path = self.root.join(&rel);
         let file = upright(&item.photo().exif);
         let keep = self.pixels.get();
-        let weak = Rc::downgrade(self);
+        let (weak, asked) = (Rc::downgrade(self), rel.clone());
         glib::spawn_future_local(async move {
             let loaded = off_thread("decode", move || {
-                load(&path, edge)
+                load(&source, &asked, edge)
                     .map(|(texture, pixels)| (texture, pixels.is_some(), pixels.filter(|_| keep)))
             })
             .await;
@@ -163,6 +170,9 @@ impl Decodes {
         else {
             return;
         };
+        let Some(source) = self.source() else {
+            return;
+        };
         if !self.asked.borrow_mut().insert(rel.to_string()) {
             return;
         }
@@ -176,18 +186,19 @@ impl Decodes {
                 pixels,
             },
         );
-        let (path, rel) = (self.root.join(rel), rel.to_string());
+        let (rel, asked) = (rel.to_string(), rel.to_string());
         let weak = Rc::downgrade(self);
         glib::spawn_future_local(async move {
             let whole = off_thread("decode", move || {
-                decode::decode(&path).map(|d| texture(&d.pixels))
+                let path = source.file(&asked).ok()?;
+                decode::decode(&path).ok().map(|d| texture(&d.pixels))
             })
             .await;
             let Some(decodes) = weak.upgrade() else {
                 return;
             };
             decodes.asked.borrow_mut().remove(&rel);
-            let (Some(Ok(texture)), Some(Shown::Photo { full, pixels, .. })) =
+            let (Some(Some(texture)), Some(Shown::Photo { full, pixels, .. })) =
                 (whole, decodes.get(&rel))
             else {
                 return;
@@ -203,6 +214,10 @@ impl Decodes {
             );
             decodes.tell(&rel, true);
         });
+    }
+
+    fn source(&self) -> Option<Arc<Source>> {
+        self.window.upgrade()?.library()
     }
 
     fn tell(&self, rel: &str, whole: bool) {
@@ -221,35 +236,45 @@ pub fn edge(widget: &impl IsA<gtk::Widget>) -> u32 {
     (side * widget.scale_factor().max(1)) as u32
 }
 
-/// `path` for the screen at most `edge` pixels either way: through the core, else as GDK reads
-/// it, else its thumbnail. The core's decode comes with its linear pixels, which tell a zoom it
-/// can ask the core for every pixel. A video is only ever its thumbnail, as GDK would read the
-/// whole file before finding it is no image.
-pub fn load(path: &Path, edge: u32) -> Result<(gdk::Texture, Option<Arc<Rgba32F>>), String> {
-    let e = match decode::decode_scaled(path, edge) {
-        Ok(decoded) => return Ok((texture(&decoded.pixels), Some(Arc::new(decoded.pixels)))),
-        Err(e) => e,
+/// The photo at `rel` for the screen at most `edge` pixels either way: through the core, else as
+/// GDK reads it, else its thumbnail. The core's decode comes with its linear pixels, which tell a
+/// zoom it can ask the core for every pixel. A video is only ever its thumbnail, as GDK would read
+/// the whole file before finding it is no image, and one elsewhere is never fetched whole.
+pub fn load(
+    source: &Source,
+    rel: &str,
+    edge: u32,
+) -> Result<(gdk::Texture, Option<Arc<Rgba32F>>), String> {
+    let video = Kind::of(Path::new(rel)) == Some(Kind::Video);
+    let path = match video && source.local().is_none() {
+        true => None,
+        false => Some(source.file(rel).map_err(|e| e.to_string())?),
+    };
+    let e = match path
+        .as_deref()
+        .map(|path| decode::decode_scaled(path, edge))
+    {
+        Some(Ok(decoded)) => {
+            return Ok((texture(&decoded.pixels), Some(Arc::new(decoded.pixels))));
+        }
+        Some(Err(e)) => e.to_string(),
+        None => "A video of a library elsewhere shows as its thumbnail".to_string(),
     };
     // Each size the spec has, largest first, as one GNOME made may be of any of them.
     let thumbnail = || {
         [1024, 512, 256, 128].into_iter().find_map(|size| {
-            let png = thumb::thumbnail(&paths::thumbnails_dir(), path, size).ok()?;
+            let png = source.thumbnail(rel, size).ok()?;
             gdk::Texture::from_filename(png).ok()
         })
     };
-    let read = || match Kind::of(path) {
-        Some(Kind::Video) => None,
-        _ => gdk::Texture::from_filename(path).ok(),
+    let read = || match (video, &path) {
+        (false, Some(path)) => gdk::Texture::from_filename(path).ok(),
+        _ => None,
     };
     match read().or_else(thumbnail) {
         Some(texture) => Ok((texture, None)),
         // The reason, without the path the error leads with.
-        None => Err(e
-            .to_string()
-            .rsplit(": ")
-            .next()
-            .unwrap_or_default()
-            .to_string()),
+        None => Err(e.rsplit(": ").next().unwrap_or_default().to_string()),
     }
 }
 

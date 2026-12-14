@@ -40,7 +40,16 @@
 //! pixels = 2048
 //! template = "{name}-web"
 //! metadata = "no_gps"
+//!
+//! [[nextcloud]]
+//! server = "https://cloud.example"
+//! login = "me@example.org"
+//! user = "me"
+//! folders = ["Photos"]
 //! ```
+//!
+//! A recent library is a folder's path, or the address of a library elsewhere, as
+//! `ssh://host/srv/photos` or a Nextcloud folder's WebDAV address.
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
@@ -107,6 +116,25 @@ pub struct Config {
     /// Saved ways to export (`export::ExportPreset`).
     #[serde(rename = "export_preset", skip_serializing_if = "Vec::is_empty")]
     pub export_presets: Vec<ExportPreset>,
+    /// The Nextcloud accounts signed in, whose app passwords the keyring keeps.
+    #[serde(rename = "nextcloud", skip_serializing_if = "Vec::is_empty")]
+    pub nextcloud: Vec<NextcloudAccount>,
+}
+
+/// A Nextcloud account, a `[[nextcloud]]` table, whose app password lives in the keyring and
+/// never here. A library on it is the WebDAV address of one of its folders among the recent
+/// libraries.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct NextcloudAccount {
+    /// The server's address without a trailing slash, as `https://cloud.example`.
+    pub server: String,
+    /// The login name the app password goes with.
+    pub login: String,
+    /// The user's id, which names the folder of their files and may differ from the login name.
+    pub user: String,
+    /// The folders opened as libraries, from the account's files, `""` being all of them.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub folders: Vec<String>,
 }
 
 /// A saved search, a `[[smart_album]]` table, whose query runs over the whole library.
@@ -135,6 +163,7 @@ impl Default for Config {
             presets: BTreeMap::new(),
             smart_albums: Vec::new(),
             export_presets: Vec::new(),
+            nextcloud: Vec::new(),
         }
     }
 }
@@ -730,6 +759,36 @@ mod tests {
             "{written}"
         );
         assert!(written.contains("size = \"fit\""), "{written}");
+        let (reread, broken) = ConfigFile::at(file.path().to_path_buf()).load();
+        assert!(broken.is_none(), "{written}");
+        assert_eq!(reread, config);
+    }
+
+    /// A Nextcloud account keeps no password, and a library elsewhere stays among the recent
+    /// libraries as its address, beside a folder's path.
+    #[test]
+    fn an_account_and_the_address_of_a_library_elsewhere_round_trip() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut file = file_in(&dir);
+        let mut config = Config::default();
+        config.nextcloud.push(NextcloudAccount {
+            server: "https://cloud.example".to_string(),
+            login: "me@example.org".to_string(),
+            user: "me".to_string(),
+            folders: vec!["Photos".to_string()],
+        });
+        let photos = "https://cloud.example/remote.php/dav/files/me/Photos";
+        for library in ["/home/me/Pictures", "ssh://box:2222/srv/photos", photos] {
+            config.touch_library(Path::new(library));
+        }
+        assert!(file.save(&config).unwrap());
+        let written = std::fs::read_to_string(file.path()).unwrap();
+        assert!(
+            written.contains(&format!("\"{photos}\""))
+                && written.contains("\"ssh://box:2222/srv/photos\""),
+            "{written}"
+        );
+        assert!(!written.contains("password"), "{written}");
         let (reread, broken) = ConfigFile::at(file.path().to_path_buf()).load();
         assert!(broken.is_none(), "{written}");
         assert_eq!(reread, config);

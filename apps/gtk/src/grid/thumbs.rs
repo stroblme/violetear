@@ -1,25 +1,25 @@
 //! The grid's thumbnails, read for the cells on screen and nothing else.
 //!
-//! A cell that shows a photo asks for its thumbnail, and the asks go in small batches to
-//! `thumb::thumbnails` on a worker, one batch at a time, so a fast scroll leaves the photos it
+//! A cell that shows a photo asks for its thumbnail, and the asks go in small batches to the
+//! library's `thumbnails` on a worker, one batch at a time, so a fast scroll leaves the photos it
 //! passed behind once they are off screen. Each texture is made on the worker too. A photo no cell
 //! shows keeps its texture among the last [`KEEP`] such photos, so scrolling back is instant
 //! while the memory stays bounded.
 
 use crate::item::Item;
+use crate::window::Window;
 use crate::work::off_thread;
-use colibri_core::{paths, thumb};
 use gtk::{gdk, glib};
 use std::cell::{Cell, RefCell};
 use std::collections::VecDeque;
-use std::path::PathBuf;
-use std::rc::Rc;
+use std::rc::{Rc, Weak};
 
 /// Thumbnails kept for photos no cell shows: about 45 MB at the large size.
 const KEEP: usize = 256;
 
 pub struct Thumbs {
-    root: PathBuf,
+    /// Whose library the thumbnails come from, asked at each batch.
+    window: Weak<Window>,
     /// The thumbnail's edge in pixels, the cell's at the display's scale.
     edge: Cell<u32>,
     /// The photos asked for and not yet sent, in the order they were asked.
@@ -30,9 +30,9 @@ pub struct Thumbs {
 }
 
 impl Thumbs {
-    pub fn new(root: PathBuf, edge: u32) -> Rc<Thumbs> {
+    pub fn new(window: &Rc<Window>, edge: u32) -> Rc<Thumbs> {
         Rc::new(Thumbs {
-            root,
+            window: Rc::downgrade(window),
             edge: Cell::new(edge),
             queue: RefCell::default(),
             busy: Cell::new(false),
@@ -95,6 +95,9 @@ impl Thumbs {
         if self.busy.get() {
             return;
         }
+        let Some(source) = self.window.upgrade().and_then(|w| w.library()) else {
+            return;
+        };
         let batch: Vec<Item> = {
             let mut queue = self.queue.borrow_mut();
             let (shown, gone): (Vec<Item>, Vec<Item>) = queue.drain(..).partition(Item::is_shown);
@@ -111,21 +114,21 @@ impl Thumbs {
             return;
         }
         self.busy.set(true);
-        let paths: Vec<PathBuf> = batch.iter().map(|i| self.root.join(i.rel())).collect();
+        let rels: Vec<String> = batch.iter().map(Item::rel).collect();
         let edge = self.edge.get();
         let (tx, mut rx) = futures_channel::mpsc::unbounded();
         glib::spawn_future_local(off_thread("thumbnail", move || {
-            thumb::thumbnails(&paths::thumbnails_dir(), &paths, edge, |path, made| {
+            source.thumbnails(&rels, edge, |rel, made| {
                 let texture = made
                     .ok()
                     .and_then(|png| gdk::Texture::from_filename(png).ok());
-                let _ = tx.unbounded_send((path.to_path_buf(), texture));
+                let _ = tx.unbounded_send((rel.to_string(), texture));
             });
         }));
-        let (thumbs, root) = (Rc::downgrade(self), self.root.clone());
+        let thumbs = Rc::downgrade(self);
         glib::spawn_future_local(async move {
-            while let Ok((path, texture)) = rx.recv().await {
-                let item = batch.iter().find(|i| root.join(i.rel()) == path);
+            while let Ok((rel, texture)) = rx.recv().await {
+                let item = batch.iter().find(|i| i.rel() == rel);
                 if let Some(item) = item.filter(|i| i.is_asked()) {
                     match texture {
                         Some(texture) => item.set_thumbnail(Some(texture)),

@@ -26,7 +26,6 @@ use colibri_core::decode::Rgba32F;
 use gtk::{gdk, glib};
 use std::cell::Cell;
 use std::collections::HashSet;
-use std::path::{Path, PathBuf};
 use std::rc::{Rc, Weak};
 use std::sync::Arc;
 
@@ -41,7 +40,6 @@ pub struct Loupe {
     overlay: overlay::Overlay,
     preview: preview::Preview,
     video: Rc<video::Video>,
-    root: PathBuf,
     /// Where the photo shown last stood in the grid's list, which a step goes on from once a
     /// search or a removal has taken it out.
     at: Cell<u32>,
@@ -49,8 +47,8 @@ pub struct Loupe {
 }
 
 impl Loupe {
-    pub fn new(window: &Rc<Window>, root: &Path) -> Rc<Loupe> {
-        let decodes = Decodes::new(root);
+    pub fn new(window: &Rc<Window>) -> Rc<Loupe> {
+        let decodes = Decodes::new(window);
         decodes.keep_pixels();
         let viewer = Viewer::new(&decodes);
         let page = viewer.page.clone();
@@ -79,7 +77,6 @@ impl Loupe {
             overlay,
             preview,
             video,
-            root: root.to_path_buf(),
             at: Cell::new(0),
             window: Rc::downgrade(window),
         });
@@ -163,9 +160,15 @@ impl Loupe {
     /// it is a video, and decode its neighbours in the grid ahead.
     pub fn show(self: &Rc<Self>, item: &Item) {
         self.left_photo();
-        if item.photo().kind == Kind::Video {
+        // A video elsewhere would be fetched whole, so it shows as its thumbnail.
+        let window = self.window.upgrade();
+        let local = window.as_ref().and_then(|w| w.library()).and_then(|l| {
+            let library = l.local()?;
+            Some(library.root().join(item.rel()))
+        });
+        if let Some(path) = local.filter(|_| item.photo().kind == Kind::Video) {
             self.viewer.hold(item);
-            self.video.show(&self.root.join(item.rel()));
+            self.video.show(&path);
             self.page.set_visible_child_name("video");
         } else {
             self.video.stop();
