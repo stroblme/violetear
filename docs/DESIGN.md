@@ -181,9 +181,9 @@ It follows the [GNOME Human Interface Guidelines](https://developer.gnome.org/hi
 - `meta set` writes through `Library::set_meta`, so a sidecar takes exactly what the app writes, and stars lift a reject while a reject takes the stars, as the culling keys have it.
 - `edit` renders photos and saves them through `export` with their EXIF and sidecars, into `--out`, each named after its source, or over the originals with `--overwrite --yes`.
   The app keeps its edits in memory, so this is how an agent edits a photo.
-- Its adjustments are a TOML file of `Params`, then a built-in look, then each `--set` by a dotted path such as `color.mixer.0.hue=0.1`, in that order, and `params` prints every key there is.
+- Its adjustments are a preset from the config, then a TOML file of `Params` laid over it key by key, then a built-in look, then each `--set` by a dotted path such as `color.mixer.0.hue=0.1`, in that order, and `params` prints every key there is.
+  A preset is laid onto the defaults as the Edit pane lays one onto a photo, so its spots and geometry stay out, and `presets` lists the config's.
   `--set` refuses a misspelt key and sets an unset crop whole, while a file's misspelt key is passed over.
-- Presets come once the config holds them.
 - Its tests run the binary on the generated library in a temp dir, with the XDG folders inside it.
 
 ## Layout map

@@ -121,6 +121,21 @@ fn a_library_is_queried_tagged_and_edited() {
     let (before, after) = (brightness(&source), brightness(&edited));
     assert!(after > 1.3 * before, "{before} to {after}");
 
+    // A preset with a turn, which it leaves to the photo it is laid onto.
+    let config = scratch.path("XDG_CONFIG_HOME/colibri");
+    std::fs::create_dir_all(&config).unwrap();
+    let preset = "[presets.Bright]\nexposure = 1.0\ngeometry = { rotate = 1 }\n";
+    std::fs::write(config.join("config.toml"), preset).unwrap();
+    let presets = scratch.json(&["presets"]);
+    assert_eq!(presets, [serde_json::json!({ "name": "Bright" })]);
+    let out = scratch.path("preset");
+    let (source_text, out_text) = (source.to_str().unwrap(), out.to_str().unwrap());
+    scratch.json(&["edit", source_text, "--preset", "Bright", "--out", out_text]);
+    let preset = out.join("IMG_0302.jpg");
+    assert!(brightness(&preset) > 1.3 * before);
+    let width = |path: &Path| colibri_core::decode::decode(path).unwrap().pixels.width;
+    assert_eq!(width(&preset), width(&source), "the turn is left out");
+
     let sidecar = std::fs::read(Path::new(library).join(format!("{rel}.xmp"))).unwrap();
     let source = source.to_str().unwrap();
     scratch.json(&[

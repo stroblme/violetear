@@ -63,6 +63,8 @@ enum Cmd {
     Params,
     /// List the built-in looks `edit --look` applies.
     Looks,
+    /// List the presets in the config, which `edit --preset` applies.
+    Presets,
 }
 
 /// Photos of a library, by their paths from its root.
@@ -232,14 +234,8 @@ fn run(cmd: Cmd, json: bool) -> Result<ExitCode> {
                 .write_all(text.as_bytes())
                 .context("cannot print")?;
         }
-        Cmd::Looks => {
-            #[derive(Serialize)]
-            struct Name {
-                name: &'static str,
-            }
-            let names: Vec<Name> = looks().iter().map(|&(name, _)| Name { name }).collect();
-            print(json, &["NAME"], &names, |n| vec![n.name.to_string()])?;
-        }
+        Cmd::Looks => print_names(json, looks().iter().map(|&(name, _)| name))?,
+        Cmd::Presets => print_names(json, edit::presets()?.keys().map(String::as_str))?,
     }
     Ok(ExitCode::SUCCESS)
 }
@@ -342,6 +338,17 @@ fn print_photos(photos: &[Photo], json: bool) -> Result<()> {
             r.caption.replace('\n', " "),
         ]
     })
+}
+
+/// A look or a preset as `looks` and `presets` print it.
+#[derive(Serialize)]
+struct Name<'a> {
+    name: &'a str,
+}
+
+fn print_names<'a>(json: bool, names: impl Iterator<Item = &'a str>) -> Result<()> {
+    let names: Vec<Name> = names.map(|name| Name { name }).collect();
+    print(json, &["NAME"], &names, |n| vec![n.name.to_string()])
 }
 
 /// `rows` as one JSON object a line, or as a table of their `cells` under `header`.

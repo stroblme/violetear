@@ -1,12 +1,14 @@
 //! `edit`, photos rendered with a set of adjustments and saved through `export` as the app saves
 //! them, the EXIF and the sidecar going along, since the app holds its own edits in memory.
 
+use std::collections::BTreeMap;
 use std::path::PathBuf;
 use std::process::ExitCode;
 
 use anyhow::{Context, Result, anyhow};
 use clap::ValueEnum;
 use clap::builder::PossibleValuesParser;
+use colibri_core::config::{Config, ConfigFile};
 use colibri_core::develop::{Params, looks};
 use colibri_core::export::{self, ExportOptions, Format};
 use serde::Serialize;
@@ -26,8 +28,11 @@ pub struct Args {
     /// Confirm --overwrite.
     #[arg(long, requires = "overwrite")]
     yes: bool,
-    /// Adjustments as TOML in the form `colibri-cli params` prints, any key left out at its
-    /// default.
+    /// A preset from the config, as `colibri-cli presets` lists them, applied first.
+    #[arg(long, value_name = "NAME")]
+    preset: Option<String>,
+    /// Adjustments as TOML in the form `colibri-cli params` prints, laid over the preset, so a
+    /// key the file leaves out keeps the preset's value or else its default.
     #[arg(long, value_name = "FILE")]
     params: Option<PathBuf>,
     /// A built-in look, applied over the adjustments.
@@ -133,21 +138,31 @@ pub fn run(args: &Args, json: bool) -> Result<ExitCode> {
     })
 }
 
-/// The adjustments the flags name, the file's, then the look over them, then each `--set`.
+/// The adjustments the flags name, the preset's, then the file's over them, then the look, then
+/// each `--set`.
 fn params(args: &Args) -> Result<Params> {
-    let mut params = match &args.params {
-        Some(path) => {
-            let cannot = || format!("cannot read the adjustments in {}", path.display());
-            let text = std::fs::read_to_string(path).with_context(cannot)?;
-            // The message alone, without the snippet of the file that spans several lines.
-            toml::from_str(&text).map_err(|e| {
-                let line = (e.span()).map(|s| text[..s.start].matches('\n').count() + 1);
-                let at = line.map(|n| format!(" at line {n}")).unwrap_or_default();
-                anyhow!("{}{at}: {}", cannot(), e.message())
-            })?
-        }
-        None => Params::default(),
-    };
+    let mut params = Params::default();
+    if let Some(name) = &args.preset {
+        let preset = (presets()?.remove(name)).ok_or_else(|| {
+            anyhow!("cannot apply the preset {name}: the config has no such preset")
+        })?;
+        // As the Edit pane lays a preset onto a photo, everything but the spots and the geometry,
+        // here onto the defaults.
+        params = Params {
+            retouch: Default::default(),
+            geometry: Default::default(),
+            ..preset
+        };
+    }
+    if let Some(path) = &args.params {
+        let cannot = || format!("cannot read the adjustments in {}", path.display());
+        let text = std::fs::read_to_string(path).with_context(cannot)?;
+        let file = toml::from_str(&text).map_err(|e| unreadable(cannot(), &text, &e))?;
+        let mut tree = Value::try_from(&params)?;
+        lay(&mut tree, file);
+        params = (tree.try_into())
+            .map_err(|e: toml::de::Error| anyhow!("{}: {}", cannot(), e.message()))?;
+    }
     if let Some(name) = &args.look {
         let (_, look) = (looks().iter())
             .find(|(n, _)| n.eq_ignore_ascii_case(name))
@@ -158,6 +173,43 @@ fn params(args: &Args) -> Result<Params> {
         params = set(&params, key, value)?;
     }
     Ok(params)
+}
+
+/// The presets in the config, read here and not through `ConfigFile::load`, which moves a file
+/// that does not parse aside.
+pub fn presets() -> Result<BTreeMap<String, Params>> {
+    let file = ConfigFile::default();
+    let cannot = || format!("cannot read the presets in {}", file.path().display());
+    let text = match std::fs::read_to_string(file.path()) {
+        Ok(text) => text,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(BTreeMap::new()),
+        Err(e) => return Err(e).with_context(cannot),
+    };
+    let config: Config = toml::from_str(&text).map_err(|e| unreadable(cannot(), &text, &e))?;
+    Ok(config.presets)
+}
+
+/// `e` in `text` after `what`, its message and line alone, without the snippet of the file that
+/// spans several lines.
+fn unreadable(what: String, text: &str, e: &toml::de::Error) -> anyhow::Error {
+    let line = (e.span()).map(|s| text[..s.start].matches('\n').count() + 1);
+    let at = line.map(|n| format!(" at line {n}")).unwrap_or_default();
+    anyhow!("{what}{at}: {}", e.message())
+}
+
+/// `over` laid onto `tree` table by table, a value of any other kind replacing the one under it.
+fn lay(tree: &mut Value, over: Value) {
+    match (tree, over) {
+        (Value::Table(tree), Value::Table(over)) => {
+            for (key, value) in over {
+                match tree.get_mut(&key) {
+                    Some(under) => lay(under, value),
+                    None => drop(tree.insert(key, value)),
+                }
+            }
+        }
+        (tree, over) => *tree = over,
+    }
 }
 
 /// `params` with the value at the dotted `key` replaced by `value`, read as TOML or else as a
@@ -218,5 +270,17 @@ mod tests {
         ] {
             assert!(set(&params, key, value).is_err(), "{key}={value}");
         }
+    }
+
+    #[test]
+    fn a_file_laid_over_a_preset_keeps_what_it_leaves_out() {
+        let preset = Params {
+            exposure: 1.0,
+            ..Params::default()
+        };
+        let mut tree = Value::try_from(&preset).unwrap();
+        lay(&mut tree, toml::from_str("[tone]\ncontrast = 0.2").unwrap());
+        let params: Params = tree.try_into().unwrap();
+        assert_eq!((params.exposure, params.tone.contrast), (1.0, 0.2));
     }
 }
