@@ -62,6 +62,8 @@ pub struct Info {
     label: adw::ToggleGroup,
     texts: [Text; 3],
     details: gtk::Grid,
+    /// Show on Map and Clear Place, under the details (`place.rs`).
+    location: Rc<crate::place::Place>,
     /// What the details grid shows, so photos with the same details rebuild nothing.
     facts: RefCell<Vec<Fact>>,
     items: RefCell<Vec<Item>>,
@@ -160,6 +162,8 @@ impl Info {
         column.append(&list);
         details.set_margin_top(12);
         column.append(&details);
+        let location = crate::place::Place::new();
+        column.append(&location.root);
         let none = adw::StatusPage::builder()
             .icon_name("dialog-information-symbolic")
             .title("No Photo Selected")
@@ -185,6 +189,7 @@ impl Info {
             label,
             texts,
             details,
+            location,
             facts: RefCell::default(),
             items: RefCell::default(),
             followed: RefCell::default(),
@@ -198,6 +203,7 @@ impl Info {
 
     pub fn attach(&self, window: &Rc<Window>) {
         self.window.replace(Rc::downgrade(window));
+        self.location.attach(window);
     }
 
     fn connect(self: &Rc<Self>) {
@@ -342,6 +348,7 @@ impl Info {
         }
         self.quiet.set(false);
         self.show_details(&items);
+        self.location.set(&items);
     }
 
     /// Write `change` to every photo shown, and to the partners a closed stack's top among them
@@ -549,6 +556,12 @@ fn facts(photo: &Photo) -> Vec<Fact> {
         format!("{:.4}° {ns}, {:.4}° {ew}", lat.abs(), lon.abs())
     });
     add("Location", "Coordinates", place);
+    let altitude = photo.meta.gps.and_then(|g| g.ele);
+    add(
+        "Location",
+        "Altitude",
+        altitude.map(|m| format!("{} m", trimmed(m as f32))),
+    );
     facts
 }
 

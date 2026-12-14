@@ -24,6 +24,9 @@ pub const ACTIONS: &[(&str, &str, &[&str])] = &[
     ("win.save-as", "Save As…", &["<Primary><Shift>s"]),
     ("win.overwrite", "Overwrite Original…", &[]),
     ("win.batch", "Apply a Preset to the Selection…", &[]),
+    // `M` alone in the grid, which a chord here would take from the search entry.
+    ("win.map", "Map", &[]),
+    ("win.geotag", "Geotag from GPX…", &[]),
     ("win.slideshow", "Slideshow", &["F5"]),
     ("win.print", "Print…", &["<Primary>p"]),
     ("win.terminal", "New Terminal", &["<Primary>j"]),
@@ -135,7 +138,9 @@ pub fn install(window: &Rc<Window>) {
                 },
                 "save-as" => edit::save::save_as(&window),
                 "overwrite" => edit::save::overwrite(&window),
-                "batch" => edit::save::batch(&window),
+                "batch" => drop(edit::save::batch(&window)),
+                "map" => crate::map::open(&window),
+                "geotag" => crate::geotag::open(&window),
                 "slideshow" => crate::slideshow::start(&window),
                 "print" => crate::print::print(&window),
                 "terminal" => window.open_terminal(None),
@@ -159,9 +164,9 @@ pub fn install(window: &Rc<Window>) {
 pub fn menu_button() -> gtk::MenuButton {
     let menu = gio::Menu::new();
     // By what an item changes: which library the window is on, its photos, the views over the
-    // whole library, the edits, what shows or prints the photos, the shell beside them, then the
-    // application.
-    let sections: [&[&str]; 7] = [
+    // whole library, the places, the edits, what shows or prints the photos, the shell beside
+    // them, then the application.
+    let sections: [&[&str]; 8] = [
         &["win.open-folder"],
         &["win.import", "win.rename"],
         &[
@@ -170,6 +175,7 @@ pub fn menu_button() -> gtk::MenuButton {
             "win.find-similar",
             "win.find-suspects",
         ],
+        &["win.map", "win.geotag"],
         &["win.save-as", "win.overwrite", "win.batch"],
         &["win.slideshow", "win.print"],
         &["win.terminal"],
@@ -237,6 +243,15 @@ const SHORTCUTS: &[(&str, &[Shortcut])] = &[
             Key("Open or Close the Selected Stacks", "<Shift>s"),
             Key("Zoom In, Zoom Out", "plus minus"),
             Key("Fit, 100 %", "<Primary>0 <Primary>1"),
+        ],
+    ),
+    (
+        "Map",
+        &[
+            Key("Map", "m"),
+            Key("Select a Cluster’s Photos", "space"),
+            Key("Open a Cluster’s Top Photo in the Loupe", "Return"),
+            Key("Pan the Map", "Left Right Up Down"),
         ],
     ),
     (
@@ -345,15 +360,24 @@ fn shortcuts(window: &adw::ApplicationWindow) {
 }
 
 fn about(window: &adw::ApplicationWindow) {
-    adw::AboutDialog::builder()
+    let about = adw::AboutDialog::builder()
         .application_name("Colibri")
         .version(env!("CARGO_PKG_VERSION"))
         .developer_name("stroblme")
         .license_type(gtk::License::Gpl30)
         .website("https://github.com/stroblme/colibri")
         .comments("Photo manager and light editor.")
-        .build()
-        .present(Some(window));
+        .build();
+    // OpenStreetMap's attribution, as its licence asks wherever its map shows.
+    about.add_legal_section(
+        "Map",
+        Some("© OpenStreetMap contributors"),
+        gtk::License::Custom,
+        Some(
+            "The map’s data is © <a href=\"https://www.openstreetmap.org/copyright\">OpenStreetMap contributors</a>, available under the Open Database License, and its tiles come from the OpenStreetMap Foundation’s tile servers.",
+        ),
+    );
+    about.present(Some(window));
 }
 
 #[cfg(test)]

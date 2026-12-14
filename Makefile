@@ -156,8 +156,8 @@ on_shell = sh -c 'cp -r "$$0" "$$HEADLESS_DIR/copy" && mkdir -p "$$HEADLESS_DIR/
 #
 # The second launch opens the scratch directory's empty library, which only the launch's own
 # shell can name, and the grid, culling, rename, compare, survey, edit, stacks, similar, quality,
-# output and shell drills a copy of the generated library. The shell drill runs the colibri-cli
-# beside the app.
+# output, preset export, map, geotag and shell drills a copy of the generated library. The shell
+# drill runs the colibri-cli beside the app.
 drills: gtk-bench cli xvfb $(LIBRARY)/.gen-library
 	@$(call drill,COLIBRI_BENCH_SMOKE=1 timeout 60 $(TARGET_DIR)/colibri,bench smoke first-frame [0-9],no first frame from the smoke drill)
 	@$(call drill,COLIBRI_BENCH_SMOKE=1 sh -c 'exec timeout 60 "$$0" "$$HEADLESS_DIR/library"' $(TARGET_DIR)/colibri,bench smoke walked [0-9],the walk of the library named on the command line never landed)
@@ -176,6 +176,9 @@ drills: gtk-bench cli xvfb $(LIBRARY)/.gen-library
 	@$(call drill,COLIBRI_BENCH_VIDEO=1 $(on_clip),bench video .* released=true\|bench video skipped,the clip never played in the loupe or its file was never let go)
 	@$(call drill,COLIBRI_BENCH_SLIDESHOW=1 $(on_copy),bench slideshow done,the slideshow never showed its five photos)
 	@$(call drill,COLIBRI_BENCH_PRINT=1 $(on_copy),bench print pages=3\|bench print skipped,the print operation never wrote three pages turned to their photos)
+	@$(call drill,COLIBRI_BENCH_PRESET_EXPORT=1 $(on_copy),bench preset-export ok,the batch never saved its files at the export preset's size without their place)
+	@$(call drill,COLIBRI_BENCH_MAP=1 $(on_copy),bench map zoom=13 markers=,the map never clustered the located photos)
+	@$(call drill,COLIBRI_BENCH_GEOTAG=1 $(on_copy),bench geotag undone .* place=none,the GPX's places never reached the sidecars or their undo never took them back)
 	@$(call drill,$(on_shell),bench shell ended held=0,the held shell never came back with its screen or never ended)
 
 # The generated library the drills copy, made again when its generator changes.

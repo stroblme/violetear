@@ -1,0 +1,140 @@
+//! Places on the Web Mercator world the map draws, and photos gathered into clusters by the
+//! squares of a grid they fall in at a whole zoom level.
+//!
+//! A world point is in pixels at zoom 0, where the world is one 256-pixel tile, so at zoom `z`
+//! it lies `2^z` times as far from the corner. The grid is laid on the world rather than on the
+//! screen, so panning never moves a photo from one cluster to another.
+
+use std::collections::BTreeMap;
+use std::f64::consts::PI;
+
+/// The world's width in pixels at zoom 0, one tile.
+const TILE: f64 = 256.0;
+/// The farthest latitude Web Mercator draws, where the world is square.
+const MAX_LATITUDE: f64 = 85.051_128_78;
+
+/// The world point of `lat` and `lon`, from 0 to 256 across from the antimeridian and down from
+/// the north.
+pub fn world(lat: f64, lon: f64) -> (f64, f64) {
+    let lat = lat.clamp(-MAX_LATITUDE, MAX_LATITUDE).to_radians();
+    let x = (lon + 180.0) / 360.0 * TILE;
+    let y = (1.0 - (lat.tan() + 1.0 / lat.cos()).ln() / PI) / 2.0 * TILE;
+    (x, y)
+}
+
+/// The latitude and longitude of the world point `(x, y)`.
+pub fn location(x: f64, y: f64) -> (f64, f64) {
+    let lat = (PI * (1.0 - 2.0 * y / TILE)).sinh().atan().to_degrees();
+    (lat, x / TILE * 360.0 - 180.0)
+}
+
+/// Photos that fall in one square of the grid.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Cluster {
+    /// The square, counted in squares across and down the world.
+    pub cell: (i64, i64),
+    /// Where its photos are among those given, in their order.
+    pub members: Vec<usize>,
+    /// Its marker's place, the middle of its photos' world points.
+    pub lat: f64,
+    pub lon: f64,
+}
+
+/// The places `spots`, each a latitude and longitude, gathered by the squares of `cell` pixels
+/// they fall in at `zoom`, in the order of their squares.
+pub fn clusters(spots: &[(f64, f64)], zoom: u32, cell: f64) -> Vec<Cluster> {
+    let scale = f64::from(1u32 << zoom.min(30)) / cell;
+    let mut squares: BTreeMap<(i64, i64), Vec<usize>> = BTreeMap::new();
+    let points: Vec<(f64, f64)> = spots.iter().map(|&(lat, lon)| world(lat, lon)).collect();
+    for (i, (x, y)) in points.iter().enumerate() {
+        let square = ((x * scale).floor() as i64, (y * scale).floor() as i64);
+        squares.entry(square).or_default().push(i);
+    }
+    (squares.into_iter())
+        .map(|(cell, members)| {
+            let n = members.len() as f64;
+            let x = members.iter().map(|&i| points[i].0).sum::<f64>() / n;
+            let y = members.iter().map(|&i| points[i].1).sum::<f64>() / n;
+            let (lat, lon) = location(x, y);
+            Cluster {
+                cell,
+                members,
+                lat,
+                lon,
+            }
+        })
+        .collect()
+}
+
+/// The centre and the zoom, at most `max_zoom`, that show every one of `spots` within the middle
+/// four fifths of a `width` × `height` view, `None` for no spots.
+pub fn fit(
+    spots: &[(f64, f64)],
+    width: f64,
+    height: f64,
+    max_zoom: f64,
+) -> Option<(f64, f64, f64)> {
+    let points = spots.iter().map(|&(lat, lon)| world(lat, lon));
+    let (lo, hi) = points.fold(None, |bounds, (x, y)| match bounds {
+        None => Some(((x, y), (x, y))),
+        Some(((lx, ly), (hx, hy))) => Some(((lx.min(x), ly.min(y)), (hx.max(x), hy.max(y)))),
+    })?;
+    // How many doublings bring `extent` to four fifths of `size`.
+    let zoom = |extent: f64, size: f64| match extent > 0.0 {
+        true => (0.8 * size / extent).log2(),
+        false => max_zoom,
+    };
+    let z = zoom(hi.0 - lo.0, width).min(zoom(hi.1 - lo.1, height));
+    let (lat, lon) = location((lo.0 + hi.0) / 2.0, (lo.1 + hi.1) / 2.0);
+    Some((lat, lon, z.clamp(1.0, max_zoom)))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_world_point_reads_back_as_its_place() {
+        assert_eq!(world(0.0, -180.0), (0.0, 128.0));
+        let (x, y) = world(46.5583, 7.9958);
+        let (lat, lon) = location(x, y);
+        assert!((lat - 46.5583).abs() < 1e-9 && (lon - 7.9958).abs() < 1e-9);
+    }
+
+    /// Lisbon and the two Alps folders of the generated library, a few kilometres apart there.
+    #[test]
+    fn nearby_photos_share_a_cluster_until_the_zoom_parts_them() {
+        let spots = [
+            (38.7223, -9.1393),
+            (46.5583, 7.9958),
+            (46.5370, 7.9620),
+            (38.7225, -9.1390),
+        ];
+        let at = |zoom| -> Vec<Vec<usize>> {
+            let clusters = clusters(&spots, zoom, 64.0);
+            clusters.into_iter().map(|c| c.members).collect()
+        };
+        assert_eq!(at(4), [vec![0, 3], vec![1, 2]]);
+        assert_eq!(at(14), [vec![0, 3], vec![2], vec![1]]);
+        assert_eq!(at(19).len(), 4);
+        let alps = &clusters(&spots, 4, 64.0)[1];
+        assert!((alps.lat - 46.5477).abs() < 0.01 && (alps.lon - 7.9789).abs() < 1e-6);
+    }
+
+    #[test]
+    fn the_fit_holds_every_spot_and_a_lone_one_takes_the_closest_zoom() {
+        assert_eq!(fit(&[], 800.0, 600.0, 15.0), None);
+        assert_eq!(
+            fit(&[(10.0, 20.0)], 800.0, 600.0, 15.0).map(|f| f.2),
+            Some(15.0)
+        );
+        let spots = [(38.7223, -9.1393), (46.5583, 7.9958)];
+        let (lat, lon, zoom) = fit(&spots, 800.0, 600.0, 15.0).unwrap();
+        let scale = 2f64.powf(zoom);
+        let (cx, cy) = world(lat, lon);
+        for (x, y) in spots.map(|(lat, lon)| world(lat, lon)) {
+            assert!(((x - cx) * scale).abs() <= 400.0 && ((y - cy) * scale).abs() <= 300.0);
+        }
+        assert!(zoom > 3.0, "{zoom}");
+    }
+}

@@ -194,6 +194,12 @@ It follows the [GNOME Human Interface Guidelines](https://developer.gnome.org/hi
   A plan comes first and writes nothing, and `Library::geotag` then writes each place through `set_meta`, leaving a photo that has a place already unless asked.
   `Library::located` lists the photos with a place for a map, the sidecar's place before the EXIF's.
 - **A print** (`print`) decodes the whole photo again, edits it as a save does and shrinks it in linear light to fit the page's printable area at the printer's resolution, or to cover it for a page it fills, never growing it, before it is converted exactly to 8-bit sRGB.
+- **Map tiles** come from OpenStreetMap's tile servers through a copy of libshumate's default source, its name, licence and address, while colibri fetches each tile itself (`map/tiles.rs`).
+  libshumate's own downloader names itself `libshumate/<version>` whatever `shumate_set_user_agent` says and caches under `~/.cache/shumate`, so a data source of colibri's own asks as `colibri/<version>` and keeps the tiles in `~/.cache/colibri/tiles` through libshumate's file cache.
+  The source is a copy, since asking libshumate's registry for its sources makes that folder, and a cached tile is read from the cache's own file by its path, since the Rust bindings panic on the empty answer the cache's lookup gives for a missing tile.
+  A tile is used from the cache for a week, the least OpenStreetMap's tile policy asks, then asked for again if it changed since, at most two downloads run at once, and the cache is purged to 100 MB as a map first draws.
+  The map data is © OpenStreetMap contributors under the Open Database License, which the attribution in the map's corner and the About dialog say.
+  The drills build their maps without a tile layer, so they never reach the network.
 - **Decoding** reads JPEG, PNG, TIFF, WebP and the first frame of a GIF through `image` in the core, with no system C library, so the remote `colibri-cli` decodes the same way.
   Each photo is turned upright by its EXIF orientation and converted by `moxcms` from its embedded ICC profile, or from sRGB without one, into linear Rec.2020 f32 that keeps values outside 0–1.
   The profile and the EXIF come back beside the pixels, the EXIF's orientation reset to upright, so a save can carry them along.
@@ -315,7 +321,7 @@ It follows the [GNOME Human Interface Guidelines](https://developer.gnome.org/hi
 
 - One `AdwTabView` + `AdwTabBar` fill the main column, the bar styled `.inline` and hidden while it holds a single tab.
 - The grid's tab is pinned, an icon at the start of the bar with no close button, since a library always has its grid.
-- The loupe, Compare, Survey, the duplicates or similar photos and the quality suspects are one tab each, opened right after the grid's and reused by every photo opened or search run, as accent reuses its preview tab, and closing one lets go of what it decoded or listed.
+- The loupe, Compare, Survey, the map, the duplicates or similar photos and the quality suspects are one tab each, opened right after the grid's and reused by every photo opened or search run, as accent reuses its preview tab, and closing one lets go of what it decoded or listed.
 - Terminals are tabs of their own, as many as are opened, at the end of the bar.
 - Close Tab (`Ctrl+W`, `win.close-tab`) closes the tab in front, any but the grid's.
 
@@ -378,6 +384,17 @@ It follows the [GNOME Human Interface Guidelines](https://developer.gnome.org/hi
 - `/` or the close button a photo shows under the pointer drops it from the survey and from the grid's selection, and dropping the last one closes the tab.
 - Enter or a double-click opens the active photo in the loupe, and Escape goes back to the grid with the selection as it is.
 
+### Map
+
+- `M` in the grid or the loupe, or Map in the primary menu, shows the located photos of the grid's folder and search (`Library::located`) on an OpenStreetMap map in a tab of its own, which follows the folder and the search as they change.
+- Photos close together gather into one cluster by the 64-pixel squares of a grid laid on the world at each whole zoom level, so panning never moves a photo from one cluster to another.
+  Each cluster is a marker with its best-rated photo's thumbnail, the first in capture order among equals, and a count of its photos on a dark pill.
+- Only the clusters on screen or within half a screen of it get a marker, and a marker whose photos did not change is kept, so a large library costs a few dozen widgets and a pan adds only the markers it brings in.
+- A click on a marker, or Space on the one with the keyboard, selects its photos in the grid, where the Info pane and the culling keys act on them, and a double-click or Enter opens the loupe on its top photo, or on the first one the grid shows where a closed stack hides the top.
+  A marker whose photos are all selected is outlined in the accent colour.
+- The map fits every place into view whenever the folder or the search changes, or places come where there were none, and then the arrows pan, `+` and `-` zoom, Tab reaches the markers and Escape goes back to the grid.
+- A folder without places says so in an `AdwStatusPage` that offers Geotag from GPX….
+
 ### Duplicates and similar photos
 
 - Find Duplicates… and Find Similar Photos… in the primary menu look through the whole library on a worker and list the groups in one tab, newest first, each a row of its photos with their names, folders and sizes, and for similar ones how many bits each lies from the group's first.
@@ -410,7 +427,9 @@ It follows the [GNOME Human Interface Guidelines](https://developer.gnome.org/hi
 
 - The current photo's metadata to edit over its details to read, its name heading the pane over its folder.
 - Stars, flag and colour label are compact `AdwToggleGroup`s, and the title, caption and tags are `AdwEntryRow`s, saved on Enter or as the keyboard leaves them, the tags written comma-separated as `a/b` paths.
-- The details are a grid of names and selectable values under Photo (taken, size, file size), Camera (camera, lens, focal length, aperture, shutter, ISO) and Location (coordinates), each only where the file says it.
+- The details are a grid of names and selectable values under Photo (taken, size, file size), Camera (camera, lens, focal length, aperture, shutter, ISO) and Location (coordinates and altitude), each only where the file or the sidecar says it.
+- Show on Map brings up the map close on the photo's place, and Clear Place takes the sidecar's place off, with Undo in the toast (`place.rs`).
+  A place in the photo's own EXIF cannot be cleared, since colibri never writes into a photo, so the button says why it is off where only the EXIF holds one, and the EXIF's place shows again once the sidecar's is gone.
 - With several photos current it shows what they share, says Mixed where a text differs and writes an edit to all of them, a tag added or removed going onto or off each, so the tags they do not share stay.
 - An edit still in an entry is written to the photos it was made for before the pane moves on to others.
 
@@ -435,10 +454,15 @@ It follows the [GNOME Human Interface Guidelines](https://developer.gnome.org/hi
 - A slider's drag is one step, as the pane holds the step open while a press is down and ends it a double-click's time after, so a reset by double-click joins the press before it.
   A text being typed into keeps `Ctrl+Z` for its own typing.
 - Closing the window, quitting and opening another library ask first in an `AdwAlertDialog` while edits are not saved.
-- Save As… (`Ctrl+Shift+S`) asks for a name, a folder, a format and a JPEG's quality and saves on a worker, and the photo then holds nothing unsaved until it changes again.
+- Save As… (`Ctrl+Shift+S`) asks for a name, a folder and how to save and saves on a worker, and the photo then holds nothing unsaved until it changes again.
 - Overwrite Original… asks first and drops the photo's edits once the file holds them, and it is offered only for the formats colibri writes.
 - Copy Edits and Paste Edits (`Ctrl+Shift+C`, `Ctrl+Shift+V`) carry the adjustments from one photo onto the loupe's photo or the grid's selection, leaving out the spots and the geometry, which belong to the photo they were placed on.
-- A preset holds the same, saved by name from the Edit pane into the config's `presets`, and Apply a Preset to the Selection… saves the grid's selection with one into a folder, a bar counting the photos and a toast saying how it went.
+- A preset holds the same, saved by name from the Edit pane into the config's `presets`, and Apply a Preset to the Selection… lays one, or none, onto the grid's selection and saves the photos into a folder, a bar counting the photos and a toast saying how it went.
+- Save As and the batch dialog share their rows (`edit/export.rs`), an export preset to start from, the format and a JPEG's quality, the size, what metadata goes along and a watermark's text, corner and opacity.
+  The size is the original's, a long or a short edge in pixels or a box to fit inside.
+- Picking an export preset fills the rows, which stay editable, and None puts back what a save does without one.
+  Save as Preset… keeps the rows in the config's `export_preset` tables in place of one of the same name, and Delete asks first, since a toast's Undo would lie out of reach behind the dialog.
+- The batch dialog adds the preset's name template, `{name}-edit` without one, and under it the name the template gives the first photo, planned on a worker as it is typed, or in the error colour why it gives none.
 
 ### Import
 
@@ -462,6 +486,16 @@ It follows the [GNOME Human Interface Guidelines](https://developer.gnome.org/hi
 - The renames run on the window's writer after the sidecar writes asked for before them, and a toast says "Renamed 3 photos" with Undo, which runs the plan back.
 - The grid's items take their new names the moment the renames land, so the selection, the loupe and the Info pane follow at once, and the loupe keeps what it decoded.
 - Until the watcher's news an answer from the index still holds the old names, and each is taken as its renamed item's while the file there is still that item's by size and mtime, which tells a swap's answers before and after the news apart.
+
+### Geotag from GPX
+
+- Geotag from GPX… in the primary menu opens an `AdwDialog` on the grid's selection with each RAW's partner, or on every photo of the grid's folder and search while one or none is selected, those closed stacks hide among them.
+- The track chosen in `GtkFileDialog` is read on a worker, and its row then gives the track's span and how many points it holds.
+- The camera clock's lead in hours, minutes and seconds, negative where it ran behind, the time zone for photos whose EXIF names none, the largest gap and Replace Existing Places plan again on a worker once changes pause for 200 ms.
+  The time zone starts at the system's offset on the day the track begins, so daylight saving time is right for the photos and not for today.
+- The preview draws the track on a small map with the photos it places as dots, counts the photos placed and lists each photo left with why, whether it has a place already, was taken outside the track or in a gap of it, or has no capture time.
+- Apply writes the places on the window's writer through `Library::geotag` and gives the grid's items their places at once, since every later metadata edit writes a photo's whole sidecar.
+  A toast says how many photos it placed, with Undo, which writes back the place each held before.
 
 ### Slideshow
 
@@ -506,7 +540,7 @@ It follows the [GNOME Human Interface Guidelines](https://developer.gnome.org/hi
 
 ### Primary menu
 
-- Its sections hold Open Folder…, then Import… and Rename…, then Save Search as Smart Album…, Find Duplicates…, Find Similar Photos… and Find Blurred or Badly Exposed…, then Save As…, Overwrite Original… and Apply a Preset to the Selection…, then Slideshow and Print…, then New Terminal, then Preferences, Keyboard Shortcuts, About Colibri and Quit, and `F10` opens it.
+- Its sections hold Open Folder…, then Import… and Rename…, then Save Search as Smart Album…, Find Duplicates…, Find Similar Photos… and Find Blurred or Badly Exposed…, then Map and Geotag from GPX…, then Save As…, Overwrite Original… and Apply a Preset to the Selection…, then Slideshow and Print…, then New Terminal, then Preferences, Keyboard Shortcuts, About Colibri and Quit, and `F10` opens it.
 - Labels come from the action table, so the menu and Keyboard Shortcuts cannot disagree.
 - Keyboard Shortcuts lists the action table's chords and the keys the views handle themselves in the groups of the keyboard table below, and a test keeps every chord of the table in it.
   A key pressed alone is never an application accelerator, which would take it from a text being typed into, so each view handles its own.
@@ -588,6 +622,16 @@ It follows the [GNOME Human Interface Guidelines](https://developer.gnome.org/hi
 | Open or Close the Selected Stacks | `Shift+S` |
 | Zoom In, Zoom Out | `+`, `-`, Ctrl+scroll |
 | Fit, 100 % | `Ctrl+0`, `Ctrl+1` |
+
+### Map
+
+| Action | Keys |
+| --- | --- |
+| Map | `M` |
+| Select a Cluster's Photos | `Space`, click |
+| Open a Cluster's Top Photo in the Loupe | `Enter`, double-click |
+| Pan the Map | arrows |
+| Back to the Grid | `Escape` |
 
 ### Compare and survey
 

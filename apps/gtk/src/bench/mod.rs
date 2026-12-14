@@ -91,14 +91,38 @@
 //!   `fuser -k` on its lock. `hold` runs the query and stays, for a picture. It refuses a `TMPDIR`
 //!   outside the scratch directory, so it never reaches the user's holder.
 
+//! - `COLIBRI_BENCH_PRESET_EXPORT=1` with a folder inside `/tmp`: gives `DSCF0401.JPG` and
+//!   `DSCF0402.JPG` a place in their sidecars, keeps an export preset of a JPEG at a long edge of
+//!   800 with a watermark and no place, saves the two with it through the batch dialog into
+//!   `preset-export/` beside the library, and prints `bench preset-export <file> <w>x<h>
+//!   gps=<stripped|kept>` for each, then `bench preset-export ok`. It exits 1 unless both lost
+//!   their place and the large photo came out at 800.
+//! - `COLIBRI_BENCH_MAP=1` with a folder inside `/tmp`: places four photos of the Family folder in
+//!   Zürich through the core, opens the map on the whole library with no tiles, and prints
+//!   `bench map fitted zoom=<z> markers=<n> clusters=<m> photos=<p> located=<l>` once it has fitted
+//!   every place, then `bench map zoom=13 markers=<n> clusters=<m> photos=<p>` zoomed into the
+//!   Alps. It exits 1 unless the fit shows every located photo and the Alps part into markers.
+//! - `COLIBRI_BENCH_GEOTAG=1` with a folder inside `/tmp`: writes a GPX beside it that covers the
+//!   first half of the Family folder's photos, opens the Geotag dialog on that folder with it and
+//!   no tiles, and prints `bench geotag matched=<n> unmatched=<m>` from its plan. Then it applies
+//!   the plan, prints `bench geotag <rel> lat=<..> lon=<..> written=<n>` as the first photo's
+//!   sidecar reads back, and runs the toast's Undo until `bench geotag undone <rel> place=none`.
+//! - `COLIBRI_BENCH_OPEN=<map|info|geotag|export>` with a folder inside `/tmp`: opens the Map tab
+//!   with its tiles, the Info pane on a photo placed in Zürich, the Geotag dialog with the geotag
+//!   drill's track, or the batch dialog with the preset export drill's preset, and leaves it to
+//!   the pointer for a screenshot. It prints nothing and does not quit.
+
 mod dialogs;
 mod edit;
 mod library;
 mod output;
+mod places;
 mod shell;
 mod views;
 
 pub use dialogs::{imported, renamed};
+pub use edit::exported;
+pub use places::geotagged;
 
 use crate::window::Window;
 use adw::prelude::*;
@@ -188,6 +212,18 @@ pub fn install_bench_hooks(window: &Rc<Window>) {
     }
     if let Ok(to) = std::env::var("COLIBRI_BENCH_PRINT") {
         output::print(window, to);
+    }
+    if std::env::var_os("COLIBRI_BENCH_PRESET_EXPORT").is_some() {
+        edit::preset_export(window);
+    }
+    if let Some(what) = std::env::var_os("COLIBRI_BENCH_OPEN") {
+        places::open(window, what.to_string_lossy().into_owned());
+    }
+    if std::env::var_os("COLIBRI_BENCH_MAP").is_some() {
+        places::map(window);
+    }
+    if std::env::var_os("COLIBRI_BENCH_GEOTAG").is_some() {
+        places::geotag(window);
     }
     if let Ok(step) = std::env::var("COLIBRI_BENCH_SHELL") {
         shell::drill(window, step);

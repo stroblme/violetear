@@ -21,6 +21,11 @@ tracing.workspace = true
 tracing-subscriber.workspace = true
 gtk = { package = "gtk4", version = "0.11", features = ["v4_18"] }
 adw = { package = "libadwaita", version = "0.9", features = ["v1_8"] }
+# The map. No feature past 1.5, as Ubuntu 26.04 ships a 1.6 beta.
+shumate = { package = "libshumate", version = "0.8", features = ["v1_5"] }
+# The map's tiles, fetched with colibri's own user agent into colibri's cache (`map/tiles.rs`).
+# libshumate links libsoup already.
+soup = { package = "soup3", version = "0.9" }
 # The library's events reach the main loop through a channel it awaits (`events::start`).
 # Already built for gio; `recv` is from 0.3.34.
 futures-channel = "0.3.34"
