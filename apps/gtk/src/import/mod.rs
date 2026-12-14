@@ -669,7 +669,7 @@ impl Import {
             to: dest(source).unwrap_or_default(),
             tag: None,
             dim: false,
-            error: Some(e.to_string()),
+            error: Some(why(&e.to_string())),
         });
         moves::fill(&self.rows, rows);
         self.pages.set_visible_child_name("photos");
@@ -707,10 +707,22 @@ fn said(plan: &Plan) -> String {
         photos(plan.copies + plan.suffixed),
         glib::format_size(plan.bytes)
     );
+    if plan.suffixed > 0 {
+        said += &format!(", {} with a suffix", plan.suffixed);
+    }
     if plan.duplicates > 0 {
         said += &format!(", {} already in the library", plan.duplicates);
     }
     said
+}
+
+/// Why a copy failed, without the path its row shows already, nor the temp file's that the
+/// `tempfile` crate puts after an I/O error.
+fn why(error: &str) -> String {
+    let why = (error.split_once(": "))
+        .filter(|(path, _)| path.starts_with('/'))
+        .map_or(error, |(_, why)| why);
+    why.split(" at path ").next().unwrap_or(why).to_string()
 }
 
 /// What a run did, said in its toast.
@@ -726,4 +738,16 @@ fn reported(report: &Report, duplicates: usize, moved: bool) -> String {
         said += &format!(", {} failed", report.failed.len());
     }
     said
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn a_failure_says_why_without_the_paths() {
+        let denied =
+            r#"/l/2025/a.JPG: Permission denied (os error 13) at path "/l/2025/.colibri-x""#;
+        assert_eq!(super::why(denied), "Permission denied (os error 13)");
+        let taken = "/l/2025/a.JPG already exists";
+        assert_eq!(super::why(taken), taken);
+    }
 }

@@ -218,7 +218,7 @@ It follows the [GNOME Human Interface Guidelines](https://developer.gnome.org/hi
 - The source is scanned on a worker, and the template entry, the config's `import_template`, is planned from that scan once typing pauses for 300 ms.
   One plan runs at a time, since a plan hashes every photo the library may hold already.
 - Under the entry the first photo's destination shows, or in the error colour why the template names no file.
-- The plan lists every photo with where it goes in a `GtkListView`, a duplicate dimmed beside the file the library holds and a suffixed name marked Renamed, over the count and the size of the copies.
+- The plan lists every photo with where it goes in a `GtkListView`, a duplicate dimmed beside the file the library holds and a suffixed name marked Renamed, and a line under it counts the copies, the suffixes and the duplicates and gives the size of the copies.
 - Move Photos (`import_move`) deletes each source once it is copied, so its first press asks again in the dialog itself, the button turning destructive beside a warning, and any change takes the question back.
 - Import keeps the template and the mode in the config and runs on a worker under a progress bar with Cancel, the dialog staying up until it is done.
 - A toast says what was copied, skipped and failed, and the dialog closes, or stays with each failed photo listed with why.
