@@ -75,6 +75,8 @@ pub struct Window {
     /// The count of the photos left to measure a burst of the analysis pass is gathering for
     /// (`analysis.rs`).
     pub(crate) counting: RefCell<Option<glib::SourceId>>,
+    /// The Map tab, made at its first opening and reused (`map/`).
+    pub(crate) map: RefCell<Option<Rc<crate::map::Map>>>,
     /// The sidecar writes, one after another (`cull::write`).
     pub(crate) writes: Serial,
     /// The refresh a burst of the library's news is gathering for (`views.rs`).
@@ -85,6 +87,8 @@ pub struct Window {
     pub(crate) importing: RefCell<Option<Rc<crate::import::Import>>>,
     /// The Rename dialog while it is open (`rename.rs`).
     pub(crate) renaming: RefCell<Option<Rc<crate::rename::Rename>>>,
+    /// The Geotag dialog while it is open (`geotag.rs`).
+    pub(crate) geotagging: RefCell<Option<Rc<crate::geotag::Geotag>>>,
 }
 
 impl Window {
@@ -212,11 +216,13 @@ impl Window {
             groups: RefCell::default(),
             quality: RefCell::default(),
             counting: RefCell::default(),
+            map: RefCell::default(),
             writes,
             soon: RefCell::default(),
             prefs: OnceCell::new(),
             importing: RefCell::default(),
             renaming: RefCell::default(),
+            geotagging: RefCell::default(),
         });
         window.info.attach(&window);
         window.edit.attach(&window);
@@ -493,7 +499,7 @@ pub fn install_css() {
            background-color: var(--view-bg-color); }} \
          .colibri-flat > revealer > box {{ box-shadow: none; }} \
          paned > separator:hover {{ box-shadow: none; background-color: var(--accent-bg-color); }} \
-         .colibri-toasts toast {{ margin: 0; }} {} {} {} {} {} {} {} {}",
+         .colibri-toasts toast {{ margin: 0; }} {} {} {} {} {} {} {} {} {} {}",
         fade::css(),
         grid::css(),
         crate::tile::css(),
@@ -501,7 +507,9 @@ pub fn install_css() {
         crate::compare::css(),
         crate::survey::css(),
         edit::css(),
-        crate::slideshow::css()
+        crate::slideshow::css(),
+        crate::map::css(),
+        crate::geotag::css()
     ));
     gtk::style_context_add_provider_for_display(
         &display,

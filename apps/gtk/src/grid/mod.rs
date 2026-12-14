@@ -396,6 +396,20 @@ impl Grid {
         }
     }
 
+    /// Select `items` alone, the first scrolled to, as a cluster of the map selects its photos.
+    pub fn select_items(&self, items: &[Item]) {
+        let selected = gtk::Bitset::new_empty();
+        for at in items.iter().filter_map(|item| self.store.find(item)) {
+            selected.add(at);
+        }
+        let all = gtk::Bitset::new_range(0, self.store.n_items());
+        self.selection.set_selection(&selected, &all);
+        if !selected.is_empty() {
+            self.view
+                .scroll_to(selected.minimum(), gtk::ListScrollFlags::NONE, None);
+        }
+    }
+
     /// Take `item` out of the selection, as survey drops it.
     pub fn deselect(&self, item: &Item) {
         if let Some(at) = self.store.find(item) {

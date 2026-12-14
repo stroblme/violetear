@@ -55,7 +55,8 @@ impl Window {
         let survey = self.survey.take().map(|s| s.page.clone().upcast());
         let groups = self.groups.take().map(|g| g.page.clone().upcast());
         let quality = self.quality.take().map(|q| q.page.clone().upcast());
-        for page in [grid, loupe, compare, survey, groups, quality]
+        let map = self.map.take().map(|m| m.page.clone().upcast());
+        for page in [grid, loupe, compare, survey, groups, quality, map]
             .into_iter()
             .flatten()
             .filter_map(|child: gtk::Widget| child.parent().map(|_| self.tabs.page(&child)))
@@ -90,6 +91,9 @@ impl Window {
             return;
         };
         grid.set_folder(folder);
+        if let Some(map) = self.map.borrow().clone() {
+            map.refresh();
+        }
         let page = self.tabs.page(&grid.page);
         let title = match folder.rsplit_once('/') {
             _ if folder.is_empty() => self
@@ -117,6 +121,9 @@ impl Window {
                 window.refresh_timeline();
                 if let Some(grid) = window.grid() {
                     grid.refresh();
+                }
+                if let Some(map) = window.map.borrow().clone() {
+                    map.refresh();
                 }
             }
         });
@@ -301,8 +308,8 @@ impl Window {
         grid.view.grab_focus();
     }
 
-    /// Open compare on `C` and survey on `N`, pressed alone in the grid or the loupe, and answer
-    /// whether the key was one of them.
+    /// Open compare on `C`, survey on `N` and the map on `M`, pressed alone in the grid or the
+    /// loupe, and answer whether the key was one of them.
     pub(crate) fn view_key(self: &Rc<Self>, key: gdk::Key, state: gdk::ModifierType) -> bool {
         if !cull::alone(state) {
             return false;
@@ -310,6 +317,7 @@ impl Window {
         match key.to_unicode().map(|c| c.to_ascii_lowercase()) {
             Some('c') => compare::open(self),
             Some('n') => survey::open(self),
+            Some('m') => crate::map::open(self),
             _ => return false,
         }
         true
@@ -421,6 +429,10 @@ impl Window {
             if let Some(quality) = quality.filter(|q| child == *q.page.upcast_ref::<gtk::Widget>())
             {
                 quality.clear();
+            }
+            let map = window.map.borrow().clone();
+            if let Some(map) = map.filter(|m| child == *m.page.upcast_ref::<gtk::Widget>()) {
+                map.clear();
             }
         });
     }

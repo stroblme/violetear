@@ -418,8 +418,8 @@ pub fn export_batch(
 
 /// Where each of `sources` goes in `dest_dir`, named as [`export_batch`] says. Partners, files of
 /// one folder that share a stem, are named alike, as an import names them, and a source that is
-/// gone fails alone, as its export would.
-fn destinations(
+/// gone fails alone, as its export would. A dialog shows what its template makes of a photo by it.
+pub fn destinations(
     sources: &[PathBuf],
     dest_dir: &Path,
     opts: &ExportOptions,

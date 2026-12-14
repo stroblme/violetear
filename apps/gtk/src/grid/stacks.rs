@@ -68,6 +68,16 @@ impl Grid {
         self.partners.replace(partners);
     }
 
+    /// Every photo of the last answer in its order, those closed stacks hide among them, as the
+    /// geotag dialog places the whole folder.
+    pub fn photos(&self) -> Vec<Photo> {
+        let answer = self.answer.borrow();
+        answer
+            .iter()
+            .flat_map(|s| s.photos.iter().cloned())
+            .collect()
+    }
+
     /// `items` with the partners each closed stack's top among them hides, which an edit of the
     /// top writes to as well.
     pub fn with_partners(&self, items: &[Item]) -> Vec<Item> {

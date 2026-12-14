@@ -1,0 +1,298 @@
+//! The map's and the geotag dialog's drills, `COLIBRI_BENCH_MAP` and `COLIBRI_BENCH_GEOTAG`, on a
+//! copy of the generated library, with no tiles so they never reach the network.
+
+use super::WALKED;
+use super::dialogs::{only_in_tmp, poll};
+use crate::item::Item;
+use crate::window::Window;
+use colibri_core::{Gps, Meta};
+use gtk::glib;
+use gtk::prelude::*;
+use std::cell::RefCell;
+use std::fmt::Write as _;
+use std::rc::Rc;
+use std::time::Duration;
+
+/// The generated library's folder without places, which the drills place.
+const FAMILY: &str = "2026/2026-01 Family";
+/// Where the drills place it, in Zürich.
+const ZURICH: (f64, f64) = (47.3769, 8.5417);
+/// The Alps folder's place in the generated library, which the map drill zooms into.
+const ALPS: (f64, f64) = (46.5583, 7.9958);
+
+/// The paths a geotag wrote and what its photos held before, for its undo.
+type Geotagged = (Vec<String>, Vec<(Item, Meta)>);
+
+thread_local! {
+    static GEOTAGGED: RefCell<Option<Geotagged>> = const { RefCell::new(None) };
+}
+
+/// What the geotag dialog just wrote, as it reports it.
+pub fn geotagged(written: &[String], before: &[(Item, Meta)]) {
+    GEOTAGGED.replace(Some((written.to_vec(), before.to_vec())));
+}
+
+/// The photos of the grid once its answer holds only `folder`'s, in its order.
+fn shown_in(window: &Window, folder: &str) -> Option<Vec<Item>> {
+    let grid = window.grid().filter(|_| WALKED.get())?;
+    let items: Vec<Item> = grid.items().collect();
+    let prefix = format!("{folder}/");
+    (!items.is_empty() && items.iter().all(|i| i.rel().starts_with(&prefix))).then_some(items)
+}
+
+/// `COLIBRI_BENCH_MAP`: place the Family folder's first four photos in Zürich through the core,
+/// open the map on the whole library and print its markers fitted to every place, then zoomed
+/// into the Alps.
+pub fn map(window: &Rc<Window>) {
+    let mut step = 0;
+    poll(window, move |window| {
+        let Some(library) = window.library().filter(|_| WALKED.get()) else {
+            return false;
+        };
+        only_in_tmp("map", library.root());
+        match step {
+            0 => {
+                window.show_folder(FAMILY);
+                step = 1;
+            }
+            1 => {
+                let Some(items) = shown_in(window, FAMILY) else {
+                    return false;
+                };
+                let plan: Vec<(String, Option<Gps>)> = (items.iter().take(4).enumerate())
+                    .map(|(i, item)| {
+                        let gps = Gps {
+                            lat: ZURICH.0 + 0.001 * i as f64,
+                            lon: ZURICH.1,
+                            ele: None,
+                        };
+                        (item.rel(), Some(gps))
+                    })
+                    .collect();
+                let placed = library.geotag(&plan, false).unwrap_or_default();
+                println!("bench map geotagged {}", placed.len());
+                window.show_folder("");
+                crate::map::open_with(window, false);
+                step = 2;
+            }
+            2 => {
+                let Some(map) = window.map.borrow().clone() else {
+                    return false;
+                };
+                let (Some(located), (markers, clusters, photos)) = (map.located(), map.counts())
+                else {
+                    return false;
+                };
+                if markers == 0 {
+                    return false;
+                }
+                println!(
+                    "bench map fitted zoom={:.1} markers={markers} clusters={clusters} photos={photos} located={located}",
+                    map.zoom()
+                );
+                if photos != located {
+                    eprintln!("bench map: the fit leaves {} photos out", located - photos);
+                    std::process::exit(1);
+                }
+                map.go(ALPS.0, ALPS.1, 13.0);
+                let (close, clusters, photos) = map.counts();
+                println!("bench map zoom=13 markers={close} clusters={clusters} photos={photos}");
+                if close <= 1 {
+                    eprintln!("bench map: the Alps never parted into clusters");
+                    std::process::exit(1);
+                }
+                return true;
+            }
+            _ => {}
+        }
+        false
+    });
+}
+
+/// `COLIBRI_BENCH_GEOTAG`: write a GPX that covers the first half of the Family folder's photos,
+/// open the Geotag dialog on that folder with it, apply its plan, read one photo's place back from
+/// its sidecar, then undo and read it again.
+pub fn geotag(window: &Rc<Window>) {
+    let mut step = 0;
+    let mut dialog: Option<Rc<crate::geotag::Geotag>> = None;
+    poll(window, move |window| {
+        let Some(library) = window.library().filter(|_| WALKED.get()) else {
+            return false;
+        };
+        let root = library.root().to_path_buf();
+        only_in_tmp("geotag", &root);
+        match step {
+            0 => {
+                window.show_folder(FAMILY);
+                step = 1;
+            }
+            1 => {
+                let Some(items) = shown_in(window, FAMILY) else {
+                    return false;
+                };
+                let gpx = root.with_file_name("track.gpx");
+                if let Err(e) = std::fs::write(&gpx, track(&items)) {
+                    eprintln!("bench geotag cannot write {}: {e}", gpx.display());
+                    std::process::exit(1);
+                }
+                let Some(opened) = crate::geotag::open_with(window, false) else {
+                    eprintln!("bench geotag: the dialog did not open");
+                    std::process::exit(1);
+                };
+                opened.load(gpx);
+                dialog = Some(opened);
+                step = 2;
+            }
+            2 => {
+                let Some((placed, left)) = dialog.as_ref().and_then(|d| d.counts()) else {
+                    return false;
+                };
+                println!("bench geotag matched={placed} unmatched={left}");
+                if let Some(dialog) = dialog.take() {
+                    dialog.confirm();
+                }
+                step = 3;
+            }
+            3 => {
+                let Some((written, before)) = GEOTAGGED.with_borrow(Clone::clone) else {
+                    return false;
+                };
+                let Some(rel) = written.first() else {
+                    eprintln!("bench geotag wrote nothing");
+                    std::process::exit(1);
+                };
+                let place = colibri_core::sidecar::read(&root.join(rel))
+                    .ok()
+                    .and_then(|m| m.gps);
+                let Some(place) = place else {
+                    eprintln!("bench geotag: {rel}'s sidecar holds no place");
+                    std::process::exit(1);
+                };
+                println!(
+                    "bench geotag {rel} lat={:.6} lon={:.6} written={}",
+                    place.lat,
+                    place.lon,
+                    written.len()
+                );
+                crate::geotag::undo(window, &before);
+                step = 4;
+            }
+            _ => {
+                let Some((written, _)) = GEOTAGGED.with_borrow(Clone::clone) else {
+                    return false;
+                };
+                let rel = &written[0];
+                let meta = colibri_core::sidecar::read(&root.join(rel)).unwrap_or_default();
+                if meta.gps.is_some() {
+                    return false;
+                }
+                println!("bench geotag undone {rel} place=none");
+                return true;
+            }
+        }
+        false
+    });
+}
+
+/// A GPX track heading east from Zürich a minute a point, from a minute before the first of
+/// `items` was taken to a minute after the middle one, in the zone the dialog starts on.
+fn track(items: &[Item]) -> String {
+    let taken: Vec<chrono::NaiveDateTime> =
+        items.iter().filter_map(|i| i.photo().exif.taken).collect();
+    let (first, middle) = (taken[0], taken[taken.len() / 2]);
+    let zone = crate::geotag::local_offset(first.and_utc());
+    let start = first.and_utc() - chrono::Duration::minutes(i64::from(zone) + 1);
+    let end = middle.and_utc() - chrono::Duration::minutes(i64::from(zone) - 1);
+    let mut gpx = String::from(
+        "<?xml version=\"1.0\"?>\n<gpx version=\"1.1\" creator=\"colibri-bench\" xmlns=\"http://www.topografix.com/GPX/1/1\"><trk><trkseg>\n",
+    );
+    let mut at = start;
+    let mut i = 0;
+    while at <= end {
+        let lon = ZURICH.1 + 0.001 * f64::from(i);
+        let time = at.format("%Y-%m-%dT%H:%M:%SZ");
+        let _ = writeln!(
+            gpx,
+            "<trkpt lat=\"{}\" lon=\"{lon:.4}\"><ele>410</ele><time>{time}</time></trkpt>",
+            ZURICH.0
+        );
+        at += chrono::Duration::minutes(1);
+        i += 1;
+    }
+    gpx.push_str("</trkseg></trk></gpx>\n");
+    gpx
+}
+
+/// `COLIBRI_BENCH_OPEN=<map|info|geotag|export>`: once the walk has landed, open the Map tab with
+/// its tiles, the Info pane on a photo placed in Zürich, the Geotag dialog on the Family folder
+/// with the drill's track, or the batch dialog on two photos with an export preset picked, and
+/// leave it to the pointer for a screenshot. It prints nothing and does not quit.
+pub fn open(window: &Rc<Window>, what: String) {
+    let weak = Rc::downgrade(window);
+    let mut step = 0;
+    glib::timeout_add_local(Duration::from_millis(20), move || {
+        let Some(window) = weak.upgrade() else {
+            return glib::ControlFlow::Break;
+        };
+        let Some(library) = window.library().filter(|_| WALKED.get()) else {
+            return glib::ControlFlow::Continue;
+        };
+        only_in_tmp("open", library.root());
+        let shown = |folder| shown_in(&window, folder);
+        match (what.as_str(), step) {
+            ("map", _) => crate::map::open(&window),
+            ("export", _) => {
+                let Some(grid) = window.grid().filter(|g| g.store.n_items() > 0) else {
+                    return glib::ControlFlow::Continue;
+                };
+                super::edit::keep_web_preset(&window);
+                let pair: Vec<Item> = (grid.items())
+                    .filter(|i| {
+                        i.rel().ends_with("DSCF0401.JPG") || i.rel().ends_with("DSCF0402.JPG")
+                    })
+                    .collect();
+                grid.select_items(&pair);
+                if let Some((output, _)) = crate::edit::save::batch(&window) {
+                    output.pick_preset(super::edit::WEB);
+                }
+            }
+            (_, 0) => {
+                window.show_folder(FAMILY);
+                step = 1;
+                return glib::ControlFlow::Continue;
+            }
+            ("info", _) => {
+                let Some(mut items) = shown(FAMILY) else {
+                    return glib::ControlFlow::Continue;
+                };
+                items.retain(|i| i.photo().kind == colibri_core::Kind::Image);
+                let gps = Gps {
+                    lat: ZURICH.0,
+                    lon: ZURICH.1,
+                    ele: Some(408.5),
+                };
+                let meta = Meta {
+                    gps: Some(gps),
+                    ..items[0].meta()
+                };
+                crate::cull::write(&window, vec![(items[0].clone(), meta)]);
+                if let Some(grid) = window.grid() {
+                    grid.select_items(&items[..1]);
+                }
+                window.show_sidebar();
+                window.panes.set_visible_child_name("info");
+            }
+            (_, _) => {
+                let Some(items) = shown(FAMILY) else {
+                    return glib::ControlFlow::Continue;
+                };
+                let gpx = library.root().with_file_name("track.gpx");
+                let _ = std::fs::write(&gpx, track(&items));
+                if let Some(dialog) = crate::geotag::open_with(&window, true) {
+                    dialog.load(gpx);
+                }
+            }
+        }
+        glib::ControlFlow::Break
+    });
+}

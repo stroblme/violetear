@@ -65,15 +65,20 @@ pub fn plan(
     track.sort_by_key(|p| p.time);
     (photos.iter())
         .map(|photo| {
-            let east = photo.exif.zone.unwrap_or(zone).local_minus_utc();
-            let at = (photo.exif.taken)
-                .map(|t| (t - offset - Duration::seconds(i64::from(east))).and_utc());
+            let at = taken_utc(photo, zone, offset);
             (
                 photo.rel.clone(),
                 at.and_then(|at| place(&track, at, max_gap)),
             )
         })
         .collect()
+}
+
+/// When `photo` was taken as [`plan`] reads it: its capture time in the zone its EXIF names, else
+/// in `zone`, less `offset`. `None` for a photo without a capture time.
+pub fn taken_utc(photo: &Photo, zone: FixedOffset, offset: Duration) -> Option<DateTime<Utc>> {
+    let east = photo.exif.zone.unwrap_or(zone).local_minus_utc();
+    (photo.exif.taken).map(|t| (t - offset - Duration::seconds(i64::from(east))).and_utc())
 }
 
 /// Where `track`, oldest first, was at `at`.
