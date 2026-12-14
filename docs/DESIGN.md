@@ -278,14 +278,15 @@ It follows the [GNOME Human Interface Guidelines](https://developer.gnome.org/hi
   A photo the server refuses to send is left out, and its folder and those above it keep their old etags, so the next walk lists them again and reads it then, while a link that breaks off ends the walk.
   Four requests run at once, as the ssh remote's transfers do.
 - **Against a real server** the ignored test `crates/dav/tests/nextcloud.rs` times a generated library, run by hand.
-  On Nextcloud 35 in Docker on SQLite with an app password, its 68 photos took 9 s to walk first, at 82 requests, and a reopen 0.18 s, while a preview took 0.09 s and a rating 0.7 s (2026-12-14).
-  A login password in place of the app password made every request slower, as the first walk's 11.5 s showed.
+  On Nextcloud 35 in Docker on SQLite with an app password, its 68 photos took 9 s to walk first, at 80 requests, and a reopen 0.18 s, while a preview took 0.09 s and a rating 0.7 s (2026-12-14).
+  A request alone took about as long as one of four at once did, so that server gained little from the four, and a first walk there costs about 0.13 s a photo.
+  A login password in place of the app password made each request several times slower, the first walk taking 15 s, a reopen 1.2 s and a preview 0.6 s.
 - **A photo's EXIF** comes from a ranged `GET` of its first 64 KiB, a JPEG's largest APP1 segment, grown once to 1 MiB where the head ended inside its metadata (`exif::read_head`).
   A TIFF counts as cut short under 1 MiB, the core's own first read of one, since its directories may lie anywhere in it, and a TIFF whose EXIF lies past that reads none over WebDAV.
   A JPEG, PNG or WebP without EXIF costs the grown read too, as the EXIF crate looks for it up to the file's end, while a format the crate does not parse, as a CR3, never does.
   Sidecars are fetched whole, and a video or an empty placeholder is not read, as the core reads nothing from either.
 - **Watching** has no inotify to go by, so the worker walks again every 30 s (`POLL`), as often as the Nextcloud desktop client asks, and finds the root's etag unmoved at the cost of one request.
-  A walk that changed something reports each row as `Event::Changed` or `Event::Removed` and then `Event::Walked`, as a local walk does, while one that found nothing says nothing.
+  A walk that listed anything reports each row it wrote as `Event::Changed` or `Event::Removed` and then `Event::Walked`, as a local walk does, while one that found the root's etag unmoved says nothing.
   A walk whose link broke off is tried again at the next poll, since a link that drops for a while comes back, while a login the server refuses ends the worker with `Event::WorkerGone`.
 - **Sidecars** are read and written by the core's own code through a store of the server's (`sidecar::Store`), so a RAW's `<stem>.xmp` is kept in step exactly as on disk.
   A sidecar is written with `If-Match` on the etag it was read at, or with `If-None-Match: *` where none was there, so one changed on the server meanwhile is refused with a 412, which surfaces as `ChangedOnDisk` as a local save's refusal does.

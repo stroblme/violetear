@@ -13,7 +13,7 @@ use std::collections::{HashMap, HashSet};
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
 use colibri_api::transfer::SESSIONS;
 use colibri_api::{Error, Result};
@@ -175,8 +175,20 @@ pub(crate) fn walk(server: &Server, index: &mut Index) -> Result<Option<Walked>>
     // as they were, so the next walk lists them again and reads those photos then.
     let mut unread: Vec<&str> = Vec::new();
     let mut written: Vec<String> = Vec::new();
+    // Set by the first read whose link broke off, so the rest of its batch asks nothing more and
+    // a walk on a dead link ends at once, not after a timeout for each photo.
+    let lost = AtomicBool::new(false);
     for batch in changed.chunks(BATCH) {
-        let read = parallel(batch, |photo| read(server, photo));
+        let read = parallel(batch, |photo| {
+            if lost.load(Ordering::Relaxed) {
+                return Err(Error::Lost("the link broke off".to_string()));
+            }
+            let read = read(server, photo);
+            if matches!(read, Err(Error::Lost(_) | Error::Refused(_))) {
+                lost.store(true, Ordering::Relaxed);
+            }
+            read
+        });
         let tx = index.write_tx()?;
         for (photo, read) in batch.iter().zip(read) {
             let entry = photo.entry;
