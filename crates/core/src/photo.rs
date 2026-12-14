@@ -5,7 +5,7 @@ use std::path::Path;
 use chrono::{FixedOffset, NaiveDateTime};
 
 /// What the library lists, told by the file's extension.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
 pub enum Kind {
     /// A rendered format the editor works on.
     Image,
@@ -37,7 +37,7 @@ impl Kind {
 }
 
 /// Pick or reject, the culling decision.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, serde::Serialize, serde::Deserialize)]
 pub enum Flag {
     #[default]
     None,
@@ -46,7 +46,7 @@ pub enum Flag {
 }
 
 /// The five colour labels digiKam, darktable and Lightroom share.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum Label {
     Red,
     Yellow,
@@ -56,7 +56,7 @@ pub enum Label {
 }
 
 /// Where a photo was taken, north and east positive.
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct Gps {
     /// Degrees from -90 to 90.
     pub lat: f64,
@@ -67,7 +67,7 @@ pub struct Gps {
 }
 
 /// What the user says about a photo, kept in its XMP sidecar.
-#[derive(Debug, Clone, PartialEq, Default)]
+#[derive(Debug, Clone, PartialEq, Default, serde::Serialize, serde::Deserialize)]
 pub struct Meta {
     /// 1 to 5 stars, `None` unrated.
     pub rating: Option<u8>,
@@ -82,11 +82,12 @@ pub struct Meta {
 }
 
 /// What the file says about itself, read from its embedded EXIF.
-#[derive(Debug, Clone, PartialEq, Default)]
+#[derive(Debug, Clone, PartialEq, Default, serde::Serialize, serde::Deserialize)]
 pub struct Exif {
     /// The camera's clock, in no zone.
     pub taken: Option<NaiveDateTime>,
     /// The zone `taken` was in, where the EXIF names it (`OffsetTimeOriginal`).
+    #[serde(with = "zone")]
     pub zone: Option<FixedOffset>,
     pub make: String,
     pub model: String,
@@ -105,7 +106,7 @@ pub struct Exif {
 }
 
 /// One file of the library as the index lists it.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct Photo {
     /// The path relative to the library root, with `/` between folders.
     pub rel: String,
@@ -114,6 +115,25 @@ pub struct Photo {
     pub mtime_ns: i64,
     pub exif: Exif,
     pub meta: Meta,
+}
+
+/// A zone as its seconds east of UTC, since chrono gives `FixedOffset` no serde of its own.
+mod zone {
+    use chrono::FixedOffset;
+    use serde::{Deserialize, Deserializer, Serialize, Serializer};
+
+    pub fn serialize<S: Serializer>(zone: &Option<FixedOffset>, s: S) -> Result<S::Ok, S::Error> {
+        zone.map(|z| z.local_minus_utc()).serialize(s)
+    }
+
+    pub fn deserialize<'de, D: Deserializer<'de>>(d: D) -> Result<Option<FixedOffset>, D::Error> {
+        Option::<i32>::deserialize(d)?
+            .map(|east| {
+                FixedOffset::east_opt(east)
+                    .ok_or_else(|| serde::de::Error::custom(format!("{east} s is no zone")))
+            })
+            .transpose()
+    }
 }
 
 #[cfg(test)]

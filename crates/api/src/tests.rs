@@ -1,0 +1,216 @@
+//! A remote library in one process: the server's handler on pipes, as ssh carries it, and the
+//! bytes fetched by a local `sh` in place of ssh, on a generated library in a temp dir.
+
+use std::path::Path;
+use std::sync::mpsc::Receiver;
+use std::time::{Duration, Instant};
+
+use colibri_core::{Event, Flag, Label, Meta, Query, sidecar};
+
+use crate::remote::RemoteLibrary;
+use crate::rpc::{self, Hello};
+use crate::ssh;
+use crate::transfer::{self, Cache};
+
+/// The core's `gen-library` written into `library`, which has to be inside `/tmp`.
+fn generate(library: &Path) {
+    let made = std::process::Command::new(env!("CARGO"))
+        .args([
+            "run",
+            "-q",
+            "-p",
+            "colibri-core",
+            "--example",
+            "gen-library",
+            "--",
+        ])
+        .arg(library)
+        .current_dir(Path::new(env!("CARGO_MANIFEST_DIR")).join("../.."))
+        .output()
+        .unwrap();
+    assert!(
+        made.status.success(),
+        "{}",
+        String::from_utf8_lossy(&made.stderr)
+    );
+}
+
+/// The next event `wanted` takes, within ten seconds.
+fn wait(events: &Receiver<Event>, wanted: impl Fn(&Event) -> bool) -> Event {
+    let until = Instant::now() + Duration::from_secs(10);
+    while let Some(left) = until.checked_duration_since(Instant::now()) {
+        match events.recv_timeout(left) {
+            Ok(event) if wanted(&event) => return event,
+            Ok(_) => {}
+            Err(e) => panic!("no such event: {e}"),
+        }
+    }
+    panic!("no such event in ten seconds")
+}
+
+#[test]
+fn a_library_is_read_rated_and_fetched_over_the_wire() {
+    let scratch = tempfile::tempdir_in("/tmp").unwrap();
+    let at = |rel: &str| scratch.path().join(rel);
+    let root = at("library");
+    generate(&root);
+
+    // to_server: the client writes and the server reads, to_client the other way round.
+    let (server_in, client_out) = std::io::pipe().unwrap();
+    let (client_in, server_out) = std::io::pipe().unwrap();
+    let (served, index, thumbs) = (root.clone(), at("index"), at("thumbnails"));
+    let server = std::thread::spawn(move || {
+        rpc::serve_with(
+            &served,
+            &index,
+            &thumbs,
+            server_in,
+            server_out,
+            rpc::SILENCE,
+        )
+    });
+    // Each fetch runs `sh -c`, which counts it in `cats` before it runs the `cat`.
+    let cats = at("cats");
+    let count = format!(
+        "echo >> {}; eval \"$0\"",
+        ssh::quote(&cats.to_string_lossy())
+    );
+    let shell = ["sh", "-c", &count].map(String::from).to_vec();
+    let cache = Cache::open(at("remote"), transfer::LIMIT).unwrap();
+    let (library, events) = RemoteLibrary::over(
+        Box::new(client_out),
+        Box::new(client_in),
+        None,
+        shell,
+        cache,
+        "lost".to_string(),
+    )
+    .unwrap();
+    assert_eq!(library.root(), root.canonicalize().unwrap());
+    wait(&events, |e| *e == Event::Walked);
+
+    assert!(
+        library
+            .folders()
+            .unwrap()
+            .contains(&"2025/2025-08 Alps".to_string())
+    );
+    let canons = library
+        .photos_under("", &Query::parse("camera:canon"))
+        .unwrap();
+    assert!(!canons.is_empty() && canons.iter().all(|p| p.exif.make == "Canon"));
+    assert!(
+        !library
+            .timeline("", &Query::default())
+            .unwrap()
+            .days
+            .is_empty()
+    );
+    assert!(!library.located("", &Query::default()).unwrap().is_empty());
+    library.unanalysed().unwrap();
+
+    // A rating written on the host reads back from its sidecar there, beside the digiKam label
+    // the generator wrote.
+    let (folder, rel) = ("2026/2026-01 Family", "2026/2026-01 Family/IMG_0302.JPG");
+    let photo = (library
+        .photos(folder, &Query::default())
+        .unwrap()
+        .into_iter())
+    .find(|p| p.rel == rel)
+    .unwrap();
+    let meta = Meta {
+        rating: Some(4),
+        ..photo.meta
+    };
+    library.set_meta(rel, &meta).unwrap();
+    let written = sidecar::read(&root.join(rel)).unwrap();
+    assert_eq!(
+        (written.rating, written.label),
+        (Some(4), Some(Label::Yellow))
+    );
+    let rated = library.photos_under("", &Query::parse("rating:4")).unwrap();
+    assert!(
+        rated
+            .iter()
+            .any(|p| p.rel == rel && p.meta.flag == Flag::None)
+    );
+
+    // A second fetch of either is a hit, while a file that changed on the host is fetched again.
+    let fetched = || std::fs::read_to_string(&cats).map_or(0, |s| s.lines().count());
+    let thumb = library.thumbnail(rel, 256).unwrap();
+    assert!(std::fs::read(&thumb).unwrap().starts_with(b"\x89PNG"));
+    assert_eq!(
+        (library.thumbnail(rel, 256).unwrap(), fetched()),
+        (thumb, 1)
+    );
+    let (copy, etag) = library.read(rel).unwrap();
+    assert_eq!(
+        std::fs::read(&copy).unwrap(),
+        std::fs::read(root.join(rel)).unwrap()
+    );
+    assert_eq!(
+        (library.read(rel).unwrap(), fetched()),
+        ((copy.clone(), etag), 2)
+    );
+    let other = "2025/2025-08 Alps/notes.jpg";
+    std::fs::copy(root.join(rel), root.join(other)).unwrap();
+    assert_ne!(library.read(other).unwrap().0, copy);
+    assert_eq!(fetched(), 3);
+
+    // The host's watcher saw the copy land, and its news crossed the wire.
+    wait(&events, |e| *e == Event::Changed(other.to_string()));
+    assert!(library.read("../outside").is_err());
+
+    drop(library);
+    server.join().unwrap().unwrap();
+}
+
+/// A server that cannot open its library says why in the answer to the window's `hello`.
+#[test]
+fn a_root_the_host_cannot_open_is_refused_with_its_reason() {
+    let scratch = tempfile::tempdir().unwrap();
+    let (server_in, client_out) = std::io::pipe().unwrap();
+    let (client_in, server_out) = std::io::pipe().unwrap();
+    let missing = scratch.path().join("missing");
+    let (served, cache) = (missing.clone(), scratch.path().join("cache"));
+    let server = std::thread::spawn(move || {
+        rpc::serve_with(&served, &cache, &cache, server_in, server_out, rpc::SILENCE)
+    });
+    let (events, _heard) = std::sync::mpsc::channel();
+    let client = rpc::Client::new(
+        Box::new(client_out),
+        Box::new(client_in),
+        events,
+        String::new(),
+    );
+    let refused = client
+        .call::<Hello>("hello", serde_json::json!([]))
+        .unwrap_err();
+    let why = format!("{} does not exist", missing.display());
+    assert_eq!(refused, crate::Error::Refused(why));
+    assert!(server.join().unwrap().is_err());
+}
+
+/// Every field of a photo, the zone among them, comes back off the wire as it went.
+#[test]
+fn a_photo_crosses_the_wire_whole() {
+    let mut photo: colibri_core::Photo = serde_json::from_value(serde_json::json!({
+        "rel": "a/b.jpg", "kind": "Image", "size": 1, "mtime_ns": 2,
+        "exif": {"taken": "2026-05-01T06:15:00", "zone": 7200, "make": "Canon", "model": "R6",
+                 "lens": "", "focal_mm": 24.0, "aperture": 4.0, "exposure_s": 0.004, "iso": 100,
+                 "gps": [46.123456789, 7.1], "orientation": 6, "width": 600, "height": 400},
+        "meta": {"rating": 3, "flag": "Pick", "label": "Red", "tags": ["a/b"], "caption": "c",
+                 "title": "t", "gps": {"lat": 0.1, "lon": 0.2, "ele": null}},
+    }))
+    .unwrap();
+    photo.exif.gps = Some((46.0 + 1.0 / 3.0, 7.0 + 0.1));
+    let back = serde_json::to_string(&photo).unwrap();
+    assert_eq!(
+        serde_json::from_str::<colibri_core::Photo>(&back).unwrap(),
+        photo
+    );
+    assert_eq!(photo.exif.zone.map(|z| z.local_minus_utc()), Some(7200));
+    let query = Query::parse("rating:>=4 taken:2026-05 -flag:reject tag:a beach");
+    let back = serde_json::to_string(&query).unwrap();
+    assert_eq!(serde_json::from_str::<Query>(&back).unwrap(), query);
+}

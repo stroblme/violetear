@@ -20,7 +20,7 @@ use chrono::{Days, Local, Months, NaiveDate};
 use crate::photo::{Flag, Kind, Label};
 
 /// A parsed search: the words that are no qualifier and the filters, all of which must hold.
-#[derive(Debug, Clone, PartialEq, Default)]
+#[derive(Debug, Clone, PartialEq, Default, serde::Serialize, serde::Deserialize)]
 pub struct Query {
     /// The words left once the qualifiers are taken out, one space between them, each matched
     /// against name, title, caption, tags and camera.
@@ -29,13 +29,13 @@ pub struct Query {
 }
 
 /// One qualifier or quoted text, `negated` by a leading `-`.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct Filter {
     pub negated: bool,
     pub term: Term,
 }
 
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 pub enum Term {
     /// `rating:>=3` or `rating:2`, as the stars it takes, 0 being unrated.
     Rating(RangeInclusive<u8>),
