@@ -43,6 +43,23 @@ pub struct Item {
     pub action: Action,
     /// The source's sidecar, copied beside the destination under its name.
     pub sidecar: Option<PathBuf>,
+    /// A RAW source's Lightroom sidecar, copied beside the destination under its stem.
+    pub lightroom: Option<PathBuf>,
+}
+
+impl Item {
+    /// Each sidecar the photo carries with where it goes.
+    fn sidecars(&self) -> Vec<(&Path, PathBuf)> {
+        let ours = (self.sidecar.iter()).map(|xmp| (xmp.as_path(), sidecar::path_for(&self.dest)));
+        let lightroom = (self.lightroom.iter()).map(|xmp| {
+            (
+                xmp.as_path(),
+                self.dest
+                    .with_extension(xmp.extension().unwrap_or_default()),
+            )
+        });
+        ours.chain(lightroom).collect()
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -57,7 +74,7 @@ pub enum Action {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub struct Options {
-    /// Whether each source is deleted once it and its sidecar are copied.
+    /// Whether each source is deleted once it and its sidecars are copied.
     pub move_files: bool,
 }
 
@@ -96,10 +113,11 @@ impl Scan {
 
     /// Plan importing the photos into the library at `library`, named by `template`.
     ///
-    /// Partners, the files of one folder that share a stem, get one name and one suffix, and a
-    /// sidecar goes with its photo. A photo is skipped as a duplicate where a file in its
-    /// destination folder has the same size and content. A destination held by another file, by
-    /// its name or its sidecar's, takes the first suffix that frees every partner's.
+    /// Partners, the files of one folder that share a stem, get one name and one suffix, and
+    /// sidecars go with their photo, Lightroom's under the RAW's new stem. A photo is skipped as a
+    /// duplicate where a file in its destination folder has the same size and content. A
+    /// destination held by another file, by its name or its sidecars', takes the first suffix that
+    /// frees every partner's.
     pub fn plan(&self, library: &Path, template: &str) -> Result<Plan> {
         let template = Template::parse(template)?;
         let sizes = &self.sizes;
@@ -135,17 +153,23 @@ impl Scan {
                         (Action::Copy, dest)
                     }
                 };
-                if action != Action::Duplicate {
-                    plan.bytes += size;
-                    folders.claimed.insert(dest.clone());
-                }
                 let xmp = sidecar::path_for(file);
-                plan.files.push(Item {
+                let item = Item {
                     sidecar: xmp.is_file().then_some(xmp),
+                    lightroom: sidecar::lightroom_for(file)?,
                     source: file.clone(),
                     dest,
                     action,
-                });
+                };
+                if action != Action::Duplicate {
+                    plan.bytes += size;
+                    folders.claimed.insert(item.dest.clone());
+                    // Two RAWs of one stem from two folders would share Lightroom's.
+                    folders
+                        .claimed
+                        .extend(item.sidecars().into_iter().map(|(_, to)| to));
+                }
+                plan.files.push(item);
             }
         }
         Ok(plan)
@@ -158,7 +182,7 @@ impl Scan {
 /// A library whose root is gone, such as one on a drive since unplugged, is refused before
 /// anything is copied, where the copies would otherwise make its folders afresh under the mount
 /// point. Each copy never writes over a file, so a destination taken since the plan fails that
-/// photo alone, and a move deletes a source only once its copy and its sidecar's are complete. A
+/// photo alone, and a move deletes a source only once its copy and its sidecars' are complete. A
 /// duplicate stays where it is.
 pub fn run(
     plan: &Plan,
@@ -199,26 +223,32 @@ pub fn run(
     })
 }
 
-/// Copy `item`'s photo and then its sidecar, and for a move delete both sources after. A move
-/// within one filesystem renames them instead, the photo put back if its sidecar cannot follow.
+/// Copy `item`'s photo and then its sidecars, and for a move delete the sources after. A move
+/// within one filesystem renames them instead, and puts back what moved if a sidecar cannot follow.
 fn copy(item: &Item, opts: Options) -> Result<()> {
+    let sidecars = item.sidecars();
     if opts.move_files && crate::fs::move_new(&item.source, &item.dest)? {
-        if let Some(xmp) = &item.sidecar
-            && let Err(e) = crate::fs::rename_new(xmp, &sidecar::path_for(&item.dest))
-        {
-            if let Err(back) = crate::fs::rename_new(&item.dest, &item.source) {
-                tracing::error!("Cannot move {} back: {back}", item.dest.display());
+        let mut moved = vec![(item.source.as_path(), item.dest.clone())];
+        for (from, to) in sidecars {
+            if let Err(e) = crate::fs::rename_new(from, &to) {
+                for (from, to) in moved.into_iter().rev() {
+                    if let Err(back) = crate::fs::rename_new(&to, from) {
+                        tracing::error!("Cannot move {} back: {back}", to.display());
+                    }
+                }
+                return Err(e);
             }
-            return Err(e);
+            moved.push((from, to));
         }
         return Ok(());
     }
     crate::fs::copy_new(&item.source, &item.dest)?;
-    if let Some(xmp) = &item.sidecar {
-        crate::fs::copy_new(xmp, &sidecar::path_for(&item.dest))?;
+    for (from, to) in &sidecars {
+        crate::fs::copy_new(from, to)?;
     }
     if opts.move_files {
-        for source in std::iter::once(&item.source).chain(&item.sidecar) {
+        let sources = sidecars.iter().map(|(from, _)| *from);
+        for source in std::iter::once(item.source.as_path()).chain(sources) {
             std::fs::remove_file(source).map_err(|e| Error::io(source.display(), e))?;
         }
     }
@@ -251,14 +281,15 @@ fn walk(dir: &Path, photos: &mut HashMap<PathBuf, u64>) -> Result<()> {
 struct Folders {
     /// The size of everything in each folder by name, nothing for one not made yet.
     listed: HashMap<PathBuf, HashMap<String, u64>>,
-    /// The destinations the plan's copies take.
+    /// The destinations the plan's copies and their sidecars take.
     claimed: HashSet<PathBuf>,
     hashes: HashMap<PathBuf, blake3::Hash>,
 }
 
 impl Folders {
     /// Whether each of `files` can go to its destination in `dests`, which it can where nothing
-    /// holds the name or its sidecar's, or where the name holds a file of the same content.
+    /// holds the name or its sidecars', a RAW's Lightroom one included, or where the name holds a
+    /// file of the same content.
     fn fit(
         &mut self,
         files: &[PathBuf],
@@ -269,8 +300,14 @@ impl Folders {
             let fits = match self.size_at(dest)? {
                 Some(size) => size == sizes[file] && self.same(file, dest)?,
                 None => {
-                    !self.claimed.contains(dest)
-                        && self.size_at(&sidecar::path_for(dest))?.is_none()
+                    let mut names = sidecar::lightroom_paths(dest);
+                    names.extend([dest.clone(), sidecar::path_for(dest)]);
+                    let mut free = true;
+                    for name in &names {
+                        free =
+                            free && !self.claimed.contains(name) && self.size_at(name)?.is_none();
+                    }
+                    free
                 }
             };
             if !fits {
@@ -413,6 +450,7 @@ mod tests {
             dest: day.join(dest),
             action,
             sidecar: sidecar.map(|s| card.join(s)),
+            lightroom: None,
         };
         let jpeg = std::fs::metadata(card.join("IMG_0001.JPG")).unwrap().len();
         assert_eq!(
@@ -433,6 +471,7 @@ mod tests {
                         dest: day.join("IMG_0001-1.JPG"),
                         action: Action::Suffixed,
                         sidecar: None,
+                        lightroom: None,
                     },
                     item("IMG_0002.JPG", "IMG_0002.JPG", Action::Duplicate, None),
                     item("IMG_0003.JPG", "IMG_0003-1.JPG", Action::Suffixed, None),
@@ -524,5 +563,37 @@ mod tests {
             "IMG_0004.JPG",
         ];
         assert_eq!(left, expected);
+    }
+
+    /// A RAW's Lightroom sidecar goes along under the RAW's new stem, and a destination whose
+    /// `<stem>.xmp` another file holds is suffixed as one whose sidecar's name is held.
+    #[test]
+    fn a_raw_takes_lightrooms_sidecar_along_under_its_new_stem() {
+        let tmp = tempfile::tempdir().unwrap();
+        let (card, library) = (tmp.path().join("DCIM"), tmp.path().join("library"));
+        std::fs::create_dir_all(&card).unwrap();
+        std::fs::create_dir_all(&library).unwrap();
+        put(&card, "IMG_0001.CR3", "raw", "2025-08-03 08:00:00");
+        let fixture =
+            Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/lightroom-cr3.xmp");
+        std::fs::copy(&fixture, card.join("IMG_0001.xmp")).unwrap();
+        put(&library, "IMG_0001.xmp", "an orphan", "2025-08-03 08:00:00");
+        let plan = plan(&card, &library, "{name}").unwrap();
+        assert_eq!(
+            plan.files,
+            [Item {
+                source: card.join("IMG_0001.CR3"),
+                dest: library.join("IMG_0001-1.CR3"),
+                action: Action::Suffixed,
+                sidecar: None,
+                lightroom: Some(card.join("IMG_0001.xmp")),
+            }]
+        );
+        let opts = Options { move_files: true };
+        let report = run(&plan, opts, |_, _| {}, &AtomicBool::new(false)).unwrap();
+        assert_eq!(report.copied, 1);
+        let read = |path: PathBuf| std::fs::read(path).unwrap();
+        assert_eq!(read(library.join("IMG_0001-1.xmp")), read(fixture));
+        assert_eq!(std::fs::read_dir(&card).unwrap().count(), 0);
     }
 }

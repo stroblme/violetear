@@ -1,4 +1,5 @@
-//! A photo's XMP sidecar, `<name>.<ext>.xmp`, as digiKam and darktable name it.
+//! A photo's XMP sidecars: `<name>.<ext>.xmp`, as digiKam and darktable name it, and for a RAW
+//! Lightroom's `<stem>.xmp` too, read where the first is missing and kept in step with it.
 //!
 //! Each field reads from the first property that holds it, in the order digiKam, darktable and
 //! Lightroom write them (`docs/DESIGN.md`, Sidecars). A write changes only the fields that differ
@@ -12,7 +13,8 @@ use std::path::{Path, PathBuf};
 
 use roxmltree::Document;
 
-use crate::photo::{Flag, Gps, Label, Meta};
+use crate::fs::Etag;
+use crate::photo::{Flag, Gps, Kind, Label, Meta};
 use crate::{Error, Result};
 use xmp::{Found, Item, Prop, Value, Xmp};
 
@@ -53,6 +55,12 @@ const GPS_LONGITUDE: Prop = Prop(EXIF, "exif", "GPSLongitude");
 const GPS_ALTITUDE: Prop = Prop(EXIF, "exif", "GPSAltitude");
 const GPS_ALTITUDE_REF: Prop = Prop(EXIF, "exif", "GPSAltitudeRef");
 const GPS_VERSION: Prop = Prop(EXIF, "exif", "GPSVersionID");
+/// The extension of the RAW a Lightroom sidecar belongs to, as `CR3`.
+const SIDECAR_FOR: Prop = Prop(
+    "http://ns.adobe.com/photoshop/1.0/",
+    "photoshop",
+    "SidecarForExtension",
+);
 
 /// Each label with its `xmp:Label` name, digiKam's `ColorLabel` and darktable's `colorlabels`.
 const LABELS: [(Label, &str, i64, i64); 5] = [
@@ -83,34 +91,143 @@ pub fn path_for(photo: &Path) -> PathBuf {
     PathBuf::from(name)
 }
 
-/// The metadata `photo`'s sidecar holds, the default where it has none.
+/// Where Lightroom's sidecar of `photo` may be, `<stem>.xmp` and then `<stem>.XMP`, as `IMG_1.CR3`
+/// has `IMG_1.xmp`. A RAW alone has one, and either may be missing or another RAW's.
+pub(crate) fn lightroom_paths(photo: &Path) -> Vec<PathBuf> {
+    match Kind::of(photo) {
+        Some(Kind::Raw) => ["xmp", "XMP"].map(|ext| photo.with_extension(ext)).into(),
+        _ => Vec::new(),
+    }
+}
+
+/// Lightroom's sidecar of `photo` where it is there and belongs to it.
+pub(crate) fn lightroom_for(photo: &Path) -> Result<Option<PathBuf>> {
+    Ok(lightroom(photo)?.and_then(|(path, found)| found.map(|_| path)))
+}
+
+/// The metadata `photo`'s sidecar holds, Lightroom's where a RAW has none of its own, and the
+/// default where it has neither.
 pub fn read(photo: &Path) -> Result<Meta> {
-    let path = path_for(photo);
-    let bytes = match crate::fs::read(&path) {
-        Ok((bytes, _)) => bytes,
-        Err(Error::NotFound(_)) => return Ok(Meta::default()),
-        Err(e) => return Err(e),
+    let ours = path_for(photo);
+    let (path, bytes) = match load(&ours)? {
+        Some((bytes, _)) => (ours, bytes),
+        None => match lightroom(photo)? {
+            Some((path, Some((bytes, _)))) => (path, bytes),
+            _ => return Ok(Meta::default()),
+        },
     };
     let doc = parse(&path, &bytes)?;
     let xmp = Xmp::new(&doc).ok_or_else(|| damaged(&path, "it holds no rdf:RDF"))?;
     Ok(fields(&xmp))
 }
 
-/// Write `meta` into `photo`'s sidecar, making one where there is none and `meta` says anything.
+/// Write `meta` into `photo`'s sidecar, making one where there is none and `meta` says anything,
+/// and for a RAW into Lightroom's sidecar after it.
 ///
-/// The file is left alone where it already reads as `meta`, and refused as
-/// [`Error::ChangedOnDisk`] where another tool wrote it since it was read here.
+/// A RAW's first sidecar of its own starts as a copy of Lightroom's, so darktable and digiKam see
+/// everything Lightroom wrote, and a new Lightroom sidecar names the RAW's extension. Each file is
+/// left alone where it already reads as `meta`, and refused as [`Error::ChangedOnDisk`] where
+/// another tool wrote it since it was read here. Both edits are made before either file is
+/// written, and Lightroom's failing after colibri's own landed leaves that one written and says
+/// which file failed.
 pub fn write(photo: &Path, meta: &Meta) -> Result<()> {
     let path = path_for(photo);
-    let (bytes, etag) = match crate::fs::read(&path) {
-        Ok((bytes, etag)) => (bytes, Some(etag)),
-        Err(Error::NotFound(_)) => (TEMPLATE.as_bytes().to_vec(), None),
-        Err(e) => return Err(e),
+    let lightroom = lightroom(photo)?;
+    let (bytes, etag) = match load(&path)? {
+        Some((bytes, etag)) => (bytes, Some(etag)),
+        None => match &lightroom {
+            Some((_, Some((bytes, _)))) => (bytes.clone(), None),
+            _ => (TEMPLATE.as_bytes().to_vec(), None),
+        },
     };
-    if let Some(text) = edit(&path, &bytes, meta)? {
+    let ours = edit(&path, &bytes, meta)?;
+    let theirs = match lightroom {
+        Some((at, found)) => {
+            let (bytes, etag) =
+                found.map_or_else(|| (new_lightroom(photo), None), |(b, e)| (b, Some(e)));
+            edit(&at, &bytes, meta)?.map(|text| (at, text, etag))
+        }
+        None => None,
+    };
+    if let Some(text) = ours {
         crate::fs::write(&path, text.as_bytes(), etag)?;
     }
+    if let Some((at, text, etag)) = theirs {
+        crate::fs::write(&at, text.as_bytes(), etag).map_err(|e| match e {
+            // The one failure that does not name its file.
+            Error::ChangedOnDisk { .. } => damaged(&at, e),
+            e => e,
+        })?;
+    }
     Ok(())
+}
+
+/// Lightroom's sidecar of `photo`: where it is with its bytes and etag, or where a new one goes
+/// while neither name is there, and `None` for a photo that is no RAW or a file that is not its.
+///
+/// A file is the RAW's where its `photoshop:SidecarForExtension` names the RAW's extension in any
+/// case, or names none while no other RAW beside it shares the stem, as a CR3 and its DNG do. A
+/// file that does not read as XMP is no photo's, so it is neither read nor written over.
+fn lightroom(photo: &Path) -> Result<Option<(PathBuf, Option<Loaded>)>> {
+    let paths = lightroom_paths(photo);
+    let ext = photo.extension().unwrap_or_default().to_string_lossy();
+    for path in &paths {
+        let Some((bytes, etag)) = load(path)? else {
+            continue;
+        };
+        let named = parse(path, &bytes).and_then(|doc| {
+            let xmp = Xmp::new(&doc).ok_or_else(|| damaged(path, "it holds no rdf:RDF"))?;
+            Ok(xmp.find(SIDECAR_FOR).map(first))
+        });
+        let ours = match named {
+            Ok(Some(named)) => named.trim().eq_ignore_ascii_case(&ext),
+            Ok(None) => !raw_partner(photo)?,
+            Err(e) => {
+                tracing::warn!("{e}, so it is no photo's sidecar");
+                false
+            }
+        };
+        return Ok(ours.then(|| (path.clone(), Some((bytes, etag)))));
+    }
+    Ok(paths.into_iter().next().map(|path| (path, None)))
+}
+
+/// What a new Lightroom sidecar of `photo` starts from, the template naming the RAW's extension in
+/// upper case as Lightroom writes it.
+fn new_lightroom(photo: &Path) -> Vec<u8> {
+    let ext = photo.extension().unwrap_or_default().to_string_lossy();
+    let template = Document::parse(TEMPLATE).expect("the template parses");
+    let mut xmp = Xmp::new(&template).expect("the template holds rdf:RDF");
+    xmp.set(
+        SIDECAR_FOR,
+        Some(Value::Text(ext.to_ascii_uppercase())),
+        true,
+    );
+    xmp.finish().expect("the extension is new").into_bytes()
+}
+
+/// Whether another RAW beside `photo` shares its stem.
+fn raw_partner(photo: &Path) -> Result<bool> {
+    let dir = photo.parent().filter(|d| !d.as_os_str().is_empty());
+    let dir = dir.unwrap_or(Path::new("."));
+    let entries = std::fs::read_dir(dir).map_err(|e| Error::io(dir.display(), e))?;
+    Ok(entries.flatten().map(|e| e.path()).any(|other| {
+        other.file_stem() == photo.file_stem()
+            && other.file_name() != photo.file_name()
+            && Kind::of(&other) == Some(Kind::Raw)
+    }))
+}
+
+/// A file's bytes and the etag they were read at.
+type Loaded = (Vec<u8>, Etag);
+
+/// The file at `path`, `None` where nothing is there.
+fn load(path: &Path) -> Result<Option<Loaded>> {
+    match crate::fs::read(path) {
+        Ok(read) => Ok(Some(read)),
+        Err(Error::NotFound(_)) => Ok(None),
+        Err(e) => Err(e),
+    }
 }
 
 /// The sidecar `bytes` at `path` with `meta` written into it, or `None` where they already read
@@ -451,7 +568,6 @@ fn damaged(path: &Path, why: impl Display) -> Error {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::fs::Etag;
 
     /// A photo whose sidecar is a copy of the fixture `name`, in a folder of its own.
     fn photo_with(name: &str) -> (tempfile::TempDir, PathBuf) {
@@ -785,10 +901,104 @@ mod tests {
         write(&photo, &meta).unwrap();
         assert!(sidecar_text(&photo).starts_with("<?xml"));
         assert_eq!(read(&photo).unwrap(), meta);
+        let lightroom = std::fs::read_to_string(photo.with_extension("xmp")).unwrap();
+        assert!(
+            lightroom.contains(r#"photoshop:SidecarForExtension="CR3""#)
+                && lightroom.contains(r#"xmp:Rating="5""#),
+            "{lightroom}"
+        );
 
         std::fs::write(path_for(&photo), "<x:xmpmeta").unwrap();
         assert!(matches!(read(&photo), Err(Error::Sidecar(m)) if m.contains("IMG_1.CR3.xmp")));
         assert!(matches!(write(&photo, &meta), Err(Error::Sidecar(_))));
         assert_eq!(sidecar_text(&photo), "<x:xmpmeta");
+    }
+
+    /// A CR3 in a folder of its own beside Lightroom's sidecar, which is written after Lightroom
+    /// Classic's with a Camera Raw setting no other tool reads.
+    fn raw_with_lightroom() -> (tempfile::TempDir, PathBuf) {
+        let dir = tempfile::tempdir().unwrap();
+        let raw = dir.path().join("IMG_0001.CR3");
+        std::fs::write(&raw, "raw").unwrap();
+        let fixture =
+            Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/lightroom-cr3.xmp");
+        std::fs::copy(fixture, raw.with_extension("xmp")).unwrap();
+        (dir, raw)
+    }
+
+    #[test]
+    fn a_raw_reads_lightrooms_sidecar_where_it_has_none_of_its_own() {
+        let (_dir, raw) = raw_with_lightroom();
+        let expected = Meta {
+            rating: Some(3),
+            label: Some(Label::Green),
+            tags: tags(&["Places/Alps", "hiking"]),
+            ..Meta::default()
+        };
+        assert_eq!(read(&raw).unwrap(), expected);
+    }
+
+    #[test]
+    fn a_change_on_a_raw_writes_both_sidecars_each_keeping_what_it_held() {
+        let (_dir, raw) = raw_with_lightroom();
+        let lightroom = raw.with_extension("xmp");
+        let mut meta = read(&raw).unwrap();
+        meta.rating = Some(5);
+        write(&raw, &meta).unwrap();
+        let text = |path: &Path| std::fs::read_to_string(path).unwrap();
+        for path in [path_for(&raw), lightroom.clone()] {
+            let text = text(&path);
+            assert!(text.contains(r#"crs:Exposure2012="+0.35""#), "{text}");
+        }
+
+        // What darktable adds to its own stays out of Lightroom's.
+        let darktable = text(&path_for(&raw)).replace(
+            r#"crs:Exposure2012="+0.35""#,
+            r#"crs:Exposure2012="+0.35" xmlns:darktable="http://darktable.sf.net/" darktable:xmp_version="5""#,
+        );
+        std::fs::write(path_for(&raw), darktable).unwrap();
+        meta.label = None;
+        write(&raw, &meta).unwrap();
+        assert!(text(&path_for(&raw)).contains("darktable:xmp_version"));
+        assert!(!text(&lightroom).contains("darktable") && text(&lightroom).contains("crs:"));
+        assert_eq!(read(&raw).unwrap(), meta);
+        std::fs::remove_file(path_for(&raw)).unwrap();
+        assert_eq!(read(&raw).unwrap(), meta, "Lightroom's reads the same");
+    }
+
+    /// A JPEG partner never takes Lightroom's sidecar, nor a RAW it does not name, while one that
+    /// names no extension goes to a RAW alone, as `.XMP` too, and to neither of two RAWs.
+    #[test]
+    fn lightrooms_sidecar_belongs_to_the_raw_it_names_alone() {
+        let (dir, cr3) = raw_with_lightroom();
+        let lightroom = cr3.with_extension("xmp");
+        let jpeg = dir.path().join("IMG_0001.JPG");
+        std::fs::write(&jpeg, "jpeg").unwrap();
+        let before = std::fs::read(&lightroom).unwrap();
+        let rated = Meta {
+            rating: Some(1),
+            ..Meta::default()
+        };
+        for other in [jpeg, dir.path().join("IMG_0001.NEF")] {
+            assert_eq!(read(&other).unwrap(), Meta::default(), "{other:?}");
+            write(&other, &rated).unwrap();
+            assert_eq!(read(&other).unwrap(), rated, "{other:?}");
+        }
+        assert_eq!(std::fs::read(&lightroom).unwrap(), before);
+
+        let unnamed = String::from_utf8(before)
+            .unwrap()
+            .replace(r#"photoshop:SidecarForExtension="CR3""#, "");
+        std::fs::remove_file(&lightroom).unwrap();
+        let upper = cr3.with_extension("XMP");
+        std::fs::write(&upper, &unnamed).unwrap();
+        assert_eq!(read(&cr3).unwrap().rating, Some(3));
+        let dng = dir.path().join("IMG_0001.DNG");
+        std::fs::write(&dng, "dng").unwrap();
+        for raw in [&cr3, &dng] {
+            assert_eq!(read(raw).unwrap(), Meta::default(), "{raw:?}");
+            write(raw, &rated).unwrap();
+        }
+        assert_eq!(std::fs::read_to_string(&upper).unwrap(), unnamed);
     }
 }
