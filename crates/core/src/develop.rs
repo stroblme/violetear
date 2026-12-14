@@ -1,0 +1,520 @@
+//! The editing engine, a photo's adjustments ([`Params`]) and the pipeline that renders them.
+//!
+//! The pipeline works on linear Rec.2020 in f32, as [`crate::decode`] hands it out, in a fixed
+//! order of stages that ends in one display transform, after darktable's scene-referred pixelpipe.
+//!
+//! 1. `scene` takes white balance and exposure as one 3×3 matrix.
+//! 2. `tone` takes contrast and the four tonal ranges as one gain on luminance.
+//! 3. `color` takes vibrance, saturation and the HSL mixer in OkLCh.
+//! 4. `curve` takes the tone curves on the display-encoded axis.
+//! 5. `display` rolls the highlights off into the display's range.
+//!
+//! Every stage is the identity at its defaults and is skipped there, so a photo looks exactly as
+//! it did the moment the editor opens. Each stage works pixel by pixel in bands on rayon, and
+//! [`Pipeline`] keeps each stage's output, so a change re-runs only the stages from the first one
+//! it touches.
+
+mod auto;
+mod color;
+mod curve;
+mod display;
+mod histogram;
+mod scene;
+mod tone;
+
+use rayon::prelude::*;
+use serde::{Deserialize, Serialize};
+
+pub use crate::decode::Rgba32F;
+pub use auto::{auto_exposure, auto_white_balance};
+pub use histogram::{Histogram, histogram};
+
+/// A photo's adjustments, the identity by default. Sliders run from −1 to 1 unless said otherwise.
+#[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Params {
+    pub white_balance: WhiteBalance,
+    /// In EV, so +1 doubles the light.
+    pub exposure: f32,
+    pub tone: Tone,
+    pub color: Color,
+    pub curves: Curves,
+    /// How far below white the highlights start to roll off, from 0 (not at all) to 1.
+    pub rolloff: f32,
+}
+
+/// A shift of the photo's white, relative to how it was taken.
+#[derive(Debug, Clone, Copy, PartialEq, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub struct WhiteBalance {
+    /// Warmer above 0, cooler below.
+    pub temperature: f32,
+    /// Magenta above 0, green below.
+    pub tint: f32,
+}
+
+/// Global tone controls, with local tone mapping to come later.
+#[derive(Debug, Clone, Copy, PartialEq, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Tone {
+    pub contrast: f32,
+    pub highlights: f32,
+    pub shadows: f32,
+    pub whites: f32,
+    pub blacks: f32,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Color {
+    pub vibrance: f32,
+    pub saturation: f32,
+    /// The HSL mixer's bands, red, orange, yellow, green, aqua, blue, purple and magenta in turn.
+    pub mixer: [Band; 8],
+}
+
+/// One hue band of the HSL mixer.
+#[derive(Debug, Clone, Copy, PartialEq, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Band {
+    pub hue: f32,
+    pub saturation: f32,
+    pub luminance: f32,
+}
+
+/// The tone curves, the master one applied to each channel before the channel's own.
+#[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Curves {
+    pub master: Curve,
+    pub red: Curve,
+    pub green: Curve,
+    pub blue: Curve,
+}
+
+/// Control points `[x, y]` on the display-encoded axis, from 0 to 1, the identity by default.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(transparent)]
+pub struct Curve(pub Vec<[f32; 2]>);
+
+impl Default for Curve {
+    fn default() -> Curve {
+        Curve(vec![[0.0, 0.0], [1.0, 1.0]])
+    }
+}
+
+/// The stages in the order they run.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Stage {
+    Scene,
+    Tone,
+    Color,
+    Curve,
+    Display,
+}
+
+const STAGES: [Stage; 5] = [
+    Stage::Scene,
+    Stage::Tone,
+    Stage::Color,
+    Stage::Curve,
+    Stage::Display,
+];
+
+impl Stage {
+    /// Whether `a` and `b` set this stage alike.
+    fn same(self, a: &Params, b: &Params) -> bool {
+        match self {
+            Stage::Scene => a.white_balance == b.white_balance && a.exposure == b.exposure,
+            Stage::Tone => a.tone == b.tone,
+            Stage::Color => a.color == b.color,
+            Stage::Curve => a.curves == b.curves,
+            Stage::Display => a.rolloff == b.rolloff,
+        }
+    }
+
+    fn is_identity(self, params: &Params) -> bool {
+        self.same(params, &Params::default())
+    }
+
+    /// Run the stage from `src` into `dst`, or on `dst` in place without a `src`.
+    fn run(self, params: &Params, src: Option<&[f32]>, dst: &mut [f32]) {
+        match self {
+            Stage::Scene => map(src, dst, scene::prepare(params)),
+            Stage::Tone => map(src, dst, tone::prepare(params.tone)),
+            Stage::Color => map(src, dst, color::prepare(&params.color)),
+            Stage::Curve => map(src, dst, curve::prepare(&params.curves)),
+            Stage::Display => map(src, dst, display::prepare(params.rolloff)),
+        }
+    }
+}
+
+/// The values one rayon task works on, a whole number of RGBA pixels.
+const BAND: usize = 4 * 16 * 1024;
+
+/// `pixel` applied to the RGB of every pixel of `src` into `dst`, or of `dst` in place, alpha
+/// passed on, in bands on rayon.
+fn map(src: Option<&[f32]>, dst: &mut [f32], pixel: impl Fn([f32; 3]) -> [f32; 3] + Sync) {
+    let one = |out: &mut [f32; 4], [r, g, b, a]: [f32; 4]| {
+        let [r, g, b] = pixel([r, g, b]);
+        *out = [r, g, b, a];
+    };
+    match src {
+        Some(src) => dst
+            .par_chunks_mut(BAND)
+            .zip(src.par_chunks(BAND))
+            .for_each(|(dst, src)| {
+                for (out, px) in dst.as_chunks_mut().0.iter_mut().zip(src.as_chunks().0) {
+                    one(out, *px);
+                }
+            }),
+        None => dst.par_chunks_mut(BAND).for_each(|dst| {
+            for out in dst.as_chunks_mut().0 {
+                one(out, *out);
+            }
+        }),
+    }
+}
+
+/// The stages over one photo, each one's output kept for the next render.
+pub struct Pipeline {
+    input: Rgba32F,
+    /// What `outputs` were rendered with, `None` before the first render.
+    params: Option<Params>,
+    /// Each stage's output, `None` for a stage at its identity, which passes its input on.
+    outputs: [Option<Rgba32F>; STAGES.len()],
+    /// The stages each render ran, for the cache's test.
+    #[cfg(test)]
+    runs: Vec<Stage>,
+}
+
+impl Pipeline {
+    /// A pipeline over `input`, the screen-sized preview or the whole photo.
+    pub fn new(input: Rgba32F) -> Pipeline {
+        Pipeline {
+            input,
+            params: None,
+            outputs: Default::default(),
+            #[cfg(test)]
+            runs: Vec::new(),
+        }
+    }
+
+    /// The photo before any stage, which the automatic fixes read.
+    pub fn input(&self) -> &Rgba32F {
+        &self.input
+    }
+
+    /// The photo with `params` applied, re-running only the stages from the first one whose
+    /// adjustments changed since the last render.
+    pub fn render(&mut self, params: &Params) -> &Rgba32F {
+        let first = match &self.params {
+            Some(last) => STAGES
+                .iter()
+                .position(|s| !s.same(last, params))
+                .unwrap_or(STAGES.len()),
+            None => 0,
+        };
+        for (i, stage) in STAGES.iter().enumerate().skip(first) {
+            if stage.is_identity(params) {
+                self.outputs[i] = None;
+                continue;
+            }
+            let (before, rest) = self.outputs.split_at_mut(i);
+            let src = before.iter().rev().flatten().next().unwrap_or(&self.input);
+            let dst = rest[0].get_or_insert_with(|| Rgba32F {
+                data: vec![0.0; src.data.len()],
+                ..*src
+            });
+            stage.run(params, Some(&src.data), &mut dst.data);
+            #[cfg(test)]
+            self.runs.push(*stage);
+        }
+        self.params = Some(params.clone());
+        self.outputs
+            .iter()
+            .rev()
+            .flatten()
+            .next()
+            .unwrap_or(&self.input)
+    }
+}
+
+/// A function of a value from 0 to 16, sampled at even steps of its square root and read by
+/// linear interpolation. Square-root steps space the samples about as the sRGB curve spaces its
+/// levels, so a stage that depends on one value pays a lookup per pixel in place of its maths.
+struct Lut(Vec<f32>);
+
+const LUT_STEPS: usize = 4096;
+/// The square root of the largest value sampled.
+const LUT_TOP: f32 = 4.0;
+
+impl Lut {
+    fn new(f: impl Fn(f32) -> f32) -> Lut {
+        Lut((0..=LUT_STEPS)
+            .map(|i| {
+                let u = i as f32 * LUT_TOP / LUT_STEPS as f32;
+                f(u * u)
+            })
+            .collect())
+    }
+
+    /// The sampled function at `x`, `None` outside 0–16, where the caller computes it itself.
+    fn get(&self, x: f32) -> Option<f32> {
+        if !(0.0..LUT_TOP * LUT_TOP).contains(&x) {
+            return None;
+        }
+        let u = x.sqrt() * (LUT_STEPS as f32 / LUT_TOP);
+        let i = (u as usize).min(LUT_STEPS - 1);
+        let t = u - i as f32;
+        Some(self.0[i] + t * (self.0[i + 1] - self.0[i]))
+    }
+}
+
+/// A 3×3 matrix, row by row, built in f64 and applied in f32.
+type Mat = [[f64; 3]; 3];
+
+fn mul(a: &Mat, b: &Mat) -> Mat {
+    std::array::from_fn(|r| std::array::from_fn(|c| (0..3).map(|k| a[r][k] * b[k][c]).sum()))
+}
+
+fn inverse(m: &Mat) -> Mat {
+    let cofactor = |r: usize, c: usize| {
+        let (r0, r1, c0, c1) = ((r + 1) % 3, (r + 2) % 3, (c + 1) % 3, (c + 2) % 3);
+        m[r0][c0] * m[r1][c1] - m[r0][c1] * m[r1][c0]
+    };
+    let det: f64 = (0..3).map(|c| m[0][c] * cofactor(0, c)).sum();
+    // The adjugate is the transposed cofactor matrix.
+    std::array::from_fn(|r| std::array::from_fn(|c| cofactor(c, r) / det))
+}
+
+fn to_f32(m: &Mat) -> [[f32; 3]; 3] {
+    m.map(|row| row.map(|v| v as f32))
+}
+
+fn times(m: &[[f32; 3]; 3], v: [f32; 3]) -> [f32; 3] {
+    m.map(|row| row[0] * v[0] + row[1] * v[1] + row[2] * v[2])
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::decode;
+    use std::path::Path;
+
+    /// The generated library's Alps photo, a real camera JPEG turned by Orientation 6.
+    fn photo() -> Rgba32F {
+        let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/IMG_0104.JPG");
+        decode::decode(&path).unwrap().pixels
+    }
+
+    /// Params that set every stage away from its identity.
+    fn busy() -> Params {
+        let mut p = Params {
+            white_balance: WhiteBalance {
+                temperature: 0.3,
+                tint: -0.2,
+            },
+            exposure: 0.5,
+            tone: Tone {
+                contrast: 0.4,
+                highlights: -0.6,
+                shadows: 0.5,
+                whites: 0.2,
+                blacks: -0.3,
+            },
+            color: Color {
+                vibrance: 0.4,
+                saturation: 0.1,
+                ..Color::default()
+            },
+            rolloff: 0.5,
+            ..Params::default()
+        };
+        p.color.mixer[5] = Band {
+            hue: 0.3,
+            saturation: -0.2,
+            luminance: -0.4,
+        };
+        p.curves.master = Curve(vec![[0.0, 0.05], [0.5, 0.55], [1.0, 1.0]]);
+        p.curves.red = Curve(vec![[0.0, 0.0], [0.4, 0.45], [1.0, 1.0]]);
+        p
+    }
+
+    #[test]
+    fn default_params_leave_a_decoded_jpeg_within_one_step_of_its_bytes() {
+        let input = photo();
+        let before = crate::color::to_srgb8(&input);
+        let mut pipeline = Pipeline::new(input);
+        let after = crate::color::to_srgb8(pipeline.render(&Params::default()));
+        assert!(before.iter().zip(&after).all(|(a, b)| a.abs_diff(*b) <= 1));
+    }
+
+    /// The skip hides a stage's maths at its defaults, so each is run there by force, since a
+    /// stage that is not the identity would change the photo the moment its slider is touched.
+    #[test]
+    fn every_stage_run_at_its_defaults_is_the_identity() {
+        let input = photo();
+        let mut out = input.data.clone();
+        for stage in STAGES {
+            stage.run(&Params::default(), Some(&input.data), &mut out);
+            for (o, i) in out.iter().zip(&input.data) {
+                assert!(
+                    (o - i).abs() <= 1e-5 + 1e-5 * i.abs(),
+                    "{stage:?}: {o} for {i}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn plus_one_ev_doubles_linear_values_below_the_rolloff() {
+        let input = Rgba32F {
+            width: 3,
+            height: 1,
+            data: vec![0.1, 0.2, 0.3, 1.0, 0.05, 0.3, 0.1, 1.0, 0.5, 0.6, 0.7, 1.0],
+        };
+        let params = Params {
+            exposure: 1.0,
+            rolloff: 0.4,
+            ..Params::default()
+        };
+        let out = Pipeline::new(input.clone()).render(&params).data.clone();
+        // The knee sits at 0.8, so the first two pixels stay under it and the third rolls off.
+        for c in (0..8).filter(|c| c % 4 != 3) {
+            assert!(
+                (out[c] - 2.0 * input.data[c]).abs() < 1e-6,
+                "{c}: {}",
+                out[c]
+            );
+        }
+        assert!(out[8..11].iter().all(|&v| v < 1.0) && out[10] > out[9]);
+    }
+
+    #[test]
+    fn a_change_reruns_only_the_stages_from_the_first_it_touches() {
+        let mut pipeline = Pipeline::new(photo());
+        let mut params = Params::default();
+        pipeline.render(&params);
+        assert_eq!(pipeline.runs, []);
+
+        params.tone.contrast = 0.3;
+        params.curves.master = Curve(vec![[0.0, 0.1], [1.0, 1.0]]);
+        pipeline.render(&params);
+        assert_eq!(pipeline.runs, [Stage::Tone, Stage::Curve]);
+
+        pipeline.runs.clear();
+        params.rolloff = 0.5;
+        pipeline.render(&params);
+        assert_eq!(pipeline.runs, [Stage::Display]);
+
+        pipeline.runs.clear();
+        params.curves.red = Curve(vec![[0.0, 0.0], [0.5, 0.6], [1.0, 1.0]]);
+        let changed = pipeline.render(&params).clone();
+        assert_eq!(pipeline.runs, [Stage::Curve, Stage::Display]);
+
+        // Color stays at its identity and is skipped.
+        pipeline.runs.clear();
+        params.exposure = 0.5;
+        pipeline.render(&params);
+        assert_eq!(
+            pipeline.runs,
+            [Stage::Scene, Stage::Tone, Stage::Curve, Stage::Display]
+        );
+
+        // Back where it was, the result is the earlier one, as a fresh pipeline renders it.
+        params.exposure = 0.0;
+        let back = pipeline.render(&params).clone();
+        assert_eq!(back, changed);
+        assert_eq!(Pipeline::new(photo()).render(&params), &back);
+
+        pipeline.runs.clear();
+        pipeline.render(&params);
+        assert_eq!(pipeline.runs, []);
+    }
+
+    /// A preview shrunk with Lanczos3 holds negatives and values above 1 at hard edges.
+    #[test]
+    fn values_outside_zero_to_one_stay_finite_through_every_stage() {
+        let input = Rgba32F {
+            width: 4,
+            height: 1,
+            data: vec![
+                -0.02, 0.1, 0.3, 1.0, 1.4, 0.9, -0.01, 1.0, 0.0, 0.0, 0.0, 1.0, 20.0, 30.0, 25.0,
+                1.0,
+            ],
+        };
+        let out = Pipeline::new(input).render(&busy()).clone();
+        assert!(out.data.iter().all(|v| v.is_finite()), "{:?}", out.data);
+    }
+
+    #[test]
+    fn params_round_trip_through_toml() {
+        let params = busy();
+        let text = toml::to_string(&params).unwrap();
+        assert_eq!(toml::from_str::<Params>(&text).unwrap(), params);
+        // An older preset that lacks fields reads with their defaults.
+        let old: Params = toml::from_str("exposure = 1.5\n[tone]\nshadows = 0.2\n").unwrap();
+        assert_eq!(old.exposure, 1.5);
+        assert_eq!(old.tone.shadows, 0.2);
+        assert_eq!(old.curves, Curves::default());
+    }
+
+    /// The engine's timings on a synthetic photo, run on the P-cores of a release build:
+    /// `nice -n 10 taskset -c 0-7 cargo test --release -p colibri-core -- --ignored --nocapture`.
+    #[test]
+    #[ignore = "timing, run by hand"]
+    fn timings() {
+        use std::time::Instant;
+        let synthetic = |width: u32, height: u32| Rgba32F {
+            width,
+            height,
+            data: (0..width * height)
+                .flat_map(|i| {
+                    let (x, y) = ((i % width) as f32 / width as f32, (i / width) as f32);
+                    let n = ((i.wrapping_mul(2_654_435_761)) >> 24) as f32 / 2550.0;
+                    [
+                        x * x + n,
+                        (y / height as f32) * 0.8 + n,
+                        0.5 * x + 0.2 + n,
+                        1.0,
+                    ]
+                })
+                .collect(),
+        };
+        let median = |mut runs: Vec<f64>| {
+            runs.sort_by(f64::total_cmp);
+            runs[runs.len() / 2]
+        };
+        let ms = |start: Instant| start.elapsed().as_secs_f64() * 1e3;
+
+        let mut pipeline = Pipeline::new(synthetic(2048, 1365));
+        let mut params = busy();
+        pipeline.render(&params);
+        let mut slider = |name: &str, change: &dyn Fn(&mut Params, f32)| {
+            let runs = (0..9)
+                .map(|i| {
+                    change(&mut params, i as f32 / 20.0);
+                    let start = Instant::now();
+                    pipeline.render(&params);
+                    ms(start)
+                })
+                .collect();
+            println!("bench preview-2048 {name} {:.1} ms", median(runs));
+        };
+        slider("rolloff", &|p, v| p.rolloff = 0.3 + v);
+        slider("curve", &|p, v| {
+            p.curves.blue = Curve(vec![[0.0, v], [1.0, 1.0]])
+        });
+        slider("hsl", &|p, v| p.color.mixer[2].hue = v);
+        slider("tone", &|p, v| p.tone.shadows = v);
+        slider("white-balance", &|p, v| p.white_balance.tint = v);
+        let shown = pipeline.render(&params).clone();
+        let start = Instant::now();
+        let bytes = crate::color::to_srgb8(&shown);
+        println!("bench preview-2048 to_srgb8 {:.1} ms", ms(start));
+        let start = Instant::now();
+        Histogram::from_srgb8(&bytes);
+        println!("bench preview-2048 histogram {:.1} ms", ms(start));
+    }
+}

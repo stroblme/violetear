@@ -3,6 +3,7 @@
 pub mod color;
 pub mod config;
 pub mod decode;
+pub mod develop;
 pub mod error;
 pub mod exif;
 pub mod fs;
