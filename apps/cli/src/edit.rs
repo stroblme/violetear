@@ -305,17 +305,22 @@ fn set(params: &Params, key: &str, value: &str) -> Result<Params> {
         params.geometry.crop = None;
         return Ok(params);
     }
-    let unknown = || anyhow!("cannot set {key}: the adjustments have no such key");
+    let missing = |key: &str| anyhow!("cannot set {key}: the adjustments have no such key");
     let value = (toml::from_str::<toml::Table>(&format!("v = {value}")).ok())
         .and_then(|mut t| t.remove("v"))
         .unwrap_or_else(|| Value::String(value.to_string()));
-    in_range(key, &value)?;
     let mut tree = Value::try_from(params)?;
-    *at(&mut tree, key, true).ok_or_else(unknown)? = value;
+    *at(&mut tree, key, true).ok_or_else(|| missing(key))? = value.clone();
     let params: Params = (tree.try_into())
         .map_err(|e: toml::de::Error| anyhow!("cannot set {key}: {}", e.message()))?;
     // Serde passes over a key `Params` does not have, so a misspelt one would set nothing.
-    at(&mut Value::try_from(&params)?, key, false).ok_or_else(unknown)?;
+    let mut kept = Value::try_from(&params)?;
+    let kept = at(&mut kept, key, false).ok_or_else(|| missing(key))?;
+    if let Some(inner) = unknown(&value, kept, key).first() {
+        return Err(missing(inner));
+    }
+    // Checked as given, since the f32 it became may lie a hair outside a range's end.
+    in_range(key, &value)?;
     Ok(params)
 }
 
@@ -409,6 +414,7 @@ mod tests {
             ("color.mixer.8.hue", "0.1"),
             ("geometry.crop.x", "0.1"),
             ("exposure", "bright"),
+            ("tone", "{contrst=0.1}"),
             // Out of the sliders' ranges.
             ("tone.contrast", "20"),
             ("exposure", "nan"),
@@ -417,6 +423,8 @@ mod tests {
         ] {
             assert!(set(&params, key, value).is_err(), "{key}={value}");
         }
+        let misspelt = set(&params, "tone.contrst", "20").unwrap_err().to_string();
+        assert!(misspelt.contains("no such key"), "{misspelt}");
     }
 
     #[test]
