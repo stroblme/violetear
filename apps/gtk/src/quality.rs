@@ -135,6 +135,13 @@ impl Quality {
         quality
     }
 
+    /// Where the menu Menu or Shift+F10 asks for opens: at the suspect with the keyboard, while
+    /// the suspects have it.
+    pub fn menu_anchor(&self) -> Option<crate::menu::Anchor> {
+        let at = crate::menu::focus_in(self.page.upcast_ref(), self.view.upcast_ref())?;
+        Some((self.page.clone().upcast(), Some(at)))
+    }
+
     /// Open the menu of `item`, right-clicked at `at` in its `tile`: of the selection where the
     /// photo is part of it, else of the photo alone, selected as a click would.
     fn menu(&self, item: &Item, tile: &gtk::Widget, at: (f64, f64)) {

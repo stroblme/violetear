@@ -242,7 +242,7 @@ elsewhere = sh -c 'cp -r "$$0" "$$HEADLESS_DIR/copy" && exec env "$$1=$$HEADLESS
 ## drills: run the drills that assert under Xvfb
 #
 # The second launch opens the scratch directory's empty library, which only the launch's own
-# shell can name, and the grid, culling, rename, compare, survey, zoom, loading, tree, edit,
+# shell can name, and the grid, culling, rename, compare, survey, menu, zoom, loading, tree, edit,
 # stacks, similar, quality, output, preset export, map, geotag, shell, remote, WebDAV, palette and
 # undo drills a copy of the generated library, the palette's a second time with 3000 more photos.
 # The shell and remote drills run the colibri-cli beside the app.
@@ -256,6 +256,7 @@ drills: gtk-bench cli xvfb $(LIBRARY)/.gen-library
 	@$(call drill,COLIBRI_BENCH_RENAME=1 $(on_copy),bench rename undone [a-zA-Z],the renamed photos never came back)
 	@$(call drill,COLIBRI_BENCH_COMPARE=1 $(on_copy),bench compare rated .* rating=[1-5],compare's sides never followed each other or its rating never reached the sidecar)
 	@$(call drill,COLIBRI_BENCH_SURVEY=1 $(on_copy),bench survey dropped count=5,survey never painted its photos or never dropped one)
+	@$(call drill,COLIBRI_BENCH_MENU=1 $(on_copy),bench menu done,the photo menu never opened by the keys in the grid or survey or the duplicates or on the map or by a right click in compare or its Open never reached the loupe)
 	@$(call drill,COLIBRI_BENCH_ZOOM=1 $(on_copy),bench zoom pinch worst=,Ctrl+scroll or a pinch moved the point under the pointer)
 	@$(call drill,COLIBRI_BENCH_LOADING=1 $(on_copy),bench loading survey spinner-at=,a slow decode showed no spinner or a quick one showed it)
 	@$(call drill,COLIBRI_BENCH_TREE=1 $(on_copy),bench tree menu sections=,the Folders pane never listed a folder's photos, followed the loupe or opened a photo's menu)

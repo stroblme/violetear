@@ -257,6 +257,13 @@ impl Survey {
         tiles.get(self.active.get()).map(|t| t.item.clone())
     }
 
+    /// Where the menu Menu or Shift+F10 asks for opens: on the active tile.
+    pub fn menu_anchor(&self) -> Option<menu::Anchor> {
+        let tiles = self.tiles.borrow();
+        let tile = tiles.get(self.active.get())?;
+        Some((tile.root.clone().upcast(), None))
+    }
+
     /// Make tile `at` the one the culling keys act on and the Info pane shows.
     fn set_active(&self, at: usize) {
         self.active.set(at);

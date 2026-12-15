@@ -5,14 +5,14 @@
 //! Zoom and pan are linked between the sides until unlinked, so each side shows the same part of
 //! its photo, as fractions of the photo's width and height, at the same zoom in file pixels. The
 //! culling keys act on the active side, outlined in the accent colour, which a click or `Tab`
-//! picks.
+//! picks, and a right click picks it too and opens its photo's menu.
 
 use crate::badges::Badges;
 use crate::decodes::Decodes;
 use crate::item::Item;
 use crate::viewer::Viewer;
 use crate::window::Window;
-use crate::{cull, fade};
+use crate::{cull, fade, menu};
 use adw::prelude::*;
 use gtk::{gdk, glib};
 use std::cell::{Cell, RefCell};
@@ -119,7 +119,8 @@ impl Compare {
         });
         self.page.add_controller(keys);
         for (i, side) in self.sides.iter().enumerate() {
-            // A click picks the side and gives compare the keyboard.
+            // A click picks the side and gives compare the keyboard, and a right click opens its
+            // photo's menu as well.
             let click = gtk::GestureClick::new();
             let weak = Rc::downgrade(self);
             click.connect_pressed(move |_, _, _, _| {
@@ -129,6 +130,14 @@ impl Compare {
                 }
             });
             side.root.add_controller(click);
+            let weak = Rc::downgrade(self);
+            menu::on_right_click(&side.root, move |root, at| {
+                if let Some(compare) = weak.upgrade() {
+                    compare.set_active(i);
+                    compare.page.grab_focus();
+                    menu::popup(root, &menu::photo_menu(), Some(at));
+                }
+            });
             let weak = Rc::downgrade(self);
             side.viewer.on_zoom(move |zoom, at| {
                 if let Some(compare) = weak.upgrade() {
@@ -202,6 +211,11 @@ impl Compare {
     /// The photo the culling keys act on, the active side's.
     pub fn active_item(&self) -> Option<Item> {
         self.item(self.active.get())
+    }
+
+    /// Where the menu Menu or Shift+F10 asks for opens: on the active side.
+    pub fn menu_anchor(&self) -> menu::Anchor {
+        (self.sides[self.active.get()].root.clone().upcast(), None)
     }
 
     /// Put `select` and `candidate` up, each fitted, or at the zoom and the centre the sides were
@@ -418,6 +432,12 @@ impl Compare {
             let viewer = &self.sides[i].viewer;
             (viewer.zoom_now(), viewer.centre())
         })
+    }
+
+    /// The select's side and its photo, which `COLIBRI_BENCH_MENU` right-clicks.
+    #[cfg(feature = "bench")]
+    pub fn select_side(&self) -> (gtk::Box, Option<Item>) {
+        (self.sides[SELECT].root.clone(), self.item(SELECT))
     }
 
     /// Move the select's photo by `dx`, `dy`, as a drag would.

@@ -81,7 +81,7 @@ impl Pin {
 }
 
 /// A click or Space selects the marker's photos in the grid, a double-click or Enter opens the
-/// loupe on its top photo, and a right click selects them and opens their menu.
+/// loupe on its top photo, and a right click, Menu or Shift+F10 selects them and opens their menu.
 fn connect(marker: &shumate::Marker, members: &[String], top: &str, window: &Weak<Window>) {
     let (weak, rels) = (window.clone(), members.to_vec());
     crate::menu::on_right_click(marker, move |marker, at| {
@@ -101,7 +101,16 @@ fn connect(marker: &shumate::Marker, members: &[String], top: &str, window: &Wea
     marker.add_controller(click);
     let keys = gtk::EventControllerKey::new();
     let (weak, rels, first) = (window.clone(), members.to_vec(), top.to_string());
-    keys.connect_key_pressed(move |_, key, _, _| {
+    keys.connect_key_pressed(move |keys, key, _, state| {
+        if crate::menu::asked(key, state)
+            && let Some(marker) = keys.widget()
+        {
+            if let Some(window) = weak.upgrade() {
+                select(&window, &rels, None);
+            }
+            crate::menu::popup(&marker, &crate::menu::photo_menu(), None);
+            return glib::Propagation::Stop;
+        }
         let open = match key {
             gdk::Key::Return | gdk::Key::KP_Enter => true,
             gdk::Key::space | gdk::Key::KP_Space => false,

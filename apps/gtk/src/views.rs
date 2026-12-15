@@ -14,7 +14,7 @@ use crate::source::Source;
 use crate::survey::Survey;
 use crate::window::Window;
 use crate::work::off_thread;
-use crate::{compare, cull, survey};
+use crate::{compare, cull, menu, survey};
 use adw::prelude::*;
 use colibri_core::Query;
 use gtk::{gdk, gio, glib};
@@ -520,9 +520,37 @@ impl Window {
         }
     }
 
+    /// Where the photo menu Menu or Shift+F10 asks for opens in the view in front: at the photo
+    /// with the keyboard in the grid and the quality view, and on the active photo in compare,
+    /// survey and the duplicates. A map marker opens its own, as it selects its photos first.
+    fn menu_anchor(&self) -> Option<menu::Anchor> {
+        match self.front() {
+            Front::Grid => self.grid()?.menu_anchor(),
+            Front::Compare => Some(self.compare.borrow().as_ref()?.menu_anchor()),
+            Front::Survey => self.survey.borrow().as_ref()?.menu_anchor(),
+            Front::Groups => self.groups.borrow().as_ref()?.menu_anchor(),
+            Front::Quality => self.quality.borrow().as_ref()?.menu_anchor(),
+            _ => None,
+        }
+    }
+
     /// The Info pane follows the tab in front, a closed loupe, compare or survey lets go of what
-    /// it decoded, and the Edit pane brought to the front has the loupe render for its histogram.
+    /// it decoded, the Edit pane brought to the front has the loupe render for its histogram, and
+    /// Menu or Shift+F10 the view in front lets by opens the photo menu.
     pub(crate) fn connect_tabs(self: &Rc<Self>) {
+        let keys = gtk::EventControllerKey::new();
+        let weak = Rc::downgrade(self);
+        keys.connect_key_pressed(move |_, key, _, state| {
+            let window = weak.upgrade().filter(|_| menu::asked(key, state));
+            match window.and_then(|w| w.menu_anchor()) {
+                Some((host, at)) => {
+                    menu::popup(&host, &menu::photo_menu(), at);
+                    glib::Propagation::Stop
+                }
+                None => glib::Propagation::Proceed,
+            }
+        });
+        self.tabs.add_controller(keys);
         let weak = Rc::downgrade(self);
         self.panes.connect_visible_child_name_notify(move |_| {
             if let Some(loupe) = weak.upgrade().and_then(|w| w.loupe()) {

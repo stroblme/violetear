@@ -128,6 +128,10 @@ pub fn on_right_click(
     widget.add_controller(press);
 }
 
+/// Where a menu opens: the plain widget it hangs off and the point in it, or the whole of it with
+/// `None`, as [`popup`] takes them.
+pub type Anchor = (gtk::Widget, Option<(f64, f64)>);
+
 /// Whether `key` with `state` asks for the menu of what has the keyboard: Menu, or Shift+F10.
 pub fn asked(key: gdk::Key, state: gdk::ModifierType) -> bool {
     key == gdk::Key::Menu || (key == gdk::Key::F10 && state.contains(gdk::ModifierType::SHIFT_MASK))
