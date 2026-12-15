@@ -317,7 +317,7 @@ pub fn menu(window: &Rc<Window>) {
         one_menu_on(&window, &active, "duplicates");
         xtest("key Escape; sleep 0.3").await;
         // A marker of the map, with none of the grid's photos selected, by Menu on the marker.
-        let Some(map) = crate::map::open_with(&window, false) else {
+        let Some(map) = crate::map::open_with(&window) else {
             fail("no map");
         };
         let marker = soon(&win, || {

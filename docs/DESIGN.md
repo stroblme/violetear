@@ -206,12 +206,15 @@ It follows the [GNOME Human Interface Guidelines](https://developer.gnome.org/hi
   A plan comes first and writes nothing, and `Library::geotag` then writes each place through `set_meta`, leaving a photo that has a place already unless asked.
   `Library::located` lists the photos with a place for a map, the sidecar's place before the EXIF's.
 - **A print** (`print`) decodes the whole photo again, edits it as a save does and shrinks it in linear light to fit the page's printable area at the printer's resolution, or to cover it for a page it fills, never growing it, before it is converted exactly to 8-bit sRGB.
-- **Map tiles** come from OpenStreetMap's tile servers through a copy of libshumate's default source, its name, licence and address, while colibri fetches each tile itself (`map/tiles.rs`).
-  libshumate's own downloader names itself `libshumate/<version>` whatever `shumate_set_user_agent` says and caches under `~/.cache/shumate`, so a data source of colibri's own asks as `colibri/<version>` and keeps the tiles in `~/.cache/colibri/tiles` through libshumate's file cache.
-  The source is a copy, since asking libshumate's registry for its sources makes that folder, and a cached tile is read from the cache's own file by its path, since the Rust bindings panic on the empty answer the cache's lookup gives for a missing tile.
-  A tile is used from the cache for a week, the least OpenStreetMap's tile policy asks, then asked for again if it changed since, at most two downloads run at once, and the cache is purged to 100 MB as a map first draws.
-  The map data is © OpenStreetMap contributors under the Open Database License, which the attribution in the map's corner and the About dialog say.
-  The drills build their maps without a tile layer, so they never reach the network.
+- **The map's world** is Natural Earth's land, water, country borders and names of countries and cities, bundled as vector tiles in `map/world.tiles` and drawn by libshumate's vector renderer in a style colibri writes for the theme in force, so a map never reaches the network (user decision 2026-12-15).
+  OpenFreeMap's online vector tiles would have drawn coasts, lakes and towns down to the streets, at the cost of the network, a tile cache and OpenStreetMap's attribution.
+  `make world` cuts the tiles for zoom 0 to 6 from Natural Earth's 1:50m and 1:10m data with `build-aux/world-tiles.py`, about 5 MB in the binary, and a closer zoom draws the zoom-6 tiles larger, so past a city's scale the map shows little but its markers.
+  A city's name shows from the zoom Natural Earth gives it and so does a country's, except that a country smaller than 2,000 km² waits until zoom 7 (user decision 2026-12-15).
+  In a light theme the land takes the view's colour and the water a shade darker, while a dark theme gives the view's colour to the water, and the borders and names take the theme's text colour, all drawn again as the theme or the system's light or dark changes.
+  The renderer is told its tiles are 256 pixels, a raster tile's size the clusters and zoom levels are reckoned in, where its own is 512.
+  libshumate 1.6 can leave the tiles of a jump unasked until the view moves again (fixed in 1.7.1), so a fit or Show on Map tells the view it changed once more a quarter of a second later.
+  Natural Earth is in the public domain and asks for no credit, and the map's corner and the About dialog say "Made with Natural Earth" all the same.
+  The drills draw the same world, and the map drill fails unless the fitted view's tiles are drawn.
 - **Decoding** reads JPEG, PNG, TIFF, WebP and the first frame of a GIF through `image` in the core, with no system C library, so the remote `colibri-cli` decodes the same way.
   Each photo is turned upright by its EXIF orientation and converted by `moxcms` from its embedded ICC profile, or from sRGB without one, into linear Rec.2020 f32 that keeps values outside 0–1.
   The profile and the EXIF come back beside the pixels, the EXIF's orientation reset to upright, so a save can carry them along.
@@ -488,7 +491,7 @@ It follows the [GNOME Human Interface Guidelines](https://developer.gnome.org/hi
 
 ### Map
 
-- `M` in the grid or the loupe, or Map in the primary menu, shows the located photos of the grid's folder and search (`Library::located`) on an OpenStreetMap map in a tab of its own, which follows the folder and the search as they change.
+- `M` in the grid or the loupe, or Map in the primary menu, shows the located photos of the grid's folder and search (`Library::located`) on the bundled world map in a tab of its own, which follows the folder and the search as they change.
 - Photos close together gather into one cluster by the 64-pixel squares of a grid laid on the world at each whole zoom level, so panning never moves a photo from one cluster to another.
   Each cluster is a marker with its best-rated photo's thumbnail, the first in capture order among equals, and a count of its photos on a dark pill.
 - Only the clusters on screen or within half a screen of it get a marker, and a marker whose photos did not change is kept, so a large library costs a few dozen widgets and a pan adds only the markers it brings in.
@@ -496,6 +499,7 @@ It follows the [GNOME Human Interface Guidelines](https://developer.gnome.org/hi
   A right click selects them and opens their menu (Photo menu).
   A marker whose photos are all selected is outlined in the accent colour.
 - The map fits every place into view whenever the folder or the search changes, or places come where there were none, and then the arrows pan, `+` and `-` zoom, Tab reaches the markers and Escape goes back to the grid.
+  A fit and Show on Map go no closer than zoom 12, where the world still draws a coast or a name, while the map zooms on to 18 so photos close together still part (user decision 2026-12-15).
 - A folder without places says so in an `AdwStatusPage` that offers Geotag from GPX….
 
 ### Duplicates and similar photos

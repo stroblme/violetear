@@ -17,8 +17,9 @@ const DARK_BASE: &str = "#002b36";
 const DARK_RAISED: &str = "#073642";
 const DARK_TEXT: &str = "#839496";
 
-/// libadwaita's own `--view-bg-color` and the text on it, spelled out for VTE, which takes colours
-/// and no CSS variable. Light's text is its translucent colour laid over white, as VTE drops alpha.
+/// libadwaita's own `--view-bg-color` and the text on it, spelled out for VTE and the map's style,
+/// which take colours and no CSS variable. Light's text is its translucent colour laid over white,
+/// as VTE drops alpha.
 const VIEW_LIGHT: &str = "#ffffff";
 const VIEW_LIGHT_TEXT: &str = "#333338";
 const VIEW_DARK: &str = "#1d1d20";
@@ -106,14 +107,26 @@ pub fn refresh() {
     apply(CHOICE.get());
 }
 
+/// The view's text and background for the theme in force on its `dark` half, which a terminal
+/// and the map take.
+pub fn view_colors(dark: bool) -> (&'static str, &'static str) {
+    match (CHOICE.get(), dark) {
+        (Theme::Solarized, true) => (DARK_TEXT, DARK_BASE),
+        (Theme::Solarized, false) => (LIGHT_TEXT, LIGHT_BASE),
+        (_, true) => (VIEW_DARK_TEXT, VIEW_DARK),
+        (_, false) => (VIEW_LIGHT_TEXT, VIEW_LIGHT),
+    }
+}
+
 /// A terminal's text, background and sixteen colours for the theme in force on its `dark` half.
 pub fn terminal_colors(dark: bool) -> (&'static str, &'static str, &'static [&'static str; 16]) {
-    match (CHOICE.get(), dark) {
-        (Theme::Solarized, true) => (DARK_TEXT, DARK_BASE, &SOLARIZED_ANSI),
-        (Theme::Solarized, false) => (LIGHT_TEXT, LIGHT_BASE, &SOLARIZED_ANSI),
-        (_, true) => (VIEW_DARK_TEXT, VIEW_DARK, &AYU_DARK_ANSI),
-        (_, false) => (VIEW_LIGHT_TEXT, VIEW_LIGHT, &AYU_LIGHT_ANSI),
-    }
+    let (text, view) = view_colors(dark);
+    let palette = match (CHOICE.get(), dark) {
+        (Theme::Solarized, _) => &SOLARIZED_ANSI,
+        (_, true) => &AYU_DARK_ANSI,
+        (_, false) => &AYU_LIGHT_ANSI,
+    };
+    (text, view, palette)
 }
 
 /// The Solarized variable block. Only backgrounds and their foregrounds: accent, shade and border

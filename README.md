@@ -64,4 +64,4 @@ make uninstall  # remove them again
 ## Credits
 
 Colibri is inspired by [digiKam](https://www.digikam.org/), Lightroom and LightCraft, and its engine follows [darktable](https://www.darktable.org/)'s scene-referred model and several of its modules.
-Lens profiles come from [LensFun](https://lensfun.github.io/), and the map's data and tiles from [OpenStreetMap](https://www.openstreetmap.org/copyright).
+Lens profiles come from [LensFun](https://lensfun.github.io/), and the map is made with [Natural Earth](https://www.naturalearthdata.com/), whose data is in the public domain.

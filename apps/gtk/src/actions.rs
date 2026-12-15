@@ -732,13 +732,13 @@ fn about(window: &adw::ApplicationWindow) {
         .website("https://github.com/stroblme/colibri")
         .comments("Photo manager and light editor.")
         .build();
-    // OpenStreetMap's attribution, as its licence asks wherever its map shows.
+    // Natural Earth's own credit line, which its public domain data does not ask for.
     about.add_legal_section(
         "Map",
-        Some("© OpenStreetMap contributors"),
+        None,
         gtk::License::Custom,
         Some(
-            "The map’s data is © <a href=\"https://www.openstreetmap.org/copyright\">OpenStreetMap contributors</a>, available under the Open Database License, and its tiles come from the OpenStreetMap Foundation’s tile servers.",
+            "Made with <a href=\"https://www.naturalearthdata.com/\">Natural Earth</a>, whose map data is in the public domain.",
         ),
     );
     about.present(Some(window));
