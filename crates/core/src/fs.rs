@@ -8,6 +8,7 @@ use std::io::{self, Read as _, Write as _};
 use std::os::unix::fs::{MetadataExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 use std::sync::{Mutex, MutexGuard, PoisonError};
+use std::time::{Duration, SystemTime};
 
 use crate::{Error, Result};
 
@@ -146,23 +147,38 @@ pub fn move_new(from: &Path, to: &Path) -> Result<bool> {
     }
 }
 
+/// How much [`copy_new`] copies before it tells its caller, a few hundredths of a second from a
+/// card that four copies share. Tests copy a few bytes at a time, to stop one part way.
+const CHUNK: u64 = if cfg!(test) { 4 } else { 1 << 20 };
+
 /// Copy `from` to `to` where nothing is, making `to`'s folders as needed and keeping `from`'s
 /// mtime, refusing a taken name as [`Error::Exists`].
 ///
 /// The copy is written to a temp file beside `to`, synced and renamed into place by
-/// [`rename_new`], so a crash or a refusal never leaves half a file under `to`'s name.
-pub fn copy_new(from: &Path, to: &Path) -> Result<()> {
+/// [`rename_new`], so a crash or a refusal never leaves half a file under `to`'s name. It goes
+/// [`CHUNK`] bytes at a time, each a `copy_file_range` that btrfs and XFS answer with a reflink, and
+/// `copied` is told each chunk's bytes, its `false` stopping the copy as [`Error::Cancelled`].
+pub fn copy_new(from: &Path, to: &Path, mut copied: impl FnMut(u64) -> bool) -> Result<()> {
     let failed = |e| Error::io(to.display(), e);
     let parent = to
         .parent()
         .ok_or_else(|| Error::Io(format!("{} has no parent", to.display())))?;
     std::fs::create_dir_all(parent).map_err(failed)?;
-    let mut source = std::fs::File::open(from).map_err(|e| Error::io(from.display(), e))?;
+    let source = std::fs::File::open(from).map_err(|e| Error::io(from.display(), e))?;
     let modified =
         (source.metadata().and_then(|m| m.modified())).map_err(|e| Error::io(from.display(), e))?;
     // A new file's mode, never the 0755 a FAT card hands every file.
     let mut tmp = temp_file(parent, None).map_err(failed)?;
-    io::copy(&mut source, tmp.as_file_mut()).map_err(failed)?;
+    loop {
+        let n = io::copy(&mut (&source).take(CHUNK), tmp.as_file_mut()).map_err(failed)?;
+        if n == 0 {
+            break;
+        }
+        // A temp file that does not land is removed as it drops.
+        if !copied(n) {
+            return Err(Error::Cancelled);
+        }
+    }
     tmp.as_file().set_modified(modified).map_err(failed)?;
     tmp.as_file().sync_all().map_err(failed)?;
     // A temp file that does not land is removed as it drops.
@@ -233,6 +249,26 @@ fn unchanged(canonical: &Path, path: &Path, expected: Etag) -> Result<()> {
     }
 }
 
+/// How many random letters and digits follow a save's temp file's `.colibri-`.
+const RANDOM: usize = 6;
+
+/// How long a save's temp file lies untouched before a walk takes it for a crash's leftover.
+const LEFT: Duration = Duration::from_secs(24 * 60 * 60);
+
+/// Whether `name`, with `meta`, is a save's temp file ([`temp_file`]) that a crash or a kill left
+/// behind, untouched for a day before `now`.
+///
+/// Its ctime is what ages, since every write moves it, while [`copy_new`] gives its temp file the
+/// source's old mtime before the sync, so a save still running elsewhere keeps its file. A batch
+/// rename's `.colibri-rename-…` holds a photo, and never matches.
+pub(crate) fn left_behind(name: &str, meta: &std::fs::Metadata, now: SystemTime) -> bool {
+    let random = name.strip_prefix(".colibri-");
+    let ours =
+        random.is_some_and(|r| r.len() == RANDOM && r.bytes().all(|b| b.is_ascii_alphanumeric()));
+    let since = (now.duration_since(SystemTime::UNIX_EPOCH)).unwrap_or_default();
+    ours && meta.is_file() && meta.ctime() < since.saturating_sub(LEFT).as_secs() as i64
+}
+
 /// A save's temp file in `parent`, with `existing`'s mode or 0666 for a new file, less the umask.
 fn temp_file(
     parent: &Path,
@@ -241,6 +277,7 @@ fn temp_file(
     let mode = existing.map_or(0o666, |m| m.mode() & 0o777);
     tempfile::Builder::new()
         .prefix(".colibri-")
+        .rand_bytes(RANDOM)
         .permissions(std::fs::Permissions::from_mode(mode))
         .tempfile_in(parent)
         // `tempfile` puts the temp file's own name after its errors, which tells the user nothing.

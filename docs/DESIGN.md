@@ -88,6 +88,8 @@ It follows the [GNOME Human Interface Guidelines](https://developer.gnome.org/hi
 - **Saves** write a temp file in the same folder, fsync it, give it the mode and owner of the file it replaces and rename it over that file.
   Each is gated on an etag `(mtime_ns, size, ino)` taken when the file was read, so a sidecar another tool or Syncthing changed meanwhile is never written over.
   A file made where none was read, a new sidecar or a new export, is renamed in with `renameat2`'s `RENAME_NOREPLACE` instead, so one another tool made meanwhile is never written over either.
+  A walk removes the temp file a crash or a kill left behind, `.colibri-` and six random letters and digits, once its ctime is a day old, so a save still running in another window or in `colibri-cli` keeps its own (user decision 2026-12-15).
+  A batch rename's `.colibri-rename-…` holds a photo, so the walk leaves it.
 - **Albums are folders**, as in digiKam, and tags, smart albums and stacks are views.
   A smart album is a saved query kept in the config, and a stack groups RAW+JPEG pairs and bursts by name and capture time.
 - **Smart albums** are `[[smart_album]]` tables in `config.toml`, each a `name` and a `query` run over the whole library.
@@ -118,9 +120,12 @@ It follows the [GNOME Human Interface Guidelines](https://developer.gnome.org/hi
   On a card the source is the mount's `DCIM`, and a camera is the folder gvfs mounts it at through gphoto2.
   A name template files each photo, and partners, the files of one folder that share a stem, get one name and one suffix while sidecars travel with their photo.
   Lightroom's goes along under the RAW's new stem, its `SidecarForExtension` left as it is.
-  The source is scanned once, its EXIF read on a thread per core, and each template is planned from that scan, so trying templates walks a camera only once.
+  The source is scanned once, its EXIF read on a thread per core and its sidecars found, and each template is planned from that scan, which keeps every hash a plan takes beside the file's etag, so trying templates walks a camera only once and reads a file again only once it changed.
   A photo whose size and blake3 hash match a file in its destination folder is skipped as a duplicate, and a destination another file holds, by its name or its sidecars', a RAW's `<stem>.xmp` among them, takes the first `-1`, `-2` … that frees every partner's.
+  A photo the source holds twice, under one name, size, capture time and hash, is copied once, and the second is skipped only along with every partner, so a pair stays together.
+  Only photos of one name and capture time are compared, since a card of uncompressed RAWs holds photos of one size and would otherwise be read whole.
   Each copy is a temp file in the destination folder, synced with the source's mtime and renamed in with `renameat2`'s `RENAME_NOREPLACE`, so nothing is ever written over.
+  It goes a mebibyte at a time, each a `copy_file_range` that btrfs and XFS answer with a reflink, so a cancel stops a large copy at the next and takes its temp file away.
   A run copies four photos at once, since cameras and cards are bound by their I/O, and a move deletes a source only once it and its sidecars are copied.
   A move within one filesystem renames the photo and its sidecars instead, and puts back what moved if a sidecar cannot follow.
   A library whose root is gone, as on a drive since unplugged, is refused before anything is copied, since the copies would make its folders afresh under the mount point.
@@ -574,12 +579,15 @@ It follows the [GNOME Human Interface Guidelines](https://developer.gnome.org/hi
   The row's folder button adds any folder, its `DCIM` taken where it is a card's root.
 - A card or a camera mounted while a library is open is offered in a toast with Import…, or listed in the dialog where it is open.
 - The source is scanned on a worker, and the template entry, the config's `import_template`, is planned from that scan once typing pauses for 300 ms.
-  One plan runs at a time, since a plan hashes every photo the library may hold already.
+  One plan runs at a time, since a plan hashes every photo the library may hold already, and the scan keeps those hashes for the next.
 - Under the entry the first photo's destination shows, or in the error colour why the template names no file.
-- The plan lists every photo with where it goes in a `GtkListView`, a duplicate dimmed beside the file the library holds and a suffixed name marked Renamed, and a line under it counts the copies, the suffixes and the duplicates and gives the size of the copies.
+- The plan lists every photo with where it goes in a `GtkListView`, a duplicate dimmed beside the file the library holds or the copy the plan makes of its twin, and a suffixed name marked Renamed, and a line under it counts the copies, the suffixes and the duplicates and gives the size of the copies.
 - Move Photos (`import_move`) deletes each source once it is copied, so its first press asks again in the dialog itself, the button turning destructive beside a warning, and any change takes the question back.
-- Import keeps the template and the mode in the config and runs on a worker under a progress bar with Cancel, the dialog staying up until it is done.
-- A toast says what was copied, skipped and failed, and the dialog closes, or stays with each failed photo listed with why.
+- Import keeps the template and the mode in the config and runs on a worker under a progress bar of the bytes copied with Cancel, which stops the copies on their way, the dialog staying up until it is done.
+- Closing the window or quitting during a run asks first in an `AdwAlertDialog`, Stop the Import?, whose default and close response is Keep Importing (user decision 2026-12-15).
+  Stop and Close cancels the run as Cancel does and closes the window once the copies on their way have stopped and taken their temp files away.
+  A window never closes under a dialog, since libadwaita closes the dialog in front instead, so the question comes from the Import dialog's close attempt, which Escape and its own close button make too.
+- A toast says what was copied, skipped and failed, and the dialog closes, or stays with each failed photo listed with why in the plan's order.
 - The library's watcher sees the copies land, so the index is never told.
 
 ### Batch rename

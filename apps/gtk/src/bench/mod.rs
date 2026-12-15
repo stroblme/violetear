@@ -21,6 +21,13 @@
 //!   `bench import copied=<n> duplicates=<m> ms=<t>`, from opening the dialog to the run's end. A
 //!   source whose photos the library holds already copies nothing, so it prints `copied=0` from the
 //!   plan. It writes, so it refuses a library outside `/tmp`.
+//! - `COLIBRI_BENCH_IMPORT_CLOSE=<source>` with a folder inside `/tmp`: starts importing the
+//!   photos under `<source>` and closes the window at once, prints
+//!   `bench import-close asked=<bool> open=<bool>` and exits 1 unless Stop the Import? came up and
+//!   the window stayed. Then it emits the question's Stop and Close, since an `AdwAlertDialog`
+//!   takes no click under Xvfb, and prints `bench import-close closed temp=<n>` as the window
+//!   closes once the run has stopped, `n` counting the temp files left in the library. It writes,
+//!   so it refuses a library outside `/tmp`.
 //! - `COLIBRI_BENCH_OPEN_IMPORT=<source>` with a folder: opens the Import dialog on `<source>`
 //!   once the walk has landed and leaves it to the pointer, for a screenshot, since a
 //!   `GtkFileDialog` does nothing under Xvfb. It prints nothing and does not quit.
@@ -235,6 +242,9 @@ pub fn install_bench_hooks(window: &Rc<Window>) {
     }
     if let Some(source) = std::env::var_os("COLIBRI_BENCH_IMPORT") {
         dialogs::import(window, PathBuf::from(source));
+    }
+    if let Some(source) = std::env::var_os("COLIBRI_BENCH_IMPORT_CLOSE") {
+        dialogs::import_close(window, PathBuf::from(source));
     }
     if let Some(source) = std::env::var_os("COLIBRI_BENCH_OPEN_IMPORT") {
         dialogs::open_import(window, PathBuf::from(source));

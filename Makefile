@@ -221,6 +221,13 @@ import_twice = sh -c 'mkdir -p "$$HEADLESS_DIR/card/DCIM/100CANON" && \
 	for run in 1 2; do COLIBRI_BENCH_IMPORT="$$HEADLESS_DIR/card" timeout 60 "$$1" "$$HEADLESS_DIR/library" || exit 1; done' \
 	$(abspath $(LIBRARY)) $(TARGET_DIR)/colibri
 
+# The same card imported into the scratch directory's empty library, the window closed during the
+# run and its question answered with Stop and Close.
+import_close = sh -c 'mkdir -p "$$HEADLESS_DIR/card/DCIM/100CANON" && \
+	cp "$$0/2025/2025-08 Alps/"*.JPG "$$HEADLESS_DIR/card/DCIM/100CANON/" && \
+	COLIBRI_BENCH_IMPORT_CLOSE="$$HEADLESS_DIR/card" exec timeout 60 "$$1" "$$HEADLESS_DIR/library"' \
+	$(abspath $(LIBRARY)) $(TARGET_DIR)/colibri
+
 # A launch on a scratch copy whose first video is a real clip of two seconds, H.264 in MP4 as a
 # phone writes it, or a line saying the video drill is skipped where GStreamer cannot encode one.
 on_clip = sh -c 'cp -r "$$0" "$$HEADLESS_DIR/copy" && \
@@ -257,6 +264,7 @@ drills: gtk-bench cli xvfb $(LIBRARY)/.gen-library
 	@$(call drill,COLIBRI_BENCH_GRID=1 $(on_copy),bench grid painted [0-9]* [1-9],the grid never painted its thumbnails)
 	@$(call drill,COLIBRI_BENCH_CULL=1 $(on_copy),bench cull .* rating=3 flag=pick,the loupe's culling keys never reached the sidecar)
 	@$(call drill,$(import_twice),bench import copied=0 duplicates=[1-9],a second import of the same card copied something)
+	@$(call drill,$(import_close),bench import-close closed temp=0,closing the window during an import never asked or never closed once the import stopped or left a temp file)
 	@$(call drill,COLIBRI_BENCH_RENAME=1 $(on_copy),bench rename undone [a-zA-Z],the renamed photos never came back)
 	@$(call drill,COLIBRI_BENCH_COMPARE=1 $(on_copy),bench compare rated .* rating=[1-5],compare's sides never followed each other or its rating never reached the sidecar)
 	@$(call drill,COLIBRI_BENCH_SURVEY=1 $(on_copy),bench survey dropped count=5,survey never painted its photos or never dropped one)

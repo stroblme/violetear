@@ -48,6 +48,9 @@ pub enum Error {
     /// A GPX track that does not read.
     #[error("{0}")]
     Gpx(String),
+    /// Work stopped part way because its caller asked it to.
+    #[error("it was cancelled")]
+    Cancelled,
 }
 
 pub type Result<T, E = Error> = std::result::Result<T, E>;
