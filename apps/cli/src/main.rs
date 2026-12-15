@@ -140,23 +140,15 @@ struct Change {
 
 impl Change {
     fn apply(&self, meta: &mut Meta) {
-        // The culling keys' rule (`apps/gtk/src/cull.rs`), since a sidecar keeps the stars and a
-        // reject both in `xmp:Rating`.
         if let Some(stars) = self.rating {
-            meta.rating = (stars > 0).then_some(stars);
-            if meta.flag == Flag::Reject {
-                meta.flag = Flag::None;
-            }
+            meta.set_rating(stars);
         }
         if let Some(flag) = self.flag {
-            meta.flag = match flag {
+            meta.set_flag(match flag {
                 FlagArg::None => Flag::None,
                 FlagArg::Pick => Flag::Pick,
                 FlagArg::Reject => Flag::Reject,
-            };
-            if meta.flag == Flag::Reject {
-                meta.rating = None;
-            }
+            });
         }
         if let Some(label) = self.label {
             meta.label = match label {
@@ -375,13 +367,7 @@ fn print_photos(photos: &[Photo], json: bool) -> Result<()> {
         .map(|p| Row {
             rel: &p.rel,
             taken: (p.exif.taken).map(|t| t.format("%Y-%m-%dT%H:%M:%S").to_string()),
-            // As the Info pane names it, the model alone where it starts with the make.
-            camera: match p.exif.model.starts_with(&p.exif.make) {
-                true => p.exif.model.clone(),
-                false => format!("{} {}", p.exif.make, p.exif.model)
-                    .trim()
-                    .to_string(),
-            },
+            camera: p.exif.camera(),
             rating: p.meta.rating.unwrap_or(0),
             flag: match p.meta.flag {
                 Flag::None => "none",

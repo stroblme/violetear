@@ -532,11 +532,7 @@ fn facts(photo: &Photo) -> Vec<Fact> {
         "File Size",
         Some(glib::format_size(photo.size).to_string()),
     );
-    let camera = match exif.model.starts_with(&exif.make) {
-        true => exif.model.clone(),
-        false => format!("{} {}", exif.make, exif.model).trim().to_string(),
-    };
-    add("Camera", "Camera", Some(camera));
+    add("Camera", "Camera", Some(exif.camera()));
     add("Camera", "Lens", Some(exif.lens.clone()));
     add(
         "Camera",
