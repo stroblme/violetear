@@ -174,8 +174,8 @@ impl Pane {
         self.actions();
     }
 
-    /// The built-in looks as a strip of toggles, each laid on as one step in place of the last
-    /// and taken off again by a second click.
+    /// The built-in looks as a strip of toggles, each on while the photo holds its values, laid
+    /// on as one step in place of the looks on and taken off again by a second click.
     fn looks(&self) {
         let heading = gtk::Label::builder()
             .label("Looks")
@@ -190,15 +190,15 @@ impl Pane {
             .column_spacing(6)
             .row_spacing(6)
             .build();
-        for (index, (name, _)) in develop::looks().iter().enumerate() {
+        for (index, look) in develop::looks().iter().enumerate() {
             // Ellipsized, so the strip never holds the sidebar wider than it is dragged.
             let label = gtk::Label::builder()
-                .label(*name)
+                .label(look.name)
                 .ellipsize(gtk::pango::EllipsizeMode::End)
                 .build();
             let button = gtk::ToggleButton::builder()
                 .child(&label)
-                .tooltip_text(*name)
+                .tooltip_text(look.name)
                 .build();
             // On a click and not as it toggles, since the photo's edits say whether it is on.
             let weak = self.edit.borrow().clone();
@@ -607,9 +607,9 @@ impl Pane {
         self.refresh_lens(params);
     }
 
-    /// Show `look` as the look laid on, and each Revert and Reset All only where it would change
-    /// `params`.
-    pub fn show_changes(&self, params: &Params, look: Option<usize>) {
+    /// Show each look as on while `params` hold it, and each Revert and Reset All only where it
+    /// would change `params`.
+    pub fn show_changes(&self, params: &Params) {
         for (revert, reset) in self.reverts.borrow().iter() {
             let shown = resets(params, *reset);
             // The keyboard goes to the group's header as the Revert it is on fades out.
@@ -627,8 +627,8 @@ impl Pane {
             self.overwrite.grab_focus();
         }
         self.reset_all.set_visible(changed);
-        for (index, toggle) in self.looks.borrow().iter().enumerate() {
-            toggle.set_active(look == Some(index));
+        for (toggle, look) in self.looks.borrow().iter().zip(develop::looks()) {
+            toggle.set_active(look.holds(params));
         }
     }
 

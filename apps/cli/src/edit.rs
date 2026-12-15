@@ -45,7 +45,7 @@ pub struct Args {
     params: Option<PathBuf>,
     /// A built-in look, applied over the adjustments.
     #[arg(long, ignore_case = true,
-          value_parser = PossibleValuesParser::new(looks().iter().map(|&(name, _)| name)))]
+          value_parser = PossibleValuesParser::new(looks().iter().map(|look| look.name)))]
     look: Option<String>,
     /// Set one adjustment last, by its dotted path in `colibri-cli params`, as in `exposure=0.5`,
     /// `tone.contrast=0.2` or `color.mixer.0.hue=0.1`, within its slider's range, from -1 to 1
@@ -212,10 +212,10 @@ fn params(args: &Args) -> Result<Params> {
         }
     }
     if let Some(name) = &args.look {
-        let (_, look) = (looks().iter())
-            .find(|(n, _)| n.eq_ignore_ascii_case(name))
+        let look = (looks().iter())
+            .find(|look| look.name.eq_ignore_ascii_case(name))
             .expect("clap checks the name");
-        look(&mut params);
+        look.lay(&mut params);
     }
     for (key, value) in &args.sets {
         params = set(&params, key, value)?;
