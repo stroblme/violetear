@@ -109,6 +109,12 @@ fn a_library_is_queried_tagged_and_edited() {
     assert_eq!(index.unanalysed().unwrap(), rendered.len());
     drop(index);
 
+    // A table leaves out the titles and captions no photo has, and a pipe gets its lines whole.
+    let table = String::from_utf8(scratch.run(&["query", library]).stdout).unwrap();
+    let header = table.lines().next().unwrap();
+    assert!(header.ends_with("TAGS"), "{header}");
+    assert!(table.lines().any(|line| line.chars().count() > 80));
+
     // A digiKam sidecar's rating, label and tags, of which a change keeps what it does not name.
     let rel = "2026/2026-01 Family/IMG_0302.JPG";
     scratch.json(&[

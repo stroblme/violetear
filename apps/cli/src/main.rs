@@ -29,7 +29,8 @@ use serde::Serialize;
     about = "Search, cull and edit a colibri library without the window"
 )]
 struct Cli {
-    /// Print one JSON object a line in place of a table.
+    /// Print one JSON object a line in place of a table, which leaves out the columns no row
+    /// fills and is cut at a terminal's edge.
     #[arg(long, global = true)]
     json: bool,
     #[command(subcommand)]
@@ -434,15 +435,42 @@ fn print<T: Serialize>(
                 *width = (*width).max(cell.chars().count());
             }
         }
+        // A column no row fills is left out, unless there is no row.
+        let kept: Vec<usize> = (0..header.len())
+            .filter(|&i| rows.is_empty() || lines[1..].iter().any(|line| !line[i].is_empty()))
+            .collect();
+        // On a terminal a line is cut at its edge, as `ps` cuts it, so none wraps.
+        let edge = terminal_width();
         for line in &lines {
-            let padded: Vec<String> = (line.iter().zip(&widths))
-                .map(|(cell, width)| format!("{cell:width$}"))
+            let padded: Vec<String> = (kept.iter())
+                .map(|&i| format!("{:1$}", line[i], widths[i]))
                 .collect();
-            text += padded.join("  ").trim_end();
+            let line = padded.join("  ");
+            let line = line.trim_end();
+            match edge {
+                Some(edge) if line.chars().count() > edge => {
+                    text.extend(line.chars().take(edge - 1));
+                    text.push('…');
+                }
+                _ => text += line,
+            }
             text.push('\n');
         }
     }
     std::io::stdout()
         .write_all(text.as_bytes())
         .context("cannot print")
+}
+
+/// The width of the terminal on stdout, `None` where stdout is piped or redirected.
+fn terminal_width() -> Option<usize> {
+    let mut size = libc::winsize {
+        ws_row: 0,
+        ws_col: 0,
+        ws_xpixel: 0,
+        ws_ypixel: 0,
+    };
+    // SAFETY: TIOCGWINSZ fills one `winsize`, the constant going in as libc declares it.
+    let known = unsafe { libc::ioctl(1, libc::TIOCGWINSZ, &mut size) } == 0;
+    (known && size.ws_col > 0).then_some(usize::from(size.ws_col))
 }

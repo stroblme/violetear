@@ -231,6 +231,7 @@ It follows the [GNOME Human Interface Guidelines](https://developer.gnome.org/hi
 
 - `colibri-cli` (`apps/cli`) searches, culls and edits a library without the window, so scripts and agents in a terminal can work on it, and it links no GTK.
 - Each command prints a table, or one JSON object a line with `--json`.
+  A table leaves out the columns no row fills, and on a terminal it cuts each line at the edge as `ps` does, so that nothing wraps and only a pipe or `--json` gets every field whole.
   It exits with 0, with 1 after an error it explains in one line on stderr (`colibri-cli: cannot …`), and with 2 on a usage error, as clap does.
 - `query` and `meta` take the library first, which may be left out where `$COLIBRI_LIBRARY` names one, as in a colibri terminal.
   The first argument then names the library only where it is that library or a folder outside it, so neither a search word nor a folder of the library, as `2025/2025-08 Alps`, reads as one.
