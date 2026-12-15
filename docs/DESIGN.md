@@ -537,7 +537,7 @@ It follows the [GNOME Human Interface Guidelines](https://developer.gnome.org/hi
 ### Info
 
 - The current photo's metadata to edit over its details to read, its name heading the pane over its folder.
-- Stars, flag and colour label are compact `AdwToggleGroup`s, and the title, caption and tags are `AdwEntryRow`s, saved on Enter or as the keyboard leaves them, the tags written comma-separated as `a/b` paths.
+- Stars, colour label and flag are flat `AdwToggleGroup`s in that order, and the title, caption and tags are `AdwEntryRow`s, saved on Enter or as the keyboard leaves them, the tags written comma-separated as `a/b` paths.
 - The details are a grid of names and selectable values under Photo (taken, size, file size), Camera (camera, lens, focal length, aperture, shutter, ISO) and Location (coordinates and altitude), each only where the file or the sidecar says it.
 - Show on Map brings up the map close on the photo's place, and Clear Place takes the sidecar's place off, with Undo in the toast (`place.rs`).
   A place in the photo's own EXIF cannot be cleared, since colibri never writes into a photo, so the button says why it is off where only the EXIF holds one, and the EXIF's place shows again once the sidecar's is gone.
@@ -549,8 +549,12 @@ It follows the [GNOME Human Interface Guidelines](https://developer.gnome.org/hi
 - The Edit pane edits the loupe's photo while the loupe is in front with its preview decoded, and says so in a compact status page otherwise, as for a RAW, while a video's says that videos are never edited.
   `D` in the loupe brings it to the front with the keyboard on its first control, and Escape there hands the keyboard back to the photo.
 - The histogram of the latest render heads it over Auto Exposure and Auto White Balance and a strip of the built-in looks.
-  Collapsible groups after Lightroom's Develop panel follow, White Balance, Light with clarity, Color with the HSL mixer, Curve, Detail, Lens Correction, Geometry and Retouch, each with a button that resets it, and the presets, Save As…, Reset All and Overwrite… end the pane.
-- A look is laid on as one step, in place of the look before it while nothing else has changed since, so looks tried in turn never pile up.
+  Collapsible groups after Lightroom's Develop panel follow, White Balance, Light with clarity, Color with the HSL mixer, Curve, Detail, Lens Correction, Geometry and Retouch, and the presets, Save As…, Reset All and Overwrite… end the pane.
+- Each group starts shut, and its header holds a Revert that shows only while the group differs from its defaults, as Reset All shows only while anything does.
+  The Revert fades in where its room is kept, so a slider's first drag never moves the slider under the pointer.
+  A shut group still counts towards the pane's width, so opening one never widens the sidebar.
+- The looks are toggles, and a look is laid on as one step, in place of the look before it while nothing else has changed since, so looks tried in turn never pile up.
+  That look shows as on until something else changes, and a second click takes it off again as a step of its own.
 - A slider shows its value beside its name and resets on a double-click of either, or on Backspace or Delete while it has the keyboard.
   One table holds every slider's step, name, range, unit and the adjustment it reads and writes, so a new adjustment is one entry.
 - The curve editor draws the engine's own spline over its channel's histogram.
@@ -761,6 +765,8 @@ It follows the [GNOME Human Interface Guidelines](https://developer.gnome.org/hi
 
 - One flat background, the view's, runs across the sidebar, the chrome and the photos, so the columns never band against each other.
   Only a video and the slideshow sit on black, as a player letterboxes its frames.
+- The sidebar's panes set their controls straight on that background with nothing grey behind them, so a toggle group is `.flat`, a section is a plain list under a `GtkExpander` header as accent's sections are, and the histogram and the curve draw on the pane itself.
+  Only buttons, text fields and a toggle that is on keep a fill of their own.
 - The theme is System, Light, Dark or Solarized.
   libadwaita supplies the first three, and Solarized overrides only its background and foreground variables, so GNOME still supplies the accent, shades and borders.
 - A divider under the pointer takes the accent colour without changing size, so it says it can be dragged before it is.

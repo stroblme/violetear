@@ -205,6 +205,14 @@ impl Edit {
     fn refresh(&self) {
         let rel = self.item().map(|item| item.rel()).unwrap_or_default();
         self.pane.refresh(&self.params(&rel));
+        self.show_changes();
+    }
+
+    /// Show on the pane which look the photo holds and what each Revert would put back.
+    fn show_changes(&self) {
+        let rel = self.item().map(|item| item.rel()).unwrap_or_default();
+        let look = (self.edits.borrow().get(&rel)).and_then(History::applied_look);
+        self.pane.show_changes(&self.params(&rel), look);
     }
 
     /// The loupe's histogram of its latest render.
@@ -241,6 +249,7 @@ impl Edit {
     fn change_from_pane(&self, step: &'static str, change: impl FnOnce(&mut Params)) {
         if let Some(item) = self.item() {
             self.change_item(&item, step, change);
+            self.show_changes();
         }
     }
 
@@ -449,7 +458,7 @@ impl Edit {
     }
 
     /// Lay the built-in look `index` onto the photo as one step, in place of the look laid on
-    /// last while nothing else has changed.
+    /// last while nothing else has changed, or take it off again where it is that look.
     fn apply_look(&self, index: usize) {
         let (Some(item), Some((_, look))) = (self.item(), develop::looks().get(index)) else {
             return;
@@ -459,7 +468,7 @@ impl Edit {
             .borrow_mut()
             .entry(item.rel())
             .or_default()
-            .look(*look);
+            .look(index, *look);
         self.edited(&item);
         self.refresh();
     }
@@ -514,9 +523,4 @@ impl Edit {
             window.toasts.add(Toast::new(title).button("_Undo", undo));
         }
     }
-}
-
-/// The pane's own CSS: the histogram's and the curve's backdrop.
-pub fn css() -> &'static str {
-    ".colibri-histogram { background-color: alpha(currentColor, 0.06); border-radius: 6px; }"
 }

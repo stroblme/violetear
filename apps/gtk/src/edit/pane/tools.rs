@@ -14,7 +14,7 @@ type Turn = fn(&Geometry) -> Geometry;
 impl Pane {
     /// The geometry group: quarter turns and mirrors, the crop and straighten tools with the
     /// crop's aspect, and the straighten and keystone sliders.
-    pub(super) fn geometry(self: &Rc<Self>, group: &adw::ExpanderRow) {
+    pub(super) fn geometry(self: &Rc<Self>, group: &gtk::ListBox) {
         let turns = gtk::Box::builder()
             .css_classes(["linked"])
             .halign(gtk::Align::Center)
@@ -72,13 +72,13 @@ impl Pane {
         column.append(&turns);
         column.append(&tools);
         column.append(&aspect);
-        group.add_row(&plain_row(&column));
+        group.append(&plain_row(&column));
         self.sliders(group, GEOMETRY);
     }
 
     /// The retouch group: the heal, clone and red-eye tools, the size of a new disc and the
     /// feather every disc fades over.
-    pub(super) fn retouch(self: &Rc<Self>, group: &adw::ExpanderRow) {
+    pub(super) fn retouch(self: &Rc<Self>, group: &gtk::ListBox) {
         let tools = gtk::Box::builder()
             .spacing(6)
             .homogeneous(true)
@@ -90,7 +90,7 @@ impl Pane {
         tools.append(&self.tool_button("Heal", "Heal (Q)", Tool::Heal));
         tools.append(&self.tool_button("Clone", "Clone", Tool::Clone));
         tools.append(&self.tool_button("Red Eye", "Red Eye", Tool::RedEye));
-        group.add_row(&plain_row(&tools));
+        group.append(&plain_row(&tools));
         let radius = self.radius.clone();
         let size = gtk::Scale::builder()
             .adjustment(&radius)
@@ -130,7 +130,7 @@ impl Pane {
             .build();
         column.append(&line);
         column.append(&size);
-        group.add_row(&plain_row(&column));
+        group.append(&plain_row(&column));
         self.sliders(group, RETOUCH);
     }
 

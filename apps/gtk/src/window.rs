@@ -20,7 +20,7 @@ use crate::statusbar::Bar;
 use crate::timeline::Timeline;
 use crate::toasts::{Toast, Toasts};
 use crate::work::Serial;
-use crate::{actions, edit, fade, grid, palette, sidebar, start};
+use crate::{actions, fade, grid, palette, sidebar, start};
 use adw::prelude::*;
 use colibri_core::config::Config;
 use gtk::{gdk, glib};
@@ -523,14 +523,13 @@ pub fn install_css() {
            background-color: var(--view-bg-color); }} \
          .colibri-flat > revealer > box {{ box-shadow: none; }} \
          paned > separator:hover {{ box-shadow: none; background-color: var(--accent-bg-color); }} \
-         .colibri-toasts toast {{ margin: 0; }} {} {} {} {} {} {} {} {} {} {} {}",
+         .colibri-toasts toast {{ margin: 0; }} {} {} {} {} {} {} {} {} {} {}",
         fade::css(),
         grid::css(),
         crate::tile::css(),
         crate::badges::css(),
         crate::compare::css(),
         crate::survey::css(),
-        edit::css(),
         crate::slideshow::css(),
         crate::map::css(),
         crate::geotag::css(),

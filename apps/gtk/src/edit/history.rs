@@ -13,9 +13,10 @@ pub struct History {
     step: Option<&'static str>,
     /// What a save last wrote, so a photo saved as it stands has nothing unsaved.
     saved: Option<Params>,
-    /// The adjustments before the last look and with it, so the next look replaces it while
-    /// nothing else has changed.
-    look: Option<(Params, Params)>,
+    /// The last look by its index in `develop::looks()`, with the adjustments before it and with
+    /// it, so the next look replaces it and a second click takes it off while nothing else has
+    /// changed.
+    look: Option<(usize, Params, Params)>,
 }
 
 impl History {
@@ -69,19 +70,34 @@ impl History {
         true
     }
 
-    /// Lay `look` onto the adjustments as one step, in place of the last look where nothing has
-    /// changed since it, so looks tried in turn never pile up.
-    pub fn look(&mut self, look: fn(&mut Params)) {
-        let base = match &self.look {
-            Some((before, after)) if *after == self.params => before.clone(),
-            _ => self.params.clone(),
+    /// The look laid on last, while nothing has changed since.
+    pub fn applied_look(&self) -> Option<usize> {
+        let look = self.look.as_ref();
+        look.filter(|(_, _, after)| *after == self.params)
+            .map(|(index, ..)| *index)
+    }
+
+    /// Lay `look`, the look `index`, onto the adjustments as one step, in place of the last look
+    /// where nothing has changed since it, so looks tried in turn never pile up. Where that last
+    /// look is this one, it is taken off again instead.
+    pub fn look(&mut self, index: usize, look: fn(&mut Params)) {
+        let (base, again) = match &self.look {
+            Some((last, before, after)) if *after == self.params => {
+                (before.clone(), *last == index)
+            }
+            _ => (self.params.clone(), false),
         };
         let mut next = base.clone();
-        look(&mut next);
+        if !again {
+            look(&mut next);
+        }
         self.end_step();
-        self.change("look", |p| *p = next.clone());
+        let changed = self.change("look", |p| *p = next.clone());
         self.end_step();
-        self.look = Some((base, next));
+        // A look taken off stays the last, so an undo of that shows it on again.
+        if changed && !again {
+            self.look = Some((index, base, next));
+        }
     }
 
     /// Note that `params` were saved.
@@ -149,15 +165,17 @@ mod tests {
     fn a_look_replaces_the_last_look_unless_something_changed_since() {
         let mut h = History::default();
         h.change("exposure", |p| p.exposure = 0.5);
-        h.look(|p| p.color.saturation = -1.0);
-        h.look(|p| p.white_balance.temperature = 0.2);
+        h.look(0, |p| p.color.saturation = -1.0);
+        h.look(1, |p| p.white_balance.temperature = 0.2);
         assert_eq!(h.params().color.saturation, 0.0, "the first look went");
         assert_eq!(
             (h.params().exposure, h.params().white_balance.temperature),
             (0.5, 0.2)
         );
+        assert_eq!(h.applied_look(), Some(1));
         h.change("contrast", |p| p.tone.contrast = 0.3);
-        h.look(|p| p.color.vibrance = 0.4);
+        assert_eq!(h.applied_look(), None, "a change bakes the look in");
+        h.look(2, |p| p.color.vibrance = 0.4);
         assert_eq!(
             h.params().white_balance.temperature,
             0.2,
@@ -168,6 +186,23 @@ mod tests {
             (h.params().color.vibrance, h.params().tone.contrast),
             (0.0, 0.3)
         );
+    }
+
+    #[test]
+    fn a_second_click_takes_the_look_off_as_a_step_of_its_own() {
+        let mut h = History::default();
+        h.change("exposure", |p| p.exposure = 0.5);
+        h.end_step();
+        h.look(3, |p| p.tone.contrast = 0.2);
+        h.look(3, |p| p.tone.contrast = 0.2);
+        assert_eq!((h.params().exposure, h.params().tone.contrast), (0.5, 0.0));
+        assert_eq!(h.applied_look(), None);
+        assert!(h.undo());
+        assert_eq!((h.params().tone.contrast, h.applied_look()), (0.2, Some(3)));
+        // A look the adjustments hold already changes nothing, so it shows as no look laid on.
+        h.change("contrast", |p| p.tone.contrast = 0.1);
+        h.look(4, |p| p.tone.contrast = 0.1);
+        assert_eq!(h.applied_look(), None);
     }
 
     #[test]
