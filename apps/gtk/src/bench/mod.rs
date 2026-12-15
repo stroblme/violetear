@@ -135,13 +135,14 @@
 //!   gps=<stripped|kept>` for each, then `bench preset-export ok`. It exits 1 unless both lost
 //!   their place and the large photo came out at 800.
 //! - `COLIBRI_BENCH_MAP=1` with a folder inside `/tmp`: places four photos of the Family folder in
-//!   Zürich through the core, opens the map on the whole library with no tiles, and prints
-//!   `bench map fitted zoom=<z> markers=<n> clusters=<m> photos=<p> located=<l>` once it has fitted
-//!   every place, then `bench map zoom=13 markers=<n> clusters=<m> photos=<p>` zoomed into the
-//!   Alps. It exits 1 unless the fit shows every located photo and the Alps part into markers.
+//!   Zürich through the core, opens the map on the whole library, and prints `bench map fitted
+//!   zoom=<z> markers=<n> clusters=<m> photos=<p> located=<l> tiles=drawn` once it has fitted every
+//!   place and drawn that view's tiles, then `bench map zoom=13 markers=<n> clusters=<m>
+//!   photos=<p>` zoomed into the Alps. It exits 1 unless the fit shows every located photo, its
+//!   tiles are drawn within five seconds and the Alps part into markers.
 //! - `COLIBRI_BENCH_GEOTAG=1` with a folder inside `/tmp`: writes a GPX beside it that covers the
-//!   first half of the Family folder's photos, opens the Geotag dialog on that folder with it and
-//!   no tiles, and prints `bench geotag matched=<n> unmatched=<m>` from its plan. Then it applies
+//!   first half of the Family folder's photos, opens the Geotag dialog on that folder with it, and
+//!   prints `bench geotag matched=<n> unmatched=<m>` from its plan. Then it applies
 //!   the plan, prints `bench geotag <rel> lat=<..> lon=<..> written=<n>` as the first photo's
 //!   sidecar reads back, and runs the toast's Undo until `bench geotag undone <rel> place=none`.
 //! - `COLIBRI_BENCH_REMOTE=<library>` with a library inside `/tmp`: opens it as a library on a
@@ -169,7 +170,7 @@
 //!   back each time, and exits 1 unless the stars and the header's Undo and Redo follow. It
 //!   writes, so it refuses a library outside `/tmp`.
 //! - `COLIBRI_BENCH_OPEN=<map|info|geotag|export|nextcloud>` with a folder inside `/tmp`: opens the
-//!   Map tab with its tiles, the Info pane on a photo placed in Zürich, the Geotag dialog with the
+//!   Map tab, the Info pane on a photo placed in Zürich, the Geotag dialog with the
 //!   geotag drill's track, the batch dialog with the preset export drill's preset, or Add
 //!   Nextcloud Account… signing in through the test server over the folder, and leaves it to the
 //!   pointer for a screenshot. It prints nothing and does not quit.

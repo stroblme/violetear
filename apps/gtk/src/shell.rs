@@ -108,6 +108,7 @@ impl Shell {
         // The theme is the display's rather than a window's, so it goes on once.
         if old.theme != config.theme {
             theme::apply(config.theme);
+            crate::map::restyle();
         }
         let windows = self.windows.borrow().clone();
         for window in windows {

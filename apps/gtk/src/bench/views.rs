@@ -472,10 +472,14 @@ pub fn menu(window: &Rc<Window>) {
         one_menu_on(&window, &suspect, "quality", OFF_THE_GRID);
         xtest("key Escape; sleep 0.3").await;
         // A marker of the map, with none of the grid's photos selected, by Menu on the marker.
-        let Some(map) = crate::map::open_with(&window, false) else {
+        let Some(map) = crate::map::open_with(&window) else {
             fail("no map");
         };
         let marker = soon(&win, || {
+            // Once the map has taken the keyboard, which it does on idle as it opens and a main
+            // loop busy drawing the world's tiles can put off past its markers' coming.
+            let focus = gtk::prelude::GtkWindowExt::focus(&window.window)?;
+            focus.is_ancestor(&map.page).then_some(())?;
             let mut todo: Vec<gtk::Widget> = vec![map.page.clone().upcast()];
             while let Some(widget) = todo.pop() {
                 if widget.is::<shumate::Marker>() && widget.is_mapped() {

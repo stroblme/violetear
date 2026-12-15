@@ -45,7 +45,7 @@ SERVER_ARCHES := x86_64 aarch64
 SERVER_BIN     = $(TARGET_ROOT)/$(1)-unknown-linux-musl/server/colibri-cli
 
 .DEFAULT_GOAL := all
-.PHONY: all core gtk gtk-bench cli dist server install uninstall icons run test fmt fmt-check clippy check xvfb \
+.PHONY: all core gtk gtk-bench cli dist server install uninstall icons world run test fmt fmt-check clippy check xvfb \
         smoke drills shot library help
 
 ## all: build everything, core plus the desktop app and colibri-cli
@@ -149,6 +149,12 @@ endif
 ## icons: regenerate the installed icons from data/icons/logo.svg (needs inkscape)
 icons:
 	python3 build-aux/derive-icons.py
+
+## world: make the map's bundled world again from Natural Earth's latest data (needs uv and the network)
+# The versions the committed tiles were made with, so a run changes them only where the data did.
+world:
+	uv run --no-project --with shapely==2.2.0 --with pyshp==3.2.0 --with mapbox-vector-tile==2.3.0 \
+		python3 -I build-aux/world-tiles.py apps/gtk/src/map/world.tiles
 
 ## run: build and run the desktop app
 run: gtk
