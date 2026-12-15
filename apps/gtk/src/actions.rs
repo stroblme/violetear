@@ -636,7 +636,7 @@ const SHORTCUTS: &[(&str, &[Shortcut])] = &[
             Key("Compare, Survey", "c n"),
             Key("Next or Previous Candidate", "Right Left"),
             Key("Make the Candidate the Select, Swap Them", "Up Down"),
-            Key("Other Side in Compare", "Tab"),
+            Key("Left or Right Side in Compare", "<Shift>Left <Shift>Right"),
             Key("Link or Unlink Zoom in Compare", "l"),
             Key("Move in Survey", "Left Right Up Down"),
             Key("Drop From Survey", "slash"),

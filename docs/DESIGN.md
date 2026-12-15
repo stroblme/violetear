@@ -479,7 +479,8 @@ It follows the [GNOME Human Interface Guidelines](https://developer.gnome.org/hi
   The Link Zoom toggle under the photos or `L` unlinks them, and linking again brings the other side to the active one.
   A zoom counts file pixels and decodes a photo whole past its preview, as the loupe's does.
 - Left and Right step the candidate, Up makes it the select and the next photo the candidate, and Down swaps the two, as Lightroom's arrows do, and the Make Select and Swap buttons do the same.
-- The culling keys act on the active side, outlined in the accent colour, which a click or Tab picks, and the Info pane shows its photo.
+- The culling keys act on the active side, outlined in the accent colour, which a click picks, or Shift+Left and Shift+Right for the left and the right side, and the Info pane shows its photo.
+  Tab moves the keyboard on through the sides and compare's buttons and out of it, as everywhere (user decision 2026-12-15).
 - A right click on a side makes it the active one and opens its photo's menu (Photo menu), whose Open shows the photo in the loupe's tab and leaves Compare open in its own.
 - Escape goes back to the grid with the select selected alone.
 
@@ -517,7 +518,7 @@ It follows the [GNOME Human Interface Guidelines](https://developer.gnome.org/hi
 ### Quality
 
 - Find Blurred or Badly Exposed… lists the quality scan's suspects of the grid's folder or of the whole library, picked in a toggle group, as tiles in a `GtkGridView` with each reason as a chip in the warning colour, and the thresholds stay in the config's `[quality]` table.
-- Nothing is rejected without the user's say.
+- The scan rejects nothing itself, so a suspect is only ever rejected by the user's own key or button.
   The suspects are selected as the grid's photos are, with the pointer, Shift, Ctrl, `Ctrl+A` or Select All, and Reject Selected or `X` rejects them through the culling's writes, with Undo in the toast.
   The first suspect is selected whenever a scan leaves none selected, as in the grid, so the Menu key and the culling keys always have one.
 - A right click on a suspect opens the menu of the selection where it is part of it, else of the suspect alone, selected as a click would (Photo menu).
@@ -843,7 +844,7 @@ It follows the [GNOME Human Interface Guidelines](https://developer.gnome.org/hi
 | Compare, Survey | `C`, `N` |
 | Next or Previous Candidate in Compare | `Right`, `Left` |
 | Make the Candidate the Select, Swap Them | `Up`, `Down` |
-| Other Side in Compare | `Tab` |
+| Left or Right Side in Compare | `Shift+Left`, `Shift+Right` |
 | Link or Unlink Zoom in Compare | `L` |
 | Move in Survey | arrows |
 | Drop From Survey | `/` |

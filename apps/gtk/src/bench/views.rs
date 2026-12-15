@@ -66,7 +66,7 @@ pub fn compare(window: &Rc<Window>, shot: PathBuf) {
                     window.window.queue_draw();
                     return false;
                 }
-                compare.press(gdk::Key::Tab, none);
+                compare.press(gdk::Key::Left, gdk::ModifierType::SHIFT_MASK);
                 compare.press(gdk::Key::_1, gdk::ModifierType::CONTROL_MASK);
             }
             // Laid out at 100 %: a drag as far as the select goes.
@@ -340,6 +340,27 @@ pub fn menu(window: &Rc<Window>) {
         let Some(select) = select else {
             fail("compare shows no select");
         };
+        // Shift+Left and Shift+Right make the left or the right side active, and Tab takes the
+        // keyboard on through compare's buttons and out of it, the active side kept.
+        soon(&win, || compare.page.has_focus().then_some(())).await;
+        xtest("key shift+Left; sleep 0.2").await;
+        let left = compare.active_item().as_ref() == Some(&select);
+        xtest("key shift+Right; sleep 0.2").await;
+        let right = compare.active_item().is_some_and(|i| i != select);
+        let in_compare = || {
+            gtk::prelude::GtkWindowExt::focus(&window.window)
+                .is_some_and(|w| w == compare.page || w.is_ancestor(&compare.page))
+        };
+        let mut tabs = 0;
+        while in_compare() && tabs < 8 {
+            xtest("key Tab; sleep 0.1").await;
+            tabs += 1;
+        }
+        let kept = compare.active_item().is_some_and(|i| i != select);
+        println!("bench menu compare-keys left={left} right={right} tabs-out={tabs} kept={kept}");
+        if !(left && right && kept) || in_compare() {
+            fail("Shift+Left, Shift+Right or Tab did not do their part in compare");
+        }
         let Some(bounds) = side.compute_bounds(&window.window) else {
             fail("the select's side is not laid out");
         };

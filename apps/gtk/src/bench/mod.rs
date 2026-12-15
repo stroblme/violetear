@@ -65,7 +65,9 @@
 //!   `bench survey dropped count=<n> selected=<m>`, exiting 1 unless both are five. It refuses a
 //!   library outside `/tmp`, as the compare drill does.
 //! - `COLIBRI_BENCH_MENU=1` with a folder inside `/tmp`: opens the photo menu by real input
-//!   through `build-aux/xtest.py`, by Menu in the grid, a right click on compare's select, a right
+//!   through `build-aux/xtest.py`, by Menu in the grid, a right click on compare's select once
+//!   Shift+Left and Shift+Right have made each side active and Tab has taken the keyboard out of
+//!   compare (`bench menu compare-keys left=true right=true tabs-out=<n> kept=true`), a right
 //!   click on the loupe's zoomed photo and Menu there, Shift+F10 in survey, Menu in the duplicates
 //!   of a copy it makes of `IMG_0105.JPG`, Menu in the quality view on a blurred copy of it and
 //!   Menu on a map marker, each pressed twice. It prints `bench menu <view> menus=<n>
