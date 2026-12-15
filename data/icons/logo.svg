@@ -1,17 +1,84 @@
-<?xml version="1.0" encoding="UTF-8"?>
+<?xml version="1.0" encoding="UTF-8" standalone="no"?>
 <!-- colibri's logo: accent's slanted frame on its white tile, with a hummingbird in it.
      build-aux/derive-icons.py makes the app icon and its symbolic from this drawing. -->
-<svg xmlns="http://www.w3.org/2000/svg" width="256" height="256" viewBox="0 0 256 256">
+
+<svg
+   width="256"
+   height="256"
+   viewBox="0 0 256 256"
+   version="1.1"
+   id="svg6"
+   sodipodi:docname="logo.svg"
+   inkscape:version="1.4.4 (unknown)"
+   xmlns:inkscape="http://www.inkscape.org/namespaces/inkscape"
+   xmlns:sodipodi="http://sodipodi.sourceforge.net/DTD/sodipodi-0.dtd"
+   xmlns="http://www.w3.org/2000/svg"
+   xmlns:svg="http://www.w3.org/2000/svg">
+  <defs
+     id="defs6" />
+  <sodipodi:namedview
+     id="namedview6"
+     pagecolor="#ffffff"
+     bordercolor="#000000"
+     borderopacity="0.25"
+     inkscape:showpageshadow="2"
+     inkscape:pageopacity="0.0"
+     inkscape:pagecheckerboard="0"
+     inkscape:deskcolor="#d1d1d1"
+     inkscape:zoom="3.4492188"
+     inkscape:cx="128"
+     inkscape:cy="128.28992"
+     inkscape:window-width="1920"
+     inkscape:window-height="1132"
+     inkscape:window-x="0"
+     inkscape:window-y="0"
+     inkscape:window-maximized="1"
+     inkscape:current-layer="svg6" />
   <!-- The tile. -->
-  <rect style="fill:#ffffff;stroke:#ffffff;stroke-width:20.2818;stroke-linecap:round;stroke-linejoin:round" x="25.140882" y="25.140867" width="205.71825" height="205.71825" rx="34.859135"/>
+  <rect
+     style="fill:#ffffff;stroke:#ffffff;stroke-width:20.2818;stroke-linecap:round;stroke-linejoin:round"
+     x="25.140882"
+     y="25.140867"
+     width="205.71825"
+     height="205.71825"
+     rx="34.859135"
+     id="rect1" />
   <!-- The frame's shadow, then the frame. -->
-  <path style="fill:none;stroke:#2a2a2a;stroke-width:25.9898;stroke-linecap:round;stroke-linejoin:round" d="M 239.12444,29.581929 71.118901,71.351273 29.349558,239.35685 197.3551,197.58751 Z"/>
-  <path style="fill:#8abb9a;stroke:#5d5d5d;stroke-width:25.9898;stroke-linecap:round;stroke-linejoin:round" d="M 226.13002,16.587504 58.124476,58.356848 16.355134,226.36243 184.36067,184.59309 Z"/>
+  <path
+     style="fill:none;stroke:#2a2a2a;stroke-width:25.9898;stroke-linecap:round;stroke-linejoin:round"
+     d="M 239.12444,29.581929 71.118901,71.351273 29.349558,239.35685 197.3551,197.58751 Z"
+     id="path1" />
+  <path
+     style="fill:#8abb9a;stroke:#5d5d5d;stroke-width:25.9898;stroke-linecap:round;stroke-linejoin:round"
+     d="M 226.13002,16.587504 58.124476,58.356848 16.355134,226.36243 184.36067,184.59309 Z"
+     id="path2" />
   <!-- The hummingbird, flying up the frame's long diagonal: tail, body, raised wing, head and beak. -->
-  <path style="fill:#5d5d5d" d="M 94.8,134.4 107.6,147.2 79.3,186.8 78.6,166.3 56.7,167 Z"/>
-  <path style="fill:#5d5d5d" d="M 152.08,89.92 A 40,21 -45 1 0 95.52,146.48 A 40,21 -45 1 0 152.08,89.92 Z"/>
-  <path style="fill:#5d5d5d" d="M 128.1,99.8 Q 101.2,75.7 75.7,81.4 Q 92.7,104 106.9,118.2 Z"/>
-  <circle style="fill:#5d5d5d" cx="145" cy="97" r="17"/>
-  <path style="fill:#5d5d5d" d="M 148.6,83.5 183.9,59.5 158.5,93.4 Z"/>
-  <circle style="fill:#8abb9a" cx="143.6" cy="91.3" r="4"/>
+  <path
+     style="fill:#5d5d5d"
+     d="m 91.599448,135.73474 14.154602,11.28394 -23.680942,42.52367 -2.994363,-20.29221 -21.68338,3.15135 z"
+     id="path3" />
+  <path
+     style="fill:#5d5d5d;stroke-width:0.973976"
+     d="M 150.24267,89.255226 A 20.452802,38.960474 44.547881 1 0 95.40082,144.59081 20.452802,38.960474 44.547881 1 0 150.24267,89.255226 Z"
+     id="path4" />
+  <path
+     style="fill:#5d5d5d"
+     d="M 120.99061,91.884206 Q 85.937162,83.18506 66.074289,100.1617 q 25.603443,12.00932 44.799581,17.90746 z"
+     id="path5" />
+  <circle
+     style="fill:#5d5d5d"
+     cx="145"
+     cy="97"
+     r="17"
+     id="circle5" />
+  <path
+     style="fill:#5d5d5d"
+     d="M 154.0468,85.477561 193.09488,68.234065 162,97 Z"
+     id="path6" />
+  <circle
+     style="fill:#8abb9a"
+     cx="145.89665"
+     cy="89.997749"
+     r="4"
+     id="circle6" />
 </svg>
