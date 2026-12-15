@@ -248,7 +248,7 @@ It follows the [GNOME Human Interface Guidelines](https://developer.gnome.org/hi
   A file's misspelt key is refused as well, while a preset's unknown key is passed over with a warning, as the app passes it over, since a newer colibri may have written it.
 - `serve` is the server a remote library uploads to its host (Remote libraries).
 - `hold`, `attach`, `kill` and `held` are the holder of the app's shells (Terminal), and `attach` exits with the shell's status, with 0 when another terminal takes the shell over and with 254 when it fails on its own account.
-- Its tests run the binary on the generated library in a temp dir, with the XDG folders inside it.
+- Its tests run the binary on the generated library in a temp dir, with the XDG folders inside it, a copy of the drills' one under `make test` and otherwise written by the generator through `cargo run`.
 
 ## Remote libraries
 

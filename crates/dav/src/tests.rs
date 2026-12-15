@@ -11,22 +11,30 @@ use colibri_core::{Event, Flag, Label, Library, Meta, Query, sidecar};
 use crate::DavLibrary;
 use crate::test_server::Dav;
 
-/// The core's `gen-library` written into `library`, which has to be inside `/tmp`.
+/// The generated library in `library`, which has to be inside `/tmp`: a copy of the one `make
+/// test` names in `$COLIBRI_TEST_LIBRARY`, else written by the core's `gen-library`.
 fn generate(library: &Path) {
-    let made = std::process::Command::new(env!("CARGO"))
-        .args([
-            "run",
-            "-q",
-            "-p",
-            "colibri-core",
-            "--example",
-            "gen-library",
-            "--",
-        ])
-        .arg(library)
-        .current_dir(Path::new(env!("CARGO_MANIFEST_DIR")).join("../.."))
-        .output()
-        .unwrap();
+    let made = match std::env::var_os("COLIBRI_TEST_LIBRARY") {
+        Some(made) => std::process::Command::new("cp")
+            .arg("-r")
+            .arg(made)
+            .arg(library)
+            .output(),
+        None => std::process::Command::new(env!("CARGO"))
+            .args([
+                "run",
+                "-q",
+                "-p",
+                "colibri-core",
+                "--example",
+                "gen-library",
+                "--",
+            ])
+            .arg(library)
+            .current_dir(Path::new(env!("CARGO_MANIFEST_DIR")).join("../.."))
+            .output(),
+    }
+    .unwrap();
     assert!(
         made.status.success(),
         "{}",

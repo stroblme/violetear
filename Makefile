@@ -155,8 +155,12 @@ run: gtk
 	$(TARGET_DIR)/colibri
 
 ## test: run the whole workspace test suite, desktop app and colibri-cli included
-test:
-	$(CARGO) test --workspace --locked
+#
+# The tests on a generated library copy the drills' one, which spares each a run of the generator
+# in a debug build, and the first of them a build of it for colibri-core alone, with features of
+# its own. A plain `cargo test` has them run the generator.
+test: $(LIBRARY)/.gen-library
+	COLIBRI_TEST_LIBRARY=$(abspath $(LIBRARY)) $(CARGO) test --workspace --locked
 
 ## fmt: format the whole workspace
 fmt:
@@ -277,8 +281,8 @@ drills: gtk-bench cli xvfb $(LIBRARY)/.gen-library
 	@$(call drill,COLIBRI_BENCH_PALETTE=1 $(on_bulk),bench palette opened .*DSCF0401,the palette never found its photo among a few thousand)
 	@$(call drill,COLIBRI_BENCH_UNDO=1 $(on_copy),bench undo redone .* rating=,the window's history never undid or redid a rating)
 
-# The generated library the drills copy, made again when its generator changes.
-$(LIBRARY)/.gen-library: crates/core/examples/gen-library/main.rs
+# The generated library the tests and drills copy, made again when its generator changes.
+$(LIBRARY)/.gen-library: crates/core/examples/gen-library/main.rs crates/core/examples/gen-library/sidecar.rs
 	$(CARGO) run $(CARGO_PROFILE_FLAG) -p colibri-core --example gen-library -- $(LIBRARY)
 
 ## shot: render the window to SHOT=<file.png> under Xvfb (LIBRARY=<folder> opens one)
