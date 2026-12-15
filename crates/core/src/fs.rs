@@ -61,7 +61,8 @@ pub fn read(path: &Path) -> Result<(Vec<u8>, Etag)> {
 ///
 /// A temp file beside the target is written, synced, given the target's mode and owner and
 /// renamed over it, so a crash leaves the old file or the new one and never half of either.
-/// `expected: None` writes whatever is there. A symlink is written through, its target replaced.
+/// `expected: None` writes whatever is there, and [`write_new`] writes where nothing is. A symlink
+/// is written through, its target replaced.
 pub fn write(path: &Path, bytes: &[u8], expected: Option<Etag>) -> Result<Etag> {
     let failed = |e| Error::io(path.display(), e);
     let canonical = canonical_target(path).map_err(failed)?;
@@ -71,7 +72,7 @@ pub fn write(path: &Path, bytes: &[u8], expected: Option<Etag>) -> Result<Etag> 
 
     let existing = std::fs::metadata(&canonical).ok();
     let mut tmp = temp_file(parent, existing.as_ref()).map_err(failed)?;
-    tmp.write_all(bytes).map_err(failed)?;
+    tmp.as_file_mut().write_all(bytes).map_err(failed)?;
     tmp.as_file().sync_all().map_err(failed)?;
     if let Some(m) = &existing {
         keep_owner(tmp.path(), m, &canonical);
@@ -87,6 +88,27 @@ pub fn write(path: &Path, bytes: &[u8], expected: Option<Etag>) -> Result<Etag> 
     let file = tmp
         .persist(&canonical)
         .map_err(|e| Error::io(path.display(), e.error))?;
+    Ok(Etag::from_meta(&file.metadata().map_err(failed)?))
+}
+
+/// Write `bytes` to `path` where nothing is, as a new sidecar or export is, refusing a file made
+/// there meanwhile, a dangling link included, as [`Error::Exists`], and returning the new file's
+/// etag.
+///
+/// The temp file beside `path` is synced and renamed into place by [`rename_new`], so a refusal
+/// keeps what the other file holds.
+pub fn write_new(path: &Path, bytes: &[u8]) -> Result<Etag> {
+    let failed = |e| Error::io(path.display(), e);
+    let parent = path
+        .parent()
+        .ok_or_else(|| Error::Io(format!("{} has no parent", path.display())))?;
+    let mut tmp = temp_file(parent, None).map_err(failed)?;
+    tmp.as_file_mut().write_all(bytes).map_err(failed)?;
+    tmp.as_file().sync_all().map_err(failed)?;
+    // A temp file that does not land is removed as it drops.
+    let (file, temp) = tmp.into_parts();
+    rename_new(&temp, path)?;
+    let _ = temp.keep();
     Ok(Etag::from_meta(&file.metadata().map_err(failed)?))
 }
 
@@ -211,6 +233,11 @@ fn temp_file(
         .prefix(".colibri-")
         .permissions(std::fs::Permissions::from_mode(mode))
         .tempfile_in(parent)
+        // `tempfile` puts the temp file's own name after its errors, which tells the user nothing.
+        .map_err(|e| match e.to_string().split_once(" at path ") {
+            Some((why, _)) => io::Error::new(e.kind(), why),
+            None => e,
+        })
 }
 
 /// Serialise a file's etag check and rename within this process. Fixed lock stripes avoid a
@@ -267,5 +294,30 @@ mod tests {
         );
         assert_eq!(std::fs::read(&path).unwrap(), b"two");
         assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 1);
+    }
+
+    #[test]
+    fn a_new_file_never_lands_on_a_taken_name() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("a.jpg.xmp");
+        write_new(&path, b"ours").unwrap();
+        assert_eq!(
+            write_new(&path, b"again"),
+            Err(Error::Exists(path.display().to_string()))
+        );
+        assert_eq!(std::fs::read(&path).unwrap(), b"ours");
+        assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 1);
+    }
+
+    #[test]
+    fn a_failed_save_names_no_temp_file() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("a.jpg");
+        std::fs::write(&file, "jpeg").unwrap();
+        let path = file.join("b.jpg");
+        assert_eq!(
+            write_new(&path, b"b").unwrap_err().to_string(),
+            format!("{}: Not a directory (os error 20)", path.display())
+        );
     }
 }

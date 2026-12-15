@@ -717,13 +717,12 @@ fn said(plan: &Plan) -> String {
     said
 }
 
-/// Why a copy failed, without the path its row shows already, nor the temp file's that the
-/// `tempfile` crate puts after an I/O error.
+/// Why a copy failed, without the path its row shows already.
 fn why(error: &str) -> String {
-    let why = (error.split_once(": "))
+    (error.split_once(": "))
         .filter(|(path, _)| path.starts_with('/'))
-        .map_or(error, |(_, why)| why);
-    why.split(" at path ").next().unwrap_or(why).to_string()
+        .map_or(error, |(_, why)| why)
+        .to_string()
 }
 
 /// What a run did, said in its toast.
@@ -745,8 +744,7 @@ fn reported(report: &Report, duplicates: usize, moved: bool) -> String {
 mod tests {
     #[test]
     fn a_failure_says_why_without_the_paths() {
-        let denied =
-            r#"/l/2025/a.JPG: Permission denied (os error 13) at path "/l/2025/.colibri-x""#;
+        let denied = "/l/2025/a.JPG: Permission denied (os error 13)";
         assert_eq!(super::why(denied), "Permission denied (os error 13)");
         let taken = "/l/2025/a.JPG already exists";
         assert_eq!(super::why(taken), taken);

@@ -86,6 +86,7 @@ It follows the [GNOME Human Interface Guidelines](https://developer.gnome.org/hi
   The index keeps the sidecar's place apart from the EXIF's and hands out the sidecar's first, so a rating change neither drops the one nor copies the other into the sidecar.
 - **Saves** write a temp file in the same folder, fsync it, give it the mode and owner of the file it replaces and rename it over that file.
   Each is gated on an etag `(mtime_ns, size, ino)` taken when the file was read, so a sidecar another tool or Syncthing changed meanwhile is never written over.
+  A file made where none was read, a new sidecar or a new export, is renamed in with `renameat2`'s `RENAME_NOREPLACE` instead, so one another tool made meanwhile is never written over either.
 - **Albums are folders**, as in digiKam, and tags, smart albums and stacks are views.
   A smart album is a saved query kept in the config, and a stack groups RAW+JPEG pairs and bursts by name and capture time.
 - **Smart albums** are `[[smart_album]]` tables in `config.toml`, each a `name` and a `query` run over the whole library.
@@ -185,6 +186,7 @@ It follows the [GNOME Human Interface Guidelines](https://developer.gnome.org/hi
   Leaving the place out takes the GPS directory out of the EXIF, its bytes zeroed so no reader finds them, and every `exif:GPS…` property out of the sidecar's copy.
   The copyright alone keeps the EXIF's `Copyright` and a sidecar holding only `dc:rights`, and EXIF whose directories do not read is left out whole.
   A file that exists, or whose sidecar does, is written over only on request, and writing over the source is gated on the etag taken before it was read.
+  A new file or sidecar never lands on one made during the render either.
   A batch saves one file per core, each named by a name template with the format's extension, `{name}` by default, and a name two sources share goes to the first.
   The template's tokens are import's, so `{seq}` counts the batch in capture order and its `/` makes folders under the destination.
   JPEGs are written by jpeg-encoder, which is based in part on the work of the Independent JPEG Group.
