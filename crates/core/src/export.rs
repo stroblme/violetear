@@ -228,8 +228,11 @@ impl Default for ExportOptions {
 ///
 /// A `dest` that exists, or whose sidecar does, is refused as [`Error::Exists`] unless
 /// `opts.overwrite` allows it, and so is one made there during the render where none was before.
-/// Writing over the source leaves its sidecar where it is and as it is, and is refused as
-/// [`Error::ChangedOnDisk`] if the source changed after it was read.
+/// The copy of the sidecar leaves darktable's history behind, and an overwrite carrying none takes
+/// away the sidecar there, which described the file replaced. Writing over the source leaves its
+/// sidecar where it is, without the place under [`Metadata::NoGps`]. A file written over is
+/// refused as [`Error::ChangedOnDisk`] if it changed after the check, and a new photo whose
+/// sidecar cannot follow is taken away again.
 pub fn export(source: &Path, params: &Params, dest: &Path, opts: &ExportOptions) -> Result<()> {
     let ext = dest.extension().and_then(|e| e.to_str()).unwrap_or("");
     let exts = opts.format.extensions();
@@ -242,19 +245,16 @@ pub fn export(source: &Path, params: &Params, dest: &Path, opts: &ExportOptions)
         )));
     }
     let dest_sidecar = sidecar::path_for(dest);
-    // Taken before the source is read, so that any change to it from here on fails the write.
+    // Taken before the source is read, so that any change to either from here on fails its write.
     let expected = etag(dest)?;
-    let sidecar_there = etag(&dest_sidecar)?.is_some();
-    if !opts.overwrite && (expected.is_some() || sidecar_there) {
+    let sidecar_expected = etag(&dest_sidecar)?;
+    if !opts.overwrite && (expected.is_some() || sidecar_expected.is_some()) {
         return Err(Error::Exists(dest.display().to_string()));
     }
     let canonical = |p: &Path| p.canonicalize().map_err(|e| Error::io(p.display(), e));
     let same = expected.is_some() && canonical(source)? == canonical(dest)?;
     // Made before the photo is, so a sidecar that cannot be stripped leaves nothing written.
-    let carried = match same {
-        true => None,
-        false => carried_sidecar(source, opts.metadata)?,
-    };
+    let beside = sidecar_beside(source, opts.metadata, same)?;
 
     let decoded = decode::decode(source)?;
     let mut pixels = decoded.pixels;
@@ -281,21 +281,32 @@ pub fn export(source: &Path, params: &Params, dest: &Path, opts: &ExportOptions)
     let bytes = encode(pixels, exif.as_deref(), opts.format)
         .map_err(|e| Error::Encode(format!("{}: {e}", dest.display())))?;
     // A file that was not there at the check never lands on one made since.
-    match expected {
+    let written = match expected {
         Some(_) => crate::fs::write(dest, &bytes, expected),
         None => crate::fs::write_new(dest, &bytes),
     }?;
-    if let Some(xmp) = carried {
-        match sidecar_there {
-            true => crate::fs::write(&dest_sidecar, &xmp, None),
-            false => crate::fs::write_new(&dest_sidecar, &xmp),
-        }?;
+    let landed = match (beside, sidecar_expected) {
+        (Some(xmp), None) => crate::fs::write_new(&dest_sidecar, &xmp).map(|_| ()),
+        (Some(xmp), Some(at)) => crate::fs::write(&dest_sidecar, &xmp, Some(at)).map(|_| ()),
+        // A copy carrying nothing takes away the sidecar of the file it replaced.
+        (None, Some(at)) if !same => crate::fs::remove(&dest_sidecar, at),
+        (None, _) => Ok(()),
+    };
+    // A new photo goes again where its sidecar cannot follow, so it never stands without it.
+    if landed.is_err() && expected.is_none() {
+        let _ = crate::fs::remove(dest, written);
     }
-    Ok(())
+    landed
 }
 
-/// What `metadata` keeps of `source`'s sidecar, `None` where it has none or none is kept.
-fn carried_sidecar(source: &Path, metadata: Metadata) -> Result<Option<Vec<u8>>> {
+/// What becomes of the sidecar beside the destination, `None` for none or, writing over the source
+/// (`same`), for its own as it is. A copy gets what `metadata` keeps of `source`'s sidecar without
+/// darktable's history, which darktable would apply to the photo rendered again, and the source
+/// keeps its own without the place under `NoGps`.
+fn sidecar_beside(source: &Path, metadata: Metadata, same: bool) -> Result<Option<Vec<u8>>> {
+    if same && metadata != Metadata::NoGps {
+        return Ok(None);
+    }
     let path = sidecar::path_for(source);
     let xmp = match crate::fs::read(&path) {
         Ok((xmp, _)) => xmp,
@@ -303,8 +314,12 @@ fn carried_sidecar(source: &Path, metadata: Metadata) -> Result<Option<Vec<u8>>>
         Err(e) => return Err(e),
     };
     Ok(match metadata {
-        Metadata::All => Some(xmp),
-        Metadata::NoGps => Some(sidecar::without_gps(&path, &xmp)?),
+        _ if same => Some(sidecar::without_gps(&path, &xmp)?).filter(|s| *s != xmp),
+        Metadata::All => Some(sidecar::without_history(&path, &xmp)),
+        Metadata::NoGps => {
+            let xmp = sidecar::without_gps(&path, &xmp)?;
+            Some(sidecar::without_history(&path, &xmp))
+        }
         Metadata::CopyrightOnly => sidecar::rights_only(&path, &xmp)?.map(String::into_bytes),
     })
 }
@@ -702,6 +717,118 @@ mod tests {
         );
         assert!(dest.symlink_metadata().unwrap().is_symlink());
         assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 3);
+
+        // A sidecar made at its name takes the new photo back with it.
+        let dest = dir.path().join("new.jpg");
+        let dest_sidecar = sidecar::path_for(&dest);
+        std::os::unix::fs::symlink("nowhere", &dest_sidecar).unwrap();
+        assert_eq!(
+            export(
+                &source,
+                &Params::default(),
+                &dest,
+                &ExportOptions::default()
+            ),
+            Err(Error::Exists(dest_sidecar.display().to_string()))
+        );
+        assert!(!dest.exists());
+        assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 4);
+    }
+
+    /// A sidecar linked to the photo changes as the photo is written, which stands for another
+    /// tool's change during the render, and an overwrite refuses to write over it.
+    #[test]
+    fn an_overwrite_refuses_a_sidecar_changed_during_the_render() {
+        let dir = tempfile::tempdir().unwrap();
+        let source = photo(dir.path());
+        let dest = dir.path().join("out.jpg");
+        std::fs::copy(&source, &dest).unwrap();
+        std::os::unix::fs::symlink("out.jpg", sidecar::path_for(&dest)).unwrap();
+        let overwrite = ExportOptions {
+            overwrite: true,
+            ..ExportOptions::default()
+        };
+        let refused = export(&source, &Params::default(), &dest, &overwrite);
+        assert!(
+            matches!(refused, Err(Error::ChangedOnDisk { .. })),
+            "{refused:?}"
+        );
+        assert!(decode::decode(&dest).is_ok(), "the photo is no sidecar");
+    }
+
+    /// An overwrite that carries no sidecar takes away the one there, which described the file
+    /// it replaced.
+    #[test]
+    fn an_overwrite_carrying_nothing_removes_the_old_sidecar() {
+        let dir = tempfile::tempdir().unwrap();
+        let source = photo(dir.path());
+        let dest = dir.path().join("out.jpg");
+        let overwrite = ExportOptions {
+            overwrite: true,
+            ..ExportOptions::default()
+        };
+        export(&source, &Params::default(), &dest, &overwrite).unwrap();
+        assert!(sidecar::path_for(&dest).exists());
+        std::fs::remove_file(sidecar::path_for(&source)).unwrap();
+        export(&source, &Params::default(), &dest, &overwrite).unwrap();
+        assert!(!sidecar::path_for(&dest).exists());
+    }
+
+    /// A copy is rendered already, so darktable's history, which darktable would apply to it
+    /// again, stays behind, while the rating, the tags, darktable's colour label and its flag
+    /// that keeps the copy from reading as a legacy edit go along.
+    #[test]
+    fn a_carried_darktable_sidecar_leaves_its_history_behind() {
+        let dir = tempfile::tempdir().unwrap();
+        let source = photo(dir.path());
+        let fixture = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/darktable.xmp");
+        let labelled = std::fs::read_to_string(fixture).unwrap().replace(
+            "   <darktable:history>",
+            "   <darktable:colorlabels><rdf:Seq><rdf:li>2</rdf:li></rdf:Seq></darktable:colorlabels>\n   <darktable:history>",
+        );
+        std::fs::write(sidecar::path_for(&source), labelled).unwrap();
+        let dest = dir.path().join("out.jpg");
+        export(
+            &source,
+            &Params::default(),
+            &dest,
+            &ExportOptions::default(),
+        )
+        .unwrap();
+
+        let xmp = std::fs::read_to_string(sidecar::path_for(&dest)).unwrap();
+        assert!(
+            !xmp.contains("history") && !xmp.contains("iop_order") && xmp.contains("presets"),
+            "{xmp}"
+        );
+        let meta = sidecar::read(&dest).unwrap();
+        assert_eq!(
+            (meta.rating, meta.label, meta.tags),
+            (
+                Some(1),
+                Some(crate::Label::Green),
+                vec!["Folk".into(), "toto".into()]
+            )
+        );
+    }
+
+    /// Writing over the source without the place takes it out of the source's own sidecar too,
+    /// which keeps the rest.
+    #[test]
+    fn writing_over_the_source_without_the_place_strips_its_own_sidecar() {
+        let dir = tempfile::tempdir().unwrap();
+        let source = photo(dir.path());
+        let fixture =
+            Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/darktable-gps.xmp");
+        std::fs::copy(fixture, sidecar::path_for(&source)).unwrap();
+        let opts = ExportOptions {
+            overwrite: true,
+            metadata: Metadata::NoGps,
+            ..ExportOptions::default()
+        };
+        export(&source, &Params::default(), &source, &opts).unwrap();
+        let meta = sidecar::read(&source).unwrap();
+        assert_eq!((meta.gps, meta.rating), (None, Some(1)));
     }
 
     #[test]

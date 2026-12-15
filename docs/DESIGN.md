@@ -181,12 +181,15 @@ It follows the [GNOME Human Interface Guidelines](https://developer.gnome.org/hi
   A size then shrinks it in linear light to a long edge, a short edge or a box, never enlarging it, with Lanczos3, the sharpest of the usual windowed sincs and darktable's default for an export, whose faint ring beside a hard edge is the price.
   A watermark is one line of white text in a corner, its height and margin a share of the short edge, set in the bundled DejaVu Sans Bold through `ab_glyph` and blended in linear light, which adds about 0.9 MB to the binary.
   Its pixels are sRGB, converted exactly through moxcms and tagged with moxcms's sRGB profile, and the original's EXIF goes along into a JPEG or a PNG.
-  The source's sidecar is copied beside a new file and stays where it is, as it is, on an overwrite.
+  The source's sidecar is copied beside a new file and stays where it is on an overwrite.
+  The copy leaves darktable's edit history behind, its `darktable:history…`, `mask…` and `iop_order…` properties and the `blendop…` and `multi_…` arrays of its first sidecars, since darktable would apply it again to the photo already rendered (user decision 2026-12-15).
+  It keeps `darktable:auto_presets_applied`, because darktable reads a sidecar with its `xmp_version` but without that flag as a legacy edit, while one with the flag but no history gets darktable's defaults as a new photo does.
   What goes along is all the metadata, all but the place, or the copyright alone.
-  Leaving the place out takes the GPS directory out of the EXIF, its bytes zeroed so no reader finds them, and every `exif:GPS…` property out of the sidecar's copy.
+  Leaving the place out takes the GPS directory out of the EXIF, its bytes zeroed so no reader finds them, and every `exif:GPS…` property out of the sidecar's copy, or out of the source's own sidecar when the photo is written over (user decision 2026-12-15).
   The copyright alone keeps the EXIF's `Copyright` and a sidecar holding only `dc:rights`, and EXIF whose directories do not read is left out whole.
-  A file that exists, or whose sidecar does, is written over only on request, and writing over the source is gated on the etag taken before it was read.
-  A new file or sidecar never lands on one made during the render either.
+  A file that exists, or whose sidecar does, is written over only on request, each gated on the etag taken before the source was read.
+  An overwrite that carries no sidecar takes away the one there, since it described the file replaced (user decision 2026-12-15).
+  A new file or sidecar never lands on one made during the render either, and a new photo whose sidecar cannot follow is taken away again.
   A batch saves one file per core, each named by a name template with the format's extension, `{name}` by default, and a name two sources share goes to the first.
   The template's tokens are import's, so `{seq}` counts the batch in capture order and its `/` makes folders under the destination.
   JPEGs are written by jpeg-encoder, which is based in part on the work of the Independent JPEG Group.

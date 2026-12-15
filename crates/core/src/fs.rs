@@ -112,6 +112,16 @@ pub fn write_new(path: &Path, bytes: &[u8]) -> Result<Etag> {
     Ok(Etag::from_meta(&file.metadata().map_err(failed)?))
 }
 
+/// Remove the file at `path`, refusing with [`Error::ChangedOnDisk`] if it changed since
+/// `expected`, so a file another tool wrote meanwhile stays.
+pub fn remove(path: &Path, expected: Etag) -> Result<()> {
+    let failed = |e| Error::io(path.display(), e);
+    let canonical = canonical_target(path).map_err(failed)?;
+    let _turn = turn(&canonical);
+    unchanged(&canonical, path, expected)?;
+    std::fs::remove_file(path).map_err(failed)
+}
+
 /// Rename `from` to `to` unless something holds `to`, refusing a taken name as [`Error::Exists`].
 pub fn rename_new(from: &Path, to: &Path) -> Result<()> {
     rename_noreplace(from, to).map_err(|e| match e.kind() {
