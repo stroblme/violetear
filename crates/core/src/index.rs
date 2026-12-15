@@ -211,10 +211,10 @@ impl Index {
     }
 
     /// The photos directly in `folder`, or with `below` in every folder under it too, that `q`
-    /// matches, sorted by capture time and then name, the undated first.
+    /// matches, sorted by capture time, name and folder, the undated first.
     pub fn photos(&self, folder: &str, below: bool, q: &Query) -> Result<Vec<Photo>> {
         let (cond, values) = scope(folder, below, q);
-        let sql = format!("SELECT {COLUMNS} FROM photos WHERE {cond} ORDER BY taken, name");
+        let sql = format!("SELECT {COLUMNS} FROM photos WHERE {cond} ORDER BY taken, name, folder");
         let mut stmt = self.conn.prepare_cached(&sql)?;
         let rows = stmt.query_map(rusqlite::params_from_iter(values), photo)?;
         Ok(rows.collect::<rusqlite::Result<_>>()?)
@@ -248,7 +248,7 @@ impl Index {
     }
 
     /// The photos in `folder` and every folder below it that `q` matches and that the analysis
-    /// pass found blurred or badly exposed by `limits`, sorted by capture time and then name.
+    /// pass found blurred or badly exposed by `limits`, sorted by capture time, name and folder.
     pub fn suspects(&self, folder: &str, q: &Query, limits: &Thresholds) -> Result<Vec<Suspect>> {
         let (cond, mut values) = scope(folder, true, q);
         let mut param = |value: f64| {
@@ -262,7 +262,7 @@ impl Index {
                  highlights > {clipped} OR brightness > {bright} AS over,
                  shadows > {clipped} OR brightness < {dark} AS under
              FROM photos WHERE {cond} AND analysed_mtime_ns = mtime_ns AND (blurred OR over OR under)
-             ORDER BY taken, name"
+             ORDER BY taken, name, folder"
         );
         let mut stmt = self.conn.prepare_cached(&sql)?;
         let rows = stmt.query_map(rusqlite::params_from_iter(values), |r| {
@@ -294,7 +294,7 @@ impl Index {
         let (cond, values) = scope(folder, true, q);
         let sql = format!(
             "SELECT rel, IFNULL(xmp_lat, lat), IFNULL(xmp_lon, lon) FROM photos
-             WHERE {cond} AND {LOCATED} ORDER BY taken, name"
+             WHERE {cond} AND {LOCATED} ORDER BY taken, name, folder"
         );
         let mut stmt = self.conn.prepare_cached(&sql)?;
         let rows = stmt.query_map(rusqlite::params_from_iter(values), |r| {
@@ -773,6 +773,21 @@ pub(crate) mod tests {
         put_measures(&tx, id, mtime_ns, None).unwrap();
         tx.commit().unwrap();
         assert_eq!(index.unanalysed_count().unwrap(), 1);
+    }
+
+    #[test]
+    fn photos_alike_in_capture_time_and_name_come_by_folder() {
+        let cache = tempfile::tempdir().unwrap();
+        let mut index = Index::open_at(&cache.path().join("i.db")).unwrap();
+        let exif = Exif {
+            taken: NaiveDateTime::parse_from_str("2025-08-03 06:15", "%Y-%m-%d %H:%M").ok(),
+            ..Default::default()
+        };
+        put_image(&mut index, "b/x.jpg", &exif);
+        put_image(&mut index, "a/x.jpg", &exif);
+        let photos = index.photos("", true, &Query::default()).unwrap();
+        let rels: Vec<&str> = photos.iter().map(|p| p.rel.as_str()).collect();
+        assert_eq!(rels, ["a/x.jpg", "b/x.jpg"]);
     }
 
     #[test]

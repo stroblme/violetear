@@ -10,7 +10,7 @@
 //! (`quality`), a small batch at a time between the watcher's news.
 
 use std::collections::{HashMap, HashSet};
-use std::panic::{AssertUnwindSafe, catch_unwind};
+use std::panic::{AssertUnwindSafe, UnwindSafe, catch_unwind};
 use std::path::{Component, Path, PathBuf};
 use std::sync::mpsc::{self, Receiver, Sender, TryRecvError};
 use std::sync::{Mutex, MutexGuard, PoisonError};
@@ -19,7 +19,7 @@ use std::time::Duration;
 
 use crate::index::{self, Index, Timeline};
 use crate::photo::{Gps, Kind, Meta, Photo};
-use crate::quality::{self, Suspect, Thresholds};
+use crate::quality::{self, Measures, Suspect, Thresholds};
 use crate::query::Query;
 use crate::similar::{self, Alike};
 use crate::stack::{self, Stack};
@@ -147,8 +147,8 @@ impl Library {
     }
 
     /// The photos in `folder` and every folder below it that `q` matches and that the analysis
-    /// pass found blurred or badly exposed by `limits`, by capture time and then name. Nothing is
-    /// rejected by it, which is the user's call through [`set_meta`](Self::set_meta).
+    /// pass found blurred or badly exposed by `limits`, by capture time, name and folder. Nothing
+    /// is rejected by it, which is the user's call through [`set_meta`](Self::set_meta).
     pub fn quality_suspects(
         &self,
         folder: &str,
@@ -380,11 +380,7 @@ impl Worker<'_> {
         let root = self.root;
         let measured: Vec<_> = self.analysers.install(|| {
             (batch.par_iter())
-                .map(|(_, rel, _)| {
-                    (quality::measure(&root.join(rel)))
-                        .inspect_err(|e| tracing::debug!("not analysed: {e}"))
-                        .ok()
-                })
+                .map(|(_, rel, _)| caught(rel, || quality::measure(&root.join(rel))))
                 .collect()
         });
         let tx = self.index.write_tx()?;
@@ -402,6 +398,23 @@ impl Worker<'_> {
         let changed = walked.changed.into_iter().map(Event::Changed);
         for event in changed.chain(walked.removed.into_iter().map(Event::Removed)) {
             let _ = self.events.send(event);
+        }
+    }
+}
+
+/// What `measure` made of the photo at `rel`, `None` where it failed or panicked, as a decoder may
+/// on a damaged file. Either way the photo is left empty as one that does not decode, so a panic
+/// neither ends the worker nor comes back at every open.
+fn caught(rel: &str, measure: impl FnOnce() -> Result<Measures> + UnwindSafe) -> Option<Measures> {
+    match catch_unwind(measure) {
+        Ok(Ok(measures)) => Some(measures),
+        Ok(Err(e)) => {
+            tracing::debug!("not analysed: {e}");
+            None
+        }
+        Err(_) => {
+            tracing::warn!("not analysed: decoding {rel} panicked");
+            None
         }
     }
 }
@@ -639,6 +652,11 @@ mod tests {
                 ("clipped.jpg", &[quality::Reason::Overexposed][..]),
             ]
         );
+    }
+
+    #[test]
+    fn a_decoder_that_panics_reads_as_a_photo_that_does_not_decode() {
+        assert_eq!(caught("a.jpg", || panic!("a decoder's bug")), None);
     }
 
     #[test]
