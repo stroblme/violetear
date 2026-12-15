@@ -221,11 +221,11 @@ import_twice = sh -c 'mkdir -p "$$HEADLESS_DIR/card/DCIM/100CANON" && \
 	for run in 1 2; do COLIBRI_BENCH_IMPORT="$$HEADLESS_DIR/card" timeout 60 "$$1" "$$HEADLESS_DIR/library" || exit 1; done' \
 	$(abspath $(LIBRARY)) $(TARGET_DIR)/colibri
 
-# The same card imported into the scratch directory's empty library, the window closed during the
-# run and its question answered with Stop and Close.
+# The same card imported into the scratch directory's empty library by the drill $(1), which closes
+# the window or the dialog during the run and answers its question with Stop.
 import_close = sh -c 'mkdir -p "$$HEADLESS_DIR/card/DCIM/100CANON" && \
 	cp "$$0/2025/2025-08 Alps/"*.JPG "$$HEADLESS_DIR/card/DCIM/100CANON/" && \
-	COLIBRI_BENCH_IMPORT_CLOSE="$$HEADLESS_DIR/card" exec timeout 60 "$$1" "$$HEADLESS_DIR/library"' \
+	$(1)="$$HEADLESS_DIR/card" exec timeout 60 "$$1" "$$HEADLESS_DIR/library"' \
 	$(abspath $(LIBRARY)) $(TARGET_DIR)/colibri
 
 # A launch on a scratch copy whose first video is a real clip of two seconds, H.264 in MP4 as a
@@ -267,7 +267,8 @@ drills: gtk-bench cli xvfb $(LIBRARY)/.gen-library
 	@$(call drill,COLIBRI_BENCH_SEARCH=1 $(on_copy),bench search album,the grid's search bar never showed or hid or filtered as its keys and a smart album asked)
 	@$(call drill,COLIBRI_BENCH_CULL=1 $(on_copy),bench cull .* rating=3 flag=pick,the loupe's culling keys never reached the sidecar)
 	@$(call drill,$(import_twice),bench import copied=0 duplicates=[1-9],a second import of the same card copied something)
-	@$(call drill,$(import_close),bench import-close closed temp=0,closing the window during an import never asked or never closed once the import stopped or left a temp file)
+	@$(call drill,$(call import_close,COLIBRI_BENCH_IMPORT_STOP),bench import-stop closed open=true temp=0,closing the Import dialog during an import never asked Stop Import or never closed the dialog alone or left a temp file)
+	@$(call drill,$(call import_close,COLIBRI_BENCH_IMPORT_CLOSE),bench import-close closed temp=0,closing the window during an import never asked Stop and Close or never closed once the import stopped or left a temp file)
 	@$(call drill,COLIBRI_BENCH_RENAME=1 $(on_copy),bench rename undone [a-zA-Z],the renamed photos never came back)
 	@$(call drill,COLIBRI_BENCH_COMPARE=1 $(on_copy),bench compare rated .* rating=[1-5],compare's sides never followed each other or its rating never reached the sidecar)
 	@$(call drill,COLIBRI_BENCH_SURVEY=1 $(on_copy),bench survey dropped count=5,survey never painted its photos or never dropped one)

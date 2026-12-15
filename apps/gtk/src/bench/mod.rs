@@ -33,11 +33,15 @@
 //!   plan. It writes, so it refuses a library outside `/tmp`.
 //! - `COLIBRI_BENCH_IMPORT_CLOSE=<source>` with a folder inside `/tmp`: starts importing the
 //!   photos under `<source>` and closes the window at once, prints
-//!   `bench import-close asked=<bool> open=<bool>` and exits 1 unless Stop the Import? came up and
-//!   the window stayed. Then it emits the question's Stop and Close, since an `AdwAlertDialog`
-//!   takes no click under Xvfb, and prints `bench import-close closed temp=<n>` as the window
-//!   closes once the run has stopped, `n` counting the temp files left in the library. It writes,
-//!   so it refuses a library outside `/tmp`.
+//!   `bench import-close asked=<label> open=<bool>` and exits 1 unless Stop the Import? came up
+//!   with Stop and Close and the window stayed. Then it emits that response, since an
+//!   `AdwAlertDialog` takes no click under Xvfb, and prints `bench import-close closed temp=<n>`
+//!   as the window closes once the run has stopped, `n` counting the temp files left in the
+//!   library. It writes, so it refuses a library outside `/tmp`.
+//! - `COLIBRI_BENCH_IMPORT_STOP=<source>`: the same with the dialog's close button in place of the
+//!   window's, so the question offers Stop Import, and it prints
+//!   `bench import-stop closed open=<bool> temp=<n>` once the dialog has closed, exiting 1 unless
+//!   the window stayed.
 //! - `COLIBRI_BENCH_OPEN_IMPORT=<source>` with a folder: opens the Import dialog on `<source>`
 //!   once the walk has landed and leaves it to the pointer, for a screenshot, since a
 //!   `GtkFileDialog` does nothing under Xvfb. It prints nothing and does not quit.
@@ -261,7 +265,10 @@ pub fn install_bench_hooks(window: &Rc<Window>) {
         dialogs::import(window, PathBuf::from(source));
     }
     if let Some(source) = std::env::var_os("COLIBRI_BENCH_IMPORT_CLOSE") {
-        dialogs::import_close(window, PathBuf::from(source));
+        dialogs::import_close(window, PathBuf::from(source), true);
+    }
+    if let Some(source) = std::env::var_os("COLIBRI_BENCH_IMPORT_STOP") {
+        dialogs::import_close(window, PathBuf::from(source), false);
     }
     if let Some(source) = std::env::var_os("COLIBRI_BENCH_OPEN_IMPORT") {
         dialogs::open_import(window, PathBuf::from(source));
