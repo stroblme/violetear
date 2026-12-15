@@ -208,11 +208,10 @@ impl Edit {
         self.show_changes();
     }
 
-    /// Show on the pane which look the photo holds and what each Revert would put back.
+    /// Show on the pane which looks the photo holds and what each Revert would put back.
     fn show_changes(&self) {
         let rel = self.item().map(|item| item.rel()).unwrap_or_default();
-        let look = (self.edits.borrow().get(&rel)).and_then(History::applied_look);
-        self.pane.show_changes(&self.params(&rel), look);
+        self.pane.show_changes(&self.params(&rel));
     }
 
     /// The loupe's histogram of its latest render.
@@ -457,10 +456,10 @@ impl Edit {
         }
     }
 
-    /// Lay the built-in look `index` onto the photo as one step, in place of the look laid on
-    /// last while nothing else has changed, or take it off again where it is that look.
+    /// Lay the built-in look `index` onto the photo as one step, in place of the looks it holds,
+    /// or take it off again where the photo holds it.
     fn apply_look(&self, index: usize) {
-        let (Some(item), Some((_, look))) = (self.item(), develop::looks().get(index)) else {
+        let Some(item) = self.item().filter(|_| index < develop::looks().len()) else {
             return;
         };
         self.hold_step();
@@ -468,7 +467,7 @@ impl Edit {
             .borrow_mut()
             .entry(item.rel())
             .or_default()
-            .look(index, *look);
+            .look(index);
         self.edited(&item);
         self.refresh();
     }

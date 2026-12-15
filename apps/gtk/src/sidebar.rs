@@ -47,3 +47,17 @@ pub fn build(
     switcher.add_css_class("flat");
     (switcher, stack)
 }
+
+/// A row of buttons side by side that wraps onto another line where the sidebar is too narrow
+/// for them, each line filled, so a narrow sidebar never cuts a button's text. Their padding is
+/// `.colibri-compact`'s (`window.rs`), so they wrap only where they must.
+pub fn wrapping_row() -> adw::WrapBox {
+    adw::WrapBox::builder()
+        .css_classes(["colibri-compact"])
+        .child_spacing(6)
+        .line_spacing(6)
+        .wrap_policy(adw::WrapPolicy::Minimum)
+        .justify(adw::JustifyMode::Fill)
+        .justify_last_line(true)
+        .build()
+}

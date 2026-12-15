@@ -132,9 +132,9 @@ impl Info {
                 shown: RefCell::default(),
             }
         });
+        // Straight on the pane, as its other controls are.
         let list = gtk::ListBox::builder()
             .selection_mode(gtk::SelectionMode::None)
-            .css_classes(["boxed-list"])
             .build();
         for text in &texts {
             list.append(&text.row);
@@ -451,10 +451,12 @@ impl Info {
     }
 }
 
-/// A group of homogeneous flat toggles filling the pane's width.
+/// A group of homogeneous flat toggles filling the pane's width, with the narrow padding of
+/// `.colibri-compact` (`window.rs`), so six fit a sidebar dragged to its narrowest.
 fn toggles(toggles: impl Iterator<Item = adw::Toggle>) -> adw::ToggleGroup {
     let group = adw::ToggleGroup::builder().homogeneous(true).build();
     group.add_css_class("flat");
+    group.add_css_class("colibri-compact");
     for toggle in toggles {
         group.add(toggle);
     }

@@ -253,7 +253,7 @@ fn run(cmd: Cmd, json: bool) -> Result<ExitCode> {
                 .write_all(text.as_bytes())
                 .context("cannot print")?;
         }
-        Cmd::Looks => print_names(json, looks().iter().map(|&(name, _)| name))?,
+        Cmd::Looks => print_names(json, looks().iter().map(|look| look.name))?,
         Cmd::Presets => print_names(json, edit::presets()?.keys().map(String::as_str))?,
         Cmd::Serve { library } => {
             colibri_api::rpc::serve(&library, std::io::stdin(), std::io::stdout())

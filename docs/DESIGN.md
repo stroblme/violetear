@@ -373,6 +373,8 @@ It follows the [GNOME Human Interface Guidelines](https://developer.gnome.org/hi
 - An `AdwInlineViewSwitcher` in icon mode sits over an `AdwViewStack` of the panes, Folders, Library, Info and Edit.
   Each toggle has its pane's title as its tooltip, so the icons stay discoverable.
 - Its width is dragged on the `GtkPaned` handle, from 280 px by default down to 200 px.
+  Every pane fits 200 px, as a row of buttons wraps onto another line and a toggle's padding narrows where the sidebar is too narrow for them, and nothing is cut at 280 px.
+  At 200 px only the looks' names and the mixer's Saturation and Luminance are shortened, each with its name as a tooltip.
 - Below 760 sp an `AdwBreakpoint` hides the sidebar, which is the default sidebar beside a 480 px column.
   Above it the sidebar comes back as it was, at its dragged width, and `F9` still shows it in a narrow window.
 
@@ -553,8 +555,9 @@ It follows the [GNOME Human Interface Guidelines](https://developer.gnome.org/hi
 - Each group starts shut, and its header holds a Revert that shows only while the group differs from its defaults, as Reset All shows only while anything does.
   The Revert fades in where its room is kept, so a slider's first drag never moves the slider under the pointer.
   A shut group still counts towards the pane's width, so opening one never widens the sidebar.
-- The looks are toggles, and a look is laid on as one step, in place of the look before it while nothing else has changed since, so looks tried in turn never pile up.
-  That look shows as on until something else changes, and a second click takes it off again as a step of its own.
+- The looks are toggles, each on while the photo holds every value it sets, so several can show at once, and core's `develop::looks` both lays a look and tells whether a photo holds it.
+  A look is laid on as one step in place of the looks on, so looks tried in turn never pile up.
+  A second click takes it off again as a step of its own, putting back only its values as they were before it was laid, or their defaults where it came on by hand, and keeping every edit made since.
 - A slider shows its value beside its name and resets on a double-click of either, or on Backspace or Delete while it has the keyboard.
   One table holds every slider's step, name, range, unit and the adjustment it reads and writes, so a new adjustment is one entry.
 - The curve editor draws the engine's own spline over its channel's histogram.
@@ -766,7 +769,7 @@ It follows the [GNOME Human Interface Guidelines](https://developer.gnome.org/hi
 
 - One flat background, the view's, runs across the sidebar, the chrome and the photos, so the columns never band against each other.
   Only a video and the slideshow sit on black, as a player letterboxes its frames.
-- The sidebar's panes set their controls straight on that background with nothing grey behind them, so a toggle group is `.flat`, a section is a plain list under a `GtkExpander` header as accent's sections are, and the histogram and the curve draw on the pane itself.
+- The sidebar's panes set their controls straight on that background with nothing grey behind them, so a toggle group is `.flat`, a section is a plain list under a `GtkExpander` header as accent's sections are, the Info pane's title, caption and tags sit in a plain list too, and the histogram and the curve draw on the pane itself.
   Only buttons, text fields and a toggle that is on keep a fill of their own.
 - The theme is System, Light, Dark or Solarized.
   libadwaita supplies the first three, and Solarized overrides only its background and foreground variables, so GNOME still supplies the accent, shades and borders.

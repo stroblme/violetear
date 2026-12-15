@@ -255,8 +255,8 @@ elsewhere = sh -c 'cp -r "$$0" "$$HEADLESS_DIR/copy" && exec env "$$1=$$HEADLESS
 # The second launch opens the scratch directory's empty library, which only the launch's own
 # shell can name, and the grid, resize, search, culling, rename, compare, survey, menu, zoom,
 # loading, tree, edit, stacks, similar, quality, output, preset export, map, geotag, shell, remote,
-# WebDAV, palette and undo drills a copy of the generated library, the palette's a second time with
-# 3000 more photos.
+# WebDAV, palette, undo and sidebar drills a copy of the generated library, the palette's a second
+# time with 3000 more photos.
 # The shell and remote drills run the colibri-cli beside the app.
 drills: gtk-bench cli xvfb $(LIBRARY)/.gen-library
 	@$(call drill,COLIBRI_BENCH_SMOKE=1 timeout 60 $(TARGET_DIR)/colibri,bench smoke first-frame [0-9],no first frame from the smoke drill)
@@ -293,6 +293,7 @@ drills: gtk-bench cli xvfb $(LIBRARY)/.gen-library
 	@$(call drill,COLIBRI_BENCH_PALETTE=1 $(on_copy),bench palette opened .*DSCF0401,the palette never ran its command or never opened the photo it found)
 	@$(call drill,COLIBRI_BENCH_PALETTE=1 $(on_bulk),bench palette opened .*DSCF0401,the palette never found its photo among a few thousand)
 	@$(call drill,COLIBRI_BENCH_UNDO=1 $(on_copy),bench undo redone .* rating=,the window's history never undid or redid a rating)
+	@$(call drill,COLIBRI_BENCH_SIDEBAR=1 $(on_copy),bench sidebar width=280 narrowest=200 cut=none,the sidebar never opened at 280 px or dragged down to 200 px or cut a label at 280 px)
 
 # The generated library the tests and drills copy, made again when its generator changes.
 $(LIBRARY)/.gen-library: crates/core/examples/gen-library/main.rs crates/core/examples/gen-library/sidecar.rs
