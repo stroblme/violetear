@@ -4,6 +4,8 @@
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
 
+use colibri_core::{Library, Query};
+
 /// A temp dir in `/tmp`, the only place the generator writes.
 struct Scratch(tempfile::TempDir);
 
@@ -100,6 +102,12 @@ fn a_library_is_queried_tagged_and_edited() {
     let canons = scratch.json(&["query", library, "camera:canon", "kind:image"]);
     assert!(!canons.is_empty());
     assert!(canons.iter().all(|row| row["camera"] == "Canon EOS R6"));
+    // A command walks and quits, leaving the analysis pass to the app.
+    let cache = scratch.path("XDG_CACHE_HOME/colibri");
+    let index = Library::open_once_at(Path::new(library), &cache).unwrap();
+    let rendered = index.photos_under("", &Query::parse("kind:image")).unwrap();
+    assert_eq!(index.unanalysed().unwrap(), rendered.len());
+    drop(index);
 
     // A digiKam sidecar's rating, label and tags, of which a change keeps what it does not name.
     let rel = "2026/2026-01 Family/IMG_0302.JPG";

@@ -234,8 +234,8 @@ It follows the [GNOME Human Interface Guidelines](https://developer.gnome.org/hi
   It exits with 0, with 1 after an error it explains in one line on stderr (`colibri-cli: cannot …`), and with 2 on a usage error, as clap does.
 - `query` and `meta` take the library first, which may be left out where `$COLIBRI_LIBRARY` names one, as in a colibri terminal.
   The first argument then names the library only where it is that library or a folder outside it, so neither a search word nor a folder of the library, as `2025/2025-08 Alps`, reads as one.
-- `query` and `meta` open the library as the window does and wait for the worker's walk, so they read an index brought up to date, at a stat a photo where it was current already.
-  The worker then starts the analysis pass, so until the library is measured a command waits for one batch of it as it quits.
+- `query` and `meta` walk the library once on their own thread (`Library::open_once`), so they read an index brought up to date, at a stat a photo where it was current already.
+  No worker watches the library or runs the analysis pass meanwhile, so a command quits once it has answered and leaves the measuring to the app and to `serve`.
 - `meta set` writes through `Library::set_meta`, so a sidecar takes exactly what the app writes, and stars lift a reject while a reject takes the stars, as the culling keys have it.
 - `edit` renders photos and saves them through `export` with their EXIF and sidecars, into `--out`, each named after its source, or over the originals with `--overwrite --yes`.
   The app keeps its edits in memory, so this is how an agent edits a photo.

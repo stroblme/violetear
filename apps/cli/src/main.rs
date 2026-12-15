@@ -16,10 +16,10 @@ use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
-use anyhow::{Context, Result, bail};
+use anyhow::{Context, Result};
 use clap::{CommandFactory, Parser, Subcommand, ValueEnum};
 use colibri_core::develop::{Params, looks};
-use colibri_core::{Event, Flag, Label, Library, Meta, Photo, Query};
+use colibri_core::{Flag, Label, Library, Meta, Photo, Query};
 use serde::Serialize;
 
 #[derive(Parser)]
@@ -316,21 +316,10 @@ fn usage(why: &str) -> ! {
         .exit()
 }
 
-/// The library at `root` once its worker's walk has brought the index up to date, which costs a
-/// stat a photo where the index was current already.
-// ponytail: the worker goes on to watch and to analyse, so dropping the library waits for one
-// analysis batch. An open that only walks, if that wait ever shows.
+/// The library at `root` once a walk has brought the index up to date, which costs a stat a
+/// photo where the index was current already.
 fn open(root: &Path) -> Result<Library> {
-    let cannot = || format!("cannot open the library {}", root.display());
-    let (library, events) = Library::open(root).with_context(cannot)?;
-    for event in events {
-        match event {
-            Event::Walked => return Ok(library),
-            Event::WorkerGone(why) => bail!("{}: {why}", cannot()),
-            _ => {}
-        }
-    }
-    bail!("{}: its worker stopped before the walk ended", cannot())
+    Library::open_once(root).with_context(|| format!("cannot open the library {}", root.display()))
 }
 
 /// The photos at `rels` as the index holds them.
