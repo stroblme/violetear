@@ -701,6 +701,14 @@ fn photos(n: usize) -> String {
     }
 }
 
+/// `n` duplicates, said, which the library holds or the source holds twice.
+fn duplicates(n: usize) -> String {
+    match n {
+        1 => "1 duplicate".to_string(),
+        n => format!("{n} duplicates"),
+    }
+}
+
 /// How many of `total` bytes are copied, said on the progress bar.
 fn of(done: u64, total: u64) -> String {
     let size = glib::format_size;
@@ -718,7 +726,7 @@ fn said(plan: &Plan) -> String {
         said += &format!(", {} with a suffix", plan.suffixed);
     }
     if plan.duplicates > 0 {
-        said += &format!(", {} already in the library", plan.duplicates);
+        said += &format!(", {} skipped", duplicates(plan.duplicates));
     }
     said
 }
@@ -738,7 +746,7 @@ fn reported(report: &Report, duplicates: usize, moved: bool) -> String {
     if report.cancelled {
         said += " before the import was cancelled";
     } else if duplicates > 0 {
-        said += &format!(", skipped {duplicates} already in the library");
+        said += &format!(", skipped {}", self::duplicates(duplicates));
     }
     if !report.failed.is_empty() {
         said += &format!(", {} failed", report.failed.len());

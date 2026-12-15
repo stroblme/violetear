@@ -30,7 +30,7 @@ pub struct Plan {
     pub copies: usize,
     /// How many are copied with a suffix.
     pub suffixed: usize,
-    /// How many the library holds already.
+    /// How many the library holds already, or the plan copies from elsewhere in the source.
     pub duplicates: usize,
     /// What the copies take, their sidecars left out.
     pub bytes: u64,
@@ -39,7 +39,8 @@ pub struct Plan {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Item {
     pub source: PathBuf,
-    /// Where the copy goes, or for a duplicate the file in the library that has its content.
+    /// Where the copy goes, or for a duplicate the file in the library, or the copy the plan
+    /// makes of its twin, that has its content.
     pub dest: PathBuf,
     pub action: Action,
     /// The source's sidecar, copied beside the destination under its name.
@@ -68,7 +69,8 @@ pub enum Action {
     Copy,
     /// Copied with `-1`, `-2` … before the extension, since another file holds the name.
     Suffixed,
-    /// Skipped, since a file in its destination folder has the same content.
+    /// Skipped, since a file in its destination folder has the same content, or the plan copies
+    /// its twin.
     Duplicate,
 }
 
@@ -134,9 +136,9 @@ impl Scan {
     /// Partners, the files of one folder that share a stem, get one name and one suffix, and
     /// sidecars go with their photo, Lightroom's under the RAW's new stem. A photo is skipped as a
     /// duplicate where a file in its destination folder has the same size and content, or where
-    /// the plan copies one of the same name, size, capture time and content already. A destination
-    /// held by another file, by its name or its sidecars', takes the first suffix that frees every
-    /// partner's.
+    /// the plan copies one of the same name, size, capture time and content already, its partners
+    /// too. A destination held by another file, by its name or its sidecars', takes the first
+    /// suffix that frees every partner's.
     pub fn plan(&self, library: &Path, template: &str) -> Result<Plan> {
         let template = Template::parse(template)?;
         let sizes = &self.sizes;
@@ -152,6 +154,21 @@ impl Scan {
         // Each copy planned so far by its name, size and capture time, with where it goes.
         let mut copies: HashMap<_, Vec<(&Path, PathBuf)>> = HashMap::new();
         for group in &self.groups {
+            let key = |i: usize| {
+                let file = &group.files[i];
+                (file.file_name(), sizes[file], group.fields.taken)
+            };
+            // The same photos twice in the source, as in two of a card's folders, skipped only with
+            // every partner so that a pair stays together.
+            // ponytail: a twin renamed on the card is copied twice. Comparing every photo of one
+            // size would catch it, but read a card of uncompressed RAWs whole.
+            let twins: Option<Vec<PathBuf>> = (group.files.iter().enumerate())
+                .map(|(i, file)| {
+                    (copies.get(&key(i)).into_iter().flatten())
+                        .find(|(twin, _)| folders.same(file, twin).unwrap_or(false))
+                        .map(|(_, dest)| dest.clone())
+                })
+                .collect();
             let mut suffix = 0;
             let dests = loop {
                 let dests = (group.files.iter())
@@ -162,17 +179,11 @@ impl Scan {
                 }
                 suffix += 1;
             };
-            for (file, dest) in group.files.iter().zip(dests) {
+            for (i, (file, dest)) in group.files.iter().zip(dests).enumerate() {
                 let size = sizes[file];
-                let key = (file.file_name(), size, group.fields.taken);
                 let held = match folders.copy_of(file, size, &dest)? {
                     Some(held) => Some(held),
-                    // The same photo twice in the source, as in two of a card's folders.
-                    // ponytail: a twin renamed on the card is copied twice. Comparing every photo
-                    // of one size would catch it, but read a card of uncompressed RAWs whole.
-                    None => (copies.get(&key).into_iter().flatten())
-                        .find(|(twin, _)| folders.same(file, twin).unwrap_or(false))
-                        .map(|(_, dest)| dest.clone()),
+                    None => twins.as_ref().map(|twins| twins[i].clone()),
                 };
                 let (action, dest) = match held {
                     Some(held) => {
@@ -199,7 +210,7 @@ impl Scan {
                 };
                 if action != Action::Duplicate {
                     plan.bytes += size;
-                    (copies.entry(key).or_default()).push((file, item.dest.clone()));
+                    (copies.entry(key(i)).or_default()).push((file, item.dest.clone()));
                     folders.claimed.insert(item.dest.clone());
                     // Two RAWs of one stem from two folders would share Lightroom's.
                     folders
@@ -730,23 +741,27 @@ mod tests {
         assert_eq!(scan.plan(&library, TEMPLATE).unwrap(), first);
     }
 
+    /// A JPEG three times on a card, the third time beside a RAW the first lacks, which keeps its
+    /// pair together.
     #[test]
     fn the_same_photo_twice_in_the_source_is_copied_once() {
         let (_tmp, card, library) = empty();
-        for folder in ["100CANON", "101CANON"] {
+        let at = "2025-08-03 08:00:00";
+        for folder in ["100CANON", "101CANON", "102CANON"] {
             std::fs::create_dir(card.join(folder)).unwrap();
-            put(
-                &card.join(folder),
-                "IMG_0001.JPG",
-                "same",
-                "2025-08-03 08:00:00",
-            );
+            put(&card.join(folder), "IMG_0001.JPG", "same", at);
         }
+        put(&card.join("102CANON"), "IMG_0001.CR3", "raw", at);
         let plan = plan(&card, &library, "{name}").unwrap();
         let actions = plan.files.iter().map(|i| (i.action, i.dest.clone()));
-        let first = library.join("IMG_0001.JPG");
-        let expected = [(Action::Copy, first.clone()), (Action::Duplicate, first)];
+        let (first, pair) = (library.join("IMG_0001.JPG"), library.join("IMG_0001-1.JPG"));
+        let expected = [
+            (Action::Copy, first.clone()),
+            (Action::Duplicate, first),
+            (Action::Suffixed, pair.clone()),
+            (Action::Suffixed, pair.with_extension("CR3")),
+        ];
         assert_eq!(actions.collect::<Vec<_>>(), expected);
-        assert_eq!((plan.copies, plan.duplicates, plan.bytes), (1, 1, 4));
+        assert_eq!((plan.copies, plan.suffixed, plan.duplicates), (1, 2, 1));
     }
 }

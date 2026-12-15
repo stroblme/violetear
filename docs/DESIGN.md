@@ -120,7 +120,8 @@ It follows the [GNOME Human Interface Guidelines](https://developer.gnome.org/hi
   Lightroom's goes along under the RAW's new stem, its `SidecarForExtension` left as it is.
   The source is scanned once, its EXIF read on a thread per core and its sidecars found, and each template is planned from that scan, which keeps every hash a plan takes beside the file's etag, so trying templates walks a camera only once and reads a file again only once it changed.
   A photo whose size and blake3 hash match a file in its destination folder is skipped as a duplicate, and a destination another file holds, by its name or its sidecars', a RAW's `<stem>.xmp` among them, takes the first `-1`, `-2` … that frees every partner's.
-  A photo the source holds twice, under one name, size, capture time and hash, is copied once, since comparing every photo of one size would read a card of uncompressed RAWs whole.
+  A photo the source holds twice, under one name, size, capture time and hash, is copied once, and the second is skipped only along with every partner, so a pair stays together.
+  Only photos of one name and capture time are compared, since a card of uncompressed RAWs holds photos of one size and would otherwise be read whole.
   Each copy is a temp file in the destination folder, synced with the source's mtime and renamed in with `renameat2`'s `RENAME_NOREPLACE`, so nothing is ever written over.
   It goes a mebibyte at a time, each a `copy_file_range` that btrfs and XFS answer with a reflink, so a cancel stops a large copy at the next and takes its temp file away.
   A run copies four photos at once, since cameras and cards are bound by their I/O, and a move deletes a source only once it and its sidecars are copied.
@@ -573,7 +574,7 @@ It follows the [GNOME Human Interface Guidelines](https://developer.gnome.org/hi
 - The source is scanned on a worker, and the template entry, the config's `import_template`, is planned from that scan once typing pauses for 300 ms.
   One plan runs at a time, since a plan hashes every photo the library may hold already, and the scan keeps those hashes for the next.
 - Under the entry the first photo's destination shows, or in the error colour why the template names no file.
-- The plan lists every photo with where it goes in a `GtkListView`, a duplicate dimmed beside the file the library holds and a suffixed name marked Renamed, and a line under it counts the copies, the suffixes and the duplicates and gives the size of the copies.
+- The plan lists every photo with where it goes in a `GtkListView`, a duplicate dimmed beside the file the library holds or the copy the plan makes of its twin, and a suffixed name marked Renamed, and a line under it counts the copies, the suffixes and the duplicates and gives the size of the copies.
 - Move Photos (`import_move`) deletes each source once it is copied, so its first press asks again in the dialog itself, the button turning destructive beside a warning, and any change takes the question back.
 - Import keeps the template and the mode in the config and runs on a worker under a progress bar of the bytes copied with Cancel, which stops the copies on their way, the dialog staying up until it is done.
 - A toast says what was copied, skipped and failed, and the dialog closes, or stays with each failed photo listed with why in the plan's order.
