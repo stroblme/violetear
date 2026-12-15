@@ -8,6 +8,7 @@ use crate::tile::{self, Tile};
 use colibri_core::Photo;
 use gtk::prelude::*;
 use std::cell::{Cell, RefCell};
+use std::cmp::Reverse;
 use std::collections::HashMap;
 use std::rc::{Rc, Weak};
 
@@ -115,13 +116,15 @@ pub(super) fn details(photo: &Photo, distance: Option<u32>) -> String {
     }
 }
 
-/// Every item of a group but the one to keep, its highest rated, or its first of those rated
-/// alike, a rejected photo counting as unrated.
+/// Every item of a group but the one to keep, its highest rated, a rejected photo counting as
+/// unrated, then the largest file of those, then the oldest and then the first.
 pub(super) fn all_but_best(items: &[Item]) -> Vec<Item> {
-    let rating = |item: &Item| item.photo().meta.rating.unwrap_or(0);
     let best = (items.iter().enumerate())
         .rev()
-        .max_by_key(|(_, item)| rating(item))
+        .max_by_key(|(_, item)| {
+            let p = item.photo();
+            (p.meta.rating.unwrap_or(0), p.size, Reverse(p.mtime_ns))
+        })
         .map(|(at, _)| at);
     (items.iter().enumerate())
         .filter(|(at, _)| Some(*at) != best)
@@ -135,11 +138,15 @@ mod tests {
     use colibri_core::{Kind, Meta};
 
     fn item(rel: &str, rating: Option<u8>) -> Item {
+        sized(rel, rating, 1, 1)
+    }
+
+    fn sized(rel: &str, rating: Option<u8>, size: u64, mtime_ns: i64) -> Item {
         Item::new(Photo {
             rel: rel.to_string(),
             kind: Kind::Image,
-            size: 1,
-            mtime_ns: 1,
+            size,
+            mtime_ns,
             exif: Default::default(),
             meta: Meta {
                 rating,
@@ -149,11 +156,18 @@ mod tests {
     }
 
     #[test]
-    fn the_best_is_the_highest_rated_or_the_first() {
+    fn the_best_is_the_highest_rated_then_the_largest_then_the_oldest() {
         let rels = |items: Vec<Item>| items.iter().map(Item::rel).collect::<Vec<_>>();
         let rated = [item("a", Some(2)), item("b", Some(4)), item("c", Some(4))];
         assert_eq!(rels(all_but_best(&rated)), ["a", "c"]);
         let unrated = [item("a", None), item("b", None)];
         assert_eq!(rels(all_but_best(&unrated)), ["b"]);
+        let copies = [
+            sized("unrated", None, 2000, 1),
+            sized("smaller", Some(1), 500, 1),
+            sized("original", Some(1), 1000, 2),
+            sized("newer", Some(1), 1000, 3),
+        ];
+        assert_eq!(rels(all_but_best(&copies)), ["unrated", "smaller", "newer"]);
     }
 }

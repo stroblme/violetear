@@ -28,6 +28,7 @@ It follows the [GNOME Human Interface Guidelines](https://developer.gnome.org/hi
   A worker that panics or fails says why on its way out (`Event::WorkerGone`), since nothing indexes or watches the library after it.
 - **The index** (`index`) is SQLite with WAL, one file a library in `~/.cache/colibri/index/`, named by a hash of the library's canonical root.
   It holds `folders`, `photos` (each file's stat, its EXIF, its sidecar's fields and what the analysis pass measured) and `tags`, indexed on a folder's order (capture time, then name) and on capture time and rating.
+  Photos alike in capture time and name come by their folder, so two in different folders keep one order.
   An index of another schema version, or one SQLite cannot read, is deleted and built anew, which costs the same however large it is.
   Every write is `BEGIN IMMEDIATE`, so a second writer waits under the busy timeout and never fails at once with "database is locked".
 - **A walk reads on a pool and writes on one thread** (`walk`).
@@ -46,7 +47,7 @@ It follows the [GNOME Human Interface Guidelines](https://developer.gnome.org/hi
   It decodes the photo shrunk to 512 px, the thumbnail spec's x-large, in its own colours as a thumbnail is made, and never reads a cached thumbnail, since another app's would score differently.
   Four threads of its own share the work, each holding one whole decoded photo, so its memory stays bounded and the window keeps the other cores and the global rayon pool.
   The row keeps the photo's pHash, its sharpness, its share of clipped highlights and of crushed shadows and its mean luma, beside the mtime of the file they were measured from.
-  A photo whose mtime has moved on is measured again and its old measures are not read meanwhile, while a sidecar's change keeps them, and a file that does not decode is measured once and left empty.
+  A photo whose mtime has moved on is measured again and its old measures are not read meanwhile, while a sidecar's change keeps them, and a file that does not decode, or whose decoder panics, is measured once and left empty.
   Each batch reaches the window as `Event::Analysed` with its count, and RAW and video wait until they have decoders.
   No event marks the pass's end, so `Library::unanalysed` counts the photos it has yet to measure.
 - **Reads run on the caller's thread** through the library's own connection, and so does `set_meta`.
@@ -489,7 +490,7 @@ It follows the [GNOME Human Interface Guidelines](https://developer.gnome.org/hi
   A `GtkListView` holds the groups, so only the rows on screen hold tiles, and a row shows its first 24 photos with a count of the rest, so a timelapse of thousands of alike frames stays one row.
 - The arrows, Home and End move the active photo, outlined in the accent colour, Left and Right through a group and on into the next, Up and Down to the group before or after, and the culling keys act on it.
   A right click on a photo makes it the active one and opens its menu (Photo menu).
-- Reject All but the Best, the button over each group or `B` for the active photo's, keeps the group's highest rated photo, or its first of those rated alike, and rejects the rest through the culling's writes, with Undo in the toast.
+- Reject All but the Best, the button over each group or `B` for the active photo's, keeps the group's highest rated photo, of those rated alike the largest file and of those alike in size the oldest, and rejects the rest through the culling's writes, with Undo in the toast (user decision 2026-12-15).
 - While the analysis pass still measures photos a banner counts them, and the similar photos are looked for again once it is done, since only a measured photo has a pHash, while duplicates need no pass.
 - A library without groups says so in an `AdwStatusPage`, and Escape goes back to the grid.
 
@@ -508,6 +509,7 @@ It follows the [GNOME Human Interface Guidelines](https://developer.gnome.org/hi
 - A closed stack's top stands for its partners, so a culling key or an Info edit of it reaches the RAW beside its JPEG too and both sidecars say the same, as darktable and Lightroom each read their own.
   The other shots of a burst are left as they were, as in Lightroom, where a key on a closed stack acts on its top alone, since each shot is a photo of its own.
 - Stars given to a rejected photo lift the reject and a reject takes the stars, since a sidecar keeps both in `xmp:Rating` as darktable writes it.
+  A reject lifted with `U` therefore leaves the photo unrated, as in darktable, and the window's Undo is the way back to the stars it had (user decision 2026-12-15).
 - An edit shows on the photo at once and is written through `Library::set_meta` on the window's one writer thread, in order, so a slow disk never holds up typing and two quick edits of one photo land as they were made.
   A write that fails puts the photo back and says why in a toast, and the window waits for the writes on their way as it closes, opens another library or quits.
 - An edit of several photos says what it did in a toast with Undo ("Rated 12 photos 3 stars"), which writes back what each held before.
@@ -708,7 +710,7 @@ It follows the [GNOME Human Interface Guidelines](https://developer.gnome.org/hi
 ### Preferences
 
 - An `AdwPreferencesDialog` holds an Appearance group, with Theme as an `AdwComboRow` (System, Light, Dark, Solarized) and Focus Mode as an `AdwSwitchRow`, on by default and subtitled with what it fades, a Culling group with Auto Advance, off by default, and a Slideshow group with the Interval in seconds, 4 by default.
-- A destructive Restore Defaults `AdwButtonRow` ends it and keeps the recent libraries, the one reopened at startup, the smart albums and the presets, since they are the user's and not settings with a default.
+- A destructive Restore Defaults `AdwButtonRow` ends it and keeps the recent libraries, the one reopened at startup, the smart albums, the presets and the last import's template and mode, since they are the user's and not settings with a default.
   It asks nothing first, as what it resets is two picks away from coming back.
 - A click outside it closes it.
 - Each window builds its dialog once, on idle after it opens, and presents that one again, since accent found that building it on the first opening held the main thread before its animation could run.
