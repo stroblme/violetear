@@ -185,14 +185,15 @@ pub fn run(plan: &Plan) -> Result<Report> {
 /// The renames that make `plan`'s moves, in order. A move onto another move's old name parks under
 /// a hidden name in its folder first and lands once every other file has moved, so a swap or a
 /// cycle lands, while every other move goes straight to its new name, so a kill on the way leaves
-/// all but the parked files under a name the walk lists.
+/// all but the parked files under a name the walk lists. Names are compared without case, since
+/// FAT and exFAT take a name in another case for the same file.
 fn steps(plan: &Plan) -> Vec<(PathBuf, PathBuf)> {
-    let sources: HashSet<&str> = plan.moves.iter().map(|m| m.from.as_str()).collect();
+    let sources: HashSet<String> = plan.moves.iter().map(|m| m.from.to_lowercase()).collect();
     let pid = std::process::id();
     let (mut park, mut direct, mut land) = (Vec::new(), Vec::new(), Vec::new());
     for (i, m) in plan.moves.iter().enumerate() {
         let (from, to) = (plan.root.join(&m.from), plan.root.join(&m.to));
-        if sources.contains(m.to.as_str()) {
+        if sources.contains(&m.to.to_lowercase()) {
             let parked = from.with_file_name(format!(".colibri-rename-{pid}-{i}"));
             park.push((from, parked.clone()));
             land.push((parked, to));
@@ -315,18 +316,26 @@ mod tests {
     fn only_a_move_onto_another_moves_old_name_parks_under_a_hidden_one() {
         let plan = Plan {
             root: PathBuf::from("/l"),
-            moves: moves(&[("a.jpg", "b.jpg"), ("b.jpg", "c.jpg"), ("d.jpg", "e.jpg")]),
+            moves: moves(&[
+                ("a.jpg", "b.jpg"),
+                ("b.jpg", "c.jpg"),
+                ("d.jpg", "e.jpg"),
+                ("f.jpg", "F.jpg"),
+            ]),
             conflicts: Vec::new(),
         };
-        let parked = format!("/l/.colibri-rename-{}-0", std::process::id());
+        let parked = |i| format!("/l/.colibri-rename-{}-{i}", std::process::id());
+        let (parked, cased) = (parked(0), parked(3));
         let steps: Vec<(String, String)> = (steps(&plan).iter())
             .map(|(from, to)| (from.display().to_string(), to.display().to_string()))
             .collect();
         let want = [
             ("/l/a.jpg", parked.as_str()),
+            ("/l/f.jpg", cased.as_str()),
             ("/l/b.jpg", "/l/c.jpg"),
             ("/l/d.jpg", "/l/e.jpg"),
             (parked.as_str(), "/l/b.jpg"),
+            (cased.as_str(), "/l/F.jpg"),
         ];
         assert_eq!(steps, want.map(|(f, t)| (f.to_string(), t.to_string())));
     }
