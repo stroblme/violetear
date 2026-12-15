@@ -49,7 +49,7 @@ impl Pane {
             });
             turns.append(&button);
         }
-        let tools = gtk::Box::builder().spacing(6).homogeneous(true).build();
+        let tools = crate::sidebar::wrapping_row();
         tools.append(&self.tool_button("Crop", "Crop (R)", Tool::Crop));
         tools.append(&self.tool_button("Straighten", "Draw a line to level", Tool::Level));
         let aspect = gtk::DropDown::from_strings(&ASPECTS.map(|(name, _)| name));
@@ -79,14 +79,11 @@ impl Pane {
     /// The retouch group: the heal, clone and red-eye tools, the size of a new disc and the
     /// feather every disc fades over.
     pub(super) fn retouch(self: &Rc<Self>, group: &gtk::ListBox) {
-        let tools = gtk::Box::builder()
-            .spacing(6)
-            .homogeneous(true)
-            .margin_start(12)
-            .margin_end(12)
-            .margin_top(12)
-            .margin_bottom(6)
-            .build();
+        let tools = crate::sidebar::wrapping_row();
+        tools.set_margin_start(12);
+        tools.set_margin_end(12);
+        tools.set_margin_top(12);
+        tools.set_margin_bottom(6);
         tools.append(&self.tool_button("Heal", "Heal (Q)", Tool::Heal));
         tools.append(&self.tool_button("Clone", "Clone", Tool::Clone));
         tools.append(&self.tool_button("Red Eye", "Red Eye", Tool::RedEye));

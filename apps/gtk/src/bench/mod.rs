@@ -184,6 +184,15 @@
 //!   tree picked <rel> folder=<folder>` once the grid has it selected, and `bench tree menu
 //!   sections=<n>` once the Menu key has opened the photo menu on its row. It writes, so it
 //!   refuses a library outside `/tmp`.
+//! - `COLIBRI_BENCH_SIDEBAR=1` (or a folder for pictures of the Info and Edit panes, light and
+//!   dark, as the sidebar opens and dragged to its narrowest) with a folder: opens `DSCF0401.JPG`
+//!   in the loupe with the Edit pane in front and every section open, lays Black & White by its
+//!   toggle and Warm's values through their sliders, and prints `bench sidebar looks on=<names>`,
+//!   then the sidebar's and each pane's minimum width as `bench sidebar min=<w> <pane>=<w> …`, the
+//!   labels the narrowest sidebar cuts as `bench sidebar narrowest cut=<labels>`, and last `bench
+//!   sidebar width=<w> narrowest=<n> cut=<labels>`, those cut at 280 px. It exits 1 unless both
+//!   looks show as on, the sidebar opens at 280 px and drags down to 200 px, and neither pane cuts
+//!   a label at 280 px.
 
 mod commands;
 mod dialogs;
@@ -195,6 +204,7 @@ mod output;
 mod places;
 mod remote;
 mod shell;
+mod sidebar;
 mod tree;
 mod views;
 
@@ -341,6 +351,9 @@ pub fn install_bench_hooks(window: &Rc<Window>) {
     }
     if let Some(shot) = std::env::var_os("COLIBRI_BENCH_TREE") {
         tree::tree(window, PathBuf::from(shot));
+    }
+    if let Some(shots) = std::env::var_os("COLIBRI_BENCH_SIDEBAR") {
+        sidebar::sidebar(window, PathBuf::from(shots));
     }
 }
 

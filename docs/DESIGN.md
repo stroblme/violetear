@@ -373,6 +373,8 @@ It follows the [GNOME Human Interface Guidelines](https://developer.gnome.org/hi
 - An `AdwInlineViewSwitcher` in icon mode sits over an `AdwViewStack` of the panes, Folders, Library, Info and Edit.
   Each toggle has its pane's title as its tooltip, so the icons stay discoverable.
 - Its width is dragged on the `GtkPaned` handle, from 280 px by default down to 200 px.
+  Every pane fits 200 px, as a row of buttons wraps onto another line and a toggle's padding narrows where the sidebar is too narrow for them, and nothing is cut at 280 px.
+  At 200 px only the looks' names and the mixer's Saturation and Luminance are shortened, each with its name as a tooltip.
 - Below 760 sp an `AdwBreakpoint` hides the sidebar, which is the default sidebar beside a 480 px column.
   Above it the sidebar comes back as it was, at its dragged width, and `F9` still shows it in a narrow window.
 

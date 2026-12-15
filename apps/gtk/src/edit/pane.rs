@@ -115,7 +115,7 @@ impl Pane {
     pub fn attach(self: &Rc<Self>, edit: &Rc<Edit>) {
         self.edit.replace(Rc::downgrade(edit));
         self.hear_presses();
-        let autos = gtk::Box::builder().spacing(6).homogeneous(true).build();
+        let autos = crate::sidebar::wrapping_row();
         for (label, white_balance) in [("Auto Exposure", false), ("Auto White Balance", true)] {
             let button = gtk::Button::builder()
                 .child(
@@ -189,6 +189,7 @@ impl Pane {
             .max_children_per_line(6)
             .column_spacing(6)
             .row_spacing(6)
+            .css_classes(["colibri-compact"])
             .build();
         for (index, look) in develop::looks().iter().enumerate() {
             // Ellipsized, so the strip never holds the sidebar wider than it is dragged.
@@ -419,15 +420,15 @@ impl Pane {
     /// The HSL mixer: a switch between hue, saturation and luminance over the eight bands.
     fn mixer(self: &Rc<Self>, group: &gtk::ListBox) {
         let mode = Rc::new(Cell::new(0usize));
-        // Across the row's whole width, so its labels line up with the sliders' names and
-        // Saturation keeps the room a flat toggle's wider padding takes.
+        // Across the row's whole width, so its labels line up with the sliders' names, each
+        // toggle as wide as its word, so the words fit the sidebar's default width.
         let switch = adw::ToggleGroup::builder()
-            .homogeneous(true)
             .margin_top(12)
+            .css_classes(["flat", "colibri-compact"])
             .build();
-        switch.add_css_class("flat");
         for name in ["Hue", "Saturation", "Luminance"] {
-            switch.add(adw::Toggle::builder().name(name).label(name).build());
+            let toggle = adw::Toggle::builder().name(name).label(name).tooltip(name);
+            switch.add(toggle.build());
         }
         switch.set_active(0);
         let heading = gtk::Label::builder()
@@ -528,7 +529,7 @@ impl Pane {
                 save::overwrite(&window);
             }
         });
-        let more = gtk::Box::builder().spacing(6).homogeneous(true).build();
+        let more = crate::sidebar::wrapping_row();
         more.append(reset);
         more.append(overwrite);
         let foot = gtk::Box::builder()

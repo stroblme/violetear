@@ -511,7 +511,10 @@ fn install_collapse(
 /// where the window's would band against it. A divider under the pointer takes the accent colour
 /// without changing size, so it says it can be dragged before it is. `box-shadow: none` is what
 /// makes that visible at all, as Adwaita draws the line as an inset shadow covering the handle.
-/// The toasts' pile spaces them itself, so each toast drops Adwaita's margin.
+/// The toasts' pile spaces them itself, so each toast drops Adwaita's margin. The toggles and
+/// buttons of a sidebar row marked `.colibri-compact` take a narrow padding and no minimum width,
+/// which shows only where the sidebar is too narrow to stretch them past it, and a compact flow
+/// box's slots drop their padding, so its buttons line up with the rows around it.
 pub fn install_css() {
     let Some(display) = gdk::Display::default() else {
         return;
@@ -523,7 +526,12 @@ pub fn install_css() {
            background-color: var(--view-bg-color); }} \
          .colibri-flat > revealer > box {{ box-shadow: none; }} \
          paned > separator:hover {{ box-shadow: none; background-color: var(--accent-bg-color); }} \
-         .colibri-toasts toast {{ margin: 0; }} {} {} {} {} {} {} {} {} {} {}",
+         .colibri-toasts toast {{ margin: 0; }} \
+         .colibri-compact > toggle, .colibri-compact > button, \
+           .colibri-compact > flowboxchild > button {{ \
+           min-width: 0; padding-left: 4px; padding-right: 4px; }} \
+         .colibri-compact > flowboxchild {{ padding: 0; }} \
+         {} {} {} {} {} {} {} {} {} {}",
         fade::css(),
         grid::css(),
         crate::tile::css(),

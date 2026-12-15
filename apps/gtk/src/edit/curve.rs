@@ -41,27 +41,35 @@ pub struct CurveEditor {
 
 impl CurveEditor {
     pub fn new() -> Rc<CurveEditor> {
-        let switch = adw::ToggleGroup::builder().homogeneous(true).build();
-        switch.add_css_class("flat");
+        // Each toggle as wide as its word, so the words fit the sidebar's default width.
+        let switch = adw::ToggleGroup::builder()
+            .css_classes(["flat", "colibri-compact"])
+            .build();
         for (name, label) in [
             ("rgb", "RGB"),
             ("red", "Red"),
             ("green", "Green"),
             ("blue", "Blue"),
         ] {
-            switch.add(adw::Toggle::builder().name(name).label(label).build());
+            let toggle = adw::Toggle::builder()
+                .name(name)
+                .label(label)
+                .tooltip(label);
+            switch.add(toggle.build());
         }
         switch.set_active(0);
         let area = gtk::DrawingArea::builder()
             .content_height(220)
+            .margin_start(12)
+            .margin_end(12)
             .focusable(true)
             .build();
         area.update_property(&[gtk::accessible::Property::Label("Curve")]);
+        // The switch across the row's whole width, as the mixer's is, so its words fit a sidebar
+        // dragged to its narrowest.
         let column = gtk::Box::builder()
             .orientation(gtk::Orientation::Vertical)
             .spacing(6)
-            .margin_start(12)
-            .margin_end(12)
             .margin_top(12)
             .margin_bottom(12)
             .build();
