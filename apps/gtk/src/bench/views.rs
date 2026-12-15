@@ -321,6 +321,10 @@ pub fn menu(window: &Rc<Window>) {
             fail("no map");
         };
         let marker = soon(&win, || {
+            // Once the map has taken the keyboard, which it does on idle as it opens and a main
+            // loop busy drawing the world's tiles can put off past its markers' coming.
+            let focus = gtk::prelude::GtkWindowExt::focus(&window.window)?;
+            focus.is_ancestor(&map.page).then_some(())?;
             let mut todo: Vec<gtk::Widget> = vec![map.page.clone().upcast()];
             while let Some(widget) = todo.pop() {
                 if widget.is::<shumate::Marker>() && widget.is_mapped() {
