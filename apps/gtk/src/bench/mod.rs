@@ -39,6 +39,14 @@
 //!   survey to the first frame with every photo painted. Then it drops the active photo and prints
 //!   `bench survey dropped count=<n> selected=<m>`, exiting 1 unless both are five. It refuses a
 //!   library outside `/tmp`, as the compare drill does.
+//! - `COLIBRI_BENCH_MENU=1` with a folder inside `/tmp`: opens the photo menu by real input
+//!   through `build-aux/xtest.py`, by Menu in the grid, a right click on compare's select,
+//!   Shift+F10 in survey, Menu in the duplicates of a copy it makes of `IMG_0105.JPG` and Menu on
+//!   a map marker, each pressed twice. It prints `bench menu <view> menus=<n> current=<rel>` for
+//!   each, the map's with the count of the marker's photos, and exits 1 unless one menu is open on
+//!   the photos it was asked for. In compare it picks Open and prints `bench menu opened <rel>
+//!   compare-kept=true` once the loupe shows the select with compare still open, and it ends with
+//!   `bench menu done`. It writes, so it refuses a library outside `/tmp`.
 //! - `COLIBRI_BENCH_EDIT=1` with a folder: opens its `DSCF0401.JPG`, the generated photo at a
 //!   camera's size, in the loupe with the Edit pane in front, and prints `bench edit preview
 //!   <w>x<h>`, then for exposure and noise reduction moved through their sliders and for the
@@ -239,6 +247,9 @@ pub fn install_bench_hooks(window: &Rc<Window>) {
     }
     if std::env::var_os("COLIBRI_BENCH_SURVEY").is_some() {
         views::survey(window);
+    }
+    if std::env::var_os("COLIBRI_BENCH_MENU").is_some() {
+        views::menu(window);
     }
     if std::env::var_os("COLIBRI_BENCH_EDIT").is_some() {
         edit::latency(window);

@@ -360,6 +360,15 @@ impl Groups {
         self.groups.borrow().get(at)?.items.get(place).cloned()
     }
 
+    /// Where the menu Menu or Shift+F10 asks for opens: on the active photo's tile, while its row
+    /// is laid out.
+    pub fn menu_anchor(&self) -> Option<crate::menu::Anchor> {
+        let (at, place) = self.active.get();
+        let rows = self.rows.borrow();
+        let tile = rows.get(&at)?.shown.borrow().get(place)?.root.clone();
+        Some((tile.upcast(), None))
+    }
+
     /// Make `place` in group `at` the photo the keys act on, scrolled into view.
     fn set_active(self: &Rc<Self>, (at, place): (usize, usize)) {
         let old = self.active.replace((at, place));

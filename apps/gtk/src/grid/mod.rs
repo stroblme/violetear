@@ -180,11 +180,6 @@ impl Grid {
             let Some(window) = weak.upgrade() else {
                 return glib::Propagation::Proceed;
             };
-            if let Some(grid) = window.grid().filter(|_| menu::asked(key, state)) {
-                let at = menu::focus_in(grid.page.upcast_ref(), grid.view.upcast_ref());
-                menu::popup(&grid.page, &menu::photo_menu(), at);
-                return glib::Propagation::Stop;
-            }
             let stacked = window.grid().is_some_and(|g| g.stack_key(key, state));
             if stacked || window.view_key(key, state) {
                 return glib::Propagation::Stop;
@@ -468,6 +463,13 @@ impl Grid {
         if let Some(at) = self.store.find(item) {
             self.view.scroll_to(at, gtk::ListScrollFlags::SELECT, None);
         }
+    }
+
+    /// Where the menu Menu or Shift+F10 asks for opens: at the photo with the keyboard, while the
+    /// photos have it.
+    pub fn menu_anchor(&self) -> Option<menu::Anchor> {
+        let at = menu::focus_in(self.page.upcast_ref(), self.view.upcast_ref())?;
+        Some((self.page.clone().upcast(), Some(at)))
     }
 
     /// Open the menu of `item`, right-clicked at `at` in its `cell`: of the selection where the

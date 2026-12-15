@@ -467,7 +467,8 @@ impl Facts {
             "win.save-as" => self.editing || (self.current.len() == 1 && images().count() == 1),
             "win.print" => images().next().is_some(),
             "win.edit-photo" => self.current.len() == 1 && images().count() == 1,
-            "win.compare" => any && self.shown > 1,
+            // Compare in front would only start over.
+            "win.compare" => any && self.shown > 1 && self.front != Front::Compare,
             "win.survey" => grid && self.selected > 1,
             "win.batch" => grid && self.selected > 0,
             "win.geotag" | "win.slideshow" => grid && self.library,
@@ -584,6 +585,7 @@ const SHORTCUTS: &[(&str, &[Shortcut])] = &[
             Action("win.open-recent"),
             Action("win.import"),
             Action("win.rename"),
+            Key("A Photo’s Menu", "Menu <Shift>F10"),
             Action("win.undo"),
             Action("win.redo"),
         ],
@@ -607,7 +609,6 @@ const SHORTCUTS: &[(&str, &[Shortcut])] = &[
             Key("Open or Close the Selected Stacks", "<Shift>s"),
             Key("Zoom In, Zoom Out", "plus minus"),
             Key("Fit, 100 %", "<Primary>0 <Primary>1"),
-            Key("A Photo’s Menu", "Menu <Shift>F10"),
         ],
     ),
     (

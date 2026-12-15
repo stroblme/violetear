@@ -465,6 +465,7 @@ It follows the [GNOME Human Interface Guidelines](https://developer.gnome.org/hi
   A zoom counts file pixels and decodes a photo whole past its preview, as the loupe's does.
 - Left and Right step the candidate, Up makes it the select and the next photo the candidate, and Down swaps the two, as Lightroom's arrows do, and the Make Select and Swap buttons do the same.
 - The culling keys act on the active side, outlined in the accent colour, which a click or Tab picks, and the Info pane shows its photo.
+- A right click on a side makes it the active one and opens its photo's menu (Photo menu), whose Open shows the photo in the loupe's tab and leaves Compare open in its own.
 - Escape goes back to the grid with the select selected alone.
 
 ### Survey
@@ -661,11 +662,13 @@ It follows the [GNOME Human Interface Guidelines](https://developer.gnome.org/hi
 
 ### Photo menu
 
-- A `GtkPopoverMenu` of the action table's commands on the current photos, after accent's file menus, opened by a right click on a grid cell, a survey, duplicate or quality tile or a map marker, and by the Menu key or Shift+F10 in the grid.
+- A `GtkPopoverMenu` of the action table's commands on the current photos, after accent's file menus, opened by a right click on a grid cell, a side of compare, a survey, duplicate or quality tile or a map marker.
+  The Menu key or Shift+F10 opens it on the photo with the keyboard in the grid and the quality view, on the active photo of compare, survey and the duplicates, and on the marker with the keyboard.
+  The tab view hears them once the view in front has let them by, so one handler serves every view, while a marker hears them itself, as it selects its photos first.
 - A right click on a photo of the selection opens the menu of the whole selection, and one on another photo selects it alone first, as a click would, so every command acts on what the menu was opened for through `Window::current`.
-  In survey and the duplicates it makes the photo the active one, and on the map it selects the marker's photos.
+  In compare, survey and the duplicates it makes the photo the active one, and on the map it selects the marker's photos.
 - Its sections hold Open, Compare, Survey, Edit and Slideshow, then Rating, Flag and Label as submenus of the culling keys' choices, then Rename… and Geotag from GPX…, then Show on Map, Copy Path and Open in Terminal, which opens a shell in the photo's folder, then Save As…, Apply a Preset to the Selection… and Print….
-- A command that does not apply to the photos is hidden, as Edit for a RAW, a video or several photos, Survey for one photo and Show on Map for a photo with no place.
+- A command that does not apply to the photos is hidden, as Edit for a RAW, a video or several photos, Survey for one photo, Show on Map for a photo with no place and Compare in Compare, which would only start it over.
   The duplicates and quality views hide the commands on the grid's selection, which they do not show, Survey, Slideshow, Geotag from GPX… and Apply a Preset to the Selection….
 - The popover hangs off a plain box, as GTK lays a popover out again only as its parent is allocated, gives the keyboard back as it closes and is let go of from an idle, since `closed` comes inside the item's own click.
 
@@ -770,6 +773,7 @@ It follows the [GNOME Human Interface Guidelines](https://developer.gnome.org/hi
 | Open Recent | `Ctrl+R` |
 | Import | `Ctrl+Shift+I` |
 | Rename the Current Photos | `F2` |
+| A Photo's Menu | `Menu`, `Shift+F10` |
 | Undo, Redo | `Ctrl+Z`, `Ctrl+Shift+Z` |
 
 ### Palette and search
@@ -792,7 +796,6 @@ It follows the [GNOME Human Interface Guidelines](https://developer.gnome.org/hi
 | Open or Close the Selected Stacks | `Shift+S` |
 | Zoom In, Zoom Out | `+`, `-`, Ctrl+scroll |
 | Fit, 100 % | `Ctrl+0`, `Ctrl+1` |
-| A Photo's Menu | `Menu`, `Shift+F10` |
 
 ### Map
 
