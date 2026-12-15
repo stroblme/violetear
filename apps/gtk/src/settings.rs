@@ -182,7 +182,8 @@ fn theme_index(theme: Theme) -> u32 {
 }
 
 /// Restore Defaults, which keeps the recent libraries, the one reopened at startup, the smart
-/// albums, the presets and the export presets: they are the user's, not settings with a default.
+/// albums, the presets, the export presets and the last import's template and mode: they are the
+/// user's, not settings with a default.
 fn reset_group(rows: &Rc<Rows>) -> adw::PreferencesGroup {
     let group = adw::PreferencesGroup::new();
     let row = adw::ButtonRow::builder().title("Restore Defaults").build();
@@ -197,6 +198,8 @@ fn reset_group(rows: &Rc<Rows>) -> adw::PreferencesGroup {
                 smart_albums: std::mem::take(&mut c.smart_albums),
                 presets: std::mem::take(&mut c.presets),
                 export_presets: std::mem::take(&mut c.export_presets),
+                import_template: std::mem::take(&mut c.import_template),
+                import_move: c.import_move,
                 ..Config::default()
             }
         });

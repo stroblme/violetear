@@ -5,7 +5,8 @@
 //! The groups come from the library on a worker, newest first, and each row lays out the photos
 //! of the group it is bound to, so only the rows on screen hold tiles. The arrows move the photo
 //! the culling keys act on, outlined in the accent colour, and Reject All but the Best (`B`)
-//! keeps a group's highest rated photo, or its first, and rejects the rest.
+//! keeps a group's highest rated photo, the largest and then the oldest of those rated alike, and
+//! rejects the rest.
 
 mod rows;
 
@@ -405,8 +406,8 @@ impl Groups {
         }
     }
 
-    /// Reject every photo of group `at` but its highest rated one, or its first of those rated
-    /// alike, through the culling's writes, so the toast says so with Undo.
+    /// Reject every photo of group `at` but its best (`all_but_best`) through the culling's
+    /// writes, so the toast says so with Undo.
     fn keep_best(&self, at: usize) {
         let Some(window) = self.window.upgrade() else {
             return;

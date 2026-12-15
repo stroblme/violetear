@@ -40,22 +40,11 @@ impl Edit {
         })
     }
 
-    /// Make the edit on `meta`. Stars lift a reject and a reject takes the stars, since a
-    /// sidecar keeps both in `xmp:Rating` as darktable writes it.
+    /// Make the edit on `meta`, where stars lift a reject and a reject takes the stars.
     pub fn apply(self, meta: &mut Meta) {
         match self {
-            Edit::Stars(n) => {
-                meta.rating = (n > 0).then_some(n);
-                if meta.flag == Flag::Reject {
-                    meta.flag = Flag::None;
-                }
-            }
-            Edit::Flag(flag) => {
-                meta.flag = flag;
-                if flag == Flag::Reject {
-                    meta.rating = None;
-                }
-            }
+            Edit::Stars(n) => meta.set_rating(n),
+            Edit::Flag(flag) => meta.set_flag(flag),
             Edit::Label(label) => meta.label = Some(label),
         }
     }
@@ -251,19 +240,5 @@ mod tests {
             "a chord is a command"
         );
         assert_eq!(Edit::of(Key::a, M::empty()), None);
-    }
-
-    #[test]
-    fn stars_lift_a_reject_and_a_reject_takes_the_stars() {
-        let mut meta = Meta {
-            rating: Some(4),
-            ..Meta::default()
-        };
-        Edit::Flag(Flag::Reject).apply(&mut meta);
-        assert_eq!((meta.rating, meta.flag), (None, Flag::Reject));
-        Edit::Stars(2).apply(&mut meta);
-        assert_eq!((meta.rating, meta.flag), (Some(2), Flag::None));
-        Edit::Flag(Flag::Pick).apply(&mut meta);
-        assert_eq!((meta.rating, meta.flag), (Some(2), Flag::Pick));
     }
 }

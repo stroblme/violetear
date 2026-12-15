@@ -81,6 +81,25 @@ pub struct Meta {
     pub gps: Option<Gps>,
 }
 
+impl Meta {
+    /// Give the photo `stars`, 0 taking them away. Stars lift a reject, since a sidecar keeps
+    /// both in `xmp:Rating` as darktable writes it.
+    pub fn set_rating(&mut self, stars: u8) {
+        self.rating = (stars > 0).then_some(stars);
+        if self.flag == Flag::Reject {
+            self.flag = Flag::None;
+        }
+    }
+
+    /// Pick, reject or unflag the photo. A reject takes the stars, as both live in `xmp:Rating`.
+    pub fn set_flag(&mut self, flag: Flag) {
+        self.flag = flag;
+        if flag == Flag::Reject {
+            self.rating = None;
+        }
+    }
+}
+
 /// What the file says about itself, read from its embedded EXIF.
 #[derive(Debug, Clone, PartialEq, Default, serde::Serialize, serde::Deserialize)]
 pub struct Exif {
@@ -103,6 +122,17 @@ pub struct Exif {
     pub orientation: u8,
     pub width: u32,
     pub height: u32,
+}
+
+impl Exif {
+    /// The camera as colibri names it, the model alone where it starts with the make, as
+    /// `Canon EOS R5` does, else the make and the model.
+    pub fn camera(&self) -> String {
+        match self.model.starts_with(&self.make) {
+            true => self.model.clone(),
+            false => format!("{} {}", self.make, self.model).trim().to_string(),
+        }
+    }
 }
 
 /// One file of the library as the index lists it.
@@ -151,5 +181,34 @@ mod tests {
         assert_eq!(kind("f.jpg.xmp"), None);
         assert_eq!(kind("notes.txt"), None);
         assert_eq!(kind("jpg"), None);
+    }
+
+    #[test]
+    fn stars_lift_a_reject_and_a_reject_takes_the_stars() {
+        let mut meta = Meta {
+            rating: Some(4),
+            ..Meta::default()
+        };
+        meta.set_flag(Flag::Reject);
+        assert_eq!((meta.rating, meta.flag), (None, Flag::Reject));
+        meta.set_rating(2);
+        assert_eq!((meta.rating, meta.flag), (Some(2), Flag::None));
+        meta.set_flag(Flag::Pick);
+        assert_eq!((meta.rating, meta.flag), (Some(2), Flag::Pick));
+    }
+
+    #[test]
+    fn the_camera_is_its_model_alone_where_that_names_the_make() {
+        let camera = |make: &str, model: &str| {
+            let exif = Exif {
+                make: make.to_string(),
+                model: model.to_string(),
+                ..Exif::default()
+            };
+            exif.camera()
+        };
+        assert_eq!(camera("Canon", "Canon EOS R5"), "Canon EOS R5");
+        assert_eq!(camera("FUJIFILM", "X-T5"), "FUJIFILM X-T5");
+        assert_eq!(camera("", ""), "");
     }
 }
