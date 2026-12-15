@@ -83,7 +83,7 @@ pub fn photo_menu() -> gio::Menu {
 
 /// Show `menu` on `host` pointing at `at`, in `host`'s coordinates, or at the whole of `host`,
 /// and answer its popover. `host` is a plain widget, since GTK lays a popover out again only as
-/// its parent is allocated, which a list view's own allocation never does.
+/// its parent is allocated, which a list view's or a stack's own allocation never does.
 ///
 /// The keyboard goes back to the widget that had it as the menu closes, before the item's action
 /// runs, and the popover is let go of from an idle, as `closed` comes inside the item's own click

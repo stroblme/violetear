@@ -1,10 +1,10 @@
 //! The quality view: a tab of the photos the quality scan calls blurred or badly exposed, in the
 //! grid's folder or the whole library, each with its reasons as chips.
 //!
-//! Nothing is rejected until the user says so. The suspects are selected as the grid's photos
-//! are, with the pointer, Shift, Ctrl and `Ctrl+A` or Select All, and Reject Selected, or `X`,
-//! rejects them through the culling's writes with Undo in its toast. The thresholds are the
-//! config's `[quality]` table.
+//! The scan rejects nothing itself. The suspects are selected as the grid's photos are, with the
+//! pointer, Shift, Ctrl and `Ctrl+A` or Select All, the first one whenever a scan leaves none
+//! selected, and Reject Selected, or `X`, rejects them through the culling's writes with Undo in
+//! its toast. The thresholds are the config's `[quality]` table.
 
 use crate::analysis;
 use crate::cull::{self, Edit};
@@ -276,6 +276,11 @@ impl Quality {
             .collect();
         self.reasons.replace(reasons);
         self.store.splice(0, self.store.n_items(), &items);
+        // The first suspect is picked whenever none is, as in the grid, so the Menu key and the
+        // culling keys always have one.
+        if !items.is_empty() && self.selection.selection().is_empty() {
+            self.selection.select_item(0, true);
+        }
         self.empty
             .set_description(Some(match self.scope.active_name().as_deref() {
                 Some("folder") => {

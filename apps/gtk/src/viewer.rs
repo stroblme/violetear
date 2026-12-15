@@ -19,9 +19,12 @@ use gtk::gdk;
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
-/// A zoom, `None` for fitted, and the point of the photo in the middle of the view, as fractions
-/// of its width and height.
-pub type View = (Option<f64>, (f64, f64));
+/// A zoom, `None` for fitted, and the point of the photo in the middle of the view ([`Centre`]).
+pub type View = (Option<f64>, Centre);
+
+/// The point of the photo in the middle of the view, as fractions of its width and height, `None`
+/// along an axis the photo fits in, where it sits in the middle and has no point to give.
+pub type Centre = [Option<f64>; 2];
 
 /// The page that shows the spinner while the photo's decode takes a moment.
 const LOADING: &str = "loading";
@@ -392,27 +395,23 @@ impl Viewer {
         }
     }
 
-    /// The point of the photo in the middle of the view, as fractions of its width and height,
-    /// the middle of an axis the photo fits in.
-    pub fn centre(&self) -> (f64, f64) {
-        let at = |a: gtk::Adjustment| match a.upper() > a.page_size() {
-            true => (a.value() + a.page_size() / 2.0) / a.upper(),
-            false => 0.5,
-        };
-        (
-            at(self.scroller.hadjustment()),
-            at(self.scroller.vadjustment()),
-        )
+    /// The point of the photo in the middle of the view.
+    pub fn centre(&self) -> Centre {
+        [self.scroller.hadjustment(), self.scroller.vadjustment()].map(|a| {
+            (a.upper() > a.page_size()).then(|| (a.value() + a.page_size() / 2.0) / a.upper())
+        })
     }
 
-    /// Scroll so that `centre`, as fractions of the photo's width and height, is in the middle of
-    /// the view, or as near as the photo's edges let it be.
-    pub fn set_centre(&self, centre: (f64, f64)) {
-        for (a, c) in [
-            (self.scroller.hadjustment(), centre.0),
-            (self.scroller.vadjustment(), centre.1),
-        ] {
-            a.set_value(c * a.upper() - a.page_size() / 2.0);
+    /// Scroll so that `centre` is in the middle of the view, or as near as the photo's edges let
+    /// it be, along each axis it gives a point for. The photo stays where it is along the others,
+    /// so a side of compare whose photo fits along one never pulls the other side's back to the
+    /// middle of it.
+    pub fn set_centre(&self, centre: Centre) {
+        let axes = [self.scroller.hadjustment(), self.scroller.vadjustment()];
+        for (a, c) in axes.into_iter().zip(centre) {
+            if let Some(c) = c {
+                a.set_value(c * a.upper() - a.page_size() / 2.0);
+            }
         }
     }
 
@@ -497,6 +496,13 @@ impl Viewer {
                 f64::from(self.scroller.height()),
             ),
         ])
+    }
+
+    /// The size of the view, for `COLIBRI_BENCH_COMPARE`.
+    #[cfg(feature = "bench")]
+    pub fn room(&self) -> (f64, f64) {
+        let scroller = &self.scroller;
+        (f64::from(scroller.width()), f64::from(scroller.height()))
     }
 
     /// Move the photo by `dx`, `dy` in the view, as a drag would, for `COLIBRI_BENCH_COMPARE`.

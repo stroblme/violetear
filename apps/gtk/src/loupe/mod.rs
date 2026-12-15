@@ -19,7 +19,7 @@ use crate::grid::Grid;
 use crate::item::Item;
 use crate::viewer::Viewer;
 use crate::window::Window;
-use crate::{cull, fade};
+use crate::{cull, fade, menu};
 use adw::prelude::*;
 use colibri_core::Kind;
 use colibri_core::decode::Rgba32F;
@@ -30,8 +30,10 @@ use std::rc::{Rc, Weak};
 use std::sync::Arc;
 
 pub struct Loupe {
-    /// The tab's page, which holds the keyboard while the loupe is in front.
-    pub page: gtk::Stack,
+    /// The tab's page, which holds the keyboard while the loupe is in front, a plain box around
+    /// the photo view's stack, as the photo menu needs a parent that lays it out again
+    /// (`menu::popup`).
+    pub page: gtk::Box,
     viewer: Rc<Viewer>,
     /// What is decoded, of the photo shown and its neighbours, with their linear previews.
     decodes: Rc<Decodes>,
@@ -51,8 +53,8 @@ impl Loupe {
         let decodes = Decodes::new(window);
         decodes.keep_pixels();
         let viewer = Viewer::new(&decodes);
-        let page = viewer.page.clone();
-        page.set_focusable(true);
+        let page = gtk::Box::builder().focusable(true).build();
+        page.append(&viewer.page);
         let before_label = gtk::Label::builder()
             .label("Before")
             .halign(gtk::Align::Start)
@@ -68,7 +70,7 @@ impl Loupe {
         viewer.add_overlay(&before_label);
         let (preview, frames) = preview::Preview::new();
         let video = video::Video::new();
-        page.add_named(&video.page, Some("video"));
+        viewer.page.add_named(&video.page, Some("video"));
         let loupe = Rc::new(Loupe {
             page,
             viewer,
@@ -103,6 +105,15 @@ impl Loupe {
             }
         });
         self.page.add_controller(click);
+        // A right click opens the photo's menu, which the primary button's pan and tools never
+        // hear.
+        let page = self.page.downgrade();
+        menu::on_right_click(&self.page, move |host, at| {
+            if let Some(page) = page.upgrade() {
+                page.grab_focus();
+                menu::popup(host, &menu::photo_menu(), Some(at));
+            }
+        });
         let weak = Rc::downgrade(self);
         self.viewer.on_zoom(move |zoom, at| {
             if let Some(loupe) = weak.upgrade() {
@@ -153,6 +164,15 @@ impl Loupe {
         self.viewer.item()
     }
 
+    /// Where the menu Menu or Shift+F10 asks for opens: in the middle of the photo's view.
+    pub fn menu_anchor(&self) -> menu::Anchor {
+        let middle = (
+            f64::from(self.page.width()) / 2.0,
+            f64::from(self.page.height()) / 2.0,
+        );
+        (self.page.clone().upcast(), Some(middle))
+    }
+
     /// The preview of the photo shown in linear light, which the engine renders from and the
     /// automatic fixes read.
     pub fn pixels(&self) -> Option<Arc<Rgba32F>> {
@@ -175,7 +195,7 @@ impl Loupe {
         if let Some(path) = local.filter(|_| item.photo().kind == Kind::Video) {
             self.viewer.hold(item);
             self.video.show(&path);
-            self.page.set_visible_child_name("video");
+            self.viewer.page.set_visible_child_name("video");
         } else {
             self.video.stop();
             self.viewer.show(item);
@@ -190,7 +210,7 @@ impl Loupe {
 
     /// Whether a video is shown in place of the photo view.
     fn playing(&self) -> bool {
-        self.page.visible_child_name().as_deref() == Some("video")
+        self.viewer.page.visible_child_name().as_deref() == Some("video")
     }
 
     /// Step `by` photos through the grid's list, staying at its ends.

@@ -461,6 +461,7 @@ It follows the [GNOME Human Interface Guidelines](https://developer.gnome.org/hi
   The wheel is heard on its way down to the photo's scroller, since the scroller hears it first on its way back up and would scroll the photo by it wherever the photo fills the view.
   A side of the photo shorter than the view is centred in it, so its point stays put only once the photo fills that side, and a zoom keeps the point from where the centring had put it.
 - Left and Right step through the grid's photos in its order, and Escape goes back to the grid with the photo selected there.
+- A right click on the photo, or the Menu key or Shift+F10, opens its menu (Photo menu), while the primary button stays the pan's and the tools'.
 - An edited photo shows in the loupe's photo view in place of its decode, as the engine renders the preview the loupe's store keeps in linear light, on one thread holding one `Pipeline`, so each stage's output is kept from one render to the next.
   The loupe puts its newest adjustments in a slot that holds one, which the thread takes whenever it is free, so a drag that outruns the renders skips to its latest values and never queues stale ones.
   Each render comes back as a `GdkMemoryTexture` with the histogram of its bytes, and an edited photo stays blank until its first render lands, so it never flashes as it was.
@@ -480,10 +481,12 @@ It follows the [GNOME Human Interface Guidelines](https://developer.gnome.org/hi
 - `C` in the grid or the loupe shows two photos side by side, as Lightroom's Compare view does, the select on the left and the candidate on the right, each over its name, stars, label and flag.
   With two or more photos selected the candidate steps through the rest of the selection, and with one it steps through the folder from the photo after it.
 - Zoom and pan are linked between the sides, so `+`, `-`, `Ctrl+0`, `Ctrl+1`, Ctrl+scroll, a pinch or a drag on one side brings the other to the same zoom and the same point, counted in fractions of each photo's width and height.
+  Along an axis where one side's photo fits, the other's stays where it was, so a portrait beside a landscape keeps each panned along its own.
   The Link Zoom toggle under the photos or `L` unlinks them, and linking again brings the other side to the active one.
   A zoom counts file pixels and decodes a photo whole past its preview, as the loupe's does.
 - Left and Right step the candidate, Up makes it the select and the next photo the candidate, and Down swaps the two, as Lightroom's arrows do, and the Make Select and Swap buttons do the same.
-- The culling keys act on the active side, outlined in the accent colour, which a click or Tab picks, and the Info pane shows its photo.
+- The culling keys act on the active side, outlined in the accent colour, which a click picks, or Shift+Left and Shift+Right for the left and the right side, and the Info pane shows its photo.
+  Tab moves the keyboard on through the sides and compare's buttons and out of it, as everywhere (user decision 2026-12-15).
 - A right click on a side makes it the active one and opens its photo's menu (Photo menu), whose Open shows the photo in the loupe's tab and leaves Compare open in its own.
 - Escape goes back to the grid with the select selected alone.
 
@@ -521,8 +524,9 @@ It follows the [GNOME Human Interface Guidelines](https://developer.gnome.org/hi
 ### Quality
 
 - Find Blurred or Badly Exposed… lists the quality scan's suspects of the grid's folder or of the whole library, picked in a toggle group, as tiles in a `GtkGridView` with each reason as a chip in the warning colour, and the thresholds stay in the config's `[quality]` table.
-- Nothing is rejected without the user's say.
+- The scan rejects nothing itself, so a suspect is only ever rejected by the user's own key or button.
   The suspects are selected as the grid's photos are, with the pointer, Shift, Ctrl, `Ctrl+A` or Select All, and Reject Selected or `X` rejects them through the culling's writes, with Undo in the toast.
+  The first suspect is selected whenever a scan leaves none selected, as in the grid, so the Menu key and the culling keys always have one.
 - A right click on a suspect opens the menu of the selection where it is part of it, else of the suspect alone, selected as a click would (Photo menu).
 - The culling keys act on the selection, the Info pane shows it, and a banner counts the photos the analysis pass has yet to measure until it is done, when the scan runs again.
 
@@ -690,14 +694,15 @@ It follows the [GNOME Human Interface Guidelines](https://developer.gnome.org/hi
 
 ### Photo menu
 
-- A `GtkPopoverMenu` of the action table's commands on the current photos, after accent's file menus, opened by a right click on a grid cell, a side of compare, a survey, duplicate or quality tile or a map marker.
-  The Menu key or Shift+F10 opens it on the photo with the keyboard in the grid and the quality view, on the active photo of compare, survey and the duplicates, and on the marker with the keyboard.
+- A `GtkPopoverMenu` of the action table's commands on the current photos, after accent's file menus, opened by a right click on a grid cell, the loupe's photo, a side of compare, a survey, duplicate or quality tile or a map marker.
+  The Menu key or Shift+F10 opens it on the photo with the keyboard in the grid and the quality view, on the loupe's photo, on the active photo of compare, survey and the duplicates, and on the marker with the keyboard.
   The tab view hears them once the view in front has let them by, so one handler serves every view, while a marker hears them itself, as it selects its photos first.
 - A right click on a photo of the selection opens the menu of the whole selection, and one on another photo selects it alone first, as a click would, so every command acts on what the menu was opened for through `Window::current`.
   In compare, survey and the duplicates it makes the photo the active one, and on the map it selects the marker's photos.
 - Its sections hold Open, Compare, Survey, Edit and Slideshow, then Rating, Flag and Label as submenus of the culling keys' choices, then Rename… and Geotag from GPX…, then Show on Map, Copy Path and Open in Terminal, which opens a shell in the photo's folder, then Save As…, Apply a Preset to the Selection… and Print….
-- A command that does not apply to the photos is hidden, as Edit for a RAW, a video or several photos, Survey for one photo, Show on Map for a photo with no place and Compare in Compare, which would only start it over.
+- A command that does not apply to the photos is hidden, as Edit for a RAW, a video or several photos, Survey for one photo, Show on Map for a photo with no place, and Open in the loupe, Compare in compare and Survey in survey, which would only start them over.
   The duplicates and quality views hide the commands on the grid's selection, which they do not show, Survey, Slideshow, Geotag from GPX… and Apply a Preset to the Selection….
+  Compare (user decision 2026-12-15) and the loupe hide the last two, since their menu is about the one photo shown.
 - The popover hangs off a plain box, as GTK lays a popover out again only as its parent is allocated, gives the keyboard back as it closes and is let go of from an idle, since `closed` comes inside the item's own click.
 
 ### Empty states
@@ -845,7 +850,7 @@ It follows the [GNOME Human Interface Guidelines](https://developer.gnome.org/hi
 | Compare, Survey | `C`, `N` |
 | Next or Previous Candidate in Compare | `Right`, `Left` |
 | Make the Candidate the Select, Swap Them | `Up`, `Down` |
-| Other Side in Compare | `Tab` |
+| Left or Right Side in Compare | `Shift+Left`, `Shift+Right` |
 | Link or Unlink Zoom in Compare | `L` |
 | Move in Survey | arrows |
 | Drop From Survey | `/` |

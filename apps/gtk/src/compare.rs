@@ -4,8 +4,8 @@
 //!
 //! Zoom and pan are linked between the sides until unlinked, so each side shows the same part of
 //! its photo, as fractions of the photo's width and height, at the same zoom in file pixels. The
-//! culling keys act on the active side, outlined in the accent colour, which a click or `Tab`
-//! picks, and a right click picks it too and opens its photo's menu.
+//! culling keys act on the active side, outlined in the accent colour, which a click, Shift+Left
+//! or Shift+Right picks, and a right click picks it too and opens its photo's menu.
 
 use crate::badges::Badges;
 use crate::decodes::Decodes;
@@ -310,23 +310,26 @@ impl Compare {
         }
     }
 
-    /// What a key does in compare: Left and Right step the candidate, Up makes it the select, Down
-    /// swaps the two, Tab picks the other side, `L` links and unlinks the zoom, Escape goes back
-    /// to the grid, `+`, `-`, `Ctrl+0` and `Ctrl+1` zoom, and the culling keys cull the active
-    /// side's photo.
+    /// What a key does in compare: Left and Right step the candidate, Shift+Left and Shift+Right
+    /// make the left or the right side the active one, Up makes the candidate the select, Down
+    /// swaps the two, `L` links and unlinks the zoom, Escape goes back to the grid, `+`, `-`,
+    /// `Ctrl+0` and `Ctrl+1` zoom, and the culling keys cull the active side's photo. Tab moves
+    /// the keyboard on as everywhere.
     fn key(self: &Rc<Self>, key: gdk::Key, state: gdk::ModifierType) -> bool {
         use gdk::Key;
         let Some(window) = self.window.upgrade() else {
             return false;
         };
         let ctrl = state.contains(gdk::ModifierType::CONTROL_MASK);
+        let shift = state.contains(gdk::ModifierType::SHIFT_MASK);
         let active = self.active.get();
         match key {
+            Key::Left | Key::KP_Left if shift => self.set_active(SELECT),
+            Key::Right | Key::KP_Right if shift => self.set_active(CANDIDATE),
             Key::Left | Key::KP_Left => self.step(false),
             Key::Right | Key::KP_Right => self.step(true),
             Key::Up | Key::KP_Up => self.promote(),
             Key::Down | Key::KP_Down => self.swap(),
-            Key::Tab | Key::ISO_Left_Tab if !ctrl => self.set_active(1 - active),
             Key::Escape => window.grid_with(self.item(SELECT).as_ref()),
             Key::plus | Key::equal | Key::KP_Add => self.step_zoom(false),
             Key::minus | Key::KP_Subtract => self.step_zoom(true),
@@ -427,11 +430,17 @@ impl Compare {
 
     /// The zoom each side's photo is drawn at and its centre, select first.
     #[cfg(feature = "bench")]
-    pub fn sides(&self) -> [(Option<f64>, (f64, f64)); 2] {
+    pub fn sides(&self) -> [(Option<f64>, crate::viewer::Centre); 2] {
         [SELECT, CANDIDATE].map(|i| {
             let viewer = &self.sides[i].viewer;
             (viewer.zoom_now(), viewer.centre())
         })
+    }
+
+    /// The size of a side's view, which both share.
+    #[cfg(feature = "bench")]
+    pub fn room(&self) -> (f64, f64) {
+        self.sides[SELECT].viewer.room()
     }
 
     /// The select's side and its photo, which `COLIBRI_BENCH_MENU` right-clicks.
@@ -440,10 +449,10 @@ impl Compare {
         (self.sides[SELECT].root.clone(), self.item(SELECT))
     }
 
-    /// Move the select's photo by `dx`, `dy`, as a drag would.
+    /// Move side `i`'s photo by `dx`, `dy`, the select's being 0, as a drag would.
     #[cfg(feature = "bench")]
-    pub fn pan_select(&self, dx: f64, dy: f64) {
-        self.sides[SELECT].viewer.pan(dx, dy);
+    pub fn pan(&self, i: usize, dx: f64, dy: f64) {
+        self.sides[i].viewer.pan(dx, dy);
     }
 }
 

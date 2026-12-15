@@ -3,6 +3,7 @@
 //! frame at a time, and `COLIBRI_BENCH_MENU`, which opens the photo menu in them by real input.
 
 use super::dialogs::{heard_of, only_in_tmp};
+use super::library::measured;
 use super::loupe::{until, xtest};
 use super::{WALKED, after_paint};
 use crate::item::Item;
@@ -11,6 +12,7 @@ use adw::prelude::*;
 use colibri_core::sidecar;
 use gtk::{gdk, glib};
 use std::cell::Cell;
+use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::time::{Duration, Instant};
 
@@ -26,10 +28,21 @@ fn ready(window: &Window, n: u32, drill: &str) -> Option<std::path::PathBuf> {
     Some(root)
 }
 
-/// Compare the first two images, zoom the select to 100 % and pan it, check the candidate
-/// followed, then rate the candidate and print what its sidecar holds.
-pub fn compare(window: &Rc<Window>) {
+/// The generated photo turned upright by its EXIF, and a landscape one beside it, each 600 by 400
+/// pixels before the turn.
+const PORTRAIT: &str = "2025/2025-08 Alps/IMG_0104.JPG";
+const LANDSCAPE: &str = "2025/2025-08 Alps/IMG_0105.JPG";
+
+/// Compare the first two images, zoom the select to 100 % and pan it, and check the candidate
+/// followed. Then compare [`PORTRAIT`] with [`LANDSCAPE`] at a zoom where the portrait overflows
+/// its view upright and the landscape fits it upright, pan the portrait down and the landscape
+/// across, and check the portrait stayed down, with a picture of it at `shot` unless that is `1`.
+/// Last, rate the candidate and print what its sidecar holds.
+pub fn compare(window: &Rc<Window>, shot: PathBuf) {
     let step = Cell::new(0);
+    // Which side shows the portrait, and how far down it was panned.
+    let upright = Cell::new(0);
+    let down = Cell::new(0.5);
     after_paint(window, move |window| {
         let Some(root) = ready(window, 2, "compare") else {
             return false;
@@ -38,6 +51,8 @@ pub fn compare(window: &Rc<Window>) {
             return false;
         };
         let none = gdk::ModifierType::empty();
+        let near = |a: f64, b: f64| (a - b).abs() < 0.01;
+        let (portrait, landscape) = (upright.get(), 1 - upright.get());
         match step.get() {
             0 => {
                 if let Some(grid) = window.grid() {
@@ -51,31 +66,89 @@ pub fn compare(window: &Rc<Window>) {
                     window.window.queue_draw();
                     return false;
                 }
-                compare.press(gdk::Key::Tab, none);
+                compare.press(gdk::Key::Left, gdk::ModifierType::SHIFT_MASK);
                 compare.press(gdk::Key::_1, gdk::ModifierType::CONTROL_MASK);
             }
             // Laid out at 100 %: a drag as far as the select goes.
-            2 => compare.pan_select(1000.0, 1000.0),
+            2 => compare.pan(0, 1000.0, 1000.0),
             3 => {
                 let sides = compare.sides();
-                let said = sides.map(|(zoom, (x, y))| {
+                let said = sides.map(|(zoom, [x, y])| {
+                    let (x, y) = (x.unwrap_or(0.5), y.unwrap_or(0.5));
                     format!("scale={:.2} centre={x:.2},{y:.2}", zoom.unwrap_or(0.0))
                 });
                 println!("bench compare select {} candidate {}", said[0], said[1]);
                 let [(zs, cs), (zc, cc)] = sides;
-                let near = |a: f64, b: f64| (a - b).abs() < 0.01;
                 let followed = zs
                     .zip(zc)
                     .is_some_and(|(a, b)| near(a, 1.0) && near(b, 1.0))
-                    && near(cs.0, cc.0)
-                    && near(cs.1, cc.1)
-                    && !near(cs.0, 0.5);
+                    && cs == cc
+                    && cs[0].is_some_and(|x| !near(x, 0.5));
                 if !followed {
                     eprintln!("bench compare: the candidate did not follow the select");
                     std::process::exit(1);
                 }
+                let Some(grid) = window.grid() else {
+                    return false;
+                };
+                // From the grid, as compare in front would compare its own active photo.
+                window.grid_with(None);
+                let pair: Vec<Item> = [PORTRAIT, LANDSCAPE]
+                    .iter()
+                    .filter_map(|rel| grid.reveal(rel))
+                    .collect();
+                if pair.len() != 2 {
+                    eprintln!("bench compare: the grid lists no {PORTRAIT} or {LANDSCAPE}");
+                    std::process::exit(1);
+                }
+                grid.select_items(&pair);
+                crate::compare::open(window);
+            }
+            // Both up: a zoom where the portrait overflows its view upright and the landscape
+            // only across, each 600 by 400 pixels in the file.
+            4 => {
+                let shown = compare.sides().iter().all(|(zoom, _)| zoom.is_some());
+                let (_, select) = compare.select_side();
+                let Some(select) = select.filter(|_| shown) else {
+                    window.window.queue_draw();
+                    return false;
+                };
+                upright.set(usize::from(select.rel() != PORTRAIT));
+                let (w, h) = compare.room();
+                let (low, high) = (w.max(h) / 600.0, h / 400.0);
+                if low >= high {
+                    eprintln!("bench compare: no zoom suits a view of {w}x{h}");
+                    std::process::exit(1);
+                }
+                compare.set_zoom(Some((low + high) / 2.0));
+            }
+            // The portrait as far down as it goes.
+            5 => {
+                let sides = compare.sides();
+                let (upright, across) = (sides[portrait].1, sides[landscape].1);
+                if upright[1].is_none() || across[0].is_none() || across[1].is_some() {
+                    eprintln!("bench compare: the photos do not overflow across each other");
+                    std::process::exit(1);
+                }
+                compare.pan(portrait, 0.0, 1000.0);
+            }
+            // The landscape as far right as it goes, which fits upright and so must leave the
+            // portrait down.
+            6 => {
+                down.set(compare.sides()[portrait].1[1].unwrap_or(0.5));
+                compare.pan(landscape, 1000.0, 0.0);
+            }
+            7 => {
+                let y = compare.sides()[portrait].1[1].unwrap_or(0.5);
+                println!("bench compare portrait kept y={y:.2} of {:.2}", down.get());
+                if !near(y, down.get()) || near(y, 0.5) {
+                    eprintln!("bench compare: a pan across put the portrait back in the middle");
+                    std::process::exit(1);
+                }
+                if shot != Path::new("1") && !super::shot(&window.window, &shot) {
+                    return false;
+                }
                 // Stars the candidate does not hold yet, as a write of what it holds is none.
-                compare.press(gdk::Key::Tab, none);
                 let Some(candidate) = compare.active_item() else {
                     std::process::exit(1);
                 };
@@ -161,6 +234,9 @@ pub fn survey(window: &Rc<Window>) {
     });
 }
 
+/// What the duplicates and quality views hide, as it acts on the grid's selection.
+const OFF_THE_GRID: &[&str] = &["survey", "slideshow", "geotag", "batch"];
+
 /// Exit 1 saying `why`.
 fn fail(why: &str) -> ! {
     eprintln!("bench menu: {why}");
@@ -195,8 +271,9 @@ fn menus(window: &Window) -> usize {
     open
 }
 
-/// Fail unless one menu is open, on `item` as the current photo.
-fn one_menu_on(window: &Window, item: &Item, view: &str) {
+/// Fail unless one menu is open, on `item` as the current photo, with the `win.` actions
+/// `hidden` names hidden from it.
+fn one_menu_on(window: &Window, item: &Item, view: &str, hidden: &[&str]) {
     let open = menus(window);
     let current: Vec<String> = window.current().iter().map(Item::rel).collect();
     println!(
@@ -205,6 +282,11 @@ fn one_menu_on(window: &Window, item: &Item, view: &str) {
     );
     if open != 1 || current != [item.rel()] {
         fail(&format!("{view} opened no menu on {}", item.rel()));
+    }
+    let shown = (hidden.iter())
+        .find(|name| (window.window.lookup_action(name)).is_some_and(|a| a.is_enabled()));
+    if let Some(name) = shown {
+        fail(&format!("{view}'s menu offers win.{name}"));
     }
 }
 
@@ -217,6 +299,7 @@ pub fn menu(window: &Rc<Window>) {
     /// The photo the drill copies, and its copy.
     const SOURCE: &str = "2025/2025-08 Alps/IMG_0105.JPG";
     const COPY: &str = "2025/2025-08 Alps/IMG_0105-copy.JPG";
+    const BLURRED: &str = "2025/2025-08 Alps/IMG_0105-blurred.jpg";
     let (weak, win) = (Rc::downgrade(window), window.window.downgrade());
     glib::spawn_future_local(async move {
         let (window, root) = until(&win, || {
@@ -240,7 +323,7 @@ pub fn menu(window: &Rc<Window>) {
         let Some(first) = grid.selected().first().cloned() else {
             fail("the grid selected no photo");
         };
-        one_menu_on(&window, &first, "grid");
+        one_menu_on(&window, &first, "grid", &[]);
         xtest("key Escape; sleep 0.3").await;
         // Compare's select, the side not active, by a right click.
         grid.select_images(2);
@@ -257,6 +340,27 @@ pub fn menu(window: &Rc<Window>) {
         let Some(select) = select else {
             fail("compare shows no select");
         };
+        // Shift+Left and Shift+Right make the left or the right side active, and Tab takes the
+        // keyboard on through compare's buttons and out of it, the active side kept.
+        soon(&win, || compare.page.has_focus().then_some(())).await;
+        xtest("key shift+Left; sleep 0.2").await;
+        let left = compare.active_item().as_ref() == Some(&select);
+        xtest("key shift+Right; sleep 0.2").await;
+        let right = compare.active_item().is_some_and(|i| i != select);
+        let in_compare = || {
+            gtk::prelude::GtkWindowExt::focus(&window.window)
+                .is_some_and(|w| w == compare.page || w.is_ancestor(&compare.page))
+        };
+        let mut tabs = 0;
+        while in_compare() && tabs < 8 {
+            xtest("key Tab; sleep 0.1").await;
+            tabs += 1;
+        }
+        let kept = compare.active_item().is_some_and(|i| i != select);
+        println!("bench menu compare-keys left={left} right={right} tabs-out={tabs} kept={kept}");
+        if !(left && right && kept) || in_compare() {
+            fail("Shift+Left, Shift+Right or Tab did not do their part in compare");
+        }
         let Some(bounds) = side.compute_bounds(&window.window) else {
             fail("the select's side is not laid out");
         };
@@ -269,7 +373,7 @@ pub fn menu(window: &Rc<Window>) {
             "move {x:.0} {y:.0}; down 3; up 3; sleep 0.4; key Menu; sleep 0.3"
         ))
         .await;
-        one_menu_on(&window, &select, "compare");
+        one_menu_on(&window, &select, "compare", &["compare", "geotag", "batch"]);
         // Its Open, the menu's first item, which has the keyboard as it opens.
         xtest("key Return; sleep 0.4").await;
         soon(&win, || {
@@ -282,6 +386,34 @@ pub fn menu(window: &Rc<Window>) {
         if !kept {
             fail("Open closed compare");
         }
+        // The loupe's photo, zoomed past its view, by a right click that must leave it where it
+        // was, and by Menu.
+        let viewer = loupe.viewer().clone();
+        loupe.set_zoom(Some(3.0));
+        let view = soon(&win, || {
+            let view = viewer.view();
+            view.1.iter().all(Option::is_some).then_some(view)
+        })
+        .await;
+        let Some((x, y)) = viewer.spot((0.5, 0.5)) else {
+            fail("the loupe is not laid out");
+        };
+        let (sx, sy) = window.window.surface_transform();
+        xtest(&format!(
+            "move {:.0} {:.0}; down 3; up 3; sleep 0.4; key Menu; sleep 0.3",
+            x + sx,
+            y + sy
+        ))
+        .await;
+        let loupe_hides = &["open-photo", "geotag", "batch"];
+        one_menu_on(&window, &select, "loupe-click", loupe_hides);
+        xtest("key Escape; sleep 0.3").await;
+        if viewer.view() != view {
+            fail("a right click moved the loupe's photo");
+        }
+        xtest("key Menu; sleep 0.4; key Menu; sleep 0.3").await;
+        one_menu_on(&window, &select, "loupe-key", loupe_hides);
+        xtest("key Escape; sleep 0.3").await;
         // Survey's active photo, by Shift+F10 with survey holding the keyboard.
         grid.select_images(3);
         crate::survey::open(&window);
@@ -294,7 +426,7 @@ pub fn menu(window: &Rc<Window>) {
         let Some(active) = survey.active_item() else {
             fail("survey has no active photo");
         };
-        one_menu_on(&window, &active, "survey");
+        one_menu_on(&window, &active, "survey", &["survey"]);
         xtest("key Escape; sleep 0.3").await;
         // The duplicates' active photo, by Menu with their tab holding the keyboard.
         if let Err(e) = std::fs::copy(root.join(SOURCE), root.join(COPY)) {
@@ -314,7 +446,30 @@ pub fn menu(window: &Rc<Window>) {
         let Some(active) = groups.active_item() else {
             fail("the duplicates have no active photo");
         };
-        one_menu_on(&window, &active, "duplicates");
+        one_menu_on(&window, &active, "duplicates", OFF_THE_GRID);
+        xtest("key Escape; sleep 0.3").await;
+        // The quality view's suspect, a blurred copy once the analysis pass has measured it, by
+        // Menu with the suspects holding the keyboard.
+        let blurred = (image::open(root.join(SOURCE)))
+            .and_then(|photo| photo.blur(3.0).save(root.join(BLURRED)));
+        if let Err(e) = blurred {
+            fail(&format!("cannot blur {SOURCE}: {e}"));
+        }
+        until(&win, || measured(&window, &[BLURRED]).then_some(())).await;
+        let Some(quality) = window.quality.borrow().clone() else {
+            fail("no quality tab");
+        };
+        window.find_suspects();
+        let suspects = soon(&win, || quality.listed().filter(|s| !s.is_empty())).await;
+        xtest("sleep 0.3; key Menu; sleep 0.4; key Menu; sleep 0.3").await;
+        let Some(suspect) = (quality.selected().into_iter()).find(|i| i.rel() == BLURRED) else {
+            let listed: Vec<String> = suspects.into_iter().map(|(rel, _)| rel).collect();
+            fail(&format!(
+                "no blurred suspect selected among {}",
+                listed.join(",")
+            ));
+        };
+        one_menu_on(&window, &suspect, "quality", OFF_THE_GRID);
         xtest("key Escape; sleep 0.3").await;
         // A marker of the map, with none of the grid's photos selected, by Menu on the marker.
         let Some(map) = crate::map::open_with(&window, false) else {
@@ -334,7 +489,14 @@ pub fn menu(window: &Rc<Window>) {
         })
         .await;
         grid.select_items(&[]);
-        marker.grab_focus();
+        // From an idle, which runs after those that give the map the keyboard as it opens.
+        let (grabbed, focused) = futures_channel::oneshot::channel();
+        let held = marker.clone();
+        glib::idle_add_local_once(move || {
+            held.grab_focus();
+            let _ = grabbed.send(());
+        });
+        let _ = focused.await;
         xtest("key Menu; sleep 0.4; key Menu; sleep 0.3").await;
         let (open, current) = (menus(&window), window.current().len());
         println!("bench menu map menus={open} current={current}");
