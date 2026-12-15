@@ -9,12 +9,12 @@
 //! Once a walk is done the worker measures each rendered photo it has not measured at its mtime
 //! (`quality`), a small batch at a time between the watcher's news.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::panic::{AssertUnwindSafe, UnwindSafe, catch_unwind};
 use std::path::{Component, Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Receiver, Sender, TryRecvError};
-use std::sync::{Mutex, MutexGuard, PoisonError};
-use std::thread::JoinHandle;
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
 use crate::index::{self, Index, Timeline};
@@ -54,7 +54,8 @@ const ANALYSE_THREADS: usize = 4;
 /// What the worker is asked to do.
 enum Msg {
     News(News),
-    /// The library is gone. The watcher holds a sender too, so the inbox never closes by itself.
+    /// The library is gone, which wakes a worker waiting for news. The watcher holds a sender
+    /// too, so the inbox never closes by itself.
     Stop,
 }
 
@@ -63,7 +64,8 @@ pub struct Library {
     /// The caller's connection: the reads, and the rows [`Library::set_meta`] writes.
     index: Mutex<Index>,
     inbox: Sender<Msg>,
-    worker: Option<JoinHandle<()>>,
+    /// Set as the library drops, so its worker ends at the next folder or batch it takes up.
+    stop: Arc<AtomicBool>,
 }
 
 impl Library {
@@ -83,13 +85,15 @@ impl Library {
         let (inbox, asked) = mpsc::channel();
         let news = inbox.clone();
         let worker_root = root.to_path_buf();
-        let worker = std::thread::Builder::new()
+        let stop = Arc::new(AtomicBool::new(false));
+        let stopped = stop.clone();
+        std::thread::Builder::new()
             .name("colibri-library".to_string())
             .spawn(move || {
                 let why = match catch_unwind(AssertUnwindSafe(|| {
-                    work(&worker_root, &db, news, &asked, &events)
+                    work(&worker_root, &db, news, &asked, &events, &stopped)
                 })) {
-                    Ok(Ok(())) => return,
+                    Ok(Ok(()) | Err(Error::Cancelled)) => return,
                     Ok(Err(e)) => e.to_string(),
                     Err(panic) => (panic.downcast_ref::<&str>().copied())
                         .or_else(|| panic.downcast_ref::<String>().map(String::as_str))
@@ -105,7 +109,7 @@ impl Library {
             root: root.to_path_buf(),
             index: Mutex::new(index),
             inbox,
-            worker: Some(worker),
+            stop,
         };
         Ok((library, heard))
     }
@@ -121,13 +125,14 @@ impl Library {
     /// keeps it.
     pub fn open_once_at(root: &Path, cache: &Path) -> Result<Library> {
         let mut index = Index::open_at(&index::path_in(cache, root)?)?;
-        walk::walk(&mut index, root, "", &mut |_| {})?;
+        let stop = AtomicBool::new(false);
+        walk::walk(&mut index, root, "", &mut |_| {}, &stop)?;
         Ok(Library {
             root: root.to_path_buf(),
             index: Mutex::new(index),
             // Nothing hears it, so the drop's `Stop` goes nowhere.
             inbox: mpsc::channel().0,
-            worker: None,
+            stop: Arc::new(stop),
         })
     }
 
@@ -267,26 +272,39 @@ impl Library {
 }
 
 impl Drop for Library {
-    /// Stop the worker and wait for it, so nothing writes the index once the library is gone.
-    // ponytail: a walk in progress runs to its end first, a stop flag between its batches if a
-    // cold walk of a large library ever holds up quitting.
+    /// Stop the worker, which ends at the next folder or batch it takes up, and wait for none of
+    /// it, since the window drops a library on its main thread. A library opened again on the
+    /// same index waits for it instead ([`worker_lock`]).
     fn drop(&mut self) {
+        self.stop.store(true, Ordering::Relaxed);
         let _ = self.inbox.send(Msg::Stop);
-        if let Some(worker) = self.worker.take() {
-            let _ = worker.join();
-        }
     }
 }
 
+/// The lock a worker holds on the index at `db` while it runs, so a library opened again waits
+/// for the worker of the one before it, which a query may still hold, and two never write one
+/// index.
+// ponytail: one entry for each index the process opened, never taken out, a few bytes each.
+fn worker_lock(db: &Path) -> Arc<Mutex<()>> {
+    static LOCKS: Mutex<BTreeMap<PathBuf, Arc<Mutex<()>>>> = Mutex::new(BTreeMap::new());
+    let mut locks = LOCKS.lock().unwrap_or_else(PoisonError::into_inner);
+    locks.entry(db.to_path_buf()).or_default().clone()
+}
+
 /// The worker's life: the walk, then the watcher's news until the library is dropped, with the
-/// analysis pass a batch at a time whenever no news waits.
+/// analysis pass a batch at a time whenever no news waits. It ends as [`Error::Cancelled`] where
+/// `stop` cut a walk short.
 fn work(
     root: &Path,
     db: &Path,
     news: Sender<Msg>,
     asked: &Receiver<Msg>,
     events: &Sender<Event>,
+    stop: &AtomicBool,
 ) -> Result<()> {
+    let lock = worker_lock(db);
+    // A worker before it that panicked has still ended.
+    let _alone = lock.lock().unwrap_or_else(PoisonError::into_inner);
     let mut worker = Worker {
         root,
         index: Index::open_at(db)?,
@@ -299,12 +317,14 @@ fn work(
             .thread_name(|i| format!("colibri-analyse-{i}"))
             .build()
             .map_err(|e| Error::Library(format!("the analysis threads: {e}")))?,
+        stop,
     };
     worker.walk("")?;
     let _ = events.send(Event::Walked);
     // Whether photos may wait for the analysis pass: any news may have brought some.
     let mut unanalysed = true;
-    loop {
+    // The news before a `Stop` in the inbox is not worked through.
+    while !stop.load(Ordering::Relaxed) {
         let msg = match asked.try_recv() {
             Ok(msg) => msg,
             Err(TryRecvError::Empty) if unanalysed => {
@@ -328,8 +348,9 @@ fn work(
             Msg::News(News::Paths(paths)) => worker.take(&paths),
         };
         unanalysed = true;
-        if let Err(e) = done {
-            tracing::warn!("indexing {}: {e}", root.display());
+        match done {
+            Ok(()) | Err(Error::Cancelled) => {}
+            Err(e) => tracing::warn!("indexing {}: {e}", root.display()),
         }
     }
     Ok(())
@@ -342,6 +363,7 @@ struct Worker<'a> {
     events: &'a Sender<Event>,
     /// The analysis pass's own threads, apart from the global pool the window's work runs on.
     analysers: rayon::ThreadPool,
+    stop: &'a AtomicBool,
 }
 
 impl Worker<'_> {
@@ -349,7 +371,13 @@ impl Worker<'_> {
     fn walk(&mut self, dir: &str) -> Result<()> {
         let started = std::time::Instant::now();
         let watcher = &mut self.watcher;
-        let walked = walk::walk(&mut self.index, self.root, dir, &mut |d| watcher.watch(d))?;
+        let walked = walk::walk(
+            &mut self.index,
+            self.root,
+            dir,
+            &mut |d| watcher.watch(d),
+            self.stop,
+        )?;
         tracing::debug!(
             "walked {:?} of {}: {} read, {} removed in {:?}",
             dir,
@@ -385,7 +413,7 @@ impl Worker<'_> {
                 }
             }
         }
-        let walked = walk::sync(&mut self.index, self.root, &photos)?;
+        let walked = walk::sync(&mut self.index, self.root, &photos, self.stop)?;
         self.report(walked);
         Ok(())
     }
@@ -533,6 +561,37 @@ mod tests {
         drop(library);
         let (_library, events) = Library::open_at(root.path(), cache.path()).unwrap();
         assert_eq!(until(&events, &Event::Walked), [Event::Walked]);
+    }
+
+    /// A library opened again while the one before it is still held, as by a query, waits for
+    /// its worker, so two never write one index, and a drop never waits for a worker, as the
+    /// window drops a library on its main thread.
+    #[test]
+    fn a_library_opened_again_waits_for_the_worker_before_it_and_a_drop_for_none() {
+        let root = library();
+        let cache = tempfile::tempdir().unwrap();
+        let (first, events) = Library::open_at(root.path(), cache.path()).unwrap();
+        until(&events, &Event::Walked);
+        let (second, again) = Library::open_at(root.path(), cache.path()).unwrap();
+        let walked = again.recv_timeout(Duration::from_millis(500));
+        assert!(walked.is_err(), "two workers walked one index: {walked:?}");
+
+        let (dropped, done) = mpsc::channel();
+        std::thread::spawn(move || {
+            drop(second);
+            dropped.send(()).unwrap();
+        });
+        let waited = done.recv_timeout(Duration::from_secs(5));
+        assert!(waited.is_ok(), "the drop waited for its worker");
+        drop(first);
+        let ended = Err(mpsc::RecvTimeoutError::Disconnected);
+        let mut last = std::iter::repeat_with(|| events.recv_timeout(Duration::from_secs(10)));
+        assert_eq!(last.find(Result::is_err), Some(ended.clone()));
+        let walked = again.recv_timeout(Duration::from_secs(10));
+        assert_eq!(
+            walked, ended,
+            "a worker stopped before its walk walks nothing"
+        );
     }
 
     #[test]

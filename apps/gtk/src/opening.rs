@@ -82,10 +82,7 @@ impl Window {
         let name = name_of(root);
         // The edits made in the library before reach it first.
         self.writes.flush();
-        // The same library is let go first, so two workers never write one index.
-        if self.is_open(&root.display().to_string()) {
-            self.library.take();
-        }
+        // The same library's new worker waits for the old one, which its drop stops.
         match Library::open(root) {
             Ok((library, events)) => self.show_source(Source::Local(library), events),
             Err(e) => self.toast(&format!("Cannot open {name}: {e}")),
