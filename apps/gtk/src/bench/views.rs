@@ -489,7 +489,14 @@ pub fn menu(window: &Rc<Window>) {
         })
         .await;
         grid.select_items(&[]);
-        marker.grab_focus();
+        // From an idle, which runs after those that give the map the keyboard as it opens.
+        let (grabbed, focused) = futures_channel::oneshot::channel();
+        let held = marker.clone();
+        glib::idle_add_local_once(move || {
+            held.grab_focus();
+            let _ = grabbed.send(());
+        });
+        let _ = focused.await;
         xtest("key Menu; sleep 0.4; key Menu; sleep 0.3").await;
         let (open, current) = (menus(&window), window.current().len());
         println!("bench menu map menus={open} current={current}");
