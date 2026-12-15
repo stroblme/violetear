@@ -2,7 +2,7 @@
 //! them, the EXIF and the sidecar going along, since the app holds its own edits in memory.
 
 use std::collections::BTreeMap;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
 use anyhow::{Context, Result, anyhow, bail};
@@ -20,8 +20,13 @@ pub struct Args {
     #[arg(required = true, value_name = "FILE")]
     files: Vec<PathBuf>,
     /// The folder to save into, made where it is missing, each photo named after its source.
+    /// Two photos saved under one name, or a photo over itself, are refused before anything is
+    /// saved.
     #[arg(long, required_unless_present = "overwrite")]
     out: Option<PathBuf>,
+    /// Write over the files of those names already in --out.
+    #[arg(long, conflicts_with = "overwrite")]
+    replace: bool,
     /// Save over the originals in their own formats, which needs --yes.
     #[arg(long, conflicts_with_all = ["out", "format"], requires = "yes")]
     overwrite: bool,
@@ -81,18 +86,19 @@ pub fn run(args: &Args, json: bool) -> Result<ExitCode> {
     };
     let opts = |format| ExportOptions {
         format,
-        overwrite: args.overwrite,
+        overwrite: args.overwrite || args.replace,
         ..ExportOptions::default()
     };
     let results: Vec<colibri_core::Result<PathBuf>> = match &args.out {
         Some(out) => {
-            std::fs::create_dir_all(out)
-                .with_context(|| format!("cannot make the folder {}", out.display()))?;
             let format = match args.format {
                 FormatArg::Jpeg => jpeg,
                 FormatArg::Png => Format::Png,
                 FormatArg::Tiff => Format::Tiff,
             };
+            refuse_clashes(&args.files, out, &opts(format))?;
+            std::fs::create_dir_all(out)
+                .with_context(|| format!("cannot make the folder {}", out.display()))?;
             export::export_batch(&args.files, &params, out, &opts(format), |_| {})
         }
         None => (args.files.iter())
@@ -137,6 +143,33 @@ pub fn run(args: &Args, json: bool) -> Result<ExitCode> {
     } else {
         ExitCode::SUCCESS
     })
+}
+
+/// Refuse a batch into `out` that would save two of `files` as one file, or one of them over
+/// itself, before anything is saved.
+fn refuse_clashes(files: &[PathBuf], out: &Path, opts: &ExportOptions) -> Result<()> {
+    let dests = export::destinations(files, out, opts);
+    for (i, (file, dest)) in files.iter().zip(&dests).enumerate() {
+        let Ok(dest) = dest else { continue };
+        if let Some(first) = dests[..i]
+            .iter()
+            .position(|d| d.as_ref().ok() == Some(dest))
+        {
+            let first = files[first].display();
+            bail!(
+                "cannot save {first} and {} both as {}",
+                file.display(),
+                dest.display()
+            );
+        }
+        if (dest.canonicalize()).is_ok_and(|d| file.canonicalize().is_ok_and(|f| f == d)) {
+            bail!(
+                "cannot save {} over itself, which --overwrite --yes does",
+                file.display()
+            );
+        }
+    }
+    Ok(())
 }
 
 /// The adjustments the flags name, the preset's, then the file's over them, then the look, then

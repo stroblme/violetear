@@ -239,6 +239,7 @@ It follows the [GNOME Human Interface Guidelines](https://developer.gnome.org/hi
   No worker watches the library or runs the analysis pass meanwhile, so a command quits once it has answered and leaves the measuring to the app and to `serve`.
 - `meta set` writes through `Library::set_meta`, so a sidecar takes exactly what the app writes, and stars lift a reject while a reject takes the stars, as the culling keys have it.
 - `edit` renders photos and saves them through `export` with their EXIF and sidecars, into `--out`, each named after its source, or over the originals with `--overwrite --yes`.
+  A file already in `--out` is written over only with `--replace`, and two photos saved under one name, or a photo saved over itself, are refused before anything is saved, where the app's batch gives the name to the first.
   The app keeps its edits in memory, so this is how an agent edits a photo.
 - Its adjustments are a preset from the config, then a TOML file of `Params` laid over it key by key, then a built-in look, then each `--set` by a dotted path such as `color.mixer.0.hue=0.1`, in that order, and `params` prints every key there is.
   A preset is laid onto the defaults as the Edit pane lays one onto a photo, so its spots and geometry stay out, and `presets` lists the config's.

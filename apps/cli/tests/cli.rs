@@ -159,6 +159,20 @@ fn a_library_is_queried_tagged_and_edited() {
     );
     let (before, after) = (brightness(&source), brightness(&edited));
     assert!(after > 1.3 * before, "{before} to {after}");
+    // Saving it there again writes over the file only with --replace.
+    let again = [
+        "edit",
+        source.to_str().unwrap(),
+        "--out",
+        out.to_str().unwrap(),
+    ];
+    assert_eq!(scratch.run(&again).status.code(), Some(1));
+    assert!(
+        brightness(&edited) > 1.3 * before,
+        "the file is left as it was"
+    );
+    scratch.json(&[&again[..], &["--replace"]].concat());
+    assert!(brightness(&edited) < 1.1 * before, "the file is replaced");
 
     // A preset with a turn, which it leaves to the photo it is laid onto.
     let config = scratch.path("XDG_CONFIG_HOME/colibri");
@@ -218,6 +232,28 @@ fn an_error_exits_with_1_and_a_usage_error_with_2() {
 
     let out = scratch.run(&["edit", "a.jpg", "--overwrite"]);
     assert_eq!(out.status.code(), Some(2), "--overwrite asks for --yes");
+    let out = scratch.run(&["edit", "a.jpg", "--overwrite", "--yes", "--replace"]);
+    assert_eq!(out.status.code(), Some(2), "--replace is for --out");
+
+    // Two photos of one name would be saved as one file, and a photo saved into its own folder
+    // over itself, so nothing is saved.
+    let (a, b) = (scratch.path("a/x.jpg"), scratch.path("b/x.jpg"));
+    for photo in [&a, &b] {
+        std::fs::create_dir_all(photo.parent().unwrap()).unwrap();
+        std::fs::write(photo, "").unwrap();
+    }
+    let (into, into_a) = (scratch.path("into"), scratch.path("a"));
+    let (a, b) = (a.to_str().unwrap(), b.to_str().unwrap());
+    for args in [
+        &["edit", a, b, "--out", into.to_str().unwrap()][..],
+        &["edit", a, "--out", into_a.to_str().unwrap(), "--replace"],
+    ] {
+        let run = scratch.run(args);
+        assert_eq!(run.status.code(), Some(1), "{args:?}");
+        let stderr = String::from_utf8(run.stderr).unwrap();
+        assert_eq!(stderr.lines().count(), 1, "{stderr}");
+    }
+    assert!(!into.exists() && std::fs::read(a).unwrap().is_empty());
 }
 
 /// `serve` answers on stdout, keeps its index in the XDG cache and ends with 0 once stdin closes.
