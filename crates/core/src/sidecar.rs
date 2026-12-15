@@ -34,7 +34,13 @@ const GOOD: Prop = Prop(XMP_DM, "xmpDM", "good");
 const PICK_LABEL: Prop = Prop(DIGIKAM, "digiKam", "PickLabel");
 const LABEL: Prop = Prop(XMP, "xmp", "Label");
 const COLOR_LABEL: Prop = Prop(DIGIKAM, "digiKam", "ColorLabel");
-const COLORLABELS: Prop = Prop("http://darktable.sf.net/", "darktable", "colorlabels");
+const DARKTABLE: &str = "http://darktable.sf.net/";
+const COLORLABELS: Prop = Prop(DARKTABLE, "darktable", "colorlabels");
+/// The starts of the names of darktable's edit history in each form its sidecars have had, its
+/// masks and its module order among them. `darktable:auto_presets_applied` stays, since darktable
+/// reads a sidecar with its `xmp_version` but without that flag as a legacy edit, and one with the
+/// flag but no history as a new photo, which gets darktable's defaults.
+const DARKTABLE_HISTORY: [&str; 5] = ["history", "mask", "iop_order", "blendop", "multi_"];
 const HIERARCHICAL: Prop = Prop(
     "http://ns.adobe.com/lightroom/1.0/",
     "lr",
@@ -531,9 +537,24 @@ fn quantized(gps: Gps) -> Gps {
 /// The sidecar `bytes` at `path` without the place, every `exif:GPS…` property gone, for a copy
 /// that leaves it out.
 pub(crate) fn without_gps(path: &Path, bytes: &[u8]) -> Result<Vec<u8>> {
+    without(path, bytes, EXIF, &["GPS"])
+}
+
+/// The sidecar `bytes` at `path` without darktable's edit history, for a copy of the photo
+/// rendered, which darktable would edit again. Bytes that do not read as XMP stay as they are,
+/// since darktable reads no history from them either.
+pub(crate) fn without_history(path: &Path, bytes: &[u8]) -> Vec<u8> {
+    without(path, bytes, DARKTABLE, &DARKTABLE_HISTORY).unwrap_or_else(|_| bytes.to_vec())
+}
+
+/// The sidecar `bytes` at `path` without every property of the namespace `ns` whose name starts
+/// with one of `starts`.
+fn without(path: &Path, bytes: &[u8], ns: &str, starts: &[&str]) -> Result<Vec<u8>> {
     let doc = parse(path, bytes)?;
     let mut xmp = Xmp::new(&doc).ok_or_else(|| damaged(path, "it holds no rdf:RDF"))?;
-    xmp.remove_all(EXIF, "GPS");
+    for start in starts {
+        xmp.remove_all(ns, start);
+    }
     Ok(xmp
         .finish()
         .map_or_else(|| bytes.to_vec(), String::into_bytes))
