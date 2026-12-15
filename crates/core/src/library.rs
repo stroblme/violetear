@@ -110,6 +110,27 @@ impl Library {
         Ok((library, heard))
     }
 
+    /// Open the library at `root` for one command, its index brought up to date by a walk on the
+    /// caller's thread, with no worker to watch it or to run the analysis pass, so it is let go
+    /// of at once.
+    pub fn open_once(root: &Path) -> Result<Library> {
+        Library::open_once_at(root, &paths::cache_dir())
+    }
+
+    /// [`open_once`](Self::open_once) with the index under `cache`, as [`open_at`](Self::open_at)
+    /// keeps it.
+    pub fn open_once_at(root: &Path, cache: &Path) -> Result<Library> {
+        let mut index = Index::open_at(&index::path_in(cache, root)?)?;
+        walk::walk(&mut index, root, "", &mut |_| {})?;
+        Ok(Library {
+            root: root.to_path_buf(),
+            index: Mutex::new(index),
+            // Nothing hears it, so the drop's `Stop` goes nowhere.
+            inbox: mpsc::channel().0,
+            worker: None,
+        })
+    }
+
     pub fn root(&self) -> &Path {
         &self.root
     }

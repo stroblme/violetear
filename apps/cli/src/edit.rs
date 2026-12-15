@@ -2,10 +2,11 @@
 //! them, the EXIF and the sidecar going along, since the app holds its own edits in memory.
 
 use std::collections::BTreeMap;
-use std::path::PathBuf;
+use std::os::unix::fs::MetadataExt;
+use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
-use anyhow::{Context, Result, anyhow};
+use anyhow::{Context, Result, anyhow, bail};
 use clap::ValueEnum;
 use clap::builder::PossibleValuesParser;
 use colibri_core::config::{Config, ConfigFile};
@@ -20,19 +21,26 @@ pub struct Args {
     #[arg(required = true, value_name = "FILE")]
     files: Vec<PathBuf>,
     /// The folder to save into, made where it is missing, each photo named after its source.
+    /// Two photos saved under one name, or a photo over itself, are refused before anything is
+    /// saved.
     #[arg(long, required_unless_present = "overwrite")]
     out: Option<PathBuf>,
+    /// Write over the files of those names already in --out.
+    #[arg(long, conflicts_with = "overwrite")]
+    replace: bool,
     /// Save over the originals in their own formats, which needs --yes.
     #[arg(long, conflicts_with_all = ["out", "format"], requires = "yes")]
     overwrite: bool,
     /// Confirm --overwrite.
     #[arg(long, requires = "overwrite")]
     yes: bool,
-    /// A preset from the config, as `colibri-cli presets` lists them, applied first.
+    /// A preset from the config, as `colibri-cli presets` lists them, applied first. A key of it
+    /// that no adjustment has, as a newer colibri may write, is passed over with a warning.
     #[arg(long, value_name = "NAME")]
     preset: Option<String>,
     /// Adjustments as TOML in the form `colibri-cli params` prints, laid over the preset, so a
-    /// key the file leaves out keeps the preset's value or else its default.
+    /// key the file leaves out keeps the preset's value or else its default. A misspelt key is
+    /// refused.
     #[arg(long, value_name = "FILE")]
     params: Option<PathBuf>,
     /// A built-in look, applied over the adjustments.
@@ -40,8 +48,9 @@ pub struct Args {
           value_parser = PossibleValuesParser::new(looks().iter().map(|&(name, _)| name)))]
     look: Option<String>,
     /// Set one adjustment last, by its dotted path in `colibri-cli params`, as in `exposure=0.5`,
-    /// `tone.contrast=0.2` or `color.mixer.0.hue=0.1`. An unset crop is set whole, as in
-    /// `geometry.crop={x=0.1, y=0, width=0.8, height=1}`.
+    /// `tone.contrast=0.2` or `color.mixer.0.hue=0.1`, within its slider's range, from -1 to 1
+    /// for most and from -5 to 5 EV for exposure. An unset crop is set whole, as in
+    /// `geometry.crop={x=0.1, y=0, width=0.8, height=1}`, and `geometry.crop=none` unsets it.
     #[arg(long = "set", value_name = "KEY=VALUE", value_parser = assignment)]
     sets: Vec<(String, String)>,
     #[arg(long, value_enum, default_value_t = FormatArg::Jpeg)]
@@ -80,18 +89,19 @@ pub fn run(args: &Args, json: bool) -> Result<ExitCode> {
     };
     let opts = |format| ExportOptions {
         format,
-        overwrite: args.overwrite,
+        overwrite: args.overwrite || args.replace,
         ..ExportOptions::default()
     };
     let results: Vec<colibri_core::Result<PathBuf>> = match &args.out {
         Some(out) => {
-            std::fs::create_dir_all(out)
-                .with_context(|| format!("cannot make the folder {}", out.display()))?;
             let format = match args.format {
                 FormatArg::Jpeg => jpeg,
                 FormatArg::Png => Format::Png,
                 FormatArg::Tiff => Format::Tiff,
             };
+            refuse_clashes(&args.files, out, &opts(format))?;
+            std::fs::create_dir_all(out)
+                .with_context(|| format!("cannot make the folder {}", out.display()))?;
             export::export_batch(&args.files, &params, out, &opts(format), |_| {})
         }
         None => (args.files.iter())
@@ -138,6 +148,35 @@ pub fn run(args: &Args, json: bool) -> Result<ExitCode> {
     })
 }
 
+/// Refuse a batch into `out` that would save two of `files` as one file, or one of them over
+/// itself, before anything is saved. A file is known by its device and inode, which a card's
+/// case-insensitive volume gives `X.JPG` and `X.jpg` alike.
+fn refuse_clashes(files: &[PathBuf], out: &Path, opts: &ExportOptions) -> Result<()> {
+    let id = |path: &Path| (path.metadata().ok()).map(|m| (m.dev(), m.ino()));
+    let dests = export::destinations(files, out, opts);
+    for (i, (file, dest)) in files.iter().zip(&dests).enumerate() {
+        let Ok(dest) = dest else { continue };
+        if let Some(first) = dests[..i]
+            .iter()
+            .position(|d| d.as_ref().ok() == Some(dest))
+        {
+            let first = files[first].display();
+            bail!(
+                "cannot save {first} and {} both as {}",
+                file.display(),
+                dest.display()
+            );
+        }
+        if id(dest).is_some() && id(dest) == id(file) {
+            bail!(
+                "cannot save {} over itself, which --overwrite --yes does",
+                file.display()
+            );
+        }
+    }
+    Ok(())
+}
+
 /// The adjustments the flags name, the preset's, then the file's over them, then the look, then
 /// each `--set`.
 fn params(args: &Args) -> Result<Params> {
@@ -157,11 +196,20 @@ fn params(args: &Args) -> Result<Params> {
     if let Some(path) = &args.params {
         let cannot = || format!("cannot read the adjustments in {}", path.display());
         let text = std::fs::read_to_string(path).with_context(cannot)?;
-        let file = toml::from_str(&text).map_err(|e| unreadable(cannot(), &text, &e))?;
+        let file: Value = toml::from_str(&text).map_err(|e| unreadable(cannot(), &text, &e))?;
         let mut tree = Value::try_from(&params)?;
-        lay(&mut tree, file);
+        lay(&mut tree, file.clone());
         params = (tree.try_into())
             .map_err(|e: toml::de::Error| anyhow!("{}: {}", cannot(), e.message()))?;
+        // A misspelt key is refused, as `--set` refuses one.
+        let unknown = unknown(&file, &Value::try_from(&params)?, "");
+        if !unknown.is_empty() {
+            bail!(
+                "{}: the adjustments have no {}",
+                cannot(),
+                unknown.join(", ")
+            );
+        }
     }
     if let Some(name) = &args.look {
         let (_, look) = (looks().iter())
@@ -186,7 +234,41 @@ pub fn presets() -> Result<BTreeMap<String, Params>> {
         Err(e) => return Err(e).with_context(cannot),
     };
     let config: Config = toml::from_str(&text).map_err(|e| unreadable(cannot(), &text, &e))?;
+    // A key no adjustment has, as a newer colibri may write, is passed over as the app passes it
+    // over, and said so.
+    let raw: toml::Table = toml::from_str(&text)?;
+    for (name, preset) in &config.presets {
+        if let Some(given) = raw.get("presets").and_then(|presets| presets.get(name)) {
+            for key in unknown(given, &Value::try_from(preset)?, "") {
+                let path = file.path().display();
+                eprintln!(
+                    "colibri-cli: {path}: the preset {name}'s unknown key {key} is passed over"
+                );
+            }
+        }
+    }
     Ok(config.presets)
+}
+
+/// The dotted keys of `given` missing from `kept`, which is `given` read as `Params` and written
+/// back, so the keys `Params` has no field for and serde passed over.
+fn unknown(given: &Value, kept: &Value, key: &str) -> Vec<String> {
+    let at = |k: String| match key {
+        "" => k,
+        key => format!("{key}.{k}"),
+    };
+    match (given, kept) {
+        (Value::Table(given), Value::Table(kept)) => (given.iter())
+            .flat_map(|(k, v)| match kept.get(k) {
+                Some(kept) => unknown(v, kept, &at(k.clone())),
+                None => vec![at(k.clone())],
+            })
+            .collect(),
+        (Value::Array(given), Value::Array(kept)) => (given.iter().zip(kept).enumerate())
+            .flat_map(|(i, (given, kept))| unknown(given, kept, &at(i.to_string())))
+            .collect(),
+        _ => Vec::new(),
+    }
 }
 
 /// `e` in `text` after `what`, its message and line alone, without the snippet of the file that
@@ -213,19 +295,82 @@ fn lay(tree: &mut Value, over: Value) {
 }
 
 /// `params` with the value at the dotted `key` replaced by `value`, read as TOML or else as a
-/// string.
+/// string, its numbers in the ranges of the Edit pane's sliders. `geometry.crop=none` unsets the
+/// crop.
 fn set(params: &Params, key: &str, value: &str) -> Result<Params> {
-    let unknown = || anyhow!("cannot set {key}: the adjustments have no such key");
+    // ponytail: the crop is the one adjustment that can be unset, for which TOML has no value. A
+    // `none` for any key once another is.
+    if (key, value) == ("geometry.crop", "none") {
+        let mut params = params.clone();
+        params.geometry.crop = None;
+        return Ok(params);
+    }
+    let missing = |key: &str| anyhow!("cannot set {key}: the adjustments have no such key");
     let value = (toml::from_str::<toml::Table>(&format!("v = {value}")).ok())
         .and_then(|mut t| t.remove("v"))
         .unwrap_or_else(|| Value::String(value.to_string()));
     let mut tree = Value::try_from(params)?;
-    *at(&mut tree, key, true).ok_or_else(unknown)? = value;
+    *at(&mut tree, key, true).ok_or_else(|| missing(key))? = value.clone();
     let params: Params = (tree.try_into())
         .map_err(|e: toml::de::Error| anyhow!("cannot set {key}: {}", e.message()))?;
     // Serde passes over a key `Params` does not have, so a misspelt one would set nothing.
-    at(&mut Value::try_from(&params)?, key, false).ok_or_else(unknown)?;
+    let mut kept = Value::try_from(&params)?;
+    let kept = at(&mut kept, key, false).ok_or_else(|| missing(key))?;
+    if let Some(inner) = unknown(&value, kept, key).first() {
+        return Err(missing(inner));
+    }
+    // Checked as given, since the f32 it became may lie a hair outside a range's end.
+    in_range(key, &value)?;
     Ok(params)
+}
+
+/// Refuse a number in `value`, set at the dotted `key`, outside its [`range`].
+fn in_range(key: &str, value: &Value) -> Result<()> {
+    let number = match value {
+        Value::Table(table) => {
+            return (table.iter()).try_for_each(|(k, v)| in_range(&format!("{key}.{k}"), v));
+        }
+        Value::Array(items) => {
+            return (items.iter().enumerate())
+                .try_for_each(|(i, v)| in_range(&format!("{key}.{i}"), v));
+        }
+        Value::Float(number) => *number,
+        Value::Integer(number) => *number as f64,
+        _ => return Ok(()),
+    };
+    let (min, max) = range(key);
+    if !(min..=max).contains(&number) {
+        bail!("cannot set {key} to {number}: it runs from {min} to {max}");
+    }
+    Ok(())
+}
+
+/// The range of the number at the dotted `key`, its slider's in the Edit pane
+/// (`apps/gtk/src/edit/sliders.rs`), and 0 to 1 for a crop, a curve's point or a spot.
+// ponytail: a copy of the sliders' ranges, since the CLI links no GTK. A table in the core that
+// both read, once the two drift.
+fn range(key: &str) -> (f64, f64) {
+    match key {
+        "exposure" => (-5.0, 5.0),
+        "geometry.straighten" => (-45.0, 45.0),
+        // Any number of quarter turns.
+        "geometry.rotate" => (0.0, 255.0),
+        // From 0.4 to 3 pixels of a 24 MP photo's short edge, 4000 of them.
+        "detail.sharpen_radius" => (0.4 / 4000.0, 3.0 / 4000.0),
+        "retouch.feather" => (0.0, 0.1),
+        "rolloff"
+        | "detail.luma_nr"
+        | "detail.chroma_nr"
+        | "detail.sharpen_amount"
+        | "detail.sharpen_threshold" => (0.0, 1.0),
+        _ if ["geometry.crop", "curves.", "retouch."]
+            .iter()
+            .any(|p| key.starts_with(p)) =>
+        {
+            (0.0, 1.0)
+        }
+        _ => (-1.0, 1.0),
+    }
 }
 
 /// The value at the dotted `key` in `tree`, an array's items named by their index. With `make`
@@ -262,14 +407,24 @@ mod tests {
         assert_eq!(exposure.exposure, 1.0, "an integer reads as a float");
         let crop = set(&params, "geometry.crop", "{x=0.1, width=0.5}").unwrap();
         assert_eq!(crop.geometry.crop.map(|c| (c.x, c.width)), Some((0.1, 0.5)));
+        let uncropped = set(&crop, "geometry.crop", "none").unwrap();
+        assert_eq!(uncropped.geometry.crop, None);
         for (key, value) in [
             ("tone.contrst", "0.2"),
             ("color.mixer.8.hue", "0.1"),
             ("geometry.crop.x", "0.1"),
             ("exposure", "bright"),
+            ("tone", "{contrst=0.1}"),
+            // Out of the sliders' ranges.
+            ("tone.contrast", "20"),
+            ("exposure", "nan"),
+            ("tone", "{contrast=2}"),
+            ("geometry.crop", "{x=-0.1}"),
         ] {
             assert!(set(&params, key, value).is_err(), "{key}={value}");
         }
+        let misspelt = set(&params, "tone.contrst", "20").unwrap_err().to_string();
+        assert!(misspelt.contains("no such key"), "{misspelt}");
     }
 
     #[test]

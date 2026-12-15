@@ -169,7 +169,7 @@ It follows the [GNOME Human Interface Guidelines](https://developer.gnome.org/hi
   The roll-off's knee therefore sits at white by default, since a rendered photo already fits the display, and lens correction starts off.
 - **Each stage's output is cached** by `Pipeline`, so a change re-runs only the stages from the first one whose adjustments changed.
   A save keeps no stage's output and runs the stages in place on the whole photo.
-- **Adjustments** (`Params`) are plain data with serde, each slider from −1 to 1 and exposure in EV, so a preset is their TOML and an older preset reads with defaults for what it lacks.
+- **Adjustments** (`Params`) are plain data with serde, each slider from −1 to 1 and exposure in EV, so a preset is their TOML, an older preset reads with defaults for what it lacks and a newer one's unknown key is passed over, since a config that did not parse would be moved aside whole.
   Every point in them is normalised, centres to the photo's width and height and radii to its short edge, so an edit made on the preview applies to the whole photo unchanged.
   The detail stages' radii are normalised too, so a preview resembles the export shrunk to its size.
   A preview cannot show detail at the scale of the whole photo's pixels, though, since shrinking has averaged most of their noise away and a radius under a preview pixel still blurs one, so it overstates noise reduction and understates sharpening.
@@ -231,20 +231,24 @@ It follows the [GNOME Human Interface Guidelines](https://developer.gnome.org/hi
 
 - `colibri-cli` (`apps/cli`) searches, culls and edits a library without the window, so scripts and agents in a terminal can work on it, and it links no GTK.
 - Each command prints a table, or one JSON object a line with `--json`.
+  A table leaves out the columns no row fills, and on a terminal it cuts each line at the edge as `ps` does, so that nothing wraps and only a pipe or `--json` gets every field whole.
   It exits with 0, with 1 after an error it explains in one line on stderr (`colibri-cli: cannot …`), and with 2 on a usage error, as clap does.
 - `query` and `meta` take the library first, which may be left out where `$COLIBRI_LIBRARY` names one, as in a colibri terminal.
   The first argument then names the library only where it is that library or a folder outside it, so neither a search word nor a folder of the library, as `2025/2025-08 Alps`, reads as one.
-- `query` and `meta` open the library as the window does and wait for the worker's walk, so they read an index brought up to date, at a stat a photo where it was current already.
-  The worker then starts the analysis pass, so until the library is measured a command waits for one batch of it as it quits.
+- `query` and `meta` walk the library once on their own thread (`Library::open_once`), so they read an index brought up to date, at a stat a photo where it was current already.
+  No worker watches the library or runs the analysis pass meanwhile, so a command quits once it has answered and leaves the measuring to the app and to `serve`.
 - `meta set` writes through `Library::set_meta`, so a sidecar takes exactly what the app writes, and stars lift a reject while a reject takes the stars, as the culling keys have it.
 - `edit` renders photos and saves them through `export` with their EXIF and sidecars, into `--out`, each named after its source, or over the originals with `--overwrite --yes`.
+  A file already in `--out` is written over only with `--replace`, and two photos saved under one name, or a photo saved over itself, are refused before anything is saved, where the app's batch gives the name to the first.
   The app keeps its edits in memory, so this is how an agent edits a photo.
 - Its adjustments are a preset from the config, then a TOML file of `Params` laid over it key by key, then a built-in look, then each `--set` by a dotted path such as `color.mixer.0.hue=0.1`, in that order, and `params` prints every key there is.
   A preset is laid onto the defaults as the Edit pane lays one onto a photo, so its spots and geometry stay out, and `presets` lists the config's.
-  `--set` refuses a misspelt key and sets an unset crop whole, while a file's misspelt key is passed over.
+  `--set` refuses a misspelt key and a number outside its slider's range, sets an unset crop whole and unsets it with `geometry.crop=none`.
+  The ranges are a copy of the Edit pane's, since the CLI links no GTK.
+  A file's misspelt key is refused as well, while a preset's unknown key is passed over with a warning, as the app passes it over, since a newer colibri may have written it.
 - `serve` is the server a remote library uploads to its host (Remote libraries).
 - `hold`, `attach`, `kill` and `held` are the holder of the app's shells (Terminal), and `attach` exits with the shell's status, with 0 when another terminal takes the shell over and with 254 when it fails on its own account.
-- Its tests run the binary on the generated library in a temp dir, with the XDG folders inside it.
+- Its tests run the binary on the generated library in a temp dir, with the XDG folders inside it, a copy of the drills' one under `make test` and otherwise written by the generator through `cargo run`.
 
 ## Remote libraries
 

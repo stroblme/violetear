@@ -4,6 +4,8 @@
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
 
+use colibri_core::{Library, Query};
+
 /// A temp dir in `/tmp`, the only place the generator writes.
 struct Scratch(tempfile::TempDir);
 
@@ -16,22 +18,28 @@ impl Scratch {
         self.0.path().join(rel)
     }
 
-    /// Write the generated library into `library`, by the core's `gen-library` example.
+    /// The generated library in `library`, a copy of the one `make test` names in
+    /// `$COLIBRI_TEST_LIBRARY`, else written by the core's `gen-library` example.
     fn generate(&self) {
-        let made = Command::new(env!("CARGO"))
-            .args([
-                "run",
-                "-q",
-                "-p",
-                "colibri-core",
-                "--example",
-                "gen-library",
-                "--",
-            ])
-            .arg(self.path("library"))
-            .current_dir(Path::new(env!("CARGO_MANIFEST_DIR")).join("../.."))
-            .output()
-            .unwrap();
+        let made = match std::env::var_os("COLIBRI_TEST_LIBRARY") {
+            Some(made) => (Command::new("cp").arg("-r").arg(made))
+                .arg(self.path("library"))
+                .output(),
+            None => Command::new(env!("CARGO"))
+                .args([
+                    "run",
+                    "-q",
+                    "-p",
+                    "colibri-core",
+                    "--example",
+                    "gen-library",
+                    "--",
+                ])
+                .arg(self.path("library"))
+                .current_dir(Path::new(env!("CARGO_MANIFEST_DIR")).join("../.."))
+                .output(),
+        }
+        .unwrap();
         assert!(
             made.status.success(),
             "{}",
@@ -100,6 +108,18 @@ fn a_library_is_queried_tagged_and_edited() {
     let canons = scratch.json(&["query", library, "camera:canon", "kind:image"]);
     assert!(!canons.is_empty());
     assert!(canons.iter().all(|row| row["camera"] == "Canon EOS R6"));
+    // A command walks and quits, leaving the analysis pass to the app.
+    let cache = scratch.path("XDG_CACHE_HOME/colibri");
+    let index = Library::open_once_at(Path::new(library), &cache).unwrap();
+    let rendered = index.photos_under("", &Query::parse("kind:image")).unwrap();
+    assert_eq!(index.unanalysed().unwrap(), rendered.len());
+    drop(index);
+
+    // A table leaves out the titles and captions no photo has, and a pipe gets its lines whole.
+    let table = String::from_utf8(scratch.run(&["query", library]).stdout).unwrap();
+    let header = table.lines().next().unwrap();
+    assert!(header.ends_with("TAGS"), "{header}");
+    assert!(table.lines().any(|line| line.chars().count() > 80));
 
     // A digiKam sidecar's rating, label and tags, of which a change keeps what it does not name.
     let rel = "2026/2026-01 Family/IMG_0302.JPG";
@@ -145,14 +165,31 @@ fn a_library_is_queried_tagged_and_edited() {
     );
     let (before, after) = (brightness(&source), brightness(&edited));
     assert!(after > 1.3 * before, "{before} to {after}");
+    // Saving it there again writes over the file only with --replace.
+    let again = [
+        "edit",
+        source.to_str().unwrap(),
+        "--out",
+        out.to_str().unwrap(),
+    ];
+    assert_eq!(scratch.run(&again).status.code(), Some(1));
+    assert!(
+        brightness(&edited) > 1.3 * before,
+        "the file is left as it was"
+    );
+    scratch.json(&[&again[..], &["--replace"]].concat());
+    assert!(brightness(&edited) < 1.1 * before, "the file is replaced");
 
     // A preset with a turn, which it leaves to the photo it is laid onto.
     let config = scratch.path("XDG_CONFIG_HOME/colibri");
     std::fs::create_dir_all(&config).unwrap();
-    let preset = "[presets.Bright]\nexposure = 1.0\ngeometry = { rotate = 1 }\n";
+    let preset = "[presets.Bright]\nexposure = 1.0\ngeometry = { rotate = 1 }\nnewer = 1\n";
     std::fs::write(config.join("config.toml"), preset).unwrap();
     let presets = scratch.json(&["presets"]);
     assert_eq!(presets, [serde_json::json!({ "name": "Bright" })]);
+    // A key no adjustment has, as a newer colibri may write, is passed over as the app does.
+    let warned = String::from_utf8(scratch.run(&["presets"]).stderr).unwrap();
+    assert!(warned.contains("newer"), "{warned}");
     let out = scratch.path("preset");
     let (source_text, out_text) = (source.to_str().unwrap(), out.to_str().unwrap());
     scratch.json(&["edit", source_text, "--preset", "Bright", "--out", out_text]);
@@ -188,22 +225,50 @@ fn an_error_exits_with_1_and_a_usage_error_with_2() {
     assert!(stderr.starts_with("colibri-cli: cannot "), "{stderr}");
     assert_eq!(stderr.lines().count(), 1, "{stderr}");
 
-    // A TOML error's message, without the snippet of the file it would show under it.
+    // A TOML error's message or a misspelt key, in one line without the snippet of the file.
     let (bad, out) = (scratch.path("bad.toml"), scratch.path("out"));
     std::fs::write(&bad, "exposure = \"bright\"\n").unwrap();
     let edit = ["edit", "a.jpg", "--out", out.to_str().unwrap()];
-    for set in [
-        ["--params", bad.to_str().unwrap()],
-        ["--set", "exposure=bright"],
+    let misspelt = scratch.path("misspelt.toml");
+    std::fs::write(&misspelt, "[tone]\ncontrst = 0.2\n").unwrap();
+    for (set, word) in [
+        (["--params", bad.to_str().unwrap()], "bright"),
+        (["--params", misspelt.to_str().unwrap()], "tone.contrst"),
+        (["--set", "exposure=bright"], "bright"),
     ] {
         let out = scratch.run(&[&edit[..], &set].concat());
         assert_eq!(out.status.code(), Some(1));
         let stderr = String::from_utf8(out.stderr).unwrap();
-        assert_eq!(stderr.lines().count(), 1, "{stderr}");
+        assert!(
+            stderr.contains(word) && stderr.lines().count() == 1,
+            "{stderr}"
+        );
     }
 
     let out = scratch.run(&["edit", "a.jpg", "--overwrite"]);
     assert_eq!(out.status.code(), Some(2), "--overwrite asks for --yes");
+    let out = scratch.run(&["edit", "a.jpg", "--overwrite", "--yes", "--replace"]);
+    assert_eq!(out.status.code(), Some(2), "--replace is for --out");
+
+    // Two photos of one name would be saved as one file, and a photo saved into its own folder
+    // over itself, so nothing is saved.
+    let (a, b) = (scratch.path("a/x.jpg"), scratch.path("b/x.jpg"));
+    for photo in [&a, &b] {
+        std::fs::create_dir_all(photo.parent().unwrap()).unwrap();
+        std::fs::write(photo, "").unwrap();
+    }
+    let (into, into_a) = (scratch.path("into"), scratch.path("a"));
+    let (a, b) = (a.to_str().unwrap(), b.to_str().unwrap());
+    for args in [
+        &["edit", a, b, "--out", into.to_str().unwrap()][..],
+        &["edit", a, "--out", into_a.to_str().unwrap(), "--replace"],
+    ] {
+        let run = scratch.run(args);
+        assert_eq!(run.status.code(), Some(1), "{args:?}");
+        let stderr = String::from_utf8(run.stderr).unwrap();
+        assert_eq!(stderr.lines().count(), 1, "{stderr}");
+    }
+    assert!(!into.exists() && std::fs::read(a).unwrap().is_empty());
 }
 
 /// `serve` answers on stdout, keeps its index in the XDG cache and ends with 0 once stdin closes.

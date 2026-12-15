@@ -16,10 +16,10 @@ use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
-use anyhow::{Context, Result, bail};
+use anyhow::{Context, Result};
 use clap::{CommandFactory, Parser, Subcommand, ValueEnum};
 use colibri_core::develop::{Params, looks};
-use colibri_core::{Event, Flag, Label, Library, Meta, Photo, Query};
+use colibri_core::{Flag, Label, Library, Meta, Photo, Query};
 use serde::Serialize;
 
 #[derive(Parser)]
@@ -29,7 +29,8 @@ use serde::Serialize;
     about = "Search, cull and edit a colibri library without the window"
 )]
 struct Cli {
-    /// Print one JSON object a line in place of a table.
+    /// Print one JSON object a line in place of a table, which leaves out the columns no row
+    /// fills and is cut at a terminal's edge.
     #[arg(long, global = true)]
     json: bool,
     #[command(subcommand)]
@@ -316,21 +317,10 @@ fn usage(why: &str) -> ! {
         .exit()
 }
 
-/// The library at `root` once its worker's walk has brought the index up to date, which costs a
-/// stat a photo where the index was current already.
-// ponytail: the worker goes on to watch and to analyse, so dropping the library waits for one
-// analysis batch. An open that only walks, if that wait ever shows.
+/// The library at `root` once a walk has brought the index up to date, which costs a stat a
+/// photo where the index was current already.
 fn open(root: &Path) -> Result<Library> {
-    let cannot = || format!("cannot open the library {}", root.display());
-    let (library, events) = Library::open(root).with_context(cannot)?;
-    for event in events {
-        match event {
-            Event::Walked => return Ok(library),
-            Event::WorkerGone(why) => bail!("{}: {why}", cannot()),
-            _ => {}
-        }
-    }
-    bail!("{}: its worker stopped before the walk ended", cannot())
+    Library::open_once(root).with_context(|| format!("cannot open the library {}", root.display()))
 }
 
 /// The photos at `rels` as the index holds them.
@@ -445,15 +435,42 @@ fn print<T: Serialize>(
                 *width = (*width).max(cell.chars().count());
             }
         }
+        // A column no row fills is left out, unless there is no row.
+        let kept: Vec<usize> = (0..header.len())
+            .filter(|&i| rows.is_empty() || lines[1..].iter().any(|line| !line[i].is_empty()))
+            .collect();
+        // On a terminal a line is cut at its edge, as `ps` cuts it, so none wraps.
+        let edge = terminal_width();
         for line in &lines {
-            let padded: Vec<String> = (line.iter().zip(&widths))
-                .map(|(cell, width)| format!("{cell:width$}"))
+            let padded: Vec<String> = (kept.iter())
+                .map(|&i| format!("{:1$}", line[i], widths[i]))
                 .collect();
-            text += padded.join("  ").trim_end();
+            let line = padded.join("  ");
+            let line = line.trim_end();
+            match edge {
+                Some(edge) if line.chars().count() > edge => {
+                    text.extend(line.chars().take(edge - 1));
+                    text.push('…');
+                }
+                _ => text += line,
+            }
             text.push('\n');
         }
     }
     std::io::stdout()
         .write_all(text.as_bytes())
         .context("cannot print")
+}
+
+/// The width of the terminal on stdout, `None` where stdout is piped or redirected.
+fn terminal_width() -> Option<usize> {
+    let mut size = libc::winsize {
+        ws_row: 0,
+        ws_col: 0,
+        ws_xpixel: 0,
+        ws_ypixel: 0,
+    };
+    // SAFETY: TIOCGWINSZ fills one `winsize`, the constant going in as libc declares it.
+    let known = unsafe { libc::ioctl(1, libc::TIOCGWINSZ, &mut size) } == 0;
+    (known && size.ws_col > 0).then_some(usize::from(size.ws_col))
 }
