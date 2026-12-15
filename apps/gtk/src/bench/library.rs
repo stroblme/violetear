@@ -204,7 +204,7 @@ pub fn quality(window: &Rc<Window>) {
 
 /// Whether the library has heard of every photo `rels` names and the analysis pass has measured
 /// every photo it holds.
-fn measured(window: &Window, rels: &[&str]) -> bool {
+pub(super) fn measured(window: &Window, rels: &[&str]) -> bool {
     rels.iter().all(|rel| heard_of(rel))
         && (window.library()).is_some_and(|l| l.unanalysed().is_ok_and(|left| left == 0))
 }

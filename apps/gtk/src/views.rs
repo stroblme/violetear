@@ -521,11 +521,13 @@ impl Window {
     }
 
     /// Where the photo menu Menu or Shift+F10 asks for opens in the view in front: at the photo
-    /// with the keyboard in the grid and the quality view, and on the active photo in compare,
-    /// survey and the duplicates. A map marker opens its own, as it selects its photos first.
+    /// with the keyboard in the grid and the quality view, over the loupe's photo, and on the
+    /// active photo in compare, survey and the duplicates. A map marker opens its own, as it
+    /// selects its photos first.
     fn menu_anchor(&self) -> Option<menu::Anchor> {
         match self.front() {
             Front::Grid => self.grid()?.menu_anchor(),
+            Front::Loupe => Some(self.loupe()?.menu_anchor()),
             Front::Compare => Some(self.compare.borrow().as_ref()?.menu_anchor()),
             Front::Survey => self.survey.borrow().as_ref()?.menu_anchor(),
             Front::Groups => self.groups.borrow().as_ref()?.menu_anchor(),

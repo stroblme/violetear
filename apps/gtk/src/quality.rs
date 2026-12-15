@@ -276,6 +276,11 @@ impl Quality {
             .collect();
         self.reasons.replace(reasons);
         self.store.splice(0, self.store.n_items(), &items);
+        // The first suspect is picked whenever none is, as in the grid, so the Menu key and the
+        // culling keys always have one.
+        if !items.is_empty() && self.selection.selection().is_empty() {
+            self.selection.select_item(0, true);
+        }
         self.empty
             .set_description(Some(match self.scope.active_name().as_deref() {
                 Some("folder") => {

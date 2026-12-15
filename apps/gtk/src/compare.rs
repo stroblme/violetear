@@ -427,11 +427,17 @@ impl Compare {
 
     /// The zoom each side's photo is drawn at and its centre, select first.
     #[cfg(feature = "bench")]
-    pub fn sides(&self) -> [(Option<f64>, (f64, f64)); 2] {
+    pub fn sides(&self) -> [(Option<f64>, crate::viewer::Centre); 2] {
         [SELECT, CANDIDATE].map(|i| {
             let viewer = &self.sides[i].viewer;
             (viewer.zoom_now(), viewer.centre())
         })
+    }
+
+    /// The size of a side's view, which both share.
+    #[cfg(feature = "bench")]
+    pub fn room(&self) -> (f64, f64) {
+        self.sides[SELECT].viewer.room()
     }
 
     /// The select's side and its photo, which `COLIBRI_BENCH_MENU` right-clicks.
@@ -440,10 +446,10 @@ impl Compare {
         (self.sides[SELECT].root.clone(), self.item(SELECT))
     }
 
-    /// Move the select's photo by `dx`, `dy`, as a drag would.
+    /// Move side `i`'s photo by `dx`, `dy`, the select's being 0, as a drag would.
     #[cfg(feature = "bench")]
-    pub fn pan_select(&self, dx: f64, dy: f64) {
-        self.sides[SELECT].viewer.pan(dx, dy);
+    pub fn pan(&self, i: usize, dx: f64, dy: f64) {
+        self.sides[i].viewer.pan(dx, dy);
     }
 }
 

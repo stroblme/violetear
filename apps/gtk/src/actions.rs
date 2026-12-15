@@ -453,8 +453,10 @@ impl Facts {
     fn applies(&self, name: &str) -> bool {
         let images = || (self.current.iter()).filter(|i| decode::decodes(i.rel().as_ref()));
         let any = !self.current.is_empty();
-        // What acts on the grid's selection, which the duplicates and quality views do not show.
+        // What acts on the grid's selection, which the duplicates and quality views do not show,
+        // and which a menu of the loupe's or a compare side's photo is not about.
         let grid = !matches!(self.front, Front::Groups | Front::Quality);
+        let one = matches!(self.front, Front::Loupe | Front::Compare);
         match name {
             "win.undo" => self.history.0,
             "win.redo" => self.history.1,
@@ -467,16 +469,18 @@ impl Facts {
             "win.save-as" => self.editing || (self.current.len() == 1 && images().count() == 1),
             "win.print" => images().next().is_some(),
             "win.edit-photo" => self.current.len() == 1 && images().count() == 1,
-            // Compare in front would only start over.
+            // The view in front would only start over.
             "win.compare" => any && self.shown > 1 && self.front != Front::Compare,
-            "win.survey" => grid && self.selected > 1,
-            "win.batch" => grid && self.selected > 0,
-            "win.geotag" | "win.slideshow" => grid && self.library,
+            "win.survey" => grid && self.selected > 1 && self.front != Front::Survey,
+            "win.open-photo" => any && self.front != Front::Loupe,
+            "win.batch" => grid && !one && self.selected > 0,
+            "win.geotag" => grid && !one && self.library,
+            "win.slideshow" => grid && self.library,
             "win.show-on-map" => (self.current.iter()).any(|i| i.photo().exif.gps.is_some()),
             "win.zoom-fit" => self.zoom != Zoom::None,
             "win.zoom-actual" => self.zoom == Zoom::Photo,
             "win.copy-path" | "win.open-in-terminal" => self.local && any,
-            "win.open-photo" | "win.rename" | "win.rate" | "win.flag" | "win.label" => any,
+            "win.rename" | "win.rate" | "win.flag" | "win.label" => any,
             "win.go-to-photo"
             | "win.find"
             | "win.save-search"

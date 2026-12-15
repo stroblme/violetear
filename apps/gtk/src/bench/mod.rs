@@ -29,24 +29,30 @@
 //!   into the grid, prints the selection's names as `bench rename renamed <names>`. Then it runs
 //!   the toast's Undo and prints `bench rename undone <names>` the same way, and exits 1 unless the
 //!   selection followed both. It writes, so it refuses a library outside `/tmp`.
-//! - `COLIBRI_BENCH_COMPARE=1` with a folder inside `/tmp`: compares the grid's first two images,
-//!   zooms the select to 100 % and pans it, and prints each side's zoom and centre as
-//!   `bench compare select scale=<z> centre=<x>,<y> candidate …`, exiting 1 unless the candidate
-//!   followed. Then it rates the candidate and prints `bench compare rated <rel> rating=<n>` as
-//!   the sidecar reads back. It writes, so it refuses a library outside `/tmp`.
+//! - `COLIBRI_BENCH_COMPARE=1` (or `<file.png>` for a picture after its pans) with a folder inside
+//!   `/tmp`: compares the grid's first two images, zooms the select to 100 % and pans it, and
+//!   prints each side's zoom and centre as `bench compare select scale=<z> centre=<x>,<y>
+//!   candidate …`, exiting 1 unless the candidate followed. Then it compares the photo turned upright with a
+//!   landscape one at a zoom where the portrait overflows its view upright and the landscape fits
+//!   it, pans the portrait down and the landscape across, and prints `bench compare portrait kept
+//!   y=<y> of <down>`, exiting 1 where the landscape's pan put the portrait back in the middle. Last it rates
+//!   the candidate and prints `bench compare rated <rel> rating=<n>` as the sidecar reads back.
+//!   It writes, so it refuses a library outside `/tmp`.
 //! - `COLIBRI_BENCH_SURVEY=1` with a folder inside `/tmp`: surveys the grid's first six images and
 //!   prints `bench survey layout <rows>x<columns> tile=<w>x<h> painted <ms>`, from asking for the
 //!   survey to the first frame with every photo painted. Then it drops the active photo and prints
 //!   `bench survey dropped count=<n> selected=<m>`, exiting 1 unless both are five. It refuses a
 //!   library outside `/tmp`, as the compare drill does.
 //! - `COLIBRI_BENCH_MENU=1` with a folder inside `/tmp`: opens the photo menu by real input
-//!   through `build-aux/xtest.py`, by Menu in the grid, a right click on compare's select,
-//!   Shift+F10 in survey, Menu in the duplicates of a copy it makes of `IMG_0105.JPG` and Menu on
-//!   a map marker, each pressed twice. It prints `bench menu <view> menus=<n> current=<rel>` for
-//!   each, the map's with the count of the marker's photos, and exits 1 unless one menu is open on
-//!   the photos it was asked for. In compare it picks Open and prints `bench menu opened <rel>
-//!   compare-kept=true` once the loupe shows the select with compare still open, and it ends with
-//!   `bench menu done`. It writes, so it refuses a library outside `/tmp`.
+//!   through `build-aux/xtest.py`, by Menu in the grid, a right click on compare's select, a right
+//!   click on the loupe's zoomed photo and Menu there, Shift+F10 in survey, Menu in the duplicates
+//!   of a copy it makes of `IMG_0105.JPG`, Menu in the quality view on a blurred copy of it and
+//!   Menu on a map marker, each pressed twice. It prints `bench menu <view> menus=<n>
+//!   current=<rel>` for each, the map's with the count of the marker's photos, and exits 1 unless
+//!   one menu is open on the photos it was asked for, without the commands the view hides, or the
+//!   right click moved the loupe's photo. In compare it picks Open and prints `bench menu opened
+//!   <rel> compare-kept=true` once the loupe shows the select with compare still open, and it ends
+//!   with `bench menu done`. It writes, so it refuses a library outside `/tmp`.
 //! - `COLIBRI_BENCH_EDIT=1` with a folder: opens its `DSCF0401.JPG`, the generated photo at a
 //!   camera's size, in the loupe with the Edit pane in front, and prints `bench edit preview
 //!   <w>x<h>`, then for exposure and noise reduction moved through their sliders and for the
@@ -242,8 +248,8 @@ pub fn install_bench_hooks(window: &Rc<Window>) {
     if std::env::var_os("COLIBRI_BENCH_RENAME").is_some() {
         dialogs::rename(window);
     }
-    if std::env::var_os("COLIBRI_BENCH_COMPARE").is_some() {
-        views::compare(window);
+    if let Some(shot) = std::env::var_os("COLIBRI_BENCH_COMPARE") {
+        views::compare(window, PathBuf::from(shot));
     }
     if std::env::var_os("COLIBRI_BENCH_SURVEY").is_some() {
         views::survey(window);
