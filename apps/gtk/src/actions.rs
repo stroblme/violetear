@@ -27,7 +27,9 @@ pub const ACTIONS: &[(&str, &str, &[&str])] = &[
         "Run a Command…",
         &["<Primary>p", "<Primary><Shift>p"],
     ),
-    ("win.find", "Search Photos", &["<Primary>f"]),
+    // `Ctrl+F` over the grid and `Ctrl+Shift+F` from any tab, as accent's Find and Search.
+    ("win.find", "Find", &["<Primary>f"]),
+    ("win.search", "Search Photos", &["<Primary><Shift>f"]),
     ("win.save-search", "Save Search as Smart Album…", &[]),
     ("win.find-duplicates", "Find Duplicates…", &[]),
     ("win.find-similar", "Find Similar Photos…", &[]),
@@ -192,7 +194,7 @@ fn run(window: &Rc<Window>, name: &str, target: Option<&glib::Variant>) {
         "open-recent" => drop(palette::open(window, palette::Mode::Libraries)),
         "go-to-photo" => drop(palette::open(window, palette::Mode::Photos)),
         "commands" => drop(palette::open(window, palette::Mode::Commands)),
-        "find" => window.find(),
+        "find" | "search" => window.find(),
         "save-search" => crate::albums::save(window),
         "find-duplicates" => window.find_groups(crate::groups::Find::Duplicates),
         "find-similar" => window.find_groups(crate::groups::Find::Similar),
@@ -477,8 +479,9 @@ impl Facts {
             "win.zoom-actual" => self.zoom == Zoom::Photo,
             "win.copy-path" | "win.open-in-terminal" => self.local && any,
             "win.open-photo" | "win.rename" | "win.rate" | "win.flag" | "win.label" => any,
+            "win.find" => self.library && self.front == Front::Grid,
             "win.go-to-photo"
-            | "win.find"
+            | "win.search"
             | "win.save-search"
             | "win.find-duplicates"
             | "win.find-similar"
@@ -532,6 +535,8 @@ impl Window {
                 false => label.to_string(),
             }));
         }
+        // Only the grid shows stacks, so the toggle goes with its tab.
+        self.stacks.set_visible(facts.front == Front::Grid);
         let zoom = match facts.zoom {
             Zoom::Photo => self.front_zoom().map(crate::statusbar::zoom_text),
             Zoom::Map => (self.map.borrow().as_ref()).map(|m| format!("Zoom {}", m.zoom().round())),
@@ -596,6 +601,7 @@ const SHORTCUTS: &[(&str, &[Shortcut])] = &[
             Action("win.commands"),
             Action("win.go-to-photo"),
             Action("win.find"),
+            Action("win.search"),
         ],
     ),
     (

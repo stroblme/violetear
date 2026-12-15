@@ -12,6 +12,16 @@
 //! - `COLIBRI_BENCH_GRID=1` with a folder: `bench grid painted <ms> <n>`, from `main` to the first
 //!   frame with a thumbnail, or the broken-image sign, in every cell on screen, `n` of them
 //!   thumbnails.
+//! - `COLIBRI_BENCH_RESIZE=1` (or `<file.png>` for a picture after it) with a folder: once the
+//!   grid is painted, narrows the window to 1000 px and widens it to 1400 px through
+//!   `build-aux/xtest.py`, and prints `bench resize width=<w>-><w'> columns before=<n> after=<m>
+//!   fits=<k>`. It exits 1 unless the grid lays out the columns that fit the wider window by
+//!   itself (`grid.rs`).
+//! - `COLIBRI_BENCH_SEARCH=1` (or `<file.png>` for pictures of the search bar shown and hidden)
+//!   with a folder: shows the grid's search bar by `Ctrl+F`, types a query, keeps it with Enter
+//!   and hides it with Escape through `build-aux/xtest.py`, and from the loupe brings it back
+//!   with `Ctrl+Shift+F`, printing `bench search shown`, `hidden`, `from-loupe` and `album`
+//!   lines. It exits 1 where the grid, the bar or the Stacks toggle do not follow (`grid.rs`).
 //! - `COLIBRI_BENCH_CULL=1` with a folder inside `/tmp`: opens the loupe on the first photo,
 //!   presses `3` and `P` there, waits for the sidecar writes and prints
 //!   `bench cull <rel> rating=<n> flag=<f>` as the sidecar file reads back. It writes, so it
@@ -178,6 +188,7 @@
 mod commands;
 mod dialogs;
 mod edit;
+mod grid;
 mod library;
 mod loupe;
 mod output;
@@ -236,6 +247,12 @@ pub fn install_bench_hooks(window: &Rc<Window>) {
             println!("bench grid painted {} {n}", crate::ms());
             true
         });
+    }
+    if let Some(shot) = std::env::var_os("COLIBRI_BENCH_RESIZE") {
+        grid::resize(window, PathBuf::from(shot));
+    }
+    if let Some(shot) = std::env::var_os("COLIBRI_BENCH_SEARCH") {
+        grid::search(window, PathBuf::from(shot));
     }
     if std::env::var_os("COLIBRI_BENCH_CULL").is_some() {
         cull(window);
