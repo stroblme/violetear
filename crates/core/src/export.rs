@@ -230,7 +230,7 @@ impl Default for ExportOptions {
 /// `opts.overwrite` allows it, and so is one made there during the render where none was before.
 /// The copy of the sidecar leaves darktable's history behind, and an overwrite carrying none takes
 /// away the sidecar there, which described the file replaced. Writing over the source leaves its
-/// sidecar where it is, without the place under [`Metadata::NoGps`]. A file written over is
+/// sidecar where it is, without the place unless [`Metadata::All`] keeps it. A file written over is
 /// refused as [`Error::ChangedOnDisk`] if it changed after the check, and a new photo whose
 /// sidecar cannot follow is taken away again.
 pub fn export(source: &Path, params: &Params, dest: &Path, opts: &ExportOptions) -> Result<()> {
@@ -302,9 +302,9 @@ pub fn export(source: &Path, params: &Params, dest: &Path, opts: &ExportOptions)
 /// What becomes of the sidecar beside the destination, `None` for none or, writing over the source
 /// (`same`), for its own as it is. A copy gets what `metadata` keeps of `source`'s sidecar without
 /// darktable's history, which darktable would apply to the photo rendered again, and the source
-/// keeps its own without the place under `NoGps`.
+/// keeps its own without the place unless `metadata` keeps all.
 fn sidecar_beside(source: &Path, metadata: Metadata, same: bool) -> Result<Option<Vec<u8>>> {
-    if same && metadata != Metadata::NoGps {
+    if same && metadata == Metadata::All {
         return Ok(None);
     }
     let path = sidecar::path_for(source);
@@ -812,23 +812,25 @@ mod tests {
         );
     }
 
-    /// Writing over the source without the place takes it out of the source's own sidecar too,
-    /// which keeps the rest.
+    /// Writing over the source without the place, or with the copyright alone, takes the place
+    /// out of the source's own sidecar too, which keeps the rest.
     #[test]
     fn writing_over_the_source_without_the_place_strips_its_own_sidecar() {
         let dir = tempfile::tempdir().unwrap();
         let source = photo(dir.path());
         let fixture =
             Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/darktable-gps.xmp");
-        std::fs::copy(fixture, sidecar::path_for(&source)).unwrap();
-        let opts = ExportOptions {
-            overwrite: true,
-            metadata: Metadata::NoGps,
-            ..ExportOptions::default()
-        };
-        export(&source, &Params::default(), &source, &opts).unwrap();
-        let meta = sidecar::read(&source).unwrap();
-        assert_eq!((meta.gps, meta.rating), (None, Some(1)));
+        for metadata in [Metadata::NoGps, Metadata::CopyrightOnly] {
+            std::fs::copy(&fixture, sidecar::path_for(&source)).unwrap();
+            let opts = ExportOptions {
+                overwrite: true,
+                metadata,
+                ..ExportOptions::default()
+            };
+            export(&source, &Params::default(), &source, &opts).unwrap();
+            let meta = sidecar::read(&source).unwrap();
+            assert_eq!((meta.gps, meta.rating), (None, Some(1)), "{metadata:?}");
+        }
     }
 
     #[test]

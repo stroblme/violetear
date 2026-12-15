@@ -187,6 +187,7 @@ It follows the [GNOME Human Interface Guidelines](https://developer.gnome.org/hi
   What goes along is all the metadata, all but the place, or the copyright alone.
   Leaving the place out takes the GPS directory out of the EXIF, its bytes zeroed so no reader finds them, and every `exif:GPS…` property out of the sidecar's copy, or out of the source's own sidecar when the photo is written over (user decision 2026-12-15).
   The copyright alone keeps the EXIF's `Copyright` and a sidecar holding only `dc:rights`, and EXIF whose directories do not read is left out whole.
+  Writing over the source with the copyright alone takes only the place out of its own sidecar, as leaving the place out does, so its ratings and tags stay (user decision 2026-12-15).
   A file that exists, or whose sidecar does, is written over only on request, each gated on the etag taken before the source was read.
   An overwrite that carries no sidecar takes away the one there, since it described the file replaced (user decision 2026-12-15).
   A new file or sidecar never lands on one made during the render either, and a new photo whose sidecar cannot follow is taken away again.
