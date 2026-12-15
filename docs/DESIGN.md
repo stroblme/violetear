@@ -135,7 +135,7 @@ It follows the [GNOME Human Interface Guidelines](https://developer.gnome.org/hi
   An unknown token is refused, and so is a name with an empty part or one starting with a dot, which covers an empty, absolute or `..` path.
 - **Batch rename** (`rename`) names the selected photos in their folders by a template without `/`, each with its partners and every sidecar, Lightroom's under the RAW's new stem.
   Its plan lists each conflict before anything moves, a name two photos would share or one held by a file that stays, its sidecars' names included, and a `<stem>.xmp` two RAWs would share.
-  A run moves every file to a hidden temp name and then on to its new one, so a swap or a cycle lands, and a failure on the way puts everything back.
+  A run parks only a file moving onto another's old name under a hidden temp name and moves the rest straight to their new names, so a swap or a cycle lands and a kill on the way hides no more than the parked files, while a failure on the way puts everything back.
   It returns the reverse plan, so an Undo is one more run.
   Neither an import nor a rename tells the index, since the watcher sees their files land.
 - **Edits are held in memory** with undo until they are saved to a new folder or written over the original on request.

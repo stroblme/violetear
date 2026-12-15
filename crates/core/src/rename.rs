@@ -148,29 +148,18 @@ pub fn plan(root: &Path, rels: &[String], template: &str) -> Result<Plan> {
     })
 }
 
-/// Make `plan`'s renames, reporting the plan that undoes them.
+/// Make `plan`'s renames in the order [`steps`] gives, reporting the plan that undoes them.
 ///
-/// Every file goes to a hidden temp name in its folder first and then on to its new name, so a
-/// swap or a cycle lands, each step a rename that never overwrites. A step that fails, on a name
-/// taken since the plan among others, puts every file back where it was before the error returns.
+/// Each step is a rename that never overwrites. A step that fails, on a name taken since the plan
+/// among others, puts every file back where it was before the error returns.
 pub fn run(plan: &Plan) -> Result<Report> {
     if let Some(Conflict::Shared { to, .. } | Conflict::Taken { to, .. }) = plan.conflicts.first() {
         return Err(Error::Exists(plan.root.join(to).display().to_string()));
     }
-    let pid = std::process::id();
-    let paths: Vec<_> = (plan.moves.iter().enumerate())
-        .map(|(i, m)| {
-            let from = plan.root.join(&m.from);
-            let temp = from.with_file_name(format!(".colibri-rename-{pid}-{i}"));
-            (from, temp, plan.root.join(&m.to))
-        })
-        .collect();
-    let there = paths.iter().map(|(from, temp, _)| (from, temp));
-    let on = paths.iter().map(|(_, temp, to)| (temp, to));
-    let mut done = Vec::new();
-    for (from, to) in there.chain(on) {
-        if let Err(e) = crate::fs::rename_new(from, to) {
-            for (from, to) in done.into_iter().rev() {
+    let mut done: Vec<(PathBuf, PathBuf)> = Vec::new();
+    for (from, to) in steps(plan) {
+        if let Err(e) = crate::fs::rename_new(&from, &to) {
+            for (from, to) in done.iter().rev() {
                 if let Err(e) = crate::fs::rename_new(to, from) {
                     let (to, from) = (to.display(), from.display());
                     tracing::error!("Cannot move {to} back to {from}: {e}");
@@ -191,6 +180,27 @@ pub fn run(plan: &Plan) -> Result<Report> {
         conflicts: Vec::new(),
     };
     Ok(Report { undo })
+}
+
+/// The renames that make `plan`'s moves, in order. A move onto another move's old name parks under
+/// a hidden name in its folder first and lands once every other file has moved, so a swap or a
+/// cycle lands, while every other move goes straight to its new name, so a kill on the way leaves
+/// all but the parked files under a name the walk lists.
+fn steps(plan: &Plan) -> Vec<(PathBuf, PathBuf)> {
+    let sources: HashSet<&str> = plan.moves.iter().map(|m| m.from.as_str()).collect();
+    let pid = std::process::id();
+    let (mut park, mut direct, mut land) = (Vec::new(), Vec::new(), Vec::new());
+    for (i, m) in plan.moves.iter().enumerate() {
+        let (from, to) = (plan.root.join(&m.from), plan.root.join(&m.to));
+        if sources.contains(m.to.as_str()) {
+            let parked = from.with_file_name(format!(".colibri-rename-{pid}-{i}"));
+            park.push((from, parked.clone()));
+            land.push((parked, to));
+        } else {
+            direct.push((from, to));
+        }
+    }
+    park.into_iter().chain(direct).chain(land).collect()
 }
 
 /// The names in each folder a plan looks into, each folder listed once.
@@ -299,6 +309,26 @@ mod tests {
         run(&undo).unwrap();
         assert_eq!(names(&dir), before);
         assert_eq!(read(&dir, "IMG_1.jpg.xmp"), "one's");
+    }
+
+    #[test]
+    fn only_a_move_onto_another_moves_old_name_parks_under_a_hidden_one() {
+        let plan = Plan {
+            root: PathBuf::from("/l"),
+            moves: moves(&[("a.jpg", "b.jpg"), ("b.jpg", "c.jpg"), ("d.jpg", "e.jpg")]),
+            conflicts: Vec::new(),
+        };
+        let parked = format!("/l/.colibri-rename-{}-0", std::process::id());
+        let steps: Vec<(String, String)> = (steps(&plan).iter())
+            .map(|(from, to)| (from.display().to_string(), to.display().to_string()))
+            .collect();
+        let want = [
+            ("/l/a.jpg", parked.as_str()),
+            ("/l/b.jpg", "/l/c.jpg"),
+            ("/l/d.jpg", "/l/e.jpg"),
+            (parked.as_str(), "/l/b.jpg"),
+        ];
+        assert_eq!(steps, want.map(|(f, t)| (f.to_string(), t.to_string())));
     }
 
     #[test]
