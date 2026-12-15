@@ -49,6 +49,8 @@ pub struct Pane {
     reverts: RefCell<Vec<(gtk::Revealer, Reset)>>,
     reset_all: gtk::Button,
     overwrite: gtk::Button,
+    /// The looks' toggles, in `develop::looks()`'s order.
+    looks: RefCell<Vec<gtk::ToggleButton>>,
     /// The Lens Correction group's switches, the profile's first.
     switches: RefCell<Vec<adw::SwitchRow>>,
     /// Whether LensFun holds a profile for the photo's lens.
@@ -99,6 +101,7 @@ impl Pane {
             reverts: RefCell::default(),
             reset_all: gtk::Button::with_label("Reset All"),
             overwrite: gtk::Button::with_label("Overwrite…"),
+            looks: RefCell::default(),
             switches: RefCell::default(),
             profile: Cell::new(false),
             column,
@@ -171,7 +174,8 @@ impl Pane {
         self.actions();
     }
 
-    /// The built-in looks as a strip of buttons, each laid on as one step in place of the last.
+    /// The built-in looks as a strip of toggles, each laid on as one step in place of the last
+    /// and taken off again by a second click.
     fn looks(&self) {
         let heading = gtk::Label::builder()
             .label("Looks")
@@ -192,10 +196,11 @@ impl Pane {
                 .label(*name)
                 .ellipsize(gtk::pango::EllipsizeMode::End)
                 .build();
-            let button = gtk::Button::builder()
+            let button = gtk::ToggleButton::builder()
                 .child(&label)
                 .tooltip_text(*name)
                 .build();
+            // On a click and not as it toggles, since the photo's edits say whether it is on.
             let weak = self.edit.borrow().clone();
             button.connect_clicked(move |_| {
                 if let Some(edit) = weak.upgrade() {
@@ -207,6 +212,7 @@ impl Pane {
             if let Some(slot) = button.parent() {
                 slot.set_focusable(false);
             }
+            self.looks.borrow_mut().push(button);
         }
         let column = gtk::Box::builder()
             .orientation(gtk::Orientation::Vertical)
@@ -601,8 +607,9 @@ impl Pane {
         self.refresh_lens(params);
     }
 
-    /// Show each Revert and Reset All only where it would change `params`.
-    pub fn show_changes(&self, params: &Params) {
+    /// Show `look` as the look laid on, and each Revert and Reset All only where it would change
+    /// `params`.
+    pub fn show_changes(&self, params: &Params, look: Option<usize>) {
         for (revert, reset) in self.reverts.borrow().iter() {
             let shown = resets(params, *reset);
             // The keyboard goes to the group's header as the Revert it is on fades out.
@@ -620,6 +627,9 @@ impl Pane {
             self.overwrite.grab_focus();
         }
         self.reset_all.set_visible(changed);
+        for (index, toggle) in self.looks.borrow().iter().enumerate() {
+            toggle.set_active(look == Some(index));
+        }
     }
 
     /// Draw `histogram`, in the pane and behind the curve, or nothing with `None`.
