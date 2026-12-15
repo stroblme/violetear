@@ -4,8 +4,8 @@
 //! Each field reads from the first property that holds it, in the order digiKam, darktable and
 //! Lightroom write them (`docs/DESIGN.md`, Sidecars). A write changes only the fields that differ
 //! from what the file reads as, updates every alias of them another tool would read first, and
-//! keeps every other byte, through [`crate::fs::write`] or a [`Store`] of the caller's, as a
-//! library over WebDAV writes through its server.
+//! keeps every other byte, through the safe saves of [`crate::fs`] or a [`Store`] of the
+//! caller's, as a library over WebDAV writes through its server.
 
 mod xmp;
 
@@ -115,14 +115,15 @@ pub trait Store {
     /// The bytes of the file at `path` and the tag they were read at, `None` where nothing is.
     fn load(&self, path: &Path) -> Result<Option<(Vec<u8>, Self::Tag)>>;
     /// Write `bytes` to `path`, refused as [`Error::ChangedOnDisk`] where the file changed since
-    /// it was loaded at `tag`. `None` is a file that was not there when it was loaded.
+    /// it was loaded at `tag`. `None` is a file that was not there when it was loaded, and one
+    /// made since refuses the save too.
     fn save(&self, path: &Path, bytes: &[u8], tag: Option<Self::Tag>) -> Result<()>;
     /// The names in the folder `dir`, `""` being where relative paths start.
     fn names(&self, dir: &Path) -> Result<Vec<OsString>>;
 }
 
-/// The file system, through the safe saves of [`crate::fs`]. A new sidecar is written over
-/// whatever is there by then.
+/// The file system, through the safe saves of [`crate::fs`]. A new sidecar lands only where
+/// nothing is by then.
 struct Disk;
 
 impl Store for Disk {
@@ -137,7 +138,17 @@ impl Store for Disk {
     }
 
     fn save(&self, path: &Path, bytes: &[u8], tag: Option<Etag>) -> Result<()> {
-        crate::fs::write(path, bytes, tag).map(|_| ())
+        let saved = match tag {
+            Some(_) => crate::fs::write(path, bytes, tag),
+            // A sidecar made since none was loaded is a change on disk, as a WebDAV server says.
+            None => crate::fs::write_new(path, bytes).map_err(|e| match e {
+                Error::Exists(_) => {
+                    Etag::of(path).map_or(e, |current| Error::ChangedOnDisk { current })
+                }
+                e => e,
+            }),
+        };
+        saved.map(|_| ())
     }
 
     fn names(&self, dir: &Path) -> Result<Vec<OsString>> {
@@ -1018,6 +1029,21 @@ mod tests {
         assert_eq!(read(&raw).unwrap(), meta);
         std::fs::remove_file(path_for(&raw)).unwrap();
         assert_eq!(read(&raw).unwrap(), meta, "Lightroom's reads the same");
+    }
+
+    /// A new sidecar never lands on one another tool made after colibri found none.
+    #[test]
+    fn a_new_sidecar_refuses_one_made_meanwhile() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = path_for(&dir.path().join("a.jpg"));
+        assert!(Disk.load(&path).unwrap().is_none());
+        std::fs::write(&path, "theirs").unwrap();
+        assert!(matches!(
+            Disk.save(&path, b"ours", None),
+            Err(Error::ChangedOnDisk { .. })
+        ));
+        assert_eq!(std::fs::read(&path).unwrap(), b"theirs");
+        assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 1);
     }
 
     /// Sidecars held in memory as a server holds them, each at a version a save is gated on, and

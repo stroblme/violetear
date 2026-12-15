@@ -227,8 +227,9 @@ impl Default for ExportOptions {
 /// with what `opts.metadata` keeps of the source's EXIF and sidecar beside it.
 ///
 /// A `dest` that exists, or whose sidecar does, is refused as [`Error::Exists`] unless
-/// `opts.overwrite` allows it. Writing over the source leaves its sidecar where it is and as it
-/// is, and is refused as [`Error::ChangedOnDisk`] if the source changed after it was read.
+/// `opts.overwrite` allows it, and so is one made there during the render where none was before.
+/// Writing over the source leaves its sidecar where it is and as it is, and is refused as
+/// [`Error::ChangedOnDisk`] if the source changed after it was read.
 pub fn export(source: &Path, params: &Params, dest: &Path, opts: &ExportOptions) -> Result<()> {
     let ext = dest.extension().and_then(|e| e.to_str()).unwrap_or("");
     let exts = opts.format.extensions();
@@ -243,7 +244,8 @@ pub fn export(source: &Path, params: &Params, dest: &Path, opts: &ExportOptions)
     let dest_sidecar = sidecar::path_for(dest);
     // Taken before the source is read, so that any change to it from here on fails the write.
     let expected = etag(dest)?;
-    if !opts.overwrite && (expected.is_some() || etag(&dest_sidecar)?.is_some()) {
+    let sidecar_there = etag(&dest_sidecar)?.is_some();
+    if !opts.overwrite && (expected.is_some() || sidecar_there) {
         return Err(Error::Exists(dest.display().to_string()));
     }
     let canonical = |p: &Path| p.canonicalize().map_err(|e| Error::io(p.display(), e));
@@ -278,9 +280,16 @@ pub fn export(source: &Path, params: &Params, dest: &Path, opts: &ExportOptions)
     };
     let bytes = encode(pixels, exif.as_deref(), opts.format)
         .map_err(|e| Error::Encode(format!("{}: {e}", dest.display())))?;
-    crate::fs::write(dest, &bytes, expected)?;
+    // A file that was not there at the check never lands on one made since.
+    match expected {
+        Some(_) => crate::fs::write(dest, &bytes, expected),
+        None => crate::fs::write_new(dest, &bytes),
+    }?;
     if let Some(xmp) = carried {
-        crate::fs::write(&dest_sidecar, &xmp, None)?;
+        match sidecar_there {
+            true => crate::fs::write(&dest_sidecar, &xmp, None),
+            false => crate::fs::write_new(&dest_sidecar, &xmp),
+        }?;
     }
     Ok(())
 }
@@ -672,6 +681,27 @@ mod tests {
         );
         let entries = std::fs::read_dir(dir.path()).unwrap().count();
         assert_eq!(entries, 2, "no sidecar copy and no temp file left");
+    }
+
+    /// A dangling link, which the check before the render takes for nothing, stands for a file
+    /// made at the destination while the photo renders, and the save refuses to land on it.
+    #[test]
+    fn a_new_destination_refuses_a_file_made_meanwhile() {
+        let dir = tempfile::tempdir().unwrap();
+        let source = photo(dir.path());
+        let dest = dir.path().join("taken.jpg");
+        std::os::unix::fs::symlink("nowhere", &dest).unwrap();
+        assert_eq!(
+            export(
+                &source,
+                &Params::default(),
+                &dest,
+                &ExportOptions::default()
+            ),
+            Err(Error::Exists(dest.display().to_string()))
+        );
+        assert!(dest.symlink_metadata().unwrap().is_symlink());
+        assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 3);
     }
 
     #[test]
