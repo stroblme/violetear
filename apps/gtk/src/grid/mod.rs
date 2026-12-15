@@ -23,7 +23,7 @@ use crate::{cull, menu};
 use adw::prelude::*;
 use colibri_core::stack::Stack;
 use colibri_core::{Photo, Query};
-use gtk::{gio, glib};
+use gtk::{gdk, gio, glib};
 use std::cell::{Cell, RefCell};
 use std::collections::{HashMap, HashSet};
 use std::rc::{Rc, Weak};
@@ -35,13 +35,17 @@ pub use stacks::{Row, burst_gap};
 type Then = Box<dyn FnOnce()>;
 
 pub struct Grid {
-    /// The tab's page: the search entry over the photos, or a status page where there are none.
+    /// The tab's page: the search bar over the photos, or a status page where there are none.
     pub page: gtk::Box,
     pub view: gtk::GridView,
     pub store: gio::ListStore,
     selection: gtk::MultiSelection,
     pub search: gtk::SearchEntry,
-    /// Shows a stack as one cell while active, `S`.
+    /// Hidden until `Ctrl+F` or `Ctrl+Shift+F` shows it ([`Grid::find`]), as accent's find bar.
+    bar: gtk::SearchBar,
+    /// The query the hidden bar keeps for its next showing.
+    kept: RefCell<String>,
+    /// Shows a stack as one cell while active, `S`, the header's (`Window::stacks`).
     stacks: gtk::ToggleButton,
     stack: gtk::Stack,
     empty: adw::StatusPage,
@@ -120,23 +124,13 @@ impl Grid {
             .child(&search)
             .hexpand(true)
             .build();
-        // Off the keyboard's way, which `S` covers.
-        let stacks = gtk::ToggleButton::builder()
-            .icon_name("view-paged-symbolic")
-            .tooltip_text("Show Stacks (S)")
-            .active(true)
-            .focus_on_click(false)
-            .css_classes(["flat"])
+        // No `connect_entry`, as GTK empties a connected entry as its bar hides, where this bar
+        // keeps its query, and on the view's background as the header over it is.
+        let bar = gtk::SearchBar::builder()
+            .child(&clamp)
+            .show_close_button(true)
+            .css_classes(["colibri-flat"])
             .build();
-        let bar = gtk::Box::builder()
-            .spacing(6)
-            .margin_start(12)
-            .margin_end(6)
-            .margin_top(6)
-            .margin_bottom(6)
-            .build();
-        bar.append(&clamp);
-        bar.append(&stacks);
         let page = gtk::Box::new(gtk::Orientation::Vertical, 0);
         page.append(&bar);
         page.append(&stack);
@@ -146,7 +140,9 @@ impl Grid {
             store,
             selection,
             search,
-            stacks,
+            bar,
+            kept: RefCell::default(),
+            stacks: window.stacks.clone(),
             stack,
             empty,
             thumbs,
@@ -183,6 +179,13 @@ impl Grid {
             let Some(window) = weak.upgrade() else {
                 return glib::Propagation::Proceed;
             };
+            // Escape hides the search bar from the photos too, as accent's find bar.
+            if key == gdk::Key::Escape
+                && let Some(grid) = window.grid().filter(|g| g.bar.is_search_mode())
+            {
+                grid.bar.set_search_mode(false);
+                return glib::Propagation::Stop;
+            }
             let stacked = window.grid().is_some_and(|g| g.stack_key(key, state));
             if stacked || window.view_key(key, state) {
                 return glib::Propagation::Stop;
@@ -196,12 +199,6 @@ impl Grid {
         self.view.add_controller(keys);
 
         let grid = Rc::downgrade(self);
-        self.stacks.connect_toggled(move |_| {
-            if let Some(grid) = grid.upgrade() {
-                grid.refresh();
-            }
-        });
-        let grid = Rc::downgrade(self);
         self.search.connect_search_changed(move |search| {
             if let Some(grid) = grid.upgrade() {
                 grid.refresh();
@@ -210,11 +207,44 @@ impl Grid {
                 }
             }
         });
-        // Escape empties the search and Enter keeps it, both handing the keyboard to the photos.
+        // A key typed as the bar slides in reaches the entry, which GTK hands no key until the
+        // slide's second frame shows it, as accent's find bar does.
+        // ponytail: typing only, accent's `run_binding` adds BackSpace and the arrows.
+        let keys = gtk::EventControllerKey::new();
+        keys.set_propagation_phase(gtk::PropagationPhase::Capture);
+        keys.connect_key_pressed(|keys, _, _, _| {
+            let root = keys.widget().and_then(|bar| bar.root());
+            match root
+                .and_then(|root| root.focus())
+                .filter(|f| !f.is_mapped())
+            {
+                Some(focus) => {
+                    keys.forward(&focus);
+                    glib::Propagation::Stop
+                }
+                None => glib::Propagation::Proceed,
+            }
+        });
+        self.bar.add_controller(keys);
+        // Escape hides the bar and Enter keeps it, both handing the keyboard to the photos.
         let grid = Rc::downgrade(self);
-        self.search.connect_stop_search(move |search| {
-            search.set_text("");
+        self.search.connect_stop_search(move |_| {
             if let Some(grid) = grid.upgrade() {
+                grid.bar.set_search_mode(false);
+            }
+        });
+        // The hidden bar's query waits aside, so the entry, and every view reading it, holds no
+        // search, as accent's find bar keeps its query and lets go of its matches.
+        let grid = Rc::downgrade(self);
+        self.bar.connect_search_mode_enabled_notify(move |bar| {
+            let Some(grid) = grid.upgrade() else {
+                return;
+            };
+            if bar.is_search_mode() {
+                grid.search.set_text(&grid.kept.take());
+            } else {
+                grid.kept.replace(grid.search.text().into());
+                grid.search.set_text("");
                 grid.view.grab_focus();
             }
         });
@@ -228,6 +258,19 @@ impl Grid {
         self.view.connect_scale_factor_notify(move |view| {
             thumbs.set_edge(cell::edge(view.scale_factor()));
         });
+    }
+
+    /// Show the search bar with the query it kept, all of it selected and holding the keyboard, as
+    /// `Ctrl+F` does.
+    pub fn find(&self) {
+        self.show_search();
+        self.search.grab_focus();
+        self.search.select_region(0, -1);
+    }
+
+    /// Show the search bar with the query it kept, leaving the keyboard where it is.
+    pub fn show_search(&self) {
+        self.bar.set_search_mode(true);
     }
 
     /// Show the photos of `folder` and those below it, `""` for the whole library.
@@ -523,6 +566,12 @@ impl Grid {
         for (at, _) in images.take(n) {
             self.selection.select_item(at as u32, false);
         }
+    }
+
+    /// Whether the search bar shows.
+    #[cfg(feature = "bench")]
+    pub fn searching(&self) -> bool {
+        self.bar.is_search_mode()
     }
 
     /// Whether the newest query asked has landed in the store.

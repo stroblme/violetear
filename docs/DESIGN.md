@@ -352,9 +352,9 @@ It follows the [GNOME Human Interface Guidelines](https://developer.gnome.org/hi
 
 - There are two, so the sidebar reaches the top of the window and the tab bar spans only the main column.
 - The sidebar header holds the start window controls and the pane switcher.
-- The main header holds the sidebar toggle, an `AdwWindowTitle`, Undo and Redo, the primary menu and the end window controls.
+- The main header holds the sidebar toggle, an `AdwWindowTitle`, Undo and Redo, the Stacks toggle while the grid is in front, as accent's Drawing toggle shows while a PDF is, the primary menu and the end window controls.
   The toggle is always visible, so a hidden sidebar comes back without the keyboard, and the main header takes the start window controls while the sidebar is hidden.
-- Undo and Redo sit left of the primary menu as a pair of buttons while the view in front has a history, the empty one greyed so neither moves under the pointer, as accent's do.
+- Undo and Redo sit left of the Stacks toggle, or of the primary menu while it is hidden, as a pair of buttons while the view in front has a history, the empty one greyed so neither moves under the pointer, as accent's do.
   In the loupe they walk the photo's edits (Undo and saving), and in every other view the window's history of culling and metadata writes (Culling), while a terminal in front has none.
   A click leaves the keyboard on the photos, where `Ctrl+Z` and `Ctrl+Shift+Z` do the same.
 - Both headers share one height, whatever the text size makes of the title.
@@ -388,7 +388,7 @@ It follows the [GNOME Human Interface Guidelines](https://developer.gnome.org/hi
 ### Library pane
 
 - The smart albums sit over the timeline in a pane of their own and not under the folder tree, since a tree that grows with the library would push them out of sight, and both search the whole library where a folder picks a place.
-- Picking an album or a span of the timeline picks the tree's root row and puts its search in the grid's entry, so the grid, the tree and the entry agree, and Enter hands the keyboard to the photos.
+- Picking an album or a span of the timeline picks the tree's root row and puts its search in the grid's search bar, shown for it, so the grid, the tree and the bar agree, and Enter hands the keyboard to the photos.
   A search typed since, or an album picked, takes the pick off the row it no longer matches.
 - Smart Albums lists the config's albums in its order, each with a menu to rename or delete it, which Delete and a right click reach too.
   Save Search as Smart Album… (`win.save-search`, its `+` button and the palette) asks for a name for the grid's search, a name an album holds taking the new query, and a rename refuses a name another album holds.
@@ -415,8 +415,9 @@ It follows the [GNOME Human Interface Guidelines](https://developer.gnome.org/hi
 
 ### Grid
 
-- A `GtkGridView` of the folder's photos in capture order, under a `GtkSearchEntry` (`Ctrl+F`) whose text is a search (`Query::parse`) over the folder, asked again as it is typed.
-  Escape empties it and Enter keeps it, and both hand the keyboard back to the photos.
+- A `GtkGridView` of the folder's photos in capture order, under a `GtkSearchBar` that stays hidden until Find (`Ctrl+F`) shows it over the grid or Search Photos (`Ctrl+Shift+F`) brings the grid to the front with it from any tab, as accent's find bar and Search pane come up.
+  Its text is a search (`Query::parse`) over the folder, asked again as it is typed, and a key typed as the bar slides in reaches it.
+  Enter keeps the search and hands the keyboard to the photos, and Escape there or in the bar, or its close button, hides the bar and shows the whole folder again, the query kept for when it shows again, as accent's find bar keeps its own.
 - A query runs on a worker, and its answer is merged into the store by path, keeping each photo that stays as the same item, so a change, a removal or a walk's end changes only the rows it touches and never moves the scroll, the selection or the thumbnails.
 - A cell is the thumbnail in a 168 px square over a strip with the stars, the colour label's dot in GNOME's palette and a pick's check or a reject's cross, and a rejected photo is dimmed.
   The strip sits under the photo, so it reads in the theme's own colours over any photo, and only a RAW or Video badge and an edited photo's pencil lie over it, on Adwaita's `.osd` pill.
@@ -427,7 +428,7 @@ It follows the [GNOME Human Interface Guidelines](https://developer.gnome.org/hi
 - Selection is multiple, with rubber-band, Shift and Ctrl, and the first photo is selected whenever an answer leaves none selected, so the culling keys always have one.
   Enter or a double-click opens the loupe.
 - A right click on a cell, or the Menu key or Shift+F10, opens the photo's menu (Photo menu).
-- Stacks show as one cell each by default, the stack's top with its count on an `.osd` pill over the thumbnail's corner, and the toggle beside the search or `S` shows every photo on its own instead.
+- Stacks show as one cell each by default, the stack's top with its count on an `.osd` pill over the thumbnail's corner, and the header's Stacks toggle or `S` shows every photo on its own instead.
   A click on the count or Shift+S on the selection opens a stack in place, its photos after its top and every cell of it tinted, and closes it again.
   The grid keeps the stacks of its last answer, so opening or closing one lays the store out again without asking the library, and the loupe, compare and survey step through the store, which shows a closed stack's top alone.
 - A config's `burst_gap_s` that is negative or NaN joins no burst and one too large for a `Duration` joins every shot of a camera in a folder.
@@ -783,7 +784,8 @@ It follows the [GNOME Human Interface Guidelines](https://developer.gnome.org/hi
 | --- | --- |
 | Run a Command | `Ctrl+P`, `Ctrl+Shift+P` |
 | Go to Photo | `Ctrl+E` |
-| Search Photos | `Ctrl+F` |
+| Find | `Ctrl+F` |
+| Search Photos | `Ctrl+Shift+F` |
 
 ### Grid and loupe
 

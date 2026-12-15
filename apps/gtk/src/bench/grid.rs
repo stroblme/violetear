@@ -1,15 +1,17 @@
-//! The drill of the grid's layout, `COLIBRI_BENCH_RESIZE`, which resizes the window by real input
-//! through `build-aux/xtest.py`.
+//! The drills of the grid's chrome, `COLIBRI_BENCH_RESIZE` and `COLIBRI_BENCH_SEARCH`, which
+//! resize the window and search the grid by real input through `build-aux/xtest.py`.
 
 use super::WALKED;
 use super::loupe::{until, xtest};
 use super::tree::next_frame;
 use crate::grid::Grid;
+use crate::views::Front;
 use crate::window::Window;
 use adw::prelude::*;
 use gtk::glib;
 use std::path::{Path, PathBuf};
 use std::rc::{Rc, Weak};
+use std::time::{Duration, Instant};
 
 /// Exit 1 saying `why`.
 fn fail(drill: &str, why: &str) -> ! {
@@ -24,11 +26,35 @@ fn painted(window: &Weak<Window>) -> Option<Rc<Grid>> {
     (ready && grid.painted().is_some()).then_some(grid)
 }
 
-/// Write the window to `shot` once a frame has painted it, unless `shot` is `1`.
-async fn picture(window: &Window, shot: &Path) {
-    if shot != Path::new("1") {
+/// Wait at most five seconds for `ready`, then fail saying `why`.
+async fn soon<T>(
+    window: &glib::WeakRef<adw::ApplicationWindow>,
+    why: &str,
+    ready: impl Fn() -> Option<T>,
+) -> T {
+    let start = Instant::now();
+    until(window, || {
+        if start.elapsed() > Duration::from_secs(5) {
+            fail("search", why);
+        }
+        ready()
+    })
+    .await
+}
+
+/// The picture a drill was asked for, none for `1`.
+fn asked(shot: PathBuf) -> Option<PathBuf> {
+    (shot != Path::new("1")).then_some(shot)
+}
+
+/// Write the window to `shot` past the search bar's slide, once the cells on screen are painted.
+async fn picture(window: &Rc<Window>, shot: Option<PathBuf>) {
+    if let Some(shot) = shot {
+        glib::timeout_future(Duration::from_millis(400)).await;
+        let (weak, win) = (Rc::downgrade(window), window.window.downgrade());
+        until(&win, || painted(&weak)).await;
         next_frame(window).await;
-        super::shot(&window.window, shot);
+        super::shot(&window.window, &shot);
     }
 }
 
@@ -70,8 +96,100 @@ pub fn resize(window: &Rc<Window>, shot: PathBuf) {
             );
         }
         if let Some(window) = weak.upgrade() {
-            picture(&window, &shot).await;
+            picture(&window, asked(shot)).await;
         }
+        quit(&win);
+    });
+}
+
+/// `COLIBRI_BENCH_SEARCH`: with the grid painted, its search bar hidden and the Stacks toggle
+/// shown, types `Ctrl+F` and `dscf` and prints `bench search shown photos=<n> of=<all>` once the
+/// grid shows the matches. Enter hands the keyboard to the photos with the search kept, and
+/// Escape there hides the bar, `bench search hidden photos=<all>` once every photo shows again.
+/// `Ctrl+F` brings the query back and Escape in the bar hides it. With the loupe in front, where
+/// `Ctrl+F` does nothing and the toggle is hidden, `Ctrl+Shift+F` brings the grid to the front
+/// with the query, `bench search from-loupe query=dscf photos=<n>`. Last a smart album's search
+/// shows the hidden bar with its own query, `bench search album query=<q> photos=<n>`. It exits 1
+/// where any of it does not hold. A `shot` that is no `1` gets pictures of the window with the
+/// bar shown as `<shot>` and hidden as `<shot>.hidden.png`.
+pub fn search(window: &Rc<Window>, shot: PathBuf) {
+    let (weak, win) = (Rc::downgrade(window), window.window.downgrade());
+    let shot = asked(shot);
+    glib::spawn_future_local(async move {
+        let grid = until(&win, || painted(&weak)).await;
+        let Some(window) = weak.upgrade() else {
+            return;
+        };
+        let all = grid.store.n_items();
+        if grid.searching() || !window.stacks.is_visible() {
+            fail(
+                "search",
+                "the grid shows its search bar or hides the Stacks toggle",
+            );
+        }
+        // The photos `query` matches while the bar shows it, or every photo while it is hidden.
+        let shows = |query: &str| {
+            let n = grid.store.n_items();
+            let matched = match query.is_empty() {
+                true => n == all,
+                false => n > 0 && n < all,
+            };
+            let searching = grid.searching() == !query.is_empty();
+            (searching && grid.search.text() == query && grid.settled() && matched).then_some(n)
+        };
+        // Whether the keyboard is on the photos, a cell or the view itself.
+        let on_photos = || {
+            let focus = gtk::prelude::GtkWindowExt::focus(&window.window);
+            focus.is_some_and(|f| {
+                f.is_ancestor(&grid.view) || f == *grid.view.upcast_ref::<gtk::Widget>()
+            })
+        };
+        // Typed at once, as the bar slides in.
+        xtest("move 700 400; focus; key ctrl+f; type dscf").await;
+        let found = soon(&win, "Ctrl+F never searched", || shows("dscf")).await;
+        println!("bench search shown photos={found} of={all}");
+        picture(&window, shot.clone()).await;
+        xtest("key Return; sleep 0.2").await;
+        if !on_photos() || !grid.searching() {
+            fail(
+                "search",
+                "Enter did not keep the search or hand the photos the keyboard",
+            );
+        }
+        xtest("key Escape").await;
+        let hidden = || shows("").filter(|_| on_photos());
+        soon(&win, "Escape on the photos never hid the search", hidden).await;
+        println!("bench search hidden photos={all}");
+        picture(&window, shot.map(|s| s.with_extension("hidden.png"))).await;
+        xtest("key ctrl+f").await;
+        soon(&win, "Ctrl+F did not bring the query back", || {
+            shows("dscf")
+        })
+        .await;
+        xtest("key Escape").await;
+        soon(&win, "Escape in the bar never hid it", || shows("")).await;
+        window.open_loupe(0);
+        xtest("sleep 0.3; key ctrl+f; sleep 0.3").await;
+        if window.front() != Front::Loupe || grid.searching() || window.stacks.is_visible() {
+            fail(
+                "search",
+                "Ctrl+F left the loupe or the Stacks toggle shows over it",
+            );
+        }
+        xtest("key ctrl+shift+f").await;
+        let front = || window.front() == Front::Grid && window.stacks.is_visible();
+        let why = "Ctrl+Shift+F never brought the grid with its search";
+        let found = soon(&win, why, || shows("dscf").filter(|_| front())).await;
+        println!("bench search from-loupe query=dscf photos={found}");
+        xtest("key Escape").await;
+        soon(&win, "Escape never hid the search", || shows("")).await;
+        let album = "rating:>=4";
+        window.search_library(album);
+        let found = soon(&win, "a smart album never showed its search", || {
+            shows(album)
+        })
+        .await;
+        println!("bench search album query={album} photos={found}");
         quit(&win);
     });
 }

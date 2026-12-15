@@ -242,10 +242,10 @@ elsewhere = sh -c 'cp -r "$$0" "$$HEADLESS_DIR/copy" && exec env "$$1=$$HEADLESS
 ## drills: run the drills that assert under Xvfb
 #
 # The second launch opens the scratch directory's empty library, which only the launch's own
-# shell can name, and the grid, resize, culling, rename, compare, survey, menu, zoom, loading,
-# tree, edit, stacks, similar, quality, output, preset export, map, geotag, shell, remote, WebDAV,
-# palette and undo drills a copy of the generated library, the palette's a second time with 3000
-# more photos.
+# shell can name, and the grid, resize, search, culling, rename, compare, survey, menu, zoom,
+# loading, tree, edit, stacks, similar, quality, output, preset export, map, geotag, shell, remote,
+# WebDAV, palette and undo drills a copy of the generated library, the palette's a second time with
+# 3000 more photos.
 # The shell and remote drills run the colibri-cli beside the app.
 drills: gtk-bench cli xvfb $(LIBRARY)/.gen-library
 	@$(call drill,COLIBRI_BENCH_SMOKE=1 timeout 60 $(TARGET_DIR)/colibri,bench smoke first-frame [0-9],no first frame from the smoke drill)
@@ -253,6 +253,7 @@ drills: gtk-bench cli xvfb $(LIBRARY)/.gen-library
 	@$(call drill,COLIBRI_BENCH_PREFS=1 timeout 60 $(TARGET_DIR)/colibri,bench prefs open [0-9],Preferences never opened)
 	@$(call drill,COLIBRI_BENCH_GRID=1 $(on_copy),bench grid painted [0-9]* [1-9],the grid never painted its thumbnails)
 	@$(call drill,COLIBRI_BENCH_RESIZE=1 $(on_copy),bench resize width=,the grid never took the columns that fit as the window grew)
+	@$(call drill,COLIBRI_BENCH_SEARCH=1 $(on_copy),bench search album,the grid's search bar never showed or hid or filtered as its keys and a smart album asked)
 	@$(call drill,COLIBRI_BENCH_CULL=1 $(on_copy),bench cull .* rating=3 flag=pick,the loupe's culling keys never reached the sidecar)
 	@$(call drill,$(import_twice),bench import copied=0 duplicates=[1-9],a second import of the same card copied something)
 	@$(call drill,COLIBRI_BENCH_RENAME=1 $(on_copy),bench rename undone [a-zA-Z],the renamed photos never came back)
