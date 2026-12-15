@@ -26,6 +26,7 @@ It follows the [GNOME Human Interface Guidelines](https://developer.gnome.org/hi
 - **Never block the UI** on the disk.
   `Library::open` starts one worker thread that walks and watches the library and writes the index, and it reports through `Event`s on a channel the window reads.
   Dropping the library stops its worker at the next folder or batch it takes up and waits for none of it, while a library opened again on the same index waits for the worker before it, so two never write one index.
+  The window stops the library it lets go of as the next one opens, since a long query such as the duplicates scan may hold it a while.
   A worker that panics or fails says why on its way out (`Event::WorkerGone`), since nothing indexes or watches the library after it.
 - **The index** (`index`) is SQLite with WAL, one file a library in `~/.cache/colibri/index/`, named by a hash of the library's canonical root.
   It holds `folders`, `photos` (each file's stat, its EXIF, its sidecar's fields and what the analysis pass measured) and `tags`, indexed on a folder's order (capture time, then name) and on capture time and rating.

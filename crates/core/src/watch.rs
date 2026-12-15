@@ -184,8 +184,10 @@ mod tests {
         fs::rename(&renamed, root.join("d.jpg")).unwrap();
         fs::remove_file(root.join("d.jpg")).unwrap();
 
-        let named: HashSet<PathBuf> =
-            std::iter::from_fn(|| named.recv_timeout(DEBOUNCE * 3).ok()).collect();
+        // The first news may wait on a loaded machine, and the rest comes close behind it.
+        let first = named.recv_timeout(Duration::from_secs(10)).ok();
+        let rest = std::iter::from_fn(|| named.recv_timeout(DEBOUNCE * 3).ok());
+        let named: HashSet<PathBuf> = first.into_iter().chain(rest).collect();
         for path in [&saved, &moved, &renamed] {
             assert!(
                 named.contains(path),

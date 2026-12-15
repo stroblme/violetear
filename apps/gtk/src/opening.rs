@@ -82,9 +82,15 @@ impl Window {
         let name = name_of(root);
         // The edits made in the library before reach it first.
         self.writes.flush();
-        // The same library's new worker waits for the old one, which its drop stops.
         match Library::open(root) {
-            Ok((library, events)) => self.show_source(Source::Local(library), events),
+            Ok((library, events)) => {
+                // Stopped here, as a long query such as the duplicates scan may hold it, and the
+                // same library's new worker waits for its old one.
+                if let Some(old) = self.library.borrow().as_deref().and_then(Source::local) {
+                    old.stop();
+                }
+                self.show_source(Source::Local(library), events)
+            }
             Err(e) => self.toast(&format!("Cannot open {name}: {e}")),
         }
     }

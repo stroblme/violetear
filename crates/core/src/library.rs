@@ -60,8 +60,8 @@ const ANALYSE_THREADS: usize = 4;
 /// What the worker is asked to do.
 enum Msg {
     News(News),
-    /// The library is gone, which wakes a worker waiting for news. The watcher holds a sender
-    /// too, so the inbox never closes by itself.
+    /// The library is stopped or gone, which wakes a worker waiting for news. The watcher holds
+    /// a sender too, so the inbox never closes by itself.
     Stop,
 }
 
@@ -73,7 +73,7 @@ pub struct Library {
     /// its sidecar and its row, while the reads go on beside a slow disk's fsync.
     writing: Mutex<()>,
     inbox: Sender<Msg>,
-    /// Set as the library drops, so its worker ends at the next folder or batch it takes up.
+    /// Set as the library stops, so its worker ends at the next folder or batch it takes up.
     stop: Arc<AtomicBool>,
 }
 
@@ -277,6 +277,14 @@ impl Library {
         Ok(written)
     }
 
+    /// Stop the worker, which ends at the next folder or batch it takes up, while the reads go
+    /// on from the index as it is. A window stops the library it lets go of, which a long query
+    /// may still hold, so the next one's worker waits for no more than that ([`worker_lock`]).
+    pub fn stop(&self) {
+        self.stop.store(true, Ordering::Relaxed);
+        let _ = self.inbox.send(Msg::Stop);
+    }
+
     fn index(&self) -> MutexGuard<'_, Index> {
         // A read that panicked leaves the connection as usable as before.
         self.index.lock().unwrap_or_else(PoisonError::into_inner)
@@ -284,12 +292,10 @@ impl Library {
 }
 
 impl Drop for Library {
-    /// Stop the worker, which ends at the next folder or batch it takes up, and wait for none of
-    /// it, since the window drops a library on its main thread. A library opened again on the
-    /// same index waits for it instead ([`worker_lock`]).
+    /// [`Stop`](Library::stop) the worker and wait for none of it, since the window drops a
+    /// library on its main thread.
     fn drop(&mut self) {
-        self.stop.store(true, Ordering::Relaxed);
-        let _ = self.inbox.send(Msg::Stop);
+        self.stop();
     }
 }
 
@@ -578,9 +584,9 @@ mod tests {
         assert_eq!(until(&events, &Event::Walked), [Event::Walked]);
     }
 
-    /// A library opened again while the one before it is still held, as by a query, waits for
-    /// its worker, so two never write one index, and a drop never waits for a worker, as the
-    /// window drops a library on its main thread.
+    /// A library opened again waits for the worker of the one before it, so two never write one
+    /// index, and a stop ends that worker while a long query still holds its library. A drop
+    /// never waits for a worker, as the window drops a library on its main thread.
     #[test]
     fn a_library_opened_again_waits_for_the_worker_before_it_and_a_drop_for_none() {
         let root = library();
@@ -598,7 +604,7 @@ mod tests {
         });
         let waited = done.recv_timeout(Duration::from_secs(5));
         assert!(waited.is_ok(), "the drop waited for its worker");
-        drop(first);
+        first.stop();
         let ended = Err(mpsc::RecvTimeoutError::Disconnected);
         let mut last = std::iter::repeat_with(|| events.recv_timeout(Duration::from_secs(10)));
         assert_eq!(last.find(Result::is_err), Some(ended.clone()));
@@ -607,6 +613,9 @@ mod tests {
             walked, ended,
             "a worker stopped before its walk walks nothing"
         );
+        let (_third, walks) = Library::open_at(root.path(), cache.path()).unwrap();
+        until(&walks, &Event::Walked);
+        drop(first);
     }
 
     /// A read waits for no sidecar write, here one held up opening a FIFO in the sidecar's
