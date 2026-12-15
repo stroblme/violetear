@@ -138,6 +138,7 @@ It follows the [GNOME Human Interface Guidelines](https://developer.gnome.org/hi
   A run parks only a file moving onto another's old name under a hidden temp name and moves the rest straight to their new names, so a swap or a cycle lands and a kill on the way hides no more than the parked files, while a failure on the way puts everything back.
   It returns the reverse plan, so an Undo is one more run.
   Neither an import nor a rename tells the index, since the watcher sees their files land.
+  A sidecar write (`set_meta`) therefore looks for its photo on the disk, so a culling key just after a rename lands before the watcher's news, and a photo gone from the disk never gets a sidecar.
 - **Edits are held in memory** with undo until they are saved to a new folder or written over the original on request.
   No slider values are recorded anywhere, so a saved photo does not reopen with its sliders, and overwriting a lossy format re-encodes it.
   A saved edit carries the original's EXIF and its sidecar along, so ratings and tags survive a Save As or an overwrite.
