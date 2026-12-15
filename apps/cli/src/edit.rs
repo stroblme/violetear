@@ -2,6 +2,7 @@
 //! them, the EXIF and the sidecar going along, since the app holds its own edits in memory.
 
 use std::collections::BTreeMap;
+use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
@@ -148,8 +149,10 @@ pub fn run(args: &Args, json: bool) -> Result<ExitCode> {
 }
 
 /// Refuse a batch into `out` that would save two of `files` as one file, or one of them over
-/// itself, before anything is saved.
+/// itself, before anything is saved. A file is known by its device and inode, which a card's
+/// case-insensitive volume gives `X.JPG` and `X.jpg` alike.
 fn refuse_clashes(files: &[PathBuf], out: &Path, opts: &ExportOptions) -> Result<()> {
+    let id = |path: &Path| (path.metadata().ok()).map(|m| (m.dev(), m.ino()));
     let dests = export::destinations(files, out, opts);
     for (i, (file, dest)) in files.iter().zip(&dests).enumerate() {
         let Ok(dest) = dest else { continue };
@@ -164,7 +167,7 @@ fn refuse_clashes(files: &[PathBuf], out: &Path, opts: &ExportOptions) -> Result
                 dest.display()
             );
         }
-        if (dest.canonicalize()).is_ok_and(|d| file.canonicalize().is_ok_and(|f| f == d)) {
+        if id(dest).is_some() && id(dest) == id(file) {
             bail!(
                 "cannot save {} over itself, which --overwrite --yes does",
                 file.display()
@@ -247,8 +250,8 @@ pub fn presets() -> Result<BTreeMap<String, Params>> {
     Ok(config.presets)
 }
 
-/// The dotted keys of `given` that `kept`, `given` read as `Params` and written back, lacks,
-/// which are those `Params` has no field for, since serde passes over them.
+/// The dotted keys of `given` missing from `kept`, which is `given` read as `Params` and written
+/// back, so the keys `Params` has no field for and serde passed over.
 fn unknown(given: &Value, kept: &Value, key: &str) -> Vec<String> {
     let at = |k: String| match key {
         "" => k,
