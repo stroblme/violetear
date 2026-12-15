@@ -766,7 +766,7 @@ It follows the [GNOME Human Interface Guidelines](https://developer.gnome.org/hi
 
 - One flat background, the view's, runs across the sidebar, the chrome and the photos, so the columns never band against each other.
   Only a video and the slideshow sit on black, as a player letterboxes its frames.
-- The sidebar's panes set their controls straight on that background with nothing grey behind them, so a toggle group is `.flat`, a section is a plain list under a `GtkExpander` header as accent's sections are, and the histogram and the curve draw on the pane itself.
+- The sidebar's panes set their controls straight on that background with nothing grey behind them, so a toggle group is `.flat`, a section is a plain list under a `GtkExpander` header as accent's sections are, the Info pane's title, caption and tags sit in a plain list too, and the histogram and the curve draw on the pane itself.
   Only buttons, text fields and a toggle that is on keep a fill of their own.
 - The theme is System, Light, Dark or Solarized.
   libadwaita supplies the first three, and Solarized overrides only its background and foreground variables, so GNOME still supplies the accent, shades and borders.

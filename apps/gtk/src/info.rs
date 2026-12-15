@@ -132,9 +132,9 @@ impl Info {
                 shown: RefCell::default(),
             }
         });
+        // Straight on the pane, as its other controls are.
         let list = gtk::ListBox::builder()
             .selection_mode(gtk::SelectionMode::None)
-            .css_classes(["boxed-list"])
             .build();
         for text in &texts {
             list.append(&text.row);
