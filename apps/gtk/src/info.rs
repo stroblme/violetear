@@ -155,7 +155,7 @@ impl Info {
         column.append(&heading);
         column.append(&place);
         column.append(&group_heading("Rating", 12));
-        for group in [&stars, &flag, &label] {
+        for group in [&stars, &label, &flag] {
             column.append(group);
         }
         column.append(&group_heading("Description", 12));
@@ -451,9 +451,10 @@ impl Info {
     }
 }
 
-/// A group of homogeneous toggles filling the pane's width.
+/// A group of homogeneous flat toggles filling the pane's width.
 fn toggles(toggles: impl Iterator<Item = adw::Toggle>) -> adw::ToggleGroup {
     let group = adw::ToggleGroup::builder().homogeneous(true).build();
+    group.add_css_class("flat");
     for toggle in toggles {
         group.add(toggle);
     }

@@ -205,6 +205,13 @@ impl Edit {
     fn refresh(&self) {
         let rel = self.item().map(|item| item.rel()).unwrap_or_default();
         self.pane.refresh(&self.params(&rel));
+        self.show_changes();
+    }
+
+    /// Show on the pane what each Revert would put back.
+    fn show_changes(&self) {
+        let rel = self.item().map(|item| item.rel()).unwrap_or_default();
+        self.pane.show_changes(&self.params(&rel));
     }
 
     /// The loupe's histogram of its latest render.
@@ -241,6 +248,7 @@ impl Edit {
     fn change_from_pane(&self, step: &'static str, change: impl FnOnce(&mut Params)) {
         if let Some(item) = self.item() {
             self.change_item(&item, step, change);
+            self.show_changes();
         }
     }
 
@@ -514,9 +522,4 @@ impl Edit {
             window.toasts.add(Toast::new(title).button("_Undo", undo));
         }
     }
-}
-
-/// The pane's own CSS: the histogram's and the curve's backdrop.
-pub fn css() -> &'static str {
-    ".colibri-histogram { background-color: alpha(currentColor, 0.06); border-radius: 6px; }"
 }

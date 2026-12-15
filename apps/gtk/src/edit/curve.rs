@@ -42,6 +42,7 @@ pub struct CurveEditor {
 impl CurveEditor {
     pub fn new() -> Rc<CurveEditor> {
         let switch = adw::ToggleGroup::builder().homogeneous(true).build();
+        switch.add_css_class("flat");
         for (name, label) in [
             ("rgb", "RGB"),
             ("red", "Red"),
@@ -54,7 +55,6 @@ impl CurveEditor {
         let area = gtk::DrawingArea::builder()
             .content_height(220)
             .focusable(true)
-            .css_classes(["colibri-histogram"])
             .build();
         area.update_property(&[gtk::accessible::Property::Label("Curve")]);
         let column = gtk::Box::builder()
@@ -368,7 +368,8 @@ impl CurveEditor {
         }
         cr.set_source_rgba(r, g, b, 0.12);
         cr.set_line_width(1.0);
-        for i in 1..4 {
+        // The grid's outer lines frame the curve, which has no backdrop.
+        for i in 0..=4 {
             let f = f64::from(i) / 4.0;
             cr.move_to(x + f * w, y);
             cr.line_to(x + f * w, y + h);
