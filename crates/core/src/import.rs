@@ -764,4 +764,25 @@ mod tests {
         assert_eq!(actions.collect::<Vec<_>>(), expected);
         assert_eq!((plan.copies, plan.suffixed, plan.duplicates), (1, 2, 1));
     }
+
+    /// The scan gives Lightroom's sidecar to the RAW it names alone, not to another of its stem.
+    #[test]
+    fn a_scan_gives_lightrooms_sidecar_to_the_raw_it_names() {
+        let (_tmp, card, library) = empty();
+        put(&card, "IMG_0001.CR3", "cr3", "2025-08-03 08:00:00");
+        put(&card, "IMG_0001.NEF", "nef", "2025-08-03 08:00:00");
+        let fixture =
+            Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/lightroom-cr3.xmp");
+        std::fs::copy(fixture, card.join("IMG_0001.xmp")).unwrap();
+        let plan = Scan::read(&card).unwrap().plan(&library, "{name}").unwrap();
+        let mut carried: Vec<_> = (plan.files.iter())
+            .map(|i| (i.source.clone(), i.lightroom.clone()))
+            .collect();
+        carried.sort();
+        let (cr3, nef) = (card.join("IMG_0001.CR3"), card.join("IMG_0001.NEF"));
+        assert_eq!(
+            carried,
+            [(cr3, Some(card.join("IMG_0001.xmp"))), (nef, None)]
+        );
+    }
 }

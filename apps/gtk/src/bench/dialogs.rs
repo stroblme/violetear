@@ -1,6 +1,6 @@
 //! The Import and Rename dialogs' drills, `COLIBRI_BENCH_IMPORT`, `COLIBRI_BENCH_IMPORT_CLOSE`,
-//! `COLIBRI_BENCH_OPEN_IMPORT` and `COLIBRI_BENCH_RENAME`, which drive each dialog through its own
-//! code and poll for what its work and the watcher make of the library.
+//! `COLIBRI_BENCH_IMPORT_STOP`, `COLIBRI_BENCH_OPEN_IMPORT` and `COLIBRI_BENCH_RENAME`, which drive
+//! each dialog through its own code and poll for what its work and the watcher make of the library.
 
 use super::WALKED;
 use crate::window::Window;
@@ -102,11 +102,17 @@ pub fn import(window: &Rc<Window>, source: PathBuf) {
     });
 }
 
-/// Start importing `source` through the Import dialog and close the window in the same turn of the
-/// main loop, which the run's end cannot come before, and print whether it asked and stayed. Then
-/// answer Stop and Close and print, as the window goes, how many temp files the library holds.
-pub fn import_close(window: &Rc<Window>, source: PathBuf) {
-    let mut opened = false;
+/// Start importing `source` through the Import dialog and close the window, or the dialog by its
+/// close button where `window_closes` is unset, in the same turn of the main loop, which the run's
+/// end cannot come before, and print what it asked and whether the window stayed. Then answer
+/// Stop, and print how many temp files the library holds as the window goes, or once the dialog
+/// has closed with the window still open.
+pub fn import_close(window: &Rc<Window>, source: PathBuf, window_closes: bool) {
+    let (drill, stop) = match window_closes {
+        true => ("import-close", "_Stop and Close"),
+        false => ("import-stop", "_Stop Import"),
+    };
+    let (mut opened, mut answered) = (false, false);
     let weak = Rc::downgrade(window);
     glib::timeout_add_local(Duration::from_millis(20), move || {
         let Some(window) = weak.upgrade() else {
@@ -115,7 +121,21 @@ pub fn import_close(window: &Rc<Window>, source: PathBuf) {
         let Some(root) = super::root_of(&window).filter(|_| WALKED.get()) else {
             return glib::ControlFlow::Continue;
         };
-        only_in_tmp("import-close", &root);
+        only_in_tmp(drill, &root);
+        if answered {
+            if window.importing.borrow().is_some() {
+                return glib::ControlFlow::Continue;
+            }
+            let open = window.window.is_visible();
+            println!("bench {drill} closed open={open} temp={}", temps(&root));
+            if !open {
+                std::process::exit(1);
+            }
+            if let Some(app) = window.window.application() {
+                app.quit();
+            }
+            return glib::ControlFlow::Break;
+        }
         if !opened {
             opened = true;
             crate::import::open(&window, Some(source.clone()));
@@ -129,27 +149,44 @@ pub fn import_close(window: &Rc<Window>, source: PathBuf) {
         };
         if copies == 0 {
             eprintln!(
-                "bench import-close found nothing to copy under {}",
+                "bench {drill} found nothing to copy under {}",
                 source.display()
             );
             std::process::exit(1);
         }
         dialog.start();
-        window.window.close();
+        if window_closes {
+            window.window.close();
+        } else {
+            // As the dialog's close button does, whose close attempt is Escape's too.
+            let view = (window.window.visible_dialog()).and_then(|d| d.child());
+            if view.is_none_or(|v| v.activate_action("sheet.close", None).is_err()) {
+                eprintln!("bench {drill}: the dialog has no sheet.close");
+                std::process::exit(1);
+            }
+        }
         let alert = (window.window.visible_dialog()).and_downcast::<adw::AlertDialog>();
+        let asked = alert.as_ref().map(|a| a.response_label("stop"));
         let open = window.window.is_visible();
-        println!("bench import-close asked={} open={open}", alert.is_some());
-        let Some(alert) = alert.filter(|_| open) else {
+        let said = asked.as_deref().unwrap_or("nothing");
+        println!("bench {drill} asked={said} open={open}");
+        let Some(alert) = alert.filter(|_| open && asked.as_deref() == Some(stop)) else {
             std::process::exit(1);
         };
-        window.window.connect_close_request(move |_| {
-            println!("bench import-close closed temp={}", temps(&root));
-            glib::Propagation::Proceed
-        });
+        if window_closes {
+            window.window.connect_close_request(move |_| {
+                println!("bench import-close closed temp={}", temps(&root));
+                glib::Propagation::Proceed
+            });
+        }
         // As a click answers, since an `AdwAlertDialog` takes none under Xvfb.
         alert.close();
         alert.emit_by_name::<()>("response", &[&"stop"]);
-        glib::ControlFlow::Break
+        if window_closes {
+            return glib::ControlFlow::Break;
+        }
+        answered = true;
+        glib::ControlFlow::Continue
     });
 }
 

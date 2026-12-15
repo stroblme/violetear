@@ -40,6 +40,15 @@ enum Stage {
     Failed,
 }
 
+/// What closes once a run has stopped, as the question asked.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Closing {
+    /// Stop Import, as Escape or the dialog's close button ask.
+    Dialog,
+    /// Stop and Close, as closing the window or quitting ask.
+    Window,
+}
+
 pub struct Import {
     dialog: adw::Dialog,
     source: adw::ComboRow,
@@ -71,8 +80,8 @@ pub struct Import {
     planning: Cell<bool>,
     soon: RefCell<Option<glib::SourceId>>,
     cancel: Arc<AtomicBool>,
-    /// Whether the window closes once the run has stopped, as Stop and Close asked.
-    closing: Cell<bool>,
+    /// What closes once the run has stopped, as Stop Import or Stop and Close asked.
+    closing: Cell<Option<Closing>>,
     window: Weak<Window>,
 }
 
@@ -239,7 +248,7 @@ impl Import {
             planning: Cell::new(false),
             soon: RefCell::default(),
             cancel: Arc::default(),
-            closing: Cell::new(false),
+            closing: Cell::default(),
             window: Rc::downgrade(window),
         });
         import.connect(&choose);
@@ -283,8 +292,20 @@ impl Import {
         // under a dialog: it closes the dialog, which cannot be closed while it runs.
         let weak = Rc::downgrade(self);
         self.dialog.connect_close_attempt(move |_| {
-            if let Some(import) = weak.upgrade().filter(|i| !i.closing.get()) {
-                import.ask_to_stop();
+            let Some(import) = weak.upgrade() else {
+                return;
+            };
+            let asked = match import.window.upgrade() {
+                Some(window) if being_closed(&window.window) => Closing::Window,
+                _ => Closing::Dialog,
+            };
+            match import.closing.get() {
+                None => import.ask_to_stop(asked),
+                // A window closed while Stop Import stops the run closes after the dialog.
+                Some(Closing::Dialog) if asked == Closing::Window => {
+                    import.closing.set(Some(Closing::Window));
+                }
+                Some(_) => {}
             }
         });
     }
@@ -591,28 +612,40 @@ impl Import {
         self.button.set_sensitive(false);
     }
 
-    /// Ask whether to stop the run and close the window (user decision 2026-12-15), Keep
-    /// Importing being what Enter and Escape answer.
-    fn ask_to_stop(self: &Rc<Self>) {
+    /// Ask whether to stop the run and close the dialog, or the window too as `closing` says (user
+    /// decisions 2026-12-15), Keep Importing being what Enter and Escape answer. Before the window
+    /// closes, edits not saved are asked about, so no answer stops the run and keeps the window.
+    fn ask_to_stop(self: &Rc<Self>, closing: Closing) {
         let Some(window) = self.window.upgrade() else {
             return;
         };
+        let (stop, body) = match closing {
+            Closing::Dialog => (
+                "_Stop Import",
+                "The photos copied so far stay in the library",
+            ),
+            Closing::Window => (
+                "_Stop and Close",
+                "The window closes once the copies on their way have stopped, and the photos copied so far stay in the library",
+            ),
+        };
         let dialog = adw::AlertDialog::builder()
             .heading("Stop the Import?")
-            .body("The window closes once the copies on their way have stopped, and the photos copied so far stay in the library")
+            .body(body)
             .close_response("keep")
             .default_response("keep")
             .build();
-        dialog.add_responses(&[("keep", "_Keep Importing"), ("stop", "_Stop and Close")]);
+        dialog.add_responses(&[("keep", "_Keep Importing"), ("stop", stop)]);
         dialog.set_response_appearance("stop", adw::ResponseAppearance::Destructive);
-        let (weak, closed) = (Rc::downgrade(self), window.window.downgrade());
+        let (weak, windowed) = (Rc::downgrade(self), self.window.clone());
         dialog.connect_response(None, move |_, response| {
             if response != "stop" {
                 return;
             }
-            match weak.upgrade() {
+            let (weak, closed) = (weak.clone(), windowed.clone());
+            let stop = move || match weak.upgrade() {
                 Some(import) if import.stage.get() == Stage::Running => {
-                    import.closing.set(true);
+                    import.closing.set(Some(closing));
                     import.stop();
                 }
                 // The run ended while the question was up.
@@ -620,10 +653,14 @@ impl Import {
                     if let Some(import) = import.filter(|i| i.dialog.parent().is_some()) {
                         import.dialog.close();
                     }
-                    if let Some(window) = closed.upgrade() {
-                        window.close();
+                    if let Some(window) = closed.upgrade().filter(|_| closing == Closing::Window) {
+                        window.window.close();
                     }
                 }
+            };
+            match windowed.upgrade().filter(|_| closing == Closing::Window) {
+                Some(window) => window.edit.ask_to_discard(stop),
+                None => stop(),
             }
         });
         dialog.present(Some(&window.window));
@@ -675,18 +712,25 @@ impl Import {
         });
     }
 
-    /// Say what a run did in a toast, and close, or list what failed. After Stop and Close the
-    /// window closes instead.
+    /// Say what a run did in a toast, and close, or list what failed. After Stop Import the dialog
+    /// closes all the same, and after Stop and Close the window closes after it.
     fn done(&self, ran: Option<colibri_core::Result<Report>>, moved: bool) {
         let Some(window) = self.window.upgrade() else {
             return;
         };
-        if self.closing.replace(false) {
+        let duplicates = self.plan.borrow().as_ref().map_or(0, |p| p.duplicates);
+        if let Some(closing) = self.closing.take() {
+            if let Some(Ok(report)) = &ran {
+                window.toast(&reported(report, duplicates, moved));
+            }
             self.stage.set(Stage::Choosing);
             self.show_stage();
             // The dialog first, as the window does not close under one.
             self.dialog.close();
-            return window.window.close();
+            if closing == Closing::Window {
+                window.window.close();
+            }
+            return;
         }
         let report = match ran {
             Some(Ok(report)) => report,
@@ -700,7 +744,6 @@ impl Import {
                 return self.show_stage();
             }
         };
-        let duplicates = self.plan.borrow().as_ref().map_or(0, |p| p.duplicates);
         window.toast(&reported(&report, duplicates, moved));
         #[cfg(feature = "bench")]
         crate::bench::imported(&report, duplicates);
@@ -749,6 +792,21 @@ impl Import {
     pub fn planned(&self) -> Option<(usize, usize)> {
         let plan = self.plan.borrow();
         plan.as_ref().map(|p| (p.copies + p.suffixed, p.duplicates))
+    }
+}
+
+/// Whether `window` is being closed, as its close button, the compositor or Quit do, which
+/// libadwaita (1.9 and 1.10 alike) turns into a close attempt of the dialog in front from within
+/// the window's `close-request`. Its handler is connected as the window is built, so it runs
+/// before any of ours and a mark set in one of them would come too late.
+fn being_closed(window: &adw::ApplicationWindow) -> bool {
+    use glib::translate::IntoGlib;
+    let request = glib::subclass::SignalId::lookup("close-request", gtk::Window::static_type());
+    // SAFETY: `window` is alive, and the hint, where there is one, belongs to an emission still
+    // running on it, which this call is inside of.
+    unsafe {
+        let hint = glib::gobject_ffi::g_signal_get_invocation_hint(window.as_ptr().cast());
+        !hint.is_null() && request.is_some_and(|id| (*hint).signal_id == id.into_glib())
     }
 }
 

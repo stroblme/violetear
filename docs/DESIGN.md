@@ -590,9 +590,10 @@ It follows the [GNOME Human Interface Guidelines](https://developer.gnome.org/hi
 - The plan lists every photo with where it goes in a `GtkListView`, a duplicate dimmed beside the file the library holds or the copy the plan makes of its twin, and a suffixed name marked Renamed, and a line under it counts the copies, the suffixes and the duplicates and gives the size of the copies.
 - Move Photos (`import_move`) deletes each source once it is copied, so its first press asks again in the dialog itself, the button turning destructive beside a warning, and any change takes the question back.
 - Import keeps the template and the mode in the config and runs on a worker under a progress bar of the bytes copied with Cancel, which stops the copies on their way, the dialog staying up until it is done.
-- Closing the window or quitting during a run asks first in an `AdwAlertDialog`, Stop the Import?, whose default and close response is Keep Importing (user decision 2026-12-15).
-  Stop and Close cancels the run as Cancel does and closes the window once the copies on their way have stopped and taken their temp files away.
-  A window never closes under a dialog, since libadwaita closes the dialog in front instead, so the question comes from the Import dialog's close attempt, which Escape and its own close button make too.
+- Escape, the dialog's close button, closing the window and quitting during a run all ask first in an `AdwAlertDialog`, Stop the Import?, whose default and close response is Keep Importing (user decisions 2026-12-15).
+  From the dialog its Stop Import cancels the run as Cancel does and closes the dialog once the copies on their way have stopped and taken their temp files away, and from the window its Stop and Close closes the window after the dialog.
+  A window never closes under a dialog, since libadwaita turns its close into a close attempt of the dialog in front from within the window's `close-request`, so the dialog tells the two apart by whether that emission is running (`g_signal_get_invocation_hint`).
+  Edits not saved are asked about after Stop and Close and before the run stops, so their Cancel leaves the import running and the window open.
 - A toast says what was copied, skipped and failed, and the dialog closes, or stays with each failed photo listed with why in the plan's order.
 - The library's watcher sees the copies land, so the index is never told.
 
