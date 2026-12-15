@@ -146,23 +146,38 @@ pub fn move_new(from: &Path, to: &Path) -> Result<bool> {
     }
 }
 
+/// How much [`copy_new`] copies before it tells its caller, a few hundredths of a second from a
+/// card that four copies share. Tests copy a few bytes at a time, to stop one part way.
+const CHUNK: u64 = if cfg!(test) { 4 } else { 1 << 20 };
+
 /// Copy `from` to `to` where nothing is, making `to`'s folders as needed and keeping `from`'s
 /// mtime, refusing a taken name as [`Error::Exists`].
 ///
 /// The copy is written to a temp file beside `to`, synced and renamed into place by
-/// [`rename_new`], so a crash or a refusal never leaves half a file under `to`'s name.
-pub fn copy_new(from: &Path, to: &Path) -> Result<()> {
+/// [`rename_new`], so a crash or a refusal never leaves half a file under `to`'s name. It goes
+/// [`CHUNK`] bytes at a time, each a `copy_file_range` that btrfs and XFS answer with a reflink, and
+/// `copied` is told each chunk's bytes, its `false` stopping the copy as [`Error::Cancelled`].
+pub fn copy_new(from: &Path, to: &Path, mut copied: impl FnMut(u64) -> bool) -> Result<()> {
     let failed = |e| Error::io(to.display(), e);
     let parent = to
         .parent()
         .ok_or_else(|| Error::Io(format!("{} has no parent", to.display())))?;
     std::fs::create_dir_all(parent).map_err(failed)?;
-    let mut source = std::fs::File::open(from).map_err(|e| Error::io(from.display(), e))?;
+    let source = std::fs::File::open(from).map_err(|e| Error::io(from.display(), e))?;
     let modified =
         (source.metadata().and_then(|m| m.modified())).map_err(|e| Error::io(from.display(), e))?;
     // A new file's mode, never the 0755 a FAT card hands every file.
     let mut tmp = temp_file(parent, None).map_err(failed)?;
-    io::copy(&mut source, tmp.as_file_mut()).map_err(failed)?;
+    loop {
+        let n = io::copy(&mut (&source).take(CHUNK), tmp.as_file_mut()).map_err(failed)?;
+        if n == 0 {
+            break;
+        }
+        // A temp file that does not land is removed as it drops.
+        if !copied(n) {
+            return Err(Error::Cancelled);
+        }
+    }
     tmp.as_file().set_modified(modified).map_err(failed)?;
     tmp.as_file().sync_all().map_err(failed)?;
     // A temp file that does not land is removed as it drops.

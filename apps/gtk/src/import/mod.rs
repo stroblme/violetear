@@ -4,7 +4,8 @@
 //!
 //! The source (`sources.rs`) is scanned once on a worker (`import::Scan`), and each template is
 //! planned from that scan once typing pauses, one plan at a time, as a plan hashes the photos that
-//! may be duplicates. The library's watcher sees the copies land, so the index is not told.
+//! may be duplicates and keeps the hashes for the next. The library's watcher sees the copies
+//! land, so the index is not told.
 
 mod sources;
 
@@ -567,7 +568,7 @@ impl Import {
             }
             Stage::Choosing | Stage::Confirming => self.start(),
             Stage::Running => {
-                // The copies on their way finish first.
+                // The copies on their way stop at their next chunk.
                 self.cancel.store(true, Ordering::Relaxed);
                 self.button.set_sensitive(false);
             }
@@ -595,17 +596,16 @@ impl Import {
         });
         self.cancel.store(false, Ordering::Relaxed);
         self.progress.set_fraction(0.0);
-        let total = plan.copies + plan.suffixed;
-        self.progress.set_text(Some(&format!("0 of {total}")));
+        self.progress.set_text(Some(&of(0, plan.bytes)));
         self.stage.set(Stage::Running);
         self.show_stage();
-        let (tx, mut rx) = futures_channel::mpsc::unbounded::<(usize, usize)>();
+        let (tx, mut rx) = futures_channel::mpsc::unbounded::<(u64, u64)>();
         let bar = self.progress.downgrade();
         glib::spawn_future_local(async move {
             while let Ok((done, total)) = rx.recv().await {
                 if let Some(bar) = bar.upgrade() {
                     bar.set_fraction(done as f64 / total.max(1) as f64);
-                    bar.set_text(Some(&format!("{done} of {total}")));
+                    bar.set_text(Some(&of(done, total)));
                 }
             }
         });
@@ -699,6 +699,12 @@ fn photos(n: usize) -> String {
         1 => "1 photo".to_string(),
         n => format!("{n} photos"),
     }
+}
+
+/// How many of `total` bytes are copied, said on the progress bar.
+fn of(done: u64, total: u64) -> String {
+    let size = glib::format_size;
+    format!("{} of {}", size(done), size(total))
 }
 
 /// What `plan` copies, said under the list.

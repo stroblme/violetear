@@ -4,11 +4,12 @@
 //! On a card the source is the mount's `DCIM`, and a camera is the folder gvfs mounts it at through
 //! gphoto2. The library's watcher sees the copies land, so nothing here tells the index.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Mutex, PoisonError};
 
+use crate::fs::Etag;
 use crate::photo::Kind;
 use crate::rename::{Group, Template, ext, groups};
 use crate::{Error, Result, sidecar};
@@ -45,6 +46,8 @@ pub struct Item {
     pub sidecar: Option<PathBuf>,
     /// A RAW source's Lightroom sidecar, copied beside the destination under its stem.
     pub lightroom: Option<PathBuf>,
+    /// The source's size, its sidecars left out.
+    pub size: u64,
 }
 
 impl Item {
@@ -79,7 +82,7 @@ pub struct Options {
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct Report {
     pub copied: usize,
-    /// Each photo whose copy failed, with why. Its source stays where it was.
+    /// Each photo whose copy failed, with why, in the plan's order. Its source stays where it was.
     pub failed: Vec<(PathBuf, Error)>,
     /// Whether the run was cancelled before every copy was made.
     pub cancelled: bool,
@@ -93,36 +96,61 @@ pub fn plan(source: &Path, library: &Path, template: &str) -> Result<Plan> {
 
 /// The photos of a source, grouped with their partners in capture order with what a template
 /// names for each, read once so that a plan for another template walks and reads nothing again.
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Default)]
 pub struct Scan {
     groups: Vec<Group>,
     sizes: HashMap<PathBuf, u64>,
+    /// Each photo's sidecar and Lightroom's, where they are there and belong to it.
+    sidecars: HashMap<PathBuf, (Option<PathBuf>, Option<PathBuf>)>,
+    /// The hash of each file a plan compared, with the etag it was read at, so a plan for another
+    /// template reads again only a file that changed since.
+    hashes: Mutex<HashMap<PathBuf, (Etag, blake3::Hash)>>,
 }
 
 impl Scan {
-    /// Every photo under `source` with its size, and the EXIF its template fields come from.
+    /// Every photo under `source` with its size, its sidecars, and the EXIF its template fields
+    /// come from.
     pub fn read(source: &Path) -> Result<Scan> {
         let mut sizes = HashMap::new();
         walk(source, &mut sizes)?;
+        let sidecars = (sizes.keys())
+            .map(|file| {
+                let xmp = sidecar::path_for(file);
+                let found = (xmp.is_file().then_some(xmp), sidecar::lightroom_for(file)?);
+                Ok((file.clone(), found))
+            })
+            .collect::<Result<_>>()?;
         let groups = groups(sizes.keys().cloned().collect())?;
-        Ok(Scan { groups, sizes })
+        Ok(Scan {
+            groups,
+            sizes,
+            sidecars,
+            hashes: Mutex::default(),
+        })
     }
 
     /// Plan importing the photos into the library at `library`, named by `template`.
     ///
     /// Partners, the files of one folder that share a stem, get one name and one suffix, and
     /// sidecars go with their photo, Lightroom's under the RAW's new stem. A photo is skipped as a
-    /// duplicate where a file in its destination folder has the same size and content. A
-    /// destination held by another file, by its name or its sidecars', takes the first suffix that
-    /// frees every partner's.
+    /// duplicate where a file in its destination folder has the same size and content, or where
+    /// the plan copies one of the same name, size, capture time and content already. A destination
+    /// held by another file, by its name or its sidecars', takes the first suffix that frees every
+    /// partner's.
     pub fn plan(&self, library: &Path, template: &str) -> Result<Plan> {
         let template = Template::parse(template)?;
         let sizes = &self.sizes;
-        let mut folders = Folders::default();
+        let mut folders = Folders {
+            listed: HashMap::new(),
+            claimed: HashSet::new(),
+            hashes: &self.hashes,
+        };
         let mut plan = Plan {
             library: library.to_path_buf(),
             ..Plan::default()
         };
+        // Each copy planned so far by its name, size and capture time, with where it goes.
+        let mut copies: HashMap<_, Vec<(&Path, PathBuf)>> = HashMap::new();
         for group in &self.groups {
             let mut suffix = 0;
             let dests = loop {
@@ -136,7 +164,17 @@ impl Scan {
             };
             for (file, dest) in group.files.iter().zip(dests) {
                 let size = sizes[file];
-                let (action, dest) = match folders.copy_of(file, size, &dest)? {
+                let key = (file.file_name(), size, group.fields.taken);
+                let held = match folders.copy_of(file, size, &dest)? {
+                    Some(held) => Some(held),
+                    // The same photo twice in the source, as in two of a card's folders.
+                    // ponytail: a twin renamed on the card is copied twice. Comparing every photo
+                    // of one size would catch it, but read a card of uncompressed RAWs whole.
+                    None => (copies.get(&key).into_iter().flatten())
+                        .find(|(twin, _)| folders.same(file, twin).unwrap_or(false))
+                        .map(|(_, dest)| dest.clone()),
+                };
+                let (action, dest) = match held {
                     Some(held) => {
                         plan.duplicates += 1;
                         (Action::Duplicate, held)
@@ -150,16 +188,18 @@ impl Scan {
                         (Action::Copy, dest)
                     }
                 };
-                let xmp = sidecar::path_for(file);
+                let (sidecar, lightroom) = self.sidecars[file].clone();
                 let item = Item {
-                    sidecar: xmp.is_file().then_some(xmp),
-                    lightroom: sidecar::lightroom_for(file)?,
                     source: file.clone(),
                     dest,
                     action,
+                    sidecar,
+                    lightroom,
+                    size,
                 };
                 if action != Action::Duplicate {
                     plan.bytes += size;
+                    (copies.entry(key).or_default()).push((file, item.dest.clone()));
                     folders.claimed.insert(item.dest.clone());
                     // Two RAWs of one stem from two folders would share Lightroom's.
                     folders
@@ -174,17 +214,17 @@ impl Scan {
 }
 
 /// Copy what `plan` copies on a few threads ([`THREADS`]), telling `progress` how many of how
-/// many are done after each photo, until every copy is made or `cancel` is set.
+/// many bytes are done as each copy goes, until every copy is made or `cancel` is set.
 ///
 /// A library whose root is gone, such as one on a drive since unplugged, is refused before
 /// anything is copied, where the copies would otherwise make its folders afresh under the mount
 /// point. Each copy never writes over a file, so a destination taken since the plan fails that
 /// photo alone, and a move deletes a source only once its copy and its sidecars' are complete. A
-/// duplicate stays where it is.
+/// duplicate stays where it is. `cancel` stops the copies in flight too, each leaving nothing.
 pub fn run(
     plan: &Plan,
     opts: Options,
-    progress: impl Fn(usize, usize) + Sync,
+    progress: impl Fn(u64, u64) + Sync,
     cancel: &AtomicBool,
 ) -> Result<Report> {
     if !plan.library.is_dir() {
@@ -193,36 +233,53 @@ pub fn run(
     let work: Vec<&Item> = (plan.files.iter())
         .filter(|item| item.action != Action::Duplicate)
         .collect();
-    let (next, done) = (AtomicUsize::new(0), AtomicUsize::new(0));
-    let failed = Mutex::new(Vec::new());
+    let (next, copied, bytes) = (AtomicUsize::new(0), AtomicUsize::new(0), AtomicU64::new(0));
+    let add = |n| progress(bytes.fetch_add(n, Ordering::Relaxed) + n, plan.bytes);
+    // Each failure by its place in the plan, which the copies finish out of.
+    let failed = Mutex::new(BTreeMap::new());
     std::thread::scope(|scope| {
         for _ in 0..THREADS.min(work.len()) {
             scope.spawn(|| {
                 while !cancel.load(Ordering::Relaxed) {
-                    let Some(item) = work.get(next.fetch_add(1, Ordering::Relaxed)) else {
+                    let i = next.fetch_add(1, Ordering::Relaxed);
+                    let Some(item) = work.get(i) else {
                         break;
                     };
-                    if let Err(e) = copy(item, opts) {
-                        let mut failed = failed.lock().unwrap_or_else(PoisonError::into_inner);
-                        failed.push((item.source.clone(), e));
+                    let mut done = 0;
+                    let landed = copy(item, opts, |n| {
+                        done += n;
+                        add(n);
+                        !cancel.load(Ordering::Relaxed)
+                    });
+                    match landed {
+                        Ok(()) => _ = copied.fetch_add(1, Ordering::Relaxed),
+                        Err(Error::Cancelled) => break,
+                        Err(e) => {
+                            let mut failed = failed.lock().unwrap_or_else(PoisonError::into_inner);
+                            failed.insert(i, (item.source.clone(), e));
+                        }
                     }
-                    progress(done.fetch_add(1, Ordering::Relaxed) + 1, work.len());
+                    // A move by a rename copies no chunks, and a failed copy only some.
+                    add(item.size.saturating_sub(done));
                 }
             });
         }
     });
     let failed = failed.into_inner().unwrap_or_else(PoisonError::into_inner);
-    let done = done.into_inner();
+    let failed: Vec<_> = failed.into_values().collect();
+    let copied = copied.into_inner();
     Ok(Report {
-        copied: done - failed.len(),
+        cancelled: copied + failed.len() < work.len(),
+        copied,
         failed,
-        cancelled: done < work.len(),
     })
 }
 
 /// Copy `item`'s photo and then its sidecars, and for a move delete the sources after. A move
 /// within one filesystem renames them instead, and puts back what moved if a sidecar cannot follow.
-fn copy(item: &Item, opts: Options) -> Result<()> {
+/// `copied` is told the photo's bytes as [`crate::fs::copy_new`] tells them, and can stop it, while
+/// the sidecars of a photo that landed always follow it.
+fn copy(item: &Item, opts: Options, copied: impl FnMut(u64) -> bool) -> Result<()> {
     let sidecars = item.sidecars();
     if opts.move_files && crate::fs::move_new(&item.source, &item.dest)? {
         let mut moved = vec![(item.source.as_path(), item.dest.clone())];
@@ -239,9 +296,9 @@ fn copy(item: &Item, opts: Options) -> Result<()> {
         }
         return Ok(());
     }
-    crate::fs::copy_new(&item.source, &item.dest)?;
+    crate::fs::copy_new(&item.source, &item.dest, copied)?;
     for (from, to) in &sidecars {
-        crate::fs::copy_new(from, to)?;
+        crate::fs::copy_new(from, to, |_| true)?;
     }
     if opts.move_files {
         let sources = sidecars.iter().map(|(from, _)| *from);
@@ -274,16 +331,16 @@ fn walk(dir: &Path, photos: &mut HashMap<PathBuf, u64>) -> Result<()> {
 }
 
 /// The destination folders a plan looks into, each listed once, and the files it compared.
-#[derive(Default)]
-struct Folders {
+struct Folders<'a> {
     /// The size of everything in each folder by name, nothing for one not made yet.
     listed: HashMap<PathBuf, HashMap<String, u64>>,
     /// The destinations the plan's copies and their sidecars take.
     claimed: HashSet<PathBuf>,
-    hashes: HashMap<PathBuf, blake3::Hash>,
+    /// The scan's hashes, which outlive the plan.
+    hashes: &'a Mutex<HashMap<PathBuf, (Etag, blake3::Hash)>>,
 }
 
-impl Folders {
+impl Folders<'_> {
     /// Whether each of `files` can go to its destination in `dests`, which it can where nothing
     /// holds the name or its sidecars', a RAW's Lightroom one included, or where the name holds a
     /// file of the same content.
@@ -332,7 +389,7 @@ impl Folders {
 
     /// Whether `held` has the content of `file`, which a folder or a file that does not read has
     /// not.
-    fn same(&mut self, file: &Path, held: &Path) -> Result<bool> {
+    fn same(&self, file: &Path, held: &Path) -> Result<bool> {
         let hash = self.hash(file)?;
         Ok(self.hash(held).is_ok_and(|held| held == hash))
     }
@@ -365,17 +422,22 @@ impl Folders {
         Ok(&self.listed[dir])
     }
 
-    /// The blake3 hash of the file at `path`, read once.
-    fn hash(&mut self, path: &Path) -> Result<blake3::Hash> {
-        if let Some(hash) = self.hashes.get(path) {
-            return Ok(*hash);
+    /// The blake3 hash of the file at `path`, read again only once its etag changes.
+    fn hash(&self, path: &Path) -> Result<blake3::Hash> {
+        let etag = Etag::of(path)?;
+        // One plan runs at a time, so the lock is held while a file is read.
+        let mut hashes = self.hashes.lock().unwrap_or_else(PoisonError::into_inner);
+        if let Some(&(at, hash)) = hashes.get(path)
+            && at == etag
+        {
+            return Ok(hash);
         }
         let failed = |e| Error::io(path.display(), e);
         let file = std::fs::File::open(path).map_err(failed)?;
         let hash = (blake3::Hasher::new().update_reader(file))
             .map_err(failed)?
             .finalize();
-        self.hashes.insert(path.to_path_buf(), hash);
+        hashes.insert(path.to_path_buf(), (etag, hash));
         Ok(hash)
     }
 }
@@ -448,6 +510,7 @@ mod tests {
             action,
             sidecar: sidecar.map(|s| card.join(s)),
             lightroom: None,
+            size: std::fs::metadata(card.join(name)).unwrap().len(),
         };
         let jpeg = std::fs::metadata(card.join("IMG_0001.JPG")).unwrap().len();
         assert_eq!(
@@ -469,6 +532,7 @@ mod tests {
                         action: Action::Suffixed,
                         sidecar: None,
                         lightroom: None,
+                        size: 4,
                     },
                     item("IMG_0002.JPG", "IMG_0002.JPG", Action::Duplicate, None),
                     item("IMG_0003.JPG", "IMG_0003-1.JPG", Action::Suffixed, None),
@@ -519,6 +583,7 @@ mod tests {
         let inode = |path: &Path| std::os::unix::fs::MetadataExt::ino(&path.metadata().unwrap());
         let moved = inode(&card.join("IMG_0003.JPG"));
         let seen = Mutex::new((0, 0));
+        let bytes = plan.bytes;
         let progress = |done, total| {
             let mut seen = seen.lock().unwrap();
             *seen = (seen.0.max(done), total);
@@ -534,7 +599,8 @@ mod tests {
                 cancelled: false,
             }
         );
-        assert_eq!(*seen.lock().unwrap(), (4, 4));
+        // In bytes, a move's rename and a failed copy counted whole.
+        assert_eq!(*seen.lock().unwrap(), (bytes, bytes));
         let read = |path: PathBuf| std::fs::read(path).unwrap_or_default();
         assert_eq!(read(day.join("IMG_0001.JPG")), jpeg);
         assert_eq!(read(day.join("IMG_0001.JPG.xmp")), b"sidecar");
@@ -584,6 +650,7 @@ mod tests {
                 action: Action::Suffixed,
                 sidecar: None,
                 lightroom: Some(card.join("IMG_0001.xmp")),
+                size: 3,
             }]
         );
         let opts = Options { move_files: true };
@@ -592,5 +659,94 @@ mod tests {
         let read = |path: PathBuf| std::fs::read(path).unwrap();
         assert_eq!(read(library.join("IMG_0001-1.xmp")), read(fixture));
         assert_eq!(std::fs::read_dir(&card).unwrap().count(), 0);
+    }
+
+    /// A card and a library beside it, both empty.
+    fn empty() -> (tempfile::TempDir, PathBuf, PathBuf) {
+        let tmp = tempfile::tempdir().unwrap();
+        let (card, library) = (tmp.path().join("DCIM"), tmp.path().join("library"));
+        std::fs::create_dir_all(&card).unwrap();
+        std::fs::create_dir_all(&library).unwrap();
+        (tmp, card, library)
+    }
+
+    #[test]
+    fn a_cancel_stops_a_copy_part_way_and_leaves_nothing() {
+        let (_tmp, card, library) = empty();
+        put(&card, "IMG_0001.JPG", "0123456789", "2025-08-03 08:00:00");
+        let plan = plan(&card, &library, "{year}/{name}").unwrap();
+        let (cancel, seen) = (AtomicBool::new(false), Mutex::new(Vec::new()));
+        let progress = |done, total| {
+            seen.lock().unwrap().push((done, total));
+            cancel.store(true, Ordering::Relaxed);
+        };
+        let report = run(&plan, Options::default(), progress, &cancel).unwrap();
+        assert_eq!(
+            report,
+            Report {
+                cancelled: true,
+                ..Report::default()
+            }
+        );
+        // The first chunk, of the bytes the plan copies.
+        assert_eq!(*seen.lock().unwrap(), [(4, 10)]);
+        // Neither the copy nor its temp file.
+        assert_eq!(std::fs::read_dir(library.join("2025")).unwrap().count(), 0);
+    }
+
+    #[test]
+    fn failures_come_in_the_plans_order() {
+        let (_tmp, card, library) = empty();
+        // The first fails only once its copy is whole, long after the others.
+        put(&card, "a.JPG", &"a".repeat(1 << 16), "2025-08-03 08:00:00");
+        for (name, mtime) in [("b.JPG", "09"), ("c.JPG", "10"), ("d.JPG", "11")] {
+            put(&card, name, name, &format!("2025-08-03 {mtime}:00:00"));
+        }
+        let plan = plan(&card, &library, "{name}").unwrap();
+        put(&library, "a.JPG", "taken", "2025-08-03 08:00:00");
+        for name in ["b.JPG", "c.JPG", "d.JPG"] {
+            std::fs::remove_file(card.join(name)).unwrap();
+        }
+        let go = AtomicBool::new(false);
+        let report = run(&plan, Options::default(), |_, _| {}, &go).unwrap();
+        let failed: Vec<_> = report.failed.into_iter().map(|(s, _)| s).collect();
+        let names = ["a.JPG", "b.JPG", "c.JPG", "d.JPG"];
+        assert_eq!(failed, names.map(|n| card.join(n)));
+    }
+
+    #[test]
+    fn a_plan_for_another_template_reads_nothing_read_before() {
+        use std::os::unix::fs::PermissionsExt;
+        let (_tmp, dcim, library, day) = card();
+        let scan = Scan::read(&dcim).unwrap();
+        let first = scan.plan(&library, TEMPLATE).unwrap();
+        // A file read again, a photo or a sidecar, would now fail or compare as different.
+        for dir in [dcim.join("100CANON"), dcim.join("101CANON"), day] {
+            for entry in std::fs::read_dir(dir).unwrap() {
+                let none = std::fs::Permissions::from_mode(0o000);
+                std::fs::set_permissions(entry.unwrap().path(), none).unwrap();
+            }
+        }
+        assert_eq!(scan.plan(&library, TEMPLATE).unwrap(), first);
+    }
+
+    #[test]
+    fn the_same_photo_twice_in_the_source_is_copied_once() {
+        let (_tmp, card, library) = empty();
+        for folder in ["100CANON", "101CANON"] {
+            std::fs::create_dir(card.join(folder)).unwrap();
+            put(
+                &card.join(folder),
+                "IMG_0001.JPG",
+                "same",
+                "2025-08-03 08:00:00",
+            );
+        }
+        let plan = plan(&card, &library, "{name}").unwrap();
+        let actions = plan.files.iter().map(|i| (i.action, i.dest.clone()));
+        let first = library.join("IMG_0001.JPG");
+        let expected = [(Action::Copy, first.clone()), (Action::Duplicate, first)];
+        assert_eq!(actions.collect::<Vec<_>>(), expected);
+        assert_eq!((plan.copies, plan.duplicates, plan.bytes), (1, 1, 4));
     }
 }
