@@ -42,20 +42,32 @@ pub struct Cluster {
 
 /// The places `spots`, each a latitude and longitude, gathered by the squares of `cell` pixels
 /// they fall in at `zoom`, in the order of their squares.
+///
+/// The grid sits a third of a square in from the world's corner, since the antimeridian, the
+/// prime meridian and the equator would be squares' edges at every zoom and part the photos on
+/// either side for good. Its columns wrap around the world, so a square can straddle the
+/// antimeridian.
 pub fn clusters(spots: &[(f64, f64)], zoom: u32, cell: f64) -> Vec<Cluster> {
     let scale = f64::from(1u32 << zoom.min(30)) / cell;
+    let columns = (TILE * scale).round() as i64;
+    let square = |v: f64| (v * scale + 1.0 / 3.0).floor() as i64;
     let mut squares: BTreeMap<(i64, i64), Vec<usize>> = BTreeMap::new();
     let points: Vec<(f64, f64)> = spots.iter().map(|&(lat, lon)| world(lat, lon)).collect();
     for (i, (x, y)) in points.iter().enumerate() {
-        let square = ((x * scale).floor() as i64, (y * scale).floor() as i64);
-        squares.entry(square).or_default().push(i);
+        squares
+            .entry((square(*x).rem_euclid(columns), square(*y)))
+            .or_default()
+            .push(i);
     }
     (squares.into_iter())
         .map(|(cell, members)| {
             let n = members.len() as f64;
-            let x = members.iter().map(|&i| points[i].0).sum::<f64>() / n;
+            // Each across from the first the short way round, then back onto the world.
+            let first = points[members[0]].0;
+            let across = |x: f64| x + ((first - x) / TILE).round() * TILE;
+            let x = members.iter().map(|&i| across(points[i].0)).sum::<f64>() / n;
             let y = members.iter().map(|&i| points[i].1).sum::<f64>() / n;
-            let (lat, lon) = location(x, y);
+            let (lat, lon) = location(x.rem_euclid(TILE), y);
             Cluster {
                 cell,
                 members,
@@ -119,6 +131,16 @@ mod tests {
         assert_eq!(at(19).len(), 4);
         let alps = &clusters(&spots, 4, 64.0)[1];
         assert!((alps.lat - 46.5477).abs() < 0.01 && (alps.lon - 7.9789).abs() < 1e-6);
+    }
+
+    /// Photos a stone's throw apart either side of the antimeridian or the prime meridian, which
+    /// a grid on the world's corner would part at every zoom.
+    #[test]
+    fn photos_either_side_of_the_antimeridian_or_greenwich_share_a_cluster() {
+        let fiji = clusters(&[(-17.0, 179.98), (-17.0, -179.98)], 4, 64.0);
+        assert_eq!(fiji.len(), 1);
+        assert!(fiji[0].lon.abs() > 179.9, "{}", fiji[0].lon);
+        assert_eq!(clusters(&[(51.48, -0.01), (51.48, 0.01)], 8, 64.0).len(), 1);
     }
 
     #[test]
