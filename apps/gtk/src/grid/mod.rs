@@ -95,12 +95,15 @@ impl Grid {
             .build();
         // GTK keeps the cells of about thirty rows of `max-columns` each around the view, so the
         // columns are held to what fits the width, where a wide maximum would bind thousands.
+        // The width changes as GTK lays the grid out, which drops the resize a new maximum asks
+        // for meanwhile, so the maximum is set from an idle and the grid laid out again then.
         let fitted = view.clone();
         scroller
             .hadjustment()
             .connect_page_size_notify(move |width| {
                 let columns = (width.page_size() / f64::from(cell::THUMB)).ceil();
-                fitted.set_max_columns(columns.max(1.0) as u32);
+                let fitted = fitted.clone();
+                glib::idle_add_local_once(move || fitted.set_max_columns(columns.max(1.0) as u32));
             });
         let empty = adw::StatusPage::builder()
             .icon_name("folder-pictures-symbolic")
@@ -538,6 +541,26 @@ impl Grid {
     #[cfg(feature = "bench")]
     pub fn painted(&self) -> Option<usize> {
         self.thumbs.settled(self.items())
+    }
+
+    /// How many columns the cells are laid out in, told by where they stand, and how many cells
+    /// fit the grid's width, as the resize drill compares them.
+    #[cfg(feature = "bench")]
+    pub fn columns(&self) -> (usize, i32) {
+        let (mut columns, mut cell) = (HashSet::new(), 1);
+        let mut child = self.view.first_child();
+        while let Some(widget) = child {
+            // A cell GTK holds for reuse keeps where it last stood, unmapped.
+            let at = (widget.is_mapped())
+                .then(|| widget.compute_point(&self.view, &gtk::graphene::Point::zero()))
+                .flatten();
+            if let Some(at) = at {
+                columns.insert(at.x().round() as i32);
+            }
+            cell = cell.max(widget.measure(gtk::Orientation::Horizontal, -1).0);
+            child = widget.next_sibling();
+        }
+        (columns.len(), self.view.width() / cell)
     }
 }
 
