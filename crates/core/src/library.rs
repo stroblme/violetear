@@ -63,6 +63,9 @@ pub struct Library {
     root: PathBuf,
     /// The caller's connection: the reads, and the rows [`Library::set_meta`] writes.
     index: Mutex<Index>,
+    /// Held across a whole [`Library::set_meta`], so two writes of one photo never cross between
+    /// its sidecar and its row, while the reads go on beside a slow disk's fsync.
+    writing: Mutex<()>,
     inbox: Sender<Msg>,
     /// Set as the library drops, so its worker ends at the next folder or batch it takes up.
     stop: Arc<AtomicBool>,
@@ -108,6 +111,7 @@ impl Library {
         let library = Library {
             root: root.to_path_buf(),
             index: Mutex::new(index),
+            writing: Mutex::default(),
             inbox,
             stop,
         };
@@ -130,6 +134,7 @@ impl Library {
         Ok(Library {
             root: root.to_path_buf(),
             index: Mutex::new(index),
+            writing: Mutex::default(),
             // Nothing hears it, so the drop's `Stop` goes nowhere.
             inbox: mpsc::channel().0,
             stop: Arc::new(stop),
@@ -226,17 +231,18 @@ impl Library {
     /// Write `meta` into the sidecars of the photo at `rel` and into the index, so the next read
     /// shows it without waiting for the watcher, whose news of the sidecars then finds the row up
     /// to date. Where a RAW's own sidecar was written and Lightroom's then failed, the row waits
-    /// for that news.
+    /// for that news. The index is not held while the sidecars are written, so a read never
+    /// waits for their fsync.
     // ponytail: on the caller's thread, so a walk's batch in progress holds it up to one
     // transaction. A message to the worker would hold it up to the whole walk.
     pub fn set_meta(&self, rel: &str, meta: &Meta) -> Result<()> {
-        let mut index = self.index();
-        if index.stat(rel)?.is_none() {
+        let _writing = self.writing.lock().unwrap_or_else(PoisonError::into_inner);
+        if self.index().stat(rel)?.is_none() {
             return Err(Error::NotFound(rel.to_string()));
         }
         let path = self.root.join(rel);
         sidecar::write(&path, meta)?;
-        index.set_meta(rel, meta, walk::xmp_stamp(&path))?;
+        self.index().set_meta(rel, meta, walk::xmp_stamp(&path))?;
         Ok(())
     }
 
@@ -592,6 +598,32 @@ mod tests {
             walked, ended,
             "a worker stopped before its walk walks nothing"
         );
+    }
+
+    /// A read waits for no sidecar write, here one held up opening a FIFO in the sidecar's
+    /// place, as a slow disk holds up its fsync.
+    #[test]
+    fn a_read_does_not_wait_for_a_sidecar_write() {
+        let root = library();
+        let cache = tempfile::tempdir().unwrap();
+        let (library, events) = Library::open_at(root.path(), cache.path()).unwrap();
+        until(&events, &Event::Walked);
+        let rel = "Scans/postcard-1.png";
+        let fifo = sidecar::path_for(&root.path().join(rel));
+        let made = std::process::Command::new("mkfifo").arg(&fifo).status();
+        assert!(made.unwrap().success());
+        std::thread::scope(|s| {
+            let writing = s.spawn(|| library.set_meta(rel, &Meta::default()));
+            std::thread::sleep(Duration::from_millis(300));
+            let (read, answered) = mpsc::channel();
+            let library = &library;
+            s.spawn(move || read.send(library.folders().is_ok()));
+            let answered = answered.recv_timeout(Duration::from_secs(5));
+            // The FIFO opened for writing lets the sidecar's read go on, and fail.
+            drop(fs::OpenOptions::new().write(true).open(&fifo).unwrap());
+            assert!(writing.join().unwrap().is_err());
+            assert_eq!(answered, Ok(true), "the read waited for the sidecar write");
+        });
     }
 
     #[test]

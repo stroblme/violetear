@@ -54,6 +54,7 @@ It follows the [GNOME Human Interface Guidelines](https://developer.gnome.org/hi
   No event marks the pass's end, so `Library::unanalysed` counts the photos it has yet to measure.
 - **Reads run on the caller's thread** through the library's own connection, and so does `set_meta`.
   It writes the sidecars and then the row with their new stamp, so the watcher's news of that write finds nothing to read.
+  The connection is let go while the sidecars are written, so a read never waits for their fsync, and a lock of `set_meta`'s own keeps two writes of one photo from crossing.
   Where Lightroom's sidecar fails after a RAW's own landed, the row waits for that news instead.
 - **Library and culling come first.**
   Editing works on rendered formats (JPEG, PNG, HEIF, AVIF, TIFF, JPEG XL, WebP), and RAW development comes later as a decode stage in front of the same pipeline.
