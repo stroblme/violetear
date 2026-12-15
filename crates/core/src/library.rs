@@ -38,6 +38,9 @@ pub enum Event {
     /// A folder was made or removed, which no photo's news tells of where it is empty, so the
     /// folders are to be listed again.
     Folders,
+    /// inotify refused to watch a folder for want of budget (`fs.inotify.max_user_watches`), so
+    /// such a folder's changes are heard of only at the next walk. Said once a worker.
+    Unwatched,
     /// The analysis pass measured this many photos, so their hashes and quality scores are in
     /// the index and the duplicate, similar and quality views can be asked again.
     Analysed(usize),
@@ -379,14 +382,13 @@ impl Worker<'_> {
     /// Walk the folder `dir`, `""` being the whole library, watching what it keeps.
     fn walk(&mut self, dir: &str) -> Result<()> {
         let started = std::time::Instant::now();
-        let watcher = &mut self.watcher;
-        let walked = walk::walk(
-            &mut self.index,
-            self.root,
-            dir,
-            &mut |d| watcher.watch(d),
-            self.stop,
-        )?;
+        let (watcher, events) = (&mut self.watcher, self.events);
+        let watch = &mut |d: &Path| {
+            if watcher.watch(d) {
+                let _ = events.send(Event::Unwatched);
+            }
+        };
+        let walked = walk::walk(&mut self.index, self.root, dir, watch, self.stop)?;
         tracing::debug!(
             "walked {:?} of {}: {} read, {} removed in {:?}",
             dir,

@@ -47,6 +47,9 @@ impl Window {
             }
             // Hashes and quality scores, which the similar photos and quality views wait for.
             Event::Analysed(_) => self.analysed(),
+            Event::Unwatched => self.toast(
+                "Some folders are not watched for changes. Raise fs.inotify.max_user_watches and reopen the library",
+            ),
             // A host's link lost unasked, which the window connects again by itself.
             Event::WorkerGone(why)
                 if matches!(

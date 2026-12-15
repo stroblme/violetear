@@ -30,6 +30,8 @@ pub(crate) enum News {
 pub(crate) struct Watcher {
     debouncer: Debouncer<Kept<notify::RecommendedWatcher>, RecommendedCache>,
     dirs: HashSet<PathBuf>,
+    /// Whether inotify refused a watch for want of budget, which is said once.
+    starved: bool,
 }
 
 /// inotify with its creates and renames' targets handed to the debouncer as writes, after
@@ -103,19 +105,26 @@ impl Watcher {
         Ok(Watcher {
             debouncer,
             dirs: HashSet::new(),
+            starved: false,
         })
     }
 
-    /// Watch the folder `dir`, unless it is already watched.
-    // ponytail: a watch inotify refuses (`fs.inotify.max_user_watches` spent) is logged, and its
-    // folder heard of at the next walk. Accent falls back to polling if a library ever needs it.
-    pub(crate) fn watch(&mut self, dir: &Path) {
-        if self.dirs.insert(dir.to_path_buf())
-            && let Err(e) = self.debouncer.watch(dir, RecursiveMode::NonRecursive)
-        {
-            tracing::warn!("watching {}: {e}", dir.display());
-            self.dirs.remove(dir);
+    /// Watch the folder `dir`, unless it is already watched, and whether inotify refused it for
+    /// want of budget for the first time, as where `fs.inotify.max_user_watches` is spent, other
+    /// programs' watches counted. Such a folder is heard of at the next walk.
+    // ponytail: no fallback to polling as accent's, which swaps in a second debouncer and would
+    // stat every photo every 2 s. Add it if a refused watch is ever more than rare.
+    pub(crate) fn watch(&mut self, dir: &Path) -> bool {
+        if !self.dirs.insert(dir.to_path_buf()) {
+            return false;
         }
+        let Err(e) = self.debouncer.watch(dir, RecursiveMode::NonRecursive) else {
+            return false;
+        };
+        tracing::warn!("watching {}: {e}", dir.display());
+        self.dirs.remove(dir);
+        matches!(e.kind, notify::ErrorKind::MaxFilesWatch)
+            && !std::mem::replace(&mut self.starved, true)
     }
 
     /// Stop watching the folder `dir` and every folder below it.

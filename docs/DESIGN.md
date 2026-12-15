@@ -45,6 +45,7 @@ It follows the [GNOME Human Interface Guidelines](https://developer.gnome.org/hi
   Its news is only which paths changed, and the worker looks at the disk for what each one now is.
   Creates and the targets of renames reach the debouncer as writes, after accent's, since it drops a remove after a create as a file that never was, and a photo saved over by a rename and deleted at once would keep its row.
   A path that is or was a folder is walked, a photo or a sidecar has its photo's row brought up to date, and the opens a walk's own reads cause are no news.
+  A watch inotify refuses because `fs.inotify.max_user_watches` is spent is said once in a toast, and its folder is heard of only at the next walk, with no fallback to accent's polling, which would stat every photo every two seconds.
   Lightroom's `<stem>.xmp` brings up to date each RAW of its stem that a listing of its folder finds.
 - **The analysis pass** measures each rendered photo once the walk is done, a batch of 16 at a time whenever the watcher has no news, so a stop or a change waits for a few decodes at most.
   It decodes the photo shrunk to 512 px, the thumbnail spec's x-large, in its own colours as a thumbnail is made, and never reads a cached thumbnail, since another app's would score differently.
