@@ -202,6 +202,17 @@ impl State {
     pub fn stale(&self) {
         self.0.photos.take();
     }
+
+    /// Keep the photos `moves` renames, each `(from, to)`, among those opened lately under their
+    /// new names, looked up by the names before the renames, so a swap renames each once.
+    pub fn renamed(&self, moves: &[(String, String)]) {
+        let to: HashMap<&str, &String> = moves.iter().map(|(f, t)| (f.as_str(), t)).collect();
+        for rel in self.0.recent.borrow_mut().iter_mut() {
+            if let Some(new) = to.get(rel.as_str()) {
+                rel.clone_from(new);
+            }
+        }
+    }
 }
 
 /// Where the recent photos of the library at `root` are kept: a file named by a hash of its path
@@ -814,5 +825,17 @@ mod tests {
             photo_rows(library, &recent, "jpg"),
             ["b/three.jpg", "a/one.jpg", "a/two.jpg"]
         );
+    }
+
+    #[test]
+    fn the_photos_opened_lately_follow_a_rename() {
+        let state = State::default();
+        state
+            .0
+            .recent
+            .replace(["p1", "p2", "q"].map(String::from).into());
+        let swap = [("p1", "p2"), ("p2", "p1")].map(|(f, t)| (f.to_string(), t.to_string()));
+        state.renamed(&swap);
+        assert_eq!(*state.0.recent.borrow(), ["p2", "p1", "q"]);
     }
 }

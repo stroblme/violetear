@@ -671,7 +671,7 @@ It follows the [GNOME Human Interface Guidelines](https://developer.gnome.org/hi
 - Run a Command (`Ctrl+P`, `Ctrl+Shift+P`) lists the action table's commands that apply to the window as it stands, each with its label and chord, the ones picked in it lately first.
   A command that would do nothing is disabled (`Window::sync_front`), so the palette leaves it out, a photo's menu hides it and its chord goes on to the widget with the keyboard, as accent's `sync_applicable` does.
 - Go to Photo (`Ctrl+E`) lists the library's photos by name over their folders, the ones opened lately in the loupe or compare first while nothing is typed, and the rest in the library's order once a worker has listed them.
-  The list is kept until the library's news, so a second opening is instant, and the photos opened lately are kept for each library in the state directory, a photo gone from the library leaving them.
+  The list is kept until the library's news, so a second opening is instant, and the photos opened lately are kept for each library in the state directory, a photo gone from the library leaving them and a renamed one staying under its new name.
   Picking one opens it in the loupe, showing its folder in the grid first where the grid does not list it.
 - Open Recent (`Ctrl+R`) lists the recent libraries but the one open, here or elsewhere, ending with Open Folder…, Open Remote Library… and Add Nextcloud Account…, one of which leads where the query names it.
 - Enter or a click picks the highlighted row, which runs once the dialog has closed and given the keyboard back, the arrows and a page move the highlight, Home and End too while the entry is empty, and Escape or a click outside closes it.

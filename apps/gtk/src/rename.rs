@@ -460,6 +460,7 @@ fn follow(window: &Window, moves: &[(String, String)]) {
         survey.renamed(moves);
     }
     window.edit.renamed(moves);
+    window.palette.renamed(moves);
     // Retitles the loupe's tab after its photo's new name.
     window.loupe_moved();
     window.sync_info();
