@@ -5,8 +5,9 @@ Usage: build-aux/xtest.py :99 "drag 400 300 550 340; sleep 0.5; move 10 10; down
 
 Steps are `;`-separated: `move x y`, `down [button]`, `up [button]`, `drag x0 y0 x1 y1` (a press,
 twenty steps of motion and a release), `sleep s`, `focus` (give the keyboard to the window under
-the pointer, which no window manager does under Xvfb), `key <chord>` (keysym names joined by
-`+`, e.g. `ctrl+Return`), `type <text>` (letters, digits and spaces), `keydown <name>`/`keyup <name>` (one
+the pointer, which no window manager does under Xvfb), `resize w h` (resize the window under the
+pointer, as a window manager would), `key <chord>` (keysym names joined by `+`, e.g.
+`ctrl+Return`), `type <text>` (letters, digits and spaces), `keydown <name>`/`keyup <name>` (one
 key held across the steps between them) and `scroll <n>` (n wheel clicks, up when positive).
 Coordinates are the screen's; with no window manager under Xvfb a window sits at 0,0, so they are
 the window's too. Needs only libX11 and libXtst.
@@ -31,7 +32,7 @@ def key(chord):
     for c in codes: xt.XTestFakeKeyEvent(ctypes.c_void_p(dpy), c, 1, 0)
     for c in reversed(codes): xt.XTestFakeKeyEvent(ctypes.c_void_p(dpy), c, 0, 0)
     x11.XFlush(ctypes.c_void_p(dpy)); time.sleep(0.03)
-def focus():
+def under_pointer():
     root, child = ctypes.c_ulong(), ctypes.c_ulong()
     i = ctypes.c_int()
     u = ctypes.c_uint()
@@ -39,7 +40,9 @@ def focus():
                       ctypes.byref(root), ctypes.byref(child), ctypes.byref(i), ctypes.byref(i),
                       ctypes.byref(i), ctypes.byref(i), ctypes.byref(u))
     assert child.value, "no window under the pointer"
-    x11.XSetInputFocus(ctypes.c_void_p(dpy), child, 1, 0); x11.XFlush(ctypes.c_void_p(dpy))
+    return child
+def focus():
+    x11.XSetInputFocus(ctypes.c_void_p(dpy), under_pointer(), 1, 0); x11.XFlush(ctypes.c_void_p(dpy))
 def button(down, b=1):
     xt.XTestFakeButtonEvent(ctypes.c_void_p(dpy), b, 1 if down else 0, 0); x11.XFlush(ctypes.c_void_p(dpy))
 for line in sys.argv[2].split(";"):
@@ -50,6 +53,8 @@ for line in sys.argv[2].split(";"):
     elif w[0] == "up": button(False, int(w[1]) if len(w) > 1 else 1)
     elif w[0] == "sleep": time.sleep(float(w[1]))
     elif w[0] == "focus": focus()
+    elif w[0] == "resize":
+        x11.XResizeWindow(ctypes.c_void_p(dpy), under_pointer(), int(w[1]), int(w[2])); x11.XFlush(ctypes.c_void_p(dpy))
     elif w[0] == "key": key(w[1])
     elif w[0] == "keydown": xt.XTestFakeKeyEvent(ctypes.c_void_p(dpy), keycode(w[1]), 1, 0); x11.XFlush(ctypes.c_void_p(dpy))
     elif w[0] == "keyup": xt.XTestFakeKeyEvent(ctypes.c_void_p(dpy), keycode(w[1]), 0, 0); x11.XFlush(ctypes.c_void_p(dpy))

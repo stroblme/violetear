@@ -41,27 +41,35 @@ pub struct CurveEditor {
 
 impl CurveEditor {
     pub fn new() -> Rc<CurveEditor> {
-        let switch = adw::ToggleGroup::builder().homogeneous(true).build();
+        // Each toggle as wide as its word, so the words fit the sidebar's default width.
+        let switch = adw::ToggleGroup::builder()
+            .css_classes(["flat", "colibri-compact"])
+            .build();
         for (name, label) in [
             ("rgb", "RGB"),
             ("red", "Red"),
             ("green", "Green"),
             ("blue", "Blue"),
         ] {
-            switch.add(adw::Toggle::builder().name(name).label(label).build());
+            let toggle = adw::Toggle::builder()
+                .name(name)
+                .label(label)
+                .tooltip(label);
+            switch.add(toggle.build());
         }
         switch.set_active(0);
         let area = gtk::DrawingArea::builder()
             .content_height(220)
+            .margin_start(12)
+            .margin_end(12)
             .focusable(true)
-            .css_classes(["colibri-histogram"])
             .build();
         area.update_property(&[gtk::accessible::Property::Label("Curve")]);
+        // The switch across the row's whole width, as the mixer's is, so its words fit a sidebar
+        // dragged to its narrowest.
         let column = gtk::Box::builder()
             .orientation(gtk::Orientation::Vertical)
             .spacing(6)
-            .margin_start(12)
-            .margin_end(12)
             .margin_top(12)
             .margin_bottom(12)
             .build();
@@ -368,7 +376,8 @@ impl CurveEditor {
         }
         cr.set_source_rgba(r, g, b, 0.12);
         cr.set_line_width(1.0);
-        for i in 1..4 {
+        // The grid's outer lines frame the curve, which has no backdrop.
+        for i in 0..=4 {
             let f = f64::from(i) / 4.0;
             cr.move_to(x + f * w, y);
             cr.line_to(x + f * w, y + h);

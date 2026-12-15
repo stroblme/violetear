@@ -12,6 +12,16 @@
 //! - `COLIBRI_BENCH_GRID=1` with a folder: `bench grid painted <ms> <n>`, from `main` to the first
 //!   frame with a thumbnail, or the broken-image sign, in every cell on screen, `n` of them
 //!   thumbnails.
+//! - `COLIBRI_BENCH_RESIZE=1` (or `<file.png>` for a picture after it) with a folder: once the
+//!   grid is painted, narrows the window to 1000 px and widens it to 1400 px through
+//!   `build-aux/xtest.py`, and prints `bench resize width=<w>-><w'> columns before=<n> after=<m>
+//!   fits=<k>`. It exits 1 unless the grid lays out the columns that fit the wider window by
+//!   itself (`grid.rs`).
+//! - `COLIBRI_BENCH_SEARCH=1` (or `<file.png>` for pictures of the search bar shown and hidden)
+//!   with a folder: shows the grid's search bar by `Ctrl+F`, types a query, keeps it with Enter
+//!   and hides it with Escape through `build-aux/xtest.py`, and from the loupe brings it back
+//!   with `Ctrl+Shift+F`, printing `bench search shown`, `hidden`, `from-loupe` and `album`
+//!   lines. It exits 1 where the grid, the bar or the Stacks toggle do not follow (`grid.rs`).
 //! - `COLIBRI_BENCH_CULL=1` with a folder inside `/tmp`: opens the loupe on the first photo,
 //!   presses `3` and `P` there, waits for the sidecar writes and prints
 //!   `bench cull <rel> rating=<n> flag=<f>` as the sidecar file reads back. It writes, so it
@@ -23,11 +33,15 @@
 //!   plan. It writes, so it refuses a library outside `/tmp`.
 //! - `COLIBRI_BENCH_IMPORT_CLOSE=<source>` with a folder inside `/tmp`: starts importing the
 //!   photos under `<source>` and closes the window at once, prints
-//!   `bench import-close asked=<bool> open=<bool>` and exits 1 unless Stop the Import? came up and
-//!   the window stayed. Then it emits the question's Stop and Close, since an `AdwAlertDialog`
-//!   takes no click under Xvfb, and prints `bench import-close closed temp=<n>` as the window
-//!   closes once the run has stopped, `n` counting the temp files left in the library. It writes,
-//!   so it refuses a library outside `/tmp`.
+//!   `bench import-close asked=<label> open=<bool>` and exits 1 unless Stop the Import? came up
+//!   with Stop and Close and the window stayed. Then it emits that response, since an
+//!   `AdwAlertDialog` takes no click under Xvfb, and prints `bench import-close closed temp=<n>`
+//!   as the window closes once the run has stopped, `n` counting the temp files left in the
+//!   library. It writes, so it refuses a library outside `/tmp`.
+//! - `COLIBRI_BENCH_IMPORT_STOP=<source>`: the same with the dialog's close button in place of the
+//!   window's, so the question offers Stop Import, and it prints
+//!   `bench import-stop closed open=<bool> temp=<n>` once the dialog has closed, exiting 1 unless
+//!   the window stayed.
 //! - `COLIBRI_BENCH_OPEN_IMPORT=<source>` with a folder: opens the Import dialog on `<source>`
 //!   once the walk has landed and leaves it to the pointer, for a screenshot, since a
 //!   `GtkFileDialog` does nothing under Xvfb. It prints nothing and does not quit.
@@ -175,16 +189,27 @@
 //!   tree picked <rel> folder=<folder>` once the grid has it selected, and `bench tree menu
 //!   sections=<n>` once the Menu key has opened the photo menu on its row. It writes, so it
 //!   refuses a library outside `/tmp`.
+//! - `COLIBRI_BENCH_SIDEBAR=1` (or a folder for pictures of the Info and Edit panes, light and
+//!   dark, as the sidebar opens and dragged to its narrowest) with a folder: opens `DSCF0401.JPG`
+//!   in the loupe with the Edit pane in front and every section open, lays Black & White by its
+//!   toggle and Warm's values through their sliders, and prints `bench sidebar looks on=<names>`,
+//!   then the sidebar's and each pane's minimum width as `bench sidebar min=<w> <pane>=<w> …`, the
+//!   labels the narrowest sidebar cuts as `bench sidebar narrowest cut=<labels>`, and last `bench
+//!   sidebar width=<w> narrowest=<n> cut=<labels>`, those cut at 280 px. It exits 1 unless both
+//!   looks show as on, the sidebar opens at 280 px and drags down to 200 px, and neither pane cuts
+//!   a label at 280 px.
 
 mod commands;
 mod dialogs;
 mod edit;
+mod grid;
 mod library;
 mod loupe;
 mod output;
 mod places;
 mod remote;
 mod shell;
+mod sidebar;
 mod tree;
 mod views;
 
@@ -238,6 +263,12 @@ pub fn install_bench_hooks(window: &Rc<Window>) {
             true
         });
     }
+    if let Some(shot) = std::env::var_os("COLIBRI_BENCH_RESIZE") {
+        grid::resize(window, PathBuf::from(shot));
+    }
+    if let Some(shot) = std::env::var_os("COLIBRI_BENCH_SEARCH") {
+        grid::search(window, PathBuf::from(shot));
+    }
     if std::env::var_os("COLIBRI_BENCH_CULL").is_some() {
         cull(window);
     }
@@ -245,7 +276,10 @@ pub fn install_bench_hooks(window: &Rc<Window>) {
         dialogs::import(window, PathBuf::from(source));
     }
     if let Some(source) = std::env::var_os("COLIBRI_BENCH_IMPORT_CLOSE") {
-        dialogs::import_close(window, PathBuf::from(source));
+        dialogs::import_close(window, PathBuf::from(source), true);
+    }
+    if let Some(source) = std::env::var_os("COLIBRI_BENCH_IMPORT_STOP") {
+        dialogs::import_close(window, PathBuf::from(source), false);
     }
     if let Some(source) = std::env::var_os("COLIBRI_BENCH_OPEN_IMPORT") {
         dialogs::open_import(window, PathBuf::from(source));
@@ -325,6 +359,9 @@ pub fn install_bench_hooks(window: &Rc<Window>) {
     }
     if let Some(shot) = std::env::var_os("COLIBRI_BENCH_TREE") {
         tree::tree(window, PathBuf::from(shot));
+    }
+    if let Some(shots) = std::env::var_os("COLIBRI_BENCH_SIDEBAR") {
+        sidebar::sidebar(window, PathBuf::from(shots));
     }
 }
 

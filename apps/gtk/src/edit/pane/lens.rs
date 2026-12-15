@@ -44,7 +44,7 @@ const SWITCHES: [Switch; 4] = [
 ];
 
 impl Pane {
-    pub(super) fn lens(self: &Rc<Self>, group: &adw::ExpanderRow) {
+    pub(super) fn lens(self: &Rc<Self>, group: &gtk::ListBox) {
         for (step, title, _, set) in SWITCHES {
             let row = adw::SwitchRow::builder().title(title).build();
             let weak = Rc::downgrade(self);
@@ -58,7 +58,7 @@ impl Pane {
                     edit.end_step();
                 }
             });
-            group.add_row(&row);
+            group.append(&row);
             self.switches.borrow_mut().push(row);
         }
         self.sliders(group, LENS);

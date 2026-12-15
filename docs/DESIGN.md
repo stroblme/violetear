@@ -364,9 +364,9 @@ It follows the [GNOME Human Interface Guidelines](https://developer.gnome.org/hi
 
 - There are two, so the sidebar reaches the top of the window and the tab bar spans only the main column.
 - The sidebar header holds the start window controls and the pane switcher.
-- The main header holds the sidebar toggle, an `AdwWindowTitle`, Undo and Redo, the primary menu and the end window controls.
+- The main header holds the sidebar toggle, an `AdwWindowTitle`, Undo and Redo, the Stacks toggle while the grid is in front, as accent's Drawing toggle shows while a PDF is, the primary menu and the end window controls.
   The toggle is always visible, so a hidden sidebar comes back without the keyboard, and the main header takes the start window controls while the sidebar is hidden.
-- Undo and Redo sit left of the primary menu as a pair of buttons while the view in front has a history, the empty one greyed so neither moves under the pointer, as accent's do.
+- Undo and Redo sit left of the Stacks toggle, or of the primary menu while it is hidden, as a pair of buttons while the view in front has a history, the empty one greyed so neither moves under the pointer, as accent's do.
   In the loupe they walk the photo's edits (Undo and saving), and in every other view the window's history of culling and metadata writes (Culling), while a terminal in front has none.
   A click leaves the keyboard on the photos, where `Ctrl+Z` and `Ctrl+Shift+Z` do the same.
 - Both headers share one height, whatever the text size makes of the title.
@@ -376,6 +376,8 @@ It follows the [GNOME Human Interface Guidelines](https://developer.gnome.org/hi
 - An `AdwInlineViewSwitcher` in icon mode sits over an `AdwViewStack` of the panes, Folders, Library, Info and Edit.
   Each toggle has its pane's title as its tooltip, so the icons stay discoverable.
 - Its width is dragged on the `GtkPaned` handle, from 280 px by default down to 200 px.
+  Every pane fits 200 px, as a row of buttons wraps onto another line and a toggle's padding narrows where the sidebar is too narrow for them, and nothing is cut at 280 px.
+  At 200 px only the looks' names and the mixer's Saturation and Luminance are shortened, each with its name as a tooltip.
 - Below 760 sp an `AdwBreakpoint` hides the sidebar, which is the default sidebar beside a 480 px column.
   Above it the sidebar comes back as it was, at its dragged width, and `F9` still shows it in a narrow window.
 
@@ -400,7 +402,7 @@ It follows the [GNOME Human Interface Guidelines](https://developer.gnome.org/hi
 ### Library pane
 
 - The smart albums sit over the timeline in a pane of their own and not under the folder tree, since a tree that grows with the library would push them out of sight, and both search the whole library where a folder picks a place.
-- Picking an album or a span of the timeline picks the tree's root row and puts its search in the grid's entry, so the grid, the tree and the entry agree, and Enter hands the keyboard to the photos.
+- Picking an album or a span of the timeline picks the tree's root row and puts its search in the grid's search bar, shown for it, so the grid, the tree and the bar agree, and Enter hands the keyboard to the photos.
   A search typed since, or an album picked, takes the pick off the row it no longer matches.
 - Smart Albums lists the config's albums in its order, each with a menu to rename or delete it, which Delete and a right click reach too.
   Save Search as Smart Album… (`win.save-search`, its `+` button and the palette) asks for a name for the grid's search, a name an album holds taking the new query, and a rename refuses a name another album holds.
@@ -427,18 +429,20 @@ It follows the [GNOME Human Interface Guidelines](https://developer.gnome.org/hi
 
 ### Grid
 
-- A `GtkGridView` of the folder's photos in capture order, under a `GtkSearchEntry` (`Ctrl+F`) whose text is a search (`Query::parse`) over the folder, asked again as it is typed.
-  Escape empties it and Enter keeps it, and both hand the keyboard back to the photos.
+- A `GtkGridView` of the folder's photos in capture order, under a `GtkSearchBar` that stays hidden until Find (`Ctrl+F`) shows it over the grid or Search Photos (`Ctrl+Shift+F`) brings the grid to the front with it from any tab, as accent's find bar and Search pane come up.
+  Its text is a search (`Query::parse`) over the folder, asked again as it is typed, and a key typed as the bar slides in reaches it.
+  Enter keeps the search and hands the keyboard to the photos, and Escape there or in the bar, or its close button, hides the bar and shows the whole folder again, the query kept for when it shows again, as accent's find bar keeps its own.
 - A query runs on a worker, and its answer is merged into the store by path, keeping each photo that stays as the same item, so a change, a removal or a walk's end changes only the rows it touches and never moves the scroll, the selection or the thumbnails.
 - A cell is the thumbnail in a 168 px square over a strip with the stars, the colour label's dot in GNOME's palette and a pick's check or a reject's cross, and a rejected photo is dimmed.
   The strip sits under the photo, so it reads in the theme's own colours over any photo, and only a RAW or Video badge and an edited photo's pencil lie over it, on Adwaita's `.osd` pill.
 - Thumbnails come from the shared cache for the cells GTK keeps, about thirty rows around the view with the columns held to what fits the width, asked for in batches of a thread per core on a worker that makes their textures too, one batch at a time, so a fast scroll leaves what it passed behind.
   A cell is tinted until its thumbnail lands, and a photo without one (RAW, video or HEIC with no thumbnail GNOME made) shows the broken-image sign.
   The last 256 photos scrolled away keep theirs, so scrolling back is instant while the memory stays bounded.
+- The column limit follows the width from an idle, as GTK drops a relayout asked for while it lays the grid out, which left a widened grid on its old columns until a photo was selected.
 - Selection is multiple, with rubber-band, Shift and Ctrl, and the first photo is selected whenever an answer leaves none selected, so the culling keys always have one.
   Enter or a double-click opens the loupe.
 - A right click on a cell, or the Menu key or Shift+F10, opens the photo's menu (Photo menu).
-- Stacks show as one cell each by default, the stack's top with its count on an `.osd` pill over the thumbnail's corner, and the toggle beside the search or `S` shows every photo on its own instead.
+- Stacks show as one cell each by default, the stack's top with its count on an `.osd` pill over the thumbnail's corner, and the header's Stacks toggle or `S` shows every photo on its own instead.
   A click on the count or Shift+S on the selection opens a stack in place, its photos after its top and every cell of it tinted, and closes it again.
   The grid keeps the stacks of its last answer, so opening or closing one lays the store out again without asking the library, and the loupe, compare and survey step through the store, which shows a closed stack's top alone.
 - A config's `burst_gap_s` that is negative or NaN joins no burst and one too large for a `Duration` joins every shot of a camera in a folder.
@@ -540,7 +544,7 @@ It follows the [GNOME Human Interface Guidelines](https://developer.gnome.org/hi
 ### Info
 
 - The current photo's metadata to edit over its details to read, its name heading the pane over its folder.
-- Stars, flag and colour label are compact `AdwToggleGroup`s, and the title, caption and tags are `AdwEntryRow`s, saved on Enter or as the keyboard leaves them, the tags written comma-separated as `a/b` paths.
+- Stars, colour label and flag are flat `AdwToggleGroup`s in that order, and the title, caption and tags are `AdwEntryRow`s, saved on Enter or as the keyboard leaves them, the tags written comma-separated as `a/b` paths.
 - The details are a grid of names and selectable values under Photo (taken, size, file size), Camera (camera, lens, focal length, aperture, shutter, ISO) and Location (coordinates and altitude), each only where the file or the sidecar says it.
 - Show on Map brings up the map close on the photo's place, and Clear Place takes the sidecar's place off, with Undo in the toast (`place.rs`).
   A place in the photo's own EXIF cannot be cleared, since colibri never writes into a photo, so the button says why it is off where only the EXIF holds one, and the EXIF's place shows again once the sidecar's is gone.
@@ -552,8 +556,13 @@ It follows the [GNOME Human Interface Guidelines](https://developer.gnome.org/hi
 - The Edit pane edits the loupe's photo while the loupe is in front with its preview decoded, and says so in a compact status page otherwise, as for a RAW, while a video's says that videos are never edited.
   `D` in the loupe brings it to the front with the keyboard on its first control, and Escape there hands the keyboard back to the photo.
 - The histogram of the latest render heads it over Auto Exposure and Auto White Balance and a strip of the built-in looks.
-  Collapsible groups after Lightroom's Develop panel follow, White Balance, Light with clarity, Color with the HSL mixer, Curve, Detail, Lens Correction, Geometry and Retouch, each with a button that resets it, and the presets, Save As…, Reset All and Overwrite… end the pane.
-- A look is laid on as one step, in place of the look before it while nothing else has changed since, so looks tried in turn never pile up.
+  Collapsible groups after Lightroom's Develop panel follow, White Balance, Light with clarity, Color with the HSL mixer, Curve, Detail, Lens Correction, Geometry and Retouch, and the presets, Save As…, Reset All and Overwrite… end the pane.
+- Each group starts shut, and its header holds a Revert that shows only while the group differs from its defaults, as Reset All shows only while anything does.
+  The Revert fades in where its room is kept, so a slider's first drag never moves the slider under the pointer.
+  A shut group still counts towards the pane's width, so opening one never widens the sidebar.
+- The looks are toggles, each on while the photo holds every value it sets, so several can show at once, and core's `develop::looks` both lays a look and tells whether a photo holds it.
+  A look is laid on as one step in place of the looks on, so looks tried in turn never pile up.
+  A second click takes it off again as a step of its own, putting back only its values as they were before it was laid, or their defaults where it came on by hand, and keeping every edit made since.
 - A slider shows its value beside its name and resets on a double-click of either, or on Backspace or Delete while it has the keyboard.
   One table holds every slider's step, name, range, unit and the adjustment it reads and writes, so a new adjustment is one entry.
 - The curve editor draws the engine's own spline over its channel's histogram.
@@ -589,9 +598,10 @@ It follows the [GNOME Human Interface Guidelines](https://developer.gnome.org/hi
 - The plan lists every photo with where it goes in a `GtkListView`, a duplicate dimmed beside the file the library holds or the copy the plan makes of its twin, and a suffixed name marked Renamed, and a line under it counts the copies, the suffixes and the duplicates and gives the size of the copies.
 - Move Photos (`import_move`) deletes each source once it is copied, so its first press asks again in the dialog itself, the button turning destructive beside a warning, and any change takes the question back.
 - Import keeps the template and the mode in the config and runs on a worker under a progress bar of the bytes copied with Cancel, which stops the copies on their way, the dialog staying up until it is done.
-- Closing the window or quitting during a run asks first in an `AdwAlertDialog`, Stop the Import?, whose default and close response is Keep Importing (user decision 2026-12-15).
-  Stop and Close cancels the run as Cancel does and closes the window once the copies on their way have stopped and taken their temp files away.
-  A window never closes under a dialog, since libadwaita closes the dialog in front instead, so the question comes from the Import dialog's close attempt, which Escape and its own close button make too.
+- Escape, the dialog's close button, closing the window and quitting during a run all ask first in an `AdwAlertDialog`, Stop the Import?, whose default and close response is Keep Importing (user decisions 2026-12-15).
+  From the dialog its Stop Import cancels the run as Cancel does and closes the dialog once the copies on their way have stopped and taken their temp files away, and from the window its Stop and Close closes the window after the dialog.
+  A window never closes under a dialog, since libadwaita turns its close into a close attempt of the dialog in front from within the window's `close-request`, so the dialog tells the two apart by whether that emission is running (`g_signal_get_invocation_hint`).
+  Edits not saved are asked about after Stop and Close and before the run stops, so their Cancel leaves the import running and the window open.
 - A toast says what was copied, skipped and failed, and the dialog closes, or stays with each failed photo listed with why in the plan's order.
 - The library's watcher sees the copies land, so the index is never told.
 
@@ -764,6 +774,8 @@ It follows the [GNOME Human Interface Guidelines](https://developer.gnome.org/hi
 
 - One flat background, the view's, runs across the sidebar, the chrome and the photos, so the columns never band against each other.
   Only a video and the slideshow sit on black, as a player letterboxes its frames.
+- The sidebar's panes set their controls straight on that background with nothing grey behind them, so a toggle group is `.flat`, a section is a plain list under a `GtkExpander` header as accent's sections are, the Info pane's title, caption and tags sit in a plain list too, and the histogram and the curve draw on the pane itself.
+  Only buttons, text fields and a toggle that is on keep a fill of their own.
 - The theme is System, Light, Dark or Solarized.
   libadwaita supplies the first three, and Solarized overrides only its background and foreground variables, so GNOME still supplies the accent, shades and borders.
 - A divider under the pointer takes the accent colour without changing size, so it says it can be dragged before it is.
@@ -799,7 +811,8 @@ It follows the [GNOME Human Interface Guidelines](https://developer.gnome.org/hi
 | --- | --- |
 | Run a Command | `Ctrl+P`, `Ctrl+Shift+P` |
 | Go to Photo | `Ctrl+E` |
-| Search Photos | `Ctrl+F` |
+| Find | `Ctrl+F` |
+| Search Photos | `Ctrl+Shift+F` |
 
 ### Grid and loupe
 

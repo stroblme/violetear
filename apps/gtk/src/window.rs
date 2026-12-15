@@ -20,7 +20,7 @@ use crate::statusbar::Bar;
 use crate::timeline::Timeline;
 use crate::toasts::{Toast, Toasts};
 use crate::work::Serial;
-use crate::{actions, edit, fade, grid, palette, sidebar, start};
+use crate::{actions, fade, grid, palette, sidebar, start};
 use adw::prelude::*;
 use colibri_core::config::Config;
 use gtk::{gdk, glib};
@@ -54,9 +54,13 @@ pub struct Window {
     /// (`reconnect.rs`).
     pub(crate) banner: adw::Banner,
     pub(crate) retry: crate::reconnect::Retry,
-    /// Undo and Redo, left of the primary menu while the view in front has a history.
+    /// Undo and Redo, left of the Stacks toggle or the primary menu while the view in front has a
+    /// history.
     pub(crate) undo: gtk::Button,
     pub(crate) redo: gtk::Button,
+    /// Shows the grid's stacks as one cell each while active, `S`, left of the primary menu while
+    /// the grid is in front.
+    pub(crate) stacks: gtk::ToggleButton,
     /// The bar under the main column (`statusbar.rs`).
     pub(crate) status: Bar,
     /// The empty state's list of recent folders.
@@ -154,6 +158,17 @@ impl Window {
         header.pack_start(&toggle);
         let menu = actions::menu_button();
         header.pack_end(&menu);
+        // Shown while the grid is in front (`Window::sync_front`), as accent's Drawing toggle is
+        // while a PDF is, and off the keyboard's way, which `S` covers.
+        let stacks = gtk::ToggleButton::builder()
+            .icon_name("view-paged-symbolic")
+            .tooltip_text("Show Stacks (S)")
+            .active(true)
+            .focus_on_click(false)
+            .valign(gtk::Align::Center)
+            .visible(false)
+            .build();
+        header.pack_end(&stacks);
         // A pair, shown while the view in front has a history (`Window::sync_front`). A click
         // leaves the keyboard on the photos, where `Ctrl+Z` is.
         let history = |icon: &str, action: &str| {
@@ -251,6 +266,7 @@ impl Window {
             retry: Default::default(),
             undo,
             redo,
+            stacks,
             status,
             recent,
             toasts,
@@ -297,6 +313,13 @@ impl Window {
             glib::Propagation::Stop
         });
         window.connect_tabs();
+        // The toggle outlives each library's grid, so it asks whichever grid is open.
+        let weak = Rc::downgrade(&window);
+        window.stacks.connect_toggled(move |_| {
+            if let Some(grid) = weak.upgrade().and_then(|w| w.grid()) {
+                grid.refresh();
+            }
+        });
         let weak = Rc::downgrade(&window);
         window.banner.connect_button_clicked(move |_| {
             if let Some(window) = weak.upgrade() {
@@ -488,7 +511,10 @@ fn install_collapse(
 /// where the window's would band against it. A divider under the pointer takes the accent colour
 /// without changing size, so it says it can be dragged before it is. `box-shadow: none` is what
 /// makes that visible at all, as Adwaita draws the line as an inset shadow covering the handle.
-/// The toasts' pile spaces them itself, so each toast drops Adwaita's margin.
+/// The toasts' pile spaces them itself, so each toast drops Adwaita's margin. The toggles and
+/// buttons of a sidebar row marked `.colibri-compact` take a narrow padding and no minimum width,
+/// which shows only where the sidebar is too narrow to stretch them past it, and a compact flow
+/// box's slots drop their padding, so its buttons line up with the rows around it.
 pub fn install_css() {
     let Some(display) = gdk::Display::default() else {
         return;
@@ -500,14 +526,18 @@ pub fn install_css() {
            background-color: var(--view-bg-color); }} \
          .colibri-flat > revealer > box {{ box-shadow: none; }} \
          paned > separator:hover {{ box-shadow: none; background-color: var(--accent-bg-color); }} \
-         .colibri-toasts toast {{ margin: 0; }} {} {} {} {} {} {} {} {} {} {} {}",
+         .colibri-toasts toast {{ margin: 0; }} \
+         .colibri-compact > toggle, .colibri-compact > button, \
+           .colibri-compact > flowboxchild > button {{ \
+           min-width: 0; padding-left: 4px; padding-right: 4px; }} \
+         .colibri-compact > flowboxchild {{ padding: 0; }} \
+         {} {} {} {} {} {} {} {} {} {}",
         fade::css(),
         grid::css(),
         crate::tile::css(),
         crate::badges::css(),
         crate::compare::css(),
         crate::survey::css(),
-        edit::css(),
         crate::slideshow::css(),
         crate::map::css(),
         crate::geotag::css(),

@@ -166,7 +166,7 @@ async fn soon<T>(
 }
 
 /// Wait for the window's next frame to be painted.
-async fn next_frame(window: &Window) {
+pub(super) async fn next_frame(window: &Window) {
     let Some(clock) = window.window.frame_clock() else {
         return;
     };

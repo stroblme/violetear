@@ -13,7 +13,7 @@ use std::cell::RefCell;
 use std::rc::{Rc, Weak};
 
 pub struct Place {
-    pub root: gtk::Box,
+    pub root: adw::WrapBox,
     show: gtk::Button,
     clear: gtk::Button,
     items: RefCell<Vec<Item>>,
@@ -40,12 +40,9 @@ impl Place {
                     .build(),
             )
             .build();
-        let root = gtk::Box::builder()
-            .spacing(6)
-            .margin_top(12)
-            .homogeneous(true)
-            .visible(false)
-            .build();
+        let root = crate::sidebar::wrapping_row();
+        root.set_margin_top(12);
+        root.set_visible(false);
         root.append(&show);
         root.append(&clear);
         let place = Rc::new(Place {
