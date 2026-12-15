@@ -40,6 +40,7 @@ It follows the [GNOME Human Interface Guidelines](https://developer.gnome.org/hi
   Each stat is taken before its file is read, so a file changed meanwhile keeps a stale stat and is read again on the watcher's news of it.
   A link is followed as accent follows one, never into the library, a folder above the link, a kernel tree or a FUSE mount, and only once to each target.
 - **A walk reports what it wrote**, every row it wrote or deleted reaching the window as `Event::Changed` or `Event::Removed` before `Event::Walked`, since the watcher's news of the same change then finds the row up to date.
+  A folder the watcher sees made or removed comes as `Event::Folders`, since an empty one has no photo to tell of it.
 - **The watch set** (`watch`) is one non-recursive inotify watch per folder the walk kept, added before the folder is listed and debounced for 300 ms.
   Its news is only which paths changed, and the worker looks at the disk for what each one now is.
   Creates and the targets of renames reach the debouncer as writes, after accent's, since it drops a remove after a create as a file that never was, and a photo saved over by a rename and deleted at once would keep its row.

@@ -35,6 +35,9 @@ pub enum Event {
     /// A photo or its sidecar changed, or a photo appeared.
     Changed(String),
     Removed(String),
+    /// A folder was made or removed, which no photo's news tells of where it is empty, so the
+    /// folders are to be listed again.
+    Folders,
     /// The analysis pass measured this many photos, so their hashes and quality scores are in
     /// the index and the duplicate, similar and quality views can be asked again.
     Analysed(usize),
@@ -395,6 +398,10 @@ impl Worker<'_> {
         for rel in &walked.gone {
             self.watcher.unwatch(&self.root.join(rel));
         }
+        // A walk of the whole library ends in `Event::Walked`, which lists the folders again.
+        if walked.folders && !dir.is_empty() {
+            let _ = self.events.send(Event::Folders);
+        }
         self.report(walked);
         Ok(())
     }
@@ -652,6 +659,15 @@ mod tests {
         fs::remove_dir_all(path("Trip")).unwrap();
         until(&events, &removed("Trip/a.jpg"));
         assert!(!library.folders().unwrap().contains(&"Trip".to_string()));
+
+        // An empty folder, which no photo's news tells of.
+        let empty = || library.folders().unwrap().contains(&"Empty".to_string());
+        fs::create_dir(path("Empty")).unwrap();
+        until(&events, &Event::Folders);
+        assert!(empty());
+        fs::remove_dir(path("Empty")).unwrap();
+        until(&events, &Event::Folders);
+        assert!(!empty());
     }
 
     #[test]

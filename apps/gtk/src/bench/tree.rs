@@ -1,5 +1,6 @@
-//! The Folders pane's drill, `COLIBRI_BENCH_TREE`, which adds a folder of a few thousand photos to
-//! the library, opens it in the tree and picks photos through the tree's own code.
+//! The Folders pane's drill, `COLIBRI_BENCH_TREE`, which adds an empty folder and a folder of a
+//! few thousand photos to the library, opens the latter in the tree and picks photos through the
+//! tree's own code.
 
 use super::WALKED;
 use super::dialogs::only_in_tmp;
@@ -20,6 +21,8 @@ const COUNT: usize = 3000;
 const SOURCE: &str = "2025/2025-08 Alps/IMG_0105.JPG";
 /// A folder with RAW placeholders beside their JPEGs, and its parent, opened for the pictures.
 const ALPS: [&str; 2] = ["2025", "2025/2025-08 Alps"];
+/// The empty folder the drill makes first, which no photo's news tells the tree of.
+const EMPTY: &str = "Empty";
 
 /// Exit 1 saying `why`.
 fn fail(why: &str) -> ! {
@@ -27,7 +30,8 @@ fn fail(why: &str) -> ! {
     std::process::exit(1);
 }
 
-/// `COLIBRI_BENCH_TREE`: adds `Burst/` with 3000 photos, links to one, waits for the watcher to
+/// `COLIBRI_BENCH_TREE`: makes the empty `Empty/` and prints `bench tree empty listed` once the
+/// tree shows it, then adds `Burst/` with 3000 photos, links to one, waits for the watcher to
 /// bring them into the index and the folder into the tree, then opens it and prints `bench tree
 /// expanded rows=<n> photos=<m> <ms> longest-stall <ms>`, from opening it to the first frame with
 /// its rows, and the longest the main loop went without a turn meanwhile. Then it opens the loupe
@@ -52,6 +56,14 @@ pub fn tree(window: &Rc<Window>, shot: PathBuf) {
             fail("the library is no folder here");
         };
         only_in_tmp("tree", &root);
+        if let Err(e) = std::fs::create_dir(root.join(EMPTY)) {
+            fail(&format!("cannot make {EMPTY}: {e}"));
+        }
+        soon(&win, || {
+            weak.upgrade()?.folders.expand(EMPTY, false).then_some(())
+        })
+        .await;
+        println!("bench tree empty listed");
         let burst = root.join(BURST);
         if let Err(e) = std::fs::create_dir(&burst) {
             fail(&format!("cannot make {}: {e}", burst.display()));

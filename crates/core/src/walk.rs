@@ -45,6 +45,8 @@ pub(crate) struct Walked {
     pub removed: Vec<String>,
     /// The folders whose rows it deleted, which are watched no longer.
     pub gone: Vec<String>,
+    /// Whether it made or deleted a folder's row, which no photo's row tells of an empty folder.
+    pub folders: bool,
 }
 
 /// Walk the folder `dir` of the library at `root`, `""` being the whole library, and bring its
@@ -104,7 +106,8 @@ pub(crate) fn walk(
         .iter()
         .filter(|rel| !had.contains(rel.as_str()))
         .collect();
-    if !new.is_empty() || !gone.is_empty() {
+    let folders_changed = !new.is_empty() || !gone.is_empty();
+    if folders_changed {
         let tx = index.write_tx()?;
         for rel in new {
             index::put_folder(&tx, rel, true)?;
@@ -120,6 +123,7 @@ pub(crate) fn walk(
         changed: changed.into_iter().map(|f| f.rel).collect(),
         removed,
         gone,
+        folders: folders_changed,
     })
 }
 
