@@ -88,6 +88,8 @@ It follows the [GNOME Human Interface Guidelines](https://developer.gnome.org/hi
 - **Saves** write a temp file in the same folder, fsync it, give it the mode and owner of the file it replaces and rename it over that file.
   Each is gated on an etag `(mtime_ns, size, ino)` taken when the file was read, so a sidecar another tool or Syncthing changed meanwhile is never written over.
   A file made where none was read, a new sidecar or a new export, is renamed in with `renameat2`'s `RENAME_NOREPLACE` instead, so one another tool made meanwhile is never written over either.
+  A walk removes the temp file a crash or a kill left behind, `.colibri-` and six random letters and digits, once its ctime is a day old, so a save still running in another window or in `colibri-cli` keeps its own (user decision 2026-12-15).
+  A batch rename's `.colibri-rename-…` holds a photo, so the walk leaves it.
 - **Albums are folders**, as in digiKam, and tags, smart albums and stacks are views.
   A smart album is a saved query kept in the config, and a stack groups RAW+JPEG pairs and bursts by name and capture time.
 - **Smart albums** are `[[smart_album]]` tables in `config.toml`, each a `name` and a `query` run over the whole library.

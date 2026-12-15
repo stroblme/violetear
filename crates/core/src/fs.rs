@@ -8,6 +8,7 @@ use std::io::{self, Read as _, Write as _};
 use std::os::unix::fs::{MetadataExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 use std::sync::{Mutex, MutexGuard, PoisonError};
+use std::time::{Duration, SystemTime};
 
 use crate::{Error, Result};
 
@@ -248,6 +249,26 @@ fn unchanged(canonical: &Path, path: &Path, expected: Etag) -> Result<()> {
     }
 }
 
+/// How many random letters and digits follow a save's temp file's `.colibri-`.
+const RANDOM: usize = 6;
+
+/// How long a save's temp file lies untouched before a walk takes it for a crash's leftover.
+const LEFT: Duration = Duration::from_secs(24 * 60 * 60);
+
+/// Whether `name`, with `meta`, is a save's temp file ([`temp_file`]) that a crash or a kill left
+/// behind, untouched for a day before `now`.
+///
+/// Its ctime is what ages, since every write moves it, while [`copy_new`] gives its temp file the
+/// source's old mtime before the sync, so a save still running elsewhere keeps its file. A batch
+/// rename's `.colibri-rename-…` holds a photo, and never matches.
+pub(crate) fn left_behind(name: &str, meta: &std::fs::Metadata, now: SystemTime) -> bool {
+    let random = name.strip_prefix(".colibri-");
+    let ours =
+        random.is_some_and(|r| r.len() == RANDOM && r.bytes().all(|b| b.is_ascii_alphanumeric()));
+    let since = (now.duration_since(SystemTime::UNIX_EPOCH)).unwrap_or_default();
+    ours && meta.is_file() && meta.ctime() < since.saturating_sub(LEFT).as_secs() as i64
+}
+
 /// A save's temp file in `parent`, with `existing`'s mode or 0666 for a new file, less the umask.
 fn temp_file(
     parent: &Path,
@@ -256,6 +277,7 @@ fn temp_file(
     let mode = existing.map_or(0o666, |m| m.mode() & 0o777);
     tempfile::Builder::new()
         .prefix(".colibri-")
+        .rand_bytes(RANDOM)
         .permissions(std::fs::Permissions::from_mode(mode))
         .tempfile_in(parent)
         // `tempfile` puts the temp file's own name after its errors, which tells the user nothing.
