@@ -1,6 +1,6 @@
-//! The Import and Rename dialogs' drills, `COLIBRI_BENCH_IMPORT`, `COLIBRI_BENCH_OPEN_IMPORT` and
-//! `COLIBRI_BENCH_RENAME`, which drive each dialog through its own code and poll for what its
-//! work and the watcher make of the library.
+//! The Import and Rename dialogs' drills, `COLIBRI_BENCH_IMPORT`, `COLIBRI_BENCH_IMPORT_CLOSE`,
+//! `COLIBRI_BENCH_OPEN_IMPORT` and `COLIBRI_BENCH_RENAME`, which drive each dialog through its own
+//! code and poll for what its work and the watcher make of the library.
 
 use super::WALKED;
 use crate::window::Window;
@@ -100,6 +100,67 @@ pub fn import(window: &Rc<Window>, source: PathBuf) {
         println!("bench import copied={copied} duplicates={duplicates} ms={ms}");
         true
     });
+}
+
+/// Start importing `source` through the Import dialog and close the window in the same turn of the
+/// main loop, which the run's end cannot come before, and print whether it asked and stayed. Then
+/// answer Stop and Close and print, as the window goes, how many temp files the library holds.
+pub fn import_close(window: &Rc<Window>, source: PathBuf) {
+    let mut opened = false;
+    let weak = Rc::downgrade(window);
+    glib::timeout_add_local(Duration::from_millis(20), move || {
+        let Some(window) = weak.upgrade() else {
+            return glib::ControlFlow::Break;
+        };
+        let Some(root) = super::root_of(&window).filter(|_| WALKED.get()) else {
+            return glib::ControlFlow::Continue;
+        };
+        only_in_tmp("import-close", &root);
+        if !opened {
+            opened = true;
+            crate::import::open(&window, Some(source.clone()));
+            return glib::ControlFlow::Continue;
+        }
+        let Some(dialog) = window.importing.borrow().clone() else {
+            return glib::ControlFlow::Continue;
+        };
+        let Some((copies, _)) = dialog.planned() else {
+            return glib::ControlFlow::Continue;
+        };
+        if copies == 0 {
+            eprintln!(
+                "bench import-close found nothing to copy under {}",
+                source.display()
+            );
+            std::process::exit(1);
+        }
+        dialog.start();
+        window.window.close();
+        let alert = (window.window.visible_dialog()).and_downcast::<adw::AlertDialog>();
+        let open = window.window.is_visible();
+        println!("bench import-close asked={} open={open}", alert.is_some());
+        let Some(alert) = alert.filter(|_| open) else {
+            std::process::exit(1);
+        };
+        window.window.connect_close_request(move |_| {
+            println!("bench import-close closed temp={}", temps(&root));
+            glib::Propagation::Proceed
+        });
+        // As a click answers, since an `AdwAlertDialog` takes none under Xvfb.
+        alert.close();
+        alert.emit_by_name::<()>("response", &[&"stop"]);
+        glib::ControlFlow::Break
+    });
+}
+
+/// How many files under `dir` are named as a save's temp file is.
+fn temps(dir: &Path) -> usize {
+    (std::fs::read_dir(dir).into_iter().flatten().flatten())
+        .map(|entry| match entry.file_type() {
+            Ok(kind) if kind.is_dir() => temps(&entry.path()),
+            _ => usize::from(entry.file_name().to_string_lossy().starts_with(".colibri-")),
+        })
+        .sum()
 }
 
 /// Rename the grid's first three photos through the Rename dialog, print the selection's names
