@@ -242,7 +242,8 @@ It follows the [GNOME Human Interface Guidelines](https://developer.gnome.org/hi
   The app keeps its edits in memory, so this is how an agent edits a photo.
 - Its adjustments are a preset from the config, then a TOML file of `Params` laid over it key by key, then a built-in look, then each `--set` by a dotted path such as `color.mixer.0.hue=0.1`, in that order, and `params` prints every key there is.
   A preset is laid onto the defaults as the Edit pane lays one onto a photo, so its spots and geometry stay out, and `presets` lists the config's.
-  `--set` refuses a misspelt key and sets an unset crop whole, while a file's misspelt key is passed over.
+  `--set` refuses a misspelt key and a number outside its slider's range, sets an unset crop whole and unsets it with `geometry.crop=none`, while a file's misspelt key is passed over.
+  The ranges are a copy of the Edit pane's, since the CLI links no GTK.
 - `serve` is the server a remote library uploads to its host (Remote libraries).
 - `hold`, `attach`, `kill` and `held` are the holder of the app's shells (Terminal), and `attach` exits with the shell's status, with 0 when another terminal takes the shell over and with 254 when it fails on its own account.
 - Its tests run the binary on the generated library in a temp dir, with the XDG folders inside it.

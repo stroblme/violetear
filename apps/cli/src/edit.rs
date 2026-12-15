@@ -5,7 +5,7 @@ use std::collections::BTreeMap;
 use std::path::PathBuf;
 use std::process::ExitCode;
 
-use anyhow::{Context, Result, anyhow};
+use anyhow::{Context, Result, anyhow, bail};
 use clap::ValueEnum;
 use clap::builder::PossibleValuesParser;
 use colibri_core::config::{Config, ConfigFile};
@@ -40,8 +40,9 @@ pub struct Args {
           value_parser = PossibleValuesParser::new(looks().iter().map(|&(name, _)| name)))]
     look: Option<String>,
     /// Set one adjustment last, by its dotted path in `colibri-cli params`, as in `exposure=0.5`,
-    /// `tone.contrast=0.2` or `color.mixer.0.hue=0.1`. An unset crop is set whole, as in
-    /// `geometry.crop={x=0.1, y=0, width=0.8, height=1}`.
+    /// `tone.contrast=0.2` or `color.mixer.0.hue=0.1`, within its slider's range, from -1 to 1
+    /// for most and from -5 to 5 EV for exposure. An unset crop is set whole, as in
+    /// `geometry.crop={x=0.1, y=0, width=0.8, height=1}`, and `geometry.crop=none` unsets it.
     #[arg(long = "set", value_name = "KEY=VALUE", value_parser = assignment)]
     sets: Vec<(String, String)>,
     #[arg(long, value_enum, default_value_t = FormatArg::Jpeg)]
@@ -213,12 +214,21 @@ fn lay(tree: &mut Value, over: Value) {
 }
 
 /// `params` with the value at the dotted `key` replaced by `value`, read as TOML or else as a
-/// string.
+/// string, its numbers in the ranges of the Edit pane's sliders. `geometry.crop=none` unsets the
+/// crop.
 fn set(params: &Params, key: &str, value: &str) -> Result<Params> {
+    // ponytail: the crop is the one adjustment that can be unset, for which TOML has no value. A
+    // `none` for any key once another is.
+    if (key, value) == ("geometry.crop", "none") {
+        let mut params = params.clone();
+        params.geometry.crop = None;
+        return Ok(params);
+    }
     let unknown = || anyhow!("cannot set {key}: the adjustments have no such key");
     let value = (toml::from_str::<toml::Table>(&format!("v = {value}")).ok())
         .and_then(|mut t| t.remove("v"))
         .unwrap_or_else(|| Value::String(value.to_string()));
+    in_range(key, &value)?;
     let mut tree = Value::try_from(params)?;
     *at(&mut tree, key, true).ok_or_else(unknown)? = value;
     let params: Params = (tree.try_into())
@@ -226,6 +236,55 @@ fn set(params: &Params, key: &str, value: &str) -> Result<Params> {
     // Serde passes over a key `Params` does not have, so a misspelt one would set nothing.
     at(&mut Value::try_from(&params)?, key, false).ok_or_else(unknown)?;
     Ok(params)
+}
+
+/// Refuse a number in `value`, set at the dotted `key`, outside its [`range`].
+fn in_range(key: &str, value: &Value) -> Result<()> {
+    let number = match value {
+        Value::Table(table) => {
+            return (table.iter()).try_for_each(|(k, v)| in_range(&format!("{key}.{k}"), v));
+        }
+        Value::Array(items) => {
+            return (items.iter().enumerate())
+                .try_for_each(|(i, v)| in_range(&format!("{key}.{i}"), v));
+        }
+        Value::Float(number) => *number,
+        Value::Integer(number) => *number as f64,
+        _ => return Ok(()),
+    };
+    let (min, max) = range(key);
+    if !(min..=max).contains(&number) {
+        bail!("cannot set {key} to {number}: it runs from {min} to {max}");
+    }
+    Ok(())
+}
+
+/// The range of the number at the dotted `key`, its slider's in the Edit pane
+/// (`apps/gtk/src/edit/sliders.rs`), and 0 to 1 for a crop, a curve's point or a spot.
+// ponytail: a copy of the sliders' ranges, since the CLI links no GTK. A table in the core that
+// both read, once the two drift.
+fn range(key: &str) -> (f64, f64) {
+    match key {
+        "exposure" => (-5.0, 5.0),
+        "geometry.straighten" => (-45.0, 45.0),
+        // Any number of quarter turns.
+        "geometry.rotate" => (0.0, 255.0),
+        // From 0.4 to 3 pixels of a 24 MP photo's short edge, 4000 of them.
+        "detail.sharpen_radius" => (0.4 / 4000.0, 3.0 / 4000.0),
+        "retouch.feather" => (0.0, 0.1),
+        "rolloff"
+        | "detail.luma_nr"
+        | "detail.chroma_nr"
+        | "detail.sharpen_amount"
+        | "detail.sharpen_threshold" => (0.0, 1.0),
+        _ if ["geometry.crop", "curves.", "retouch."]
+            .iter()
+            .any(|p| key.starts_with(p)) =>
+        {
+            (0.0, 1.0)
+        }
+        _ => (-1.0, 1.0),
+    }
 }
 
 /// The value at the dotted `key` in `tree`, an array's items named by their index. With `make`
@@ -262,11 +321,18 @@ mod tests {
         assert_eq!(exposure.exposure, 1.0, "an integer reads as a float");
         let crop = set(&params, "geometry.crop", "{x=0.1, width=0.5}").unwrap();
         assert_eq!(crop.geometry.crop.map(|c| (c.x, c.width)), Some((0.1, 0.5)));
+        let uncropped = set(&crop, "geometry.crop", "none").unwrap();
+        assert_eq!(uncropped.geometry.crop, None);
         for (key, value) in [
             ("tone.contrst", "0.2"),
             ("color.mixer.8.hue", "0.1"),
             ("geometry.crop.x", "0.1"),
             ("exposure", "bright"),
+            // Out of the sliders' ranges.
+            ("tone.contrast", "20"),
+            ("exposure", "nan"),
+            ("tone", "{contrast=2}"),
+            ("geometry.crop", "{x=-0.1}"),
         ] {
             assert!(set(&params, key, value).is_err(), "{key}={value}");
         }
