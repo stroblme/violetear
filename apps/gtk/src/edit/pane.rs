@@ -23,6 +23,8 @@ use std::rc::{Rc, Weak};
 /// What a slider reads from the adjustments and writes to them.
 type Get = Rc<dyn Fn(&Params) -> f32>;
 type Set = Rc<dyn Fn(&mut Params, f32)>;
+/// What a group's Revert does to the adjustments: its own put back to their defaults.
+type Reset = fn(&mut Params);
 
 /// A slider as built: what it reads from the adjustments.
 struct Row {
@@ -41,14 +43,21 @@ pub struct Pane {
     curves: Rc<CurveEditor>,
     tools: RefCell<Vec<(Tool, gtk::ToggleButton)>>,
     radius: gtk::Adjustment,
-    presets: adw::ExpanderRow,
+    presets: gtk::ListBox,
     preset_rows: RefCell<Vec<gtk::Widget>>,
+    /// Each group's Revert with what it puts back, shown while that would change the photo.
+    reverts: RefCell<Vec<(gtk::Revealer, Reset)>>,
+    reset_all: gtk::Button,
     overwrite: gtk::Button,
+    /// The looks' toggles, in `develop::looks()`'s order.
+    looks: RefCell<Vec<gtk::ToggleButton>>,
     /// The Lens Correction group's switches, the profile's first.
     switches: RefCell<Vec<adw::SwitchRow>>,
     /// Whether LensFun holds a profile for the photo's lens.
     profile: Cell<bool>,
     column: gtk::Box,
+    /// The sections' headers, one height whether or not they hold a Revert.
+    headers: gtk::SizeGroup,
     /// Set while the controls are set from the photo, when what they would write is there.
     quiet: Cell<bool>,
     edit: RefCell<Weak<Edit>>,
@@ -57,10 +66,7 @@ pub struct Pane {
 impl Pane {
     pub fn new() -> Rc<Pane> {
         let shown: Rc<RefCell<Option<Histogram>>> = Rc::default();
-        let histogram = gtk::DrawingArea::builder()
-            .content_height(96)
-            .css_classes(["colibri-histogram"])
-            .build();
+        let histogram = gtk::DrawingArea::builder().content_height(96).build();
         let data = shown.clone();
         histogram.set_draw_func(move |area, cr, w, h| {
             if let Some(shown) = data.borrow().as_ref() {
@@ -82,7 +88,6 @@ impl Pane {
             .hscrollbar_policy(gtk::PolicyType::Never)
             .vexpand(true)
             .build();
-        let presets = adw::ExpanderRow::builder().title("Presets").build();
         Rc::new(Pane {
             root,
             histogram,
@@ -91,12 +96,16 @@ impl Pane {
             curves: CurveEditor::new(),
             tools: RefCell::default(),
             radius: gtk::Adjustment::new(0.03, 0.005, 0.25, 0.005, 0.02, 0.0),
-            presets,
+            presets: list(),
             preset_rows: RefCell::default(),
+            reverts: RefCell::default(),
+            reset_all: gtk::Button::with_label("Reset All"),
             overwrite: gtk::Button::with_label("Overwrite…"),
+            looks: RefCell::default(),
             switches: RefCell::default(),
             profile: Cell::new(false),
             column,
+            headers: gtk::SizeGroup::new(gtk::SizeGroupMode::Vertical),
             quiet: Cell::new(false),
             edit: RefCell::default(),
         })
@@ -106,7 +115,7 @@ impl Pane {
     pub fn attach(self: &Rc<Self>, edit: &Rc<Edit>) {
         self.edit.replace(Rc::downgrade(edit));
         self.hear_presses();
-        let autos = gtk::Box::builder().spacing(6).homogeneous(true).build();
+        let autos = crate::sidebar::wrapping_row();
         for (label, white_balance) in [("Auto Exposure", false), ("Auto White Balance", true)] {
             let button = gtk::Button::builder()
                 .child(
@@ -128,48 +137,45 @@ impl Pane {
         self.column.append(&autos);
         self.looks();
 
-        let group = self.group("White Balance", true, |p| {
-            p.white_balance = Default::default()
-        });
+        let group = self.group("White Balance", |p| p.white_balance = Default::default());
         self.sliders(&group, WHITE_BALANCE);
-        let group = self.group("Light", true, |p| {
+        let group = self.group("Light", |p| {
             p.exposure = 0.0;
             p.tone = Default::default();
             p.detail.clarity = 0.0;
             p.rolloff = 0.0;
         });
         self.sliders(&group, LIGHT);
-        let group = self.group("Color", false, |p| p.color = Default::default());
+        let group = self.group("Color", |p| p.color = Default::default());
         self.sliders(&group, COLOR);
         self.mixer(&group);
-        let group = self.group("Curve", false, |p| p.curves = Default::default());
-        group.add_row(&self.curves.root);
+        let group = self.group("Curve", |p| p.curves = Default::default());
+        group.append(&self.curves.root);
         let weak = Rc::downgrade(edit);
         self.curves.connect_changed(move |curves| {
             if let Some(edit) = weak.upgrade() {
                 edit.change_from_pane("curve", |p| p.curves = curves);
             }
         });
-        let group = self.group("Detail", false, |p| {
+        let group = self.group("Detail", |p| {
             p.detail = Detail {
                 clarity: p.detail.clarity,
                 ..Detail::default()
             }
         });
         self.sliders(&group, DETAIL);
-        let group = self.group("Lens Correction", false, |p| p.lens = Default::default());
+        let group = self.group("Lens Correction", |p| p.lens = Default::default());
         self.lens(&group);
-        let group = self.group("Geometry", false, |p| p.geometry = Default::default());
+        let group = self.group("Geometry", |p| p.geometry = Default::default());
         self.geometry(&group);
-        let group = self.group("Retouch", false, |p| p.retouch = Default::default());
+        let group = self.group("Retouch", |p| p.retouch = Default::default());
         self.retouch(&group);
-        let list = boxed_list();
-        list.append(&self.presets);
-        self.column.append(&list);
+        self.section("Presets", &self.presets, None);
         self.actions();
     }
 
-    /// The built-in looks as a strip of buttons, each laid on as one step in place of the last.
+    /// The built-in looks as a strip of toggles, each on while the photo holds its values, laid
+    /// on as one step in place of the looks on and taken off again by a second click.
     fn looks(&self) {
         let heading = gtk::Label::builder()
             .label("Looks")
@@ -183,17 +189,19 @@ impl Pane {
             .max_children_per_line(6)
             .column_spacing(6)
             .row_spacing(6)
+            .css_classes(["colibri-compact"])
             .build();
-        for (index, (name, _)) in develop::looks().iter().enumerate() {
+        for (index, look) in develop::looks().iter().enumerate() {
             // Ellipsized, so the strip never holds the sidebar wider than it is dragged.
             let label = gtk::Label::builder()
-                .label(*name)
+                .label(look.name)
                 .ellipsize(gtk::pango::EllipsizeMode::End)
                 .build();
-            let button = gtk::Button::builder()
+            let button = gtk::ToggleButton::builder()
                 .child(&label)
-                .tooltip_text(*name)
+                .tooltip_text(look.name)
                 .build();
+            // On a click and not as it toggles, since the photo's edits say whether it is on.
             let weak = self.edit.borrow().clone();
             button.connect_clicked(move |_| {
                 if let Some(edit) = weak.upgrade() {
@@ -205,6 +213,7 @@ impl Pane {
             if let Some(slot) = button.parent() {
                 slot.set_focusable(false);
             }
+            self.looks.borrow_mut().push(button);
         }
         let column = gtk::Box::builder()
             .orientation(gtk::Orientation::Vertical)
@@ -236,12 +245,9 @@ impl Pane {
         self.column.add_controller(legacy);
     }
 
-    /// A collapsible group titled `title`, with a button that puts its adjustments back.
-    fn group(&self, title: &str, expanded: bool, reset: fn(&mut Params)) -> adw::ExpanderRow {
-        let group = adw::ExpanderRow::builder()
-            .title(title)
-            .expanded(expanded)
-            .build();
+    /// A collapsible group titled `title`, shut at first, whose list it answers. Its header
+    /// holds a Revert that puts its adjustments back, shown while they differ from `reset`'s.
+    fn group(&self, title: &str, reset: Reset) -> gtk::ListBox {
         let button = gtk::Button::builder()
             .icon_name("edit-undo-symbolic")
             .tooltip_text(format!("Reset {title}"))
@@ -255,14 +261,51 @@ impl Pane {
                 edit.end_step();
             }
         });
-        group.add_suffix(&button);
-        let list = boxed_list();
-        list.append(&group);
-        self.column.append(&list);
+        // A fade keeps the button's room, so the header never changes height under a drag that
+        // brings the button in.
+        let revert = gtk::Revealer::builder()
+            .transition_type(gtk::RevealerTransitionType::Crossfade)
+            .child(&button)
+            .build();
+        self.reverts.borrow_mut().push((revert.clone(), reset));
+        let group = list();
+        self.section(title, &group, Some(revert.upcast_ref()));
         group
     }
 
-    fn sliders(self: &Rc<Self>, group: &adw::ExpanderRow, table: &'static [Slider]) {
+    /// A section folded to its header at the pane's end, as accent's sidebar sections are:
+    /// `title` with `suffix` at its end, over `body`, shut at first.
+    fn section(&self, title: &str, body: &impl IsA<gtk::Widget>, suffix: Option<&gtk::Widget>) {
+        let heading = gtk::Label::builder()
+            .label(title)
+            .xalign(0.0)
+            .hexpand(true)
+            .css_classes(["heading"])
+            .build();
+        // Apart from the arrow, which `GtkExpander` sets flush against its title.
+        let header = gtk::Box::builder().spacing(6).margin_start(6).build();
+        header.append(&heading);
+        if let Some(suffix) = suffix {
+            header.append(suffix);
+        }
+        self.headers.add_widget(&header);
+        let fold = gtk::Expander::builder().label_widget(&header).build();
+        // The body slides in a revealer of its own, as `AdwExpanderRow`'s does, where the
+        // expander's own child would be hidden while shut. A shut group therefore still counts
+        // towards the pane's width, so opening one never widens the sidebar.
+        let revealer = gtk::Revealer::builder().child(body).build();
+        fold.bind_property("expanded", &revealer, "reveal-child")
+            .sync_create()
+            .build();
+        let section = gtk::Box::builder()
+            .orientation(gtk::Orientation::Vertical)
+            .build();
+        section.append(&fold);
+        section.append(&revealer);
+        self.column.append(&section);
+    }
+
+    fn sliders(self: &Rc<Self>, group: &gtk::ListBox, table: &'static [Slider]) {
         for s in table {
             let row = self.slider(
                 s.label,
@@ -272,7 +315,7 @@ impl Pane {
                 Rc::new(s.get),
                 Rc::new(s.set),
             );
-            group.add_row(&row);
+            group.append(&row);
         }
     }
 
@@ -375,16 +418,17 @@ impl Pane {
     }
 
     /// The HSL mixer: a switch between hue, saturation and luminance over the eight bands.
-    fn mixer(self: &Rc<Self>, group: &adw::ExpanderRow) {
+    fn mixer(self: &Rc<Self>, group: &gtk::ListBox) {
         let mode = Rc::new(Cell::new(0usize));
+        // Across the row's whole width, so its labels line up with the sliders' names, each
+        // toggle as wide as its word, so the words fit the sidebar's default width.
         let switch = adw::ToggleGroup::builder()
-            .homogeneous(true)
-            .margin_start(12)
-            .margin_end(12)
             .margin_top(12)
+            .css_classes(["flat", "colibri-compact"])
             .build();
         for name in ["Hue", "Saturation", "Luminance"] {
-            switch.add(adw::Toggle::builder().name(name).label(name).build());
+            let toggle = adw::Toggle::builder().name(name).label(name).tooltip(name);
+            switch.add(toggle.build());
         }
         switch.set_active(0);
         let heading = gtk::Label::builder()
@@ -399,7 +443,7 @@ impl Pane {
             .build();
         header.append(&heading);
         header.append(&switch);
-        group.add_row(
+        group.append(
             &gtk::ListBoxRow::builder()
                 .child(&header)
                 .activatable(false)
@@ -434,7 +478,7 @@ impl Pane {
                 Rc::new(get),
                 Rc::new(set),
             );
-            group.add_row(&row);
+            group.append(&row);
         }
         let weak = Rc::downgrade(self);
         switch.connect_active_notify(move |switch| {
@@ -470,7 +514,7 @@ impl Pane {
                 save::save_as(&window);
             }
         });
-        let reset = gtk::Button::with_label("Reset All");
+        let reset = &self.reset_all;
         let weak = self.edit.borrow().clone();
         reset.connect_clicked(move |_| {
             if let Some(edit) = weak.upgrade() {
@@ -485,8 +529,8 @@ impl Pane {
                 save::overwrite(&window);
             }
         });
-        let more = gtk::Box::builder().spacing(6).homogeneous(true).build();
-        more.append(&reset);
+        let more = crate::sidebar::wrapping_row();
+        more.append(reset);
         more.append(overwrite);
         let foot = gtk::Box::builder()
             .orientation(gtk::Orientation::Vertical)
@@ -528,7 +572,7 @@ impl Pane {
                     edit.apply_preset(&name);
                 }
             });
-            self.presets.add_row(&row);
+            self.presets.append(&row);
             rows.push(row.upcast());
         }
         let save = adw::ButtonRow::builder().title("Save Preset…").build();
@@ -538,7 +582,7 @@ impl Pane {
                 presets::save(&edit);
             }
         });
-        self.presets.add_row(&save);
+        self.presets.append(&save);
         rows.push(save.upcast());
         self.preset_rows.replace(rows);
     }
@@ -564,6 +608,31 @@ impl Pane {
         self.refresh_lens(params);
     }
 
+    /// Show each look as on while `params` hold it, and each Revert and Reset All only where it
+    /// would change `params`.
+    pub fn show_changes(&self, params: &Params) {
+        for (revert, reset) in self.reverts.borrow().iter() {
+            let shown = resets(params, *reset);
+            // The keyboard goes to the group's header as the Revert it is on fades out.
+            if !shown
+                && revert.focus_child().is_some()
+                && let Some(header) = revert.ancestor(gtk::Expander::static_type())
+            {
+                header.grab_focus();
+            }
+            revert.set_reveal_child(shown);
+        }
+        // Overwrite… takes Reset All's place, and the keyboard with it.
+        let changed = *params != Params::default();
+        if !changed && self.reset_all.is_focus() {
+            self.overwrite.grab_focus();
+        }
+        self.reset_all.set_visible(changed);
+        for (toggle, look) in self.looks.borrow().iter().zip(develop::looks()) {
+            toggle.set_active(look.holds(params));
+        }
+    }
+
     /// Draw `histogram`, in the pane and behind the curve, or nothing with `None`.
     pub fn set_histogram(&self, histogram: Option<Histogram>) {
         self.curves.set_histogram(histogram.clone());
@@ -572,10 +641,17 @@ impl Pane {
     }
 }
 
-fn boxed_list() -> gtk::ListBox {
+/// Whether `reset` would change `params`, so its Revert has something to put back.
+fn resets(params: &Params, reset: Reset) -> bool {
+    let mut reset_params = params.clone();
+    reset(&mut reset_params);
+    reset_params != *params
+}
+
+/// A list of a group's rows, on the pane's own background.
+fn list() -> gtk::ListBox {
     gtk::ListBox::builder()
         .selection_mode(gtk::SelectionMode::None)
-        .css_classes(["boxed-list"])
         .build()
 }
 
@@ -587,4 +663,20 @@ fn plain_row(child: &impl IsA<gtk::Widget>) -> gtk::ListBoxRow {
         .selectable(false)
         .focusable(false)
         .build()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_revert_shows_only_where_it_would_change_the_photo() {
+        let reset: Reset = |p| p.exposure = 0.0;
+        assert!(!resets(&Params::default(), reset));
+        let mut params = Params::default();
+        params.tone.contrast = 0.3;
+        assert!(!resets(&params, reset), "another group's change");
+        params.exposure = 0.5;
+        assert!(resets(&params, reset));
+    }
 }

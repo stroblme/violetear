@@ -241,7 +241,9 @@ impl Window {
         let Some(grid) = self.grid() else {
             return;
         };
-        // The text first, so the folder's own refresh already asks with it.
+        // The text first, so the folder's own refresh already asks with it, into the bar shown
+        // first, as it brings back the query it kept.
+        grid.show_search();
         grid.search.set_text(query);
         self.folders.pick_root();
         self.show_folder("");
@@ -512,11 +514,11 @@ impl Window {
         quality.focus();
     }
 
-    /// Put the keyboard in the grid's search, the grid brought to the front.
+    /// Show the grid's search bar with the keyboard in it, the grid brought to the front.
     pub(crate) fn find(&self) {
         if let Some(grid) = self.grid() {
             self.tabs.set_selected_page(&self.tabs.page(&grid.page));
-            grid.search.grab_focus();
+            grid.find();
         }
     }
 

@@ -62,6 +62,7 @@ pub(crate) fn walk(
         folders: Vec::new(),
         files: Vec::new(),
         watch,
+        now: std::time::SystemTime::now(),
     };
     let path = root.join(dir);
     // A root that does not list is unmounted or unreadable for now, and its rows wait for it.
@@ -242,11 +243,14 @@ struct Listing<'a> {
     folders: Vec<String>,
     files: Vec<File>,
     watch: &'a mut dyn FnMut(&Path),
+    /// When the walk started, which ages the temp files a crash left ([`crate::fs::left_behind`]).
+    now: std::time::SystemTime,
 }
 
 impl Listing<'_> {
     /// List the folder `rel` and the folders below it, depth first by name, skipping hidden
-    /// entries and anything that is no photo, the sidecars' stamp going onto their photo.
+    /// entries and anything that is no photo, the sidecars' stamp going onto their photo. A save's
+    /// temp file that a crash left a day ago is removed, as nothing else ever would.
     fn list(&mut self, rel: &str) {
         let path = self.root.join(rel);
         if !path.is_dir() {
@@ -257,12 +261,17 @@ impl Listing<'_> {
             return;
         };
         self.folders.push(rel.to_string());
+        let now = self.now;
         let mut entries: Vec<_> = (entries.flatten())
             .filter_map(|e| {
                 let name = e.file_name().into_string().ok()?;
                 let link = e.file_type().ok()?.is_symlink();
                 // Following a link, whose target is what the walk lists.
                 let meta = std::fs::metadata(e.path()).ok()?;
+                if !link && crate::fs::left_behind(&name, &meta, now) {
+                    tracing::info!("Removing {}, which a crash left behind", e.path().display());
+                    let _ = std::fs::remove_file(e.path());
+                }
                 (!name.starts_with('.')).then_some((name, link, meta))
             })
             .collect();
@@ -435,6 +444,39 @@ pub(crate) mod tests {
         );
         assert_eq!(after.removed.len(), 2);
         assert_eq!(after.gone.len(), 2);
+    }
+
+    #[test]
+    fn a_walk_removes_a_saves_temp_file_a_crash_left_a_day_ago() {
+        let root = library();
+        let scans = root.path().join("Scans");
+        let (temp, renamed) = (
+            scans.join(".colibri-aB3dE9"),
+            scans.join(".colibri-rename-7-0"),
+        );
+        for path in [&temp, &renamed] {
+            fs::write(path, "x").unwrap();
+        }
+        let list = |now| {
+            let mut listing = Listing {
+                root: root.path(),
+                canonical_root: root.path().to_path_buf(),
+                followed: Vec::new(),
+                folders: Vec::new(),
+                files: Vec::new(),
+                watch: &mut |_| {},
+                now,
+            };
+            listing.list("");
+        };
+        // A save may still be writing it.
+        let now = std::time::SystemTime::now();
+        list(now);
+        assert!(temp.exists());
+        list(now + std::time::Duration::from_secs(2 * 24 * 60 * 60));
+        assert!(!temp.exists());
+        // A batch rename's hidden name holds a photo.
+        assert!(renamed.exists());
     }
 
     #[test]

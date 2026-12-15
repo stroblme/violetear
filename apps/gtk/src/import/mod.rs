@@ -4,7 +4,8 @@
 //!
 //! The source (`sources.rs`) is scanned once on a worker (`import::Scan`), and each template is
 //! planned from that scan once typing pauses, one plan at a time, as a plan hashes the photos that
-//! may be duplicates. The library's watcher sees the copies land, so the index is not told.
+//! may be duplicates and keeps the hashes for the next. The library's watcher sees the copies
+//! land, so the index is not told.
 
 mod sources;
 
@@ -39,6 +40,15 @@ enum Stage {
     Failed,
 }
 
+/// What closes once a run has stopped, as the question asked.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Closing {
+    /// Stop Import, as Escape or the dialog's close button ask.
+    Dialog,
+    /// Stop and Close, as closing the window or quitting ask.
+    Window,
+}
+
 pub struct Import {
     dialog: adw::Dialog,
     source: adw::ComboRow,
@@ -70,6 +80,8 @@ pub struct Import {
     planning: Cell<bool>,
     soon: RefCell<Option<glib::SourceId>>,
     cancel: Arc<AtomicBool>,
+    /// What closes once the run has stopped, as Stop Import or Stop and Close asked.
+    closing: Cell<Option<Closing>>,
     window: Weak<Window>,
 }
 
@@ -236,6 +248,7 @@ impl Import {
             planning: Cell::new(false),
             soon: RefCell::default(),
             cancel: Arc::default(),
+            closing: Cell::default(),
             window: Rc::downgrade(window),
         });
         import.connect(&choose);
@@ -273,6 +286,26 @@ impl Import {
         choose.connect_clicked(move |_| {
             if let Some(import) = weak.upgrade() {
                 import.choose();
+            }
+        });
+        // Closing the window or quitting during a run comes here too, since a window never closes
+        // under a dialog: it closes the dialog, which cannot be closed while it runs.
+        let weak = Rc::downgrade(self);
+        self.dialog.connect_close_attempt(move |_| {
+            let Some(import) = weak.upgrade() else {
+                return;
+            };
+            let asked = match import.window.upgrade() {
+                Some(window) if being_closed(&window.window) => Closing::Window,
+                _ => Closing::Dialog,
+            };
+            match import.closing.get() {
+                None => import.ask_to_stop(asked),
+                // A window closed while Stop Import stops the run closes after the dialog.
+                Some(Closing::Dialog) if asked == Closing::Window => {
+                    import.closing.set(Some(Closing::Window));
+                }
+                Some(_) => {}
             }
         });
     }
@@ -566,15 +599,71 @@ impl Import {
                 self.show_stage();
             }
             Stage::Choosing | Stage::Confirming => self.start(),
-            Stage::Running => {
-                // The copies on their way finish first.
-                self.cancel.store(true, Ordering::Relaxed);
-                self.button.set_sensitive(false);
-            }
+            Stage::Running => self.stop(),
             Stage::Failed => {
                 self.dialog.close();
             }
         }
+    }
+
+    /// Stop the run, the copies on their way at their next chunk, each taking its temp file away.
+    fn stop(&self) {
+        self.cancel.store(true, Ordering::Relaxed);
+        self.button.set_sensitive(false);
+    }
+
+    /// Ask whether to stop the run and close the dialog, or the window too as `closing` says (user
+    /// decisions 2026-12-15), Keep Importing being what Enter and Escape answer. Before the window
+    /// closes, edits not saved are asked about, so no answer stops the run and keeps the window.
+    fn ask_to_stop(self: &Rc<Self>, closing: Closing) {
+        let Some(window) = self.window.upgrade() else {
+            return;
+        };
+        let (stop, body) = match closing {
+            Closing::Dialog => (
+                "_Stop Import",
+                "The photos copied so far stay in the library",
+            ),
+            Closing::Window => (
+                "_Stop and Close",
+                "The window closes once the copies on their way have stopped, and the photos copied so far stay in the library",
+            ),
+        };
+        let dialog = adw::AlertDialog::builder()
+            .heading("Stop the Import?")
+            .body(body)
+            .close_response("keep")
+            .default_response("keep")
+            .build();
+        dialog.add_responses(&[("keep", "_Keep Importing"), ("stop", stop)]);
+        dialog.set_response_appearance("stop", adw::ResponseAppearance::Destructive);
+        let (weak, windowed) = (Rc::downgrade(self), self.window.clone());
+        dialog.connect_response(None, move |_, response| {
+            if response != "stop" {
+                return;
+            }
+            let (weak, closed) = (weak.clone(), windowed.clone());
+            let stop = move || match weak.upgrade() {
+                Some(import) if import.stage.get() == Stage::Running => {
+                    import.closing.set(Some(closing));
+                    import.stop();
+                }
+                // The run ended while the question was up.
+                import => {
+                    if let Some(import) = import.filter(|i| i.dialog.parent().is_some()) {
+                        import.dialog.close();
+                    }
+                    if let Some(window) = closed.upgrade().filter(|_| closing == Closing::Window) {
+                        window.window.close();
+                    }
+                }
+            };
+            match windowed.upgrade().filter(|_| closing == Closing::Window) {
+                Some(window) => window.edit.ask_to_discard(stop),
+                None => stop(),
+            }
+        });
+        dialog.present(Some(&window.window));
     }
 
     /// Run the plan shown on a worker, its progress on the bar, keeping its template and mode in
@@ -595,17 +684,16 @@ impl Import {
         });
         self.cancel.store(false, Ordering::Relaxed);
         self.progress.set_fraction(0.0);
-        let total = plan.copies + plan.suffixed;
-        self.progress.set_text(Some(&format!("0 of {total}")));
+        self.progress.set_text(Some(&of(0, plan.bytes)));
         self.stage.set(Stage::Running);
         self.show_stage();
-        let (tx, mut rx) = futures_channel::mpsc::unbounded::<(usize, usize)>();
+        let (tx, mut rx) = futures_channel::mpsc::unbounded::<(u64, u64)>();
         let bar = self.progress.downgrade();
         glib::spawn_future_local(async move {
             while let Ok((done, total)) = rx.recv().await {
                 if let Some(bar) = bar.upgrade() {
                     bar.set_fraction(done as f64 / total.max(1) as f64);
-                    bar.set_text(Some(&format!("{done} of {total}")));
+                    bar.set_text(Some(&of(done, total)));
                 }
             }
         });
@@ -624,11 +712,26 @@ impl Import {
         });
     }
 
-    /// Say what a run did in a toast, and close, or list what failed.
+    /// Say what a run did in a toast, and close, or list what failed. After Stop Import the dialog
+    /// closes all the same, and after Stop and Close the window closes after it.
     fn done(&self, ran: Option<colibri_core::Result<Report>>, moved: bool) {
         let Some(window) = self.window.upgrade() else {
             return;
         };
+        let duplicates = self.plan.borrow().as_ref().map_or(0, |p| p.duplicates);
+        if let Some(closing) = self.closing.take() {
+            if let Some(Ok(report)) = &ran {
+                window.toast(&reported(report, duplicates, moved));
+            }
+            self.stage.set(Stage::Choosing);
+            self.show_stage();
+            // The dialog first, as the window does not close under one.
+            self.dialog.close();
+            if closing == Closing::Window {
+                window.window.close();
+            }
+            return;
+        }
         let report = match ran {
             Some(Ok(report)) => report,
             failed => {
@@ -641,7 +744,6 @@ impl Import {
                 return self.show_stage();
             }
         };
-        let duplicates = self.plan.borrow().as_ref().map_or(0, |p| p.duplicates);
         window.toast(&reported(&report, duplicates, moved));
         #[cfg(feature = "bench")]
         crate::bench::imported(&report, duplicates);
@@ -693,12 +795,41 @@ impl Import {
     }
 }
 
+/// Whether `window` is being closed, as its close button, the compositor or Quit do, which
+/// libadwaita (1.9 and 1.10 alike) turns into a close attempt of the dialog in front from within
+/// the window's `close-request`. Its handler is connected as the window is built, so it runs
+/// before any of ours and a mark set in one of them would come too late.
+fn being_closed(window: &adw::ApplicationWindow) -> bool {
+    use glib::translate::IntoGlib;
+    let request = glib::subclass::SignalId::lookup("close-request", gtk::Window::static_type());
+    // SAFETY: `window` is alive, and the hint, where there is one, belongs to an emission still
+    // running on it, which this call is inside of.
+    unsafe {
+        let hint = glib::gobject_ffi::g_signal_get_invocation_hint(window.as_ptr().cast());
+        !hint.is_null() && request.is_some_and(|id| (*hint).signal_id == id.into_glib())
+    }
+}
+
 /// `n` photos, said.
 fn photos(n: usize) -> String {
     match n {
         1 => "1 photo".to_string(),
         n => format!("{n} photos"),
     }
+}
+
+/// `n` duplicates, said, which the library holds or the source holds twice.
+fn duplicates(n: usize) -> String {
+    match n {
+        1 => "1 duplicate".to_string(),
+        n => format!("{n} duplicates"),
+    }
+}
+
+/// How many of `total` bytes are copied, said on the progress bar.
+fn of(done: u64, total: u64) -> String {
+    let size = glib::format_size;
+    format!("{} of {}", size(done), size(total))
 }
 
 /// What `plan` copies, said under the list.
@@ -712,7 +843,7 @@ fn said(plan: &Plan) -> String {
         said += &format!(", {} with a suffix", plan.suffixed);
     }
     if plan.duplicates > 0 {
-        said += &format!(", {} already in the library", plan.duplicates);
+        said += &format!(", {} skipped", duplicates(plan.duplicates));
     }
     said
 }
@@ -732,7 +863,7 @@ fn reported(report: &Report, duplicates: usize, moved: bool) -> String {
     if report.cancelled {
         said += " before the import was cancelled";
     } else if duplicates > 0 {
-        said += &format!(", skipped {duplicates} already in the library");
+        said += &format!(", skipped {}", self::duplicates(duplicates));
     }
     if !report.failed.is_empty() {
         said += &format!(", {} failed", report.failed.len());
