@@ -9,12 +9,12 @@
 //! Once a walk is done the worker measures each rendered photo it has not measured at its mtime
 //! (`quality`), a small batch at a time between the watcher's news.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::panic::{AssertUnwindSafe, UnwindSafe, catch_unwind};
 use std::path::{Component, Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Receiver, Sender, TryRecvError};
-use std::sync::{Mutex, MutexGuard, PoisonError};
-use std::thread::JoinHandle;
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
 use crate::index::{self, Index, Timeline};
@@ -35,6 +35,12 @@ pub enum Event {
     /// A photo or its sidecar changed, or a photo appeared.
     Changed(String),
     Removed(String),
+    /// A folder was made or removed, which no photo's news tells of where it is empty, so the
+    /// folders are to be listed again.
+    Folders,
+    /// inotify refused to watch a folder for want of budget (`fs.inotify.max_user_watches`), so
+    /// such a folder's changes are heard of only at the next walk. Said once a worker.
+    Unwatched,
     /// The analysis pass measured this many photos, so their hashes and quality scores are in
     /// the index and the duplicate, similar and quality views can be asked again.
     Analysed(usize),
@@ -54,7 +60,8 @@ const ANALYSE_THREADS: usize = 4;
 /// What the worker is asked to do.
 enum Msg {
     News(News),
-    /// The library is gone. The watcher holds a sender too, so the inbox never closes by itself.
+    /// The library is stopped or gone, which wakes a worker waiting for news. The watcher holds
+    /// a sender too, so the inbox never closes by itself.
     Stop,
 }
 
@@ -62,8 +69,12 @@ pub struct Library {
     root: PathBuf,
     /// The caller's connection: the reads, and the rows [`Library::set_meta`] writes.
     index: Mutex<Index>,
+    /// Held across a whole [`Library::set_meta`], so two writes of one photo never cross between
+    /// its sidecar and its row, while the reads go on beside a slow disk's fsync.
+    writing: Mutex<()>,
     inbox: Sender<Msg>,
-    worker: Option<JoinHandle<()>>,
+    /// Set as the library stops, so its worker ends at the next folder or batch it takes up.
+    stop: Arc<AtomicBool>,
 }
 
 impl Library {
@@ -83,13 +94,15 @@ impl Library {
         let (inbox, asked) = mpsc::channel();
         let news = inbox.clone();
         let worker_root = root.to_path_buf();
-        let worker = std::thread::Builder::new()
+        let stop = Arc::new(AtomicBool::new(false));
+        let stopped = stop.clone();
+        std::thread::Builder::new()
             .name("colibri-library".to_string())
             .spawn(move || {
                 let why = match catch_unwind(AssertUnwindSafe(|| {
-                    work(&worker_root, &db, news, &asked, &events)
+                    work(&worker_root, &db, news, &asked, &events, &stopped)
                 })) {
-                    Ok(Ok(())) => return,
+                    Ok(Ok(()) | Err(Error::Cancelled)) => return,
                     Ok(Err(e)) => e.to_string(),
                     Err(panic) => (panic.downcast_ref::<&str>().copied())
                         .or_else(|| panic.downcast_ref::<String>().map(String::as_str))
@@ -104,8 +117,9 @@ impl Library {
         let library = Library {
             root: root.to_path_buf(),
             index: Mutex::new(index),
+            writing: Mutex::default(),
             inbox,
-            worker: Some(worker),
+            stop,
         };
         Ok((library, heard))
     }
@@ -121,13 +135,15 @@ impl Library {
     /// keeps it.
     pub fn open_once_at(root: &Path, cache: &Path) -> Result<Library> {
         let mut index = Index::open_at(&index::path_in(cache, root)?)?;
-        walk::walk(&mut index, root, "", &mut |_| {})?;
+        let stop = AtomicBool::new(false);
+        walk::walk(&mut index, root, "", &mut |_| {}, &stop)?;
         Ok(Library {
             root: root.to_path_buf(),
             index: Mutex::new(index),
+            writing: Mutex::default(),
             // Nothing hears it, so the drop's `Stop` goes nowhere.
             inbox: mpsc::channel().0,
-            worker: None,
+            stop: Arc::new(stop),
         })
     }
 
@@ -221,17 +237,18 @@ impl Library {
     /// Write `meta` into the sidecars of the photo at `rel` and into the index, so the next read
     /// shows it without waiting for the watcher, whose news of the sidecars then finds the row up
     /// to date. Where a RAW's own sidecar was written and Lightroom's then failed, the row waits
-    /// for that news.
+    /// for that news. The index is not held while the sidecars are written, so a read never
+    /// waits for their fsync.
     // ponytail: on the caller's thread, so a walk's batch in progress holds it up to one
     // transaction. A message to the worker would hold it up to the whole walk.
     pub fn set_meta(&self, rel: &str, meta: &Meta) -> Result<()> {
-        let mut index = self.index();
-        if index.stat(rel)?.is_none() {
+        let _writing = self.writing.lock().unwrap_or_else(PoisonError::into_inner);
+        if self.index().stat(rel)?.is_none() {
             return Err(Error::NotFound(rel.to_string()));
         }
         let path = self.root.join(rel);
         sidecar::write(&path, meta)?;
-        index.set_meta(rel, meta, walk::xmp_stamp(&path))?;
+        self.index().set_meta(rel, meta, walk::xmp_stamp(&path))?;
         Ok(())
     }
 
@@ -260,6 +277,14 @@ impl Library {
         Ok(written)
     }
 
+    /// Stop the worker, which ends at the next folder or batch it takes up, while the reads go
+    /// on from the index as it is. A window stops the library it lets go of, which a long query
+    /// may still hold, so the next one's worker waits for no more than that ([`worker_lock`]).
+    pub fn stop(&self) {
+        self.stop.store(true, Ordering::Relaxed);
+        let _ = self.inbox.send(Msg::Stop);
+    }
+
     fn index(&self) -> MutexGuard<'_, Index> {
         // A read that panicked leaves the connection as usable as before.
         self.index.lock().unwrap_or_else(PoisonError::into_inner)
@@ -267,26 +292,37 @@ impl Library {
 }
 
 impl Drop for Library {
-    /// Stop the worker and wait for it, so nothing writes the index once the library is gone.
-    // ponytail: a walk in progress runs to its end first, a stop flag between its batches if a
-    // cold walk of a large library ever holds up quitting.
+    /// [`Stop`](Library::stop) the worker and wait for none of it, since the window drops a
+    /// library on its main thread.
     fn drop(&mut self) {
-        let _ = self.inbox.send(Msg::Stop);
-        if let Some(worker) = self.worker.take() {
-            let _ = worker.join();
-        }
+        self.stop();
     }
 }
 
+/// The lock a worker holds on the index at `db` while it runs, so a library opened again waits
+/// for the worker of the one before it, which a query may still hold, and two never write one
+/// index.
+// ponytail: one entry for each index the process opened, never taken out, a few bytes each.
+fn worker_lock(db: &Path) -> Arc<Mutex<()>> {
+    static LOCKS: Mutex<BTreeMap<PathBuf, Arc<Mutex<()>>>> = Mutex::new(BTreeMap::new());
+    let mut locks = LOCKS.lock().unwrap_or_else(PoisonError::into_inner);
+    locks.entry(db.to_path_buf()).or_default().clone()
+}
+
 /// The worker's life: the walk, then the watcher's news until the library is dropped, with the
-/// analysis pass a batch at a time whenever no news waits.
+/// analysis pass a batch at a time whenever no news waits. It ends as [`Error::Cancelled`] where
+/// `stop` cut a walk short.
 fn work(
     root: &Path,
     db: &Path,
     news: Sender<Msg>,
     asked: &Receiver<Msg>,
     events: &Sender<Event>,
+    stop: &AtomicBool,
 ) -> Result<()> {
+    let lock = worker_lock(db);
+    // A worker before it that panicked has still ended.
+    let _alone = lock.lock().unwrap_or_else(PoisonError::into_inner);
     let mut worker = Worker {
         root,
         index: Index::open_at(db)?,
@@ -299,12 +335,14 @@ fn work(
             .thread_name(|i| format!("colibri-analyse-{i}"))
             .build()
             .map_err(|e| Error::Library(format!("the analysis threads: {e}")))?,
+        stop,
     };
     worker.walk("")?;
     let _ = events.send(Event::Walked);
     // Whether photos may wait for the analysis pass: any news may have brought some.
     let mut unanalysed = true;
-    loop {
+    // The news before a `Stop` in the inbox is not worked through.
+    while !stop.load(Ordering::Relaxed) {
         let msg = match asked.try_recv() {
             Ok(msg) => msg,
             Err(TryRecvError::Empty) if unanalysed => {
@@ -328,8 +366,9 @@ fn work(
             Msg::News(News::Paths(paths)) => worker.take(&paths),
         };
         unanalysed = true;
-        if let Err(e) = done {
-            tracing::warn!("indexing {}: {e}", root.display());
+        match done {
+            Ok(()) | Err(Error::Cancelled) => {}
+            Err(e) => tracing::warn!("indexing {}: {e}", root.display()),
         }
     }
     Ok(())
@@ -342,14 +381,20 @@ struct Worker<'a> {
     events: &'a Sender<Event>,
     /// The analysis pass's own threads, apart from the global pool the window's work runs on.
     analysers: rayon::ThreadPool,
+    stop: &'a AtomicBool,
 }
 
 impl Worker<'_> {
     /// Walk the folder `dir`, `""` being the whole library, watching what it keeps.
     fn walk(&mut self, dir: &str) -> Result<()> {
         let started = std::time::Instant::now();
-        let watcher = &mut self.watcher;
-        let walked = walk::walk(&mut self.index, self.root, dir, &mut |d| watcher.watch(d))?;
+        let (watcher, events) = (&mut self.watcher, self.events);
+        let watch = &mut |d: &Path| {
+            if watcher.watch(d) {
+                let _ = events.send(Event::Unwatched);
+            }
+        };
+        let walked = walk::walk(&mut self.index, self.root, dir, watch, self.stop)?;
         tracing::debug!(
             "walked {:?} of {}: {} read, {} removed in {:?}",
             dir,
@@ -360,6 +405,10 @@ impl Worker<'_> {
         );
         for rel in &walked.gone {
             self.watcher.unwatch(&self.root.join(rel));
+        }
+        // A walk of the whole library ends in `Event::Walked`, which lists the folders again.
+        if walked.folders && !dir.is_empty() {
+            let _ = self.events.send(Event::Folders);
         }
         self.report(walked);
         Ok(())
@@ -385,7 +434,7 @@ impl Worker<'_> {
                 }
             }
         }
-        let walked = walk::sync(&mut self.index, self.root, &photos)?;
+        let walked = walk::sync(&mut self.index, self.root, &photos, self.stop)?;
         self.report(walked);
         Ok(())
     }
@@ -535,6 +584,66 @@ mod tests {
         assert_eq!(until(&events, &Event::Walked), [Event::Walked]);
     }
 
+    /// A library opened again waits for the worker of the one before it, so two never write one
+    /// index, and a stop ends that worker while a long query still holds its library. A drop
+    /// never waits for a worker, as the window drops a library on its main thread.
+    #[test]
+    fn a_library_opened_again_waits_for_the_worker_before_it_and_a_drop_for_none() {
+        let root = library();
+        let cache = tempfile::tempdir().unwrap();
+        let (first, events) = Library::open_at(root.path(), cache.path()).unwrap();
+        until(&events, &Event::Walked);
+        let (second, again) = Library::open_at(root.path(), cache.path()).unwrap();
+        let walked = again.recv_timeout(Duration::from_millis(500));
+        assert!(walked.is_err(), "two workers walked one index: {walked:?}");
+
+        let (dropped, done) = mpsc::channel();
+        std::thread::spawn(move || {
+            drop(second);
+            dropped.send(()).unwrap();
+        });
+        let waited = done.recv_timeout(Duration::from_secs(5));
+        assert!(waited.is_ok(), "the drop waited for its worker");
+        first.stop();
+        let ended = Err(mpsc::RecvTimeoutError::Disconnected);
+        let mut last = std::iter::repeat_with(|| events.recv_timeout(Duration::from_secs(10)));
+        assert_eq!(last.find(Result::is_err), Some(ended.clone()));
+        let walked = again.recv_timeout(Duration::from_secs(10));
+        assert_eq!(
+            walked, ended,
+            "a worker stopped before its walk walks nothing"
+        );
+        let (_third, walks) = Library::open_at(root.path(), cache.path()).unwrap();
+        until(&walks, &Event::Walked);
+        drop(first);
+    }
+
+    /// A read waits for no sidecar write, here one held up opening a FIFO in the sidecar's
+    /// place, as a slow disk holds up its fsync.
+    #[test]
+    fn a_read_does_not_wait_for_a_sidecar_write() {
+        let root = library();
+        let cache = tempfile::tempdir().unwrap();
+        let (library, events) = Library::open_at(root.path(), cache.path()).unwrap();
+        until(&events, &Event::Walked);
+        let rel = "Scans/postcard-1.png";
+        let fifo = sidecar::path_for(&root.path().join(rel));
+        let made = std::process::Command::new("mkfifo").arg(&fifo).status();
+        assert!(made.unwrap().success());
+        std::thread::scope(|s| {
+            let writing = s.spawn(|| library.set_meta(rel, &Meta::default()));
+            std::thread::sleep(Duration::from_millis(300));
+            let (read, answered) = mpsc::channel();
+            let library = &library;
+            s.spawn(move || read.send(library.folders().is_ok()));
+            let answered = answered.recv_timeout(Duration::from_secs(5));
+            // The FIFO opened for writing lets the sidecar's read go on, and fail.
+            drop(fs::OpenOptions::new().write(true).open(&fifo).unwrap());
+            assert!(writing.join().unwrap().is_err());
+            assert_eq!(answered, Ok(true), "the read waited for the sidecar write");
+        });
+    }
+
     #[test]
     fn the_watcher_sees_photos_sidecars_and_folders_change() {
         let root = library();
@@ -561,6 +670,15 @@ mod tests {
         fs::remove_dir_all(path("Trip")).unwrap();
         until(&events, &removed("Trip/a.jpg"));
         assert!(!library.folders().unwrap().contains(&"Trip".to_string()));
+
+        // An empty folder, which no photo's news tells of.
+        let empty = || library.folders().unwrap().contains(&"Empty".to_string());
+        fs::create_dir(path("Empty")).unwrap();
+        until(&events, &Event::Folders);
+        assert!(empty());
+        fs::remove_dir(path("Empty")).unwrap();
+        until(&events, &Event::Folders);
+        assert!(!empty());
     }
 
     #[test]

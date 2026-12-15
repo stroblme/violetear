@@ -25,6 +25,8 @@ It follows the [GNOME Human Interface Guidelines](https://developer.gnome.org/hi
   The config lives in `~/.config/colibri/config.toml` and the sessions in `~/.local/state/colibri/`, so nothing but the user's photos and their sidecars is ever written into a library.
 - **Never block the UI** on the disk.
   `Library::open` starts one worker thread that walks and watches the library and writes the index, and it reports through `Event`s on a channel the window reads.
+  Dropping the library stops its worker at the next folder or batch it takes up and waits for none of it, while a library opened again on the same index waits for the worker before it, so two never write one index.
+  The window stops the library it lets go of as the next one opens, since a long query such as the duplicates scan may hold it a while.
   A worker that panics or fails says why on its way out (`Event::WorkerGone`), since nothing indexes or watches the library after it.
 - **The index** (`index`) is SQLite with WAL, one file a library in `~/.cache/colibri/index/`, named by a hash of the library's canonical root.
   It holds `folders`, `photos` (each file's stat, its EXIF, its sidecar's fields and what the analysis pass measured) and `tags`, indexed on a folder's order (capture time, then name) and on capture time and rating.
@@ -39,9 +41,12 @@ It follows the [GNOME Human Interface Guidelines](https://developer.gnome.org/hi
   Each stat is taken before its file is read, so a file changed meanwhile keeps a stale stat and is read again on the watcher's news of it.
   A link is followed as accent follows one, never into the library, a folder above the link, a kernel tree or a FUSE mount, and only once to each target.
 - **A walk reports what it wrote**, every row it wrote or deleted reaching the window as `Event::Changed` or `Event::Removed` before `Event::Walked`, since the watcher's news of the same change then finds the row up to date.
+  A folder the watcher sees made or removed comes as `Event::Folders`, since an empty one has no photo to tell of it.
 - **The watch set** (`watch`) is one non-recursive inotify watch per folder the walk kept, added before the folder is listed and debounced for 300 ms.
   Its news is only which paths changed, and the worker looks at the disk for what each one now is.
+  Creates and the targets of renames reach the debouncer as writes, after accent's, since it drops a remove after a create as a file that never was, and a photo saved over by a rename and deleted at once would keep its row.
   A path that is or was a folder is walked, a photo or a sidecar has its photo's row brought up to date, and the opens a walk's own reads cause are no news.
+  A watch inotify refuses because `fs.inotify.max_user_watches` is spent is said once in a toast, and its folder is heard of only at the next walk, with no fallback to accent's polling, which would stat every photo every two seconds.
   Lightroom's `<stem>.xmp` brings up to date each RAW of its stem that a listing of its folder finds.
 - **The analysis pass** measures each rendered photo once the walk is done, a batch of 16 at a time whenever the watcher has no news, so a stop or a change waits for a few decodes at most.
   It decodes the photo shrunk to 512 px, the thumbnail spec's x-large, in its own colours as a thumbnail is made, and never reads a cached thumbnail, since another app's would score differently.
@@ -52,6 +57,7 @@ It follows the [GNOME Human Interface Guidelines](https://developer.gnome.org/hi
   No event marks the pass's end, so `Library::unanalysed` counts the photos it has yet to measure.
 - **Reads run on the caller's thread** through the library's own connection, and so does `set_meta`.
   It writes the sidecars and then the row with their new stamp, so the watcher's news of that write finds nothing to read.
+  The connection is let go while the sidecars are written, so a read never waits for their fsync, and a lock of `set_meta`'s own keeps two writes of one photo from crossing.
   Where Lightroom's sidecar fails after a RAW's own landed, the row waits for that news instead.
 - **Library and culling come first.**
   Editing works on rendered formats (JPEG, PNG, HEIF, AVIF, TIFF, JPEG XL, WebP), and RAW development comes later as a decode stage in front of the same pipeline.

@@ -8,6 +8,7 @@
 
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use crate::fs::Etag;
 use crate::index::{self, Index};
@@ -44,16 +45,20 @@ pub(crate) struct Walked {
     pub removed: Vec<String>,
     /// The folders whose rows it deleted, which are watched no longer.
     pub gone: Vec<String>,
+    /// Whether it made or deleted a folder's row, which no photo's row tells of an empty folder.
+    pub folders: bool,
 }
 
 /// Walk the folder `dir` of the library at `root`, `""` being the whole library, and bring its
 /// rows in the index up to what is on disk. `watch` is given each folder before it is listed, so
-/// a change made after the listing is heard.
+/// a change made after the listing is heard. `stop` ends it as [`Error::Cancelled`] at the next
+/// folder or batch, a listing cut short writing nothing, so no photo it missed reads as removed.
 pub(crate) fn walk(
     index: &mut Index,
     root: &Path,
     dir: &str,
     watch: &mut dyn FnMut(&Path),
+    stop: &AtomicBool,
 ) -> Result<Walked> {
     let mut listing = Listing {
         root,
@@ -63,6 +68,7 @@ pub(crate) fn walk(
         files: Vec::new(),
         watch,
         now: std::time::SystemTime::now(),
+        stop,
     };
     let path = root.join(dir);
     // A root that does not list is unmounted or unreadable for now, and its rows wait for it.
@@ -72,6 +78,9 @@ pub(crate) fn walk(
     // A folder the watcher names may be a link made since the walk, held to the same rules.
     if dir.is_empty() || !path.is_symlink() || listing.admit(&path) {
         listing.list(dir);
+    }
+    if stop.load(Ordering::Relaxed) {
+        return Err(Error::Cancelled);
     }
     let Listing { folders, files, .. } = listing;
 
@@ -97,7 +106,8 @@ pub(crate) fn walk(
         .iter()
         .filter(|rel| !had.contains(rel.as_str()))
         .collect();
-    if !new.is_empty() || !gone.is_empty() {
+    let folders_changed = !new.is_empty() || !gone.is_empty();
+    if folders_changed {
         let tx = index.write_tx()?;
         for rel in new {
             index::put_folder(&tx, rel, true)?;
@@ -108,16 +118,23 @@ pub(crate) fn walk(
         tx.commit()?;
     }
 
-    write(index, root, &changed, &removed)?;
+    write(index, root, &changed, &removed, stop)?;
     Ok(Walked {
         changed: changed.into_iter().map(|f| f.rel).collect(),
         removed,
         gone,
+        folders: folders_changed,
     })
 }
 
-/// Bring the rows of the photos at `rels` up to what is on disk, as the watcher names them.
-pub(crate) fn sync(index: &mut Index, root: &Path, rels: &[String]) -> Result<Walked> {
+/// Bring the rows of the photos at `rels` up to what is on disk, as the watcher names them,
+/// `stop` ending it as it ends a [`walk`].
+pub(crate) fn sync(
+    index: &mut Index,
+    root: &Path,
+    rels: &[String],
+    stop: &AtomicBool,
+) -> Result<Walked> {
     let mut changed = Vec::new();
     let mut removed = Vec::new();
     for rel in rels {
@@ -127,11 +144,11 @@ pub(crate) fn sync(index: &mut Index, root: &Path, rels: &[String]) -> Result<Wa
             _ => {}
         }
     }
-    write(index, root, &changed, &removed)?;
+    write(index, root, &changed, &removed, stop)?;
     Ok(Walked {
         changed: changed.into_iter().map(|f| f.rel).collect(),
         removed,
-        gone: Vec::new(),
+        ..Walked::default()
     })
 }
 
@@ -181,8 +198,14 @@ fn file(rel: String, kind: Kind, meta: &std::fs::Metadata, xmp_mtime_ns: Option<
 }
 
 /// Delete the rows of `removed`, then read `changed` on the pool and write their rows, a batch a
-/// transaction.
-fn write(index: &mut Index, root: &Path, changed: &[File], removed: &[String]) -> Result<()> {
+/// transaction, until `stop`.
+fn write(
+    index: &mut Index,
+    root: &Path,
+    changed: &[File],
+    removed: &[String],
+    stop: &AtomicBool,
+) -> Result<()> {
     if !removed.is_empty() {
         let tx = index.write_tx()?;
         for rel in removed {
@@ -191,6 +214,9 @@ fn write(index: &mut Index, root: &Path, changed: &[File], removed: &[String]) -
         tx.commit()?;
     }
     for batch in changed.chunks(BATCH) {
+        if stop.load(Ordering::Relaxed) {
+            return Err(Error::Cancelled);
+        }
         let read = read_all(root, batch);
         let tx = index.write_tx()?;
         for (file, (exif, meta)) in batch.iter().zip(&read) {
@@ -245,6 +271,8 @@ struct Listing<'a> {
     watch: &'a mut dyn FnMut(&Path),
     /// When the walk started, which ages the temp files a crash left ([`crate::fs::left_behind`]).
     now: std::time::SystemTime,
+    /// Set to end the listing at the next folder, as [`walk`] says.
+    stop: &'a AtomicBool,
 }
 
 impl Listing<'_> {
@@ -253,7 +281,7 @@ impl Listing<'_> {
     /// temp file that a crash left a day ago is removed, as nothing else ever would.
     fn list(&mut self, rel: &str) {
         let path = self.root.join(rel);
-        if !path.is_dir() {
+        if self.stop.load(Ordering::Relaxed) || !path.is_dir() {
             return;
         }
         (self.watch)(&path);
@@ -388,7 +416,7 @@ pub(crate) mod tests {
     }
 
     fn walk_all(index: &mut Index, root: &Path) -> Walked {
-        walk(index, root, "", &mut |_| {}).unwrap()
+        walk(index, root, "", &mut |_| {}, &AtomicBool::new(false)).unwrap()
     }
 
     #[test]
@@ -446,6 +474,28 @@ pub(crate) mod tests {
         assert_eq!(after.gone.len(), 2);
     }
 
+    /// A walk stopped at its first folder, as a dropped library's worker is, writes nothing and
+    /// takes none of the photos it did not list for removed.
+    #[test]
+    fn a_stopped_walk_writes_and_removes_nothing() {
+        let root = library();
+        let cache = tempfile::tempdir().unwrap();
+        let mut index = Index::open_at(&cache.path().join("i.db")).unwrap();
+        let stopped = |index: &mut Index| {
+            let stop = AtomicBool::new(false);
+            let watch = &mut |_: &Path| stop.store(true, Ordering::Relaxed);
+            walk(index, root.path(), "", watch, &stop).map(|_| ())
+        };
+        assert_eq!(stopped(&mut index), Err(Error::Cancelled));
+        assert!(index.folders().unwrap().is_empty());
+        walk_all(&mut index, root.path());
+        fs::remove_file(root.path().join("Scans/postcard-1.png")).unwrap();
+        assert_eq!(stopped(&mut index), Err(Error::Cancelled));
+        let q = crate::Query::default();
+        assert_eq!(index.photos("", true, &q).unwrap().len(), 8);
+        assert_eq!(index.folders().unwrap().len(), 7);
+    }
+
     #[test]
     fn a_walk_removes_a_saves_temp_file_a_crash_left_a_day_ago() {
         let root = library();
@@ -466,6 +516,7 @@ pub(crate) mod tests {
                 files: Vec::new(),
                 watch: &mut |_| {},
                 now,
+                stop: &AtomicBool::new(false),
             };
             listing.list("");
         };
