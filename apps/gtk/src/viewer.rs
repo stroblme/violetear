@@ -381,7 +381,7 @@ impl Viewer {
         if more
             && f64::from(full.0) * zoom > f64::from(texture.width())
             && let Some(item) = self.item()
-            && self.decodes.decode_whole(&item.rel())
+            && self.decodes.decode_whole(&item)
         {
             let sharper = self.sharper.downgrade();
             self.sharpening.start(move || {

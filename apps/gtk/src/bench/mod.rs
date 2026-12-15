@@ -49,7 +49,11 @@
 //!   by `trip-{seq:2}` through the Rename dialog and, once the watcher has brought their new names
 //!   into the grid, prints the selection's names as `bench rename renamed <names>`. Then it runs
 //!   the toast's Undo and prints `bench rename undone <names>` the same way, and exits 1 unless the
-//!   selection followed both. It writes, so it refuses a library outside `/tmp`.
+//!   selection followed both. Then it renames the loupe's photo by `{name}-x` while its decode
+//!   is on its way and prints `bench rename decoded <name>` once the loupe shows it under its new
+//!   name. Its undo, refused by a file at the old name, prints `bench rename refused-undo
+//!   kept=true` once the step is back to be undone, and with that file gone it prints
+//!   `bench rename undone-again <name>`. It writes, so it refuses a library outside `/tmp`.
 //! - `COLIBRI_BENCH_COMPARE=1` with a folder inside `/tmp`: compares the grid's first two images,
 //!   zooms the select to 100 % and pans it, and prints each side's zoom and centre as
 //!   `bench compare select scale=<z> centre=<x>,<y> candidate …`, exiting 1 unless the candidate

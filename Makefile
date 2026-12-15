@@ -269,7 +269,7 @@ drills: gtk-bench cli xvfb $(LIBRARY)/.gen-library
 	@$(call drill,$(import_twice),bench import copied=0 duplicates=[1-9],a second import of the same card copied something)
 	@$(call drill,$(call import_close,COLIBRI_BENCH_IMPORT_STOP),bench import-stop closed open=true temp=0,closing the Import dialog during an import never asked Stop Import or never closed the dialog alone or left a temp file)
 	@$(call drill,$(call import_close,COLIBRI_BENCH_IMPORT_CLOSE),bench import-close closed temp=0,closing the window during an import never asked Stop and Close or never closed once the import stopped or left a temp file)
-	@$(call drill,COLIBRI_BENCH_RENAME=1 $(on_copy),bench rename undone [a-zA-Z],the renamed photos never came back)
+	@$(call drill,COLIBRI_BENCH_RENAME=1 $(on_copy),bench rename undone-again [a-zA-Z],the renamed photos never came back or the loupe never showed its renamed photo or a refused undo lost its step)
 	@$(call drill,COLIBRI_BENCH_COMPARE=1 $(on_copy),bench compare rated .* rating=[1-5],compare's sides never followed each other or its rating never reached the sidecar)
 	@$(call drill,COLIBRI_BENCH_SURVEY=1 $(on_copy),bench survey dropped count=5,survey never painted its photos or never dropped one)
 	@$(call drill,COLIBRI_BENCH_MENU=1 $(on_copy),bench menu done,the photo menu never opened by the keys in the grid or survey or the duplicates or on the map or by a right click in compare or its Open never reached the loupe)

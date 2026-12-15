@@ -410,22 +410,30 @@ async fn run(window: &Rc<Window>, plan: Plan, how: Run) -> Option<Plan> {
 
 /// Keep a rename as a step of the window's history, `back` being the plan that runs it back. Its
 /// undo and its redo each run the plan that reverses the run before, a run still on its way
-/// leaving the next one nothing to do.
+/// leaving the next one nothing to do. A run that fails keeps its plan and puts the step back, so
+/// the same walk tries it again.
 fn record(window: &Rc<Window>, back: Plan) -> u64 {
     let back = Rc::new(RefCell::new(Some(back)));
-    let flip = move |how: Run| {
-        let back = back.clone();
+    let id = Rc::new(Cell::new(0));
+    let flip = |how: Run| {
+        let (back, id) = (back.clone(), id.clone());
         move |window: &Rc<Window>| {
             let Some(plan) = back.take() else {
                 return;
             };
-            let (window, back) = (window.clone(), back.clone());
+            let (window, back, id) = (window.clone(), back.clone(), id.get());
             glib::spawn_future_local(async move {
-                back.replace(run(&window, plan, how).await);
+                let ran = run(&window, plan.clone(), how).await;
+                if ran.is_none() {
+                    window.walk_failed(id, how == Run::Undo);
+                }
+                back.replace(ran.or(Some(plan)));
             });
         }
     };
-    window.record(flip(Run::Undo), flip(Run::Redo))
+    let step = window.record(flip(Run::Undo), flip(Run::Redo));
+    id.set(step);
+    step
 }
 
 /// Run `plan`, a rename's undo, as no step of the window's history.

@@ -115,6 +115,7 @@ impl Thumbs {
         }
         self.busy.set(true);
         let rels: Vec<String> = batch.iter().map(Item::rel).collect();
+        let asked = rels.clone();
         let edge = self.edge.get();
         let (tx, mut rx) = futures_channel::mpsc::unbounded();
         glib::spawn_future_local(off_thread("thumbnail", move || {
@@ -127,17 +128,29 @@ impl Thumbs {
         }));
         let thumbs = Rc::downgrade(self);
         glib::spawn_future_local(async move {
+            let mut again = Vec::new();
             while let Ok((rel, texture)) = rx.recv().await {
-                let item = batch.iter().find(|i| i.rel() == rel);
-                if let Some(item) = item.filter(|i| i.is_asked()) {
-                    match texture {
-                        Some(texture) => item.set_thumbnail(Some(texture)),
-                        None => item.set_missing(true),
-                    }
+                let item = asked.iter().position(|r| *r == rel).map(|at| &batch[at]);
+                let Some(item) = item.filter(|i| i.is_asked()) else {
+                    continue;
+                };
+                // A rename on the way leaves the file read under another name, so it is asked for
+                // again.
+                if item.rel() != rel {
+                    item.ask(false);
+                    again.push(item.clone());
+                    continue;
+                }
+                match texture {
+                    Some(texture) => item.set_thumbnail(Some(texture)),
+                    None => item.set_missing(true),
                 }
             }
             if let Some(thumbs) = thumbs.upgrade() {
                 thumbs.busy.set(false);
+                for item in &again {
+                    thumbs.want(item);
+                }
                 thumbs.pump();
             }
         });

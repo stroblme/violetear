@@ -607,8 +607,11 @@ It follows the [GNOME Human Interface Guidelines](https://developer.gnome.org/hi
 - Each pause in typing plans the template on a worker after 200 ms, and the preview lists each photo with its new name, then the partners that go along, each conflict in the error colour under its photo.
 - Rename waits while a conflict is listed, while no name changes and while the plan is on its way, and Enter in the entry presses it.
 - The renames run on the window's writer after the sidecar writes asked for before them, and a toast says "Renamed 3 photos" with Undo, which runs the plan back.
+- An undo or a redo of a rename that fails keeps its step where it was, so the next Undo or Redo tries it again.
 - The grid's items take their new names the moment the renames land, so the selection, the loupe and the Info pane follow at once, and the loupe keeps what it decoded.
+  A thumbnail or a decode still on its way reads the file under its old name, so it is asked for again under the new one as it lands.
 - Until the watcher's news an answer from the index still holds the old names, and each is taken as its renamed item's while the file there is still that item's by size and mtime, which tells a swap's answers before and after the news apart.
+  A photo an answer leaves out is no longer waited for, since the grid lets go of its item.
 
 ### Geotag from GPX
 
