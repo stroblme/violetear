@@ -33,11 +33,13 @@ pub struct Args {
     /// Confirm --overwrite.
     #[arg(long, requires = "overwrite")]
     yes: bool,
-    /// A preset from the config, as `colibri-cli presets` lists them, applied first.
+    /// A preset from the config, as `colibri-cli presets` lists them, applied first. A key of it
+    /// that no adjustment has, as a newer colibri may write, is passed over with a warning.
     #[arg(long, value_name = "NAME")]
     preset: Option<String>,
     /// Adjustments as TOML in the form `colibri-cli params` prints, laid over the preset, so a
-    /// key the file leaves out keeps the preset's value or else its default.
+    /// key the file leaves out keeps the preset's value or else its default. A misspelt key is
+    /// refused.
     #[arg(long, value_name = "FILE")]
     params: Option<PathBuf>,
     /// A built-in look, applied over the adjustments.
@@ -191,11 +193,20 @@ fn params(args: &Args) -> Result<Params> {
     if let Some(path) = &args.params {
         let cannot = || format!("cannot read the adjustments in {}", path.display());
         let text = std::fs::read_to_string(path).with_context(cannot)?;
-        let file = toml::from_str(&text).map_err(|e| unreadable(cannot(), &text, &e))?;
+        let file: Value = toml::from_str(&text).map_err(|e| unreadable(cannot(), &text, &e))?;
         let mut tree = Value::try_from(&params)?;
-        lay(&mut tree, file);
+        lay(&mut tree, file.clone());
         params = (tree.try_into())
             .map_err(|e: toml::de::Error| anyhow!("{}: {}", cannot(), e.message()))?;
+        // A misspelt key is refused, as `--set` refuses one.
+        let unknown = unknown(&file, &Value::try_from(&params)?, "");
+        if !unknown.is_empty() {
+            bail!(
+                "{}: the adjustments have no {}",
+                cannot(),
+                unknown.join(", ")
+            );
+        }
     }
     if let Some(name) = &args.look {
         let (_, look) = (looks().iter())
@@ -220,7 +231,41 @@ pub fn presets() -> Result<BTreeMap<String, Params>> {
         Err(e) => return Err(e).with_context(cannot),
     };
     let config: Config = toml::from_str(&text).map_err(|e| unreadable(cannot(), &text, &e))?;
+    // A key no adjustment has, as a newer colibri may write, is passed over as the app passes it
+    // over, and said so.
+    let raw: toml::Table = toml::from_str(&text)?;
+    for (name, preset) in &config.presets {
+        if let Some(given) = raw.get("presets").and_then(|presets| presets.get(name)) {
+            for key in unknown(given, &Value::try_from(preset)?, "") {
+                let path = file.path().display();
+                eprintln!(
+                    "colibri-cli: {path}: the preset {name}'s unknown key {key} is passed over"
+                );
+            }
+        }
+    }
     Ok(config.presets)
+}
+
+/// The dotted keys of `given` that `kept`, `given` read as `Params` and written back, lacks,
+/// which are those `Params` has no field for, since serde passes over them.
+fn unknown(given: &Value, kept: &Value, key: &str) -> Vec<String> {
+    let at = |k: String| match key {
+        "" => k,
+        key => format!("{key}.{k}"),
+    };
+    match (given, kept) {
+        (Value::Table(given), Value::Table(kept)) => (given.iter())
+            .flat_map(|(k, v)| match kept.get(k) {
+                Some(kept) => unknown(v, kept, &at(k.clone())),
+                None => vec![at(k.clone())],
+            })
+            .collect(),
+        (Value::Array(given), Value::Array(kept)) => (given.iter().zip(kept).enumerate())
+            .flat_map(|(i, (given, kept))| unknown(given, kept, &at(i.to_string())))
+            .collect(),
+        _ => Vec::new(),
+    }
 }
 
 /// `e` in `text` after `what`, its message and line alone, without the snippet of the file that

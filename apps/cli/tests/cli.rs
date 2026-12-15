@@ -177,10 +177,13 @@ fn a_library_is_queried_tagged_and_edited() {
     // A preset with a turn, which it leaves to the photo it is laid onto.
     let config = scratch.path("XDG_CONFIG_HOME/colibri");
     std::fs::create_dir_all(&config).unwrap();
-    let preset = "[presets.Bright]\nexposure = 1.0\ngeometry = { rotate = 1 }\n";
+    let preset = "[presets.Bright]\nexposure = 1.0\ngeometry = { rotate = 1 }\nnewer = 1\n";
     std::fs::write(config.join("config.toml"), preset).unwrap();
     let presets = scratch.json(&["presets"]);
     assert_eq!(presets, [serde_json::json!({ "name": "Bright" })]);
+    // A key no adjustment has, as a newer colibri may write, is passed over as the app does.
+    let warned = String::from_utf8(scratch.run(&["presets"]).stderr).unwrap();
+    assert!(warned.contains("newer"), "{warned}");
     let out = scratch.path("preset");
     let (source_text, out_text) = (source.to_str().unwrap(), out.to_str().unwrap());
     scratch.json(&["edit", source_text, "--preset", "Bright", "--out", out_text]);
@@ -216,18 +219,24 @@ fn an_error_exits_with_1_and_a_usage_error_with_2() {
     assert!(stderr.starts_with("colibri-cli: cannot "), "{stderr}");
     assert_eq!(stderr.lines().count(), 1, "{stderr}");
 
-    // A TOML error's message, without the snippet of the file it would show under it.
+    // A TOML error's message or a misspelt key, in one line without the snippet of the file.
     let (bad, out) = (scratch.path("bad.toml"), scratch.path("out"));
     std::fs::write(&bad, "exposure = \"bright\"\n").unwrap();
     let edit = ["edit", "a.jpg", "--out", out.to_str().unwrap()];
-    for set in [
-        ["--params", bad.to_str().unwrap()],
-        ["--set", "exposure=bright"],
+    let misspelt = scratch.path("misspelt.toml");
+    std::fs::write(&misspelt, "[tone]\ncontrst = 0.2\n").unwrap();
+    for (set, word) in [
+        (["--params", bad.to_str().unwrap()], "bright"),
+        (["--params", misspelt.to_str().unwrap()], "tone.contrst"),
+        (["--set", "exposure=bright"], "bright"),
     ] {
         let out = scratch.run(&[&edit[..], &set].concat());
         assert_eq!(out.status.code(), Some(1));
         let stderr = String::from_utf8(out.stderr).unwrap();
-        assert_eq!(stderr.lines().count(), 1, "{stderr}");
+        assert!(
+            stderr.contains(word) && stderr.lines().count() == 1,
+            "{stderr}"
+        );
     }
 
     let out = scratch.run(&["edit", "a.jpg", "--overwrite"]);
