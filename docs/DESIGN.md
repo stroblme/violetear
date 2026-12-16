@@ -398,14 +398,14 @@ It follows the [GNOME Human Interface Guidelines](https://developer.gnome.org/hi
 - Picking a folder shows its photos and those of every folder below it in the grid, brought to the front, and Enter hands the keyboard to them.
   A click opens or closes the folder too, as in accent's tree, and a double click leaves it as its first click did.
 - Picking a photo, by a click or the arrows, shows it in the loupe while the loupe is in front and selects it in the grid otherwise, as a click in accent's tree opens a preview, and Enter or a double-click opens it in the loupe, as a double-click keeps accent's preview.
-  A closed stack that hides the photo opens and closes again once a pick lands outside it, and a photo the grid does not list, of another folder or left out by the search, has its folder shown with the search emptied first.
+  A closed stack that hides the photo opens, and closes again as the next photo picked in the tree lies outside it, and a photo the grid does not list, of another folder or left out by the search, has its folder shown with the search emptied first.
 - The selection follows the loupe's photo and the grid's folder while either is in front, as accent's follows the tab in front, so the row clicked keeps it until the tab in front changes or the loupe steps.
   Following opens no folder, so a photo whose folder is closed leaves no row selected.
 - Each folder's rows are a store of their own, its folders spliced as the folders change and its photos as each listing of them lands, so a row that stays keeps its expansion and its selection.
   A rename reaches the rows at once, as it reaches the grid, since the index has the new names only after the watcher's news.
 - A folder's photos are listed off the index on a worker each time it is opened, and again after each burst of the library's news while it is open, so only the open folders cost a query.
-  A listing lands 25 rows a turn of the main loop, the first at once and the rest at idle priority, since GTK makes the widgets of the 200 rows around the view as they come, which held the main loop for 15 to 25 ms in one splice of 3000.
-  On a busy development server the tree drill opens a folder of 3000 photos in about 370 ms, most of it the query on a worker, and the chunks cut the longest the main loop is held meanwhile from about 65 ms to about 20 ms, the rest being frames the drill paints with cairo.
+  A listing that only adds rows lands 25 of them a turn of the main loop, the first at once and the rest at idle priority, since GTK makes the widgets of the 200 rows around the view as they come, which held the main loop for 15 to 25 ms in one splice of 3000, while one that removes rows lands whole, so no row that stays leaves for a while.
+  On a busy development server the tree drill opens a folder of 3000 photos in about 370 ms, most of it the query on a worker, and the chunks cut the longest the main loop is held meanwhile from about 65 ms to about 20 ms, where a splice of 25 rows takes 3 to 7 ms and the longest turns hold no splice.
   A row makes its menu only as it opens, since a popover made with each row held the main loop for 40 to 80 ms as GTK made the 200 rows around the view.
 - A folder's arrow shows while it holds folders or photos, and until its photos are first listed.
 - The folders are read again with the grid, after a burst of the library's news.

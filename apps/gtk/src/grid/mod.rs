@@ -61,7 +61,7 @@ pub struct Grid {
     /// The tops of the stacks shown open.
     opened: RefCell<HashSet<String>>,
     /// The top of the stack opened to show a photo it hid as the Folders pane picked it, which
-    /// closes again as a pick lands outside it ([`Grid::reveal`]).
+    /// closes again as the next photo the pane picks lies outside it ([`Grid::reveal`]).
     revealed: RefCell<Option<String>>,
     /// The partners a closed stack hides under its top, by the top's path, which an edit of the
     /// top reaches too (`stacks.rs`).

@@ -5,10 +5,10 @@
 //! picked already included, and opens or closes a folder, as in accent's tree.
 //!
 //! Each folder's rows are a `gio::ListStore` of their own, its folders spliced as the folders
-//! change and its photos as each listing of them lands, a chunk a turn of the main loop, so a row
-//! that stays keeps its expansion and its selection. A folder's photos are listed off the index
-//! on a worker each time it is opened and after each burst of the library's news while it is
-//! open, so only the folders open cost a query, and a rename reaches the rows at once. The
+//! change and its photos as each listing of them lands, growing a chunk a turn of the main loop,
+//! so a row that stays keeps its expansion and its selection. A folder's photos are listed off
+//! the index on a worker each time it is opened and after each burst of the library's news while
+//! it is open, so only the folders open cost a query, and a rename reaches the rows at once. The
 //! selection follows the photo of the loupe and the folder of the grid while either is in front.
 //! A row's menu, by a right click, the Menu key or Shift+F10, opens a terminal in a folder and is
 //! the photo menu on a photo, which it picks first.
@@ -27,9 +27,9 @@ use std::path::Path;
 use std::rc::{Rc, Weak};
 use std::time::Duration;
 
-/// The most photos a listing puts into a folder's rows in one turn of the main loop, since GTK
-/// makes the widgets of the rows around the view as they come, so a folder of thousands never
-/// holds it for long.
+/// The most photos a listing that only adds rows puts into a folder's rows in one turn of the main
+/// loop, since GTK makes the widgets of the rows around the view as they come, so a folder of
+/// thousands never holds it for long.
 const CHUNK: usize = 25;
 
 pub struct Folders {
@@ -183,9 +183,9 @@ impl State {
         ticket
     }
 
-    /// Splice `rels`, the photos of the folder `folder`, into its rows, the first chunk at once
-    /// and each next one at idle priority, so frames paint between them, as long as `ticket` is
-    /// the newest listing asked of it and the library stays open.
+    /// Splice `rels`, the photos of the folder `folder`, into its rows, the first step at once and
+    /// each next one at idle priority, so frames paint between them, as long as `ticket` is the
+    /// newest listing asked of it and the library stays open.
     fn fill(self: &Rc<Self>, folder: String, rels: Vec<String>, ticket: u64) {
         let Some(nth) = self.window().map(|w| w.opened.get()) else {
             return;
@@ -424,9 +424,9 @@ impl Folders {
     }
 
     /// Bring the photos of the folder `folder`, after its folders, a step toward `rels`, in their
-    /// natural order, changing only the rows of those that came or went and taking at most
-    /// [`CHUNK`] in, and follow the view in front again where its row was not listed yet. Answers
-    /// whether they are `rels` now.
+    /// natural order, changing only the rows of those that came or went ([`toward`]), and follow
+    /// the view in front again where its row was not listed yet. Answers whether they are `rels`
+    /// now.
     fn set_photos(&self, folder: &str, rels: &[String]) -> bool {
         let old = self.state.photos.borrow_mut().remove(folder);
         let first = old.is_none();
@@ -611,12 +611,21 @@ fn row_at(view: &gtk::ListView, x: f64, y: f64) -> Option<gtk::TreeListRow> {
     }
 }
 
-/// The step from the rows `old` toward `new` that takes at most [`CHUNK`] rows in, as its start,
-/// the rows it removes and the rows of `new` it adds from there, which leaves rows in `new`'s
-/// order. `None` where they are equal.
+/// The step from the rows `old` toward `new`, as its start, the rows it removes and the rows of
+/// `new` it adds from there, which leaves rows in `new`'s order. A step that only adds rows takes
+/// at most [`CHUNK`] in, while one that removes rows takes its whole span, so a row that stays
+/// never leaves for a while. `None` where they are equal.
 fn toward(old: &[String], new: &[String]) -> Option<(usize, usize, usize)> {
     let (at, removed, added) = changed_span(old, new)?;
-    Some((at, removed, added.min(CHUNK)))
+    Some((
+        at,
+        removed,
+        if removed == 0 {
+            added.min(CHUNK)
+        } else {
+            added
+        },
+    ))
 }
 
 /// The entries `lists` holds for `folder`, none where it holds no entry.
@@ -807,7 +816,7 @@ mod tests {
     #[test]
     fn a_long_listing_comes_in_chunks() {
         let new: Vec<String> = (0..2 * CHUNK + 1).map(|n| format!("{n:04}")).collect();
-        let (mut rows, mut steps) = (vec!["gone".to_string()], 0);
+        let (mut rows, mut steps) = (Vec::new(), 0);
         while let Some((at, removed, added)) = toward(&rows, &new) {
             assert!(added <= CHUNK);
             rows.splice(at..at + removed, new[at..at + added].iter().cloned());
@@ -815,5 +824,12 @@ mod tests {
             steps += 1;
         }
         assert_eq!((rows, steps), (new, 3));
+    }
+
+    #[test]
+    fn a_listing_that_removes_rows_lands_whole() {
+        let old: Vec<String> = (0..3 * CHUNK).map(|n| format!("a{n:04}")).collect();
+        let new: Vec<String> = (0..3 * CHUNK).map(|n| format!("b{n:04}")).collect();
+        assert_eq!(toward(&old, &new), Some((0, 3 * CHUNK, 3 * CHUNK)));
     }
 }

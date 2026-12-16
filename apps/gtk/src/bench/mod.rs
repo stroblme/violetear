@@ -198,11 +198,12 @@
 //!   tree followed <rel>` once the tree's selection has followed, and with the grid in front picks
 //!   a photo of another folder and prints `bench tree picked <rel> folder=<folder>` once the grid
 //!   has it selected, and `bench tree menu sections=<n>` once the Menu key has opened the photo
-//!   menu on its row. It prints `bench tree stack closed <rel>` once a pick outside the stack a
-//!   pick opened has closed it, then clicks the rows by XTEST and prints `bench tree clicked again
-//!   <rel>` once a click on the photo's row picked already has picked it again, and `bench tree
-//!   clicked folder=<rel>` once a click has opened a folder, one on its arrow closed it and a
-//!   double click opened it alone. It writes, so it refuses a library outside `/tmp`.
+//!   menu on its row. It prints `bench tree stack closed <rel>` once the next photo picked
+//!   outside the stack a pick opened has closed it, then clicks the rows by XTEST and prints
+//!   `bench tree clicked again <rel>` once a click on the photo's row picked already has picked
+//!   it again, and `bench tree clicked folder=<rel>` once a click has opened a folder, one on its
+//!   arrow closed it and a double click opened it alone. It writes, so it refuses a library
+//!   outside `/tmp`.
 //! - `COLIBRI_BENCH_SIDEBAR=1` (or a folder for pictures of the Info and Edit panes, light and
 //!   dark, as the sidebar opens and dragged to its narrowest) with a folder: opens `DSCF0401.JPG`
 //!   in the loupe with the Edit pane in front and every section open, lays Black & White by its

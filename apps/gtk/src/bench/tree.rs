@@ -159,7 +159,8 @@ pub fn tree(window: &Rc<Window>, shot: PathBuf) {
         };
         println!("bench tree menu sections={items}");
         super::loupe::xtest("key Escape; sleep 0.2").await;
-        // A pick of a photo a closed stack hides opens the stack, and a pick outside it closes it.
+        // A pick of a photo a closed stack hides opens the stack, and the next photo picked
+        // outside it closes it.
         window.pick_photo(HIDDEN, false);
         soon(&win, || {
             (window.grid()?.items()).find(|i| i.rel() == HIDDEN)?;
@@ -189,6 +190,9 @@ pub fn tree(window: &Rc<Window>, shot: PathBuf) {
             fail("the grid holds no other photo");
         };
         grid.select(&other);
+        if window.folders.selected().as_deref() != Some(SOURCE) {
+            fail("the photo's row lost its selection as the grid selected another");
+        }
         click(&window, SOURCE, false, 1).await;
         soon(&win, || only(SOURCE).then_some(())).await;
         println!("bench tree clicked again {SOURCE}");
