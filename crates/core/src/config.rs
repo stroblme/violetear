@@ -170,8 +170,7 @@ impl Default for Config {
 
 /// `presets` with only the values that differ from the defaults, so a preset reads as what it
 /// changes, each value written as the f32 it is. Every level of [`Params`] reads with its
-/// defaults, so the rest comes back as it was. A preset of defaults keeps its exposure, since an
-/// empty table is not written at all.
+/// defaults, so the rest comes back as it was, and a preset of defaults is an empty table.
 fn lean<S: serde::Serializer>(
     presets: &BTreeMap<String, Params>,
     serializer: S,
@@ -181,13 +180,7 @@ fn lean<S: serde::Serializer>(
     let default = value(&Params::default())?;
     let mut lean = BTreeMap::new();
     for (name, params) in presets {
-        let mut kept = without(value(params)?, &default);
-        if let toml::Value::Table(table) = &mut kept
-            && table.is_empty()
-        {
-            table.insert("exposure".to_string(), toml::Value::Float(0.0));
-        }
-        lean.insert(name, kept);
+        lean.insert(name, without(value(params)?, &default));
     }
     lean.serialize(serializer)
 }
@@ -431,7 +424,8 @@ fn update(
         {
             if doc.get(key).is_none() {
                 let mut table = toml_edit::Table::new();
-                table.set_implicit(true);
+                // A header only where it holds no keys of its own, as an empty preset.
+                table.set_implicit(!now.is_empty());
                 doc.insert(key, toml_edit::Item::Table(table));
             }
             let was = match before {
@@ -502,9 +496,12 @@ fn merge(
     lost: &mut Vec<String>,
 ) -> Option<toml::Value> {
     use toml::Value::Table;
-    // An empty map is not written at all, so a table on one side and nothing on the other is that
-    // table emptied there, and its keys still merge one by one. A table the merge leaves empty is
-    // left out again, as it would be written.
+    // A table on one side and nothing on the other is that table emptied there, so its keys still
+    // merge one by one, while whether it is there at all, as an empty preset is, merges as a key.
+    let there = match theirs.is_some() == base.is_some() {
+        true => ours.is_some(),
+        false => theirs.is_some(),
+    };
     let empty = Table(toml::Table::new());
     let (ours, theirs) = match (ours, theirs) {
         (Some(Table(_)), None) => (ours, Some(&empty)),
@@ -528,7 +525,7 @@ fn merge(
                 Some((k.clone(), merge(b.get(k), o.get(k), t.get(k), &at, lost)?))
             })
             .collect();
-        return (!merged.is_empty()).then_some(Table(merged));
+        return (there || !merged.is_empty()).then_some(Table(merged));
     }
     if theirs == base {
         return ours.cloned();
@@ -668,7 +665,14 @@ mod tests {
             written.contains("exposure = 0.3\n") && !written.contains("rolloff"),
             "only what differs from the defaults, as the f32 it is: {written}"
         );
+        assert!(
+            written.contains("[presets.Plain]\n") && !written.contains("exposure = 0.0"),
+            "a preset of defaults is an empty table: {written}"
+        );
         assert_eq!(toml::from_str::<Config>(&written).unwrap(), config);
+        // With no file yet, the whole config pretty-printed.
+        let fresh = edited(None, &config).unwrap();
+        assert!(fresh.contains("[presets.Plain]\n"), "{fresh}");
 
         config.presets.remove("Warm");
         assert!(file.save(&config).unwrap());
@@ -689,6 +693,10 @@ mod tests {
         assert_eq!(taken.config.presets["Cool"].exposure, -0.5);
         assert_eq!(taken.config.presets["Plain"], Params::default());
         assert!(!taken.unwritten);
+        // The empty preset taken out by hand goes.
+        std::fs::write(file.path(), written.replace("[presets.Plain]\n", "")).unwrap();
+        let taken = file.reread(&taken.config).unwrap().unwrap();
+        assert!(!taken.config.presets.contains_key("Plain"));
     }
 
     /// Smart albums are tables after the plain keys, and adding one keeps the file's comments.
