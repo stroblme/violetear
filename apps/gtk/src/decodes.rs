@@ -305,8 +305,12 @@ pub fn load(
 
 /// Linear pixels as a texture for the screen: sRGB in 8 bits, straight alpha.
 pub fn texture(pixels: &Rgba32F) -> gdk::Texture {
-    let (w, h) = (pixels.width, pixels.height);
-    let bytes = glib::Bytes::from_owned(color::to_srgb8(pixels));
+    srgb_texture(pixels.width, pixels.height, color::to_srgb8(pixels))
+}
+
+/// A `w` by `h` picture of sRGB `bytes`, 8 bits a channel with straight alpha, as a texture.
+pub fn srgb_texture(w: u32, h: u32, bytes: Vec<u8>) -> gdk::Texture {
+    let bytes = glib::Bytes::from_owned(bytes);
     let format = gdk::MemoryFormat::R8g8b8a8;
     gdk::MemoryTexture::new(w as i32, h as i32, format, &bytes, w as usize * 4).upcast()
 }
