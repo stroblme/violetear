@@ -97,12 +97,7 @@ pub fn key(window: &Rc<Window>, items: &[Item], key: gdk::Key, state: gdk::Modif
 /// how many there are, or with `counted` for any number by how many of them it changed, as a
 /// rejection the duplicate and quality views ask for.
 pub fn apply(window: &Rc<Window>, items: &[Item], edit: Edit, counted: bool) {
-    let metas = window.with_partners(items).into_iter().map(|item| {
-        let mut meta = item.meta();
-        edit.apply(&mut meta);
-        (item, meta)
-    });
-    let before = store(window, metas.collect());
+    let before = store(window, changed(window, items, |meta| edit.apply(meta)));
     let n = match counted {
         true => (before.iter())
             .filter(|(item, _)| items.contains(item))
@@ -116,6 +111,17 @@ pub fn apply(window: &Rc<Window>, items: &[Item], edit: Edit, counted: bool) {
     if n > 0 {
         window.toast_undo(&edit.said(n), step);
     }
+}
+
+/// `items` and the partners a closed stack's top among them stands for, each with its meta as
+/// `change` leaves it.
+pub fn changed(window: &Window, items: &[Item], change: impl Fn(&mut Meta)) -> Vec<(Item, Meta)> {
+    let changed = window.with_partners(items).into_iter().map(|item| {
+        let mut meta = item.meta();
+        change(&mut meta);
+        (item, meta)
+    });
+    changed.collect()
 }
 
 /// Write `metas` as [`store`] does, as a step of the window's history, and answer its id, `None`

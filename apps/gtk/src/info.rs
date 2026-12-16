@@ -371,13 +371,8 @@ impl Info {
         let Some(window) = self.window.borrow().upgrade().filter(|_| !self.quiet.get()) else {
             return;
         };
-        let items = window.with_partners(&self.items.borrow());
-        let metas = items.into_iter().map(|item| {
-            let mut meta = item.meta();
-            change(&mut meta);
-            (item, meta)
-        });
-        cull::write(&window, metas.collect());
+        let metas = cull::changed(&window, &self.items.borrow(), change);
+        cull::write(&window, metas);
     }
 
     /// Write what `field`'s entry holds, if it was edited since it was set.
