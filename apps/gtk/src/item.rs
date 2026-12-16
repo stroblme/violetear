@@ -4,7 +4,22 @@
 use colibri_core::{Meta, Photo};
 use gtk::subclass::prelude::*;
 use gtk::{gdk, glib};
-use std::cell::Ref;
+use std::cell::{Ref, RefCell};
+
+/// What hears of each photo's change ([`follow_all`]).
+type Follower = Box<dyn Fn(&Item)>;
+
+thread_local! {
+    /// What hears of every photo's change at once, where a handler on each photo would cost one
+    /// per photo, as the Info pane hears of the photos it shows.
+    static FOLLOWERS: RefCell<Vec<Follower>> = RefCell::default();
+}
+
+/// Call `follow` with each photo as it changes, from now on.
+// ponytail: a follower is never let go, which leaks one per window closed while another stays.
+pub fn follow_all(follow: impl Fn(&Item) + 'static) {
+    FOLLOWERS.with_borrow_mut(|followers| followers.push(Box::new(follow)));
+}
 
 mod imp {
     use super::*;
@@ -163,5 +178,6 @@ impl Item {
         let imp = self.imp();
         imp.revision.set(imp.revision.get().wrapping_add(1));
         self.notify_revision();
+        FOLLOWERS.with_borrow(|followers| followers.iter().for_each(|follow| follow(self)));
     }
 }

@@ -4,6 +4,7 @@
 
 use super::WALKED;
 use super::dialogs::{only_in_tmp, poll};
+use super::grid::soon_in;
 use crate::palette::{self, Mode, Palette};
 use crate::window::Window;
 use adw::prelude::*;
@@ -181,7 +182,7 @@ pub fn palette(window: &Rc<Window>) {
 
 /// Rate the grid's photo through its culling key, then undo and redo it through the window's
 /// history, printing the sidecar's stars each time, and fail unless they follow and Undo and Redo
-/// show as they should.
+/// show as they should. Then the Info pane's steps ([`info`]).
 pub fn undo(window: &Rc<Window>) {
     let mut step = 0;
     let mut rated: Option<(String, Option<u8>, u8)> = None;
@@ -244,7 +245,9 @@ pub fn undo(window: &Rc<Window>) {
                     fail("undo", &format!("the photo was not {said} as it should be"));
                 }
                 if step == 3 {
-                    return true;
+                    glib::spawn_future_local(info(Rc::downgrade(window), root));
+                    step = 4;
+                    return false;
                 }
                 let action = if step == 1 { "win.undo" } else { "win.redo" };
                 let _ = WidgetExt::activate_action(&window.window, action, None);
@@ -255,4 +258,39 @@ pub fn undo(window: &Rc<Window>) {
         step += 1;
         false
     });
+}
+
+/// The undo drill's last steps, with the Info pane in front on the grid's first two photos: `5`
+/// pressed on them shows as their stars, `bench undo info stars=5`, and a sidecar of the second
+/// written beside colibri shows as stars they no longer share once the index has its news,
+/// `bench undo info mixed=true`.
+async fn info(window: Weak<Window>, root: PathBuf) {
+    let Some((window, grid)) = window.upgrade().and_then(|w| w.grid().map(|g| (w, g))) else {
+        return;
+    };
+    let win = window.window.downgrade();
+    grid.select_first(2);
+    window.show_sidebar();
+    window.panes.set_visible_child_name("info");
+    let items = window.current();
+    crate::cull::key(&window, &items, gdk::Key::_5, gdk::ModifierType::empty());
+    let stars = |n: Option<&str>| (window.info.stars().as_deref() == n).then_some(());
+    let why = "the Info pane never showed the stars `5` gave";
+    soon_in(&win, "undo", why, || stars(Some("5"))).await;
+    println!("bench undo info stars=5");
+    window.writes.run(|| ()).await;
+    let second = &items[1];
+    let meta = colibri_core::Meta {
+        rating: Some(1),
+        ..second.meta()
+    };
+    if let Err(e) = sidecar::write(&root.join(second.rel()), &meta) {
+        fail("undo", &format!("cannot write the sidecar: {e}"));
+    }
+    let why = "the Info pane never followed the index's news of a sidecar";
+    soon_in(&win, "undo", why, || stars(None)).await;
+    println!("bench undo info mixed=true");
+    if let Some(app) = window.window.application() {
+        app.quit();
+    }
 }

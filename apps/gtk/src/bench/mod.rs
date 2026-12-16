@@ -187,8 +187,11 @@
 //! - `COLIBRI_BENCH_UNDO=1` with a folder inside `/tmp`: rates the grid's photo through its culling
 //!   key, then undoes and redoes it through the window's history, printing `bench undo
 //!   <rated|undone|redone> <rel> rating=<n> undo=<on|greyed|hidden> redo=…` as the sidecar reads
-//!   back each time, and exits 1 unless the stars and the header's Undo and Redo follow. It
-//!   writes, so it refuses a library outside `/tmp`.
+//!   back each time, and exits 1 unless the stars and the header's Undo and Redo follow. Then
+//!   with the Info pane in front on two photos it presses `5`, printing `bench undo info
+//!   stars=5` once the pane shows it, writes the second one's sidecar beside colibri, printing
+//!   `bench undo info mixed=true` once the pane follows the index's news. It writes, so it refuses
+//!   a library outside `/tmp`.
 //! - `COLIBRI_BENCH_OPEN=<map|info|geotag|export|nextcloud>` with a folder inside `/tmp`: opens the
 //!   Map tab, the Info pane on a photo placed in Zürich, the Geotag dialog with the
 //!   geotag drill's track, the batch dialog with the preset export drill's preset, or Add
