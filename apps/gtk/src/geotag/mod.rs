@@ -21,7 +21,7 @@ use colibri_core::geotag::{self, Point};
 use colibri_core::{Gps, Meta, Photo};
 use gtk::{gio, glib};
 use std::cell::{Cell, RefCell};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 use std::rc::{Rc, Weak};
 
@@ -471,7 +471,7 @@ impl Geotag {
     /// Show `planned`: how many photos it places and why the others stay, with the photos placed
     /// as dots on the small map.
     fn show(&self, planned: Planned) {
-        let mut lines = vec![match planned.placed {
+        let mut lines = vec![match planned.placed.len() {
             0 => "No photo will be placed".to_string(),
             n => format!("{} will be placed", photos(n)),
         }];
@@ -503,10 +503,7 @@ impl Geotag {
         }
         self.misses.set_visible(!planned.misses.is_empty());
         self.dots.remove_all();
-        let placed: Vec<&Gps> = (planned.plan.iter())
-            .filter(|(rel, _)| !planned.misses.iter().any(|(r, _)| r == rel))
-            .filter_map(|(_, gps)| gps.as_ref())
-            .collect();
+        let placed = &planned.placed;
         for gps in placed.iter().step_by(placed.len().div_ceil(DOTS).max(1)) {
             let dot = gtk::Box::builder()
                 .width_request(10)
@@ -521,14 +518,14 @@ impl Geotag {
                 .build();
             self.dots.add_marker(&marker);
         }
-        self.apply.set_sensitive(planned.placed > 0);
+        self.apply.set_sensitive(!planned.placed.is_empty());
         self.planned.replace(Some(planned));
     }
 
     /// Write the places of the plan shown on the window's writer, then close and say how many
     /// photos it placed, with Undo. The plan is taken, so a second press meanwhile writes nothing.
     pub(crate) fn confirm(self: &Rc<Self>) {
-        let planned = self.planned.take().filter(|p| p.placed > 0);
+        let planned = self.planned.take().filter(|p| !p.placed.is_empty());
         let (Some(planned), Some(window)) = (planned, self.window.upgrade()) else {
             return;
         };
@@ -576,14 +573,15 @@ impl Geotag {
     /// Give the photos at `written` the places `plan` gave them at once, since every later
     /// metadata edit writes a photo's whole sidecar, and say so with Undo.
     fn placed(&self, window: &Rc<Window>, plan: &[(String, Option<Gps>)], written: &[String]) {
+        let wrote: HashSet<&str> = written.iter().map(String::as_str).collect();
         let (mut before, mut after) = (Vec::new(), Vec::new());
-        for (rel, gps) in plan.iter().filter(|(rel, _)| written.contains(rel)) {
-            if let Some(item) = self.items.iter().find(|i| i.rel() == *rel) {
-                let meta = item.meta();
-                before.push((item.clone(), meta.clone()));
-                item.set_meta(Meta { gps: *gps, ..meta });
-                after.push((item.clone(), item.meta()));
-            }
+        // The plan holds the photos of the items in their order.
+        let planned = self.items.iter().zip(plan);
+        for (item, (_, gps)) in planned.filter(|(_, (rel, _))| wrote.contains(rel.as_str())) {
+            let meta = item.meta();
+            before.push((item.clone(), meta.clone()));
+            item.set_meta(Meta { gps: *gps, ..meta });
+            after.push((item.clone(), item.meta()));
         }
         window.refresh_soon();
         #[cfg(feature = "bench")]
@@ -601,7 +599,7 @@ impl Geotag {
         let planned = self.planned.borrow();
         planned
             .as_ref()
-            .map(|p| (p.placed, p.plan.len() - p.placed))
+            .map(|p| (p.placed.len(), p.plan.len() - p.placed.len()))
     }
 }
 
