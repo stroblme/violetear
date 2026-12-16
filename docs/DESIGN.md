@@ -493,6 +493,8 @@ It follows the [GNOME Human Interface Guidelines](https://developer.gnome.org/hi
 - A file the core cannot decode shows as GDK reads it, else as its thumbnail, else as an `AdwStatusPage` saying why it cannot be shown yet.
 - Zoom and pan follow accent's image tab, so `+` and `-` step a tenth, `Ctrl+0` fits and `Ctrl+1` is 100 %, Ctrl+scroll keeps what is under the pointer there, a pinch zooms between the fingers, and a drag moves a zoomed photo.
   A zoom counts the file's own pixels, 100 % being one of them to one of the display's, so a zoom past what the preview holds decodes the photo whole and swaps it in.
+  It goes down to a tenth, or to the fit of a photo that fits only further out, where a zoom at or below that fit fits it, so zooming out always reaches the whole photo.
+  A photo zoomed smaller than its view is drawn at the zoom's size in the middle of it, as an empty overlay as large as the zoom sizes it, since a picture alone would take the view's whole width or height whatever the zoom.
   The wheel is heard on its way down to the photo's scroller, since the scroller hears it first on its way back up and would scroll the photo by it wherever the photo fills the view.
   A side of the photo shorter than the view is centred in it, so its point stays put only once the photo fills that side, and a zoom keeps the point from where the centring had put it.
 - Left and Right step through the grid's photos in its order, and Escape goes back to the grid with the photo selected there.
@@ -517,6 +519,7 @@ It follows the [GNOME Human Interface Guidelines](https://developer.gnome.org/hi
   With two or more photos selected the candidate steps through the rest of the selection, and with one it steps through the folder from the photo after it.
 - Zoom and pan are linked between the sides, so `+`, `-`, `Ctrl+0`, `Ctrl+1`, Ctrl+scroll, a pinch or a drag on one side brings the other to the same zoom and the same point, counted in fractions of each photo's width and height.
   Along an axis where one side's photo fits, the other's stays where it was, so a portrait beside a landscape keeps each panned along its own.
+  Each side holds the zoom asked for to its own floor, so zooming out fits a large photo beside one held at a tenth.
   The Link Zoom toggle under the photos or `L` unlinks them, and linking again brings the other side to the active one.
   A zoom counts file pixels and decodes a photo whole past its preview, as the loupe's does.
 - Left and Right step the candidate, Up makes it the select and the next photo the candidate, and Down swaps the two, as Lightroom's arrows do, and the Make Select and Swap buttons do the same.
@@ -540,11 +543,17 @@ It follows the [GNOME Human Interface Guidelines](https://developer.gnome.org/hi
 - Photos close together gather into one cluster by the 64-pixel squares of a grid laid on the world at each whole zoom level, so panning never moves a photo from one cluster to another.
   The grid sits a third of a square in from the world's corner and wraps around it, as the antimeridian, the prime meridian and the equator would otherwise part the photos on either side at every zoom.
   Each cluster is a marker with its best-rated photo's thumbnail, the first in capture order among equals, and a count of its photos on a dark pill.
+- A marker steps off the cities' names its zoom shows by the least move that clears them all, so it covers none, going up before down where two moves are as short (user decision 2026-12-16).
+  It moves a marker's edge at most and stays on its place where no such move clears every name.
+  The names are read with libshumate's `VectorReader` from the bundled tiles around the marker, so the map knows their points and the zoom each shows from, and each is the box libshumate keeps clear around it, its ink as wide and its text size as high with two pixels about it.
+  libshumate does not say which names its own collisions hide, so a marker steps off those too, and a pan never moves it.
 - Only the clusters on screen or within half a screen of it get a marker, and a marker whose photos did not change is kept, so a large library costs a few dozen widgets and a pan adds only the markers it brings in.
 - A click on a marker, or Space on the one with the keyboard, selects its photos in the grid, where the Info pane and the culling keys act on them, and a double-click or Enter opens the loupe on its top photo, or on the first one the grid shows where a closed stack hides the top.
   A right click selects them and opens their menu (Photo menu).
   A marker whose photos are all selected is outlined in the accent colour.
 - The map fits every place into view whenever the folder or the search changes, or places come where there were none, and then the arrows pan, `+` and `-` zoom, Tab reaches the markers and Escape goes back to the grid.
+  It has no zoom buttons, and `+` and `-` step to the next whole level, as a fit and the clusters reckon in whole levels where libshumate's own step is a fifth of one.
+  A press while a step's animation runs goes on from the level it is headed to, the step taken as running for as long as its animation takes, since libshumate declares `animation-completed` with a marshaller for an argument it never passes.
   A fit and Show on Map go no closer than zoom 12, where the world still draws a coast or a name, while the map zooms on to 18 so photos close together still part (user decision 2026-12-15).
 - A folder without places says so in an `AdwStatusPage` that offers Geotag from GPX….
 
@@ -892,6 +901,7 @@ It follows the [GNOME Human Interface Guidelines](https://developer.gnome.org/hi
 | Select a Cluster's Photos | `Space`, click |
 | Open a Cluster's Top Photo in the Loupe | `Enter`, double-click |
 | Pan the Map | arrows |
+| Zoom In or Out a Level | `+`, `-` |
 | Back to the Grid | `Escape` |
 
 ### Compare and survey
