@@ -2,7 +2,7 @@
 //! each on a library inside `/tmp` and stepped on a timer, since the video plays and the
 //! slideshow paints in a window of its own.
 
-use super::{WALKED, only_in_tmp};
+use super::{fail, only_in_tmp, quit, ready};
 use crate::item::Item;
 use crate::window::Window;
 use colibri_core::Kind;
@@ -19,30 +19,6 @@ const CLIP: &str = "PXL_20260101_150300000.mp4";
 const EMPTY: &str = "PXL_20260101_154500000.mp4";
 /// How long a drill waits for what it asked for.
 const PATIENCE: Duration = Duration::from_secs(30);
-
-/// Say why the `drill` failed, and fail.
-fn fail(drill: &str, why: &str) -> ! {
-    eprintln!("bench {drill} failed: {why}");
-    std::process::exit(1);
-}
-
-fn quit(window: &Window) {
-    if let Some(app) = window.window.application() {
-        app.quit();
-    }
-}
-
-/// Whether the walk has landed with at least `n` photos in the grid, and the library's root then,
-/// which must be inside `/tmp`.
-fn ready(window: &Window, n: u32, drill: &str) -> Option<PathBuf> {
-    let grid = window.grid()?;
-    if !WALKED.get() || grid.store.n_items() < n {
-        return None;
-    }
-    let root = super::root_of(window)?;
-    only_in_tmp(drill, &root);
-    Some(root)
-}
 
 /// Run `step` every 20 ms until it answers `false`.
 fn every_tick(window: &Rc<Window>, step: impl Fn(&Rc<Window>) -> bool + 'static) {
@@ -140,7 +116,7 @@ pub fn video(window: &Rc<Window>, hold: bool) {
                     return true;
                 };
                 println!("{} placeholder-error=\"{e}\"", said.borrow());
-                quit(window);
+                quit(&window.window.downgrade());
                 return false;
             }
         }
@@ -198,7 +174,7 @@ pub fn slideshow(window: &Rc<Window>, hold: bool) {
         let waited = shown[1..6].iter().filter(|(_, ready)| !ready).count();
         println!("bench slideshow done photos=5 transitions=5 waited={waited}");
         show.window().close();
-        quit(window);
+        quit(&window.window.downgrade());
         false
     })
 }
@@ -265,7 +241,7 @@ pub fn print(window: &Rc<Window>, to: String) {
         only_in_tmp("print", &pdf);
         op.set_export_filename(&pdf);
         let at = Instant::now();
-        let quitting = window.clone();
+        let quitting = window.window.downgrade();
         op.connect_done(move |_, result| {
             let bytes = std::fs::metadata(&pdf).map_or(0, |m| m.len());
             let Some(turns) = page_turns(&pdf) else {

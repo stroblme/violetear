@@ -4,7 +4,7 @@
 //! its own with the `image` crate, and wait for the analysis pass to measure them.
 
 use super::dialogs::{heard_of, poll};
-use super::{WALKED, only_in_tmp};
+use super::{fail, ready};
 use crate::groups::Find;
 use crate::window::Window;
 use adw::prelude::*;
@@ -18,30 +18,12 @@ use std::rc::Rc;
 /// does not turn, as the copies the `image` crate writes keep no orientation.
 const SOURCE: &str = "2025/2025-08 Alps/IMG_0105.JPG";
 
-/// The library's root once its walk has landed with photos in the grid, which must be inside
-/// `/tmp`, as `drill` writes or rejects.
-fn ready(window: &Window, drill: &str) -> Option<std::path::PathBuf> {
-    let grid = window.grid()?;
-    if !WALKED.get() || grid.store.n_items() == 0 {
-        return None;
-    }
-    let root = super::root_of(window)?;
-    only_in_tmp(drill, &root);
-    Some(root)
-}
-
-/// Exit 1 saying `why`.
-fn fail(drill: &str, why: &str) -> ! {
-    eprintln!("bench {drill}: {why}");
-    std::process::exit(1);
-}
-
 /// Count the grid's cells with stacks, with the first stack opened and with every photo on its
 /// own, and print them with whether the config took the last.
 pub fn stacks(window: &Rc<Window>) {
     let (mut step, mut counts) = (0, Vec::new());
     poll(window, move |window| {
-        let (Some(_), Some(grid)) = (ready(window, "stacks"), window.grid()) else {
+        let (Some(_), Some(grid)) = (ready(window, 1, "stacks"), window.grid()) else {
             return false;
         };
         if step == 0 {
@@ -98,7 +80,7 @@ pub fn similar(window: &Rc<Window>, shot: Option<PathBuf>) {
     const LATER: &str = "2025/2025-08 Alps/IMG_0105-later.JPG";
     let (mut step, mut last, mut waited) = (0, String::new(), 0);
     poll(window, move |window| {
-        let Some(root) = ready(window, "similar") else {
+        let Some(root) = ready(window, 1, "similar") else {
             return false;
         };
         let groups = window.groups.borrow().clone();
@@ -246,7 +228,7 @@ pub fn quality(window: &Rc<Window>, shot: Option<PathBuf>) {
     let (mut step, mut asked, mut waited) = (0, 0, 0);
     let written = Rc::new(std::cell::Cell::new(false));
     poll(window, move |window| {
-        let Some(root) = ready(window, "quality") else {
+        let Some(root) = ready(window, 1, "quality") else {
             return false;
         };
         let Some(quality) = window.quality.borrow().clone() else {

@@ -5,7 +5,7 @@
 use super::dialogs::heard_of;
 use super::library::measured;
 use super::loupe::xtest;
-use super::{WALKED, after_paint, only_in_tmp, until};
+use super::{NEVER, after_paint, fail, ready, soon, until};
 use crate::item::Item;
 use crate::window::Window;
 use adw::prelude::*;
@@ -14,19 +14,7 @@ use gtk::{gdk, glib};
 use std::cell::Cell;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
-use std::time::{Duration, Instant};
-
-/// Whether the walk has landed with at least `n` photos in the grid, and the library's root then,
-/// which must be inside `/tmp` as `drill` writes.
-fn ready(window: &Window, n: u32, drill: &str) -> Option<std::path::PathBuf> {
-    let grid = window.grid()?;
-    if !WALKED.get() || grid.store.n_items() < n {
-        return None;
-    }
-    let root = super::root_of(window)?;
-    only_in_tmp(drill, &root);
-    Some(root)
-}
+use std::time::Instant;
 
 /// The generated photo turned upright by its EXIF, and a landscape one beside it, each 600 by 400
 /// pixels before the turn.
@@ -237,27 +225,6 @@ pub fn survey(window: &Rc<Window>) {
 /// What the duplicates and quality views hide, as it acts on the grid's selection.
 const OFF_THE_GRID: &[&str] = &["survey", "slideshow", "geotag", "batch"];
 
-/// Exit 1 saying `why`.
-fn fail(why: &str) -> ! {
-    eprintln!("bench menu: {why}");
-    std::process::exit(1);
-}
-
-/// Wait until `ready` answers, failing after ten seconds.
-async fn soon<T>(
-    window: &glib::WeakRef<adw::ApplicationWindow>,
-    ready: impl Fn() -> Option<T>,
-) -> T {
-    let start = Instant::now();
-    until(window, || {
-        if start.elapsed() > Duration::from_secs(10) {
-            fail("what it waited for never came");
-        }
-        ready()
-    })
-    .await
-}
-
 /// How many menus are open in `window`, each a popover menu shown under it.
 fn menus(window: &Window) -> usize {
     let mut todo: Vec<gtk::Widget> = vec![window.window.clone().upcast()];
@@ -281,12 +248,12 @@ fn one_menu_on(window: &Window, item: &Item, view: &str, hidden: &[&str]) {
         current.join(",")
     );
     if open != 1 || current != [item.rel()] {
-        fail(&format!("{view} opened no menu on {}", item.rel()));
+        fail("menu", &format!("{view} opened no menu on {}", item.rel()));
     }
     let shown = (hidden.iter())
         .find(|name| (window.window.lookup_action(name)).is_some_and(|a| a.is_enabled()));
     if let Some(name) = shown {
-        fail(&format!("{view}'s menu offers win.{name}"));
+        fail("menu", &format!("{view}'s menu offers win.{name}"));
     }
 }
 
@@ -314,21 +281,21 @@ pub fn menu(window: &Rc<Window>) {
             window.survey.borrow().clone(),
             window.loupe(),
         ) else {
-            fail("no grid, compare, survey or loupe");
+            fail("menu", "no grid, compare, survey or loupe");
         };
         // The grid's photo, by Menu with the photos holding the keyboard.
         grid.select_images(1);
         grid.view.grab_focus();
         xtest("move 700 120; focus; key Menu; sleep 0.4; key Menu; sleep 0.3").await;
         let Some(first) = grid.selected().first().cloned() else {
-            fail("the grid selected no photo");
+            fail("menu", "the grid selected no photo");
         };
         one_menu_on(&window, &first, "grid", &[]);
         xtest("key Escape; sleep 0.3").await;
         // Compare's select, the side not active, by a right click.
         grid.select_images(2);
         crate::compare::open(&window);
-        soon(&win, || {
+        soon(&win, 10, "menu", NEVER, || {
             compare
                 .sides()
                 .iter()
@@ -338,11 +305,14 @@ pub fn menu(window: &Rc<Window>) {
         .await;
         let (side, select) = compare.select_side();
         let Some(select) = select else {
-            fail("compare shows no select");
+            fail("menu", "compare shows no select");
         };
         // Shift+Left and Shift+Right make the left or the right side active, and Tab takes the
         // keyboard on through compare's buttons and out of it, the active side kept.
-        soon(&win, || compare.page.has_focus().then_some(())).await;
+        soon(&win, 10, "menu", NEVER, || {
+            compare.page.has_focus().then_some(())
+        })
+        .await;
         xtest("key shift+Left; sleep 0.2").await;
         let left = compare.active_item().as_ref() == Some(&select);
         xtest("key shift+Right; sleep 0.2").await;
@@ -359,10 +329,13 @@ pub fn menu(window: &Rc<Window>) {
         let kept = compare.active_item().is_some_and(|i| i != select);
         println!("bench menu compare-keys left={left} right={right} tabs-out={tabs} kept={kept}");
         if !(left && right && kept) || in_compare() {
-            fail("Shift+Left, Shift+Right or Tab did not do their part in compare");
+            fail(
+                "menu",
+                "Shift+Left, Shift+Right or Tab did not do their part in compare",
+            );
         }
         let Some(bounds) = side.compute_bounds(&window.window) else {
-            fail("the select's side is not laid out");
+            fail("menu", "the select's side is not laid out");
         };
         let (sx, sy) = window.window.surface_transform();
         let (x, y) = (
@@ -376,7 +349,7 @@ pub fn menu(window: &Rc<Window>) {
         one_menu_on(&window, &select, "compare", &["compare", "geotag", "batch"]);
         // Its Open, the menu's first item, which has the keyboard as it opens.
         xtest("key Return; sleep 0.4").await;
-        soon(&win, || {
+        soon(&win, 10, "menu", NEVER, || {
             let shown = loupe.item().is_some_and(|i| i == select);
             (shown && window.front() == crate::views::Front::Loupe).then_some(())
         })
@@ -384,19 +357,19 @@ pub fn menu(window: &Rc<Window>) {
         let kept = compare.page.parent().is_some();
         println!("bench menu opened {} compare-kept={kept}", select.rel());
         if !kept {
-            fail("Open closed compare");
+            fail("menu", "Open closed compare");
         }
         // The loupe's photo, zoomed past its view, by a right click that must leave it where it
         // was, and by Menu.
         let viewer = loupe.viewer().clone();
         loupe.set_zoom(Some(3.0));
-        let view = soon(&win, || {
+        let view = soon(&win, 10, "menu", NEVER, || {
             let view = viewer.view();
             view.1.iter().all(Option::is_some).then_some(view)
         })
         .await;
         let Some((x, y)) = viewer.spot((0.5, 0.5)) else {
-            fail("the loupe is not laid out");
+            fail("menu", "the loupe is not laid out");
         };
         let (sx, sy) = window.window.surface_transform();
         xtest(&format!(
@@ -409,7 +382,7 @@ pub fn menu(window: &Rc<Window>) {
         one_menu_on(&window, &select, "loupe-click", loupe_hides);
         xtest("key Escape; sleep 0.3").await;
         if viewer.view() != view {
-            fail("a right click moved the loupe's photo");
+            fail("menu", "a right click moved the loupe's photo");
         }
         xtest("key Menu; sleep 0.4; key Menu; sleep 0.3").await;
         one_menu_on(&window, &select, "loupe-key", loupe_hides);
@@ -417,34 +390,34 @@ pub fn menu(window: &Rc<Window>) {
         // Survey's active photo, by Shift+F10 with survey holding the keyboard.
         grid.select_images(3);
         crate::survey::open(&window);
-        soon(&win, || {
+        soon(&win, 10, "menu", NEVER, || {
             let front = window.front() == crate::views::Front::Survey;
             (front && survey.page.has_focus()).then_some(())
         })
         .await;
         xtest("key shift+F10; sleep 0.4; key shift+F10; sleep 0.3").await;
         let Some(active) = survey.active_item() else {
-            fail("survey has no active photo");
+            fail("menu", "survey has no active photo");
         };
         one_menu_on(&window, &active, "survey", &["survey"]);
         xtest("key Escape; sleep 0.3").await;
         // The duplicates' active photo, by Menu with their tab holding the keyboard.
         if let Err(e) = std::fs::copy(root.join(SOURCE), root.join(COPY)) {
-            fail(&format!("cannot copy {SOURCE}: {e}"));
+            fail("menu", &format!("cannot copy {SOURCE}: {e}"));
         }
-        soon(&win, || heard_of(COPY).then_some(())).await;
+        soon(&win, 10, "menu", NEVER, || heard_of(COPY).then_some(())).await;
         let Some(groups) = window.groups.borrow().clone() else {
-            fail("no duplicates tab");
+            fail("menu", "no duplicates tab");
         };
         window.find_groups(crate::groups::Find::Duplicates);
-        soon(&win, || {
+        soon(&win, 10, "menu", NEVER, || {
             let listed = groups.listed().is_some_and(|g| !g.is_empty());
             (listed && groups.page.has_focus()).then_some(())
         })
         .await;
         xtest("key Menu; sleep 0.4; key Menu; sleep 0.3").await;
         let Some(active) = groups.active_item() else {
-            fail("the duplicates have no active photo");
+            fail("menu", "the duplicates have no active photo");
         };
         one_menu_on(&window, &active, "duplicates", OFF_THE_GRID);
         xtest("key Escape; sleep 0.3").await;
@@ -453,29 +426,32 @@ pub fn menu(window: &Rc<Window>) {
         let blurred = (image::open(root.join(SOURCE)))
             .and_then(|photo| photo.blur(3.0).save(root.join(BLURRED)));
         if let Err(e) = blurred {
-            fail(&format!("cannot blur {SOURCE}: {e}"));
+            fail("menu", &format!("cannot blur {SOURCE}: {e}"));
         }
         until(&win, || measured(&window, &[BLURRED]).then_some(())).await;
         let Some(quality) = window.quality.borrow().clone() else {
-            fail("no quality tab");
+            fail("menu", "no quality tab");
         };
         window.find_suspects();
-        let suspects = soon(&win, || quality.listed().filter(|s| !s.is_empty())).await;
+        let suspects = soon(&win, 10, "menu", NEVER, || {
+            quality.listed().filter(|s| !s.is_empty())
+        })
+        .await;
         xtest("sleep 0.3; key Menu; sleep 0.4; key Menu; sleep 0.3").await;
         let Some(suspect) = (quality.selected().into_iter()).find(|i| i.rel() == BLURRED) else {
             let listed: Vec<String> = suspects.into_iter().map(|(rel, _)| rel).collect();
-            fail(&format!(
-                "no blurred suspect selected among {}",
-                listed.join(",")
-            ));
+            fail(
+                "menu",
+                &format!("no blurred suspect selected among {}", listed.join(",")),
+            );
         };
         one_menu_on(&window, &suspect, "quality", OFF_THE_GRID);
         xtest("key Escape; sleep 0.3").await;
         // A marker of the map, with none of the grid's photos selected, by Menu on the marker.
         let Some(map) = crate::map::open_with(&window) else {
-            fail("no map");
+            fail("menu", "no map");
         };
-        let marker = soon(&win, || {
+        let marker = soon(&win, 10, "menu", NEVER, || {
             // Once the map has taken the keyboard, which it does on idle as it opens and a main
             // loop busy drawing the world's tiles can put off past its markers' coming.
             let focus = gtk::prelude::GtkWindowExt::focus(&window.window)?;
@@ -505,7 +481,7 @@ pub fn menu(window: &Rc<Window>) {
         let (open, current) = (menus(&window), window.current().len());
         println!("bench menu map menus={open} current={current}");
         if open != 1 || current == 0 {
-            fail("Menu on a marker opened no menu on its photos");
+            fail("menu", "Menu on a marker opened no menu on its photos");
         }
         xtest("key Escape; sleep 0.3").await;
         println!("bench menu done");

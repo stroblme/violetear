@@ -3,9 +3,8 @@
 //! a library outside `/tmp`.
 
 use super::dialogs::poll;
-use super::grid::soon_in;
 use super::loupe::xtest;
-use super::{WALKED, only_in_tmp};
+use super::{fail, ms, ready, soon};
 use crate::palette::{self, Mode, Palette};
 use crate::window::Window;
 use adw::prelude::*;
@@ -16,23 +15,6 @@ use std::path::PathBuf;
 use std::rc::{Rc, Weak};
 use std::time::Instant;
 
-/// The library's root once its walk has landed with photos in the grid.
-fn ready(window: &Window, drill: &str) -> Option<PathBuf> {
-    let grid = window.grid()?;
-    if !WALKED.get() || grid.store.n_items() == 0 {
-        return None;
-    }
-    let root = window.library()?.local()?.root().to_path_buf();
-    only_in_tmp(drill, &root);
-    Some(root)
-}
-
-/// Exit 1 saying `why`.
-fn fail(drill: &str, why: &str) -> ! {
-    eprintln!("bench {drill}: {why}");
-    std::process::exit(1);
-}
-
 /// The first `n` rows of `palette`, comma-separated.
 fn first(palette: &Palette, n: usize) -> String {
     palette
@@ -42,11 +24,6 @@ fn first(palette: &Palette, n: usize) -> String {
         .take(n)
         .collect::<Vec<_>>()
         .join(",")
-}
-
-/// Milliseconds since `since`.
-fn ms(since: Instant) -> String {
-    format!("{:.1}", since.elapsed().as_secs_f64() * 1000.0)
 }
 
 /// Note in `painted` the first frame after which `palette` shows rows, and with `listed` the
@@ -83,7 +60,7 @@ pub fn palette(window: &Rc<Window>) {
     let mut rated: Option<(String, u8)> = None;
     let done: Rc<Cell<bool>> = Rc::default();
     poll(window, move |window| {
-        let Some(root) = ready(window, "palette") else {
+        let Some(root) = ready(window, 1, "palette") else {
             return false;
         };
         match step {
@@ -103,7 +80,10 @@ pub fn palette(window: &Rc<Window>) {
                     return false;
                 };
                 let n = commands.rows().0.len();
-                println!("bench palette commands first-rows {} rows={n}", ms(since));
+                println!(
+                    "bench palette commands first-rows {:.1} rows={n}",
+                    ms(since)
+                );
                 commands.type_query("3 st");
             }
             2 => {
@@ -152,7 +132,7 @@ pub fn palette(window: &Rc<Window>) {
                 };
                 let n = photos.rows().0.len();
                 println!(
-                    "bench palette photos listed {} rows={n} first={}",
+                    "bench palette photos listed {:.1} rows={n} first={}",
                     ms(since),
                     first(photos, 3)
                 );
@@ -189,7 +169,7 @@ pub fn undo(window: &Rc<Window>) {
     let mut rated: Option<(String, Option<u8>, u8)> = None;
     let done: Rc<Cell<bool>> = Rc::new(Cell::new(false));
     poll(window, move |window| {
-        let Some(root) = ready(window, "undo") else {
+        let Some(root) = ready(window, 1, "undo") else {
             return false;
         };
         let stars = |rel: &str| sidecar::read(&root.join(rel)).unwrap_or_default().rating;
@@ -278,7 +258,7 @@ async fn info(window: Weak<Window>, root: PathBuf) {
     crate::cull::key(&window, &items, gdk::Key::_5, gdk::ModifierType::empty());
     let stars = |n: Option<&str>| (window.info.stars().as_deref() == n).then_some(());
     let why = "the Info pane never showed the stars `5` gave";
-    soon_in(&win, "undo", why, || stars(Some("5"))).await;
+    soon(&win, 5, "undo", why, || stars(Some("5"))).await;
     println!("bench undo info stars=5");
     window.writes.run(|| ()).await;
     let second = &items[1];
@@ -290,7 +270,7 @@ async fn info(window: Weak<Window>, root: PathBuf) {
         fail("undo", &format!("cannot write the sidecar: {e}"));
     }
     let why = "the Info pane never followed the index's news of a sidecar";
-    soon_in(&win, "undo", why, || stars(None)).await;
+    soon(&win, 5, "undo", why, || stars(None)).await;
     println!("bench undo info mixed=true");
     xtest("move 140 600; focus").await;
     window.info.focus_tags();

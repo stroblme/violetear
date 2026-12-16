@@ -3,7 +3,7 @@
 //! two looks on.
 
 use super::dialogs::poll;
-use super::{WALKED, shot};
+use super::{WALKED, fail, shot};
 use crate::window::Window;
 use adw::prelude::*;
 use colibri_core::config::Theme;
@@ -49,8 +49,10 @@ pub fn sidebar(window: &Rc<Window>, shots: PathBuf) {
         wait = 20;
         let split = (window.panes.ancestor(gtk::Paned::static_type()))
             .and_downcast::<gtk::Paned>()
-            .unwrap_or_else(|| fail("no sidebar"));
-        let sidebar = split.start_child().unwrap_or_else(|| fail("no sidebar"));
+            .unwrap_or_else(|| fail("sidebar", "no sidebar"));
+        let sidebar = split
+            .start_child()
+            .unwrap_or_else(|| fail("sidebar", "no sidebar"));
         match step {
             0 => {
                 let grid = window
@@ -85,7 +87,7 @@ pub fn sidebar(window: &Rc<Window>, shots: PathBuf) {
                     .collect();
                 println!("bench sidebar looks on={}", on.join(","));
                 if on != ["Black & White", "Warm"] {
-                    fail("the looks shown are not the two the photo holds");
+                    fail("sidebar", "the looks shown are not the two the photo holds");
                 }
                 let pages = window.panes.pages();
                 let pages = (0..pages.n_items()).filter_map(|i| pages.item(i));
@@ -110,6 +112,7 @@ pub fn sidebar(window: &Rc<Window>, shots: PathBuf) {
                     );
                     if (width, narrowest) != WIDTHS || !cut.is_empty() {
                         fail(
+                            "sidebar",
                             "the sidebar is not 280 px as it opens or 200 px at its narrowest, or it cuts a label at 280 px",
                         );
                     }
@@ -134,7 +137,8 @@ pub fn sidebar(window: &Rc<Window>, shots: PathBuf) {
                         tries += 1;
                         return false;
                     }
-                    let shown = (window.panes.visible_child()).unwrap_or_else(|| fail("no pane"));
+                    let shown = (window.panes.visible_child())
+                        .unwrap_or_else(|| fail("sidebar", "no pane"));
                     let labels = descendants(&shown).into_iter();
                     let labels = labels.filter_map(|w| w.downcast::<gtk::Label>().ok());
                     let ellipsized = labels.filter(|l| l.is_mapped() && l.layout().is_ellipsized());
@@ -177,7 +181,7 @@ fn looks(window: &Window) -> Vec<gtk::ToggleButton> {
             .find(|t| t.tooltip_text().as_deref() == Some(name));
         toggle
             .cloned()
-            .unwrap_or_else(|| fail("a look has no toggle"))
+            .unwrap_or_else(|| fail("sidebar", "a look has no toggle"))
     };
     develop::looks()
         .iter()
@@ -195,9 +199,4 @@ fn descendants(root: &gtk::Widget) -> Vec<gtk::Widget> {
         all.push(widget);
     }
     all
-}
-
-fn fail(why: &str) -> ! {
-    eprintln!("bench sidebar failed: {why}");
-    std::process::exit(1);
 }

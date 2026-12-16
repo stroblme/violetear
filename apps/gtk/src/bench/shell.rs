@@ -15,7 +15,7 @@
 //! The holder lives in `$TMPDIR/colibri-<uid>`, so the drill refuses a `TMPDIR` that is not the
 //! scratch one `build-aux/headless.sh` gives, and with it the user's own holder and shells.
 
-use super::WALKED;
+use super::{WALKED, ms, only_in_tmp};
 use crate::terminal::Term;
 use crate::window::Window;
 use adw::prelude::*;
@@ -43,13 +43,7 @@ pub fn drill(window: &Rc<Window>, step: String) {
         else {
             return fail(&window, "the library's walk never landed");
         };
-        if !root.starts_with("/tmp") {
-            eprintln!(
-                "bench shell refuses {}: only a library inside /tmp",
-                root.display()
-            );
-            std::process::exit(1);
-        }
+        only_in_tmp("shell", &root);
         match step.as_str() {
             "back" => back(&window).await,
             "lost" => lost(&window, &lock).await,
@@ -307,14 +301,10 @@ async fn until<T>(limit: Duration, ready: impl Fn() -> Option<T>) -> Option<T> {
     }
 }
 
-fn ms(since: Instant) -> f64 {
-    since.elapsed().as_secs_f64() * 1000.0
-}
-
+/// Quit the app, then fail saying `why`.
 fn fail(window: &Window, why: &str) {
-    eprintln!("bench shell: {why}");
     if let Some(app) = window.window.application() {
         app.quit();
     }
-    std::process::exit(1);
+    super::fail("shell", why);
 }

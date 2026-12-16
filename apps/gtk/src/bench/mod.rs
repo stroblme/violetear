@@ -419,22 +419,9 @@ pub fn install_bench_hooks(window: &Rc<Window>) {
 fn cull(window: &Rc<Window>) {
     let pressed = Cell::new(false);
     after_paint(window, move |window| {
-        if !window
-            .grid()
-            .is_some_and(|g| WALKED.get() && g.store.n_items() > 0)
-        {
-            return false;
-        }
-        let Some(root) = root_of(window) else {
+        let Some(root) = ready(window, 1, "cull") else {
             return false;
         };
-        if !root.starts_with("/tmp") {
-            eprintln!(
-                "bench cull writes, so it refuses {}: only a library inside /tmp",
-                root.display()
-            );
-            std::process::exit(1);
-        }
         if pressed.replace(true) {
             return false;
         }
@@ -496,6 +483,57 @@ async fn until<T>(
             return found;
         }
         glib::timeout_future(Duration::from_millis(20)).await;
+    }
+}
+
+/// What a wait for nothing in particular says when it gives up.
+const NEVER: &str = "what it waited for never came";
+
+/// Wait at most `secs` seconds for `ready`, then fail `drill` saying `why`.
+async fn soon<T>(
+    window: &glib::WeakRef<adw::ApplicationWindow>,
+    secs: u64,
+    drill: &str,
+    why: &str,
+    ready: impl Fn() -> Option<T>,
+) -> T {
+    let start = Instant::now();
+    until(window, || {
+        if start.elapsed() > Duration::from_secs(secs) {
+            fail(drill, why);
+        }
+        ready()
+    })
+    .await
+}
+
+/// The library's root once its walk has landed with at least `n` photos in the grid, which must
+/// be inside `/tmp`, as `drill` writes.
+fn ready(window: &Window, n: u32, drill: &str) -> Option<PathBuf> {
+    let grid = window.grid()?;
+    if !WALKED.get() || grid.store.n_items() < n {
+        return None;
+    }
+    let root = root_of(window)?;
+    only_in_tmp(drill, &root);
+    Some(root)
+}
+
+/// Exit 1 saying why `drill` failed.
+fn fail(drill: &str, why: &str) -> ! {
+    eprintln!("bench {drill} failed: {why}");
+    std::process::exit(1);
+}
+
+/// Milliseconds since `since`.
+fn ms(since: Instant) -> f64 {
+    since.elapsed().as_secs_f64() * 1000.0
+}
+
+/// Quit the app, unless its window is gone already.
+fn quit(window: &glib::WeakRef<adw::ApplicationWindow>) {
+    if let Some(app) = window.upgrade().and_then(|w| w.application()) {
+        app.quit();
     }
 }
 
