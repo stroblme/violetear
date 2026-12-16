@@ -6,6 +6,7 @@
 //! keyboard, Page Up and Page Down pick a point, the arrows move it and Delete removes it.
 
 use super::histogram::{self, Channel};
+use super::pane::plain_row;
 use adw::prelude::*;
 use colibri_core::develop::{Curve, Curves, Histogram};
 use gtk::{cairo, gdk, glib};
@@ -75,12 +76,7 @@ impl CurveEditor {
             .build();
         column.append(&switch);
         column.append(&area);
-        let root = gtk::ListBoxRow::builder()
-            .child(&column)
-            .activatable(false)
-            .selectable(false)
-            .focusable(false)
-            .build();
+        let root = plain_row(&column);
         let editor = Rc::new(CurveEditor {
             root,
             area,
@@ -185,31 +181,25 @@ impl CurveEditor {
         }
     }
 
+    fn curve_of_mut<'a>(&self, curves: &'a mut Curves) -> &'a mut Curve {
+        match self.channel.get() {
+            Channel::Luma => &mut curves.master,
+            Channel::Red => &mut curves.red,
+            Channel::Green => &mut curves.green,
+            Channel::Blue => &mut curves.blue,
+        }
+    }
+
     /// Put `points` in the curve edited, and tell of the curves with the point picked left out
     /// while it is dragged off.
     fn store(&self, points: Vec<[f32; 2]>) {
         let mut told = self.curves.borrow().clone();
-        {
-            let mut curves = self.curves.borrow_mut();
-            let curve = match self.channel.get() {
-                Channel::Luma => &mut curves.master,
-                Channel::Red => &mut curves.red,
-                Channel::Green => &mut curves.green,
-                Channel::Blue => &mut curves.blue,
-            };
-            curve.0 = points.clone();
-        }
+        self.curve_of_mut(&mut self.curves.borrow_mut()).0 = points.clone();
         let mut shown = points;
         if let Some((i, true)) = self.picked.get() {
             shown.remove(i);
         }
-        let curve = match self.channel.get() {
-            Channel::Luma => &mut told.master,
-            Channel::Red => &mut told.red,
-            Channel::Green => &mut told.green,
-            Channel::Blue => &mut told.blue,
-        };
-        curve.0 = shown;
+        self.curve_of_mut(&mut told).0 = shown;
         if let Some(changed) = self.changed.borrow().as_ref() {
             changed(told);
         }

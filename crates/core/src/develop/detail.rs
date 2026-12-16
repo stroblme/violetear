@@ -371,27 +371,7 @@ fn gaussian(src: &[f32], width: usize, sigma: f32) -> Vec<f32> {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    /// A `width` × `height` photo of `colour(x, y)`.
-    fn paint(width: u32, height: u32, colour: impl Fn(u32, u32) -> [f32; 3]) -> Rgba32F {
-        Rgba32F {
-            width,
-            height,
-            data: (0..width * height)
-                .flat_map(|i| {
-                    let [r, g, b] = colour(i % width, i / width);
-                    [r, g, b, 1.0]
-                })
-                .collect(),
-        }
-    }
-
-    /// Repeatable noise from −1 to 1.
-    fn noise(x: u32, y: u32, seed: u32) -> f32 {
-        let n = (x.wrapping_mul(73_856_093) ^ y.wrapping_mul(19_349_663) ^ seed)
-            .wrapping_mul(2_654_435_761);
-        (n >> 8) as f32 / (1u32 << 23) as f32 - 1.0
-    }
+    use crate::develop::tests::{noise, paint};
 
     /// The mean and variance of channel `c` over the pixels with `x` in `xs`.
     fn stats(image: &Rgba32F, xs: std::ops::Range<u32>, c: usize) -> (f32, f32) {

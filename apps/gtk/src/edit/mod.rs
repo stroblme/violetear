@@ -18,7 +18,6 @@ mod sliders;
 
 use crate::item::Item;
 use crate::loupe::Tool;
-use crate::toasts::Toast;
 use crate::window::Window;
 use adw::prelude::*;
 use colibri_core::develop::{self, Histogram, Params};
@@ -123,6 +122,11 @@ impl Edit {
             .unwrap_or_default()
     }
 
+    /// The adjustments of the photo the pane edits, the identity without one.
+    fn item_params(&self) -> Params {
+        (self.item()).map_or_else(Params::default, |item| self.params(&item.rel()))
+    }
+
     /// Whether the photo at `rel` holds edits not saved as they stand, which its cell marks.
     pub fn unsaved(&self, rel: &str) -> bool {
         self.edits.borrow().get(rel).is_some_and(History::unsaved)
@@ -203,15 +207,13 @@ impl Edit {
 
     /// Set the pane's controls to the photo's adjustments, writing nothing back.
     fn refresh(&self) {
-        let rel = self.item().map(|item| item.rel()).unwrap_or_default();
-        self.pane.refresh(&self.params(&rel));
+        self.pane.refresh(&self.item_params());
         self.show_changes();
     }
 
     /// Show on the pane which looks the photo holds and what each Revert would put back.
     fn show_changes(&self) {
-        let rel = self.item().map(|item| item.rel()).unwrap_or_default();
-        self.pane.show_changes(&self.params(&rel));
+        self.pane.show_changes(&self.item_params());
     }
 
     /// The loupe's histogram of its latest render.
@@ -357,7 +359,7 @@ impl Edit {
     /// Copy `item`'s adjustments, leaving its spots and geometry, for Paste Edits.
     pub fn copy(&self, item: &Item) {
         self.clipboard
-            .replace(Some(history::portable(&self.params(&item.rel()))));
+            .replace(Some(self.params(&item.rel()).portable()));
         if let Some(window) = self.window() {
             window.toast("Copied the edits");
             window.sync_front();
@@ -514,12 +516,5 @@ impl Edit {
             }
         });
         dialog.present(Some(&window.window));
-    }
-
-    /// Say `title` in a toast with Undo running `undo`.
-    fn toast_with_undo(&self, title: &str, undo: impl Fn() + 'static) {
-        if let Some(window) = self.window() {
-            window.toasts.add(Toast::new(title).button("_Undo", undo));
-        }
     }
 }

@@ -34,16 +34,19 @@ mod retouch;
 mod scene;
 mod tone;
 
+use std::path::Path;
 use std::sync::OnceLock;
 
 use rayon::prelude::*;
 use serde::{Deserialize, Serialize};
 
+use crate::Result;
 pub use crate::decode::Rgba32F;
+use crate::decode::{self, Decoded};
 pub use auto::{auto_exposure, auto_white_balance};
 pub use detail::Detail;
 pub use geometry::Geometry;
-pub use histogram::{Histogram, histogram};
+pub use histogram::Histogram;
 pub use lens::{Lens, LensInfo};
 pub use looks::{Look, looks};
 pub use retouch::{Disc, Retouch, Spot, SpotKind};
@@ -64,6 +67,18 @@ pub struct Params {
     /// How far below white the highlights start to roll off, from 0 (not at all) to 1.
     pub rolloff: f32,
     pub geometry: Geometry,
+}
+
+impl Params {
+    /// What a preset or a paste carries: everything but the spots and the geometry, which belong
+    /// to the photo they were placed on.
+    pub fn portable(&self) -> Params {
+        Params {
+            retouch: Retouch::default(),
+            geometry: Geometry::default(),
+            ..self.clone()
+        }
+    }
 }
 
 /// A shift of the photo's white, relative to how it was taken.
@@ -201,33 +216,24 @@ impl Stage {
         dst: &mut Rgba32F,
     ) {
         let data = src.map(|s| s.data.as_slice());
+        // Retouching and the detail stages work in place, so they start from a copy of their input.
+        if let Some(src) = src
+            && matches!(self, Stage::Retouch | Stage::Denoise | Stage::Sharpen)
+        {
+            dst.clone_from(src);
+        }
         match self {
             Stage::Lens => match src {
                 Some(src) => lens::apply(&params.lens, lens, src, dst),
                 None => lens::apply(&params.lens, lens, &std::mem::take(dst), dst),
             },
-            Stage::Retouch => {
-                if let Some(src) = src {
-                    dst.clone_from(src);
-                }
-                retouch::apply(&params.retouch, dst);
-            }
-            Stage::Denoise => {
-                if let Some(src) = src {
-                    dst.clone_from(src);
-                }
-                detail::denoise(&params.detail, dst);
-            }
+            Stage::Retouch => retouch::apply(&params.retouch, dst),
+            Stage::Denoise => detail::denoise(&params.detail, dst),
             Stage::Scene => map(data, &mut dst.data, scene::prepare(params)),
             Stage::Tone => map(data, &mut dst.data, tone::prepare(params.tone)),
             Stage::Color => color::run(&params.color, data, &mut dst.data),
             Stage::Curve => map(data, &mut dst.data, curve::prepare(&params.curves)),
-            Stage::Sharpen => {
-                if let Some(src) = src {
-                    dst.clone_from(src);
-                }
-                detail::sharpen(&params.detail, dst);
-            }
+            Stage::Sharpen => detail::sharpen(&params.detail, dst),
             Stage::Display => map(data, &mut dst.data, display::prepare(params.rolloff)),
             // A new size cannot be written in place, so the input is moved out first.
             Stage::Geometry => match src {
@@ -274,9 +280,22 @@ fn map(src: Option<&[f32]>, dst: &mut [f32], pixel: impl Fn([f32; 3]) -> [f32; 3
     }
 }
 
+/// The photo at `source` decoded whole and rendered with `params` by [`apply`], as a save or a
+/// print does, with what its file carries beside the pixels. Lens correction looks its profile up
+/// by the camera and lens the source's EXIF names.
+pub(crate) fn render(source: &Path, params: &Params) -> Result<Decoded> {
+    let mut decoded = decode::decode(source)?;
+    let lens = match params.lens.enabled {
+        true => LensInfo::from(&crate::exif::read(source)?),
+        false => LensInfo::default(),
+    };
+    apply(&mut decoded.pixels, params, &lens);
+    Ok(decoded)
+}
+
 /// `params` rendered onto `pixels` in place, keeping no stage's output, as a save does. The
 /// geometry gives `pixels` the size of its crop, and `lens` names the lens it was taken with.
-pub(crate) fn apply(pixels: &mut Rgba32F, params: &Params, lens: &LensInfo) {
+fn apply(pixels: &mut Rgba32F, params: &Params, lens: &LensInfo) {
     let profile = params.lens.enabled.then(|| lens::find(lens)).flatten();
     for stage in STAGES {
         if !stage.is_identity(params, profile.as_ref()) {
@@ -331,8 +350,9 @@ impl Pipeline {
         profile.as_ref().map(|p| p.lens.model.as_str())
     }
 
-    /// The photo before any stage, which the automatic fixes read.
-    pub fn input(&self) -> &Rgba32F {
+    /// The photo before any stage, which the timing test starts each stage from.
+    #[cfg(test)]
+    fn input(&self) -> &Rgba32F {
         &self.input
     }
 
@@ -443,6 +463,27 @@ mod tests {
     fn photo() -> Rgba32F {
         let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/IMG_0104.JPG");
         decode::decode(&path).unwrap().pixels
+    }
+
+    /// A `width` × `height` photo of `colour(x, y)`, for the stages' tests.
+    pub(super) fn paint(width: u32, height: u32, colour: impl Fn(u32, u32) -> [f32; 3]) -> Rgba32F {
+        Rgba32F {
+            width,
+            height,
+            data: (0..width * height)
+                .flat_map(|i| {
+                    let [r, g, b] = colour(i % width, i / width);
+                    [r, g, b, 1.0]
+                })
+                .collect(),
+        }
+    }
+
+    /// Repeatable noise from −1 to 1.
+    pub(super) fn noise(x: u32, y: u32, seed: u32) -> f32 {
+        let n = (x.wrapping_mul(73_856_093) ^ y.wrapping_mul(19_349_663) ^ seed)
+            .wrapping_mul(2_654_435_761);
+        (n >> 8) as f32 / (1u32 << 23) as f32 - 1.0
     }
 
     /// Params that set every stage away from its identity.

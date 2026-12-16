@@ -102,22 +102,12 @@ impl History {
     }
 }
 
-/// What a preset or a paste carries from `params`: everything but the spots and the geometry,
-/// which belong to the photo they were placed on.
-pub fn portable(params: &Params) -> Params {
-    Params {
-        retouch: Default::default(),
-        geometry: Default::default(),
-        ..params.clone()
-    }
-}
-
 /// `settings` laid onto a photo whose adjustments are `own`, which keeps its spots and geometry.
 pub fn onto(settings: &Params, own: &Params) -> Params {
     Params {
         retouch: own.retouch.clone(),
         geometry: own.geometry,
-        ..portable(settings)
+        ..settings.portable()
     }
 }
 

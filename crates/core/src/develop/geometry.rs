@@ -426,16 +426,11 @@ pub(super) fn catmull_rom(t: f32) -> [f32; 4] {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::develop::tests::paint;
 
     /// A `width` × `height` photo whose pixels count up from 0 in red, alpha 1.
     fn counted(width: u32, height: u32) -> Rgba32F {
-        Rgba32F {
-            width,
-            height,
-            data: (0..width * height)
-                .flat_map(|i| [i as f32, 0.0, 0.0, 1.0])
-                .collect(),
-        }
+        paint(width, height, |x, y| [(y * width + x) as f32, 0.0, 0.0])
     }
 
     fn render(src: &Rgba32F, g: &Geometry) -> Rgba32F {
@@ -664,13 +659,7 @@ mod tests {
     #[test]
     fn a_warp_samples_where_to_source_says_inside_the_photo() {
         let (w, h) = (120u32, 80u32);
-        let src = Rgba32F {
-            width: w,
-            height: h,
-            data: (0..w * h)
-                .flat_map(|i| [(i % w) as f32 + 0.5, (i / w) as f32 + 0.5, 0.0, 1.0])
-                .collect(),
-        };
+        let src = paint(w, h, |x, y| [x as f32 + 0.5, y as f32 + 0.5, 0.0]);
         let g = Geometry {
             straighten: -3.0,
             perspective: Perspective {

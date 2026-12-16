@@ -323,27 +323,7 @@ fn red_eye(image: &mut Rgba32F, disc: &Circle) {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    /// A `width` × `height` photo of `colour(x, y)`.
-    fn paint(width: u32, height: u32, colour: impl Fn(u32, u32) -> [f32; 3]) -> Rgba32F {
-        Rgba32F {
-            width,
-            height,
-            data: (0..width * height)
-                .flat_map(|i| {
-                    let [r, g, b] = colour(i % width, i / width);
-                    [r, g, b, 1.0]
-                })
-                .collect(),
-        }
-    }
-
-    /// Repeatable noise from −1 to 1.
-    fn noise(x: u32, y: u32) -> f32 {
-        let n =
-            (x.wrapping_mul(73_856_093) ^ y.wrapping_mul(19_349_663)).wrapping_mul(2_654_435_761);
-        (n >> 8) as f32 / (1u32 << 23) as f32 - 1.0
-    }
+    use crate::develop::tests::{noise, paint};
 
     fn at(image: &Rgba32F, x: u32, y: u32) -> [f32; 4] {
         *pixel(image, x as isize, y as isize)
@@ -351,7 +331,7 @@ mod tests {
 
     #[test]
     fn a_clone_copies_the_source_into_the_destination() {
-        let mut image = paint(100, 50, |x, y| [noise(x, y), noise(y, x), 0.5]);
+        let mut image = paint(100, 50, |x, y| [noise(x, y, 0), noise(y, x, 0), 0.5]);
         let before = image.clone();
         let retouch = Retouch {
             spots: vec![Spot {
@@ -383,7 +363,7 @@ mod tests {
         let (flat, under) = ([0.2, 0.3, 0.4], [0.6, 0.5, 0.2]);
         let mut image = paint(200, 100, |x, y| {
             if x >= 100 {
-                under.map(|v| v + 0.05 * noise(x, y))
+                under.map(|v| v + 0.05 * noise(x, y, 0))
             } else if (x as f32 - 49.5).hypot(y as f32 - 49.5) < 8.0 {
                 [0.8, 0.1, 0.1]
             } else {

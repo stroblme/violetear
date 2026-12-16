@@ -2,8 +2,6 @@
 
 use rayon::prelude::*;
 
-use super::Rgba32F;
-
 /// 256 bins for each of red, green and blue and for luma, counting pixels as the display shows
 /// them, in sRGB's 8-bit levels.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -13,11 +11,6 @@ pub struct Histogram {
     pub blue: [u32; 256],
     /// Rec.709 luma of the encoded levels, as Lightroom's and darktable's histograms count it.
     pub luma: [u32; 256],
-}
-
-/// The histogram of `pixels`, the pipeline's linear Rec.2020 output, once encoded for display.
-pub fn histogram(pixels: &Rgba32F) -> Histogram {
-    Histogram::from_srgb8(&crate::color::to_srgb8(pixels))
 }
 
 impl Histogram {

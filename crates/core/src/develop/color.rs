@@ -9,14 +9,8 @@
 
 use std::f32::consts::PI;
 
+use super::scene::REC2020_TO_XYZ;
 use super::{Band, Color, Mat, inverse, map, mul, times, to_f32};
-
-/// Rec.2020 RGB to CIE XYZ under D65, as in `scene`.
-const REC2020_TO_XYZ: Mat = [
-    [0.636_958_048, 0.144_616_904, 0.168_880_975],
-    [0.262_700_212, 0.677_998_072, 0.059_301_717],
-    [0.0, 0.028_072_693, 1.060_985_058],
-];
 
 /// XYZ to Oklab's cone responses, and the cube-rooted responses to L, a and b (Ottosson's M1, M2).
 const XYZ_TO_LMS: Mat = [

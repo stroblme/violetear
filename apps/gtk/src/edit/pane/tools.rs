@@ -1,7 +1,7 @@
 //! The Geometry and Retouch groups: the quarter turns and mirrors, the tools the loupe draws
 //! over its photo, the crop's aspect and a new disc's size.
 
-use super::{Pane, plain_row};
+use super::{Pane, plain_row, slider_column};
 use crate::edit::sliders::{ASPECTS, GEOMETRY, RETOUCH, Unit};
 use crate::loupe::Tool;
 use adw::prelude::*;
@@ -89,44 +89,20 @@ impl Pane {
         tools.append(&self.tool_button("Red Eye", "Red Eye", Tool::RedEye));
         group.append(&plain_row(&tools));
         let radius = self.radius.clone();
-        let size = gtk::Scale::builder()
-            .adjustment(&radius)
-            .digits(3)
-            .draw_value(false)
-            // No fill from the left, which reads as a level on a slider that rests at its middle.
-            .has_origin(false)
+        let name = gtk::Label::builder()
+            .label("Size")
+            .xalign(0.0)
             .hexpand(true)
             .build();
-        size.update_property(&[gtk::accessible::Property::Label("Size")]);
-        let value = gtk::Label::builder()
-            .label(Unit::Percent.format(radius.value()))
-            .css_classes(["numeric", "dimmed"])
-            .build();
-        let label = value.clone();
+        let (column, _, _, value) =
+            slider_column(name, &Unit::Percent.format(radius.value()), &radius);
         let weak = self.edit.borrow().clone();
         radius.connect_value_changed(move |radius| {
-            label.set_label(&Unit::Percent.format(radius.value()));
+            value.set_label(&Unit::Percent.format(radius.value()));
             if let Some(loupe) = weak.upgrade().and_then(|e| e.window()?.loupe()) {
                 loupe.set_radius(radius.value() as f32);
             }
         });
-        let line = gtk::Box::builder().spacing(6).build();
-        line.append(
-            &gtk::Label::builder()
-                .label("Size")
-                .xalign(0.0)
-                .hexpand(true)
-                .build(),
-        );
-        line.append(&value);
-        let column = gtk::Box::builder()
-            .orientation(gtk::Orientation::Vertical)
-            .margin_start(12)
-            .margin_end(6)
-            .margin_top(6)
-            .build();
-        column.append(&line);
-        column.append(&size);
         group.append(&plain_row(&column));
         self.sliders(group, RETOUCH);
     }

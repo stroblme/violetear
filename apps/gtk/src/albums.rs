@@ -39,7 +39,7 @@ impl Albums {
         ));
         let add = gtk::Button::builder()
             .icon_name("list-add-symbolic")
-            .tooltip_text("Save Search as Smart Album…")
+            .tooltip_text(crate::actions::label_of("win.save-search"))
             .action_name("win.save-search")
             .css_classes(["flat"])
             .build();
@@ -153,15 +153,14 @@ impl Albums {
             }
         ));
         row.add_controller(keys);
-        let click = gtk::GestureClick::builder()
-            .button(gdk::BUTTON_SECONDARY)
-            .build();
-        click.connect_pressed(glib::clone!(
-            #[weak]
-            button,
-            move |_, _, _, _| button.popup()
-        ));
-        row.add_controller(click);
+        crate::menu::on_right_click(
+            &row,
+            glib::clone!(
+                #[weak]
+                button,
+                move |_, _| button.popup()
+            ),
+        );
         row
     }
 
@@ -239,11 +238,13 @@ pub fn save(window: &Rc<Window>) {
         return window.toast("Type a search to save it as a smart album");
     }
     let (weak, body) = (Rc::downgrade(window), query.clone());
-    ask_name(
-        window,
+    let dialog = ask_name(
         "Save Search as Smart Album",
         &body,
         "",
+        "_Save",
+        // A name an album holds takes the new query.
+        |name| !name.is_empty(),
         move |name| {
             if let Some(window) = weak.upgrade() {
                 window
@@ -253,6 +254,7 @@ pub fn save(window: &Rc<Window>) {
             }
         },
     );
+    dialog.present(Some(&window.window));
 }
 
 /// Ask for a new name for the album `name`, refusing one another album holds.
@@ -261,12 +263,16 @@ fn rename(window: &Rc<Window>, name: &str) {
     let Some(album) = albums.iter().find(|a| a.name == name).cloned() else {
         return;
     };
+    let taken: Vec<String> = (albums.iter().map(|a| a.name.clone()))
+        .filter(|n| n != name)
+        .collect();
     let (weak, from) = (Rc::downgrade(window), name.to_string());
-    ask_name(
-        window,
+    let dialog = ask_name(
         "Rename Smart Album",
         &album.query,
         name,
+        "_Rename",
+        move |to| !to.is_empty() && !taken.iter().any(|t| t == to),
         move |to| {
             if let Some(window) = weak.upgrade() {
                 window
@@ -275,6 +281,9 @@ fn rename(window: &Rc<Window>, name: &str) {
             }
         },
     );
+    // Nothing typed yet, or the name as it is.
+    dialog.set_response_enabled("save", false);
+    dialog.present(Some(&window.window));
 }
 
 /// Delete the album `name`, with Undo in the toast that says so.
@@ -301,46 +310,36 @@ fn delete_album(window: &Rc<Window>, name: &str) {
     window.toasts.add(toast);
 }
 
-/// An `AdwAlertDialog` titled `heading` over `query` that asks for a name, `name` to start with,
-/// and hands a new one to `done`. A name another album holds is refused, unless it is `name`.
-fn ask_name(
-    window: &Rc<Window>,
+/// An `AdwAlertDialog` titled `heading` over `body` that asks for a name, `text` to start with,
+/// and hands it to `done`. Its `label` response, `save`, is enabled while `ok` holds for the name
+/// typed, trimmed, as the smart albums, the presets and the export presets ask for one.
+pub fn ask_name(
     heading: &str,
-    query: &str,
-    name: &str,
+    body: &str,
+    text: &str,
+    label: &str,
+    ok: impl Fn(&str) -> bool + 'static,
     done: impl Fn(String) + 'static,
-) {
-    let taken: Vec<String> = (window.shell.config.borrow().smart_albums.iter())
-        .map(|a| a.name.clone())
-        .filter(|n| n != name)
-        .collect();
-    let renaming = !name.is_empty();
+) -> adw::AlertDialog {
     let entry = gtk::Entry::builder()
         .placeholder_text("Name")
-        .text(name)
+        .text(text)
         .activates_default(true)
         .build();
     let dialog = adw::AlertDialog::builder()
         .heading(heading)
-        .body(query)
+        .body(body)
         .extra_child(&entry)
         .close_response("cancel")
         .default_response("save")
         .build();
-    let label = if renaming { "_Rename" } else { "_Save" };
     dialog.add_responses(&[("cancel", "_Cancel"), ("save", label)]);
     dialog.set_response_appearance("save", adw::ResponseAppearance::Suggested);
-    // Saving under a name an album holds replaces its query, so only a rename refuses one.
-    let ok = move |text: &str| {
-        let text = text.trim();
-        !text.is_empty() && !(renaming && taken.iter().any(|t| t == text))
-    };
-    // Nothing typed yet, or the name as it is.
-    dialog.set_response_enabled("save", false);
+    dialog.set_response_enabled("save", ok(text.trim()));
     entry.connect_changed(glib::clone!(
         #[weak]
         dialog,
-        move |entry| dialog.set_response_enabled("save", ok(&entry.text()))
+        move |entry| dialog.set_response_enabled("save", ok(entry.text().trim()))
     ));
     dialog.connect_response(None, move |_, response| {
         let name = entry.text().trim().to_string();
@@ -348,7 +347,7 @@ fn ask_name(
             done(name);
         }
     });
-    dialog.present(Some(&window.window));
+    dialog
 }
 
 /// `albums` with `query` saved as `name`, in place of the album of that name or after the rest.
