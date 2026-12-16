@@ -270,7 +270,8 @@ pub fn batch(window: &Rc<Window>) -> Option<(Rc<Output>, gtk::Button)> {
                 Some(at) => {
                     let config = window.shell.config.borrow();
                     let params = names.get(at).and_then(|name| config.presets.get(name));
-                    let Some(params) = params.cloned() else {
+                    // Without the spots and the geometry a preset edited by hand may still hold.
+                    let Some(params) = params.map(Params::portable) else {
                         return;
                     };
                     params

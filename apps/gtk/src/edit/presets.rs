@@ -1,7 +1,7 @@
 //! Presets: named adjustments in the config, saved from the photo edited without its spots and
 //! geometry, laid onto a photo from the Edit pane and onto a selection by a batch save.
 
-use super::{Edit, history};
+use super::Edit;
 use adw::prelude::*;
 use gtk::glib;
 use std::rc::Rc;
@@ -30,7 +30,7 @@ pub fn save(edit: &Rc<Edit>) {
         dialog,
         move |entry| dialog.set_response_enabled("save", !entry.text().trim().is_empty())
     ));
-    let params = history::portable(&edit.params(&item.rel()));
+    let params = edit.params(&item.rel()).portable();
     let weak = Rc::downgrade(&window);
     dialog.connect_response(None, move |_, response| {
         let name = entry.text().trim().to_string();

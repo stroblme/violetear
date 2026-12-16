@@ -185,13 +185,8 @@ fn params(args: &Args) -> Result<Params> {
         let preset = (presets()?.remove(name)).ok_or_else(|| {
             anyhow!("cannot apply the preset {name}: the config has no such preset")
         })?;
-        // As the Edit pane lays a preset onto a photo, everything but the spots and the geometry,
-        // here onto the defaults.
-        params = Params {
-            retouch: Default::default(),
-            geometry: Default::default(),
-            ..preset
-        };
+        // As the Edit pane lays a preset onto a photo, here onto the defaults.
+        params = preset.portable();
     }
     if let Some(path) = &args.params {
         let cannot = || format!("cannot read the adjustments in {}", path.display());

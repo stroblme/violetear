@@ -69,6 +69,18 @@ pub struct Params {
     pub geometry: Geometry,
 }
 
+impl Params {
+    /// What a preset or a paste carries: everything but the spots and the geometry, which belong
+    /// to the photo they were placed on.
+    pub fn portable(&self) -> Params {
+        Params {
+            retouch: Retouch::default(),
+            geometry: Geometry::default(),
+            ..self.clone()
+        }
+    }
+}
+
 /// A shift of the photo's white, relative to how it was taken.
 #[derive(Debug, Clone, Copy, PartialEq, Default, Serialize, Deserialize)]
 #[serde(default)]

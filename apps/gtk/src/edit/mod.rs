@@ -357,7 +357,7 @@ impl Edit {
     /// Copy `item`'s adjustments, leaving its spots and geometry, for Paste Edits.
     pub fn copy(&self, item: &Item) {
         self.clipboard
-            .replace(Some(history::portable(&self.params(&item.rel()))));
+            .replace(Some(self.params(&item.rel()).portable()));
         if let Some(window) = self.window() {
             window.toast("Copied the edits");
             window.sync_front();
