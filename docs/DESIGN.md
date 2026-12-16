@@ -582,11 +582,13 @@ It follows the [GNOME Human Interface Guidelines](https://developer.gnome.org/hi
 - Lens Correction names the photo's LensFun profile, which its switches need, or says there is none for the lens, while its vignetting amount works on any photo.
   The render thread makes each photo's pipeline with the lens its EXIF names and looks the profile up then.
 - Geometry holds the quarter turns and mirrors, the crop's aspect and the crop and straighten tools, and Retouch the heal, clone and red-eye tools with a new disc's size and every disc's feather.
+  A held aspect follows the crop the way round a turn or its undo leaves it, and a disc is drawn at the photo's scale where it lies, which a keystone changes away from the centre.
 
 ### Undo and saving
 
 - Each photo's edits live in memory with undo and redo, which `Ctrl+Z`, `Ctrl+Shift+Z` and the header's pair walk while the loupe is in front, and survive a step to another photo and back, while a photo with edits not saved shows a pencil over its grid cell.
 - A slider's drag is one step, as the pane holds the step open while a press is down and ends it a double-click's time after, so a reset by double-click joins the press before it.
+  A drag on the loupe's tools is one step too, a disc placed by a press included with the drag of its source that follows.
   A text being typed into keeps `Ctrl+Z` for its own typing.
 - Closing the window, quitting and opening another library ask first in an `AdwAlertDialog` while edits are not saved.
 - Save As… (`Ctrl+Shift+S`) saves the loupe's photo, or the one photo in front with its edits where the loupe is not, asking for a name, a folder and how to save, and saves on a worker, and the photo then holds nothing unsaved until it changes again.

@@ -63,7 +63,8 @@ pub(super) struct Overlay {
     selected: Cell<Option<usize>>,
     /// The radius a new disc gets, in the photo's short edge.
     pub radius: Cell<f32>,
-    /// The crop's width over its height in the output's pixels, `None` while free.
+    /// The crop's width over its height in the output's pixels, held either way round as the
+    /// crop stands, `None` while free.
     pub aspect: Cell<Option<f32>>,
 }
 
@@ -348,6 +349,8 @@ impl Loupe {
         let stage = self.stage()?;
         let params = self.params();
         let tool = self.overlay.tool.get();
+        // A drag is a step of its own, even begun as a slider's step waits out a double-click.
+        self.end_edit();
         let grab = match tool {
             Tool::None => return None,
             Tool::Level => Grab::Level,
@@ -376,7 +379,7 @@ impl Loupe {
     }
 
     /// Place a new disc at the source's `point`, a spot's source beside it, and hold the source,
-    /// so the drag that goes on picks where the spot paints from.
+    /// so the drag that goes on picks where the spot paints from, in the same step.
     fn place(self: &Rc<Self>, tool: Tool, point: [f32; 2]) -> Option<Grab> {
         let (w, h) = self.source_size()?;
         let radius = self.overlay.radius.get();
@@ -403,7 +406,7 @@ impl Loupe {
                     src: [x, point[1]],
                 };
                 let index = params.retouch.spots.len();
-                self.edit("place", |p| {
+                self.edit("disc", |p| {
                     p.retouch.spots.push(spot);
                     p.retouch.feather = feather;
                 });
@@ -415,7 +418,7 @@ impl Loupe {
             }
             None => {
                 let index = params.retouch.red_eye.len();
-                self.edit("place", |p| {
+                self.edit("disc", |p| {
                     p.retouch.red_eye.push(disc);
                     p.retouch.feather = feather;
                 });
@@ -425,7 +428,6 @@ impl Loupe {
                 }
             }
         };
-        self.end_edit();
         Some(grab)
     }
 
@@ -449,7 +451,7 @@ impl Loupe {
                     return;
                 };
                 let centre = [x + off[0], y + off[1]];
-                self.edit("move-disc", |p| {
+                self.edit("disc", |p| {
                     if let Some(spot) = p.retouch.spots.get_mut(index) {
                         match src {
                             true => spot.src = centre,
@@ -462,7 +464,7 @@ impl Loupe {
                 let Some([x, y]) = stage.area_to_source(now) else {
                     return;
                 };
-                self.edit("move-disc", |p| {
+                self.edit("disc", |p| {
                     if let Some(disc) = p.retouch.red_eye.get_mut(index) {
                         disc.centre = [x + off[0], y + off[1]];
                     }
@@ -487,6 +489,30 @@ impl Loupe {
         }
         self.end_edit();
         self.overlay.area.queue_draw();
+    }
+
+    /// Drag the tool up by `by` of the area's pixels from `at`, a point of the photo shown
+    /// normalised, or from the crop's bottom right corner without one, as the pointer would, for
+    /// `COLIBRI_BENCH_EDIT`.
+    #[cfg(feature = "bench")]
+    pub fn drag_tool(self: &Rc<Self>, at: Option<[f64; 2]>, by: (f64, f64)) -> bool {
+        let Some(stage) = self.stage() else {
+            return false;
+        };
+        let [x, y, w, h] = stage.rect;
+        let from = match at {
+            Some([u, v]) => (x + u * w, y + v * h),
+            None => {
+                let [_, _, right, bottom] = stage.crop_box(stage.crop(&self.params().geometry));
+                (right, bottom)
+            }
+        };
+        if self.grab(from, false).is_none() {
+            return false;
+        }
+        self.dragged(by.0, by.1);
+        self.dropped();
+        true
     }
 
     /// Follow the pointer, for the disc a click would place and the cursor over a handle.

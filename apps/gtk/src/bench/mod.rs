@@ -76,13 +76,16 @@
 //!   right click moved the loupe's photo. In compare it picks Open and prints `bench menu opened
 //!   <rel> compare-kept=true` once the loupe shows the select with compare still open, and it ends
 //!   with `bench menu done`. It writes, so it refuses a library outside `/tmp`.
-//! - `COLIBRI_BENCH_EDIT=1` with a folder: opens its `DSCF0401.JPG`, the generated photo at a
-//!   camera's size, in the loupe with the Edit pane in front, and prints `bench edit preview
-//!   <w>x<h>`, then for exposure and noise reduction moved through their sliders and for the
-//!   curve's middle point `bench edit <slider> median <ms> worst <ms> render median <ms> worst
-//!   <ms> n=<moves>`, each move timed from the change to the frame that shows it before the next
-//!   is made, and last `bench edit burst <moves> moves <n> renders last-frame <ms>` for moves made
-//!   all at once.
+//! - `COLIBRI_BENCH_EDIT=1` (or `<file.png>` for a picture of the turned crop) with a folder:
+//!   opens its `DSCF0401.JPG`, the generated photo at a camera's size, in the loupe with the Edit
+//!   pane in front, and prints `bench edit preview <w>x<h>`, then for exposure and noise reduction
+//!   moved through their sliders and for the curve's middle point `bench edit <slider> median
+//!   <ms> worst <ms> render median <ms> worst <ms> n=<moves>`, each move timed from the change to
+//!   the frame that shows it before the next is made, and `bench edit burst <moves> moves <n>
+//!   renders last-frame <ms>` for moves made all at once. Last it drags the loupe's tools and
+//!   prints `bench edit spot steps=1` once a spot placed and its source dragged go in one undo,
+//!   and `bench edit crop turned=<aspect> back=<aspect>` once a crop held to 3:2 keeps 2:3 after a
+//!   quarter turn and 3:2 after its undo, and exits 1 otherwise.
 //! - `COLIBRI_BENCH_EXPORT=1` with a folder inside `/tmp`: edits that photo with an exposure and
 //!   a crop, saves it as a JPEG into `export/` beside the library through Save As's own save,
 //!   then over the original through Overwrite's, and prints `bench export <file> <w>x<h> <ms>
@@ -304,8 +307,8 @@ pub fn install_bench_hooks(window: &Rc<Window>) {
     if std::env::var_os("COLIBRI_BENCH_MENU").is_some() {
         views::menu(window);
     }
-    if std::env::var_os("COLIBRI_BENCH_EDIT").is_some() {
-        edit::latency(window);
+    if let Some(shot) = std::env::var_os("COLIBRI_BENCH_EDIT") {
+        edit::latency(window, PathBuf::from(shot));
     }
     if std::env::var_os("COLIBRI_BENCH_EXPORT").is_some() {
         edit::export(window);

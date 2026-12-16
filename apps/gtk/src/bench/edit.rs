@@ -1,9 +1,10 @@
-//! The editing drills: the time from a slider's move to the frame that shows it, a save of an
-//! edited photo, and a batch saved with an export preset.
+//! The editing drills: the time from a slider's move to the frame that shows it with the loupe's
+//! tools after, a save of an edited photo, and a batch saved with an export preset.
 
 use super::dialogs::{only_in_tmp, poll};
-use super::{WALKED, after_paint};
+use super::{WALKED, after_paint, shot};
 use crate::edit::save;
+use crate::loupe::{Loupe, Tool};
 use crate::window::Window;
 use colibri_core::develop::{Curve, Params, geometry};
 use colibri_core::export::{Corner, ExportPreset, Format, Metadata, Size, Watermark};
@@ -11,7 +12,7 @@ use colibri_core::{Gps, Meta};
 use gtk::glib;
 use gtk::prelude::*;
 use std::cell::{Cell, RefCell};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::time::Instant;
 
@@ -70,6 +71,11 @@ enum Phase {
         asked: u64,
         frames: u64,
     },
+    /// The turned crop asked as render `asked` at `at`, for its picture.
+    Shot {
+        asked: u64,
+        at: Instant,
+    },
 }
 
 /// The sliders moved, each by a move's number: exposure and luminance noise reduction, the
@@ -88,8 +94,10 @@ fn slide(window: &Window, which: usize, n: usize) {
 }
 
 /// `COLIBRI_BENCH_EDIT`: each move waits for the frame that shows it, which is the latency a
-/// drag feels, then a burst shows that only the newest of many moves is rendered.
-pub fn latency(window: &Rc<Window>) {
+/// drag feels, then a burst shows that only the newest of many moves is rendered, and last the
+/// loupe's tools are dragged, with a picture of the turned crop at `shot` unless it is `1`.
+pub fn latency(window: &Rc<Window>, shot_at: PathBuf) {
+    let shot_at = (shot_at != Path::new("1")).then_some(shot_at);
     let phase = RefCell::new(Phase::Opening);
     let times: RefCell<Vec<(f64, f64)>> = RefCell::default();
     after_paint(window, move |window| {
@@ -153,11 +161,81 @@ pub fn latency(window: &Rc<Window>) {
                     loupe.frames() - frames,
                     at.elapsed().as_secs_f64() * 1e3
                 );
-                return true;
+                tools(window, &loupe);
+                let Some(_) = &shot_at else {
+                    return true;
+                };
+                let (asked, _, _, _) = loupe.renders();
+                let at = Instant::now();
+                *phase = Phase::Shot { asked, at };
+            }
+            &Phase::Shot { asked, at } => {
+                // Once the pane's Reverts have faded out.
+                let (_, shown, _, _) = loupe.renders();
+                if shown < asked || at.elapsed().as_millis() < 1000 {
+                    window.window.queue_draw();
+                    return false;
+                }
+                let path = shot_at.as_deref().unwrap_or(Path::new("1"));
+                return shot(&window.window, path);
             }
         }
         false
     });
+}
+
+/// Place a heal spot by a drag that moves its source, which one undo takes away, then hold the
+/// crop to 3:2, turn it a quarter and drag its corner, which keeps it 2:3, and again after the
+/// turn's undo, which keeps it 3:2. It prints `bench edit spot steps=1` and `bench edit crop
+/// turned=<aspect> back=<aspect>`, exits 1 otherwise and leaves the crop turned again.
+fn tools(window: &Window, loupe: &Rc<Loupe>) {
+    let rel = loupe.item().map(|item| item.rel()).unwrap_or_default();
+    let params = || window.edit.params(&rel);
+    window.edit.reset_all();
+    loupe.set_tool(Tool::Heal);
+    let dragged = loupe.drag_tool(Some([0.3, 0.5]), (0.0, 40.0));
+    let placed = params().retouch.spots;
+    window.edit.undo();
+    let moved = placed.first().is_some_and(|s| s.src[1] > s.dst.centre[1]);
+    if !dragged || placed.len() != 1 || !moved || !params().retouch.spots.is_empty() {
+        fail_edit("placing a spot and dragging its source took more than one undo");
+    }
+    println!("bench edit spot steps=1");
+
+    let Some((w, h)) = loupe.pixels().map(|p| (p.width, p.height)) else {
+        fail_edit("the loupe has no preview");
+    };
+    let aspect = || {
+        let g = params().geometry;
+        let (tw, th) = if g.rotate % 2 == 1 { (h, w) } else { (w, h) };
+        g.crop
+            .map_or(0.0, |c| c.width * tw as f32 / (c.height * th as f32))
+    };
+    let turn = || {
+        window
+            .edit
+            .change("turn", |p| p.geometry = p.geometry.turned(true));
+        window.edit.end_step();
+    };
+    loupe.set_tool(Tool::Crop);
+    loupe.set_aspect(Some(1.5));
+    turn();
+    loupe.drag_tool(None, (-40.0, -40.0));
+    let turned = aspect();
+    window.edit.undo();
+    window.edit.undo();
+    loupe.drag_tool(None, (-40.0, -40.0));
+    let back = aspect();
+    println!("bench edit crop turned={turned:.3} back={back:.3}");
+    if (turned - 2.0 / 3.0).abs() > 0.01 || (back - 1.5).abs() > 0.01 {
+        fail_edit("a held 3:2 crop did not keep the way round a turn left it");
+    }
+    turn();
+}
+
+fn fail_edit(why: &str) -> ! {
+    eprintln!("bench edit failed: {why}");
+    std::process::exit(1);
 }
 
 /// Make move `n` of slider `which` and wait for its frame.

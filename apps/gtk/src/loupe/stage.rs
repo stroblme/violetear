@@ -112,12 +112,21 @@ impl Stage {
         self.output_to_area(geometry::from_source(w, h, &self.geometry, point))
     }
 
-    /// A radius in the source's short edge as the area's pixels, as the warp keeps the scale
-    /// at the centre.
-    pub fn radius(&self, radius: f32) -> f64 {
+    /// A radius in the source's short edge as the area's pixels at the source's `centre`, the
+    /// mean of its reach across and down there, since a keystone scales the photo unevenly.
+    ///
+    /// ponytail: a circle, where a strong keystone draws the disc as a slight ellipse.
+    pub fn radius(&self, centre: [f32; 2], radius: f32) -> f64 {
         let (w, h) = self.size;
-        let (out, _) = geometry::frame_size(w, h, &self.geometry);
-        f64::from(radius) * f64::from(w.min(h)) * self.rect[2] / f64::from(out.max(1))
+        let r = radius * w.min(h) as f32;
+        let at = self.source_to_area(centre);
+        let reach = |point: [f32; 2]| {
+            let (x, y) = self.source_to_area(point);
+            (x - at.0).hypot(y - at.1)
+        };
+        let across = reach([centre[0] + r / w as f32, centre[1]]);
+        let down = reach([centre[0], centre[1] + r / h as f32]);
+        (across * down).sqrt()
     }
 
     /// Where the uncropped output shown lies in the turned frame the crop is normalised to, as
@@ -146,7 +155,7 @@ impl Stage {
     }
 
     /// A crop's corners in the area's pixels, as `[left, top, right, bottom]`.
-    fn crop_box(&self, crop: Crop) -> [f64; 4] {
+    pub fn crop_box(&self, crop: Crop) -> [f64; 4] {
         let [x, y, w, h] = self.region();
         let (left, top) = self.output_to_area([(crop.x - x) / w, (crop.y - y) / h]);
         let (right, bottom) = self.output_to_area([
@@ -207,8 +216,13 @@ impl Stage {
         } else {
             (w, h)
         };
-        // The aspect in normalised units, a pixel aspect over the frame's own.
-        let ratio = aspect.map(|a| a * th as f32 / tw as f32);
+        // The aspect in normalised units, a pixel aspect over the frame's own, the way round the
+        // crop stands, which a quarter turn and its undo flip under a held aspect.
+        let wide = from.width * tw as f32 >= from.height * th as f32;
+        let ratio = aspect.map(|a| {
+            let a = if (a >= 1.0) == wide { a } else { 1.0 / a };
+            a * th as f32 / tw as f32
+        });
         dragged(from, edges, d, region, min, ratio)
     }
 
@@ -269,7 +283,13 @@ impl Stage {
     ) {
         let (x, y) = self.source_to_area(centre);
         cr.new_sub_path();
-        cr.arc(x, y, self.radius(radius), 0.0, std::f64::consts::TAU);
+        cr.arc(
+            x,
+            y,
+            self.radius(centre, radius),
+            0.0,
+            std::f64::consts::TAU,
+        );
         stroke(cr, if thin { 1.0 } else { 1.5 }, colour);
     }
 
@@ -283,13 +303,16 @@ impl Stage {
             self.source_to_area(spot.dst.centre),
             self.source_to_area(spot.src),
         );
-        let r = self.radius(spot.dst.radius);
+        let (ra, rb) = (
+            self.radius(spot.dst.centre, spot.dst.radius),
+            self.radius(spot.src, spot.dst.radius),
+        );
         let (dx, dy) = (b.0 - a.0, b.1 - a.1);
         let length = dx.hypot(dy);
-        if length > 2.0 * r {
+        if length > ra + rb {
             let (ux, uy) = (dx / length, dy / length);
-            cr.move_to(a.0 + ux * r, a.1 + uy * r);
-            cr.line_to(b.0 - ux * r, b.1 - uy * r);
+            cr.move_to(a.0 + ux * ra, a.1 + uy * ra);
+            cr.line_to(b.0 - ux * rb, b.1 - uy * rb);
             stroke(cr, 1.0, colour);
         }
     }
@@ -299,7 +322,7 @@ impl Stage {
         let point = self.area_to_source(at)?;
         let hit = |centre: [f32; 2], radius: f32| {
             let (x, y) = self.source_to_area(centre);
-            ((x - at.0).hypot(y - at.1) <= self.radius(radius).max(REACH))
+            ((x - at.0).hypot(y - at.1) <= self.radius(centre, radius).max(REACH))
                 .then(|| [centre[0] - point[0], centre[1] - point[1]])
         };
         if tool == Tool::RedEye {
@@ -484,5 +507,62 @@ mod tests {
         };
         let thin = dragged(from, left, [0.9, 0.0], region, min, None);
         assert!((thin.width - 0.05).abs() < 1e-6);
+    }
+
+    /// A disc's radius on screen is the photo's scale where it lies, which a keystone changes
+    /// away from the centre.
+    #[test]
+    fn a_disc_is_drawn_at_the_scale_where_it_lies() {
+        let flat = Stage {
+            rect: [0.0, 0.0, 600.0, 400.0],
+            size: (600, 400),
+            geometry: Geometry::default(),
+        };
+        assert!((flat.radius([0.2, 0.3], 0.05) - 20.0).abs() < 1e-3);
+        let mut geometry = Geometry::default();
+        geometry.perspective.vertical = 1.0;
+        let (w, h) = geometry::frame_size(600, 400, &geometry);
+        let tilted = Stage {
+            rect: [0.0, 0.0, f64::from(w), f64::from(h)],
+            geometry,
+            ..flat
+        };
+        let [top, centre, bottom] = [0.2, 0.5, 0.8].map(|y| tilted.radius([0.5, y], 0.05));
+        assert!(
+            (centre - 20.0).abs() < 0.5,
+            "the centre keeps its scale: {centre}"
+        );
+        assert!(
+            top > 1.2 * bottom,
+            "the widened top is larger: {top} {bottom}"
+        );
+    }
+
+    /// A 3:2 lock on a landscape photo turned a quarter, which turned its crop to 2:3 along.
+    #[test]
+    fn a_locked_crop_keeps_the_way_round_a_turn_left_it() {
+        let stage = Stage {
+            rect: [0.0, 0.0, 400.0, 600.0],
+            size: (600, 400),
+            geometry: Geometry {
+                rotate: 1,
+                ..Geometry::default()
+            },
+        };
+        let from = Crop {
+            x: 0.1,
+            y: 0.1,
+            width: 0.5,
+            height: 0.5,
+        };
+        let corner = Edges {
+            left: false,
+            top: false,
+            right: true,
+            bottom: true,
+        };
+        let crop = stage.dragged(from, corner, (-20.0, 0.0), Some(1.5));
+        let aspect = crop.width * 400.0 / (crop.height * 600.0);
+        assert!((aspect - 2.0 / 3.0).abs() < 1e-4, "{aspect}");
     }
 }
