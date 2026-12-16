@@ -45,7 +45,7 @@ SERVER_ARCHES := x86_64 aarch64
 SERVER_BIN     = $(TARGET_ROOT)/$(1)-unknown-linux-musl/server/colibri-cli
 
 .DEFAULT_GOAL := all
-.PHONY: all core gtk gtk-bench cli dist server install uninstall icons run test fmt fmt-check clippy check xvfb \
+.PHONY: all core gtk gtk-bench cli dist server install uninstall icons world run test fmt fmt-check clippy check xvfb \
         smoke drills shot library help
 
 ## all: build everything, core plus the desktop app and colibri-cli
@@ -149,6 +149,12 @@ endif
 ## icons: regenerate the installed icons from data/icons/logo.svg (needs inkscape)
 icons:
 	python3 build-aux/derive-icons.py
+
+## world: make the map's bundled world again from Natural Earth's latest data (needs uv and the network)
+# The versions the committed tiles were made with, so a run changes them only where the data did.
+world:
+	uv run --no-project --with shapely==2.2.0 --with pyshp==3.2.0 --with mapbox-vector-tile==2.3.0 \
+		python3 -I build-aux/world-tiles.py apps/gtk/src/map/world.tiles
 
 ## run: build and run the desktop app
 run: gtk
@@ -270,12 +276,12 @@ drills: gtk-bench cli xvfb $(LIBRARY)/.gen-library
 	@$(call drill,$(call import_close,COLIBRI_BENCH_IMPORT_STOP),bench import-stop closed open=true temp=0,closing the Import dialog during an import never asked Stop Import or never closed the dialog alone or left a temp file)
 	@$(call drill,$(call import_close,COLIBRI_BENCH_IMPORT_CLOSE),bench import-close closed temp=0,closing the window during an import never asked Stop and Close or never closed once the import stopped or left a temp file)
 	@$(call drill,COLIBRI_BENCH_RENAME=1 $(on_copy),bench rename undone-again [a-zA-Z],the renamed photos never came back or the loupe never showed its renamed photo or a refused undo lost its step)
-	@$(call drill,COLIBRI_BENCH_COMPARE=1 $(on_copy),bench compare rated .* rating=[1-5],compare's sides never followed each other or its rating never reached the sidecar)
+	@$(call drill,COLIBRI_BENCH_COMPARE=1 $(on_copy),bench compare rated .* rating=[1-5],compare's sides never followed each other or a landscape's pan put the portrait beside it back in the middle or its rating never reached the sidecar)
 	@$(call drill,COLIBRI_BENCH_SURVEY=1 $(on_copy),bench survey dropped count=5,survey never painted its photos or never dropped one)
-	@$(call drill,COLIBRI_BENCH_MENU=1 $(on_copy),bench menu done,the photo menu never opened by the keys in the grid or survey or the duplicates or on the map or by a right click in compare or its Open never reached the loupe)
+	@$(call drill,COLIBRI_BENCH_MENU=1 $(on_copy),bench menu done,the photo menu never opened by the keys in the grid or the loupe or survey or the duplicates or the quality view or on the map or by a right click in compare or the loupe or offered what the view hides or its Open never reached the loupe or Shift+Left, Shift+Right or Tab failed in compare)
 	@$(call drill,COLIBRI_BENCH_ZOOM=1 $(on_copy),bench zoom pinch worst=,Ctrl+scroll or a pinch moved the point under the pointer)
 	@$(call drill,COLIBRI_BENCH_LOADING=1 $(on_copy),bench loading survey spinner-at=,a slow decode showed no spinner or a quick one showed it)
-	@$(call drill,COLIBRI_BENCH_TREE=1 $(on_copy),bench tree menu sections=,the Folders pane never listed a folder's photos, followed the loupe or opened a photo's menu)
+	@$(call drill,COLIBRI_BENCH_TREE=1 $(on_copy),bench tree menu sections=,the Folders pane never listed an empty folder or a folder's photos, followed the loupe or opened a photo's menu)
 	@$(call drill,COLIBRI_BENCH_EDIT=1 $(on_copy),bench edit burst [0-9]* moves,the edit pane's slider moves never reached the loupe)
 	@$(call drill,COLIBRI_BENCH_EXPORT=1 $(on_copy),bench export .* ok,the edited photo was never saved at its crop's size)
 	@$(call drill,COLIBRI_BENCH_STACKS=1 $(on_copy),bench stacks stacked=[0-9]* opened=,the grid's stacks never opened or folded their photos)

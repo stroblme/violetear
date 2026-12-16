@@ -54,24 +54,32 @@
 //!   name. Its undo, refused by a file at the old name, prints `bench rename refused-undo
 //!   kept=true` once the step is back to be undone, and with that file gone it prints
 //!   `bench rename undone-again <name>`. It writes, so it refuses a library outside `/tmp`.
-//! - `COLIBRI_BENCH_COMPARE=1` with a folder inside `/tmp`: compares the grid's first two images,
-//!   zooms the select to 100 % and pans it, and prints each side's zoom and centre as
-//!   `bench compare select scale=<z> centre=<x>,<y> candidate …`, exiting 1 unless the candidate
-//!   followed. Then it rates the candidate and prints `bench compare rated <rel> rating=<n>` as
-//!   the sidecar reads back. It writes, so it refuses a library outside `/tmp`.
+//! - `COLIBRI_BENCH_COMPARE=1` (or `<file.png>` for a picture after its pans) with a folder inside
+//!   `/tmp`: compares the grid's first two images, zooms the select to 100 % and pans it, and
+//!   prints each side's zoom and centre as `bench compare select scale=<z> centre=<x>,<y>
+//!   candidate …`, exiting 1 unless the candidate followed. Then it compares the photo turned upright with a
+//!   landscape one at a zoom where the portrait overflows its view upright and the landscape fits
+//!   it, pans the portrait down and the landscape across, and prints `bench compare portrait kept
+//!   y=<y> of <down>`, exiting 1 where the landscape's pan put the portrait back in the middle. Last it rates
+//!   the candidate and prints `bench compare rated <rel> rating=<n>` as the sidecar reads back.
+//!   It writes, so it refuses a library outside `/tmp`.
 //! - `COLIBRI_BENCH_SURVEY=1` with a folder inside `/tmp`: surveys the grid's first six images and
 //!   prints `bench survey layout <rows>x<columns> tile=<w>x<h> painted <ms>`, from asking for the
 //!   survey to the first frame with every photo painted. Then it drops the active photo and prints
 //!   `bench survey dropped count=<n> selected=<m>`, exiting 1 unless both are five. It refuses a
 //!   library outside `/tmp`, as the compare drill does.
 //! - `COLIBRI_BENCH_MENU=1` with a folder inside `/tmp`: opens the photo menu by real input
-//!   through `build-aux/xtest.py`, by Menu in the grid, a right click on compare's select,
-//!   Shift+F10 in survey, Menu in the duplicates of a copy it makes of `IMG_0105.JPG` and Menu on
-//!   a map marker, each pressed twice. It prints `bench menu <view> menus=<n> current=<rel>` for
-//!   each, the map's with the count of the marker's photos, and exits 1 unless one menu is open on
-//!   the photos it was asked for. In compare it picks Open and prints `bench menu opened <rel>
-//!   compare-kept=true` once the loupe shows the select with compare still open, and it ends with
-//!   `bench menu done`. It writes, so it refuses a library outside `/tmp`.
+//!   through `build-aux/xtest.py`, by Menu in the grid, a right click on compare's select once
+//!   Shift+Left and Shift+Right have made each side active and Tab has taken the keyboard out of
+//!   compare (`bench menu compare-keys left=true right=true tabs-out=<n> kept=true`), a right
+//!   click on the loupe's zoomed photo and Menu there, Shift+F10 in survey, Menu in the duplicates
+//!   of a copy it makes of `IMG_0105.JPG`, Menu in the quality view on a blurred copy of it and
+//!   Menu on a map marker, each pressed twice. It prints `bench menu <view> menus=<n>
+//!   current=<rel>` for each, the map's with the count of the marker's photos, and exits 1 unless
+//!   one menu is open on the photos it was asked for, without the commands the view hides, or the
+//!   right click moved the loupe's photo. In compare it picks Open and prints `bench menu opened
+//!   <rel> compare-kept=true` once the loupe shows the select with compare still open, and it ends
+//!   with `bench menu done`. It writes, so it refuses a library outside `/tmp`.
 //! - `COLIBRI_BENCH_EDIT=1` with a folder: opens its `DSCF0401.JPG`, the generated photo at a
 //!   camera's size, in the loupe with the Edit pane in front, and prints `bench edit preview
 //!   <w>x<h>`, then for exposure and noise reduction moved through their sliders and for the
@@ -131,13 +139,14 @@
 //!   gps=<stripped|kept>` for each, then `bench preset-export ok`. It exits 1 unless both lost
 //!   their place and the large photo came out at 800.
 //! - `COLIBRI_BENCH_MAP=1` with a folder inside `/tmp`: places four photos of the Family folder in
-//!   Zürich through the core, opens the map on the whole library with no tiles, and prints
-//!   `bench map fitted zoom=<z> markers=<n> clusters=<m> photos=<p> located=<l>` once it has fitted
-//!   every place, then `bench map zoom=13 markers=<n> clusters=<m> photos=<p>` zoomed into the
-//!   Alps. It exits 1 unless the fit shows every located photo and the Alps part into markers.
+//!   Zürich through the core, opens the map on the whole library, and prints `bench map fitted
+//!   zoom=<z> markers=<n> clusters=<m> photos=<p> located=<l> tiles=drawn` once it has fitted every
+//!   place and drawn that view's tiles, then `bench map zoom=13 markers=<n> clusters=<m>
+//!   photos=<p>` zoomed into the Alps. It exits 1 unless the fit shows every located photo, its
+//!   tiles are drawn within five seconds and the Alps part into markers.
 //! - `COLIBRI_BENCH_GEOTAG=1` with a folder inside `/tmp`: writes a GPX beside it that covers the
-//!   first half of the Family folder's photos, opens the Geotag dialog on that folder with it and
-//!   no tiles, and prints `bench geotag matched=<n> unmatched=<m>` from its plan. Then it applies
+//!   first half of the Family folder's photos, opens the Geotag dialog on that folder with it, and
+//!   prints `bench geotag matched=<n> unmatched=<m>` from its plan. Then it applies
 //!   the plan, prints `bench geotag <rel> lat=<..> lon=<..> written=<n>` as the first photo's
 //!   sidecar reads back, and runs the toast's Undo until `bench geotag undone <rel> place=none`.
 //! - `COLIBRI_BENCH_REMOTE=<library>` with a library inside `/tmp`: opens it as a library on a
@@ -165,7 +174,7 @@
 //!   back each time, and exits 1 unless the stars and the header's Undo and Redo follow. It
 //!   writes, so it refuses a library outside `/tmp`.
 //! - `COLIBRI_BENCH_OPEN=<map|info|geotag|export|nextcloud>` with a folder inside `/tmp`: opens the
-//!   Map tab with its tiles, the Info pane on a photo placed in Zürich, the Geotag dialog with the
+//!   Map tab, the Info pane on a photo placed in Zürich, the Geotag dialog with the
 //!   geotag drill's track, the batch dialog with the preset export drill's preset, or Add
 //!   Nextcloud Account… signing in through the test server over the folder, and leaves it to the
 //!   pointer for a screenshot. It prints nothing and does not quit.
@@ -290,8 +299,8 @@ pub fn install_bench_hooks(window: &Rc<Window>) {
     if std::env::var_os("COLIBRI_BENCH_RENAME").is_some() {
         dialogs::rename(window);
     }
-    if std::env::var_os("COLIBRI_BENCH_COMPARE").is_some() {
-        views::compare(window);
+    if let Some(shot) = std::env::var_os("COLIBRI_BENCH_COMPARE") {
+        views::compare(window, PathBuf::from(shot));
     }
     if std::env::var_os("COLIBRI_BENCH_SURVEY").is_some() {
         views::survey(window);

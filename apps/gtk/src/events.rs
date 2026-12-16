@@ -42,9 +42,14 @@ impl Window {
     /// The panes and tabs that show the library hear of its changes here.
     fn on_event(self: &Rc<Self>, event: Event) {
         match event {
-            Event::Walked | Event::Changed(_) | Event::Removed(_) => self.refresh_soon(),
+            Event::Walked | Event::Changed(_) | Event::Removed(_) | Event::Folders => {
+                self.refresh_soon()
+            }
             // Hashes and quality scores, which the similar photos and quality views wait for.
             Event::Analysed(_) => self.analysed(),
+            Event::Unwatched => self.toast(
+                "Some folders are not watched for changes. Raise fs.inotify.max_user_watches and reopen the library",
+            ),
             // A host's link lost unasked, which the window connects again by itself.
             Event::WorkerGone(why)
                 if matches!(

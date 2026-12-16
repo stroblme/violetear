@@ -25,6 +25,8 @@ It follows the [GNOME Human Interface Guidelines](https://developer.gnome.org/hi
   The config lives in `~/.config/colibri/config.toml` and the sessions in `~/.local/state/colibri/`, so nothing but the user's photos and their sidecars is ever written into a library.
 - **Never block the UI** on the disk.
   `Library::open` starts one worker thread that walks and watches the library and writes the index, and it reports through `Event`s on a channel the window reads.
+  Dropping the library stops its worker at the next folder or batch it takes up and waits for none of it, while a library opened again on the same index waits for the worker before it, so two never write one index.
+  The window stops the library it lets go of as the next one opens, since a long query such as the duplicates scan may hold it a while.
   A worker that panics or fails says why on its way out (`Event::WorkerGone`), since nothing indexes or watches the library after it.
 - **The index** (`index`) is SQLite with WAL, one file a library in `~/.cache/colibri/index/`, named by a hash of the library's canonical root.
   It holds `folders`, `photos` (each file's stat, its EXIF, its sidecar's fields and what the analysis pass measured) and `tags`, indexed on a folder's order (capture time, then name) and on capture time and rating.
@@ -39,9 +41,12 @@ It follows the [GNOME Human Interface Guidelines](https://developer.gnome.org/hi
   Each stat is taken before its file is read, so a file changed meanwhile keeps a stale stat and is read again on the watcher's news of it.
   A link is followed as accent follows one, never into the library, a folder above the link, a kernel tree or a FUSE mount, and only once to each target.
 - **A walk reports what it wrote**, every row it wrote or deleted reaching the window as `Event::Changed` or `Event::Removed` before `Event::Walked`, since the watcher's news of the same change then finds the row up to date.
+  A folder the watcher sees made or removed comes as `Event::Folders`, since an empty one has no photo to tell of it.
 - **The watch set** (`watch`) is one non-recursive inotify watch per folder the walk kept, added before the folder is listed and debounced for 300 ms.
   Its news is only which paths changed, and the worker looks at the disk for what each one now is.
+  Creates and the targets of renames reach the debouncer as writes, after accent's, since it drops a remove after a create as a file that never was, and a photo saved over by a rename and deleted at once would keep its row.
   A path that is or was a folder is walked, a photo or a sidecar has its photo's row brought up to date, and the opens a walk's own reads cause are no news.
+  A watch inotify refuses because `fs.inotify.max_user_watches` is spent is said once in a toast, and its folder is heard of only at the next walk, with no fallback to accent's polling, which would stat every photo every two seconds.
   Lightroom's `<stem>.xmp` brings up to date each RAW of its stem that a listing of its folder finds.
 - **The analysis pass** measures each rendered photo once the walk is done, a batch of 16 at a time whenever the watcher has no news, so a stop or a change waits for a few decodes at most.
   It decodes the photo shrunk to 512 px, the thumbnail spec's x-large, in its own colours as a thumbnail is made, and never reads a cached thumbnail, since another app's would score differently.
@@ -52,6 +57,7 @@ It follows the [GNOME Human Interface Guidelines](https://developer.gnome.org/hi
   No event marks the pass's end, so `Library::unanalysed` counts the photos it has yet to measure.
 - **Reads run on the caller's thread** through the library's own connection, and so does `set_meta`.
   It writes the sidecars and then the row with their new stamp, so the watcher's news of that write finds nothing to read.
+  The connection is let go while the sidecars are written, so a read never waits for their fsync, and a lock of `set_meta`'s own keeps two writes of one photo from crossing.
   Where Lightroom's sidecar fails after a RAW's own landed, the row waits for that news instead.
 - **Library and culling come first.**
   Editing works on rendered formats (JPEG, PNG, HEIF, AVIF, TIFF, JPEG XL, WebP), and RAW development comes later as a decode stage in front of the same pipeline.
@@ -208,12 +214,16 @@ It follows the [GNOME Human Interface Guidelines](https://developer.gnome.org/hi
   A plan comes first and writes nothing, and `Library::geotag` then writes each place through `set_meta`, leaving a photo that has a place already unless asked.
   `Library::located` lists the photos with a place for a map, the sidecar's place before the EXIF's.
 - **A print** (`print`) decodes the whole photo again, edits it as a save does and shrinks it in linear light to fit the page's printable area at the printer's resolution, or to cover it for a page it fills, never growing it, before it is converted exactly to 8-bit sRGB.
-- **Map tiles** come from OpenStreetMap's tile servers through a copy of libshumate's default source, its name, licence and address, while colibri fetches each tile itself (`map/tiles.rs`).
-  libshumate's own downloader names itself `libshumate/<version>` whatever `shumate_set_user_agent` says and caches under `~/.cache/shumate`, so a data source of colibri's own asks as `colibri/<version>` and keeps the tiles in `~/.cache/colibri/tiles` through libshumate's file cache.
-  The source is a copy, since asking libshumate's registry for its sources makes that folder, and a cached tile is read from the cache's own file by its path, since the Rust bindings panic on the empty answer the cache's lookup gives for a missing tile.
-  A tile is used from the cache for a week, the least OpenStreetMap's tile policy asks, then asked for again if it changed since, at most two downloads run at once, and the cache is purged to 100 MB as a map first draws.
-  The map data is © OpenStreetMap contributors under the Open Database License, which the attribution in the map's corner and the About dialog say.
-  The drills build their maps without a tile layer, so they never reach the network.
+- **The map's world** is Natural Earth's land, water, country borders and names of countries and cities, bundled as vector tiles in `map/world.tiles` and drawn by libshumate's vector renderer in a style colibri writes for the theme in force, so a map never reaches the network (user decision 2026-12-15).
+  OpenFreeMap's online vector tiles would have drawn coasts, lakes and towns down to the streets, at the cost of the network, a tile cache and OpenStreetMap's attribution.
+  `make world` cuts the tiles for zoom 0 to 6 from Natural Earth's 50m and 10m data with `build-aux/world-tiles.py`, about 5 MB in the binary, and a closer zoom draws the zoom-6 tiles larger, so past a city's scale the map shows little but its markers.
+  A city's name shows from the zoom Natural Earth gives it and so does a country's, except that a country smaller than 2,000 km² waits until zoom 7 (user decision 2026-12-15).
+  In a light theme the land takes the view's colour and the water a shade darker, while a dark theme gives the view's colour to the water, and the borders and names take the theme's text colour, all drawn again as the theme or the system's light or dark changes.
+  The renderer is told its tiles are 256 pixels, a raster tile's size the clusters and zoom levels are reckoned in, where its own is 512.
+  As it reads the style it makes `~/.cache/shumate` with an empty tile database for the downloader it builds from the style's address, which colibri's data source then replaces, and libshumate offers no way around that.
+  libshumate 1.6 can leave the tiles of a jump unasked until the view moves again (fixed in 1.7.1), so a fit or Show on Map tells the view it changed once more a quarter of a second later.
+  Natural Earth is in the public domain and asks for no credit, and the map's corner and the About dialog say "Made with Natural Earth" all the same.
+  The drills draw the same world, and the map drill fails unless the fitted view's tiles are asked of the bundled source, which answers at once, so libshumate 1.7's `map-loaded` may come before the drill could hear it.
 - **Decoding** reads JPEG, PNG, TIFF, WebP and the first frame of a GIF through `image` in the core, with no system C library, so the remote `colibri-cli` decodes the same way.
   Each photo is turned upright by its EXIF orientation and converted by `moxcms` from its embedded ICC profile, or from sRGB without one, into linear Rec.2020 f32 that keeps values outside 0–1.
   The profile and the EXIF come back beside the pixels, the EXIF's orientation reset to upright, so a save can carry them along.
@@ -457,6 +467,7 @@ It follows the [GNOME Human Interface Guidelines](https://developer.gnome.org/hi
   The wheel is heard on its way down to the photo's scroller, since the scroller hears it first on its way back up and would scroll the photo by it wherever the photo fills the view.
   A side of the photo shorter than the view is centred in it, so its point stays put only once the photo fills that side, and a zoom keeps the point from where the centring had put it.
 - Left and Right step through the grid's photos in its order, and Escape goes back to the grid with the photo selected there.
+- A right click on the photo, or the Menu key or Shift+F10, opens its menu (Photo menu), while the primary button stays the pan's and the tools'.
 - An edited photo shows in the loupe's photo view in place of its decode, as the engine renders the preview the loupe's store keeps in linear light, on one thread holding one `Pipeline`, so each stage's output is kept from one render to the next.
   The loupe puts its newest adjustments in a slot that holds one, which the thread takes whenever it is free, so a drag that outruns the renders skips to its latest values and never queues stale ones.
   Each render comes back as a `GdkMemoryTexture` with the histogram of its bytes, and an edited photo stays blank until its first render lands, so it never flashes as it was.
@@ -476,10 +487,12 @@ It follows the [GNOME Human Interface Guidelines](https://developer.gnome.org/hi
 - `C` in the grid or the loupe shows two photos side by side, as Lightroom's Compare view does, the select on the left and the candidate on the right, each over its name, stars, label and flag.
   With two or more photos selected the candidate steps through the rest of the selection, and with one it steps through the folder from the photo after it.
 - Zoom and pan are linked between the sides, so `+`, `-`, `Ctrl+0`, `Ctrl+1`, Ctrl+scroll, a pinch or a drag on one side brings the other to the same zoom and the same point, counted in fractions of each photo's width and height.
+  Along an axis where one side's photo fits, the other's stays where it was, so a portrait beside a landscape keeps each panned along its own.
   The Link Zoom toggle under the photos or `L` unlinks them, and linking again brings the other side to the active one.
   A zoom counts file pixels and decodes a photo whole past its preview, as the loupe's does.
 - Left and Right step the candidate, Up makes it the select and the next photo the candidate, and Down swaps the two, as Lightroom's arrows do, and the Make Select and Swap buttons do the same.
-- The culling keys act on the active side, outlined in the accent colour, which a click or Tab picks, and the Info pane shows its photo.
+- The culling keys act on the active side, outlined in the accent colour, which a click picks, or Shift+Left and Shift+Right for the left and the right side, and the Info pane shows its photo.
+  Tab moves the keyboard on through the sides and compare's buttons and out of it, as everywhere (user decision 2026-12-15).
 - A right click on a side makes it the active one and opens its photo's menu (Photo menu), whose Open shows the photo in the loupe's tab and leaves Compare open in its own.
 - Escape goes back to the grid with the select selected alone.
 
@@ -494,14 +507,16 @@ It follows the [GNOME Human Interface Guidelines](https://developer.gnome.org/hi
 
 ### Map
 
-- `M` in the grid or the loupe, or Map in the primary menu, shows the located photos of the grid's folder and search (`Library::located`) on an OpenStreetMap map in a tab of its own, which follows the folder and the search as they change.
+- `M` in the grid or the loupe, or Map in the primary menu, shows the located photos of the grid's folder and search (`Library::located`) on the bundled world map in a tab of its own, which follows the folder and the search as they change.
 - Photos close together gather into one cluster by the 64-pixel squares of a grid laid on the world at each whole zoom level, so panning never moves a photo from one cluster to another.
+  The grid sits a third of a square in from the world's corner and wraps around it, as the antimeridian, the prime meridian and the equator would otherwise part the photos on either side at every zoom.
   Each cluster is a marker with its best-rated photo's thumbnail, the first in capture order among equals, and a count of its photos on a dark pill.
 - Only the clusters on screen or within half a screen of it get a marker, and a marker whose photos did not change is kept, so a large library costs a few dozen widgets and a pan adds only the markers it brings in.
 - A click on a marker, or Space on the one with the keyboard, selects its photos in the grid, where the Info pane and the culling keys act on them, and a double-click or Enter opens the loupe on its top photo, or on the first one the grid shows where a closed stack hides the top.
   A right click selects them and opens their menu (Photo menu).
   A marker whose photos are all selected is outlined in the accent colour.
 - The map fits every place into view whenever the folder or the search changes, or places come where there were none, and then the arrows pan, `+` and `-` zoom, Tab reaches the markers and Escape goes back to the grid.
+  A fit and Show on Map go no closer than zoom 12, where the world still draws a coast or a name, while the map zooms on to 18 so photos close together still part (user decision 2026-12-15).
 - A folder without places says so in an `AdwStatusPage` that offers Geotag from GPX….
 
 ### Duplicates and similar photos
@@ -517,8 +532,9 @@ It follows the [GNOME Human Interface Guidelines](https://developer.gnome.org/hi
 ### Quality
 
 - Find Blurred or Badly Exposed… lists the quality scan's suspects of the grid's folder or of the whole library, picked in a toggle group, as tiles in a `GtkGridView` with each reason as a chip in the warning colour, and the thresholds stay in the config's `[quality]` table.
-- Nothing is rejected without the user's say.
+- The scan rejects nothing itself, so a suspect is only ever rejected by the user's own key or button.
   The suspects are selected as the grid's photos are, with the pointer, Shift, Ctrl, `Ctrl+A` or Select All, and Reject Selected or `X` rejects them through the culling's writes, with Undo in the toast.
+  The first suspect is selected whenever a scan leaves none selected, as in the grid, so the Menu key and the culling keys always have one.
 - A right click on a suspect opens the menu of the selection where it is part of it, else of the suspect alone, selected as a click would (Photo menu).
 - The culling keys act on the selection, the Info pane shows it, and a banner counts the photos the analysis pass has yet to measure until it is done, when the scan runs again.
 
@@ -689,14 +705,15 @@ It follows the [GNOME Human Interface Guidelines](https://developer.gnome.org/hi
 
 ### Photo menu
 
-- A `GtkPopoverMenu` of the action table's commands on the current photos, after accent's file menus, opened by a right click on a grid cell, a side of compare, a survey, duplicate or quality tile or a map marker.
-  The Menu key or Shift+F10 opens it on the photo with the keyboard in the grid and the quality view, on the active photo of compare, survey and the duplicates, and on the marker with the keyboard.
+- A `GtkPopoverMenu` of the action table's commands on the current photos, after accent's file menus, opened by a right click on a grid cell, the loupe's photo, a side of compare, a survey, duplicate or quality tile or a map marker.
+  The Menu key or Shift+F10 opens it on the photo with the keyboard in the grid and the quality view, on the loupe's photo, on the active photo of compare, survey and the duplicates, and on the marker with the keyboard.
   The tab view hears them once the view in front has let them by, so one handler serves every view, while a marker hears them itself, as it selects its photos first.
 - A right click on a photo of the selection opens the menu of the whole selection, and one on another photo selects it alone first, as a click would, so every command acts on what the menu was opened for through `Window::current`.
   In compare, survey and the duplicates it makes the photo the active one, and on the map it selects the marker's photos.
 - Its sections hold Open, Compare, Survey, Edit and Slideshow, then Rating, Flag and Label as submenus of the culling keys' choices, then Rename… and Geotag from GPX…, then Show on Map, Copy Path and Open in Terminal, which opens a shell in the photo's folder, then Save As…, Apply a Preset to the Selection… and Print….
-- A command that does not apply to the photos is hidden, as Edit for a RAW, a video or several photos, Survey for one photo, Show on Map for a photo with no place and Compare in Compare, which would only start it over.
+- A command that does not apply to the photos is hidden, as Edit for a RAW, a video or several photos, Survey for one photo, Show on Map for a photo with no place, and Open in the loupe, Compare in compare and Survey in survey, which would only start them over.
   The duplicates and quality views hide the commands on the grid's selection, which they do not show, Survey, Slideshow, Geotag from GPX… and Apply a Preset to the Selection….
+  Compare (user decision 2026-12-15) and the loupe hide the last two, since their menu is about the one photo shown.
 - The popover hangs off a plain box, as GTK lays a popover out again only as its parent is allocated, gives the keyboard back as it closes and is let go of from an idle, since `closed` comes inside the item's own click.
 
 ### Empty states
@@ -844,7 +861,7 @@ It follows the [GNOME Human Interface Guidelines](https://developer.gnome.org/hi
 | Compare, Survey | `C`, `N` |
 | Next or Previous Candidate in Compare | `Right`, `Left` |
 | Make the Candidate the Select, Swap Them | `Up`, `Down` |
-| Other Side in Compare | `Tab` |
+| Left or Right Side in Compare | `Shift+Left`, `Shift+Right` |
 | Link or Unlink Zoom in Compare | `L` |
 | Move in Survey | arrows |
 | Drop From Survey | `/` |

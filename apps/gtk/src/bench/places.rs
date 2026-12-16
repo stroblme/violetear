@@ -1,5 +1,5 @@
 //! The map's and the geotag dialog's drills, `COLIBRI_BENCH_MAP` and `COLIBRI_BENCH_GEOTAG`, on a
-//! copy of the generated library, with no tiles so they never reach the network.
+//! copy of the generated library, whose maps draw the bundled world and never reach the network.
 
 use super::WALKED;
 use super::dialogs::{only_in_tmp, poll};
@@ -41,10 +41,12 @@ fn shown_in(window: &Window, folder: &str) -> Option<Vec<Item>> {
 }
 
 /// `COLIBRI_BENCH_MAP`: place the Family folder's first four photos in Zürich through the core,
-/// open the map on the whole library and print its markers fitted to every place, then zoomed
-/// into the Alps.
+/// open the map on the whole library and print its markers fitted to every place once its tiles
+/// are asked for, then zoomed into the Alps.
 pub fn map(window: &Rc<Window>) {
     let mut step = 0;
+    // The polls since the fit.
+    let mut waited = 0;
     poll(window, move |window| {
         let Some(library) = window.library().filter(|_| WALKED.get()) else {
             return false;
@@ -75,7 +77,7 @@ pub fn map(window: &Rc<Window>) {
                 let placed = library.geotag(&plan, false).unwrap_or_default();
                 println!("bench map geotagged {}", placed.len());
                 window.show_folder("");
-                crate::map::open_with(window, false);
+                crate::map::open_with(window);
                 step = 2;
             }
             2 => {
@@ -89,8 +91,24 @@ pub fn map(window: &Rc<Window>) {
                 if markers == 0 {
                     return false;
                 }
+                // The fit's own tiles, which libshumate 1.6 leaves unasked without the second
+                // look `map::jump` takes. They are asked at the zoom level below the view's, and
+                // asked of the bundled source, which answers at once, so `map-loaded` may come
+                // before anyone could hear it (libshumate 1.7). Five seconds, polled every 20 ms.
+                let asked = crate::map::ASKED.load(std::sync::atomic::Ordering::Relaxed);
+                if asked != map.zoom().floor() as i32 {
+                    waited += 1;
+                    if waited < 250 {
+                        return false;
+                    }
+                    eprintln!(
+                        "bench map: the fitted map's tiles were never asked for (last {asked}, zoom {:.2})",
+                        map.zoom()
+                    );
+                    std::process::exit(1);
+                }
                 println!(
-                    "bench map fitted zoom={:.1} markers={markers} clusters={clusters} photos={photos} located={located}",
+                    "bench map fitted zoom={:.1} markers={markers} clusters={clusters} photos={photos} located={located} tiles=asked",
                     map.zoom()
                 );
                 if photos != located {
@@ -137,7 +155,7 @@ pub fn geotag(window: &Rc<Window>) {
                     eprintln!("bench geotag cannot write {}: {e}", gpx.display());
                     std::process::exit(1);
                 }
-                let Some(opened) = crate::geotag::open_with(window, false) else {
+                let Some(opened) = crate::geotag::open_with(window) else {
                     eprintln!("bench geotag: the dialog did not open");
                     std::process::exit(1);
                 };
@@ -225,10 +243,10 @@ fn track(items: &[Item]) -> String {
     gpx
 }
 
-/// `COLIBRI_BENCH_OPEN=<map|info|geotag|export>`: once the walk has landed, open the Map tab with
-/// its tiles, the Info pane on a photo placed in Zürich, the Geotag dialog on the Family folder
-/// with the drill's track, or the batch dialog on two photos with an export preset picked, and
-/// leave it to the pointer for a screenshot. It prints nothing and does not quit.
+/// `COLIBRI_BENCH_OPEN=<map|info|geotag|export>`: once the walk has landed, open the Map tab, the
+/// Info pane on a photo placed in Zürich, the Geotag dialog on the Family folder with the drill's
+/// track, or the batch dialog on two photos with an export preset picked, and leave it to the
+/// pointer for a screenshot. It prints nothing and does not quit.
 pub fn open(window: &Rc<Window>, what: String) {
     let weak = Rc::downgrade(window);
     let mut step = 0;
@@ -290,7 +308,7 @@ pub fn open(window: &Rc<Window>, what: String) {
                 };
                 let gpx = root.with_file_name("track.gpx");
                 let _ = std::fs::write(&gpx, track(&items));
-                if let Some(dialog) = crate::geotag::open_with(&window, true) {
+                if let Some(dialog) = crate::geotag::open_with(&window) {
                     dialog.load(gpx);
                 }
             }

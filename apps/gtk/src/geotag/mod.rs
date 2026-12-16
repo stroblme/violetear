@@ -65,11 +65,11 @@ pub struct Geotag {
 /// Open the dialog on the grid's selection, or on every photo it shows while one or none is
 /// selected.
 pub fn open(window: &Rc<Window>) {
-    open_with(window, true);
+    open_with(window);
 }
 
-/// [`open`] with or without the small map's tiles, which a drill leaves out.
-pub(crate) fn open_with(window: &Rc<Window>, tiles: bool) -> Option<Rc<Geotag>> {
+/// [`open`], handing the dialog back to a drill.
+pub(crate) fn open_with(window: &Rc<Window>) -> Option<Rc<Geotag>> {
     let grid = (window.grid()).filter(|_| window.library().is_some_and(|l| l.local().is_some()))?;
     if window.window.visible_dialog().is_some() {
         return None;
@@ -101,7 +101,7 @@ pub(crate) fn open_with(window: &Rc<Window>, tiles: bool) -> Option<Rc<Geotag>> 
         window.toast("There are no photos to geotag here");
         return None;
     }
-    let geotag = Geotag::new(window, items, scope, tiles);
+    let geotag = Geotag::new(window, items, scope);
     window.geotagging.replace(Some(geotag.clone()));
     let weak = Rc::downgrade(window);
     geotag.dialog.connect_closed(move |_| {
@@ -114,12 +114,7 @@ pub(crate) fn open_with(window: &Rc<Window>, tiles: bool) -> Option<Rc<Geotag>> 
 }
 
 impl Geotag {
-    fn new(
-        window: &Rc<Window>,
-        items: Vec<Item>,
-        (one, several): (&str, &str),
-        tiles: bool,
-    ) -> Rc<Geotag> {
+    fn new(window: &Rc<Window>, items: Vec<Item>, (one, several): (&str, &str)) -> Rc<Geotag> {
         let cancel = gtk::Button::with_mnemonic("_Cancel");
         let apply = gtk::Button::builder()
             .label("_Apply")
@@ -217,7 +212,7 @@ impl Geotag {
             .title("Preview")
             .visible(false)
             .build();
-        let map = crate::map::simple_map(tiles);
+        let map = crate::map::simple_map();
         map.set_show_zoom_buttons(false);
         if let Some(scale) = map.scale() {
             scale.set_visible(false);
@@ -413,13 +408,9 @@ impl Geotag {
         }
         let places: Vec<(f64, f64)> = track.iter().map(|p| (p.gps.lat, p.gps.lon)).collect();
         let size = (f64::from(MAP_SIZE.0), f64::from(MAP_SIZE.1));
-        if let (Some((lat, lon, zoom)), Some(viewport), Some(inner)) = (
-            crate::map::fit(&places, size.0, size.1, crate::map::CLOSE),
-            self.map.viewport(),
-            self.map.map(),
-        ) {
-            viewport.set_zoom_level(zoom);
-            inner.center_on(lat, lon);
+        if let Some((lat, lon, zoom)) = crate::map::fit(&places, size.0, size.1, crate::map::CLOSE)
+        {
+            crate::map::jump(&self.map, lat, lon, zoom);
         }
         self.track.replace(track);
         self.preview.set_visible(true);

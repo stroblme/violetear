@@ -1,16 +1,18 @@
 //! The Map tab: the photos of the grid's folder and search that have a place
-//! (`Library::located`), on an OpenStreetMap map, gathered into clusters that show how many photos
-//! each holds and the best one's thumbnail.
+//! (`Library::located`), on the bundled world map, gathered into clusters that show how many
+//! photos each holds and the best one's thumbnail.
 //!
 //! A click on a cluster selects its photos in the grid and a double-click opens the loupe on its
 //! top photo, as Space and Enter do on the one that has the keyboard. The clusters are worked out
 //! once for each whole zoom level (`cluster.rs`), and only those on screen or within half a screen
-//! of it get a marker (`pin.rs`), so a large library costs a few dozen widgets. The tiles come
+//! of it get a marker (`pin.rs`), so a large library costs a few dozen widgets. The world comes
 //! from `tiles.rs`.
 
 mod cluster;
 mod pin;
 mod tiles;
+#[cfg(feature = "bench")]
+pub(crate) use tiles::ASKED;
 
 pub use cluster::fit;
 pub use pin::css;
@@ -27,38 +29,60 @@ use shumate::prelude::*;
 use std::cell::{Cell, RefCell};
 use std::collections::{HashMap, HashSet};
 use std::rc::{Rc, Weak};
+use std::time::Duration;
 
 /// The grid square that gathers a cluster, a little larger than a marker so two seldom overlap.
 const CELL: f64 = 64.0;
-/// The closest zoom a fit or Show on Map goes to, a few streets across.
-pub const CLOSE: f64 = 16.0;
+/// The closest zoom a fit or Show on Map goes to, a city across, where the bundled world still
+/// draws a coast or a name (user decision 2026-12-15). The map itself goes on to libshumate's 18,
+/// so photos close together still part.
+pub const CLOSE: f64 = 12.0;
 /// The thumbnail each marker asks for, the spec's normal size, sharp at twice a marker's edge.
 const THUMB: u32 = 128;
 
 thread_local! {
-    /// The tile source every map shares, so their fetches share one connection limit.
-    static OSM: shumate::MapSource = tiles::osm();
+    /// The maps made, which [`restyle`] draws again.
+    static MAPS: RefCell<Vec<glib::WeakRef<shumate::SimpleMap>>> = RefCell::default();
 }
 
-/// The OpenStreetMap source, with its fetches and cache.
-pub fn osm() -> shumate::MapSource {
-    OSM.with(Clone::clone)
-}
-
-/// A map with OpenStreetMap's tiles and their attribution, or with none for a drill, whose source
-/// then only places things, as no layer asks it for tiles.
-pub fn simple_map(tiles: bool) -> shumate::SimpleMap {
+/// A map of the bundled world in the theme's colours, which [`restyle`] keeps.
+pub fn simple_map() -> shumate::SimpleMap {
     let map = shumate::SimpleMap::new();
-    let source = osm();
-    match tiles {
-        true => map.set_map_source(Some(&source)),
-        false => {
-            if let Some(inner) = map.map() {
-                inner.set_map_source(&source);
-            }
-        }
-    }
+    map.set_map_source(Some(&tiles::world()));
+    MAPS.with_borrow_mut(|maps| {
+        maps.retain(|m| m.upgrade().is_some());
+        maps.push(map.downgrade());
+    });
     map
+}
+
+/// Draw every map in the theme in force, after a theme is picked or the system turns light or
+/// dark.
+pub fn restyle() {
+    MAPS.with_borrow_mut(|maps| {
+        maps.retain(|m| m.upgrade().is_some());
+        for map in maps.iter().filter_map(|m| m.upgrade()) {
+            map.set_map_source(Some(&tiles::world()));
+        }
+    });
+}
+
+/// Centre `map` on `lat` and `lon` at `zoom` at once.
+pub fn jump(map: &shumate::SimpleMap, lat: f64, lon: f64, zoom: f64) {
+    let (Some(viewport), Some(inner)) = (map.viewport(), map.map()) else {
+        return;
+    };
+    inner.stop_go_to();
+    viewport.set_zoom_level(zoom);
+    inner.center_on(lat, lon);
+    // libshumate 1.6 can leave a jump's tiles unasked until the view moves again (fixed in 1.7.1
+    // by d9190e7), so the view says it changed once more a moment later.
+    let viewport = viewport.downgrade();
+    glib::timeout_add_local_once(Duration::from_millis(250), move || {
+        if let Some(viewport) = viewport.upgrade() {
+            viewport.notify("rotation");
+        }
+    });
 }
 
 /// One located photo.
@@ -98,15 +122,15 @@ pub struct Map {
 
 /// Bring the Map tab to the front, made for the open library at its first opening.
 pub fn open(window: &Rc<Window>) {
-    open_with(window, true);
+    open_with(window);
 }
 
-/// [`open`] with or without tiles, which a drill leaves out so it never reaches the network.
-pub(crate) fn open_with(window: &Rc<Window>, tiles: bool) -> Option<Rc<Map>> {
+/// [`open`], handing the map back to Show on Map and the drills.
+pub(crate) fn open_with(window: &Rc<Window>) -> Option<Rc<Map>> {
     window.library()?;
     let map = window.map.borrow().clone();
     let map = map.unwrap_or_else(|| {
-        let map = Map::new(window, tiles);
+        let map = Map::new(window);
         window.map.replace(Some(map.clone()));
         map
     });
@@ -124,14 +148,14 @@ pub(crate) fn open_with(window: &Rc<Window>, tiles: bool) -> Option<Rc<Map>> {
 /// Show `lat` and `lon` close up in the Map tab, as the Info pane's Show on Map does.
 pub fn show_place(window: &Rc<Window>, lat: f64, lon: f64) {
     // Taken by the answer the opening asked for, which lands after this.
-    if let Some(map) = open_with(window, true) {
+    if let Some(map) = open_with(window) {
         map.wanted.set(Some((lat, lon)));
     }
 }
 
 impl Map {
-    fn new(window: &Rc<Window>, tiles: bool) -> Rc<Map> {
-        let map = simple_map(tiles);
+    fn new(window: &Rc<Window>) -> Rc<Map> {
+        let map = simple_map();
         let viewport = map.viewport().expect("a map has a viewport");
         let markers = shumate::MarkerLayer::new_full(&viewport, gtk::SelectionMode::None);
         map.add_overlay_layer(&markers);
@@ -314,11 +338,7 @@ impl Map {
 
     /// Centre the map on `lat` and `lon` at `zoom` at once.
     fn go_to(&self, lat: f64, lon: f64, zoom: f64) {
-        if let (Some(viewport), Some(inner)) = (self.map.viewport(), self.map.map()) {
-            inner.stop_go_to();
-            viewport.set_zoom_level(zoom);
-            inner.center_on(lat, lon);
-        }
+        jump(&self.map, lat, lon, zoom);
         self.relayout();
     }
 
