@@ -2,8 +2,9 @@
 //! in at, the sign-in through the browser, and each folder level's page, whose Open opens it as
 //! the library.
 
-use super::{files, forget, host, open_on, remember};
+use super::{files, folder_in, forget, open_on, remember};
 use crate::keyring;
+use crate::source::host_of;
 use crate::window::Window;
 use crate::work::off_thread;
 use adw::prelude::*;
@@ -170,8 +171,12 @@ fn account_row(
     account: NextcloudAccount,
 ) -> adw::ActionRow {
     let subtitle = match account.folders.is_empty() {
-        true => host(&account.server).to_string(),
-        false => format!("{} · {}", host(&account.server), account.folders.join(", ")),
+        true => host_of(&account.server).to_string(),
+        false => format!(
+            "{} · {}",
+            host_of(&account.server),
+            account.folders.join(", ")
+        ),
     };
     let row = adw::ActionRow::builder()
         .title(&account.login)
@@ -265,7 +270,7 @@ impl Dialog {
             .title("Sign In in Your Browser")
             .description(format!(
                 "Sign in to {} and grant colibri access, and it goes on here by itself",
-                host(server)
+                host_of(server)
             ))
             .child(&column)
             .build();
@@ -337,8 +342,7 @@ impl Dialog {
             return;
         };
         window.shell.update(|c| remember(c, &account_kept, None));
-        let target = (self.target.clone())
-            .filter(|t| format!("{}/", t.trim_end_matches('/')).starts_with(&account.files()));
+        let target = (self.target.clone()).filter(|t| folder_in(&account.files(), t).is_some());
         match target {
             Some(target) => self.open(&window, account_kept, target, account.password, None),
             None => {
