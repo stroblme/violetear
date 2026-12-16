@@ -382,7 +382,10 @@ impl Grid {
         // the photos a span re-adds keep their selection.
         let runs = changed_runs(&old, &items)
             .unwrap_or_else(|| changed_span(&old, &items).into_iter().collect());
+        let unselected = self.selection.selection().is_empty();
+        let mut gone = 0;
         for (at, removed, added) in runs {
+            gone += removed;
             let set = self.selection.selection();
             let selected: HashSet<Item> = (at..at + removed)
                 .filter(|&i| set.contains(i as u32))
@@ -396,8 +399,10 @@ impl Grid {
                 }
             }
         }
-        // The first photo is picked whenever none is, so the culling keys always have one.
-        if !items.is_empty() && self.selection.selection().is_empty() {
+        // The first photo is picked as an answer leaves none selected, so the culling keys always
+        // have one, unless the photos that stay had none, as `Ctrl+Shift+A` leaves them.
+        let left_unselected = unselected && gone < old.len();
+        if !items.is_empty() && !left_unselected && self.selection.selection().is_empty() {
             self.selection.select_item(0, true);
         }
         self.show_empty(items.is_empty());

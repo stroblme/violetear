@@ -14,7 +14,9 @@
 //!   thumbnails. With the 3000 more photos `make drills` links into the folder it shows every
 //!   photo on its own, jumps to the middle one and prints `bench grid jumped on-screen=<n>
 //!   late=<k>` once the cells on screen are painted, exiting 1 where a batch of thumbnails went
-//!   with a cell off screen while one on screen waited (`grid.rs`).
+//!   with a cell off screen while one on screen waited. Then it unselects every photo by
+//!   `Ctrl+Shift+A` and prints `bench grid unselected kept=true` once the next answer has landed
+//!   with none selected (`grid.rs`).
 //! - `COLIBRI_BENCH_RESIZE=1` (or `<file.png>` for a picture after it) with a folder: once the
 //!   grid is painted, narrows the window to 1000 px and widens it to 1400 px through
 //!   `build-aux/xtest.py`, and prints `bench resize width=<w>-><w'> columns before=<n> after=<m>

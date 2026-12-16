@@ -1,6 +1,6 @@
-//! The grid's drills, `COLIBRI_BENCH_GRID`, which jumps it to its middle, and those of its chrome,
-//! `COLIBRI_BENCH_RESIZE` and `COLIBRI_BENCH_SEARCH`, which resize the window and search the grid
-//! by real input through `build-aux/xtest.py`.
+//! The grid's drills, `COLIBRI_BENCH_GRID`, which jumps it and unselects its photos, and those of
+//! its chrome, `COLIBRI_BENCH_RESIZE` and `COLIBRI_BENCH_SEARCH`, which resize the window and
+//! search the grid by real input through `build-aux/xtest.py`.
 
 use super::WALKED;
 use super::loupe::{until, xtest};
@@ -33,10 +33,20 @@ async fn soon<T>(
     why: &str,
     ready: impl Fn() -> Option<T>,
 ) -> T {
+    soon_in(window, "search", why, ready).await
+}
+
+/// Wait at most five seconds for `ready`, then fail `drill` saying `why`.
+pub(super) async fn soon_in<T>(
+    window: &glib::WeakRef<adw::ApplicationWindow>,
+    drill: &str,
+    why: &str,
+    ready: impl Fn() -> Option<T>,
+) -> T {
     let start = Instant::now();
     until(window, || {
         if start.elapsed() > Duration::from_secs(5) {
-            fail("search", why);
+            fail(drill, why);
         }
         ready()
     })
@@ -71,7 +81,8 @@ fn quit(window: &glib::WeakRef<adw::ApplicationWindow>) {
 /// hands one back far down the grid, and prints `bench grid jumped on-screen=<n> late=<k>` at the
 /// first frame with every cell on screen painted, `k` counting the batches of thumbnails since
 /// that went with a cell off screen while one on screen waited. It exits 1 where any did, as the
-/// one cell bound first going alone and the rows above the view loading first did.
+/// one cell bound first going alone and the rows above the view loading first did. Last it
+/// unselects every photo ([`unselect`]).
 pub fn grid(window: &Rc<Window>) {
     let (step, from) = (std::cell::Cell::new(0), std::cell::Cell::new(0));
     super::after_paint(window, move |window| {
@@ -110,12 +121,29 @@ pub fn grid(window: &Rc<Window>) {
                 if late > 0 {
                     fail("grid", "the cells on screen waited for others' thumbnails");
                 }
-                return true;
+                step.set(4);
+                glib::spawn_future_local(unselect(window.window.downgrade(), grid));
             }
             _ => {}
         }
         false
     });
+}
+
+/// The grid drill's last step: `Ctrl+Shift+A` unselects every photo, the grid asks the library
+/// again, and `bench grid unselected kept=true` once that answer has landed with none selected.
+async fn unselect(win: glib::WeakRef<adw::ApplicationWindow>, grid: Rc<Grid>) {
+    xtest("move 700 400; focus; key ctrl+shift+a").await;
+    let none = || grid.selected().is_empty().then_some(());
+    soon_in(&win, "grid", "Ctrl+Shift+A left a photo selected", none).await;
+    grid.refresh();
+    let answered = || grid.settled().then_some(());
+    soon_in(&win, "grid", "the grid never answered", answered).await;
+    if none().is_none() {
+        fail("grid", "an answer selected a photo again");
+    }
+    println!("bench grid unselected kept=true");
+    quit(&win);
 }
 
 /// `COLIBRI_BENCH_RESIZE`: once the grid is painted, narrows the window to 1000 px and widens it

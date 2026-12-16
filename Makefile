@@ -268,7 +268,7 @@ drills: gtk-bench cli xvfb $(LIBRARY)/.gen-library
 	@$(call drill,COLIBRI_BENCH_SMOKE=1 timeout 60 $(TARGET_DIR)/colibri,bench smoke first-frame [0-9],no first frame from the smoke drill)
 	@$(call drill,COLIBRI_BENCH_SMOKE=1 sh -c 'exec timeout 60 "$$0" "$$HEADLESS_DIR/library"' $(TARGET_DIR)/colibri,bench smoke walked [0-9],the walk of the library named on the command line never landed)
 	@$(call drill,COLIBRI_BENCH_PREFS=1 timeout 60 $(TARGET_DIR)/colibri,bench prefs open [0-9],Preferences never opened)
-	@$(call drill,COLIBRI_BENCH_GRID=1 $(on_bulk),bench grid jumped,the grid never painted its thumbnails or let the cells on screen wait after a jump)
+	@$(call drill,COLIBRI_BENCH_GRID=1 $(on_bulk),bench grid unselected kept=true,the grid never painted its thumbnails or let the cells on screen wait after a jump or selected a photo again after Ctrl+Shift+A)
 	@$(call drill,COLIBRI_BENCH_RESIZE=1 $(on_copy),bench resize width=,the grid never took the columns that fit as the window grew)
 	@$(call drill,COLIBRI_BENCH_SEARCH=1 $(on_copy),bench search backspace,the grid's search bar never showed or hid or filtered as its keys and a smart album asked or lost a BackSpace as it slid in)
 	@$(call drill,COLIBRI_BENCH_CULL=1 $(on_copy),bench cull .* rating=3 flag=pick,the loupe's culling keys never reached the sidecar)
