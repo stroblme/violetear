@@ -383,34 +383,35 @@ impl Index {
     }
 
     /// Write `meta` into the row of the photo at `rel`, its sidecars' stamp now `xmp_mtime_ns`, so
-    /// the watcher's news of those sidecars finds the row up to date. False where there is no row.
-    pub fn set_meta(&mut self, rel: &str, meta: &Meta, xmp_mtime_ns: Option<i64>) -> Result<bool> {
+    /// the watcher's news of those sidecars finds the row up to date. A photo with no row is left
+    /// to the watcher's news.
+    pub fn set_meta(&mut self, rel: &str, meta: &Meta, xmp_mtime_ns: Option<i64>) -> Result<()> {
         let tx = self.write_tx()?;
         let id: Option<i64> = tx
-            .query_row("SELECT id FROM photos WHERE rel = ?1", [rel], |r| r.get(0))
+            .query_row(
+                "UPDATE photos SET xmp_mtime_ns = ?2, rating = ?3, flag = ?4, label = ?5,
+                 caption = ?6, title = ?7, xmp_lat = ?8, xmp_lon = ?9, xmp_ele = ?10
+                 WHERE rel = ?1 RETURNING id",
+                params![
+                    rel,
+                    xmp_mtime_ns,
+                    meta.rating.unwrap_or(0),
+                    flag_code(meta.flag),
+                    meta.label.map(label_code),
+                    meta.caption,
+                    meta.title,
+                    meta.gps.map(|g| g.lat),
+                    meta.gps.map(|g| g.lon),
+                    meta.gps.and_then(|g| g.ele),
+                ],
+                |r| r.get(0),
+            )
             .optional()?;
-        let Some(id) = id else {
-            return Ok(false);
-        };
-        tx.execute(
-            "UPDATE photos SET xmp_mtime_ns = ?2, rating = ?3, flag = ?4, label = ?5, caption = ?6,
-             title = ?7, xmp_lat = ?8, xmp_lon = ?9, xmp_ele = ?10 WHERE id = ?1",
-            params![
-                id,
-                xmp_mtime_ns,
-                meta.rating.unwrap_or(0),
-                flag_code(meta.flag),
-                meta.label.map(label_code),
-                meta.caption,
-                meta.title,
-                meta.gps.map(|g| g.lat),
-                meta.gps.map(|g| g.lon),
-                meta.gps.and_then(|g| g.ele),
-            ],
-        )?;
-        put_tags(&tx, id, &meta.tags)?;
+        if let Some(id) = id {
+            put_tags(&tx, id, &meta.tags)?;
+        }
         tx.commit()?;
-        Ok(true)
+        Ok(())
     }
 
     /// Begin a write transaction that takes the write lock at once, so contention waits under the

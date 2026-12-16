@@ -238,8 +238,7 @@ impl Library {
             return Err(Error::NotFound(rel.to_string()));
         }
         sidecar::write(&path, meta)?;
-        self.index().set_meta(rel, meta, walk::xmp_stamp(&path))?;
-        Ok(())
+        self.index().set_meta(rel, meta, walk::xmp_stamp(&path))
     }
 
     /// Write each place `planned` (`geotag::plan`) into its photo's sidecar and row through
