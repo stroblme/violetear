@@ -464,20 +464,6 @@ impl Grid {
         selected(&self.selection)
     }
 
-    /// Where the grid shows the photo at `rel`: its own cell, or the cell of the top of the
-    /// closed stack that hides it.
-    pub fn shown_at(&self, rel: &str) -> Option<u32> {
-        let at = |rel: &str| self.items().position(|i| i.photo().rel == rel);
-        let top = || {
-            let answer = self.answer.borrow();
-            let stack = answer
-                .iter()
-                .find(|s| s.photos.iter().any(|p| p.rel == rel))?;
-            at(&stack.top().rel)
-        };
-        at(rel).or_else(top).map(|at| at as u32)
-    }
-
     /// Select `item` alone, scrolled to and holding the keyboard, as the loupe hands back.
     pub fn select(&self, item: &Item) {
         if let Some(at) = self.store.find(item) {
