@@ -63,15 +63,15 @@ pub fn plan(root: &Path, rels: &[String], template: &str) -> Result<Plan> {
             "a rename keeps photos in their folders, so its template has no /".into(),
         ));
     }
-    let mut folders = Folders::default();
+    let mut folders = Listings::default();
     let mut photos = BTreeSet::new();
     for rel in rels {
         let path = root.join(rel);
         let dir = path.parent().unwrap_or(root);
-        if !folders.holds(&path)? {
+        if folders.size_at(&path)?.is_none() {
             return Err(Error::NotFound(rel.clone()));
         }
-        let partners = (folders.names(dir)?.iter())
+        let partners = (folders.listing(dir)?.keys())
             .map(|name| dir.join(name))
             .filter(|p| Kind::of(p).is_some() && stem(p) == stem(&path));
         photos.extend(partners);
@@ -92,7 +92,7 @@ pub fn plan(root: &Path, rels: &[String], template: &str) -> Result<Plan> {
     for (from, to) in &renames {
         moves.push((from.clone(), to.clone()));
         let xmp = sidecar::path_for(from);
-        if folders.holds(&xmp)? {
+        if folders.size_at(&xmp)?.is_some() {
             moves.push((xmp, sidecar::path_for(to)));
         }
         if let Some(xmp) = sidecar::lightroom_for(from)? {
@@ -119,7 +119,7 @@ pub fn plan(root: &Path, rels: &[String], template: &str) -> Result<Plan> {
             let mut names = vec![to.clone(), sidecar::path_for(to)];
             names.extend(sidecar::lightroom_paths(to));
             for taken in names {
-                if folders.holds(&taken)? && !leaving.contains(&taken) {
+                if folders.size_at(&taken)?.is_some() && !leaving.contains(&taken) {
                     conflicts.push(Conflict::Taken {
                         to: rel(&taken),
                         from: rel(from),
@@ -230,32 +230,6 @@ fn steps(plan: &Plan, tag: &str) -> Vec<(PathBuf, PathBuf)> {
         }
     }
     park.into_iter().chain(direct).chain(land).collect()
-}
-
-/// The names in each folder a plan looks into, each folder listed once.
-#[derive(Default)]
-struct Folders(HashMap<PathBuf, HashSet<String>>);
-
-impl Folders {
-    fn names(&mut self, dir: &Path) -> Result<&HashSet<String>> {
-        if !self.0.contains_key(dir) {
-            let failed = |e| Error::io(dir.display(), e);
-            let names = (std::fs::read_dir(dir).map_err(failed)?)
-                .map(|entry| Ok(entry?.file_name().to_string_lossy().into_owned()))
-                .collect::<std::io::Result<_>>()
-                .map_err(failed)?;
-            self.0.insert(dir.to_path_buf(), names);
-        }
-        Ok(&self.0[dir])
-    }
-
-    /// Whether anything is at `path`.
-    fn holds(&mut self, path: &Path) -> Result<bool> {
-        let (Some(dir), Some(name)) = (path.parent(), path.file_name()) else {
-            return Ok(false);
-        };
-        Ok(self.names(dir)?.contains(&*name.to_string_lossy()))
-    }
 }
 
 /// What each folder a plan of a rename or an import looks into holds, the size of everything in
@@ -506,10 +480,12 @@ mod tests {
             super::plan(dir, &rels(&["a.jpg"]), "{year}/{name}"),
             Err(Error::Template(_))
         ));
-        assert_eq!(
-            super::plan(dir, &rels(&["gone.jpg"]), "{name}-x"),
-            Err(Error::NotFound("gone.jpg".into()))
-        );
+        for gone in ["gone.jpg", "gone/a.jpg"] {
+            assert_eq!(
+                super::plan(dir, &rels(&[gone]), "{name}-x"),
+                Err(Error::NotFound(gone.into()))
+            );
+        }
     }
 
     #[test]
