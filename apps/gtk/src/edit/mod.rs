@@ -48,7 +48,7 @@ pub struct Edit {
     clipboard: RefCell<Option<Params>>,
     /// The step's end waiting out a double-click (`end_step_soon`).
     ending: Later,
-    /// The folder last saved to, which the save dialogs offer first.
+    /// The folder last picked and saved to, which the save dialogs offer before `edited`.
     pub(crate) folder: RefCell<Option<PathBuf>>,
     window: RefCell<Weak<Window>>,
 }

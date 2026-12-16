@@ -33,8 +33,6 @@ const CORNERS: [(&str, Corner); 4] = [
     ("Top Right", Corner::TopRight),
     ("Top Left", Corner::TopLeft),
 ];
-/// What a batch names each file by without a preset, as it did before presets.
-const BATCH_TEMPLATE: &str = "{name}-edit";
 /// How long typing in the template pauses before its example is planned again.
 const SETTLE: Duration = Duration::from_millis(200);
 
@@ -122,7 +120,7 @@ impl Output {
         let template = first.map(|first| {
             let entry = adw::EntryRow::builder()
                 .title("Name Template")
-                .text(BATCH_TEMPLATE)
+                .text(ExportOptions::default().template)
                 .build();
             let example = gtk::Label::builder()
                 .xalign(0.0)
@@ -213,7 +211,10 @@ impl Output {
             let Some(output) = weak.upgrade() else {
                 return;
             };
-            let file = gio::File::for_path(&*output.folder.borrow());
+            // The default `edited` is made by the first save, so the chooser opens above it.
+            let folder = output.folder.borrow().clone();
+            let there = folder.ancestors().find(|p| p.is_dir()).unwrap_or(&folder);
+            let file = gio::File::for_path(there);
             let weak = Rc::downgrade(&output);
             gtk::FileDialog::builder()
                 .title("Choose a Folder")
@@ -388,7 +389,7 @@ impl Output {
             name: String::new(),
             format: ExportOptions::default().format,
             size: None,
-            template: BATCH_TEMPLATE.to_string(),
+            template: ExportOptions::default().template,
             metadata: Metadata::All,
             watermark: None,
         });

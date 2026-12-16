@@ -20,6 +20,9 @@ use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::sync::Mutex;
 
+/// The folder beside a photo that a save goes into until another is picked.
+const EDITED: &str = "edited";
+
 /// The format of a source a save may write over, `None` for one colibri cannot encode.
 pub fn format_of(path: &Path) -> Option<Format> {
     // A JPEG written over keeps as much as it can, since each save loses a little.
@@ -39,6 +42,10 @@ pub async fn save_to(
     let (rel, meta, saved) = (item.rel(), item.meta(), params.clone());
     let done = off_thread("save", move || {
         let source = library.file(&rel).map_err(|e| e.to_string())?;
+        // The default folder, `edited` beside the photo, is made by its first save.
+        if let Some(dir) = dest.parent() {
+            std::fs::create_dir_all(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
+        }
         export::export(&source, &params, &dest, &opts).map_err(|e| e.to_string())?;
         if library.local().is_none() {
             carry(&dest, meta, opts.metadata).map_err(|e| e.to_string())?;
@@ -81,25 +88,23 @@ pub fn save_as(window: &Rc<Window>) {
     let library = window.library();
     let local = library.as_ref().and_then(|l| l.local());
     let source = local.map(|l| l.root().join(&rel)).unwrap_or_default();
-    // A photo elsewhere saves into the Pictures folder here until another is picked.
+    // A photo saves into `edited` beside it, and one elsewhere into the Pictures folder here,
+    // until another is picked.
     let here = match local {
-        Some(_) => source.parent().map(Path::to_path_buf).unwrap_or_default(),
+        Some(_) => source.parent().map(|p| p.join(EDITED)).unwrap_or_default(),
         None => {
             glib::user_special_dir(glib::UserDirectory::Pictures).unwrap_or_else(glib::home_dir)
         }
     };
     let folder = window.edit.folder.borrow().clone().unwrap_or(here.clone());
-    let stem = Path::new(&rel)
+    let name = Path::new(&rel)
         .file_stem()
         .map(|s| s.to_string_lossy().into_owned());
-    let stem = stem.unwrap_or_default();
-    // Beside the original a name of its own, so the save never meets it.
-    let name = match folder == here {
-        true => format!("{stem}-edit"),
-        false => stem,
-    };
     let (dialog, page, save) = dialog("Save As", "_Save");
-    let entry = adw::EntryRow::builder().title("Name").text(&name).build();
+    let entry = adw::EntryRow::builder()
+        .title("Name")
+        .text(name.unwrap_or_default())
+        .build();
     let output = Output::new(window, folder, None);
     output.add_to(&page, &[entry.upcast_ref()]);
     let weak = Rc::downgrade(window);
@@ -118,11 +123,16 @@ pub fn save_as(window: &Rc<Window>) {
             let dest = folder.join(format!("{name}.{}", opts.format.extensions()[0]));
             dialog.close();
             let (item, params) = (item.clone(), window.edit.params(&item.rel()));
+            let here = here.clone();
             glib::spawn_future_local(async move {
                 let file = name_of(&dest);
                 match save_to(&window, &item, params, dest, opts).await {
                     Ok(()) => {
-                        window.edit.folder.replace(Some(folder));
+                        // Only a folder picked is kept, so the next photo saves beside itself.
+                        window
+                            .edit
+                            .folder
+                            .replace((folder != here).then_some(folder));
                         window.toast(&format!("Saved {file}"));
                     }
                     Err(why) => window.toast(&format!("Cannot save {file}: {why}")),
@@ -222,7 +232,7 @@ pub fn batch(window: &Rc<Window>) -> Option<(Rc<Output>, gtk::Button)> {
     }
     let root = window.library()?.local()?.root().to_path_buf();
     let first = root.join(items[0].rel());
-    let here = first.parent().map(Path::to_path_buf).unwrap_or_default();
+    let here = first.parent().map(|p| p.join(EDITED)).unwrap_or_default();
     let folder = window.edit.folder.borrow().clone().unwrap_or(here);
     let n = items.len();
     let title = match n {
