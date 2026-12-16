@@ -9,13 +9,16 @@
 //! stays bounded.
 
 use crate::item::Item;
+use crate::source::Source;
 use crate::window::Window;
 use crate::work::off_thread;
+use futures_channel::mpsc::UnboundedReceiver;
 use gtk::prelude::*;
 use gtk::{gdk, glib};
 use std::cell::{Cell, RefCell};
 use std::collections::VecDeque;
 use std::rc::{Rc, Weak};
+use std::sync::Arc;
 
 /// Thumbnails kept for photos no cell shows: about 45 MB at the large size.
 const KEEP: usize = 256;
@@ -165,16 +168,7 @@ impl Thumbs {
         self.busy.set(true);
         let rels: Vec<String> = batch.iter().map(Item::rel).collect();
         let asked = rels.clone();
-        let edge = self.edge.get();
-        let (tx, mut rx) = futures_channel::mpsc::unbounded();
-        glib::spawn_future_local(off_thread("thumbnail", move || {
-            source.thumbnails(&rels, edge, |rel, made| {
-                let texture = made
-                    .ok()
-                    .and_then(|png| gdk::Texture::from_filename(png).ok());
-                let _ = tx.unbounded_send((rel.to_string(), texture));
-            });
-        }));
+        let mut rx = read(source, rels, self.edge.get());
         let thumbs = Rc::downgrade(self);
         glib::spawn_future_local(async move {
             let mut again = Vec::new();
@@ -204,6 +198,25 @@ impl Thumbs {
             }
         });
     }
+}
+
+/// Read the thumbnails of `rels` at `edge` pixels from `source` on a worker, each sent with its
+/// path as it lands, `None` for a photo that has none.
+pub fn read(
+    source: Arc<Source>,
+    rels: Vec<String>,
+    edge: u32,
+) -> UnboundedReceiver<(String, Option<gdk::Texture>)> {
+    let (tx, rx) = futures_channel::mpsc::unbounded();
+    glib::spawn_future_local(off_thread("thumbnail", move || {
+        source.thumbnails(&rels, edge, |rel, made| {
+            let texture = made
+                .ok()
+                .and_then(|png| gdk::Texture::from_filename(png).ok());
+            let _ = tx.unbounded_send((rel.to_string(), texture));
+        });
+    }));
+    rx
 }
 
 /// How far the middle of `cell` lies from the middle of the scrolled view round it, in pixels, or

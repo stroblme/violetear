@@ -487,15 +487,7 @@ impl Map {
         if rels.is_empty() {
             return;
         }
-        let (tx, mut rx) = futures_channel::mpsc::unbounded();
-        glib::spawn_future_local(off_thread("thumbnail", move || {
-            source.thumbnails(&rels, THUMB, |rel, made| {
-                let texture = made
-                    .ok()
-                    .and_then(|png| gdk::Texture::from_filename(png).ok());
-                let _ = tx.unbounded_send((rel.to_string(), texture));
-            });
-        }));
+        let mut rx = crate::grid::thumbs::read(source, rels, THUMB);
         let window = self.window.clone();
         glib::spawn_future_local(async move {
             while let Ok((rel, texture)) = rx.recv().await {
