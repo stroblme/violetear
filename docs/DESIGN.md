@@ -461,7 +461,7 @@ It follows the [GNOME Human Interface Guidelines](https://developer.gnome.org/hi
 ### Grid
 
 - A `GtkGridView` of the folder's photos in capture order, under a `GtkSearchBar` that stays hidden until Find (`Ctrl+F`) shows it over the grid or Search Photos (`Ctrl+Shift+F`) brings the grid to the front with it from any tab, as accent's find bar and Search pane come up.
-  Its text is a search (`Query::parse`) over the folder, asked again as it is typed, and a key typed as the bar slides in reaches it.
+  Its text is a search (`Query::parse`) over the folder, asked again as it is typed, and a key pressed as the bar slides in reaches it, a BackSpace or an arrow too.
   Enter keeps the search and hands the keyboard to the photos, and Escape there or in the bar, or its close button, hides the bar and shows the whole folder again, the query kept for when it shows again, as accent's find bar keeps its own.
 - A query runs on a worker, and its answer is merged into the store by path, keeping each photo that stays as the same item, so a change, a removal or a walk's end changes only the rows it touches and never moves the scroll, the selection or the thumbnails.
 - A cell is the thumbnail in a 168 px square over a strip with the stars, the colour label's dot in GNOME's palette and a pick's check or a reject's cross, and a rejected photo is dimmed.

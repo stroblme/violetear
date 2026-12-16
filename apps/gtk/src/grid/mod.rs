@@ -105,13 +105,19 @@ impl Grid {
         // columns are held to what fits the width, where a wide maximum would bind thousands.
         // The width changes as GTK lays the grid out, which drops the resize a new maximum asks
         // for meanwhile, so the maximum is set from an idle and the grid laid out again then.
-        let fitted = view.clone();
+        // Held weakly, as the view holds the adjustment, which would keep the grid of every
+        // library opened before alive.
+        let fitted = view.downgrade();
         scroller
             .hadjustment()
             .connect_page_size_notify(move |width| {
                 let columns = (width.page_size() / f64::from(cell::THUMB)).ceil();
                 let fitted = fitted.clone();
-                glib::idle_add_local_once(move || fitted.set_max_columns(columns.max(1.0) as u32));
+                glib::idle_add_local_once(move || {
+                    if let Some(fitted) = fitted.upgrade() {
+                        fitted.set_max_columns(columns.max(1.0) as u32);
+                    }
+                });
             });
         let empty = adw::StatusPage::builder()
             .icon_name("folder-pictures-symbolic")
@@ -212,24 +218,11 @@ impl Grid {
                 }
             }
         });
-        // A key typed as the bar slides in reaches the entry, which GTK hands no key until the
+        // A key pressed as the bar slides in reaches the entry, which GTK hands no key until the
         // slide's second frame shows it, as accent's find bar does.
-        // ponytail: typing only, accent's `run_binding` adds BackSpace and the arrows.
         let keys = gtk::EventControllerKey::new();
         keys.set_propagation_phase(gtk::PropagationPhase::Capture);
-        keys.connect_key_pressed(|keys, _, _, _| {
-            let root = keys.widget().and_then(|bar| bar.root());
-            match root
-                .and_then(|root| root.focus())
-                .filter(|f| !f.is_mapped())
-            {
-                Some(focus) => {
-                    keys.forward(&focus);
-                    glib::Propagation::Stop
-                }
-                None => glib::Propagation::Proceed,
-            }
-        });
+        keys.connect_key_pressed(|keys, _, _, _| to_unmapped_focus(keys));
         self.bar.add_controller(keys);
         // Escape hides the bar and Enter keeps it, both handing the keyboard to the photos.
         let grid = Rc::downgrade(self);
@@ -661,6 +654,58 @@ impl Grid {
             child = widget.next_sibling();
         }
         cells
+    }
+}
+
+/// Hand the key `keys` holds to the widget with the keyboard where that is not on screen yet, to
+/// which GTK sends no key: the search entry as the bar slides in, whose revealer shows it only
+/// from its second frame on. GTK runs no key binding on a widget that is not mapped either
+/// (`gtkshortcutcontroller.c`), and the entry takes BackSpace, Delete, the arrows and `Ctrl+V` by
+/// its bindings, so a key its text leaves goes to them here ([`run_binding`]).
+fn to_unmapped_focus(keys: &gtk::EventControllerKey) -> glib::Propagation {
+    let Some(bar) = keys.widget() else {
+        return glib::Propagation::Proceed;
+    };
+    let focus = bar.root().and_then(|root| root.focus());
+    match focus.filter(|focus| !focus.is_mapped()) {
+        Some(focus) => {
+            if !keys.forward(&focus)
+                && let Some(event) = keys.current_event()
+            {
+                run_binding(&focus, &bar, &event);
+            }
+            glib::Propagation::Stop
+        }
+        None => glib::Propagation::Proceed,
+    }
+}
+
+/// Run the key binding `event` triggers on `widget` or on an ancestor below `bar`, the entry's own
+/// `GtkText` and the entry round it, as their shortcut controllers would were they on screen.
+fn run_binding(widget: &gtk::Widget, bar: &gtk::Widget, event: &gdk::Event) {
+    let mut at = Some(widget.clone());
+    while let Some(widget) = at.filter(|w| w != bar) {
+        let controllers = widget.observe_controllers();
+        // Each list says it holds plain objects, which is what they are iterated as.
+        for controller in controllers.iter::<glib::Object>().flatten() {
+            let Ok(shortcuts) = controller.downcast::<gtk::ShortcutController>() else {
+                continue;
+            };
+            let shortcuts = shortcuts.iter::<glib::Object>().flatten();
+            for shortcut in shortcuts.filter_map(|s| s.downcast::<gtk::Shortcut>().ok()) {
+                let triggered = (shortcut.trigger())
+                    .is_some_and(|t| t.trigger(event, false) == gdk::KeyMatch::Exact);
+                let flags = gtk::ShortcutActionFlags::EXCLUSIVE;
+                let arguments = shortcut.arguments();
+                if triggered
+                    && (shortcut.action())
+                        .is_some_and(|action| action.activate(flags, &widget, arguments.as_ref()))
+                {
+                    return;
+                }
+            }
+        }
+        at = widget.parent();
     }
 }
 

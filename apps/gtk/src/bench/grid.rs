@@ -163,9 +163,10 @@ pub fn resize(window: &Rc<Window>, shot: PathBuf) {
 /// `Ctrl+F` brings the query back and Escape in the bar hides it. With the loupe in front, where
 /// `Ctrl+F` does nothing and the toggle is hidden, `Ctrl+Shift+F` brings the grid to the front
 /// with the query, `bench search from-loupe query=dscf photos=<n>`. Last a smart album's search
-/// shows the hidden bar with its own query, `bench search album query=<q> photos=<n>`. It exits 1
-/// where any of it does not hold. A `shot` that is no `1` gets pictures of the window with the
-/// bar shown as `<shot>` and hidden as `<shot>.hidden.png`.
+/// shows the hidden bar with its own query, `bench search album query=<q> photos=<n>`, and once
+/// Escape has hidden it, `Ctrl+F` and BackSpace pressed at once empty it, `bench search backspace
+/// photos=<all>`. It exits 1 where any of it does not hold. A `shot` that is no `1` gets pictures
+/// of the window with the bar shown as `<shot>` and hidden as `<shot>.hidden.png`.
 pub fn search(window: &Rc<Window>, shot: PathBuf) {
     let (weak, win) = (Rc::downgrade(window), window.window.downgrade());
     let shot = asked(shot);
@@ -244,6 +245,22 @@ pub fn search(window: &Rc<Window>, shot: PathBuf) {
         })
         .await;
         println!("bench search album query={album} photos={found}");
+        // BackSpace pressed as the bar slides in, with no pause after Ctrl+F, empties the query
+        // it brought back all selected.
+        xtest("key Escape").await;
+        soon(&win, "Escape never hid the search", || shows("")).await;
+        // Slid shut, so the next Ctrl+F slides it in again.
+        glib::timeout_future(Duration::from_millis(800)).await;
+        xtest("keydown ctrl; keydown f; keyup f; keyup ctrl; keydown BackSpace; keyup BackSpace")
+            .await;
+        let emptied = || {
+            let n = grid.store.n_items();
+            let empty = grid.searching() && grid.search.text().is_empty();
+            (empty && grid.settled() && n == all).then_some(n)
+        };
+        let why = "BackSpace as the bar slid in never reached it";
+        let found = soon(&win, why, emptied).await;
+        println!("bench search backspace photos={found}");
         quit(&win);
     });
 }

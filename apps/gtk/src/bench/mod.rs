@@ -24,7 +24,9 @@
 //!   with a folder: shows the grid's search bar by `Ctrl+F`, types a query, keeps it with Enter
 //!   and hides it with Escape through `build-aux/xtest.py`, and from the loupe brings it back
 //!   with `Ctrl+Shift+F`, printing `bench search shown`, `hidden`, `from-loupe` and `album`
-//!   lines. It exits 1 where the grid, the bar or the Stacks toggle do not follow (`grid.rs`).
+//!   lines, and `bench search backspace` once a BackSpace pressed with the `Ctrl+F` that slides
+//!   the bar in has emptied its query. It exits 1 where the grid, the bar or the Stacks toggle do
+//!   not follow (`grid.rs`).
 //! - `COLIBRI_BENCH_CULL=1` with a folder inside `/tmp`: opens the loupe on the first photo,
 //!   presses `3` and `P` there, waits for the sidecar writes and prints
 //!   `bench cull <rel> rating=<n> flag=<f>` as the sidecar file reads back. It writes, so it
@@ -60,8 +62,9 @@
 //!   refused-undo kept=true` once the step is back to be undone, and with that file gone it prints
 //!   `bench rename undone-again <name>`. Last it parks that photo as a rename killed on its way
 //!   leaves it, with a journal naming no live process, opens the library again and prints
-//!   `bench rename put-back photos=<n> home=<bool>` once the open has put it back. It writes, so
-//!   it refuses a library outside `/tmp`.
+//!   `bench rename put-back photos=<n> home=<bool> freed=<bool>` once the open has put it back,
+//!   `freed` saying whether the grid before the open was let go. It writes, so it refuses a
+//!   library outside `/tmp`.
 //! - `COLIBRI_BENCH_COMPARE=1` (or `<file.png>` for a picture after its pans) with a folder inside
 //!   `/tmp`: compares the grid's first two images, zooms the select to 100 % and pans it, and
 //!   prints each side's zoom and centre as `bench compare select scale=<z> centre=<x>,<y>
