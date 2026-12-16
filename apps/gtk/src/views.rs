@@ -311,8 +311,7 @@ impl Window {
             .collect()
     }
 
-    /// A new item for `photo`, which no view holds, marked as the grid marks one with edits not
-    /// saved.
+    /// A new item for `photo`, which no view holds, marked where it has edits not saved.
     pub(crate) fn item(&self, photo: colibri_core::Photo) -> Item {
         let item = Item::new(photo);
         item.set_edited(self.edit.unsaved(&item.rel()));
