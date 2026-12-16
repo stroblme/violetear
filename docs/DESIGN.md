@@ -95,7 +95,7 @@ It follows the [GNOME Human Interface Guidelines](https://developer.gnome.org/hi
   Each is gated on an etag `(mtime_ns, size, ino)` taken when the file was read, so a sidecar another tool or Syncthing changed meanwhile is never written over.
   A file made where none was read, a new sidecar or a new export, is renamed in with `renameat2`'s `RENAME_NOREPLACE` instead, so one another tool made meanwhile is never written over either.
   A walk removes the temp file a crash or a kill left behind, `.colibri-` and six random letters and digits, once its ctime is a day old, so a save still running in another window or in `colibri-cli` keeps its own (user decision 2026-12-15).
-  A batch rename's `.colibri-rename-…` holds a photo, so the walk leaves it.
+  A batch rename's `.colibri-rename-…` holds a photo or its journal, so the walk leaves it.
 - **Albums are folders**, as in digiKam, and tags, smart albums and stacks are views.
   A smart album is a saved query kept in the config, and a stack groups RAW+JPEG pairs and bursts by name and capture time.
 - **Smart albums** are `[[smart_album]]` tables in `config.toml`, each a `name` and a `query` run over the whole library.
@@ -141,9 +141,14 @@ It follows the [GNOME Human Interface Guidelines](https://developer.gnome.org/hi
   An unknown token is refused, and so is a name with an empty part or one starting with a dot, which covers an empty, absolute or `..` path.
 - **Batch rename** (`rename`) names the selected photos in their folders by a template without `/`, each with its partners and every sidecar, Lightroom's under the RAW's new stem.
   Its plan lists each conflict before anything moves, a name two photos would share or one held by a file that stays, its sidecars' names included, and a `<stem>.xmp` two RAWs would share.
-  A run moves every file to a hidden temp name and then on to its new one, so a swap or a cycle lands, and a failure on the way puts everything back.
+  A run parks a file under a hidden temp name only where it moves onto a name a moving file leaves, and moves the rest straight to their new names, so a swap or a cycle lands, while a failure on the way puts everything back.
+  Case is ignored in that test, since FAT and exFAT take a name in another case for the same file.
+  Its journal, `.colibri-rename-<pid>-<n>.journal` in the library's root, lists each move with its file's etag and lies there from before the first move until the last has landed or been put back (user decision 2026-12-15).
+  The next open plays back a journal whose process has gone, told by its pid and that process's start, and puts every file back where it was before the run, sidecars included, a parked one known by its name and one under its new name by its etag, before the walk lists them.
+  A file whose old name was taken since stays under its new one, so nothing in sight is hidden, and the journal waits for a later open, while one that leads out of the library is never played.
   It returns the reverse plan, so an Undo is one more run.
   Neither an import nor a rename tells the index, since the watcher sees their files land.
+  A sidecar write (`set_meta`) therefore looks for its photo on the disk, so a culling key just after a rename lands before the watcher's news, and a photo gone from the disk never gets a sidecar.
 - **Edits are held in memory** with undo until they are saved to a new folder or written over the original on request.
   No slider values are recorded anywhere, so a saved photo does not reopen with its sliders, and overwriting a lossy format re-encodes it.
   A saved edit carries the original's EXIF and its sidecar along, so ratings and tags survive a Save As or an overwrite.
@@ -622,8 +627,12 @@ It follows the [GNOME Human Interface Guidelines](https://developer.gnome.org/hi
 - Each pause in typing plans the template on a worker after 200 ms, and the preview lists each photo with its new name, then the partners that go along, each conflict in the error colour under its photo.
 - Rename waits while a conflict is listed, while no name changes and while the plan is on its way, and Enter in the entry presses it.
 - The renames run on the window's writer after the sidecar writes asked for before them, and a toast says "Renamed 3 photos" with Undo, which runs the plan back.
+- The window's Undo or Redo of a rename that fails puts its step back where it was, so the next one tries it again.
+- An open that put back a rename stopped on its way says so in a toast, "Gave 3 photos of a stopped rename their names back".
 - The grid's items take their new names the moment the renames land, so the selection, the loupe and the Info pane follow at once, and the loupe keeps what it decoded.
+  A thumbnail or a decode still on its way reads the file under its old name, so it is asked for again under the new one as it lands.
 - Until the watcher's news an answer from the index still holds the old names, and each is taken as its renamed item's while the file there is still that item's by size and mtime, which tells a swap's answers before and after the news apart.
+  A photo an answer leaves out is no longer waited for, since the grid lets go of its item.
 
 ### Geotag from GPX
 
@@ -683,7 +692,7 @@ It follows the [GNOME Human Interface Guidelines](https://developer.gnome.org/hi
 - Run a Command (`Ctrl+P`, `Ctrl+Shift+P`) lists the action table's commands that apply to the window as it stands, each with its label and chord, the ones picked in it lately first.
   A command that would do nothing is disabled (`Window::sync_front`), so the palette leaves it out, a photo's menu hides it and its chord goes on to the widget with the keyboard, as accent's `sync_applicable` does.
 - Go to Photo (`Ctrl+E`) lists the library's photos by name over their folders, the ones opened lately in the loupe or compare first while nothing is typed, and the rest in the library's order once a worker has listed them.
-  The list is kept until the library's news, so a second opening is instant, and the photos opened lately are kept for each library in the state directory, a photo gone from the library leaving them.
+  The list is kept until the library's news, so a second opening is instant, and the photos opened lately are kept for each library in the state directory, a photo gone from the library leaving them and a renamed one staying under its new name.
   Picking one opens it in the loupe, showing its folder in the grid first where the grid does not list it.
 - Open Recent (`Ctrl+R`) lists the recent libraries but the one open, here or elsewhere, ending with Open Folder…, Open Remote Library… and Add Nextcloud Account…, one of which leads where the query names it.
 - Enter or a click picks the highlighted row, which runs once the dialog has closed and given the keyboard back, the arrows and a page move the highlight, Home and End too while the entry is empty, and Escape or a click outside closes it.

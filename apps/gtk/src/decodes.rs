@@ -45,8 +45,8 @@ pub struct Decodes {
     /// link serves the next one.
     window: Weak<Window>,
     held: RefCell<Vec<(String, Shown)>>,
-    /// The paths whose decode is on its way.
-    asked: RefCell<HashSet<String>>,
+    /// The photos whose decode is on its way.
+    asked: RefCell<HashSet<Item>>,
     landed: RefCell<Option<Landed>>,
     /// Whether each preview's linear pixels are kept beside its texture.
     pixels: Cell<bool>,
@@ -118,12 +118,12 @@ impl Decodes {
         let Some(source) = self.source() else {
             return;
         };
-        if self.get(&rel).is_some() || !self.asked.borrow_mut().insert(rel.clone()) {
+        if self.get(&rel).is_some() || !self.asked.borrow_mut().insert(item.clone()) {
             return;
         }
         let file = upright(&item.photo().exif);
         let keep = self.pixels.get();
-        let (weak, asked) = (Rc::downgrade(self), rel.clone());
+        let (weak, asked, item) = (Rc::downgrade(self), rel.clone(), item.clone());
         glib::spawn_future_local(async move {
             let loaded = off_thread("decode", move || {
                 #[cfg(feature = "bench")]
@@ -135,7 +135,12 @@ impl Decodes {
             let Some(decodes) = weak.upgrade() else {
                 return;
             };
-            decodes.asked.borrow_mut().remove(&rel);
+            decodes.asked.borrow_mut().remove(&item);
+            // A rename on the way leaves the file read under another name, so the photo is
+            // decoded again under its new one.
+            if item.rel() != rel {
+                return decodes.decode(&item, edge);
+            }
             let shown = match loaded {
                 Some(Ok((texture, core, pixels))) => {
                     let own = (texture.width(), texture.height());
@@ -159,28 +164,29 @@ impl Decodes {
         });
     }
 
-    /// Decode `rel` whole, for a zoom past its preview, and hold it in place of the preview where
+    /// Decode `item` whole, for a zoom past its preview, and hold it in place of the preview where
     /// it lands, answering whether it was asked for now. A photo with no more pixels than its
     /// preview, or whose decode is on its way, asks nothing.
-    pub fn decode_whole(self: &Rc<Self>, rel: &str) -> bool {
+    pub fn decode_whole(self: &Rc<Self>, item: &Item) -> bool {
+        let rel = item.rel();
         let Some(Shown::Photo {
             texture: preview,
             full,
             more: true,
             pixels,
-        }) = self.get(rel)
+        }) = self.get(&rel)
         else {
             return false;
         };
         let Some(source) = self.source() else {
             return false;
         };
-        if !self.asked.borrow_mut().insert(rel.to_string()) {
+        if !self.asked.borrow_mut().insert(item.clone()) {
             return false;
         }
         // Held as it was asked for, so a second zoom meanwhile asks nothing more.
         self.keep(
-            rel,
+            &rel,
             Shown::Photo {
                 texture: preview,
                 full,
@@ -188,7 +194,7 @@ impl Decodes {
                 pixels,
             },
         );
-        let (rel, asked) = (rel.to_string(), rel.to_string());
+        let (asked, item) = (rel.clone(), item.clone());
         let weak = Rc::downgrade(self);
         glib::spawn_future_local(async move {
             let whole = off_thread("decode", move || {
@@ -201,8 +207,11 @@ impl Decodes {
             let Some(decodes) = weak.upgrade() else {
                 return;
             };
-            decodes.asked.borrow_mut().remove(&rel);
-            if let (Some(Some(texture)), Some(Shown::Photo { full, pixels, .. })) =
+            decodes.asked.borrow_mut().remove(&item);
+            // A rename on the way may have read another photo's file, so the preview stays.
+            let whole = whole.flatten().filter(|_| item.rel() == rel);
+            let rel = item.rel();
+            if let (Some(texture), Some(Shown::Photo { full, pixels, .. })) =
                 (whole, decodes.get(&rel))
             {
                 decodes.keep(

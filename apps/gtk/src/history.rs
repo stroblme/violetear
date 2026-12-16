@@ -61,6 +61,20 @@ impl History {
         )
     }
 
+    /// Put the step `id` back where it was before a walk whose writes failed, an undo with `undo`
+    /// true and a redo with it false, so the next walk that way tries it again. A step a newer one
+    /// dropped meanwhile stays gone.
+    fn failed(&self, id: u64, undo: bool) {
+        let (from, to) = match undo {
+            true => (&self.undone, &self.done),
+            false => (&self.done, &self.undone),
+        };
+        let mut from = from.borrow_mut();
+        if let Some(at) = from.iter().position(|s| s.id == id) {
+            to.borrow_mut().push(from.remove(at));
+        }
+    }
+
     /// Forget every step, as the library they were made in goes.
     pub fn clear(&self) {
         self.done.borrow_mut().clear();
@@ -79,6 +93,13 @@ impl Window {
         let id = self.history.push(undo, redo);
         self.sync_front();
         id
+    }
+
+    /// Put the step `id` back where it was before an undo, or with `undo` false a redo, whose
+    /// writes failed, so the next walk that way tries it again.
+    pub(crate) fn walk_failed(&self, id: u64, undo: bool) {
+        self.history.failed(id, undo);
+        self.sync_front();
     }
 
     /// Undo the last step of the window's history, or redo the last undone one with `back`
@@ -139,5 +160,17 @@ mod tests {
         assert!(history.done.borrow().iter().all(|s| s.id != first));
         history.clear();
         assert_eq!(history.can(), (false, false));
+    }
+
+    #[test]
+    fn a_failed_undo_puts_its_step_back_to_be_undone_again() {
+        let history = History::default();
+        let id = history.push(|_| {}, |_| {});
+        let step = history.done.borrow_mut().pop().unwrap();
+        history.undone.borrow_mut().push(step);
+        history.failed(id, true);
+        assert_eq!(history.can(), (true, false));
+        history.failed(id, false);
+        assert_eq!(history.can(), (false, true));
     }
 }

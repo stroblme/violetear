@@ -47,6 +47,10 @@ impl Window {
             }
             // Hashes and quality scores, which the similar photos and quality views wait for.
             Event::Analysed(_) => self.analysed(),
+            Event::PutBack(1) => self.toast("Gave 1 photo of a stopped rename its name back"),
+            Event::PutBack(n) => {
+                self.toast(&format!("Gave {n} photos of a stopped rename their names back"))
+            }
             Event::Unwatched => self.toast(
                 "Some folders are not watched for changes. Raise fs.inotify.max_user_watches and reopen the library",
             ),

@@ -5,12 +5,13 @@
 use super::WALKED;
 use crate::window::Window;
 use adw::prelude::*;
-use colibri_core::{Event, import, rename};
+use colibri_core::{Event, Kind, import, rename};
 use gtk::glib;
 use std::cell::{Cell, RefCell};
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
+use std::sync::atomic::Ordering;
 use std::time::{Duration, Instant};
 
 thread_local! {
@@ -20,6 +21,8 @@ thread_local! {
     static IMPORTED: Cell<Option<(usize, usize)>> = const { Cell::new(None) };
     /// The undo of the last rename.
     static UNDO: RefCell<Option<rename::Plan>> = const { RefCell::new(None) };
+    /// How many photos of a stopped rename the last open put back.
+    static PUT_BACK: Cell<Option<usize>> = const { Cell::new(None) };
 }
 
 /// Whether the library has reported the photo at `rel` changed since the drill started.
@@ -29,8 +32,12 @@ pub(super) fn heard_of(rel: &str) -> bool {
 
 /// Note the photo a change of the library names.
 pub fn heard(event: &Event) {
-    if let Event::Changed(rel) = event {
-        HEARD.with_borrow_mut(|h| h.insert(rel.clone()));
+    match event {
+        Event::Changed(rel) => {
+            HEARD.with_borrow_mut(|h| h.insert(rel.clone()));
+        }
+        Event::PutBack(n) => PUT_BACK.set(Some(*n)),
+        _ => {}
     }
 }
 
@@ -201,11 +208,17 @@ fn temps(dir: &Path) -> usize {
 }
 
 /// Rename the grid's first three photos through the Rename dialog, print the selection's names
-/// once the watcher has brought the new ones in, then undo and print them again.
+/// once the watcher has brought the new ones in, then undo and print them again. Then rename the
+/// loupe's photo while its decode is on its way, print its name once the loupe shows it, and undo
+/// that rename first against a file at its old name and then once that file is gone. Last, leave
+/// that photo parked by a rename whose process is gone, open the library again and print what
+/// the open put back.
 pub fn rename(window: &Rc<Window>) {
     const TEMPLATE: &str = "trip-{seq:2}";
     let mut step = 0;
     let mut before: Vec<String> = Vec::new();
+    // The loupe's photo's name before its rename.
+    let mut old = String::new();
     poll(window, move |window| {
         let Some(grid) = window
             .grid()
@@ -263,9 +276,96 @@ pub fn rename(window: &Rc<Window>) {
                     step = 4;
                 }
             }
-            _ => {
+            4 => {
                 if selected == before && grid.renaming() == 0 && heard(&before) {
                     println!("bench rename undone {}", names(&selected));
+                    let image = (grid.items()).position(|i| i.photo().kind == Kind::Image);
+                    let Some(at) = image else {
+                        eprintln!("bench rename: the library holds no image");
+                        std::process::exit(1);
+                    };
+                    crate::decodes::DELAY_MS.store(2500, Ordering::Relaxed);
+                    window.open_loupe(at as u32);
+                    step = 5;
+                }
+            }
+            5 => {
+                let item = window.loupe().and_then(|l| l.item());
+                if let Some(item) = item.filter(|i| window.current() == [i.clone()]) {
+                    old = item.rel();
+                    let _ = WidgetExt::activate_action(&window.window, "win.rename", None);
+                    step = 6;
+                }
+            }
+            6 => {
+                if let Some(dialog) = window.renaming.borrow().clone() {
+                    dialog.set_template("{name}-x");
+                    step = 7;
+                }
+            }
+            7 => {
+                if let Some(dialog) = window.renaming.borrow().clone().filter(|d| d.ready()) {
+                    dialog.confirm();
+                    step = 8;
+                }
+            }
+            8 => {
+                let Some(loupe) = window.loupe() else {
+                    return false;
+                };
+                let landed = UNDO.with_borrow(Option::is_some);
+                let viewer = loupe.viewer();
+                if landed && !viewer.spinners().0 && viewer.zoom_now().is_some() {
+                    let rel = loupe.item().map(|i| i.rel()).unwrap_or_default();
+                    println!("bench rename decoded {}", names(std::slice::from_ref(&rel)));
+                    if !rel.contains("-x.") {
+                        eprintln!("bench rename: the loupe did not follow the rename");
+                        std::process::exit(1);
+                    }
+                    crate::decodes::DELAY_MS.store(0, Ordering::Relaxed);
+                    // A file at the old name refuses the undo, whose step stays to be undone.
+                    let _ = std::fs::write(root.join(&old), "x");
+                    window.walk_history(true);
+                    step = 9;
+                }
+            }
+            9 => {
+                if window.history.can() == (true, false) {
+                    println!("bench rename refused-undo kept=true");
+                    let _ = std::fs::remove_file(root.join(&old));
+                    window.walk_history(true);
+                    step = 10;
+                }
+            }
+            10 => {
+                let item = window.loupe().and_then(|l| l.item());
+                if item.is_some_and(|i| i.rel() == old) {
+                    println!(
+                        "bench rename undone-again {}",
+                        names(std::slice::from_ref(&old))
+                    );
+                    // As a run killed after parking the photo leaves it, its journal naming a pid
+                    // above the kernel's largest, which no process has.
+                    let from = root.join(&old);
+                    let parked = from.with_file_name(".colibri-rename-4194304-0-0");
+                    let etag = (std::fs::rename(&from, &parked).ok())
+                        .and_then(|()| colibri_core::fs::Etag::of(&parked).ok());
+                    let Some(etag) = etag else {
+                        eprintln!("bench rename: cannot park {old}");
+                        std::process::exit(1);
+                    };
+                    let (m, s, i) = (etag.mtime_ns, etag.size, etag.ino);
+                    let journal = format!("4194304\00\0{m}\0{s}\0{i}\0{old}\0{old}-x");
+                    let _ = std::fs::write(root.join(".colibri-rename-4194304-0.journal"), journal);
+                    window.open(&root);
+                    step = 11;
+                }
+            }
+            _ => {
+                let journal = root.join(".colibri-rename-4194304-0.journal");
+                if let Some(n) = PUT_BACK.get().filter(|_| !journal.exists()) {
+                    let home = root.join(&old).exists();
+                    println!("bench rename put-back photos={n} home={home}");
                     return true;
                 }
             }

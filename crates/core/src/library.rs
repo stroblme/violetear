@@ -47,6 +47,9 @@ pub enum Event {
     /// The worker ended by an error or a panic, and why: nothing indexes or watches the library
     /// until it is opened again.
     WorkerGone(String),
+    /// The open put back this many photos of a batch rename whose process stopped on its way
+    /// (`rename::recover`).
+    PutBack(usize),
 }
 
 /// Photos the analysis pass measures between two looks at the worker's inbox, so a stop or the
@@ -237,16 +240,19 @@ impl Library {
     /// Write `meta` into the sidecars of the photo at `rel` and into the index, so the next read
     /// shows it without waiting for the watcher, whose news of the sidecars then finds the row up
     /// to date. Where a RAW's own sidecar was written and Lightroom's then failed, the row waits
-    /// for that news. The index is not held while the sidecars are written, so a read never
-    /// waits for their fsync.
+    /// for that news, as does a photo renamed a moment ago, which has no row until then. The index
+    /// is not held while the sidecars are written, so a read never waits for their fsync.
     // ponytail: on the caller's thread, so a walk's batch in progress holds it up to one
     // transaction. A message to the worker would hold it up to the whole walk.
     pub fn set_meta(&self, rel: &str, meta: &Meta) -> Result<()> {
         let _writing = self.writing.lock().unwrap_or_else(PoisonError::into_inner);
-        if self.index().stat(rel)?.is_none() {
+        let path = self.root.join(rel);
+        // The disk decides, since the index hears of a rename only from the watcher, and a photo
+        // gone from the disk never gets a sidecar.
+        let listed = rel_of(&self.root, &path).is_some() && Kind::of(&path).is_some();
+        if !listed || !path.is_file() {
             return Err(Error::NotFound(rel.to_string()));
         }
-        let path = self.root.join(rel);
         sidecar::write(&path, meta)?;
         self.index().set_meta(rel, meta, walk::xmp_stamp(&path))?;
         Ok(())
@@ -337,6 +343,11 @@ fn work(
             .map_err(|e| Error::Library(format!("the analysis threads: {e}")))?,
         stop,
     };
+    // Before the walk, which then lists each photo under the name it had before the rename.
+    let put_back = crate::rename::recover(root);
+    if put_back > 0 {
+        let _ = events.send(Event::PutBack(put_back));
+    }
     worker.walk("")?;
     let _ = events.send(Event::Walked);
     // Whether photos may wait for the analysis pass: any news may have brought some.
@@ -709,6 +720,43 @@ mod tests {
             library.set_meta("nowhere.jpg", &meta),
             Err(Error::NotFound("nowhere.jpg".to_string()))
         );
+    }
+
+    #[test]
+    fn set_meta_finds_a_photo_renamed_before_the_watchers_news_on_the_disk() {
+        let root = library();
+        let cache = tempfile::tempdir().unwrap();
+        let (library, events) = Library::open_at(root.path(), cache.path()).unwrap();
+        until(&events, &Event::Walked);
+        let (old, new) = ("Scans/postcard-1.png", "Scans/postcard-2.png");
+        fs::rename(root.path().join(old), root.path().join(new)).unwrap();
+        // As the index stands until the watcher's news.
+        {
+            let mut index = library.index();
+            let tx = index.write_tx().unwrap();
+            index::remove(&tx, new).unwrap();
+            tx.commit().unwrap();
+        }
+        let meta = Meta {
+            rating: Some(3),
+            ..Default::default()
+        };
+        library.set_meta(new, &meta).unwrap();
+        let written = fs::read_to_string(root.path().join("Scans/postcard-2.png.xmp"));
+        assert!(written.unwrap().contains("xmp:Rating=\"3\""));
+        // No sidecar for a photo gone from the disk, nor for a file no walk lists.
+        for rel in [
+            old,
+            "Scans/../Scans/postcard-2.png",
+            ".trash/IMG_9.jpg",
+            "Scans/notes.txt",
+        ] {
+            assert_eq!(
+                library.set_meta(rel, &meta),
+                Err(Error::NotFound(rel.to_string()))
+            );
+        }
+        assert!(!root.path().join("Scans/postcard-1.png.xmp").exists());
     }
 
     /// Wait until the analysis pass has measured `photos` photos, those it cannot decode too.

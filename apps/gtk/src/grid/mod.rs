@@ -378,6 +378,7 @@ impl Grid {
                 items.push(item);
             }
         }
+        renamed.left(&placed);
         drop(renamed);
         if let Some((at, removed, added)) = changed_span(&old, &items) {
             let set = self.selection.selection();
@@ -651,6 +652,12 @@ impl Renamed {
         self.0.retain(|_, held| *held != item);
         Some((item, true))
     }
+
+    /// Stop waiting for the photos an answer left out, `placed` being its items, as the grid lets
+    /// go of them.
+    fn left(&mut self, placed: &HashSet<Item>) {
+        self.0.retain(|_, item| placed.contains(item));
+    }
 }
 
 /// The span where `old` and `new` differ, as its start, the rows it removes and the rows it adds,
@@ -722,6 +729,11 @@ mod tests {
             Some((a.clone(), true))
         );
         assert!(renamed.0.is_empty());
+
+        // A photo that leaves the grid before the news is waited for no more.
+        renamed.rename([a.clone(), b.clone()].into_iter(), &swap);
+        renamed.left(&HashSet::from([a.clone()]));
+        assert_eq!(renamed.0, HashMap::from([("p2".to_string(), a.clone())]));
     }
 
     #[test]
