@@ -45,6 +45,17 @@ pub enum Flag {
     Reject,
 }
 
+impl Flag {
+    /// The flag as a search and the command line name it, which is not serde's `Pick`.
+    pub fn name(self) -> &'static str {
+        match self {
+            Flag::None => "none",
+            Flag::Pick => "pick",
+            Flag::Reject => "reject",
+        }
+    }
+}
+
 /// The five colour labels digiKam, darktable and Lightroom share.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum Label {
@@ -53,6 +64,27 @@ pub enum Label {
     Green,
     Blue,
     Purple,
+}
+
+impl Label {
+    pub const ALL: [Label; 5] = [
+        Label::Red,
+        Label::Yellow,
+        Label::Green,
+        Label::Blue,
+        Label::Purple,
+    ];
+
+    /// The label as a search and the command line name it, which is not serde's `Red`.
+    pub fn name(self) -> &'static str {
+        match self {
+            Label::Red => "red",
+            Label::Yellow => "yellow",
+            Label::Green => "green",
+            Label::Blue => "blue",
+            Label::Purple => "purple",
+        }
+    }
 }
 
 /// Where a photo was taken, north and east positive.

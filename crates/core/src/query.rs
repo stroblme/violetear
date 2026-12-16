@@ -167,20 +167,10 @@ fn term(name: &str, value: &str) -> Option<Term> {
     let word = value.to_ascii_lowercase();
     Some(match name {
         "rating" => Term::Rating(rating(value)?),
-        "flag" => Term::Flag(match word.as_str() {
-            "pick" => Flag::Pick,
-            "reject" => Flag::Reject,
-            "none" => Flag::None,
-            _ => return None,
-        }),
-        "label" => Term::Label(match word.as_str() {
-            "red" => Label::Red,
-            "yellow" => Label::Yellow,
-            "green" => Label::Green,
-            "blue" => Label::Blue,
-            "purple" => Label::Purple,
-            _ => return None,
-        }),
+        "flag" => Term::Flag(
+            ([Flag::Pick, Flag::Reject, Flag::None].into_iter()).find(|f| f.name() == word)?,
+        ),
+        "label" => Term::Label(Label::ALL.into_iter().find(|l| l.name() == word)?),
         "tag" => Term::Tag(value.to_string()),
         "taken" if word == "none" => Term::Undated,
         "taken" => Term::Taken(taken(&word, Local::now().date_naive())?),
