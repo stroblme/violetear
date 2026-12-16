@@ -4,8 +4,8 @@
 
 use crate::actions::label_of;
 use crate::window::Window;
+use gtk::gio;
 use gtk::prelude::*;
-use gtk::{gdk, gio};
 use std::rc::Rc;
 
 pub struct Bar {
@@ -60,12 +60,8 @@ impl Bar {
     /// Open Zoom to Fit and Zoom to 100 % upward from the readout on a right-click, for a photo,
     /// the press taken whatever the view, so it never reaches the window under the bar.
     pub fn connect(&self, window: &Rc<Window>) {
-        let press = gtk::GestureClick::builder()
-            .button(gdk::BUTTON_SECONDARY)
-            .build();
         let weak = Rc::downgrade(window);
-        press.connect_pressed(move |gesture, _, _, _| {
-            gesture.set_state(gtk::EventSequenceState::Claimed);
+        crate::menu::on_right_click(&self.zoom, move |button, _| {
             let Some(window) = weak.upgrade() else {
                 return;
             };
@@ -77,12 +73,8 @@ impl Bar {
             for action in ["win.zoom-fit", "win.zoom-actual"] {
                 menu.append(Some(label_of(action)), Some(action));
             }
-            let Some(button) = gesture.widget() else {
-                return;
-            };
-            crate::menu::popup(&button, &menu, None).set_position(gtk::PositionType::Top);
+            crate::menu::popup(button, &menu, None).set_position(gtk::PositionType::Top);
         });
-        self.zoom.add_controller(press);
     }
 }
 
