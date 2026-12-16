@@ -195,14 +195,9 @@ impl DavLibrary {
         let (etag, _) = self.known(rel)?;
         let photo = self.index().photo_at(rel)?;
         let photo = photo.ok_or_else(|| colibri_core::Error::NotFound(rel.to_string()))?;
-        let key = ssh::hash_of(format!("{rel}\0{etag}").as_bytes());
-        let name = match Path::new(rel).extension().and_then(|e| e.to_str()) {
-            Some(ext) => format!("{key}.{ext}"),
-            None => key,
-        };
+        let name = transfer::named(format!("{rel}\0{etag}").as_bytes(), Path::new(rel));
         let copy = (self.cache).get(&name, |into| self.server.download(rel, &etag, into))?;
-        let hash = blake3::hash(etag.as_bytes());
-        let ino = u64::from_le_bytes(hash.as_bytes()[..8].try_into().expect("8 bytes"));
+        let ino = u64::from_le_bytes(walk::hash8(etag.as_bytes()));
         Ok((
             copy,
             Etag {

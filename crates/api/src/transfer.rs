@@ -156,13 +156,20 @@ impl Drop for Turn<'_> {
     }
 }
 
-/// A copy's name, the hash of the host's path and the etag, with the extension a decoder may go by.
+/// A copy's name, the hash of the host's path and the etag.
 fn name(path: &Path, etag: Etag) -> String {
     let mut key = path.as_os_str().as_encoded_bytes().to_vec();
     key.extend(format!("\0{}\0{}\0{}", etag.mtime_ns, etag.size, etag.ino).bytes());
+    named(&key, path)
+}
+
+/// The name of a copy of the file at `path`, the hash of `key` with the file's extension, which a
+/// decoder may go by.
+pub fn named(key: &[u8], path: &Path) -> String {
+    let hash = ssh::hash_of(key);
     match path.extension().and_then(|e| e.to_str()) {
-        Some(ext) => format!("{}.{ext}", ssh::hash_of(&key)),
-        None => ssh::hash_of(&key),
+        Some(ext) => format!("{hash}.{ext}"),
+        None => hash,
     }
 }
 

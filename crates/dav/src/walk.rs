@@ -95,18 +95,18 @@ pub(crate) fn walk(server: &Server, index: &mut Index) -> Result<Option<Walked>>
         }
     }
 
-    // What the listings hold, each folder's names for the sidecars of its photos.
-    let names: Vec<Vec<OsString>> = (listed.iter())
+    // What the listings hold, each folder's files with their names for the sidecars of its photos.
+    let folders: Vec<(Vec<&Entry>, Vec<OsString>)> = (listed.iter())
         .map(|(dir, entries)| {
-            let files = entries.iter().filter(|e| !e.folder && in_folder(e, dir));
-            files.map(|e| e.name().into()).collect()
+            let files: Vec<&Entry> = (entries.iter())
+                .filter(|e| !e.folder && in_folder(e, dir))
+                .collect();
+            let names = files.iter().map(|e| e.name().into()).collect();
+            (files, names)
         })
         .collect();
     let mut found = Vec::new();
-    for ((dir, entries), names) in listed.iter().zip(&names) {
-        let files: Vec<&Entry> = (entries.iter())
-            .filter(|e| !e.folder && in_folder(e, dir))
-            .collect();
+    for (files, names) in &folders {
         let sidecars: HashMap<&str, &Entry> = (files.iter())
             .filter(|e| e.name().ends_with(".xmp") || e.name().ends_with(".XMP"))
             .map(|e| (e.name(), *e))
@@ -116,7 +116,7 @@ pub(crate) fn walk(server: &Server, index: &mut Index) -> Result<Option<Walked>>
                 .and_then(|name| sidecars.get(name))
                 .map(|e| e.tag())
         };
-        for entry in files {
+        for &entry in files {
             let Some(kind) = Kind::of(Path::new(&entry.rel)) else {
                 continue;
             };
@@ -462,10 +462,13 @@ fn stamp(ours: Option<&str>, lightroom: Option<&str>) -> Option<i64> {
         return None;
     }
     let both = format!("{}\0{}", ours.unwrap_or(""), lightroom.unwrap_or(""));
-    let hash = blake3::hash(both.as_bytes());
-    Some(i64::from_le_bytes(
-        hash.as_bytes()[..8].try_into().expect("8 bytes"),
-    ))
+    Some(i64::from_le_bytes(hash8(both.as_bytes())))
+}
+
+/// The first 8 bytes of the blake3 hash of `bytes`, which make a number that moves with them.
+pub(crate) fn hash8(bytes: &[u8]) -> [u8; 8] {
+    let hash = blake3::hash(bytes);
+    hash.as_bytes()[..8].try_into().expect("8 bytes")
 }
 
 /// Whether `entry` lies directly in the folder `dir` and is no hidden one.

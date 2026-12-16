@@ -134,20 +134,16 @@ impl Server {
             .map_err(|_| bad("its path is no UTF-8"))?
             .into_owned();
         // Escaped part by part, whether it came escaped or as the user typed it.
-        let path = (base_path.split('/'))
-            .map(|part| utf8_percent_encode(part, SEGMENT).to_string())
-            .collect::<Vec<_>>()
-            .join("/");
+        let path = escaped(&base_path);
         let previews = (path.find("/remote.php/")).map(|at| {
             format!(
                 "{scheme}://{authority}{}/index.php/core/preview",
                 &path[..at]
             )
         });
-        let login = base64::engine::general_purpose::STANDARD.encode(format!("{login}:{password}"));
         Ok(Server {
             agent: agent(),
-            auth: format!("Basic {login}"),
+            auth: basic(login, password),
             base: format!("{scheme}://{authority}{path}"),
             base_path,
             previews,
@@ -198,7 +194,7 @@ impl Server {
             Err(Error::Core(colibri_core::Error::NotFound(_))) => return Ok(None),
             sent => sent?,
         };
-        let etag = etag(&response).ok_or_else(|| {
+        let etag = etag_of(&response, "etag").ok_or_else(|| {
             Error::Remote(format!(
                 "{} sends {rel} without an etag, so it cannot be written over safely",
                 self.host
@@ -267,12 +263,9 @@ impl Server {
         Ok(())
     }
 
-    /// The address of the file at `rel`, each part of it escaped.
+    /// The address of the file at `rel`.
     fn url(&self, rel: &str) -> String {
-        let parts: Vec<String> = (rel.split('/'))
-            .map(|part| utf8_percent_encode(part, SEGMENT).to_string())
-            .collect();
-        format!("{}{}", self.base, parts.join("/"))
+        format!("{}{}", self.base, escaped(rel))
     }
 
     fn request(&self, method: &str, url: &str) -> http::request::Builder {
@@ -320,6 +313,20 @@ fn named(dir: &str) -> &str {
     }
 }
 
+/// `path` with each part between its slashes escaped.
+fn escaped(path: &str) -> String {
+    (path.split('/'))
+        .map(|part| utf8_percent_encode(part, SEGMENT).to_string())
+        .collect::<Vec<_>>()
+        .join("/")
+}
+
+/// The `Authorization` header that logs in as `login` with `password`.
+pub(crate) fn basic(login: &str, password: &str) -> String {
+    let login = base64::engine::general_purpose::STANDARD.encode(format!("{login}:{password}"));
+    format!("Basic {login}")
+}
+
 /// The client every server shares the setup of: TLS through rustls and aws-lc-rs with the
 /// system's roots, the statuses read here and not as errors, and WebDAV's methods allowed.
 pub(crate) fn agent() -> ureq::Agent {
@@ -355,11 +362,7 @@ fn roots() -> Arc<Vec<Certificate<'static>>> {
     roots.clone()
 }
 
-/// The response's `ETag`.
-fn etag(response: &Response<Body>) -> Option<String> {
-    etag_of(response, "etag")
-}
-
+/// The value of the response's `header`, an etag, where it holds one.
 fn etag_of(response: &Response<Body>, header: &str) -> Option<String> {
     let value = response.headers().get(header)?.to_str().ok()?;
     Some(value.to_string()).filter(|v| !v.is_empty())
