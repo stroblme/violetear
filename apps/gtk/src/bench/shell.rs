@@ -6,9 +6,10 @@
 //! path in the answer lights under the pointer and that F10 reaches a program in the shell, then
 //! moves the shell into `2025`, which it reports by OSC 7, prints the times and closes the
 //! window. `back` finds the shell attached again behind the grid, shows it, checks its screen and
-//! folder came back and closes the window. Between it and `lost` the Makefile ends the holder, as
-//! a reboot would, and `lost` finds the shell started again in `2025`, asks before Close Tab
-//! ends the `sleep` it runs, answers Close and ends the holder with `fuser -k` on its lock.
+//! folder came back and closes the window. Between it and `lost` `build-aux/drills.sh` ends the
+//! holder, as a reboot would, and `lost` finds the shell started again in `2025`, asks before
+//! Close Tab ends the `sleep` it runs, answers Close and ends the holder with `fuser -k` on its
+//! lock.
 //! `hold` runs the query as `open` does and stays, for a picture.
 //!
 //! The holder lives in `$TMPDIR/colibri-<uid>`, so the drill refuses a `TMPDIR` that is not the
