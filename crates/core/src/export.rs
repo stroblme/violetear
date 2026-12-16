@@ -10,6 +10,7 @@
 
 use std::collections::HashMap;
 use std::io::{Cursor, Seek, Write};
+use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering};
 
@@ -499,7 +500,8 @@ pub fn export_batch(
 
 /// Where each of `sources` goes in `dest_dir`, named as [`export_batch`] says. Partners, files of
 /// one folder that share a stem, are named alike, as an import names them, and a source that is
-/// gone fails alone, as its export would. A dialog shows what its template makes of a photo by it.
+/// gone fails alone, as its export would, as does one the name would save over itself, which a
+/// batch never does. A dialog shows what its template makes of a photo by it.
 pub fn destinations(
     sources: &[PathBuf],
     dest_dir: &Path,
@@ -518,10 +520,32 @@ pub fn destinations(
     }
     (sources.iter())
         .map(|s| match named.get(s) {
-            Some(rel) => rel.clone().map(|rel| dest_dir.join(rel)),
+            Some(rel) => {
+                rel.clone().map(|rel| dest_dir.join(rel)).and_then(|dest| {
+                    match same_file(s, &dest) {
+                        true => Err(Error::Itself(dest.display().to_string())),
+                        false => Ok(dest),
+                    }
+                })
+            }
             None => Err(Error::NotFound(s.display().to_string())),
         })
         .collect()
+}
+
+/// Whether a save to `dest` would write over a file, `dest` or its sidecar, which [`export`]
+/// refuses unless `overwrite` allows it.
+pub fn taken(dest: &Path) -> bool {
+    [dest.to_path_buf(), sidecar::path_for(dest)]
+        .iter()
+        .any(|path| matches!(etag(path), Ok(Some(_))))
+}
+
+/// Whether `a` and `b` are one file, known by its device and inode, which a card's
+/// case-insensitive volume gives `X.JPG` and `X.jpg` alike.
+pub fn same_file(a: &Path, b: &Path) -> bool {
+    let id = |path: &Path| (path.metadata().ok()).map(|m| (m.dev(), m.ino()));
+    id(a).is_some() && id(a) == id(b)
 }
 
 /// The etag of `path`, `None` where nothing is there.
@@ -1106,6 +1130,39 @@ mod tests {
         assert_eq!(results[1], Err(Error::Exists(named.display().to_string())));
         assert_eq!(results[2], Err(Error::NotFound(gone.display().to_string())));
         assert_eq!(calls.into_inner(), 3);
+    }
+
+    /// A batch that would write a photo over itself plans an error for it and writes nothing
+    /// there, even where writing over files is allowed.
+    #[test]
+    fn a_batch_never_writes_a_photo_over_itself() {
+        let dir = tempfile::tempdir().unwrap();
+        let source = dir.path().join("lower.jpg");
+        std::fs::copy(photo(dir.path()), &source).unwrap();
+        let opts = ExportOptions {
+            overwrite: true,
+            ..ExportOptions::default()
+        };
+        let before = Etag::of(&source).unwrap();
+        let refused = Err(Error::Itself(source.display().to_string()));
+        let sources = [source.clone()];
+        assert_eq!(destinations(&sources, dir.path(), &opts)[0], refused);
+        let results = export_batch(&sources, &Params::default(), dir.path(), &opts, |_| {});
+        assert_eq!(results, [refused]);
+        assert_eq!(Etag::of(&source).unwrap(), before);
+    }
+
+    /// A save is taken where its file or only its sidecar is there, as `export` refuses both.
+    #[test]
+    fn a_save_is_taken_by_its_file_or_its_sidecar() {
+        let dir = tempfile::tempdir().unwrap();
+        let dest = dir.path().join("a.jpg");
+        assert!(!taken(&dest));
+        std::fs::write(sidecar::path_for(&dest), XMP).unwrap();
+        assert!(taken(&dest));
+        std::fs::remove_file(sidecar::path_for(&dest)).unwrap();
+        std::fs::write(&dest, b"x").unwrap();
+        assert!(taken(&dest));
     }
 
     /// The carried EXIF says what the save holds, its size and sRGB, and its IFD1 thumbnail, which

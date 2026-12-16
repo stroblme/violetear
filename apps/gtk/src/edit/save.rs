@@ -7,7 +7,7 @@
 //! editor decoded, whose sidecar is not beside it, so its metadata as the window holds it goes
 //! along in a sidecar of its own.
 
-use super::export::Output;
+use super::export::{Output, Target};
 use crate::item::Item;
 use crate::window::{Window, name_of};
 use crate::work::off_thread;
@@ -101,12 +101,9 @@ pub fn save_as(window: &Rc<Window>) {
         .file_stem()
         .map(|s| s.to_string_lossy().into_owned());
     let (dialog, page, save) = dialog("Save As", "_Save");
-    let entry = adw::EntryRow::builder()
-        .title("Name")
-        .text(name.unwrap_or_default())
-        .build();
-    let output = Output::new(window, folder, None);
-    output.add_to(&page, &[entry.upcast_ref()]);
+    let target = Target::One(name.unwrap_or_default(), local.map(|_| source));
+    let output = Output::new(window, folder, target, &save);
+    output.add_to(&page);
     let weak = Rc::downgrade(window);
     save.connect_clicked(glib::clone!(
         #[weak]
@@ -115,12 +112,10 @@ pub fn save_as(window: &Rc<Window>) {
             let Some(window) = weak.upgrade() else {
                 return;
             };
-            let name = entry.text().trim().to_string();
-            if name.is_empty() {
+            let Some(dest) = output.dest() else {
                 return;
-            }
+            };
             let (folder, opts) = (output.folder.borrow().clone(), output.options());
-            let dest = folder.join(format!("{name}.{}", opts.format.extensions()[0]));
             dialog.close();
             let (item, params) = (item.clone(), window.edit.params(&item.rel()));
             let here = here.clone();
@@ -252,8 +247,9 @@ pub fn batch(window: &Rc<Window>) -> Option<(Rc<Output>, gtk::Button)> {
     let group = adw::PreferencesGroup::new();
     group.add(&preset);
     page.add(&group);
-    let output = Output::new(window, folder, Some(first));
-    output.add_to(&page, &[]);
+    let sources: Vec<PathBuf> = items.iter().map(|i| root.join(i.rel())).collect();
+    let output = Output::new(window, folder, Target::Batch(sources.clone()), &save);
+    output.add_to(&page);
     let progress = gtk::ProgressBar::builder()
         .show_text(true)
         .margin_start(12)
@@ -285,7 +281,6 @@ pub fn batch(window: &Rc<Window>) -> Option<(Rc<Output>, gtk::Button)> {
                 }
                 None => Params::default(),
             };
-            let sources: Vec<PathBuf> = items.iter().map(|i| root.join(i.rel())).collect();
             let folder = form.folder.borrow().clone();
             save.set_sensitive(false);
             // The progress stays readable while every row waits.
@@ -302,7 +297,7 @@ pub fn batch(window: &Rc<Window>) -> Option<(Rc<Output>, gtk::Button)> {
                 &window,
                 &dialog,
                 &progress,
-                sources,
+                sources.clone(),
                 params,
                 folder,
                 form.options(),

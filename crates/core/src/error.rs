@@ -39,6 +39,10 @@ pub enum Error {
     /// A save refused because its destination exists and writing over it was not asked for.
     #[error("{0} already exists")]
     Exists(String),
+    /// A save refused because it would write a photo over itself, which only Overwrite Original
+    /// does.
+    #[error("{0} would be saved over itself")]
+    Itself(String),
     /// Pixels that do not encode into the format asked for.
     #[error("{0}")]
     Encode(String),

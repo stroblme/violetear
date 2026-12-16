@@ -4,18 +4,20 @@
 //!
 //! Picking a preset fills the rows, which stay editable, and None puts back what a save does
 //! without one. The batch dialog adds the preset's name template, with the name it gives the
-//! first photo planned on a worker as it is typed.
+//! first photo planned on a worker as it is typed. Each save is planned so, and the dialog's
+//! button reads Overwrite where it would write over a file, which only that plan lets it do.
 
 use crate::start::abbreviate;
 use crate::window::Window;
 use crate::work::{Later, off_thread};
 use adw::prelude::*;
+use colibri_core::Error;
 use colibri_core::export::{
     self, Corner, ExportOptions, ExportPreset, Format, Metadata, Size, Watermark,
 };
 use gtk::{gio, glib};
 use std::cell::{Cell, RefCell};
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::rc::{Rc, Weak};
 use std::time::Duration;
 
@@ -36,6 +38,18 @@ const CORNERS: [(&str, Corner); 4] = [
 /// How long typing in the template pauses before its example is planned again.
 const SETTLE: Duration = Duration::from_millis(200);
 
+/// What a save writes.
+pub enum Target {
+    /// Save As's one photo under the name typed, which starts as `.0`, from its file here, `None`
+    /// in a library elsewhere.
+    One(String, Option<PathBuf>),
+    /// The batch's photos, each named by the template.
+    Batch(Vec<PathBuf>),
+}
+
+/// The folder, the name or template and the extension a save is planned by.
+type Plan = (PathBuf, String, &'static str);
+
 pub struct Output {
     pub folder: Rc<RefCell<PathBuf>>,
     preset: adw::ComboRow,
@@ -53,22 +67,33 @@ pub struct Output {
     mark: adw::EntryRow,
     corner: adw::ComboRow,
     opacity: adw::SpinRow,
-    /// The batch's name template, and under it the name it gives the first photo.
-    template: Option<(adw::EntryRow, gtk::Label, PathBuf)>,
+    target: Target,
+    /// Save As's name or the batch's name template, and under it the name the batch gives its
+    /// first photo, or why a save gives none.
+    name: adw::EntryRow,
+    example: gtk::Label,
+    /// The dialog's Save button, which reads Overwrite where the save would write over a file.
+    save: gtk::Button,
+    /// The newest plan landed, and whether its save would write over a file.
+    planned: RefCell<Option<(Plan, bool)>>,
     /// The watermark's size and margin, kept from the preset picked, as no row edits them.
     mark_shape: Cell<(f32, f32)>,
-    /// Counts the examples asked for, so only the newest lands.
+    /// Counts the plans asked for, so only the newest lands.
     ticket: Cell<u64>,
     soon: Later,
     window: Weak<Window>,
 }
 
 impl Output {
-    /// The rows of a save into `folder`, with a name template whose example names `first` for a
-    /// batch.
-    pub fn new(window: &Rc<Window>, folder: PathBuf, first: Option<PathBuf>) -> Rc<Output> {
+    /// The rows of a save of `target` into `folder`, which `save` saves by.
+    pub fn new(
+        window: &Rc<Window>,
+        folder: PathBuf,
+        target: Target,
+        save: &gtk::Button,
+    ) -> Rc<Output> {
         let preset = adw::ComboRow::builder().title("Export Preset").build();
-        let save = gtk::Button::builder()
+        let keep = gtk::Button::builder()
             .icon_name("document-save-as-symbolic")
             .tooltip_text("Save as Preset…")
             .valign(gtk::Align::Center)
@@ -81,7 +106,7 @@ impl Output {
             .sensitive(false)
             .css_classes(["flat"])
             .build();
-        preset.add_suffix(&save);
+        preset.add_suffix(&keep);
         preset.add_suffix(&delete);
         let folder_row = adw::ActionRow::builder()
             .title("Folder")
@@ -117,19 +142,19 @@ impl Output {
         let corner = combo("Corner", &CORNERS.map(|(name, _)| name));
         let opacity = spin("Opacity", 60.0, 5.0, 100.0, 5.0);
         opacity.set_subtitle("Percent");
-        let template = first.map(|first| {
-            let entry = adw::EntryRow::builder()
-                .title("Name Template")
-                .text(ExportOptions::default().template)
-                .build();
-            let example = gtk::Label::builder()
-                .xalign(0.0)
-                .wrap(true)
-                .margin_top(6)
-                .css_classes(["caption", "dimmed"])
-                .build();
-            (entry, example, first)
-        });
+        let (title, text) = match &target {
+            Target::One(name, _) => ("Name", name.clone()),
+            Target::Batch(_) => ("Name Template", ExportOptions::default().template),
+        };
+        let name = adw::EntryRow::builder().title(title).text(text).build();
+        // Save As shows it only to say why it cannot save.
+        let example = gtk::Label::builder()
+            .visible(matches!(target, Target::Batch(_)))
+            .xalign(0.0)
+            .wrap(true)
+            .margin_top(6)
+            .css_classes(["caption", "dimmed"])
+            .build();
         format
             .bind_property("selected", &quality, "visible")
             .transform_to(|_, selected: u32| Some(selected == 0))
@@ -167,19 +192,23 @@ impl Output {
             mark,
             corner,
             opacity,
-            template,
+            target,
+            name,
+            example,
+            save: save.clone(),
+            planned: RefCell::default(),
             mark_shape: Cell::new((Watermark::default().size, Watermark::default().margin)),
             ticket: Cell::new(0),
             soon: Later::default(),
             window: Rc::downgrade(window),
         });
         output.fill_presets(None);
-        output.connect(window, &save);
-        output.example();
+        output.connect(window, &keep);
+        output.plan();
         output
     }
 
-    fn connect(self: &Rc<Self>, window: &Rc<Window>, save: &gtk::Button) {
+    fn connect(self: &Rc<Self>, window: &Rc<Window>, keep: &gtk::Button) {
         let weak = Rc::downgrade(self);
         self.preset.connect_selected_notify(move |_| {
             if let Some(output) = weak.upgrade() {
@@ -187,7 +216,7 @@ impl Output {
             }
         });
         let weak = Rc::downgrade(self);
-        save.connect_clicked(move |_| {
+        keep.connect_clicked(move |_| {
             if let Some(output) = weak.upgrade() {
                 output.save_preset();
             }
@@ -230,44 +259,37 @@ impl Output {
                         {
                             output.folder_row.set_subtitle(&abbreviate(&path));
                             output.folder.replace(path);
+                            output.plan();
                         }
                     },
                 );
         });
-        if let Some((entry, _, _)) = &self.template {
-            let weak = Rc::downgrade(self);
-            entry.connect_changed(move |_| {
-                if let Some(output) = weak.upgrade() {
-                    output.example_soon();
-                }
-            });
-            let weak = Rc::downgrade(self);
-            self.format.connect_selected_notify(move |_| {
-                if let Some(output) = weak.upgrade() {
-                    output.example_soon();
-                }
-            });
-        }
+        let weak = Rc::downgrade(self);
+        self.name.connect_changed(move |_| {
+            if let Some(output) = weak.upgrade() {
+                output.plan_soon();
+            }
+        });
+        let weak = Rc::downgrade(self);
+        self.format.connect_selected_notify(move |_| {
+            if let Some(output) = weak.upgrade() {
+                output.plan_soon();
+            }
+        });
     }
 
-    /// Add the rows to `page`, the preset first, `rows` heading the file's group and the
-    /// watermark last.
-    pub fn add_to(&self, page: &adw::PreferencesPage, rows: &[&gtk::Widget]) {
+    /// Add the rows to `page`, the preset first, the name heading the file's group, a template in
+    /// a group of its own so its example reads as its own, and the watermark last.
+    pub fn add_to(&self, page: &adw::PreferencesPage) {
         let preset = adw::PreferencesGroup::new();
         preset.add(&self.preset);
-        // The template in a group of its own, so its example reads as its own.
-        let template = adw::PreferencesGroup::builder()
-            .visible(self.template.is_some())
-            .build();
-        if let Some((entry, example, _)) = &self.template {
-            template.add(entry);
-            template.add(example);
-        }
+        let batch = matches!(self.target, Target::Batch(_));
+        let template = adw::PreferencesGroup::builder().visible(batch).build();
         let file = adw::PreferencesGroup::new();
-        for row in rows {
-            file.add(*row);
-        }
+        let named = if batch { &template } else { &file };
+        named.add(&self.name);
         file.add(&self.folder_row);
+        named.add(&self.example);
         let format = adw::PreferencesGroup::new();
         for row in [
             self.format.upcast_ref::<gtk::Widget>(),
@@ -324,9 +346,9 @@ impl Output {
             corner: CORNERS[(self.corner.selected() as usize).min(3)].1,
             margin,
         });
-        let template = match &self.template {
-            Some((entry, _, _)) => entry.text().trim().to_string(),
-            None => self
+        let template = match &self.target {
+            Target::Batch(_) => self.name.text().trim().to_string(),
+            Target::One(..) => self
                 .chosen()
                 .map_or_else(|| "{name}".into(), |p| p.template),
         };
@@ -340,9 +362,30 @@ impl Output {
         }
     }
 
-    /// The options the rows save with, writing over nothing.
+    /// The options the rows save with, writing over files only where the newest plan, made for
+    /// the folder, name and format the rows say now, found the save would.
     pub fn options(&self) -> ExportOptions {
-        self.preset("").options()
+        let mut opts = self.preset("").options();
+        opts.overwrite =
+            matches!(&*self.planned.borrow(), Some((plan, true)) if *plan == self.wanted());
+        opts
+    }
+
+    /// Where Save As saves, `None` for a batch or while no name is typed.
+    pub fn dest(&self) -> Option<PathBuf> {
+        let (folder, name, ext) = self.wanted();
+        let one = matches!(self.target, Target::One(..)) && !name.is_empty();
+        one.then(|| folder.join(format!("{name}.{ext}")))
+    }
+
+    /// The folder, the name or template and the extension the rows say now.
+    fn wanted(&self) -> Plan {
+        let name = self.name.text().trim().to_string();
+        (
+            self.folder.borrow().clone(),
+            name,
+            self.format().extensions()[0],
+        )
     }
 
     /// The preset picked, `None` for None.
@@ -426,8 +469,8 @@ impl Output {
         self.opacity
             .set_value((f64::from(mark.opacity) * 100.0).round());
         self.mark_shape.set((mark.size, mark.margin));
-        if let Some((entry, _, _)) = &self.template {
-            entry.set_text(&preset.template);
+        if let Target::Batch(_) = self.target {
+            self.name.set_text(&preset.template);
         }
     }
 
@@ -493,49 +536,81 @@ impl Output {
         dialog.present(Some(&self.preset));
     }
 
-    /// Plan the template's example once typing pauses for [`SETTLE`].
-    fn example_soon(self: &Rc<Self>) {
+    /// Plan the save once typing pauses for [`SETTLE`].
+    fn plan_soon(self: &Rc<Self>) {
         let weak = Rc::downgrade(self);
         self.soon.after(SETTLE, move || {
             if let Some(output) = weak.upgrade() {
-                output.example();
+                output.plan();
             }
         });
     }
 
-    /// Show the name the template gives the first photo, or in the error colour why it gives
-    /// none, planned on a worker as a batch names it.
-    fn example(self: &Rc<Self>) {
-        let Some((_, _, first)) = &self.template else {
-            return;
-        };
+    /// Plan the save on a worker as it would name its files, then say Overwrite on the button
+    /// where it would write over one, and show the name the batch gives its first photo, or in
+    /// the error colour why it gives none or why the save would write a photo over itself, which
+    /// leaves Save As nothing to save.
+    fn plan(self: &Rc<Self>) {
         let ticket = self.ticket.get() + 1;
         self.ticket.set(ticket);
-        let (first, opts) = (first.clone(), self.options());
+        let wanted = self.wanted();
+        let (folder, name, ext) = wanted.clone();
+        let opts = self.preset("").options();
+        let (one, sources) = match &self.target {
+            Target::One(_, source) => (true, source.iter().cloned().collect()),
+            Target::Batch(sources) => (false, sources.clone()),
+        };
         let weak = Rc::downgrade(self);
         glib::spawn_future_local(async move {
-            let named = off_thread("template", move || {
-                export::destinations(&[first], Path::new(""), &opts).pop()
-            })
-            .await
-            .flatten();
+            let planned = off_thread("plan", move || {
+                let dests = match one {
+                    false => export::destinations(&sources, &folder, &opts),
+                    true if name.is_empty() => Vec::new(),
+                    true => {
+                        let dest = folder.join(format!("{name}.{ext}"));
+                        match sources.first().is_some_and(|s| export::same_file(s, &dest)) {
+                            true => vec![Err(Error::Itself(name))],
+                            false => vec![Ok(dest)],
+                        }
+                    }
+                };
+                let taken = dests.iter().flatten().any(|dest| export::taken(dest));
+                // A photo saved over itself is said before the first photo's name.
+                let shown = (dests.iter().find(|d| matches!(d, Err(Error::Itself(_)))))
+                    .or(dests.first())
+                    .cloned();
+                (shown, taken)
+            });
+            let Some((shown, taken)) = planned.await else {
+                return;
+            };
             let Some(output) = weak.upgrade().filter(|o| o.ticket.get() == ticket) else {
                 return;
             };
-            let Some((_, example, _)) = &output.template else {
-                return;
+            let folder = wanted.0.clone();
+            output.planned.replace(Some((wanted, taken)));
+            output
+                .save
+                .set_label(if taken { "_Overwrite" } else { "_Save" });
+            let (said, error) = match shown {
+                Some(Ok(dest)) => {
+                    let name = dest.strip_prefix(&folder).unwrap_or(&dest).display();
+                    (format!("The first photo becomes {name}"), false)
+                }
+                Some(Err(Error::Itself(_))) if one => (
+                    "This is the photo itself, which Overwrite Original saves over".to_string(),
+                    true,
+                ),
+                Some(Err(e)) => (e.to_string(), true),
+                None => (String::new(), false),
             };
-            match named {
-                Some(Ok(name)) => {
-                    example.set_label(&format!("The first photo becomes {}", name.display()));
-                    example.remove_css_class("error");
-                }
-                Some(Err(e)) => {
-                    example.set_label(&e.to_string());
-                    example.add_css_class("error");
-                }
-                None => example.set_label(""),
+            output.example.set_label(&said);
+            output.example.set_visible(!one || error);
+            match error {
+                true => output.example.add_css_class("error"),
+                false => output.example.remove_css_class("error"),
             }
+            output.save.set_sensitive(!(one && error));
         });
     }
 
