@@ -308,7 +308,7 @@ It follows the [GNOME Human Interface Guidelines](https://developer.gnome.org/hi
   The window pings every 10 s, and a host that has been pinged ends after 90 s without a line, so a link that died without closing leaves no server behind.
   A call waits 30 s from the last byte either side read, so a long answer crossing a slow link is a busy link and not a lost one, and four threads answer on the host, so a thumbnail being made never holds up a query.
 - **The methods** are `hello`, `folders`, `photos`, `photos_under`, `timeline`, `located`, `quality_suspects`, `unanalysed`, `similar`, `set_meta`, `thumbnail` and `read`, each answered by the `Library` method or the core function of its name.
-  `RemoteLibrary` offers them as `Library` does, so the window can hold either behind one type, and works out `stacks_under` from the answer of `photos_under` as a local library does.
+  `RemoteLibrary` offers them as `Library` does, so the window can hold either behind one type, which works out the stacks from the answer of `photos_under` alike for both.
   Its `thumbnail` and `read` answer the path of a local copy, as `thumb::thumbnail` does, since the core decodes from a path.
 - **Not offered yet** are import, which copies from a card on this machine and needs an upload, and batch rename, whose plan and undo need methods of their own.
   Export and the editor's saves need the photo here and the result sent back, and geotagging reads a GPX track here and would write through `set_meta` photo by photo.
