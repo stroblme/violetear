@@ -69,6 +69,8 @@ const SIDECAR_FOR: Prop = Prop(PHOTOSHOP, "photoshop", "SidecarForExtension");
 const IPTC_CORE: &str = "http://iptc.org/std/Iptc4xmpCore/1.0/xmlns/";
 const IPTC_EXT: &str = "http://iptc.org/std/Iptc4xmpExt/2008-02-29/";
 const TIFF: &str = "http://ns.adobe.com/tiff/1.0/";
+/// Camera Raw's settings, the edits Lightroom and Photoshop keep in a sidecar.
+const CAMERA_RAW: &str = "http://ns.adobe.com/camera-raw-settings/1.0/";
 /// What no longer holds of a photo rendered upright in sRGB at another size, each a namespace and
 /// the name of a property: its orientation, size and colour space, the name of its colour profile,
 /// its thumbnail and the pointer to the rest of a JPEG's packet, which a save leaves behind.
@@ -567,13 +569,22 @@ pub(crate) fn without_gps(path: &Path, bytes: &[u8]) -> Result<Vec<u8>> {
 }
 
 /// The XMP `bytes` at `path`, a sidecar or a photo's own packet, as a copy of the photo rendered
-/// carries them: without darktable's edit history, which darktable would apply to it again, and
-/// without [`STALE`], which describes the photo as it was. Bytes that do not read as XMP stay as
-/// they are, since no tool reads either from them.
+/// carries them: without darktable's edit history and Camera Raw's settings, which either would
+/// apply to it again, and without [`STALE`], which describes the photo as it was. Bytes that do
+/// not read as XMP stay as they are, since no tool reads either from them.
 pub(crate) fn for_copy(path: &Path, bytes: &[u8]) -> Vec<u8> {
     let history = DARKTABLE_HISTORY.map(|start| (DARKTABLE, start));
-    let props: Vec<_> = history.into_iter().chain(STALE).collect();
+    let props: Vec<_> = (history.into_iter())
+        .chain([(CAMERA_RAW, "")])
+        .chain(STALE)
+        .collect();
     without(path, bytes, &props).unwrap_or_else(|_| bytes.to_vec())
+}
+
+/// The sidecar `bytes` at `path` without its `tiff:Orientation`, for the photo written over
+/// upright. Bytes that do not read as XMP stay as they are, as [`for_copy`] keeps them.
+pub(crate) fn upright(path: &Path, bytes: &[u8]) -> Vec<u8> {
+    without(path, bytes, &[(TIFF, "Orientation")]).unwrap_or_else(|_| bytes.to_vec())
 }
 
 /// The sidecar `bytes` at `path` without every property of each namespace in `props` whose name

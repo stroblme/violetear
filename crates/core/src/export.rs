@@ -127,8 +127,8 @@ pub enum Corner {
 pub enum Metadata {
     #[default]
     All,
-    /// All but the place, the EXIF's GPS directory and the sidecar's `exif:GPS…` properties and
-    /// names of the place (`sidecar::without_gps`).
+    /// All but the place, the EXIF's GPS directory and maker note and the sidecar's `exif:GPS…`
+    /// properties and names of the place (`sidecar::without_gps`).
     NoGps,
     /// The copyright notice alone, the EXIF's `Copyright` and the sidecar's `dc:rights`.
     CopyrightOnly,
@@ -247,11 +247,12 @@ impl Default for ExportOptions {
 ///
 /// A `dest` that exists, or whose sidecar does, is refused as [`Error::Exists`] unless
 /// `opts.overwrite` allows it, and so is one made there during the render where none was before.
-/// The copy of the sidecar leaves darktable's history behind, and an overwrite carrying none takes
-/// away the sidecar there, which described the file replaced. Writing over the source leaves its
-/// sidecar where it is, without the place unless [`Metadata::All`] keeps it. A file written over is
-/// refused as [`Error::ChangedOnDisk`] if it changed after the check, and a new photo whose
-/// sidecar cannot follow is taken away again.
+/// The copy of the sidecar leaves darktable's history and Camera Raw's settings behind, and an
+/// overwrite carrying none takes away the sidecar there, which described the file replaced.
+/// Writing over the source leaves its sidecar where it is, without its `tiff:Orientation` and
+/// without the place unless [`Metadata::All`] keeps it. A file written over is refused as
+/// [`Error::ChangedOnDisk`] if it changed after the check, and a new photo whose sidecar cannot
+/// follow is taken away again.
 pub fn export(source: &Path, params: &Params, dest: &Path, opts: &ExportOptions) -> Result<()> {
     let ext = dest.extension().and_then(|e| e.to_str()).unwrap_or("");
     let exts = opts.format.extensions();
@@ -292,7 +293,9 @@ pub fn export(source: &Path, params: &Params, dest: &Path, opts: &ExportOptions)
     let exif = (decoded.exif).or_else(|| crate::exif::of_tiff(source));
     let exif = match opts.metadata {
         Metadata::All => exif,
-        Metadata::NoGps => exif.and_then(crate::exif::without_gps),
+        Metadata::NoGps => exif
+            .and_then(crate::exif::without_gps)
+            .and_then(crate::exif::without_maker_note),
         Metadata::CopyrightOnly => exif.as_deref().and_then(crate::exif::copyright_only),
     };
     let exif = exif.and_then(|exif| crate::exif::fitted(exif, pixels.width, pixels.height));
@@ -323,11 +326,9 @@ pub fn export(source: &Path, params: &Params, dest: &Path, opts: &ExportOptions)
 
 /// What becomes of the sidecar beside the destination, `None` for none or, writing over the source
 /// (`same`), for its own as it is. A copy gets what [`carried_xmp`] keeps of `source`'s sidecar,
-/// and the source keeps its own without the place unless `metadata` keeps all.
+/// and the source keeps its own upright, as its pixels now are, and without the place unless
+/// `metadata` keeps all.
 fn sidecar_beside(source: &Path, metadata: Metadata, same: bool) -> Result<Option<Vec<u8>>> {
-    if same && metadata == Metadata::All {
-        return Ok(None);
-    }
     let path = sidecar::path_for(source);
     let xmp = match crate::fs::read(&path) {
         Ok((xmp, _)) => xmp,
@@ -335,7 +336,13 @@ fn sidecar_beside(source: &Path, metadata: Metadata, same: bool) -> Result<Optio
         Err(e) => return Err(e),
     };
     match same {
-        true => Ok(Some(sidecar::without_gps(&path, &xmp)?).filter(|s| *s != xmp)),
+        true => {
+            let kept = match metadata {
+                Metadata::All => sidecar::upright(&path, &xmp),
+                _ => sidecar::upright(&path, &sidecar::without_gps(&path, &xmp)?),
+            };
+            Ok(Some(kept).filter(|s| *s != xmp))
+        }
         false => carried_xmp(&path, &xmp, metadata),
     }
 }
@@ -1051,6 +1058,38 @@ mod tests {
         }
     }
 
+    /// Writing over the source takes `tiff:Orientation` out of its own sidecar whatever metadata
+    /// goes along, as the pixels are upright now, and leaves a sidecar without it alone.
+    #[test]
+    fn writing_over_the_source_takes_the_orientation_out_of_its_own_sidecar() {
+        let dir = tempfile::tempdir().unwrap();
+        let source = photo(dir.path());
+        let path = sidecar::path_for(&source);
+        let turned = XMP.replace(
+            "xmp:Rating",
+            r#"xmlns:tiff="http://ns.adobe.com/tiff/1.0/" tiff:Orientation="6" tiff:ImageWidth="600" xmp:Rating"#,
+        );
+        for metadata in [Metadata::All, Metadata::NoGps, Metadata::CopyrightOnly] {
+            let opts = ExportOptions {
+                overwrite: true,
+                metadata,
+                ..ExportOptions::default()
+            };
+            std::fs::write(&path, &turned).unwrap();
+            export(&source, &Params::default(), &source, &opts).unwrap();
+            let xmp = std::fs::read_to_string(&path).unwrap();
+            assert!(
+                !xmp.contains("Orientation")
+                    && xmp.contains("ImageWidth")
+                    && xmp.contains(r#"xmp:Rating="4""#),
+                "{metadata:?}: {xmp}"
+            );
+            let upright = Etag::of(&path).unwrap();
+            export(&source, &Params::default(), &source, &opts).unwrap();
+            assert_eq!(Etag::of(&path).unwrap(), upright, "{metadata:?}");
+        }
+    }
+
     #[test]
     fn a_batch_names_by_the_source_and_gives_a_shared_name_to_the_first() {
         let dir = tempfile::tempdir().unwrap();
@@ -1130,11 +1169,12 @@ mod tests {
     }
 
     /// The source's own XMP and IPTC go along into each format that holds them, without what no
-    /// longer holds of the photo or darktable's history, and keep what the metadata says.
+    /// longer holds of the photo or the edits of darktable and Camera Raw, and keep what the
+    /// metadata says.
     #[test]
     fn the_embedded_xmp_and_iptc_go_along_as_the_metadata_says() {
         let dir = tempfile::tempdir().unwrap();
-        let packet = r#"<x:xmpmeta xmlns:x="adobe:ns:meta/"><rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#"><rdf:Description xmlns:dc="http://purl.org/dc/elements/1.1/" xmlns:photoshop="http://ns.adobe.com/photoshop/1.0/" xmlns:tiff="http://ns.adobe.com/tiff/1.0/" xmlns:darktable="http://darktable.sf.net/" photoshop:City="Grindelwald" tiff:Orientation="6" darktable:history_end="1"><dc:subject><rdf:Bag><rdf:li>Alps</rdf:li></rdf:Bag></dc:subject><dc:rights><rdf:Alt><rdf:li xml:lang="x-default">Jane Doe</rdf:li></rdf:Alt></dc:rights></rdf:Description></rdf:RDF></x:xmpmeta>"#;
+        let packet = r#"<x:xmpmeta xmlns:x="adobe:ns:meta/"><rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#"><rdf:Description xmlns:dc="http://purl.org/dc/elements/1.1/" xmlns:photoshop="http://ns.adobe.com/photoshop/1.0/" xmlns:tiff="http://ns.adobe.com/tiff/1.0/" xmlns:darktable="http://darktable.sf.net/" xmlns:crs="http://ns.adobe.com/camera-raw-settings/1.0/" photoshop:City="Grindelwald" tiff:Orientation="6" darktable:history_end="1" crs:Exposure2012="+0.35"><dc:subject><rdf:Bag><rdf:li>Alps</rdf:li></rdf:Bag></dc:subject><dc:rights><rdf:Alt><rdf:li xml:lang="x-default">Jane Doe</rdf:li></rdf:Alt></dc:rights></rdf:Description></rdf:RDF></x:xmpmeta>"#;
         // As a camera or Photoshop embeds it, wrapped and padded for an edit in place.
         let padding = " ".repeat(200);
         let xmp = format!(
@@ -1191,7 +1231,7 @@ mod tests {
         let (xmp, iptc, _) = carried("all.jpg", Metadata::All);
         assert!(xmp.contains("Alps") && xmp.contains("Grindelwald"), "{xmp}");
         assert!(
-            !xmp.contains("Orientation") && !xmp.contains("history"),
+            !xmp.contains("Orientation") && !xmp.contains("history") && !xmp.contains("crs:"),
             "{xmp}"
         );
         assert!(
@@ -1395,6 +1435,55 @@ mod tests {
         export(&source, &Params::default(), &bare, &opts).unwrap();
         assert_eq!(crate::exif::read(&bare).unwrap().make, "");
         assert!(!sidecar::path_for(&bare).exists());
+    }
+
+    /// Leaving the place out takes a JPEG's or a PNG's maker note too, a place it may keep among
+    /// what colibri does not read, while all the metadata keeps it.
+    #[test]
+    fn leaving_the_place_out_takes_the_maker_note_too() {
+        use ::exif::{Field, In, Tag, Value};
+        let dir = tempfile::tempdir().unwrap();
+        let field = |tag, value| Field {
+            tag,
+            ifd_num: In::PRIMARY,
+            value,
+        };
+        let note = b"Panasonic\0\0\0Grindelwald".to_vec();
+        let fields = [
+            field(Tag::Make, Value::Ascii(vec![b"Panasonic".to_vec()])),
+            field(Tag::MakerNote, Value::Undefined(note, 0)),
+        ];
+        let mut writer = ::exif::experimental::Writer::new();
+        fields.iter().for_each(|f| writer.push_field(f));
+        let mut exif = Cursor::new(Vec::new());
+        writer.write(&mut exif, false).unwrap();
+        let mut jpeg = Vec::new();
+        let mut encoder = jpeg_encoder::Encoder::new(&mut jpeg, 90);
+        encoder.add_exif_metadata(&exif.into_inner()).unwrap();
+        (encoder.encode(&[128; 60 * 40 * 3], 60, 40, jpeg_encoder::ColorType::Rgb)).unwrap();
+        let source = dir.path().join("noted.jpg");
+        std::fs::write(&source, jpeg).unwrap();
+
+        for format in [Format::Jpeg { quality: 90 }, Format::Png] {
+            for metadata in [Metadata::All, Metadata::NoGps] {
+                let ext = format.extensions()[0];
+                let dest = dir.path().join(format!("{metadata:?}.{ext}"));
+                let opts = ExportOptions {
+                    format,
+                    metadata,
+                    ..ExportOptions::default()
+                };
+                export(&source, &Params::default(), &dest, &opts).unwrap();
+                let raw = decode::read(&dest).unwrap().exif.unwrap();
+                let exif = ::exif::Reader::new().read_raw(raw).unwrap();
+                assert!(exif.get_field(Tag::Make, In::PRIMARY).is_some());
+                let noted = exif.get_field(Tag::MakerNote, In::PRIMARY).is_some();
+                let bytes = std::fs::read(&dest).unwrap();
+                let named = bytes.windows(11).any(|w| w == b"Grindelwald");
+                let all = metadata == Metadata::All;
+                assert_eq!((noted, named), (all, all), "{metadata:?} .{ext}");
+            }
+        }
     }
 
     #[test]
