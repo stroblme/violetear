@@ -144,7 +144,8 @@ It follows the [GNOME Human Interface Guidelines](https://developer.gnome.org/hi
   A run parks a file under a hidden temp name only where it moves onto a name a moving file leaves, and moves the rest straight to their new names, so a swap or a cycle lands, while a failure on the way puts everything back.
   Case is ignored in that test, since FAT and exFAT take a name in another case for the same file.
   Its journal, `.colibri-rename-<pid>-<n>.journal` in the library's root, lists each move with its file's etag and lies there from before the first move until the last has landed or been put back (user decision 2026-12-15).
-  The next open plays back a journal whose process has gone, told by its pid and that process's start, and puts every file back where it was before the run, sidecars included, wherever its etag finds it, before the walk lists them.
+  The next open plays back a journal whose process has gone, told by its pid and that process's start, and puts every file back where it was before the run, sidecars included, a parked one known by its name and one under its new name by its etag, before the walk lists them.
+  A file whose old name was taken since stays under its new one, so nothing in sight is hidden, and the journal waits for a later open, while one that leads out of the library is never played.
   It returns the reverse plan, so an Undo is one more run.
   Neither an import nor a rename tells the index, since the watcher sees their files land.
   A sidecar write (`set_meta`) therefore looks for its photo on the disk, so a culling key just after a rename lands before the watcher's news, and a photo gone from the disk never gets a sidecar.
