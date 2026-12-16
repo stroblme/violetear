@@ -567,6 +567,7 @@ dependencies = [
  "serde",
  "tempfile",
  "thiserror",
+ "tiff",
  "toml",
  "toml_edit",
  "tracing",

@@ -63,12 +63,38 @@ const GPS_LONGITUDE: Prop = Prop(EXIF, "exif", "GPSLongitude");
 const GPS_ALTITUDE: Prop = Prop(EXIF, "exif", "GPSAltitude");
 const GPS_ALTITUDE_REF: Prop = Prop(EXIF, "exif", "GPSAltitudeRef");
 const GPS_VERSION: Prop = Prop(EXIF, "exif", "GPSVersionID");
+const PHOTOSHOP: &str = "http://ns.adobe.com/photoshop/1.0/";
 /// The extension of the RAW a Lightroom sidecar belongs to, as `CR3`.
-const SIDECAR_FOR: Prop = Prop(
-    "http://ns.adobe.com/photoshop/1.0/",
-    "photoshop",
-    "SidecarForExtension",
-);
+const SIDECAR_FOR: Prop = Prop(PHOTOSHOP, "photoshop", "SidecarForExtension");
+const IPTC_CORE: &str = "http://iptc.org/std/Iptc4xmpCore/1.0/xmlns/";
+const IPTC_EXT: &str = "http://iptc.org/std/Iptc4xmpExt/2008-02-29/";
+const TIFF: &str = "http://ns.adobe.com/tiff/1.0/";
+/// What no longer holds of a photo rendered upright in sRGB at another size, each a namespace and
+/// the name of a property: its orientation, size and colour space, the name of its colour profile,
+/// its thumbnail and the pointer to the rest of a JPEG's packet, which a save leaves behind.
+const STALE: [(&str, &str); 9] = [
+    (TIFF, "Orientation"),
+    (TIFF, "ImageWidth"),
+    (TIFF, "ImageLength"),
+    (EXIF, "PixelXDimension"),
+    (EXIF, "PixelYDimension"),
+    (EXIF, "ColorSpace"),
+    (PHOTOSHOP, "ICCProfile"),
+    (XMP, "Thumbnails"),
+    ("http://ns.adobe.com/xmp/note/", "HasExtendedXMP"),
+];
+/// A place, its coordinates and its names as Photoshop and the IPTC's schemas write them, each a
+/// namespace and the start of the names of its properties, `Location` taking the IPTC Extension's
+/// `LocationCreated` and `LocationShown`.
+const PLACE: [(&str, &str); 7] = [
+    (EXIF, "GPS"),
+    (PHOTOSHOP, "City"),
+    (PHOTOSHOP, "State"),
+    (PHOTOSHOP, "Country"),
+    (IPTC_CORE, "Location"),
+    (IPTC_CORE, "CountryCode"),
+    (IPTC_EXT, "Location"),
+];
 
 /// Each label with its `xmp:Label` name, digiKam's `ColorLabel` and darktable's `colorlabels`.
 const LABELS: [(Label, &str, i64, i64); 5] = [
@@ -534,25 +560,28 @@ fn quantized(gps: Gps) -> Gps {
     }
 }
 
-/// The sidecar `bytes` at `path` without the place, every `exif:GPS…` property gone, for a copy
-/// that leaves it out.
+/// The sidecar `bytes` at `path` without the place, every `exif:GPS…` property and the names of
+/// [`PLACE`] gone, for a copy that leaves it out.
 pub(crate) fn without_gps(path: &Path, bytes: &[u8]) -> Result<Vec<u8>> {
-    without(path, bytes, EXIF, &["GPS"])
+    without(path, bytes, &PLACE)
 }
 
-/// The sidecar `bytes` at `path` without darktable's edit history, for a copy of the photo
-/// rendered, which darktable would edit again. Bytes that do not read as XMP stay as they are,
-/// since darktable reads no history from them either.
-pub(crate) fn without_history(path: &Path, bytes: &[u8]) -> Vec<u8> {
-    without(path, bytes, DARKTABLE, &DARKTABLE_HISTORY).unwrap_or_else(|_| bytes.to_vec())
+/// The XMP `bytes` at `path`, a sidecar or a photo's own packet, as a copy of the photo rendered
+/// carries them: without darktable's edit history, which darktable would apply to it again, and
+/// without [`STALE`], which describes the photo as it was. Bytes that do not read as XMP stay as
+/// they are, since no tool reads either from them.
+pub(crate) fn for_copy(path: &Path, bytes: &[u8]) -> Vec<u8> {
+    let history = DARKTABLE_HISTORY.map(|start| (DARKTABLE, start));
+    let props: Vec<_> = history.into_iter().chain(STALE).collect();
+    without(path, bytes, &props).unwrap_or_else(|_| bytes.to_vec())
 }
 
-/// The sidecar `bytes` at `path` without every property of the namespace `ns` whose name starts
-/// with one of `starts`.
-fn without(path: &Path, bytes: &[u8], ns: &str, starts: &[&str]) -> Result<Vec<u8>> {
+/// The sidecar `bytes` at `path` without every property of each namespace in `props` whose name
+/// starts with the text beside it.
+fn without(path: &Path, bytes: &[u8], props: &[(&str, &str)]) -> Result<Vec<u8>> {
     let doc = parse(path, bytes)?;
     let mut xmp = Xmp::new(&doc).ok_or_else(|| damaged(path, "it holds no rdf:RDF"))?;
-    for start in starts {
+    for (ns, start) in props {
         xmp.remove_all(ns, start);
     }
     Ok(xmp
@@ -816,6 +845,31 @@ mod tests {
             "{kept}"
         );
         assert_eq!(rights_only(path, TEMPLATE.as_bytes()), Ok(None));
+    }
+
+    /// Leaving the place out takes its names too, Photoshop's and the IPTC's, and keeps the rest.
+    #[test]
+    fn without_gps_takes_the_names_of_the_place_too() {
+        let path = Path::new("photo.jpg.xmp");
+        let xmp = TEMPLATE.replace(
+            r#"<rdf:Description rdf:about=""/>"#,
+            r#"<rdf:Description xmlns:photoshop="http://ns.adobe.com/photoshop/1.0/" xmlns:Iptc4xmpCore="http://iptc.org/std/Iptc4xmpCore/1.0/xmlns/" xmlns:Iptc4xmpExt="http://iptc.org/std/Iptc4xmpExt/2008-02-29/" xmlns:exif="http://ns.adobe.com/exif/1.0/" xmlns:xmp="http://ns.adobe.com/xap/1.0/" xmp:Rating="4" exif:GPSLatitude="46,34.45N" photoshop:City="Grindelwald" photoshop:State="Bern" photoshop:Country="Switzerland" photoshop:SidecarForExtension="CR3" Iptc4xmpCore:Location="Eiger" Iptc4xmpCore:CountryCode="CH"><Iptc4xmpExt:LocationCreated><rdf:Bag><rdf:li rdf:parseType="Resource"><Iptc4xmpExt:City>Grindelwald</Iptc4xmpExt:City></rdf:li></rdf:Bag></Iptc4xmpExt:LocationCreated><Iptc4xmpExt:LocationShown><rdf:Bag><rdf:li rdf:parseType="Resource"><Iptc4xmpExt:Sublocation>Eiger</Iptc4xmpExt:Sublocation></rdf:li></rdf:Bag></Iptc4xmpExt:LocationShown></rdf:Description>"#,
+        );
+        let kept = String::from_utf8(without_gps(path, xmp.as_bytes()).unwrap()).unwrap();
+        for gone in [
+            "GPS",
+            "Grindelwald",
+            "Bern",
+            "Switzerland",
+            "Eiger",
+            "CountryCode",
+        ] {
+            assert!(!kept.contains(gone), "{gone}: {kept}");
+        }
+        assert!(
+            kept.contains(r#"xmp:Rating="4""#) && kept.contains("SidecarForExtension"),
+            "{kept}"
+        );
     }
 
     /// `text` without each attribute or element named in `qnames`, and the whitespace before it.

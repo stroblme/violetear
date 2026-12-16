@@ -30,6 +30,10 @@ pub struct Decoded {
     pub icc: Option<Vec<u8>>,
     /// The file's raw EXIF, a TIFF structure, its Orientation reset to upright as the pixels are.
     pub exif: Option<Vec<u8>>,
+    /// The file's XMP packet.
+    pub xmp: Option<Vec<u8>>,
+    /// A JPEG's IPTC-IIM datasets, from its Photoshop resources.
+    pub iptc: Option<Vec<u8>>,
 }
 
 /// The formats decoded so far. HEIF, AVIF and JPEG XL come next, RAW development after them.
@@ -53,6 +57,8 @@ pub fn decode_scaled(path: &Path, max_edge: u32) -> Result<Decoded> {
         mut image,
         mut icc,
         mut exif,
+        xmp,
+        iptc,
         orientation,
     } = read(path)?;
     let alpha = image.color().has_alpha();
@@ -74,7 +80,13 @@ pub fn decode_scaled(path: &Path, max_edge: u32) -> Result<Decoded> {
         height: linear.height(),
         data: linear.into_raw(),
     };
-    Ok(Decoded { pixels, icc, exif })
+    Ok(Decoded {
+        pixels,
+        icc,
+        exif,
+        xmp,
+        iptc,
+    })
 }
 
 /// Whether [`decode`] reads a file of `path`'s name, a rendered format it has a decoder for,
@@ -89,6 +101,8 @@ pub(crate) struct Source {
     pub image: DynamicImage,
     pub icc: Option<Vec<u8>>,
     pub exif: Option<Vec<u8>>,
+    pub xmp: Option<Vec<u8>>,
+    pub iptc: Option<Vec<u8>>,
     pub orientation: Orientation,
 }
 
@@ -110,9 +124,16 @@ pub(crate) fn read(path: &Path) -> Result<Source> {
         )));
     }
     let failed = |e: image::ImageError| Error::Decode(format!("{}: {e}", path.display()));
+    let jpeg = reader.format() == Some(ImageFormat::Jpeg);
     let mut decoder = reader.into_decoder().map_err(failed)?;
     let icc = decoder.icc_profile().map_err(failed)?;
     let exif = decoder.exif_metadata().map_err(failed)?;
+    // Only a save reads these, so one that does not read costs only itself. A PNG's decoder hands
+    // out its IPTC as ImageMagick's text profile, which is left out.
+    let xmp = decoder.xmp_metadata().ok().flatten();
+    let iptc = (jpeg.then(|| decoder.iptc_metadata().ok().flatten()))
+        .flatten()
+        .and_then(|resources| iptc(&resources));
     // From the EXIF just read, or a TIFF's own tag.
     let orientation = decoder.orientation().map_err(failed)?;
     let image = DynamicImage::from_decoder(decoder).map_err(failed)?;
@@ -120,8 +141,26 @@ pub(crate) fn read(path: &Path) -> Result<Source> {
         image,
         icc,
         exif,
+        xmp,
+        iptc,
         orientation,
     })
+}
+
+/// The IPTC-IIM datasets among Photoshop's image `resources`, each `8BIM`, its id, its name as a
+/// Pascal string and its length, both padded to an even length, and its data, the IPTC's id being
+/// 0x0404. The others, a thumbnail among them, stay behind.
+fn iptc(mut resources: &[u8]) -> Option<Vec<u8>> {
+    while let [b'8', b'B', b'I', b'M', a, b, name, ..] = *resources {
+        let at = 6 + (1 + usize::from(name)).next_multiple_of(2);
+        let len = u32::from_be_bytes(resources.get(at..at + 4)?.try_into().ok()?) as usize;
+        let data = resources.get(at + 4..at + 4 + len)?;
+        if [a, b] == [0x04, 0x04] {
+            return Some(data.to_vec());
+        }
+        resources = resources.get(at + 4 + len.next_multiple_of(2)..)?;
+    }
+    None
 }
 
 /// `width` × `height` shrunk to fit `edge` × `edge`, never grown.

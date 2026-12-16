@@ -102,6 +102,7 @@ It follows the [GNOME Human Interface Guidelines](https://developer.gnome.org/hi
   The config writes them as a whole, so a comment inside one of them is lost once an album changes, while the rest of the file stays as the user wrote it.
 - **Export presets** are `[[export_preset]]` tables in `config.toml`, each a name, a format, a size, a name template, a watermark and what metadata goes along, written as a whole as smart albums are.
   Their format and size are flat keys, as `format = "jpeg"` beside `quality = 85` and `size = "long_edge"` beside `pixels = 2048`, and a preset without a size keeps what its crop leaves.
+  A size misspelt or left without its pixels makes the file one that does not parse, as a misspelt format does, so it never quietly means the full size.
   Restore Defaults keeps them, since they are the user's and no setting with a default.
 - **Stacks** (`stack`) are worked out from the photos a query returns each time it runs, so nothing about them is stored and a stack holds only what the query matched.
   Partners stack first under their rendered file, the JPEG of a RAW+JPEG pair, and sit where it does, since a CR3 reads no capture time.
@@ -195,15 +196,28 @@ It follows the [GNOME Human Interface Guidelines](https://developer.gnome.org/hi
 - **Looks** are six built-in presets, Black & White, Warm, Cool, Vivid, Matte and Vintage, each a function that sets only its own colour and tone fields.
   Applying one therefore keeps the photo's lens correction, retouching, detail and geometry, and a second look sets its fields over the first's.
 - **A save** (`export`) decodes the whole photo again, reads its lens from the EXIF when lens correction is on, renders it at the size its crop leaves and writes it through the safe save as an 8-bit 4:2:0 JPEG, a 16-bit PNG or a 16-bit TIFF.
+  A TIFF is compressed by Deflate after a horizontal predictor, Photoshop's ZIP with prediction, which loses nothing and which every TIFF reader decodes.
+  On the timing test's synthetic 24 MP photo Deflate's fastest level added about 0.2 s to a save for a tenth of the size, while its default added 1.7 s for another fifth off.
+  A JPEG holds no alpha, so a transparent source lies over white in it, as on a page, blended in linear light.
   A size then shrinks it in linear light to a long edge, a short edge or a box, never enlarging it, with Lanczos3, the sharpest of the usual windowed sincs and darktable's default for an export, whose faint ring beside a hard edge is the price.
   A watermark is one line of white text in a corner, its height and margin a share of the short edge, set in the bundled DejaVu Sans Bold through `ab_glyph` and blended in linear light, which adds about 0.9 MB to the binary.
-  Its pixels are sRGB, converted exactly through moxcms and tagged with moxcms's sRGB profile, and the original's EXIF goes along into a JPEG or a PNG.
+  Its pixels are sRGB, converted exactly through moxcms and tagged with moxcms's sRGB profile, and the original's EXIF and XMP go along, and a JPEG's IPTC, wherever the format has a place for them, which a PNG has for no IPTC.
+  A TIFF's EXIF is read from its own directories, as `image` hands out none of it.
+  The EXIF says what the file holds, its `ImageWidth`, `ImageLength`, `PixelXDimension`, `PixelYDimension` and `ColorSpace` set where it has them.
+  Its IFD1 thumbnail goes, its bytes zeroed, since it shows the photo before its edits, crop and watermark.
+  A JPEG or a PNG takes that EXIF changed in place, so a maker note keeps the offsets it holds.
+  A TIFF takes its fields into directories of its own, its image's only those that describe the photo, as its camera, time and copyright, and leaves the maker note behind, whose offsets would find nothing there.
+  The XMP goes along as the sidecar's copy does, and both leave behind what describes the photo as it was, its `tiff:Orientation`, size, colour space, profile name, thumbnail and pointer to the rest of a JPEG's packet.
+  Of a JPEG's Photoshop resources only the IPTC goes along, since another of them may hold a thumbnail.
   The source's sidecar is copied beside a new file and stays where it is on an overwrite.
   The copy leaves darktable's edit history behind, its `darktable:history…`, `mask…` and `iop_order…` properties and the `blendop…` and `multi_…` arrays of its first sidecars, since darktable would apply it again to the photo already rendered (user decision 2026-12-15).
   It keeps `darktable:auto_presets_applied`, because darktable reads a sidecar with its `xmp_version` but without that flag as a legacy edit, while one with the flag but no history gets darktable's defaults as a new photo does.
   What goes along is all the metadata, all but the place, or the copyright alone.
   Leaving the place out takes the GPS directory out of the EXIF, its bytes zeroed so no reader finds them, and every `exif:GPS…` property out of the sidecar's copy, or out of the source's own sidecar when the photo is written over (user decision 2026-12-15).
-  The copyright alone keeps the EXIF's `Copyright` and a sidecar holding only `dc:rights`, and EXIF whose directories do not read is left out whole.
+  The place's names go with it, `photoshop:City`, `State` and `Country`, `Iptc4xmpCore:Location` and `CountryCode` and the IPTC Extension's `LocationCreated` and `LocationShown`, and so do the IPTC's content location, city, sublocation, state and country, while a tag or a caption naming a place stays.
+  A place a maker note keeps, as some Panasonic cameras keep their city and landmark, stays too, since colibri reads no maker note.
+  The copyright alone keeps the EXIF's `Copyright`, XMP holding only `dc:rights` and the IPTC's copyright notice.
+  EXIF or IPTC that does not read is left out whole, and so is the photo's own XMP wherever the place or all but the copyright has to come out of it.
   Writing over the source with the copyright alone takes only the place out of its own sidecar, as leaving the place out does, so its ratings and tags stay (user decision 2026-12-15).
   A file that exists, or whose sidecar does, is written over only on request, each gated on the etag taken before the source was read.
   An overwrite that carries no sidecar takes away the one there, since it described the file replaced (user decision 2026-12-15).
