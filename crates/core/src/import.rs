@@ -411,11 +411,7 @@ impl Folders<'_> {
         {
             return Ok(hash);
         }
-        let failed = |e| Error::io(path.display(), e);
-        let file = std::fs::File::open(path).map_err(failed)?;
-        let hash = (blake3::Hasher::new().update_reader(file))
-            .map_err(failed)?
-            .finalize();
+        let hash = crate::similar::content(path)?;
         hashes.insert(path.to_path_buf(), (etag, hash));
         Ok(hash)
     }
