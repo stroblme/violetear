@@ -42,7 +42,8 @@ fn shown_in(window: &Window, folder: &str) -> Option<Vec<Item>> {
 
 /// `COLIBRI_BENCH_MAP`: place the Family folder's first four photos in Zürich through the core,
 /// open the map on the whole library and print its markers fitted to every place once its tiles
-/// are asked for, then zoomed into the Alps.
+/// are asked for, then zoomed into the Alps, then close up over Zürich, where their marker steps
+/// off the city's name.
 pub fn map(window: &Rc<Window>) {
     let mut step = 0;
     // The polls since the fit.
@@ -120,6 +121,16 @@ pub fn map(window: &Rc<Window>) {
                 println!("bench map zoom=13 markers={close} clusters={clusters} photos={photos}");
                 if close <= 1 {
                     eprintln!("bench map: the Alps never parted into clusters");
+                    std::process::exit(1);
+                }
+                // Show on Map's zoom, where Natural Earth's Zürich lies a few dozen pixels from
+                // the photos placed there, under their marker until it steps off the name.
+                map.go(ZURICH.0, ZURICH.1, crate::map::CLOSE);
+                let nudges = map.nudges();
+                let moved = nudges.iter().filter(|(x, y)| x.hypot(*y) >= 1.0).count();
+                println!("bench map zurich markers={} nudged={moved}", nudges.len());
+                if moved == 0 {
+                    eprintln!("bench map: the marker over Zürich covers the city's name");
                     std::process::exit(1);
                 }
                 return true;

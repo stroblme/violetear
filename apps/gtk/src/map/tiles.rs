@@ -15,9 +15,11 @@ use std::future::Future;
 use std::pin::Pin;
 
 /// The deepest zoom level the bundled tiles hold, `DEPTH` in `build-aux/world-tiles.py`.
-const DEPTH: u32 = 6;
+pub const DEPTH: u32 = 6;
 /// The tiles zoom by zoom and row by row, after a table of each one's end as a little-endian u32.
 static WORLD: &[u8] = include_bytes!("world.tiles");
+/// A city's name's text size in pixels at two zoom levels, and in between as far along.
+const CITY_SIZE: [(f64, f64); 2] = [(4.0, 11.0), (12.0, 15.0)];
 
 /// The world in the colours of the theme in force.
 pub fn world() -> shumate::MapSource {
@@ -67,7 +69,8 @@ fn style(dark: bool) -> serde_json::Value {
             {"id": "cities", "type": "symbol", "source": "world", "source-layer": "place",
              "filter": names("city"),
              "layout": {"text-field": ["get", "name"], "symbol-sort-key": ["get", "rank"],
-                        "text-size": ["interpolate", ["linear"], ["zoom"], 4, 11, 12, 15]},
+                        "text-size": ["interpolate", ["linear"], ["zoom"],
+                                      CITY_SIZE[0].0, CITY_SIZE[0].1, CITY_SIZE[1].0, CITY_SIZE[1].1]},
              "paint": {"text-color": text}},
             {"id": "countries", "type": "symbol", "source": "world", "source-layer": "place",
              "filter": names("country"),
@@ -78,6 +81,60 @@ fn style(dark: bool) -> serde_json::Value {
              "paint": {"text-color": mix(0.7)}},
         ],
     })
+}
+
+/// The text size of a city's name at the whole zoom `level`, which the style gives it.
+pub fn city_size(level: f64) -> f64 {
+    let [(z0, s0), (z1, s1)] = CITY_SIZE;
+    s0 + (s1 - s0) * ((level - z0) / (z1 - z0)).clamp(0.0, 1.0)
+}
+
+/// A city the world names.
+pub struct City {
+    /// Its world point, as `cluster::world` gives one.
+    pub x: f64,
+    pub y: f64,
+    /// The zoom level its name shows from.
+    pub zoom: f64,
+    pub name: String,
+}
+
+/// The cities of the bundled tile at `x`, `y` and `zoom`, read by libshumate's own reader. A
+/// place near a tile's edge is in its neighbour's buffer too, and is taken from its own tile.
+pub fn cities(x: i32, y: i32, zoom: u32) -> Vec<City> {
+    let Some(bytes) = tile(x, y, zoom as i32).filter(|b| !b.is_empty()) else {
+        return Vec::new();
+    };
+    let reader = shumate::VectorReader::new(&glib::Bytes::from_static(bytes));
+    let Some(features) = reader.iterate().filter(|i| i.read_layer_by_name("place")) else {
+        return Vec::new();
+    };
+    let extent = f64::from(features.layer_extent());
+    let world = |t: i32, p: f64| (f64::from(t) + p / extent) * 256.0 / f64::from(1 << zoom);
+    let mut cities = Vec::new();
+    while features.next_feature() {
+        let tag = |key| features.feature_tag(key);
+        let text = |key| tag(key).and_then(|v| v.get::<String>().ok());
+        let Some((px, py)) = features.feature_point() else {
+            continue;
+        };
+        if text("class").as_deref() != Some("city")
+            || !(0.0..extent).contains(&px)
+            || !(0.0..extent).contains(&py)
+        {
+            continue;
+        }
+        let (Some(name), Some(shown)) = (text("name"), tag("min_zoom")) else {
+            continue;
+        };
+        cities.push(City {
+            x: world(x, px),
+            y: world(y, py),
+            zoom: shown.get::<f64>().unwrap_or(0.0),
+            name,
+        });
+    }
+    cities
 }
 
 /// `a` laid over `b` at `t`, as `#rrggbb`.
