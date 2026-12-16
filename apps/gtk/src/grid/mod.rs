@@ -347,11 +347,13 @@ impl Grid {
     /// stays as the same item, so its row, selection and thumbnail stay, and splicing only the
     /// runs that changed.
     /// A photo renamed since is found under its old name until the index has caught up
-    /// ([`Renamed::take`]).
-    fn merge(&self, rows: Vec<Row>, ticket: u64) {
+    /// ([`Renamed::take`]). Answers the items it did not place, by path, which the partners of
+    /// a stack it closed take (`stacks.rs`).
+    fn merge(&self, rows: Vec<Row>, ticket: u64) -> HashMap<String, Item> {
         let old: Vec<Item> = self.items().collect();
-        // A partner a closed stack hid keeps its item as the stack opens, and a photo the
-        // duplicates or quality tab holds is its item, so the window has one item a photo.
+        // A partner a closed stack hid keeps its item as the stack opens, and one it shows as it
+        // closes, and a photo the duplicates or quality tab holds is its item, so the window has
+        // one item a photo.
         let hidden: Vec<Item> = self.partners.borrow().values().flatten().cloned().collect();
         let held = self.window.upgrade().map(|w| w.held()).unwrap_or_default();
         let mut by_rel: HashMap<String, Item> = (held.iter().chain(&old).chain(&hidden))
@@ -404,6 +406,8 @@ impl Grid {
         if let Some(window) = self.window.upgrade() {
             window.sync_info();
         }
+        by_rel.retain(|_, item| !placed.contains(item));
+        by_rel
     }
 
     /// Run what waited for the answer to query `ticket`, once it is laid out.
