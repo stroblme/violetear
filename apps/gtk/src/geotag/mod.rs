@@ -13,8 +13,7 @@ pub(crate) use plan::local_offset;
 use plan::{Miss, Planned, ZONES, nearest_zone, planned, zone_name};
 
 use crate::item::Item;
-use crate::toasts::Toast;
-use crate::window::Window;
+use crate::window::{Window, photos};
 use crate::work::off_thread;
 use adw::prelude::*;
 use chrono::{DateTime, Duration, FixedOffset, Utc};
@@ -477,18 +476,14 @@ impl Geotag {
     /// Show `planned`: how many photos it places and why the others stay, with the photos placed
     /// as dots on the small map.
     fn show(&self, planned: Planned) {
-        let count = |n: usize| match n {
-            1 => "1 photo".to_string(),
-            n => format!("{n} photos"),
-        };
         let mut lines = vec![match planned.placed {
             0 => "No photo will be placed".to_string(),
-            n => format!("{} will be placed", count(n)),
+            n => format!("{} will be placed", photos(n)),
         }];
         for miss in [Miss::Placed, Miss::Outside, Miss::Gap, Miss::Undated] {
             let n = planned.misses.iter().filter(|(_, m)| *m == miss).count();
             if n > 0 {
-                lines.push(format!("{}: {}", miss.said(), count(n).to_lowercase()));
+                lines.push(format!("{}: {}", miss.said(), photos(n).to_lowercase()));
             }
         }
         self.summary.set_label(&lines.join("\n"));
@@ -602,17 +597,7 @@ impl Geotag {
             move |window| undo(window, &before),
             move |window| undo(window, &after),
         );
-        let weak = Rc::downgrade(window);
-        let said = match written.len() {
-            1 => "Placed 1 photo".to_string(),
-            n => format!("Placed {n} photos"),
-        };
-        let toast = Toast::new(&said).button("_Undo", move || {
-            if let Some(window) = weak.upgrade() {
-                window.undo_step(step);
-            }
-        });
-        window.toasts.add(toast);
+        window.toast_undo(&format!("Placed {}", photos(written.len())), step);
     }
 
     /// The plan shown, as photos placed and photos not, for the geotag drill.

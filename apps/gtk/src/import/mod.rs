@@ -12,7 +12,7 @@ mod sources;
 pub use sources::watch;
 
 use crate::moves::{self, Row};
-use crate::window::{Window, name_of};
+use crate::window::{Window, name_of, photos};
 use crate::work::off_thread;
 use adw::prelude::*;
 use colibri_core::import::{self, Action, Options, Plan, Report, Scan};
@@ -807,14 +807,6 @@ fn being_closed(window: &adw::ApplicationWindow) -> bool {
     unsafe {
         let hint = glib::gobject_ffi::g_signal_get_invocation_hint(window.as_ptr().cast());
         !hint.is_null() && request.is_some_and(|id| (*hint).signal_id == id.into_glib())
-    }
-}
-
-/// `n` photos, said.
-fn photos(n: usize) -> String {
-    match n {
-        1 => "1 photo".to_string(),
-        n => format!("{n} photos"),
     }
 }
 

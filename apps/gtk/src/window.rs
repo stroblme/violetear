@@ -426,6 +426,14 @@ impl Window {
     }
 }
 
+/// `n` photos, as a toast or a dialog says them.
+pub(crate) fn photos(n: usize) -> String {
+    match n {
+        1 => "1 photo".to_string(),
+        n => format!("{n} photos"),
+    }
+}
+
 /// A folder's name, or its whole path for the root.
 pub(crate) fn name_of(path: &Path) -> String {
     path.file_name().map_or_else(

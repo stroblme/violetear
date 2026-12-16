@@ -7,7 +7,6 @@
 
 use crate::item::Item;
 use crate::moves::{self, Row};
-use crate::toasts::Toast;
 use crate::window::Window;
 use crate::work::off_thread;
 use adw::prelude::*;
@@ -385,10 +384,7 @@ async fn run(window: &Rc<Window>, plan: Plan, how: Run) -> Option<Plan> {
         }
     };
     follow(window, &moves);
-    let photos = match photos {
-        1 => "1 photo".to_string(),
-        n => format!("{n} photos"),
-    };
+    let photos = crate::window::photos(photos);
     match how {
         Run::Undo => window.toast(&format!("Gave {photos} their names back")),
         Run::Redo => window.toast(&format!("Renamed {photos}")),
@@ -396,13 +392,7 @@ async fn run(window: &Rc<Window>, plan: Plan, how: Run) -> Option<Plan> {
             #[cfg(feature = "bench")]
             crate::bench::renamed(window, report.undo.clone());
             let step = record(window, report.undo.clone());
-            let weak = Rc::downgrade(window);
-            let toast = Toast::new(&format!("Renamed {photos}")).button("_Undo", move || {
-                if let Some(window) = weak.upgrade() {
-                    window.undo_step(step);
-                }
-            });
-            window.toasts.add(toast);
+            window.toast_undo(&format!("Renamed {photos}"), step);
         }
     }
     Some(report.undo)

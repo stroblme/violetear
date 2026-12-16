@@ -7,8 +7,7 @@
 
 use crate::fade;
 use crate::item::Item;
-use crate::toasts::Toast;
-use crate::window::Window;
+use crate::window::{Window, photos};
 use colibri_core::{Flag, Label, Meta};
 use gtk::{gdk, glib};
 use std::rc::Rc;
@@ -51,10 +50,7 @@ impl Edit {
 
     /// What a batch's toast says the edit did to `n` photos.
     fn said(self, n: usize) -> String {
-        let photos = match n {
-            1 => "1 photo".to_string(),
-            n => format!("{n} photos"),
-        };
+        let photos = photos(n);
         match self {
             Edit::Stars(0) => format!("Removed the stars of {photos}"),
             Edit::Stars(1) => format!("Rated {photos} 1 star"),
@@ -118,13 +114,7 @@ pub fn apply(window: &Rc<Window>, items: &[Item], edit: Edit, counted: bool) {
         return;
     };
     if n > 0 {
-        let weak = Rc::downgrade(window);
-        let toast = Toast::new(&edit.said(n)).button("_Undo", move || {
-            if let Some(window) = weak.upgrade() {
-                window.undo_step(step);
-            }
-        });
-        window.toasts.add(toast);
+        window.toast_undo(&edit.said(n), step);
     }
 }
 
