@@ -22,11 +22,8 @@ use std::sync::Mutex;
 
 /// The format of a source a save may write over, `None` for one colibri cannot encode.
 pub fn format_of(path: &Path) -> Option<Format> {
-    let ext = path.extension()?.to_str()?.to_ascii_lowercase();
     // A JPEG written over keeps as much as it can, since each save loses a little.
-    [Format::Jpeg { quality: 95 }, Format::Png, Format::Tiff]
-        .into_iter()
-        .find(|f| f.extensions().contains(&ext.as_str()))
+    Format::of(path, 95)
 }
 
 /// Render `item` with `params` into `dest` as `opts` say, off the main thread, answering what to

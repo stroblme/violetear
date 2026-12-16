@@ -52,6 +52,15 @@ impl Format {
             Format::Tiff => &["tif", "tiff"],
         }
     }
+
+    /// The format a file named `path` is saved in, a JPEG at `quality`, `None` for one colibri
+    /// cannot encode.
+    pub fn of(path: &Path, quality: u8) -> Option<Format> {
+        let ext = path.extension()?.to_str()?.to_ascii_lowercase();
+        [Format::Jpeg { quality }, Format::Png, Format::Tiff]
+            .into_iter()
+            .find(|f| f.extensions().contains(&ext.as_str()))
+    }
 }
 
 /// How large a save is, never larger than what its crop leaves. An export preset's size is its

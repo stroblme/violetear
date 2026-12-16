@@ -106,17 +106,13 @@ pub fn run(args: &Args, json: bool) -> Result<ExitCode> {
         }
         None => (args.files.iter())
             .map(|file| {
-                let ext = (file.extension().and_then(|e| e.to_str()))
-                    .unwrap_or("")
-                    .to_ascii_lowercase();
-                let format = [jpeg, Format::Png, Format::Tiff]
-                    .into_iter()
-                    .find(|f| f.extensions().contains(&ext.as_str()))
-                    .ok_or_else(|| {
-                        colibri_core::Error::Encode(format!(
-                            "colibri saves JPEG, PNG and TIFF, not .{ext}"
-                        ))
-                    })?;
+                let format = Format::of(file, args.quality).ok_or_else(|| {
+                    let ext = (file.extension().and_then(|e| e.to_str())).unwrap_or("");
+                    colibri_core::Error::Encode(format!(
+                        "colibri saves JPEG, PNG and TIFF, not .{}",
+                        ext.to_ascii_lowercase()
+                    ))
+                })?;
                 export::export(file, &params, file, &opts(format)).map(|()| file.clone())
             })
             .collect(),
