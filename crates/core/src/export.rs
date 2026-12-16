@@ -214,8 +214,6 @@ pub struct ExportOptions {
     pub format: Format,
     /// Whether an existing file may be written over, the source among them.
     pub overwrite: bool,
-    /// What [`export_batch`] puts after each name its template makes.
-    pub suffix: String,
     /// `None` for the size the crop leaves.
     pub size: Option<Size>,
     /// The name template [`export_batch`] names each file by, relative to its folder, with
@@ -232,7 +230,6 @@ impl Default for ExportOptions {
                 quality: jpeg_quality(),
             },
             overwrite: false,
-            suffix: String::new(),
             size: None,
             template: name_template(),
             watermark: None,
@@ -455,8 +452,8 @@ fn watermark(pixels: &mut Rgba32F, mark: &Watermark) {
 }
 
 /// [`export`] for each of `sources` into `dest_dir`, one file per core, each named by
-/// `opts.template` with `opts.suffix` after it and the format's extension, `{name}` by default,
-/// in the folders the template's `/` makes.
+/// `opts.template` with the format's extension, `{name}` by default, in the folders the template's
+/// `/` makes.
 ///
 /// The results come in the order of `sources`, and a name two sources share goes to the first of
 /// them, the others refused as [`Error::Exists`]. `progress` hears how many are done after each.
@@ -499,7 +496,7 @@ pub fn destinations(
     dest_dir: &Path,
     opts: &ExportOptions,
 ) -> Vec<Result<PathBuf>> {
-    let template = Template::parse(&format!("{}{}", opts.template, opts.suffix));
+    let template = Template::parse(&opts.template);
     let there = sources.iter().filter(|s| s.exists()).cloned().collect();
     let (template, groups) = match template.and_then(|t| Ok((t, rename::groups(there)?))) {
         Ok(planned) => planned,
@@ -1086,7 +1083,7 @@ mod tests {
         let out = dir.path().join("out");
         std::fs::create_dir(&out).unwrap();
         let opts = ExportOptions {
-            suffix: "-edit".into(),
+            template: "{name}-edit".into(),
             ..ExportOptions::default()
         };
         let calls = AtomicUsize::new(0);
