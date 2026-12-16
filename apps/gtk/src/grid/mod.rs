@@ -834,6 +834,47 @@ pub fn changed_span<T: PartialEq>(old: &[T], new: &[T]) -> Option<(usize, usize,
     }
 }
 
+/// A list's factory, keeping the widgets `setup` makes for each list item, which `bind` and
+/// `unbind` get with it, taken out of the map first so they are free to reach it again.
+pub fn list_factory<W: 'static>(
+    setup: impl Fn(&gtk::ListItem) -> Rc<W> + 'static,
+    bind: impl Fn(&gtk::ListItem, &Rc<W>) + 'static,
+    unbind: impl Fn(&gtk::ListItem, &Rc<W>) + 'static,
+) -> gtk::SignalListItemFactory {
+    let factory = gtk::SignalListItemFactory::new();
+    let made: Rc<RefCell<HashMap<gtk::ListItem, Rc<W>>>> = Rc::default();
+    let kept = made.clone();
+    factory.connect_setup(move |_, obj| {
+        if let Some(list_item) = obj.downcast_ref::<gtk::ListItem>() {
+            kept.borrow_mut()
+                .insert(list_item.clone(), setup(list_item));
+        }
+    });
+    let kept = made.clone();
+    let of = move |obj: &glib::Object| {
+        let list_item = obj.downcast_ref::<gtk::ListItem>()?.clone();
+        let widgets = kept.borrow().get(&list_item).cloned()?;
+        Some((list_item, widgets))
+    };
+    let of_bound = of.clone();
+    factory.connect_bind(move |_, obj| {
+        if let Some((list_item, widgets)) = of_bound(obj) {
+            bind(&list_item, &widgets);
+        }
+    });
+    factory.connect_unbind(move |_, obj| {
+        if let Some((list_item, widgets)) = of(obj) {
+            unbind(&list_item, &widgets);
+        }
+    });
+    factory.connect_teardown(move |_, obj| {
+        if let Some(list_item) = obj.downcast_ref::<gtk::ListItem>() {
+            made.borrow_mut().remove(list_item);
+        }
+    });
+    factory
+}
+
 /// The grid's own CSS, its cells'.
 pub fn css() -> &'static str {
     cell::css()

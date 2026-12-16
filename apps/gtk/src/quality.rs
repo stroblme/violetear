@@ -436,32 +436,21 @@ fn factory(
     reasons: &Reasons,
     menu: impl Fn(&Item, &gtk::Widget, (f64, f64)) + 'static,
 ) -> gtk::SignalListItemFactory {
-    let factory = gtk::SignalListItemFactory::new();
-    let tiles: Rc<RefCell<HashMap<gtk::ListItem, Rc<Tile>>>> = Rc::default();
-    let made = tiles.clone();
     let menu = Rc::new(menu);
-    factory.connect_setup(move |_, obj| {
-        if let Some(list_item) = obj.downcast_ref::<gtk::ListItem>() {
-            let tile = Tile::new();
-            let (weak, menu) = (Rc::downgrade(&tile), menu.clone());
-            crate::menu::on_right_click(&tile.root, move |root, at| {
-                if let Some(item) = weak.upgrade().and_then(|t| t.item()) {
-                    menu(&item, root, at);
-                }
-            });
-            list_item.set_child(Some(&tile.root));
-            made.borrow_mut().insert(list_item.clone(), tile);
-        }
-    });
-    let (bound, thumbs_bound, reasons) = (tiles.clone(), thumbs.clone(), reasons.clone());
-    factory.connect_bind(move |_, obj| {
-        let Some(list_item) = obj.downcast_ref::<gtk::ListItem>() else {
-            return;
-        };
-        let (Some(item), Some(tile)) = (
-            list_item.item().and_downcast::<Item>(),
-            bound.borrow().get(list_item).cloned(),
-        ) else {
+    let setup = move |list_item: &gtk::ListItem| {
+        let tile = Tile::new();
+        let (weak, menu) = (Rc::downgrade(&tile), menu.clone());
+        crate::menu::on_right_click(&tile.root, move |root, at| {
+            if let Some(item) = weak.upgrade().and_then(|t| t.item()) {
+                menu(&item, root, at);
+            }
+        });
+        list_item.set_child(Some(&tile.root));
+        tile
+    };
+    let (thumbs_bound, reasons) = (thumbs.clone(), reasons.clone());
+    let bind = move |list_item: &gtk::ListItem, tile: &Rc<Tile>| {
+        let Some(item) = list_item.item().and_downcast::<Item>() else {
             return;
         };
         let rel = item.rel();
@@ -474,20 +463,7 @@ fn factory(
             })
             .collect();
         tile.bind(&item, "", &chips, &thumbs_bound);
-    });
-    let (unbound, thumbs) = (tiles.clone(), thumbs.clone());
-    factory.connect_unbind(move |_, obj| {
-        let tile = obj
-            .downcast_ref::<gtk::ListItem>()
-            .and_then(|list_item| unbound.borrow().get(list_item).cloned());
-        if let Some(tile) = tile {
-            tile.unbind(&thumbs);
-        }
-    });
-    factory.connect_teardown(move |_, obj| {
-        if let Some(list_item) = obj.downcast_ref::<gtk::ListItem>() {
-            tiles.borrow_mut().remove(list_item);
-        }
-    });
-    factory
+    };
+    let thumbs = thumbs.clone();
+    crate::grid::list_factory(setup, bind, move |_, tile| tile.unbind(&thumbs))
 }

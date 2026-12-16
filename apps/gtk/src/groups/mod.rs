@@ -148,44 +148,27 @@ impl Groups {
     /// The rows' factory: each row lays out the tiles of the group it is bound to, made as it
     /// needs them and kept for the next group.
     fn factory(self: &Rc<Self>) -> gtk::SignalListItemFactory {
-        let factory = gtk::SignalListItemFactory::new();
-        let made: Rc<RefCell<HashMap<gtk::ListItem, Rc<Row>>>> = Rc::default();
-        let (rows, weak) = (made.clone(), Rc::downgrade(self));
-        factory.connect_setup(move |_, obj| {
-            let Some(list_item) = obj.downcast_ref::<gtk::ListItem>() else {
-                return;
-            };
+        let weak = Rc::downgrade(self);
+        let setup = move |list_item: &gtk::ListItem| {
             list_item.set_focusable(false);
             list_item.set_activatable(false);
             let row = Rc::new(row(&weak));
             list_item.set_child(Some(&row.root));
-            rows.borrow_mut().insert(list_item.clone(), row);
-        });
-        let (rows, weak) = (made.clone(), Rc::downgrade(self));
-        factory.connect_bind(move |_, obj| {
-            let Some(list_item) = obj.downcast_ref::<gtk::ListItem>() else {
-                return;
-            };
-            let at = list_item.position() as usize;
-            if let (Some(groups), Some(row)) = (weak.upgrade(), rows.borrow().get(list_item)) {
-                groups.bind(row, at);
+            row
+        };
+        let weak = Rc::downgrade(self);
+        let bind = move |list_item: &gtk::ListItem, row: &Rc<Row>| {
+            if let Some(groups) = weak.upgrade() {
+                groups.bind(row, list_item.position() as usize);
             }
-        });
-        let (rows, weak) = (made.clone(), Rc::downgrade(self));
-        factory.connect_unbind(move |_, obj| {
-            let Some(list_item) = obj.downcast_ref::<gtk::ListItem>() else {
-                return;
-            };
-            if let (Some(groups), Some(row)) = (weak.upgrade(), rows.borrow().get(list_item)) {
+        };
+        let weak = Rc::downgrade(self);
+        let unbind = move |_: &gtk::ListItem, row: &Rc<Row>| {
+            if let Some(groups) = weak.upgrade() {
                 groups.unbind(row);
             }
-        });
-        factory.connect_teardown(move |_, obj| {
-            if let Some(list_item) = obj.downcast_ref::<gtk::ListItem>() {
-                made.borrow_mut().remove(list_item);
-            }
-        });
-        factory
+        };
+        crate::grid::list_factory(setup, bind, unbind)
     }
 
     /// Lay `row` out for group `at`.

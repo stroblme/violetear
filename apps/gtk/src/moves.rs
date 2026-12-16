@@ -4,8 +4,6 @@
 
 use gtk::prelude::*;
 use gtk::{gio, glib};
-use std::cell::RefCell;
-use std::collections::HashMap;
 use std::rc::Rc;
 
 /// One file of the list.
@@ -23,31 +21,17 @@ pub struct Row {
 /// An empty store of [`Row`]s and the list that shows it, in a scrolled card.
 pub fn list() -> (gio::ListStore, gtk::ScrolledWindow) {
     let store = gio::ListStore::new::<glib::BoxedAnyObject>();
-    let factory = gtk::SignalListItemFactory::new();
-    let rows: Rc<RefCell<HashMap<gtk::ListItem, Widgets>>> = Rc::default();
-    let made = rows.clone();
-    factory.connect_setup(move |_, obj| {
-        if let Some(item) = obj.downcast_ref::<gtk::ListItem>() {
-            let widgets = Widgets::new();
-            item.set_child(Some(&widgets.root));
-            made.borrow_mut().insert(item.clone(), widgets);
-        }
-    });
-    let bound = rows.clone();
-    factory.connect_bind(move |_, obj| {
-        let Some(item) = obj.downcast_ref::<gtk::ListItem>() else {
-            return;
-        };
-        let row = item.item().and_downcast::<glib::BoxedAnyObject>();
-        if let (Some(widgets), Some(row)) = (bound.borrow().get(item), row) {
+    let setup = |item: &gtk::ListItem| {
+        let widgets = Rc::new(Widgets::new());
+        item.set_child(Some(&widgets.root));
+        widgets
+    };
+    let bind = |item: &gtk::ListItem, widgets: &Rc<Widgets>| {
+        if let Some(row) = item.item().and_downcast::<glib::BoxedAnyObject>() {
             widgets.show(&row.borrow::<Row>());
         }
-    });
-    factory.connect_teardown(move |_, obj| {
-        if let Some(item) = obj.downcast_ref::<gtk::ListItem>() {
-            rows.borrow_mut().remove(item);
-        }
-    });
+    };
+    let factory = crate::grid::list_factory(setup, bind, |_, _| {});
     let view = gtk::ListView::builder()
         .model(&gtk::NoSelection::new(Some(store.clone())))
         .factory(&factory)
