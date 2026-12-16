@@ -53,7 +53,10 @@
 //!   is on its way and prints `bench rename decoded <name>` once the loupe shows it under its new
 //!   name. Its undo, refused by a file at the old name, prints `bench rename refused-undo
 //!   kept=true` once the step is back to be undone, and with that file gone it prints
-//!   `bench rename undone-again <name>`. It writes, so it refuses a library outside `/tmp`.
+//!   `bench rename undone-again <name>`. Last it parks that photo as a rename killed on its way
+//!   leaves it, with a journal naming no live process, opens the library again and prints
+//!   `bench rename put-back photos=<n> home=<bool>` once the open has put it back. It writes, so
+//!   it refuses a library outside `/tmp`.
 //! - `COLIBRI_BENCH_COMPARE=1` (or `<file.png>` for a picture after its pans) with a folder inside
 //!   `/tmp`: compares the grid's first two images, zooms the select to 100 % and pans it, and
 //!   prints each side's zoom and centre as `bench compare select scale=<z> centre=<x>,<y>

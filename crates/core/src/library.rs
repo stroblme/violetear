@@ -47,6 +47,9 @@ pub enum Event {
     /// The worker ended by an error or a panic, and why: nothing indexes or watches the library
     /// until it is opened again.
     WorkerGone(String),
+    /// The open put back this many photos of a batch rename whose process stopped on its way
+    /// (`rename::recover`).
+    PutBack(usize),
 }
 
 /// Photos the analysis pass measures between two looks at the worker's inbox, so a stop or the
@@ -340,6 +343,11 @@ fn work(
             .map_err(|e| Error::Library(format!("the analysis threads: {e}")))?,
         stop,
     };
+    // Before the walk, which then lists each photo under the name it had before the rename.
+    let put_back = crate::rename::recover(root);
+    if put_back > 0 {
+        let _ = events.send(Event::PutBack(put_back));
+    }
     worker.walk("")?;
     let _ = events.send(Event::Walked);
     // Whether photos may wait for the analysis pass: any news may have brought some.

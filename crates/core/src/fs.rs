@@ -260,7 +260,7 @@ const LEFT: Duration = Duration::from_secs(24 * 60 * 60);
 ///
 /// Its ctime is what ages, since every write moves it, while [`copy_new`] gives its temp file the
 /// source's old mtime before the sync, so a save still running elsewhere keeps its file. A batch
-/// rename's `.colibri-rename-…` holds a photo, and never matches.
+/// rename's `.colibri-rename-…` holds a photo or its journal, and never matches.
 pub(crate) fn left_behind(name: &str, meta: &std::fs::Metadata, now: SystemTime) -> bool {
     let random = name.strip_prefix(".colibri-");
     let ours =

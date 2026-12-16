@@ -3,13 +3,16 @@
 //!
 //! The library's watcher sees the renames, so nothing here tells the index.
 
+mod journal;
 mod template;
 
+pub(crate) use journal::recover;
 pub use template::TOKENS;
 pub(crate) use template::{Group, Template, ext, groups};
 
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
 
 use crate::photo::Kind;
 use crate::{Error, Result, sidecar};
@@ -151,24 +154,49 @@ pub fn plan(root: &Path, rels: &[String], template: &str) -> Result<Plan> {
 /// Make `plan`'s renames in the order [`steps`] gives, reporting the plan that undoes them.
 ///
 /// Each step is a rename that never overwrites. A step that fails, on a name taken since the plan
-/// among others, puts every file back where it was before the error returns.
+/// among others, puts every file back where it was before the error returns. The run's journal
+/// lies in the library's root meanwhile, so the next open puts every file back where a kill
+/// stopped the run on its way.
 pub fn run(plan: &Plan) -> Result<Report> {
     if let Some(Conflict::Shared { to, .. } | Conflict::Taken { to, .. }) = plan.conflicts.first() {
         return Err(Error::Exists(plan.root.join(to).display().to_string()));
     }
+    static RUNS: AtomicU64 = AtomicU64::new(0);
+    let tag = format!(
+        "{}-{}",
+        std::process::id(),
+        RUNS.fetch_add(1, Ordering::Relaxed)
+    );
+    let journal = journal::write(plan, &tag)?;
+    let forget = || {
+        if let Err(e) = std::fs::remove_file(&journal) {
+            tracing::warn!(
+                "Cannot remove the rename journal {}: {e}",
+                journal.display()
+            );
+        }
+    };
     let mut done: Vec<(PathBuf, PathBuf)> = Vec::new();
-    for (from, to) in steps(plan) {
+    for (from, to) in steps(plan, &tag) {
         if let Err(e) = crate::fs::rename_new(&from, &to) {
+            let mut back = true;
             for (from, to) in done.iter().rev() {
                 if let Err(e) = crate::fs::rename_new(to, from) {
                     let (to, from) = (to.display(), from.display());
                     tracing::error!("Cannot move {to} back to {from}: {e}");
+                    back = false;
                 }
+            }
+            // A file that did not go back is left to the journal, which the next open after this
+            // process plays back.
+            if back {
+                forget();
             }
             return Err(e);
         }
         done.push((from, to));
     }
+    forget();
     let undo = Plan {
         root: plan.root.clone(),
         moves: (plan.moves.iter())
@@ -186,15 +214,15 @@ pub fn run(plan: &Plan) -> Result<Report> {
 /// a hidden name in its folder first and lands once every other file has moved, so a swap or a
 /// cycle lands, while every other move goes straight to its new name, so a kill on the way leaves
 /// all but the parked files under a name the walk lists. Names are compared without case, since
-/// FAT and exFAT take a name in another case for the same file.
-fn steps(plan: &Plan) -> Vec<(PathBuf, PathBuf)> {
+/// FAT and exFAT take a name in another case for the same file. The parked names carry the run's
+/// `tag`.
+fn steps(plan: &Plan, tag: &str) -> Vec<(PathBuf, PathBuf)> {
     let sources: HashSet<String> = plan.moves.iter().map(|m| m.from.to_lowercase()).collect();
-    let pid = std::process::id();
     let (mut park, mut direct, mut land) = (Vec::new(), Vec::new(), Vec::new());
     for (i, m) in plan.moves.iter().enumerate() {
         let (from, to) = (plan.root.join(&m.from), plan.root.join(&m.to));
         if sources.contains(&m.to.to_lowercase()) {
-            let parked = from.with_file_name(format!(".colibri-rename-{pid}-{i}"));
+            let parked = journal::parked(&from, tag, i);
             park.push((from, parked.clone()));
             land.push((parked, to));
         } else {
@@ -324,20 +352,57 @@ mod tests {
             ]),
             conflicts: Vec::new(),
         };
-        let parked = |i| format!("/l/.colibri-rename-{}-{i}", std::process::id());
-        let (parked, cased) = (parked(0), parked(3));
-        let steps: Vec<(String, String)> = (steps(&plan).iter())
+        let (parked, cased) = ("/l/.colibri-rename-7-0-0", "/l/.colibri-rename-7-0-3");
+        let steps: Vec<(String, String)> = (steps(&plan, "7-0").iter())
             .map(|(from, to)| (from.display().to_string(), to.display().to_string()))
             .collect();
         let want = [
-            ("/l/a.jpg", parked.as_str()),
-            ("/l/f.jpg", cased.as_str()),
+            ("/l/a.jpg", parked),
+            ("/l/f.jpg", cased),
             ("/l/b.jpg", "/l/c.jpg"),
             ("/l/d.jpg", "/l/e.jpg"),
-            (parked.as_str(), "/l/b.jpg"),
-            (cased.as_str(), "/l/F.jpg"),
+            (parked, "/l/b.jpg"),
+            (cased, "/l/F.jpg"),
         ];
         assert_eq!(steps, want.map(|(f, t)| (f.to_string(), t.to_string())));
+    }
+
+    #[test]
+    fn the_next_open_puts_back_a_run_stopped_at_any_step_but_leaves_a_live_one() {
+        let lib = tempfile::tempdir().unwrap();
+        let dir = lib.path();
+        // In capture order p2 comes first, so `p{seq}` swaps the two, and c goes straight to p3.
+        put(dir, "p2.jpg", "older", 1000);
+        put(dir, "p2.jpg.xmp", "older's", 1000);
+        put(dir, "p1.jpg", "newer", 2000);
+        put(dir, "c.jpg", "last", 3000);
+        let plan = plan(dir, &rels(&["p1.jpg", "p2.jpg", "c.jpg"]), "p{seq}").unwrap();
+        let before: Vec<(String, String)> = (names(dir).into_iter())
+            .map(|n| (read(dir, &n), n))
+            .collect();
+        let tag = "7-0";
+        let steps = steps(&plan, tag);
+        for kill in 0..=steps.len() {
+            let journal = journal::write(&plan, tag).unwrap();
+            for (from, to) in &steps[..kill] {
+                crate::fs::rename_new(from, to).unwrap();
+            }
+            // While its process runs the journal is left alone.
+            assert_eq!(recover(dir), 0);
+            assert!(journal.exists());
+            // A pid above the kernel's largest names no process.
+            let text = std::fs::read_to_string(&journal).unwrap();
+            let rest = text.split_once('\0').unwrap().1;
+            std::fs::write(&journal, format!("4194304\0{rest}")).unwrap();
+            let moved = (steps[..kill].iter())
+                .filter(|(f, _)| Kind::of(f).is_some())
+                .count();
+            assert_eq!(recover(dir) > 0, moved > 0, "killed after {kill} steps");
+            let after: Vec<(String, String)> = (names(dir).into_iter())
+                .map(|n| (read(dir, &n), n))
+                .collect();
+            assert_eq!(after, before, "killed after {kill} steps");
+        }
     }
 
     #[test]

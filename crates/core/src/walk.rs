@@ -500,11 +500,12 @@ pub(crate) mod tests {
     fn a_walk_removes_a_saves_temp_file_a_crash_left_a_day_ago() {
         let root = library();
         let scans = root.path().join("Scans");
-        let (temp, renamed) = (
+        let (temp, renamed, journal) = (
             scans.join(".colibri-aB3dE9"),
-            scans.join(".colibri-rename-7-0"),
+            scans.join(".colibri-rename-7-0-0"),
+            scans.join(".colibri-rename-7-0.journal"),
         );
-        for path in [&temp, &renamed] {
+        for path in [&temp, &renamed, &journal] {
             fs::write(path, "x").unwrap();
         }
         let list = |now| {
@@ -526,8 +527,8 @@ pub(crate) mod tests {
         assert!(temp.exists());
         list(now + std::time::Duration::from_secs(2 * 24 * 60 * 60));
         assert!(!temp.exists());
-        // A batch rename's hidden name holds a photo.
-        assert!(renamed.exists());
+        // A batch rename's hidden name holds a photo, and its journal the way back.
+        assert!(renamed.exists() && journal.exists());
     }
 
     #[test]
