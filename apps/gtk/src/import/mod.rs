@@ -707,47 +707,48 @@ impl Import {
         });
     }
 
-    /// Say what a run did in a toast, and close, or list what failed. After Stop Import the dialog
-    /// closes all the same, and after Stop and Close the window closes after it.
+    /// Say what a run did in a toast, then close the dialog, or list what failed. Stop Import
+    /// closes it all the same, and Stop and Close the window after it, while a run that failed
+    /// whole otherwise leaves it up to try again.
     fn done(&self, ran: Option<colibri_core::Result<Report>>, moved: bool) {
         let Some(window) = self.window.upgrade() else {
             return;
         };
         let duplicates = self.plan.borrow().as_ref().map_or(0, |p| p.duplicates);
-        if let Some(closing) = self.closing.take() {
-            if let Some(Ok(report)) = &ran {
-                window.toast(&reported(report, duplicates, moved));
-            }
-            self.stage.set(Stage::Choosing);
-            self.show_stage();
-            // The dialog first, as the window does not close under one.
-            self.dialog.close();
-            if closing == Closing::Window {
-                window.window.close();
-            }
-            return;
-        }
         let report = match ran {
-            Some(Ok(report)) => report,
+            Some(Ok(report)) => {
+                window.toast(&reported(&report, duplicates, moved));
+                Some(report)
+            }
             failed => {
                 let why = match failed {
                     Some(Err(e)) => e.to_string(),
                     _ => "its worker stopped".to_string(),
                 };
                 window.toast(&format!("Cannot import the photos: {why}"));
-                self.stage.set(Stage::Choosing);
-                return self.show_stage();
+                None
             }
         };
-        window.toast(&reported(&report, duplicates, moved));
+        let closing = self.closing.take();
         #[cfg(feature = "bench")]
-        crate::bench::imported(&report, duplicates);
-        if report.failed.is_empty() {
-            self.stage.set(Stage::Choosing);
-            self.show_stage();
-            self.dialog.close();
-            return;
+        if let Some(report) = report.as_ref().filter(|_| closing.is_none()) {
+            crate::bench::imported(report, duplicates);
         }
+        let report = match report {
+            Some(report) if closing.is_none() && !report.failed.is_empty() => report,
+            report => {
+                self.stage.set(Stage::Choosing);
+                self.show_stage();
+                // The dialog first, as the window does not close under one.
+                if report.is_some() || closing.is_some() {
+                    self.dialog.close();
+                }
+                if closing == Some(Closing::Window) {
+                    window.window.close();
+                }
+                return;
+            }
+        };
         let plan = self.plan.borrow();
         let dest = |source: &Path| {
             let item = plan
