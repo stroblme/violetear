@@ -517,6 +517,15 @@ fn encode(pixels: Rgba32F, exif: Option<&[u8]>, format: Format) -> Result<Vec<u8
             if let Some(Err(e)) = exif.map(|exif| encoder.add_exif_metadata(exif)) {
                 tracing::warn!("leaving out EXIF too large for a JPEG: {e}");
             }
+            // A JPEG holds no alpha, so what shows through lies over white, as on a page, blended
+            // in linear light as the watermark is.
+            let mut pixels = pixels;
+            for p in pixels.data.as_chunks_mut::<4>().0 {
+                let a = p[3].clamp(0.0, 1.0);
+                for c in &mut p[..3] {
+                    *c = *c * a + 1.0 - a;
+                }
+            }
             let rgba = color::to_srgb8_exact(&pixels);
             drop(pixels);
             encoder
@@ -872,6 +881,28 @@ mod tests {
         assert_eq!(results[1], Err(Error::Exists(named.display().to_string())));
         assert_eq!(results[2], Err(Error::NotFound(gone.display().to_string())));
         assert_eq!(calls.into_inner(), 3);
+    }
+
+    /// A JPEG holds no alpha, so a transparent black source comes out white, as on a white page.
+    #[test]
+    fn a_jpeg_of_a_transparent_source_lies_over_white() {
+        let dir = tempfile::tempdir().unwrap();
+        let source = dir.path().join("clear.png");
+        image::RgbaImage::new(16, 16).save(&source).unwrap();
+        let dest = dir.path().join("clear.jpg");
+        export(
+            &source,
+            &Params::default(),
+            &dest,
+            &ExportOptions::default(),
+        )
+        .unwrap();
+        let out = image::open(&dest).unwrap().into_rgb8();
+        assert!(
+            out.pixels().all(|p| p.0.iter().all(|&c| c >= 250)),
+            "{:?}",
+            out.get_pixel(0, 0)
+        );
     }
 
     /// A size a preset misspells, or names without its pixels, is refused as a misspelt format
