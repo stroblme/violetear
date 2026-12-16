@@ -30,7 +30,8 @@ use std::hash::Hash;
 use std::rc::{Rc, Weak};
 use thumbs::Thumbs;
 
-pub use stacks::{Row, burst_gap};
+pub use cell::{css, edge as thumb_edge};
+use stacks::{Row, burst_gap};
 
 /// What waits for an answer of the grid's ([`Grid::once_answered`]).
 type Then = Box<dyn FnOnce()>;
@@ -873,17 +874,6 @@ pub fn list_factory<W: 'static>(
         }
     });
     factory
-}
-
-/// The grid's own CSS, its cells'.
-pub fn css() -> &'static str {
-    cell::css()
-}
-
-/// What a thumbnail is read at for a display's `scale`, the grid's, so the views that show
-/// thumbnails share its cache.
-pub fn thumb_edge(scale: i32) -> u32 {
-    cell::edge(scale)
 }
 
 #[cfg(test)]

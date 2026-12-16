@@ -4,8 +4,9 @@
 
 use super::Groups;
 use crate::item::Item;
-use crate::tile::{self, Tile};
+use crate::tile::Tile;
 use colibri_core::Photo;
+use gtk::glib;
 use gtk::prelude::*;
 use std::cell::{Cell, RefCell};
 use std::cmp::Reverse;
@@ -101,9 +102,10 @@ pub(super) fn with_photos(
         .collect()
 }
 
-/// What a tile says under a photo's folder: its size and how far it lies from its group's first.
+/// What a tile says under a photo's folder: its size, in the decimal units GNOME uses, and how far
+/// it lies from its group's first.
 pub(super) fn details(photo: &Photo, distance: Option<u32>) -> String {
-    let size = tile::size(photo.size);
+    let size = glib::format_size(photo.size).to_string();
     match distance {
         Some(0) | None => size,
         Some(1) => format!("{size} · 1 bit"),
@@ -155,7 +157,7 @@ mod tests {
         let photo = sized("Trips/Alps/IMG_1.JPG", None, 2_300_000, 1)
             .photo()
             .clone();
-        let size = tile::size(photo.size);
+        let size = glib::format_size(photo.size).to_string();
         assert_eq!(details(&photo, Some(3)), format!("{size} · 3 bits"));
         assert_eq!(details(&photo, None), size);
     }

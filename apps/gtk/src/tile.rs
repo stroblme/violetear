@@ -215,11 +215,6 @@ pub fn set_class(widget: &impl IsA<gtk::Widget>, class: &str, on: bool) {
     }
 }
 
-/// A file's size as a person reads it, in the decimal units GNOME uses.
-pub fn size(bytes: u64) -> String {
-    glib::format_size(bytes).to_string()
-}
-
 /// The square's CSS with its tint while it waits, and the chips', in the warning colour, since
 /// each says why a photo may be one to reject.
 pub fn css() -> &'static str {

@@ -242,7 +242,8 @@ fn letterbox(width: i32, height: i32) -> (i32, i32) {
     }
 }
 
-/// What a cell's thumbnail is read at: its square at the display's scale.
+/// What a cell's thumbnail is read at: its square at the display's scale, which the views that
+/// show thumbnails read theirs at too, so they share its cache.
 pub fn edge(scale: i32) -> u32 {
     (THUMB * scale.max(1)) as u32
 }
