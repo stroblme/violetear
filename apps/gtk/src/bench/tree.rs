@@ -51,9 +51,9 @@ fn fail(why: &str) -> ! {
 /// grid has it selected again, opens it in the loupe by a double click, and prints `bench tree
 /// clicked folder=<rel>` once a click has opened a folder, one on its arrow closed it and no
 /// more, and a double click opened it alone, and then `bench tree clicked root open=true` once a
-/// click on the root row has shown the whole library and neither it nor the key `-` has closed
-/// the root. A `shot` that is no `1` gets pictures of the tree with the Alps folder open, in light
-/// as `<shot>` and in dark as `<shot>.dark.png`.
+/// click on the root row has shown the whole library and neither it nor `-`, `/` or Shift+Left
+/// has closed the root. A `shot` that is no `1` gets pictures of the tree with the Alps folder
+/// open, in light as `<shot>` and in dark as `<shot>.dark.png`.
 pub fn tree(window: &Rc<Window>, shot: PathBuf) {
     let (weak, win) = (Rc::downgrade(window), window.window.downgrade());
     glib::spawn_future_local(async move {
@@ -224,10 +224,16 @@ pub fn tree(window: &Rc<Window>, shot: PathBuf) {
         // that closes a folder.
         click(&window, "", false, 1).await;
         soon(&win, || window.grid()?.folder().is_empty().then_some(())).await;
-        window.folders.focus();
-        super::loupe::xtest("key Home; key minus; sleep 0.3").await;
         if window.folders.row_open(ALPS[1]) != Some(true) {
-            fail("a click or a key on the root row closed the tree");
+            fail("a click on the root row closed the tree");
+        }
+        window.folders.focus();
+        super::loupe::xtest("key Home").await;
+        for key in ["minus", "slash", "shift+Left", "ctrl+shift+Left"] {
+            super::loupe::xtest(&format!("key {key}; sleep 0.3")).await;
+            if window.folders.row_open(ALPS[1]) != Some(true) {
+                fail(&format!("{key} on the root row closed the tree"));
+            }
         }
         println!("bench tree clicked root open=true");
         if shot != Path::new("1") {

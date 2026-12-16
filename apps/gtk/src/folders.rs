@@ -713,6 +713,22 @@ fn factory(state: &Rc<State>) -> gtk::SignalListItemFactory {
             menu::popup(row, &menu_of.menu(&rel), Some(at));
         });
         let expander = gtk::TreeExpander::builder().child(&row).build();
+        // The root row never closes, and the expander's Shift+Left and Shift+Right, which close a
+        // folder by the text's direction, call no action that its bind could turn off.
+        let keys = gtk::EventControllerKey::builder()
+            .propagation_phase(gtk::PropagationPhase::Capture)
+            .build();
+        let root = Rc::clone(&rel);
+        keys.connect_key_pressed(move |_, key, _, mods| {
+            use gtk::gdk::Key;
+            let arrow = matches!(key, Key::Left | Key::Right | Key::KP_Left | Key::KP_Right);
+            let shift = mods.contains(gtk::gdk::ModifierType::SHIFT_MASK);
+            match arrow && shift && root.borrow().is_empty() {
+                true => glib::Propagation::Stop,
+                false => glib::Propagation::Proceed,
+            }
+        });
+        expander.add_controller(keys);
         list_item.set_child(Some(&expander));
         let row = Row {
             expander,
@@ -745,7 +761,8 @@ fn factory(state: &Rc<State>) -> gtk::SignalListItemFactory {
         };
         shown.label.set_label(&name);
         shown.rel.replace(rel.clone());
-        // The root row never closes, so it shows no arrow and no key closes it.
+        // The root row never closes, so it shows no arrow and the actions `-` and `/` close a
+        // folder by are off.
         let root = rel.is_empty();
         for action in ["listitem.collapse", "listitem.toggle-expand"] {
             shown.expander.action_set_enabled(action, !root);

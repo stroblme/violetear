@@ -213,8 +213,8 @@
 //!   `bench tree clicked again <rel>` once a click on the photo's row picked already has picked
 //!   it again, `bench tree clicked folder=<rel>` once a click has opened a folder, one on its
 //!   arrow closed it and a double click opened it alone, and `bench tree clicked root open=true`
-//!   once a click on the root row has shown the whole library and neither it nor the key `-` has
-//!   closed the root. It writes, so it refuses a library outside `/tmp`.
+//!   once a click on the root row has shown the whole library and neither it nor `-`, `/` or
+//!   Shift+Left has closed the root. It writes, so it refuses a library outside `/tmp`.
 //! - `COLIBRI_BENCH_SIDEBAR=1` (or a folder for pictures of the Info and Edit panes, light and
 //!   dark, as the sidebar opens and dragged to its narrowest) with a folder: opens `DSCF0401.JPG`
 //!   in the loupe with the Edit pane in front and every section open, lays Black & White by its
