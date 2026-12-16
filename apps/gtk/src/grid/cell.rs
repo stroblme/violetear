@@ -229,10 +229,11 @@ impl Cell {
     }
 }
 
-/// The cells' CSS: the card's padding moved from the list item onto the cell, the badges, an open
-/// stack's tint and the dimmed reject, which the tiles and survey dim their rejects with too.
+/// The cells' CSS: the card's padding moved from the list item onto the cell, a gap round each
+/// card, as GNOME's file chooser leaves one, so selected neighbours stand apart, the badges, an
+/// open stack's tint and the dimmed reject, which the tiles and survey dim their rejects with too.
 pub fn css() -> &'static str {
-    ".colibri-grid > child { padding: 0; } \
+    ".colibri-grid > child { padding: 0; margin: 3px; } \
      .colibri-cell { padding: 3px; } \
      .colibri-badge { padding: 0 6px; border-radius: 9px; } \
      .colibri-edited { padding: 4px; border-radius: 99px; } \
