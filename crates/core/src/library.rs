@@ -164,6 +164,11 @@ impl Library {
         self.index().photos(folder, true, q)
     }
 
+    /// The photo at `rel` as the index holds it, `None` where it has no row.
+    pub fn photo_at(&self, rel: &str) -> Result<Option<Photo>> {
+        self.index().photo_at(rel)
+    }
+
     /// How many photos `q` matches on each day, in `folder` and every folder below it, `""`
     /// being the whole library, and how many have no capture time.
     pub fn timeline(&self, folder: &str, q: &Query) -> Result<Timeline> {

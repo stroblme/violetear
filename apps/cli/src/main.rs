@@ -327,10 +327,7 @@ fn open(root: &Path) -> Result<Library> {
 fn found(library: &Library, rels: &[String]) -> Result<Vec<Photo>> {
     (rels.iter())
         .map(|rel| {
-            let folder = rel.rsplit_once('/').map_or("", |(folder, _)| folder);
-            let photos = library.photos(folder, &Query::default())?;
-            (photos.into_iter().find(|p| &p.rel == rel))
-                .ok_or_else(|| colibri_core::Error::NotFound(rel.clone()))
+            (library.photo_at(rel)?).ok_or_else(|| colibri_core::Error::NotFound(rel.clone()))
         })
         .collect::<colibri_core::Result<_>>()
         .context("cannot read the metadata")

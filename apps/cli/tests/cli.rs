@@ -250,11 +250,7 @@ fn serve_answers_on_stdout_and_ends_with_stdin() {
     let scratch = Scratch::new();
     let library = scratch.path("library");
     std::fs::create_dir(&library).unwrap();
-    let mut serve = Command::new(env!("CARGO_BIN_EXE_colibri-cli"));
-    for var in ["XDG_CACHE_HOME", "XDG_CONFIG_HOME", "XDG_STATE_HOME"] {
-        serve.env(var, scratch.path(var));
-    }
-    let mut serve = (serve.arg("serve").arg(&library))
+    let mut serve = (scratch.command(&["serve", library.to_str().unwrap()]))
         .stdin(std::process::Stdio::piped())
         .stdout(std::process::Stdio::piped())
         .spawn()
