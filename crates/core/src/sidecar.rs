@@ -140,6 +140,12 @@ pub fn lightroom_paths(photo: &Path) -> Vec<PathBuf> {
     }
 }
 
+/// What `look` finds of `photo`'s sidecars, its own and the first of Lightroom's names it finds.
+pub fn find<T>(photo: &Path, look: impl Fn(&Path) -> Option<T>) -> (Option<T>, Option<T>) {
+    let lightroom = lightroom_paths(photo).iter().find_map(|p| look(p));
+    (look(&path_for(photo)), lightroom)
+}
+
 /// Where a photo's sidecars are read and written: the file system for a library on this machine
 /// ([`read`], [`write`]), or a server for a library over WebDAV, whose writes are gated on the
 /// server's etags.

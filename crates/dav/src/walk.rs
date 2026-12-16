@@ -121,8 +121,7 @@ pub(crate) fn walk(server: &Server, index: &mut Index) -> Result<Option<Walked>>
                 continue;
             };
             let name = Path::new(entry.name());
-            let ours = tag(&sidecar::path_for(name));
-            let lightroom = sidecar::lightroom_paths(name).iter().find_map(|p| tag(p));
+            let (ours, lightroom) = sidecar::find(name, tag);
             found.push(Found {
                 entry,
                 kind,
@@ -385,10 +384,7 @@ impl<'a> Sidecars<'a> {
     /// listing.
     pub fn stamp(&self, photo: &Path) -> Option<i64> {
         let tags = self.tags.borrow();
-        let ours = tags.get(&sidecar::path_for(photo));
-        let lightroom = sidecar::lightroom_paths(photo)
-            .iter()
-            .find_map(|p| tags.get(p));
+        let (ours, lightroom) = sidecar::find(photo, |p| tags.get(p));
         stamp(ours.map(String::as_str), lightroom.map(String::as_str))
     }
 }
