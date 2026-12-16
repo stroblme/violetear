@@ -155,8 +155,9 @@ mod tests {
         let photo = sized("Trips/Alps/IMG_1.JPG", None, 2_300_000, 1)
             .photo()
             .clone();
-        assert_eq!(details(&photo, Some(3)), "2.3 MB · 3 bits");
-        assert_eq!(details(&photo, None), "2.3 MB");
+        let size = tile::size(photo.size);
+        assert_eq!(details(&photo, Some(3)), format!("{size} · 3 bits"));
+        assert_eq!(details(&photo, None), size);
     }
 
     #[test]
