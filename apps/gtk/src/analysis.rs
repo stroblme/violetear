@@ -5,7 +5,6 @@
 //! banner and look again once none is and a batch landed since they last looked.
 
 use crate::window::Window;
-use crate::work::off_thread;
 use gtk::glib;
 use std::rc::Rc;
 use std::time::Duration;
@@ -53,26 +52,22 @@ impl Window {
 
     /// Count the photos the analysis pass has yet to measure on a worker, and tell the views.
     pub(crate) fn count_unanalysed(self: &Rc<Self>) {
-        let Some(library) = self.library() else {
-            return;
-        };
-        let (weak, nth) = (Rc::downgrade(self), self.opened.get());
-        glib::spawn_future_local(async move {
-            let left = off_thread("count", move || library.unanalysed()).await;
-            let Some(window) = weak.upgrade().filter(|w| w.opened.get() == nth) else {
-                return;
-            };
-            let Some(Ok(left)) = left else {
-                return;
-            };
-            let heard = window.batches.get();
-            if let Some(groups) = window.groups.borrow().clone() {
-                groups.analysing(left, heard);
-            }
-            if let Some(quality) = window.quality.borrow().clone() {
-                quality.analysing(left, heard);
-            }
-        });
+        self.ask_library(
+            "count",
+            |l| l.unanalysed(),
+            |window, left| {
+                let Ok(left) = left else {
+                    return;
+                };
+                let heard = window.batches.get();
+                if let Some(groups) = window.groups.borrow().clone() {
+                    groups.analysing(left, heard);
+                }
+                if let Some(quality) = window.quality.borrow().clone() {
+                    quality.analysing(left, heard);
+                }
+            },
+        );
     }
 }
 

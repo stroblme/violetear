@@ -16,8 +16,8 @@
 
 use crate::grid::changed_span;
 use crate::menu;
+use crate::source::Source;
 use crate::window::Window;
-use crate::work::off_thread;
 use adw::prelude::*;
 use colibri_core::order::natural;
 use colibri_core::{Kind, Query};
@@ -142,37 +142,28 @@ impl State {
     /// List the photos of the folder `rel` on a worker, and splice them into its rows as they
     /// land, unless a newer listing was asked meanwhile or another library opened.
     fn list(self: &Rc<Self>, rel: &str) {
-        let Some(window) = self.window() else {
-            return;
-        };
-        let Some(library) = window.library() else {
+        let Some(window) = self.window().filter(|w| w.library().is_some()) else {
             return;
         };
         let ticket = self.ask(rel);
-        let (state, folder, nth) = (Rc::downgrade(self), rel.to_string(), window.opened.get());
-        glib::spawn_future_local(async move {
-            let asked = folder.clone();
-            let listed = off_thread("tree", move || {
-                library.photos(&asked, &Query::default()).map(|photos| {
-                    let mut rels: Vec<String> = photos.into_iter().map(|p| p.rel).collect();
-                    rels.sort_unstable_by(|a, b| natural(a, b));
-                    rels
-                })
+        let (state, folder, asked) = (Rc::downgrade(self), rel.to_string(), rel.to_string());
+        let list = move |library: &Source| {
+            library.photos(&asked, &Query::default()).map(|photos| {
+                let mut rels: Vec<String> = photos.into_iter().map(|p| p.rel).collect();
+                rels.sort_unstable_by(|a, b| natural(a, b));
+                rels
             })
-            .await;
+        };
+        window.ask_library("tree", list, move |window, listed| {
             let Some(state) = state.upgrade() else {
-                return;
-            };
-            let Some(window) = state.window().filter(|w| w.opened.get() == nth) else {
                 return;
             };
             if state.asked.borrow().get(&folder) != Some(&ticket) {
                 return;
             }
             match listed {
-                Some(Ok(rels)) => state.fill(folder, rels, ticket),
-                Some(Err(e)) => window.toast(&format!("Cannot list the photos: {e}")),
-                None => {}
+                Ok(rels) => state.fill(folder, rels, ticket),
+                Err(e) => window.toast(&format!("Cannot list the photos: {e}")),
             }
         });
     }

@@ -47,6 +47,27 @@ impl Window {
         self.library.borrow().clone()
     }
 
+    /// Ask the library open `work` on a worker and hand its answer to `then`, unless the worker
+    /// panicked or another library opened meanwhile.
+    pub(crate) fn ask_library<T: Send + 'static>(
+        self: &Rc<Self>,
+        what: &'static str,
+        work: impl FnOnce(&Source) -> T + Send + 'static,
+        then: impl FnOnce(&Rc<Window>, T) + 'static,
+    ) {
+        let Some(library) = self.library() else {
+            return;
+        };
+        let (weak, nth) = (Rc::downgrade(self), self.opened.get());
+        glib::spawn_future_local(async move {
+            let answer = off_thread(what, move || work(&library)).await;
+            let window = weak.upgrade().filter(|w| w.opened.get() == nth);
+            if let (Some(window), Some(answer)) = (window, answer) {
+                then(&window, answer);
+            }
+        });
+    }
+
     pub fn grid(&self) -> Option<Rc<Grid>> {
         self.grid.borrow().clone()
     }
@@ -218,40 +239,22 @@ impl Window {
 
     /// Read the library's folders on a worker and show them in the Folders pane.
     fn refresh_folders(self: &Rc<Self>) {
-        let Some(library) = self.library() else {
-            return;
-        };
-        let (weak, nth) = (Rc::downgrade(self), self.opened.get());
-        glib::spawn_future_local(async move {
-            let folders = off_thread("folders", move || library.folders()).await;
-            let Some(window) = weak.upgrade().filter(|w| w.opened.get() == nth) else {
-                return;
-            };
-            match folders {
-                Some(Ok(folders)) => window.folders.set(&folders),
-                Some(Err(e)) => window.toast(&format!("Cannot list the folders: {e}")),
-                None => {}
-            }
-        });
+        self.ask_library(
+            "folders",
+            |l| l.folders(),
+            |window, folders| match folders {
+                Ok(folders) => window.folders.set(&folders),
+                Err(e) => window.toast(&format!("Cannot list the folders: {e}")),
+            },
+        );
     }
 
     /// Count the library's photos by the day they were taken on a worker, for the timeline.
     fn refresh_timeline(self: &Rc<Self>) {
-        let Some(library) = self.library() else {
-            return;
-        };
-        let (weak, nth) = (Rc::downgrade(self), self.opened.get());
-        glib::spawn_future_local(async move {
-            let found = off_thread("timeline", move || library.timeline("", &Query::default()));
-            let found = found.await;
-            let Some(window) = weak.upgrade().filter(|w| w.opened.get() == nth) else {
-                return;
-            };
-            match found {
-                Some(Ok(counts)) => window.timeline.set(&counts),
-                Some(Err(e)) => window.toast(&format!("Cannot count the photos by date: {e}")),
-                None => {}
-            }
+        let count = |l: &Source| l.timeline("", &Query::default());
+        self.ask_library("timeline", count, |window, found| match found {
+            Ok(counts) => window.timeline.set(&counts),
+            Err(e) => window.toast(&format!("Cannot count the photos by date: {e}")),
         });
     }
 
