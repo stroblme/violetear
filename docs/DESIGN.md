@@ -190,7 +190,7 @@ It follows the [GNOME Human Interface Guidelines](https://developer.gnome.org/hi
   The detail stages' radii are normalised too, so a preview resembles the export shrunk to its size.
   A preview cannot show detail at the scale of the whole photo's pixels, though, since shrinking has averaged most of their noise away and a radius under a preview pixel still blurs one, so it overstates noise reduction and understates sharpening.
   `geometry::to_source` and `geometry::from_source` carry a point between the output and the source, for the crop overlay and the spots, and `Geometry::turned` and `Geometry::mirrored` turn or mirror what the screen shows with the crop and keystone carried along.
-  A preset in `config.toml` holds only what differs from the defaults, each value written as the f32 it is, so it reads as what it changes.
+  A preset in `config.toml` holds only what differs from the defaults, each value written as the f32 it is, so it reads as what it changes and a preset of the defaults is an empty table.
   The automatic fixes are pure functions of the pipeline's input, auto exposure taking the median luminance to middle grey and auto white balance turning the average colour grey.
 - **Looks** are six built-in presets, Black & White, Warm, Cool, Vivid, Matte and Vintage, each a function that sets only its own colour and tone fields.
   Applying one therefore keeps the photo's lens correction, retouching, detail and geometry, and a second look sets its fields over the first's.
@@ -577,6 +577,7 @@ It follows the [GNOME Human Interface Guidelines](https://developer.gnome.org/hi
 - The Edit pane edits the loupe's photo while the loupe is in front with its preview decoded, and says so in a compact status page otherwise, as for a RAW, while a video's says that videos are never edited.
   `D` in the loupe brings it to the front with the keyboard on its first control, and Escape there hands the keyboard back to the photo.
 - The histogram of the latest render heads it over Auto Exposure and Auto White Balance and a strip of the built-in looks.
+  What red, green and blue all reach is drawn in the text colour and each channel's rise above it added over the others, so a grey photo's histogram reads grey as Lightroom's and darktable's do.
   Collapsible groups after Lightroom's Develop panel follow, White Balance, Light with clarity, Color with the HSL mixer, Curve, Detail, Lens Correction, Geometry and Retouch, and the presets, Save As…, Reset All and Overwrite… end the pane.
 - Each group starts shut, and its header holds a Revert that shows only while the group differs from its defaults, as Reset All shows only while anything does.
   The Revert fades in where its room is kept, so a slider's first drag never moves the slider under the pointer.
@@ -591,11 +592,13 @@ It follows the [GNOME Human Interface Guidelines](https://developer.gnome.org/hi
 - Lens Correction names the photo's LensFun profile, which its switches need, or says there is none for the lens, while its vignetting amount works on any photo.
   The render thread makes each photo's pipeline with the lens its EXIF names and looks the profile up then.
 - Geometry holds the quarter turns and mirrors, the crop's aspect and the crop and straighten tools, and Retouch the heal, clone and red-eye tools with a new disc's size and every disc's feather.
+  A held aspect follows the crop the way round a turn or its undo leaves it, and a disc is drawn at the photo's scale where it lies, which a keystone changes away from the centre.
 
 ### Undo and saving
 
 - Each photo's edits live in memory with undo and redo, which `Ctrl+Z`, `Ctrl+Shift+Z` and the header's pair walk while the loupe is in front, and survive a step to another photo and back, while a photo with edits not saved shows a pencil over its grid cell.
 - A slider's drag is one step, as the pane holds the step open while a press is down and ends it a double-click's time after, so a reset by double-click joins the press before it.
+  A drag on the loupe's tools is one step too, a disc placed by a press included with the drag of its source that follows.
   A text being typed into keeps `Ctrl+Z` for its own typing.
 - Closing the window, quitting and opening another library ask first in an `AdwAlertDialog` while edits are not saved.
 - Save As… (`Ctrl+Shift+S`) saves the loupe's photo, or the one photo in front with its edits where the loupe is not, asking for a name, a folder and how to save, and saves on a worker, and the photo then holds nothing unsaved until it changes again.
@@ -893,6 +896,9 @@ It follows the [GNOME Human Interface Guidelines](https://developer.gnome.org/hi
 | Crop, Heal | `R`, `Q` |
 | Put the Tool Down | `Escape`, `Enter` |
 | Size the Disc, Remove It | `[`, `]`, `Delete` |
+| Reset a Slider | `Delete`, double-click |
+| Pick a Curve Point | `Page Up`, `Page Down` |
+| Move the Curve Point, Remove It | arrows, `Delete` |
 | Copy Edits, Paste Edits | `Ctrl+Shift+C`, `Ctrl+Shift+V` |
 | Save As | `Ctrl+Shift+S` |
 

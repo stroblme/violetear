@@ -662,6 +662,12 @@ const SHORTCUTS: &[(&str, &[Shortcut])] = &[
                 "Size the Disc, Remove It",
                 "bracketleft bracketright Delete",
             ),
+            Key("Reset a Slider", "Delete"),
+            Key("Pick a Curve Point", "Page_Up Page_Down"),
+            Key(
+                "Move the Curve Point, Remove It",
+                "Left Right Up Down Delete",
+            ),
             Action("win.copy-edits"),
             Action("win.paste-edits"),
             Action("win.save-as"),

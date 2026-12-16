@@ -282,7 +282,7 @@ drills: gtk-bench cli xvfb $(LIBRARY)/.gen-library
 	@$(call drill,COLIBRI_BENCH_ZOOM=1 $(on_copy),bench zoom pinch worst=,Ctrl+scroll or a pinch moved the point under the pointer)
 	@$(call drill,COLIBRI_BENCH_LOADING=1 $(on_copy),bench loading survey spinner-at=,a slow decode showed no spinner or a quick one showed it)
 	@$(call drill,COLIBRI_BENCH_TREE=1 $(on_copy),bench tree clicked folder=,the Folders pane never listed an empty folder or a folder's photos in their natural order, followed the loupe, opened a photo's menu, closed a stack a pick opened or picked and opened its rows by clicks)
-	@$(call drill,COLIBRI_BENCH_EDIT=1 $(on_copy),bench edit burst [0-9]* moves,the edit pane's slider moves never reached the loupe)
+	@$(call drill,COLIBRI_BENCH_EDIT=1 $(on_copy),bench edit crop turned=0.667 back=1.500,the edit pane's slider moves never reached the loupe or a spot's placing and drag took two undos or a held crop aspect did not turn with the crop)
 	@$(call drill,COLIBRI_BENCH_EXPORT=1 $(on_copy),bench export .* ok,the edited photo was never saved at its crop's size)
 	@$(call drill,COLIBRI_BENCH_STACKS=1 $(on_copy),bench stacks stacked=[0-9]* opened=,the grid's stacks never opened or folded their photos)
 	@$(call drill,COLIBRI_BENCH_SIMILAR=1 $(on_copy),bench similar duplicates=1,the copies of a photo were never grouped with it)
