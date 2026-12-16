@@ -152,7 +152,7 @@ fn put_back(root: &Path, tag: &str, moves: &[(Move, Etag)]) -> (usize, bool) {
 
 /// Rename `from` to `to` unless something holds `to`, answering whether it did and logging why
 /// where it did not.
-fn moved(from: &Path, to: &Path) -> bool {
+pub(super) fn moved(from: &Path, to: &Path) -> bool {
     let done = rename_new(from, to);
     if let Err(e) = &done {
         let (from, to) = (from.display(), to.display());

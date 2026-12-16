@@ -179,17 +179,9 @@ pub fn run(plan: &Plan) -> Result<Report> {
     let mut done: Vec<(PathBuf, PathBuf)> = Vec::new();
     for (from, to) in steps(plan, &tag) {
         if let Err(e) = crate::fs::rename_new(&from, &to) {
-            let mut back = true;
-            for (from, to) in done.iter().rev() {
-                if let Err(e) = crate::fs::rename_new(to, from) {
-                    let (to, from) = (to.display(), from.display());
-                    tracing::error!("Cannot move {to} back to {from}: {e}");
-                    back = false;
-                }
-            }
             // A file that did not go back is left to the journal, which the next open after this
             // process plays back.
-            if back {
+            if move_back(&done) {
                 forget();
             }
             return Err(e);
@@ -208,6 +200,12 @@ pub fn run(plan: &Plan) -> Result<Report> {
         conflicts: Vec::new(),
     };
     Ok(Report { undo })
+}
+
+/// Rename each of `done`'s files back from its new name to its old one, last first, answering
+/// whether every one went back.
+pub(crate) fn move_back(done: &[(PathBuf, PathBuf)]) -> bool {
+    (done.iter().rev()).fold(true, |back, (from, to)| journal::moved(to, from) && back)
 }
 
 /// The renames that make `plan`'s moves, in order. A move onto another move's old name parks under

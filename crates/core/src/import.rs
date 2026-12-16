@@ -11,7 +11,7 @@ use std::sync::{Mutex, PoisonError};
 
 use crate::fs::Etag;
 use crate::photo::Kind;
-use crate::rename::{Group, Listings, Template, ext, groups};
+use crate::rename::{Group, Listings, Template, ext, groups, move_back};
 use crate::{Error, Result, sidecar};
 
 /// How many photos a run copies at once. Cameras and cards are bound by their I/O, so a few copies
@@ -293,17 +293,13 @@ pub fn run(
 fn copy(item: &Item, opts: Options, copied: impl FnMut(u64) -> bool) -> Result<()> {
     let sidecars = item.sidecars();
     if opts.move_files && crate::fs::move_new(&item.source, &item.dest)? {
-        let mut moved = vec![(item.source.as_path(), item.dest.clone())];
+        let mut moved = vec![(item.source.clone(), item.dest.clone())];
         for (from, to) in sidecars {
             if let Err(e) = crate::fs::rename_new(from, &to) {
-                for (from, to) in moved.into_iter().rev() {
-                    if let Err(back) = crate::fs::rename_new(&to, from) {
-                        tracing::error!("Cannot move {} back: {back}", to.display());
-                    }
-                }
+                move_back(&moved);
                 return Err(e);
             }
-            moved.push((from, to));
+            moved.push((from.to_path_buf(), to));
         }
         return Ok(());
     }
