@@ -96,8 +96,8 @@ pub fn write(path: &Path, bytes: &[u8], expected: Option<Etag>) -> Result<Etag> 
 /// there meanwhile, a dangling link included, as [`Error::Exists`], and returning the new file's
 /// etag.
 ///
-/// The temp file beside `path` is synced and renamed into place by [`rename_new`], so a refusal
-/// keeps what the other file holds.
+/// The temp file beside `path` is synced and renamed into place by `land`, so a refusal keeps
+/// what the other file holds.
 pub fn write_new(path: &Path, bytes: &[u8]) -> Result<Etag> {
     let failed = |e| Error::io(path.display(), e);
     let parent = path
@@ -106,10 +106,8 @@ pub fn write_new(path: &Path, bytes: &[u8]) -> Result<Etag> {
     let mut tmp = temp_file(parent, None).map_err(failed)?;
     tmp.as_file_mut().write_all(bytes).map_err(failed)?;
     tmp.as_file().sync_all().map_err(failed)?;
-    // A temp file that does not land is removed as it drops.
     let (file, temp) = tmp.into_parts();
-    rename_new(&temp, path)?;
-    let _ = temp.keep();
+    land(temp, path)?;
     Ok(Etag::from_meta(&file.metadata().map_err(failed)?))
 }
 
@@ -154,8 +152,8 @@ const CHUNK: u64 = if cfg!(test) { 4 } else { 1 << 20 };
 /// Copy `from` to `to` where nothing is, making `to`'s folders as needed and keeping `from`'s
 /// mtime, refusing a taken name as [`Error::Exists`].
 ///
-/// The copy is written to a temp file beside `to`, synced and renamed into place by
-/// [`rename_new`], so a crash or a refusal never leaves half a file under `to`'s name. It goes
+/// The copy is written to a temp file beside `to`, synced and renamed into place by `land`, so a
+/// crash or a refusal never leaves half a file under `to`'s name. It goes
 /// [`CHUNK`] bytes at a time, each a `copy_file_range` that btrfs and XFS answer with a reflink, and
 /// `copied` is told each chunk's bytes, its `false` stopping the copy as [`Error::Cancelled`].
 pub fn copy_new(from: &Path, to: &Path, mut copied: impl FnMut(u64) -> bool) -> Result<()> {
@@ -181,9 +179,17 @@ pub fn copy_new(from: &Path, to: &Path, mut copied: impl FnMut(u64) -> bool) -> 
     }
     tmp.as_file().set_modified(modified).map_err(failed)?;
     tmp.as_file().sync_all().map_err(failed)?;
-    // A temp file that does not land is removed as it drops.
-    let (_, temp) = tmp.into_parts();
-    rename_new(&temp, to)?;
+    land(tmp.into_parts().1, to)
+}
+
+/// Rename the temp file `temp` to `to` unless something holds `to`, refusing a taken name as
+/// [`Error::Exists`] and naming `to` in any other error, since the temp file's name means nothing
+/// to whoever reads it. A temp file that does not land is removed as it drops.
+fn land(temp: tempfile::TempPath, to: &Path) -> Result<()> {
+    rename_noreplace(&temp, to).map_err(|e| match e.kind() {
+        io::ErrorKind::AlreadyExists => Error::Exists(to.display().to_string()),
+        _ => Error::io(to.display(), e),
+    })?;
     let _ = temp.keep();
     Ok(())
 }
@@ -366,5 +372,11 @@ mod tests {
             write_new(&path, b"b").unwrap_err().to_string(),
             format!("{}: Not a directory (os error 20)", path.display())
         );
+        // The rename fails where the temp file was written fine, and names the destination.
+        let long = dir.path().join("a".repeat(300));
+        let failed = write_new(&long, b"b").unwrap_err().to_string();
+        assert!(failed.starts_with(&*long.to_string_lossy()), "{failed}");
+        assert!(!failed.contains(".colibri-"), "{failed}");
+        assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 1);
     }
 }
