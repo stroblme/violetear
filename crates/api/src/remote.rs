@@ -16,7 +16,6 @@ use colibri_core::fs::Etag;
 use colibri_core::index::Timeline;
 use colibri_core::quality::{Suspect, Thresholds};
 use colibri_core::similar::Alike;
-use colibri_core::stack::{self, Stack};
 use colibri_core::{Event, Meta, Photo, Query};
 use serde_json::json;
 
@@ -177,12 +176,6 @@ impl RemoteLibrary {
     /// whole library.
     pub fn photos_under(&self, folder: &str, q: &Query) -> Result<Vec<Photo>> {
         self.client.call("photos_under", json!([folder, q]))
-    }
-
-    /// The photos [`photos_under`](Self::photos_under) answers as stacks, worked out here as a
-    /// local library works them out from its own answer.
-    pub fn stacks_under(&self, folder: &str, q: &Query, burst_gap: Duration) -> Result<Vec<Stack>> {
-        Ok(stack::stacks(self.photos_under(folder, q)?, burst_gap))
     }
 
     /// How many photos `q` matches on each day, in `folder` and every folder below it.

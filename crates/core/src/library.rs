@@ -15,14 +15,12 @@ use std::path::{Component, Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Receiver, Sender, TryRecvError};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
-use std::time::Duration;
 
 use crate::index::{self, Index, Timeline};
 use crate::photo::{Gps, Kind, Meta, Photo};
 use crate::quality::{self, Measures, Suspect, Thresholds};
 use crate::query::Query;
 use crate::similar::{self, Alike};
-use crate::stack::{self, Stack};
 use crate::walk::{self, Walked};
 use crate::watch::{News, Watcher};
 use crate::{Error, Result, paths, sidecar};
@@ -171,13 +169,6 @@ impl Library {
     /// whole library.
     pub fn photos_under(&self, folder: &str, q: &Query) -> Result<Vec<Photo>> {
         self.index().photos(folder, true, q)
-    }
-
-    /// The photos [`photos_under`](Self::photos_under) returns as stacks, each RAW+JPEG pair
-    /// one and each burst of photos taken at most `burst_gap` apart one, so the grid can show a
-    /// cell a stack and open it.
-    pub fn stacks_under(&self, folder: &str, q: &Query, burst_gap: Duration) -> Result<Vec<Stack>> {
-        Ok(stack::stacks(self.photos_under(folder, q)?, burst_gap))
     }
 
     /// How many photos `q` matches on each day, in `folder` and every folder below it, `""`

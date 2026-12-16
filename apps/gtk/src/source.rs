@@ -14,7 +14,7 @@ use colibri_api::{RemoteLibrary, Result};
 use colibri_core::index::Timeline;
 use colibri_core::quality::{Suspect, Thresholds};
 use colibri_core::similar::Alike;
-use colibri_core::stack::Stack;
+use colibri_core::stack::{self, Stack};
 use colibri_core::{Library, Meta, Photo, Query, paths, thumb};
 use colibri_dav::DavLibrary;
 use std::ops::Deref;
@@ -109,8 +109,11 @@ impl Source {
         each!(self, l => l.photos_under(folder, q))
     }
 
+    /// The photos [`photos_under`](Self::photos_under) answers as stacks, each RAW+JPEG pair one
+    /// and each burst of photos taken at most `gap` apart one, so the grid can show a cell a stack
+    /// and open it.
     pub fn stacks_under(&self, folder: &str, q: &Query, gap: Duration) -> Result<Vec<Stack>> {
-        each!(self, l => l.stacks_under(folder, q, gap))
+        Ok(stack::stacks(self.photos_under(folder, q)?, gap))
     }
 
     pub fn timeline(&self, folder: &str, q: &Query) -> Result<Timeline> {

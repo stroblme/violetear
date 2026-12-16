@@ -29,7 +29,6 @@ use colibri_api::transfer::{self, Cache};
 use colibri_api::{Error, Result, ssh};
 use colibri_core::fs::Etag;
 use colibri_core::index::{Index, Timeline};
-use colibri_core::stack::{self, Stack};
 use colibri_core::{Event, Kind, Meta, Photo, Query, paths, sidecar, thumb};
 
 use crate::http::Server;
@@ -138,12 +137,6 @@ impl DavLibrary {
     /// whole library.
     pub fn photos_under(&self, folder: &str, q: &Query) -> Result<Vec<Photo>> {
         Ok(self.index().photos(folder, true, q)?)
-    }
-
-    /// The photos [`photos_under`](Self::photos_under) answers as stacks, as a local library
-    /// works them out.
-    pub fn stacks_under(&self, folder: &str, q: &Query, burst_gap: Duration) -> Result<Vec<Stack>> {
-        Ok(stack::stacks(self.photos_under(folder, q)?, burst_gap))
     }
 
     /// How many photos `q` matches on each day, in `folder` and every folder below it.
