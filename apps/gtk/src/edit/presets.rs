@@ -3,7 +3,6 @@
 
 use super::Edit;
 use adw::prelude::*;
-use gtk::glib;
 use std::rc::Rc;
 
 /// Ask for a name and save the photo's adjustments under it, in place of a preset of that name.
@@ -11,40 +10,23 @@ pub fn save(edit: &Rc<Edit>) {
     let (Some(window), Some(item)) = (edit.window(), edit.item()) else {
         return;
     };
-    let entry = gtk::Entry::builder()
-        .placeholder_text("Name")
-        .activates_default(true)
-        .build();
-    let dialog = adw::AlertDialog::builder()
-        .heading("Save Preset")
-        .body("The photo’s adjustments, without its crop, turns and spots")
-        .extra_child(&entry)
-        .close_response("cancel")
-        .default_response("save")
-        .build();
-    dialog.add_responses(&[("cancel", "_Cancel"), ("save", "_Save")]);
-    dialog.set_response_appearance("save", adw::ResponseAppearance::Suggested);
-    dialog.set_response_enabled("save", false);
-    entry.connect_changed(glib::clone!(
-        #[weak]
-        dialog,
-        move |entry| dialog.set_response_enabled("save", !entry.text().trim().is_empty())
-    ));
     let params = edit.params(&item.rel()).portable();
     let weak = Rc::downgrade(&window);
-    dialog.connect_response(None, move |_, response| {
-        let name = entry.text().trim().to_string();
-        let Some(window) = weak
-            .upgrade()
-            .filter(|_| response == "save" && !name.is_empty())
-        else {
-            return;
-        };
-        window
-            .shell
-            .update(|c| drop(c.presets.insert(name.clone(), params.clone())));
-        window.toast(&format!("Saved the preset {name}"));
-    });
+    let dialog = crate::albums::ask_name(
+        "Save Preset",
+        "The photo’s adjustments, without its crop, turns and spots",
+        "",
+        "_Save",
+        |name| !name.is_empty(),
+        move |name| {
+            if let Some(window) = weak.upgrade() {
+                window
+                    .shell
+                    .update(|c| drop(c.presets.insert(name.clone(), params.clone())));
+                window.toast(&format!("Saved the preset {name}"));
+            }
+        },
+    );
     dialog.present(Some(&window.window));
 }
 

@@ -432,37 +432,19 @@ impl Output {
 
     /// Ask for a name and save the rows as a preset under it, in place of one of that name.
     fn save_preset(self: &Rc<Self>) {
-        let entry = gtk::Entry::builder()
-            .placeholder_text("Name")
-            .text(self.chosen().map(|p| p.name).unwrap_or_default())
-            .activates_default(true)
-            .build();
-        let dialog = adw::AlertDialog::builder()
-            .heading("Save Export Preset")
-            .body("The format, size, metadata, watermark and name template, kept in the config")
-            .extra_child(&entry)
-            .close_response("cancel")
-            .default_response("save")
-            .build();
-        dialog.add_responses(&[("cancel", "_Cancel"), ("save", "_Save")]);
-        dialog.set_response_appearance("save", adw::ResponseAppearance::Suggested);
-        dialog.set_response_enabled("save", !entry.text().trim().is_empty());
-        entry.connect_changed(glib::clone!(
-            #[weak]
-            dialog,
-            move |entry| dialog.set_response_enabled("save", !entry.text().trim().is_empty())
-        ));
         let weak = Rc::downgrade(self);
-        dialog.connect_response(None, move |_, response| {
-            let name = entry.text().trim().to_string();
-            let Some(output) = weak
-                .upgrade()
-                .filter(|_| response == "save" && !name.is_empty())
-            else {
-                return;
-            };
-            output.store(output.preset(&name));
-        });
+        let dialog = crate::albums::ask_name(
+            "Save Export Preset",
+            "The format, size, metadata, watermark and name template, kept in the config",
+            &self.chosen().map(|p| p.name).unwrap_or_default(),
+            "_Save",
+            |name| !name.is_empty(),
+            move |name| {
+                if let Some(output) = weak.upgrade() {
+                    output.store(output.preset(&name));
+                }
+            },
+        );
         dialog.present(Some(&self.preset));
     }
 
