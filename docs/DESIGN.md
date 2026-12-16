@@ -209,16 +209,17 @@ It follows the [GNOME Human Interface Guidelines](https://developer.gnome.org/hi
   A TIFF takes its fields into directories of its own, its image's only those that describe the photo, as its camera, time and copyright, and leaves the maker note behind, whose offsets would find nothing there.
   The XMP goes along as the sidecar's copy does, and both leave behind what describes the photo as it was, its `tiff:Orientation`, size, colour space, profile name, thumbnail and pointer to the rest of a JPEG's packet.
   Of a JPEG's Photoshop resources only the IPTC goes along, since another of them may hold a thumbnail.
-  The source's sidecar is copied beside a new file and stays where it is on an overwrite.
+  The source's sidecar is copied beside a new file and stays where it is on an overwrite, which takes its `tiff:Orientation` out whatever metadata goes along, since the pixels are upright now (user decision 2026-12-16).
   The copy leaves darktable's edit history behind, its `darktable:history…`, `mask…` and `iop_order…` properties and the `blendop…` and `multi_…` arrays of its first sidecars, since darktable would apply it again to the photo already rendered (user decision 2026-12-15).
   It keeps `darktable:auto_presets_applied`, because darktable reads a sidecar with its `xmp_version` but without that flag as a legacy edit, while one with the flag but no history gets darktable's defaults as a new photo does.
+  Camera Raw's settings stay behind too, every `crs:` property Lightroom and Photoshop write, since Lightroom would apply them again as well (user decision 2026-12-16).
   What goes along is all the metadata, all but the place, or the copyright alone.
   Leaving the place out takes the GPS directory out of the EXIF, its bytes zeroed so no reader finds them, and every `exif:GPS…` property out of the sidecar's copy, or out of the source's own sidecar when the photo is written over (user decision 2026-12-15).
   The place's names go with it, `photoshop:City`, `State` and `Country`, `Iptc4xmpCore:Location` and `CountryCode` and the IPTC Extension's `LocationCreated` and `LocationShown`, and so do the IPTC's content location, city, sublocation, state and country, while a tag or a caption naming a place stays.
-  A place a maker note keeps, as some Panasonic cameras keep their city and landmark, stays too, since colibri reads no maker note.
+  A JPEG's or a PNG's maker note goes too, its bytes zeroed, since some Panasonic cameras keep their city and landmark in it and colibri cannot take them out alone (user decision 2026-12-16).
   The copyright alone keeps the EXIF's `Copyright`, XMP holding only `dc:rights` and the IPTC's copyright notice.
   EXIF or IPTC that does not read is left out whole, and so is the photo's own XMP wherever the place or all but the copyright has to come out of it.
-  Writing over the source with the copyright alone takes only the place out of its own sidecar, as leaving the place out does, so its ratings and tags stay (user decision 2026-12-15).
+  Writing over the source with the copyright alone strips its own sidecar as leaving the place out does, so its ratings and tags stay (user decision 2026-12-15).
   A file that exists, or whose sidecar does, is written over only on request, each gated on the etag taken before the source was read.
   An overwrite that carries no sidecar takes away the one there, since it described the file replaced (user decision 2026-12-15).
   A new file or sidecar never lands on one made during the render either, and a new photo whose sidecar cannot follow is taken away again.
@@ -416,8 +417,8 @@ It follows the [GNOME Human Interface Guidelines](https://developer.gnome.org/hi
 - A click picks its row on its release, as accent's tree acts, even the row picked already, and the arrow keys pick the row they move to.
 - Picking a folder shows its photos and those of every folder below it in the grid, brought to the front, and Enter hands the keyboard to them.
   A click opens or closes the folder too, as in accent's tree, and a double click leaves it as its first click did.
-- Picking a photo, by a click or the arrows, shows it in the loupe while the loupe is in front and selects it in the grid otherwise, as a click in accent's tree opens a preview, and Enter or a double-click opens it in the loupe, as a double-click keeps accent's preview.
   The root row never closes, so it shows no arrow, a click on it only shows the whole library and a key that closes a folder leaves it open (user decision 2026-12-16).
+- Picking a photo, by a click or the arrows, shows it in the loupe while the loupe is in front and selects it in the grid otherwise, as a click in accent's tree opens a preview, and Enter or a double-click opens it in the loupe, as a double-click keeps accent's preview.
   A closed stack that hides the photo opens, and closes again as the next photo picked in the tree lies outside it, and a photo the grid does not list, of another folder or left out by the search, has its folder shown with the search emptied first.
 - The selection follows the loupe's photo and the grid's folder while either is in front, as accent's follows the tab in front, so the row clicked keeps it until the tab in front changes or the loupe steps.
   Following opens no folder, so a photo whose folder is closed leaves no row selected.

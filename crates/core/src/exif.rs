@@ -140,17 +140,32 @@ fn fill(exif: &::exif::Exif) -> Exif {
 pub(crate) fn without_gps(tiff: Vec<u8>) -> Option<Vec<u8>> {
     let mut tiff = Tiff::new(tiff)?;
     let ifd0 = tiff.u32_at(4)?;
-    let end = tiff.entries(ifd0)?.end;
-    let count = (end - ifd0 - 2) / 12;
+    tiff.entries(ifd0)?;
     let Some(entry) = tiff.find(ifd0, 0x8825) else {
         return Some(tiff.bytes);
     };
     let gps = tiff.u32_at(entry + 8)?;
     tiff.clear(gps)?;
-    // The fields after the pointer and the next directory's offset move up over it.
-    tiff.bytes.copy_within(entry + 12..end + 4, entry);
-    tiff.bytes[end - 8..end + 4].fill(0);
-    tiff.set::<2>(ifd0, count as u32 - 1)?;
+    tiff.remove(ifd0, entry)?;
+    Some(tiff.bytes)
+}
+
+/// Raw EXIF without its maker note, the Exif directory's field taken out and its bytes zeroed,
+/// since some cameras keep a place in it, as some Panasonic ones keep their city and landmark,
+/// which cannot be taken out alone. `None` for EXIF whose directories do not read, which a save
+/// then leaves out whole.
+pub(crate) fn without_maker_note(tiff: Vec<u8>) -> Option<Vec<u8>> {
+    let mut tiff = Tiff::new(tiff)?;
+    let ifd0 = tiff.u32_at(4)?;
+    tiff.entries(ifd0)?;
+    let Some(pointer) = tiff.find(ifd0, 0x8769) else {
+        return Some(tiff.bytes);
+    };
+    let exif = tiff.u32_at(pointer + 8)?;
+    tiff.entries(exif)?;
+    if let Some(entry) = tiff.find(exif, 0x927C) {
+        tiff.remove(exif, entry)?;
+    }
     Some(tiff.bytes)
 }
 
@@ -356,22 +371,38 @@ impl Tiff {
     fn clear(&mut self, ifd: usize) -> Option<()> {
         let entries = self.entries(ifd)?;
         let end = entries.end + 4;
-        // A value over four bytes lies apart from its field, at the offset the field holds.
         for at in entries.step_by(12) {
-            let bytes = match self.u16_at(at + 2)? {
-                1 | 2 | 6 | 7 => 1,
-                3 | 8 => 2,
-                4 | 9 | 11 => 4,
-                5 | 10 | 12 => 8,
-                _ => return None,
-            } * self.u32_at(at + 4)?;
-            if bytes > 4 {
-                let value = self.u32_at(at + 8)?;
-                self.bytes.get_mut(value..value + bytes)?.fill(0);
-            }
+            self.clear_value(at)?;
         }
         self.bytes[ifd..end].fill(0);
         Some(())
+    }
+
+    /// Zero the value of the entry at `at` where it lies apart from the entry, as a value over
+    /// four bytes does, at the offset the entry holds.
+    fn clear_value(&mut self, at: usize) -> Option<()> {
+        let bytes = match self.u16_at(at + 2)? {
+            1 | 2 | 6 | 7 => 1,
+            3 | 8 => 2,
+            4 | 9 | 11 => 4,
+            5 | 10 | 12 => 8,
+            _ => return None,
+        } * self.u32_at(at + 4)?;
+        if bytes > 4 {
+            let value = self.u32_at(at + 8)?;
+            self.bytes.get_mut(value..value + bytes)?.fill(0);
+        }
+        Some(())
+    }
+
+    /// Take the entry at `at` out of the directory at `ifd` with its value, the entries after it
+    /// and the next directory's offset moving up over it.
+    fn remove(&mut self, ifd: usize, at: usize) -> Option<()> {
+        let end = self.entries(ifd)?.end;
+        self.clear_value(at)?;
+        self.bytes.copy_within(at + 12..end + 4, at);
+        self.bytes[end - 8..end + 4].fill(0);
+        self.set::<2>(ifd, self.u16_at(ifd)? as u32 - 1)
     }
 }
 
