@@ -362,13 +362,15 @@ impl Compare {
     }
 
     /// Draw `side`'s photo at `zoom`, or fitted with `None`, keeping what is under `at` where it
-    /// is, and the other side's at the same zoom and centre while they are linked.
+    /// is, and the other side's at the same zoom and centre while they are linked. Each side holds
+    /// the zoom asked for to its own floor, so a zoom out fits a photo that fits only below a tenth
+    /// beside one held at a tenth.
     fn zoom(&self, side: usize, zoom: Option<f64>, at: Option<(f64, f64)>) {
         self.quietly(|| {
             let this = &self.sides[side].viewer;
             this.set_zoom(zoom, at);
             if self.link.is_active() {
-                self.sides[1 - side].viewer.set_view(this.view());
+                self.sides[1 - side].viewer.set_view((zoom, this.centre()));
             }
         });
     }
