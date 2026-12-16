@@ -114,7 +114,7 @@ impl Info {
                 .valign(gtk::Align::Center)
                 .css_classes(["colibri-dot", label_class(*l)])
                 .build();
-            let name = cull::label_name(*l);
+            let name = l.name();
             adw::Toggle::builder()
                 .name(name)
                 .child(&dot)
@@ -241,7 +241,7 @@ impl Info {
             let Some((info, name)) = weak.upgrade().zip(group.active_name()) else {
                 return;
             };
-            let label = LABELS.into_iter().find(|l| cull::label_name(*l) == name);
+            let label = LABELS.into_iter().find(|l| l.name() == name);
             info.edit(|meta| meta.label = label);
         });
         for (text, field) in self
@@ -336,7 +336,7 @@ impl Info {
             .find(|(_, f)| Some(*f) == flag)
             .map(|(n, _)| *n);
         self.flag.set_active_name(flag);
-        let label = shared(&items, |p| p.meta.label.map_or("none", cull::label_name));
+        let label = shared(&items, |p| p.meta.label.map_or("none", Label::name));
         self.label.set_active_name(label);
         let values = [
             shared(&items, |p| p.meta.title.clone()),

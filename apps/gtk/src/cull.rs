@@ -58,7 +58,7 @@ impl Edit {
             Edit::Flag(Flag::Pick) => format!("Picked {photos}"),
             Edit::Flag(Flag::Reject) => format!("Rejected {photos}"),
             Edit::Flag(Flag::None) => format!("Unflagged {photos}"),
-            Edit::Label(label) => format!("Labelled {photos} {}", label_name(label)),
+            Edit::Label(label) => format!("Labelled {photos} {}", label.name()),
         }
     }
 }
@@ -68,17 +68,6 @@ impl Edit {
 pub fn alone(state: gdk::ModifierType) -> bool {
     use gdk::ModifierType as M;
     !state.intersects(M::CONTROL_MASK | M::ALT_MASK | M::SUPER_MASK | M::META_MASK | M::HYPER_MASK)
-}
-
-/// A label's name as the toasts and the Info pane say it.
-pub fn label_name(label: Label) -> &'static str {
-    match label {
-        Label::Red => "red",
-        Label::Yellow => "yellow",
-        Label::Green => "green",
-        Label::Blue => "blue",
-        Label::Purple => "purple",
-    }
 }
 
 /// Make the culling edit `key` names on `items`, and answer whether it named one. A batch says
