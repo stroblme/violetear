@@ -244,7 +244,13 @@ impl Listings {
                 Ok(entries) => {
                     for entry in entries {
                         let entry = entry.map_err(failed)?;
-                        let size = entry.metadata().map_err(failed)?.len();
+                        // A file gone since the listing, as a save's temp file renamed over its
+                        // photo's sidecar, is not there to collide with.
+                        let size = match entry.metadata() {
+                            Ok(meta) => meta.len(),
+                            Err(e) if e.kind() == std::io::ErrorKind::NotFound => continue,
+                            Err(e) => return Err(failed(e)),
+                        };
                         sizes.insert(entry.file_name().to_string_lossy().into_owned(), size);
                     }
                 }
