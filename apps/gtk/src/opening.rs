@@ -34,7 +34,7 @@ impl Window {
     pub(crate) fn open_address(self: &Rc<Self>, address: &str) {
         if colibri_api::ssh::is_remote(address) {
             crate::connect::ask(self, Some(address), true);
-        } else if address.starts_with("https://") || address.starts_with("http://") {
+        } else if crate::shell::elsewhere(address) {
             crate::nextcloud::open(self, address);
         } else {
             self.open(Path::new(address));
@@ -71,10 +71,20 @@ impl Window {
         source: Source,
         events: std::sync::mpsc::Receiver<colibri_core::Event>,
     ) {
+        self.put_library(source, events);
+        self.refresh_soon();
+    }
+
+    /// Make `source` the library open with its `events`, counted in `opened` so an answer asked
+    /// of the one before is dropped. The one before goes here, its worker with it.
+    fn put_library(
+        self: &Rc<Self>,
+        source: Source,
+        events: std::sync::mpsc::Receiver<colibri_core::Event>,
+    ) {
         self.opened.set(self.opened.get() + 1);
         self.library.replace(Some(Arc::new(source)));
         events::start(self, events, self.opened.get());
-        self.refresh_soon();
     }
 
     /// Open the canonical folder `root` as [`Self::open`] says.
@@ -109,11 +119,8 @@ impl Window {
     ) {
         let (name, address) = (source.name(), source.address());
         self.connection_up();
-        self.opened.set(self.opened.get() + 1);
         self.palette.open(Path::new(&address));
-        // The library before it goes here, its worker with it.
-        self.library.replace(Some(Arc::new(source)));
-        events::start(self, events, self.opened.get());
+        self.put_library(source, events);
         self.title.set_title(&name);
         self.title.set_subtitle(&crate::source::place_of(&address));
         self.window.set_title(Some(&name));
