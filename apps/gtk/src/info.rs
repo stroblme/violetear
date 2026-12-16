@@ -86,6 +86,7 @@ impl Info {
             .selectable(true)
             .css_classes(["title-4"])
             .build();
+        off_tab(&heading);
         let place = gtk::Label::builder()
             .xalign(0.0)
             .ellipsize(gtk::pango::EllipsizeMode::Start)
@@ -285,6 +286,12 @@ impl Info {
         self.stars.active_name().map(String::from)
     }
 
+    /// Give the Tags entry the keyboard, as the undo drill tabs out of it.
+    #[cfg(feature = "bench")]
+    pub fn focus_tags(&self) {
+        self.texts[Field::Tags as usize].row.grab_focus();
+    }
+
     /// Show the photos again on idle, once for a batch of their changes.
     fn refresh_soon(self: &Rc<Self>) {
         if self.due.replace(true) {
@@ -451,6 +458,7 @@ impl Info {
                 .wrap_mode(gtk::pango::WrapMode::WordChar)
                 .selectable(true)
                 .build();
+            off_tab(&value);
             self.details.attach(&name, 0, row, 1, 1);
             self.details.attach(&value, 1, row, 1, 1);
             row += 1;
@@ -468,6 +476,30 @@ fn toggles(toggles: impl Iterator<Item = adw::Toggle>) -> adw::ToggleGroup {
         group.add(toggle);
     }
     group
+}
+
+/// Keep the selectable `label` out of Tab's way, where GTK would select all its text, while a
+/// click still gives it the keyboard, so `Ctrl+C` copies what the pointer selected. It turns off
+/// `can-focus`, as a selectable label that is not `focusable` still claims Tab's stop without
+/// taking the keyboard, which kept it in the entry before.
+fn off_tab(label: &gtk::Label) {
+    label.set_can_focus(false);
+    let press = gtk::GestureClick::new();
+    // Before the label's own press, which takes the keyboard only where it may.
+    press.set_propagation_phase(gtk::PropagationPhase::Capture);
+    press.connect_pressed(|press, _, _, _| {
+        if let Some(label) = press.widget() {
+            label.set_can_focus(true);
+        }
+    });
+    label.add_controller(press);
+    let focus = gtk::EventControllerFocus::new();
+    focus.connect_leave(|focus| {
+        if let Some(label) = focus.widget() {
+            label.set_can_focus(false);
+        }
+    });
+    label.add_controller(focus);
 }
 
 /// A dimmed heading over a group of the pane, `top` pixels below what is above it.

@@ -582,6 +582,7 @@ It follows the [GNOME Human Interface Guidelines](https://developer.gnome.org/hi
 - The current photo's metadata to edit over its details to read, its name heading the pane over its folder.
 - Stars, colour label and flag are flat `AdwToggleGroup`s in that order, and the title, caption and tags are `AdwEntryRow`s, saved on Enter or as the keyboard leaves them, the tags written comma-separated as `a/b` paths.
 - The details are a grid of names and selectable values under Photo (taken, size, file size), Camera (camera, lens, focal length, aperture, shutter, ISO) and Location (coordinates and altitude), each only where the file or the sidecar says it.
+  Tab passes the values and the photo's name, where GTK would select their text, while a click still gives one the keyboard for `Ctrl+C`.
 - Show on Map brings up the map close on the photo's place, and Clear Place takes the sidecar's place off, with Undo in the toast (`place.rs`).
   A place in the photo's own EXIF cannot be cleared, since colibri never writes into a photo, so the button says why it is off where only the EXIF holds one, and the EXIF's place shows again once the sidecar's is gone.
 - With several photos current it shows what they share, says Mixed where a text differs and writes an edit to all of them, a tag added or removed going onto or off each, so the tags they do not share stay.

@@ -298,7 +298,7 @@ drills: gtk-bench cli xvfb $(LIBRARY)/.gen-library
 	@$(call drill,$(call elsewhere,COLIBRI_BENCH_DAV),bench dav rated .* rating=3,the library over WebDAV never showed its photos or its rating never reached the sidecar)
 	@$(call drill,COLIBRI_BENCH_PALETTE=1 $(on_copy),bench palette opened .*DSCF0401,the palette never ran its command or never opened the photo it found)
 	@$(call drill,COLIBRI_BENCH_PALETTE=1 $(on_bulk),bench palette opened .*DSCF0401,the palette never found its photo among a few thousand)
-	@$(call drill,COLIBRI_BENCH_UNDO=1 $(on_copy),bench undo info mixed=true,the window's history never undid or redid a rating or the Info pane never followed a culling key or the index's news)
+	@$(call drill,COLIBRI_BENCH_UNDO=1 $(on_copy),bench undo tab focus=,the window's history never undid or redid a rating or the Info pane never followed a culling key or the index's news or Tab from its Tags stopped on a details value)
 	@$(call drill,COLIBRI_BENCH_SIDEBAR=1 $(on_copy),bench sidebar width=280 narrowest=200 cut=none,the sidebar never opened at 280 px or dragged down to 200 px or cut a label at 280 px)
 
 # The generated library the tests and drills copy, made again when its generator changes.

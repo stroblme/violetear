@@ -5,6 +5,7 @@
 use super::WALKED;
 use super::dialogs::{only_in_tmp, poll};
 use super::grid::soon_in;
+use super::loupe::xtest;
 use crate::palette::{self, Mode, Palette};
 use crate::window::Window;
 use adw::prelude::*;
@@ -263,7 +264,8 @@ pub fn undo(window: &Rc<Window>) {
 /// The undo drill's last steps, with the Info pane in front on the grid's first two photos: `5`
 /// pressed on them shows as their stars, `bench undo info stars=5`, and a sidecar of the second
 /// written beside colibri shows as stars they no longer share once the index has its news,
-/// `bench undo info mixed=true`.
+/// `bench undo info mixed=true`. Last Tab from the Tags entry passes the details' values, `bench
+/// undo tab focus=<widget>`.
 async fn info(window: Weak<Window>, root: PathBuf) {
     let Some((window, grid)) = window.upgrade().and_then(|w| w.grid().map(|g| (w, g))) else {
         return;
@@ -290,6 +292,20 @@ async fn info(window: Weak<Window>, root: PathBuf) {
     let why = "the Info pane never followed the index's news of a sidecar";
     soon_in(&win, "undo", why, || stars(None)).await;
     println!("bench undo info mixed=true");
+    xtest("move 140 600; focus").await;
+    window.info.focus_tags();
+    xtest("key Tab; sleep 0.2").await;
+    let focus = gtk::prelude::GtkWindowExt::focus(&window.window);
+    let name = (focus.as_ref()).map_or("none", |f| f.type_().name());
+    println!("bench undo tab focus={name}");
+    let row = (focus.as_ref()).and_then(|f| f.ancestor(adw::EntryRow::static_type()));
+    let tags = row.and_downcast::<adw::EntryRow>();
+    if tags.is_some_and(|row| row.title() == "Tags") {
+        fail("undo", "Tab never left the Tags entry");
+    }
+    if focus.is_some_and(|f| f.is::<gtk::Label>()) {
+        fail("undo", "Tab from the Tags entry stopped on a details value");
+    }
     if let Some(app) = window.window.application() {
         app.quit();
     }
