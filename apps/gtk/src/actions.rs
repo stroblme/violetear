@@ -707,7 +707,7 @@ const SHORTCUTS: &[(&str, &[Shortcut])] = &[
 ];
 
 /// The chords [`ACTIONS`] gives `action`.
-fn accels_of(action: &str) -> &'static [&'static str] {
+pub(crate) fn accels_of(action: &str) -> &'static [&'static str] {
     (ACTIONS.iter())
         .find(|(name, _, _)| *name == action)
         .map_or(&[], |(_, _, accels)| *accels)

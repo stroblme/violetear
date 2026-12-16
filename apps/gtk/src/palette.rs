@@ -7,7 +7,7 @@
 //! until the library's news. Commands lists the action table's commands that apply to the window
 //! as it stands (`Window::sync_front`), those picked lately first.
 
-use crate::actions::{ACTIONS, label_of};
+use crate::actions::{ACTIONS, accels_of, label_of};
 use crate::source;
 use crate::window::Window;
 use crate::work::{Later, off_thread};
@@ -494,10 +494,7 @@ impl Palette {
         let opener = |action: &'static str| Row::Command {
             action,
             label: label_of(action),
-            accel: (ACTIONS.iter())
-                .find(|(a, _, _)| *a == action)
-                .and_then(|(_, _, accels)| accels.first().copied())
-                .unwrap_or(""),
+            accel: accels_of(action).first().copied().unwrap_or(""),
         };
         let named = |action: &&str| {
             !query.trim().is_empty()
@@ -617,10 +614,7 @@ impl Palette {
     }
 
     fn selected(&self) -> Option<Rc<Row>> {
-        let object = self.selection.selected_item()?;
-        let row = object.downcast::<glib::BoxedAnyObject>().ok()?;
-        let row = row.borrow::<Rc<Row>>().clone();
-        Some(row)
+        self.row(self.selection.selected())
     }
 
     /// Close on the highlighted row, which runs once the dialog has given the keyboard back.
