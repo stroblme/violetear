@@ -104,6 +104,11 @@ It follows the [GNOME Human Interface Guidelines](https://developer.gnome.org/hi
   Their format and size are flat keys, as `format = "jpeg"` beside `quality = 85` and `size = "long_edge"` beside `pixels = 2048`, and a preset without a size keeps what its crop leaves.
   A size misspelt or left without its pixels makes the file one that does not parse, as a misspelt format does, so it never quietly means the full size.
   Restore Defaults keeps them, since they are the user's and no setting with a default.
+- **Hidden folders** are kept per library in `[libraries."<path or address>"]` tables of `config.toml`, after accent's per-vault ones, each folder under `hidden` as the library names it (user decision 2026-12-16).
+  A listing of a folder leaves out each hidden folder below it by adding a `-folder:` of it to its query (`Query::hiding`), so the grid, the timeline, the map and the quality scan leave them out in the core's own queries and similar photos before any pair links a group.
+  Duplicates and Go to Photo take the photos listed for the whole library, which leave them out too.
+  `Source` adds them for every listing but the Folders pane's own, from a copy of the config's tables the process keeps for the workers that list, and a hidden folder or one inside it lists its own photos.
+  Restore Defaults keeps them.
 - **Stacks** (`stack`) are worked out from the photos a query returns each time it runs, so nothing about them is stored and a stack holds only what the query matched.
   Partners stack first under their rendered file, the JPEG of a RAW+JPEG pair, and sit where it does, since a CR3 reads no capture time.
   A burst then chains the stacks of one folder and one camera whose tops were taken at most `burst_gap_s` apart, a second by default, its first shot on top.
@@ -416,7 +421,7 @@ It follows the [GNOME Human Interface Guidelines](https://developer.gnome.org/hi
   Names sort as GNOME Files sorts them, digits by their value and letters whatever their case, so `IMG_2.JPG` comes before `img_10.jpg` (`order::natural`).
   The rows come from the index, so a sidecar never shows, and the partners of a stack are rows of their own.
 - A click picks its row on its release, as accent's tree acts, even the row picked already, and the arrow keys pick the row they move to.
-- Picking a folder shows its photos and those of every folder below it in the grid, brought to the front, and Enter hands the keyboard to them.
+- Picking a folder shows its photos and those of every folder below it but a hidden one in the grid, brought to the front, and Enter hands the keyboard to them.
   A click opens or closes the folder too, as in accent's tree, and a double click leaves it as its first click did.
   The root row never closes, so it shows no arrow, a click on it only shows the whole library and a key that closes a folder leaves it open (user decision 2026-12-16).
 - Picking a photo, by a click or the arrows, shows it in the loupe while the loupe is in front and selects it in the grid otherwise, as a click in accent's tree opens a preview, and Enter or a double-click opens it in the loupe, as a double-click keeps accent's preview.
@@ -431,7 +436,9 @@ It follows the [GNOME Human Interface Guidelines](https://developer.gnome.org/hi
   A row makes its menu only as it opens, since a popover made with each row held the main loop for 40 to 80 ms as GTK made the 200 rows around the view.
 - A folder's arrow shows while it holds folders or photos, and until its photos are first listed.
 - The folders are read again with the grid, after a burst of the library's news.
-- A row's menu, by a right click, the Menu key or Shift+F10, holds Open in Terminal on a folder, which opens a shell in it, and is the photo menu on a photo, which it picks first, as the photo menu acts on the photos in front.
+- A row's menu, by a right click, the Menu key or Shift+F10, holds Open in Terminal on a folder, which opens a shell in it, and Hide from Grid, or Show in Grid on a hidden one, on every folder but the root, and is the photo menu on a photo, which it picks first, as the photo menu acts on the photos in front.
+- A folder hidden from the grid stays in the tree with its row dimmed, and picking it or a folder inside it shows its photos as any folder's (user decision 2026-12-16).
+  Every listing of a folder above it leaves its photos out, the grid of a parent and of the whole library, the timeline, the map, the duplicates, the similar photos, the quality scan and Go to Photo.
 
 ### Library pane
 
@@ -462,6 +469,7 @@ It follows the [GNOME Human Interface Guidelines](https://developer.gnome.org/hi
   On the map a click fits every place into view.
 - A readout with nothing to say keeps its room, so the bar is one height in every view and the photo above it never moves as a video or the grid comes to the front.
 - It fades with the rest of the chrome in focus mode.
+- A scroller of the main column draws no line where it meets the bar, which Adwaita's undershoot draws while there is more below.
 
 ### Grid
 
@@ -627,14 +635,21 @@ It follows the [GNOME Human Interface Guidelines](https://developer.gnome.org/hi
   A text being typed into keeps `Ctrl+Z` for its own typing.
 - Closing the window, quitting and opening another library ask first in an `AdwAlertDialog` while edits are not saved.
 - Save As… (`Ctrl+Shift+S`) saves the loupe's photo, or the one photo in front with its edits where the loupe is not, asking for a name, a folder and how to save, and saves on a worker, and the photo then holds nothing unsaved until it changes again.
+  It offers the photo's own name in a folder `edited` beside it, made by the first save, and a folder picked is offered from then on in its place.
+- Where a file a save would write is there, or its sidecar, the dialog's button reads Overwrite and the save writes over both without asking.
+  The save is planned on a worker for the folder, the name and the format the rows say, and only that plan lets it write over a file, so a click before the plan lands writes over nothing.
+  Save As refuses a name and a folder that are the photo itself and says that Overwrite Original saves over it, while a batch plan names such a photo in the error colour and never writes it.
+- A save that makes its folder inside the library hides it from the grid as it starts, so the default `edited` never doubles the grid, and its toast says so (user decision 2026-12-16).
+  One into a folder that is there already leaves it as it is.
 - Overwrite Original… asks first and drops the photo's edits once the file holds them, and it is offered only for the formats colibri writes.
 - Copy Edits and Paste Edits (`Ctrl+Shift+C`, `Ctrl+Shift+V`) carry the adjustments from one photo onto the loupe's photo or the grid's selection, leaving out the spots and the geometry, which belong to the photo they were placed on.
 - A preset holds the same, saved by name from the Edit pane into the config's `presets`, and Apply a Preset to the Selection… lays one, or none, onto the grid's selection and saves the photos into a folder, a bar counting the photos and a toast saying how it went.
+  Its Cancel turns to Close as the batch starts, which leaves the batch saving with the window's operation bar counting the photos.
 - Save As and the batch dialog share their rows (`edit/export.rs`), an export preset to start from, the format and a JPEG's quality, the size, what metadata goes along and a watermark's text, corner and opacity.
   The size is the original's, a long or a short edge in pixels or a box to fit inside.
 - Picking an export preset fills the rows, which stay editable, and None puts back what a save does without one.
   Save as Preset… keeps the rows in the config's `export_preset` tables in place of one of the same name, and Delete asks first, since a toast's Undo would lie out of reach behind the dialog.
-- The batch dialog adds the preset's name template, `{name}-edit` without one, and under it the name the template gives the first photo, planned on a worker as it is typed, or in the error colour why it gives none.
+- The batch dialog adds the preset's name template, `{name}` without one, and under it the name the template gives the first photo, planned on a worker as it is typed, or in the error colour why it gives none.
 
 ### Import
 
@@ -800,8 +815,8 @@ It follows the [GNOME Human Interface Guidelines](https://developer.gnome.org/hi
 
 ### Preferences
 
-- An `AdwPreferencesDialog` holds an Appearance group, with Theme as an `AdwComboRow` (System, Light, Dark, Solarized) and Focus Mode as an `AdwSwitchRow`, on by default and subtitled with what it fades, a Culling group with Auto Advance, off by default, and a Slideshow group with the Interval in seconds, 4 by default.
-- A destructive Restore Defaults `AdwButtonRow` ends it and keeps the recent libraries, the one reopened at startup, the smart albums, the presets, the export presets, the last import's template and mode and the Nextcloud accounts, since they are the user's and not settings with a default.
+- An `AdwPreferencesDialog` holds an Appearance group, with Theme as an `AdwComboRow` (System, Light, Dark, Solarized) and Focus Mode as an `AdwSwitchRow`, on by default and subtitled with what it fades, a Culling group with Auto Advance, off by default, a Slideshow group with the Interval in seconds, 4 by default, and the library's Hidden Folders, each with a button that shows it in the grid again, after accent's agent folders.
+- A destructive Restore Defaults `AdwButtonRow` ends it and keeps the recent libraries, the one reopened at startup, the smart albums, the presets, the export presets, the last import's template and mode, the Nextcloud accounts and each library's hidden folders, since they are the user's and not settings with a default.
   It asks nothing first, as what it resets is two picks away from coming back.
 - A click outside it closes it.
 - Each window builds its dialog once, on idle after it opens, and presents that one again, since accent found that building it on the first opening held the main thread before its animation could run.
@@ -826,6 +841,10 @@ It follows the [GNOME Human Interface Guidelines](https://developer.gnome.org/hi
 - A zoom past the preview keeps the preview up while the photo is decoded whole, and once that has taken 160 ms a 16 px spinner on a badge's pill in the view's top right corner says a sharper photo is coming.
   A centred spinner would hide the very part being zoomed into, while the preview enlarged is already the photo, only softer.
 - An edited photo stays blank while its first render is on its way, as it never shows as it was.
+- The window has one operation bar for all other work, as in accent, a `GtkProgressBar` right above the status bar whatever started the work (`statusbar::Progress`).
+  It lies over the bottom of the main column so it reserves no height, inset as the status bar's text is and lifted 4 px off it.
+  It fades in once the work has taken 160 ms, fills where the work counts and pulses otherwise, and goes at once before the work's toast, each work holding it through an `Operation` that it drops as it ends.
+  Save As and Overwrite Original pulse it, and a batch fills it by photos once its dialog is closed while it runs.
 
 ## Colour
 
