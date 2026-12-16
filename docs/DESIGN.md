@@ -385,8 +385,8 @@ It follows the [GNOME Human Interface Guidelines](https://developer.gnome.org/hi
   A sidebar pane is a page of `Window::panes` and a photo view a page of `Window::tabs`, and both hear of the library's changes in `Window::on_event`.
 - The views share each photo as one `Item`, a GObject in the grid's `gio::ListStore`, so a change made through one view shows in every other at once (`item.rs`, `views.rs`).
   The loupe steps through that store, and `Window::current` names the photos the Info pane shows and the culling keys act on, the photo of the loupe or of the active side of compare or survey while that view is in front, the active photo of the duplicates or the selected suspects of the quality view while that tab is, and the grid's selection otherwise.
-  The duplicate and quality views take the grid's item of each photo it holds and make one for the rest.
-- A burst of the library's news is gathered for 200 ms, and the grid, the folders and the timeline are then asked again on a worker, so a walk's thousands of changes cost a query every so often and never one each.
+  The duplicate and quality views take the grid's item of each photo it holds and make one for the rest, which the grid takes in turn as it lists the photo, so a window holds one item a photo and a cull in a tab never writes what an edit in the grid has replaced.
+- A burst of the library's news is gathered for 200 ms, and the grid, the folders, the timeline and the open duplicates and quality tabs are then asked again on a worker, so a walk's thousands of changes cost a query every so often and never one each.
 
 ### Header bars
 
@@ -438,11 +438,13 @@ It follows the [GNOME Human Interface Guidelines](https://developer.gnome.org/hi
 - The smart albums sit over the timeline in a pane of their own and not under the folder tree, since a tree that grows with the library would push them out of sight, and both search the whole library where a folder picks a place.
 - Picking an album or a span of the timeline picks the tree's root row and puts its search in the grid's search bar, shown for it, so the grid, the tree and the bar agree, and Enter hands the keyboard to the photos.
   A search typed since, or an album picked, takes the pick off the row it no longer matches.
+  A folder picked while an album or a span is still picked empties their search and hides the bar, since they search the whole library where the folder picks a place, while a search typed stays with the folders picked after it.
 - Smart Albums lists the config's albums in its order, each with a menu to rename or delete it, which Delete and a right click reach too.
   Save Search as Smart Album… (`win.save-search`, its `+` button and the palette) asks for a name for the grid's search, a name an album holds taking the new query, and a rename refuses a name another album holds.
   A deleted album comes back from the toast's Undo, and every change goes through the shell into `config.toml`, so a hand edit of the file shows in the list too.
 - Timeline is a `GtkListView` over a `GtkTreeListModel` of years, their months and their days with each one's count, the undated last under No Date, which searches `taken:none`.
   Each row's key is its span as `taken:` reads it, and each span's children are a store of their own, spliced as the counts change, so a row that stays keeps its expansion and only its count moves.
+  The months and days are named in the user's language as GLib's `g_date_time_format` names them, a month in the form it takes alone (`%OB`).
 
 ### Tabs
 
@@ -469,6 +471,7 @@ It follows the [GNOME Human Interface Guidelines](https://developer.gnome.org/hi
 - A query runs on a worker, and its answer is merged into the store by path, keeping each photo that stays as the same item, so a change, a removal or a walk's end changes only the rows it touches and never moves the scroll, the selection or the thumbnails.
 - A cell is the thumbnail in a 168 px square over a strip with the stars, the colour label's dot in GNOME's palette and a pick's check or a reject's cross, and a rejected photo is dimmed.
   The strip sits under the photo, so it reads in the theme's own colours over any photo, and only a RAW or Video badge and an edited photo's pencil lie over it, on Adwaita's `.osd` pill.
+  The badges and a stack's count sit on the corners of the photo as it is fitted into the square, so a landscape or a portrait carries them on itself and not on the empty band beside it.
 - Thumbnails come from the shared cache for the cells GTK keeps, about thirty rows around the view with the columns held to what fits the width, asked for in batches of a thread per core on a worker that makes their textures too, one batch at a time, so a fast scroll leaves what it passed behind.
   Each batch takes the cells nearest the middle of the view once GTK has laid them out, so a jump fills the view before the rows around it.
   A cell is tinted until its thumbnail lands, and a photo without one (RAW, video or HEIC with no thumbnail GNOME made) shows the broken-image sign.
@@ -477,7 +480,7 @@ It follows the [GNOME Human Interface Guidelines](https://developer.gnome.org/hi
 - Selection is multiple, with rubber-band, Shift and Ctrl, and the first photo is selected whenever an answer leaves none selected, so the culling keys always have one, while a selection `Ctrl+Shift+A` emptied stays empty as long as the grid shows any of the same photos.
   Enter or a double-click opens the loupe.
 - A right click on a cell, or the Menu key or Shift+F10, opens the photo's menu (Photo menu).
-- Stacks show as one cell each by default, the stack's top with its count on an `.osd` pill over the thumbnail's corner, and the header's Stacks toggle or `S` shows every photo on its own instead.
+- Stacks show as one cell each by default, the stack's top with its count on an `.osd` pill over the thumbnail's corner, and the header's Stacks toggle or `S` shows every photo on its own instead, a choice the config keeps as `stacks`, so every window follows it and the next start opens with it.
   A click on the count or Shift+S on the selection opens a stack in place, its photos after its top and every cell of it tinted, and closes it again.
   The grid keeps the stacks of its last answer, so opening or closing one lays the store out again without asking the library, and the loupe, compare and survey step through the store, which shows a closed stack's top alone.
 - A config's `burst_gap_s` that is negative or NaN joins no burst and one too large for a `Duration` joins every shot of a camera in a folder.
@@ -547,12 +550,14 @@ It follows the [GNOME Human Interface Guidelines](https://developer.gnome.org/hi
 
 ### Duplicates and similar photos
 
-- Find Duplicates… and Find Similar Photos… in the primary menu look through the whole library on a worker and list the groups in one tab, newest first, each a row of its photos with their names, folders and sizes, and for similar ones how many bits each lies from the group's first.
+- Find Duplicates… and Find Similar Photos… in the primary menu look through the whole library on a worker and list the groups in one tab, newest first, each a row of its photos with their names, their folders on a line of their own and their sizes, and for similar ones how many bits each lies from the group's first.
   A `GtkListView` holds the groups, so only the rows on screen hold tiles, and a row shows its first 24 photos with a count of the rest, so a timelapse of thousands of alike frames stays one row.
 - The arrows, Home and End move the active photo, outlined in the accent colour, Left and Right through a group and on into the next, Up and Down to the group before or after, and the culling keys act on it.
+  Enter or a double-click opens the active photo itself in the loupe, as the Folders pane opens a photo, its folder shown in the grid where the grid does not list it.
   A right click on a photo makes it the active one and opens its menu (Photo menu).
 - Reject All but the Best, the button over each group or `B` for the active photo's, keeps the group's highest rated photo, of those rated alike the largest file and of those alike in size the oldest, and rejects the rest through the culling's writes, with Undo in the toast (user decision 2026-12-15).
-- While the analysis pass still measures photos a banner counts them, and the similar photos are looked for again once it is done, since only a measured photo has a pHash, while duplicates need no pass.
+- The groups are looked for again after each burst of the library's news, one find at a time, so news during a find asks once more as it lands, and only the rows from the first group that changed on are laid out again, the active photo kept where it is still listed.
+- While the analysis pass still measures photos a banner counts them, and the similar photos are looked for again once it is done with a batch the last find did not see, since only a measured photo has a pHash, while duplicates need no pass.
 - A library without groups says so in an `AdwStatusPage`, and Escape goes back to the grid.
 
 ### Quality
@@ -562,7 +567,8 @@ It follows the [GNOME Human Interface Guidelines](https://developer.gnome.org/hi
   The suspects are selected as the grid's photos are, with the pointer, Shift, Ctrl, `Ctrl+A` or Select All, and Reject Selected or `X` rejects them through the culling's writes, with Undo in the toast.
   The first suspect is selected whenever a scan leaves none selected, so the Menu key and the culling keys always have one.
 - A right click on a suspect opens the menu of the selection where it is part of it, else of the suspect alone, selected as a click would (Photo menu).
-- The culling keys act on the selection, the Info pane shows it, and a banner counts the photos the analysis pass has yet to measure until it is done, when the scan runs again.
+- The culling keys act on the selection, the Info pane shows it, and Enter or a double-click opens a suspect itself in the loupe, as in the duplicates.
+- The scan runs again after each burst of the library's news, merged into the list by path as the grid's answers are, so the selection stays, and a banner counts the photos the analysis pass has yet to measure until it is done, when the scan runs again if a batch landed since it last ran.
 
 ### Culling
 

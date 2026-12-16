@@ -271,6 +271,17 @@ impl Grid {
         self.bar.set_search_mode(true);
     }
 
+    /// Empty the search and hide its bar, leaving the keyboard where it is, as a folder picked
+    /// after a smart album does.
+    pub fn drop_search(&self) {
+        let focus = self.view.root().and_then(|root| root.focus());
+        self.search.set_text("");
+        self.bar.set_search_mode(false);
+        if let Some(focus) = focus {
+            focus.grab_focus();
+        }
+    }
+
     /// Show the photos of `folder` and those below it, `""` for the whole library.
     pub fn set_folder(&self, folder: &str) {
         if self.folder.replace(folder.to_string()) != folder {
@@ -339,9 +350,11 @@ impl Grid {
     /// ([`Renamed::take`]).
     fn merge(&self, rows: Vec<Row>, ticket: u64) {
         let old: Vec<Item> = self.items().collect();
-        // A partner a closed stack hid keeps its item as the stack opens.
+        // A partner a closed stack hid keeps its item as the stack opens, and a photo the
+        // duplicates or quality tab holds is its item, so the window has one item a photo.
         let hidden: Vec<Item> = self.partners.borrow().values().flatten().cloned().collect();
-        let mut by_rel: HashMap<String, Item> = (old.iter().chain(&hidden))
+        let held = self.window.upgrade().map(|w| w.held()).unwrap_or_default();
+        let mut by_rel: HashMap<String, Item> = (held.iter().chain(&old).chain(&hidden))
             .map(|i| (i.rel(), i.clone()))
             .collect();
         let mut renamed = self.renamed.borrow_mut();
@@ -378,27 +391,8 @@ impl Grid {
         }
         renamed.left(&placed);
         drop(renamed);
-        // Each run of changes goes in on its own, so the rows between them stay as they are, and
-        // the photos a span re-adds keep their selection.
-        let runs = changed_runs(&old, &items)
-            .unwrap_or_else(|| changed_span(&old, &items).into_iter().collect());
         let unselected = self.selection.selection().is_empty();
-        let mut gone = 0;
-        for (at, removed, added) in runs {
-            gone += removed;
-            let set = self.selection.selection();
-            let selected: HashSet<Item> = (at..at + removed)
-                .filter(|&i| set.contains(i as u32))
-                .filter_map(|i| self.store.item(i as u32).and_downcast())
-                .collect();
-            self.store
-                .splice(at as u32, removed as u32, &items[at..at + added]);
-            for (i, item) in items[at..at + added].iter().enumerate() {
-                if selected.contains(item) {
-                    self.selection.select_item((at + i) as u32, false);
-                }
-            }
-        }
+        let gone = splice(&self.store, &self.selection, &old, &items);
         // The first photo is picked as an answer leaves none selected, so the culling keys always
         // have one, unless the photos that stay had none, as `Ctrl+Shift+A` leaves them.
         let left_unselected = unselected && gone < old.len();
@@ -790,6 +784,35 @@ fn changed_runs<T: Eq + Hash>(old: &[T], new: &[T]) -> Option<Vec<(usize, usize,
             return None;
         }
     }
+}
+
+/// Bring `store` from `old` to `new`, splicing each run of changes on its own so the rows between
+/// them stay as they are, and keeping each photo of a run that stays selected in `selection`.
+/// Answers how many rows went.
+pub fn splice(
+    store: &gio::ListStore,
+    selection: &gtk::MultiSelection,
+    old: &[Item],
+    new: &[Item],
+) -> usize {
+    let runs =
+        changed_runs(old, new).unwrap_or_else(|| changed_span(old, new).into_iter().collect());
+    let mut gone = 0;
+    for (at, removed, added) in runs {
+        gone += removed;
+        let set = selection.selection();
+        let selected: HashSet<Item> = (at..at + removed)
+            .filter(|&i| set.contains(i as u32))
+            .filter_map(|i| store.item(i as u32).and_downcast())
+            .collect();
+        store.splice(at as u32, removed as u32, &new[at..at + added]);
+        for (i, item) in new[at..at + added].iter().enumerate() {
+            if selected.contains(item) {
+                selection.select_item((at + i) as u32, false);
+            }
+        }
+    }
+    gone
 }
 
 /// The span where `old` and `new` differ, as its start, the rows it removes and the rows it adds,

@@ -11,6 +11,7 @@ use adw::prelude::*;
 use colibri_core::quality::Reason;
 use colibri_core::{Flag, sidecar};
 use gtk::{gdk, glib};
+use std::path::{Path, PathBuf};
 use std::rc::Rc;
 
 /// The photo the drills make their copies of, a sharp one of the generated library that its EXIF
@@ -36,7 +37,7 @@ fn fail(drill: &str, why: &str) -> ! {
 }
 
 /// Count the grid's cells with stacks, with the first stack opened and with every photo on its
-/// own, and print them.
+/// own, and print them with whether the config took the last.
 pub fn stacks(window: &Rc<Window>) {
     let (mut step, mut counts) = (0, Vec::new());
     poll(window, move |window| {
@@ -68,9 +69,15 @@ pub fn stacks(window: &Rc<Window>) {
                 let [stacked, opened, flat] = counts[..] else {
                     return false;
                 };
-                println!("bench stacks stacked={stacked} opened={opened} flat={flat}");
+                let saved = !window.shell.config.borrow().stacks;
+                println!(
+                    "bench stacks stacked={stacked} opened={opened} flat={flat} saved={saved}"
+                );
                 if !(stacked < opened && opened <= flat) {
                     fail("stacks", "the stacks did not open or fold their photos");
+                }
+                if !saved {
+                    fail("stacks", "every photo on its own never reached the config");
                 }
                 return true;
             }
@@ -81,14 +88,26 @@ pub fn stacks(window: &Rc<Window>) {
 }
 
 /// Add an exact copy of a photo and a smaller copy of another, wait for the analysis pass, and
-/// print the similar photos and the duplicates the tab lists.
-pub fn similar(window: &Rc<Window>) {
+/// print the similar photos the tab lists while the grid shows another folder. Then show their
+/// folder in the grid, which must take the tab's items, rate the group's last photo from the tab,
+/// add a second copy, which the tab must list once the pass measured it with that photo still
+/// active, open it in the loupe by Enter and print the duplicates.
+pub fn similar(window: &Rc<Window>, shot: Option<PathBuf>) {
     const COPY: &str = "2025/2025-08 Alps/IMG_0105-copy.JPG";
     const SMALL: &str = "2025/2025-08 Alps/IMG_0105-small.jpg";
-    let mut step = 0;
+    const LATER: &str = "2025/2025-08 Alps/IMG_0105-later.JPG";
+    let (mut step, mut last, mut waited) = (0, String::new(), 0);
     poll(window, move |window| {
         let Some(root) = ready(window, "similar") else {
             return false;
+        };
+        let groups = window.groups.borrow().clone();
+        let tab = |rel: &str| {
+            groups
+                .as_ref()?
+                .items()
+                .into_iter()
+                .find(|i| i.rel() == rel)
         };
         match step {
             0 => {
@@ -103,35 +122,95 @@ pub fn similar(window: &Rc<Window>) {
                     fail("similar", &format!("cannot copy {SOURCE}: {e}"));
                 }
             }
-            1 if measured(window, &[COPY, SMALL]) => window.find_groups(Find::Similar),
-            2 => {
-                let Some(groups) = listed(window) else {
-                    return false;
-                };
-                println!("bench similar groups={}", groups.len());
-                for group in &groups {
-                    println!("bench similar group {}", group.join(","));
-                }
-                let together = groups.iter().any(|g| {
-                    [SOURCE, COPY, SMALL]
-                        .iter()
-                        .all(|rel| g.iter().any(|r| r == rel))
-                });
-                if !together {
-                    fail("similar", "the copies are not grouped with their photo");
-                }
-                window.find_groups(Find::Duplicates);
-            }
+            1 if measured(window, &[COPY, SMALL]) => window.show_folder("2026"),
+            // Once the grid lists the other folder alone, so the tab makes items of its own.
+            2 if window.grid().is_some_and(|g| g.settled()) => window.find_groups(Find::Similar),
             3 => {
                 let Some(groups) = listed(window) else {
                     return false;
                 };
+                if !pictured(window, shot.as_deref(), &mut waited) {
+                    return false;
+                }
+                println!("bench similar groups={}", groups.len());
+                for group in &groups {
+                    println!("bench similar group {}", group.join(","));
+                }
+                if !together(&groups, &[SOURCE, COPY, SMALL]) {
+                    fail("similar", "the copies are not grouped with their photo");
+                }
+                // Not the first, where a tab that lost its active photo would start again.
+                last = groups[0].last().cloned().unwrap_or_default();
+                window.show_folder("2025/2025-08 Alps");
+            }
+            4 => {
+                let Some(grid) = window.grid().filter(|g| g.settled()) else {
+                    return false;
+                };
+                let shared = grid.reveal(SOURCE).is_some_and(|i| Some(i) == tab(SOURCE));
+                println!("bench similar shared={shared}");
+                if !shared {
+                    fail(
+                        "similar",
+                        "the grid made an item of its own for a photo of the tab",
+                    );
+                }
+                let Some(groups) = groups else {
+                    return false;
+                };
+                // Back to the tab in front, which the grid took, without asking it again.
+                window
+                    .tabs
+                    .set_selected_page(&window.tabs.page(&groups.page));
+                groups.activate(&last);
+                groups.press(gdk::Key::_3);
+                if let Err(e) = std::fs::copy(root.join(SOURCE), root.join(LATER)) {
+                    fail("similar", &format!("cannot copy {SOURCE}: {e}"));
+                }
+            }
+            5 => {
+                let Some(groups) = listed(window).filter(|g| together(g, &[SOURCE, LATER])) else {
+                    return false;
+                };
+                let active = window.current().first().map(|i| i.rel());
+                let rating = tab(&last).and_then(|i| i.photo().meta.rating);
+                println!(
+                    "bench similar followed groups={} active={active:?} rating={rating:?}",
+                    groups.len()
+                );
+                if active.as_ref() != Some(&last) || rating != Some(3) {
+                    fail(
+                        "similar",
+                        "the tab's refresh lost the active photo or its rating",
+                    );
+                }
+                if let Some(groups) = window.groups.borrow().clone() {
+                    groups.press(gdk::Key::Return);
+                }
+            }
+            6 => {
+                let shown = window.loupe().and_then(|l| l.item()).map(|i| i.rel());
+                if window.front() != crate::views::Front::Loupe || shown.as_ref() != Some(&last) {
+                    return false;
+                }
+                println!("bench similar opened {last}");
+                window.find_groups(Find::Duplicates);
+                waited = 0;
+            }
+            7 => {
+                let Some(groups) = listed(window) else {
+                    return false;
+                };
+                let shot = shot.as_ref().map(|s| s.with_extension("duplicates.png"));
+                if !pictured(window, shot.as_deref(), &mut waited) {
+                    return false;
+                }
                 println!("bench similar duplicates={}", groups.len());
                 for group in &groups {
                     println!("bench similar duplicate {}", group.join(","));
                 }
-                if groups != [[COPY, SOURCE]] && groups != [[SOURCE, COPY]] {
-                    fail("similar", "the exact copy is not the one duplicate");
+                if groups.len() != 1 || !together(&groups, &[SOURCE, COPY, LATER]) {
+                    fail("similar", "the exact copies are not the one duplicate");
                 }
                 return true;
             }
@@ -142,29 +221,55 @@ pub fn similar(window: &Rc<Window>) {
     });
 }
 
-/// Add a blurred copy of a photo, wait for the analysis pass, print the suspects the quality tab
-/// lists, then reject them all and print what the blurred photo's sidecar holds.
-pub fn quality(window: &Rc<Window>) {
+/// Whether the window is in `shot`, taken once a second of polls has let the thumbnails land,
+/// or no picture is asked.
+fn pictured(window: &Window, shot: Option<&Path>, waited: &mut u32) -> bool {
+    let Some(shot) = shot else {
+        return true;
+    };
+    *waited += 1;
+    *waited > 50 && super::shot(&window.window, shot)
+}
+
+/// Whether one of `groups` holds every photo `rels` names.
+fn together(groups: &[Vec<String>], rels: &[&str]) -> bool {
+    (groups.iter()).any(|g| rels.iter().all(|rel| g.iter().any(|r| r == rel)))
+}
+
+/// Add two blurred copies of a photo, wait for the analysis pass, print the suspects the quality
+/// tab lists, then reject them all and print what the first blurred photo's sidecar holds and
+/// whether the suspects stay selected once the tab has looked again, and open the blurred photo in
+/// the loupe as Enter does.
+pub fn quality(window: &Rc<Window>, shot: Option<PathBuf>) {
     const BLURRED: &str = "2025/2025-08 Alps/IMG_0105-blurred.jpg";
-    let mut step = 0;
+    const BLURRED_MORE: &str = "2025/2025-08 Alps/IMG_0105-blurred-more.jpg";
+    let (mut step, mut asked, mut waited) = (0, 0, 0);
+    let written = Rc::new(std::cell::Cell::new(false));
     poll(window, move |window| {
         let Some(root) = ready(window, "quality") else {
             return false;
         };
-        let quality = window.quality.borrow().clone();
+        let Some(quality) = window.quality.borrow().clone() else {
+            return false;
+        };
         match step {
             0 => {
-                let made = (image::open(root.join(SOURCE)))
-                    .and_then(|photo| photo.blur(3.0).save(root.join(BLURRED)));
+                let made = (image::open(root.join(SOURCE))).and_then(|photo| {
+                    photo.blur(3.0).save(root.join(BLURRED))?;
+                    photo.blur(5.0).save(root.join(BLURRED_MORE))
+                });
                 if let Err(e) = made {
                     fail("quality", &format!("cannot blur {SOURCE}: {e}"));
                 }
             }
-            1 if measured(window, &[BLURRED]) => window.find_suspects(),
+            1 if measured(window, &[BLURRED, BLURRED_MORE]) => window.find_suspects(),
             2 => {
-                let Some(suspects) = quality.and_then(|q| q.listed()) else {
+                let Some(suspects) = quality.listed() else {
                     return false;
                 };
+                if !pictured(window, shot.as_deref(), &mut waited) {
+                    return false;
+                }
                 let said: Vec<String> = (suspects.iter())
                     .map(|(rel, why)| format!("{rel}:{why:?}"))
                     .collect();
@@ -178,11 +283,9 @@ pub fn quality(window: &Rc<Window>) {
                 if !found {
                     fail("quality", "the blurred photo is no suspect");
                 }
-                let Some(quality) = window.quality.borrow().clone() else {
-                    return false;
-                };
                 quality.reject_all();
-                let (writes, app) = (window.writes.clone(), window.window.application());
+                asked = quality.asked();
+                let (writes, written) = (window.writes.clone(), written.clone());
                 glib::spawn_future_local(async move {
                     writes.run(|| ()).await;
                     let flag = sidecar::read(&root.join(BLURRED)).unwrap_or_default().flag;
@@ -190,10 +293,36 @@ pub fn quality(window: &Rc<Window>) {
                     if flag != Flag::Reject {
                         fail("quality", "the rejection never reached the sidecar");
                     }
-                    if let Some(app) = app {
-                        app.quit();
-                    }
+                    written.set(true);
                 });
+            }
+            // The rejection's write comes back as the library's news, which scans again.
+            3 => {
+                let Some(suspects) = quality.listed().filter(|_| written.get()) else {
+                    return false;
+                };
+                if quality.asked() == asked {
+                    return false;
+                }
+                let selected = quality.selected().len();
+                println!(
+                    "bench quality kept selected={selected} of={}",
+                    suspects.len()
+                );
+                if selected != suspects.len() {
+                    fail("quality", "scanning again lost the selection");
+                }
+                let at = suspects.iter().position(|(rel, _)| rel == BLURRED);
+                quality.activate(at.unwrap_or_default() as u32);
+            }
+            4 => {
+                let shown = window.loupe().and_then(|l| l.item()).map(|i| i.rel());
+                if window.front() != crate::views::Front::Loupe || shown.as_deref() != Some(BLURRED)
+                {
+                    return false;
+                }
+                println!("bench quality opened {BLURRED}");
+                return true;
             }
             _ => return false,
         }

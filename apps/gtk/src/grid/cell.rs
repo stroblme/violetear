@@ -264,10 +264,20 @@ impl Cell {
         self.root.set_tooltip_text(Some(name));
     }
 
-    /// The thumbnail, a placeholder while it is on its way, or the broken-image sign.
+    /// The thumbnail, a placeholder while it is on its way, or the broken-image sign, with the
+    /// badges on the photo's corners.
     fn show_thumbnail(&self, item: &Item) {
         let texture = item.thumbnail();
         self.picture.set_paintable(texture.as_ref());
+        let (x, y) = texture
+            .as_ref()
+            .map_or((0, 0), |t| letterbox(t.width(), t.height()));
+        self.badge.set_margin_start(6 + x);
+        self.badge.set_margin_top(6 + y);
+        self.edited.set_margin_end(6 + x);
+        self.edited.set_margin_top(6 + y);
+        self.stack.set_margin_end(6 + x);
+        self.stack.set_margin_bottom(6 + y);
         self.broken.set_visible(item.missing());
         match texture.is_some() {
             true => self.frame.remove_css_class("colibri-loading"),
@@ -291,7 +301,33 @@ pub fn css() -> &'static str {
      .colibri-rejected { opacity: 0.4; }"
 }
 
+/// How far a photo of `width` by `height` pixels lies in from the square's sides and from its
+/// top and bottom, as the `GtkImage` fits it in and centres it.
+fn letterbox(width: i32, height: i32) -> (i32, i32) {
+    let inset = |short: i32, long: i32| (THUMB - THUMB * short / long.max(1)) / 2;
+    match width >= height {
+        true => (0, inset(height, width)),
+        false => (inset(width, height), 0),
+    }
+}
+
 /// What a cell's thumbnail is read at: its square at the display's scale.
 pub fn edge(scale: i32) -> u32 {
     (THUMB * scale.max(1)) as u32
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_badges_sit_on_the_photos_corners() {
+        assert_eq!(
+            letterbox(300, 200),
+            (0, 28),
+            "a landscape lies in from top and bottom"
+        );
+        assert_eq!(letterbox(200, 300), (28, 0), "a portrait from the sides");
+        assert_eq!(letterbox(64, 64), (0, 0));
+    }
 }

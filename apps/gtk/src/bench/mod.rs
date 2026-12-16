@@ -25,10 +25,12 @@
 //! - `COLIBRI_BENCH_SEARCH=1` (or `<file.png>` for pictures of the search bar shown and hidden)
 //!   with a folder: shows the grid's search bar by `Ctrl+F`, types a query, keeps it with Enter
 //!   and hides it with Escape through `build-aux/xtest.py`, and from the loupe brings it back
-//!   with `Ctrl+Shift+F`, printing `bench search shown`, `hidden`, `from-loupe` and `album`
-//!   lines, and `bench search backspace` once a BackSpace pressed with the `Ctrl+F` that slides
-//!   the bar in has emptied its query. It exits 1 where the grid, the bar or the Stacks toggle do
-//!   not follow (`grid.rs`).
+//!   with `Ctrl+Shift+F`, then runs a smart album and a span of the timeline, picking a folder
+//!   after each, printing `bench search shown`, `hidden`, `from-loupe`, `album … folder=` and
+//!   `span … folder=` lines, and `bench search backspace` once a BackSpace pressed with the
+//!   `Ctrl+F` that slides the bar in has emptied its query. It exits 1 where the grid, the bar or
+//!   the Stacks toggle do not follow, the span loses its search or a folder keeps the album's or
+//!   the span's (`grid.rs`).
 //! - `COLIBRI_BENCH_CULL=1` with a folder inside `/tmp`: opens the loupe on the first photo,
 //!   presses `3` and `P` there, waits for the sidecar writes and prints
 //!   `bench cull <rel> rating=<n> flag=<f>` as the sidecar file reads back. It writes, so it
@@ -110,18 +112,30 @@
 //!   unsaved and the overwrite dropped its edits. It writes, so it refuses a library outside
 //!   `/tmp`.
 //! - `COLIBRI_BENCH_STACKS=1` with a folder inside `/tmp`: prints the grid's cells as
-//!   `bench stacks stacked=<n> opened=<m> flat=<k>`, with stacks, with the first stack opened and
-//!   with every photo on its own, and exits 1 unless each holds more than the one before.
-//! - `COLIBRI_BENCH_SIMILAR=1` with a folder inside `/tmp`: adds an exact and a smaller copy of
-//!   one photo, waits for the analysis pass to measure them, lists the similar photos and prints
-//!   `bench similar groups=<n>` and each group's paths, then the duplicates the same way as
-//!   `bench similar duplicates=<n>`. It exits 1 unless both copies are grouped with their photo
-//!   and the exact copy is the one duplicate.
-//! - `COLIBRI_BENCH_QUALITY=1` with a folder inside `/tmp`: adds a copy of one photo blurred by a
-//!   Gaussian of σ 3, waits for the analysis pass, lists the quality suspects of the whole library
-//!   as `bench quality suspects=<n> <rel>:<reasons> …`, then rejects them all and prints
-//!   `bench quality rejected <rel> flag=<f>` as the blurred photo's sidecar reads back. It exits 1
-//!   unless the blurred photo is a suspect and its sidecar holds the reject.
+//!   `bench stacks stacked=<n> opened=<m> flat=<k> saved=<bool>`, with stacks, with the first
+//!   stack opened and with every photo on its own, and whether the config took the last, and
+//!   exits 1 unless each holds more than the one before and the config took it.
+//! - `COLIBRI_BENCH_SIMILAR=1` (or `<file.png>` for pictures of the similar photos and the
+//!   duplicates) with a folder inside `/tmp`: adds an exact and a smaller copy of
+//!   one photo, waits for the analysis pass to measure them, lists the similar photos while the
+//!   grid shows another folder and prints `bench similar groups=<n>` and each group's paths. It
+//!   then shows their folder and prints `bench similar shared=<bool>`, whether the grid took the
+//!   tab's item, rates the group's last photo 3 from the tab, adds a second exact copy and prints
+//!   `bench similar followed groups=<n> active=<rel> rating=<n>` once the tab lists it unasked,
+//!   presses Enter there and prints `bench similar opened <rel>` once the loupe shows that photo,
+//!   and lists the duplicates the same way as `bench similar duplicates=<n>`. It exits 1 unless
+//!   the copies are grouped with their photo, the grid shares the tab's items, the tab follows
+//!   the added copy keeping its active photo and rating, Enter opens that photo and the exact
+//!   copies are the one duplicate.
+//! - `COLIBRI_BENCH_QUALITY=1` (or `<file.png>` for a picture of the suspects) with a folder
+//!   inside `/tmp`: adds two copies of one photo blurred
+//!   by a Gaussian of σ 3 and of σ 5, waits for the analysis pass, lists the quality suspects of
+//!   the whole library as `bench quality suspects=<n> <rel>:<reasons> …`, then rejects them all
+//!   and prints `bench quality rejected <rel> flag=<f>` as the first copy's sidecar reads back,
+//!   `bench quality kept selected=<n> of=<m>` once the write's news has the tab scan again, and
+//!   `bench quality opened <rel>` once activating that copy, as Enter does, shows it in the loupe.
+//!   It exits 1 unless the copy is a suspect, its sidecar holds the reject, the scan after it
+//!   keeps every suspect selected and the loupe opens on it.
 //! - `COLIBRI_BENCH_VIDEO=1` with a folder inside `/tmp` whose first video `make drills` made a
 //!   real clip of: plays it in the loupe and prints `bench video <name> prepared <ms> duration
 //!   <s> playing=true paused=true released=true placeholder-error="<why>"` once it has played a
@@ -338,11 +352,13 @@ pub fn install_bench_hooks(window: &Rc<Window>) {
     if std::env::var_os("COLIBRI_BENCH_STACKS").is_some() {
         library::stacks(window);
     }
-    if std::env::var_os("COLIBRI_BENCH_SIMILAR").is_some() {
-        library::similar(window);
+    // A value that is no `1` names a picture of the tab as it first lists.
+    let shot = |name: &str| std::env::var_os(name).map(|v| (v != "1").then(|| PathBuf::from(v)));
+    if let Some(shot) = shot("COLIBRI_BENCH_SIMILAR") {
+        library::similar(window, shot);
     }
-    if std::env::var_os("COLIBRI_BENCH_QUALITY").is_some() {
-        library::quality(window);
+    if let Some(shot) = shot("COLIBRI_BENCH_QUALITY") {
+        library::quality(window, shot);
     }
     let hold = |name: &str| std::env::var(name).ok().map(|v| v == "hold");
     if let Some(hold) = hold("COLIBRI_BENCH_VIDEO") {

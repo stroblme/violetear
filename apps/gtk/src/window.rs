@@ -89,9 +89,10 @@ pub struct Window {
     /// reused (`groups.rs`, `quality.rs`).
     pub(crate) groups: RefCell<Option<Rc<crate::groups::Groups>>>,
     pub(crate) quality: RefCell<Option<Rc<crate::quality::Quality>>>,
-    /// The count of the photos left to measure a burst of the analysis pass is gathering for
-    /// (`analysis.rs`).
+    /// The count of the photos left to measure a burst of the analysis pass is gathering for, and
+    /// how many of its batches the window has heard of (`analysis.rs`).
     pub(crate) counting: RefCell<Option<glib::SourceId>>,
+    pub(crate) batches: Cell<u64>,
     /// The Map tab, made at its first opening and reused (`map/`).
     pub(crate) map: RefCell<Option<Rc<crate::map::Map>>>,
     /// The sidecar writes, one after another (`cull::write`).
@@ -163,7 +164,7 @@ impl Window {
         let stacks = gtk::ToggleButton::builder()
             .icon_name("view-paged-symbolic")
             .tooltip_text("Show Stacks (S)")
-            .active(true)
+            .active(shell.config.borrow().stacks)
             .focus_on_click(false)
             .valign(gtk::Align::Center)
             .visible(false)
@@ -284,6 +285,7 @@ impl Window {
             groups: RefCell::default(),
             quality: RefCell::default(),
             counting: RefCell::default(),
+            batches: Cell::new(0),
             map: RefCell::default(),
             writes,
             history: History::default(),
@@ -313,11 +315,19 @@ impl Window {
             glib::Propagation::Stop
         });
         window.connect_tabs();
-        // The toggle outlives each library's grid, so it asks whichever grid is open.
+        // The toggle outlives each library's grid, so it asks whichever grid is open, and its
+        // choice is the config's, which every window follows.
         let weak = Rc::downgrade(&window);
-        window.stacks.connect_toggled(move |_| {
-            if let Some(grid) = weak.upgrade().and_then(|w| w.grid()) {
+        window.stacks.connect_toggled(move |toggle| {
+            let Some(window) = weak.upgrade() else {
+                return;
+            };
+            if let Some(grid) = window.grid() {
                 grid.refresh();
+            }
+            let stacks = toggle.is_active();
+            if window.shell.config.borrow().stacks != stacks {
+                window.shell.update(|c| c.stacks = stacks);
             }
         });
         let weak = Rc::downgrade(&window);
@@ -363,6 +373,9 @@ impl Window {
         }
         if old.smart_albums != new.smart_albums {
             self.albums.fill(&new.smart_albums);
+        }
+        if old.stacks != new.stacks {
+            self.stacks.set_active(new.stacks);
         }
         if old.burst_gap_s != new.burst_gap_s
             && let Some(grid) = self.grid()

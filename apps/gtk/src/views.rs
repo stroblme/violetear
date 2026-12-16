@@ -18,6 +18,7 @@ use crate::{compare, cull, menu, survey};
 use adw::prelude::*;
 use colibri_core::Query;
 use gtk::{gdk, gio, glib};
+use std::collections::HashMap;
 use std::rc::Rc;
 use std::sync::Arc;
 use std::time::Duration;
@@ -172,8 +173,20 @@ impl Window {
         self.tabs.set_selected_page(&page);
     }
 
-    /// Ask the library again for the grid and the folders, once a burst of its news has
-    /// gathered for [`SETTLE`].
+    /// Show `folder` as picking its row does, letting go of the search of a smart album or a
+    /// span of the timeline picked before, since they search the whole library where a folder
+    /// picks a place, while a search typed stays.
+    pub(crate) fn pick_folder(&self, folder: &str) {
+        if (self.albums.picked() || self.timeline.picked())
+            && let Some(grid) = self.grid()
+        {
+            grid.drop_search();
+        }
+        self.show_folder(folder);
+    }
+
+    /// Ask the library again for the grid, the folders, the timeline and the open duplicates and
+    /// quality tabs, once a burst of its news has gathered for [`SETTLE`].
     pub(crate) fn refresh_soon(self: &Rc<Self>) {
         if self.soon.borrow().is_some() {
             return;
@@ -187,6 +200,13 @@ impl Window {
                 window.refresh_timeline();
                 if let Some(grid) = window.grid() {
                     grid.refresh();
+                }
+                // After the grid's, so a write that landed before is older than their queries.
+                if let Some(groups) = window.groups.borrow().clone() {
+                    groups.refresh();
+                }
+                if let Some(quality) = window.quality.borrow().clone() {
+                    quality.refresh();
                 }
                 if let Some(map) = window.map.borrow().clone() {
                     map.refresh();
@@ -281,6 +301,32 @@ impl Window {
             return quality.selected();
         }
         self.grid().map(|grid| grid.selected()).unwrap_or_default()
+    }
+
+    /// The photos the duplicates and quality tabs hold, whose items the grid takes as it lists
+    /// them.
+    pub(crate) fn held(&self) -> Vec<Item> {
+        let mut held = (self.groups.borrow().as_ref()).map_or_else(Vec::new, |g| g.items());
+        held.extend((self.quality.borrow().as_ref()).map_or_else(Vec::new, |q| q.items()));
+        held
+    }
+
+    /// The item of each photo the window's views hold, by its path: the duplicates' and the
+    /// quality suspects', then the grid's with the partners its closed stacks hide, which win, so
+    /// a tab takes the one item the window has for a photo.
+    pub(crate) fn shared(&self) -> HashMap<String, Item> {
+        let grid: Vec<Item> = self.grid().map(|g| g.items().collect()).unwrap_or_default();
+        (self.held().into_iter().chain(self.with_partners(&grid)))
+            .map(|i| (i.rel(), i))
+            .collect()
+    }
+
+    /// A new item for `photo`, which no view holds, marked as the grid marks one with edits not
+    /// saved.
+    pub(crate) fn item(&self, photo: colibri_core::Photo) -> Item {
+        let item = Item::new(photo);
+        item.set_edited(self.edit.unsaved(&item.rel()));
+        item
     }
 
     /// `items` with the partners each closed stack's top among them stands for in the grid.

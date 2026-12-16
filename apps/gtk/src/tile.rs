@@ -1,5 +1,5 @@
-//! A photo as the duplicate, similar and quality views show it: its thumbnail over its name, a
-//! line of details, chips saying why it is listed and its stars, label and flag, dimmed while it
+//! A photo as the duplicate, similar and quality views show it: its thumbnail over its name, its
+//! folder, a line of details, chips saying why it is listed and its stars, label and flag, dimmed while it
 //! is rejected and outlined while it is the one the keys act on.
 //!
 //! A tile is bound to an item and unbound again as its list reuses it, following the item's
@@ -25,6 +25,7 @@ pub struct Tile {
     /// Over a photo that has no thumbnail.
     broken: gtk::Image,
     name: gtk::Label,
+    folder: gtk::Label,
     details: gtk::Label,
     chips: gtk::Box,
     badges: Badges,
@@ -58,7 +59,8 @@ impl Tile {
                 .css_classes(classes)
                 .build()
         };
-        let (name, details) = (label(&[]), label(&["caption", "dimmed"]));
+        let (name, folder) = (label(&[]), label(&["caption", "dimmed"]));
+        let details = label(&["caption", "dimmed"]);
         let chips = gtk::Box::builder().spacing(4).visible(false).build();
         let badges = Badges::new(false);
         let root = gtk::Box::builder()
@@ -69,6 +71,7 @@ impl Tile {
             .build();
         root.append(&frame);
         root.append(&name);
+        root.append(&folder);
         root.append(&details);
         root.append(&chips);
         root.append(&badges.strip);
@@ -78,6 +81,7 @@ impl Tile {
             picture,
             broken,
             name,
+            folder,
             details,
             chips,
             badges,
@@ -85,11 +89,12 @@ impl Tile {
         })
     }
 
-    /// Show `item` over `details` and `chips` until [`unbind`](Self::unbind), its thumbnail
-    /// asked of `thumbs`.
+    /// Show `item` over `details`, none where empty, and `chips` until [`unbind`](Self::unbind),
+    /// its thumbnail asked of `thumbs`.
     pub fn bind(self: &Rc<Self>, item: &Item, details: &str, chips: &[&str], thumbs: &Rc<Thumbs>) {
         self.unbind(thumbs);
         self.details.set_label(details);
+        self.details.set_visible(!details.is_empty());
         while let Some(chip) = self.chips.first_child() {
             self.chips.remove(&chip);
         }
@@ -150,14 +155,18 @@ impl Tile {
         }
     }
 
-    /// The photo's name, stars, label and flag, and the dimming of a reject.
+    /// The photo's name, folder, stars, label and flag, and the dimming of a reject.
     fn redraw(&self) {
         let Some(item) = self.item() else {
             return;
         };
         let photo = item.photo();
-        let name = photo.rel.rsplit('/').next().unwrap_or(&photo.rel);
+        let (folder, name) = photo
+            .rel
+            .rsplit_once('/')
+            .unwrap_or(("Library", &photo.rel));
         self.name.set_label(name);
+        self.folder.set_label(folder);
         self.root.set_tooltip_text(Some(&photo.rel));
         self.badges.show(&photo);
         match photo.meta.flag == Flag::Reject {
