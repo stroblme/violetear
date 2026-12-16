@@ -45,11 +45,13 @@
 //! - `COLIBRI_BENCH_OPEN_IMPORT=<source>` with a folder: opens the Import dialog on `<source>`
 //!   once the walk has landed and leaves it to the pointer, for a screenshot, since a
 //!   `GtkFileDialog` does nothing under Xvfb. It prints nothing and does not quit.
-//! - `COLIBRI_BENCH_RENAME=1` with a folder inside `/tmp`: renames the grid's first three photos
-//!   by `trip-{seq:2}` through the Rename dialog and, once the watcher has brought their new names
-//!   into the grid, prints the selection's names as `bench rename renamed <names>`. Then it runs
-//!   the toast's Undo and prints `bench rename undone <names>` the same way, and exits 1 unless the
-//!   selection followed both. It writes, so it refuses a library outside `/tmp`.
+//! - `COLIBRI_BENCH_RENAME=1` with a folder inside `/tmp`: opens the folders of the grid's first
+//!   three photos in the Folders pane, renames the photos by `trip-{seq:2}` through the Rename
+//!   dialog and, once the watcher has brought their new names into the grid, prints the
+//!   selection's names as `bench rename renamed <names> tree=<bool>`, where `tree` says whether
+//!   the Folders pane had the new names as the rename landed. Then it runs the toast's Undo and
+//!   prints `bench rename undone <names>` the same way, and exits 1 unless the selection followed
+//!   both and the Folders pane the rename. It writes, so it refuses a library outside `/tmp`.
 //! - `COLIBRI_BENCH_COMPARE=1` (or `<file.png>` for a picture after its pans) with a folder inside
 //!   `/tmp`: compares the grid's first two images, zooms the select to 100 % and pans it, and
 //!   prints each side's zoom and centre as `bench compare select scale=<z> centre=<x>,<y>
@@ -191,12 +193,16 @@
 //!   `/tmp`: adds `Burst/` with 3000 photos, links to one, and once the watcher has brought them
 //!   in opens it in the Folders pane and prints `bench tree expanded rows=<n> photos=<m> <ms>
 //!   longest-stall <ms>`, from opening it to the first frame with its rows and the longest the
-//!   main loop went without a turn meanwhile. Then it opens one of them in the loupe
-//!   through the tree, steps on and prints `bench tree followed <rel>` once the tree's selection
-//!   has followed, and with the grid in front picks a photo of another folder and prints `bench
-//!   tree picked <rel> folder=<folder>` once the grid has it selected, and `bench tree menu
-//!   sections=<n>` once the Menu key has opened the photo menu on its row. It writes, so it
-//!   refuses a library outside `/tmp`.
+//!   main loop went without a turn meanwhile, exiting 1 unless its rows are in their natural
+//!   order. Then it opens one of them in the loupe through the tree, steps on and prints `bench
+//!   tree followed <rel>` once the tree's selection has followed, and with the grid in front picks
+//!   a photo of another folder and prints `bench tree picked <rel> folder=<folder>` once the grid
+//!   has it selected, and `bench tree menu sections=<n>` once the Menu key has opened the photo
+//!   menu on its row. It prints `bench tree stack closed <rel>` once a pick outside the stack a
+//!   pick opened has closed it, then clicks the rows by XTEST and prints `bench tree clicked again
+//!   <rel>` once a click on the photo's row picked already has picked it again, and `bench tree
+//!   clicked folder=<rel>` once a click has opened a folder, one on its arrow closed it and a
+//!   double click opened it alone. It writes, so it refuses a library outside `/tmp`.
 //! - `COLIBRI_BENCH_SIDEBAR=1` (or a folder for pictures of the Info and Edit panes, light and
 //!   dark, as the sidebar opens and dragged to its narrowest) with a folder: opens `DSCF0401.JPG`
 //!   in the loupe with the Edit pane in front and every section open, lays Black & White by its
