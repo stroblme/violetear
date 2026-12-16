@@ -269,7 +269,11 @@ impl Groups {
         let Some(library) = window.library() else {
             return;
         };
-        self.find.set(find);
+        // The other find's groups go, so none keeps its row under that find's heading.
+        if self.find.replace(find) != find {
+            self.store.remove_all();
+            self.groups.take();
+        }
         let ticket = self.ticket.get() + 1;
         self.ticket.set(ticket);
         self.heard.set(window.batches.get());
