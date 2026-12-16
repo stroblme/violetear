@@ -2,6 +2,7 @@
 //! geometry, laid onto a photo from the Edit pane and onto a selection by a batch save.
 
 use super::Edit;
+use crate::toasts::Toast;
 use adw::prelude::*;
 use std::rc::Rc;
 
@@ -40,11 +41,12 @@ pub fn delete(edit: &Rc<Edit>, name: &str) {
     };
     window.shell.update(|c| drop(c.presets.remove(name)));
     let (weak, name) = (Rc::downgrade(&window), name.to_string());
-    edit.toast_with_undo(&format!("Deleted the preset {name}"), move || {
+    let toast = Toast::new(&format!("Deleted the preset {name}")).button("_Undo", move || {
         if let Some(window) = weak.upgrade() {
             window
                 .shell
                 .update(|c| drop(c.presets.insert(name.clone(), preset.clone())));
         }
     });
+    window.toasts.add(toast);
 }

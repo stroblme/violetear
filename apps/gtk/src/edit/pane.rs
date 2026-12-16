@@ -461,7 +461,6 @@ impl Pane {
         });
     }
 
-    /// Offer Overwrite only for a photo whose format colibri can write.
     /// Offer Overwrite… or not, saying `why` where the library does not offer it at all.
     pub fn set_overwritable(&self, on: bool, why: Option<&str>) {
         self.overwrite.set_sensitive(on);
@@ -556,11 +555,7 @@ impl Pane {
     /// The adjustments of the photo the pane edits.
     fn params(&self) -> Params {
         let edit = self.edit.borrow().upgrade();
-        let rel = edit.as_ref().and_then(|e| e.item()).map(|i| i.rel());
-        match (edit, rel) {
-            (Some(edit), Some(rel)) => edit.params(&rel),
-            _ => Params::default(),
-        }
+        edit.map_or_else(Params::default, |edit| edit.item_params())
     }
 
     /// Set every control to `params`, writing nothing back.
