@@ -13,7 +13,6 @@ use std::io::{Cursor, Seek, Write};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering};
 
-use image::{DynamicImage, Rgba32FImage};
 use rayon::prelude::*;
 use serde::{Deserialize, Serialize};
 use tiff::encoder::colortype::{ColorType, RGB16, RGBA16};
@@ -21,7 +20,7 @@ use tiff::encoder::{DirectoryEncoder, TiffKind};
 use tiff::tags::{ExtraSamples, Tag, Type};
 
 use crate::decode::{self, Rgba32F};
-use crate::develop::{self, LensInfo, Params};
+use crate::develop::{self, Params};
 use crate::fs::Etag;
 use crate::rename::{self, Template};
 use crate::{Error, Result, color, sidecar};
@@ -276,14 +275,8 @@ pub fn export(source: &Path, params: &Params, dest: &Path, opts: &ExportOptions)
     // Made before the photo is, so a sidecar that cannot be stripped leaves nothing written.
     let beside = sidecar_beside(source, opts.metadata, same)?;
 
-    let decoded = decode::decode(source)?;
+    let decoded = develop::render(source, params)?;
     let mut pixels = decoded.pixels;
-    // Lens correction looks its profile up by the camera and lens the source's EXIF names.
-    let lens = match params.lens.enabled {
-        true => LensInfo::from(&crate::exif::read(source)?),
-        false => LensInfo::default(),
-    };
-    develop::apply(&mut pixels, params, &lens);
     if let Some(size) = opts.size {
         pixels = resized(pixels, size)?;
     }
@@ -396,14 +389,7 @@ fn resized(pixels: Rgba32F, size: Size) -> Result<Rgba32F> {
         return Ok(pixels);
     }
     let alpha = pixels.data.as_chunks::<4>().0.iter().any(|p| p[3] < 1.0);
-    let image = Rgba32FImage::from_raw(pixels.width, pixels.height, pixels.data)
-        .expect("four values a pixel");
-    let image = decode::resize(DynamicImage::ImageRgba32F(image), width, height, alpha)?;
-    Ok(Rgba32F {
-        width,
-        height,
-        data: image.into_rgba32f().into_raw(),
-    })
+    decode::resized(pixels, width, height, alpha)
 }
 
 /// Set `mark`'s text into `pixels` in white at its opacity, blended in linear light.
@@ -736,6 +722,7 @@ fn put_fields<W: Write + Seek, K: TiffKind>(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use image::DynamicImage;
 
     /// The generated library's Alps photo, a Canon JPEG turned by Orientation 6, copied into
     /// `dir` with a sidecar beside it.

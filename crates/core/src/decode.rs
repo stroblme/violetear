@@ -67,19 +67,17 @@ pub fn decode_scaled(path: &Path, max_edge: u32) -> Result<Decoded> {
         // A save carries this along, and the pixels must not be turned twice.
         let _ = Orientation::remove_from_exif_chunk(exif);
     }
-    let (width, height) = (image.width(), image.height());
     // ponytail: the whole photo is converted before it is shrunk, in linear light, which costs a
     // 24 MP JPEG about 100 ms and 100 MB more than the full decode. Shrinking first in the file's
     // own space, as darktable's mipmaps do, would make a preview far cheaper.
-    let linear = color::to_linear(&image, &mut icc);
-    drop(image);
-    let linear = Rgba32FImage::from_raw(width, height, linear).expect("four values a pixel");
-    let linear = shrink(DynamicImage::ImageRgba32F(linear), max_edge, alpha)?.into_rgba32f();
-    let pixels = Rgba32F {
-        width: linear.width(),
-        height: linear.height(),
-        data: linear.into_raw(),
+    let linear = Rgba32F {
+        width: image.width(),
+        height: image.height(),
+        data: color::to_linear(&image, &mut icc),
     };
+    drop(image);
+    let (width, height) = fit(linear.width, linear.height, max_edge);
+    let pixels = resized(linear, width, height, alpha)?;
     Ok(Decoded {
         pixels,
         icc,
@@ -164,7 +162,7 @@ fn iptc(mut resources: &[u8]) -> Option<Vec<u8>> {
 }
 
 /// `width` × `height` shrunk to fit `edge` × `edge`, never grown.
-fn fit(width: u32, height: u32, edge: u32) -> (u32, u32) {
+pub(crate) fn fit(width: u32, height: u32, edge: u32) -> (u32, u32) {
     let long = width.max(height);
     if long <= edge {
         return (width, height);
@@ -179,16 +177,23 @@ pub(crate) fn shrink(image: DynamicImage, edge: u32, alpha: bool) -> Result<Dyna
     resize(image, width, height, alpha)
 }
 
+/// `pixels` resized to `width` × `height` by [`resize`].
+pub(crate) fn resized(pixels: Rgba32F, width: u32, height: u32, alpha: bool) -> Result<Rgba32F> {
+    let image = Rgba32FImage::from_raw(pixels.width, pixels.height, pixels.data)
+        .expect("four values a pixel");
+    let image = resize(DynamicImage::ImageRgba32F(image), width, height, alpha)?.into_rgba32f();
+    Ok(Rgba32F {
+        width: image.width(),
+        height: image.height(),
+        data: image.into_raw(),
+    })
+}
+
 /// `image` resized to `width` × `height` with Lanczos3, its colours weighted by their alpha unless
 /// `alpha` says the photo has none. Lanczos3 is the sharpest of the usual windowed sincs and the
 /// filter darktable scales an export with by default, at the cost of a faint ring beside a hard
 /// edge.
-pub(crate) fn resize(
-    image: DynamicImage,
-    width: u32,
-    height: u32,
-    alpha: bool,
-) -> Result<DynamicImage> {
+fn resize(image: DynamicImage, width: u32, height: u32, alpha: bool) -> Result<DynamicImage> {
     if (width, height) == (image.width(), image.height()) {
         return Ok(image);
     }

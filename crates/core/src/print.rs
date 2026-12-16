@@ -3,10 +3,8 @@
 
 use std::path::Path;
 
-use image::{DynamicImage, Rgba32FImage};
-
-use crate::decode::{self, Rgba32F};
-use crate::develop::{self, LensInfo, Params};
+use crate::decode;
+use crate::develop::{self, Params};
 use crate::{Result, color};
 
 /// A page's photo, straight sRGB RGBA8 converted exactly, row by row from the top left.
@@ -21,22 +19,10 @@ pub struct Printed {
 /// area in the printer's pixels, or with `fill` to cover it. A photo smaller than that is never
 /// grown, as the page scales it.
 pub fn render(source: &Path, params: &Params, page: (u32, u32), fill: bool) -> Result<Printed> {
-    let mut pixels = decode::decode(source)?.pixels;
-    // Lens correction looks its profile up by the camera and lens the source's EXIF names.
-    let lens = match params.lens.enabled {
-        true => LensInfo::from(&crate::exif::read(source)?),
-        false => LensInfo::default(),
-    };
-    develop::apply(&mut pixels, params, &lens);
-    let (width, height) = (pixels.width, pixels.height);
-    let image = Rgba32FImage::from_raw(width, height, pixels.data).expect("four values a pixel");
-    let edge = edge((width, height), page, fill);
-    let shrunk = decode::shrink(DynamicImage::ImageRgba32F(image), edge, true)?.into_rgba32f();
-    let pixels = Rgba32F {
-        width: shrunk.width(),
-        height: shrunk.height(),
-        data: shrunk.into_raw(),
-    };
+    let pixels = develop::render(source, params)?.pixels;
+    let edge = edge((pixels.width, pixels.height), page, fill);
+    let (width, height) = decode::fit(pixels.width, pixels.height, edge);
+    let pixels = decode::resized(pixels, width, height, true)?;
     Ok(Printed {
         width: pixels.width,
         height: pixels.height,

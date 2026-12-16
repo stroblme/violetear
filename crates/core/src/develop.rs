@@ -34,12 +34,15 @@ mod retouch;
 mod scene;
 mod tone;
 
+use std::path::Path;
 use std::sync::OnceLock;
 
 use rayon::prelude::*;
 use serde::{Deserialize, Serialize};
 
+use crate::Result;
 pub use crate::decode::Rgba32F;
+use crate::decode::{self, Decoded};
 pub use auto::{auto_exposure, auto_white_balance};
 pub use detail::Detail;
 pub use geometry::Geometry;
@@ -274,9 +277,22 @@ fn map(src: Option<&[f32]>, dst: &mut [f32], pixel: impl Fn([f32; 3]) -> [f32; 3
     }
 }
 
+/// The photo at `source` decoded whole and rendered with `params` by [`apply`], as a save or a
+/// print does, with what its file carries beside the pixels. Lens correction looks its profile up
+/// by the camera and lens the source's EXIF names.
+pub(crate) fn render(source: &Path, params: &Params) -> Result<Decoded> {
+    let mut decoded = decode::decode(source)?;
+    let lens = match params.lens.enabled {
+        true => LensInfo::from(&crate::exif::read(source)?),
+        false => LensInfo::default(),
+    };
+    apply(&mut decoded.pixels, params, &lens);
+    Ok(decoded)
+}
+
 /// `params` rendered onto `pixels` in place, keeping no stage's output, as a save does. The
 /// geometry gives `pixels` the size of its crop, and `lens` names the lens it was taken with.
-pub(crate) fn apply(pixels: &mut Rgba32F, params: &Params, lens: &LensInfo) {
+fn apply(pixels: &mut Rgba32F, params: &Params, lens: &LensInfo) {
     let profile = params.lens.enabled.then(|| lens::find(lens)).flatten();
     for stage in STAGES {
         if !stage.is_identity(params, profile.as_ref()) {
