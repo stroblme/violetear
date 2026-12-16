@@ -138,7 +138,7 @@ impl Stage {
             ..self.geometry
         };
         let (fw, fh) = geometry::frame_size(w, h, &g);
-        let (tw, th) = if g.rotate % 2 == 1 { (h, w) } else { (w, h) };
+        let (tw, th) = turned(self.size, &g);
         let (rw, rh) = (fw as f32 / tw as f32, fh as f32 / th as f32);
         [(1.0 - rw) / 2.0, (1.0 - rh) / 2.0, rw, rh]
     }
@@ -210,12 +210,7 @@ impl Stage {
             (MIN_CROP / rw) as f32 * region[2],
             (MIN_CROP / rh) as f32 * region[3],
         ];
-        let (w, h) = self.size;
-        let (tw, th) = if self.geometry.rotate % 2 == 1 {
-            (h, w)
-        } else {
-            (w, h)
-        };
+        let (tw, th) = turned(self.size, &self.geometry);
         // The aspect in normalised units, a pixel aspect over the frame's own, the way round the
         // crop stands, which a quarter turn and its undo flip under a held aspect.
         let wide = from.width * tw as f32 >= from.height * th as f32;
@@ -427,6 +422,15 @@ fn dragged(
     }
 }
 
+/// A `size` photo's width and height the way `geometry`'s quarter turns stand it.
+pub(crate) fn turned((w, h): (u32, u32), geometry: &Geometry) -> (u32, u32) {
+    if geometry.rotate % 2 == 1 {
+        (h, w)
+    } else {
+        (w, h)
+    }
+}
+
 /// The largest crop of `aspect`, a width over a height in the output's pixels, centred in the
 /// region of a `size` photo under `geometry`, turned to the region's own orientation.
 pub(super) fn fitted(size: (u32, u32), geometry: &Geometry, aspect: f32) -> Crop {
@@ -436,12 +440,7 @@ pub(super) fn fitted(size: (u32, u32), geometry: &Geometry, aspect: f32) -> Crop
         geometry: *geometry,
     };
     let [rx, ry, rw, rh] = stage.region();
-    let (w, h) = size;
-    let (tw, th) = if geometry.rotate % 2 == 1 {
-        (h, w)
-    } else {
-        (w, h)
-    };
+    let (tw, th) = turned(size, geometry);
     let (pw, ph) = (rw * tw as f32, rh * th as f32);
     let aspect = if (pw >= ph) == (aspect >= 1.0) {
         aspect
