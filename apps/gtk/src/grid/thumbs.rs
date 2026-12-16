@@ -78,9 +78,11 @@ impl Thumbs {
         }
     }
 
-    /// Ask for `item`'s thumbnail, unless it has one or has been asked for.
+    /// Ask for `item`'s thumbnail while a cell shows it, unless it has one or has been asked for.
     pub fn want(self: &Rc<Self>, item: &Item) {
-        self.ask(item, None);
+        if item.is_shown() {
+            self.ask(item, None);
+        }
     }
 
     fn ask(self: &Rc<Self>, item: &Item, cell: Option<&gtk::Widget>) {

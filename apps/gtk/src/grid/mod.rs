@@ -350,34 +350,32 @@ impl Grid {
     /// ([`Renamed::take`]). Answers the items it did not place, by path, which the partners of
     /// a stack it closed take (`stacks.rs`).
     fn merge(&self, rows: Vec<Row>, ticket: u64) -> HashMap<String, Item> {
+        let Some(window) = self.window.upgrade() else {
+            return HashMap::new();
+        };
         let old: Vec<Item> = self.items().collect();
         // A partner a closed stack hid keeps its item as the stack opens, and one it shows as it
         // closes, and a photo the duplicates or quality tab holds is its item, so the window has
         // one item a photo.
         let hidden: Vec<Item> = self.partners.borrow().values().flatten().cloned().collect();
-        let held = self.window.upgrade().map(|w| w.held()).unwrap_or_default();
+        let held = window.held();
         let mut by_rel: HashMap<String, Item> = (held.iter().chain(&old).chain(&hidden))
             .map(|i| (i.rel(), i.clone()))
             .collect();
         let mut renamed = self.renamed.borrow_mut();
         let mut items = Vec::with_capacity(rows.len());
         let mut placed = HashSet::new();
-        let edit = self.window.upgrade().map(|w| w.edit.clone());
         for (photo, stack, open) in rows {
             let item = match renamed.take(&photo, &mut by_rel) {
                 Some((item, false)) => item,
                 Some((item, true)) => {
-                    if item.update(photo, ticket) && item.is_shown() {
+                    if item.update(photo, ticket) {
                         self.thumbs.want(&item);
                     }
                     item
                 }
                 // A photo the grid let go of and finds again keeps its badge.
-                None => {
-                    let item = Item::new(photo);
-                    item.set_edited(edit.as_ref().is_some_and(|e| e.unsaved(&item.rel())));
-                    item
-                }
+                None => window.item(photo),
             };
             // Set apart from the photo, which `Item::update` may leave as it was.
             if item.stack() != stack {
@@ -403,9 +401,7 @@ impl Grid {
         }
         self.show_empty(items.is_empty());
         // A selected photo the answer left out leaves the selection with no word of it.
-        if let Some(window) = self.window.upgrade() {
-            window.sync_info();
-        }
+        window.sync_info();
         by_rel.retain(|_, item| !placed.contains(item));
         by_rel
     }

@@ -299,7 +299,7 @@ impl Quality {
                 reasons.insert(rel.clone(), suspect.reasons);
                 match shared.get(&rel) {
                     Some(item) => {
-                        if item.update(suspect.photo, asked) && item.is_shown() {
+                        if item.update(suspect.photo, asked) {
                             self.thumbs.want(item);
                         }
                         item.clone()

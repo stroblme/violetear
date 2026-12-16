@@ -321,7 +321,7 @@ impl Groups {
                         let details = details(&photo, distance);
                         let item = match shared.get(&photo.rel) {
                             Some(item) => {
-                                if item.update(photo, asked) && item.is_shown() {
+                                if item.update(photo, asked) {
                                     self.thumbs.want(item);
                                 }
                                 item.clone()
