@@ -78,9 +78,7 @@ impl Window {
 
     /// The loupe, while it is the tab in front.
     fn front_loupe(&self) -> Option<Rc<Loupe>> {
-        let front = self.tabs.selected_page().map(|page| page.child());
-        self.loupe()
-            .filter(|l| front.as_ref() == Some(l.page.upcast_ref()))
+        self.loupe().filter(|_| self.front() == Front::Loupe)
     }
 
     /// What the tab in front is.
@@ -282,28 +280,17 @@ impl Window {
     /// The photos the Info pane shows and the culling keys act on: the photo of the loupe, or of
     /// compare's or survey's active side, while it is in front, the grid's selection otherwise.
     pub fn current(&self) -> Vec<Item> {
-        let front = self.tabs.selected_page().map(|page| page.child());
-        let in_front = |page: &gtk::Widget| front.as_ref() == Some(page);
-        if let Some(loupe) = self.loupe().filter(|l| in_front(l.page.upcast_ref())) {
-            return loupe.item().into_iter().collect();
+        let one = |item: Option<Item>| -> Vec<Item> { item.into_iter().collect() };
+        match self.front() {
+            Front::Loupe => one(self.loupe().and_then(|l| l.item())),
+            Front::Compare => one(self.compare.borrow().as_ref().and_then(|c| c.active_item())),
+            Front::Survey => one(self.survey.borrow().as_ref().and_then(|s| s.active_item())),
+            Front::Groups => one(self.groups.borrow().as_ref().and_then(|g| g.active_item())),
+            Front::Quality => {
+                (self.quality.borrow().as_ref()).map_or_else(Vec::new, |q| q.selected())
+            }
+            _ => self.grid().map(|grid| grid.selected()).unwrap_or_default(),
         }
-        let compare = self.compare.borrow().clone();
-        if let Some(compare) = compare.filter(|c| in_front(c.page.upcast_ref())) {
-            return compare.active_item().into_iter().collect();
-        }
-        let survey = self.survey.borrow().clone();
-        if let Some(survey) = survey.filter(|s| in_front(s.page.upcast_ref())) {
-            return survey.active_item().into_iter().collect();
-        }
-        let groups = self.groups.borrow().clone();
-        if let Some(groups) = groups.filter(|g| in_front(g.page.upcast_ref())) {
-            return groups.active_item().into_iter().collect();
-        }
-        let quality = self.quality.borrow().clone();
-        if let Some(quality) = quality.filter(|q| in_front(q.page.upcast_ref())) {
-            return quality.selected();
-        }
-        self.grid().map(|grid| grid.selected()).unwrap_or_default()
     }
 
     /// The photos the duplicates and quality tabs hold, whose items the grid takes as it lists
@@ -435,13 +422,13 @@ impl Window {
     /// Select in the Folders pane the row of the loupe's photo, or of the grid's folder, while
     /// that view is in front.
     pub(crate) fn sync_tree(&self) {
-        let front = self.tabs.selected_page().map(|page| page.child());
-        if let Some(item) = self.front_loupe().and_then(|l| l.item()) {
-            self.folders.follow(&item.rel());
-        } else if let Some(grid) = self.grid()
-            && front.as_ref() == Some(grid.page.upcast_ref())
-        {
-            self.folders.follow(&grid.folder());
+        let followed = match self.front() {
+            Front::Loupe => self.loupe().and_then(|l| l.item()).map(|i| i.rel()),
+            Front::Grid => self.grid().map(|g| g.folder()),
+            _ => None,
+        };
+        if let Some(rel) = followed {
+            self.folders.follow(&rel);
         }
     }
 
