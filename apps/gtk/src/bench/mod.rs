@@ -27,7 +27,8 @@
 //!   and hides it with Escape through `build-aux/xtest.py`, and from the loupe brings it back
 //!   with `Ctrl+Shift+F`, then runs a smart album and a span of the timeline, picking a folder
 //!   after each, printing `bench search shown`, `hidden`, `from-loupe`, `album … folder=` and
-//!   `span … folder=` lines, and `bench search backspace` once a BackSpace pressed with the
+//!   `span … folder=` lines, clicks a year of the timeline open and shut, `bench search timeline
+//!   clicks`, and prints `bench search backspace` once a BackSpace pressed with the
 //!   `Ctrl+F` that slides the bar in has emptied its query. It exits 1 where the grid, the bar or
 //!   the Stacks toggle do not follow, the span loses its search or a folder keeps the album's or
 //!   the span's (`grid.rs`).

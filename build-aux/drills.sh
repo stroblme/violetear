@@ -120,7 +120,7 @@ drill_resize() {
 }
 
 drill_search() {
-	expect 'bench search backspace' "the grid's search bar never showed or hid or filtered as its keys and a smart album and a span of the timeline asked or a folder picked after them kept their search or a BackSpace as it slid in was lost" \
+	expect 'bench search backspace' "the grid's search bar never showed or hid or filtered as its keys and a smart album and a span of the timeline asked or a folder picked after them kept their search or a click on a year of the timeline did not open or close it or a BackSpace as it slid in was lost" \
 		on_copy COLIBRI_BENCH_SEARCH=1
 }
 

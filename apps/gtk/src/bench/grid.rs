@@ -152,8 +152,10 @@ pub fn resize(window: &Rc<Window>, shot: PathBuf) {
 /// Escape there hides the bar, `bench search hidden photos=<all>` once every photo shows again.
 /// `Ctrl+F` brings the query back and Escape in the bar hides it. With the loupe in front, where
 /// `Ctrl+F` does nothing and the toggle is hidden, `Ctrl+Shift+F` brings the grid to the front
-/// with the query, `bench search from-loupe query=dscf photos=<n>`. Last a smart album's search
-/// shows the hidden bar with its own query, `bench search album query=<q> photos=<n>`, and once
+/// with the query, `bench search from-loupe query=dscf photos=<n>`. Then a smart album's search
+/// shows the hidden bar with its own query, `bench search album query=<q> photos=<n>`, a click on
+/// a year of the timeline opens and picks it, a second closes it and a double click leaves it
+/// open, `bench search timeline clicks open=[true, false, true]`, and once
 /// Escape has hidden it, `Ctrl+F` and BackSpace pressed at once empty it, `bench search backspace
 /// photos=<all>`. It exits 1 where any of it does not hold. A `shot` that is no `1` gets pictures
 /// of the window with the bar shown as `<shot>` and hidden as `<shot>.hidden.png`.
@@ -289,6 +291,48 @@ pub fn search(window: &Rc<Window>, shot: PathBuf) {
         let why = "a folder picked after a span of the timeline kept its search";
         let n = soon(&win, 5, "search", why, || whole(folder)).await;
         println!("bench search span query={span} photos={found} folder={folder} photos={n}");
+        // A click on a year's row opens and picks it, a second closes it, and a double click
+        // leaves it as its first click did.
+        window.show_sidebar();
+        window.panes.set_visible_child_name("library");
+        // Laid out first, as the pane was not shown before.
+        glib::timeout_future(Duration::from_millis(400)).await;
+        next_frame(&window).await;
+        let mut open = Vec::new();
+        for presses in [1, 1, 2] {
+            let row = soon(
+                &win,
+                5,
+                "search",
+                "the timeline shows no row of 2025",
+                || window.timeline.row("2025", window.window.upcast_ref()),
+            )
+            .await;
+            let ((x, y), _) = row;
+            let (sx, sy) = window.window.surface_transform();
+            let press = "down; up; ".repeat(presses);
+            xtest(&format!(
+                "move {:.0} {:.0}; {press}sleep 0.6",
+                x + sx,
+                y + sy
+            ))
+            .await;
+            let row = window.timeline.row("2025", window.window.upcast_ref());
+            open.push(row.is_some_and(|(_, open)| open));
+        }
+        println!("bench search timeline clicks open={open:?}");
+        if open != [true, false, true] {
+            fail(
+                "search",
+                "a click on a year of the timeline did not open or close it, or a double click did not leave it as its first click did",
+            );
+        }
+        let why = "a click on a year of the timeline never picked it";
+        soon(&win, 5, "search", why, || {
+            shows(span).filter(|_| window.timeline.picked())
+        })
+        .await;
+        window.panes.set_visible_child_name("folders");
         // Back to the whole library, which the BackSpace step counts against.
         window.pick_folder("");
         // BackSpace pressed as the bar slides in, with no pause after Ctrl+F, empties the query
