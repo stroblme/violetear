@@ -528,7 +528,7 @@ pub fn open(window: &Rc<Window>) {
     let Some(candidate) = candidate else {
         return window.toast("Compare needs a second photo");
     };
-    window.opened(&select.rel());
+    window.note_opened(&select.rel());
     compare.open(pool, &select, &candidate);
     window.bring_up(&compare.page, "view-dual-symbolic", "Compare");
 }

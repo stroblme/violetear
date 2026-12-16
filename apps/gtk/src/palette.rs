@@ -229,7 +229,7 @@ fn recent_file(root: &Path) -> PathBuf {
 
 impl Window {
     /// Note that the photo at `rel` was opened, in the loupe or compare, for Go to Photo.
-    pub(crate) fn opened(&self, rel: &str) {
+    pub(crate) fn note_opened(&self, rel: &str) {
         let mut recent = self.palette.0.recent.borrow_mut();
         recent.retain(|r| r != rel);
         recent.insert(0, rel.to_string());

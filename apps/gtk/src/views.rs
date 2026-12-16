@@ -368,7 +368,7 @@ impl Window {
             return;
         };
         loupe.show(item);
-        self.opened(&item.rel());
+        self.note_opened(&item.rel());
         self.select_tab(&tab);
         self.loupe_moved();
     }
