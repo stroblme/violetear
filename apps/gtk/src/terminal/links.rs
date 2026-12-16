@@ -2,10 +2,11 @@
 //!
 //! An `http`, `https` or `mailto` URL goes to the desktop. A path to a folder or a photo of the
 //! library opens in colibri, and lights up only while it is there to open: VTE lights every match
-//! of a pattern it holds, so the path patterns are asked under the pointer alone ([`candidate`])
+//! of a pattern it holds, so the path patterns are asked under the pointer alone ([`candidates`])
 //! and a path found there is handed to VTE as a pattern of its own ([`light`]).
 
 use super::Term;
+use crate::work::off_thread;
 use colibri_core::Kind;
 use gtk::glib::translate::{FromGlibPtrFull, ToGlibPtr};
 use gtk::prelude::*;
@@ -234,7 +235,10 @@ fn target_at(term: &Term, x: f64, y: f64) -> Option<Target> {
 }
 
 /// The pointer over `(x, y)`: the path there lit where it is the library's, and nothing else.
-fn hover(term: &Term, x: f64, y: f64) {
+/// Its files are looked up off the main loop, which a slow disk such as sshfs would hold up, and
+/// the answer lights the path only while the pointer is still on it, from the next motion on, as
+/// VTE looks for what to light as the pointer moves.
+fn hover(term: &Rc<Term>, x: f64, y: f64) {
     let texts = candidates(term, x, y);
     if *term.links.hovered.borrow() == texts {
         return;
@@ -242,14 +246,30 @@ fn hover(term: &Term, x: f64, y: f64) {
     if let Some(tag) = term.links.lit.take() {
         term.view.match_remove(tag);
     }
-    if let Some(text) = texts.iter().find(|text| found(term, text).is_some()) {
-        light(term, text);
-    }
-    term.links.hovered.replace(texts);
+    term.links.hovered.replace(texts.clone());
+    let Some(root) = term.library.clone().filter(|_| !texts.is_empty()) else {
+        return;
+    };
+    let (dir, home, asked) = (term.dir(), glib::home_dir(), texts.clone());
+    let weak = Rc::downgrade(term);
+    glib::spawn_future_local(async move {
+        let found = off_thread("terminal link", move || {
+            (asked.into_iter()).find(|text| resolve(text, &dir, &root, &home).is_some())
+        });
+        let found = found.await.flatten();
+        let Some(term) = weak.upgrade() else { return };
+        if let Some(text) = found.filter(|_| *term.links.hovered.borrow() == texts) {
+            light(&term, &text);
+        }
+    });
 }
 
-/// Light `text`, the path under the pointer, VTE lighting a match only where the pointer is.
+/// Light `text`, the path under the pointer, in place of any lit before, VTE lighting a match only
+/// where the pointer is.
 fn light(term: &Term, text: &str) {
+    if let Some(tag) = term.links.lit.take() {
+        term.view.match_remove(tag);
+    }
     match vte4::Regex::for_match(&literal(text), PCRE2_MULTILINE) {
         Ok(regex) => {
             let tag = term.view.match_add_regex(&regex, 0);
@@ -352,6 +372,15 @@ fn literal(text: &str) -> String {
         pattern.push(c);
     }
     pattern
+}
+
+#[cfg(feature = "bench")]
+impl Term {
+    /// Whether the path under `(x, y)` is lit, for `COLIBRI_BENCH_SHELL`.
+    pub fn lit_at(&self, x: f64, y: f64) -> bool {
+        let (text, tag) = self.view.check_match_at(x, y);
+        text.is_some() && self.links.lit.get() == Some(tag)
+    }
 }
 
 /// Hand a URL to the desktop.

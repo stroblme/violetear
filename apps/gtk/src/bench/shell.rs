@@ -1,11 +1,15 @@
-//! `COLIBRI_BENCH_SHELL`, a held shell across two launches on one scratch state, as accent's
+//! `COLIBRI_BENCH_SHELL`, a held shell across three launches on one scratch state, as accent's
 //! `ACCENT_BENCH_HOLD` drills it.
 //!
 //! `open` opens a terminal at the library root, runs `colibri-cli query 'rating:>=4'` in it
-//! through the pty, which proves the shell's `PATH` and `COLIBRI_LIBRARY`, prints the times and
-//! closes the window. `back` finds the shell attached again behind the grid, shows it, checks its
-//! screen came back, then closes its tab and ends the holder with `fuser -k` on its lock. `hold`
-//! runs the query as `open` does and stays, for a picture.
+//! through the pty, which proves the shell's `PATH` and `COLIBRI_LIBRARY`, checks that the photo's
+//! path in the answer lights under the pointer and that F10 reaches a program in the shell, then
+//! moves the shell into `2025`, which it reports by OSC 7, prints the times and closes the
+//! window. `back` finds the shell attached again behind the grid, shows it, checks its screen and
+//! folder came back and closes the window. Between it and `lost` the Makefile ends the holder, as
+//! a reboot would, and `lost` finds the shell started again in `2025`, asks before Close Tab
+//! ends the `sleep` it runs, answers Close and ends the holder with `fuser -k` on its lock.
+//! `hold` runs the query as `open` does and stays, for a picture.
 //!
 //! The holder lives in `$TMPDIR/colibri-<uid>`, so the drill refuses a `TMPDIR` that is not the
 //! scratch one `build-aux/headless.sh` gives, and with it the user's own holder and shells.
@@ -16,7 +20,7 @@ use crate::window::Window;
 use adw::prelude::*;
 use gtk::glib;
 use std::os::unix::fs::MetadataExt;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::time::{Duration, Instant};
 use vte4::TerminalExt;
@@ -46,7 +50,8 @@ pub fn drill(window: &Rc<Window>, step: String) {
             std::process::exit(1);
         }
         match step.as_str() {
-            "back" => back(&window, &lock).await,
+            "back" => back(&window).await,
+            "lost" => lost(&window, &lock).await,
             hold => open(&window, hold == "hold").await,
         }
     });
@@ -89,17 +94,93 @@ async fn open(window: &Rc<Window>, hold: bool) {
         let text = term.text();
         return fail(window, &format!("the query's answer never showed: {text}"));
     }
+    let queried = ms(asked);
+    if hold {
+        return;
+    }
+    let lit = lights(window, &term, RATED).await;
+    let f10 = f10(window, &term).await;
+    term.view
+        .feed_child(b"cd 2025 && printf '\\033]7;file://%s%s\\033\\\\' \"$HOSTNAME\" \"$PWD\"\n");
+    if until(Duration::from_secs(10), || folder(&term))
+        .await
+        .is_none()
+    {
+        let (uri, text) = (term.view.current_directory_uri(), term.text());
+        return fail(
+            window,
+            &format!("the shell never reported its folder: {uri:?} {text}"),
+        );
+    }
     println!(
-        "bench shell open {opened:.0} prompt {prompted:.0} query {:.0} id={}",
-        ms(asked),
+        "bench shell open {opened:.0} prompt {prompted:.0} query {queried:.0} lit={lit} f10={f10} id={}",
         term.id
     );
-    if !hold {
-        window.window.close();
+    if !lit || f10 != "shell" {
+        return fail(
+            window,
+            "the photo's path never lit or F10 never reached the shell",
+        );
+    }
+    window.window.close();
+}
+
+/// Whether `text` on the shell's screen lights once the pointer comes to rest on it, the file
+/// looked up off the main loop lighting it on the motion after its answer.
+async fn lights(window: &Window, term: &Term, text: &str) -> bool {
+    let shown = term.text();
+    let Some((row, col)) =
+        (shown.lines().enumerate()).find_map(|(row, line)| Some((row, line.find(text)?)))
+    else {
+        return false;
+    };
+    let (w, h) = (
+        term.view.char_width() as f64,
+        term.view.char_height() as f64,
+    );
+    let (x, y) = ((col as f64 + 1.5) * w, (row as f64 + 0.5) * h);
+    let at = |x: f64| {
+        let p = gtk::graphene::Point::new(x as f32, y as f32);
+        let p = term.view.compute_point(&window.window, &p).unwrap_or(p);
+        let (sx, sy) = window.window.surface_transform();
+        format!("{:.0} {:.0}", f64::from(p.x()) + sx, f64::from(p.y()) + sy)
+    };
+    super::loupe::xtest(&format!("move {}; sleep 0.3; move {}", at(x), at(x + 2.0))).await;
+    term.lit_at(x, y)
+}
+
+/// Where F10, the primary menu's key elsewhere, went with `cat -v` in front in the shell:
+/// `shell` where `cat` echoed it, `menu` where the primary menu opened.
+async fn f10(window: &Window, term: &Term) -> &'static str {
+    term.view.feed_child(b"cat -v\n");
+    term.view.grab_focus();
+    glib::timeout_future(Duration::from_millis(300)).await;
+    super::loupe::xtest("move 700 450; focus; key F10; sleep 0.3").await;
+    let menu = window.menu.is_active();
+    if menu {
+        super::loupe::xtest("key Escape; sleep 0.2").await;
+    }
+    let echoed = until(Duration::from_secs(2), || {
+        term.text().contains("^[[21~").then_some(())
+    });
+    let echoed = echoed.await.is_some();
+    term.view.feed_child(b"\x03");
+    // Back at the prompt, as what is typed before then goes with `cat`.
+    glib::timeout_future(Duration::from_millis(300)).await;
+    match (echoed, menu) {
+        (true, false) => "shell",
+        (_, true) => "menu",
+        _ => "nowhere",
     }
 }
 
-async fn back(window: &Rc<Window>, lock: &std::path::Path) {
+/// `Some` once the shell's folder, as it last reported it, is the library's `2025`.
+fn folder(term: &Term) -> Option<()> {
+    let uri = term.view.current_directory_uri()?;
+    uri.ends_with("/copy/2025").then_some(())
+}
+
+async fn back(window: &Rc<Window>) {
     let start = Instant::now();
     let Some(term) = until(Duration::from_secs(10), || {
         window.terminals().first().cloned()
@@ -122,26 +203,90 @@ async fn back(window: &Rc<Window>, lock: &std::path::Path) {
     if replayed.await.is_none() {
         return fail(window, "the shell's screen never came back");
     }
+    // The folder it reported comes back with the screen, before its next prompt.
+    let folder = folder(&term).is_some();
     println!(
-        "bench shell back listed {listed:.0} attached=false replayed {:.0} id={}",
+        "bench shell back listed {listed:.0} attached=false replayed {:.0} folder={folder} id={}",
         ms(shown),
         term.id
     );
+    if !folder {
+        return fail(window, "the shell's folder never came back with its screen");
+    }
+    window.window.close();
+}
+
+/// The shell the holder lost, started again in the folder it was last in.
+async fn lost(window: &Rc<Window>, lock: &Path) {
+    let Some(term) = until(Duration::from_secs(10), || {
+        window.terminals().first().cloned()
+    })
+    .await
+    else {
+        return fail(window, "the lost shell was not started again");
+    };
+    window.tabs.set_selected_page(&term.page);
+    let prompt = until(Duration::from_secs(10), || {
+        (!term.text().trim().is_empty()).then_some(())
+    });
+    if prompt.await.is_none() {
+        return fail(window, "the lost shell never printed a prompt");
+    }
+    term.view.feed_child(b"pwd\n");
+    let folder = until(Duration::from_secs(5), || {
+        term.text().contains("/copy/2025\n").then_some(())
+    });
+    let folder = folder.await.is_some();
+    println!("bench shell lost folder={folder}");
+    if !folder {
+        let text = term.text();
+        return fail(
+            window,
+            &format!("the lost shell did not start in 2025: {text}"),
+        );
+    }
     end(window, &term, lock).await;
 }
 
-/// Close the shell's tab, which ends it, end the holder by its lock and quit.
-async fn end(window: &Rc<Window>, term: &Rc<Term>, lock: &std::path::Path) {
-    window.tabs.set_selected_page(&term.page);
+/// Close the shell's tab while `sleep` runs in it, which asks first, answer Close, which ends the
+/// shell, end the holder by its lock and quit.
+async fn end(window: &Rc<Window>, term: &Rc<Term>, lock: &Path) {
+    term.view.feed_child(b"sleep 30\n");
+    let running = until(Duration::from_secs(10), || {
+        let listing = crate::terminal::held_listing();
+        listing.contains(r#""running":"sleep 30""#).then_some(())
+    });
+    if running.await.is_none() {
+        return fail(window, "the sleep never ran");
+    }
     let _ = WidgetExt::activate_action(&window.window, "win.close-tab", None);
+    let alert = until(Duration::from_secs(5), || {
+        (window.window.visible_dialog()).and_downcast::<adw::AlertDialog>()
+    })
+    .await;
+    let kept = window.terminals().len();
+    let asked = alert.as_ref().map(|a| a.response_label("close"));
+    let said = asked.as_deref().unwrap_or("nothing");
+    println!("bench shell asked={said} kept={kept}");
+    let Some(alert) = alert.filter(|_| kept == 1) else {
+        return fail(window, "Close Tab never asked before ending the sleep");
+    };
+    // As a click answers, since an `AdwAlertDialog` takes none under Xvfb.
+    alert.emit_by_name::<()>("response", &[&"close"]);
+    alert.close();
     // The holder hangs up, and kills what is left after a second.
     glib::timeout_future(Duration::from_millis(1500)).await;
     let held = crate::terminal::held_listing().lines().count();
+    let records = colibri_core::paths::state_dir().join("terminals");
+    let recorded = std::fs::read_dir(records).map_or(0, |files| files.count());
     let _ = std::process::Command::new("fuser")
         .arg("-k")
         .arg(lock)
         .output();
-    println!("bench shell ended held={held}");
+    println!(
+        "bench shell ended held={held} recorded={recorded} tabs={}",
+        window.terminals().len()
+    );
     if let Some(app) = window.window.application() {
         app.quit();
     }

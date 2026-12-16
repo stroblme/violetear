@@ -1,6 +1,9 @@
-//! The holder, `colibri-cli`: the command line a tab runs, the shells it holds and their ends.
+//! The holder, `colibri-cli`: the command line a tab runs, the shells it holds and their ends,
+//! and the record of each library's shells, which brings back a shell the holder lost.
 
 use gtk::glib;
+use std::ffi::OsString;
+use std::os::unix::ffi::{OsStrExt, OsStringExt};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
@@ -20,22 +23,26 @@ pub fn new_id() -> String {
 }
 
 /// What a tab runs for shell `id` of `library`, started in `cwd`: the command line, the variables
-/// it adds to the environment and the folder VTE starts it in. With `colibri-cli` that is its
-/// `attach`, which tells the holder the folder itself, and without it the user's shell, unheld.
+/// it adds to the environment and the folder VTE starts it in. With `colibri-cli` ([`cli`]) that
+/// is its `attach`, which tells the holder the folder itself, and without it the user's shell,
+/// unheld.
 ///
-/// The shell gets `COLIBRI_LIBRARY`, empty without a library, and the app's folder first on its
-/// `PATH`, so the `colibri-cli` there is the one an agent in it runs.
+/// The shell gets `COLIBRI_LIBRARY`, empty without a library, the app's folder first on its `PATH`,
+/// so the `colibri-cli` there is the one an agent in it runs, and that `colibri-cli`'s path in
+/// `COLIBRI_CLI`, which still names it where an rc file builds `PATH` anew.
 pub(super) fn command(
+    cli: Option<&Path>,
     id: &str,
     library: Option<&Path>,
     cwd: &Path,
 ) -> (Vec<String>, Vec<String>, Option<PathBuf>) {
     let root = library.map_or_else(String::new, |root| root.to_string_lossy().into_owned());
     let mut env = vec![format!("COLIBRI_LIBRARY={root}")];
-    let Some(cli) = cli() else {
+    let Some(cli) = cli else {
         let shell = std::env::var("SHELL").unwrap_or_else(|_| "/bin/sh".to_string());
         return (vec![shell], env, Some(cwd.to_path_buf()));
     };
+    env.push(format!("COLIBRI_CLI={}", cli.display()));
     if let Some(folder) = cli.parent() {
         let path = std::env::var("PATH").unwrap_or_default();
         env.push(format!("PATH={}:{path}", folder.display()));
@@ -100,6 +107,97 @@ pub(super) fn held_of(listing: &str, root: &Path) -> Vec<Held> {
     held.into_iter().map(|(_, held)| held).collect()
 }
 
+/// What runs in the foreground of shell `id` as `listing` has it, `None` at its prompt or where
+/// the holder holds no such shell.
+pub(super) fn running(listing: &str, id: &str) -> Option<String> {
+    (listing.lines())
+        .filter_map(|line| serde_json::from_str::<serde_json::Value>(line).ok())
+        .find(|shell| shell["id"].as_str() == Some(id))?["running"]
+        .as_str()
+        .map(str::to_string)
+}
+
+/// A library's shell as it is written down: its id, the library's root and the folder it was
+/// last in.
+#[derive(Debug, PartialEq)]
+pub(super) struct Recorded {
+    pub id: String,
+    pub root: PathBuf,
+    pub dir: PathBuf,
+}
+
+/// Where the shells of libraries are written down, a file a shell named by its id that holds its
+/// library's root and its folder, so nothing is written into a library.
+fn records() -> PathBuf {
+    colibri_core::paths::state_dir().join("terminals")
+}
+
+/// Write down shell `id` of the library at `root`, last in `dir`. A record that cannot be written
+/// is only said in the log, as it only brings back a shell the holder lost.
+pub(super) fn record(id: &str, root: &Path, dir: &Path) {
+    let mut text = root.as_os_str().as_bytes().to_vec();
+    text.push(0);
+    text.extend(dir.as_os_str().as_bytes());
+    let written =
+        std::fs::create_dir_all(records()).and_then(|()| std::fs::write(records().join(id), text));
+    if let Err(e) = written {
+        tracing::warn!("Cannot write down the shell {id}: {e}");
+    }
+}
+
+/// Forget shell `id`, whose tab closed or whose shell ended.
+pub(super) fn forget(id: &str) {
+    let _ = std::fs::remove_file(records().join(id));
+}
+
+/// Every shell written down, in no order.
+pub(super) fn recorded() -> Vec<Recorded> {
+    let Ok(files) = std::fs::read_dir(records()) else {
+        return Vec::new();
+    };
+    (files.flatten())
+        .filter_map(|file| {
+            let id = file.file_name().into_string().ok()?;
+            let text = std::fs::read(file.path()).ok()?;
+            let mut parts = text
+                .split(|&b| b == 0)
+                .map(|p| PathBuf::from(OsString::from_vec(p.to_vec())));
+            let (root, dir) = (parts.next()?, parts.next()?);
+            Some(Recorded { id, root, dir })
+        })
+        .collect()
+}
+
+/// The records the startup sweep forgets, those of a library no longer among the `recent` ones,
+/// each with whether its shell is to be ended, being held with no terminal attached, as `listing`
+/// has it. A shell attached somewhere keeps its record, and none goes while no library is recent,
+/// as after a config deleted by hand. Paths compare as the recent list writes them, lossily.
+pub(super) fn swept(
+    listing: &str,
+    recorded: &[Recorded],
+    recent: &[PathBuf],
+) -> Vec<(String, bool)> {
+    if recent.is_empty() {
+        return Vec::new();
+    }
+    let recent: Vec<String> = recent.iter().map(|p| p.display().to_string()).collect();
+    let shells: Vec<serde_json::Value> = (listing.lines())
+        .filter_map(|line| serde_json::from_str(line).ok())
+        .collect();
+    (recorded.iter())
+        .filter(|r| !recent.contains(&r.root.display().to_string()))
+        .filter_map(|r| {
+            let held = shells
+                .iter()
+                .find(|shell| shell["id"].as_str() == Some(&r.id));
+            match held.map(|shell| shell["attached"] == true) {
+                Some(true) => None,
+                held => Some((r.id.clone(), held.is_some())),
+            }
+        })
+        .collect()
+}
+
 /// End shell `id`, on a thread of its own so Close Tab never waits on the holder, or at once with
 /// `wait`, as a window that is going does, the process perhaps with it.
 pub(super) fn kill(id: &str, wait: bool) {
@@ -127,6 +225,63 @@ pub(super) fn kill(id: &str, wait: bool) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A held shell is told where `colibri-cli` is twice, first on its `PATH` and again in
+    /// `COLIBRI_CLI` for an rc file that builds `PATH` anew.
+    #[test]
+    fn a_shell_finds_colibri_cli_whatever_its_rc_file_does_to_path() {
+        let cli = Path::new("/opt/colibri/colibri-cli");
+        let lib = Path::new("/p/lib");
+        let (argv, env, _) = command(Some(cli), "00000000000000b1", Some(lib), lib);
+        assert_eq!(argv[..2], ["/opt/colibri/colibri-cli", "attach"]);
+        assert!(env.contains(&"COLIBRI_CLI=/opt/colibri/colibri-cli".to_string()));
+        assert!(env.iter().any(|var| var.starts_with("PATH=/opt/colibri:")));
+    }
+
+    /// The sweep ends the shells of a library no longer recent that no terminal shows, forgets
+    /// those the holder lost, and leaves alone a recent library's and one attached somewhere.
+    #[test]
+    fn a_library_no_longer_recent_loses_its_shells() {
+        let listing = [
+            r#"{"id":"00000000000000b1","attached":false}"#,
+            r#"{"id":"00000000000000b2","attached":true}"#,
+            r#"{"id":"00000000000000b4","attached":false}"#,
+        ]
+        .join("\n");
+        let at = |id: &str, root: &str| Recorded {
+            id: id.into(),
+            root: root.into(),
+            dir: root.into(),
+        };
+        let recorded = [
+            at("00000000000000b1", "/old"),
+            at("00000000000000b2", "/old"),
+            at("00000000000000b3", "/old"),
+            at("00000000000000b4", "/recent"),
+        ];
+        assert_eq!(
+            swept(&listing, &recorded, &["/recent".into()]),
+            [
+                ("00000000000000b1".to_string(), true),
+                ("00000000000000b3".to_string(), false)
+            ]
+        );
+        assert_eq!(swept(&listing, &recorded, &[]), []);
+    }
+
+    /// Closing a shell asks first only while a program runs in it.
+    #[test]
+    fn a_shell_says_what_runs_in_it() {
+        let listing = [
+            r#"{"id":"00000000000000b1","running":"vim notes.md"}"#,
+            r#"{"id":"00000000000000b2","running":null}"#,
+        ]
+        .join("\n");
+        let running = |id| running(&listing, id);
+        assert_eq!(running("00000000000000b1").as_deref(), Some("vim notes.md"));
+        assert_eq!(running("00000000000000b2"), None);
+        assert_eq!(running("00000000000000b3"), None);
+    }
 
     /// A library's shells come back oldest first, with their titles, and every other line stays
     /// out: another library's, a shell of no library and one attached by hand under its own name.

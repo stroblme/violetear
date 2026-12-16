@@ -130,15 +130,20 @@
 //!   prints `bench print pages=3 turns=portrait,portrait,landscape bytes=<n> ms=<t>` as poppler's
 //!   `pdfinfo` reads the file, or `bench print skipped` without `pdfinfo`. `dialog` opens the
 //!   print dialog on them and stays.
-//! - `COLIBRI_BENCH_SHELL=open` then `=back`, two launches with a folder inside `/tmp` on one
-//!   scratch state from `build-aux/headless.sh`: `open` runs `colibri-cli query 'rating:>=4'` in a
-//!   new terminal and prints `bench shell open <ms> prompt <ms> query <ms>`, from asking for the
-//!   terminal to its attach running and to its first prompt, and from typing the query to its
-//!   answer, then closes the window. `back` prints `bench shell back listed <ms> attached=false
-//!   replayed <ms>` once the shell is attached again with its screen replayed, closes its tab and
-//!   prints `bench shell ended held=<n>` as the holder lists what is left, ending the holder with
-//!   `fuser -k` on its lock. `hold` runs the query and stays, for a picture. It refuses a `TMPDIR`
-//!   outside the scratch directory, so it never reaches the user's holder.
+//! - `COLIBRI_BENCH_SHELL=open`, `=back` then `=lost`, three launches with a folder inside `/tmp`
+//!   on one scratch state from `build-aux/headless.sh`: `open` runs `colibri-cli query
+//!   'rating:>=4'` in a new terminal and prints `bench shell open <ms> prompt <ms> query <ms>
+//!   lit=<bool> f10=<shell|menu|nowhere>`, from asking for the terminal to its attach running and
+//!   to its first prompt, and from typing the query to its answer, whether the answer's photo lit
+//!   under the pointer and where F10 went with `cat -v` running, then moves the shell into `2025`
+//!   and closes the window. `back` prints `bench shell back listed <ms> attached=false replayed
+//!   <ms> folder=<bool>` once the shell is attached again with its screen and folder replayed, and
+//!   closes the window. With the holder ended before it, `lost` prints `bench shell lost
+//!   folder=<bool>` once the shell has started again in `2025`, then `bench shell asked=<label>
+//!   kept=<n>` once Close Tab has asked before ending its `sleep`, answers Close and prints
+//!   `bench shell ended held=<n> recorded=<n> tabs=<n>` as the holder and the state directory list
+//!   what is left, ending the holder with `fuser -k` on its lock. `hold` runs the query and stays, for a picture. It
+//!   refuses a `TMPDIR` outside the scratch directory, so it never reaches the user's holder.
 
 //! - `COLIBRI_BENCH_PRESET_EXPORT=1` with a folder inside `/tmp`: gives `DSCF0401.JPG` and
 //!   `DSCF0402.JPG` a place in their sidecars, keeps an export preset of a JPEG at a long edge of

@@ -1,8 +1,9 @@
 //! Terminal tabs in the window: opened by `Ctrl+J` or a folder's Open in Terminal, ended by Close
 //! Tab, let go with the window or the library, and attached again as their library opens.
 //!
-//! The holder is the only record of which shells a library has (`--owner` is its root), so
-//! nothing is written down, and a shell the holder lost, as to a reboot, does not come back.
+//! The holder lists a library's shells (`--owner` is its root), and each is written down with its
+//! folder as well ([`holder::record`]), so a shell the holder lost, as to a reboot, starts again
+//! there. The startup sweep ends the shells of a library no longer among the recent ones.
 
 use super::{Term, holder, open, paint, start};
 use crate::window::Window;
@@ -13,6 +14,7 @@ use std::cell::RefCell;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::time::Duration;
+use vte4::TerminalExt;
 
 impl Window {
     /// Open a shell in front, in the library's folder `rel`, at its root for `None`, or at home
@@ -29,7 +31,10 @@ impl Window {
         if open.is_some() && library.is_none() {
             self.toast("Shells run on this machine, so this one starts in your home folder");
         }
-        let term = wire(self, holder::new_id(), library, cwd, None);
+        let term = wire(self, holder::new_id(), library.clone(), cwd.clone(), None);
+        if let Some(root) = &library {
+            holder::record(&term.id, root, &cwd);
+        }
         self.tabs.set_selected_page(&term.page);
         // From an idle, as the page selected just now is not on screen to take the keyboard yet.
         let view = term.view.downgrade();
@@ -90,9 +95,9 @@ impl Window {
     }
 }
 
-/// A shell's tab, opened behind the one in front and listed with the window's terminals. Any
-/// end of it closes its tab, but for an attach that failed on its own account, whose tab stays so
-/// its reason can be read.
+/// A shell's tab, opened behind the one in front and listed with the window's terminals, its
+/// folder written down as the shell reports one. Any end of it closes its tab and forgets it, but
+/// for an attach that failed on its own account, whose tab stays so its reason can be read.
 fn wire(
     window: &Rc<Window>,
     id: String,
@@ -113,15 +118,26 @@ fn wire(
         // A tab let go is no longer listed, and its page is gone already.
         let listed = (window.terminals.open.borrow().iter()).any(|t| Rc::ptr_eq(t, term));
         if listed {
+            // ponytail: an attach another window took the shell over from ends with 0 too, which
+            // forgets a live shell until it next reports a folder.
+            holder::forget(&term.id);
             window.tabs.close_page(&term.page);
         }
     });
+    if let Some(root) = term.library.clone() {
+        let weak = Rc::downgrade(&term);
+        term.view.connect_current_directory_uri_changed(move |_| {
+            if let Some(term) = weak.upgrade() {
+                holder::record(&term.id, &root, &term.dir());
+            }
+        });
+    }
     window.terminals.open.borrow_mut().push(term.clone());
     term
 }
 
 /// Wire the terminals into `window`: Open in Terminal, Close Tab, the keyboard a focused shell
-/// keeps, the window's going and the system's dark style.
+/// keeps and the window's going.
 pub fn install(window: &Rc<Window>) {
     // Open in Terminal on a folder's row names its folder.
     let here = gio::SimpleAction::new("terminal-here", Some(glib::VariantTy::STRING));
@@ -133,29 +149,41 @@ pub fn install(window: &Rc<Window>) {
     });
     window.window.add_action(&here);
 
-    // Close Tab ends the tab's shell, the × and Ctrl+W alike, while a tab let go is listed no
-    // longer and ends nothing.
+    // Close Tab ends the tab's shell, the × and Ctrl+W alike, asking first where a program runs
+    // in it, while a tab let go is listed no longer and ends nothing.
     let weak = Rc::downgrade(window);
     window.tabs.connect_close_page(move |_, page| {
         let Some(window) = weak.upgrade() else {
             return glib::Propagation::Proceed;
         };
-        let mut open = window.terminals.open.borrow_mut();
-        if let Some(at) = open.iter().position(|t| &t.page == page) {
-            let term = open.remove(at);
-            if !term.ended.get() {
-                holder::kill(&term.id, false);
+        let term = (window.terminals.open.borrow().iter())
+            .find(|t| &t.page == page)
+            .cloned();
+        match term {
+            Some(term) if !term.ended.get() && holder::cli().is_some() => {
+                ask_close(&window, term);
+                glib::Propagation::Stop
             }
+            Some(term) => {
+                end(&window, &term);
+                glib::Propagation::Proceed
+            }
+            None => glib::Propagation::Proceed,
         }
-        glib::Propagation::Proceed
     });
 
     // A focused shell keeps the keyboard, so the application's chords are taken away as it gets
-    // it and given back as it leaves.
-    window.window.connect_focus_widget_notify(|win| {
+    // it and given back as it leaves, and the primary menu's F10 with them, which a program such
+    // as mc binds.
+    let weak = Rc::downgrade(window);
+    window.window.connect_focus_widget_notify(move |win| {
         let focus = gtk::prelude::GtkWindowExt::focus(win);
+        let in_terminal = focus.is_some_and(|w| w.is::<vte4::Terminal>());
         if let Some(app) = win.application() {
-            crate::actions::sync_accels(&app, focus.is_some_and(|w| w.is::<vte4::Terminal>()));
+            crate::actions::sync_accels(&app, in_terminal);
+        }
+        if let Some(window) = weak.upgrade() {
+            window.menu.set_primary(!in_terminal);
         }
     });
 
@@ -173,13 +201,55 @@ pub fn install(window: &Rc<Window>) {
         }
         glib::Propagation::Proceed
     });
+}
 
-    // The system turning light or dark repaints them, as a theme picked does.
+/// Take `term` off the window's terminals and end its shell, as its tab closes.
+fn end(window: &Window, term: &Rc<Term>) {
+    window
+        .terminals
+        .open
+        .borrow_mut()
+        .retain(|t| !Rc::ptr_eq(t, term));
+    holder::forget(&term.id);
+    if !term.ended.get() {
+        holder::kill(&term.id, false);
+    }
+}
+
+/// Close `term`'s tab once the holder says its shell is at its prompt, or once the user agrees
+/// where a program runs in it, which closing ends, as accent asks before it ends a terminal
+/// editor. A shell that ended meanwhile, or a tab let go, closes whatever the answer.
+fn ask_close(window: &Rc<Window>, term: Rc<Term>) {
     let weak = Rc::downgrade(window);
-    adw::StyleManager::default().connect_dark_notify(move |_| {
-        if let Some(window) = weak.upgrade() {
-            repaint(&window);
+    glib::spawn_future_local(async move {
+        let listing = off_thread("held shells", holder::listing).await;
+        let running = holder::running(&listing.unwrap_or_default(), &term.id);
+        let mut close = true;
+        if let Some(program) = running.filter(|_| !term.ended.get()) {
+            let Some(parent) = weak.upgrade().map(|w| w.window.clone()) else {
+                return;
+            };
+            let dialog = adw::AlertDialog::builder()
+                .heading("Close Terminal?")
+                .body(format!(
+                    "{program} is still running, and closing the terminal ends it"
+                ))
+                .close_response("cancel")
+                .default_response("cancel")
+                .build();
+            dialog.add_responses(&[("cancel", "_Cancel"), ("close", "_Close")]);
+            dialog.set_response_appearance("close", adw::ResponseAppearance::Destructive);
+            close = dialog.choose_future(Some(&parent)).await == "close";
         }
+        let Some(window) = weak.upgrade() else {
+            return;
+        };
+        let listed = (window.terminals.open.borrow().iter()).any(|t| Rc::ptr_eq(t, &term));
+        let close = close || !listed || term.ended.get();
+        if close && listed {
+            end(&window, &term);
+        }
+        window.tabs.close_page_finish(&term.page, close);
     });
 }
 
@@ -201,9 +271,10 @@ pub fn let_go(window: &Window, root: Option<&Path>) {
     }
 }
 
-/// Attach again, each in a tab behind the one in front, the shells the holder keeps for the
-/// library at `root` that no tab shows yet. Each attaches once it is first shown, so its screen
-/// is replayed at the size it keeps.
+/// Attach again, each in a tab behind the one in front, the shells of the library at `root` that
+/// no tab shows yet: those the holder keeps, oldest first, then those written down that it lost,
+/// which start again in the folder they were last in. Each attaches once it is first shown, so
+/// its screen is replayed at the size it keeps.
 pub fn reattach(window: &Rc<Window>, root: &Path) {
     let (weak, nth, root) = (
         Rc::downgrade(window),
@@ -211,18 +282,52 @@ pub fn reattach(window: &Rc<Window>, root: &Path) {
         root.to_path_buf(),
     );
     glib::spawn_future_local(async move {
-        let Some(listing) = off_thread("held shells", holder::listing).await else {
+        let found = off_thread("held shells", || (holder::listing(), holder::recorded()));
+        let Some((listing, recorded)) = found.await else {
             return;
         };
         let Some(window) = weak.upgrade().filter(|w| w.opened.get() == nth) else {
             return;
         };
-        for held in holder::held_of(&listing, &root) {
-            let shown = (window.terminals.open.borrow().iter()).any(|t| t.id == held.id);
+        let held = holder::held_of(&listing, &root);
+        let lost: Vec<_> = (recorded.into_iter())
+            .filter(|r| r.root == root && !held.iter().any(|h| h.id == r.id))
+            .map(|r| (r.id, String::new(), r.dir))
+            .collect();
+        let held = (held.into_iter()).map(|h| (h.id, h.title, root.clone()));
+        for (id, title, dir) in held.chain(lost) {
+            let shown = (window.terminals.open.borrow().iter()).any(|t| t.id == id);
             if !shown {
-                let title = Some(held.title.as_str()).filter(|t| !t.is_empty());
-                wire(&window, held.id, Some(root.clone()), root.clone(), title);
+                let title = Some(title.as_str()).filter(|t| !t.is_empty());
+                wire(&window, id, Some(root.clone()), dir, title);
             }
+        }
+    });
+}
+
+/// End the shells written down for a library no longer among the recent ones, which nothing
+/// would attach again, as `shell` starts, and forget them with those the holder lost. Only
+/// shells this state directory wrote down go, so a run on another one leaves them alone.
+pub fn sweep(shell: &Rc<crate::shell::Shell>) {
+    let weak = Rc::downgrade(shell);
+    glib::spawn_future_local(async move {
+        // The holder is asked only where a shell is written down, so a start without any runs
+        // no colibri-cli.
+        let found = off_thread("held shells", || {
+            let recorded = holder::recorded();
+            (!recorded.is_empty()).then(|| (holder::listing(), recorded))
+        });
+        let (Some(Some((listing, recorded))), Some(shell)) = (found.await, weak.upgrade()) else {
+            return;
+        };
+        // Read now, so a library opened meanwhile counts as recent.
+        let recent = shell.config.borrow().recent_libraries.clone();
+        for (id, held) in holder::swept(&listing, &recorded, &recent) {
+            if held {
+                tracing::info!("Ending the held shell {id} of a library no longer recent");
+                holder::kill(&id, false);
+            }
+            holder::forget(&id);
         }
     });
 }
