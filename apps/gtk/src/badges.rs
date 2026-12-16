@@ -1,7 +1,7 @@
 //! A photo's stars, colour label and flag in one strip, which the grid's cells show under each
-//! thumbnail, and compare and survey under each photo after its name.
+//! thumbnail, and compare and survey under each photo after its name, and the icon of its kind.
 
-use colibri_core::{Flag, Label, Photo};
+use colibri_core::{Flag, Kind, Label, Photo};
 use gtk::prelude::*;
 
 pub struct Badges {
@@ -73,6 +73,15 @@ impl Badges {
         self.flag.set_icon_name(icon);
         self.flag.set_tooltip_text(Some(tip));
         self.flag.set_visible(icon.is_some());
+    }
+}
+
+/// The icon of a photo of `kind`, which the Folders pane, the palette and the loupe's tab show.
+pub fn kind_icon(kind: Option<Kind>) -> &'static str {
+    match kind {
+        Some(Kind::Raw) => "camera-photo-symbolic",
+        Some(Kind::Video) => "video-x-generic-symbolic",
+        _ => "image-x-generic-symbolic",
     }
 }
 

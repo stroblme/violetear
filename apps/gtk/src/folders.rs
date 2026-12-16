@@ -15,9 +15,9 @@
 //! the photo menu on a photo, which it picks first.
 
 use crate::grid::changed_span;
-use crate::menu;
 use crate::source::Source;
 use crate::window::Window;
+use crate::{badges, menu};
 use adw::prelude::*;
 use colibri_core::order::natural;
 use colibri_core::{Kind, Query};
@@ -644,12 +644,12 @@ fn rel_of_row(row: &gtk::TreeListRow) -> Option<String> {
     )
 }
 
-/// What a row shows of a photo of `kind`: its icon and the badge the grid's cell has.
-fn look(kind: Option<Kind>) -> (&'static str, Option<&'static str>) {
+/// The badge the grid's cell has on a photo of `kind`.
+fn badge(kind: Option<Kind>) -> Option<&'static str> {
     match kind {
-        Some(Kind::Raw) => ("camera-photo-symbolic", Some("RAW")),
-        Some(Kind::Video) => ("video-x-generic-symbolic", Some("Video")),
-        _ => ("image-x-generic-symbolic", None),
+        Some(Kind::Raw) => Some("RAW"),
+        Some(Kind::Video) => Some("Video"),
+        _ => None,
     }
 }
 
@@ -762,8 +762,9 @@ fn factory(state: &Rc<State>) -> gtk::SignalListItemFactory {
             shown.expander.action_set_enabled(action, !root);
         }
         if !state.is_folder(&rel) {
-            let (name, mark) = look(Kind::of(Path::new(&rel)));
-            shown.icon.set_icon_name(Some(name));
+            let kind = Kind::of(Path::new(&rel));
+            let mark = badge(kind);
+            shown.icon.set_icon_name(Some(badges::kind_icon(kind)));
             shown.badge.set_label(mark.unwrap_or_default());
             shown.badge.set_visible(mark.is_some());
             shown.expander.set_hide_expander(true);

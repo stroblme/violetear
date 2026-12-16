@@ -710,11 +710,7 @@ impl Palette {
                 // unreadable the other way round.
                 Row::Photo(rel) => {
                     let (folder, file) = rel.rsplit_once('/').unwrap_or(("", rel));
-                    let glyph = match Kind::of(Path::new(rel)) {
-                        Some(Kind::Video) => "video-x-generic-symbolic",
-                        Some(Kind::Raw) => "camera-photo-symbolic",
-                        _ => "image-x-generic-symbolic",
-                    };
+                    let glyph = crate::badges::kind_icon(Kind::of(Path::new(rel)));
                     (glyph, file.to_string(), folder.to_string(), "")
                 }
                 Row::Command { label, accel, .. } => ("", label.to_string(), String::new(), *accel),
