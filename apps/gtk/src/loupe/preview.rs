@@ -9,7 +9,7 @@
 //! the histogram of its bytes, and is shown if nothing newer has been shown.
 
 use super::Loupe;
-use crate::decodes::Shown;
+use crate::decodes::{Shown, srgb_texture};
 use crate::item::Item;
 use colibri_core::color;
 use colibri_core::develop::{Geometry, Histogram, LensInfo, Params, Pipeline, Rgba32F, geometry};
@@ -150,14 +150,7 @@ fn render(held: &mut Held, job: Box<Job>) -> Frame {
     let (width, height) = (out.width, out.height);
     let bytes = color::to_srgb8(out);
     let histogram = Histogram::from_srgb8(&bytes);
-    let texture = gdk::MemoryTexture::new(
-        width as i32,
-        height as i32,
-        gdk::MemoryFormat::R8g8b8a8,
-        &glib::Bytes::from_owned(bytes),
-        width as usize * 4,
-    )
-    .upcast();
+    let texture = srgb_texture(width, height, bytes);
     Frame {
         rel: job.rel,
         seq: job.seq,

@@ -114,7 +114,8 @@
 //! - `COLIBRI_BENCH_STACKS=1` with a folder inside `/tmp`: prints the grid's cells as
 //!   `bench stacks stacked=<n> opened=<m> flat=<k> saved=<bool>`, with stacks, with the first
 //!   stack opened and with every photo on its own, and whether the config took the last, and
-//!   exits 1 unless each holds more than the one before and the config took it.
+//!   exits 1 unless each holds more than the one before, the config took it and, opened and
+//!   closed again first, a RAW+JPEG pair's stack kept its partner's item.
 //! - `COLIBRI_BENCH_SIMILAR=1` (or `<file.png>` for pictures of the similar photos and the
 //!   duplicates) with a folder inside `/tmp`: adds an exact and a smaller copy of
 //!   one photo, waits for the analysis pass to measure them, lists the similar photos while the

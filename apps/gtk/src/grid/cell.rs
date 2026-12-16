@@ -10,18 +10,15 @@
 use super::thumbs::Thumbs;
 use crate::badges::Badges;
 use crate::item::Item;
+use crate::tile::{Square, set_class};
 use colibri_core::{Flag, Kind};
 use gtk::glib;
 use gtk::prelude::*;
 use std::cell::RefCell;
-use std::collections::HashMap;
 use std::rc::Rc;
 
 /// The thumbnail's square, in logical pixels.
 pub const THUMB: i32 = 168;
-
-/// A list item's cell, and the photo it shows with the handlers it put on it.
-type Shown = (Rc<Cell>, Option<(Item, Vec<glib::SignalHandlerId>)>);
 
 /// The cells' factory, `open` opening or closing the stack a cell's count button belongs to and
 /// `menu` opening a photo's menu on a right click at a point of its cell. Binding a photo puts
@@ -32,49 +29,27 @@ pub fn factory(
     open: impl Fn(&Item) + 'static,
     menu: impl Fn(&Item, &gtk::Widget, (f64, f64)) + 'static,
 ) -> gtk::SignalListItemFactory {
-    let factory = gtk::SignalListItemFactory::new();
-    let cells: Rc<RefCell<HashMap<gtk::ListItem, Shown>>> = Rc::default();
-    let made = cells.clone();
     let (open, menu) = (Rc::new(open), Rc::new(menu));
-    factory.connect_setup(move |_, obj| {
-        if let Some(list_item) = obj.downcast_ref::<gtk::ListItem>() {
-            let cell = Rc::new(Cell::new());
-            let (weak, open) = (Rc::downgrade(&cell), open.clone());
-            cell.stack.connect_clicked(move |_| {
-                let item = weak.upgrade().and_then(|cell| cell.item.borrow().clone());
-                if let Some(item) = item {
-                    open(&item);
-                }
-            });
-            let press = gtk::GestureClick::builder()
-                .button(gtk::gdk::BUTTON_SECONDARY)
-                .build();
-            let (weak, menu) = (Rc::downgrade(&cell), menu.clone());
-            press.connect_pressed(move |gesture, _, x, y| {
-                let Some(cell) = weak.upgrade() else {
-                    return;
-                };
-                let item = cell.item.borrow().clone();
-                if let Some(item) = item {
-                    gesture.set_state(gtk::EventSequenceState::Claimed);
-                    menu(&item, cell.root.upcast_ref(), (x, y));
-                }
-            });
-            cell.root.add_controller(press);
-            list_item.set_child(Some(&cell.root));
-            made.borrow_mut().insert(list_item.clone(), (cell, None));
-        }
-    });
-    let (bound, thumbs_bound) = (cells.clone(), thumbs.clone());
-    factory.connect_bind(move |_, obj| {
-        let Some(list_item) = obj.downcast_ref::<gtk::ListItem>() else {
-            return;
-        };
+    let setup = move |list_item: &gtk::ListItem| {
+        let cell = Rc::new(Cell::new());
+        let (weak, open) = (Rc::downgrade(&cell), open.clone());
+        cell.stack.connect_clicked(move |_| {
+            if let Some(item) = weak.upgrade().and_then(|cell| cell.item()) {
+                open(&item);
+            }
+        });
+        let (weak, menu) = (Rc::downgrade(&cell), menu.clone());
+        crate::menu::on_right_click(&cell.root, move |root, at| {
+            if let Some(item) = weak.upgrade().and_then(|cell| cell.item()) {
+                menu(&item, root, at);
+            }
+        });
+        list_item.set_child(Some(&cell.root));
+        cell
+    };
+    let thumbs_bound = thumbs.clone();
+    let bind = move |list_item: &gtk::ListItem, cell: &Rc<Cell>| {
         let Some(item) = list_item.item().and_downcast::<Item>() else {
-            return;
-        };
-        let mut cells = bound.borrow_mut();
-        let Some((cell, shown)) = cells.get_mut(list_item) else {
             return;
         };
         cell.show(&item);
@@ -100,41 +75,23 @@ pub fn factory(
             item.connect_missing_notify(repaint),
         ];
         thumbs_bound.bound(&item, &cell.root);
-        cell.item.replace(Some(item.clone()));
-        *shown = Some((item, handlers));
-    });
-    let (unbound, thumbs) = (cells.clone(), thumbs.clone());
-    factory.connect_unbind(move |_, obj| {
-        let shown = obj.downcast_ref::<gtk::ListItem>().and_then(|list_item| {
-            let mut cells = unbound.borrow_mut();
-            let (cell, shown) = cells.get_mut(list_item)?;
-            cell.item.take();
-            shown.take()
-        });
-        if let Some((item, handlers)) = shown {
+        cell.shown.replace(Some((item, handlers)));
+    };
+    let thumbs = thumbs.clone();
+    let unbind = move |_: &gtk::ListItem, cell: &Rc<Cell>| {
+        if let Some((item, handlers)) = cell.shown.take() {
             for handler in handlers {
                 item.disconnect(handler);
             }
             thumbs.unbound(&item);
         }
-    });
-    factory.connect_teardown(move |_, obj| {
-        if let Some(list_item) = obj.downcast_ref::<gtk::ListItem>() {
-            cells.borrow_mut().remove(list_item);
-        }
-    });
-    factory
+    };
+    super::list_factory(setup, bind, unbind)
 }
 
 struct Cell {
     root: gtk::Box,
-    /// The thumbnail's square, tinted while it waits for one.
-    frame: gtk::Overlay,
-    /// A `GtkImage` draws its paintable fitted into its pixel size, whatever the thumbnail's own
-    /// size, where a `GtkPicture` would ask for that.
-    picture: gtk::Image,
-    /// Over a photo that has no thumbnail.
-    broken: gtk::Image,
+    square: Square,
     badge: gtk::Label,
     badges: Badges,
     /// Over a photo with edits not saved.
@@ -142,19 +99,12 @@ struct Cell {
     /// Over a stack's top, its count, which opens and closes the stack.
     stack: gtk::Button,
     count: gtk::Label,
-    /// The photo the cell shows, for the count's button.
-    item: RefCell<Option<Item>>,
+    /// The photo the cell shows and the handlers it put on it.
+    shown: RefCell<Option<(Item, Vec<glib::SignalHandlerId>)>>,
 }
 
 impl Cell {
     fn new() -> Cell {
-        let picture = gtk::Image::builder().pixel_size(THUMB).build();
-        let broken = gtk::Image::builder()
-            .icon_name("image-missing-symbolic")
-            .pixel_size(48)
-            .visible(false)
-            .css_classes(["dimmed"])
-            .build();
         let badge = gtk::Label::builder()
             .halign(gtk::Align::Start)
             .valign(gtk::Align::Start)
@@ -188,17 +138,10 @@ impl Cell {
             .visible(false)
             .css_classes(["osd", "colibri-stack", "caption-heading"])
             .build();
-        let frame = gtk::Overlay::builder()
-            .child(&picture)
-            .width_request(THUMB)
-            .height_request(THUMB)
-            .overflow(gtk::Overflow::Hidden)
-            .css_classes(["colibri-thumb"])
-            .build();
-        frame.add_overlay(&broken);
-        frame.add_overlay(&badge);
-        frame.add_overlay(&edited);
-        frame.add_overlay(&stack);
+        let square = Square::new(THUMB);
+        square.frame.add_overlay(&badge);
+        square.frame.add_overlay(&edited);
+        square.frame.add_overlay(&stack);
 
         let badges = Badges::new(false);
 
@@ -211,20 +154,23 @@ impl Cell {
             .margin_bottom(2)
             .halign(gtk::Align::Center)
             .build();
-        root.append(&frame);
+        root.append(&square.frame);
         root.append(&badges.strip);
         Cell {
             root,
-            frame,
-            picture,
-            broken,
+            square,
             badge,
             badges,
             edited,
             stack,
             count,
-            item: RefCell::default(),
+            shown: RefCell::default(),
         }
+    }
+
+    /// The photo the cell shows, for the count's button and the menu.
+    fn item(&self) -> Option<Item> {
+        self.shown.borrow().as_ref().map(|(item, _)| item.clone())
     }
 
     /// The photo's metadata: stars, label, flag, badge and the dimming of a reject.
@@ -246,20 +192,13 @@ impl Cell {
             true => "Close Stack (Shift+S)",
             false => "Open Stack (Shift+S)",
         }));
-        for (on, class, widget) in [
-            (open, "colibri-open", self.stack.upcast_ref::<gtk::Widget>()),
-            (open, "colibri-open-stack", self.root.upcast_ref()),
-            (
-                photo.meta.flag == Flag::Reject,
-                "colibri-rejected",
-                self.root.upcast_ref(),
-            ),
-        ] {
-            match on {
-                true => widget.add_css_class(class),
-                false => widget.remove_css_class(class),
-            }
-        }
+        set_class(&self.stack, "colibri-open", open);
+        set_class(&self.root, "colibri-open-stack", open);
+        set_class(
+            &self.root,
+            "colibri-rejected",
+            photo.meta.flag == Flag::Reject,
+        );
         let name = photo.rel.rsplit('/').next().unwrap_or(&photo.rel);
         self.root.set_tooltip_text(Some(name));
     }
@@ -267,8 +206,7 @@ impl Cell {
     /// The thumbnail, a placeholder while it is on its way, or the broken-image sign, with the
     /// badges on the photo's corners.
     fn show_thumbnail(&self, item: &Item) {
-        let texture = item.thumbnail();
-        self.picture.set_paintable(texture.as_ref());
+        let texture = self.square.show(item);
         let (x, y) = texture
             .as_ref()
             .map_or((0, 0), |t| letterbox(t.width(), t.height()));
@@ -278,20 +216,13 @@ impl Cell {
         self.edited.set_margin_top(6 + y);
         self.stack.set_margin_end(6 + x);
         self.stack.set_margin_bottom(6 + y);
-        self.broken.set_visible(item.missing());
-        match texture.is_some() {
-            true => self.frame.remove_css_class("colibri-loading"),
-            false => self.frame.add_css_class("colibri-loading"),
-        }
     }
 }
 
-/// The cells' CSS: the placeholder's tint, the badges, an open stack's tint and the dimmed
-/// reject, which survey dims its rejects with too.
+/// The cells' CSS: the badges, an open stack's tint and the dimmed reject, which the tiles and
+/// survey dim their rejects with too.
 pub fn css() -> &'static str {
-    ".colibri-thumb { border-radius: 6px; } \
-     .colibri-loading { background-color: alpha(currentColor, 0.06); } \
-     .colibri-badge { padding: 0 6px; border-radius: 9px; } \
+    ".colibri-badge { padding: 0 6px; border-radius: 9px; } \
      .colibri-edited { padding: 4px; border-radius: 99px; } \
      .colibri-stack { min-height: 0; padding: 2px 8px; border-radius: 99px; } \
      .colibri-stack.colibri-open { background-color: var(--accent-bg-color); \
@@ -311,7 +242,8 @@ fn letterbox(width: i32, height: i32) -> (i32, i32) {
     }
 }
 
-/// What a cell's thumbnail is read at: its square at the display's scale.
+/// What a cell's thumbnail is read at: its square at the display's scale, which the views that
+/// show thumbnails read theirs at too, so they share its cache.
 pub fn edge(scale: i32) -> u32 {
     (THUMB * scale.max(1)) as u32
 }

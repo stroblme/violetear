@@ -33,20 +33,16 @@ impl Grid {
     /// the rest after it.
     pub(super) fn lay_out(&self) {
         let rows = rows(&self.answer.borrow(), &self.opened.borrow());
-        self.merge(rows, self.answered.get());
-        self.hide_partners();
+        let left = self.merge(rows, self.answered.get());
+        self.hide_partners(left);
         self.landed(self.answered.get());
     }
 
-    /// Keep an item for each partner a closed stack hides under its top, the item it had or a tab
-    /// holds where there is one, so an edit of the top reaches it.
-    fn hide_partners(&self) {
+    /// Keep an item for each partner a closed stack hides under its top, the item `known` gives
+    /// its path where there is one, the store's, a tab's or a partner's before, so an edit of the
+    /// top reaches it.
+    fn hide_partners(&self, mut known: HashMap<String, Item>) {
         let ticket = self.answered.get();
-        let held = self.window.upgrade().map(|w| w.held()).unwrap_or_default();
-        let mut known: HashMap<String, Item> = (held.iter())
-            .chain(self.partners.borrow().values().flatten())
-            .map(|i| (i.rel(), i.clone()))
-            .collect();
         let opened = self.opened.borrow();
         let mut partners = HashMap::new();
         for stack in self.answer.borrow().iter() {
@@ -86,9 +82,10 @@ impl Grid {
     pub fn with_partners(&self, items: &[Item]) -> Vec<Item> {
         let partners = self.partners.borrow();
         let mut all = items.to_vec();
+        let mut seen: HashSet<&Item> = items.iter().collect();
         for item in items {
-            for partner in partners.get(&item.rel()).into_iter().flatten() {
-                if !all.contains(partner) {
+            for partner in partners.get(&item.photo().rel).into_iter().flatten() {
+                if seen.insert(partner) {
                     all.push(partner.clone());
                 }
             }
@@ -132,7 +129,7 @@ impl Grid {
         }
         drop(opened);
         self.lay_out();
-        if let Some(top) = self.items().find(|i| i.rel() == first) {
+        if let Some(top) = self.items().find(|i| i.photo().rel == first) {
             self.select(&top);
         }
     }

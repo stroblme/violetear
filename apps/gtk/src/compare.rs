@@ -10,6 +10,7 @@
 use crate::badges::Badges;
 use crate::decodes::Decodes;
 use crate::item::Item;
+use crate::tile::set_class;
 use crate::viewer::Viewer;
 use crate::window::Window;
 use crate::{cull, fade, menu};
@@ -300,10 +301,7 @@ impl Compare {
     fn set_active(&self, side: usize) {
         self.active.set(side);
         for (i, s) in self.sides.iter().enumerate() {
-            match i == side {
-                true => s.root.add_css_class("colibri-active"),
-                false => s.root.remove_css_class("colibri-active"),
-            }
+            set_class(&s.root, "colibri-active", i == side);
         }
         if let Some(window) = self.window.upgrade() {
             window.sync_info();

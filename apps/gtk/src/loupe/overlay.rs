@@ -8,7 +8,7 @@
 //! `geometry::from_source` and back through `geometry::to_source`.
 
 use super::Loupe;
-use super::stage::{Edges, Grab, MIN_CROP, Stage, fitted, levelling, stroke};
+use super::stage::{Edges, Grab, MIN_CROP, Stage, fitted, levelling, stroke, turned};
 use crate::decodes::Shown;
 use colibri_core::develop::{Disc, Params, Spot, SpotKind};
 use gtk::prelude::*;
@@ -294,11 +294,8 @@ impl Loupe {
             return;
         };
         let geometry = self.params().geometry;
-        let (w, h) = size;
-        let (tw, th) = match geometry.rotate % 2 {
-            1 => (h as f32, w as f32),
-            _ => (w as f32, h as f32),
-        };
+        let (tw, th) = turned(size, &geometry);
+        let (tw, th) = (tw as f32, th as f32);
         let crop = fitted(
             size,
             &geometry,

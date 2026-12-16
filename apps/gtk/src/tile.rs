@@ -3,27 +3,72 @@
 //! is rejected and outlined while it is the one the keys act on.
 //!
 //! A tile is bound to an item and unbound again as its list reuses it, following the item's
-//! changes in between, and asks for the item's thumbnail from the view's [`Thumbs`].
+//! changes in between, and asks for the item's thumbnail from the view's [`Thumbs`]. Its
+//! thumbnail's [`Square`] is a grid cell's too.
 
 use crate::badges::Badges;
 use crate::grid::thumbs::Thumbs;
 use crate::item::Item;
 use colibri_core::Flag;
-use gtk::glib;
 use gtk::prelude::*;
+use gtk::{gdk, glib};
 use std::cell::RefCell;
 use std::rc::Rc;
 
-/// The thumbnail's square, in logical pixels, the grid's.
+/// The thumbnail's square, in logical pixels, smaller than a grid cell's.
 pub const THUMB: i32 = 144;
 
-pub struct Tile {
-    pub root: gtk::Box,
-    /// The thumbnail's square, tinted while it waits for one.
-    frame: gtk::Overlay,
+/// A photo's thumbnail in its square, tinted while it waits for one, or the broken-image sign
+/// where it has none, as the grid's cells and the tiles show it.
+pub struct Square {
+    pub frame: gtk::Overlay,
+    /// A `GtkImage` draws its paintable fitted into its pixel size, whatever the thumbnail's own
+    /// size, where a `GtkPicture` would ask for that.
     picture: gtk::Image,
     /// Over a photo that has no thumbnail.
     broken: gtk::Image,
+}
+
+impl Square {
+    /// A square `edge` logical pixels across.
+    pub fn new(edge: i32) -> Square {
+        let picture = gtk::Image::builder().pixel_size(edge).build();
+        let broken = gtk::Image::builder()
+            .icon_name("image-missing-symbolic")
+            .pixel_size(48)
+            .visible(false)
+            .css_classes(["dimmed"])
+            .build();
+        let frame = gtk::Overlay::builder()
+            .child(&picture)
+            .width_request(edge)
+            .height_request(edge)
+            .overflow(gtk::Overflow::Hidden)
+            .css_classes(["colibri-thumb"])
+            .build();
+        // The first overlay, which the grid drill finds after the picture (`Grid::cells`).
+        frame.add_overlay(&broken);
+        Square {
+            frame,
+            picture,
+            broken,
+        }
+    }
+
+    /// Show `item`'s thumbnail, the tint while it is on its way, or the broken-image sign, and
+    /// answer the thumbnail.
+    pub fn show(&self, item: &Item) -> Option<gdk::Texture> {
+        let texture = item.thumbnail();
+        self.picture.set_paintable(texture.as_ref());
+        self.broken.set_visible(item.missing());
+        set_class(&self.frame, "colibri-loading", texture.is_none());
+        texture
+    }
+}
+
+pub struct Tile {
+    pub root: gtk::Box,
+    square: Square,
     name: gtk::Label,
     folder: gtk::Label,
     details: gtk::Label,
@@ -35,22 +80,8 @@ pub struct Tile {
 
 impl Tile {
     pub fn new() -> Rc<Tile> {
-        let picture = gtk::Image::builder().pixel_size(THUMB).build();
-        let broken = gtk::Image::builder()
-            .icon_name("image-missing-symbolic")
-            .pixel_size(48)
-            .visible(false)
-            .css_classes(["dimmed"])
-            .build();
-        let frame = gtk::Overlay::builder()
-            .child(&picture)
-            .width_request(THUMB)
-            .height_request(THUMB)
-            .halign(gtk::Align::Center)
-            .overflow(gtk::Overflow::Hidden)
-            .css_classes(["colibri-thumb"])
-            .build();
-        frame.add_overlay(&broken);
+        let square = Square::new(THUMB);
+        square.frame.set_halign(gtk::Align::Center);
         let label = |classes: &[&str]| {
             gtk::Label::builder()
                 .xalign(0.0)
@@ -69,7 +100,7 @@ impl Tile {
             .width_request(THUMB + 12)
             .css_classes(["colibri-tile"])
             .build();
-        root.append(&frame);
+        root.append(&square.frame);
         root.append(&name);
         root.append(&folder);
         root.append(&details);
@@ -77,9 +108,7 @@ impl Tile {
         root.append(&badges.strip);
         Rc::new(Tile {
             root,
-            frame,
-            picture,
-            broken,
+            square,
             name,
             folder,
             details,
@@ -149,10 +178,7 @@ impl Tile {
 
     /// Outline the tile as the one the keys act on, or not.
     pub fn set_active(&self, active: bool) {
-        match active {
-            true => self.root.add_css_class("colibri-active"),
-            false => self.root.remove_css_class("colibri-active"),
-        }
+        set_class(&self.root, "colibri-active", active);
     }
 
     /// The photo's name, folder, stars, label and flag, and the dimming of a reject.
@@ -169,34 +195,31 @@ impl Tile {
         self.folder.set_label(folder);
         self.root.set_tooltip_text(Some(&photo.rel));
         self.badges.show(&photo);
-        match photo.meta.flag == Flag::Reject {
-            true => self.frame.add_css_class("colibri-rejected"),
-            false => self.frame.remove_css_class("colibri-rejected"),
-        }
+        let rejected = photo.meta.flag == Flag::Reject;
+        set_class(&self.square.frame, "colibri-rejected", rejected);
     }
 
     /// The thumbnail, a placeholder while it is on its way, or the broken-image sign.
     fn repaint(&self) {
-        let Some(item) = self.item() else {
-            return;
-        };
-        let texture = item.thumbnail();
-        self.picture.set_paintable(texture.as_ref());
-        self.broken.set_visible(item.missing());
-        match texture.is_some() {
-            true => self.frame.remove_css_class("colibri-loading"),
-            false => self.frame.add_css_class("colibri-loading"),
+        if let Some(item) = self.item() {
+            self.square.show(&item);
         }
     }
 }
 
-/// A file's size as a person reads it, in the decimal units GNOME uses.
-pub fn size(bytes: u64) -> String {
-    glib::format_size(bytes).to_string()
+/// Give `widget` the CSS class `class` while `on`, and take it away otherwise.
+pub fn set_class(widget: &impl IsA<gtk::Widget>, class: &str, on: bool) {
+    match on {
+        true => widget.add_css_class(class),
+        false => widget.remove_css_class(class),
+    }
 }
 
-/// The chips' CSS, in the warning colour, since each says why a photo may be one to reject.
+/// The square's CSS with its tint while it waits, and the chips', in the warning colour, since
+/// each says why a photo may be one to reject.
 pub fn css() -> &'static str {
-    ".colibri-chip { padding: 0 6px; border-radius: 99px; color: var(--warning-color); \
+    ".colibri-thumb { border-radius: 6px; } \
+     .colibri-loading { background-color: alpha(currentColor, 0.06); } \
+     .colibri-chip { padding: 0 6px; border-radius: 99px; color: var(--warning-color); \
        background-color: alpha(var(--warning-color), 0.12); }"
 }

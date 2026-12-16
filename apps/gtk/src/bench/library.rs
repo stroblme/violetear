@@ -19,7 +19,8 @@ use std::rc::Rc;
 const SOURCE: &str = "2025/2025-08 Alps/IMG_0105.JPG";
 
 /// Count the grid's cells with stacks, with the first stack opened and with every photo on its
-/// own, and print them with whether the config took the last.
+/// own, and print them with whether the config took the last, after opening and closing a
+/// RAW+JPEG pair's stack, which has to keep its partner's item.
 pub fn stacks(window: &Rc<Window>) {
     let (mut step, mut counts) = (0, Vec::new());
     poll(window, move |window| {
@@ -38,6 +39,19 @@ pub fn stacks(window: &Rc<Window>) {
         counts.push(grid.store.n_items());
         match step {
             1 => {
+                // A partner a closed stack hides keeps its item as the stack opens and closes.
+                let pair = grid.items().find_map(|top| {
+                    let partners = grid.with_partners(std::slice::from_ref(&top));
+                    Some((top, partners.get(1)?.clone()))
+                });
+                let Some((top, partner)) = pair else {
+                    fail("stacks", "the generated library shows no RAW+JPEG pair");
+                };
+                grid.toggle_stacks(std::slice::from_ref(&top));
+                grid.toggle_stacks(std::slice::from_ref(&top));
+                if !grid.with_partners(&[top]).contains(&partner) {
+                    fail("stacks", "a partner lost its item as its stack closed");
+                }
                 let top = grid.items().find(|i| i.stack() > 1);
                 let Some(top) = top else {
                     fail("stacks", "the generated library shows no stack");

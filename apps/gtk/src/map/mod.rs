@@ -19,6 +19,7 @@ pub use pin::css;
 
 use crate::cull;
 use crate::item::Item;
+use crate::tile::set_class;
 use crate::window::Window;
 use crate::work::off_thread;
 use adw::prelude::*;
@@ -456,12 +457,9 @@ impl Map {
         for pin in self.pins.borrow().values() {
             let mut members = pin.members.iter().filter(|rel| shown.contains(*rel));
             let first = members.next();
-            match first.is_some_and(|rel| selected.contains(rel))
-                && members.all(|rel| selected.contains(rel))
-            {
-                true => pin.frame.add_css_class("selected"),
-                false => pin.frame.remove_css_class("selected"),
-            }
+            let all = first.is_some_and(|rel| selected.contains(rel))
+                && members.all(|rel| selected.contains(rel));
+            set_class(&pin.frame, "selected", all);
         }
     }
 
@@ -471,7 +469,7 @@ impl Map {
             return texture.clone();
         }
         let window = self.window.upgrade()?;
-        let item = window.grid()?.items().find(|i| i.rel() == rel)?;
+        let item = window.grid()?.items().find(|i| i.photo().rel == rel)?;
         item.thumbnail()
     }
 
@@ -487,15 +485,7 @@ impl Map {
         if rels.is_empty() {
             return;
         }
-        let (tx, mut rx) = futures_channel::mpsc::unbounded();
-        glib::spawn_future_local(off_thread("thumbnail", move || {
-            source.thumbnails(&rels, THUMB, |rel, made| {
-                let texture = made
-                    .ok()
-                    .and_then(|png| gdk::Texture::from_filename(png).ok());
-                let _ = tx.unbounded_send((rel.to_string(), texture));
-            });
-        }));
+        let mut rx = crate::grid::thumbs::read(source, rels, THUMB);
         let window = self.window.clone();
         glib::spawn_future_local(async move {
             while let Ok((rel, texture)) = rx.recv().await {

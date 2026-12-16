@@ -4,7 +4,7 @@
 use super::dialogs::poll;
 use super::{WALKED, after_paint, fail, only_in_tmp, shot};
 use crate::edit::save;
-use crate::loupe::{Loupe, Tool};
+use crate::loupe::{Loupe, Tool, turned};
 use crate::window::Window;
 use colibri_core::develop::{Curve, Params, geometry};
 use colibri_core::export::{Corner, ExportPreset, Format, Metadata, Size, Watermark};
@@ -204,7 +204,7 @@ fn tools(window: &Window, loupe: &Rc<Loupe>) {
     };
     let aspect = || {
         let g = params().geometry;
-        let (tw, th) = if g.rotate % 2 == 1 { (h, w) } else { (w, h) };
+        let (tw, th) = turned((w, h), &g);
         g.crop
             .map_or(0.0, |c| c.width * tw as f32 / (c.height * th as f32))
     };

@@ -30,7 +30,8 @@ use std::hash::Hash;
 use std::rc::{Rc, Weak};
 use thumbs::Thumbs;
 
-pub use stacks::{Row, burst_gap};
+pub use cell::{css, edge as thumb_edge};
+use stacks::{Row, burst_gap};
 
 /// What waits for an answer of the grid's ([`Grid::once_answered`]).
 type Then = Box<dyn FnOnce()>;
@@ -347,35 +348,35 @@ impl Grid {
     /// stays as the same item, so its row, selection and thumbnail stay, and splicing only the
     /// runs that changed.
     /// A photo renamed since is found under its old name until the index has caught up
-    /// ([`Renamed::take`]).
-    fn merge(&self, rows: Vec<Row>, ticket: u64) {
+    /// ([`Renamed::take`]). Answers the items it did not place, by path, which the partners of
+    /// a stack it closed take (`stacks.rs`).
+    fn merge(&self, rows: Vec<Row>, ticket: u64) -> HashMap<String, Item> {
+        let Some(window) = self.window.upgrade() else {
+            return HashMap::new();
+        };
         let old: Vec<Item> = self.items().collect();
-        // A partner a closed stack hid keeps its item as the stack opens, and a photo the
-        // duplicates or quality tab holds is its item, so the window has one item a photo.
+        // A partner a closed stack hid keeps its item as the stack opens, and one it shows as it
+        // closes, and a photo the duplicates or quality tab holds is its item, so the window has
+        // one item a photo.
         let hidden: Vec<Item> = self.partners.borrow().values().flatten().cloned().collect();
-        let held = self.window.upgrade().map(|w| w.held()).unwrap_or_default();
+        let held = window.held();
         let mut by_rel: HashMap<String, Item> = (held.iter().chain(&old).chain(&hidden))
             .map(|i| (i.rel(), i.clone()))
             .collect();
         let mut renamed = self.renamed.borrow_mut();
         let mut items = Vec::with_capacity(rows.len());
         let mut placed = HashSet::new();
-        let edit = self.window.upgrade().map(|w| w.edit.clone());
         for (photo, stack, open) in rows {
             let item = match renamed.take(&photo, &mut by_rel) {
                 Some((item, false)) => item,
                 Some((item, true)) => {
-                    if item.update(photo, ticket) && item.is_shown() {
+                    if item.update(photo, ticket) {
                         self.thumbs.want(&item);
                     }
                     item
                 }
                 // A photo the grid let go of and finds again keeps its badge.
-                None => {
-                    let item = Item::new(photo);
-                    item.set_edited(edit.as_ref().is_some_and(|e| e.unsaved(&item.rel())));
-                    item
-                }
+                None => window.item(photo),
             };
             // Set apart from the photo, which `Item::update` may leave as it was.
             if item.stack() != stack {
@@ -401,9 +402,9 @@ impl Grid {
         }
         self.show_empty(items.is_empty());
         // A selected photo the answer left out leaves the selection with no word of it.
-        if let Some(window) = self.window.upgrade() {
-            window.sync_info();
-        }
+        window.sync_info();
+        by_rel.retain(|_, item| !placed.contains(item));
+        by_rel
     }
 
     /// Run what waited for the answer to query `ticket`, once it is laid out.
@@ -460,16 +461,13 @@ impl Grid {
 
     /// The selected photos, in the grid's order.
     pub fn selected(&self) -> Vec<Item> {
-        let set = self.selection.selection();
-        (0..set.size())
-            .filter_map(|n| self.store.item(set.nth(n as u32)).and_downcast::<Item>())
-            .collect()
+        selected(&self.selection)
     }
 
     /// Where the grid shows the photo at `rel`: its own cell, or the cell of the top of the
     /// closed stack that hides it.
     pub fn shown_at(&self, rel: &str) -> Option<u32> {
-        let at = |rel: &str| self.items().position(|i| i.rel() == rel);
+        let at = |rel: &str| self.items().position(|i| i.photo().rel == rel);
         let top = || {
             let answer = self.answer.borrow();
             let stack = answer
@@ -502,7 +500,7 @@ impl Grid {
                 self.lay_out();
             }
         }
-        let find = || self.items().find(|i| i.rel() == rel);
+        let find = || self.items().find(|i| i.photo().rel == rel);
         if let Some(item) = find() {
             return Some(item);
         }
@@ -526,8 +524,7 @@ impl Grid {
     /// Where the menu Menu or Shift+F10 asks for opens: at the photo with the keyboard, while the
     /// photos have it.
     pub fn menu_anchor(&self) -> Option<menu::Anchor> {
-        let at = menu::focus_in(self.page.upcast_ref(), self.view.upcast_ref())?;
-        Some((self.page.clone().upcast(), Some(at)))
+        menu::anchor_in(&self.page, &self.view)
     }
 
     /// Open the menu of `item`, right-clicked at `at` in its `cell`: of the selection where the
@@ -754,6 +751,14 @@ impl Renamed {
     }
 }
 
+/// The items `selection` has selected, in its order.
+pub fn selected(selection: &gtk::MultiSelection) -> Vec<Item> {
+    let set = selection.selection();
+    (0..set.size())
+        .filter_map(|n| selection.item(set.nth(n as u32)).and_downcast::<Item>())
+        .collect()
+}
+
 /// The most runs an answer is spliced in, past which it goes in as the one span round them all,
 /// as the photos of a walk landing all over the folder would each tell GTK of a change.
 const MAX_RUNS: usize = 64;
@@ -830,15 +835,45 @@ pub fn changed_span<T: PartialEq>(old: &[T], new: &[T]) -> Option<(usize, usize,
     }
 }
 
-/// The grid's own CSS, its cells'.
-pub fn css() -> &'static str {
-    cell::css()
-}
-
-/// What a thumbnail is read at for a display's `scale`, the grid's, so the views that show
-/// thumbnails share its cache.
-pub fn thumb_edge(scale: i32) -> u32 {
-    cell::edge(scale)
+/// A list's factory, keeping the widgets `setup` makes for each list item, which `bind` and
+/// `unbind` get with it, taken out of the map first so they are free to reach it again.
+pub fn list_factory<W: 'static>(
+    setup: impl Fn(&gtk::ListItem) -> Rc<W> + 'static,
+    bind: impl Fn(&gtk::ListItem, &Rc<W>) + 'static,
+    unbind: impl Fn(&gtk::ListItem, &Rc<W>) + 'static,
+) -> gtk::SignalListItemFactory {
+    let factory = gtk::SignalListItemFactory::new();
+    let made: Rc<RefCell<HashMap<gtk::ListItem, Rc<W>>>> = Rc::default();
+    let kept = made.clone();
+    factory.connect_setup(move |_, obj| {
+        if let Some(list_item) = obj.downcast_ref::<gtk::ListItem>() {
+            kept.borrow_mut()
+                .insert(list_item.clone(), setup(list_item));
+        }
+    });
+    let kept = made.clone();
+    let of = move |obj: &glib::Object| {
+        let list_item = obj.downcast_ref::<gtk::ListItem>()?.clone();
+        let widgets = kept.borrow().get(&list_item).cloned()?;
+        Some((list_item, widgets))
+    };
+    let of_bound = of.clone();
+    factory.connect_bind(move |_, obj| {
+        if let Some((list_item, widgets)) = of_bound(obj) {
+            bind(&list_item, &widgets);
+        }
+    });
+    factory.connect_unbind(move |_, obj| {
+        if let Some((list_item, widgets)) = of(obj) {
+            unbind(&list_item, &widgets);
+        }
+    });
+    factory.connect_teardown(move |_, obj| {
+        if let Some(list_item) = obj.downcast_ref::<gtk::ListItem>() {
+            made.borrow_mut().remove(list_item);
+        }
+    });
+    factory
 }
 
 #[cfg(test)]

@@ -151,6 +151,13 @@ pub fn focus_in(host: &gtk::Widget, within: &gtk::Widget) -> Option<(f64, f64)> 
     ))
 }
 
+/// Where the menu the keyboard asks for opens in `host`: at the widget with the keyboard, while
+/// that is `within` or in it.
+pub fn anchor_in(host: &impl IsA<gtk::Widget>, within: &impl IsA<gtk::Widget>) -> Option<Anchor> {
+    let at = focus_in(host.upcast_ref(), within.upcast_ref())?;
+    Some((host.clone().upcast(), Some(at)))
+}
+
 /// Where `(x, y)` in `widget` lies in `host`.
 pub fn translate(widget: &gtk::Widget, host: &gtk::Widget, (x, y): (f64, f64)) -> (f64, f64) {
     let point = gtk::graphene::Point::new(x as f32, y as f32);
