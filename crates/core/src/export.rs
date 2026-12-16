@@ -289,13 +289,11 @@ pub fn export(source: &Path, params: &Params, dest: &Path, opts: &ExportOptions)
     if let Some(mark) = &opts.watermark {
         watermark(&mut pixels, mark);
     }
+    let exif = (decoded.exif).or_else(|| crate::exif::of_tiff(source));
     let exif = match opts.metadata {
-        Metadata::All => decoded.exif,
-        Metadata::NoGps => decoded.exif.and_then(crate::exif::without_gps),
-        Metadata::CopyrightOnly => decoded
-            .exif
-            .as_deref()
-            .and_then(crate::exif::copyright_only),
+        Metadata::All => exif,
+        Metadata::NoGps => exif.and_then(crate::exif::without_gps),
+        Metadata::CopyrightOnly => exif.as_deref().and_then(crate::exif::copyright_only),
     };
     let exif = exif.and_then(|exif| crate::exif::fitted(exif, pixels.width, pixels.height));
     // A packet that cannot be stripped as `metadata` asks is left out whole.
@@ -595,7 +593,7 @@ fn encode(
             for p in pixels.data.as_chunks_mut::<4>().0 {
                 let a = p[3].clamp(0.0, 1.0);
                 for c in &mut p[..3] {
-                    *c = *c * a + 1.0 - a;
+                    *c = *c * a + (1.0 - a);
                 }
             }
             let rgba = color::to_srgb8_exact(&pixels);
@@ -649,6 +647,8 @@ fn encode_png(
         false => png::ColorType::Rgba,
     });
     encoder.set_depth(png::BitDepth::Sixteen);
+    // As `image` wrote it, a save of 24 MP taking about a second less than at the default.
+    encoder.set_compression(png::Compression::Fast);
     if let Some(xmp) = xmp {
         let xmp = String::from_utf8_lossy(xmp).into_owned();
         encoder.add_itxt_chunk("XML:com.adobe.xmp".to_string(), xmp)?;
@@ -663,8 +663,9 @@ fn encode_png(
 /// `embedded` holds, its XMP and its IPTC-IIM, any alpha unassociated as the engine keeps it. It
 /// is compressed by Deflate after a horizontal predictor, Photoshop's ZIP with prediction, which
 /// loses nothing, which every TIFF reader decodes and which turns a photo's smooth gradients into
-/// small steps that pack well. Deflate's fastest level took a 24 MP save from 1.2 s and 144 MB
-/// uncompressed to 1.4 s and 14 MB, where its default took 2.9 s for 11 MB.
+/// small steps that pack well. On the timing test's synthetic 24 MP photo Deflate's fastest level
+/// added about 0.2 s to a save for a tenth of the size, where its default added 1.7 s for another
+/// fifth off.
 fn encode_tiff<C: ColorType<Inner = u16>>(
     out: &mut Vec<u8>,
     (width, height): (u32, u32),
@@ -851,7 +852,7 @@ mod tests {
     }
 
     /// A TIFF carries the EXIF too, the camera, the exposure and the place, compressed without
-    /// loss, and its alpha reads back as alpha.
+    /// loss, a TIFF saved again keeps it, and its alpha reads back as alpha.
     #[test]
     fn a_tiff_saves_compressed_with_the_exif() {
         let dir = tempfile::tempdir().unwrap();
@@ -866,7 +867,7 @@ mod tests {
         let (before, after) = (before.unwrap(), after.unwrap());
         assert_eq!(
             (after.model, after.exposure_s, after.gps, after.orientation),
-            (before.model, before.exposure_s, before.gps, 1)
+            (before.model.clone(), before.exposure_s, before.gps, 1)
         );
         let file = std::fs::File::open(&dest).unwrap();
         let raw = ::exif::Reader::new()
@@ -874,6 +875,11 @@ mod tests {
             .unwrap();
         let compression = raw.get_field(::exif::Tag::Compression, ::exif::In::PRIMARY);
         assert_eq!(compression.and_then(|f| f.value.get_uint(0)), Some(8));
+        // `image` hands out no TIFF's EXIF, so saving that TIFF again reads it from the file.
+        let again = dir.path().join("again.jpg");
+        export(&dest, &Params::default(), &again, &ExportOptions::default()).unwrap();
+        let again = crate::exif::read(&again).unwrap();
+        assert_eq!((again.model, again.gps), (before.model, before.gps));
 
         let clear = dir.path().join("clear.png");
         let ramp = image::RgbaImage::from_fn(64, 64, |x, y| image::Rgba([x as u8, 0, 0, y as u8]));
@@ -1128,7 +1134,12 @@ mod tests {
     #[test]
     fn the_embedded_xmp_and_iptc_go_along_as_the_metadata_says() {
         let dir = tempfile::tempdir().unwrap();
-        let xmp = r#"<x:xmpmeta xmlns:x="adobe:ns:meta/"><rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#"><rdf:Description xmlns:dc="http://purl.org/dc/elements/1.1/" xmlns:photoshop="http://ns.adobe.com/photoshop/1.0/" xmlns:tiff="http://ns.adobe.com/tiff/1.0/" xmlns:darktable="http://darktable.sf.net/" photoshop:City="Grindelwald" tiff:Orientation="6" darktable:history_end="1"><dc:subject><rdf:Bag><rdf:li>Alps</rdf:li></rdf:Bag></dc:subject><dc:rights><rdf:Alt><rdf:li xml:lang="x-default">Jane Doe</rdf:li></rdf:Alt></dc:rights></rdf:Description></rdf:RDF></x:xmpmeta>"#;
+        let packet = r#"<x:xmpmeta xmlns:x="adobe:ns:meta/"><rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#"><rdf:Description xmlns:dc="http://purl.org/dc/elements/1.1/" xmlns:photoshop="http://ns.adobe.com/photoshop/1.0/" xmlns:tiff="http://ns.adobe.com/tiff/1.0/" xmlns:darktable="http://darktable.sf.net/" photoshop:City="Grindelwald" tiff:Orientation="6" darktable:history_end="1"><dc:subject><rdf:Bag><rdf:li>Alps</rdf:li></rdf:Bag></dc:subject><dc:rights><rdf:Alt><rdf:li xml:lang="x-default">Jane Doe</rdf:li></rdf:Alt></dc:rights></rdf:Description></rdf:RDF></x:xmpmeta>"#;
+        // As a camera or Photoshop embeds it, wrapped and padded for an edit in place.
+        let padding = " ".repeat(200);
+        let xmp = format!(
+            "<?xpacket begin=\"\u{feff}\" id=\"W5M0MpCehiHzreSzNTczkc9d\"?>{packet}{padding}<?xpacket end=\"w\"?>"
+        );
         let dataset = |record: u8, number: u8, text: &[u8]| {
             let len = (text.len() as u16).to_be_bytes();
             [&[0x1C, record, number, len[0], len[1]], text].concat()
@@ -1148,7 +1159,10 @@ mod tests {
         let packet = [&b"http://ns.adobe.com/xap/1.0/\0"[..], xmp.as_bytes()].concat();
         encoder.add_app_segment(1, packet).unwrap();
         encoder.add_app_segment(13, irb).unwrap();
-        (encoder.encode(&[128; 64 * 64 * 3], 64, 64, jpeg_encoder::ColorType::Rgb)).unwrap();
+        // Large enough for `image` to read the TIFF's XMP back, as its limit on a tag grows with
+        // the image.
+        let rgb = vec![128; 256 * 256 * 3];
+        (encoder.encode(&rgb, 256, 256, jpeg_encoder::ColorType::Rgb)).unwrap();
         let source = dir.path().join("tagged.jpg");
         std::fs::write(&source, jpeg).unwrap();
 

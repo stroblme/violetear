@@ -164,17 +164,20 @@ pub(crate) fn fitted(tiff: Vec<u8>, width: u32, height: u32) -> Option<Vec<u8>> 
     let next = tiff.entries(ifd0)?.end;
     let ifd1 = tiff.u32_at(next)?;
     if ifd1 != 0 {
-        // A JPEG's thumbnail lies where IFD1's JPEGInterchangeFormat says, as long as its Length.
-        if let (Some(at), Some(len)) = (tiff.find(ifd1, 0x0201), tiff.find(ifd1, 0x0202)) {
-            let (at, len) = (tiff.u32_at(at + 8)?, tiff.u32_at(len + 8)?);
-            tiff.bytes.get_mut(at..at + len)?.fill(0);
-            // Usually last, so nothing is left of it.
-            if at + len == tiff.bytes.len() {
-                tiff.bytes.truncate(at);
-            }
-        }
-        tiff.clear(ifd1)?;
         tiff.set::<4>(next, 0)?;
+        // Its bytes go too wherever they read, a JPEG's thumbnail lying where IFD1's
+        // JPEGInterchangeFormat says, as long as its Length, and usually last.
+        let thumbnail = |tiff: &mut Tiff| {
+            if let (Some(at), Some(len)) = (tiff.find(ifd1, 0x0201), tiff.find(ifd1, 0x0202)) {
+                let (at, len) = (tiff.u32_at(at + 8)?, tiff.u32_at(len + 8)?);
+                tiff.bytes.get_mut(at..at + len)?.fill(0);
+                if at + len == tiff.bytes.len() {
+                    tiff.bytes.truncate(at);
+                }
+            }
+            tiff.clear(ifd1)
+        };
+        let _ = thumbnail(&mut tiff);
     }
     let exif = match tiff.find(ifd0, 0x8769) {
         Some(at) => Some(tiff.u32_at(at + 8)?),
@@ -212,9 +215,6 @@ pub(crate) fn fitted(tiff: Vec<u8>, width: u32, height: u32) -> Option<Vec<u8>> 
 /// and copyright among it, since the rest describes pixels a TIFF lays out its own way. The maker
 /// note stays behind, as the offsets it holds would no longer find what they point at.
 pub(crate) fn tiff_fields(tiff: &[u8]) -> Vec<(u16, u16, u16, Vec<u8>)> {
-    const IMAGE: [u16; 11] = [
-        0x010E, 0x010F, 0x0110, 0x0112, 0x011A, 0x011B, 0x0128, 0x0131, 0x0132, 0x013B, 0x8298,
-    ];
     let mut reader = Reader::new();
     reader.continue_on_error(true);
     let exif = reader
@@ -224,18 +224,49 @@ pub(crate) fn tiff_fields(tiff: &[u8]) -> Vec<(u16, u16, u16, Vec<u8>)> {
         return Vec::new();
     };
     (exif.fields())
-        .filter(|f| f.ifd_num == In::PRIMARY)
         .filter_map(|f| {
-            let pointer = match f.tag.context() {
-                Context::Tiff if IMAGE.contains(&f.tag.number()) => 0,
-                Context::Exif if f.tag != Tag::MakerNote => 0x8769,
-                Context::Gps => 0x8825,
-                _ => return None,
-            };
+            let pointer = directory(f)?;
             let (ty, bytes) = native(&f.value).filter(|(_, bytes)| !bytes.is_empty())?;
             Some((pointer, f.tag.number(), ty, bytes))
         })
         .collect()
+}
+
+/// Raw EXIF of what a TIFF at `path` holds of [`tiff_fields`]' fields, as a JPEG holds it, since
+/// `image` hands out none of a TIFF's, without its Orientation, as the pixels are turned upright.
+/// `None` where it holds none.
+pub(crate) fn of_tiff(path: &Path) -> Option<Vec<u8>> {
+    let exif = parse(&mut BufReader::new(File::open(path).ok()?)).ok()?;
+    let fields: Vec<_> = (exif.fields())
+        .filter(|f| directory(f).is_some() && f.tag != Tag::Orientation)
+        .filter(|f| !matches!(f.value, Value::Unknown(..)))
+        .collect();
+    if fields.is_empty() {
+        return None;
+    }
+    let mut writer = ::exif::experimental::Writer::new();
+    fields.into_iter().for_each(|f| writer.push_field(f));
+    let mut out = Cursor::new(Vec::new());
+    writer.write(&mut out, false).ok()?;
+    Some(out.into_inner())
+}
+
+/// The pointer tag of the directory of a TIFF's own that `field` goes into, the Exif's or the
+/// GPS's, or 0 for the image's own, which takes only what describes the photo. `None` for a field
+/// a TIFF leaves behind, the thumbnail's, those that describe pixels and the maker note.
+fn directory(field: &::exif::Field) -> Option<u16> {
+    const IMAGE: [u16; 11] = [
+        0x010E, 0x010F, 0x0110, 0x0112, 0x011A, 0x011B, 0x0128, 0x0131, 0x0132, 0x013B, 0x8298,
+    ];
+    if field.ifd_num != In::PRIMARY {
+        return None;
+    }
+    match field.tag.context() {
+        Context::Tiff if IMAGE.contains(&field.tag.number()) => Some(0),
+        Context::Exif if field.tag != Tag::MakerNote => Some(0x8769),
+        Context::Gps => Some(0x8825),
+        _ => None,
+    }
 }
 
 /// `value`'s TIFF type and its bytes in this machine's byte order.
