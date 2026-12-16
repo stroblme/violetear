@@ -8,8 +8,7 @@ use crate::window::Window;
 use colibri_core::{Gps, Meta};
 use gtk::glib;
 use gtk::prelude::*;
-use shumate::prelude::*;
-use std::cell::{Cell, RefCell};
+use std::cell::RefCell;
 use std::fmt::Write as _;
 use std::rc::Rc;
 use std::time::Duration;
@@ -43,11 +42,10 @@ fn shown_in(window: &Window, folder: &str) -> Option<Vec<Item>> {
 
 /// `COLIBRI_BENCH_MAP`: place the Family folder's first four photos in Zürich through the core,
 /// open the map on the whole library and print its markers fitted to every place once its tiles
-/// are drawn, then zoomed into the Alps.
+/// are asked for, then zoomed into the Alps.
 pub fn map(window: &Rc<Window>) {
     let mut step = 0;
-    // The zoom level of the last view whose tiles were all drawn, and the polls since the fit.
-    let drawn: Rc<Cell<Option<f64>>> = Rc::default();
+    // The polls since the fit.
     let mut waited = 0;
     poll(window, move |window| {
         let Some(library) = window.library().filter(|_| WALKED.get()) else {
@@ -79,13 +77,7 @@ pub fn map(window: &Rc<Window>) {
                 let placed = library.geotag(&plan, false).unwrap_or_default();
                 println!("bench map geotagged {}", placed.len());
                 window.show_folder("");
-                let tiles = crate::map::open_with(window).and_then(|m| m.tiles());
-                if let Some(tiles) = tiles {
-                    let drawn = drawn.clone();
-                    tiles.connect_map_loaded(move |tiles, _| {
-                        drawn.set(tiles.viewport().map(|v| v.zoom_level()));
-                    });
-                }
+                crate::map::open_with(window);
                 step = 2;
             }
             2 => {
@@ -100,17 +92,23 @@ pub fn map(window: &Rc<Window>) {
                     return false;
                 }
                 // The fit's own tiles, which libshumate 1.6 leaves unasked without the second
-                // look `map::jump` takes. Five seconds, polled every 20 ms.
-                if drawn.get() != Some(map.zoom()) {
+                // look `map::jump` takes. They are asked at the zoom level below the view's, and
+                // asked of the bundled source, which answers at once, so `map-loaded` may come
+                // before anyone could hear it (libshumate 1.7). Five seconds, polled every 20 ms.
+                let asked = crate::map::ASKED.load(std::sync::atomic::Ordering::Relaxed);
+                if asked != map.zoom().floor() as i32 {
                     waited += 1;
                     if waited < 250 {
                         return false;
                     }
-                    eprintln!("bench map: the fitted map never drew its tiles");
+                    eprintln!(
+                        "bench map: the fitted map's tiles were never asked for (last {asked}, zoom {:.2})",
+                        map.zoom()
+                    );
                     std::process::exit(1);
                 }
                 println!(
-                    "bench map fitted zoom={:.1} markers={markers} clusters={clusters} photos={photos} located={located} tiles=drawn",
+                    "bench map fitted zoom={:.1} markers={markers} clusters={clusters} photos={photos} located={located} tiles=asked",
                     map.zoom()
                 );
                 if photos != located {

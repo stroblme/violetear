@@ -11,6 +11,8 @@
 mod cluster;
 mod pin;
 mod tiles;
+#[cfg(feature = "bench")]
+pub(crate) use tiles::ASKED;
 
 pub use cluster::fit;
 pub use pin::css;
@@ -541,12 +543,6 @@ impl Map {
     #[cfg(feature = "bench")]
     pub fn go(&self, lat: f64, lon: f64, zoom: f64) {
         self.go_to(lat, lon, zoom);
-    }
-
-    /// The map's layer of tiles, for the map drill.
-    #[cfg(feature = "bench")]
-    pub fn tiles(&self) -> Option<shumate::MapLayer> {
-        self.map.base_map_layer()
     }
 
     /// The zoom level shown.

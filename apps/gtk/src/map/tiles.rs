@@ -116,7 +116,13 @@ fn tile(x: i32, y: i32, zoom: i32) -> Option<&'static [u8]> {
     WORLD.get(table + start..table + end(i)?)
 }
 
+/// The zoom level of the last tile asked for, -1 before the first, for the map drill.
+#[cfg(feature = "bench")]
+pub static ASKED: std::sync::atomic::AtomicI32 = std::sync::atomic::AtomicI32::new(-1);
+
 fn answer(x: i32, y: i32, zoom: i32) -> Result<glib::Bytes, glib::Error> {
+    #[cfg(feature = "bench")]
+    ASKED.store(zoom, std::sync::atomic::Ordering::Relaxed);
     tile(x, y, zoom)
         .map(glib::Bytes::from_static)
         .ok_or_else(|| glib::Error::new(gio::IOErrorEnum::NotFound, "no such tile"))
