@@ -1,27 +1,36 @@
 //! The Folders pane: the library's folders as a tree under a root row named after the library,
-//! each with its photos after its folders, after accent's Files tree. Picking a folder shows its
-//! photos, and those of the folders below it, in the grid, and picking a photo shows it in the
-//! view in front.
+//! each with its photos after its folders in GNOME Files' natural order, after accent's Files
+//! tree. Picking a folder shows its photos, and those of the folders below it, in the grid, and
+//! picking a photo shows it in the view in front. A click picks its row on its release, the row
+//! picked already included, and opens or closes a folder, as in accent's tree.
 //!
 //! Each folder's rows are a `gio::ListStore` of their own, its folders spliced as the folders
-//! change and its photos as each listing of them lands, so a row that stays keeps its expansion
-//! and its selection. A folder's photos are listed off the index on a worker each time it is
-//! opened and after each burst of the library's news while it is open, so only the folders open
-//! cost a query. The selection follows the photo of the loupe and the folder of the grid while
-//! either is in front. A row's menu, by a right click, the Menu key or Shift+F10, opens a
-//! terminal in a folder and is the photo menu on a photo, which it picks first.
+//! change and its photos as each listing of them lands, growing a chunk a turn of the main loop,
+//! so a row that stays keeps its expansion and its selection. A folder's photos are listed off
+//! the index on a worker each time it is opened and after each burst of the library's news while
+//! it is open, so only the folders open cost a query, and a rename reaches the rows at once. The
+//! selection follows the photo of the loupe and the folder of the grid while either is in front.
+//! A row's menu, by a right click, the Menu key or Shift+F10, opens a terminal in a folder and is
+//! the photo menu on a photo, which it picks first.
 
 use crate::grid::changed_span;
 use crate::menu;
 use crate::window::Window;
 use crate::work::off_thread;
 use adw::prelude::*;
+use colibri_core::order::natural;
 use colibri_core::{Kind, Query};
 use gtk::{gio, glib};
 use std::cell::{Cell, RefCell};
 use std::collections::{HashMap, HashSet};
 use std::path::Path;
 use std::rc::{Rc, Weak};
+use std::time::Duration;
+
+/// The most photos a listing that only adds rows puts into a folder's rows in one turn of the main
+/// loop, since GTK makes the widgets of the rows around the view as they come, so a folder of
+/// thousands never holds it for long.
+const CHUNK: usize = 25;
 
 pub struct Folders {
     /// The pane: the tree, or a status page while no library is open.
@@ -40,7 +49,8 @@ struct State {
     folders: RefCell<HashSet<String>>,
     /// Each folder's folders, by the folder's path, as the rows show them.
     children: RefCell<HashMap<String, Vec<String>>>,
-    /// The photos of each folder listed so far, sorted by path, after its folders in its rows.
+    /// The photos of each folder listed so far, in their natural order (`order::natural`), after
+    /// its folders in its rows.
     photos: RefCell<HashMap<String, Vec<String>>>,
     /// The number of the newest listing asked of each folder, so only that one lands.
     asked: RefCell<HashMap<String, u64>>,
@@ -59,6 +69,32 @@ impl State {
 
     fn is_folder(&self, rel: &str) -> bool {
         rel.is_empty() || self.folders.borrow().contains(rel)
+    }
+
+    /// Show the folder `rel` in the grid, or the photo `rel` in the view in front, as picking
+    /// its row does.
+    fn pick(&self, rel: &str) {
+        let Some(window) = self.window() else {
+            return;
+        };
+        match self.is_folder(rel) {
+            true => window.show_folder(rel),
+            false => window.pick_photo(rel, false),
+        }
+    }
+
+    /// Open or close the folder of `row` in `view`, select the row and pick it, as a click does
+    /// on its release, a row picked already included.
+    fn click(&self, view: &gtk::ListView, row: &gtk::TreeListRow, rel: &str) {
+        if self.is_folder(rel) {
+            row.set_expanded(!row.is_expanded());
+        }
+        if let Some(selection) = view.model().and_downcast::<gtk::SingleSelection>() {
+            self.following.set(true);
+            selection.set_selected(row.position());
+            self.following.set(false);
+        }
+        self.pick(rel);
     }
 
     /// The menu of the row of `rel`: Open in Terminal on a folder, the photo menu on a photo.
@@ -97,7 +133,7 @@ impl State {
             return Some(at as u32);
         }
         let photos = self.photos.borrow();
-        let at = (listed(&photos, parent).binary_search_by(|p| p.as_str().cmp(rel))).ok()?;
+        let at = (listed(&photos, parent).binary_search_by(|p| natural(p, rel))).ok()?;
         Some((folders.len() + at) as u32)
     }
 
@@ -110,16 +146,14 @@ impl State {
         let Some(library) = window.library() else {
             return;
         };
-        let ticket = self.tickets.get() + 1;
-        self.tickets.set(ticket);
-        self.asked.borrow_mut().insert(rel.to_string(), ticket);
+        let ticket = self.ask(rel);
         let (state, folder, nth) = (Rc::downgrade(self), rel.to_string(), window.opened.get());
         glib::spawn_future_local(async move {
             let asked = folder.clone();
             let listed = off_thread("tree", move || {
                 library.photos(&asked, &Query::default()).map(|photos| {
                     let mut rels: Vec<String> = photos.into_iter().map(|p| p.rel).collect();
-                    rels.sort_unstable();
+                    rels.sort_unstable_by(|a, b| natural(a, b));
                     rels
                 })
             })
@@ -134,11 +168,54 @@ impl State {
                 return;
             }
             match listed {
-                Some(Ok(rels)) => window.folders.set_photos(&folder, rels),
+                Some(Ok(rels)) => state.fill(folder, rels, ticket),
                 Some(Err(e)) => window.toast(&format!("Cannot list the photos: {e}")),
                 None => {}
             }
         });
+    }
+
+    /// Number a new listing of the folder `rel`, so one asked before it never lands.
+    fn ask(&self, rel: &str) -> u64 {
+        let ticket = self.tickets.get() + 1;
+        self.tickets.set(ticket);
+        self.asked.borrow_mut().insert(rel.to_string(), ticket);
+        ticket
+    }
+
+    /// Splice `rels`, the photos of the folder `folder`, into its rows, the first step at once and
+    /// each next one at idle priority, so frames paint between them, as long as `ticket` is the
+    /// newest listing asked of it and the library stays open.
+    fn fill(self: &Rc<Self>, folder: String, rels: Vec<String>, ticket: u64) {
+        let Some(nth) = self.window().map(|w| w.opened.get()) else {
+            return;
+        };
+        let state = Rc::downgrade(self);
+        // Whether rows are left to come once the next chunk is in.
+        let more = move || {
+            let Some(state) = state.upgrade() else {
+                return false;
+            };
+            let Some(window) = state.window().filter(|w| w.opened.get() == nth) else {
+                return false;
+            };
+            state.asked.borrow().get(&folder) == Some(&ticket)
+                && !window.folders.set_photos(&folder, &rels)
+        };
+        if more() {
+            glib::spawn_future_local(async move {
+                loop {
+                    glib::timeout_future_with_priority(
+                        glib::Priority::DEFAULT_IDLE,
+                        Duration::ZERO,
+                    )
+                    .await;
+                    if !more() {
+                        break;
+                    }
+                }
+            });
+        }
     }
 }
 
@@ -205,6 +282,7 @@ impl Folders {
                 }
             }
         });
+        view.add_controller(clicks(&state));
         Folders { root, view, state }
     }
 
@@ -239,13 +317,8 @@ impl Folders {
             let Some(state) = state.upgrade().filter(|s| !s.following.get()) else {
                 return;
             };
-            let (Some(window), Some(rel)) = (state.window(), rel_of(selection.selected_item()))
-            else {
-                return;
-            };
-            match state.is_folder(&rel) {
-                true => window.show_folder(&rel),
-                false => window.pick_photo(&rel, false),
+            if let Some(rel) = rel_of(selection.selected_item()) {
+                state.pick(&rel);
             }
         });
         self.view.set_model(Some(&selection));
@@ -302,8 +375,9 @@ impl Folders {
         Some(row)
     }
 
-    /// Show `folders`, the library's every folder sorted by path, changing only the rows of the
-    /// folders that came or went, and list the photos of each open folder again.
+    /// Show `folders`, the library's every folder, each folder's in their natural order, changing
+    /// only the rows of the folders that came or went, and list the photos of each open folder
+    /// again.
     pub fn set(&self, folders: &[String]) {
         let mut next: HashMap<String, Vec<String>> = HashMap::new();
         for rel in folders.iter().filter(|rel| !rel.is_empty()) {
@@ -311,6 +385,9 @@ impl Folders {
             next.entry(parent.to_string())
                 .or_default()
                 .push(rel.clone());
+        }
+        for children in next.values_mut() {
+            children.sort_unstable_by(|a, b| natural(a, b));
         }
         self.state
             .folders
@@ -346,15 +423,22 @@ impl Folders {
         }
     }
 
-    /// Show `rels`, the photos of the folder `folder` sorted by path, after its folders, changing
-    /// only the rows of those that came or went, and follow the view in front again where its
-    /// row was not listed yet.
-    fn set_photos(&self, folder: &str, rels: Vec<String>) {
-        let old = (self.state.photos.borrow_mut()).insert(folder.to_string(), rels.clone());
+    /// Bring the photos of the folder `folder`, after its folders, a step toward `rels`, in their
+    /// natural order, changing only the rows of those that came or went ([`toward`]), and follow
+    /// the view in front again where its row was not listed yet. Answers whether they are `rels`
+    /// now.
+    fn set_photos(&self, folder: &str, rels: &[String]) -> bool {
+        let old = self.state.photos.borrow_mut().remove(folder);
         let first = old.is_none();
-        let old = old.unwrap_or_default();
+        let mut now = old.unwrap_or_default();
+        let span = toward(&now, rels);
+        if let Some((at, removed, added)) = span {
+            now.splice(at..at + removed, rels[at..at + added].iter().cloned());
+        }
+        let done = now.len() == rels.len();
+        (self.state.photos.borrow_mut()).insert(folder.to_string(), now);
         let store = self.state.stores.borrow().get(folder).cloned();
-        match (store, changed_span(&old, &rels)) {
+        match (store, span) {
             (Some(store), Some((at, removed, added))) => {
                 let offset = listed(&self.state.children.borrow(), folder).len();
                 let rows: Vec<gtk::StringObject> = (rels[at..at + added].iter())
@@ -371,6 +455,31 @@ impl Folders {
             (self.selection()).is_some_and(|s| s.selected() == gtk::INVALID_LIST_POSITION);
         if let Some(window) = self.state.window().filter(|_| unselected) {
             window.sync_tree();
+        }
+        done
+    }
+
+    /// Give the photos `moves` renamed, each `(from, to)` within its folder, their new names in
+    /// the rows at once, as the grid does, where their folder's photos are listed, as the index
+    /// answers with them only after the watcher's news. A listing asked before never lands.
+    pub fn rename(&self, moves: &[(String, String)]) {
+        let named: HashMap<&str, &str> = (moves.iter())
+            .map(|(from, to)| (from.as_str(), to.as_str()))
+            .collect();
+        let lists = self.state.photos.borrow().clone();
+        for (folder, rels) in lists {
+            let mut renamed: Vec<String> = (rels.iter())
+                .map(|rel| {
+                    named
+                        .get(rel.as_str())
+                        .map_or_else(|| rel.clone(), |to| to.to_string())
+                })
+                .collect();
+            if renamed != rels {
+                renamed.sort_unstable_by(|a, b| natural(a, b));
+                let ticket = self.state.ask(&folder);
+                self.state.fill(folder, renamed, ticket);
+            }
         }
     }
 
@@ -408,6 +517,115 @@ impl Folders {
     pub fn selected(&self) -> Option<String> {
         rel_of(self.selection()?.selected_item())
     }
+
+    /// Whether the row of `rel` is open, where every folder above it is, for the drills.
+    #[cfg(feature = "bench")]
+    pub fn row_open(&self, rel: &str) -> Option<bool> {
+        Some(self.row_of(rel)?.is_expanded())
+    }
+
+    /// The photos in the rows of the folder `folder`, in their order, for `COLIBRI_BENCH_TREE`.
+    #[cfg(feature = "bench")]
+    pub fn names(&self, folder: &str) -> Vec<String> {
+        let store = self.state.store(folder);
+        (0..store.n_items())
+            .filter_map(|i| store.item(i).and_downcast::<gtk::StringObject>())
+            .map(|row| row.string().to_string())
+            .filter(|rel| !self.state.is_folder(rel))
+            .collect()
+    }
+
+    /// Where the row of `rel` shows in `window`, the middle of its name or of its arrow with
+    /// `arrow`, for `COLIBRI_BENCH_TREE`.
+    #[cfg(feature = "bench")]
+    pub fn point(&self, rel: &str, arrow: bool, window: &gtk::Widget) -> Option<(f64, f64)> {
+        let expander = std::iter::successors(self.view.first_child(), |c| c.next_sibling())
+            .filter_map(|row| row.first_child()?.downcast::<gtk::TreeExpander>().ok())
+            .find(|e| e.list_row().as_ref().and_then(rel_of_row).as_deref() == Some(rel))?;
+        let target = match arrow {
+            true => std::iter::successors(expander.first_child(), |c| c.next_sibling())
+                .find(|c| c.css_name() == "expander")?,
+            false => expander.child()?,
+        };
+        let bounds = target.compute_bounds(window)?;
+        let (x, y) = (
+            bounds.x() + bounds.width() / 2.0,
+            bounds.y() + bounds.height() / 2.0,
+        );
+        Some((f64::from(x), f64::from(y)))
+    }
+}
+
+/// The tree's clicks, after accent's: a press on a row and its release on it open or close a
+/// folder and pick the row, a row picked already included ([`State::click`]). The second press of
+/// a double click activates the row, as the list would were the first click its own, so a folder
+/// stays as the first click left it.
+fn clicks(state: &Rc<State>) -> gtk::GestureClick {
+    let click = gtk::GestureClick::builder()
+        .button(gtk::gdk::BUTTON_PRIMARY)
+        .propagation_phase(gtk::PropagationPhase::Capture)
+        .build();
+    // The row a press landed on, which its release opens.
+    let pressed: Rc<RefCell<Option<String>>> = Rc::default();
+    let on_press = pressed.clone();
+    click.connect_pressed(move |gesture, presses, x, y| {
+        let Some(view) = gesture.widget().and_downcast::<gtk::ListView>() else {
+            return;
+        };
+        let row = row_at(&view, x, y);
+        on_press.replace(row.as_ref().filter(|_| presses == 1).and_then(rel_of_row));
+        if let Some(row) = row.filter(|_| presses == 2) {
+            gesture.set_state(gtk::EventSequenceState::Claimed);
+            let at = row.position().to_variant();
+            let _ = view.activate_action("list.activate-item", Some(&at));
+        }
+    });
+    let state = Rc::downgrade(state);
+    click.connect_released(move |gesture, presses, x, y| {
+        let Some(rel) = pressed.take().filter(|_| presses == 1) else {
+            return;
+        };
+        let (Some(view), Some(state)) = (
+            gesture.widget().and_downcast::<gtk::ListView>(),
+            state.upgrade(),
+        ) else {
+            return;
+        };
+        let row = row_at(&view, x, y).filter(|row| rel_of_row(row).as_ref() == Some(&rel));
+        if let Some(row) = row {
+            gesture.set_state(gtk::EventSequenceState::Claimed);
+            state.click(&view, &row, &rel);
+        }
+    });
+    click
+}
+
+/// The tree row at `x`, `y` in `view`, which the expander around the widget there holds.
+fn row_at(view: &gtk::ListView, x: f64, y: f64) -> Option<gtk::TreeListRow> {
+    let mut widget = view.pick(x, y, gtk::PickFlags::DEFAULT)?;
+    loop {
+        match widget.downcast::<gtk::TreeExpander>() {
+            Ok(expander) => return expander.list_row(),
+            Err(other) => widget = other.parent()?,
+        }
+    }
+}
+
+/// The step from the rows `old` toward `new`, as its start, the rows it removes and the rows of
+/// `new` it adds from there, which leaves rows in `new`'s order. A step that only adds rows takes
+/// at most [`CHUNK`] in, while one that removes rows takes its whole span, so a row that stays
+/// never leaves for a while. `None` where they are equal.
+fn toward(old: &[String], new: &[String]) -> Option<(usize, usize, usize)> {
+    let (at, removed, added) = changed_span(old, new)?;
+    Some((
+        at,
+        removed,
+        if removed == 0 {
+            added.min(CHUNK)
+        } else {
+            added
+        },
+    ))
 }
 
 /// The entries `lists` holds for `folder`, none where it holds no entry.
@@ -415,9 +633,13 @@ fn listed<'a>(lists: &'a HashMap<String, Vec<String>>, folder: &str) -> &'a [Str
     lists.get(folder).map_or(&[], Vec::as_slice)
 }
 
-/// The folder or photo a tree row stands for.
+/// The folder or photo a tree row, as the list hands it out, stands for.
 fn rel_of(row: Option<glib::Object>) -> Option<String> {
-    let row = row.and_downcast::<gtk::TreeListRow>()?;
+    rel_of_row(&row.and_downcast::<gtk::TreeListRow>()?)
+}
+
+/// The folder or photo `row` stands for.
+fn rel_of_row(row: &gtk::TreeListRow) -> Option<String> {
     Some(
         row.item()
             .and_downcast::<gtk::StringObject>()?
@@ -435,12 +657,27 @@ fn look(kind: Option<Kind>) -> (&'static str, Option<&'static str>) {
     }
 }
 
+/// A row's widgets and the folder or photo it shows, with the handlers it puts on the rows of
+/// that folder and on its own tree row while bound.
+struct Row {
+    expander: gtk::TreeExpander,
+    icon: gtk::Image,
+    label: gtk::Label,
+    badge: gtk::Label,
+    /// Shared with the row's right click.
+    rel: Rc<RefCell<String>>,
+    followed: Vec<(glib::Object, glib::SignalHandlerId)>,
+}
+
 /// The rows' factory: a folder's icon and name in an expander, or a photo's by its kind with the
 /// grid's RAW or Video badge, followed through the rows of the folder. A folder's arrow shows
-/// while it holds folders or photos, and until its photos are listed.
+/// while it holds folders or photos, and until its photos are listed. Binding a row puts its
+/// handlers on and unbinding takes them off again, which GTK does before it frees a row, as it
+/// may not tell the list item so.
 fn factory(state: &Rc<State>) -> gtk::SignalListItemFactory {
     let factory = gtk::SignalListItemFactory::new();
-    let state = state.clone();
+    let rows: Rc<RefCell<HashMap<gtk::ListItem, Row>>> = Rc::default();
+    let (made, menu_of) = (rows.clone(), state.clone());
     factory.connect_setup(move |_, obj| {
         let Some(list_item) = obj.downcast_ref::<gtk::ListItem>() else {
             return;
@@ -462,12 +699,9 @@ fn factory(state: &Rc<State>) -> gtk::SignalListItemFactory {
         row.append(&badge);
         // Made as it opens, so a row costs no popover of its own. A photo is picked first, as a
         // click picks it, since the photo menu acts on the photos in front.
-        let (bound, menu_of, item) = (
-            Rc::new(RefCell::new(String::new())),
-            state.clone(),
-            list_item.downgrade(),
-        );
-        let clicked = bound.clone();
+        let rel: Rc<RefCell<String>> = Rc::default();
+        let (menu_of, item) = (menu_of.clone(), list_item.downgrade());
+        let clicked = Rc::clone(&rel);
         menu::on_right_click(&row, move |row, at| {
             let rel = clicked.borrow().clone();
             if item.upgrade().is_some_and(|i| !i.is_selected()) {
@@ -478,68 +712,124 @@ fn factory(state: &Rc<State>) -> gtk::SignalListItemFactory {
         });
         let expander = gtk::TreeExpander::builder().child(&row).build();
         list_item.set_child(Some(&expander));
-        // The rows of the folder bound and the row itself, each with the handler that follows it.
-        type Followed = Option<(glib::Object, glib::SignalHandlerId)>;
-        let followed: RefCell<[Followed; 2]> = RefCell::default();
-        let state = state.clone();
-        list_item.connect_item_notify(move |list_item| {
-            for (object, handler) in followed.take().into_iter().flatten() {
-                object.disconnect(handler);
+        let row = Row {
+            expander,
+            icon,
+            label,
+            badge,
+            rel,
+            followed: Vec::new(),
+        };
+        made.borrow_mut().insert(list_item.clone(), row);
+    });
+    let (bound, state) = (rows.clone(), state.clone());
+    factory.connect_bind(move |_, obj| {
+        let Some(list_item) = obj.downcast_ref::<gtk::ListItem>() else {
+            return;
+        };
+        let mut rows = bound.borrow_mut();
+        let Some(shown) = rows.get_mut(list_item) else {
+            return;
+        };
+        let row = list_item.item().and_downcast::<gtk::TreeListRow>();
+        shown.expander.set_list_row(row.as_ref());
+        let (Some(row), Some(rel)) = (row.clone(), rel_of(row.map(|r| r.upcast()))) else {
+            return;
+        };
+        let name = match rel.rsplit_once('/') {
+            _ if rel.is_empty() => state.name.borrow().clone(),
+            Some((_, name)) => name.to_string(),
+            None => rel.clone(),
+        };
+        shown.label.set_label(&name);
+        shown.rel.replace(rel.clone());
+        if !state.is_folder(&rel) {
+            let (name, mark) = look(Kind::of(Path::new(&rel)));
+            shown.icon.set_icon_name(Some(name));
+            shown.badge.set_label(mark.unwrap_or_default());
+            shown.badge.set_visible(mark.is_some());
+            shown.expander.set_hide_expander(true);
+            return;
+        }
+        shown.badge.set_visible(false);
+        shown.icon.set_icon_name(Some(match rel.is_empty() {
+            true => "folder-pictures-symbolic",
+            false => "folder-symbolic",
+        }));
+        // The arrow shows until the photos are listed and nothing came.
+        let store = state.store(&rel);
+        let unlisted = !state.photos.borrow().contains_key(&rel);
+        shown
+            .expander
+            .set_hide_expander(store.n_items() == 0 && !unlisted);
+        let (weak, folder, rows) = (
+            shown.expander.downgrade(),
+            rel.clone(),
+            Rc::downgrade(&state),
+        );
+        let changed = store.connect_items_changed(move |store, _, _, _| {
+            let listed = rows
+                .upgrade()
+                .is_some_and(|s| s.photos.borrow().contains_key(&folder));
+            if let Some(expander) = weak.upgrade() {
+                expander.set_hide_expander(store.n_items() == 0 && listed);
             }
-            let row = list_item.item().and_downcast::<gtk::TreeListRow>();
-            expander.set_list_row(row.as_ref());
-            let (Some(row), Some(rel)) = (row.clone(), rel_of(row.map(|r| r.upcast()))) else {
-                return;
-            };
-            let name = match rel.rsplit_once('/') {
-                _ if rel.is_empty() => state.name.borrow().clone(),
-                Some((_, name)) => name.to_string(),
-                None => rel.clone(),
-            };
-            label.set_label(&name);
-            bound.replace(rel.clone());
-            if !state.is_folder(&rel) {
-                let (name, mark) = look(Kind::of(Path::new(&rel)));
-                icon.set_icon_name(Some(name));
-                badge.set_label(mark.unwrap_or_default());
-                badge.set_visible(mark.is_some());
-                expander.set_hide_expander(true);
-                return;
-            }
-            badge.set_visible(false);
-            icon.set_icon_name(Some(match rel.is_empty() {
-                true => "folder-pictures-symbolic",
-                false => "folder-symbolic",
-            }));
-            // The arrow shows until the photos are listed and nothing came.
-            let store = state.store(&rel);
-            let unlisted = !state.photos.borrow().contains_key(&rel);
-            expander.set_hide_expander(store.n_items() == 0 && !unlisted);
-            let (weak, folder, rows) = (expander.downgrade(), rel.clone(), Rc::downgrade(&state));
-            let changed = store.connect_items_changed(move |store, _, _, _| {
-                let listed = rows
-                    .upgrade()
-                    .is_some_and(|s| s.photos.borrow().contains_key(&folder));
-                if let Some(expander) = weak.upgrade() {
-                    expander.set_hide_expander(store.n_items() == 0 && listed);
-                }
-            });
-            // Each opening lists the folder's photos again, and an open folder bound for the
-            // first time lists them as it opens.
-            if row.is_expanded() && unlisted {
-                state.list(&rel);
-            }
-            let (lister, folder) = (Rc::downgrade(&state), rel.clone());
-            let opened = row.connect_expanded_notify(move |row| {
-                if let Some(state) = lister.upgrade().filter(|_| row.is_expanded()) {
-                    state.list(&folder);
-                }
-            });
-            followed.replace([
-                Some((store.upcast(), changed)),
-                Some((row.upcast(), opened)),
-            ]);
         });
+        // Each opening lists the folder's photos again, and an open folder bound for the first
+        // time lists them as it opens.
+        if row.is_expanded() && unlisted {
+            state.list(&rel);
+        }
+        let (lister, folder) = (Rc::downgrade(&state), rel.clone());
+        let opened = row.connect_expanded_notify(move |row| {
+            if let Some(state) = lister.upgrade().filter(|_| row.is_expanded()) {
+                state.list(&folder);
+            }
+        });
+        shown.followed = vec![(store.upcast(), changed), (row.upcast(), opened)];
+    });
+    let unbound = rows.clone();
+    factory.connect_unbind(move |_, obj| {
+        let Some(list_item) = obj.downcast_ref::<gtk::ListItem>() else {
+            return;
+        };
+        let followed = unbound.borrow_mut().get_mut(list_item).map(|shown| {
+            shown.expander.set_list_row(None);
+            std::mem::take(&mut shown.followed)
+        });
+        for (object, handler) in followed.into_iter().flatten() {
+            object.disconnect(handler);
+        }
+    });
+    factory.connect_teardown(move |_, obj| {
+        if let Some(list_item) = obj.downcast_ref::<gtk::ListItem>() {
+            rows.borrow_mut().remove(list_item);
+        }
     });
     factory
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_long_listing_comes_in_chunks() {
+        let new: Vec<String> = (0..2 * CHUNK + 1).map(|n| format!("{n:04}")).collect();
+        let (mut rows, mut steps) = (Vec::new(), 0);
+        while let Some((at, removed, added)) = toward(&rows, &new) {
+            assert!(added <= CHUNK);
+            rows.splice(at..at + removed, new[at..at + added].iter().cloned());
+            assert!(rows.is_sorted() && rows.iter().all(|row| new.contains(row)));
+            steps += 1;
+        }
+        assert_eq!((rows, steps), (new, 3));
+    }
+
+    #[test]
+    fn a_listing_that_removes_rows_lands_whole() {
+        let old: Vec<String> = (0..3 * CHUNK).map(|n| format!("a{n:04}")).collect();
+        let new: Vec<String> = (0..3 * CHUNK).map(|n| format!("b{n:04}")).collect();
+        assert_eq!(toward(&old, &new), Some((0, 3 * CHUNK, 3 * CHUNK)));
+    }
 }

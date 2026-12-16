@@ -1,6 +1,6 @@
 //! The Folders pane's drill, `COLIBRI_BENCH_TREE`, which adds an empty folder and a folder of a
 //! few thousand photos to the library, opens the latter in the tree and picks photos through the
-//! tree's own code.
+//! tree's own code and by clicks on its rows.
 
 use super::WALKED;
 use super::dialogs::only_in_tmp;
@@ -21,6 +21,11 @@ const COUNT: usize = 3000;
 const SOURCE: &str = "2025/2025-08 Alps/IMG_0105.JPG";
 /// A folder with RAW placeholders beside their JPEGs, and its parent, opened for the pictures.
 const ALPS: [&str; 2] = ["2025", "2025/2025-08 Alps"];
+/// A RAW placeholder its JPEG's stack hides, and a photo of a folder below its own.
+const HIDDEN: &str = "2025/2025-08 Alps/IMG_0102.CR3";
+const PANORAMA: &str = "2025/2025-08 Alps/Panoramas/IMG_0201.JPG";
+/// A closed folder above the Alps one, which the clicks open and close.
+const LISBON: &str = "2025/2025-03 Lisbon";
 /// The empty folder the drill makes first, which no photo's news tells the tree of.
 const EMPTY: &str = "Empty";
 
@@ -34,12 +39,18 @@ fn fail(why: &str) -> ! {
 /// tree shows it, then adds `Burst/` with 3000 photos, links to one, waits for the watcher to
 /// bring them into the index and the folder into the tree, then opens it and prints `bench tree
 /// expanded rows=<n> photos=<m> <ms> longest-stall <ms>`, from opening it to the first frame with
-/// its rows, and the longest the main loop went without a turn meanwhile. Then it opens the loupe
-/// on one of its photos through the tree and prints `bench tree followed <rel>` once the tree's
-/// selection has followed the loupe a step. With the grid in front on `Burst/` it picks a photo
-/// of the Alps folder and prints `bench tree picked <rel> folder=<folder>` once the grid shows
-/// that folder with the photo selected, and then `bench tree menu sections=<n>` once the Menu
-/// key has opened the photo menu on its row. A `shot` that is no `1` gets pictures of the tree
+/// its rows, and the longest the main loop went without a turn meanwhile, and fails unless they
+/// are in their natural order, `IMG_2.JPG` before `IMG_10.JPG`. Then it opens the loupe on one of
+/// its photos through the tree and prints `bench tree followed <rel>` once the tree's selection
+/// has followed the loupe a step. With the grid in front on `Burst/` it picks a photo of the Alps
+/// folder and prints `bench tree picked <rel> folder=<folder>` once the grid shows that folder
+/// with the photo selected, and then `bench tree menu sections=<n>` once the Menu key has opened
+/// the photo menu on its row. It picks a RAW a closed stack hides and then a photo outside the
+/// stack and prints `bench tree stack closed <rel>` once the stack has closed again. By clicks
+/// it picks the photo's row picked already and prints `bench tree clicked again <rel>` once the
+/// grid has it selected again, opens it in the loupe by a double click, and prints `bench tree
+/// clicked folder=<rel>` once a click has opened a folder, one on its arrow closed it and no
+/// more, and a double click opened it alone. A `shot` that is no `1` gets pictures of the tree
 /// with the Alps folder open, in light as `<shot>` and in dark as `<shot>.dark.png`.
 pub fn tree(window: &Rc<Window>, shot: PathBuf) {
     let (weak, win) = (Rc::downgrade(window), window.window.downgrade());
@@ -69,7 +80,7 @@ pub fn tree(window: &Rc<Window>, shot: PathBuf) {
             fail(&format!("cannot make {}: {e}", burst.display()));
         }
         for n in 0..COUNT {
-            let to = burst.join(format!("IMG_{n:05}.JPG"));
+            let to = burst.join(format!("IMG_{n}.JPG"));
             if let Err(e) = std::fs::hard_link(root.join(SOURCE), &to) {
                 fail(&format!("cannot link {}: {e}", to.display()));
             }
@@ -107,15 +118,19 @@ pub fn tree(window: &Rc<Window>, shot: PathBuf) {
             start.elapsed().as_secs_f64() * 1000.0,
             stall.get()
         );
+        let natural: Vec<String> = (0..COUNT).map(|n| format!("{BURST}/IMG_{n}.JPG")).collect();
+        if window.folders.names(BURST) != natural {
+            fail("the photos of Burst are not in their natural order");
+        }
         // Opened through the tree, as Enter on its row does, and followed a step on.
-        let middle = format!("{BURST}/IMG_{:05}.JPG", COUNT / 2);
+        let middle = format!("{BURST}/IMG_{}.JPG", COUNT / 2);
         window.pick_photo(&middle, true);
         let Some(loupe) = window.loupe() else {
             fail("no loupe");
         };
         until(&win, || (loupe.item()?.rel() == middle).then_some(())).await;
         loupe.step(1);
-        let next = format!("{BURST}/IMG_{:05}.JPG", COUNT / 2 + 1);
+        let next = format!("{BURST}/IMG_{}.JPG", COUNT / 2 + 1);
         soon(&win, || (window.folders.selected()? == next).then_some(())).await;
         println!("bench tree followed {next}");
         // A photo of a folder the grid does not show, picked with the grid in front.
@@ -144,6 +159,65 @@ pub fn tree(window: &Rc<Window>, shot: PathBuf) {
         };
         println!("bench tree menu sections={items}");
         super::loupe::xtest("key Escape; sleep 0.2").await;
+        // A pick of a photo a closed stack hides opens the stack, and the next photo picked
+        // outside it closes it.
+        window.pick_photo(HIDDEN, false);
+        soon(&win, || {
+            (window.grid()?.items()).find(|i| i.rel() == HIDDEN)?;
+            Some(())
+        })
+        .await;
+        window.pick_photo(PANORAMA, false);
+        soon(&win, || {
+            let grid = window.grid()?;
+            let picked = grid.selected().first()?.rel() == PANORAMA;
+            (picked && !grid.items().any(|i| i.rel() == HIDDEN)).then_some(())
+        })
+        .await;
+        println!("bench tree stack closed {HIDDEN}");
+        // A click on the row picked already picks it again, where the grid selected another.
+        window.folders.expand(BURST, false);
+        click(&window, SOURCE, false, 1).await;
+        let Some(grid) = window.grid() else {
+            fail("no grid");
+        };
+        let only = |rel: &str| {
+            let selected = grid.selected();
+            selected.len() == 1 && selected[0].rel() == rel
+        };
+        soon(&win, || only(SOURCE).then_some(())).await;
+        let Some(other) = grid.items().find(|i| i.rel() != SOURCE) else {
+            fail("the grid holds no other photo");
+        };
+        grid.select(&other);
+        if window.folders.selected().as_deref() != Some(SOURCE) {
+            fail("the photo's row lost its selection as the grid selected another");
+        }
+        click(&window, SOURCE, false, 1).await;
+        soon(&win, || only(SOURCE).then_some(())).await;
+        println!("bench tree clicked again {SOURCE}");
+        // A double click opens the photo in the loupe.
+        click(&window, SOURCE, false, 2).await;
+        soon(&win, || (loupe.item()?.rel() == SOURCE).then_some(())).await;
+        // A click opens a folder and shows it, one on its arrow closes it and no more, and a
+        // double click leaves it as its first click did.
+        click(&window, LISBON, false, 1).await;
+        soon(&win, || {
+            let shown = window.grid()?.folder() == LISBON;
+            (shown && window.folders.row_open(LISBON)?).then_some(())
+        })
+        .await;
+        click(&window, LISBON, true, 1).await;
+        soon(&win, || {
+            (window.folders.row_open(LISBON) == Some(false)).then_some(())
+        })
+        .await;
+        click(&window, LISBON, false, 2).await;
+        if window.folders.row_open(LISBON) != Some(true) {
+            fail("a double click did not leave the folder open as its first click did");
+        }
+        println!("bench tree clicked folder={LISBON}");
+        window.folders.expand(LISBON, false);
         if shot != Path::new("1") {
             window.folders.expand(BURST, false);
             // The chrome the loupe's step faded, back as a pointer's motion brings it.
@@ -160,6 +234,22 @@ pub fn tree(window: &Rc<Window>, shot: PathBuf) {
             app.quit();
         }
     });
+}
+
+/// Press and let go on the row of `rel` in the Folders pane, on its arrow with `arrow`,
+/// `presses` times by XTEST, then wait longer than a double click takes.
+async fn click(window: &Window, rel: &str, arrow: bool, presses: usize) {
+    let Some((x, y)) = window.folders.point(rel, arrow, window.window.upcast_ref()) else {
+        fail(&format!("the row of {rel} is not on screen"));
+    };
+    let (sx, sy) = window.window.surface_transform();
+    let press = "down; up; ".repeat(presses);
+    super::loupe::xtest(&format!(
+        "move {:.0} {:.0}; {press}sleep 0.6",
+        x + sx,
+        y + sy
+    ))
+    .await;
 }
 
 /// Wait at most ten seconds for `ready`, then fail.

@@ -108,7 +108,8 @@ impl Grid {
     }
 
     /// Open the stacks `items` lie in, or close them all where every one is open already, and
-    /// select the first one's top.
+    /// select the first one's top. A stack opened for a pick of the Folders pane is then the
+    /// user's to close.
     pub fn toggle_stacks(&self, items: &[Item]) {
         let rels: HashSet<String> = items.iter().map(Item::rel).collect();
         let tops: Vec<String> = (self.answer.borrow().iter())
@@ -118,6 +119,7 @@ impl Grid {
         let Some(first) = tops.first().cloned() else {
             return;
         };
+        self.revealed.take();
         let mut opened = self.opened.borrow_mut();
         if tops.iter().all(|top| opened.contains(top)) {
             for top in &tops {

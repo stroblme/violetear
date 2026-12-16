@@ -60,6 +60,9 @@ pub struct Grid {
     answered: Cell<u64>,
     /// The tops of the stacks shown open.
     opened: RefCell<HashSet<String>>,
+    /// The top of the stack opened to show a photo it hid as the Folders pane picked it, which
+    /// closes again as the next photo the pane picks lies outside it ([`Grid::reveal`]).
+    revealed: RefCell<Option<String>>,
     /// The partners a closed stack hides under its top, by the top's path, which an edit of the
     /// top reaches too (`stacks.rs`).
     partners: RefCell<HashMap<String, Vec<Item>>>,
@@ -151,6 +154,7 @@ impl Grid {
             answer: RefCell::default(),
             answered: Cell::new(0),
             opened: RefCell::default(),
+            revealed: RefCell::default(),
             partners: RefCell::default(),
             renamed: RefCell::default(),
             then: RefCell::default(),
@@ -488,18 +492,28 @@ impl Grid {
     }
 
     /// The item of the photo at `rel`, the closed stack that hides it opened where one does, as
-    /// a row of the Folders pane picks it.
+    /// a row of the Folders pane picks it. A stack opened so before closes again, unless `rel`
+    /// lies in it.
     pub fn reveal(&self, rel: &str) -> Option<Item> {
+        let top = (self.answer.borrow().iter())
+            .find(|stack| stack.photos.iter().any(|p| p.rel == rel))
+            .map(|stack| stack.top().rel.clone());
+        if let Some(was) = self.revealed.take() {
+            if top.as_ref() == Some(&was) {
+                self.revealed.replace(Some(was));
+            } else if self.opened.borrow_mut().remove(&was) {
+                self.lay_out();
+            }
+        }
         let find = || self.items().find(|i| i.rel() == rel);
         if let Some(item) = find() {
             return Some(item);
         }
-        let top = (self.answer.borrow().iter())
-            .find(|stack| stack.photos.iter().any(|p| p.rel == rel))
-            .map(|stack| stack.top().rel.clone())?;
-        if !self.opened.borrow_mut().insert(top) {
+        let top = top?;
+        if !self.opened.borrow_mut().insert(top.clone()) {
             return None;
         }
+        self.revealed.replace(Some(top));
         self.lay_out();
         find()
     }

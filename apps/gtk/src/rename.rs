@@ -394,7 +394,7 @@ async fn run(window: &Rc<Window>, plan: Plan, how: Run) -> Option<Plan> {
         Run::Redo => window.toast(&format!("Renamed {photos}")),
         Run::New => {
             #[cfg(feature = "bench")]
-            crate::bench::renamed(report.undo.clone());
+            crate::bench::renamed(window, report.undo.clone());
             let step = record(window, report.undo.clone());
             let weak = Rc::downgrade(window);
             let toast = Toast::new(&format!("Renamed {photos}")).button("_Undo", move || {
@@ -445,7 +445,8 @@ pub fn undo(window: &Rc<Window>, plan: Plan) {
     });
 }
 
-/// Have the grid, the photo views and the Info pane follow the photos `moves` renamed.
+/// Have the grid, the photo views, the Folders pane and the Info pane follow the photos `moves`
+/// renamed.
 fn follow(window: &Window, moves: &[(String, String)]) {
     if let Some(grid) = window.grid() {
         grid.rename(moves);
@@ -461,6 +462,7 @@ fn follow(window: &Window, moves: &[(String, String)]) {
     }
     window.edit.renamed(moves);
     window.palette.renamed(moves);
+    window.folders.rename(moves);
     // Retitles the loupe's tab after its photo's new name.
     window.loupe_moved();
     window.sync_info();

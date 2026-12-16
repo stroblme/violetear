@@ -23,6 +23,9 @@ thread_local! {
     static UNDO: RefCell<Option<rename::Plan>> = const { RefCell::new(None) };
     /// How many photos of a stopped rename the last open put back.
     static PUT_BACK: Cell<Option<usize>> = const { Cell::new(None) };
+    /// Whether the Folders pane had the photos selected under their new names as the rename
+    /// landed.
+    static IN_TREE: Cell<bool> = const { Cell::new(false) };
 }
 
 /// Whether the library has reported the photo at `rel` changed since the drill started.
@@ -243,8 +246,15 @@ pub fn rename(window: &Rc<Window>) {
             0 => {
                 grid.select_first(3);
                 before = grid.selected().iter().map(|i| i.rel()).collect();
-                let _ = WidgetExt::activate_action(&window.window, "win.rename", None);
-                step = 1;
+                // Their folders open in the Folders pane, whose rows the rename reaches at once.
+                let above = |rel: &String| -> Vec<String> {
+                    (rel.match_indices('/').map(|(at, _)| rel[..at].to_string())).collect()
+                };
+                let open = (before.iter().flat_map(above)).all(|f| window.folders.expand(&f, true));
+                if open && before.iter().all(|r| window.folders.row_open(r).is_some()) {
+                    let _ = WidgetExt::activate_action(&window.window, "win.rename", None);
+                    step = 1;
+                }
             }
             1 => {
                 if let Some(dialog) = window.renaming.borrow().clone() {
@@ -262,7 +272,12 @@ pub fn rename(window: &Rc<Window>) {
             3 => {
                 let landed = UNDO.with_borrow(Option::is_some);
                 if landed && grid.renaming() == 0 && heard(&selected) {
-                    println!("bench rename renamed {}", names(&selected));
+                    let in_tree = IN_TREE.get();
+                    println!("bench rename renamed {} tree={in_tree}", names(&selected));
+                    if !in_tree {
+                        eprintln!("bench rename: the Folders pane waited for the watcher's news");
+                        std::process::exit(1);
+                    }
                     let trip =
                         |r: &String| r.rsplit('/').next().is_some_and(|n| n.starts_with("trip-"));
                     if selected.len() != 3 || !selected.iter().all(trip) {
@@ -379,8 +394,12 @@ pub fn imported(report: &import::Report, duplicates: usize) {
     IMPORTED.set(Some((report.copied, duplicates)));
 }
 
-/// The undo of the rename just made, as the Rename dialog reports it.
-pub fn renamed(undo: rename::Plan) {
+/// The undo of the rename just made, as the Rename dialog reports it, noting whether the Folders
+/// pane has the photos selected under their new names already.
+pub fn renamed(window: &Window, undo: rename::Plan) {
+    let selected = window.grid().map(|g| g.selected()).unwrap_or_default();
+    let shown = |rel: String| window.folders.row_open(&rel).is_some();
+    IN_TREE.set(!selected.is_empty() && selected.into_iter().map(|i| i.rel()).all(shown));
     UNDO.replace(Some(undo));
 }
 
