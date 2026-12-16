@@ -7,6 +7,7 @@ mod dimensions;
 
 use std::fs::File;
 use std::io::{BufRead, BufReader, Cursor, Read as _, Seek};
+use std::ops::Range;
 use std::path::Path;
 
 use ::exif::{In, Reader, Tag, Value};
@@ -136,68 +137,149 @@ fn fill(exif: &::exif::Exif) -> Exif {
 /// Raw EXIF, a TIFF structure, without its GPS directory: the first directory's pointer to it
 /// taken out and its bytes zeroed, so the place is gone from the bytes too. `None` for EXIF whose
 /// directories do not read, which a save then leaves out whole.
-pub(crate) fn without_gps(mut tiff: Vec<u8>) -> Option<Vec<u8>> {
-    let big = match tiff.get(..4)? {
-        b"MM\0*" => true,
-        b"II*\0" => false,
-        _ => return None,
+pub(crate) fn without_gps(tiff: Vec<u8>) -> Option<Vec<u8>> {
+    let mut tiff = Tiff::new(tiff)?;
+    let ifd0 = tiff.u32_at(4)?;
+    let end = tiff.entries(ifd0)?.end;
+    let count = (end - ifd0 - 2) / 12;
+    let Some(entry) = tiff.find(ifd0, 0x8825) else {
+        return Some(tiff.bytes);
     };
-    let u16_at = |t: &[u8], at: usize| -> Option<usize> {
-        let b = [*t.get(at)?, *t.get(at + 1)?];
-        Some(usize::from(if big {
-            u16::from_be_bytes(b)
-        } else {
-            u16::from_le_bytes(b)
-        }))
+    let gps = tiff.u32_at(entry + 8)?;
+    tiff.clear(gps)?;
+    // The fields after the pointer and the next directory's offset move up over it.
+    tiff.bytes.copy_within(entry + 12..end + 4, entry);
+    tiff.bytes[end - 8..end + 4].fill(0);
+    tiff.set::<2>(ifd0, count as u32 - 1)?;
+    Some(tiff.bytes)
+}
+
+/// Raw EXIF that says what a save of `width` × `height` sRGB pixels holds: its `ImageWidth`,
+/// `ImageLength`, `PixelXDimension`, `PixelYDimension` and `ColorSpace` set where it has them, and
+/// its IFD1 thumbnail, which shows the photo before its edits, crop and watermark, gone with its
+/// bytes. `None` for EXIF whose directories do not read, which a save then leaves out whole.
+pub(crate) fn fitted(tiff: Vec<u8>, width: u32, height: u32) -> Option<Vec<u8>> {
+    let mut tiff = Tiff::new(tiff)?;
+    let ifd0 = tiff.u32_at(4)?;
+    let next = tiff.entries(ifd0)?.end;
+    let ifd1 = tiff.u32_at(next)?;
+    if ifd1 != 0 {
+        // A JPEG's thumbnail lies where IFD1's JPEGInterchangeFormat says, as long as its Length.
+        if let (Some(at), Some(len)) = (tiff.find(ifd1, 0x0201), tiff.find(ifd1, 0x0202)) {
+            let (at, len) = (tiff.u32_at(at + 8)?, tiff.u32_at(len + 8)?);
+            tiff.bytes.get_mut(at..at + len)?.fill(0);
+            // Usually last, so nothing is left of it.
+            if at + len == tiff.bytes.len() {
+                tiff.bytes.truncate(at);
+            }
+        }
+        tiff.clear(ifd1)?;
+        tiff.set::<4>(next, 0)?;
+    }
+    let exif = match tiff.find(ifd0, 0x8769) {
+        Some(at) => Some(tiff.u32_at(at + 8)?),
+        None => None,
     };
-    let u32_at = |t: &[u8], at: usize| -> Option<usize> {
-        let b: [u8; 4] = t.get(at..at + 4)?.try_into().ok()?;
-        Some(
-            (if big {
-                u32::from_be_bytes(b)
-            } else {
-                u32::from_le_bytes(b)
-            }) as usize,
-        )
-    };
-    let ifd0 = u32_at(&tiff, 4)?;
-    let count = u16_at(&tiff, ifd0)?;
-    let (entries, end) = (ifd0 + 2, ifd0 + 2 + 12 * count);
-    tiff.get(end..end + 4)?;
-    let entry = |i: usize| entries + 12 * i;
-    let Some(i) = (0..count).find(|&i| u16_at(&tiff, entry(i)) == Some(0x8825)) else {
-        return Some(tiff);
-    };
-    let gps = u32_at(&tiff, entry(i) + 8)?;
-    let fields = u16_at(&tiff, gps)?;
-    let gps_end = gps + 2 + 12 * fields + 4;
-    tiff.get(gps..gps_end)?;
-    // A value over four bytes lies apart from its field, at the offset the field holds.
-    for at in (0..fields).map(|j| gps + 2 + 12 * j) {
-        let bytes = match u16_at(&tiff, at + 2)? {
-            1 | 2 | 6 | 7 => 1,
-            3 | 8 => 2,
-            4 | 9 | 11 => 4,
-            5 | 10 | 12 => 8,
-            _ => return None,
-        } * u32_at(&tiff, at + 4)?;
-        if bytes > 4 {
-            let value = u32_at(&tiff, at + 8)?;
-            tiff.get_mut(value..value + bytes)?.fill(0);
+    let sizes = [(ifd0, 0x0100, width), (ifd0, 0x0101, height)];
+    let sizes = sizes.into_iter().chain(exif.into_iter().flat_map(|exif| {
+        [
+            (exif, 0xA002, width),
+            (exif, 0xA003, height),
+            (exif, 0xA001, 1),
+        ]
+    }));
+    for (ifd, tag, value) in sizes {
+        if let Some(at) = tiff.find(ifd, tag) {
+            // A LONG, as the size may outgrow a SHORT, but for ColorSpace, a SHORT with 1 for sRGB.
+            let short = tag == 0xA001;
+            tiff.set::<2>(at + 2, if short { 3 } else { 4 })?;
+            tiff.set::<4>(at + 4, 1)?;
+            tiff.set::<4>(at + 8, 0)?;
+            match short {
+                true => tiff.set::<2>(at + 8, value)?,
+                false => tiff.set::<4>(at + 8, value)?,
+            }
         }
     }
-    tiff[gps..gps_end].fill(0);
-    // The fields after the pointer and the next directory's offset move up over it.
-    tiff.copy_within(entry(i) + 12..end + 4, entry(i));
-    tiff[end - 8..end + 4].fill(0);
-    let less = (count - 1) as u16;
-    let less = if big {
-        less.to_be_bytes()
-    } else {
-        less.to_le_bytes()
-    };
-    tiff[ifd0..ifd0 + 2].copy_from_slice(&less);
-    Some(tiff)
+    Some(tiff.bytes)
+}
+
+/// Raw EXIF, a TIFF structure, read and changed in place in its own byte order, so whatever lies
+/// between its directories, a maker note and the offsets it holds among it, stays where it was.
+struct Tiff {
+    bytes: Vec<u8>,
+    big: bool,
+}
+
+impl Tiff {
+    fn new(bytes: Vec<u8>) -> Option<Tiff> {
+        let big = match bytes.get(..4)? {
+            b"MM\0*" => true,
+            b"II*\0" => false,
+            _ => return None,
+        };
+        Some(Tiff { bytes, big })
+    }
+
+    fn u16_at(&self, at: usize) -> Option<usize> {
+        let b = [*self.bytes.get(at)?, *self.bytes.get(at + 1)?];
+        Some(usize::from(match self.big {
+            true => u16::from_be_bytes(b),
+            false => u16::from_le_bytes(b),
+        }))
+    }
+
+    fn u32_at(&self, at: usize) -> Option<usize> {
+        let b: [u8; 4] = self.bytes.get(at..at + 4)?.try_into().ok()?;
+        Some(match self.big {
+            true => u32::from_be_bytes(b),
+            false => u32::from_le_bytes(b),
+        } as usize)
+    }
+
+    /// Write `value` at `at` as `N` bytes, 2 or 4.
+    fn set<const N: usize>(&mut self, at: usize, value: u32) -> Option<()> {
+        let (be, le) = (value.to_be_bytes(), value.to_le_bytes());
+        let b = if self.big { &be[4 - N..] } else { &le[..N] };
+        self.bytes.get_mut(at..at + N)?.copy_from_slice(b);
+        Some(())
+    }
+
+    /// The bytes of the 12-byte entries of the directory at `ifd`, `None` unless they and the
+    /// next directory's offset after them lie in the bytes.
+    fn entries(&self, ifd: usize) -> Option<Range<usize>> {
+        let start = ifd + 2;
+        let end = start + 12 * self.u16_at(ifd)?;
+        self.bytes.get(end..end + 4)?;
+        Some(start..end)
+    }
+
+    /// The entry of `tag` in the directory at `ifd`.
+    fn find(&self, ifd: usize, tag: usize) -> Option<usize> {
+        (self.entries(ifd)?.step_by(12)).find(|&at| self.u16_at(at) == Some(tag))
+    }
+
+    /// Zero the directory at `ifd` and every value it holds apart from it.
+    fn clear(&mut self, ifd: usize) -> Option<()> {
+        let entries = self.entries(ifd)?;
+        let end = entries.end + 4;
+        // A value over four bytes lies apart from its field, at the offset the field holds.
+        for at in entries.step_by(12) {
+            let bytes = match self.u16_at(at + 2)? {
+                1 | 2 | 6 | 7 => 1,
+                3 | 8 => 2,
+                4 | 9 | 11 => 4,
+                5 | 10 | 12 => 8,
+                _ => return None,
+            } * self.u32_at(at + 4)?;
+            if bytes > 4 {
+                let value = self.u32_at(at + 8)?;
+                self.bytes.get_mut(value..value + bytes)?.fill(0);
+            }
+        }
+        self.bytes[ifd..end].fill(0);
+        Some(())
+    }
 }
 
 /// Raw EXIF holding only the copyright `tiff` names, `None` where it names none.

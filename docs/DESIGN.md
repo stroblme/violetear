@@ -195,6 +195,8 @@ It follows the [GNOME Human Interface Guidelines](https://developer.gnome.org/hi
   A size then shrinks it in linear light to a long edge, a short edge or a box, never enlarging it, with Lanczos3, the sharpest of the usual windowed sincs and darktable's default for an export, whose faint ring beside a hard edge is the price.
   A watermark is one line of white text in a corner, its height and margin a share of the short edge, set in the bundled DejaVu Sans Bold through `ab_glyph` and blended in linear light, which adds about 0.9 MB to the binary.
   Its pixels are sRGB, converted exactly through moxcms and tagged with moxcms's sRGB profile, and the original's EXIF goes along into a JPEG or a PNG.
+  That EXIF is changed in place, so a maker note keeps the offsets it holds, and says what the file holds, its `ImageWidth`, `ImageLength`, `PixelXDimension`, `PixelYDimension` and `ColorSpace` set where it has them.
+  Its IFD1 thumbnail goes, its bytes zeroed, since it shows the photo before its edits, crop and watermark.
   The source's sidecar is copied beside a new file and stays where it is on an overwrite.
   The copy leaves darktable's edit history behind, its `darktable:history…`, `mask…` and `iop_order…` properties and the `blendop…` and `multi_…` arrays of its first sidecars, since darktable would apply it again to the photo already rendered (user decision 2026-12-15).
   It keeps `darktable:auto_presets_applied`, because darktable reads a sidecar with its `xmp_version` but without that flag as a legacy edit, while one with the flag but no history gets darktable's defaults as a new photo does.

@@ -3,7 +3,8 @@
 //!
 //! The output is sRGB in this slice, converted exactly from linear Rec.2020 through moxcms and
 //! tagged with moxcms's own sRGB profile. A JPEG and a PNG carry the original's EXIF along, its
-//! Orientation upright as the pixels already are, while a TIFF does not yet. JPEGs are written by
+//! Orientation upright as the pixels already are, its size and colour space theirs and its
+//! thumbnail left out, while a TIFF does not yet. JPEGs are written by
 //! jpeg-encoder, which is based in part on the work of the Independent JPEG Group. A watermark is
 //! set in DejaVu Sans Bold, whose licence lies beside it in `fonts/`.
 
@@ -295,6 +296,7 @@ pub fn export(source: &Path, params: &Params, dest: &Path, opts: &ExportOptions)
             .as_deref()
             .and_then(crate::exif::copyright_only),
     };
+    let exif = exif.and_then(|exif| crate::exif::fitted(exif, pixels.width, pixels.height));
     let bytes = encode(pixels, exif.as_deref(), opts.format)
         .map_err(|e| Error::Encode(format!("{}: {e}", dest.display())))?;
     // A file that was not there at the check never lands on one made since.
@@ -882,6 +884,59 @@ mod tests {
         assert_eq!(results[1], Err(Error::Exists(named.display().to_string())));
         assert_eq!(results[2], Err(Error::NotFound(gone.display().to_string())));
         assert_eq!(calls.into_inner(), 3);
+    }
+
+    /// The carried EXIF says what the save holds, its size and sRGB, and its IFD1 thumbnail, which
+    /// shows the photo uncropped and unedited, is gone with its bytes.
+    #[test]
+    fn the_carried_exif_says_what_the_save_holds() {
+        use ::exif::{Field, In, Tag, Value};
+        let dir = tempfile::tempdir().unwrap();
+        let field = |tag, value| Field {
+            tag,
+            ifd_num: In::PRIMARY,
+            value,
+        };
+        let fields = [
+            field(Tag::Make, Value::Ascii(vec![b"Canon".to_vec()])),
+            field(Tag::ImageWidth, Value::Short(vec![60])),
+            field(Tag::PixelXDimension, Value::Short(vec![60])),
+            field(Tag::PixelYDimension, Value::Short(vec![40])),
+            field(Tag::ColorSpace, Value::Short(vec![0xFFFF])),
+            Field {
+                ifd_num: In::THUMBNAIL,
+                ..field(Tag::Compression, Value::Short(vec![6]))
+            },
+        ];
+        let thumbnail = b"\xFF\xD8an uncropped thumbnail\xFF\xD9";
+        let mut writer = ::exif::experimental::Writer::new();
+        fields.iter().for_each(|f| writer.push_field(f));
+        writer.set_jpeg(thumbnail, In::THUMBNAIL);
+        let mut exif = Cursor::new(Vec::new());
+        writer.write(&mut exif, false).unwrap();
+        let mut jpeg = Vec::new();
+        let mut encoder = jpeg_encoder::Encoder::new(&mut jpeg, 90);
+        encoder.add_exif_metadata(&exif.into_inner()).unwrap();
+        (encoder.encode(&[128; 60 * 40 * 3], 60, 40, jpeg_encoder::ColorType::Rgb)).unwrap();
+        let source = dir.path().join("thumbed.jpg");
+        std::fs::write(&source, jpeg).unwrap();
+
+        let opts = ExportOptions {
+            size: Some(Size::LongEdge { pixels: 30 }),
+            ..ExportOptions::default()
+        };
+        let dest = dir.path().join("out.jpg");
+        export(&source, &Params::default(), &dest, &opts).unwrap();
+        let raw = decode::read(&dest).unwrap().exif.unwrap();
+        let exif = ::exif::Reader::new().read_raw(raw).unwrap();
+        let uint = |tag| exif.get_field(tag, In::PRIMARY)?.value.get_uint(0);
+        let size = [Tag::ImageWidth, Tag::PixelXDimension, Tag::PixelYDimension].map(uint);
+        assert_eq!(size, [Some(30), Some(30), Some(20)]);
+        assert_eq!(uint(Tag::ColorSpace), Some(1));
+        assert!(exif.get_field(Tag::Make, In::PRIMARY).is_some());
+        assert!(exif.fields().all(|f| f.ifd_num == In::PRIMARY));
+        let bytes = std::fs::read(&dest).unwrap();
+        assert!(!bytes.windows(9).any(|w| w == b"uncropped"));
     }
 
     /// A JPEG holds no alpha, so a transparent black source comes out white, as on a white page.
