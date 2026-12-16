@@ -180,6 +180,11 @@ impl Timeline {
         stores.retain(|key, _| key.is_empty() || tree.contains_key(key));
     }
 
+    /// Whether a span is picked, its `taken:` being the search.
+    pub fn picked(&self) -> bool {
+        self.selection.selected_item().is_some()
+    }
+
     /// Take the pick away from a span whose search `text` no longer is, as a search typed or an
     /// album picked since.
     pub fn sync(&self, text: &str) {
@@ -215,13 +220,19 @@ fn tree(counts: &Counts) -> HashMap<String, Vec<(String, u32)>> {
 }
 
 /// What a row of span `key` says: the year, the month's name, the day of the week and of the
-/// month, or No Date.
+/// month, or No Date, the names in the user's language as GLib gives them, the month's in the
+/// form it takes alone (`%OB`).
 fn label(key: &str) -> String {
-    let date = |s: &str| chrono::NaiveDate::parse_from_str(s, "%Y-%m-%d").ok();
+    use chrono::Datelike;
+    let named = |day: &str, format: &str| {
+        let d = chrono::NaiveDate::parse_from_str(day, "%Y-%m-%d").ok()?;
+        let d = glib::DateTime::from_utc(d.year(), d.month() as i32, d.day() as i32, 0, 0, 0.0);
+        Some(d.ok()?.format(format).ok()?.to_string())
+    };
     match key.len() {
         _ if key == UNDATED => "No Date".to_string(),
-        7 => date(&format!("{key}-01")).map_or(key.to_string(), |d| d.format("%B").to_string()),
-        10 => date(key).map_or(key.to_string(), |d| d.format("%A %-d").to_string()),
+        7 => named(&format!("{key}-01"), "%OB").unwrap_or_else(|| key.to_string()),
+        10 => named(key, "%A %-d").unwrap_or_else(|| key.to_string()),
         _ => key.to_string(),
     }
 }

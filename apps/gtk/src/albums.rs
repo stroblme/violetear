@@ -180,6 +180,11 @@ impl Albums {
         }
     }
 
+    /// Whether an album is picked, its query being the search.
+    pub fn picked(&self) -> bool {
+        self.list.selected_row().is_some()
+    }
+
     /// Pick the album whose query the search `text` is, or none.
     pub fn sync(&self, text: &str) {
         let at = (self.shown.borrow().iter()).position(|a| a.query.trim() == text.trim());

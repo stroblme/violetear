@@ -2,7 +2,7 @@
 //!
 //! No event marks the pass's end, so each burst of `Event::Analysed` has the library count the
 //! photos it has yet to measure, on a worker, and the views open say how many are left in a
-//! banner and look again once none is.
+//! banner and look again once none is and a batch landed since they last looked.
 
 use crate::window::Window;
 use crate::work::off_thread;
@@ -18,21 +18,26 @@ pub fn banner() -> adw::Banner {
     adw::Banner::builder().revealed(false).build()
 }
 
-/// Say in `banner` that `left` photos wait to be measured, or hide it, and answer whether the pass
-/// has just ended, the banner having said photos were left.
-pub fn show_left(banner: &adw::Banner, left: usize) -> bool {
-    let waited = banner.is_revealed();
+/// Say in `banner` that `left` photos wait to be measured, or hide it.
+pub fn show_left(banner: &adw::Banner, left: usize) {
     banner.set_title(&match left {
         1 => "1 photo is still being measured, the list follows once it is".to_string(),
         n => format!("{n} photos are still being measured, the list follows once they are"),
     });
     banner.set_revealed(left > 0);
-    waited && left == 0
+}
+
+/// Whether a view that looked as the window had heard of `asked` batches of the pass should look
+/// again, now `left` photos wait and it has heard of `heard`: the pass is done and measured some
+/// since, however the count's answers and the batches fell around each other.
+pub fn ended(left: usize, asked: u64, heard: u64) -> bool {
+    left == 0 && heard > asked
 }
 
 impl Window {
     /// Count the photos left to measure once a burst of the pass's batches has gathered.
     pub(crate) fn analysed(self: &Rc<Self>) {
+        self.batches.set(self.batches.get() + 1);
         if self.counting.borrow().is_some() {
             return;
         }
@@ -60,12 +65,28 @@ impl Window {
             let Some(Ok(left)) = left else {
                 return;
             };
+            let heard = window.batches.get();
             if let Some(groups) = window.groups.borrow().clone() {
-                groups.analysing(left);
+                groups.analysing(left, heard);
             }
             if let Some(quality) = window.quality.borrow().clone() {
-                quality.analysing(left);
+                quality.analysing(left, heard);
             }
         });
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::ended;
+
+    #[test]
+    fn a_view_looks_again_once_the_pass_ends_with_a_batch_it_did_not_see() {
+        assert!(
+            ended(0, 3, 4),
+            "the last batch landed after the view looked"
+        );
+        assert!(!ended(0, 4, 4), "the view saw every batch");
+        assert!(!ended(2, 3, 4), "photos are still waiting");
     }
 }

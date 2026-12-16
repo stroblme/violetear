@@ -2,11 +2,11 @@
 //! bytes, or of photos that look alike, each a row of its photos with their names, folders and
 //! sizes, and for similar ones how many bits each lies from the group's first.
 //!
-//! The groups come from the library on a worker, newest first, and each row lays out the photos
-//! of the group it is bound to, so only the rows on screen hold tiles. The arrows move the photo
-//! the culling keys act on, outlined in the accent colour, and Reject All but the Best (`B`)
-//! keeps a group's highest rated photo, the largest and then the oldest of those rated alike, and
-//! rejects the rest.
+//! The groups come from the library on a worker, newest first, and again after each burst of its
+//! news, and each row lays out the photos of the group it is bound to, so only the rows on screen
+//! hold tiles. The arrows move the photo the culling keys act on, outlined in the accent colour,
+//! Enter opens it in the loupe, and Reject All but the Best (`B`) keeps a group's highest rated
+//! photo, the largest and then the oldest of those rated alike, and rejects the rest.
 
 mod rows;
 
@@ -48,7 +48,8 @@ impl Find {
     }
 }
 
-/// One group: its photos, and what each one's tile says under its name.
+/// One group: its photos, and what each one's tile says under its folder.
+#[derive(PartialEq)]
 struct Group {
     items: Vec<Item>,
     details: Vec<String>,
@@ -73,6 +74,11 @@ pub struct Groups {
     thumbs: Rc<Thumbs>,
     /// Counts the finds asked, so only the newest answer lands.
     ticket: Cell<u64>,
+    /// The analysis pass's batches the window had heard of as the newest find was asked.
+    heard: Cell<u64>,
+    /// The find whose answer is listed.
+    #[cfg(feature = "bench")]
+    landed: Cell<u64>,
     window: Weak<Window>,
 }
 
@@ -122,6 +128,9 @@ impl Groups {
             active: Cell::new((0, 0)),
             thumbs,
             ticket: Cell::new(0),
+            heard: Cell::new(0),
+            #[cfg(feature = "bench")]
+            landed: Cell::new(0),
             window: Rc::downgrade(window),
         });
         groups.list.set_factory(Some(&groups.factory()));
@@ -202,10 +211,14 @@ impl Groups {
             let (weak, place) = (Rc::downgrade(self), shown.len());
             let click = gtk::GestureClick::new();
             let group = row.group.clone();
-            click.connect_pressed(move |_, _, _, _| {
+            // A double-click opens the photo in the loupe, as Enter does.
+            click.connect_pressed(move |_, n, _, _| {
                 if let (Some(groups), Some(at)) = (weak.upgrade(), group.get()) {
                     groups.set_active((at, place));
                     groups.page.grab_focus();
+                    if n == 2 {
+                        groups.open_active();
+                    }
                 }
             });
             tile.root.add_controller(click);
@@ -259,6 +272,8 @@ impl Groups {
         self.find.set(find);
         let ticket = self.ticket.get() + 1;
         self.ticket.set(ticket);
+        self.heard.set(window.batches.get());
+        let asked = window.grid().map_or(0, |g| g.ticket());
         if self.store.n_items() == 0 {
             self.stack.set_visible_child_name("busy");
         }
@@ -288,10 +303,12 @@ impl Groups {
                 return;
             };
             match found {
-                Some(Ok(found)) => groups.show(&window, found),
+                Some(Ok(found)) => groups.show(&window, found, asked),
                 Some(Err(e)) => window.toast(&format!("Cannot look through the library: {e}")),
                 None => {}
             }
+            #[cfg(feature = "bench")]
+            groups.landed.set(ticket);
         });
         if find == Find::Similar {
             window.count_unanalysed();
@@ -300,10 +317,16 @@ impl Groups {
         }
     }
 
-    /// Show `found`, each photo the grid's item where it has one, so an edit shows in both.
-    fn show(&self, window: &Window, found: Vec<Vec<(Photo, Option<u32>)>>) {
-        let shared: HashMap<String, Item> = (window.grid().into_iter())
-            .flat_map(|g| g.items().collect::<Vec<_>>())
+    /// Show `found`, each photo the grid's item where it has one, else the one the tab held, so an
+    /// edit shows in both and a cull here writes what the grid's edits left. A photo the tab held
+    /// takes in what the find read, unless a write landed after the grid's query `asked`, and the
+    /// rows from the first group that changed on are laid out again, the active photo kept.
+    fn show(&self, window: &Window, found: Vec<Vec<(Photo, Option<u32>)>>, asked: u64) {
+        let grid: Vec<Item> = window
+            .grid()
+            .map(|g| g.items().collect())
+            .unwrap_or_default();
+        let shared: HashMap<String, Item> = (self.items().into_iter().chain(grid))
             .map(|i| (i.rel(), i))
             .collect();
         let groups: Vec<Group> = (found.into_iter())
@@ -311,8 +334,15 @@ impl Groups {
                 let (items, details) = (group.into_iter())
                     .map(|(photo, distance)| {
                         let details = details(&photo, distance);
-                        let item =
-                            (shared.get(&photo.rel).cloned()).unwrap_or_else(|| Item::new(photo));
+                        let item = match shared.get(&photo.rel) {
+                            Some(item) => {
+                                if item.update(photo, asked) && item.is_shown() {
+                                    self.thumbs.want(item);
+                                }
+                                item.clone()
+                            }
+                            None => Item::new(photo),
+                        };
                         (item, details)
                     })
                     .unzip();
@@ -320,11 +350,27 @@ impl Groups {
             })
             .collect();
         let n = groups.len();
-        self.groups.replace(groups);
-        self.active.set((0, 0));
-        let entries: Vec<glib::BoxedAnyObject> = (0..n).map(glib::BoxedAnyObject::new).collect();
-        self.store
-            .splice(0, self.store.n_items(), entries.as_slice());
+        let active = self.active_item().and_then(|item| {
+            (groups.iter().enumerate()).find_map(|(at, g)| {
+                let place = g.items.iter().position(|i| *i == item)?;
+                (place < SHOWN).then_some((at, place))
+            })
+        });
+        let was = self.active.replace(active.unwrap_or((0, 0)));
+        let old = self.groups.replace(groups);
+        let head = (old.iter().zip(self.groups.borrow().iter()))
+            .take_while(|(a, b)| a == b)
+            .count();
+        if head < old.len().max(n) {
+            let entries: Vec<glib::BoxedAnyObject> =
+                (head..n).map(glib::BoxedAnyObject::new).collect();
+            self.store
+                .splice(head as u32, self.store.n_items() - head as u32, &entries);
+        }
+        if was != self.active.get() {
+            self.outline(was, false);
+            self.outline(self.active.get(), true);
+        }
         let (title, description) = match self.find.get() {
             Find::Duplicates => (
                 "No Duplicates Found",
@@ -343,15 +389,31 @@ impl Groups {
         window.sync_info();
     }
 
-    /// Say how many photos the analysis pass has yet to measure, and look again once it is done,
-    /// since only measured photos have a pHash to group by.
-    pub fn analysing(self: &Rc<Self>, left: usize) {
+    /// Look again, as the library changed, while the tab is open.
+    pub fn refresh(self: &Rc<Self>) {
+        if self.page.parent().is_some() {
+            self.start(self.find.get());
+        }
+    }
+
+    /// Say how many photos the analysis pass has yet to measure, and look again once it is done
+    /// with a batch the find did not see, the window having heard of `heard` batches, since only
+    /// measured photos have a pHash to group by.
+    pub fn analysing(self: &Rc<Self>, left: usize, heard: u64) {
         if self.find.get() != Find::Similar || self.page.parent().is_none() {
             return;
         }
-        if analysis::show_left(&self.banner, left) {
+        analysis::show_left(&self.banner, left);
+        if analysis::ended(left, self.heard.get(), heard) {
             self.start(Find::Similar);
         }
+    }
+
+    /// Every photo of the groups, which the grid takes as its items as it lists them.
+    pub fn items(&self) -> Vec<Item> {
+        (self.groups.borrow().iter())
+            .flat_map(|g| g.items.iter().cloned())
+            .collect()
     }
 
     /// The photo the culling keys act on.
@@ -372,22 +434,9 @@ impl Groups {
     /// Make `place` in group `at` the photo the keys act on, scrolled into view.
     fn set_active(self: &Rc<Self>, (at, place): (usize, usize)) {
         let old = self.active.replace((at, place));
-        let rows = self.rows.borrow();
-        if let Some(tile) = rows
-            .get(&old.0)
-            .and_then(|r| r.shown.borrow().get(old.1).cloned())
-        {
-            tile.set_active(false);
-        }
-        let tile = rows
-            .get(&at)
-            .and_then(|r| r.shown.borrow().get(place).cloned());
-        drop(rows);
-        match tile {
-            Some(tile) => {
-                tile.set_active(true);
-                self.reveal(&tile);
-            }
+        self.outline(old, false);
+        match self.outline((at, place), true) {
+            Some(tile) => self.reveal(&tile),
             // Not laid out: its row is brought up, and bound with the outline.
             None => self
                 .list
@@ -395,6 +444,28 @@ impl Groups {
         }
         if let Some(window) = self.window.upgrade() {
             window.sync_info();
+        }
+    }
+
+    /// Outline the tile of `place` in group `at` as the active one, or not, where its row is
+    /// laid out, and answer it.
+    fn outline(&self, (at, place): (usize, usize), on: bool) -> Option<Rc<Tile>> {
+        let tile = self
+            .rows
+            .borrow()
+            .get(&at)?
+            .shown
+            .borrow()
+            .get(place)
+            .cloned()?;
+        tile.set_active(on);
+        Some(tile)
+    }
+
+    /// Open the active photo itself in the loupe, as the Folders pane opens a photo.
+    fn open_active(&self) {
+        if let (Some(window), Some(item)) = (self.window.upgrade(), self.active_item()) {
+            window.pick_photo(&item.rel(), true);
         }
     }
 
@@ -428,8 +499,8 @@ impl Groups {
     }
 
     /// What a key does in the tab: Left and Right step through the photos, Up and Down move to
-    /// the group before or after, `B` keeps the group's best, Escape goes back to the grid, and
-    /// the culling keys cull the photo.
+    /// the group before or after, Enter opens the photo in the loupe, `B` keeps the group's best,
+    /// Escape goes back to the grid, and the culling keys cull the photo.
     fn key(self: &Rc<Self>, key: gdk::Key, state: gdk::ModifierType) -> bool {
         use gdk::Key;
         let Some(window) = self.window.upgrade() else {
@@ -464,6 +535,7 @@ impl Groups {
             Key::Left | Key::KP_Left | Key::Right | Key::KP_Right => {}
             Key::Up | Key::KP_Up | Key::Down | Key::KP_Down => {}
             Key::b | Key::B if cull::alone(state) => self.keep_best(at),
+            Key::Return | Key::KP_Enter | Key::ISO_Enter => self.open_active(),
             Key::Escape => window.grid_with(None),
             _ => {
                 let items: Vec<Item> = self.active_item().into_iter().collect();
@@ -483,12 +555,28 @@ impl Groups {
     /// The groups listed, each as its photos' paths, once the newest find has landed.
     #[cfg(feature = "bench")]
     pub fn listed(&self) -> Option<Vec<Vec<String>>> {
-        let landed = self.stack.visible_child_name().is_some_and(|n| n != "busy");
+        let landed = self.landed.get() == self.ticket.get();
         let groups = self.groups.borrow();
         landed.then(|| {
             (groups.iter())
                 .map(|g| g.items.iter().map(Item::rel).collect())
                 .collect()
         })
+    }
+
+    /// Make the listed photo at `rel` the active one, as a click does.
+    #[cfg(feature = "bench")]
+    pub fn activate(self: &Rc<Self>, rel: &str) {
+        let at = (self.groups.borrow().iter().enumerate())
+            .find_map(|(at, g)| Some((at, g.items.iter().position(|i| i.rel() == rel)?)));
+        if let Some(at) = at {
+            self.set_active(at);
+        }
+    }
+
+    /// Press `key` alone in the tab.
+    #[cfg(feature = "bench")]
+    pub fn press(self: &Rc<Self>, key: gdk::Key) -> bool {
+        self.key(key, gdk::ModifierType::empty())
     }
 }

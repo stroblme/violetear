@@ -4,7 +4,9 @@
 //! The scan rejects nothing itself. The suspects are selected as the grid's photos are, with the
 //! pointer, Shift, Ctrl and `Ctrl+A` or Select All, the first one whenever a scan leaves none
 //! selected, and Reject Selected, or `X`, rejects them through the culling's writes with Undo in
-//! its toast. The thresholds are the config's `[quality]` table.
+//! its toast. Enter or a double-click opens a suspect in the loupe. The scan runs again after
+//! each burst of the library's news, keeping the selection. The thresholds are the config's
+//! `[quality]` table.
 
 use crate::analysis;
 use crate::cull::{self, Edit};
@@ -31,6 +33,7 @@ pub struct Quality {
     store: gio::ListStore,
     selection: gtk::MultiSelection,
     reasons: Reasons,
+    thumbs: Rc<Thumbs>,
     /// The grid's folder or the whole library.
     scope: adw::ToggleGroup,
     reject: gtk::Button,
@@ -41,6 +44,11 @@ pub struct Quality {
     folder: RefCell<String>,
     /// Counts the scans asked, so only the newest answer lands.
     ticket: Cell<u64>,
+    /// The analysis pass's batches the window had heard of as the newest scan was asked.
+    heard: Cell<u64>,
+    /// The scan whose answer is listed.
+    #[cfg(feature = "bench")]
+    landed: Cell<u64>,
     window: Weak<Window>,
 }
 
@@ -122,6 +130,7 @@ impl Quality {
             store,
             selection,
             reasons,
+            thumbs,
             scope,
             reject,
             banner,
@@ -129,6 +138,9 @@ impl Quality {
             empty,
             folder: RefCell::default(),
             ticket: Cell::new(0),
+            heard: Cell::new(0),
+            #[cfg(feature = "bench")]
+            landed: Cell::new(0),
             window: Rc::downgrade(window),
         });
         quality.connect(&all);
@@ -170,6 +182,18 @@ impl Quality {
         self.reject.connect_clicked(move |_| {
             if let Some(quality) = weak.upgrade() {
                 quality.reject_selected();
+            }
+        });
+        // Enter or a double-click opens the suspect itself in the loupe, as the Folders pane opens
+        // a photo.
+        let weak = Rc::downgrade(self);
+        self.view.connect_activate(move |_, position| {
+            let Some(quality) = weak.upgrade() else {
+                return;
+            };
+            let item = quality.store.item(position).and_downcast::<Item>();
+            if let (Some(window), Some(item)) = (quality.window.upgrade(), item) {
+                window.pick_photo(&item.rel(), true);
             }
         });
         let weak = self.window.clone();
@@ -228,6 +252,8 @@ impl Quality {
         };
         let ticket = self.ticket.get() + 1;
         self.ticket.set(ticket);
+        self.heard.set(window.batches.get());
+        let asked = window.grid().map_or(0, |g| g.ticket());
         if self.store.n_items() == 0 {
             self.stack.set_visible_child_name("busy");
         }
@@ -249,18 +275,27 @@ impl Quality {
                 return;
             };
             match found {
-                Some(Ok(suspects)) => quality.show(&window, suspects),
+                Some(Ok(suspects)) => quality.show(&window, suspects, asked),
                 Some(Err(e)) => window.toast(&format!("Cannot look for blurred photos: {e}")),
                 None => {}
             }
+            #[cfg(feature = "bench")]
+            quality.landed.set(ticket);
         });
         window.count_unanalysed();
     }
 
-    /// List `suspects`, each photo the grid's item where it has one, so an edit shows in both.
-    fn show(&self, window: &Window, suspects: Vec<colibri_core::quality::Suspect>) {
-        let shared: HashMap<String, Item> = (window.grid().into_iter())
-            .flat_map(|g| g.items().collect::<Vec<_>>())
+    /// List `suspects`, each photo the grid's item where it has one, else the one the tab held,
+    /// so an edit shows in both and a cull here writes what the grid's edits left. A photo the tab
+    /// held takes in what the scan read, unless a write landed after the grid's query `asked`, and
+    /// only the span that changed is spliced, keeping the selection.
+    fn show(&self, window: &Window, suspects: Vec<colibri_core::quality::Suspect>, asked: u64) {
+        let old = self.items();
+        let grid: Vec<Item> = window
+            .grid()
+            .map(|g| g.items().collect())
+            .unwrap_or_default();
+        let shared: HashMap<String, Item> = (old.iter().cloned().chain(grid))
             .map(|i| (i.rel(), i))
             .collect();
         let mut reasons = HashMap::new();
@@ -268,14 +303,19 @@ impl Quality {
             .map(|suspect| {
                 let rel = suspect.photo.rel.clone();
                 reasons.insert(rel.clone(), suspect.reasons);
-                shared
-                    .get(&rel)
-                    .cloned()
-                    .unwrap_or_else(|| Item::new(suspect.photo))
+                match shared.get(&rel) {
+                    Some(item) => {
+                        if item.update(suspect.photo, asked) && item.is_shown() {
+                            self.thumbs.want(item);
+                        }
+                        item.clone()
+                    }
+                    None => Item::new(suspect.photo),
+                }
             })
             .collect();
         self.reasons.replace(reasons);
-        self.store.splice(0, self.store.n_items(), &items);
+        crate::grid::splice(&self.store, &self.selection, &old, &items);
         // The first suspect is picked whenever none is, as in the grid, so the Menu key and the
         // culling keys always have one.
         if !items.is_empty() && self.selection.selection().is_empty() {
@@ -295,11 +335,30 @@ impl Quality {
         window.sync_info();
     }
 
-    /// Say how many photos the analysis pass has yet to measure, and scan again once it is done.
-    pub fn analysing(self: &Rc<Self>, left: usize) {
-        if self.page.parent().is_some() && analysis::show_left(&self.banner, left) {
+    /// Scan again, as the library changed, while the tab is open.
+    pub fn refresh(self: &Rc<Self>) {
+        if self.page.parent().is_some() {
             self.scan();
         }
+    }
+
+    /// Say how many photos the analysis pass has yet to measure, and scan again once it is done
+    /// with a batch the scan did not see, the window having heard of `heard` batches.
+    pub fn analysing(self: &Rc<Self>, left: usize, heard: u64) {
+        if self.page.parent().is_none() {
+            return;
+        }
+        analysis::show_left(&self.banner, left);
+        if analysis::ended(left, self.heard.get(), heard) {
+            self.scan();
+        }
+    }
+
+    /// Every suspect listed, which the grid takes as its items as it lists them.
+    pub fn items(&self) -> Vec<Item> {
+        (0..self.store.n_items())
+            .filter_map(|i| self.store.item(i).and_downcast::<Item>())
+            .collect()
     }
 
     /// The suspects selected, which the Info pane shows and the culling keys act on.
@@ -339,6 +398,18 @@ impl Quality {
         self.ticket.set(self.ticket.get() + 1);
     }
 
+    /// How many scans have been asked.
+    #[cfg(feature = "bench")]
+    pub fn asked(&self) -> u64 {
+        self.ticket.get()
+    }
+
+    /// Activate the suspect at `position`, as Enter or a double-click does.
+    #[cfg(feature = "bench")]
+    pub fn activate(&self, position: u32) {
+        self.view.emit_by_name::<()>("activate", &[&position]);
+    }
+
     /// Select every suspect and reject them, as Select All and Reject Selected do.
     #[cfg(feature = "bench")]
     pub fn reject_all(&self) {
@@ -349,7 +420,7 @@ impl Quality {
     /// The suspects listed, each as its path and its reasons, once the newest scan has landed.
     #[cfg(feature = "bench")]
     pub fn listed(&self) -> Option<Vec<(String, Vec<Reason>)>> {
-        let landed = self.stack.visible_child_name().is_some_and(|n| n != "busy");
+        let landed = self.landed.get() == self.ticket.get();
         let reasons = self.reasons.borrow();
         landed.then(|| {
             (0..self.store.n_items())
@@ -364,7 +435,7 @@ impl Quality {
     }
 }
 
-/// The cells' factory: a tile with the suspect's folder and its reasons as chips, `menu`
+/// The cells' factory: a tile with the suspect's reasons as chips, `menu`
 /// opening a photo's menu on a right click at a point of its tile.
 fn factory(
     thumbs: &Rc<Thumbs>,
@@ -400,7 +471,6 @@ fn factory(
             return;
         };
         let rel = item.rel();
-        let folder = rel.rsplit_once('/').map_or("Library", |(folder, _)| folder);
         let reasons = reasons.borrow();
         let chips: Vec<&str> = (reasons.get(&rel).into_iter().flatten())
             .map(|reason| match reason {
@@ -409,7 +479,7 @@ fn factory(
                 Reason::Underexposed => "Underexposed",
             })
             .collect();
-        tile.bind(&item, folder, &chips, &thumbs_bound);
+        tile.bind(&item, "", &chips, &thumbs_bound);
     });
     let (unbound, thumbs) = (tiles.clone(), thumbs.clone());
     factory.connect_unbind(move |_, obj| {

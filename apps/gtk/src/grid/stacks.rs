@@ -38,11 +38,13 @@ impl Grid {
         self.landed(self.answered.get());
     }
 
-    /// Keep an item for each partner a closed stack hides under its top, the item it had where
-    /// it had one, so an edit of the top reaches it.
+    /// Keep an item for each partner a closed stack hides under its top, the item it had or a tab
+    /// holds where there is one, so an edit of the top reaches it.
     fn hide_partners(&self) {
         let ticket = self.answered.get();
-        let mut known: HashMap<String, Item> = (self.partners.borrow().values().flatten())
+        let held = self.window.upgrade().map(|w| w.held()).unwrap_or_default();
+        let mut known: HashMap<String, Item> = (held.iter())
+            .chain(self.partners.borrow().values().flatten())
             .map(|i| (i.rel(), i.clone()))
             .collect();
         let opened = self.opened.borrow();

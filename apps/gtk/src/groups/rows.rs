@@ -101,18 +101,13 @@ pub(super) fn with_photos(
         .collect()
 }
 
-/// What a tile says under a photo's name: its folder, its size and how far it lies from its
-/// group's first.
+/// What a tile says under a photo's folder: its size and how far it lies from its group's first.
 pub(super) fn details(photo: &Photo, distance: Option<u32>) -> String {
-    let folder = match photo.rel.rsplit_once('/') {
-        Some((folder, _)) => folder,
-        None => "Library",
-    };
     let size = tile::size(photo.size);
     match distance {
-        Some(0) | None => format!("{folder} · {size}"),
-        Some(1) => format!("{folder} · {size} · 1 bit"),
-        Some(bits) => format!("{folder} · {size} · {bits} bits"),
+        Some(0) | None => size,
+        Some(1) => format!("{size} · 1 bit"),
+        Some(bits) => format!("{size} · {bits} bits"),
     }
 }
 
@@ -153,6 +148,15 @@ mod tests {
                 ..Meta::default()
             },
         })
+    }
+
+    #[test]
+    fn the_details_leave_the_folder_to_its_own_line() {
+        let photo = sized("Trips/Alps/IMG_1.JPG", None, 2_300_000, 1)
+            .photo()
+            .clone();
+        assert_eq!(details(&photo, Some(3)), "2.3 MB · 3 bits");
+        assert_eq!(details(&photo, None), "2.3 MB");
     }
 
     #[test]

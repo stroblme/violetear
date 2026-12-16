@@ -184,12 +184,27 @@ pub fn search(window: &Rc<Window>, shot: PathBuf) {
         xtest("key Escape").await;
         soon(&win, "Escape never hid the search", || shows("")).await;
         let album = "rating:>=4";
+        window.shell.update(|c| {
+            c.smart_albums.push(colibri_core::config::SmartAlbum {
+                name: "Best".to_string(),
+                query: album.to_string(),
+            })
+        });
         window.search_library(album);
         let found = soon(&win, "a smart album never showed its search", || {
-            shows(album)
+            shows(album).filter(|_| window.albums.picked())
         })
         .await;
-        println!("bench search album query={album} photos={found}");
+        // A folder picked after it shows the folder whole.
+        let folder = "2025";
+        window.pick_folder(folder);
+        let whole = || {
+            let unsearched = !grid.searching() && grid.search.text().is_empty();
+            (grid.folder() == folder && unsearched && grid.settled()).then(|| grid.store.n_items())
+        };
+        let why = "a folder picked after a smart album kept its search";
+        let n = soon(&win, why, whole).await;
+        println!("bench search album query={album} photos={found} folder={folder} photos={n}");
         quit(&win);
     });
 }

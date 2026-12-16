@@ -78,7 +78,7 @@ impl State {
             return;
         };
         match self.is_folder(rel) {
-            true => window.show_folder(rel),
+            true => window.pick_folder(rel),
             false => window.pick_photo(rel, false),
         }
     }
