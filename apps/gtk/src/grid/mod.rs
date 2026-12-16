@@ -460,10 +460,7 @@ impl Grid {
 
     /// The selected photos, in the grid's order.
     pub fn selected(&self) -> Vec<Item> {
-        let set = self.selection.selection();
-        (0..set.size())
-            .filter_map(|n| self.store.item(set.nth(n as u32)).and_downcast::<Item>())
-            .collect()
+        selected(&self.selection)
     }
 
     /// Where the grid shows the photo at `rel`: its own cell, or the cell of the top of the
@@ -526,8 +523,7 @@ impl Grid {
     /// Where the menu Menu or Shift+F10 asks for opens: at the photo with the keyboard, while the
     /// photos have it.
     pub fn menu_anchor(&self) -> Option<menu::Anchor> {
-        let at = menu::focus_in(self.page.upcast_ref(), self.view.upcast_ref())?;
-        Some((self.page.clone().upcast(), Some(at)))
+        menu::anchor_in(&self.page, &self.view)
     }
 
     /// Open the menu of `item`, right-clicked at `at` in its `cell`: of the selection where the
@@ -752,6 +748,14 @@ impl Renamed {
     fn left(&mut self, placed: &HashSet<Item>) {
         self.0.retain(|_, item| placed.contains(item));
     }
+}
+
+/// The items `selection` has selected, in its order.
+pub fn selected(selection: &gtk::MultiSelection) -> Vec<Item> {
+    let set = selection.selection();
+    (0..set.size())
+        .filter_map(|n| selection.item(set.nth(n as u32)).and_downcast::<Item>())
+        .collect()
 }
 
 /// The most runs an answer is spliced in, past which it goes in as the one span round them all,

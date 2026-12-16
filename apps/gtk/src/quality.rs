@@ -150,8 +150,7 @@ impl Quality {
     /// Where the menu Menu or Shift+F10 asks for opens: at the suspect with the keyboard, while
     /// the suspects have it.
     pub fn menu_anchor(&self) -> Option<crate::menu::Anchor> {
-        let at = crate::menu::focus_in(self.page.upcast_ref(), self.view.upcast_ref())?;
-        Some((self.page.clone().upcast(), Some(at)))
+        crate::menu::anchor_in(&self.page, &self.view)
     }
 
     /// Open the menu of `item`, right-clicked at `at` in its `tile`: of the selection where the
@@ -357,10 +356,7 @@ impl Quality {
 
     /// The suspects selected, which the Info pane shows and the culling keys act on.
     pub fn selected(&self) -> Vec<Item> {
-        let set = self.selection.selection();
-        (0..set.size())
-            .filter_map(|n| self.store.item(set.nth(n as u32)).and_downcast::<Item>())
-            .collect()
+        crate::grid::selected(&self.selection)
     }
 
     /// Reject the selected suspects, saying so in a toast with Undo.
