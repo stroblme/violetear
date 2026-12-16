@@ -2,58 +2,14 @@
 //! dir.
 
 use std::path::Path;
-use std::sync::mpsc::Receiver;
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use colibri_api::Error;
+use colibri_core::testing::{generate, wait};
 use colibri_core::{Event, Flag, Label, Library, Meta, Query, sidecar};
 
 use crate::DavLibrary;
 use crate::test_server::Dav;
-
-/// The generated library in `library`, which has to be inside `/tmp`: a copy of the one `make
-/// test` names in `$COLIBRI_TEST_LIBRARY`, else written by the core's `gen-library`.
-fn generate(library: &Path) {
-    let made = match std::env::var_os("COLIBRI_TEST_LIBRARY") {
-        Some(made) => std::process::Command::new("cp")
-            .arg("-r")
-            .arg(made)
-            .arg(library)
-            .output(),
-        None => std::process::Command::new(env!("CARGO"))
-            .args([
-                "run",
-                "-q",
-                "-p",
-                "colibri-core",
-                "--example",
-                "gen-library",
-                "--",
-            ])
-            .arg(library)
-            .current_dir(Path::new(env!("CARGO_MANIFEST_DIR")).join("../.."))
-            .output(),
-    }
-    .unwrap();
-    assert!(
-        made.status.success(),
-        "{}",
-        String::from_utf8_lossy(&made.stderr)
-    );
-}
-
-/// The next event `wanted` takes, within ten seconds.
-fn wait(events: &Receiver<Event>, wanted: impl Fn(&Event) -> bool) -> Event {
-    let until = Instant::now() + Duration::from_secs(10);
-    while let Some(left) = until.checked_duration_since(Instant::now()) {
-        match events.recv_timeout(left) {
-            Ok(event) if wanted(&event) => return event,
-            Ok(_) => {}
-            Err(e) => panic!("no such event: {e}"),
-        }
-    }
-    panic!("no such event in ten seconds")
-}
 
 /// What two libraries should agree on of each photo, the mtime aside, which WebDAV counts in
 /// whole seconds.
@@ -193,6 +149,15 @@ fn a_library_is_walked_rated_and_fetched_over_webdav() {
     assert_eq!(
         std::fs::read(&copy).unwrap(),
         std::fs::read(root.join(scan)).unwrap()
+    );
+    // A copy's name and its etag's inode stay as existing caches know them.
+    let (server_etag, _) = library.known(scan).unwrap();
+    let key = colibri_api::ssh::hash_of(format!("{scan}\0{server_etag}").as_bytes());
+    assert_eq!(copy.file_name().unwrap(), &*format!("{key}.png"));
+    let hash = blake3::hash(server_etag.as_bytes());
+    assert_eq!(
+        etag.ino,
+        u64::from_le_bytes(hash.as_bytes()[..8].try_into().unwrap())
     );
     dav.forget();
     assert_eq!(library.thumbnail(rel, 256).unwrap(), thumb);

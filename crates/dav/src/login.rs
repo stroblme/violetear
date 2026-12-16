@@ -7,13 +7,12 @@
 //! while the files lie under the user's id, so the id is asked for with the new password before
 //! the account is answered.
 
-use base64::Engine as _;
 use colibri_api::{Error, Result};
 use serde::Deserialize;
 use ureq::Body;
 use ureq::http::Response;
 
-use crate::http::{Server, agent};
+use crate::http::{Server, agent, basic};
 
 /// What Nextcloud names the app password after, in the user's list of devices and sessions.
 const USER_AGENT: &str = "Colibri";
@@ -161,9 +160,8 @@ fn user_id(server: &str, login: &str, password: &str) -> Result<String> {
         id: String,
     }
     let url = format!("{server}/ocs/v2.php/cloud/user?format=json");
-    let basic = base64::engine::general_purpose::STANDARD.encode(format!("{login}:{password}"));
     let response = (agent().get(&url))
-        .header("Authorization", format!("Basic {basic}"))
+        .header("Authorization", basic(login, password))
         .header("OCS-APIRequest", "true")
         .header("User-Agent", USER_AGENT)
         .call()

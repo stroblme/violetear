@@ -15,14 +15,12 @@ use std::path::{Component, Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Receiver, Sender, TryRecvError};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
-use std::time::Duration;
 
 use crate::index::{self, Index, Timeline};
 use crate::photo::{Gps, Kind, Meta, Photo};
 use crate::quality::{self, Measures, Suspect, Thresholds};
 use crate::query::Query;
 use crate::similar::{self, Alike};
-use crate::stack::{self, Stack};
 use crate::walk::{self, Walked};
 use crate::watch::{News, Watcher};
 use crate::{Error, Result, paths, sidecar};
@@ -102,19 +100,12 @@ impl Library {
         std::thread::Builder::new()
             .name("colibri-library".to_string())
             .spawn(move || {
-                let why = match catch_unwind(AssertUnwindSafe(|| {
-                    work(&worker_root, &db, news, &asked, &events, &stopped)
-                })) {
-                    Ok(Ok(()) | Err(Error::Cancelled)) => return,
-                    Ok(Err(e)) => e.to_string(),
-                    Err(panic) => (panic.downcast_ref::<&str>().copied())
-                        .or_else(|| panic.downcast_ref::<String>().map(String::as_str))
-                        .unwrap_or("a panic")
-                        .to_string(),
-                };
-                let _ = events.send(Event::WorkerGone(format!(
-                    "indexing and watching the library stopped: {why}"
-                )));
+                report_end(&events, || {
+                    match work(&worker_root, &db, news, &asked, &events, &stopped) {
+                        Err(Error::Cancelled) => Ok(()),
+                        ended => ended,
+                    }
+                })
             })
             .map_err(|e| Error::io("the library worker", e))?;
         let library = Library {
@@ -173,11 +164,9 @@ impl Library {
         self.index().photos(folder, true, q)
     }
 
-    /// The photos [`photos_under`](Self::photos_under) returns as stacks, each RAW+JPEG pair
-    /// one and each burst of photos taken at most `burst_gap` apart one, so the grid can show a
-    /// cell a stack and open it.
-    pub fn stacks_under(&self, folder: &str, q: &Query, burst_gap: Duration) -> Result<Vec<Stack>> {
-        Ok(stack::stacks(self.photos_under(folder, q)?, burst_gap))
+    /// The photo at `rel` as the index holds it, `None` where it has no row.
+    pub fn photo_at(&self, rel: &str) -> Result<Option<Photo>> {
+        self.index().photo_at(rel)
     }
 
     /// How many photos `q` matches on each day, in `folder` and every folder below it, `""`
@@ -254,8 +243,7 @@ impl Library {
             return Err(Error::NotFound(rel.to_string()));
         }
         sidecar::write(&path, meta)?;
-        self.index().set_meta(rel, meta, walk::xmp_stamp(&path))?;
-        Ok(())
+        self.index().set_meta(rel, meta, walk::xmp_stamp(&path))
     }
 
     /// Write each place `planned` (`geotag::plan`) into its photo's sidecar and row through
@@ -303,6 +291,25 @@ impl Drop for Library {
     fn drop(&mut self) {
         self.stop();
     }
+}
+
+/// Run a worker's `work`, and where it ends by an error or a panic say why on `events` as
+/// [`Event::WorkerGone`], since nothing indexes or watches the library after it.
+pub fn report_end<E: std::fmt::Display>(
+    events: &Sender<Event>,
+    work: impl FnOnce() -> Result<(), E>,
+) {
+    let why = match catch_unwind(AssertUnwindSafe(work)) {
+        Ok(Ok(())) => return,
+        Ok(Err(e)) => e.to_string(),
+        Err(panic) => (panic.downcast_ref::<&str>().copied())
+            .or_else(|| panic.downcast_ref::<String>().map(String::as_str))
+            .unwrap_or("a panic")
+            .to_string(),
+    };
+    let _ = events.send(Event::WorkerGone(format!(
+        "indexing and watching the library stopped: {why}"
+    )));
 }
 
 /// The lock a worker holds on the index at `db` while it runs, so a library opened again waits

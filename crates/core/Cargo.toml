@@ -5,6 +5,11 @@ edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
 
+[features]
+# `testing`, the generated library and the event wait that the tests of colibri-api, colibri-dav
+# and colibri-cli share, turned on by their dev-dependencies alone.
+test-support = []
+
 [dependencies]
 thiserror.workspace = true
 tracing.workspace = true

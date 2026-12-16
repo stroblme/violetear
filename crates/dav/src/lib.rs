@@ -18,7 +18,6 @@ pub mod test_server;
 mod tests;
 
 use std::io::Write as _;
-use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
@@ -29,8 +28,7 @@ use colibri_api::transfer::{self, Cache};
 use colibri_api::{Error, Result, ssh};
 use colibri_core::fs::Etag;
 use colibri_core::index::{Index, Timeline};
-use colibri_core::stack::{self, Stack};
-use colibri_core::{Event, Kind, Meta, Photo, Query, paths, sidecar, thumb};
+use colibri_core::{Event, Kind, Meta, Photo, Query, library, paths, sidecar, thumb};
 
 use crate::http::Server;
 use crate::walk::Sidecars;
@@ -92,21 +90,7 @@ impl DavLibrary {
             .name("colibri-dav".to_string())
             .spawn({
                 let server = server.clone();
-                move || {
-                    let why = match catch_unwind(AssertUnwindSafe(|| {
-                        work(&server, &db, &stopped, &events, poll)
-                    })) {
-                        Ok(Ok(())) => return,
-                        Ok(Err(e)) => e.to_string(),
-                        Err(panic) => (panic.downcast_ref::<&str>().copied())
-                            .or_else(|| panic.downcast_ref::<String>().map(String::as_str))
-                            .unwrap_or("a panic")
-                            .to_string(),
-                    };
-                    let _ = events.send(Event::WorkerGone(format!(
-                        "indexing and watching the library stopped: {why}"
-                    )));
-                }
+                move || library::report_end(&events, || work(&server, &db, &stopped, &events, poll))
             })
             .map_err(|e| colibri_core::Error::io("the library worker", e))?;
         let library = DavLibrary {
@@ -138,12 +122,6 @@ impl DavLibrary {
     /// whole library.
     pub fn photos_under(&self, folder: &str, q: &Query) -> Result<Vec<Photo>> {
         Ok(self.index().photos(folder, true, q)?)
-    }
-
-    /// The photos [`photos_under`](Self::photos_under) answers as stacks, as a local library
-    /// works them out.
-    pub fn stacks_under(&self, folder: &str, q: &Query, burst_gap: Duration) -> Result<Vec<Stack>> {
-        Ok(stack::stacks(self.photos_under(folder, q)?, burst_gap))
     }
 
     /// How many photos `q` matches on each day, in `folder` and every folder below it.
@@ -217,14 +195,9 @@ impl DavLibrary {
         let (etag, _) = self.known(rel)?;
         let photo = self.index().photo_at(rel)?;
         let photo = photo.ok_or_else(|| colibri_core::Error::NotFound(rel.to_string()))?;
-        let key = ssh::hash_of(format!("{rel}\0{etag}").as_bytes());
-        let name = match Path::new(rel).extension().and_then(|e| e.to_str()) {
-            Some(ext) => format!("{key}.{ext}"),
-            None => key,
-        };
+        let name = transfer::named(format!("{rel}\0{etag}").as_bytes(), Path::new(rel));
         let copy = (self.cache).get(&name, |into| self.server.download(rel, &etag, into))?;
-        let hash = blake3::hash(etag.as_bytes());
-        let ino = u64::from_le_bytes(hash.as_bytes()[..8].try_into().expect("8 bytes"));
+        let ino = u64::from_le_bytes(walk::hash8(etag.as_bytes()));
         Ok((
             copy,
             Etag {

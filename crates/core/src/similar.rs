@@ -144,7 +144,7 @@ pub(crate) fn duplicates(root: &Path, rels: Vec<String>) -> Vec<Vec<String>> {
 }
 
 /// The blake3 hash of the file at `path`.
-fn content(path: &Path) -> Result<blake3::Hash> {
+pub(crate) fn content(path: &Path) -> Result<blake3::Hash> {
     let failed = |e| Error::io(path.display(), e);
     let file = std::fs::File::open(path).map_err(failed)?;
     Ok((blake3::Hasher::new().update_reader(file))

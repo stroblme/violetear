@@ -162,14 +162,11 @@ fn stat(root: &Path, rel: &str) -> Option<File> {
 
 /// The stamp of `photo`'s sidecars as they are on disk, as [`stamp`] makes it.
 pub(crate) fn xmp_stamp(photo: &Path) -> Option<i64> {
-    let mtime = |path: &Path| {
+    let (ours, lightroom) = sidecar::find(photo, |path| {
         let meta = std::fs::metadata(path).ok().filter(|m| m.is_file());
         meta.map(|m| Etag::from_meta(&m).mtime_ns)
-    };
-    let lightroom = sidecar::lightroom_paths(photo)
-        .iter()
-        .find_map(|p| mtime(p));
-    stamp(mtime(&sidecar::path_for(photo)), lightroom)
+    });
+    stamp(ours, lightroom)
 }
 
 /// What tells a photo's sidecars changed: the mtime of `<name>.<ext>.xmp`, plus that of a RAW's
@@ -322,9 +319,7 @@ impl Listing<'_> {
                     below.push(child);
                 }
             } else if let Some(kind) = Kind::of(Path::new(name)).filter(|_| meta.is_file()) {
-                let ours = mtime(&sidecar::path_for(Path::new(name)));
-                let lightroom = sidecar::lightroom_paths(Path::new(name));
-                let lightroom = lightroom.iter().find_map(|p| mtime(p));
+                let (ours, lightroom) = sidecar::find(Path::new(name), mtime);
                 self.files
                     .push(file(child, kind, meta, stamp(ours, lightroom)));
             }

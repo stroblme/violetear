@@ -23,4 +23,5 @@ libc = "0.2"
 vt100 = "0.16"
 
 [dev-dependencies]
+colibri-core = { workspace = true, features = ["test-support"] }
 tempfile.workspace = true

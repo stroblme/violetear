@@ -327,10 +327,7 @@ fn open(root: &Path) -> Result<Library> {
 fn found(library: &Library, rels: &[String]) -> Result<Vec<Photo>> {
     (rels.iter())
         .map(|rel| {
-            let folder = rel.rsplit_once('/').map_or("", |(folder, _)| folder);
-            let photos = library.photos(folder, &Query::default())?;
-            (photos.into_iter().find(|p| &p.rel == rel))
-                .ok_or_else(|| colibri_core::Error::NotFound(rel.clone()))
+            (library.photo_at(rel)?).ok_or_else(|| colibri_core::Error::NotFound(rel.clone()))
         })
         .collect::<colibri_core::Result<_>>()
         .context("cannot read the metadata")
@@ -359,19 +356,8 @@ fn print_photos(photos: &[Photo], json: bool) -> Result<()> {
             taken: (p.exif.taken).map(|t| t.format("%Y-%m-%dT%H:%M:%S").to_string()),
             camera: p.exif.camera(),
             rating: p.meta.rating.unwrap_or(0),
-            flag: match p.meta.flag {
-                Flag::None => "none",
-                Flag::Pick => "pick",
-                Flag::Reject => "reject",
-            },
-            label: match p.meta.label {
-                None => "none",
-                Some(Label::Red) => "red",
-                Some(Label::Yellow) => "yellow",
-                Some(Label::Green) => "green",
-                Some(Label::Blue) => "blue",
-                Some(Label::Purple) => "purple",
-            },
+            flag: p.meta.flag.name(),
+            label: p.meta.label.map_or("none", Label::name),
             tags: &p.meta.tags,
             title: &p.meta.title,
             caption: &p.meta.caption,

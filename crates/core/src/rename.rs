@@ -63,15 +63,15 @@ pub fn plan(root: &Path, rels: &[String], template: &str) -> Result<Plan> {
             "a rename keeps photos in their folders, so its template has no /".into(),
         ));
     }
-    let mut folders = Folders::default();
+    let mut folders = Listings::default();
     let mut photos = BTreeSet::new();
     for rel in rels {
         let path = root.join(rel);
         let dir = path.parent().unwrap_or(root);
-        if !folders.holds(&path)? {
+        if folders.size_at(&path)?.is_none() {
             return Err(Error::NotFound(rel.clone()));
         }
-        let partners = (folders.names(dir)?.iter())
+        let partners = (folders.listing(dir)?.keys())
             .map(|name| dir.join(name))
             .filter(|p| Kind::of(p).is_some() && stem(p) == stem(&path));
         photos.extend(partners);
@@ -92,7 +92,7 @@ pub fn plan(root: &Path, rels: &[String], template: &str) -> Result<Plan> {
     for (from, to) in &renames {
         moves.push((from.clone(), to.clone()));
         let xmp = sidecar::path_for(from);
-        if folders.holds(&xmp)? {
+        if folders.size_at(&xmp)?.is_some() {
             moves.push((xmp, sidecar::path_for(to)));
         }
         if let Some(xmp) = sidecar::lightroom_for(from)? {
@@ -119,7 +119,7 @@ pub fn plan(root: &Path, rels: &[String], template: &str) -> Result<Plan> {
             let mut names = vec![to.clone(), sidecar::path_for(to)];
             names.extend(sidecar::lightroom_paths(to));
             for taken in names {
-                if folders.holds(&taken)? && !leaving.contains(&taken) {
+                if folders.size_at(&taken)?.is_some() && !leaving.contains(&taken) {
                     conflicts.push(Conflict::Taken {
                         to: rel(&taken),
                         from: rel(from),
@@ -179,17 +179,9 @@ pub fn run(plan: &Plan) -> Result<Report> {
     let mut done: Vec<(PathBuf, PathBuf)> = Vec::new();
     for (from, to) in steps(plan, &tag) {
         if let Err(e) = crate::fs::rename_new(&from, &to) {
-            let mut back = true;
-            for (from, to) in done.iter().rev() {
-                if let Err(e) = crate::fs::rename_new(to, from) {
-                    let (to, from) = (to.display(), from.display());
-                    tracing::error!("Cannot move {to} back to {from}: {e}");
-                    back = false;
-                }
-            }
             // A file that did not go back is left to the journal, which the next open after this
             // process plays back.
-            if back {
+            if move_back(&done) {
                 forget();
             }
             return Err(e);
@@ -208,6 +200,12 @@ pub fn run(plan: &Plan) -> Result<Report> {
         conflicts: Vec::new(),
     };
     Ok(Report { undo })
+}
+
+/// Rename each of `done`'s files back from its new name to its old one, last first, answering
+/// whether every one went back.
+pub(crate) fn move_back(done: &[(PathBuf, PathBuf)]) -> bool {
+    (done.iter().rev()).fold(true, |back, (from, to)| journal::moved(to, from) && back)
 }
 
 /// The renames that make `plan`'s moves, in order. A move onto another move's old name parks under
@@ -232,29 +230,38 @@ fn steps(plan: &Plan, tag: &str) -> Vec<(PathBuf, PathBuf)> {
     park.into_iter().chain(direct).chain(land).collect()
 }
 
-/// The names in each folder a plan looks into, each folder listed once.
+/// What each folder a plan of a rename or an import looks into holds, the size of everything in
+/// it by name, each folder listed once and nothing for one not made yet.
 #[derive(Default)]
-struct Folders(HashMap<PathBuf, HashSet<String>>);
+pub(crate) struct Listings(HashMap<PathBuf, HashMap<String, u64>>);
 
-impl Folders {
-    fn names(&mut self, dir: &Path) -> Result<&HashSet<String>> {
+impl Listings {
+    pub(crate) fn listing(&mut self, dir: &Path) -> Result<&HashMap<String, u64>> {
         if !self.0.contains_key(dir) {
             let failed = |e| Error::io(dir.display(), e);
-            let names = (std::fs::read_dir(dir).map_err(failed)?)
-                .map(|entry| Ok(entry?.file_name().to_string_lossy().into_owned()))
-                .collect::<std::io::Result<_>>()
-                .map_err(failed)?;
-            self.0.insert(dir.to_path_buf(), names);
+            let mut sizes = HashMap::new();
+            match std::fs::read_dir(dir) {
+                Ok(entries) => {
+                    for entry in entries {
+                        let entry = entry.map_err(failed)?;
+                        let size = entry.metadata().map_err(failed)?.len();
+                        sizes.insert(entry.file_name().to_string_lossy().into_owned(), size);
+                    }
+                }
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+                Err(e) => return Err(failed(e)),
+            }
+            self.0.insert(dir.to_path_buf(), sizes);
         }
         Ok(&self.0[dir])
     }
 
-    /// Whether anything is at `path`.
-    fn holds(&mut self, path: &Path) -> Result<bool> {
+    /// The size of what is at `path`, `None` where nothing is.
+    pub(crate) fn size_at(&mut self, path: &Path) -> Result<Option<u64>> {
         let (Some(dir), Some(name)) = (path.parent(), path.file_name()) else {
-            return Ok(false);
+            return Ok(None);
         };
-        Ok(self.names(dir)?.contains(&*name.to_string_lossy()))
+        Ok(self.listing(dir)?.get(&*name.to_string_lossy()).copied())
     }
 }
 
@@ -471,5 +478,33 @@ mod tests {
             super::plan(dir, &rels(&["a.jpg"]), "{year}/{name}"),
             Err(Error::Template(_))
         ));
+        for gone in ["gone.jpg", "gone/a.jpg"] {
+            assert_eq!(
+                super::plan(dir, &rels(&[gone]), "{name}-x"),
+                Err(Error::NotFound(gone.into()))
+            );
+        }
+    }
+
+    #[test]
+    fn a_run_that_fails_on_the_way_puts_every_file_back() {
+        let lib = tempfile::tempdir().unwrap();
+        let dir = lib.path();
+        // A swap parks both, the sidecar goes straight, and then c meets a name taken since.
+        put(dir, "p2.jpg", "older", 1000);
+        put(dir, "p2.jpg.xmp", "older's", 1000);
+        put(dir, "p1.jpg", "newer", 2000);
+        put(dir, "c.jpg", "last", 3000);
+        let plan = plan(dir, &rels(&["p1.jpg", "p2.jpg", "c.jpg"]), "p{seq}").unwrap();
+        assert_eq!(plan.conflicts, []);
+        put(dir, "p3.jpg", "made since", 4000);
+        let before: Vec<(String, String)> = (names(dir).into_iter())
+            .map(|n| (read(dir, &n), n))
+            .collect();
+        assert!(matches!(run(&plan), Err(Error::Exists(_))));
+        let after: Vec<(String, String)> = (names(dir).into_iter())
+            .map(|n| (read(dir, &n), n))
+            .collect();
+        assert_eq!(after, before, "every file is back and the journal gone");
     }
 }
