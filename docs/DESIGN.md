@@ -17,7 +17,7 @@ It follows the [GNOME Human Interface Guidelines](https://developer.gnome.org/hi
 - The **stack** is GTK4 + libadwaita in Rust on Linux, with one core crate under the app and the command line.
   Code comes over from accent by copying and adapting it, and no crate is shared between the two.
 - The **crates** are `crates/core` (`colibri-core`), which holds no UI types, `crates/api` (`colibri-api`), a library on a host over ssh, `crates/dav` (`colibri-dav`), a library on Nextcloud or another WebDAV server, `apps/gtk` (`colibri`), the desktop app, and `apps/cli` (`colibri-cli`), the command line.
-  The core's modules are the library and its worker (`library`), the photo types (`photo`), sidecars (`sidecar`), embedded EXIF (`exif`), pixels (`decode`), colour conversion (`color`), the editing engine (`develop`), saves of an edit and export presets (`export`), geotagging from a GPX track (`geotag`), a photo rendered for a printed page (`print`), imports (`import`), batch renames and their name templates (`rename`), thumbnails (`thumb`), searches (`query`), the palette's fuzzy matching (`fuzzy`), stacks (`stack`), duplicates and similar photos (`similar`), the quality scan (`quality`), safe saves (`fs`), colibri's own directories (`paths`) and the config (`config`).
+  The core's modules are the library and its worker (`library`), the photo types (`photo`), sidecars (`sidecar`), embedded EXIF (`exif`), pixels (`decode`), colour conversion (`color`), the editing engine (`develop`), saves of an edit and export presets (`export`), geotagging from a GPX track (`geotag`), a photo rendered for a printed page (`print`), imports (`import`), batch renames and their name templates (`rename`), thumbnails (`thumb`), searches (`query`), the palette's fuzzy matching (`fuzzy`), stacks (`stack`), what deleting photos takes (`trash`), duplicates and similar photos (`similar`), the quality scan (`quality`), safe saves (`fs`), colibri's own directories (`paths`) and the config (`config`).
 - **Errors** are one enum in the core whose messages read as the end of "Cannot <what>: <why>", their context formatted where they are made.
   Callers match on the kind and never on a message.
 - **Plain files and sidecars are the truth.**
@@ -452,6 +452,7 @@ It follows the [GNOME Human Interface Guidelines](https://developer.gnome.org/hi
 - Timeline is a `GtkListView` over a `GtkTreeListModel` of years, their months and their days with each one's count, the undated last under No Date, which searches `taken:none`.
   Each row's key is its span as `taken:` reads it, and each span's children are a store of their own, spliced as the counts change, so a row that stays keeps its expansion and only its count moves.
   The months and days are named in the user's language as GLib's `g_date_time_format` names them, a month in the form it takes alone (`%OB`).
+  A click picks its row on its release and opens or closes a year or a month, as a folder's row in the Folders pane, and a double click leaves it as its first click did.
 
 ### Tabs
 
@@ -480,6 +481,7 @@ It follows the [GNOME Human Interface Guidelines](https://developer.gnome.org/hi
 - A cell is the thumbnail in a 168 px square over a strip with the stars, the colour label's dot in GNOME's palette and a pick's check or a reject's cross, and a rejected photo is dimmed.
   The strip sits under the photo, so it reads in the theme's own colours over any photo, and only a RAW or Video badge and an edited photo's pencil lie over it, on Adwaita's `.osd` pill.
   The badges and a stack's count sit on the corners of the photo as it is fitted into the square, so a landscape or a portrait carries them on itself and not on the empty band beside it.
+  Each cell's card, which a selection highlights, keeps 3 px from its neighbours, as GNOME's file chooser does, so selected neighbours stand apart.
 - Thumbnails come from the shared cache for the cells GTK keeps, about thirty rows around the view with the columns held to what fits the width, asked for in batches of a thread per core on a worker that makes their textures too, one batch at a time, so a fast scroll leaves what it passed behind.
   Each batch takes the cells nearest the middle of the view once GTK has laid them out, so a jump fills the view before the rows around it.
   A cell is tinted until its thumbnail lands, and a photo without one (RAW, video or HEIC with no thumbnail GNOME made) shows the broken-image sign.
@@ -487,7 +489,7 @@ It follows the [GNOME Human Interface Guidelines](https://developer.gnome.org/hi
 - The column limit follows the width from an idle, as GTK drops a relayout asked for while it lays the grid out, which left a widened grid on its old columns until a photo was selected.
 - Selection is multiple, with rubber-band, Shift and Ctrl, and the first photo is selected whenever an answer leaves none selected, so the culling keys always have one, while a selection `Ctrl+Shift+A` emptied stays empty as long as the grid shows any of the same photos.
   Enter or a double-click opens the loupe.
-- A right click on a cell, or the Menu key or Shift+F10, opens the photo's menu (Photo menu).
+- A right click anywhere on a cell's card, its padding included, or the Menu key or Shift+F10, opens the photo's menu (Photo menu).
 - Stacks show as one cell each by default, the stack's top with its count on an `.osd` pill over the thumbnail's corner, and the header's Stacks toggle or `S` shows every photo on its own instead, a choice the config keeps as `stacks`, so every window follows it and the next start opens with it.
   A click on the count or Shift+S on the selection opens a stack in place, its photos after its top and every cell of it tinted, and closes it again.
   The grid keeps the stacks of its last answer, so opening or closing one lays the store out again without asking the library, and the loupe, compare and survey step through the store, which shows a closed stack's top alone.
@@ -580,6 +582,7 @@ It follows the [GNOME Human Interface Guidelines](https://developer.gnome.org/hi
 ### Quality
 
 - Find Blurred or Badly Exposed… lists the quality scan's suspects of the grid's folder or of the whole library, picked in a toggle group, as tiles in a `GtkGridView` with each reason as a chip in the warning colour, and the thresholds stay in the config's `[quality]` table.
+  Each tile keeps 3 px from its neighbours, as a grid cell does, so selected neighbours stand apart.
 - The scan rejects nothing itself, so a suspect is only ever rejected by the user's own key or button.
   The suspects are selected as the grid's photos are, with the pointer, Shift, Ctrl, `Ctrl+A` or Select All, and Reject Selected or `X` rejects them through the culling's writes, with Undo in the toast.
   The first suspect is selected whenever a scan leaves none selected, so the Menu key and the culling keys always have one.
@@ -602,6 +605,18 @@ It follows the [GNOME Human Interface Guidelines](https://developer.gnome.org/hi
   A step is the pair of writes that put the photos back and forth, the same writes a toast's Undo makes, so a toast's Undo is the history's Undo of its step, and one made before others is undone with no redo, as the steps after it start from what it left.
   The history keeps a hundred steps, a new step drops those undone before it, and every step goes with the library it was made in.
 - Auto Advance (Preferences, `auto_advance` in the config, off by default) shows the next photo after a culling key in the loupe.
+
+### Deleting
+
+- Delete, or Move to Trash… in a photo's menu and the palette (`win.trash`), asks "Move 3 Photos to the Trash?" in an `AdwAlertDialog` and then moves the current photos to the Trash through GIO, each with its sidecar and a RAW with Lightroom's `<stem>.xmp` where it is the RAW's (`trash.rs`, user decisions 2026-12-16).
+  One toast says how many went and a file that fails says why in a toast of its own, and there is no Undo, as the Trash is the way back.
+- A closed stack's cell takes every photo of its stack while Delete Whole Stacks is on (Preferences, `trash_stacks` in the config, on by default) and only its top while it is off, and with every photo shown on its own Delete takes the selected photos alone.
+  The duplicates and quality views show photos and not cells, so there a photo goes alone.
+- A file GIO cannot trash, as one on a system mount such as `/tmp` or in a sandbox without a trash portal, comes up in one "Delete Permanently?" question that says it cannot be undone, as accent's Delete does (user decision 2026-12-16), so such a photo is asked about twice.
+- The tab view hears Delete once the view in front has let it by, in the grid, the loupe, compare, survey and the duplicates and quality views, so a text being typed into, a loupe tool and the Edit pane keep it for their own, removing a disc or a curve point and resetting a slider.
+- The loupe then shows the next photo, or the one before it at the end, and the grid selects the photo after the last one gone, as the watcher's news removes their rows.
+  Compare steps its candidate on, or makes the candidate the select where the select went, and survey drops their tiles.
+- A library elsewhere deletes nothing yet, so the key does nothing there and the photo menu hides Move to Trash….
 
 ### Info
 
@@ -774,8 +789,8 @@ It follows the [GNOME Human Interface Guidelines](https://developer.gnome.org/hi
   The tab view hears them once the view in front has let them by, so one handler serves every view, while a marker hears them itself, as it selects its photos first.
 - A right click on a photo of the selection opens the menu of the whole selection, and one on another photo selects it alone first, as a click would, so every command acts on what the menu was opened for through `Window::current`.
   In compare, survey and the duplicates it makes the photo the active one, and on the map it selects the marker's photos.
-- Its sections hold Open, Compare, Survey, Edit and Slideshow, then Rating, Flag and Label as submenus of the culling keys' choices, then Rename… and Geotag from GPX…, then Show on Map, Copy Path and Open in Terminal, which opens a shell in the photo's folder, then Save As…, Apply a Preset to the Selection… and Print….
-- A command that does not apply to the photos is hidden, as Edit for a RAW, a video or several photos, Survey for one photo, Show on Map for a photo with no place, and Open in the loupe, Compare in compare and Survey in survey, which would only start them over.
+- Its sections hold Open, Compare, Survey, Edit and Slideshow, then Rating, Flag and Label as submenus of the culling keys' choices, then Rename… and Geotag from GPX…, then Show on Map, Show in Files, which shows the photo selected in the file manager through `GtkFileLauncher`, Copy Path and Open in Terminal, which opens a shell in the photo's folder, then Save As…, Apply a Preset to the Selection… and Print…, then Move to Trash… (Deleting).
+- A command that does not apply to the photos is hidden, as Edit for a RAW, a video or several photos, Survey for one photo, Show on Map for a photo with no place, Show in Files, Copy Path, Open in Terminal and Move to Trash… in a library elsewhere, and Open in the loupe, Compare in compare and Survey in survey, which would only start them over.
   The duplicates and quality views hide the commands on the grid's selection, which they do not show, Survey, Slideshow, Geotag from GPX… and Apply a Preset to the Selection….
   Compare (user decision 2026-12-15) and the loupe hide the last two, since their menu is about the one photo shown.
 - The popover hangs off a plain box, as GTK lays a popover out again only as its parent is allocated, gives the keyboard back as it closes and is let go of from an idle, since `closed` comes inside the item's own click.
@@ -824,7 +839,7 @@ It follows the [GNOME Human Interface Guidelines](https://developer.gnome.org/hi
 
 ### Preferences
 
-- An `AdwPreferencesDialog` holds an Appearance group, with Theme as an `AdwComboRow` (System, Light, Dark, Solarized) and Focus Mode as an `AdwSwitchRow`, on by default and subtitled with what it fades, a Culling group with Auto Advance, off by default, a Slideshow group with the Interval in seconds, 4 by default, and the library's Hidden Folders, each with a button that shows it in the grid again, after accent's agent folders.
+- An `AdwPreferencesDialog` holds an Appearance group, with Theme as an `AdwComboRow` (System, Light, Dark, Solarized) and Focus Mode as an `AdwSwitchRow`, on by default and subtitled with what it fades, a Culling group with Auto Advance, off by default, and Delete Whole Stacks, on by default, a Slideshow group with the Interval in seconds, 4 by default, and the library's Hidden Folders, each with a button that shows it in the grid again, after accent's agent folders.
 - A destructive Restore Defaults `AdwButtonRow` ends it and keeps the recent libraries, the one reopened at startup, the smart albums, the presets, the export presets, the last import's template and mode, the Nextcloud accounts and each library's hidden folders, since they are the user's and not settings with a default.
   It asks nothing first, as what it resets is two picks away from coming back.
 - A click outside it closes it.
@@ -887,6 +902,7 @@ It follows the [GNOME Human Interface Guidelines](https://developer.gnome.org/hi
 | Open Recent | `Ctrl+R` |
 | Import | `Ctrl+Shift+I` |
 | Rename the Current Photos | `F2` |
+| Move the Current Photos to the Trash | `Delete` |
 | A Photo's Menu | `Menu`, `Shift+F10` |
 | Undo, Redo | `Ctrl+Z`, `Ctrl+Shift+Z` |
 
