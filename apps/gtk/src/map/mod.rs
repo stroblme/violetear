@@ -30,7 +30,7 @@ use shumate::prelude::*;
 use std::cell::{Cell, RefCell};
 use std::collections::{HashMap, HashSet};
 use std::rc::{Rc, Weak};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 /// The grid square that gathers a cluster, a little larger than a marker so two seldom overlap.
 const CELL: f64 = 64.0;
@@ -40,6 +40,8 @@ const CELL: f64 = 64.0;
 pub const CLOSE: f64 = 12.0;
 /// The thumbnail each marker asks for, the spec's normal size, sharp at twice a marker's edge.
 const THUMB: u32 = 128;
+/// How long a step of `+` or `-` takes, libshumate's own zoom animation.
+const STEP_MS: u32 = 200;
 
 thread_local! {
     /// The maps made, which [`restyle`] draws again.
@@ -112,6 +114,8 @@ pub struct Map {
     scope: RefCell<Option<(String, String)>>,
     /// A place Show on Map asked for, which goes before the fit.
     wanted: Cell<Option<(f64, f64)>>,
+    /// The level a step of `+` or `-` is on its way to, and when it set off.
+    aim: Cell<Option<(f64, Instant)>>,
     /// Counts the queries asked, so only the newest answer lands.
     ticket: Cell<u64>,
     /// Whether a new layout waits on idle, so a drag lays out once a frame.
@@ -157,6 +161,7 @@ pub fn show_place(window: &Rc<Window>, lat: f64, lon: f64) {
 impl Map {
     fn new(window: &Rc<Window>) -> Rc<Map> {
         let map = simple_map();
+        map.set_show_zoom_buttons(false);
         let viewport = map.viewport().expect("a map has a viewport");
         let markers = shumate::MarkerLayer::new_full(&viewport, gtk::SelectionMode::None);
         map.add_overlay_layer(&markers);
@@ -188,6 +193,7 @@ impl Map {
             textures: RefCell::default(),
             scope: RefCell::default(),
             wanted: Cell::new(None),
+            aim: Cell::new(None),
             ticket: Cell::new(0),
             due: Cell::new(false),
             stale: Cell::new(false),
@@ -245,21 +251,37 @@ impl Map {
             let (Some(window), Some(map)) = (weak.upgrade(), map.upgrade()) else {
                 return glib::Propagation::Proceed;
             };
-            let inner = map.map.map();
             match key {
                 gdk::Key::Escape => window.grid_with(None),
-                gdk::Key::plus | gdk::Key::equal | gdk::Key::KP_Add => {
-                    inner.inspect(shumate::Map::zoom_in);
-                }
-                gdk::Key::minus | gdk::Key::KP_Subtract => {
-                    inner.inspect(shumate::Map::zoom_out);
-                }
+                gdk::Key::plus | gdk::Key::equal | gdk::Key::KP_Add => map.step(false),
+                gdk::Key::minus | gdk::Key::KP_Subtract => map.step(true),
                 _ if cull::key(&window, &window.current(), key, state) => {}
                 _ => return glib::Propagation::Proceed,
             }
             glib::Propagation::Stop
         });
         self.page.add_controller(keys);
+    }
+
+    /// Zoom in, or out with `out`, to the next whole level, as a fit and the clusters reckon in
+    /// whole levels, where libshumate's own step is a fifth of one. A press while the last step's
+    /// animation runs goes on from the level that step is headed to.
+    ///
+    /// libshumate declares `animation-completed` with a marshaller for an argument it never
+    /// passes, so a handler only raises a critical, and a step is taken as running for as long as
+    /// its animation takes.
+    fn step(&self, out: bool) {
+        let (Some(viewport), Some(inner)) = (self.map.viewport(), self.map.map()) else {
+            return;
+        };
+        let from = match self.aim.get() {
+            Some((to, set_off)) if set_off.elapsed() < Duration::from_millis(STEP_MS.into()) => to,
+            _ => viewport.zoom_level(),
+        };
+        let (min, max) = (viewport.min_zoom_level(), viewport.max_zoom_level());
+        let to = cluster::stepped(from, out).clamp(f64::from(min), f64::from(max));
+        inner.go_to_full_with_duration(viewport.latitude(), viewport.longitude(), to, STEP_MS);
+        self.aim.set(Some((to, Instant::now())));
     }
 
     /// Ask the library for the located photos of the grid's folder and search on a worker, now
