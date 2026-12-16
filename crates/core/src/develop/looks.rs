@@ -140,24 +140,19 @@ fn vintage(p: &mut Params, from: Option<&Params>) {
 mod tests {
     use super::super::{Detail, Geometry, Lens, Pipeline, Rgba32F};
     use super::*;
+    use crate::develop::tests::paint;
 
     /// A sweep of hues across and of lightness down, in linear Rec.2020.
     fn colours() -> Rgba32F {
         let (w, h) = (120u32, 40u32);
-        Rgba32F {
-            width: w,
-            height: h,
-            data: (0..w * h)
-                .flat_map(|i| {
-                    let (x, y) = ((i % w) as f32 / w as f32, (i / w) as f32 / h as f32);
-                    let wave = |shift: f32| {
-                        let v = 0.5 + 0.5 * (std::f32::consts::TAU * (x + shift)).cos();
-                        (0.05 + 0.9 * v) * (0.1 + 0.8 * y)
-                    };
-                    [wave(0.0), wave(1.0 / 3.0), wave(2.0 / 3.0), 1.0]
-                })
-                .collect(),
-        }
+        paint(w, h, |x, y| {
+            let (x, y) = (x as f32 / w as f32, y as f32 / h as f32);
+            let wave = |shift: f32| {
+                let v = 0.5 + 0.5 * (std::f32::consts::TAU * (x + shift)).cos();
+                (0.05 + 0.9 * v) * (0.1 + 0.8 * y)
+            };
+            [wave(0.0), wave(1.0 / 3.0), wave(2.0 / 3.0)]
+        })
     }
 
     #[test]

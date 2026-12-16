@@ -311,6 +311,7 @@ fn bicubic(data: &[f32], w: isize, h: isize, [u, v]: [f32; 2]) -> [f32; 4] {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::develop::tests::paint;
     use lensfun::DistortionModel;
 
     /// The generated library's Canon EOS R6 with its RF 24-105 at 24 mm and f/4.
@@ -327,14 +328,7 @@ mod tests {
     /// A 3:2 photo whose red is `x / 300` and green `y / 200`, so a sample's colour says where it
     /// was taken from: Catmull-Rom reproduces a straight line exactly.
     fn ramp() -> Rgba32F {
-        let (w, h) = (300u32, 200u32);
-        Rgba32F {
-            width: w,
-            height: h,
-            data: (0..w * h)
-                .flat_map(|i| [(i % w) as f32 / 300.0, (i / w) as f32 / 200.0, 0.5, 1.0])
-                .collect(),
-        }
+        paint(300, 200, |x, y| [x as f32 / 300.0, y as f32 / 200.0, 0.5])
     }
 
     /// The database's PTLens coefficients `a`, `b`, `c` model the source radius as
