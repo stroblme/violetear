@@ -124,7 +124,7 @@ pub(crate) fn to_srgb8_exact(pixels: &Rgba32F) -> Vec<u8> {
 }
 
 /// `pixels` as straight sRGB RGBA16, converted exactly, for a save.
-pub fn to_srgb16(pixels: &Rgba32F) -> Vec<u16> {
+pub(crate) fn to_srgb16(pixels: &Rgba32F) -> Vec<u16> {
     to_srgb(pixels, true, |v| (v * 65535.0).round() as u16)
 }
 

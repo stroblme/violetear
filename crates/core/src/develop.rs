@@ -46,7 +46,7 @@ use crate::decode::{self, Decoded};
 pub use auto::{auto_exposure, auto_white_balance};
 pub use detail::Detail;
 pub use geometry::Geometry;
-pub use histogram::{Histogram, histogram};
+pub use histogram::Histogram;
 pub use lens::{Lens, LensInfo};
 pub use looks::{Look, looks};
 pub use retouch::{Disc, Retouch, Spot, SpotKind};
@@ -359,8 +359,9 @@ impl Pipeline {
         profile.as_ref().map(|p| p.lens.model.as_str())
     }
 
-    /// The photo before any stage, which the automatic fixes read.
-    pub fn input(&self) -> &Rgba32F {
+    /// The photo before any stage, which the timing test starts each stage from.
+    #[cfg(test)]
+    fn input(&self) -> &Rgba32F {
         &self.input
     }
 

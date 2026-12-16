@@ -12,7 +12,7 @@ use std::f32::consts::TAU;
 use super::{Lut, Tone};
 
 /// Rec.2020's luminance weights, the Y row of its XYZ matrix.
-pub(super) const LUMA: [f32; 3] = [0.2627, 0.6780, 0.0593];
+const LUMA: [f32; 3] = [0.2627, 0.6780, 0.0593];
 
 /// The centres of the blacks, shadows, highlights and whites bands, in EV from white.
 const CENTRES: [f32; 4] = [-7.0, -4.5, -2.0, 0.0];

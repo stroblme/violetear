@@ -288,7 +288,7 @@ impl Output {
         }
     }
 
-    pub fn format(&self) -> Format {
+    fn format(&self) -> Format {
         match self.format.selected() {
             1 => Format::Png,
             2 => Format::Tiff,
