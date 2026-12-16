@@ -6,6 +6,7 @@
 //! keyboard, Page Up and Page Down pick a point, the arrows move it and Delete removes it.
 
 use super::histogram::{self, Channel};
+use super::pane::plain_row;
 use adw::prelude::*;
 use colibri_core::develop::{Curve, Curves, Histogram};
 use gtk::{cairo, gdk, glib};
@@ -75,12 +76,7 @@ impl CurveEditor {
             .build();
         column.append(&switch);
         column.append(&area);
-        let root = gtk::ListBoxRow::builder()
-            .child(&column)
-            .activatable(false)
-            .selectable(false)
-            .focusable(false)
-            .build();
+        let root = plain_row(&column);
         let editor = Rc::new(CurveEditor {
             root,
             area,

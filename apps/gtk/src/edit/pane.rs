@@ -332,42 +332,14 @@ impl Pane {
     ) -> gtk::ListBoxRow {
         let (small, page) = unit.steps();
         let adjustment = gtk::Adjustment::new(0.0, min, max, small, page, 0.0);
-        let scale = gtk::Scale::builder()
-            .adjustment(&adjustment)
-            .digits(3)
-            .draw_value(false)
-            // No fill from the left, which reads as a level on a slider that rests at its middle.
-            .has_origin(false)
-            .hexpand(true)
-            .build();
-        scale.update_property(&[gtk::accessible::Property::Label(label)]);
         let name = gtk::Label::builder()
             .label(label)
             .xalign(0.0)
             .hexpand(true)
             .ellipsize(gtk::pango::EllipsizeMode::End)
             .build();
-        let value = gtk::Label::builder()
-            .label(unit.format(0.0))
-            .css_classes(["numeric", "dimmed"])
-            .build();
-        let line = gtk::Box::builder().spacing(6).build();
-        line.append(&name);
-        line.append(&value);
-        let column = gtk::Box::builder()
-            .orientation(gtk::Orientation::Vertical)
-            .margin_start(12)
-            .margin_end(6)
-            .margin_top(6)
-            .build();
-        column.append(&line);
-        column.append(&scale);
-        let row = gtk::ListBoxRow::builder()
-            .child(&column)
-            .activatable(false)
-            .selectable(false)
-            .focusable(false)
-            .build();
+        let (column, line, scale, value) = slider_column(name, &unit.format(0.0), &adjustment);
+        let row = plain_row(&column);
         let (weak, writes) = (Rc::downgrade(self), set.clone());
         adjustment.connect_value_changed(move |adjustment| {
             let v = adjustment.value();
@@ -444,14 +416,7 @@ impl Pane {
             .build();
         header.append(&heading);
         header.append(&switch);
-        group.append(
-            &gtk::ListBoxRow::builder()
-                .child(&header)
-                .activatable(false)
-                .selectable(false)
-                .focusable(false)
-                .build(),
-        );
+        group.append(&plain_row(&header));
         let first = self.rows.borrow().len();
         for (band, name) in BANDS.into_iter().enumerate() {
             let m = mode.clone();
@@ -656,8 +621,43 @@ fn list() -> gtk::ListBox {
         .build()
 }
 
+/// A slider's column: a line of `name` and a value label reading `value` over a scale of
+/// `adjustment`, which a screen reader names as `name` reads. Answers the column, the line, the
+/// scale and the value label.
+fn slider_column(
+    name: gtk::Label,
+    value: &str,
+    adjustment: &gtk::Adjustment,
+) -> (gtk::Box, gtk::Box, gtk::Scale, gtk::Label) {
+    let scale = gtk::Scale::builder()
+        .adjustment(adjustment)
+        .digits(3)
+        .draw_value(false)
+        // No fill from the left, which reads as a level on a slider that rests at its middle.
+        .has_origin(false)
+        .hexpand(true)
+        .build();
+    scale.update_property(&[gtk::accessible::Property::Label(&name.label())]);
+    let value = gtk::Label::builder()
+        .label(value)
+        .css_classes(["numeric", "dimmed"])
+        .build();
+    let line = gtk::Box::builder().spacing(6).build();
+    line.append(&name);
+    line.append(&value);
+    let column = gtk::Box::builder()
+        .orientation(gtk::Orientation::Vertical)
+        .margin_start(12)
+        .margin_end(6)
+        .margin_top(6)
+        .build();
+    column.append(&line);
+    column.append(&scale);
+    (column, line, scale, value)
+}
+
 /// A row that only holds `child`, neither activated nor focused itself.
-fn plain_row(child: &impl IsA<gtk::Widget>) -> gtk::ListBoxRow {
+pub(super) fn plain_row(child: &impl IsA<gtk::Widget>) -> gtk::ListBoxRow {
     gtk::ListBoxRow::builder()
         .child(child)
         .activatable(false)
