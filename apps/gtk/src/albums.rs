@@ -39,7 +39,7 @@ impl Albums {
         ));
         let add = gtk::Button::builder()
             .icon_name("list-add-symbolic")
-            .tooltip_text("Save Search as Smart Album…")
+            .tooltip_text(crate::actions::label_of("win.save-search"))
             .action_name("win.save-search")
             .css_classes(["flat"])
             .build();
@@ -153,15 +153,14 @@ impl Albums {
             }
         ));
         row.add_controller(keys);
-        let click = gtk::GestureClick::builder()
-            .button(gdk::BUTTON_SECONDARY)
-            .build();
-        click.connect_pressed(glib::clone!(
-            #[weak]
-            button,
-            move |_, _, _, _| button.popup()
-        ));
-        row.add_controller(click);
+        crate::menu::on_right_click(
+            &row,
+            glib::clone!(
+                #[weak]
+                button,
+                move |_, _| button.popup()
+            ),
+        );
         row
     }
 
