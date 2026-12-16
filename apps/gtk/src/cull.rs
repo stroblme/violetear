@@ -7,8 +7,7 @@
 
 use crate::fade;
 use crate::item::Item;
-use crate::toasts::Toast;
-use crate::window::Window;
+use crate::window::{Window, photos};
 use colibri_core::{Flag, Label, Meta};
 use gtk::{gdk, glib};
 use std::rc::Rc;
@@ -51,10 +50,7 @@ impl Edit {
 
     /// What a batch's toast says the edit did to `n` photos.
     fn said(self, n: usize) -> String {
-        let photos = match n {
-            1 => "1 photo".to_string(),
-            n => format!("{n} photos"),
-        };
+        let photos = photos(n);
         match self {
             Edit::Stars(0) => format!("Removed the stars of {photos}"),
             Edit::Stars(1) => format!("Rated {photos} 1 star"),
@@ -62,7 +58,7 @@ impl Edit {
             Edit::Flag(Flag::Pick) => format!("Picked {photos}"),
             Edit::Flag(Flag::Reject) => format!("Rejected {photos}"),
             Edit::Flag(Flag::None) => format!("Unflagged {photos}"),
-            Edit::Label(label) => format!("Labelled {photos} {}", label_name(label)),
+            Edit::Label(label) => format!("Labelled {photos} {}", label.name()),
         }
     }
 }
@@ -72,17 +68,6 @@ impl Edit {
 pub fn alone(state: gdk::ModifierType) -> bool {
     use gdk::ModifierType as M;
     !state.intersects(M::CONTROL_MASK | M::ALT_MASK | M::SUPER_MASK | M::META_MASK | M::HYPER_MASK)
-}
-
-/// A label's name as the toasts and the Info pane say it.
-pub fn label_name(label: Label) -> &'static str {
-    match label {
-        Label::Red => "red",
-        Label::Yellow => "yellow",
-        Label::Green => "green",
-        Label::Blue => "blue",
-        Label::Purple => "purple",
-    }
 }
 
 /// Make the culling edit `key` names on `items`, and answer whether it named one. A batch says
@@ -101,12 +86,7 @@ pub fn key(window: &Rc<Window>, items: &[Item], key: gdk::Key, state: gdk::Modif
 /// how many there are, or with `counted` for any number by how many of them it changed, as a
 /// rejection the duplicate and quality views ask for.
 pub fn apply(window: &Rc<Window>, items: &[Item], edit: Edit, counted: bool) {
-    let metas = window.with_partners(items).into_iter().map(|item| {
-        let mut meta = item.meta();
-        edit.apply(&mut meta);
-        (item, meta)
-    });
-    let before = store(window, metas.collect());
+    let before = store(window, changed(window, items, |meta| edit.apply(meta)));
     let n = match counted {
         true => (before.iter())
             .filter(|(item, _)| items.contains(item))
@@ -118,14 +98,19 @@ pub fn apply(window: &Rc<Window>, items: &[Item], edit: Edit, counted: bool) {
         return;
     };
     if n > 0 {
-        let weak = Rc::downgrade(window);
-        let toast = Toast::new(&edit.said(n)).button("_Undo", move || {
-            if let Some(window) = weak.upgrade() {
-                window.undo_step(step);
-            }
-        });
-        window.toasts.add(toast);
+        window.toast_undo(&edit.said(n), step);
     }
+}
+
+/// `items` and the partners a closed stack's top among them stands for, each with its meta as
+/// `change` leaves it.
+pub fn changed(window: &Window, items: &[Item], change: impl Fn(&mut Meta)) -> Vec<(Item, Meta)> {
+    let changed = window.with_partners(items).into_iter().map(|item| {
+        let mut meta = item.meta();
+        change(&mut meta);
+        (item, meta)
+    });
+    changed.collect()
 }
 
 /// Write `metas` as [`store`] does, as a step of the window's history, and answer its id, `None`

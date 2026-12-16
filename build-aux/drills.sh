@@ -190,7 +190,7 @@ drill_export() {
 }
 
 drill_stacks() {
-	expect 'bench stacks stacked=[0-9]* opened=.* saved=true' "the grid's stacks never opened or folded their photos or the config never kept every photo on its own" \
+	expect 'bench stacks stacked=[0-9]* opened=.* saved=true' "the grid's stacks never opened or folded their photos or the config never kept every photo on its own or a RAW+JPEG pair's partner lost its item as its stack closed" \
 		on_copy COLIBRI_BENCH_STACKS=1
 }
 

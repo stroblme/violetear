@@ -114,7 +114,7 @@ impl Info {
                 .valign(gtk::Align::Center)
                 .css_classes(["colibri-dot", label_class(*l)])
                 .build();
-            let name = cull::label_name(*l);
+            let name = l.name();
             adw::Toggle::builder()
                 .name(name)
                 .child(&dot)
@@ -241,7 +241,7 @@ impl Info {
             let Some((info, name)) = weak.upgrade().zip(group.active_name()) else {
                 return;
             };
-            let label = LABELS.into_iter().find(|l| cull::label_name(*l) == name);
+            let label = LABELS.into_iter().find(|l| l.name() == name);
             info.edit(|meta| meta.label = label);
         });
         for (text, field) in self
@@ -336,7 +336,7 @@ impl Info {
             .find(|(_, f)| Some(*f) == flag)
             .map(|(n, _)| *n);
         self.flag.set_active_name(flag);
-        let label = shared(&items, |p| p.meta.label.map_or("none", cull::label_name));
+        let label = shared(&items, |p| p.meta.label.map_or("none", Label::name));
         self.label.set_active_name(label);
         let values = [
             shared(&items, |p| p.meta.title.clone()),
@@ -371,13 +371,8 @@ impl Info {
         let Some(window) = self.window.borrow().upgrade().filter(|_| !self.quiet.get()) else {
             return;
         };
-        let items = window.with_partners(&self.items.borrow());
-        let metas = items.into_iter().map(|item| {
-            let mut meta = item.meta();
-            change(&mut meta);
-            (item, meta)
-        });
-        cull::write(&window, metas.collect());
+        let metas = cull::changed(&window, &self.items.borrow(), change);
+        cull::write(&window, metas);
     }
 
     /// Write what `field`'s entry holds, if it was edited since it was set.

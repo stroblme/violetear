@@ -7,10 +7,10 @@
 //! until the library's news. Commands lists the action table's commands that apply to the window
 //! as it stands (`Window::sync_front`), those picked lately first.
 
-use crate::actions::{ACTIONS, label_of};
+use crate::actions::{ACTIONS, accels_of, label_of};
 use crate::source;
 use crate::window::Window;
-use crate::work::off_thread;
+use crate::work::{Later, off_thread};
 use adw::prelude::*;
 use colibri_core::fuzzy::{self, Corpus};
 use colibri_core::{Kind, Query};
@@ -229,7 +229,7 @@ fn recent_file(root: &Path) -> PathBuf {
 
 impl Window {
     /// Note that the photo at `rel` was opened, in the loupe or compare, for Go to Photo.
-    pub(crate) fn opened(&self, rel: &str) {
+    pub(crate) fn note_opened(&self, rel: &str) {
         let mut recent = self.palette.0.recent.borrow_mut();
         recent.retain(|r| r != rel);
         recent.insert(0, rel.to_string());
@@ -261,7 +261,7 @@ pub struct Palette {
     drawn: RefCell<Vec<glib::WeakRef<gtk::ListItem>>>,
     /// What the list shows, so a `search-changed` with no new text keeps the highlight.
     shown: RefCell<String>,
-    debounce: RefCell<Option<glib::SourceId>>,
+    debounce: Later,
     /// The row picked, run once the dialog has closed and given the keyboard back.
     picked_row: RefCell<Option<Rc<Row>>>,
 }
@@ -341,7 +341,7 @@ pub fn open(window: &Rc<Window>, mode: Mode) -> Rc<Palette> {
         picked: state.picked.borrow().clone(),
         drawn: RefCell::default(),
         shown: RefCell::default(),
-        debounce: RefCell::default(),
+        debounce: Later::default(),
         picked_row: RefCell::default(),
     });
     palette.list.set_factory(Some(&palette.factory()));
@@ -440,13 +440,9 @@ impl Palette {
         let mode = parse_query(raw, self.mode).0;
         self.entry.set_placeholder_text(Some(mode.placeholder()));
         self.dialog.set_title(mode.title());
-        if let Some(id) = self.debounce.take() {
-            id.remove();
-        }
         let (weak, raw) = (Rc::downgrade(self), raw.to_string());
-        let id = glib::timeout_add_local_once(DEBOUNCE, move || {
+        self.debounce.after(DEBOUNCE, move || {
             if let Some(palette) = weak.upgrade() {
-                palette.debounce.take();
                 palette.refresh(&raw);
                 // A new query shows its first row, the one Enter picks.
                 if palette.model.n_items() > 0 {
@@ -454,7 +450,6 @@ impl Palette {
                 }
             }
         });
-        self.debounce.replace(Some(id));
     }
 
     /// Show the rows `raw` asks for.
@@ -499,10 +494,7 @@ impl Palette {
         let opener = |action: &'static str| Row::Command {
             action,
             label: label_of(action),
-            accel: (ACTIONS.iter())
-                .find(|(a, _, _)| *a == action)
-                .and_then(|(_, _, accels)| accels.first().copied())
-                .unwrap_or(""),
+            accel: accels_of(action).first().copied().unwrap_or(""),
         };
         let named = |action: &&str| {
             !query.trim().is_empty()
@@ -622,10 +614,7 @@ impl Palette {
     }
 
     fn selected(&self) -> Option<Rc<Row>> {
-        let object = self.selection.selected_item()?;
-        let row = object.downcast::<glib::BoxedAnyObject>().ok()?;
-        let row = row.borrow::<Rc<Row>>().clone();
-        Some(row)
+        self.row(self.selection.selected())
     }
 
     /// Close on the highlighted row, which runs once the dialog has given the keyboard back.
@@ -642,7 +631,7 @@ impl Palette {
             return;
         };
         match row {
-            Row::Photo(rel) => window.reveal(rel),
+            Row::Photo(rel) => window.pick_photo(rel, true),
             Row::Command { action, .. } => {
                 let mut picked = window.palette.0.picked.borrow_mut();
                 picked.retain(|a| a != action);
@@ -715,26 +704,14 @@ impl Palette {
                 // unreadable the other way round.
                 Row::Photo(rel) => {
                     let (folder, file) = rel.rsplit_once('/').unwrap_or(("", rel));
-                    let glyph = match Kind::of(Path::new(rel)) {
-                        Some(Kind::Video) => "video-x-generic-symbolic",
-                        Some(Kind::Raw) => "camera-photo-symbolic",
-                        _ => "image-x-generic-symbolic",
-                    };
+                    let glyph = crate::badges::kind_icon(Kind::of(Path::new(rel)));
                     (glyph, file.to_string(), folder.to_string(), "")
                 }
                 Row::Command { label, accel, .. } => ("", label.to_string(), String::new(), *accel),
                 // As the start page lists it, beside an icon of where it is.
                 Row::Library(address) => {
-                    let glyph = match (
-                        crate::shell::elsewhere(address),
-                        colibri_api::ssh::is_remote(address),
-                    ) {
-                        (_, true) => "network-server-symbolic",
-                        (true, false) => "folder-remote-symbolic",
-                        (false, _) => "folder-symbolic",
-                    };
                     let (name, place) = (source::name_of(address), source::place_of(address));
-                    (glyph, name, place, "")
+                    (source::icon_of(address), name, place, "")
                 }
             };
             icon.set_icon_name(Some(glyph));
@@ -770,7 +747,7 @@ impl Palette {
     /// its own and the palette ranks after another.
     #[cfg(feature = "bench")]
     pub fn settled(&self) -> bool {
-        *self.shown.borrow() == self.entry.text() && self.debounce.borrow().is_none()
+        *self.shown.borrow() == self.entry.text() && !self.debounce.waiting()
     }
 
     /// Pick the highlighted row, as Enter does.

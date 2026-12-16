@@ -12,7 +12,7 @@ mod dialog;
 pub use dialog::ask;
 
 use crate::keyring;
-use crate::source::{Detached, Source};
+use crate::source::{Detached, Source, host_of};
 use crate::window::Window;
 use crate::work::off_thread;
 use colibri_api::Error;
@@ -26,11 +26,18 @@ fn files(account: &NextcloudAccount) -> String {
     login::files_url(&account.server, &account.user)
 }
 
+/// The folder the library at `address` is among the files at `files`, an account's WebDAV
+/// address, `""` for all of them, and `None` for a library outside them.
+fn folder_in(files: &str, address: &str) -> Option<String> {
+    let address = format!("{}/", address.trim_end_matches('/'));
+    let folder = address.strip_prefix(files)?;
+    Some(folder.trim_end_matches('/').to_string())
+}
+
 /// The account whose files hold the library at `address`.
 fn account_of(config: &Config, address: &str) -> Option<NextcloudAccount> {
-    let address = format!("{}/", address.trim_end_matches('/'));
     (config.nextcloud.iter())
-        .find(|account| address.starts_with(&files(account)))
+        .find(|account| folder_in(&files(account), address).is_some())
         .cloned()
 }
 
@@ -74,7 +81,7 @@ pub fn open(window: &Rc<Window>, address: &str) {
                     return ask(&window, Some(&account.server), Some(&address));
                 }
             };
-            window.toast(&format!("Connecting to {}…", host(&account.server)));
+            window.toast(&format!("Connecting to {}…", host_of(&account.server)));
             match open_on(&window, account.clone(), &address, password).await {
                 Ok(()) => {}
                 Err(Error::Login(_)) => ask(&window, Some(&account.server), Some(&address)),
@@ -98,20 +105,12 @@ async fn open_on(
     .await;
     let (library, events) =
         opened.unwrap_or_else(|| Err(Error::Remote("its worker stopped".to_string())))?;
-    let folder = format!("{}/", address.trim_end_matches('/'));
-    let folder = folder.strip_prefix(&files(&account)).unwrap_or_default();
-    let folder = folder.trim_end_matches('/').to_string();
+    let folder = folder_in(&files(&account), address).unwrap_or_default();
     window
         .shell
         .update(|c| remember(c, &account, Some(&folder)));
     window.show_source(Source::Dav(Detached::new(library)), events);
     Ok(())
-}
-
-/// The host of a server's address, as the dialog names it.
-fn host(server: &str) -> &str {
-    let rest = server.split_once("://").map_or(server, |(_, rest)| rest);
-    rest.split('/').next().unwrap_or(rest)
 }
 
 /// Remove `account`, its app password from the keyring and its folders from the recent libraries.
@@ -121,7 +120,7 @@ fn forget(window: &Rc<Window>, account: &NextcloudAccount) {
         c.nextcloud
             .retain(|a| a.server != account.server || a.login != account.login);
         let gone: Vec<_> = (c.recent_libraries.iter())
-            .filter(|p| format!("{}/", p.display()).starts_with(&prefix))
+            .filter(|p| folder_in(&prefix, &p.display().to_string()).is_some())
             .cloned()
             .collect();
         for library in gone {
@@ -165,6 +164,5 @@ mod tests {
         let whole = "https://cloud.example/remote.php/dav/files/me";
         assert!(account_of(&config, whole).is_some());
         assert!(account_of(&config, "https://cloud.example/remote.php/dav/files/you").is_none());
-        assert_eq!(host("https://example.org/nextcloud"), "example.org");
     }
 }

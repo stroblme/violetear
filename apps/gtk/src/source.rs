@@ -239,8 +239,21 @@ pub fn place_of(address: &str) -> String {
     }
 }
 
+/// The icon of where the library at `address` is: a host over ssh, a WebDAV server or a folder
+/// here.
+pub fn icon_of(address: &str) -> &'static str {
+    match (
+        crate::shell::elsewhere(address),
+        colibri_api::ssh::is_remote(address),
+    ) {
+        (_, true) => "network-server-symbolic",
+        (true, false) => "folder-remote-symbolic",
+        (false, _) => "folder-symbolic",
+    }
+}
+
 /// The host part of an address, the address itself where it has none.
-fn host_of(address: &str) -> &str {
+pub fn host_of(address: &str) -> &str {
     let rest = address.split_once("://").map_or(address, |(_, rest)| rest);
     rest.split('/').next().unwrap_or(rest)
 }
@@ -299,5 +312,6 @@ mod tests {
         let photos = "https://cloud.example/remote.php/dav/files/me/My%20Photos";
         assert_eq!(name_of(photos), "My Photos");
         assert_eq!(place_of(photos), "cloud.example/My Photos");
+        assert_eq!(host_of("https://example.org/nextcloud"), "example.org");
     }
 }

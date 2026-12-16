@@ -6,6 +6,7 @@
 //! them, the same writes the toasts' Undo makes. A new step drops the steps undone before it, the
 //! oldest step goes past [`KEPT`], and every step goes with the library it was made in.
 
+use crate::toasts::Toast;
 use crate::window::Window;
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
@@ -137,6 +138,16 @@ impl Window {
         drop(done);
         (step.undo)(self);
         self.sync_front();
+    }
+
+    /// Say `said` in a toast whose Undo undoes the step `id`.
+    pub(crate) fn toast_undo(self: &Rc<Self>, said: &str, id: u64) {
+        let weak = Rc::downgrade(self);
+        self.toasts.add(Toast::new(said).button("_Undo", move || {
+            if let Some(window) = weak.upgrade() {
+                window.undo_step(id);
+            }
+        }));
     }
 }
 

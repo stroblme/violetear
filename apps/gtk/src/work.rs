@@ -1,9 +1,13 @@
 //! Work kept off the main loop: reads, decodes and thumbnails on GLib's pool, and the sidecar
-//! writes on one thread of their own, in order.
+//! writes on one thread of their own, in order. Work on the main loop that waits for a run of
+//! calls to pause is put off through [`Later`].
 
-use gtk::gio;
+use gtk::{gio, glib};
+use std::cell::RefCell;
 use std::panic::{AssertUnwindSafe, catch_unwind};
+use std::rc::Rc;
 use std::sync::mpsc;
+use std::time::Duration;
 
 /// Run `work` on GLib's pool and hand its result back on the main loop, `None` if it panicked.
 pub async fn off_thread<T: Send + 'static>(
@@ -16,6 +20,36 @@ pub async fn off_thread<T: Send + 'static>(
             tracing::warn!("the {what} worker panicked");
             None
         }
+    }
+}
+
+/// What runs once a run of calls pauses: [`Later::after`] puts its work in place of what waited.
+/// The source clears its own slot before the work runs, since removing a source that already
+/// fired is a GLib critical.
+#[derive(Default)]
+pub struct Later(Rc<RefCell<Option<glib::SourceId>>>);
+
+impl Later {
+    /// Run `work` after `delay`, in place of what was waiting.
+    pub fn after(&self, delay: Duration, work: impl FnOnce() + 'static) {
+        self.cancel();
+        let slot = self.0.clone();
+        let id = glib::timeout_add_local_once(delay, move || {
+            slot.take();
+            work();
+        });
+        self.0.replace(Some(id));
+    }
+
+    /// Drop what was waiting, and answer whether anything was.
+    pub fn cancel(&self) -> bool {
+        self.0.take().map(glib::SourceId::remove).is_some()
+    }
+
+    /// Whether anything is waiting.
+    #[cfg(feature = "bench")]
+    pub fn waiting(&self) -> bool {
+        self.0.borrow().is_some()
     }
 }
 

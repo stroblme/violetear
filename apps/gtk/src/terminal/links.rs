@@ -358,7 +358,7 @@ fn open(term: &Term, found: &Found) {
     };
     match found.dir {
         true => window.show_folder(&found.rel),
-        false => window.reveal(&found.rel),
+        false => window.pick_photo(&found.rel, true),
     }
 }
 

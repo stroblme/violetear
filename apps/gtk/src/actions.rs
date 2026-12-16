@@ -201,8 +201,12 @@ fn run(window: &Rc<Window>, name: &str, target: Option<&glib::Variant>) {
         "find-suspects" => window.find_suspects(),
         "import" => crate::import::open(window, None),
         "open-photo" | "edit-photo" => {
-            if let Some(item) = current().first() {
-                window.reveal(&item.rel());
+            // The loupe in front shows the current photo already, and opening it again would fit
+            // it anew.
+            if window.front() != Front::Loupe
+                && let Some(item) = current().first()
+            {
+                window.pick_photo(&item.rel(), true);
             }
             // After the loupe takes the keyboard on idle, so the pane's first control has it, as
             // `D` gives it.
@@ -288,18 +292,6 @@ fn culling(name: &str, target: &glib::Variant) -> Option<cull::Edit> {
     })
 }
 
-/// What a library elsewhere may not offer, which [`sync_offered`] turns off and explains.
-const MAY_NOT_OFFER: [&str; 8] = [
-    "win.import",
-    "win.rename",
-    "win.find-duplicates",
-    "win.find-similar",
-    "win.find-suspects",
-    "win.geotag",
-    "win.overwrite",
-    "win.batch",
-];
-
 /// Turn off what the library open does not offer (`Window::sync_front`), so nothing fails late,
 /// a photo's menu hiding it and the palette leaving it out, and say why on its item of the
 /// primary menu. A `GMenu` item holds no tooltip, so it goes on the menu's own button for
@@ -320,8 +312,8 @@ pub fn sync_offered(window: &Window) {
         let text = (widget.type_().name() == "GtkModelButton")
             .then(|| widget.property::<Option<String>>("text"))
             .flatten();
-        let action = text.and_then(|text| MAY_NOT_OFFER.into_iter().find(|a| label_of(a) == text));
-        if let Some(action) = action {
+        let action = text.and_then(|text| ACTIONS.iter().find(|(_, label, _)| *label == text));
+        if let Some((action, _, _)) = action {
             widget.set_tooltip_text(why(action));
         }
         let mut child = widget.first_child();
@@ -715,7 +707,7 @@ const SHORTCUTS: &[(&str, &[Shortcut])] = &[
 ];
 
 /// The chords [`ACTIONS`] gives `action`.
-fn accels_of(action: &str) -> &'static [&'static str] {
+pub(crate) fn accels_of(action: &str) -> &'static [&'static str] {
     (ACTIONS.iter())
         .find(|(name, _, _)| *name == action)
         .map_or(&[], |(_, _, accels)| *accels)

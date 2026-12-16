@@ -277,7 +277,7 @@ pub use places::geotagged;
 
 use crate::window::Window;
 use adw::prelude::*;
-use colibri_core::{Event, Flag};
+use colibri_core::Event;
 use gtk::{gdk, glib};
 use std::cell::Cell;
 use std::path::{Path, PathBuf};
@@ -438,14 +438,10 @@ fn cull(window: &Rc<Window>) {
         glib::spawn_future_local(async move {
             writes.run(|| ()).await;
             let meta = colibri_core::sidecar::read(&root.join(&rel)).unwrap_or_default();
-            let flag = match meta.flag {
-                Flag::Pick => "pick",
-                Flag::Reject => "reject",
-                Flag::None => "none",
-            };
             println!(
-                "bench cull {rel} rating={} flag={flag}",
-                meta.rating.unwrap_or(0)
+                "bench cull {rel} rating={} flag={}",
+                meta.rating.unwrap_or(0),
+                meta.flag.name()
             );
             if let Some(app) = app {
                 app.quit();

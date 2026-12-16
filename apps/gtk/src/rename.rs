@@ -7,9 +7,8 @@
 
 use crate::item::Item;
 use crate::moves::{self, Row};
-use crate::toasts::Toast;
 use crate::window::Window;
-use crate::work::off_thread;
+use crate::work::{Later, off_thread};
 use adw::prelude::*;
 use colibri_core::Kind;
 use colibri_core::rename::{self, Conflict, Plan, TOKENS};
@@ -38,7 +37,7 @@ pub struct Rename {
     plan: RefCell<Option<Plan>>,
     /// Counts the plans asked for, so only the newest lands.
     ticket: Cell<u64>,
-    soon: RefCell<Option<glib::SourceId>>,
+    soon: Later,
     window: Weak<Window>,
 }
 
@@ -143,7 +142,7 @@ impl Rename {
             rels: items.iter().map(Item::rel).collect(),
             plan: RefCell::default(),
             ticket: Cell::new(0),
-            soon: RefCell::default(),
+            soon: Later::default(),
             window: Rc::downgrade(window),
         });
         let dialog = rename.dialog.downgrade();
@@ -177,17 +176,12 @@ impl Rename {
     fn replan_soon(self: &Rc<Self>) {
         self.plan.take();
         self.button.set_sensitive(false);
-        if let Some(id) = self.soon.take() {
-            id.remove();
-        }
         let weak = Rc::downgrade(self);
-        let id = glib::timeout_add_local_once(SETTLE, move || {
+        self.soon.after(SETTLE, move || {
             if let Some(rename) = weak.upgrade() {
-                rename.soon.take();
                 rename.replan();
             }
         });
-        self.soon.replace(Some(id));
     }
 
     /// Plan the entry's text on a worker and show the newest plan as it lands.
@@ -385,10 +379,7 @@ async fn run(window: &Rc<Window>, plan: Plan, how: Run) -> Option<Plan> {
         }
     };
     follow(window, &moves);
-    let photos = match photos {
-        1 => "1 photo".to_string(),
-        n => format!("{n} photos"),
-    };
+    let photos = crate::window::photos(photos);
     match how {
         Run::Undo => window.toast(&format!("Gave {photos} their names back")),
         Run::Redo => window.toast(&format!("Renamed {photos}")),
@@ -396,13 +387,7 @@ async fn run(window: &Rc<Window>, plan: Plan, how: Run) -> Option<Plan> {
             #[cfg(feature = "bench")]
             crate::bench::renamed(window, report.undo.clone());
             let step = record(window, report.undo.clone());
-            let weak = Rc::downgrade(window);
-            let toast = Toast::new(&format!("Renamed {photos}")).button("_Undo", move || {
-                if let Some(window) = weak.upgrade() {
-                    window.undo_step(step);
-                }
-            });
-            window.toasts.add(toast);
+            window.toast_undo(&format!("Renamed {photos}"), step);
         }
     }
     Some(report.undo)

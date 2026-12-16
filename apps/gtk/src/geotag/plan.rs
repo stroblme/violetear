@@ -42,8 +42,8 @@ pub struct Planned {
     pub plan: Vec<(String, Option<Gps>)>,
     /// What each photo not written misses, in the photos' order.
     pub misses: Vec<(String, Miss)>,
-    /// How many photos Apply writes.
-    pub placed: usize,
+    /// Where Apply places each photo it writes, in the photos' order.
+    pub placed: Vec<Gps>,
 }
 
 /// The plan of `photos` by `track` and what the preview says of it: which photos Apply writes,
@@ -58,20 +58,20 @@ pub fn planned(
 ) -> Planned {
     let plan = geotag::plan(photos, track, zone, offset, gap);
     let (first, last) = (track[0].time - gap, track[track.len() - 1].time + gap);
-    let misses: Vec<(String, Miss)> = (photos.iter().zip(&plan))
-        .filter_map(|(photo, (rel, gps))| {
-            let miss = match (gps, geotag::taken_utc(photo, zone, offset)) {
-                (Some(_), _) if photo.exif.gps.is_some() && !replace => Miss::Placed,
-                (Some(_), _) => return None,
-                (None, None) => Miss::Undated,
-                (None, Some(at)) if at < first || at > last => Miss::Outside,
-                (None, Some(_)) => Miss::Gap,
-            };
-            Some((rel.clone(), miss))
-        })
-        .collect();
-    let placed = plan.iter().filter(|(_, gps)| gps.is_some()).count()
-        - misses.iter().filter(|(_, m)| *m == Miss::Placed).count();
+    let (mut misses, mut placed) = (Vec::new(), Vec::new());
+    for (photo, (rel, gps)) in photos.iter().zip(&plan) {
+        let miss = match (gps, geotag::taken_utc(photo, zone, offset)) {
+            (Some(_), _) if photo.exif.gps.is_some() && !replace => Miss::Placed,
+            (Some(gps), _) => {
+                placed.push(*gps);
+                continue;
+            }
+            (None, None) => Miss::Undated,
+            (None, Some(at)) if at < first || at > last => Miss::Outside,
+            (None, Some(_)) => Miss::Gap,
+        };
+        misses.push((rel.clone(), miss));
+    }
     Planned {
         plan,
         misses,
@@ -158,7 +158,7 @@ mod tests {
         let utc = FixedOffset::east_opt(0).unwrap();
         let gap = Duration::minutes(5);
         let planned = planned(&photos, &track(), utc, Duration::zero(), gap, false);
-        assert_eq!(planned.placed, 1);
+        assert_eq!(planned.placed.len(), 1);
         let misses: Vec<(&str, Miss)> = (planned.misses.iter())
             .map(|(rel, miss)| (rel.as_str(), *miss))
             .collect();
@@ -172,7 +172,7 @@ mod tests {
             ]
         );
         let replaced = planned_with_replace(&photos);
-        assert_eq!(replaced.placed, 2);
+        assert_eq!(replaced.placed.len(), 2);
     }
 
     fn planned_with_replace(photos: &[Photo]) -> Planned {

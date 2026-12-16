@@ -47,6 +47,27 @@ impl Window {
         self.library.borrow().clone()
     }
 
+    /// Ask the library open `work` on a worker and hand its answer to `then`, unless the worker
+    /// panicked or another library opened meanwhile.
+    pub(crate) fn ask_library<T: Send + 'static>(
+        self: &Rc<Self>,
+        what: &'static str,
+        work: impl FnOnce(&Source) -> T + Send + 'static,
+        then: impl FnOnce(&Rc<Window>, T) + 'static,
+    ) {
+        let Some(library) = self.library() else {
+            return;
+        };
+        let (weak, nth) = (Rc::downgrade(self), self.opened.get());
+        glib::spawn_future_local(async move {
+            let answer = off_thread(what, move || work(&library)).await;
+            let window = weak.upgrade().filter(|w| w.opened.get() == nth);
+            if let (Some(window), Some(answer)) = (window, answer) {
+                then(&window, answer);
+            }
+        });
+    }
+
     pub fn grid(&self) -> Option<Rc<Grid>> {
         self.grid.borrow().clone()
     }
@@ -57,9 +78,7 @@ impl Window {
 
     /// The loupe, while it is the tab in front.
     fn front_loupe(&self) -> Option<Rc<Loupe>> {
-        let front = self.tabs.selected_page().map(|page| page.child());
-        self.loupe()
-            .filter(|l| front.as_ref() == Some(l.page.upcast_ref()))
+        self.loupe().filter(|_| self.front() == Front::Loupe)
     }
 
     /// What the tab in front is.
@@ -218,40 +237,22 @@ impl Window {
 
     /// Read the library's folders on a worker and show them in the Folders pane.
     fn refresh_folders(self: &Rc<Self>) {
-        let Some(library) = self.library() else {
-            return;
-        };
-        let (weak, nth) = (Rc::downgrade(self), self.opened.get());
-        glib::spawn_future_local(async move {
-            let folders = off_thread("folders", move || library.folders()).await;
-            let Some(window) = weak.upgrade().filter(|w| w.opened.get() == nth) else {
-                return;
-            };
-            match folders {
-                Some(Ok(folders)) => window.folders.set(&folders),
-                Some(Err(e)) => window.toast(&format!("Cannot list the folders: {e}")),
-                None => {}
-            }
-        });
+        self.ask_library(
+            "folders",
+            |l| l.folders(),
+            |window, folders| match folders {
+                Ok(folders) => window.folders.set(&folders),
+                Err(e) => window.toast(&format!("Cannot list the folders: {e}")),
+            },
+        );
     }
 
     /// Count the library's photos by the day they were taken on a worker, for the timeline.
     fn refresh_timeline(self: &Rc<Self>) {
-        let Some(library) = self.library() else {
-            return;
-        };
-        let (weak, nth) = (Rc::downgrade(self), self.opened.get());
-        glib::spawn_future_local(async move {
-            let found = off_thread("timeline", move || library.timeline("", &Query::default()));
-            let found = found.await;
-            let Some(window) = weak.upgrade().filter(|w| w.opened.get() == nth) else {
-                return;
-            };
-            match found {
-                Some(Ok(counts)) => window.timeline.set(&counts),
-                Some(Err(e)) => window.toast(&format!("Cannot count the photos by date: {e}")),
-                None => {}
-            }
+        let count = |l: &Source| l.timeline("", &Query::default());
+        self.ask_library("timeline", count, |window, found| match found {
+            Ok(counts) => window.timeline.set(&counts),
+            Err(e) => window.toast(&format!("Cannot count the photos by date: {e}")),
         });
     }
 
@@ -279,28 +280,17 @@ impl Window {
     /// The photos the Info pane shows and the culling keys act on: the photo of the loupe, or of
     /// compare's or survey's active side, while it is in front, the grid's selection otherwise.
     pub fn current(&self) -> Vec<Item> {
-        let front = self.tabs.selected_page().map(|page| page.child());
-        let in_front = |page: &gtk::Widget| front.as_ref() == Some(page);
-        if let Some(loupe) = self.loupe().filter(|l| in_front(l.page.upcast_ref())) {
-            return loupe.item().into_iter().collect();
+        let one = |item: Option<Item>| -> Vec<Item> { item.into_iter().collect() };
+        match self.front() {
+            Front::Loupe => one(self.loupe().and_then(|l| l.item())),
+            Front::Compare => one(self.compare.borrow().as_ref().and_then(|c| c.active_item())),
+            Front::Survey => one(self.survey.borrow().as_ref().and_then(|s| s.active_item())),
+            Front::Groups => one(self.groups.borrow().as_ref().and_then(|g| g.active_item())),
+            Front::Quality => {
+                (self.quality.borrow().as_ref()).map_or_else(Vec::new, |q| q.selected())
+            }
+            _ => self.grid().map(|grid| grid.selected()).unwrap_or_default(),
         }
-        let compare = self.compare.borrow().clone();
-        if let Some(compare) = compare.filter(|c| in_front(c.page.upcast_ref())) {
-            return compare.active_item().into_iter().collect();
-        }
-        let survey = self.survey.borrow().clone();
-        if let Some(survey) = survey.filter(|s| in_front(s.page.upcast_ref())) {
-            return survey.active_item().into_iter().collect();
-        }
-        let groups = self.groups.borrow().clone();
-        if let Some(groups) = groups.filter(|g| in_front(g.page.upcast_ref())) {
-            return groups.active_item().into_iter().collect();
-        }
-        let quality = self.quality.borrow().clone();
-        if let Some(quality) = quality.filter(|q| in_front(q.page.upcast_ref())) {
-            return quality.selected();
-        }
-        self.grid().map(|grid| grid.selected()).unwrap_or_default()
     }
 
     /// The photos the duplicates and quality tabs hold, whose items the grid takes as it lists
@@ -321,8 +311,7 @@ impl Window {
             .collect()
     }
 
-    /// A new item for `photo`, which no view holds, marked as the grid marks one with edits not
-    /// saved.
+    /// A new item for `photo`, which no view holds, marked where it has edits not saved.
     pub(crate) fn item(&self, photo: colibri_core::Photo) -> Item {
         let item = Item::new(photo);
         item.set_edited(self.edit.unsaved(&item.rel()));
@@ -371,31 +360,45 @@ impl Window {
 
     /// Open the loupe on `item`, one of the grid's photos, as [`Self::open_loupe`] does.
     fn open_loupe_on(self: &Rc<Self>, item: &Item) {
-        let (Some(grid), Some(loupe)) = (self.grid(), self.loupe()) else {
+        let Some(loupe) = self.loupe() else {
             return;
         };
-        let page = match loupe.page.parent() {
-            Some(_) => self.tabs.page(&loupe.page),
-            None => self.tabs.insert(
-                &loupe.page,
-                self.tabs.page_position(&self.tabs.page(&grid.page)) + 1,
-            ),
+        let Some(tab) = self.tab_after_grid(&loupe.page) else {
+            return;
         };
         loupe.show(item);
-        self.opened(&item.rel());
-        self.tabs.set_selected_page(&page);
-        // On idle, as a double-click's cell takes the keyboard back after it activates.
-        let page = loupe.page.downgrade();
+        self.note_opened(&item.rel());
+        self.select_tab(&tab);
+        self.loupe_moved();
+    }
+
+    /// The tab of `page`, opened right after the grid's where it is not open yet.
+    fn tab_after_grid(&self, page: &impl IsA<gtk::Widget>) -> Option<adw::TabPage> {
+        let grid = self.grid()?;
+        Some(match page.parent() {
+            Some(_) => self.tabs.page(page),
+            None => self.tabs.insert(
+                page,
+                self.tabs.page_position(&self.tabs.page(&grid.page)) + 1,
+            ),
+        })
+    }
+
+    /// Bring `tab` to the front and give its page the keyboard.
+    fn select_tab(&self, tab: &adw::TabPage) {
+        self.tabs.set_selected_page(tab);
+        // On idle, as a double-click's cell or a click on the key's way may take the keyboard
+        // back after it.
+        let page = tab.child().downgrade();
         glib::idle_add_local_once(move || {
             if let Some(page) = page.upgrade() {
                 page.grab_focus();
             }
         });
-        self.loupe_moved();
     }
 
-    /// Title the loupe's tab after its photo, with a video's icon for a video, and show it in the
-    /// Info pane.
+    /// Title the loupe's tab after its photo, with the icon of its kind, and show it in the Info
+    /// pane.
     pub(crate) fn loupe_moved(&self) {
         let Some((loupe, item)) = self.loupe().and_then(|l| Some((l.clone(), l.item()?))) else {
             return;
@@ -405,10 +408,7 @@ impl Window {
             let page = self.tabs.page(&loupe.page);
             page.set_title(rel.rsplit('/').next().unwrap_or(&rel));
             page.set_tooltip(&rel);
-            let icon = match item.photo().kind {
-                colibri_core::Kind::Video => "video-x-generic-symbolic",
-                _ => "image-x-generic-symbolic",
-            };
+            let icon = crate::badges::kind_icon(Some(item.photo().kind));
             page.set_icon(Some(&gio::ThemedIcon::new(icon)));
         }
         self.sync_info();
@@ -418,13 +418,13 @@ impl Window {
     /// Select in the Folders pane the row of the loupe's photo, or of the grid's folder, while
     /// that view is in front.
     pub(crate) fn sync_tree(&self) {
-        let front = self.tabs.selected_page().map(|page| page.child());
-        if let Some(item) = self.front_loupe().and_then(|l| l.item()) {
-            self.folders.follow(&item.rel());
-        } else if let Some(grid) = self.grid()
-            && front.as_ref() == Some(grid.page.upcast_ref())
-        {
-            self.folders.follow(&grid.folder());
+        let followed = match self.front() {
+            Front::Loupe => self.loupe().and_then(|l| l.item()).map(|i| i.rel()),
+            Front::Grid => self.grid().map(|g| g.folder()),
+            _ => None,
+        };
+        if let Some(rel) = followed {
+            self.folders.follow(&rel);
         }
     }
 
@@ -509,26 +509,12 @@ impl Window {
     /// Bring `page` to the front in its one tab, opened right after the grid's with `icon` and
     /// `title` where it is not open yet, and give it the keyboard.
     pub(crate) fn bring_up(&self, page: &impl IsA<gtk::Widget>, icon: &str, title: &str) {
-        let Some(grid) = self.grid() else {
+        let Some(tab) = self.tab_after_grid(page) else {
             return;
-        };
-        let tab = match page.parent() {
-            Some(_) => self.tabs.page(page),
-            None => self.tabs.insert(
-                page,
-                self.tabs.page_position(&self.tabs.page(&grid.page)) + 1,
-            ),
         };
         tab.set_icon(Some(&gio::ThemedIcon::new(icon)));
         tab.set_title(title);
-        self.tabs.set_selected_page(&tab);
-        // On idle, as a click on the key's way may take the keyboard back after it.
-        let page = page.upcast_ref::<gtk::Widget>().downgrade();
-        glib::idle_add_local_once(move || {
-            if let Some(page) = page.upgrade() {
-                page.grab_focus();
-            }
-        });
+        self.select_tab(&tab);
         self.sync_info();
     }
 

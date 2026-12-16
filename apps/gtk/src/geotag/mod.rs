@@ -13,16 +13,15 @@ pub(crate) use plan::local_offset;
 use plan::{Miss, Planned, ZONES, nearest_zone, planned, zone_name};
 
 use crate::item::Item;
-use crate::toasts::Toast;
-use crate::window::Window;
-use crate::work::off_thread;
+use crate::window::{Window, photos};
+use crate::work::{Later, off_thread};
 use adw::prelude::*;
 use chrono::{DateTime, Duration, FixedOffset, Utc};
 use colibri_core::geotag::{self, Point};
 use colibri_core::{Gps, Meta, Photo};
 use gtk::{gio, glib};
 use std::cell::{Cell, RefCell};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 use std::rc::{Rc, Weak};
 
@@ -58,7 +57,7 @@ pub struct Geotag {
     planned: RefCell<Option<Planned>>,
     /// Counts the plans asked for, so only the newest lands.
     ticket: Cell<u64>,
-    soon: RefCell<Option<glib::SourceId>>,
+    soon: Later,
     window: Weak<Window>,
 }
 
@@ -281,7 +280,7 @@ impl Geotag {
             track: RefCell::default(),
             planned: RefCell::default(),
             ticket: Cell::new(0),
-            soon: RefCell::default(),
+            soon: Later::default(),
             window: Rc::downgrade(window),
         });
         let dialog = geotag.dialog.downgrade();
@@ -434,17 +433,12 @@ impl Geotag {
     /// Plan again once the changes pause for [`SETTLE`], Apply waiting for it.
     fn replan_soon(self: &Rc<Self>) {
         self.apply.set_sensitive(false);
-        if let Some(id) = self.soon.take() {
-            id.remove();
-        }
         let weak = Rc::downgrade(self);
-        let id = glib::timeout_add_local_once(SETTLE, move || {
+        self.soon.after(SETTLE, move || {
             if let Some(geotag) = weak.upgrade() {
-                geotag.soon.take();
                 geotag.replan();
             }
         });
-        self.soon.replace(Some(id));
     }
 
     /// Plan the photos by the track on a worker and show the newest plan as it lands.
@@ -477,18 +471,14 @@ impl Geotag {
     /// Show `planned`: how many photos it places and why the others stay, with the photos placed
     /// as dots on the small map.
     fn show(&self, planned: Planned) {
-        let count = |n: usize| match n {
-            1 => "1 photo".to_string(),
-            n => format!("{n} photos"),
-        };
-        let mut lines = vec![match planned.placed {
+        let mut lines = vec![match planned.placed.len() {
             0 => "No photo will be placed".to_string(),
-            n => format!("{} will be placed", count(n)),
+            n => format!("{} will be placed", photos(n)),
         }];
         for miss in [Miss::Placed, Miss::Outside, Miss::Gap, Miss::Undated] {
             let n = planned.misses.iter().filter(|(_, m)| *m == miss).count();
             if n > 0 {
-                lines.push(format!("{}: {}", miss.said(), count(n).to_lowercase()));
+                lines.push(format!("{}: {}", miss.said(), photos(n).to_lowercase()));
             }
         }
         self.summary.set_label(&lines.join("\n"));
@@ -513,10 +503,7 @@ impl Geotag {
         }
         self.misses.set_visible(!planned.misses.is_empty());
         self.dots.remove_all();
-        let placed: Vec<&Gps> = (planned.plan.iter())
-            .filter(|(rel, _)| !planned.misses.iter().any(|(r, _)| r == rel))
-            .filter_map(|(_, gps)| gps.as_ref())
-            .collect();
+        let placed = &planned.placed;
         for gps in placed.iter().step_by(placed.len().div_ceil(DOTS).max(1)) {
             let dot = gtk::Box::builder()
                 .width_request(10)
@@ -531,14 +518,14 @@ impl Geotag {
                 .build();
             self.dots.add_marker(&marker);
         }
-        self.apply.set_sensitive(planned.placed > 0);
+        self.apply.set_sensitive(!planned.placed.is_empty());
         self.planned.replace(Some(planned));
     }
 
     /// Write the places of the plan shown on the window's writer, then close and say how many
     /// photos it placed, with Undo. The plan is taken, so a second press meanwhile writes nothing.
     pub(crate) fn confirm(self: &Rc<Self>) {
-        let planned = self.planned.take().filter(|p| p.placed > 0);
+        let planned = self.planned.take().filter(|p| !p.placed.is_empty());
         let (Some(planned), Some(window)) = (planned, self.window.upgrade()) else {
             return;
         };
@@ -586,14 +573,15 @@ impl Geotag {
     /// Give the photos at `written` the places `plan` gave them at once, since every later
     /// metadata edit writes a photo's whole sidecar, and say so with Undo.
     fn placed(&self, window: &Rc<Window>, plan: &[(String, Option<Gps>)], written: &[String]) {
+        let wrote: HashSet<&str> = written.iter().map(String::as_str).collect();
         let (mut before, mut after) = (Vec::new(), Vec::new());
-        for (rel, gps) in plan.iter().filter(|(rel, _)| written.contains(rel)) {
-            if let Some(item) = self.items.iter().find(|i| i.rel() == *rel) {
-                let meta = item.meta();
-                before.push((item.clone(), meta.clone()));
-                item.set_meta(Meta { gps: *gps, ..meta });
-                after.push((item.clone(), item.meta()));
-            }
+        // The plan holds the photos of the items in their order.
+        let planned = self.items.iter().zip(plan);
+        for (item, (_, gps)) in planned.filter(|(_, (rel, _))| wrote.contains(rel.as_str())) {
+            let meta = item.meta();
+            before.push((item.clone(), meta.clone()));
+            item.set_meta(Meta { gps: *gps, ..meta });
+            after.push((item.clone(), item.meta()));
         }
         window.refresh_soon();
         #[cfg(feature = "bench")]
@@ -602,17 +590,7 @@ impl Geotag {
             move |window| undo(window, &before),
             move |window| undo(window, &after),
         );
-        let weak = Rc::downgrade(window);
-        let said = match written.len() {
-            1 => "Placed 1 photo".to_string(),
-            n => format!("Placed {n} photos"),
-        };
-        let toast = Toast::new(&said).button("_Undo", move || {
-            if let Some(window) = weak.upgrade() {
-                window.undo_step(step);
-            }
-        });
-        window.toasts.add(toast);
+        window.toast_undo(&format!("Placed {}", photos(written.len())), step);
     }
 
     /// The plan shown, as photos placed and photos not, for the geotag drill.
@@ -621,7 +599,7 @@ impl Geotag {
         let planned = self.planned.borrow();
         planned
             .as_ref()
-            .map(|p| (p.placed, p.plan.len() - p.placed))
+            .map(|p| (p.placed.len(), p.plan.len() - p.placed.len()))
     }
 }
 

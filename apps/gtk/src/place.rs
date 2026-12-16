@@ -5,7 +5,6 @@
 //! and it shows again once the sidecar's is gone.
 
 use crate::item::Item;
-use crate::toasts::Toast;
 use crate::window::Window;
 use colibri_core::Meta;
 use gtk::prelude::*;
@@ -114,16 +113,9 @@ impl Place {
             [(item, _)] => format!("Cleared the place of {}", name(&item.rel())),
             metas => format!("Cleared the places of {} photos", metas.len()),
         };
-        let Some(step) = crate::cull::write(&window, metas) else {
-            return;
-        };
-        let weak = Rc::downgrade(&window);
-        let toast = Toast::new(&said).button("_Undo", move || {
-            if let Some(window) = weak.upgrade() {
-                window.undo_step(step);
-            }
-        });
-        window.toasts.add(toast);
+        if let Some(step) = crate::cull::write(&window, metas) {
+            window.toast_undo(&said, step);
+        }
     }
 }
 
