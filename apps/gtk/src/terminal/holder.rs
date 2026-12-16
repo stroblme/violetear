@@ -20,22 +20,26 @@ pub fn new_id() -> String {
 }
 
 /// What a tab runs for shell `id` of `library`, started in `cwd`: the command line, the variables
-/// it adds to the environment and the folder VTE starts it in. With `colibri-cli` that is its
-/// `attach`, which tells the holder the folder itself, and without it the user's shell, unheld.
+/// it adds to the environment and the folder VTE starts it in. With `colibri-cli` ([`cli`]) that
+/// is its `attach`, which tells the holder the folder itself, and without it the user's shell,
+/// unheld.
 ///
-/// The shell gets `COLIBRI_LIBRARY`, empty without a library, and the app's folder first on its
-/// `PATH`, so the `colibri-cli` there is the one an agent in it runs.
+/// The shell gets `COLIBRI_LIBRARY`, empty without a library, the app's folder first on its `PATH`,
+/// so the `colibri-cli` there is the one an agent in it runs, and that `colibri-cli`'s path in
+/// `COLIBRI_CLI`, which still names it where an rc file builds `PATH` anew.
 pub(super) fn command(
+    cli: Option<&Path>,
     id: &str,
     library: Option<&Path>,
     cwd: &Path,
 ) -> (Vec<String>, Vec<String>, Option<PathBuf>) {
     let root = library.map_or_else(String::new, |root| root.to_string_lossy().into_owned());
     let mut env = vec![format!("COLIBRI_LIBRARY={root}")];
-    let Some(cli) = cli() else {
+    let Some(cli) = cli else {
         let shell = std::env::var("SHELL").unwrap_or_else(|_| "/bin/sh".to_string());
         return (vec![shell], env, Some(cwd.to_path_buf()));
     };
+    env.push(format!("COLIBRI_CLI={}", cli.display()));
     if let Some(folder) = cli.parent() {
         let path = std::env::var("PATH").unwrap_or_default();
         env.push(format!("PATH={}:{path}", folder.display()));
@@ -100,6 +104,16 @@ pub(super) fn held_of(listing: &str, root: &Path) -> Vec<Held> {
     held.into_iter().map(|(_, held)| held).collect()
 }
 
+/// What runs in the foreground of shell `id` as `listing` has it, `None` at its prompt or where
+/// the holder holds no such shell.
+pub(super) fn running(listing: &str, id: &str) -> Option<String> {
+    (listing.lines())
+        .filter_map(|line| serde_json::from_str::<serde_json::Value>(line).ok())
+        .find(|shell| shell["id"].as_str() == Some(id))?["running"]
+        .as_str()
+        .map(str::to_string)
+}
+
 /// End shell `id`, on a thread of its own so Close Tab never waits on the holder, or at once with
 /// `wait`, as a window that is going does, the process perhaps with it.
 pub(super) fn kill(id: &str, wait: bool) {
@@ -127,6 +141,32 @@ pub(super) fn kill(id: &str, wait: bool) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A held shell is told where `colibri-cli` is twice, first on its `PATH` and again in
+    /// `COLIBRI_CLI` for an rc file that builds `PATH` anew.
+    #[test]
+    fn a_shell_finds_colibri_cli_whatever_its_rc_file_does_to_path() {
+        let cli = Path::new("/opt/colibri/colibri-cli");
+        let lib = Path::new("/p/lib");
+        let (argv, env, _) = command(Some(cli), "00000000000000b1", Some(lib), lib);
+        assert_eq!(argv[..2], ["/opt/colibri/colibri-cli", "attach"]);
+        assert!(env.contains(&"COLIBRI_CLI=/opt/colibri/colibri-cli".to_string()));
+        assert!(env.iter().any(|var| var.starts_with("PATH=/opt/colibri:")));
+    }
+
+    /// Closing a shell asks first only while a program runs in it.
+    #[test]
+    fn a_shell_says_what_runs_in_it() {
+        let listing = [
+            r#"{"id":"00000000000000b1","running":"vim notes.md"}"#,
+            r#"{"id":"00000000000000b2","running":null}"#,
+        ]
+        .join("\n");
+        let running = |id| running(&listing, id);
+        assert_eq!(running("00000000000000b1").as_deref(), Some("vim notes.md"));
+        assert_eq!(running("00000000000000b2"), None);
+        assert_eq!(running("00000000000000b3"), None);
+    }
 
     /// A library's shells come back oldest first, with their titles, and every other line stays
     /// out: another library's, a shell of no library and one attached by hand under its own name.

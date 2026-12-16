@@ -121,7 +121,7 @@ fn wire(
 }
 
 /// Wire the terminals into `window`: Open in Terminal, Close Tab, the keyboard a focused shell
-/// keeps, the window's going and the system's dark style.
+/// keeps and the window's going.
 pub fn install(window: &Rc<Window>) {
     // Open in Terminal on a folder's row names its folder.
     let here = gio::SimpleAction::new("terminal-here", Some(glib::VariantTy::STRING));
@@ -133,29 +133,41 @@ pub fn install(window: &Rc<Window>) {
     });
     window.window.add_action(&here);
 
-    // Close Tab ends the tab's shell, the × and Ctrl+W alike, while a tab let go is listed no
-    // longer and ends nothing.
+    // Close Tab ends the tab's shell, the × and Ctrl+W alike, asking first where a program runs
+    // in it, while a tab let go is listed no longer and ends nothing.
     let weak = Rc::downgrade(window);
     window.tabs.connect_close_page(move |_, page| {
         let Some(window) = weak.upgrade() else {
             return glib::Propagation::Proceed;
         };
-        let mut open = window.terminals.open.borrow_mut();
-        if let Some(at) = open.iter().position(|t| &t.page == page) {
-            let term = open.remove(at);
-            if !term.ended.get() {
-                holder::kill(&term.id, false);
+        let term = (window.terminals.open.borrow().iter())
+            .find(|t| &t.page == page)
+            .cloned();
+        match term {
+            Some(term) if !term.ended.get() && holder::cli().is_some() => {
+                ask_close(&window, term);
+                glib::Propagation::Stop
             }
+            Some(term) => {
+                end(&window, &term);
+                glib::Propagation::Proceed
+            }
+            None => glib::Propagation::Proceed,
         }
-        glib::Propagation::Proceed
     });
 
     // A focused shell keeps the keyboard, so the application's chords are taken away as it gets
-    // it and given back as it leaves.
-    window.window.connect_focus_widget_notify(|win| {
+    // it and given back as it leaves, and the primary menu's F10 with them, which a program such
+    // as mc binds.
+    let weak = Rc::downgrade(window);
+    window.window.connect_focus_widget_notify(move |win| {
         let focus = gtk::prelude::GtkWindowExt::focus(win);
+        let in_terminal = focus.is_some_and(|w| w.is::<vte4::Terminal>());
         if let Some(app) = win.application() {
-            crate::actions::sync_accels(&app, focus.is_some_and(|w| w.is::<vte4::Terminal>()));
+            crate::actions::sync_accels(&app, in_terminal);
+        }
+        if let Some(window) = weak.upgrade() {
+            window.menu.set_primary(!in_terminal);
         }
     });
 
@@ -173,13 +185,54 @@ pub fn install(window: &Rc<Window>) {
         }
         glib::Propagation::Proceed
     });
+}
 
-    // The system turning light or dark repaints them, as a theme picked does.
+/// Take `term` off the window's terminals and end its shell, as its tab closes.
+fn end(window: &Window, term: &Rc<Term>) {
+    window
+        .terminals
+        .open
+        .borrow_mut()
+        .retain(|t| !Rc::ptr_eq(t, term));
+    if !term.ended.get() {
+        holder::kill(&term.id, false);
+    }
+}
+
+/// Close `term`'s tab once the holder says its shell is at its prompt, or once the user agrees
+/// where a program runs in it, which closing ends, as accent asks before it ends a terminal
+/// editor. A shell that ended meanwhile, or a tab let go, closes whatever the answer.
+fn ask_close(window: &Rc<Window>, term: Rc<Term>) {
     let weak = Rc::downgrade(window);
-    adw::StyleManager::default().connect_dark_notify(move |_| {
-        if let Some(window) = weak.upgrade() {
-            repaint(&window);
+    glib::spawn_future_local(async move {
+        let listing = off_thread("held shells", holder::listing).await;
+        let running = holder::running(&listing.unwrap_or_default(), &term.id);
+        let mut close = true;
+        if let Some(program) = running.filter(|_| !term.ended.get()) {
+            let Some(parent) = weak.upgrade().map(|w| w.window.clone()) else {
+                return;
+            };
+            let dialog = adw::AlertDialog::builder()
+                .heading("Close Terminal?")
+                .body(format!(
+                    "{program} is still running, and closing the terminal ends it"
+                ))
+                .close_response("cancel")
+                .default_response("cancel")
+                .build();
+            dialog.add_responses(&[("cancel", "_Cancel"), ("close", "_Close")]);
+            dialog.set_response_appearance("close", adw::ResponseAppearance::Destructive);
+            close = dialog.choose_future(Some(&parent)).await == "close";
         }
+        let Some(window) = weak.upgrade() else {
+            return;
+        };
+        let listed = (window.terminals.open.borrow().iter()).any(|t| Rc::ptr_eq(t, &term));
+        let close = close || !listed || term.ended.get();
+        if close && listed {
+            end(&window, &term);
+        }
+        window.tabs.close_page_finish(&term.page, close);
     });
 }
 

@@ -217,7 +217,9 @@ fn start(term: &Rc<Term>, ended: impl Fn(&Rc<Term>, i32) + 'static) {
             ended(&term, status);
         }
     });
-    let (argv, env, cwd) = holder::command(&term.id, term.library.as_deref(), &term.cwd);
+    let cli = holder::cli();
+    let (argv, env, cwd) =
+        holder::command(cli.as_deref(), &term.id, term.library.as_deref(), &term.cwd);
     let weak = Rc::downgrade(term);
     when_laid_out(&term.view, move |view| {
         let argv: Vec<&str> = argv.iter().map(String::as_str).collect();

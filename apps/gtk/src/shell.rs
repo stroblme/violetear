@@ -116,6 +116,13 @@ impl Shell {
         }
     }
 
+    /// Give every window's terminals the theme's colours again, as the system turns light or dark.
+    pub fn repaint_terminals(&self) {
+        for window in self.windows.borrow().iter() {
+            crate::terminal::repaint(window);
+        }
+    }
+
     /// Write the config a second after the last change, one write for a run of them.
     fn save_soon(self: &Rc<Self>) {
         if let Some(id) = self.write.take() {

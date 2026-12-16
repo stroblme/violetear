@@ -252,8 +252,8 @@ It follows the [GNOME Human Interface Guidelines](https://developer.gnome.org/hi
   A batch makes one file per core, and RAW files and videos get no thumbnail of colibri's own yet, so for them one another app made at any size stands in, the nearest larger first.
   Making a video's thumbnail takes the system's thumbnailers, which GNOME runs sandboxed in bubblewrap, so that is left to GNOME Files and the grid shows what it made.
 - **Terminal shells are held** by `colibri-cli hold`, accent's holder, one process a user and machine that owns each shell's pty and a `vt100` model of its screen, and a tab reaches its shell through `colibri-cli attach <id>` in its own pty, as dtach does.
-  The holder starts on demand, leaves after its last shell, and keeps its socket and lock in `$TMPDIR/colibri-<uid>/`, so a run on a scratch `TMPDIR` never reaches the user's shells.
-  An attach sends the shell's id, folder, owner and environment, and the holder starts the shell where it holds none of that id and otherwise replays its history, screen, title and reporting modes, handing the shell to the newest terminal.
+  The holder starts on demand, leaves after its last shell, and keeps its socket and lock in `$TMPDIR/colibri-<uid>/`, so a run on a scratch `TMPDIR` never reaches the user's shells, and an app started with another `TMPDIR` reaches neither them nor their holder.
+  An attach sends the shell's id, folder, owner and environment, and the holder starts the shell where it holds none of that id and otherwise replays its history, screen, title, the folder it last reported (OSC 7) and reporting modes, handing the shell to the newest terminal.
   A library's shells name its root as their owner, which `colibri-cli held` lists, so the holder is their only record and nothing is written down.
 - **Drills** are `COLIBRI_BENCH_*` environment variables in a build with the gtk crate's `bench` feature, which a shipped build leaves out.
   They run headless under Xvfb on a private session bus with scratch XDG directories (`build-aux/headless.sh`), on a generated library only (`make library`).
@@ -690,11 +690,13 @@ It follows the [GNOME Human Interface Guidelines](https://developer.gnome.org/hi
 - A `vte4::Terminal` in a tab, after accent's, so a user or an agent can work on the library's files beside the photos.
   New Terminal (`Ctrl+J`, `win.terminal`, the primary menu) opens one in front at the library root, or at home without a library, and Open in Terminal on a folder's row opens one in that folder, the keyboard on it either way.
 - Every shell is held by `colibri-cli hold` (Architecture) and reached through `colibri-cli attach` in the tab's pty, so Close Tab or the tab's × ends the shell, while closing the window or opening another library only lets go of it.
+  Where the holder lists a program running in the shell, Close Tab first asks in an `AdwAlertDialog`, Close Terminal?, whose default and close response is Cancel beside a destructive Close, as accent asks before it ends a terminal editor.
   Opening the library again puts each of its held shells back in a tab behind the one in front, oldest first and titled with the title it last set, and attaches it once it is first shown, so its screen is replayed at the size it keeps.
   A shell of no library ends with its window or as a library opens, since nothing would attach it again, and a shell the holder lost, as to a reboot, does not come back.
 - The shell gets `COLIBRI_LIBRARY`, the library's root, and the app's own folder first on its `PATH`, so it runs the `colibri-cli` beside the app, an installation's or a build's in `target/`, and `colibri-cli query 'rating:>=4'` searches the library it was opened on.
+  `COLIBRI_CLI` names that `colibri-cli` as well, for a script in a shell whose rc file builds `PATH` anew.
   Without `colibri-cli` there the tab runs `$SHELL` unheld and says so once a window.
-- A focused shell keeps the keyboard, so the application's chords are taken away as it gets the keyboard, all but New Terminal, Close Tab and those with Control and Shift, and Ctrl+Z, Ctrl+P or F2 reach the shell.
+- A focused shell keeps the keyboard, so the application's chords are taken away as it gets the keyboard, all but New Terminal, Close Tab and those with Control and Shift, and Ctrl+Z, Ctrl+P, F2 or the primary menu's F10, which mc binds, reach the shell.
   `Ctrl+Shift+C` and `Ctrl+Shift+V`, which copy and paste edits elsewhere, copy and paste its text, and `Ctrl+Page Up` and `Ctrl+Page Down` step through the tabs.
 - Its text, background and sixteen colours come from the theme (`theme::terminal_colors`), Ayu's for Light and Dark and Solarized's own for Solarized, since VTE's palette is arithmetic and its blue stands at 1.41:1 on the dark background.
   They follow a theme picked and the system turning dark, and the font is the system's monospace one, which `Ctrl+plus`, `Ctrl+minus`, `Ctrl+0` and Ctrl+scroll zoom.
@@ -703,6 +705,7 @@ It follows the [GNOME Human Interface Guidelines](https://developer.gnome.org/hi
 - A path to a folder or a photo of the library is a link too, absolute, from home, from the shell's folder or from the library root, as `colibri-cli` prints its paths.
   A cell of a table, a run of text between two blanks, is tried whole first, so a path with spaces in it is found, and a path without spaces after it.
   It lights up only once it is found, since VTE lights every match of a pattern it holds, and Ctrl+click shows the folder in the grid or opens the photo in the loupe.
+  It is looked up off the main loop, so a slow disk such as sshfs never holds the window up, and lights from the next motion after the answer.
 - A secondary click offers Copy and Paste, New Terminal and Close Tab, and over a link Open Link, Show Folder or Open Photo with Copy Link Address.
 - The title the shell sets names its tab.
 - Shells run on this machine, so for a library elsewhere New Terminal opens one in the home folder and says why in a toast.

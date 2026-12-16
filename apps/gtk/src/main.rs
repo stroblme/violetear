@@ -111,9 +111,11 @@ fn main() -> glib::ExitCode {
         let shell = shell.clone();
         move |app| {
             shell.start();
-            adw::StyleManager::default().connect_dark_notify(|_| {
+            let shell = shell.clone();
+            adw::StyleManager::default().connect_dark_notify(move |_| {
                 theme::refresh();
                 map::restyle();
+                shell.repaint_terminals();
             });
             window::install_css();
             actions::install_app_actions(app);

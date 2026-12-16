@@ -1,17 +1,20 @@
-//! Capture shell output with `vt100::Parser` and replay history, screen, cursor, input modes
-//! and focus and colour scheme reports on attach. Scroll margins, character sets, cursor shape, and OSC 7
-//! working directory are not restored; full-screen programs are asked to redraw. Soft wraps
-//! return as hard wraps.
+//! Capture shell output with `vt100::Parser` and replay history, screen, cursor, input modes,
+//! focus and colour scheme reports and the OSC 7 working directory on attach. Scroll margins,
+//! character sets and cursor shape are not restored; full-screen programs are asked to redraw.
+//! Soft wraps return as hard wraps.
 
 /// History lines per shell, matching VTE scrollback. At 120 columns, a full history uses about
 /// 38 MB.
 pub const SCROLLBACK: usize = 10_000;
 
 /// What a replay restores beside vt100's screen: the window title the shell last set (OSC 0 or
-/// 2), and the reports a program asked for that vt100 does not model.
+/// 2), the folder it last reported (OSC 7), and the reports a program asked for that vt100 does
+/// not model.
 #[derive(Default)]
 pub struct Kept {
     pub title: Vec<u8>,
+    /// The `file://` URL of OSC 7, as the shell wrote it.
+    pub folder: Vec<u8>,
     /// DEC mode 1004: focus gained and lost, as `CSI I` and `CSI O`.
     pub focus_reports: bool,
     /// DEC mode 2031: colour scheme changes, as `CSI ? 997 ; 1|2 n`.
@@ -21,6 +24,13 @@ pub struct Kept {
 impl vt100::Callbacks for Kept {
     fn set_window_title(&mut self, _: &mut vt100::Screen, title: &[u8]) {
         self.title = title.to_vec();
+    }
+
+    fn unhandled_osc(&mut self, _: &mut vt100::Screen, params: &[&[u8]]) {
+        // Split on every `;`, which a folder's name may hold.
+        if let [b"7", url @ ..] = params {
+            self.folder = url.join(&b';');
+        }
     }
 
     fn unhandled_csi(
@@ -94,6 +104,11 @@ pub fn replay(p: &mut Parser, program: bool) -> Vec<u8> {
         out.extend(b"\x1b]2;");
         out.extend(&kept.title);
         out.push(b'\x07');
+    }
+    if !kept.folder.is_empty() {
+        out.extend(b"\x1b]7;");
+        out.extend(&kept.folder);
+        out.extend(b"\x1b\\");
     }
     // The terminal attached now has both modes off.
     if kept.focus_reports {
@@ -195,6 +210,18 @@ mod tests {
         let mut live = parser(3, 20);
         live.process(b"\x1b]2;make test\x07$ ");
         assert_eq!(replayed(&mut live).callbacks().title, b"make test");
+    }
+
+    /// The folder the shell last reported, so a relative path in its output is read from there
+    /// before its next prompt, a `;` in the folder's name included.
+    #[test]
+    fn the_shells_folder_comes_back() {
+        let mut live = parser(3, 20);
+        live.process(b"\x1b]7;file://host/home/me/a;b\x1b\\$ ");
+        assert_eq!(
+            replayed(&mut live).callbacks().folder,
+            b"file://host/home/me/a;b"
+        );
     }
 
     #[test]

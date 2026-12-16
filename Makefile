@@ -293,7 +293,7 @@ drills: gtk-bench cli xvfb $(LIBRARY)/.gen-library
 	@$(call drill,COLIBRI_BENCH_PRESET_EXPORT=1 $(on_copy),bench preset-export ok,the batch never saved its files at the export preset's size without their place)
 	@$(call drill,COLIBRI_BENCH_MAP=1 $(on_copy),bench map zoom=13 markers=,the map never clustered the located photos)
 	@$(call drill,COLIBRI_BENCH_GEOTAG=1 $(on_copy),bench geotag undone .* place=none,the GPX's places never reached the sidecars or their undo never took them back)
-	@$(call drill,$(on_shell),bench shell ended held=0,the held shell never came back with its screen or never ended)
+	@$(call drill,$(on_shell),bench shell ended held=0 tabs=0,the held shell never came back with its screen and folder or never ended)
 	@$(call drill,$(call elsewhere,COLIBRI_BENCH_REMOTE),bench remote rated .* rating=3,the library served over a pipe never showed its photos or its rating never reached the sidecar)
 	@$(call drill,$(call elsewhere,COLIBRI_BENCH_DAV),bench dav rated .* rating=3,the library over WebDAV never showed its photos or its rating never reached the sidecar)
 	@$(call drill,COLIBRI_BENCH_PALETTE=1 $(on_copy),bench palette opened .*DSCF0401,the palette never ran its command or never opened the photo it found)
