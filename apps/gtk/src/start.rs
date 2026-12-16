@@ -2,6 +2,7 @@
 //! open, with Open Folder…, Open Remote Library… and Add Nextcloud Account… over the libraries
 //! opened before, folders here and libraries elsewhere by their addresses.
 
+use crate::actions::label_of;
 use crate::window::Window;
 use adw::prelude::*;
 use std::path::{Path, PathBuf};
@@ -14,7 +15,7 @@ const COLUMN_WIDTH: i32 = 360;
 pub fn page() -> (adw::StatusPage, gtk::ListBox) {
     // The action, so the button, `Ctrl+O` and the primary menu open the one dialog.
     let open = gtk::Button::builder()
-        .label("Open Folder…")
+        .label(label_of("win.open-folder"))
         .action_name("win.open-folder")
         .halign(gtk::Align::Center)
         .build();
@@ -26,12 +27,9 @@ pub fn page() -> (adw::StatusPage, gtk::ListBox) {
         .halign(gtk::Align::Center)
         .homogeneous(true)
         .build();
-    for (label, action) in [
-        ("Open Remote Library…", "win.open-remote"),
-        ("Add Nextcloud Account…", "win.nextcloud"),
-    ] {
+    for action in ["win.open-remote", "win.nextcloud"] {
         let button = gtk::Button::builder()
-            .label(label)
+            .label(label_of(action))
             .action_name(action)
             .build();
         button.add_css_class("pill");
@@ -95,12 +93,9 @@ fn row(path: &Path, window: &Weak<Window>) -> adw::ActionRow {
         .use_markup(false)
         .build();
     // Each beside an icon of where it is, so the names line up.
-    let icon = match (elsewhere, colibri_api::ssh::is_remote(&address)) {
-        (_, true) => "network-server-symbolic",
-        (true, false) => "folder-remote-symbolic",
-        (false, _) => "folder-symbolic",
-    };
-    row.add_prefix(&gtk::Image::from_icon_name(icon));
+    row.add_prefix(&gtk::Image::from_icon_name(crate::source::icon_of(
+        &address,
+    )));
     if found {
         let window = window.clone();
         row.connect_activated(move |_| {

@@ -716,16 +716,8 @@ impl Palette {
                 Row::Command { label, accel, .. } => ("", label.to_string(), String::new(), *accel),
                 // As the start page lists it, beside an icon of where it is.
                 Row::Library(address) => {
-                    let glyph = match (
-                        crate::shell::elsewhere(address),
-                        colibri_api::ssh::is_remote(address),
-                    ) {
-                        (_, true) => "network-server-symbolic",
-                        (true, false) => "folder-remote-symbolic",
-                        (false, _) => "folder-symbolic",
-                    };
                     let (name, place) = (source::name_of(address), source::place_of(address));
-                    (glyph, name, place, "")
+                    (source::icon_of(address), name, place, "")
                 }
             };
             icon.set_icon_name(Some(glyph));
