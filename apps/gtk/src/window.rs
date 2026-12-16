@@ -200,11 +200,6 @@ impl Window {
             .autohide(false)
             .visible(false)
             .build();
-        tabs.connect_n_pages_notify(glib::clone!(
-            #[weak]
-            tab_bar,
-            move |tabs| tab_bar.set_visible(tabs.n_pages() > 1)
-        ));
         tab_bar.add_css_class("inline");
         let (empty, recent) = start::page();
         let banner = crate::reconnect::banner();
@@ -442,8 +437,8 @@ pub(crate) fn name_of(path: &Path) -> String {
     )
 }
 
-/// The main column: the tab view under its bar and the banner of a lost link, and `empty` while
-/// no tab is open.
+/// The main column: the tab view under its bar, shown while it holds more than one tab, and the
+/// banner of a lost link, and `empty` while no tab is open.
 fn column(
     tabs: &adw::TabView,
     bar: &adw::TabBar,
@@ -460,11 +455,16 @@ fn column(
     content.set_visible_child_name("empty");
     tabs.connect_n_pages_notify(glib::clone!(
         #[weak]
+        bar,
+        #[weak]
         content,
-        move |tabs| content.set_visible_child_name(match tabs.n_pages() {
-            0 => "empty",
-            _ => "tabs",
-        })
+        move |tabs| {
+            bar.set_visible(tabs.n_pages() > 1);
+            content.set_visible_child_name(match tabs.n_pages() {
+                0 => "empty",
+                _ => "tabs",
+            });
+        }
     ));
     content
 }
