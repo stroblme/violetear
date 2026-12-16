@@ -220,14 +220,14 @@ fn tools(window: &Window, loupe: &Rc<Loupe>) {
     loupe.set_tool(Tool::Crop);
     loupe.set_aspect(Some(1.5));
     turn();
-    loupe.drag_tool(None, (-40.0, -40.0));
+    let dragged = loupe.drag_tool(None, (-40.0, -40.0));
     let turned = aspect();
     window.edit.undo();
     window.edit.undo();
-    loupe.drag_tool(None, (-40.0, -40.0));
+    let dragged = dragged && loupe.drag_tool(None, (-40.0, -40.0));
     let back = aspect();
     println!("bench edit crop turned={turned:.3} back={back:.3}");
-    if (turned - 2.0 / 3.0).abs() > 0.01 || (back - 1.5).abs() > 0.01 {
+    if !dragged || (turned - 2.0 / 3.0).abs() > 0.01 || (back - 1.5).abs() > 0.01 {
         fail_edit("a held 3:2 crop did not keep the way round a turn left it");
     }
     turn();
