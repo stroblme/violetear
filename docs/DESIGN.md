@@ -102,6 +102,7 @@ It follows the [GNOME Human Interface Guidelines](https://developer.gnome.org/hi
   The config writes them as a whole, so a comment inside one of them is lost once an album changes, while the rest of the file stays as the user wrote it.
 - **Export presets** are `[[export_preset]]` tables in `config.toml`, each a name, a format, a size, a name template, a watermark and what metadata goes along, written as a whole as smart albums are.
   Their format and size are flat keys, as `format = "jpeg"` beside `quality = 85` and `size = "long_edge"` beside `pixels = 2048`, and a preset without a size keeps what its crop leaves.
+  A size misspelt or left without its pixels makes the file one that does not parse, as a misspelt format does, so it never quietly means the full size.
   Restore Defaults keeps them, since they are the user's and no setting with a default.
 - **Stacks** (`stack`) are worked out from the photos a query returns each time it runs, so nothing about them is stored and a stack holds only what the query matched.
   Partners stack first under their rendered file, the JPEG of a RAW+JPEG pair, and sit where it does, since a CR3 reads no capture time.

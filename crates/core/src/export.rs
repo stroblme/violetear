@@ -156,7 +156,7 @@ pub struct ExportPreset {
     #[serde(flatten)]
     pub format: Format,
     /// `None`, no `size` key, for the size the crop leaves.
-    #[serde(flatten)]
+    #[serde(flatten, deserialize_with = "size_key")]
     pub size: Option<Size>,
     /// What [`export_batch`] names each file by, as [`ExportOptions::template`].
     #[serde(default = "name_template")]
@@ -179,6 +179,22 @@ impl ExportPreset {
             ..ExportOptions::default()
         }
     }
+}
+
+/// A preset's size from its flat keys, `None` where it names none of them. A flattened `Option`
+/// would read a misspelt one as none at all, so a size that does not read is refused instead, as a
+/// misspelt format is.
+fn size_key<'de, D: serde::Deserializer<'de>>(keys: D) -> Result<Option<Size>, D::Error> {
+    let keys = toml::Table::deserialize(keys)?;
+    if !["size", "pixels", "width", "height"]
+        .iter()
+        .any(|key| keys.contains_key(*key))
+    {
+        return Ok(None);
+    }
+    Size::deserialize(toml::Value::Table(keys))
+        .map(Some)
+        .map_err(serde::de::Error::custom)
 }
 
 /// A JPEG's quality where none is named.
@@ -856,6 +872,27 @@ mod tests {
         assert_eq!(results[1], Err(Error::Exists(named.display().to_string())));
         assert_eq!(results[2], Err(Error::NotFound(gone.display().to_string())));
         assert_eq!(calls.into_inner(), 3);
+    }
+
+    /// A size a preset misspells, or names without its pixels, is refused as a misspelt format
+    /// is, and only a preset naming none keeps what its crop leaves.
+    #[test]
+    fn a_preset_refuses_a_size_it_cannot_read() {
+        let preset = |size: &str| {
+            toml::from_str::<ExportPreset>(&format!("name = \"Web\"\nformat = \"png\"\n{size}"))
+        };
+        assert_eq!(preset("").unwrap().size, None);
+        assert_eq!(
+            preset("size = \"long_edge\"\npixels = 2048").unwrap().size,
+            Some(Size::LongEdge { pixels: 2048 })
+        );
+        for wrong in [
+            "size = \"long_egde\"\npixels = 2048",
+            "size = \"long_edge\"\npixel = 2048",
+            "sise = \"long_edge\"\npixels = 2048",
+        ] {
+            assert!(preset(wrong).is_err(), "{wrong}");
+        }
     }
 
     /// The fixture is 400 × 600 upright, and a save is never grown.
