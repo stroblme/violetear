@@ -2,7 +2,7 @@
 //! input through `build-aux/xtest.py` and measures how far the point under the pointer moves, and
 //! `COLIBRI_BENCH_LOADING`, which times the spinners of decodes held back on purpose.
 
-use super::WALKED;
+use super::{NEVER, WALKED, fail, ms, until};
 use crate::window::Window;
 use adw::prelude::*;
 use gtk::{gio, glib};
@@ -31,22 +31,6 @@ pub(super) async fn xtest(steps: &str) {
             eprintln!("bench: cannot run xtest.py: {e}");
             std::process::exit(1);
         }
-    }
-}
-
-/// Wait until `ready` answers, looking every 20 ms.
-pub(super) async fn until<T>(
-    window: &glib::WeakRef<adw::ApplicationWindow>,
-    ready: impl Fn() -> Option<T>,
-) -> T {
-    loop {
-        if window.upgrade().is_none() {
-            std::process::exit(1);
-        }
-        if let Some(found) = ready() {
-            return found;
-        }
-        glib::timeout_future(Duration::from_millis(20)).await;
     }
 }
 
@@ -173,23 +157,13 @@ pub fn zoom(window: &Rc<Window>) {
     });
 }
 
-/// Milliseconds since `start`.
-fn ms(start: Instant) -> f64 {
-    start.elapsed().as_secs_f64() * 1000.0
-}
-
 /// How many spinners have come up so far.
 fn shown() -> u32 {
     crate::loading::SHOWN.load(Ordering::Relaxed)
 }
 
-/// Exit 1 saying `why`.
-fn fail(why: &str) -> ! {
-    eprintln!("bench loading: {why}");
-    std::process::exit(1);
-}
-
-/// Look every 10 ms until `ready` answers, giving up after ten seconds.
+/// Look every 10 ms until `ready` answers, giving up after ten seconds: finer than `super::soon`,
+/// as the loading drill times its spinners by it.
 async fn soon<T>(ready: impl Fn() -> Option<T>) -> T {
     let start = Instant::now();
     loop {
@@ -197,7 +171,7 @@ async fn soon<T>(ready: impl Fn() -> Option<T>) -> T {
             return found;
         }
         if start.elapsed() > Duration::from_secs(10) {
-            fail("what it waited for never came");
+            fail("loading", NEVER);
         }
         glib::timeout_future(Duration::from_millis(10)).await;
     }
@@ -225,10 +199,10 @@ pub fn loading(window: &Rc<Window>, shot: PathBuf) {
         })
         .await;
         let (Some(window), Some(&(quick, _))) = (weak.upgrade(), images.first()) else {
-            fail("the library holds no image");
+            fail("loading", "the library holds no image");
         };
         let Some(loupe) = window.loupe() else {
-            fail("no loupe");
+            fail("loading", "no loupe");
         };
         let viewer = loupe.viewer().clone();
         // Decoded at once: never a spinner.
@@ -241,7 +215,10 @@ pub fn loading(window: &Rc<Window>, shot: PathBuf) {
         let spun = shown() > before;
         println!("bench loading quick landed={landed:.0} spinner={spun}");
         if spun && landed < crate::loading::OPENING.as_secs_f64() * 1000.0 {
-            fail("a decode quicker than the spinner's wait showed it");
+            fail(
+                "loading",
+                "a decode quicker than the spinner's wait showed it",
+            );
         }
         crate::decodes::DELAY_MS.store(400, Ordering::Relaxed);
         // Far enough from the first that the loupe has not decoded it ahead.
@@ -249,7 +226,7 @@ pub fn loading(window: &Rc<Window>, shot: PathBuf) {
             .iter()
             .find(|(at, rel)| *at > quick + 2 && !rel.ends_with(LARGE))
         else {
-            fail("the library holds too few images");
+            fail("loading", "the library holds too few images");
         };
         let start = Instant::now();
         window.open_loupe(slow);
@@ -265,11 +242,11 @@ pub fn loading(window: &Rc<Window>, shot: PathBuf) {
             ms(start)
         );
         if spun < crate::loading::OPENING.as_secs_f64() * 1000.0 - 1.0 {
-            fail("the spinner came up before its wait was over");
+            fail("loading", "the spinner came up before its wait was over");
         }
         // The large photo past its preview: the corner's spinner while it is decoded whole.
         let Some(&(large, _)) = images.iter().find(|(_, rel)| rel.ends_with(LARGE)) else {
-            fail("the library holds no large photo");
+            fail("loading", "the library holds no large photo");
         };
         window.open_loupe(large);
         soon(|| (!viewer.spinners().0 && viewer.zoom_now().is_some()).then_some(())).await;
@@ -288,7 +265,7 @@ pub fn loading(window: &Rc<Window>, shot: PathBuf) {
         );
         // Three photos in survey, which decodes its own.
         let (Some(grid), Some(survey)) = (window.grid(), window.survey.borrow().clone()) else {
-            fail("no survey");
+            fail("loading", "no survey");
         };
         grid.select_images(3);
         let (start, before) = (Instant::now(), shown());

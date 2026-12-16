@@ -2,9 +2,9 @@
 //! its chrome, `COLIBRI_BENCH_RESIZE` and `COLIBRI_BENCH_SEARCH`, which resize the window and
 //! search the grid by real input through `build-aux/xtest.py`.
 
-use super::WALKED;
-use super::loupe::{until, xtest};
+use super::loupe::xtest;
 use super::tree::next_frame;
+use super::{WALKED, fail, quit, soon, until};
 use crate::grid::Grid;
 use crate::views::Front;
 use crate::window::Window;
@@ -12,45 +12,13 @@ use adw::prelude::*;
 use gtk::glib;
 use std::path::{Path, PathBuf};
 use std::rc::{Rc, Weak};
-use std::time::{Duration, Instant};
-
-/// Exit 1 saying `why`.
-fn fail(drill: &str, why: &str) -> ! {
-    eprintln!("bench {drill}: {why}");
-    std::process::exit(1);
-}
+use std::time::Duration;
 
 /// The grid once the walk has landed and the cells on screen are painted.
 fn painted(window: &Weak<Window>) -> Option<Rc<Grid>> {
     let grid = window.upgrade()?.grid()?;
     let ready = WALKED.get() && grid.settled() && grid.store.n_items() > 0;
     (ready && grid.painted().is_some()).then_some(grid)
-}
-
-/// Wait at most five seconds for `ready`, then fail saying `why`.
-async fn soon<T>(
-    window: &glib::WeakRef<adw::ApplicationWindow>,
-    why: &str,
-    ready: impl Fn() -> Option<T>,
-) -> T {
-    soon_in(window, "search", why, ready).await
-}
-
-/// Wait at most five seconds for `ready`, then fail `drill` saying `why`.
-pub(super) async fn soon_in<T>(
-    window: &glib::WeakRef<adw::ApplicationWindow>,
-    drill: &str,
-    why: &str,
-    ready: impl Fn() -> Option<T>,
-) -> T {
-    let start = Instant::now();
-    until(window, || {
-        if start.elapsed() > Duration::from_secs(5) {
-            fail(drill, why);
-        }
-        ready()
-    })
-    .await
 }
 
 /// The picture a drill was asked for, none for `1`.
@@ -66,12 +34,6 @@ async fn picture(window: &Rc<Window>, shot: Option<PathBuf>) {
         until(&win, || painted(&weak)).await;
         next_frame(window).await;
         super::shot(&window.window, &shot);
-    }
-}
-
-fn quit(window: &glib::WeakRef<adw::ApplicationWindow>) {
-    if let Some(app) = window.upgrade().and_then(|w| w.application()) {
-        app.quit();
     }
 }
 
@@ -135,10 +97,10 @@ pub fn grid(window: &Rc<Window>) {
 async fn unselect(win: glib::WeakRef<adw::ApplicationWindow>, grid: Rc<Grid>) {
     xtest("move 700 400; focus; key ctrl+shift+a").await;
     let none = || grid.selected().is_empty().then_some(());
-    soon_in(&win, "grid", "Ctrl+Shift+A left a photo selected", none).await;
+    soon(&win, 5, "grid", "Ctrl+Shift+A left a photo selected", none).await;
     grid.refresh();
     let answered = || grid.settled().then_some(());
-    soon_in(&win, "grid", "the grid never answered", answered).await;
+    soon(&win, 5, "grid", "the grid never answered", answered).await;
     if none().is_none() {
         fail("grid", "an answer selected a photo again");
     }
@@ -229,7 +191,7 @@ pub fn search(window: &Rc<Window>, shot: PathBuf) {
         };
         // Typed at once, as the bar slides in.
         xtest("move 700 400; focus; key ctrl+f; type dscf").await;
-        let found = soon(&win, "Ctrl+F never searched", || shows("dscf")).await;
+        let found = soon(&win, 5, "search", "Ctrl+F never searched", || shows("dscf")).await;
         println!("bench search shown photos={found} of={all}");
         picture(&window, shot.clone()).await;
         xtest("key Return; sleep 0.2").await;
@@ -241,16 +203,30 @@ pub fn search(window: &Rc<Window>, shot: PathBuf) {
         }
         xtest("key Escape").await;
         let hidden = || shows("").filter(|_| on_photos());
-        soon(&win, "Escape on the photos never hid the search", hidden).await;
+        soon(
+            &win,
+            5,
+            "search",
+            "Escape on the photos never hid the search",
+            hidden,
+        )
+        .await;
         println!("bench search hidden photos={all}");
         picture(&window, shot.map(|s| s.with_extension("hidden.png"))).await;
         xtest("key ctrl+f").await;
-        soon(&win, "Ctrl+F did not bring the query back", || {
-            shows("dscf")
-        })
+        soon(
+            &win,
+            5,
+            "search",
+            "Ctrl+F did not bring the query back",
+            || shows("dscf"),
+        )
         .await;
         xtest("key Escape").await;
-        soon(&win, "Escape in the bar never hid it", || shows("")).await;
+        soon(&win, 5, "search", "Escape in the bar never hid it", || {
+            shows("")
+        })
+        .await;
         window.open_loupe(0);
         xtest("sleep 0.3; key ctrl+f; sleep 0.3").await;
         if window.front() != Front::Loupe || grid.searching() || window.stacks.is_visible() {
@@ -262,10 +238,13 @@ pub fn search(window: &Rc<Window>, shot: PathBuf) {
         xtest("key ctrl+shift+f").await;
         let front = || window.front() == Front::Grid && window.stacks.is_visible();
         let why = "Ctrl+Shift+F never brought the grid with its search";
-        let found = soon(&win, why, || shows("dscf").filter(|_| front())).await;
+        let found = soon(&win, 5, "search", why, || shows("dscf").filter(|_| front())).await;
         println!("bench search from-loupe query=dscf photos={found}");
         xtest("key Escape").await;
-        soon(&win, "Escape never hid the search", || shows("")).await;
+        soon(&win, 5, "search", "Escape never hid the search", || {
+            shows("")
+        })
+        .await;
         let album = "rating:>=4";
         window.shell.update(|c| {
             c.smart_albums.push(colibri_core::config::SmartAlbum {
@@ -274,9 +253,13 @@ pub fn search(window: &Rc<Window>, shot: PathBuf) {
             })
         });
         window.search_library(album);
-        let found = soon(&win, "a smart album never showed its search", || {
-            shows(album).filter(|_| window.albums.picked())
-        })
+        let found = soon(
+            &win,
+            5,
+            "search",
+            "a smart album never showed its search",
+            || shows(album).filter(|_| window.albums.picked()),
+        )
         .await;
         // A folder picked after it shows the folder whole.
         let folder = "2025";
@@ -286,28 +269,35 @@ pub fn search(window: &Rc<Window>, shot: PathBuf) {
             (grid.folder() == folder && unsearched && grid.settled()).then(|| grid.store.n_items())
         };
         let why = "a folder picked after a smart album kept its search";
-        let n = soon(&win, why, || whole(folder)).await;
+        let n = soon(&win, 5, "search", why, || whole(folder)).await;
         println!("bench search album query={album} photos={found} folder={folder} photos={n}");
         // A span picked by its row while the tree has another folder picked, which it picks the
         // root of, keeps its search until a folder is picked after it.
         window.folders.follow("2026");
         window.timeline.pick_first();
         let span = "taken:2025";
-        let found = soon(&win, "a span of the timeline never kept its search", || {
-            shows(span).filter(|_| window.timeline.picked())
-        })
+        let found = soon(
+            &win,
+            5,
+            "search",
+            "a span of the timeline never kept its search",
+            || shows(span).filter(|_| window.timeline.picked()),
+        )
         .await;
         let folder = "2026";
         window.pick_folder(folder);
         let why = "a folder picked after a span of the timeline kept its search";
-        let n = soon(&win, why, || whole(folder)).await;
+        let n = soon(&win, 5, "search", why, || whole(folder)).await;
         println!("bench search span query={span} photos={found} folder={folder} photos={n}");
         // Back to the whole library, which the BackSpace step counts against.
         window.pick_folder("");
         // BackSpace pressed as the bar slides in, with no pause after Ctrl+F, empties the query
         // it brought back all selected.
         xtest("key Escape").await;
-        soon(&win, "Escape never hid the search", || shows("")).await;
+        soon(&win, 5, "search", "Escape never hid the search", || {
+            shows("")
+        })
+        .await;
         // Slid shut, so the next Ctrl+F slides it in again.
         glib::timeout_future(Duration::from_millis(800)).await;
         xtest("keydown ctrl; keydown f; keyup f; keyup ctrl; keydown BackSpace; keyup BackSpace")
@@ -318,7 +308,7 @@ pub fn search(window: &Rc<Window>, shot: PathBuf) {
             (empty && grid.settled() && n == all).then_some(n)
         };
         let why = "BackSpace as the bar slid in never reached it";
-        let found = soon(&win, why, emptied).await;
+        let found = soon(&win, 5, "search", why, emptied).await;
         println!("bench search backspace photos={found}");
         quit(&win);
     });

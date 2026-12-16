@@ -7,8 +7,8 @@
 //! photo, reads the sidecar the server wrote back, then saves the photo edited into a folder here
 //! with the rating in a sidecar beside it, as Save As does.
 
-use super::WALKED;
-use super::dialogs::{only_in_tmp, poll};
+use super::dialogs::poll;
+use super::{WALKED, only_in_tmp};
 use crate::edit::save;
 use crate::item::Item;
 use crate::source::{Detached, Source};

@@ -2,7 +2,7 @@
 //! `COLIBRI_BENCH_IMPORT_STOP`, `COLIBRI_BENCH_OPEN_IMPORT` and `COLIBRI_BENCH_RENAME`, which drive
 //! each dialog through its own code and poll for what its work and the watcher make of the library.
 
-use super::WALKED;
+use super::{WALKED, only_in_tmp};
 use crate::window::Window;
 use adw::prelude::*;
 use colibri_core::{Event, Kind, import, rename};
@@ -57,17 +57,6 @@ pub fn open_import(window: &Rc<Window>, source: PathBuf) {
         crate::import::open(&window, Some(source.clone()));
         glib::ControlFlow::Break
     });
-}
-
-/// Exit 1 unless `root` is inside `/tmp`, as a drill that writes into its library does.
-pub(super) fn only_in_tmp(drill: &str, root: &Path) {
-    if !root.starts_with("/tmp") {
-        eprintln!(
-            "bench {drill} writes, so it refuses {}: only a library inside /tmp",
-            root.display()
-        );
-        std::process::exit(1);
-    }
 }
 
 /// Open the Import dialog on `source` once the walk has landed, run its plan once that lands, and

@@ -1,8 +1,8 @@
 //! The editing drills: the time from a slider's move to the frame that shows it with the loupe's
 //! tools after, a save of an edited photo, and a batch saved with an export preset.
 
-use super::dialogs::{only_in_tmp, poll};
-use super::{WALKED, after_paint, shot};
+use super::dialogs::poll;
+use super::{WALKED, after_paint, fail, only_in_tmp, shot};
 use crate::edit::save;
 use crate::loupe::{Loupe, Tool};
 use crate::window::Window;
@@ -45,12 +45,6 @@ fn open_large(window: &Rc<Window>) -> bool {
     window.open_loupe(at.unwrap_or(0) as u32);
     window.edit.present();
     true
-}
-
-/// Say why an export drill failed, and fail.
-fn fail(why: &str) -> ! {
-    eprintln!("bench export failed: {why}");
-    std::process::exit(1);
 }
 
 /// What the editing drill is doing.
@@ -198,12 +192,15 @@ fn tools(window: &Window, loupe: &Rc<Loupe>) {
     window.edit.undo();
     let moved = placed.first().is_some_and(|s| s.src[1] > s.dst.centre[1]);
     if !dragged || placed.len() != 1 || !moved || !params().retouch.spots.is_empty() {
-        fail_edit("placing a spot and dragging its source took more than one undo");
+        fail(
+            "edit",
+            "placing a spot and dragging its source took more than one undo",
+        );
     }
     println!("bench edit spot steps=1");
 
     let Some((w, h)) = loupe.pixels().map(|p| (p.width, p.height)) else {
-        fail_edit("the loupe has no preview");
+        fail("edit", "the loupe has no preview");
     };
     let aspect = || {
         let g = params().geometry;
@@ -228,14 +225,12 @@ fn tools(window: &Window, loupe: &Rc<Loupe>) {
     let back = aspect();
     println!("bench edit crop turned={turned:.3} back={back:.3}");
     if !dragged || (turned - 2.0 / 3.0).abs() > 0.01 || (back - 1.5).abs() > 0.01 {
-        fail_edit("a held 3:2 crop did not keep the way round a turn left it");
+        fail(
+            "edit",
+            "a held 3:2 crop did not keep the way round a turn left it",
+        );
     }
     turn();
-}
-
-fn fail_edit(why: &str) -> ! {
-    eprintln!("bench edit failed: {why}");
-    std::process::exit(1);
 }
 
 /// Make move `n` of slider `which` and wait for its frame.
@@ -327,19 +322,22 @@ pub fn export(window: &Rc<Window>) {
                     (true, true) => Err("the photo still reads as unsaved".to_string()),
                 }
             });
-            let (w, h) = check.unwrap_or_else(|why| fail(&why));
+            let (w, h) = check.unwrap_or_else(|why| fail("export", &why));
             // Then over the original itself, which takes the crop's size and drops the edits.
             let at = Instant::now();
             save::overwrite_now(&window, &item)
                 .await
-                .unwrap_or_else(|why| fail(&why));
+                .unwrap_or_else(|why| fail("export", &why));
             let over = at.elapsed().as_secs_f64() * 1e3;
             let read = colibri_core::decode::decode(&source).map_err(|e| e.to_string());
             let size = read
                 .map(|d| (d.pixels.width, d.pixels.height))
-                .unwrap_or_else(|why| fail(&why));
+                .unwrap_or_else(|why| fail("export", &why));
             if size != (w, h) || window.edit.params(&item.rel()) != Params::default() {
-                fail(&format!("the original reads {size:?} with its edits kept"));
+                fail(
+                    "export",
+                    &format!("the original reads {size:?} with its edits kept"),
+                );
             }
             println!(
                 "bench export {} {w}x{h} {ms:.0} overwrite {over:.0} ok",
@@ -414,13 +412,13 @@ pub fn preset_export(window: &Rc<Window>) {
                 let library = window.library();
                 let written = library.map(|l| l.set_meta(&item.rel(), &meta));
                 if let Some(Err(e)) = written {
-                    fail(&e.to_string());
+                    fail("export", &e.to_string());
                 }
             }
             keep_web_preset(window);
             grid.select_items(&pair);
             let Some((output, button)) = save::batch(window) else {
-                fail("the batch dialog did not open");
+                fail("export", "the batch dialog did not open");
             };
             output.pick_preset(WEB);
             let folder = root.with_file_name("preset-export");
@@ -435,9 +433,9 @@ pub fn preset_export(window: &Rc<Window>) {
         };
         let mut sizes = Vec::new();
         for result in results {
-            let path = result.unwrap_or_else(|why| fail(&why));
-            let decoded =
-                colibri_core::decode::decode(&path).unwrap_or_else(|e| fail(&e.to_string()));
+            let path = result.unwrap_or_else(|why| fail("export", &why));
+            let decoded = colibri_core::decode::decode(&path)
+                .unwrap_or_else(|e| fail("export", &e.to_string()));
             let exif = colibri_core::exif::read(&path).unwrap_or_default();
             let sidecar = colibri_core::sidecar::read(&path).unwrap_or_default();
             let stripped = exif.gps.is_none() && sidecar.gps.is_none();
@@ -448,12 +446,18 @@ pub fn preset_export(window: &Rc<Window>) {
                 if stripped { "stripped" } else { "kept" }
             );
             if !stripped || w.max(h) > 800 {
-                fail("a file kept its place or outgrew the preset's long edge");
+                fail(
+                    "export",
+                    "a file kept its place or outgrew the preset's long edge",
+                );
             }
             sizes.push((w, h));
         }
         if sizes.len() != 2 || !sizes.iter().any(|s| s.0.max(s.1) == 800) {
-            fail(&format!("saved {sizes:?}, and the large photo not at 800"));
+            fail(
+                "export",
+                &format!("saved {sizes:?}, and the large photo not at 800"),
+            );
         }
         println!("bench preset-export ok");
         true

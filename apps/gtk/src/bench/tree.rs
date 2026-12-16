@@ -2,9 +2,7 @@
 //! few thousand photos to the library, opens the latter in the tree and picks photos through the
 //! tree's own code and by clicks on its rows.
 
-use super::WALKED;
-use super::dialogs::only_in_tmp;
-use super::loupe::until;
+use super::{NEVER, WALKED, fail, only_in_tmp, soon, until};
 use crate::window::Window;
 use adw::prelude::*;
 use colibri_core::Query;
@@ -28,12 +26,6 @@ const PANORAMA: &str = "2025/2025-08 Alps/Panoramas/IMG_0201.JPG";
 const LISBON: &str = "2025/2025-03 Lisbon";
 /// The empty folder the drill makes first, which no photo's news tells the tree of.
 const EMPTY: &str = "Empty";
-
-/// Exit 1 saying `why`.
-fn fail(why: &str) -> ! {
-    eprintln!("bench tree: {why}");
-    std::process::exit(1);
-}
 
 /// `COLIBRI_BENCH_TREE`: makes the empty `Empty/` and prints `bench tree empty listed` once the
 /// tree shows it, then adds `Burst/` with 3000 photos, links to one, waits for the watcher to
@@ -66,25 +58,25 @@ pub fn tree(window: &Rc<Window>, shot: PathBuf) {
         })
         .await;
         let Some(root) = library.local().map(|l| l.root().to_path_buf()) else {
-            fail("the library is no folder here");
+            fail("tree", "the library is no folder here");
         };
         only_in_tmp("tree", &root);
         if let Err(e) = std::fs::create_dir(root.join(EMPTY)) {
-            fail(&format!("cannot make {EMPTY}: {e}"));
+            fail("tree", &format!("cannot make {EMPTY}: {e}"));
         }
-        soon(&win, || {
+        soon(&win, 10, "tree", NEVER, || {
             weak.upgrade()?.folders.expand(EMPTY, false).then_some(())
         })
         .await;
         println!("bench tree empty listed");
         let burst = root.join(BURST);
         if let Err(e) = std::fs::create_dir(&burst) {
-            fail(&format!("cannot make {}: {e}", burst.display()));
+            fail("tree", &format!("cannot make {}: {e}", burst.display()));
         }
         for n in 0..COUNT {
             let to = burst.join(format!("IMG_{n}.JPG"));
             if let Err(e) = std::fs::hard_link(root.join(SOURCE), &to) {
-                fail(&format!("cannot link {}: {e}", to.display()));
+                fail("tree", &format!("cannot link {}: {e}", to.display()));
             }
         }
         // The watcher's walk of the new folder, then the tree's refresh after it.
@@ -122,18 +114,21 @@ pub fn tree(window: &Rc<Window>, shot: PathBuf) {
         );
         let natural: Vec<String> = (0..COUNT).map(|n| format!("{BURST}/IMG_{n}.JPG")).collect();
         if window.folders.names(BURST) != natural {
-            fail("the photos of Burst are not in their natural order");
+            fail("tree", "the photos of Burst are not in their natural order");
         }
         // Opened through the tree, as Enter on its row does, and followed a step on.
         let middle = format!("{BURST}/IMG_{}.JPG", COUNT / 2);
         window.pick_photo(&middle, true);
         let Some(loupe) = window.loupe() else {
-            fail("no loupe");
+            fail("tree", "no loupe");
         };
         until(&win, || (loupe.item()?.rel() == middle).then_some(())).await;
         loupe.step(1);
         let next = format!("{BURST}/IMG_{}.JPG", COUNT / 2 + 1);
-        soon(&win, || (window.folders.selected()? == next).then_some(())).await;
+        soon(&win, 10, "tree", NEVER, || {
+            (window.folders.selected()? == next).then_some(())
+        })
+        .await;
         println!("bench tree followed {next}");
         // A photo of a folder the grid does not show, picked with the grid in front.
         for folder in ALPS {
@@ -141,9 +136,12 @@ pub fn tree(window: &Rc<Window>, shot: PathBuf) {
         }
         window.back_to_grid();
         window.show_folder(BURST);
-        soon(&win, || window.grid()?.settled().then_some(())).await;
+        soon(&win, 10, "tree", NEVER, || {
+            window.grid()?.settled().then_some(())
+        })
+        .await;
         window.pick_photo(SOURCE, false);
-        soon(&win, || {
+        soon(&win, 10, "tree", NEVER, || {
             let grid = window.grid()?;
             let selected = grid.selected();
             let picked = selected.len() == 1 && selected[0].rel() == SOURCE;
@@ -157,20 +155,20 @@ pub fn tree(window: &Rc<Window>, shot: PathBuf) {
         window.folders.focus();
         super::loupe::xtest("key Menu; sleep 0.4").await;
         let Some(items) = window.folders.menu_open() else {
-            fail("the Menu key opened no menu on the photo's row");
+            fail("tree", "the Menu key opened no menu on the photo's row");
         };
         println!("bench tree menu sections={items}");
         super::loupe::xtest("key Escape; sleep 0.2").await;
         // A pick of a photo a closed stack hides opens the stack, and the next photo picked
         // outside it closes it.
         window.pick_photo(HIDDEN, false);
-        soon(&win, || {
+        soon(&win, 10, "tree", NEVER, || {
             (window.grid()?.items()).find(|i| i.rel() == HIDDEN)?;
             Some(())
         })
         .await;
         window.pick_photo(PANORAMA, false);
-        soon(&win, || {
+        soon(&win, 10, "tree", NEVER, || {
             let grid = window.grid()?;
             let picked = grid.selected().first()?.rel() == PANORAMA;
             (picked && !grid.items().any(|i| i.rel() == HIDDEN)).then_some(())
@@ -181,58 +179,70 @@ pub fn tree(window: &Rc<Window>, shot: PathBuf) {
         window.folders.expand(BURST, false);
         click(&window, SOURCE, false, 1).await;
         let Some(grid) = window.grid() else {
-            fail("no grid");
+            fail("tree", "no grid");
         };
         let only = |rel: &str| {
             let selected = grid.selected();
             selected.len() == 1 && selected[0].rel() == rel
         };
-        soon(&win, || only(SOURCE).then_some(())).await;
+        soon(&win, 10, "tree", NEVER, || only(SOURCE).then_some(())).await;
         let Some(other) = grid.items().find(|i| i.rel() != SOURCE) else {
-            fail("the grid holds no other photo");
+            fail("tree", "the grid holds no other photo");
         };
         grid.select(&other);
         if window.folders.selected().as_deref() != Some(SOURCE) {
-            fail("the photo's row lost its selection as the grid selected another");
+            fail(
+                "tree",
+                "the photo's row lost its selection as the grid selected another",
+            );
         }
         click(&window, SOURCE, false, 1).await;
-        soon(&win, || only(SOURCE).then_some(())).await;
+        soon(&win, 10, "tree", NEVER, || only(SOURCE).then_some(())).await;
         println!("bench tree clicked again {SOURCE}");
         // A double click opens the photo in the loupe.
         click(&window, SOURCE, false, 2).await;
-        soon(&win, || (loupe.item()?.rel() == SOURCE).then_some(())).await;
+        soon(&win, 10, "tree", NEVER, || {
+            (loupe.item()?.rel() == SOURCE).then_some(())
+        })
+        .await;
         // A click opens a folder and shows it, one on its arrow closes it and no more, and a
         // double click leaves it as its first click did.
         click(&window, LISBON, false, 1).await;
-        soon(&win, || {
+        soon(&win, 10, "tree", NEVER, || {
             let shown = window.grid()?.folder() == LISBON;
             (shown && window.folders.row_open(LISBON)?).then_some(())
         })
         .await;
         click(&window, LISBON, true, 1).await;
-        soon(&win, || {
+        soon(&win, 10, "tree", NEVER, || {
             (window.folders.row_open(LISBON) == Some(false)).then_some(())
         })
         .await;
         click(&window, LISBON, false, 2).await;
         if window.folders.row_open(LISBON) != Some(true) {
-            fail("a double click did not leave the folder open as its first click did");
+            fail(
+                "tree",
+                "a double click did not leave the folder open as its first click did",
+            );
         }
         println!("bench tree clicked folder={LISBON}");
         window.folders.expand(LISBON, false);
         // A click on the root row shows the whole library and closes nothing, nor does a key
         // that closes a folder.
         click(&window, "", false, 1).await;
-        soon(&win, || window.grid()?.folder().is_empty().then_some(())).await;
+        soon(&win, 10, "tree", NEVER, || {
+            window.grid()?.folder().is_empty().then_some(())
+        })
+        .await;
         if window.folders.row_open(ALPS[1]) != Some(true) {
-            fail("a click on the root row closed the tree");
+            fail("tree", "a click on the root row closed the tree");
         }
         window.folders.focus();
         super::loupe::xtest("key Home").await;
         for key in ["minus", "slash", "shift+Left", "ctrl+shift+Left"] {
             super::loupe::xtest(&format!("key {key}; sleep 0.3")).await;
             if window.folders.row_open(ALPS[1]) != Some(true) {
-                fail(&format!("{key} on the root row closed the tree"));
+                fail("tree", &format!("{key} on the root row closed the tree"));
             }
         }
         println!("bench tree clicked root open=true");
@@ -258,7 +268,7 @@ pub fn tree(window: &Rc<Window>, shot: PathBuf) {
 /// `presses` times by XTEST, then wait longer than a double click takes.
 async fn click(window: &Window, rel: &str, arrow: bool, presses: usize) {
     let Some((x, y)) = window.folders.point(rel, arrow, window.window.upcast_ref()) else {
-        fail(&format!("the row of {rel} is not on screen"));
+        fail("tree", &format!("the row of {rel} is not on screen"));
     };
     let (sx, sy) = window.window.surface_transform();
     let press = "down; up; ".repeat(presses);
@@ -268,21 +278,6 @@ async fn click(window: &Window, rel: &str, arrow: bool, presses: usize) {
         y + sy
     ))
     .await;
-}
-
-/// Wait at most ten seconds for `ready`, then fail.
-async fn soon<T>(
-    window: &glib::WeakRef<adw::ApplicationWindow>,
-    ready: impl Fn() -> Option<T>,
-) -> T {
-    let start = Instant::now();
-    until(window, || {
-        if start.elapsed() > Duration::from_secs(10) {
-            fail("what it waited for never came");
-        }
-        ready()
-    })
-    .await
 }
 
 /// Wait for the window's next frame to be painted.

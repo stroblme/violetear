@@ -1,0 +1,282 @@
+#!/bin/sh
+# The drills `make drills` runs, each in a headless launch of its own (build-aux/headless.sh) that
+# fails, saying what went wrong, unless it printed the `bench …` line it has to.
+# `install_bench_hooks` (apps/gtk/src/bench/mod.rs) says what each `COLIBRI_BENCH_*` value exercises.
+#
+# Usage: build-aux/drills.sh <colibri binary> <generated library> [drill…]
+# Without drill names it runs every `drill_*` function below, in order. A drill never opens the
+# generated library itself, only a copy of it in the launch's scratch directory under /tmp or the
+# empty library there, and the shell and remote drills run the colibri-cli beside the app.
+set -eu
+colibri=$1 library=$2
+shift 2
+repo=$(cd "$(dirname "$0")/.." && pwd)
+
+# expect <pattern> <failure> <command…>: shows what the command prints and fails, saying
+# <failure>, unless it exits 0 having printed a line starting <pattern>, a grep regex. The output
+# is kept first, since a pipe into grep would hide the command's own exit status.
+expect() {
+	pattern=$1 failure=$2
+	shift 2
+	out=$("$@") || { echo "$out"; echo "drills: $failure"; return 1; }
+	echo "$out"
+	echo "$out" | grep -q "^$pattern" || { echo "drills: $failure"; return 1; }
+}
+
+# The launches below run in a `sh -c` of their own, without this script's `set -e`, so a step that
+# may fail, as ending a holder already gone does, fails the launch only where it says so.
+
+# on_copy [VAR=value…]: a launch on a scratch copy of the generated library, made in the launch's
+# own scratch directory under /tmp, which only its shell can name.
+on_copy() {
+	env "$@" sh -c 'cp -r "$0" "$HEADLESS_DIR/copy" && exec timeout 60 "$1" "$HEADLESS_DIR/copy"' \
+		"$library" "$colibri"
+}
+
+# on_bulk [VAR=value…]: a launch on a scratch copy holding 3000 more photos, hard links of one JPEG
+# in a folder of their own, which the grid drill jumps into the middle of and the palette drill
+# finds a photo among.
+on_bulk() {
+	env "$@" sh -c 'cp -r "$0" "$HEADLESS_DIR/copy" && mkdir "$HEADLESS_DIR/copy/Bulk" && \
+		for i in $(seq 1000 3999); do ln "$HEADLESS_DIR/copy/2025/2025-08 Alps/IMG_0105.JPG" "$HEADLESS_DIR/copy/Bulk/IMG_$i.JPG"; done && \
+		exec timeout 60 "$1" "$HEADLESS_DIR/copy"' "$library" "$colibri"
+}
+
+# import_twice: a card in the launch's scratch directory, the generated library's Alps JPEGs under
+# DCIM/100CANON as a camera files them, imported twice into the scratch directory's empty library,
+# so the second import finds every photo there already.
+import_twice() {
+	sh -c 'mkdir -p "$HEADLESS_DIR/card/DCIM/100CANON" && \
+		cp "$0/2025/2025-08 Alps/"*.JPG "$HEADLESS_DIR/card/DCIM/100CANON/" && \
+		for run in 1 2; do COLIBRI_BENCH_IMPORT="$HEADLESS_DIR/card" timeout 60 "$1" "$HEADLESS_DIR/library" || exit 1; done' \
+		"$library" "$colibri"
+}
+
+# import_close <VAR>: the same card imported into the scratch directory's empty library by the
+# drill VAR, which closes the window or the dialog during the run and answers its question with
+# Stop.
+import_close() {
+	sh -c 'mkdir -p "$HEADLESS_DIR/card/DCIM/100CANON" && \
+		cp "$0/2025/2025-08 Alps/"*.JPG "$HEADLESS_DIR/card/DCIM/100CANON/" && \
+		exec env "$2=$HEADLESS_DIR/card" timeout 60 "$1" "$HEADLESS_DIR/library"' \
+		"$library" "$colibri" "$1"
+}
+
+# on_clip [VAR=value…]: a launch on a scratch copy whose first video is a real clip of two seconds,
+# H.264 in MP4 as a phone writes it, or a line saying the video drill is skipped where GStreamer
+# cannot encode one.
+on_clip() {
+	env "$@" sh -c 'cp -r "$0" "$HEADLESS_DIR/copy" && \
+		{ gst-launch-1.0 -q videotestsrc num-buffers=60 ! video/x-raw,format=I420,width=640,height=360 ! \
+			x264enc ! mp4mux ! filesink location="$HEADLESS_DIR/copy/2026/2026-01 Family/PXL_20260101_150300000.mp4" \
+			>/dev/null 2>&1 || { echo "bench video skipped: gst-launch-1.0 cannot encode H.264 into MP4 here"; exit 0; }; } && \
+		exec timeout 60 "$1" "$HEADLESS_DIR/copy"' "$library" "$colibri"
+}
+
+# on_shell: three launches on one scratch copy and state, a held shell's run, its reattach and its
+# start again after the holder ended before the third as a reboot ends it, with bash on a scratch
+# HOME, so the shell reads no rc file of the user's and writes no history of theirs. The trap ends
+# the holder by its lock in the scratch TMPDIR, whatever the drill did.
+on_shell() {
+	sh -c 'cp -r "$0" "$HEADLESS_DIR/copy" && mkdir -p "$HEADLESS_DIR/home" && \
+		trap "fuser -k \"$TMPDIR\"/colibri-*/hold-1.lock >/dev/null 2>&1" EXIT && \
+		for step in open back lost; do \
+			[ $step != lost ] || fuser -k "$TMPDIR"/colibri-*/hold-1.lock >/dev/null 2>&1; \
+			COLIBRI_BENCH_SHELL=$step SHELL=/bin/bash HOME="$HEADLESS_DIR/home" timeout 60 "$1" "$HEADLESS_DIR/copy" || exit 1; \
+		done' "$library" "$colibri"
+}
+
+# elsewhere <VAR>: a launch that names no library on its command line, with the variable VAR
+# naming a scratch copy of the generated library, which the drill opens itself as a library
+# elsewhere.
+elsewhere() {
+	sh -c 'cp -r "$0" "$HEADLESS_DIR/copy" && exec env "$1=$HEADLESS_DIR/copy" timeout 60 "$2"' \
+		"$library" "$1" "$colibri"
+}
+
+drill_smoke() {
+	expect 'bench smoke first-frame [0-9]' "no first frame from the smoke drill" \
+		env COLIBRI_BENCH_SMOKE=1 timeout 60 "$colibri"
+}
+
+drill_walk() {
+	expect 'bench smoke walked [0-9]' "the walk of the library named on the command line never landed" \
+		env COLIBRI_BENCH_SMOKE=1 sh -c 'exec timeout 60 "$0" "$HEADLESS_DIR/library"' "$colibri"
+}
+
+drill_prefs() {
+	expect 'bench prefs open [0-9]' "Preferences never opened" \
+		env COLIBRI_BENCH_PREFS=1 timeout 60 "$colibri"
+}
+
+drill_grid() {
+	expect 'bench grid unselected kept=true' "the grid never painted its thumbnails or let the cells on screen wait after a jump or selected a photo again after Ctrl+Shift+A" \
+		on_bulk COLIBRI_BENCH_GRID=1
+}
+
+drill_resize() {
+	expect 'bench resize width=' "the grid never took the columns that fit as the window grew" \
+		on_copy COLIBRI_BENCH_RESIZE=1
+}
+
+drill_search() {
+	expect 'bench search backspace' "the grid's search bar never showed or hid or filtered as its keys and a smart album and a span of the timeline asked or a folder picked after them kept their search or a BackSpace as it slid in was lost" \
+		on_copy COLIBRI_BENCH_SEARCH=1
+}
+
+drill_cull() {
+	expect 'bench cull .* rating=3 flag=pick' "the loupe's culling keys never reached the sidecar" \
+		on_copy COLIBRI_BENCH_CULL=1
+}
+
+drill_import() {
+	expect 'bench import copied=0 duplicates=[1-9]' "a second import of the same card copied something" \
+		import_twice
+}
+
+drill_import_stop() {
+	expect 'bench import-stop closed open=true temp=0' "closing the Import dialog during an import never asked Stop Import or never closed the dialog alone or left a temp file" \
+		import_close COLIBRI_BENCH_IMPORT_STOP
+}
+
+drill_import_close() {
+	expect 'bench import-close closed temp=0' "closing the window during an import never asked Stop and Close or never closed once the import stopped or left a temp file" \
+		import_close COLIBRI_BENCH_IMPORT_CLOSE
+}
+
+drill_rename() {
+	expect 'bench rename put-back photos=1 home=true freed=true' "the renamed photos never came back or the loupe never showed its renamed photo or a refused undo lost its step or a stopped rename was never put back or the Folders pane waited for the watcher's news of them or the library opened again kept its earlier grid" \
+		on_copy COLIBRI_BENCH_RENAME=1
+}
+
+drill_compare() {
+	expect 'bench compare rated .* rating=[1-5]' "compare's sides never followed each other or a landscape's pan put the portrait beside it back in the middle or its rating never reached the sidecar" \
+		on_copy COLIBRI_BENCH_COMPARE=1
+}
+
+drill_survey() {
+	expect 'bench survey dropped count=5' "survey never painted its photos or never dropped one" \
+		on_copy COLIBRI_BENCH_SURVEY=1
+}
+
+drill_menu() {
+	expect 'bench menu done' "the photo menu never opened by the keys in the grid or the loupe or survey or the duplicates or the quality view or on the map or by a right click in compare or the loupe or offered what the view hides or its Open never reached the loupe or Shift+Left, Shift+Right or Tab failed in compare" \
+		on_copy COLIBRI_BENCH_MENU=1
+}
+
+drill_zoom() {
+	expect 'bench zoom pinch worst=' "Ctrl+scroll or a pinch moved the point under the pointer" \
+		on_copy COLIBRI_BENCH_ZOOM=1
+}
+
+drill_loading() {
+	expect 'bench loading survey spinner-at=' "a slow decode showed no spinner or a quick one showed it" \
+		on_copy COLIBRI_BENCH_LOADING=1
+}
+
+drill_tree() {
+	expect 'bench tree clicked root open=true' "the Folders pane never listed an empty folder or a folder's photos in their natural order, followed the loupe, opened a photo's menu, closed a stack a pick opened or picked and opened its rows by clicks or kept its root row open" \
+		on_copy COLIBRI_BENCH_TREE=1
+}
+
+drill_edit() {
+	expect 'bench edit crop turned=0.667 back=1.500' "the edit pane's slider moves never reached the loupe or a spot's placing and drag took two undos or a held crop aspect did not turn with the crop" \
+		on_copy COLIBRI_BENCH_EDIT=1
+}
+
+drill_export() {
+	expect 'bench export .* ok' "the edited photo was never saved at its crop's size" \
+		on_copy COLIBRI_BENCH_EXPORT=1
+}
+
+drill_stacks() {
+	expect 'bench stacks stacked=[0-9]* opened=.* saved=true' "the grid's stacks never opened or folded their photos or the config never kept every photo on its own" \
+		on_copy COLIBRI_BENCH_STACKS=1
+}
+
+drill_similar() {
+	expect 'bench similar duplicates=1' "the copies of a photo were never grouped with it or the grid made items of its own for the tab's photos or the tab never listed a copy added later or lost its active photo looking again or Enter never opened it in the loupe" \
+		on_copy COLIBRI_BENCH_SIMILAR=1
+}
+
+drill_quality() {
+	expect 'bench quality opened' "the blurred photo was never a suspect or never rejected or the scan after the rejection lost the selection or Enter never opened it in the loupe" \
+		on_copy COLIBRI_BENCH_QUALITY=1
+}
+
+drill_video() {
+	expect 'bench video .* released=true\|bench video skipped' "the clip never played in the loupe or its file was never let go" \
+		on_clip COLIBRI_BENCH_VIDEO=1
+}
+
+drill_slideshow() {
+	expect 'bench slideshow done' "the slideshow never showed its five photos" \
+		on_copy COLIBRI_BENCH_SLIDESHOW=1
+}
+
+drill_print() {
+	expect 'bench print pages=3\|bench print skipped' "the print operation never wrote three pages turned to their photos" \
+		on_copy COLIBRI_BENCH_PRINT=1
+}
+
+drill_preset_export() {
+	expect 'bench preset-export ok' "the batch never saved its files at the export preset's size without their place" \
+		on_copy COLIBRI_BENCH_PRESET_EXPORT=1
+}
+
+drill_map() {
+	expect 'bench map zoom=13 markers=' "the map never clustered the located photos" \
+		on_copy COLIBRI_BENCH_MAP=1
+}
+
+drill_geotag() {
+	expect 'bench geotag undone .* place=none' "the GPX's places never reached the sidecars or their undo never took them back" \
+		on_copy COLIBRI_BENCH_GEOTAG=1
+}
+
+drill_shell() {
+	expect 'bench shell ended held=0 recorded=0 tabs=0' "the held shell never came back with its screen and folder or after its holder ended or never ended" \
+		on_shell
+}
+
+drill_remote() {
+	expect 'bench remote rated .* rating=3' "the library served over a pipe never showed its photos or its rating never reached the sidecar" \
+		elsewhere COLIBRI_BENCH_REMOTE
+}
+
+drill_dav() {
+	expect 'bench dav rated .* rating=3' "the library over WebDAV never showed its photos or its rating never reached the sidecar" \
+		elsewhere COLIBRI_BENCH_DAV
+}
+
+drill_palette() {
+	expect 'bench palette opened .*DSCF0401' "the palette never ran its command or never opened the photo it found" \
+		on_copy COLIBRI_BENCH_PALETTE=1
+}
+
+drill_palette_bulk() {
+	expect 'bench palette opened .*DSCF0401' "the palette never found its photo among a few thousand" \
+		on_bulk COLIBRI_BENCH_PALETTE=1
+}
+
+drill_undo() {
+	expect 'bench undo tab focus=' "the window's history never undid or redid a rating or the Info pane never followed a culling key or the index's news or Tab from its Tags stopped on a details value" \
+		on_copy COLIBRI_BENCH_UNDO=1
+}
+
+drill_sidebar() {
+	expect 'bench sidebar width=280 narrowest=200 cut=none' "the sidebar never opened at 280 px or dragged down to 200 px or cut a label at 280 px" \
+		on_copy COLIBRI_BENCH_SIDEBAR=1
+}
+
+if [ -n "${HEADLESS_DIR-}" ]; then
+	# Inside the launch headless.sh set up for the one drill named.
+	"drill_$1"
+else
+	# shellcheck disable=SC2046 # one word per drill name
+	[ $# -gt 0 ] || set -- $(sed -n 's/^drill_\([a-z_]*\)() {$/\1/p' "$0")
+	for drill; do
+		echo "drill $drill"
+		"$repo/build-aux/headless.sh" "$0" "$colibri" "$library" "$drill"
+	done
+fi

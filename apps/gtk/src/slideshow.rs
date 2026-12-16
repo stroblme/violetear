@@ -103,7 +103,7 @@ pub fn start(window: &Rc<Window>) {
         })
         .collect();
     let seconds = window.shell.config.borrow().slideshow_interval_s;
-    let show = Slideshow::new(window, slides, Duration::from_secs_f64(seconds.max(0.1)));
+    let show = Slideshow::new(window, slides, interval(seconds));
     show.first_note.replace(match videos.len() {
         0 => None,
         1 => Some("A video is left out".to_string()),
@@ -424,7 +424,30 @@ fn render(slide: &Slide, edge: u32) -> Result<gdk::Texture, String> {
     Ok(decodes::texture(pipeline.render(&slide.params)))
 }
 
+/// The config's `slideshow_interval_s` as a slide's time, a tenth of a second for a NaN or one
+/// smaller and a minute, where the Preferences row stops, for one larger, since
+/// `Duration::from_secs_f64` panics on a NaN, a negative and one too large for a `Duration`.
+fn interval(seconds: f64) -> Duration {
+    let minute = Duration::from_secs(60);
+    Duration::try_from_secs_f64(seconds.max(0.1)).map_or(minute, |slide| slide.min(minute))
+}
+
 /// The slideshow's black.
 pub fn css() -> &'static str {
     ".colibri-slideshow { background-color: black; }"
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn an_interval_stays_within_a_tenth_and_a_minute() {
+        assert_eq!(interval(2.5), Duration::from_millis(2500));
+        assert_eq!(interval(0.0), Duration::from_millis(100));
+        assert_eq!(interval(-1.0), Duration::from_millis(100));
+        assert_eq!(interval(f64::NAN), Duration::from_millis(100));
+        assert_eq!(interval(f64::INFINITY), Duration::from_secs(60));
+        assert_eq!(interval(1e20), Duration::from_secs(60));
+    }
 }
