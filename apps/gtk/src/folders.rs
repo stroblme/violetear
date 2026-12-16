@@ -329,10 +329,13 @@ impl Folders {
         self.view.model().and_downcast::<gtk::SingleSelection>()
     }
 
-    /// Pick the root row, as a search of the whole library does.
+    /// Select the root row, as a search of the whole library does, which shows the whole library
+    /// itself, so the row's pick never takes the search a smart album or the timeline just made.
     pub fn pick_root(&self) {
         if let Some(selection) = self.selection() {
+            self.state.following.set(true);
             selection.set_selected(0);
+            self.state.following.set(false);
         }
     }
 

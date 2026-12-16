@@ -185,6 +185,12 @@ impl Timeline {
         self.selection.selected_item().is_some()
     }
 
+    /// Pick the first span, as a click on its row does.
+    #[cfg(feature = "bench")]
+    pub fn pick_first(&self) {
+        self.selection.set_selected(0);
+    }
+
     /// Take the pick away from a span whose search `text` no longer is, as a search typed or an
     /// album picked since.
     pub fn sync(&self, text: &str) {

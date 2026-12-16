@@ -198,13 +198,27 @@ pub fn search(window: &Rc<Window>, shot: PathBuf) {
         // A folder picked after it shows the folder whole.
         let folder = "2025";
         window.pick_folder(folder);
-        let whole = || {
+        let whole = |folder: &str| {
             let unsearched = !grid.searching() && grid.search.text().is_empty();
             (grid.folder() == folder && unsearched && grid.settled()).then(|| grid.store.n_items())
         };
         let why = "a folder picked after a smart album kept its search";
-        let n = soon(&win, why, whole).await;
+        let n = soon(&win, why, || whole(folder)).await;
         println!("bench search album query={album} photos={found} folder={folder} photos={n}");
+        // A span picked by its row while the tree has another folder picked, which it picks the
+        // root of, keeps its search until a folder is picked after it.
+        window.folders.follow("2026");
+        window.timeline.pick_first();
+        let span = "taken:2025";
+        let found = soon(&win, "a span of the timeline never kept its search", || {
+            shows(span).filter(|_| window.timeline.picked())
+        })
+        .await;
+        let folder = "2026";
+        window.pick_folder(folder);
+        let why = "a folder picked after a span of the timeline kept its search";
+        let n = soon(&win, why, || whole(folder)).await;
+        println!("bench search span query={span} photos={found} folder={folder} photos={n}");
         quit(&win);
     });
 }

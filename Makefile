@@ -270,7 +270,7 @@ drills: gtk-bench cli xvfb $(LIBRARY)/.gen-library
 	@$(call drill,COLIBRI_BENCH_PREFS=1 timeout 60 $(TARGET_DIR)/colibri,bench prefs open [0-9],Preferences never opened)
 	@$(call drill,COLIBRI_BENCH_GRID=1 $(on_copy),bench grid painted [0-9]* [1-9],the grid never painted its thumbnails)
 	@$(call drill,COLIBRI_BENCH_RESIZE=1 $(on_copy),bench resize width=,the grid never took the columns that fit as the window grew)
-	@$(call drill,COLIBRI_BENCH_SEARCH=1 $(on_copy),bench search album .* folder=,the grid's search bar never showed or hid or filtered as its keys and a smart album asked or a folder picked after the album kept its search)
+	@$(call drill,COLIBRI_BENCH_SEARCH=1 $(on_copy),bench search span .* folder=,the grid's search bar never showed or hid or filtered as its keys, a smart album and a span of the timeline asked or a folder picked after them kept their search)
 	@$(call drill,COLIBRI_BENCH_CULL=1 $(on_copy),bench cull .* rating=3 flag=pick,the loupe's culling keys never reached the sidecar)
 	@$(call drill,$(import_twice),bench import copied=0 duplicates=[1-9],a second import of the same card copied something)
 	@$(call drill,$(call import_close,COLIBRI_BENCH_IMPORT_STOP),bench import-stop closed open=true temp=0,closing the Import dialog during an import never asked Stop Import or never closed the dialog alone or left a temp file)
