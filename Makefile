@@ -242,12 +242,14 @@ on_clip = sh -c 'cp -r "$$0" "$$HEADLESS_DIR/copy" && \
 		>/dev/null 2>&1 || { echo "bench video skipped: gst-launch-1.0 cannot encode H.264 into MP4 here"; exit 0; }; } && \
 	exec timeout 60 "$$1" "$$HEADLESS_DIR/copy"' $(abspath $(LIBRARY)) $(TARGET_DIR)/colibri
 
-# Two launches on one scratch copy and state, a held shell's run and its reattach, with bash on a
-# scratch HOME, so the shell reads no rc file of the user's and writes no history of theirs. The
-# trap ends the holder by its lock in the scratch TMPDIR, whatever the drill did.
+# Three launches on one scratch copy and state, a held shell's run, its reattach and its start
+# again after the holder ended before the third as a reboot ends it, with bash on a scratch HOME,
+# so the shell reads no rc file of the user's and writes no history of theirs. The trap ends the
+# holder by its lock in the scratch TMPDIR, whatever the drill did.
 on_shell = sh -c 'cp -r "$$0" "$$HEADLESS_DIR/copy" && mkdir -p "$$HEADLESS_DIR/home" && \
 	trap "fuser -k \"$$TMPDIR\"/colibri-*/hold-1.lock >/dev/null 2>&1" EXIT && \
-	for step in open back; do \
+	for step in open back lost; do \
+		[ $$step != lost ] || fuser -k "$$TMPDIR"/colibri-*/hold-1.lock >/dev/null 2>&1; \
 		COLIBRI_BENCH_SHELL=$$step SHELL=/bin/bash HOME="$$HEADLESS_DIR/home" timeout 60 "$$1" "$$HEADLESS_DIR/copy" || exit 1; \
 	done' $(abspath $(LIBRARY)) $(TARGET_DIR)/colibri
 
@@ -293,7 +295,7 @@ drills: gtk-bench cli xvfb $(LIBRARY)/.gen-library
 	@$(call drill,COLIBRI_BENCH_PRESET_EXPORT=1 $(on_copy),bench preset-export ok,the batch never saved its files at the export preset's size without their place)
 	@$(call drill,COLIBRI_BENCH_MAP=1 $(on_copy),bench map zoom=13 markers=,the map never clustered the located photos)
 	@$(call drill,COLIBRI_BENCH_GEOTAG=1 $(on_copy),bench geotag undone .* place=none,the GPX's places never reached the sidecars or their undo never took them back)
-	@$(call drill,$(on_shell),bench shell ended held=0 tabs=0,the held shell never came back with its screen and folder or never ended)
+	@$(call drill,$(on_shell),bench shell ended held=0 recorded=0 tabs=0,the held shell never came back with its screen and folder or after its holder ended or never ended)
 	@$(call drill,$(call elsewhere,COLIBRI_BENCH_REMOTE),bench remote rated .* rating=3,the library served over a pipe never showed its photos or its rating never reached the sidecar)
 	@$(call drill,$(call elsewhere,COLIBRI_BENCH_DAV),bench dav rated .* rating=3,the library over WebDAV never showed its photos or its rating never reached the sidecar)
 	@$(call drill,COLIBRI_BENCH_PALETTE=1 $(on_copy),bench palette opened .*DSCF0401,the palette never ran its command or never opened the photo it found)

@@ -44,6 +44,10 @@ impl Shell {
         self.applied.replace(config.clone());
         self.config.replace(config);
         self.watch();
+        // A config that did not parse lists no recent library, which would end every shell.
+        if broken.is_none() {
+            crate::terminal::sweep(self);
+        }
     }
 
     /// Open what the command line names in the window, built if there is none yet: the folder

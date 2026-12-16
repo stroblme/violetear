@@ -1,4 +1,4 @@
-//! `COLIBRI_BENCH_SHELL`, a held shell across two launches on one scratch state, as accent's
+//! `COLIBRI_BENCH_SHELL`, a held shell across three launches on one scratch state, as accent's
 //! `ACCENT_BENCH_HOLD` drills it.
 //!
 //! `open` opens a terminal at the library root, runs `colibri-cli query 'rating:>=4'` in it
@@ -6,8 +6,9 @@
 //! path in the answer lights under the pointer and that F10 reaches a program in the shell, then
 //! moves the shell into `2025`, which it reports by OSC 7, prints the times and closes the
 //! window. `back` finds the shell attached again behind the grid, shows it, checks its screen and
-//! folder came back, has Close Tab ask before it ends the `sleep` it runs, answers Close and ends
-//! the holder with `fuser -k` on its lock.
+//! folder came back and closes the window. Between it and `lost` the Makefile ends the holder, as
+//! a reboot would, and `lost` finds the shell started again in `2025`, asks before Close Tab
+//! ends the `sleep` it runs, answers Close and ends the holder with `fuser -k` on its lock.
 //! `hold` runs the query as `open` does and stays, for a picture.
 //!
 //! The holder lives in `$TMPDIR/colibri-<uid>`, so the drill refuses a `TMPDIR` that is not the
@@ -49,7 +50,8 @@ pub fn drill(window: &Rc<Window>, step: String) {
             std::process::exit(1);
         }
         match step.as_str() {
-            "back" => back(&window, &lock).await,
+            "back" => back(&window).await,
+            "lost" => lost(&window, &lock).await,
             hold => open(&window, hold == "hold").await,
         }
     });
@@ -178,7 +180,7 @@ fn folder(term: &Term) -> Option<()> {
     uri.ends_with("/copy/2025").then_some(())
 }
 
-async fn back(window: &Rc<Window>, lock: &Path) {
+async fn back(window: &Rc<Window>) {
     let start = Instant::now();
     let Some(term) = until(Duration::from_secs(10), || {
         window.terminals().first().cloned()
@@ -210,6 +212,38 @@ async fn back(window: &Rc<Window>, lock: &Path) {
     );
     if !folder {
         return fail(window, "the shell's folder never came back with its screen");
+    }
+    window.window.close();
+}
+
+/// The shell the holder lost, started again in the folder it was last in.
+async fn lost(window: &Rc<Window>, lock: &Path) {
+    let Some(term) = until(Duration::from_secs(10), || {
+        window.terminals().first().cloned()
+    })
+    .await
+    else {
+        return fail(window, "the lost shell was not started again");
+    };
+    window.tabs.set_selected_page(&term.page);
+    let prompt = until(Duration::from_secs(10), || {
+        (!term.text().trim().is_empty()).then_some(())
+    });
+    if prompt.await.is_none() {
+        return fail(window, "the lost shell never printed a prompt");
+    }
+    term.view.feed_child(b"pwd\n");
+    let folder = until(Duration::from_secs(5), || {
+        term.text().contains("/copy/2025\n").then_some(())
+    });
+    let folder = folder.await.is_some();
+    println!("bench shell lost folder={folder}");
+    if !folder {
+        let text = term.text();
+        return fail(
+            window,
+            &format!("the lost shell did not start in 2025: {text}"),
+        );
     }
     end(window, &term, lock).await;
 }
@@ -243,12 +277,14 @@ async fn end(window: &Rc<Window>, term: &Rc<Term>, lock: &Path) {
     // The holder hangs up, and kills what is left after a second.
     glib::timeout_future(Duration::from_millis(1500)).await;
     let held = crate::terminal::held_listing().lines().count();
+    let records = colibri_core::paths::state_dir().join("terminals");
+    let recorded = std::fs::read_dir(records).map_or(0, |files| files.count());
     let _ = std::process::Command::new("fuser")
         .arg("-k")
         .arg(lock)
         .output();
     println!(
-        "bench shell ended held={held} tabs={}",
+        "bench shell ended held={held} recorded={recorded} tabs={}",
         window.terminals().len()
     );
     if let Some(app) = window.window.application() {

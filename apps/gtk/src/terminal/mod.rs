@@ -13,7 +13,7 @@ mod holder;
 mod links;
 mod tabs;
 
-pub use tabs::{focused, install, let_go, reattach, repaint};
+pub use tabs::{focused, install, let_go, reattach, repaint, sweep};
 
 use crate::window::Window;
 use adw::prelude::*;

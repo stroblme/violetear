@@ -254,7 +254,8 @@ It follows the [GNOME Human Interface Guidelines](https://developer.gnome.org/hi
 - **Terminal shells are held** by `colibri-cli hold`, accent's holder, one process a user and machine that owns each shell's pty and a `vt100` model of its screen, and a tab reaches its shell through `colibri-cli attach <id>` in its own pty, as dtach does.
   The holder starts on demand, leaves after its last shell, and keeps its socket and lock in `$TMPDIR/colibri-<uid>/`, so a run on a scratch `TMPDIR` never reaches the user's shells, and an app started with another `TMPDIR` reaches neither them nor their holder.
   An attach sends the shell's id, folder, owner and environment, and the holder starts the shell where it holds none of that id and otherwise replays its history, screen, title, the folder it last reported (OSC 7) and reporting modes, handing the shell to the newest terminal.
-  A library's shells name its root as their owner, which `colibri-cli held` lists, so the holder is their only record and nothing is written down.
+  A library's shells name its root as their owner, which `colibri-cli held` lists, and the window writes each down in `terminals/<id>` under the state directory with the folder it last reported, so a shell the holder lost starts again there.
+  At startup the shells written down for a library no longer among the recent ones are ended where no terminal shows them and forgotten, while a shell this state directory did not write down is left alone, and so is every shell while the config does not parse or lists no recent library.
 - **Drills** are `COLIBRI_BENCH_*` environment variables in a build with the gtk crate's `bench` feature, which a shipped build leaves out.
   They run headless under Xvfb on a private session bus with scratch XDG directories (`build-aux/headless.sh`), on a generated library only (`make library`).
   A web address the app opens there, as a Nextcloud sign-in does, is only noted in `$HEADLESS_DIR/opened`, since with no portal GIO would start the user's own browser on their profile.
@@ -691,8 +692,8 @@ It follows the [GNOME Human Interface Guidelines](https://developer.gnome.org/hi
   New Terminal (`Ctrl+J`, `win.terminal`, the primary menu) opens one in front at the library root, or at home without a library, and Open in Terminal on a folder's row opens one in that folder, the keyboard on it either way.
 - Every shell is held by `colibri-cli hold` (Architecture) and reached through `colibri-cli attach` in the tab's pty, so Close Tab or the tab's × ends the shell, while closing the window or opening another library only lets go of it.
   Where the holder lists a program running in the shell, Close Tab first asks in an `AdwAlertDialog`, Close Terminal?, whose default and close response is Cancel beside a destructive Close, as accent asks before it ends a terminal editor.
-  Opening the library again puts each of its held shells back in a tab behind the one in front, oldest first and titled with the title it last set, and attaches it once it is first shown, so its screen is replayed at the size it keeps.
-  A shell of no library ends with its window or as a library opens, since nothing would attach it again, and a shell the holder lost, as to a reboot, does not come back.
+  Opening the library again puts each of its held shells back in a tab behind the one in front, oldest first and titled with the title it last set, then each shell the holder lost, as to a reboot, started again in the folder it last reported, and attaches it once it is first shown, so its screen is replayed at the size it keeps.
+  A shell of no library ends with its window or as a library opens, since nothing would attach it again.
 - The shell gets `COLIBRI_LIBRARY`, the library's root, and the app's own folder first on its `PATH`, so it runs the `colibri-cli` beside the app, an installation's or a build's in `target/`, and `colibri-cli query 'rating:>=4'` searches the library it was opened on.
   `COLIBRI_CLI` names that `colibri-cli` as well, for a script in a shell whose rc file builds `PATH` anew.
   Without `colibri-cli` there the tab runs `$SHELL` unheld and says so once a window.
