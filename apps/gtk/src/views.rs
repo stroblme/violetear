@@ -374,27 +374,41 @@ impl Window {
 
     /// Open the loupe on `item`, one of the grid's photos, as [`Self::open_loupe`] does.
     fn open_loupe_on(self: &Rc<Self>, item: &Item) {
-        let (Some(grid), Some(loupe)) = (self.grid(), self.loupe()) else {
+        let Some(loupe) = self.loupe() else {
             return;
         };
-        let page = match loupe.page.parent() {
-            Some(_) => self.tabs.page(&loupe.page),
-            None => self.tabs.insert(
-                &loupe.page,
-                self.tabs.page_position(&self.tabs.page(&grid.page)) + 1,
-            ),
+        let Some(tab) = self.tab_after_grid(&loupe.page) else {
+            return;
         };
         loupe.show(item);
         self.opened(&item.rel());
-        self.tabs.set_selected_page(&page);
-        // On idle, as a double-click's cell takes the keyboard back after it activates.
-        let page = loupe.page.downgrade();
+        self.select_tab(&tab);
+        self.loupe_moved();
+    }
+
+    /// The tab of `page`, opened right after the grid's where it is not open yet.
+    fn tab_after_grid(&self, page: &impl IsA<gtk::Widget>) -> Option<adw::TabPage> {
+        let grid = self.grid()?;
+        Some(match page.parent() {
+            Some(_) => self.tabs.page(page),
+            None => self.tabs.insert(
+                page,
+                self.tabs.page_position(&self.tabs.page(&grid.page)) + 1,
+            ),
+        })
+    }
+
+    /// Bring `tab` to the front and give its page the keyboard.
+    fn select_tab(&self, tab: &adw::TabPage) {
+        self.tabs.set_selected_page(tab);
+        // On idle, as a double-click's cell or a click on the key's way may take the keyboard
+        // back after it.
+        let page = tab.child().downgrade();
         glib::idle_add_local_once(move || {
             if let Some(page) = page.upgrade() {
                 page.grab_focus();
             }
         });
-        self.loupe_moved();
     }
 
     /// Title the loupe's tab after its photo, with a video's icon for a video, and show it in the
@@ -512,26 +526,12 @@ impl Window {
     /// Bring `page` to the front in its one tab, opened right after the grid's with `icon` and
     /// `title` where it is not open yet, and give it the keyboard.
     pub(crate) fn bring_up(&self, page: &impl IsA<gtk::Widget>, icon: &str, title: &str) {
-        let Some(grid) = self.grid() else {
+        let Some(tab) = self.tab_after_grid(page) else {
             return;
-        };
-        let tab = match page.parent() {
-            Some(_) => self.tabs.page(page),
-            None => self.tabs.insert(
-                page,
-                self.tabs.page_position(&self.tabs.page(&grid.page)) + 1,
-            ),
         };
         tab.set_icon(Some(&gio::ThemedIcon::new(icon)));
         tab.set_title(title);
-        self.tabs.set_selected_page(&tab);
-        // On idle, as a click on the key's way may take the keyboard back after it.
-        let page = page.upcast_ref::<gtk::Widget>().downgrade();
-        glib::idle_add_local_once(move || {
-            if let Some(page) = page.upgrade() {
-                page.grab_focus();
-            }
-        });
+        self.select_tab(&tab);
         self.sync_info();
     }
 
