@@ -285,19 +285,13 @@ impl Quality {
         window.count_unanalysed();
     }
 
-    /// List `suspects`, each photo the grid's item where it has one, else the one the tab held,
-    /// so an edit shows in both and a cull here writes what the grid's edits left. A photo the tab
-    /// held takes in what the scan read, unless a write landed after the grid's query `asked`, and
-    /// only the span that changed is spliced, keeping the selection.
+    /// List `suspects`, each photo the one item the window has for it (`Window::shared`), so an
+    /// edit shows in every view and a cull here writes what the grid's edits left. A photo held
+    /// already takes in what the scan read, unless a write landed after the grid's query `asked`,
+    /// and only the span that changed is spliced, keeping the selection.
     fn show(&self, window: &Window, suspects: Vec<colibri_core::quality::Suspect>, asked: u64) {
         let old = self.items();
-        let grid: Vec<Item> = window
-            .grid()
-            .map(|g| g.items().collect())
-            .unwrap_or_default();
-        let shared: HashMap<String, Item> = (old.iter().cloned().chain(grid))
-            .map(|i| (i.rel(), i))
-            .collect();
+        let shared = window.shared();
         let mut reasons = HashMap::new();
         let items: Vec<Item> = (suspects.into_iter())
             .map(|suspect| {
@@ -310,7 +304,7 @@ impl Quality {
                         }
                         item.clone()
                     }
-                    None => Item::new(suspect.photo),
+                    None => window.item(suspect.photo),
                 }
             })
             .collect();

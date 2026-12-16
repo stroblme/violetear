@@ -18,6 +18,7 @@ use crate::{compare, cull, menu, survey};
 use adw::prelude::*;
 use colibri_core::Query;
 use gtk::{gdk, gio, glib};
+use std::collections::HashMap;
 use std::rc::Rc;
 use std::sync::Arc;
 use std::time::Duration;
@@ -308,6 +309,24 @@ impl Window {
         let mut held = (self.groups.borrow().as_ref()).map_or_else(Vec::new, |g| g.items());
         held.extend((self.quality.borrow().as_ref()).map_or_else(Vec::new, |q| q.items()));
         held
+    }
+
+    /// The item of each photo the window's views hold, by its path: the duplicates' and the
+    /// quality suspects', then the grid's with the partners its closed stacks hide, which win, so
+    /// a tab takes the one item the window has for a photo.
+    pub(crate) fn shared(&self) -> HashMap<String, Item> {
+        let grid: Vec<Item> = self.grid().map(|g| g.items().collect()).unwrap_or_default();
+        (self.held().into_iter().chain(self.with_partners(&grid)))
+            .map(|i| (i.rel(), i))
+            .collect()
+    }
+
+    /// A new item for `photo`, which no view holds, marked as the grid marks one with edits not
+    /// saved.
+    pub(crate) fn item(&self, photo: colibri_core::Photo) -> Item {
+        let item = Item::new(photo);
+        item.set_edited(self.edit.unsaved(&item.rel()));
+        item
     }
 
     /// `items` with the partners each closed stack's top among them stands for in the grid.

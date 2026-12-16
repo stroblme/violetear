@@ -76,9 +76,10 @@ pub struct Groups {
     ticket: Cell<u64>,
     /// The analysis pass's batches the window had heard of as the newest find was asked.
     heard: Cell<u64>,
-    /// The find whose answer is listed.
-    #[cfg(feature = "bench")]
-    landed: Cell<u64>,
+    /// Whether the newest find is on its way, and whether the library changed since it was asked,
+    /// so it looks again once it lands.
+    running: Cell<bool>,
+    again: Cell<bool>,
     window: Weak<Window>,
 }
 
@@ -129,8 +130,8 @@ impl Groups {
             thumbs,
             ticket: Cell::new(0),
             heard: Cell::new(0),
-            #[cfg(feature = "bench")]
-            landed: Cell::new(0),
+            running: Cell::new(false),
+            again: Cell::new(false),
             window: Rc::downgrade(window),
         });
         groups.list.set_factory(Some(&groups.factory()));
@@ -276,6 +277,7 @@ impl Groups {
         }
         let ticket = self.ticket.get() + 1;
         self.ticket.set(ticket);
+        self.running.set(true);
         self.heard.set(window.batches.get());
         let asked = window.grid().map_or(0, |g| g.ticket());
         if self.store.n_items() == 0 {
@@ -306,13 +308,15 @@ impl Groups {
             let Some(window) = groups.window.upgrade() else {
                 return;
             };
+            groups.running.set(false);
             match found {
                 Some(Ok(found)) => groups.show(&window, found, asked),
                 Some(Err(e)) => window.toast(&format!("Cannot look through the library: {e}")),
                 None => {}
             }
-            #[cfg(feature = "bench")]
-            groups.landed.set(ticket);
+            if groups.again.take() {
+                groups.start(groups.find.get());
+            }
         });
         if find == Find::Similar {
             window.count_unanalysed();
@@ -321,18 +325,12 @@ impl Groups {
         }
     }
 
-    /// Show `found`, each photo the grid's item where it has one, else the one the tab held, so an
-    /// edit shows in both and a cull here writes what the grid's edits left. A photo the tab held
+    /// Show `found`, each photo the one item the window has for it (`Window::shared`), so an edit
+    /// shows in every view and a cull here writes what the grid's edits left. A photo held already
     /// takes in what the find read, unless a write landed after the grid's query `asked`, and the
     /// rows from the first group that changed on are laid out again, the active photo kept.
     fn show(&self, window: &Window, found: Vec<Vec<(Photo, Option<u32>)>>, asked: u64) {
-        let grid: Vec<Item> = window
-            .grid()
-            .map(|g| g.items().collect())
-            .unwrap_or_default();
-        let shared: HashMap<String, Item> = (self.items().into_iter().chain(grid))
-            .map(|i| (i.rel(), i))
-            .collect();
+        let shared = window.shared();
         let groups: Vec<Group> = (found.into_iter())
             .map(|group| {
                 let (items, details) = (group.into_iter())
@@ -345,7 +343,7 @@ impl Groups {
                                 }
                                 item.clone()
                             }
-                            None => Item::new(photo),
+                            None => window.item(photo),
                         };
                         (item, details)
                     })
@@ -393,9 +391,15 @@ impl Groups {
         window.sync_info();
     }
 
-    /// Look again, as the library changed, while the tab is open.
+    /// Look again, as the library changed, while the tab is open, or once the find on its way
+    /// lands, so a run of news costs one find at a time.
+    // ponytail: a find reads every file that shares its size with another and compares every
+    // pHash pair again, which a cull's own news asks for too. Keep the blake3 hashes in the index
+    // by size and mtime if a large library feels it.
     pub fn refresh(self: &Rc<Self>) {
-        if self.page.parent().is_some() {
+        if self.running.get() {
+            self.again.set(true);
+        } else if self.page.parent().is_some() {
             self.start(self.find.get());
         }
     }
@@ -409,7 +413,7 @@ impl Groups {
         }
         analysis::show_left(&self.banner, left);
         if analysis::ended(left, self.heard.get(), heard) {
-            self.start(Find::Similar);
+            self.refresh();
         }
     }
 
@@ -554,12 +558,14 @@ impl Groups {
         self.store.remove_all();
         self.groups.take();
         self.ticket.set(self.ticket.get() + 1);
+        self.running.set(false);
+        self.again.set(false);
     }
 
     /// The groups listed, each as its photos' paths, once the newest find has landed.
     #[cfg(feature = "bench")]
     pub fn listed(&self) -> Option<Vec<Vec<String>>> {
-        let landed = self.landed.get() == self.ticket.get();
+        let landed = !self.running.get();
         let groups = self.groups.borrow();
         landed.then(|| {
             (groups.iter())

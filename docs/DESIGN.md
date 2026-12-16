@@ -552,7 +552,7 @@ It follows the [GNOME Human Interface Guidelines](https://developer.gnome.org/hi
   Enter or a double-click opens the active photo itself in the loupe, as the Folders pane opens a photo, its folder shown in the grid where the grid does not list it.
   A right click on a photo makes it the active one and opens its menu (Photo menu).
 - Reject All but the Best, the button over each group or `B` for the active photo's, keeps the group's highest rated photo, of those rated alike the largest file and of those alike in size the oldest, and rejects the rest through the culling's writes, with Undo in the toast (user decision 2026-12-15).
-- The groups are looked for again after each burst of the library's news, and only the rows from the first group that changed on are laid out again, the active photo kept where it is still listed.
+- The groups are looked for again after each burst of the library's news, one find at a time, so news during a find asks once more as it lands, and only the rows from the first group that changed on are laid out again, the active photo kept where it is still listed.
 - While the analysis pass still measures photos a banner counts them, and the similar photos are looked for again once it is done with a batch the last find did not see, since only a measured photo has a pHash, while duplicates need no pass.
 - A library without groups says so in an `AdwStatusPage`, and Escape goes back to the grid.
 
