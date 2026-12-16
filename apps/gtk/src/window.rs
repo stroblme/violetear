@@ -244,6 +244,7 @@ impl Window {
             .content(toasts.widget())
             .build();
         install_collapse(&window, &split, &sidebar_column);
+        crate::source::set_hidden(&shell.config.borrow().libraries);
         let writes = Serial::new("colibri-writes");
         // The edits just made reach their sidecars before the window goes.
         let flushed = writes.clone();
@@ -388,6 +389,30 @@ impl Window {
         {
             grid.refresh();
         }
+        if old.libraries != new.libraries {
+            crate::source::set_hidden(&new.libraries);
+            self.folders.set_hidden(&self.hidden());
+            self.refresh_soon();
+        }
+    }
+
+    /// The folders hidden from the grid of the library open.
+    pub(crate) fn hidden(&self) -> Vec<String> {
+        let Some(library) = self.library() else {
+            return Vec::new();
+        };
+        self.shell
+            .config
+            .borrow()
+            .hidden(&library.address())
+            .to_vec()
+    }
+
+    /// Hide the folder `rel` of the library open from the grid, or show it again.
+    pub(crate) fn hide_folder(self: &Rc<Self>, rel: &str, hidden: bool) {
+        if let Some(address) = self.library().map(|l| l.address()) {
+            self.shell.update(|c| c.set_hidden(&address, rel, hidden));
+        }
     }
 
     fn fill_recent(self: &Rc<Self>) {
@@ -395,9 +420,11 @@ impl Window {
         start::fill(&self.recent, &recent, &Rc::downgrade(self));
     }
 
-    /// The window's Preferences, built at its first call.
+    /// The window's Preferences, built at its first call, on the library open.
     pub(crate) fn prefs(&self) -> &Preferences {
-        self.prefs.get_or_init(|| Preferences::new(&self.shell))
+        let prefs = self.prefs.get_or_init(|| Preferences::new(&self.shell));
+        prefs.set_library(self.library().map(|l| l.address()));
+        prefs
     }
 
     /// Set an open Preferences to a config taken in from the file.

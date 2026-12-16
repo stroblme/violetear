@@ -21,6 +21,8 @@ const THEMES: [(Theme, &str); 4] = [
 pub struct Preferences {
     dialog: adw::PreferencesDialog,
     rows: Rc<Rows>,
+    /// The address of the library open in the window, whose hidden folders the dialog lists.
+    library: Rc<RefCell<Option<String>>>,
 }
 
 impl Preferences {
@@ -37,10 +39,22 @@ impl Preferences {
         page.add(&appearance_group(&rows));
         page.add(&culling_group(&rows));
         page.add(&slideshow_group(&rows));
+        let library = Rc::default();
+        page.add(&hidden_group(&rows, &library));
         page.add(&reset_group(&rows));
         dialog.add(&page);
         close_on_outside_press(dialog.upcast_ref());
-        Preferences { dialog, rows }
+        Preferences {
+            dialog,
+            rows,
+            library,
+        }
+    }
+
+    /// List the hidden folders of the library at `address`, or none while no library is open,
+    /// from the next [`present`](Self::present) on.
+    pub fn set_library(&self, address: Option<String>) {
+        self.library.replace(address);
     }
 
     /// Show the dialog, its rows set to the config first: a value moved while it was shut, by a
@@ -176,14 +190,61 @@ fn slideshow_group(rows: &Rc<Rows>) -> adw::PreferencesGroup {
     group
 }
 
+/// The library's folders hidden from the grid, a row each with a button showing it in the grid
+/// again, after accent's agent folders, and nothing while no library is open.
+fn hidden_group(rows: &Rc<Rows>, library: &Rc<RefCell<Option<String>>>) -> adw::PreferencesGroup {
+    let group = adw::PreferencesGroup::builder()
+        .title("Hidden Folders")
+        .description(
+            "Their photos are left out of the grid of every folder above them. A folder's menu in the Folders pane hides it",
+        )
+        .visible(false)
+        .build();
+    let shown: RefCell<Vec<adw::ActionRow>> = RefCell::default();
+    let (weak, library) = (Rc::downgrade(rows), library.clone());
+    rows.follow(&group, move |group, config| {
+        for row in shown.take() {
+            group.remove(&row);
+        }
+        let address = library.borrow().clone();
+        group.set_visible(address.is_some());
+        let Some(address) = address else {
+            return;
+        };
+        for rel in config.hidden(&address) {
+            let row = adw::ActionRow::builder()
+                .title(rel)
+                .use_markup(false)
+                .build();
+            let show = gtk::Button::builder()
+                .icon_name("list-remove-symbolic")
+                .tooltip_text("Show in Grid")
+                .valign(gtk::Align::Center)
+                .css_classes(["flat"])
+                .build();
+            let (weak, address, rel) = (weak.clone(), address.clone(), rel.clone());
+            show.connect_clicked(move |_| {
+                if let Some(rows) = weak.upgrade() {
+                    rows.set(|c| c.set_hidden(&address, &rel, false));
+                    rows.refresh();
+                }
+            });
+            row.add_suffix(&show);
+            group.add(&row);
+            shown.borrow_mut().push(row);
+        }
+    });
+    group
+}
+
 /// Where `theme` sits in [`THEMES`].
 fn theme_index(theme: Theme) -> u32 {
     THEMES.iter().position(|(t, _)| *t == theme).unwrap_or(0) as u32
 }
 
 /// Restore Defaults, which keeps the recent libraries, the one reopened at startup, the smart
-/// albums, the presets, the export presets, the last import's template and mode and the Nextcloud
-/// accounts: they are the user's, not settings with a default.
+/// albums, the presets, the export presets, the last import's template and mode, the Nextcloud
+/// accounts and each library's hidden folders: they are the user's, not settings with a default.
 fn reset_group(rows: &Rc<Rows>) -> adw::PreferencesGroup {
     let group = adw::PreferencesGroup::new();
     let row = adw::ButtonRow::builder().title("Restore Defaults").build();
@@ -201,6 +262,7 @@ fn reset_group(rows: &Rc<Rows>) -> adw::PreferencesGroup {
                 import_template: std::mem::take(&mut c.import_template),
                 import_move: c.import_move,
                 nextcloud: std::mem::take(&mut c.nextcloud),
+                libraries: std::mem::take(&mut c.libraries),
                 ..Config::default()
             }
         });

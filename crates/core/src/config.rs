@@ -122,6 +122,20 @@ pub struct Config {
     /// The Nextcloud accounts signed in, whose app passwords the keyring keeps.
     #[serde(rename = "nextcloud", skip_serializing_if = "Vec::is_empty")]
     pub nextcloud: Vec<NextcloudAccount>,
+    /// What colibri keeps for each library, by its path or address as the recent libraries name
+    /// it, after accent's per-vault tables.
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    pub libraries: BTreeMap<String, LibraryConfig>,
+}
+
+/// What colibri keeps for one library, a `[libraries."<path or address>"]` table.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct LibraryConfig {
+    /// The folders hidden from the grid, relative to the library, sorted, whose photos a listing
+    /// of a folder above them leaves out (`Query::hiding`).
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub hidden: Vec<String>,
 }
 
 /// A Nextcloud account, a `[[nextcloud]]` table, whose app password lives in the keyring and
@@ -168,6 +182,7 @@ impl Default for Config {
             smart_albums: Vec::new(),
             export_presets: Vec::new(),
             nextcloud: Vec::new(),
+            libraries: BTreeMap::new(),
         }
     }
 }
@@ -227,6 +242,30 @@ impl Config {
         self.recent_libraries.insert(0, root.to_path_buf());
         self.recent_libraries.truncate(RECENT);
         self.last_library = Some(root.to_path_buf());
+    }
+
+    /// The folders hidden from the grid of the library at `address`.
+    pub fn hidden(&self, address: &str) -> &[String] {
+        self.libraries.get(address).map_or(&[], |l| &l.hidden)
+    }
+
+    /// Hide the folder `rel` of the library at `address` from the grid, or show it again, the
+    /// library's table going once it holds nothing.
+    pub fn set_hidden(&mut self, address: &str, rel: &str, hidden: bool) {
+        let library = self.libraries.entry(address.to_string()).or_default();
+        match (
+            library.hidden.binary_search_by(|h| h.as_str().cmp(rel)),
+            hidden,
+        ) {
+            (Err(at), true) => library.hidden.insert(at, rel.to_string()),
+            (Ok(at), false) => {
+                library.hidden.remove(at);
+            }
+            _ => {}
+        }
+        if *library == LibraryConfig::default() {
+            self.libraries.remove(address);
+        }
     }
 
     /// Take `root` out of the recent libraries, and out of startup if it was the last one open.
@@ -838,5 +877,32 @@ mod tests {
                 .any(|p| p == Path::new("/l5"))
         );
         assert_eq!(config.last_library, None);
+    }
+
+    /// A library's hidden folders are a table of its own, kept sorted and once each, written
+    /// after the plain keys, and the table goes with its last folder.
+    #[test]
+    fn a_hidden_folder_is_kept_per_library_and_its_table_goes_with_the_last() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut file = file_in(&dir);
+        let mut config = Config::default();
+        config.set_hidden("/home/me/Pictures", "b/edited", true);
+        config.set_hidden("/home/me/Pictures", "a/edited", true);
+        config.set_hidden("/home/me/Pictures", "a/edited", true);
+        config.set_hidden("ssh://host/photos", "x", true);
+        assert_eq!(config.hidden("/home/me/Pictures"), ["a/edited", "b/edited"]);
+        assert!(file.save(&config).unwrap());
+        let written = std::fs::read_to_string(file.path()).unwrap();
+        assert!(
+            written.contains("[libraries.\"/home/me/Pictures\"]\nhidden = ["),
+            "{written}"
+        );
+        let (reread, broken) = ConfigFile::at(file.path().to_path_buf()).load();
+        assert!(broken.is_none(), "{written}");
+        assert_eq!(reread, config);
+
+        config.set_hidden("ssh://host/photos", "x", false);
+        assert!(config.hidden("ssh://host/photos").is_empty());
+        assert!(!config.libraries.contains_key("ssh://host/photos"));
     }
 }

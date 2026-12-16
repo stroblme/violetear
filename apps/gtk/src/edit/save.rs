@@ -66,6 +66,35 @@ pub async fn save_to(
     }
 }
 
+/// The folder `folder` as the library at `root` names it, where a save would make it inside the
+/// library, `None` for one that is there already or lies outside it.
+fn made_in(root: &Path, folder: &Path) -> Option<String> {
+    let rel = folder.strip_prefix(root).ok()?.to_str()?;
+    (!rel.is_empty() && !folder.exists()).then(|| rel.to_string())
+}
+
+/// Hide `folder` from the grid where a save is about to make it inside the library open, before
+/// its photos could reach the grid (user decision 2026-12-16), answering its path there.
+fn hide_new(window: &Rc<Window>, folder: &Path) -> Option<String> {
+    let library = window.library()?;
+    let rel = made_in(library.local()?.root(), folder)?;
+    window.hide_folder(&rel, true);
+    Some(rel)
+}
+
+/// What a save's toast adds where it hid its folder, `hid` by [`hide_new`], which is shown in the
+/// grid again where the save never made it.
+fn hidden_said(window: &Rc<Window>, hid: Option<String>, folder: &Path) -> &'static str {
+    match hid {
+        Some(rel) if !folder.exists() => {
+            window.hide_folder(&rel, false);
+            ""
+        }
+        Some(_) => ", which is now hidden from the grid",
+        None => "",
+    }
+}
+
 /// Write `meta` into a sidecar beside the saved file `dest`, without its place for `NoGps` and
 /// not at all for the copyright alone, which a sidecar of colibri's own does not hold.
 fn carry(dest: &Path, meta: Meta, what: Metadata) -> colibri_core::Result<()> {
@@ -122,16 +151,19 @@ pub fn save_as(window: &Rc<Window>) {
             dialog.close();
             let (item, params) = (item.clone(), window.edit.params(&item.rel()));
             let here = here.clone();
+            let hid = hide_new(&window, &folder);
             glib::spawn_future_local(async move {
-                let file = name_of(&dest);
-                match save_to(&window, &item, params, dest, opts).await {
+                let (file, place) = (name_of(&dest), name_of(&folder));
+                let saved = save_to(&window, &item, params, dest, opts).await;
+                let hidden = hidden_said(&window, hid, &folder);
+                match saved {
                     Ok(()) => {
+                        window.toast(&format!("Saved {file} into {place}{hidden}"));
                         // Only a folder picked is kept, so the next photo saves beside itself.
                         window
                             .edit
                             .folder
                             .replace((folder != here).then_some(folder));
-                        window.toast(&format!("Saved {file}"));
                     }
                     Err(why) => window.toast(&format!("Cannot save {file}: {why}")),
                 }
@@ -326,6 +358,7 @@ fn run_batch(
     opts: ExportOptions,
 ) {
     let n = sources.len();
+    let hid = hide_new(window, &folder);
     let (tx, mut rx) = futures_channel::mpsc::unbounded::<usize>();
     let (bar, busy) = (progress.downgrade(), Rc::new(window.busy.start()));
     let filled = Rc::downgrade(&busy);
@@ -366,12 +399,13 @@ fn run_batch(
         crate::bench::exported(&results);
         let saved = results.iter().filter(|r| r.is_ok()).count();
         let place = name_of(&folder);
+        let hidden = hidden_said(&window, hid, &folder);
         let failed = results.iter().find_map(|r| r.as_ref().err());
         let said = match (saved, failed) {
-            (1, None) => format!("Saved one photo to {place}"),
-            (_, None) => format!("Saved {saved} photos to {place}"),
+            (1, None) => format!("Saved one photo to {place}{hidden}"),
+            (_, None) => format!("Saved {saved} photos to {place}{hidden}"),
             (saved, Some(e)) => {
-                format!("Saved {saved} of {n} photos to {place}. Cannot save the rest: {e}")
+                format!("Saved {saved} of {n} photos to {place}{hidden}. Cannot save the rest: {e}")
             }
         };
         window.toast(&said);
@@ -413,4 +447,23 @@ fn dialog(
         }
     ));
     (dialog, page, cancel, save)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Only a folder the save would make inside the library is hidden, by its path there.
+    #[test]
+    fn a_save_hides_the_folder_it_makes_in_the_library() {
+        let root = tempfile::tempdir().unwrap();
+        let root = root.path();
+        let made = root.join("2026").join(EDITED);
+        assert_eq!(made_in(root, &made).as_deref(), Some("2026/edited"));
+        std::fs::create_dir_all(&made).unwrap();
+        assert_eq!(made_in(root, &made), None, "it is there already");
+        let outside = tempfile::tempdir().unwrap();
+        assert_eq!(made_in(root, &outside.path().join(EDITED)), None);
+        assert_eq!(made_in(root, root), None);
+    }
 }

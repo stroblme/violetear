@@ -8,19 +8,38 @@
 //! a refusal late. [`Source::file`] and [`Source::thumbnail`] answer a local path, the file itself
 //! here and a copy in the cache for a library elsewhere, which the core decodes as it decodes any
 //! file. They wait on the network, so only a worker calls them.
+//!
+//! Every listing of a folder leaves out the folders hidden from the grid below it
+//! (`Query::hiding`), as the config keeps them for the library's address, while the Folders pane's
+//! own listing of a folder's photos keeps them.
 
 use colibri_api::ssh::Url;
 use colibri_api::{RemoteLibrary, Result};
+use colibri_core::config::LibraryConfig;
 use colibri_core::index::Timeline;
 use colibri_core::quality::{Suspect, Thresholds};
 use colibri_core::similar::Alike;
 use colibri_core::stack::{self, Stack};
 use colibri_core::{Library, Meta, Photo, Query, paths, thumb};
 use colibri_dav::DavLibrary;
+use std::collections::BTreeMap;
 use std::ops::Deref;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{PoisonError, RwLock};
 use std::time::Duration;
+
+/// The folders hidden from the grid of each library, by its address, as the one config of the
+/// process has them, kept here for the listings, which run on workers that cannot borrow it.
+static HIDDEN: RwLock<BTreeMap<String, Vec<String>>> = RwLock::new(BTreeMap::new());
+
+/// Take in the folders hidden from the grid of each of `libraries`, as the config has them.
+pub fn set_hidden(libraries: &BTreeMap<String, LibraryConfig>) {
+    let hidden = (libraries.iter())
+        .map(|(address, library)| (address.clone(), library.hidden.clone()))
+        .collect();
+    *HIDDEN.write().unwrap_or_else(PoisonError::into_inner) = hidden;
+}
 
 pub enum Source {
     Local(Library),
@@ -106,6 +125,7 @@ impl Source {
     }
 
     pub fn photos_under(&self, folder: &str, q: &Query) -> Result<Vec<Photo>> {
+        let q = &self.hiding(q, folder);
         each!(self, l => l.photos_under(folder, q))
     }
 
@@ -117,10 +137,12 @@ impl Source {
     }
 
     pub fn timeline(&self, folder: &str, q: &Query) -> Result<Timeline> {
+        let q = &self.hiding(q, folder);
         each!(self, l => l.timeline(folder, q))
     }
 
     pub fn located(&self, folder: &str, q: &Query) -> Result<Vec<(String, f64, f64)>> {
+        let q = &self.hiding(q, folder);
         each!(self, l => l.located(folder, q))
     }
 
@@ -135,6 +157,7 @@ impl Source {
         q: &Query,
         t: &Thresholds,
     ) -> Result<Vec<Suspect>> {
+        let q = &self.hiding(q, folder);
         match self {
             Source::Local(l) => Ok(l.quality_suspects(folder, q, t)?),
             Source::Ssh { library, .. } => library.quality_suspects(folder, q, t),
@@ -144,11 +167,19 @@ impl Source {
 
     /// The similar photos, none over WebDAV, where the analysis pass does not run.
     pub fn similar(&self, max_distance: u32) -> Result<Vec<Vec<Alike>>> {
+        let q = &self.hiding(&Query::default(), "");
         match self {
-            Source::Local(l) => Ok(l.similar(max_distance)?),
-            Source::Ssh { library, .. } => library.similar(max_distance),
+            Source::Local(l) => Ok(l.similar(max_distance, q)?),
+            Source::Ssh { library, .. } => library.similar(max_distance, q),
             Source::Dav(_) => Ok(Vec::new()),
         }
+    }
+
+    /// `q` leaving out the folders hidden from this library's grid below `folder`.
+    fn hiding(&self, q: &Query, folder: &str) -> Query {
+        let hidden = HIDDEN.read().unwrap_or_else(PoisonError::into_inner);
+        let hidden = hidden.get(&self.address()).map_or(&[][..], Vec::as_slice);
+        q.clone().hiding(hidden, folder)
     }
 
     pub fn set_meta(&self, rel: &str, meta: &Meta) -> Result<()> {
