@@ -200,6 +200,7 @@ It follows the [GNOME Human Interface Guidelines](https://developer.gnome.org/hi
   It keeps `darktable:auto_presets_applied`, because darktable reads a sidecar with its `xmp_version` but without that flag as a legacy edit, while one with the flag but no history gets darktable's defaults as a new photo does.
   What goes along is all the metadata, all but the place, or the copyright alone.
   Leaving the place out takes the GPS directory out of the EXIF, its bytes zeroed so no reader finds them, and every `exif:GPS…` property out of the sidecar's copy, or out of the source's own sidecar when the photo is written over (user decision 2026-12-15).
+  The place's names go with it, `photoshop:City`, `State` and `Country`, `Iptc4xmpCore:Location` and `CountryCode` and the IPTC Extension's `LocationCreated` and `LocationShown`, while a tag or a caption naming a place stays.
   The copyright alone keeps the EXIF's `Copyright` and a sidecar holding only `dc:rights`, and EXIF whose directories do not read is left out whole.
   Writing over the source with the copyright alone takes only the place out of its own sidecar, as leaving the place out does, so its ratings and tags stay (user decision 2026-12-15).
   A file that exists, or whose sidecar does, is written over only on request, each gated on the etag taken before the source was read.

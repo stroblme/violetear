@@ -125,7 +125,8 @@ pub enum Corner {
 pub enum Metadata {
     #[default]
     All,
-    /// All but the place, the EXIF's GPS directory and the sidecar's `exif:GPS…` properties.
+    /// All but the place, the EXIF's GPS directory and the sidecar's `exif:GPS…` properties and
+    /// names of the place (`sidecar::without_gps`).
     NoGps,
     /// The copyright notice alone, the EXIF's `Copyright` and the sidecar's `dc:rights`.
     CopyrightOnly,
