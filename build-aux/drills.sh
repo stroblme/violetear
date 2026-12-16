@@ -160,7 +160,7 @@ drill_survey() {
 }
 
 drill_menu() {
-	expect 'bench menu done' "the photo menu never opened by the keys in the grid or the loupe or survey or the duplicates or the quality view or on the map or by a right click in compare or the loupe or offered what the view hides or its Open never reached the loupe or Shift+Left, Shift+Right or Tab failed in compare" \
+	expect 'bench menu done' "the photo menu never opened by the keys in the grid or the loupe or survey or the duplicates or the quality view or on the map or by a right click on a grid card's padding, in compare or the loupe or offered what the view hides or its Open never reached the loupe or Shift+Left, Shift+Right or Tab failed in compare" \
 		on_copy COLIBRI_BENCH_MENU=1
 }
 
