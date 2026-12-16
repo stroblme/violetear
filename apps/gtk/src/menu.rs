@@ -18,7 +18,12 @@ const SECTIONS: [&[&str]; 4] = [
         "win.slideshow",
     ],
     &["win.rename", "win.geotag"],
-    &["win.show-on-map", "win.copy-path", "win.open-in-terminal"],
+    &[
+        "win.show-on-map",
+        "win.show-in-files",
+        "win.copy-path",
+        "win.open-in-terminal",
+    ],
     &["win.save-as", "win.batch", "win.print"],
 ];
 

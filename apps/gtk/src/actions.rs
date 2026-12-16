@@ -70,6 +70,7 @@ pub const ACTIONS: &[(&str, &str, &[&str])] = &[
     ("win.print", "Print…", &[]),
     ("win.copy-path", "Copy Path", &[]),
     ("win.open-in-terminal", "Open in Terminal", &[]),
+    ("win.show-in-files", "Show in Files", &[]),
     // `Ctrl+0` and `Ctrl+1`, which the loupe and compare handle themselves, as a terminal zooms
     // its font with `Ctrl+0`.
     ("win.zoom-fit", "Zoom to Fit", &[]),
@@ -268,6 +269,11 @@ fn run(window: &Rc<Window>, name: &str, target: Option<&glib::Variant>) {
             if let Some(item) = current().first() {
                 let rel = item.rel();
                 window.open_terminal(Some(rel.rsplit_once('/').map_or("", |(folder, _)| folder)));
+            }
+        }
+        "show-in-files" => {
+            if let Some(item) = current().first() {
+                window.show_in_files(item);
             }
         }
         "zoom-fit" => window.zoom_front(None),
@@ -484,7 +490,7 @@ impl Facts {
             "win.show-on-map" => (self.current.iter()).any(|i| i.photo().exif.gps.is_some()),
             "win.zoom-fit" => self.zoom != Zoom::None,
             "win.zoom-actual" => self.zoom == Zoom::Photo,
-            "win.copy-path" | "win.open-in-terminal" => self.local && any,
+            "win.copy-path" | "win.open-in-terminal" | "win.show-in-files" => self.local && any,
             "win.rename" | "win.rate" | "win.flag" | "win.label" => any,
             "win.find" => self.library && self.front == Front::Grid,
             "win.go-to-photo"
@@ -559,6 +565,28 @@ impl Window {
             Some(name) => (self.window.lookup_action(name)).is_some_and(|a| a.is_enabled()),
             None => true,
         }
+    }
+
+    /// Show `item` selected in the file manager, for a library here.
+    fn show_in_files(self: &Rc<Self>, item: &Item) {
+        let Some(root) = (self.library()).and_then(|l| Some(l.local()?.root().to_path_buf()))
+        else {
+            return;
+        };
+        let file = gio::File::for_path(root.join(item.rel()));
+        let weak = Rc::downgrade(self);
+        gtk::FileLauncher::new(Some(&file)).open_containing_folder(
+            Some(&self.window),
+            gio::Cancellable::NONE,
+            move |done| {
+                let failed = done
+                    .err()
+                    .filter(|e| !e.matches(gtk::DialogError::Dismissed));
+                if let (Some(e), Some(window)) = (failed, weak.upgrade()) {
+                    window.toast(&format!("Cannot show the photo in Files: {}", e.message()));
+                }
+            },
+        );
     }
 
     /// Put the paths of `items` on the clipboard, one a line, for a library here.
@@ -780,6 +808,41 @@ mod tests {
         for (action, _, accels) in ACTIONS {
             assert!(accels.is_empty() || listed.contains(action), "{action}");
         }
+    }
+
+    /// What decides the commands in the grid with `current` selected, of a library here with
+    /// `local`.
+    fn facts(local: bool, current: Vec<Item>) -> Facts {
+        Facts {
+            library: true,
+            local,
+            front: Front::Grid,
+            selected: current.len(),
+            shown: current.len(),
+            current,
+            history: (false, false),
+            copied: false,
+            editing: false,
+            zoom: Zoom::None,
+        }
+    }
+
+    /// Show in Files is offered on a photo of a library here, never on one elsewhere.
+    #[test]
+    fn show_in_files_is_offered_here_only() {
+        let photo = || {
+            Item::new(colibri_core::Photo {
+                rel: "2025/a.jpg".to_string(),
+                kind: colibri_core::Kind::Image,
+                size: 0,
+                mtime_ns: 0,
+                exif: Default::default(),
+                meta: Default::default(),
+            })
+        };
+        assert!(facts(true, vec![photo()]).applies("win.show-in-files"));
+        assert!(!facts(false, vec![photo()]).applies("win.show-in-files"));
+        assert!(!facts(true, Vec::new()).applies("win.show-in-files"));
     }
 
     /// A focused terminal keeps its own chords and Control+Shift ones, and the shell gets the rest.
