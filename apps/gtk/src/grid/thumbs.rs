@@ -2,13 +2,16 @@
 //!
 //! A cell that shows a photo asks for its thumbnail, and the asks go in small batches to the
 //! library's `thumbnails` on a worker, one batch at a time, so a fast scroll leaves the photos it
-//! passed behind once they are off screen. Each texture is made on the worker too. A photo no cell
-//! shows keeps its texture among the last [`KEEP`] such photos, so scrolling back is instant
-//! while the memory stays bounded.
+//! passed behind once they are off screen. Each batch takes the cells nearest the middle of the
+//! view once a frame has laid them out, so a jump fills the view before the rows around it, which
+//! GTK binds first. Each texture is made on the worker too. A photo no cell shows keeps its
+//! texture among the last [`KEEP`] such photos, so scrolling back is instant while the memory
+//! stays bounded.
 
 use crate::item::Item;
 use crate::window::Window;
 use crate::work::off_thread;
+use gtk::prelude::*;
 use gtk::{gdk, glib};
 use std::cell::{Cell, RefCell};
 use std::collections::VecDeque;
@@ -22,11 +25,18 @@ pub struct Thumbs {
     window: Weak<Window>,
     /// The thumbnail's edge in pixels, the cell's at the display's scale.
     edge: Cell<u32>,
-    /// The photos asked for and not yet sent, in the order they were asked.
-    queue: RefCell<Vec<Item>>,
+    /// The photos asked for and not yet sent, each with the cell that asked, if one did.
+    queue: RefCell<Vec<(Item, Option<glib::WeakRef<gtk::Widget>>)>>,
     busy: Cell<bool>,
+    /// Whether a batch waits for the next frame, so the cells GTK binds in one go are all asked
+    /// for and laid out first.
+    due: Cell<bool>,
     /// Photos no cell shows that still hold a texture, oldest first.
     kept: RefCell<VecDeque<Item>>,
+    /// How many batches went with a cell off screen while one on screen waited, which the grid
+    /// drill counts.
+    #[cfg(feature = "bench")]
+    pub late: Cell<usize>,
 }
 
 impl Thumbs {
@@ -36,7 +46,10 @@ impl Thumbs {
             edge: Cell::new(edge),
             queue: RefCell::default(),
             busy: Cell::new(false),
+            due: Cell::new(false),
             kept: RefCell::default(),
+            #[cfg(feature = "bench")]
+            late: Cell::new(0),
         })
     }
 
@@ -44,10 +57,10 @@ impl Thumbs {
         self.edge.set(edge);
     }
 
-    /// A cell shows `item` now.
-    pub fn bound(self: &Rc<Self>, item: &Item) {
+    /// The `cell` shows `item` now.
+    pub fn bound(self: &Rc<Self>, item: &Item, cell: &impl IsA<gtk::Widget>) {
         item.shown(true);
-        self.want(item);
+        self.ask(item, Some(cell.upcast_ref()));
     }
 
     /// A cell no longer shows `item`.
@@ -67,11 +80,35 @@ impl Thumbs {
 
     /// Ask for `item`'s thumbnail, unless it has one or has been asked for.
     pub fn want(self: &Rc<Self>, item: &Item) {
+        self.ask(item, None);
+    }
+
+    fn ask(self: &Rc<Self>, item: &Item, cell: Option<&gtk::Widget>) {
         if item.ask(true) {
             return;
         }
-        self.queue.borrow_mut().push(item.clone());
-        self.pump();
+        self.queue
+            .borrow_mut()
+            .push((item.clone(), cell.map(|c| c.downgrade())));
+        if self.due.replace(true) {
+            return;
+        }
+        let Some(window) = self.window.upgrade() else {
+            return;
+        };
+        // On idle from the window's next frame, so after it has laid out the cells GTK binds in
+        // one go, which a cell bound again keeps the place of until then.
+        let thumbs = Rc::downgrade(self);
+        window.window.add_tick_callback(move |_, _| {
+            let thumbs = thumbs.clone();
+            glib::idle_add_local_once(move || {
+                if let Some(thumbs) = thumbs.upgrade() {
+                    thumbs.due.set(false);
+                    thumbs.pump();
+                }
+            });
+            glib::ControlFlow::Break
+        });
     }
 
     /// How many cells show a thumbnail once every cell shows its thumbnail or the sign that its
@@ -90,7 +127,8 @@ impl Thumbs {
         (!self.busy.get() && cells > 0).then_some(painted)
     }
 
-    /// Send the next batch, of the photos still on screen, unless one is on its way.
+    /// Send the next batch, of the photos still on screen nearest the middle of the view, unless
+    /// one is on its way.
     fn pump(self: &Rc<Self>) {
         if self.busy.get() {
             return;
@@ -100,15 +138,24 @@ impl Thumbs {
         };
         let batch: Vec<Item> = {
             let mut queue = self.queue.borrow_mut();
-            let (shown, gone): (Vec<Item>, Vec<Item>) = queue.drain(..).partition(Item::is_shown);
+            let (mut shown, gone): (Vec<_>, Vec<_>) =
+                queue.drain(..).partition(|(item, _)| item.is_shown());
             // Asked again once a cell shows them again.
-            for item in gone {
+            for (item, _) in gone {
                 item.ask(false);
             }
+            shown.sort_by_cached_key(|(_, cell)| {
+                cell.as_ref()
+                    .and_then(|c| c.upgrade())
+                    .map_or(i32::MAX, |c| off_middle(&c))
+            });
             let size = std::thread::available_parallelism().map_or(4, |n| n.get());
-            let rest = shown.get(size..).map(<[Item]>::to_vec).unwrap_or_default();
-            *queue = rest;
-            shown.into_iter().take(size).collect()
+            *queue = shown.split_off(size.min(shown.len()));
+            #[cfg(feature = "bench")]
+            if seen(&shown).any(|on| !on) && seen(&queue).any(|on| on) {
+                self.late.set(self.late.get() + 1);
+            }
+            shown.into_iter().map(|(item, _)| item).collect()
         };
         if batch.is_empty() {
             return;
@@ -155,4 +202,32 @@ impl Thumbs {
             }
         });
     }
+}
+
+/// How far the middle of `cell` lies from the middle of the scrolled view round it, in pixels, or
+/// `i32::MAX` where it is in none or not laid out yet.
+fn off_middle(cell: &gtk::Widget) -> i32 {
+    let view = cell.ancestor(gtk::ScrolledWindow::static_type());
+    let bounds = view.as_ref().and_then(|view| cell.compute_bounds(view));
+    match (view, bounds) {
+        (Some(view), Some(at)) if at.height() > 0.0 => {
+            (at.y() + at.height() / 2.0 - view.height() as f32 / 2.0).abs() as i32
+        }
+        _ => i32::MAX,
+    }
+}
+
+/// Whether each of `asked`'s cells lies on screen, in the scrolled view round it.
+#[cfg(feature = "bench")]
+fn seen(asked: &[(Item, Option<glib::WeakRef<gtk::Widget>>)]) -> impl Iterator<Item = bool> + '_ {
+    asked.iter().map(|(_, cell)| {
+        let cell = cell.as_ref().and_then(|c| c.upgrade());
+        let view = (cell.as_ref()).and_then(|c| c.ancestor(gtk::ScrolledWindow::static_type()));
+        let bounds = cell
+            .zip(view.as_ref())
+            .and_then(|(c, v)| c.compute_bounds(v));
+        bounds
+            .zip(view)
+            .is_some_and(|(at, view)| at.y() + at.height() > 0.0 && at.y() < view.height() as f32)
+    })
 }

@@ -26,6 +26,7 @@ use colibri_core::{Photo, Query};
 use gtk::{gdk, gio, glib};
 use std::cell::{Cell, RefCell};
 use std::collections::{HashMap, HashSet};
+use std::hash::Hash;
 use std::rc::{Rc, Weak};
 use thumbs::Thumbs;
 
@@ -340,7 +341,7 @@ impl Grid {
 
     /// Bring the store to `rows`, from the answer to query `ticket`, keeping each photo that
     /// stays as the same item, so its row, selection and thumbnail stay, and splicing only the
-    /// span that changed.
+    /// runs that changed.
     /// A photo renamed since is found under its old name until the index has caught up
     /// ([`Renamed::take`]).
     fn merge(&self, rows: Vec<Row>, ticket: u64) {
@@ -384,11 +385,15 @@ impl Grid {
         }
         renamed.left(&placed);
         drop(renamed);
-        if let Some((at, removed, added)) = changed_span(&old, &items) {
+        // Each run of changes goes in on its own, so the rows between them stay as they are, and
+        // the photos a span re-adds keep their selection.
+        let runs = changed_runs(&old, &items)
+            .unwrap_or_else(|| changed_span(&old, &items).into_iter().collect());
+        for (at, removed, added) in runs {
             let set = self.selection.selection();
-            let selected: HashSet<&Item> = (at..at + removed)
+            let selected: HashSet<Item> = (at..at + removed)
                 .filter(|&i| set.contains(i as u32))
-                .map(|i| &old[i])
+                .filter_map(|i| self.store.item(i as u32).and_downcast())
                 .collect();
             self.store
                 .splice(at as u32, removed as u32, &items[at..at + added]);
@@ -601,6 +606,12 @@ impl Grid {
         self.renamed.borrow().0.len()
     }
 
+    /// How many batches of thumbnails went with a cell off screen while one on screen waited.
+    #[cfg(feature = "bench")]
+    pub fn late(&self) -> usize {
+        self.thumbs.late.get()
+    }
+
     /// Whether the cells on screen are painted with their thumbnails, and how many have one.
     #[cfg(feature = "bench")]
     pub fn painted(&self) -> Option<usize> {
@@ -625,6 +636,31 @@ impl Grid {
             child = widget.next_sibling();
         }
         (columns.len(), self.view.width() / cell)
+    }
+
+    /// The cells GTK keeps bound, each as whether it lies on screen and whether it shows its
+    /// thumbnail or the broken-image sign, as the grid drill watches a jump load.
+    #[cfg(feature = "bench")]
+    pub fn cells(&self) -> Vec<(bool, bool)> {
+        let mut cells = Vec::new();
+        let mut child = self.view.first_child();
+        while let Some(widget) = child {
+            // The list item's widget, round the cell's box, round its frame, round its picture
+            // with the broken-image sign after it.
+            let picture = (widget.first_child().and_then(|c| c.first_child()))
+                .and_then(|frame| frame.first_child())
+                .and_downcast::<gtk::Image>();
+            let bounds = widget
+                .is_mapped()
+                .then(|| widget.compute_bounds(&self.view));
+            if let (Some(picture), Some(Some(at))) = (picture, bounds) {
+                let shown = at.y() + at.height() > 0.0 && at.y() < self.view.height() as f32;
+                let broken = picture.next_sibling().is_some_and(|b| b.is_visible());
+                cells.push((shown, picture.paintable().is_some() || broken));
+            }
+            child = widget.next_sibling();
+        }
+        cells
     }
 }
 
@@ -671,6 +707,38 @@ impl Renamed {
     /// go of them.
     fn left(&mut self, placed: &HashSet<Item>) {
         self.0.retain(|_, item| placed.contains(item));
+    }
+}
+
+/// The most runs an answer is spliced in, past which it goes in as the one span round them all,
+/// as the photos of a walk landing all over the folder would each tell GTK of a change.
+const MAX_RUNS: usize = 64;
+
+/// The runs where `old` and `new` differ, each as its start in `new`, the rows it removes and the
+/// rows it adds, so splicing them in order brings `old` to `new` and leaves the rows between them
+/// alone. `None` where a row both hold has moved, or past [`MAX_RUNS`].
+fn changed_runs<T: Eq + Hash>(old: &[T], new: &[T]) -> Option<Vec<(usize, usize, usize)>> {
+    let (in_old, in_new): (HashSet<&T>, HashSet<&T>) = (old.iter().collect(), new.iter().collect());
+    let (mut i, mut j, mut runs) = (0, 0, Vec::new());
+    loop {
+        while i < old.len() && j < new.len() && old[i] == new[j] {
+            (i, j) = (i + 1, j + 1);
+        }
+        let (from, at) = (i, j);
+        while i < old.len() && !in_new.contains(&old[i]) {
+            i += 1;
+        }
+        while j < new.len() && !in_old.contains(&new[j]) {
+            j += 1;
+        }
+        if (i, j) == (from, at) {
+            // Both ended, or rows both hold stand in another order.
+            return (i == old.len() && j == new.len()).then_some(runs);
+        }
+        runs.push((at, i - from, j - at));
+        if runs.len() > MAX_RUNS {
+            return None;
+        }
     }
 }
 
@@ -761,5 +829,23 @@ mod tests {
             Some((4, 0, 1))
         );
         assert_eq!(changed_span(&[], &["a"]), Some((0, 0, 1)));
+    }
+
+    #[test]
+    fn changes_far_apart_are_spliced_apart() {
+        let old = ["a", "b", "c", "d", "e"];
+        assert_eq!(changed_runs(&old, &old), Some(vec![]));
+        // The first photo gone and one come after the last, each a run of its own.
+        assert_eq!(
+            changed_runs(&old, &["b", "c", "d", "e", "f"]),
+            Some(vec![(0, 1, 0), (4, 0, 1)])
+        );
+        // One taking another's place, at the second run's start in the new rows.
+        assert_eq!(
+            changed_runs(&old, &["a", "x", "c", "y", "z", "e"]),
+            Some(vec![(1, 1, 1), (3, 1, 2)])
+        );
+        // A photo moved leaves it to the one span round every change.
+        assert_eq!(changed_runs(&old, &["a", "d", "b", "c", "e"]), None);
     }
 }

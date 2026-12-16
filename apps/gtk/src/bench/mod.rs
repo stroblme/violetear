@@ -11,7 +11,10 @@
 //!   frame that shows it, asked once the window has built the dialog on idle.
 //! - `COLIBRI_BENCH_GRID=1` with a folder: `bench grid painted <ms> <n>`, from `main` to the first
 //!   frame with a thumbnail, or the broken-image sign, in every cell on screen, `n` of them
-//!   thumbnails.
+//!   thumbnails. With the 3000 more photos `make drills` links into the folder it shows every
+//!   photo on its own, jumps to the middle one and prints `bench grid jumped on-screen=<n>
+//!   late=<k>` once the cells on screen are painted, exiting 1 where a batch of thumbnails went
+//!   with a cell off screen while one on screen waited (`grid.rs`).
 //! - `COLIBRI_BENCH_RESIZE=1` (or `<file.png>` for a picture after it) with a folder: once the
 //!   grid is painted, narrows the window to 1000 px and widens it to 1400 px through
 //!   `build-aux/xtest.py`, and prints `bench resize width=<w>-><w'> columns before=<n> after=<m>
@@ -276,17 +279,7 @@ pub fn install_bench_hooks(window: &Rc<Window>) {
         prefs(window);
     }
     if std::env::var_os("COLIBRI_BENCH_GRID").is_some() {
-        return after_paint(window, |window| {
-            let painted = window
-                .grid()
-                .filter(|_| WALKED.get())
-                .and_then(|g| g.painted());
-            let Some(n) = painted else {
-                return false;
-            };
-            println!("bench grid painted {} {n}", crate::ms());
-            true
-        });
+        grid::grid(window);
     }
     if let Some(shot) = std::env::var_os("COLIBRI_BENCH_RESIZE") {
         grid::resize(window, PathBuf::from(shot));

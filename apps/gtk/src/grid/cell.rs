@@ -99,7 +99,7 @@ pub fn factory(
             item.connect_thumbnail_notify(repaint.clone()),
             item.connect_missing_notify(repaint),
         ];
-        thumbs_bound.bound(&item);
+        thumbs_bound.bound(&item, &cell.root);
         cell.item.replace(Some(item.clone()));
         *shown = Some((item, handlers));
     });

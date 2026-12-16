@@ -1,5 +1,6 @@
-//! The drills of the grid's chrome, `COLIBRI_BENCH_RESIZE` and `COLIBRI_BENCH_SEARCH`, which
-//! resize the window and search the grid by real input through `build-aux/xtest.py`.
+//! The grid's drills, `COLIBRI_BENCH_GRID`, which jumps it to its middle, and those of its chrome,
+//! `COLIBRI_BENCH_RESIZE` and `COLIBRI_BENCH_SEARCH`, which resize the window and search the grid
+//! by real input through `build-aux/xtest.py`.
 
 use super::WALKED;
 use super::loupe::{until, xtest};
@@ -62,6 +63,59 @@ fn quit(window: &glib::WeakRef<adw::ApplicationWindow>) {
     if let Some(app) = window.upgrade().and_then(|w| w.application()) {
         app.quit();
     }
+}
+
+/// `COLIBRI_BENCH_GRID`: prints `bench grid painted <ms> <n>`, from `main` to the first frame with
+/// a thumbnail, or the broken-image sign, in every cell on screen, `n` of them thumbnails. Once
+/// the bulk copy's photos are in, each on its own, it jumps to the middle photo, as the loupe
+/// hands one back far down the grid, and prints `bench grid jumped on-screen=<n> late=<k>` at the
+/// first frame with every cell on screen painted, `k` counting the batches of thumbnails since
+/// that went with a cell off screen while one on screen waited. It exits 1 where any did, as the
+/// one cell bound first going alone and the rows above the view loading first did.
+pub fn grid(window: &Rc<Window>) {
+    let (step, from) = (std::cell::Cell::new(0), std::cell::Cell::new(0));
+    super::after_paint(window, move |window| {
+        let Some(grid) = window.grid().filter(|_| WALKED.get()) else {
+            return false;
+        };
+        let cells = grid.cells();
+        let on_screen = || cells.iter().filter(|(shown, _)| *shown);
+        match step.get() {
+            0 => {
+                let Some(n) = grid.painted() else {
+                    return false;
+                };
+                println!("bench grid painted {} {n}", crate::ms());
+                if n == 0 {
+                    fail("grid", "no cell shows a thumbnail");
+                }
+                // Every photo on its own, as the bulk copy's, one shot linked 3000 times, are one
+                // burst.
+                window.stacks.set_active(false);
+                step.set(1);
+            }
+            1 if grid.store.n_items() > 3000 && grid.settled() && grid.painted().is_some() => {
+                from.set(grid.late());
+                let middle = grid.store.item(grid.store.n_items() / 2);
+                if let Some(item) = middle.and_downcast::<crate::item::Item>() {
+                    grid.select(&item);
+                }
+                step.set(2);
+            }
+            // Until the cells of the middle are bound, none of whose photos has a thumbnail yet.
+            2 if on_screen().any(|(_, painted)| !painted) => step.set(3),
+            3 if on_screen().all(|(_, painted)| *painted) => {
+                let (shown, late) = (on_screen().count(), grid.late() - from.get());
+                println!("bench grid jumped on-screen={shown} late={late}");
+                if late > 0 {
+                    fail("grid", "the cells on screen waited for others' thumbnails");
+                }
+                return true;
+            }
+            _ => {}
+        }
+        false
+    });
 }
 
 /// `COLIBRI_BENCH_RESIZE`: once the grid is painted, narrows the window to 1000 px and widens it

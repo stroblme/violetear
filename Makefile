@@ -214,7 +214,7 @@ on_copy = sh -c 'cp -r "$$0" "$$HEADLESS_DIR/copy" && exec timeout 60 "$$1" "$$H
 	$(abspath $(LIBRARY)) $(TARGET_DIR)/colibri
 
 # A launch on a scratch copy holding 3000 more photos, hard links of one JPEG in a folder of their
-# own, which the palette drill finds a photo among.
+# own, which the grid drill jumps into the middle of and the palette drill finds a photo among.
 on_bulk = sh -c 'cp -r "$$0" "$$HEADLESS_DIR/copy" && mkdir "$$HEADLESS_DIR/copy/Bulk" && \
 	for i in $$(seq 1000 3999); do ln "$$HEADLESS_DIR/copy/2025/2025-08 Alps/IMG_0105.JPG" "$$HEADLESS_DIR/copy/Bulk/IMG_$$i.JPG"; done && \
 	exec timeout 60 "$$1" "$$HEADLESS_DIR/copy"' $(abspath $(LIBRARY)) $(TARGET_DIR)/colibri
@@ -259,16 +259,16 @@ elsewhere = sh -c 'cp -r "$$0" "$$HEADLESS_DIR/copy" && exec env "$$1=$$HEADLESS
 ## drills: run the drills that assert under Xvfb
 #
 # The second launch opens the scratch directory's empty library, which only the launch's own
-# shell can name, and the grid, resize, search, culling, rename, compare, survey, menu, zoom,
-# loading, tree, edit, stacks, similar, quality, output, preset export, map, geotag, shell, remote,
-# WebDAV, palette, undo and sidebar drills a copy of the generated library, the palette's a second
-# time with 3000 more photos.
+# shell can name, and the resize, search, culling, rename, compare, survey, menu, zoom, loading,
+# tree, edit, stacks, similar, quality, output, preset export, map, geotag, shell, remote, WebDAV,
+# palette, undo and sidebar drills a copy of the generated library, and the grid's a copy with
+# 3000 more photos, as the palette's does a second time.
 # The shell and remote drills run the colibri-cli beside the app.
 drills: gtk-bench cli xvfb $(LIBRARY)/.gen-library
 	@$(call drill,COLIBRI_BENCH_SMOKE=1 timeout 60 $(TARGET_DIR)/colibri,bench smoke first-frame [0-9],no first frame from the smoke drill)
 	@$(call drill,COLIBRI_BENCH_SMOKE=1 sh -c 'exec timeout 60 "$$0" "$$HEADLESS_DIR/library"' $(TARGET_DIR)/colibri,bench smoke walked [0-9],the walk of the library named on the command line never landed)
 	@$(call drill,COLIBRI_BENCH_PREFS=1 timeout 60 $(TARGET_DIR)/colibri,bench prefs open [0-9],Preferences never opened)
-	@$(call drill,COLIBRI_BENCH_GRID=1 $(on_copy),bench grid painted [0-9]* [1-9],the grid never painted its thumbnails)
+	@$(call drill,COLIBRI_BENCH_GRID=1 $(on_bulk),bench grid jumped,the grid never painted its thumbnails or let the cells on screen wait after a jump)
 	@$(call drill,COLIBRI_BENCH_RESIZE=1 $(on_copy),bench resize width=,the grid never took the columns that fit as the window grew)
 	@$(call drill,COLIBRI_BENCH_SEARCH=1 $(on_copy),bench search album,the grid's search bar never showed or hid or filtered as its keys and a smart album asked)
 	@$(call drill,COLIBRI_BENCH_CULL=1 $(on_copy),bench cull .* rating=3 flag=pick,the loupe's culling keys never reached the sidecar)
