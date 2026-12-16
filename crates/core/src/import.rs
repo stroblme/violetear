@@ -11,7 +11,7 @@ use std::sync::{Mutex, PoisonError};
 
 use crate::fs::Etag;
 use crate::photo::Kind;
-use crate::rename::{Group, Template, ext, groups};
+use crate::rename::{Group, Listings, Template, ext, groups};
 use crate::{Error, Result, sidecar};
 
 /// How many photos a run copies at once. Cameras and cards are bound by their I/O, so a few copies
@@ -143,7 +143,7 @@ impl Scan {
         let template = Template::parse(template)?;
         let sizes = &self.sizes;
         let mut folders = Folders {
-            listed: HashMap::new(),
+            listed: Listings::default(),
             claimed: HashSet::new(),
             hashes: &self.hashes,
         };
@@ -343,8 +343,7 @@ fn walk(dir: &Path, photos: &mut HashMap<PathBuf, u64>) -> Result<()> {
 
 /// The destination folders a plan looks into, each listed once, and the files it compared.
 struct Folders<'a> {
-    /// The size of everything in each folder by name, nothing for one not made yet.
-    listed: HashMap<PathBuf, HashMap<String, u64>>,
+    listed: Listings,
     /// The destinations the plan's copies and their sidecars take.
     claimed: HashSet<PathBuf>,
     /// The scan's hashes, which outlive the plan.
@@ -362,15 +361,16 @@ impl Folders<'_> {
         sizes: &HashMap<PathBuf, u64>,
     ) -> Result<bool> {
         for (file, dest) in files.iter().zip(dests) {
-            let fits = match self.size_at(dest)? {
+            let fits = match self.listed.size_at(dest)? {
                 Some(size) => size == sizes[file] && self.same(file, dest)?,
                 None => {
                     let mut names = sidecar::lightroom_paths(dest);
                     names.extend([dest.clone(), sidecar::path_for(dest)]);
                     let mut free = true;
                     for name in &names {
-                        free =
-                            free && !self.claimed.contains(name) && self.size_at(name)?.is_none();
+                        free = free
+                            && !self.claimed.contains(name)
+                            && self.listed.size_at(name)?.is_none();
                     }
                     free
                 }
@@ -385,7 +385,7 @@ impl Folders<'_> {
     /// The file in `dest`'s folder with the content of `file`, `dest` itself looked at first.
     fn copy_of(&mut self, file: &Path, size: u64, dest: &Path) -> Result<Option<PathBuf>> {
         let dir = dest.parent().unwrap_or(dest);
-        let mut same_size: Vec<PathBuf> = (self.listing(dir)?.iter())
+        let mut same_size: Vec<PathBuf> = (self.listed.listing(dir)?.iter())
             .filter(|&(_, &s)| s == size)
             .map(|(name, _)| dir.join(name))
             .collect();
@@ -403,34 +403,6 @@ impl Folders<'_> {
     fn same(&self, file: &Path, held: &Path) -> Result<bool> {
         let hash = self.hash(file)?;
         Ok(self.hash(held).is_ok_and(|held| held == hash))
-    }
-
-    /// The size of what is at `path`, `None` where nothing is.
-    fn size_at(&mut self, path: &Path) -> Result<Option<u64>> {
-        let (Some(dir), Some(name)) = (path.parent(), path.file_name()) else {
-            return Ok(None);
-        };
-        Ok(self.listing(dir)?.get(&*name.to_string_lossy()).copied())
-    }
-
-    fn listing(&mut self, dir: &Path) -> Result<&HashMap<String, u64>> {
-        if !self.listed.contains_key(dir) {
-            let failed = |e| Error::io(dir.display(), e);
-            let mut sizes = HashMap::new();
-            match std::fs::read_dir(dir) {
-                Ok(entries) => {
-                    for entry in entries {
-                        let entry = entry.map_err(failed)?;
-                        let size = entry.metadata().map_err(failed)?.len();
-                        sizes.insert(entry.file_name().to_string_lossy().into_owned(), size);
-                    }
-                }
-                Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
-                Err(e) => return Err(failed(e)),
-            }
-            self.listed.insert(dir.to_path_buf(), sizes);
-        }
-        Ok(&self.listed[dir])
     }
 
     /// The blake3 hash of the file at `path`, read again only once its etag changes.

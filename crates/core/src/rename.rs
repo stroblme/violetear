@@ -258,6 +258,41 @@ impl Folders {
     }
 }
 
+/// What each folder a plan of a rename or an import looks into holds, the size of everything in
+/// it by name, each folder listed once and nothing for one not made yet.
+#[derive(Default)]
+pub(crate) struct Listings(HashMap<PathBuf, HashMap<String, u64>>);
+
+impl Listings {
+    pub(crate) fn listing(&mut self, dir: &Path) -> Result<&HashMap<String, u64>> {
+        if !self.0.contains_key(dir) {
+            let failed = |e| Error::io(dir.display(), e);
+            let mut sizes = HashMap::new();
+            match std::fs::read_dir(dir) {
+                Ok(entries) => {
+                    for entry in entries {
+                        let entry = entry.map_err(failed)?;
+                        let size = entry.metadata().map_err(failed)?.len();
+                        sizes.insert(entry.file_name().to_string_lossy().into_owned(), size);
+                    }
+                }
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+                Err(e) => return Err(failed(e)),
+            }
+            self.0.insert(dir.to_path_buf(), sizes);
+        }
+        Ok(&self.0[dir])
+    }
+
+    /// The size of what is at `path`, `None` where nothing is.
+    pub(crate) fn size_at(&mut self, path: &Path) -> Result<Option<u64>> {
+        let (Some(dir), Some(name)) = (path.parent(), path.file_name()) else {
+            return Ok(None);
+        };
+        Ok(self.listing(dir)?.get(&*name.to_string_lossy()).copied())
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
