@@ -132,13 +132,13 @@ fn select(window: &Rc<Window>, rels: &[String], open: Option<&str>) {
     let wanted: HashSet<&str> = rels.iter().map(String::as_str).collect();
     let items: Vec<Item> = grid
         .items()
-        .filter(|i| wanted.contains(i.rel().as_str()))
+        .filter(|i| wanted.contains(i.photo().rel.as_str()))
         .collect();
     grid.select_items(&items);
     let Some(rel) = open else {
         return;
     };
-    let position = |rel: &str| grid.items().position(|i| i.rel() == rel);
+    let position = |rel: &str| grid.items().position(|i| i.photo().rel == rel);
     // A top that a closed stack hides opens as the first of the photos the grid shows.
     if let Some(at) = position(rel).or_else(|| items.first().and_then(|i| position(&i.rel()))) {
         window.open_loupe(at as u32);

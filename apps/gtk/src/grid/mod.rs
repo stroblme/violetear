@@ -467,7 +467,7 @@ impl Grid {
     /// Where the grid shows the photo at `rel`: its own cell, or the cell of the top of the
     /// closed stack that hides it.
     pub fn shown_at(&self, rel: &str) -> Option<u32> {
-        let at = |rel: &str| self.items().position(|i| i.rel() == rel);
+        let at = |rel: &str| self.items().position(|i| i.photo().rel == rel);
         let top = || {
             let answer = self.answer.borrow();
             let stack = answer
@@ -500,7 +500,7 @@ impl Grid {
                 self.lay_out();
             }
         }
-        let find = || self.items().find(|i| i.rel() == rel);
+        let find = || self.items().find(|i| i.photo().rel == rel);
         if let Some(item) = find() {
             return Some(item);
         }

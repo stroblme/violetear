@@ -469,7 +469,7 @@ impl Map {
             return texture.clone();
         }
         let window = self.window.upgrade()?;
-        let item = window.grid()?.items().find(|i| i.rel() == rel)?;
+        let item = window.grid()?.items().find(|i| i.photo().rel == rel)?;
         item.thumbnail()
     }
 

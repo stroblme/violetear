@@ -82,9 +82,10 @@ impl Grid {
     pub fn with_partners(&self, items: &[Item]) -> Vec<Item> {
         let partners = self.partners.borrow();
         let mut all = items.to_vec();
+        let mut seen: HashSet<&Item> = items.iter().collect();
         for item in items {
-            for partner in partners.get(&item.rel()).into_iter().flatten() {
-                if !all.contains(partner) {
+            for partner in partners.get(&item.photo().rel).into_iter().flatten() {
+                if seen.insert(partner) {
                     all.push(partner.clone());
                 }
             }
@@ -128,7 +129,7 @@ impl Grid {
         }
         drop(opened);
         self.lay_out();
-        if let Some(top) = self.items().find(|i| i.rel() == first) {
+        if let Some(top) = self.items().find(|i| i.photo().rel == first) {
             self.select(&top);
         }
     }
