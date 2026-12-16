@@ -304,14 +304,15 @@ fn lightroom<S: Store>(photo: &Path, store: &S) -> Result<Option<(PathBuf, Optio
 /// upper case as Lightroom writes it.
 fn new_lightroom(photo: &Path) -> Vec<u8> {
     let ext = photo.extension().unwrap_or_default().to_string_lossy();
+    holding(SIDECAR_FOR, Value::Text(ext.to_ascii_uppercase())).into_bytes()
+}
+
+/// A new sidecar, the template holding `prop` alone as `value`.
+fn holding(prop: Prop, value: Value) -> String {
     let template = Document::parse(TEMPLATE).expect("the template parses");
     let mut xmp = Xmp::new(&template).expect("the template holds rdf:RDF");
-    xmp.set(
-        SIDECAR_FOR,
-        Some(Value::Text(ext.to_ascii_uppercase())),
-        true,
-    );
-    xmp.finish().expect("the extension is new").into_bytes()
+    xmp.set(prop, Some(value), true);
+    xmp.finish().expect("the property is new")
 }
 
 /// Whether another RAW beside `photo` shares its stem.
@@ -608,10 +609,10 @@ pub(crate) fn rights_only(path: &Path, bytes: &[u8]) -> Result<Option<String>> {
     let Some(rights) = xmp.find(RIGHTS) else {
         return Ok(None);
     };
-    let template = Document::parse(TEMPLATE).expect("the template parses");
-    let mut new = Xmp::new(&template).expect("the template holds rdf:RDF");
-    new.set(RIGHTS, Some(Value::Array("Alt", xmp::items(rights))), true);
-    Ok(new.finish())
+    Ok(Some(holding(
+        RIGHTS,
+        Value::Array("Alt", xmp::items(rights)),
+    )))
 }
 
 /// The label `name` stands for, any case.
