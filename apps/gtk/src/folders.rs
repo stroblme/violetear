@@ -2,7 +2,8 @@
 //! each with its photos after its folders in GNOME Files' natural order, after accent's Files
 //! tree. Picking a folder shows its photos, and those of the folders below it, in the grid, and
 //! picking a photo shows it in the view in front. A click picks its row on its release, the row
-//! picked already included, and opens or closes a folder, as in accent's tree.
+//! picked already included, and opens or closes a folder, as in accent's tree, but for the root
+//! row, which never closes.
 //!
 //! Each folder's rows are a `gio::ListStore` of their own, its folders spliced as the folders
 //! change and its photos as each listing of them lands, growing a chunk a turn of the main loop,
@@ -84,9 +85,10 @@ impl State {
     }
 
     /// Open or close the folder of `row` in `view`, select the row and pick it, as a click does
-    /// on its release, a row picked already included.
+    /// on its release, a row picked already included. The root row never closes, so a click
+    /// only picks it.
     fn click(&self, view: &gtk::ListView, row: &gtk::TreeListRow, rel: &str) {
-        if self.is_folder(rel) {
+        if self.is_folder(rel) && !rel.is_empty() {
             row.set_expanded(!row.is_expanded());
         }
         if let Some(selection) = view.model().and_downcast::<gtk::SingleSelection>() {
@@ -671,9 +673,9 @@ struct Row {
 
 /// The rows' factory: a folder's icon and name in an expander, or a photo's by its kind with the
 /// grid's RAW or Video badge, followed through the rows of the folder. A folder's arrow shows
-/// while it holds folders or photos, and until its photos are listed. Binding a row puts its
-/// handlers on and unbinding takes them off again, which GTK does before it frees a row, as it
-/// may not tell the list item so.
+/// while it holds folders or photos, and until its photos are listed, but for the root row's,
+/// which never closes. Binding a row puts its handlers on and unbinding takes them off again,
+/// which GTK does before it frees a row, as it may not tell the list item so.
 fn factory(state: &Rc<State>) -> gtk::SignalListItemFactory {
     let factory = gtk::SignalListItemFactory::new();
     let rows: Rc<RefCell<HashMap<gtk::ListItem, Row>>> = Rc::default();
@@ -743,6 +745,11 @@ fn factory(state: &Rc<State>) -> gtk::SignalListItemFactory {
         };
         shown.label.set_label(&name);
         shown.rel.replace(rel.clone());
+        // The root row never closes, so it shows no arrow and no key closes it.
+        let root = rel.is_empty();
+        for action in ["listitem.collapse", "listitem.toggle-expand"] {
+            shown.expander.action_set_enabled(action, !root);
+        }
         if !state.is_folder(&rel) {
             let (name, mark) = look(Kind::of(Path::new(&rel)));
             shown.icon.set_icon_name(Some(name));
@@ -761,7 +768,7 @@ fn factory(state: &Rc<State>) -> gtk::SignalListItemFactory {
         let unlisted = !state.photos.borrow().contains_key(&rel);
         shown
             .expander
-            .set_hide_expander(store.n_items() == 0 && !unlisted);
+            .set_hide_expander(root || (store.n_items() == 0 && !unlisted));
         let (weak, folder, rows) = (
             shown.expander.downgrade(),
             rel.clone(),
@@ -772,7 +779,7 @@ fn factory(state: &Rc<State>) -> gtk::SignalListItemFactory {
                 .upgrade()
                 .is_some_and(|s| s.photos.borrow().contains_key(&folder));
             if let Some(expander) = weak.upgrade() {
-                expander.set_hide_expander(store.n_items() == 0 && listed);
+                expander.set_hide_expander(folder.is_empty() || (store.n_items() == 0 && listed));
             }
         });
         // Each opening lists the folder's photos again, and an open folder bound for the first

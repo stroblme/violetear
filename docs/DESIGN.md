@@ -417,6 +417,7 @@ It follows the [GNOME Human Interface Guidelines](https://developer.gnome.org/hi
 - Picking a folder shows its photos and those of every folder below it in the grid, brought to the front, and Enter hands the keyboard to them.
   A click opens or closes the folder too, as in accent's tree, and a double click leaves it as its first click did.
 - Picking a photo, by a click or the arrows, shows it in the loupe while the loupe is in front and selects it in the grid otherwise, as a click in accent's tree opens a preview, and Enter or a double-click opens it in the loupe, as a double-click keeps accent's preview.
+  The root row never closes, so it shows no arrow, a click on it only shows the whole library and a key that closes a folder leaves it open (user decision 2026-12-16).
   A closed stack that hides the photo opens, and closes again as the next photo picked in the tree lies outside it, and a photo the grid does not list, of another folder or left out by the search, has its folder shown with the search emptied first.
 - The selection follows the loupe's photo and the grid's folder while either is in front, as accent's follows the tab in front, so the row clicked keeps it until the tab in front changes or the loupe steps.
   Following opens no folder, so a photo whose folder is closed leaves no row selected.
