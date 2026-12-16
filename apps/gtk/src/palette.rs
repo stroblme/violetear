@@ -642,7 +642,7 @@ impl Palette {
             return;
         };
         match row {
-            Row::Photo(rel) => window.reveal(rel),
+            Row::Photo(rel) => window.pick_photo(rel, true),
             Row::Command { action, .. } => {
                 let mut picked = window.palette.0.picked.borrow_mut();
                 picked.retain(|a| a != action);

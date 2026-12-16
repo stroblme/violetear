@@ -201,8 +201,12 @@ fn run(window: &Rc<Window>, name: &str, target: Option<&glib::Variant>) {
         "find-suspects" => window.find_suspects(),
         "import" => crate::import::open(window, None),
         "open-photo" | "edit-photo" => {
-            if let Some(item) = current().first() {
-                window.reveal(&item.rel());
+            // The loupe in front shows the current photo already, and opening it again would fit
+            // it anew.
+            if window.front() != Front::Loupe
+                && let Some(item) = current().first()
+            {
+                window.pick_photo(&item.rel(), true);
             }
             // After the loupe takes the keyboard on idle, so the pane's first control has it, as
             // `D` gives it.
