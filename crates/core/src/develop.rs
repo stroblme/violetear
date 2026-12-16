@@ -216,33 +216,24 @@ impl Stage {
         dst: &mut Rgba32F,
     ) {
         let data = src.map(|s| s.data.as_slice());
+        // Retouching and the detail stages work in place, so they start from a copy of their input.
+        if let Some(src) = src
+            && matches!(self, Stage::Retouch | Stage::Denoise | Stage::Sharpen)
+        {
+            dst.clone_from(src);
+        }
         match self {
             Stage::Lens => match src {
                 Some(src) => lens::apply(&params.lens, lens, src, dst),
                 None => lens::apply(&params.lens, lens, &std::mem::take(dst), dst),
             },
-            Stage::Retouch => {
-                if let Some(src) = src {
-                    dst.clone_from(src);
-                }
-                retouch::apply(&params.retouch, dst);
-            }
-            Stage::Denoise => {
-                if let Some(src) = src {
-                    dst.clone_from(src);
-                }
-                detail::denoise(&params.detail, dst);
-            }
+            Stage::Retouch => retouch::apply(&params.retouch, dst),
+            Stage::Denoise => detail::denoise(&params.detail, dst),
             Stage::Scene => map(data, &mut dst.data, scene::prepare(params)),
             Stage::Tone => map(data, &mut dst.data, tone::prepare(params.tone)),
             Stage::Color => color::run(&params.color, data, &mut dst.data),
             Stage::Curve => map(data, &mut dst.data, curve::prepare(&params.curves)),
-            Stage::Sharpen => {
-                if let Some(src) = src {
-                    dst.clone_from(src);
-                }
-                detail::sharpen(&params.detail, dst);
-            }
+            Stage::Sharpen => detail::sharpen(&params.detail, dst),
             Stage::Display => map(data, &mut dst.data, display::prepare(params.rolloff)),
             // A new size cannot be written in place, so the input is moved out first.
             Stage::Geometry => match src {
