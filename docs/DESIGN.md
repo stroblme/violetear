@@ -879,6 +879,9 @@ It follows the [GNOME Human Interface Guidelines](https://developer.gnome.org/hi
 | Crop, Heal | `R`, `Q` |
 | Put the Tool Down | `Escape`, `Enter` |
 | Size the Disc, Remove It | `[`, `]`, `Delete` |
+| Reset a Slider | `Delete`, double-click |
+| Pick a Curve Point | `Page Up`, `Page Down` |
+| Move the Curve Point, Remove It | arrows, `Delete` |
 | Copy Edits, Paste Edits | `Ctrl+Shift+C`, `Ctrl+Shift+V` |
 | Save As | `Ctrl+Shift+S` |
 
