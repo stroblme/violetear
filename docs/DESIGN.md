@@ -567,6 +567,7 @@ It follows the [GNOME Human Interface Guidelines](https://developer.gnome.org/hi
 - The Edit pane edits the loupe's photo while the loupe is in front with its preview decoded, and says so in a compact status page otherwise, as for a RAW, while a video's says that videos are never edited.
   `D` in the loupe brings it to the front with the keyboard on its first control, and Escape there hands the keyboard back to the photo.
 - The histogram of the latest render heads it over Auto Exposure and Auto White Balance and a strip of the built-in looks.
+  What red, green and blue all reach is drawn in the text colour and each channel's rise above it added over the others, so a grey photo's histogram reads grey as Lightroom's and darktable's do.
   Collapsible groups after Lightroom's Develop panel follow, White Balance, Light with clarity, Color with the HSL mixer, Curve, Detail, Lens Correction, Geometry and Retouch, and the presets, Save As…, Reset All and Overwrite… end the pane.
 - Each group starts shut, and its header holds a Revert that shows only while the group differs from its defaults, as Reset All shows only while anything does.
   The Revert fades in where its room is kept, so a slider's first drag never moves the slider under the pointer.

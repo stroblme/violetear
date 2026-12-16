@@ -369,10 +369,10 @@ impl CurveEditor {
 
     fn draw(&self, area: &gtk::DrawingArea, cr: &cairo::Context, _: f64, _: f64) {
         let (x, y, w, h) = self.frame();
-        let fg = area.color();
-        let [r, g, b] = [fg.red(), fg.green(), fg.blue()].map(f64::from);
+        let fg = histogram::foreground(area);
+        let [r, g, b] = fg;
         if let Some(histogram) = self.histogram.borrow().as_ref() {
-            histogram::draw(area, cr, (x, y, w, h), histogram, Some(self.channel.get()));
+            histogram::draw(cr, (x, y, w, h), histogram, Some(self.channel.get()), fg);
         }
         cr.set_source_rgba(r, g, b, 0.12);
         cr.set_line_width(1.0);
@@ -406,7 +406,7 @@ impl CurveEditor {
                 _ => cr.line_to(px, py),
             }
         }
-        let [cr_, cg, cb] = self.channel.get().colour(area);
+        let [cr_, cg, cb] = self.channel.get().colour(fg);
         cr.set_source_rgba(cr_, cg, cb, 1.0);
         cr.set_line_width(2.0);
         let _ = cr.stroke();

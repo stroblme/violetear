@@ -71,7 +71,8 @@ impl Pane {
         histogram.set_draw_func(move |area, cr, w, h| {
             if let Some(shown) = data.borrow().as_ref() {
                 let (w, h) = (f64::from(w), f64::from(h));
-                histogram::draw(area, cr, (0.0, 0.0, w, h), shown, None);
+                let fg = histogram::foreground(area);
+                histogram::draw(cr, (0.0, 0.0, w, h), shown, None, fg);
             }
         });
         let column = gtk::Box::builder()
