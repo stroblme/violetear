@@ -10,6 +10,7 @@ use crate::badges::Badges;
 use crate::decodes::{self, Decodes, Shown};
 use crate::item::Item;
 use crate::loading::{self, Wait};
+use crate::tile::set_class;
 use crate::window::Window;
 use crate::{cull, menu};
 use adw::prelude::*;
@@ -214,10 +215,11 @@ impl Survey {
     fn redraw(&self, tile: &Tile) {
         let photo = tile.item.photo();
         tile.badges.show(&photo);
-        match photo.meta.flag == Flag::Reject {
-            true => tile.content.add_css_class("colibri-rejected"),
-            false => tile.content.remove_css_class("colibri-rejected"),
-        }
+        set_class(
+            &tile.content,
+            "colibri-rejected",
+            photo.meta.flag == Flag::Reject,
+        );
         let (texture, why) = match self.decodes.get(&photo.rel) {
             Some(Shown::Photo { texture, .. }) => (Some(texture), None),
             Some(Shown::Failed(why)) => (None, Some(why)),
@@ -268,10 +270,7 @@ impl Survey {
     fn set_active(&self, at: usize) {
         self.active.set(at);
         for (i, tile) in self.tiles.borrow().iter().enumerate() {
-            match i == at {
-                true => tile.root.add_css_class("colibri-active"),
-                false => tile.root.remove_css_class("colibri-active"),
-            }
+            set_class(&tile.root, "colibri-active", i == at);
         }
         if let Some(window) = self.window.upgrade() {
             window.sync_info();

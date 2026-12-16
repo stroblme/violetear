@@ -19,6 +19,7 @@ pub use pin::css;
 
 use crate::cull;
 use crate::item::Item;
+use crate::tile::set_class;
 use crate::window::Window;
 use crate::work::off_thread;
 use adw::prelude::*;
@@ -456,12 +457,9 @@ impl Map {
         for pin in self.pins.borrow().values() {
             let mut members = pin.members.iter().filter(|rel| shown.contains(*rel));
             let first = members.next();
-            match first.is_some_and(|rel| selected.contains(rel))
-                && members.all(|rel| selected.contains(rel))
-            {
-                true => pin.frame.add_css_class("selected"),
-                false => pin.frame.remove_css_class("selected"),
-            }
+            let all = first.is_some_and(|rel| selected.contains(rel))
+                && members.all(|rel| selected.contains(rel));
+            set_class(&pin.frame, "selected", all);
         }
     }
 

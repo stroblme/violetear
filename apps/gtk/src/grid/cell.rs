@@ -10,7 +10,7 @@
 use super::thumbs::Thumbs;
 use crate::badges::Badges;
 use crate::item::Item;
-use crate::tile::Square;
+use crate::tile::{Square, set_class};
 use colibri_core::{Flag, Kind};
 use gtk::glib;
 use gtk::prelude::*;
@@ -192,20 +192,13 @@ impl Cell {
             true => "Close Stack (Shift+S)",
             false => "Open Stack (Shift+S)",
         }));
-        for (on, class, widget) in [
-            (open, "colibri-open", self.stack.upcast_ref::<gtk::Widget>()),
-            (open, "colibri-open-stack", self.root.upcast_ref()),
-            (
-                photo.meta.flag == Flag::Reject,
-                "colibri-rejected",
-                self.root.upcast_ref(),
-            ),
-        ] {
-            match on {
-                true => widget.add_css_class(class),
-                false => widget.remove_css_class(class),
-            }
-        }
+        set_class(&self.stack, "colibri-open", open);
+        set_class(&self.root, "colibri-open-stack", open);
+        set_class(
+            &self.root,
+            "colibri-rejected",
+            photo.meta.flag == Flag::Reject,
+        );
         let name = photo.rel.rsplit('/').next().unwrap_or(&photo.rel);
         self.root.set_tooltip_text(Some(name));
     }

@@ -61,10 +61,7 @@ impl Square {
         let texture = item.thumbnail();
         self.picture.set_paintable(texture.as_ref());
         self.broken.set_visible(item.missing());
-        match texture.is_some() {
-            true => self.frame.remove_css_class("colibri-loading"),
-            false => self.frame.add_css_class("colibri-loading"),
-        }
+        set_class(&self.frame, "colibri-loading", texture.is_none());
         texture
     }
 }
@@ -181,10 +178,7 @@ impl Tile {
 
     /// Outline the tile as the one the keys act on, or not.
     pub fn set_active(&self, active: bool) {
-        match active {
-            true => self.root.add_css_class("colibri-active"),
-            false => self.root.remove_css_class("colibri-active"),
-        }
+        set_class(&self.root, "colibri-active", active);
     }
 
     /// The photo's name, folder, stars, label and flag, and the dimming of a reject.
@@ -201,10 +195,8 @@ impl Tile {
         self.folder.set_label(folder);
         self.root.set_tooltip_text(Some(&photo.rel));
         self.badges.show(&photo);
-        match photo.meta.flag == Flag::Reject {
-            true => self.square.frame.add_css_class("colibri-rejected"),
-            false => self.square.frame.remove_css_class("colibri-rejected"),
-        }
+        let rejected = photo.meta.flag == Flag::Reject;
+        set_class(&self.square.frame, "colibri-rejected", rejected);
     }
 
     /// The thumbnail, a placeholder while it is on its way, or the broken-image sign.
@@ -212,6 +204,14 @@ impl Tile {
         if let Some(item) = self.item() {
             self.square.show(&item);
         }
+    }
+}
+
+/// Give `widget` the CSS class `class` while `on`, and take it away otherwise.
+pub fn set_class(widget: &impl IsA<gtk::Widget>, class: &str, on: bool) {
+    match on {
+        true => widget.add_css_class(class),
+        false => widget.remove_css_class(class),
     }
 }
 
