@@ -223,6 +223,20 @@ mod tests {
     /// Three photos of 30 bytes in a cache of 80, fetched by a local `sh`: the third sweeps the
     /// cache down to 60 bytes by taking the copy used least recently. That is the second one,
     /// although the first was fetched before it, since the first was asked for again since.
+    /// A copy's name stays as existing caches know it.
+    #[test]
+    fn a_copy_is_named_by_a_hash_of_its_path_and_etag() {
+        let etag = Etag {
+            mtime_ns: 1,
+            size: 2,
+            ino: 3,
+        };
+        let key = ssh::hash_of(b"/srv/a.JPG\x001\x002\x003");
+        assert_eq!(name(Path::new("/srv/a.JPG"), etag), format!("{key}.JPG"));
+        let bare = ssh::hash_of(b"/srv/a\x001\x002\x003");
+        assert_eq!(name(Path::new("/srv/a"), etag), bare);
+    }
+
     #[test]
     fn the_copies_used_least_recently_go_first() {
         let dir = tempfile::tempdir().unwrap();

@@ -682,6 +682,20 @@ mod tests {
     }
 
     #[test]
+    fn a_move_whose_sidecar_cannot_follow_puts_the_photo_back() {
+        let (_tmp, card, library) = empty();
+        put(&card, "IMG_0001.JPG", "jpeg", "2025-08-03 08:00:00");
+        put(&card, "IMG_0001.JPG.xmp", "ours", "2025-08-03 08:00:00");
+        let plan = plan(&card, &library, "{name}").unwrap();
+        put(&library, "IMG_0001.JPG.xmp", "since", "2025-08-03 08:00:00");
+        let opts = Options { move_files: true };
+        let report = run(&plan, opts, |_, _| {}, &AtomicBool::new(false)).unwrap();
+        assert!(matches!(report.failed[..], [(_, Error::Exists(_))]));
+        assert_eq!(std::fs::read(card.join("IMG_0001.JPG")).unwrap(), b"jpeg");
+        assert!(!library.join("IMG_0001.JPG").exists());
+    }
+
+    #[test]
     fn a_cancel_stops_a_copy_part_way_and_leaves_nothing() {
         let (_tmp, card, library) = empty();
         put(&card, "IMG_0001.JPG", "0123456789", "2025-08-03 08:00:00");

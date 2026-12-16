@@ -471,5 +471,31 @@ mod tests {
             super::plan(dir, &rels(&["a.jpg"]), "{year}/{name}"),
             Err(Error::Template(_))
         ));
+        assert_eq!(
+            super::plan(dir, &rels(&["gone.jpg"]), "{name}-x"),
+            Err(Error::NotFound("gone.jpg".into()))
+        );
+    }
+
+    #[test]
+    fn a_run_that_fails_on_the_way_puts_every_file_back() {
+        let lib = tempfile::tempdir().unwrap();
+        let dir = lib.path();
+        // A swap parks both, the sidecar goes straight, and then c meets a name taken since.
+        put(dir, "p2.jpg", "older", 1000);
+        put(dir, "p2.jpg.xmp", "older's", 1000);
+        put(dir, "p1.jpg", "newer", 2000);
+        put(dir, "c.jpg", "last", 3000);
+        let plan = plan(dir, &rels(&["p1.jpg", "p2.jpg", "c.jpg"]), "p{seq}").unwrap();
+        assert_eq!(plan.conflicts, []);
+        put(dir, "p3.jpg", "made since", 4000);
+        let before: Vec<(String, String)> = (names(dir).into_iter())
+            .map(|n| (read(dir, &n), n))
+            .collect();
+        assert!(matches!(run(&plan), Err(Error::Exists(_))));
+        let after: Vec<(String, String)> = (names(dir).into_iter())
+            .map(|n| (read(dir, &n), n))
+            .collect();
+        assert_eq!(after, before, "every file is back and the journal gone");
     }
 }

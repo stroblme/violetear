@@ -514,3 +514,15 @@ fn parallel<T: Sync, R: Send>(items: &[T], f: impl Fn(&T) -> R + Sync) -> Vec<R>
         .map(|a| a.expect("every item is answered"))
         .collect()
 }
+
+#[cfg(test)]
+mod tests {
+    /// A stamp stays as existing indexes hold it, so their photos are not read again.
+    #[test]
+    fn a_stamp_is_the_head_of_a_hash_of_both_etags() {
+        let hash = blake3::hash(b"\"a\"\0");
+        let head = i64::from_le_bytes(hash.as_bytes()[..8].try_into().unwrap());
+        assert_eq!(super::stamp(Some("\"a\""), None), Some(head));
+        assert_eq!(super::stamp(None, None), None);
+    }
+}

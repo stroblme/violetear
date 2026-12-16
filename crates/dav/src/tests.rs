@@ -194,6 +194,15 @@ fn a_library_is_walked_rated_and_fetched_over_webdav() {
         std::fs::read(&copy).unwrap(),
         std::fs::read(root.join(scan)).unwrap()
     );
+    // A copy's name and its etag's inode stay as existing caches know them.
+    let (server_etag, _) = library.known(scan).unwrap();
+    let key = colibri_api::ssh::hash_of(format!("{scan}\0{server_etag}").as_bytes());
+    assert_eq!(copy.file_name().unwrap(), &*format!("{key}.png"));
+    let hash = blake3::hash(server_etag.as_bytes());
+    assert_eq!(
+        etag.ino,
+        u64::from_le_bytes(hash.as_bytes()[..8].try_into().unwrap())
+    );
     dav.forget();
     assert_eq!(library.thumbnail(rel, 256).unwrap(), thumb);
     assert_eq!(library.thumbnail(scan, 256).unwrap(), made);
