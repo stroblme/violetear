@@ -16,7 +16,7 @@ use crate::loupe::Loupe;
 use crate::settings::Preferences;
 use crate::shell::Shell;
 use crate::source::Source;
-use crate::statusbar::Bar;
+use crate::statusbar::{Bar, Progress};
 use crate::timeline::Timeline;
 use crate::toasts::{Toast, Toasts};
 use crate::work::Serial;
@@ -63,6 +63,9 @@ pub struct Window {
     pub(crate) stacks: gtk::ToggleButton,
     /// The bar under the main column (`statusbar.rs`).
     pub(crate) status: Bar,
+    /// The window's one operation bar, right above the status bar, which any work holds while it
+    /// runs (`statusbar.rs`).
+    pub(crate) busy: Rc<Progress>,
     /// The empty state's list of recent folders.
     recent: gtk::ListBox,
     pub(crate) toasts: Rc<Toasts>,
@@ -207,7 +210,14 @@ impl Window {
         toolbar.add_top_bar(&header);
         let status = Bar::new();
         toolbar.add_bottom_bar(status.widget());
-        toolbar.set_content(Some(&column(&tabs, &tab_bar, &banner, &empty)));
+        // The operation bar lies over the bottom of the column, so it reserves no height.
+        let busy = Progress::new();
+        let main = gtk::Overlay::builder()
+            .child(&column(&tabs, &tab_bar, &banner, &empty))
+            .css_classes(["colibri-main"])
+            .build();
+        main.add_overlay(busy.widget());
+        toolbar.set_content(Some(&main));
         // One flat background across the sidebar, the chrome and the photos.
         sidebar_column.add_css_class("colibri-flat");
         toolbar.add_css_class("colibri-flat");
@@ -264,6 +274,7 @@ impl Window {
             redo,
             stacks,
             status,
+            busy,
             recent,
             toasts,
             library: RefCell::default(),

@@ -1,5 +1,7 @@
 //! Saving an edit: Save As into a folder, Overwrite Original once confirmed, and a preset laid
-//! onto the grid's selection and saved into a folder, each run off the main thread.
+//! onto the grid's selection and saved into a folder, each run off the main thread. Save As and
+//! Overwrite Original hold the window's operation bar meanwhile, while the batch counts its photos
+//! on a bar in its dialog, which stays up until the batch has ended.
 //!
 //! The core's `export` does the work and carries the original's EXIF and sidecar along. Each
 //! dialog sits over a function that saves without asking, which the export drill calls, since a
@@ -40,6 +42,7 @@ pub async fn save_to(
 ) -> Result<(), String> {
     let library = window.library().ok_or("the library is closed")?;
     let (rel, meta, saved) = (item.rel(), item.meta(), params.clone());
+    let _busy = window.busy.start();
     let done = off_thread("save", move || {
         let source = library.file(&rel).map_err(|e| e.to_string())?;
         // The default folder, `edited` beside the photo, is made by its first save.
@@ -100,7 +103,7 @@ pub fn save_as(window: &Rc<Window>) {
     let name = Path::new(&rel)
         .file_stem()
         .map(|s| s.to_string_lossy().into_owned());
-    let (dialog, page, save) = dialog("Save As", "_Save");
+    let (dialog, page, _, save) = dialog("Save As", "_Save");
     let target = Target::One(name.unwrap_or_default(), local.map(|_| source));
     let output = Output::new(window, folder, target, &save);
     output.add_to(&page);
@@ -191,6 +194,7 @@ pub async fn overwrite_now(window: &Rc<Window>, item: &Item) -> Result<(), Strin
     };
     let params = window.edit.params(&item.rel());
     let dest = source.clone();
+    let _busy = window.busy.start();
     let done = off_thread("save", move || {
         export::export(&source, &params, &dest, &opts)
     })
@@ -209,8 +213,10 @@ pub async fn overwrite_now(window: &Rc<Window>, item: &Item) -> Result<(), Strin
 }
 
 /// Ask for adjustments, an export preset and a folder, then lay the adjustments onto each photo
-/// selected in the grid and save them all there as the rows say, showing how far it got. The
-/// answer is the dialog's rows and its Save button, which the preset export drill presses.
+/// selected in the grid and save them all there as the rows say, showing how far it got. Its
+/// Cancel turns to Close as the batch starts, which leaves it saving with the window's operation
+/// bar counting. The answer is the dialog's rows and its Save button, which the preset export
+/// drill presses.
 pub fn batch(window: &Rc<Window>) -> Option<(Rc<Output>, gtk::Button)> {
     let items = window.grid().map(|g| g.selected()).unwrap_or_default();
     let names: Vec<String> = window
@@ -234,7 +240,7 @@ pub fn batch(window: &Rc<Window>) -> Option<(Rc<Output>, gtk::Button)> {
         1 => "Apply a Preset to One Photo".to_string(),
         n => format!("Apply a Preset to {n} Photos"),
     };
-    let (dialog, page, save) = dialog(&title, "_Save");
+    let (dialog, page, cancel, save) = dialog(&title, "_Save");
     let labels: Vec<&str> = std::iter::once("None")
         .chain(names.iter().map(String::as_str))
         .collect();
@@ -289,7 +295,7 @@ pub fn batch(window: &Rc<Window>) -> Option<(Rc<Output>, gtk::Button)> {
                 row = child.next_sibling();
                 child.set_sensitive(false);
             }
-            dialog.set_can_close(false);
+            cancel.set_label("_Close");
             progress_group.set_visible(true);
             progress_group.set_sensitive(true);
             progress.set_text(Some(&format!("0 of {n}")));
@@ -308,8 +314,8 @@ pub fn batch(window: &Rc<Window>) -> Option<(Rc<Output>, gtk::Button)> {
     Some((output, save))
 }
 
-/// Save `sources` with `params` into `folder` on the pool, the bar counting them, then close
-/// `dialog` and say how it went.
+/// Save `sources` with `params` into `folder` on the pool, the dialog's bar and the window's
+/// operation bar counting them, then close `dialog` and say how it went.
 fn run_batch(
     window: &Rc<Window>,
     dialog: &adw::Dialog,
@@ -321,11 +327,16 @@ fn run_batch(
 ) {
     let n = sources.len();
     let (tx, mut rx) = futures_channel::mpsc::unbounded::<usize>();
-    let bar = progress.downgrade();
+    let (bar, busy) = (progress.downgrade(), Rc::new(window.busy.start()));
+    let filled = Rc::downgrade(&busy);
     glib::spawn_future_local(async move {
         while let Ok(done) = rx.recv().await {
+            let fraction = done as f64 / n as f64;
+            if let Some(busy) = filled.upgrade() {
+                busy.fill(fraction);
+            }
             if let Some(bar) = bar.upgrade() {
-                bar.set_fraction(done as f64 / n as f64);
+                bar.set_fraction(fraction);
                 bar.set_text(Some(&format!("{done} of {n}")));
             }
         }
@@ -344,8 +355,8 @@ fn run_batch(
         })
         .await
         .unwrap_or_default();
+        drop(busy);
         if let Some(dialog) = dialog.upgrade() {
-            dialog.set_can_close(true);
             dialog.close();
         }
         let Some(window) = weak.upgrade() else {
@@ -368,8 +379,11 @@ fn run_batch(
 }
 
 /// A dialog titled `title` with Cancel and an `action` button in its header over a page, and
-/// the action button.
-fn dialog(title: &str, action: &str) -> (adw::Dialog, adw::PreferencesPage, gtk::Button) {
+/// the two buttons.
+fn dialog(
+    title: &str,
+    action: &str,
+) -> (adw::Dialog, adw::PreferencesPage, gtk::Button, gtk::Button) {
     let page = adw::PreferencesPage::new();
     let header = adw::HeaderBar::builder()
         .show_start_title_buttons(false)
@@ -398,5 +412,5 @@ fn dialog(title: &str, action: &str) -> (adw::Dialog, adw::PreferencesPage, gtk:
             dialog.close();
         }
     ));
-    (dialog, page, save)
+    (dialog, page, cancel, save)
 }
