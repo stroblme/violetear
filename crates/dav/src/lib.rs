@@ -18,7 +18,6 @@ pub mod test_server;
 mod tests;
 
 use std::io::Write as _;
-use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
@@ -29,7 +28,7 @@ use colibri_api::transfer::{self, Cache};
 use colibri_api::{Error, Result, ssh};
 use colibri_core::fs::Etag;
 use colibri_core::index::{Index, Timeline};
-use colibri_core::{Event, Kind, Meta, Photo, Query, paths, sidecar, thumb};
+use colibri_core::{Event, Kind, Meta, Photo, Query, library, paths, sidecar, thumb};
 
 use crate::http::Server;
 use crate::walk::Sidecars;
@@ -91,21 +90,7 @@ impl DavLibrary {
             .name("colibri-dav".to_string())
             .spawn({
                 let server = server.clone();
-                move || {
-                    let why = match catch_unwind(AssertUnwindSafe(|| {
-                        work(&server, &db, &stopped, &events, poll)
-                    })) {
-                        Ok(Ok(())) => return,
-                        Ok(Err(e)) => e.to_string(),
-                        Err(panic) => (panic.downcast_ref::<&str>().copied())
-                            .or_else(|| panic.downcast_ref::<String>().map(String::as_str))
-                            .unwrap_or("a panic")
-                            .to_string(),
-                    };
-                    let _ = events.send(Event::WorkerGone(format!(
-                        "indexing and watching the library stopped: {why}"
-                    )));
-                }
+                move || library::report_end(&events, || work(&server, &db, &stopped, &events, poll))
             })
             .map_err(|e| colibri_core::Error::io("the library worker", e))?;
         let library = DavLibrary {

@@ -100,19 +100,12 @@ impl Library {
         std::thread::Builder::new()
             .name("colibri-library".to_string())
             .spawn(move || {
-                let why = match catch_unwind(AssertUnwindSafe(|| {
-                    work(&worker_root, &db, news, &asked, &events, &stopped)
-                })) {
-                    Ok(Ok(()) | Err(Error::Cancelled)) => return,
-                    Ok(Err(e)) => e.to_string(),
-                    Err(panic) => (panic.downcast_ref::<&str>().copied())
-                        .or_else(|| panic.downcast_ref::<String>().map(String::as_str))
-                        .unwrap_or("a panic")
-                        .to_string(),
-                };
-                let _ = events.send(Event::WorkerGone(format!(
-                    "indexing and watching the library stopped: {why}"
-                )));
+                report_end(&events, || {
+                    match work(&worker_root, &db, news, &asked, &events, &stopped) {
+                        Err(Error::Cancelled) => Ok(()),
+                        ended => ended,
+                    }
+                })
             })
             .map_err(|e| Error::io("the library worker", e))?;
         let library = Library {
@@ -294,6 +287,25 @@ impl Drop for Library {
     fn drop(&mut self) {
         self.stop();
     }
+}
+
+/// Run a worker's `work`, and where it ends by an error or a panic say why on `events` as
+/// [`Event::WorkerGone`], since nothing indexes or watches the library after it.
+pub fn report_end<E: std::fmt::Display>(
+    events: &Sender<Event>,
+    work: impl FnOnce() -> Result<(), E>,
+) {
+    let why = match catch_unwind(AssertUnwindSafe(work)) {
+        Ok(Ok(())) => return,
+        Ok(Err(e)) => e.to_string(),
+        Err(panic) => (panic.downcast_ref::<&str>().copied())
+            .or_else(|| panic.downcast_ref::<String>().map(String::as_str))
+            .unwrap_or("a panic")
+            .to_string(),
+    };
+    let _ = events.send(Event::WorkerGone(format!(
+        "indexing and watching the library stopped: {why}"
+    )));
 }
 
 /// The lock a worker holds on the index at `db` while it runs, so a library opened again waits
