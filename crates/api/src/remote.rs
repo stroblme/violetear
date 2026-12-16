@@ -8,7 +8,7 @@
 
 use std::io::{BufRead, BufReader, Read, Write};
 use std::path::{Path, PathBuf};
-use std::process::{Child, Stdio};
+use std::process::{Child, Command, Stdio};
 use std::sync::mpsc::{Receiver, channel};
 use std::time::{Duration, Instant};
 
@@ -63,34 +63,15 @@ impl RemoteLibrary {
         quiet: bool,
     ) -> Result<(RemoteLibrary, Receiver<Event>)> {
         let ctl = ssh::control_path(url);
-        let hash = ssh::prepare_as(url, &ctl, say, quiet)?;
+        let hash = ssh::prepare(url, &ctl, say, quiet)?;
         say("Opening the library", None);
         let shell = ssh::shell(url, &ctl);
         let mut argv = shell.clone();
         argv.push(ssh::serve_cmd(&ssh::server_path(&hash), &url.path));
-        let mut child = ssh::command(&argv)
-            .stdin(Stdio::piped())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped())
-            .spawn()
-            .map_err(ssh::no_ssh)?;
-        let (Some(stdin), Some(stdout), Some(stderr)) =
-            (child.stdin.take(), child.stdout.take(), child.stderr.take())
-        else {
-            return Err(Error::Remote("ssh has no pipes".to_string()));
-        };
-        log(stderr);
-        let cache = Cache::open(transfer::dir_for(url), transfer::LIMIT)?;
         let lost = format!("lost the connection to {}", url.host);
-        RemoteLibrary::over(
-            Box::new(stdin),
-            Box::new(stdout),
-            Some(child),
-            shell,
-            cache,
-            lost,
-        )
-        .map_err(|e| match e {
+        let cache = transfer::dir_for(url);
+        let opened = RemoteLibrary::spawn(ssh::command(&argv), ssh::no_ssh, shell, cache, lost);
+        opened.map_err(|e| match e {
             Error::Refused(why) => {
                 Error::Refused(format!("cannot open the library on {}: {why}", url.host))
             }
@@ -107,23 +88,36 @@ impl RemoteLibrary {
         root: &Path,
         cache: PathBuf,
     ) -> Result<(RemoteLibrary, Receiver<Event>)> {
-        let mut child = std::process::Command::new(server)
-            .arg("serve")
-            .arg(root)
-            .stdin(Stdio::piped())
+        let mut command = Command::new(server);
+        command.arg("serve").arg(root);
+        let refused = |e| Error::Remote(format!("cannot run {}: {e}", server.display()));
+        let shell = ["sh", "-c"].map(String::from).to_vec();
+        let lost = "lost the connection to the server".to_string();
+        RemoteLibrary::spawn(command, refused, shell, cache, lost)
+    }
+
+    /// The library whose server `command` runs, on its stdin and stdout with its stderr logged,
+    /// its bytes fetched with `shell` into a cache in `cache`. A spawn that fails is `refused`,
+    /// and a link lost later says `lost`.
+    fn spawn(
+        mut command: Command,
+        refused: impl FnOnce(std::io::Error) -> Error,
+        shell: Vec<String>,
+        cache: PathBuf,
+        lost: String,
+    ) -> Result<(RemoteLibrary, Receiver<Event>)> {
+        let mut child = (command.stdin(Stdio::piped()))
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
             .spawn()
-            .map_err(|e| Error::Remote(format!("cannot run {}: {e}", server.display())))?;
+            .map_err(refused)?;
         let (Some(stdin), Some(stdout), Some(stderr)) =
             (child.stdin.take(), child.stdout.take(), child.stderr.take())
         else {
             return Err(Error::Remote("the server has no pipes".to_string()));
         };
         log(stderr);
-        let shell = ["sh", "-c"].map(String::from).to_vec();
         let cache = Cache::open(cache, transfer::LIMIT)?;
-        let lost = "lost the connection to the server".to_string();
         RemoteLibrary::over(
             Box::new(stdin),
             Box::new(stdout),

@@ -30,11 +30,10 @@ pub struct Url {
 
 /// Read `ssh://[user@]host[:port]/absolute/path`, or say what is wrong with it.
 pub fn parse(url: &str) -> Result<Url, String> {
-    let rest = url
-        .get(..6)
-        .filter(|scheme| scheme.eq_ignore_ascii_case("ssh://"))
-        .map(|scheme| &url[scheme.len()..])
-        .ok_or("not an ssh:// address")?;
+    if !is_remote(url) {
+        return Err("not an ssh:// address".into());
+    }
+    let rest = &url["ssh://".len()..];
     // The authority holds no slash, not even a bracketed IPv6 literal, so the first one starts
     // the path.
     let slash = rest.find('/').ok_or("the path must be absolute")?;
@@ -180,6 +179,18 @@ fn push_destination(argv: &mut Vec<String>, url: &Url) {
     argv.extend(["--".to_string(), url.destination()]);
 }
 
+/// The options the master and each command over it share, so a host that does not answer fails in
+/// ten seconds and not the kernel's minute or two, and a dropped link surfaces in 15 seconds as an
+/// error, never as a hung read.
+const ALIVE: [&str; 6] = [
+    "-o",
+    "ConnectTimeout=10",
+    "-o",
+    "ServerAliveInterval=5",
+    "-o",
+    "ServerAliveCountMax=3",
+];
+
 /// Start a master in the background, or adopt a live one. `ControlMaster=auto` replaces a stale
 /// socket, and `ControlPersist=60` ends a master a minute after its last session, so a crash
 /// leaks nothing and a reopen within the minute skips the handshake. `batch` refuses every
@@ -189,23 +200,8 @@ pub fn master(url: &Url, ctl: &Path, batch: bool) -> Vec<String> {
     if batch {
         argv.extend(["-o", "BatchMode=yes"].map(String::from));
     }
-    argv.extend(
-        [
-            "-o",
-            "ControlMaster=auto",
-            "-o",
-            "ControlPersist=60",
-            // A host that does not answer fails in ten seconds and not the kernel's minute or two.
-            "-o",
-            "ConnectTimeout=10",
-            // A dropped link surfaces in 15 seconds as an error, never as a hung read.
-            "-o",
-            "ServerAliveInterval=5",
-            "-o",
-            "ServerAliveCountMax=3",
-        ]
-        .map(String::from),
-    );
+    argv.extend(["-o", "ControlMaster=auto", "-o", "ControlPersist=60"].map(String::from));
+    argv.extend(ALIVE.map(String::from));
     push_destination(&mut argv, url);
     argv.push("true".to_string());
     argv
@@ -224,19 +220,8 @@ fn control(url: &Url, ctl: &Path, op: &str) -> Vec<String> {
 /// BatchMode refuses a prompt where the socket has gone stale and ssh would dial afresh.
 pub fn shell(url: &Url, ctl: &Path) -> Vec<String> {
     let mut argv = base(url, ctl);
-    argv.extend(
-        [
-            "-o",
-            "BatchMode=yes",
-            "-o",
-            "ConnectTimeout=10",
-            "-o",
-            "ServerAliveInterval=5",
-            "-o",
-            "ServerAliveCountMax=3",
-        ]
-        .map(String::from),
-    );
+    argv.extend(["-o", "BatchMode=yes"].map(String::from));
+    argv.extend(ALIVE.map(String::from));
     push_destination(&mut argv, url);
     argv
 }
@@ -431,14 +416,10 @@ fn run_to_end(argv: &[String]) -> Result<()> {
 }
 
 /// Make the host behind `url` ready, a master behind `ctl` and the server installed, and answer
-/// the server's [`server_path`] hash. `say` hears each step, the upload with how far it got.
-pub fn prepare(url: &Url, ctl: &Path, say: &dyn Fn(&str, Option<f64>)) -> Result<String> {
-    prepare_as(url, ctl, say, false)
-}
-
-/// [`prepare`], with a `quiet` master that asks nothing even where an askpass would answer, as a
-/// reconnect nobody asked for dials, so it never puts up a passphrase dialog every few seconds.
-pub(crate) fn prepare_as(
+/// the server's [`server_path`] hash. `say` hears each step, the upload with how far it got. A
+/// `quiet` master asks nothing even where an askpass would answer, as a reconnect nobody asked
+/// for dials, so it never puts up a passphrase dialog every few seconds.
+pub fn prepare(
     url: &Url,
     ctl: &Path,
     say: &dyn Fn(&str, Option<f64>),
