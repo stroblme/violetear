@@ -68,6 +68,21 @@ const PHOTOSHOP: &str = "http://ns.adobe.com/photoshop/1.0/";
 const SIDECAR_FOR: Prop = Prop(PHOTOSHOP, "photoshop", "SidecarForExtension");
 const IPTC_CORE: &str = "http://iptc.org/std/Iptc4xmpCore/1.0/xmlns/";
 const IPTC_EXT: &str = "http://iptc.org/std/Iptc4xmpExt/2008-02-29/";
+const TIFF: &str = "http://ns.adobe.com/tiff/1.0/";
+/// What no longer holds of a photo rendered upright in sRGB at another size, each a namespace and
+/// the name of a property: its orientation, size and colour space, the name of its colour profile,
+/// its thumbnail and the pointer to the rest of a JPEG's packet, which a save leaves behind.
+const STALE: [(&str, &str); 9] = [
+    (TIFF, "Orientation"),
+    (TIFF, "ImageWidth"),
+    (TIFF, "ImageLength"),
+    (EXIF, "PixelXDimension"),
+    (EXIF, "PixelYDimension"),
+    (EXIF, "ColorSpace"),
+    (PHOTOSHOP, "ICCProfile"),
+    (XMP, "Thumbnails"),
+    ("http://ns.adobe.com/xmp/note/", "HasExtendedXMP"),
+];
 /// A place, its coordinates and its names as Photoshop and the IPTC's schemas write them, each a
 /// namespace and the start of the names of its properties, `Location` taking the IPTC Extension's
 /// `LocationCreated` and `LocationShown`.
@@ -551,12 +566,14 @@ pub(crate) fn without_gps(path: &Path, bytes: &[u8]) -> Result<Vec<u8>> {
     without(path, bytes, &PLACE)
 }
 
-/// The sidecar `bytes` at `path` without darktable's edit history, for a copy of the photo
-/// rendered, which darktable would edit again. Bytes that do not read as XMP stay as they are,
-/// since darktable reads no history from them either.
-pub(crate) fn without_history(path: &Path, bytes: &[u8]) -> Vec<u8> {
+/// The XMP `bytes` at `path`, a sidecar or a photo's own packet, as a copy of the photo rendered
+/// carries them: without darktable's edit history, which darktable would apply to it again, and
+/// without [`STALE`], which describes the photo as it was. Bytes that do not read as XMP stay as
+/// they are, since no tool reads either from them.
+pub(crate) fn for_copy(path: &Path, bytes: &[u8]) -> Vec<u8> {
     let history = DARKTABLE_HISTORY.map(|start| (DARKTABLE, start));
-    without(path, bytes, &history).unwrap_or_else(|_| bytes.to_vec())
+    let props: Vec<_> = history.into_iter().chain(STALE).collect();
+    without(path, bytes, &props).unwrap_or_else(|_| bytes.to_vec())
 }
 
 /// The sidecar `bytes` at `path` without every property of each namespace in `props` whose name

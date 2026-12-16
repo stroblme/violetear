@@ -10,7 +10,7 @@ use std::io::{BufRead, BufReader, Cursor, Read as _, Seek};
 use std::ops::Range;
 use std::path::Path;
 
-use ::exif::{In, Reader, Tag, Value};
+use ::exif::{Context, In, Reader, Tag, Value};
 use chrono::{FixedOffset, NaiveDateTime};
 
 use crate::photo::Exif;
@@ -202,6 +202,68 @@ pub(crate) fn fitted(tiff: Vec<u8>, width: u32, height: u32) -> Option<Vec<u8>> 
         }
     }
     Some(tiff.bytes)
+}
+
+/// The fields of raw EXIF `tiff` that a TIFF's own directories carry, each with the pointer tag
+/// of the directory it goes into, the Exif's or the GPS's, or 0 for the image's own, and with its
+/// type and its value in this machine's byte order, as the `tiff` crate writes them.
+///
+/// The image's own directory takes only what describes the photo, its camera, time, resolution
+/// and copyright among it, since the rest describes pixels a TIFF lays out its own way. The maker
+/// note stays behind, as the offsets it holds would no longer find what they point at.
+pub(crate) fn tiff_fields(tiff: &[u8]) -> Vec<(u16, u16, u16, Vec<u8>)> {
+    const IMAGE: [u16; 11] = [
+        0x010E, 0x010F, 0x0110, 0x0112, 0x011A, 0x011B, 0x0128, 0x0131, 0x0132, 0x013B, 0x8298,
+    ];
+    let mut reader = Reader::new();
+    reader.continue_on_error(true);
+    let exif = reader
+        .read_raw(tiff.to_vec())
+        .or_else(|e| e.distill_partial_result(|_| ()));
+    let Ok(exif) = exif else {
+        return Vec::new();
+    };
+    (exif.fields())
+        .filter(|f| f.ifd_num == In::PRIMARY)
+        .filter_map(|f| {
+            let pointer = match f.tag.context() {
+                Context::Tiff if IMAGE.contains(&f.tag.number()) => 0,
+                Context::Exif if f.tag != Tag::MakerNote => 0x8769,
+                Context::Gps => 0x8825,
+                _ => return None,
+            };
+            let (ty, bytes) = native(&f.value).filter(|(_, bytes)| !bytes.is_empty())?;
+            Some((pointer, f.tag.number(), ty, bytes))
+        })
+        .collect()
+}
+
+/// `value`'s TIFF type and its bytes in this machine's byte order.
+fn native(value: &Value) -> Option<(u16, Vec<u8>)> {
+    fn ne<T: Copy, const N: usize>(values: &[T], bytes: fn(T) -> [u8; N]) -> Vec<u8> {
+        values.iter().copied().flat_map(bytes).collect()
+    }
+    Some(match value {
+        Value::Byte(v) => (1, v.clone()),
+        Value::Ascii(v) => (2, v.iter().flat_map(|s| [&s[..], b"\0"].concat()).collect()),
+        Value::Short(v) => (3, ne(v, u16::to_ne_bytes)),
+        Value::Long(v) => (4, ne(v, u32::to_ne_bytes)),
+        Value::Rational(v) => {
+            let parts: Vec<u32> = v.iter().flat_map(|r| [r.num, r.denom]).collect();
+            (5, ne(&parts, u32::to_ne_bytes))
+        }
+        Value::SByte(v) => (6, ne(v, i8::to_ne_bytes)),
+        Value::Undefined(v, _) => (7, v.clone()),
+        Value::SShort(v) => (8, ne(v, i16::to_ne_bytes)),
+        Value::SLong(v) => (9, ne(v, i32::to_ne_bytes)),
+        Value::SRational(v) => {
+            let parts: Vec<i32> = v.iter().flat_map(|r| [r.num, r.denom]).collect();
+            (10, ne(&parts, i32::to_ne_bytes))
+        }
+        Value::Float(v) => (11, ne(v, f32::to_ne_bytes)),
+        Value::Double(v) => (12, ne(v, f64::to_ne_bytes)),
+        Value::Unknown(..) => return None,
+    })
 }
 
 /// Raw EXIF, a TIFF structure, read and changed in place in its own byte order, so whatever lies
