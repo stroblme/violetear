@@ -2,9 +2,7 @@
 //! few thousand photos to the library, opens the latter in the tree and picks photos through the
 //! tree's own code and by clicks on its rows.
 
-use super::WALKED;
-use super::dialogs::only_in_tmp;
-use super::loupe::until;
+use super::{WALKED, only_in_tmp, until};
 use crate::window::Window;
 use adw::prelude::*;
 use colibri_core::Query;

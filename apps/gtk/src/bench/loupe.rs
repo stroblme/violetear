@@ -2,7 +2,7 @@
 //! input through `build-aux/xtest.py` and measures how far the point under the pointer moves, and
 //! `COLIBRI_BENCH_LOADING`, which times the spinners of decodes held back on purpose.
 
-use super::WALKED;
+use super::{WALKED, until};
 use crate::window::Window;
 use adw::prelude::*;
 use gtk::{gio, glib};
@@ -31,22 +31,6 @@ pub(super) async fn xtest(steps: &str) {
             eprintln!("bench: cannot run xtest.py: {e}");
             std::process::exit(1);
         }
-    }
-}
-
-/// Wait until `ready` answers, looking every 20 ms.
-pub(super) async fn until<T>(
-    window: &glib::WeakRef<adw::ApplicationWindow>,
-    ready: impl Fn() -> Option<T>,
-) -> T {
-    loop {
-        if window.upgrade().is_none() {
-            std::process::exit(1);
-        }
-        if let Some(found) = ready() {
-            return found;
-        }
-        glib::timeout_future(Duration::from_millis(20)).await;
     }
 }
 

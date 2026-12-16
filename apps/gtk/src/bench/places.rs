@@ -1,8 +1,8 @@
 //! The map's and the geotag dialog's drills, `COLIBRI_BENCH_MAP` and `COLIBRI_BENCH_GEOTAG`, on a
 //! copy of the generated library, whose maps draw the bundled world and never reach the network.
 
-use super::WALKED;
-use super::dialogs::{only_in_tmp, poll};
+use super::dialogs::poll;
+use super::{WALKED, only_in_tmp};
 use crate::item::Item;
 use crate::window::Window;
 use colibri_core::{Gps, Meta};

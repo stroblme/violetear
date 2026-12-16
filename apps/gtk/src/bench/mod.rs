@@ -281,7 +281,7 @@ use gtk::{gdk, glib};
 use std::cell::Cell;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 thread_local! {
     /// Whether the library's walk has reached the window.
@@ -470,6 +470,33 @@ fn cull(window: &Rc<Window>) {
 /// The root of the folder the window is open on, which the drills read and write beside it.
 fn root_of(window: &Window) -> Option<PathBuf> {
     Some(window.library()?.local()?.root().to_path_buf())
+}
+
+/// Exit 1 unless `root` is inside `/tmp`, as a drill that writes into its library does.
+fn only_in_tmp(drill: &str, root: &Path) {
+    if !root.starts_with("/tmp") {
+        eprintln!(
+            "bench {drill} writes, so it refuses {}: only a library inside /tmp",
+            root.display()
+        );
+        std::process::exit(1);
+    }
+}
+
+/// Wait until `ready` answers, looking every 20 ms.
+async fn until<T>(
+    window: &glib::WeakRef<adw::ApplicationWindow>,
+    ready: impl Fn() -> Option<T>,
+) -> T {
+    loop {
+        if window.upgrade().is_none() {
+            std::process::exit(1);
+        }
+        if let Some(found) = ready() {
+            return found;
+        }
+        glib::timeout_future(Duration::from_millis(20)).await;
+    }
 }
 
 /// What the window hears of its library, as it hears it.

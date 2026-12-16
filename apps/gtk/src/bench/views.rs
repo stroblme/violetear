@@ -2,10 +2,10 @@
 //! the grid's first images, open the view on them through its own code and step through it a
 //! frame at a time, and `COLIBRI_BENCH_MENU`, which opens the photo menu in them by real input.
 
-use super::dialogs::{heard_of, only_in_tmp};
+use super::dialogs::heard_of;
 use super::library::measured;
-use super::loupe::{until, xtest};
-use super::{WALKED, after_paint};
+use super::loupe::xtest;
+use super::{WALKED, after_paint, only_in_tmp, until};
 use crate::item::Item;
 use crate::window::Window;
 use adw::prelude::*;

@@ -2,10 +2,10 @@
 //! drive the palette and the window's history through their own code. Both write, so both refuse
 //! a library outside `/tmp`.
 
-use super::WALKED;
-use super::dialogs::{only_in_tmp, poll};
+use super::dialogs::poll;
 use super::grid::soon_in;
 use super::loupe::xtest;
+use super::{WALKED, only_in_tmp};
 use crate::palette::{self, Mode, Palette};
 use crate::window::Window;
 use adw::prelude::*;

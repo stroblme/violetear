@@ -3,8 +3,8 @@
 //! quality tab through their own code. The last two add photos to the library first, made from
 //! its own with the `image` crate, and wait for the analysis pass to measure them.
 
-use super::WALKED;
-use super::dialogs::{heard_of, only_in_tmp, poll};
+use super::dialogs::{heard_of, poll};
+use super::{WALKED, only_in_tmp};
 use crate::groups::Find;
 use crate::window::Window;
 use adw::prelude::*;

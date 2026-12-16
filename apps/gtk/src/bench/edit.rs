@@ -1,8 +1,8 @@
 //! The editing drills: the time from a slider's move to the frame that shows it with the loupe's
 //! tools after, a save of an edited photo, and a batch saved with an export preset.
 
-use super::dialogs::{only_in_tmp, poll};
-use super::{WALKED, after_paint, shot};
+use super::dialogs::poll;
+use super::{WALKED, after_paint, only_in_tmp, shot};
 use crate::edit::save;
 use crate::loupe::{Loupe, Tool};
 use crate::window::Window;

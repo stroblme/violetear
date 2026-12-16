@@ -2,8 +2,7 @@
 //! each on a library inside `/tmp` and stepped on a timer, since the video plays and the
 //! slideshow paints in a window of its own.
 
-use super::WALKED;
-use super::dialogs::only_in_tmp;
+use super::{WALKED, only_in_tmp};
 use crate::item::Item;
 use crate::window::Window;
 use colibri_core::Kind;

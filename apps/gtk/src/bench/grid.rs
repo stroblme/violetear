@@ -2,9 +2,9 @@
 //! its chrome, `COLIBRI_BENCH_RESIZE` and `COLIBRI_BENCH_SEARCH`, which resize the window and
 //! search the grid by real input through `build-aux/xtest.py`.
 
-use super::WALKED;
-use super::loupe::{until, xtest};
+use super::loupe::xtest;
 use super::tree::next_frame;
+use super::{WALKED, until};
 use crate::grid::Grid;
 use crate::views::Front;
 use crate::window::Window;
