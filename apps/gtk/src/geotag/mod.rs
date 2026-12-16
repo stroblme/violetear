@@ -14,7 +14,7 @@ use plan::{Miss, Planned, ZONES, nearest_zone, planned, zone_name};
 
 use crate::item::Item;
 use crate::window::{Window, photos};
-use crate::work::off_thread;
+use crate::work::{Later, off_thread};
 use adw::prelude::*;
 use chrono::{DateTime, Duration, FixedOffset, Utc};
 use colibri_core::geotag::{self, Point};
@@ -57,7 +57,7 @@ pub struct Geotag {
     planned: RefCell<Option<Planned>>,
     /// Counts the plans asked for, so only the newest lands.
     ticket: Cell<u64>,
-    soon: RefCell<Option<glib::SourceId>>,
+    soon: Later,
     window: Weak<Window>,
 }
 
@@ -280,7 +280,7 @@ impl Geotag {
             track: RefCell::default(),
             planned: RefCell::default(),
             ticket: Cell::new(0),
-            soon: RefCell::default(),
+            soon: Later::default(),
             window: Rc::downgrade(window),
         });
         let dialog = geotag.dialog.downgrade();
@@ -433,17 +433,12 @@ impl Geotag {
     /// Plan again once the changes pause for [`SETTLE`], Apply waiting for it.
     fn replan_soon(self: &Rc<Self>) {
         self.apply.set_sensitive(false);
-        if let Some(id) = self.soon.take() {
-            id.remove();
-        }
         let weak = Rc::downgrade(self);
-        let id = glib::timeout_add_local_once(SETTLE, move || {
+        self.soon.after(SETTLE, move || {
             if let Some(geotag) = weak.upgrade() {
-                geotag.soon.take();
                 geotag.replan();
             }
         });
-        self.soon.replace(Some(id));
     }
 
     /// Plan the photos by the track on a worker and show the newest plan as it lands.

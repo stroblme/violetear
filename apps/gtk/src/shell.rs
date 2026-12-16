@@ -6,6 +6,7 @@
 
 use crate::theme;
 use crate::window::Window;
+use crate::work::Later;
 use adw::prelude::*;
 use colibri_core::config::{Config, ConfigFile};
 use gtk::{gio, glib};
@@ -24,7 +25,7 @@ pub struct Shell {
     applied: RefCell<Config>,
     file: RefCell<ConfigFile>,
     /// The write [`Shell::save_soon`] has scheduled and not yet done.
-    write: RefCell<Option<glib::SourceId>>,
+    write: Later,
     /// Watches `config.toml` for someone else's edits, kept so it lives as long as the shell.
     monitor: RefCell<Option<gio::FileMonitor>>,
     /// Whether a file that does not parse has been said, until it parses again.
@@ -129,24 +130,18 @@ impl Shell {
 
     /// Write the config a second after the last change, one write for a run of them.
     fn save_soon(self: &Rc<Self>) {
-        if let Some(id) = self.write.take() {
-            id.remove();
-        }
         let shell = Rc::downgrade(self);
-        let id = glib::timeout_add_local_once(CONFIG_WRITE, move || {
+        self.write.after(CONFIG_WRITE, move || {
             if let Some(shell) = shell.upgrade() {
-                shell.write.take();
                 shell.save();
             }
         });
-        self.write.replace(Some(id));
     }
 
     /// Do a write [`Self::save_soon`] still has waiting, and the windows' sidecar writes on
     /// their way, now, as the process is ending.
     pub fn flush(&self) {
-        if let Some(id) = self.write.take() {
-            id.remove();
+        if self.write.cancel() {
             self.save();
         }
         for window in self.windows.borrow().iter() {
@@ -212,9 +207,7 @@ impl Shell {
                     true => self.save_soon(),
                     // A write still waiting has nothing left of ours to carry.
                     false => {
-                        if let Some(id) = self.write.take() {
-                            id.remove();
-                        }
+                        self.write.cancel();
                     }
                 }
             }

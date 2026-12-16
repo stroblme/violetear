@@ -10,7 +10,7 @@
 use crate::actions::{ACTIONS, label_of};
 use crate::source;
 use crate::window::Window;
-use crate::work::off_thread;
+use crate::work::{Later, off_thread};
 use adw::prelude::*;
 use colibri_core::fuzzy::{self, Corpus};
 use colibri_core::{Kind, Query};
@@ -261,7 +261,7 @@ pub struct Palette {
     drawn: RefCell<Vec<glib::WeakRef<gtk::ListItem>>>,
     /// What the list shows, so a `search-changed` with no new text keeps the highlight.
     shown: RefCell<String>,
-    debounce: RefCell<Option<glib::SourceId>>,
+    debounce: Later,
     /// The row picked, run once the dialog has closed and given the keyboard back.
     picked_row: RefCell<Option<Rc<Row>>>,
 }
@@ -341,7 +341,7 @@ pub fn open(window: &Rc<Window>, mode: Mode) -> Rc<Palette> {
         picked: state.picked.borrow().clone(),
         drawn: RefCell::default(),
         shown: RefCell::default(),
-        debounce: RefCell::default(),
+        debounce: Later::default(),
         picked_row: RefCell::default(),
     });
     palette.list.set_factory(Some(&palette.factory()));
@@ -440,13 +440,9 @@ impl Palette {
         let mode = parse_query(raw, self.mode).0;
         self.entry.set_placeholder_text(Some(mode.placeholder()));
         self.dialog.set_title(mode.title());
-        if let Some(id) = self.debounce.take() {
-            id.remove();
-        }
         let (weak, raw) = (Rc::downgrade(self), raw.to_string());
-        let id = glib::timeout_add_local_once(DEBOUNCE, move || {
+        self.debounce.after(DEBOUNCE, move || {
             if let Some(palette) = weak.upgrade() {
-                palette.debounce.take();
                 palette.refresh(&raw);
                 // A new query shows its first row, the one Enter picks.
                 if palette.model.n_items() > 0 {
@@ -454,7 +450,6 @@ impl Palette {
                 }
             }
         });
-        self.debounce.replace(Some(id));
     }
 
     /// Show the rows `raw` asks for.
@@ -770,7 +765,7 @@ impl Palette {
     /// its own and the palette ranks after another.
     #[cfg(feature = "bench")]
     pub fn settled(&self) -> bool {
-        *self.shown.borrow() == self.entry.text() && self.debounce.borrow().is_none()
+        *self.shown.borrow() == self.entry.text() && !self.debounce.waiting()
     }
 
     /// Pick the highlighted row, as Enter does.

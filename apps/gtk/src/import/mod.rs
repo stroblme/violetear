@@ -13,7 +13,7 @@ pub use sources::watch;
 
 use crate::moves::{self, Row};
 use crate::window::{Window, name_of, photos};
-use crate::work::off_thread;
+use crate::work::{Later, off_thread};
 use adw::prelude::*;
 use colibri_core::import::{self, Action, Options, Plan, Report, Scan};
 use gtk::{gio, glib};
@@ -78,7 +78,7 @@ pub struct Import {
     ticket: Cell<u64>,
     /// Whether a plan is on its way, which plans again as it lands if what it was for changed.
     planning: Cell<bool>,
-    soon: RefCell<Option<glib::SourceId>>,
+    soon: Later,
     cancel: Arc<AtomicBool>,
     /// What closes once the run has stopped, as Stop Import or Stop and Close asked.
     closing: Cell<Option<Closing>>,
@@ -246,7 +246,7 @@ impl Import {
             stage: Cell::new(Stage::Choosing),
             ticket: Cell::new(0),
             planning: Cell::new(false),
-            soon: RefCell::default(),
+            soon: Later::default(),
             cancel: Arc::default(),
             closing: Cell::default(),
             window: Rc::downgrade(window),
@@ -425,17 +425,12 @@ impl Import {
         self.unconfirm();
         self.plan.take();
         self.show_stage();
-        if let Some(id) = self.soon.take() {
-            id.remove();
-        }
         let weak = Rc::downgrade(self);
-        let id = glib::timeout_add_local_once(SETTLE, move || {
+        self.soon.after(SETTLE, move || {
             if let Some(import) = weak.upgrade() {
-                import.soon.take();
                 import.replan();
             }
         });
-        self.soon.replace(Some(id));
     }
 
     /// Plan the scan by the template on a worker, unless a plan is on its way already, which
