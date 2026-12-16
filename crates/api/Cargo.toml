@@ -22,3 +22,6 @@ serde_json = { version = "1", features = ["float_roundtrip"] }
 blake3 = "1"
 # The temp file a fetched copy is written to before it is renamed into the cache.
 tempfile.workspace = true
+
+[dev-dependencies]
+colibri-core = { workspace = true, features = ["test-support"] }

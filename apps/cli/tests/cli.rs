@@ -18,35 +18,6 @@ impl Scratch {
         self.0.path().join(rel)
     }
 
-    /// The generated library in `library`, a copy of the one `make test` names in
-    /// `$COLIBRI_TEST_LIBRARY`, else written by the core's `gen-library` example.
-    fn generate(&self) {
-        let made = match std::env::var_os("COLIBRI_TEST_LIBRARY") {
-            Some(made) => (Command::new("cp").arg("-r").arg(made))
-                .arg(self.path("library"))
-                .output(),
-            None => Command::new(env!("CARGO"))
-                .args([
-                    "run",
-                    "-q",
-                    "-p",
-                    "colibri-core",
-                    "--example",
-                    "gen-library",
-                    "--",
-                ])
-                .arg(self.path("library"))
-                .current_dir(Path::new(env!("CARGO_MANIFEST_DIR")).join("../.."))
-                .output(),
-        }
-        .unwrap();
-        assert!(
-            made.status.success(),
-            "{}",
-            String::from_utf8_lossy(&made.stderr)
-        );
-    }
-
     /// `colibri-cli` with `args`, its XDG folders inside the temp dir, outside any colibri
     /// terminal's library.
     fn run(&self, args: &[&str]) -> Output {
@@ -101,8 +72,8 @@ fn brightness(path: &Path) -> f32 {
 #[test]
 fn a_library_is_queried_tagged_and_edited() {
     let scratch = Scratch::new();
-    scratch.generate();
     let library = scratch.path("library");
+    colibri_core::testing::generate(&library);
     let library = library.to_str().unwrap();
 
     let canons = scratch.json(&["query", library, "camera:canon", "kind:image"]);

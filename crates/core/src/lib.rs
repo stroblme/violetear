@@ -23,6 +23,8 @@ pub mod rename;
 pub mod sidecar;
 pub mod similar;
 pub mod stack;
+#[cfg(feature = "test-support")]
+pub mod testing;
 pub mod thumb;
 mod walk;
 mod watch;
