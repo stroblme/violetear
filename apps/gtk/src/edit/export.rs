@@ -8,7 +8,7 @@
 
 use crate::start::abbreviate;
 use crate::window::Window;
-use crate::work::off_thread;
+use crate::work::{Later, off_thread};
 use adw::prelude::*;
 use colibri_core::export::{
     self, Corner, ExportOptions, ExportPreset, Format, Metadata, Size, Watermark,
@@ -61,7 +61,7 @@ pub struct Output {
     mark_shape: Cell<(f32, f32)>,
     /// Counts the examples asked for, so only the newest lands.
     ticket: Cell<u64>,
-    soon: RefCell<Option<glib::SourceId>>,
+    soon: Later,
     window: Weak<Window>,
 }
 
@@ -172,7 +172,7 @@ impl Output {
             template,
             mark_shape: Cell::new((Watermark::default().size, Watermark::default().margin)),
             ticket: Cell::new(0),
-            soon: RefCell::default(),
+            soon: Later::default(),
             window: Rc::downgrade(window),
         });
         output.fill_presets(None);
@@ -494,17 +494,12 @@ impl Output {
 
     /// Plan the template's example once typing pauses for [`SETTLE`].
     fn example_soon(self: &Rc<Self>) {
-        if let Some(id) = self.soon.take() {
-            id.remove();
-        }
         let weak = Rc::downgrade(self);
-        let id = glib::timeout_add_local_once(SETTLE, move || {
+        self.soon.after(SETTLE, move || {
             if let Some(output) = weak.upgrade() {
-                output.soon.take();
                 output.example();
             }
         });
-        self.soon.replace(Some(id));
     }
 
     /// Show the name the template gives the first photo, or in the error colour why it gives

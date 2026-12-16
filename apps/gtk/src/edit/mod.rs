@@ -19,6 +19,7 @@ mod sliders;
 use crate::item::Item;
 use crate::loupe::Tool;
 use crate::window::Window;
+use crate::work::Later;
 use adw::prelude::*;
 use colibri_core::develop::{self, Histogram, Params};
 use gtk::{gio, glib};
@@ -46,7 +47,7 @@ pub struct Edit {
     /// What Copy Edits took, for Paste Edits.
     clipboard: RefCell<Option<Params>>,
     /// The step's end waiting out a double-click (`end_step_soon`).
-    ending: RefCell<Option<glib::SourceId>>,
+    ending: Later,
     /// The folder last saved to, which the save dialogs offer first.
     pub(crate) folder: RefCell<Option<PathBuf>>,
     window: RefCell<Weak<Window>>,
@@ -77,7 +78,7 @@ impl Edit {
             edits: RefCell::default(),
             item: RefCell::default(),
             clipboard: RefCell::default(),
-            ending: RefCell::default(),
+            ending: Later::default(),
             folder: RefCell::default(),
             window: RefCell::default(),
         });
@@ -280,9 +281,7 @@ impl Edit {
 
     /// End the step under way, so the next change is a step of its own.
     pub fn end_step(&self) {
-        if let Some(id) = self.ending.take() {
-            id.remove();
-        }
+        self.ending.cancel();
         if let Some(rel) = self.item().map(|item| item.rel())
             && let Some(history) = self.edits.borrow_mut().get_mut(&rel)
         {
@@ -292,22 +291,17 @@ impl Edit {
 
     /// End the step once a double-click would have come, as a press on the pane ends.
     fn end_step_soon(self: &Rc<Self>) {
-        self.hold_step();
         let weak = Rc::downgrade(self);
-        let id = glib::timeout_add_local_once(double_click(), move || {
+        self.ending.after(double_click(), move || {
             if let Some(edit) = weak.upgrade() {
-                edit.ending.take();
                 edit.end_step();
             }
         });
-        self.ending.replace(Some(id));
     }
 
     /// Keep the step open, as a second press of a double-click begins.
     fn hold_step(&self) {
-        if let Some(id) = self.ending.take() {
-            id.remove();
-        }
+        self.ending.cancel();
     }
 
     pub fn undo(&self) {
