@@ -435,12 +435,27 @@ fn look(kind: Option<Kind>) -> (&'static str, Option<&'static str>) {
     }
 }
 
+/// A row's widgets and the folder or photo it shows, with the handlers it puts on the rows of
+/// that folder and on its own tree row while bound.
+struct Row {
+    expander: gtk::TreeExpander,
+    icon: gtk::Image,
+    label: gtk::Label,
+    badge: gtk::Label,
+    /// Shared with the row's right click.
+    rel: Rc<RefCell<String>>,
+    followed: Vec<(glib::Object, glib::SignalHandlerId)>,
+}
+
 /// The rows' factory: a folder's icon and name in an expander, or a photo's by its kind with the
 /// grid's RAW or Video badge, followed through the rows of the folder. A folder's arrow shows
-/// while it holds folders or photos, and until its photos are listed.
+/// while it holds folders or photos, and until its photos are listed. Binding a row puts its
+/// handlers on and unbinding takes them off again, which GTK does before it frees a row, as it
+/// may not tell the list item so.
 fn factory(state: &Rc<State>) -> gtk::SignalListItemFactory {
     let factory = gtk::SignalListItemFactory::new();
-    let state = state.clone();
+    let rows: Rc<RefCell<HashMap<gtk::ListItem, Row>>> = Rc::default();
+    let (made, menu_of) = (rows.clone(), state.clone());
     factory.connect_setup(move |_, obj| {
         let Some(list_item) = obj.downcast_ref::<gtk::ListItem>() else {
             return;
@@ -462,12 +477,9 @@ fn factory(state: &Rc<State>) -> gtk::SignalListItemFactory {
         row.append(&badge);
         // Made as it opens, so a row costs no popover of its own. A photo is picked first, as a
         // click picks it, since the photo menu acts on the photos in front.
-        let (bound, menu_of, item) = (
-            Rc::new(RefCell::new(String::new())),
-            state.clone(),
-            list_item.downgrade(),
-        );
-        let clicked = bound.clone();
+        let rel: Rc<RefCell<String>> = Rc::default();
+        let (menu_of, item) = (menu_of.clone(), list_item.downgrade());
+        let clicked = Rc::clone(&rel);
         menu::on_right_click(&row, move |row, at| {
             let rel = clicked.borrow().clone();
             if item.upgrade().is_some_and(|i| !i.is_selected()) {
@@ -478,68 +490,99 @@ fn factory(state: &Rc<State>) -> gtk::SignalListItemFactory {
         });
         let expander = gtk::TreeExpander::builder().child(&row).build();
         list_item.set_child(Some(&expander));
-        // The rows of the folder bound and the row itself, each with the handler that follows it.
-        type Followed = Option<(glib::Object, glib::SignalHandlerId)>;
-        let followed: RefCell<[Followed; 2]> = RefCell::default();
-        let state = state.clone();
-        list_item.connect_item_notify(move |list_item| {
-            for (object, handler) in followed.take().into_iter().flatten() {
-                object.disconnect(handler);
+        let row = Row {
+            expander,
+            icon,
+            label,
+            badge,
+            rel,
+            followed: Vec::new(),
+        };
+        made.borrow_mut().insert(list_item.clone(), row);
+    });
+    let (bound, state) = (rows.clone(), state.clone());
+    factory.connect_bind(move |_, obj| {
+        let Some(list_item) = obj.downcast_ref::<gtk::ListItem>() else {
+            return;
+        };
+        let mut rows = bound.borrow_mut();
+        let Some(shown) = rows.get_mut(list_item) else {
+            return;
+        };
+        let row = list_item.item().and_downcast::<gtk::TreeListRow>();
+        shown.expander.set_list_row(row.as_ref());
+        let (Some(row), Some(rel)) = (row.clone(), rel_of(row.map(|r| r.upcast()))) else {
+            return;
+        };
+        let name = match rel.rsplit_once('/') {
+            _ if rel.is_empty() => state.name.borrow().clone(),
+            Some((_, name)) => name.to_string(),
+            None => rel.clone(),
+        };
+        shown.label.set_label(&name);
+        shown.rel.replace(rel.clone());
+        if !state.is_folder(&rel) {
+            let (name, mark) = look(Kind::of(Path::new(&rel)));
+            shown.icon.set_icon_name(Some(name));
+            shown.badge.set_label(mark.unwrap_or_default());
+            shown.badge.set_visible(mark.is_some());
+            shown.expander.set_hide_expander(true);
+            return;
+        }
+        shown.badge.set_visible(false);
+        shown.icon.set_icon_name(Some(match rel.is_empty() {
+            true => "folder-pictures-symbolic",
+            false => "folder-symbolic",
+        }));
+        // The arrow shows until the photos are listed and nothing came.
+        let store = state.store(&rel);
+        let unlisted = !state.photos.borrow().contains_key(&rel);
+        shown
+            .expander
+            .set_hide_expander(store.n_items() == 0 && !unlisted);
+        let (weak, folder, rows) = (
+            shown.expander.downgrade(),
+            rel.clone(),
+            Rc::downgrade(&state),
+        );
+        let changed = store.connect_items_changed(move |store, _, _, _| {
+            let listed = rows
+                .upgrade()
+                .is_some_and(|s| s.photos.borrow().contains_key(&folder));
+            if let Some(expander) = weak.upgrade() {
+                expander.set_hide_expander(store.n_items() == 0 && listed);
             }
-            let row = list_item.item().and_downcast::<gtk::TreeListRow>();
-            expander.set_list_row(row.as_ref());
-            let (Some(row), Some(rel)) = (row.clone(), rel_of(row.map(|r| r.upcast()))) else {
-                return;
-            };
-            let name = match rel.rsplit_once('/') {
-                _ if rel.is_empty() => state.name.borrow().clone(),
-                Some((_, name)) => name.to_string(),
-                None => rel.clone(),
-            };
-            label.set_label(&name);
-            bound.replace(rel.clone());
-            if !state.is_folder(&rel) {
-                let (name, mark) = look(Kind::of(Path::new(&rel)));
-                icon.set_icon_name(Some(name));
-                badge.set_label(mark.unwrap_or_default());
-                badge.set_visible(mark.is_some());
-                expander.set_hide_expander(true);
-                return;
-            }
-            badge.set_visible(false);
-            icon.set_icon_name(Some(match rel.is_empty() {
-                true => "folder-pictures-symbolic",
-                false => "folder-symbolic",
-            }));
-            // The arrow shows until the photos are listed and nothing came.
-            let store = state.store(&rel);
-            let unlisted = !state.photos.borrow().contains_key(&rel);
-            expander.set_hide_expander(store.n_items() == 0 && !unlisted);
-            let (weak, folder, rows) = (expander.downgrade(), rel.clone(), Rc::downgrade(&state));
-            let changed = store.connect_items_changed(move |store, _, _, _| {
-                let listed = rows
-                    .upgrade()
-                    .is_some_and(|s| s.photos.borrow().contains_key(&folder));
-                if let Some(expander) = weak.upgrade() {
-                    expander.set_hide_expander(store.n_items() == 0 && listed);
-                }
-            });
-            // Each opening lists the folder's photos again, and an open folder bound for the
-            // first time lists them as it opens.
-            if row.is_expanded() && unlisted {
-                state.list(&rel);
-            }
-            let (lister, folder) = (Rc::downgrade(&state), rel.clone());
-            let opened = row.connect_expanded_notify(move |row| {
-                if let Some(state) = lister.upgrade().filter(|_| row.is_expanded()) {
-                    state.list(&folder);
-                }
-            });
-            followed.replace([
-                Some((store.upcast(), changed)),
-                Some((row.upcast(), opened)),
-            ]);
         });
+        // Each opening lists the folder's photos again, and an open folder bound for the first
+        // time lists them as it opens.
+        if row.is_expanded() && unlisted {
+            state.list(&rel);
+        }
+        let (lister, folder) = (Rc::downgrade(&state), rel.clone());
+        let opened = row.connect_expanded_notify(move |row| {
+            if let Some(state) = lister.upgrade().filter(|_| row.is_expanded()) {
+                state.list(&folder);
+            }
+        });
+        shown.followed = vec![(store.upcast(), changed), (row.upcast(), opened)];
+    });
+    let unbound = rows.clone();
+    factory.connect_unbind(move |_, obj| {
+        let Some(list_item) = obj.downcast_ref::<gtk::ListItem>() else {
+            return;
+        };
+        let followed = unbound.borrow_mut().get_mut(list_item).map(|shown| {
+            shown.expander.set_list_row(None);
+            std::mem::take(&mut shown.followed)
+        });
+        for (object, handler) in followed.into_iter().flatten() {
+            object.disconnect(handler);
+        }
+    });
+    factory.connect_teardown(move |_, obj| {
+        if let Some(list_item) = obj.downcast_ref::<gtk::ListItem>() {
+            rows.borrow_mut().remove(list_item);
+        }
     });
     factory
 }
