@@ -1,5 +1,6 @@
-//! The drills of the grid's chrome, `COLIBRI_BENCH_RESIZE` and `COLIBRI_BENCH_SEARCH`, which
-//! resize the window and search the grid by real input through `build-aux/xtest.py`.
+//! The grid's drills, `COLIBRI_BENCH_GRID`, which jumps it and unselects its photos, and those of
+//! its chrome, `COLIBRI_BENCH_RESIZE` and `COLIBRI_BENCH_SEARCH`, which resize the window and
+//! search the grid by real input through `build-aux/xtest.py`.
 
 use super::WALKED;
 use super::loupe::{until, xtest};
@@ -32,10 +33,20 @@ async fn soon<T>(
     why: &str,
     ready: impl Fn() -> Option<T>,
 ) -> T {
+    soon_in(window, "search", why, ready).await
+}
+
+/// Wait at most five seconds for `ready`, then fail `drill` saying `why`.
+pub(super) async fn soon_in<T>(
+    window: &glib::WeakRef<adw::ApplicationWindow>,
+    drill: &str,
+    why: &str,
+    ready: impl Fn() -> Option<T>,
+) -> T {
     let start = Instant::now();
     until(window, || {
         if start.elapsed() > Duration::from_secs(5) {
-            fail("search", why);
+            fail(drill, why);
         }
         ready()
     })
@@ -62,6 +73,77 @@ fn quit(window: &glib::WeakRef<adw::ApplicationWindow>) {
     if let Some(app) = window.upgrade().and_then(|w| w.application()) {
         app.quit();
     }
+}
+
+/// `COLIBRI_BENCH_GRID`: prints `bench grid painted <ms> <n>`, from `main` to the first frame with
+/// a thumbnail, or the broken-image sign, in every cell on screen, `n` of them thumbnails. Once
+/// the bulk copy's photos are in, each on its own, it jumps to the middle photo, as the loupe
+/// hands one back far down the grid, and prints `bench grid jumped on-screen=<n> late=<k>` at the
+/// first frame with every cell on screen painted, `k` counting the batches of thumbnails since
+/// that went with a cell off screen while one on screen waited. It exits 1 where any did, as the
+/// one cell bound first going alone and the rows above the view loading first did. Last it
+/// unselects every photo ([`unselect`]).
+pub fn grid(window: &Rc<Window>) {
+    let (step, from) = (std::cell::Cell::new(0), std::cell::Cell::new(0));
+    super::after_paint(window, move |window| {
+        let Some(grid) = window.grid().filter(|_| WALKED.get()) else {
+            return false;
+        };
+        let cells = grid.cells();
+        let on_screen = || cells.iter().filter(|(shown, _)| *shown);
+        match step.get() {
+            0 => {
+                let Some(n) = grid.painted() else {
+                    return false;
+                };
+                println!("bench grid painted {} {n}", crate::ms());
+                if n == 0 {
+                    fail("grid", "no cell shows a thumbnail");
+                }
+                // Every photo on its own, as the bulk copy's, one shot linked 3000 times, are one
+                // burst.
+                window.stacks.set_active(false);
+                step.set(1);
+            }
+            1 if grid.store.n_items() > 3000 && grid.settled() && grid.painted().is_some() => {
+                from.set(grid.late());
+                let middle = grid.store.item(grid.store.n_items() / 2);
+                if let Some(item) = middle.and_downcast::<crate::item::Item>() {
+                    grid.select(&item);
+                }
+                step.set(2);
+            }
+            // Until the cells of the middle are bound, none of whose photos has a thumbnail yet.
+            2 if on_screen().any(|(_, painted)| !painted) => step.set(3),
+            3 if on_screen().all(|(_, painted)| *painted) => {
+                let (shown, late) = (on_screen().count(), grid.late() - from.get());
+                println!("bench grid jumped on-screen={shown} late={late}");
+                if late > 0 {
+                    fail("grid", "the cells on screen waited for others' thumbnails");
+                }
+                step.set(4);
+                glib::spawn_future_local(unselect(window.window.downgrade(), grid));
+            }
+            _ => {}
+        }
+        false
+    });
+}
+
+/// The grid drill's last step: `Ctrl+Shift+A` unselects every photo, the grid asks the library
+/// again, and `bench grid unselected kept=true` once that answer has landed with none selected.
+async fn unselect(win: glib::WeakRef<adw::ApplicationWindow>, grid: Rc<Grid>) {
+    xtest("move 700 400; focus; key ctrl+shift+a").await;
+    let none = || grid.selected().is_empty().then_some(());
+    soon_in(&win, "grid", "Ctrl+Shift+A left a photo selected", none).await;
+    grid.refresh();
+    let answered = || grid.settled().then_some(());
+    soon_in(&win, "grid", "the grid never answered", answered).await;
+    if none().is_none() {
+        fail("grid", "an answer selected a photo again");
+    }
+    println!("bench grid unselected kept=true");
+    quit(&win);
 }
 
 /// `COLIBRI_BENCH_RESIZE`: once the grid is painted, narrows the window to 1000 px and widens it
@@ -109,9 +191,10 @@ pub fn resize(window: &Rc<Window>, shot: PathBuf) {
 /// `Ctrl+F` brings the query back and Escape in the bar hides it. With the loupe in front, where
 /// `Ctrl+F` does nothing and the toggle is hidden, `Ctrl+Shift+F` brings the grid to the front
 /// with the query, `bench search from-loupe query=dscf photos=<n>`. Last a smart album's search
-/// shows the hidden bar with its own query, `bench search album query=<q> photos=<n>`. It exits 1
-/// where any of it does not hold. A `shot` that is no `1` gets pictures of the window with the
-/// bar shown as `<shot>` and hidden as `<shot>.hidden.png`.
+/// shows the hidden bar with its own query, `bench search album query=<q> photos=<n>`, and once
+/// Escape has hidden it, `Ctrl+F` and BackSpace pressed at once empty it, `bench search backspace
+/// photos=<all>`. It exits 1 where any of it does not hold. A `shot` that is no `1` gets pictures
+/// of the window with the bar shown as `<shot>` and hidden as `<shot>.hidden.png`.
 pub fn search(window: &Rc<Window>, shot: PathBuf) {
     let (weak, win) = (Rc::downgrade(window), window.window.downgrade());
     let shot = asked(shot);
@@ -190,6 +273,22 @@ pub fn search(window: &Rc<Window>, shot: PathBuf) {
         })
         .await;
         println!("bench search album query={album} photos={found}");
+        // BackSpace pressed as the bar slides in, with no pause after Ctrl+F, empties the query
+        // it brought back all selected.
+        xtest("key Escape").await;
+        soon(&win, "Escape never hid the search", || shows("")).await;
+        // Slid shut, so the next Ctrl+F slides it in again.
+        glib::timeout_future(Duration::from_millis(800)).await;
+        xtest("keydown ctrl; keydown f; keyup f; keyup ctrl; keydown BackSpace; keyup BackSpace")
+            .await;
+        let emptied = || {
+            let n = grid.store.n_items();
+            let empty = grid.searching() && grid.search.text().is_empty();
+            (empty && grid.settled() && n == all).then_some(n)
+        };
+        let why = "BackSpace as the bar slid in never reached it";
+        let found = soon(&win, why, emptied).await;
+        println!("bench search backspace photos={found}");
         quit(&win);
     });
 }

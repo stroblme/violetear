@@ -122,7 +122,7 @@ impl Tile {
         self.followed.replace(Some((item.clone(), handlers)));
         self.redraw();
         self.repaint();
-        thumbs.bound(item);
+        thumbs.bound(item, &self.root);
     }
 
     /// Stop showing the photo bound, letting go of its handlers and of its thumbnail's ask.

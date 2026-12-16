@@ -214,7 +214,7 @@ on_copy = sh -c 'cp -r "$$0" "$$HEADLESS_DIR/copy" && exec timeout 60 "$$1" "$$H
 	$(abspath $(LIBRARY)) $(TARGET_DIR)/colibri
 
 # A launch on a scratch copy holding 3000 more photos, hard links of one JPEG in a folder of their
-# own, which the palette drill finds a photo among.
+# own, which the grid drill jumps into the middle of and the palette drill finds a photo among.
 on_bulk = sh -c 'cp -r "$$0" "$$HEADLESS_DIR/copy" && mkdir "$$HEADLESS_DIR/copy/Bulk" && \
 	for i in $$(seq 1000 3999); do ln "$$HEADLESS_DIR/copy/2025/2025-08 Alps/IMG_0105.JPG" "$$HEADLESS_DIR/copy/Bulk/IMG_$$i.JPG"; done && \
 	exec timeout 60 "$$1" "$$HEADLESS_DIR/copy"' $(abspath $(LIBRARY)) $(TARGET_DIR)/colibri
@@ -261,23 +261,23 @@ elsewhere = sh -c 'cp -r "$$0" "$$HEADLESS_DIR/copy" && exec env "$$1=$$HEADLESS
 ## drills: run the drills that assert under Xvfb
 #
 # The second launch opens the scratch directory's empty library, which only the launch's own
-# shell can name, and the grid, resize, search, culling, rename, compare, survey, menu, zoom,
-# loading, tree, edit, stacks, similar, quality, output, preset export, map, geotag, shell, remote,
-# WebDAV, palette, undo and sidebar drills a copy of the generated library, the palette's a second
-# time with 3000 more photos.
+# shell can name, and the resize, search, culling, rename, compare, survey, menu, zoom, loading,
+# tree, edit, stacks, similar, quality, output, preset export, map, geotag, shell, remote, WebDAV,
+# palette, undo and sidebar drills a copy of the generated library, and the grid's a copy with
+# 3000 more photos, as the palette's does a second time.
 # The shell and remote drills run the colibri-cli beside the app.
 drills: gtk-bench cli xvfb $(LIBRARY)/.gen-library
 	@$(call drill,COLIBRI_BENCH_SMOKE=1 timeout 60 $(TARGET_DIR)/colibri,bench smoke first-frame [0-9],no first frame from the smoke drill)
 	@$(call drill,COLIBRI_BENCH_SMOKE=1 sh -c 'exec timeout 60 "$$0" "$$HEADLESS_DIR/library"' $(TARGET_DIR)/colibri,bench smoke walked [0-9],the walk of the library named on the command line never landed)
 	@$(call drill,COLIBRI_BENCH_PREFS=1 timeout 60 $(TARGET_DIR)/colibri,bench prefs open [0-9],Preferences never opened)
-	@$(call drill,COLIBRI_BENCH_GRID=1 $(on_copy),bench grid painted [0-9]* [1-9],the grid never painted its thumbnails)
+	@$(call drill,COLIBRI_BENCH_GRID=1 $(on_bulk),bench grid unselected kept=true,the grid never painted its thumbnails or let the cells on screen wait after a jump or selected a photo again after Ctrl+Shift+A)
 	@$(call drill,COLIBRI_BENCH_RESIZE=1 $(on_copy),bench resize width=,the grid never took the columns that fit as the window grew)
-	@$(call drill,COLIBRI_BENCH_SEARCH=1 $(on_copy),bench search album,the grid's search bar never showed or hid or filtered as its keys and a smart album asked)
+	@$(call drill,COLIBRI_BENCH_SEARCH=1 $(on_copy),bench search backspace,the grid's search bar never showed or hid or filtered as its keys and a smart album asked or lost a BackSpace as it slid in)
 	@$(call drill,COLIBRI_BENCH_CULL=1 $(on_copy),bench cull .* rating=3 flag=pick,the loupe's culling keys never reached the sidecar)
 	@$(call drill,$(import_twice),bench import copied=0 duplicates=[1-9],a second import of the same card copied something)
 	@$(call drill,$(call import_close,COLIBRI_BENCH_IMPORT_STOP),bench import-stop closed open=true temp=0,closing the Import dialog during an import never asked Stop Import or never closed the dialog alone or left a temp file)
 	@$(call drill,$(call import_close,COLIBRI_BENCH_IMPORT_CLOSE),bench import-close closed temp=0,closing the window during an import never asked Stop and Close or never closed once the import stopped or left a temp file)
-	@$(call drill,COLIBRI_BENCH_RENAME=1 $(on_copy),bench rename put-back photos=1 home=true,the renamed photos never came back or the loupe never showed its renamed photo or a refused undo lost its step or a stopped rename was never put back or the Folders pane waited for the watcher's news of them)
+	@$(call drill,COLIBRI_BENCH_RENAME=1 $(on_copy),bench rename put-back photos=1 home=true freed=true,the renamed photos never came back or the loupe never showed its renamed photo or a refused undo lost its step or a stopped rename was never put back or the Folders pane waited for the watcher's news of them or the library opened again kept its earlier grid)
 	@$(call drill,COLIBRI_BENCH_COMPARE=1 $(on_copy),bench compare rated .* rating=[1-5],compare's sides never followed each other or a landscape's pan put the portrait beside it back in the middle or its rating never reached the sidecar)
 	@$(call drill,COLIBRI_BENCH_SURVEY=1 $(on_copy),bench survey dropped count=5,survey never painted its photos or never dropped one)
 	@$(call drill,COLIBRI_BENCH_MENU=1 $(on_copy),bench menu done,the photo menu never opened by the keys in the grid or the loupe or survey or the duplicates or the quality view or on the map or by a right click in compare or the loupe or offered what the view hides or its Open never reached the loupe or Shift+Left, Shift+Right or Tab failed in compare)
@@ -300,7 +300,7 @@ drills: gtk-bench cli xvfb $(LIBRARY)/.gen-library
 	@$(call drill,$(call elsewhere,COLIBRI_BENCH_DAV),bench dav rated .* rating=3,the library over WebDAV never showed its photos or its rating never reached the sidecar)
 	@$(call drill,COLIBRI_BENCH_PALETTE=1 $(on_copy),bench palette opened .*DSCF0401,the palette never ran its command or never opened the photo it found)
 	@$(call drill,COLIBRI_BENCH_PALETTE=1 $(on_bulk),bench palette opened .*DSCF0401,the palette never found its photo among a few thousand)
-	@$(call drill,COLIBRI_BENCH_UNDO=1 $(on_copy),bench undo redone .* rating=,the window's history never undid or redid a rating)
+	@$(call drill,COLIBRI_BENCH_UNDO=1 $(on_copy),bench undo tab focus=,the window's history never undid or redid a rating or the Info pane never followed a culling key or the index's news or Tab from its Tags stopped on a details value)
 	@$(call drill,COLIBRI_BENCH_SIDEBAR=1 $(on_copy),bench sidebar width=280 narrowest=200 cut=none,the sidebar never opened at 280 px or dragged down to 200 px or cut a label at 280 px)
 
 # The generated library the tests and drills copy, made again when its generator changes.

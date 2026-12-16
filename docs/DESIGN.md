@@ -464,16 +464,17 @@ It follows the [GNOME Human Interface Guidelines](https://developer.gnome.org/hi
 ### Grid
 
 - A `GtkGridView` of the folder's photos in capture order, under a `GtkSearchBar` that stays hidden until Find (`Ctrl+F`) shows it over the grid or Search Photos (`Ctrl+Shift+F`) brings the grid to the front with it from any tab, as accent's find bar and Search pane come up.
-  Its text is a search (`Query::parse`) over the folder, asked again as it is typed, and a key typed as the bar slides in reaches it.
+  Its text is a search (`Query::parse`) over the folder, asked again as it is typed, and a key pressed as the bar slides in reaches it, a BackSpace or an arrow too.
   Enter keeps the search and hands the keyboard to the photos, and Escape there or in the bar, or its close button, hides the bar and shows the whole folder again, the query kept for when it shows again, as accent's find bar keeps its own.
 - A query runs on a worker, and its answer is merged into the store by path, keeping each photo that stays as the same item, so a change, a removal or a walk's end changes only the rows it touches and never moves the scroll, the selection or the thumbnails.
 - A cell is the thumbnail in a 168 px square over a strip with the stars, the colour label's dot in GNOME's palette and a pick's check or a reject's cross, and a rejected photo is dimmed.
   The strip sits under the photo, so it reads in the theme's own colours over any photo, and only a RAW or Video badge and an edited photo's pencil lie over it, on Adwaita's `.osd` pill.
 - Thumbnails come from the shared cache for the cells GTK keeps, about thirty rows around the view with the columns held to what fits the width, asked for in batches of a thread per core on a worker that makes their textures too, one batch at a time, so a fast scroll leaves what it passed behind.
+  Each batch takes the cells nearest the middle of the view once GTK has laid them out, so a jump fills the view before the rows around it.
   A cell is tinted until its thumbnail lands, and a photo without one (RAW, video or HEIC with no thumbnail GNOME made) shows the broken-image sign.
   The last 256 photos scrolled away keep theirs, so scrolling back is instant while the memory stays bounded.
 - The column limit follows the width from an idle, as GTK drops a relayout asked for while it lays the grid out, which left a widened grid on its old columns until a photo was selected.
-- Selection is multiple, with rubber-band, Shift and Ctrl, and the first photo is selected whenever an answer leaves none selected, so the culling keys always have one.
+- Selection is multiple, with rubber-band, Shift and Ctrl, and the first photo is selected whenever an answer leaves none selected, so the culling keys always have one, while a selection `Ctrl+Shift+A` emptied stays empty as long as the grid shows any of the same photos.
   Enter or a double-click opens the loupe.
 - A right click on a cell, or the Menu key or Shift+F10, opens the photo's menu (Photo menu).
 - Stacks show as one cell each by default, the stack's top with its count on an `.osd` pill over the thumbnail's corner, and the header's Stacks toggle or `S` shows every photo on its own instead.
@@ -559,7 +560,7 @@ It follows the [GNOME Human Interface Guidelines](https://developer.gnome.org/hi
 - Find Blurred or Badly Exposed… lists the quality scan's suspects of the grid's folder or of the whole library, picked in a toggle group, as tiles in a `GtkGridView` with each reason as a chip in the warning colour, and the thresholds stay in the config's `[quality]` table.
 - The scan rejects nothing itself, so a suspect is only ever rejected by the user's own key or button.
   The suspects are selected as the grid's photos are, with the pointer, Shift, Ctrl, `Ctrl+A` or Select All, and Reject Selected or `X` rejects them through the culling's writes, with Undo in the toast.
-  The first suspect is selected whenever a scan leaves none selected, as in the grid, so the Menu key and the culling keys always have one.
+  The first suspect is selected whenever a scan leaves none selected, so the Menu key and the culling keys always have one.
 - A right click on a suspect opens the menu of the selection where it is part of it, else of the suspect alone, selected as a click would (Photo menu).
 - The culling keys act on the selection, the Info pane shows it, and a banner counts the photos the analysis pass has yet to measure until it is done, when the scan runs again.
 
@@ -584,6 +585,7 @@ It follows the [GNOME Human Interface Guidelines](https://developer.gnome.org/hi
 - The current photo's metadata to edit over its details to read, its name heading the pane over its folder.
 - Stars, colour label and flag are flat `AdwToggleGroup`s in that order, and the title, caption and tags are `AdwEntryRow`s, saved on Enter or as the keyboard leaves them, the tags written comma-separated as `a/b` paths.
 - The details are a grid of names and selectable values under Photo (taken, size, file size), Camera (camera, lens, focal length, aperture, shutter, ISO) and Location (coordinates and altitude), each only where the file or the sidecar says it.
+  Tab passes the values and the photo's name, where GTK would select their text, while a click still gives one the keyboard for `Ctrl+C`.
 - Show on Map brings up the map close on the photo's place, and Clear Place takes the sidecar's place off, with Undo in the toast (`place.rs`).
   A place in the photo's own EXIF cannot be cleared, since colibri never writes into a photo, so the button says why it is off where only the EXIF holds one, and the EXIF's place shows again once the sidecar's is gone.
 - With several photos current it shows what they share, says Mixed where a text differs and writes an edit to all of them, a tag added or removed going onto or off each, so the tags they do not share stay.

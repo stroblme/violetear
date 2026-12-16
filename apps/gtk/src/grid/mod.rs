@@ -26,6 +26,7 @@ use colibri_core::{Photo, Query};
 use gtk::{gdk, gio, glib};
 use std::cell::{Cell, RefCell};
 use std::collections::{HashMap, HashSet};
+use std::hash::Hash;
 use std::rc::{Rc, Weak};
 use thumbs::Thumbs;
 
@@ -104,13 +105,19 @@ impl Grid {
         // columns are held to what fits the width, where a wide maximum would bind thousands.
         // The width changes as GTK lays the grid out, which drops the resize a new maximum asks
         // for meanwhile, so the maximum is set from an idle and the grid laid out again then.
-        let fitted = view.clone();
+        // Held weakly, as the view holds the adjustment, which would keep the grid of every
+        // library opened before alive.
+        let fitted = view.downgrade();
         scroller
             .hadjustment()
             .connect_page_size_notify(move |width| {
                 let columns = (width.page_size() / f64::from(cell::THUMB)).ceil();
                 let fitted = fitted.clone();
-                glib::idle_add_local_once(move || fitted.set_max_columns(columns.max(1.0) as u32));
+                glib::idle_add_local_once(move || {
+                    if let Some(fitted) = fitted.upgrade() {
+                        fitted.set_max_columns(columns.max(1.0) as u32);
+                    }
+                });
             });
         let empty = adw::StatusPage::builder()
             .icon_name("folder-pictures-symbolic")
@@ -211,24 +218,11 @@ impl Grid {
                 }
             }
         });
-        // A key typed as the bar slides in reaches the entry, which GTK hands no key until the
+        // A key pressed as the bar slides in reaches the entry, which GTK hands no key until the
         // slide's second frame shows it, as accent's find bar does.
-        // ponytail: typing only, accent's `run_binding` adds BackSpace and the arrows.
         let keys = gtk::EventControllerKey::new();
         keys.set_propagation_phase(gtk::PropagationPhase::Capture);
-        keys.connect_key_pressed(|keys, _, _, _| {
-            let root = keys.widget().and_then(|bar| bar.root());
-            match root
-                .and_then(|root| root.focus())
-                .filter(|f| !f.is_mapped())
-            {
-                Some(focus) => {
-                    keys.forward(&focus);
-                    glib::Propagation::Stop
-                }
-                None => glib::Propagation::Proceed,
-            }
-        });
+        keys.connect_key_pressed(|keys, _, _, _| to_unmapped_focus(keys));
         self.bar.add_controller(keys);
         // Escape hides the bar and Enter keeps it, both handing the keyboard to the photos.
         let grid = Rc::downgrade(self);
@@ -340,7 +334,7 @@ impl Grid {
 
     /// Bring the store to `rows`, from the answer to query `ticket`, keeping each photo that
     /// stays as the same item, so its row, selection and thumbnail stay, and splicing only the
-    /// span that changed.
+    /// runs that changed.
     /// A photo renamed since is found under its old name until the index has caught up
     /// ([`Renamed::take`]).
     fn merge(&self, rows: Vec<Row>, ticket: u64) {
@@ -384,11 +378,18 @@ impl Grid {
         }
         renamed.left(&placed);
         drop(renamed);
-        if let Some((at, removed, added)) = changed_span(&old, &items) {
+        // Each run of changes goes in on its own, so the rows between them stay as they are, and
+        // the photos a span re-adds keep their selection.
+        let runs = changed_runs(&old, &items)
+            .unwrap_or_else(|| changed_span(&old, &items).into_iter().collect());
+        let unselected = self.selection.selection().is_empty();
+        let mut gone = 0;
+        for (at, removed, added) in runs {
+            gone += removed;
             let set = self.selection.selection();
-            let selected: HashSet<&Item> = (at..at + removed)
+            let selected: HashSet<Item> = (at..at + removed)
                 .filter(|&i| set.contains(i as u32))
-                .map(|i| &old[i])
+                .filter_map(|i| self.store.item(i as u32).and_downcast())
                 .collect();
             self.store
                 .splice(at as u32, removed as u32, &items[at..at + added]);
@@ -398,8 +399,10 @@ impl Grid {
                 }
             }
         }
-        // The first photo is picked whenever none is, so the culling keys always have one.
-        if !items.is_empty() && self.selection.selection().is_empty() {
+        // The first photo is picked as an answer leaves none selected, so the culling keys always
+        // have one, unless the photos that stay had none, as `Ctrl+Shift+A` leaves them.
+        let left_unselected = unselected && gone < old.len();
+        if !items.is_empty() && !left_unselected && self.selection.selection().is_empty() {
             self.selection.select_item(0, true);
         }
         self.show_empty(items.is_empty());
@@ -601,6 +604,12 @@ impl Grid {
         self.renamed.borrow().0.len()
     }
 
+    /// How many batches of thumbnails went with a cell off screen while one on screen waited.
+    #[cfg(feature = "bench")]
+    pub fn late(&self) -> usize {
+        self.thumbs.late.get()
+    }
+
     /// Whether the cells on screen are painted with their thumbnails, and how many have one.
     #[cfg(feature = "bench")]
     pub fn painted(&self) -> Option<usize> {
@@ -625,6 +634,83 @@ impl Grid {
             child = widget.next_sibling();
         }
         (columns.len(), self.view.width() / cell)
+    }
+
+    /// The cells GTK keeps bound, each as whether it lies on screen and whether it shows its
+    /// thumbnail or the broken-image sign, as the grid drill watches a jump load.
+    #[cfg(feature = "bench")]
+    pub fn cells(&self) -> Vec<(bool, bool)> {
+        let mut cells = Vec::new();
+        let mut child = self.view.first_child();
+        while let Some(widget) = child {
+            // The list item's widget, round the cell's box, round its frame, round its picture
+            // with the broken-image sign after it.
+            let picture = (widget.first_child().and_then(|c| c.first_child()))
+                .and_then(|frame| frame.first_child())
+                .and_downcast::<gtk::Image>();
+            let bounds = widget
+                .is_mapped()
+                .then(|| widget.compute_bounds(&self.view));
+            if let (Some(picture), Some(Some(at))) = (picture, bounds) {
+                let shown = at.y() + at.height() > 0.0 && at.y() < self.view.height() as f32;
+                let broken = picture.next_sibling().is_some_and(|b| b.is_visible());
+                cells.push((shown, picture.paintable().is_some() || broken));
+            }
+            child = widget.next_sibling();
+        }
+        cells
+    }
+}
+
+/// Hand the key `keys` holds to the widget with the keyboard where that is not on screen yet, to
+/// which GTK sends no key: the search entry as the bar slides in, whose revealer shows it only
+/// from its second frame on. GTK runs no key binding on a widget that is not mapped either
+/// (`gtkshortcutcontroller.c`), and the entry takes BackSpace, Delete, the arrows and `Ctrl+V` by
+/// its bindings, so a key its text leaves goes to them here ([`run_binding`]).
+fn to_unmapped_focus(keys: &gtk::EventControllerKey) -> glib::Propagation {
+    let Some(bar) = keys.widget() else {
+        return glib::Propagation::Proceed;
+    };
+    let focus = bar.root().and_then(|root| root.focus());
+    match focus.filter(|focus| !focus.is_mapped()) {
+        Some(focus) => {
+            if !keys.forward(&focus)
+                && let Some(event) = keys.current_event()
+            {
+                run_binding(&focus, &bar, &event);
+            }
+            glib::Propagation::Stop
+        }
+        None => glib::Propagation::Proceed,
+    }
+}
+
+/// Run the key binding `event` triggers on `widget` or on an ancestor below `bar`, the entry's own
+/// `GtkText` and the entry round it, as their shortcut controllers would were they on screen.
+fn run_binding(widget: &gtk::Widget, bar: &gtk::Widget, event: &gdk::Event) {
+    let mut at = Some(widget.clone());
+    while let Some(widget) = at.filter(|w| w != bar) {
+        let controllers = widget.observe_controllers();
+        // Each list says it holds plain objects, which is what they are iterated as.
+        for controller in controllers.iter::<glib::Object>().flatten() {
+            let Ok(shortcuts) = controller.downcast::<gtk::ShortcutController>() else {
+                continue;
+            };
+            let shortcuts = shortcuts.iter::<glib::Object>().flatten();
+            for shortcut in shortcuts.filter_map(|s| s.downcast::<gtk::Shortcut>().ok()) {
+                let triggered = (shortcut.trigger())
+                    .is_some_and(|t| t.trigger(event, false) == gdk::KeyMatch::Exact);
+                let flags = gtk::ShortcutActionFlags::EXCLUSIVE;
+                let arguments = shortcut.arguments();
+                if triggered
+                    && (shortcut.action())
+                        .is_some_and(|action| action.activate(flags, &widget, arguments.as_ref()))
+                {
+                    return;
+                }
+            }
+        }
+        at = widget.parent();
     }
 }
 
@@ -671,6 +757,38 @@ impl Renamed {
     /// go of them.
     fn left(&mut self, placed: &HashSet<Item>) {
         self.0.retain(|_, item| placed.contains(item));
+    }
+}
+
+/// The most runs an answer is spliced in, past which it goes in as the one span round them all,
+/// as the photos of a walk landing all over the folder would each tell GTK of a change.
+const MAX_RUNS: usize = 64;
+
+/// The runs where `old` and `new` differ, each as its start in `new`, the rows it removes and the
+/// rows it adds, so splicing them in order brings `old` to `new` and leaves the rows between them
+/// alone. `None` where a row both hold has moved, or past [`MAX_RUNS`].
+fn changed_runs<T: Eq + Hash>(old: &[T], new: &[T]) -> Option<Vec<(usize, usize, usize)>> {
+    let (in_old, in_new): (HashSet<&T>, HashSet<&T>) = (old.iter().collect(), new.iter().collect());
+    let (mut i, mut j, mut runs) = (0, 0, Vec::new());
+    loop {
+        while i < old.len() && j < new.len() && old[i] == new[j] {
+            (i, j) = (i + 1, j + 1);
+        }
+        let (from, at) = (i, j);
+        while i < old.len() && !in_new.contains(&old[i]) {
+            i += 1;
+        }
+        while j < new.len() && !in_old.contains(&new[j]) {
+            j += 1;
+        }
+        if (i, j) == (from, at) {
+            // Both ended, or rows both hold stand in another order.
+            return (i == old.len() && j == new.len()).then_some(runs);
+        }
+        runs.push((at, i - from, j - at));
+        if runs.len() > MAX_RUNS {
+            return None;
+        }
     }
 }
 
@@ -761,5 +879,23 @@ mod tests {
             Some((4, 0, 1))
         );
         assert_eq!(changed_span(&[], &["a"]), Some((0, 0, 1)));
+    }
+
+    #[test]
+    fn changes_far_apart_are_spliced_apart() {
+        let old = ["a", "b", "c", "d", "e"];
+        assert_eq!(changed_runs(&old, &old), Some(vec![]));
+        // The first photo gone and one come after the last, each a run of its own.
+        assert_eq!(
+            changed_runs(&old, &["b", "c", "d", "e", "f"]),
+            Some(vec![(0, 1, 0), (4, 0, 1)])
+        );
+        // One taking another's place, at the second run's start in the new rows.
+        assert_eq!(
+            changed_runs(&old, &["a", "x", "c", "y", "z", "e"]),
+            Some(vec![(1, 1, 1), (3, 1, 2)])
+        );
+        // A photo moved leaves it to the one span round every change.
+        assert_eq!(changed_runs(&old, &["a", "d", "b", "c", "e"]), None);
     }
 }

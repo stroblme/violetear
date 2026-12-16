@@ -11,7 +11,12 @@
 //!   frame that shows it, asked once the window has built the dialog on idle.
 //! - `COLIBRI_BENCH_GRID=1` with a folder: `bench grid painted <ms> <n>`, from `main` to the first
 //!   frame with a thumbnail, or the broken-image sign, in every cell on screen, `n` of them
-//!   thumbnails.
+//!   thumbnails. With the 3000 more photos `make drills` links into the folder it shows every
+//!   photo on its own, jumps to the middle one and prints `bench grid jumped on-screen=<n>
+//!   late=<k>` once the cells on screen are painted, exiting 1 where a batch of thumbnails went
+//!   with a cell off screen while one on screen waited. Then it unselects every photo by
+//!   `Ctrl+Shift+A` and prints `bench grid unselected kept=true` once the next answer has landed
+//!   with none selected (`grid.rs`).
 //! - `COLIBRI_BENCH_RESIZE=1` (or `<file.png>` for a picture after it) with a folder: once the
 //!   grid is painted, narrows the window to 1000 px and widens it to 1400 px through
 //!   `build-aux/xtest.py`, and prints `bench resize width=<w>-><w'> columns before=<n> after=<m>
@@ -21,7 +26,9 @@
 //!   with a folder: shows the grid's search bar by `Ctrl+F`, types a query, keeps it with Enter
 //!   and hides it with Escape through `build-aux/xtest.py`, and from the loupe brings it back
 //!   with `Ctrl+Shift+F`, printing `bench search shown`, `hidden`, `from-loupe` and `album`
-//!   lines. It exits 1 where the grid, the bar or the Stacks toggle do not follow (`grid.rs`).
+//!   lines, and `bench search backspace` once a BackSpace pressed with the `Ctrl+F` that slides
+//!   the bar in has emptied its query. It exits 1 where the grid, the bar or the Stacks toggle do
+//!   not follow (`grid.rs`).
 //! - `COLIBRI_BENCH_CULL=1` with a folder inside `/tmp`: opens the loupe on the first photo,
 //!   presses `3` and `P` there, waits for the sidecar writes and prints
 //!   `bench cull <rel> rating=<n> flag=<f>` as the sidecar file reads back. It writes, so it
@@ -57,8 +64,9 @@
 //!   refused-undo kept=true` once the step is back to be undone, and with that file gone it prints
 //!   `bench rename undone-again <name>`. Last it parks that photo as a rename killed on its way
 //!   leaves it, with a journal naming no live process, opens the library again and prints
-//!   `bench rename put-back photos=<n> home=<bool>` once the open has put it back. It writes, so
-//!   it refuses a library outside `/tmp`.
+//!   `bench rename put-back photos=<n> home=<bool> freed=<bool>` once the open has put it back,
+//!   `freed` saying whether the grid before the open was let go. It writes, so it refuses a
+//!   library outside `/tmp`.
 //! - `COLIBRI_BENCH_COMPARE=1` (or `<file.png>` for a picture after its pans) with a folder inside
 //!   `/tmp`: compares the grid's first two images, zooms the select to 100 % and pans it, and
 //!   prints each side's zoom and centre as `bench compare select scale=<z> centre=<x>,<y>
@@ -184,8 +192,12 @@
 //! - `COLIBRI_BENCH_UNDO=1` with a folder inside `/tmp`: rates the grid's photo through its culling
 //!   key, then undoes and redoes it through the window's history, printing `bench undo
 //!   <rated|undone|redone> <rel> rating=<n> undo=<on|greyed|hidden> redo=…` as the sidecar reads
-//!   back each time, and exits 1 unless the stars and the header's Undo and Redo follow. It
-//!   writes, so it refuses a library outside `/tmp`.
+//!   back each time, and exits 1 unless the stars and the header's Undo and Redo follow. Then
+//!   with the Info pane in front on two photos it presses `5`, printing `bench undo info
+//!   stars=5` once the pane shows it, writes the second one's sidecar beside colibri, printing
+//!   `bench undo info mixed=true` once the pane follows the index's news, and presses Tab in the
+//!   Tags entry, printing `bench undo tab focus=<widget>`, and exits 1 where Tab stopped on a
+//!   details value. It writes, so it refuses a library outside `/tmp`.
 //! - `COLIBRI_BENCH_OPEN=<map|info|geotag|export|nextcloud>` with a folder inside `/tmp`: opens the
 //!   Map tab, the Info pane on a photo placed in Zürich, the Geotag dialog with the
 //!   geotag drill's track, the batch dialog with the preset export drill's preset, or Add
@@ -282,17 +294,7 @@ pub fn install_bench_hooks(window: &Rc<Window>) {
         prefs(window);
     }
     if std::env::var_os("COLIBRI_BENCH_GRID").is_some() {
-        return after_paint(window, |window| {
-            let painted = window
-                .grid()
-                .filter(|_| WALKED.get())
-                .and_then(|g| g.painted());
-            let Some(n) = painted else {
-                return false;
-            };
-            println!("bench grid painted {} {n}", crate::ms());
-            true
-        });
+        grid::grid(window);
     }
     if let Some(shot) = std::env::var_os("COLIBRI_BENCH_RESIZE") {
         grid::resize(window, PathBuf::from(shot));

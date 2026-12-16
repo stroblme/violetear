@@ -222,6 +222,8 @@ pub fn rename(window: &Rc<Window>) {
     let mut before: Vec<String> = Vec::new();
     // The loupe's photo's name before its rename.
     let mut old = String::new();
+    // The grid's photos before the library opens again, which the new grid takes the place of.
+    let mut earlier: Option<glib::WeakRef<gtk::GridView>> = None;
     poll(window, move |window| {
         let Some(grid) = window
             .grid()
@@ -372,6 +374,7 @@ pub fn rename(window: &Rc<Window>) {
                     let (m, s, i) = (etag.mtime_ns, etag.size, etag.ino);
                     let journal = format!("4194304\00\0{m}\0{s}\0{i}\0{old}\0{old}-x");
                     let _ = std::fs::write(root.join(".colibri-rename-4194304-0.journal"), journal);
+                    earlier = Some(grid.view.downgrade());
                     window.open(&root);
                     step = 11;
                 }
@@ -380,7 +383,8 @@ pub fn rename(window: &Rc<Window>) {
                 let journal = root.join(".colibri-rename-4194304-0.journal");
                 if let Some(n) = PUT_BACK.get().filter(|_| !journal.exists()) {
                     let home = root.join(&old).exists();
-                    println!("bench rename put-back photos={n} home={home}");
+                    let freed = earlier.as_ref().is_none_or(|v| v.upgrade().is_none());
+                    println!("bench rename put-back photos={n} home={home} freed={freed}");
                     return true;
                 }
             }

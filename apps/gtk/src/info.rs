@@ -12,6 +12,7 @@ use adw::prelude::*;
 use colibri_core::{Flag, Label, Meta, Photo};
 use gtk::glib;
 use std::cell::{Cell, RefCell};
+use std::collections::HashSet;
 use std::rc::{Rc, Weak};
 
 /// The stars toggles' names, labels and tooltips, `0` showing the empty star.
@@ -67,7 +68,8 @@ pub struct Info {
     /// What the details grid shows, so photos with the same details rebuild nothing.
     facts: RefCell<Vec<Fact>>,
     items: RefCell<Vec<Item>>,
-    followed: RefCell<Vec<(Item, glib::SignalHandlerId)>>,
+    /// The same photos as a set, which tells a change of one of them from another photo's.
+    shown: RefCell<HashSet<Item>>,
     /// Set while the controls are set from the photos, when what they would write is there.
     quiet: Cell<bool>,
     /// Whether a refresh waits on idle, so a batch's changes redraw the pane once.
@@ -84,6 +86,7 @@ impl Info {
             .selectable(true)
             .css_classes(["title-4"])
             .build();
+        off_tab(&heading);
         let place = gtk::Label::builder()
             .xalign(0.0)
             .ellipsize(gtk::pango::EllipsizeMode::Start)
@@ -192,7 +195,7 @@ impl Info {
             location,
             facts: RefCell::default(),
             items: RefCell::default(),
-            followed: RefCell::default(),
+            shown: RefCell::default(),
             quiet: Cell::new(false),
             due: Cell::new(false),
             window: RefCell::default(),
@@ -207,6 +210,17 @@ impl Info {
     }
 
     fn connect(self: &Rc<Self>) {
+        // One follower of every photo, where a handler on each photo shown would connect as many
+        // as a select-all selects.
+        let weak = Rc::downgrade(self);
+        crate::item::follow_all(move |item| {
+            if let Some(info) = weak
+                .upgrade()
+                .filter(|info| info.shown.borrow().contains(item))
+            {
+                info.refresh_soon();
+            }
+        });
         let weak = Rc::downgrade(self);
         self.stars.connect_active_notify(move |group| {
             let stars = group.active_name().and_then(|n| n.parse().ok());
@@ -261,21 +275,21 @@ impl Info {
         for field in [Field::Title, Field::Caption, Field::Tags] {
             self.commit(field);
         }
-        for (item, handler) in self.followed.take() {
-            item.disconnect(handler);
-        }
-        let followed = items.iter().map(|item| {
-            let weak = Rc::downgrade(self);
-            let handler = item.connect_revision_notify(move |_| {
-                if let Some(info) = weak.upgrade() {
-                    info.refresh_soon();
-                }
-            });
-            (item.clone(), handler)
-        });
-        self.followed.replace(followed.collect());
+        self.shown.replace(items.iter().cloned().collect());
         self.items.replace(items);
         self.refresh();
+    }
+
+    /// The stars all the photos shown have, as the drills read them.
+    #[cfg(feature = "bench")]
+    pub fn stars(&self) -> Option<String> {
+        self.stars.active_name().map(String::from)
+    }
+
+    /// Give the Tags entry the keyboard, as the undo drill tabs out of it.
+    #[cfg(feature = "bench")]
+    pub fn focus_tags(&self) {
+        self.texts[Field::Tags as usize].row.grab_focus();
     }
 
     /// Show the photos again on idle, once for a batch of their changes.
@@ -444,6 +458,7 @@ impl Info {
                 .wrap_mode(gtk::pango::WrapMode::WordChar)
                 .selectable(true)
                 .build();
+            off_tab(&value);
             self.details.attach(&name, 0, row, 1, 1);
             self.details.attach(&value, 1, row, 1, 1);
             row += 1;
@@ -461,6 +476,30 @@ fn toggles(toggles: impl Iterator<Item = adw::Toggle>) -> adw::ToggleGroup {
         group.add(toggle);
     }
     group
+}
+
+/// Keep the selectable `label` out of Tab's way, where GTK would select all its text, while a
+/// click still gives it the keyboard, so `Ctrl+C` copies what the pointer selected. It turns off
+/// `can-focus`, as a selectable label that is not `focusable` still claims Tab's stop without
+/// taking the keyboard, which kept it in the entry before.
+fn off_tab(label: &gtk::Label) {
+    label.set_can_focus(false);
+    let press = gtk::GestureClick::new();
+    // Before the label's own press, which takes the keyboard only where it may.
+    press.set_propagation_phase(gtk::PropagationPhase::Capture);
+    press.connect_pressed(|press, _, _, _| {
+        if let Some(label) = press.widget() {
+            label.set_can_focus(true);
+        }
+    });
+    label.add_controller(press);
+    let focus = gtk::EventControllerFocus::new();
+    focus.connect_leave(|focus| {
+        if let Some(label) = focus.widget() {
+            label.set_can_focus(false);
+        }
+    });
+    label.add_controller(focus);
 }
 
 /// A dimmed heading over a group of the pane, `top` pixels below what is above it.
