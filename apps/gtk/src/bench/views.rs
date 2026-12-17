@@ -499,7 +499,15 @@ pub fn menu(window: &Rc<Window>) {
         let (open, current) = (menus(&window), window.current().len());
         println!("bench menu map menus={open} current={current}");
         if open != 1 || current == 0 {
-            fail("menu", "Menu on a marker opened no menu on its photos");
+            // Where the keyboard went, and whether a layout took the marker away meanwhile.
+            let focus = gtk::prelude::GtkWindowExt::focus(&window.window).map(|f| f.type_().name());
+            let kept = if marker.parent().is_some() {
+                "kept"
+            } else {
+                "lost"
+            };
+            let why = format!("Menu on a marker opened no menu, focus {focus:?}, marker {kept}");
+            fail("menu", &why);
         }
         xtest("key Escape; sleep 0.3").await;
         println!("bench menu done");
