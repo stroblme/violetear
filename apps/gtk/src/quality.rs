@@ -4,7 +4,8 @@
 //! The scan rejects nothing itself. The suspects are selected as the grid's photos are, with the
 //! pointer, Shift, Ctrl and `Ctrl+A` or Select All, the first one whenever a scan leaves none
 //! selected, and Reject Selected, or `X`, rejects them through the culling's writes with Undo in
-//! its toast. Enter or a double-click opens a suspect in the loupe. The scan runs again after
+//! its toast. Enter or a double-click opens a suspect in the loupe, and `C` compares the selected
+//! suspects, or the one selected with the rest. The scan runs again after
 //! each burst of the library's news, keeping the selection. The thresholds are the config's
 //! `[quality]` table.
 
@@ -13,18 +14,22 @@ use crate::cull::{self, Edit};
 use crate::grid::thumbs::Thumbs;
 use crate::item::Item;
 use crate::tile::Tile;
+use crate::views::Front;
 use crate::window::Window;
 use crate::work::off_thread;
 use adw::prelude::*;
 use colibri_core::quality::Reason;
-use colibri_core::{Flag, Query};
+use colibri_core::{Flag, Photo, Query};
 use gtk::{gio, glib};
 use std::cell::{Cell, RefCell};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::rc::{Rc, Weak};
 
 /// Each suspect's reasons, by its path, which the cells read as they bind.
 type Reasons = Rc<RefCell<HashMap<String, Vec<Reason>>>>;
+
+/// The tiles bound, by their photo's path, whose chips a scan redraws where the reasons changed.
+type Tiles = Rc<RefCell<HashMap<String, Rc<Tile>>>>;
 
 pub struct Quality {
     /// The tab's page: the scope and the actions over the suspects.
@@ -33,6 +38,10 @@ pub struct Quality {
     store: gio::ListStore,
     selection: gtk::MultiSelection,
     reasons: Reasons,
+    tiles: Tiles,
+    /// The RAW+JPEG partners of each suspect that has any, by its path, which a cull here reaches
+    /// (`cull::with_partners`).
+    partners: RefCell<HashMap<String, Vec<Item>>>,
     thumbs: Rc<Thumbs>,
     /// The grid's folder or the whole library.
     scope: adw::ToggleGroup,
@@ -46,6 +55,8 @@ pub struct Quality {
     ticket: Cell<u64>,
     /// The analysis pass's batches the window had heard of as the newest scan was asked.
     heard: Cell<u64>,
+    /// The newest count of the photos left to measure taken in (`analysis::newer`).
+    counted: Cell<u64>,
     /// The scan whose answer is listed.
     #[cfg(feature = "bench")]
     landed: Cell<u64>,
@@ -61,6 +72,7 @@ impl Quality {
         let store = gio::ListStore::new::<Item>();
         let selection = gtk::MultiSelection::new(Some(store.clone()));
         let reasons = Reasons::default();
+        let tiles = Tiles::default();
         let weak = Rc::downgrade(window);
         let menu = move |item: &Item, tile: &gtk::Widget, at| {
             if let Some(quality) = weak.upgrade().and_then(|w| w.quality.borrow().clone()) {
@@ -69,7 +81,7 @@ impl Quality {
         };
         let view = gtk::GridView::builder()
             .model(&selection)
-            .factory(&factory(&thumbs, &reasons, menu))
+            .factory(&factory(&thumbs, &reasons, &tiles, menu))
             .enable_rubberband(true)
             .max_columns(12)
             .css_classes(["colibri-quality"])
@@ -131,6 +143,8 @@ impl Quality {
             store,
             selection,
             reasons,
+            tiles,
+            partners: RefCell::default(),
             thumbs,
             scope,
             reject,
@@ -140,6 +154,7 @@ impl Quality {
             folder: RefCell::default(),
             ticket: Cell::new(0),
             heard: Cell::new(0),
+            counted: Cell::new(0),
             #[cfg(feature = "bench")]
             landed: Cell::new(0),
             window: Rc::downgrade(window),
@@ -204,23 +219,30 @@ impl Quality {
         });
         let keys = gtk::EventControllerKey::new();
         let weak = Rc::downgrade(self);
-        keys.connect_key_pressed(move |_, key, _, state| {
-            let Some(quality) = weak.upgrade() else {
-                return glib::Propagation::Proceed;
-            };
-            let Some(window) = quality.window.upgrade() else {
-                return glib::Propagation::Proceed;
-            };
-            if key == gtk::gdk::Key::Escape {
-                window.grid_with(None);
-                return glib::Propagation::Stop;
-            }
-            match cull::key(&window, &quality.selected(), key, state) {
-                true => glib::Propagation::Stop,
-                false => glib::Propagation::Proceed,
-            }
+        keys.connect_key_pressed(move |_, key, _, state| match weak.upgrade() {
+            Some(quality) if quality.key(key, state) => glib::Propagation::Stop,
+            _ => glib::Propagation::Proceed,
         });
         self.view.add_controller(keys);
+        let thumbs = self.thumbs.clone();
+        self.view.connect_scale_factor_notify(move |view| {
+            thumbs.set_edge(crate::grid::thumb_edge(view.scale_factor()));
+        });
+    }
+
+    /// What a key does on the suspects: Escape goes back to the grid, `C` compares them, and the
+    /// culling keys cull the selection.
+    fn key(&self, key: gtk::gdk::Key, state: gtk::gdk::ModifierType) -> bool {
+        use gtk::gdk::Key;
+        let Some(window) = self.window.upgrade() else {
+            return false;
+        };
+        match key {
+            Key::Escape => window.grid_with(None),
+            Key::c | Key::C if cull::alone(state) => crate::compare::open(&window),
+            _ => return cull::key(&window, &self.selected(), key, state),
+        }
+        true
     }
 
     /// Scan the grid's folder, or the whole library as the scope says.
@@ -264,8 +286,19 @@ impl Quality {
         let limits = window.shell.config.borrow().quality;
         let weak = Rc::downgrade(self);
         glib::spawn_future_local(async move {
-            let found = off_thread("quality", move || {
-                library.quality_suspects(&folder, &Query::default(), &limits)
+            let found = off_thread("quality", move || -> colibri_api::Result<_> {
+                let suspects = library.quality_suspects(&folder, &Query::default(), &limits)?;
+                // Their partners lie in their own folders.
+                let listed: Vec<String> = suspects.iter().map(|s| s.photo.rel.clone()).collect();
+                let folders: HashSet<&str> = (listed.iter())
+                    .map(|rel| rel.rsplit_once('/').map_or("", |(folder, _)| folder))
+                    .collect();
+                let mut photos = Vec::new();
+                for folder in folders {
+                    photos.extend(library.photos(folder, &Query::default())?);
+                }
+                let partners = crate::cull::partners(&listed, &photos);
+                Ok((suspects, partners))
             });
             let found = found.await;
             let Some(quality) = weak.upgrade().filter(|q| q.ticket.get() == ticket) else {
@@ -275,7 +308,7 @@ impl Quality {
                 return;
             };
             match found {
-                Some(Ok(suspects)) => quality.show(&window, suspects, asked),
+                Some(Ok((suspects, partners))) => quality.show(&window, suspects, partners, asked),
                 Some(Err(e)) => window.toast(&format!("Cannot look for blurred photos: {e}")),
                 None => {}
             }
@@ -288,27 +321,48 @@ impl Quality {
     /// List `suspects`, each photo the one item the window has for it (`Window::shared`), so an
     /// edit shows in every view and a cull here writes what the grid's edits left. A photo held
     /// already takes in what the scan read, unless a write landed after the grid's query `asked`,
-    /// and only the runs that changed are spliced, keeping the selection.
-    fn show(&self, window: &Window, suspects: Vec<colibri_core::quality::Suspect>, asked: u64) {
-        let old = self.items();
-        let shared = window.shared();
+    /// and only the runs that changed are spliced, keeping the selection. The suspects' `partners`
+    /// are kept for a cull here.
+    fn show(
+        &self,
+        window: &Window,
+        suspects: Vec<colibri_core::quality::Suspect>,
+        partners: HashMap<String, Vec<Photo>>,
+        asked: u64,
+    ) {
+        let old = self.suspects();
+        let mut shared = window.shared();
         let mut reasons = HashMap::new();
         let items: Vec<Item> = (suspects.into_iter())
             .map(|suspect| {
-                let rel = suspect.photo.rel.clone();
-                reasons.insert(rel.clone(), suspect.reasons);
-                match shared.get(&rel) {
-                    Some(item) => {
-                        if item.update(suspect.photo, asked) {
-                            self.thumbs.want(item);
-                        }
-                        item.clone()
-                    }
-                    None => window.item(suspect.photo),
+                reasons.insert(suspect.photo.rel.clone(), suspect.reasons);
+                let (item, changed) = window.item_of(&shared, suspect.photo, asked);
+                if changed {
+                    self.thumbs.want(&item);
                 }
+                item
             })
             .collect();
-        self.reasons.replace(reasons);
+        // A partner listed too is the one item of its photo.
+        shared.extend(items.iter().map(|i| (i.rel(), i.clone())));
+        let partners = (partners.into_iter())
+            .map(|(rel, photos)| {
+                let items = photos
+                    .into_iter()
+                    .map(|p| window.item_of(&shared, p, asked).0);
+                (rel, items.collect())
+            })
+            .collect();
+        self.partners.replace(partners);
+        // A suspect that stays bound keeps its tile, whose chips follow its reasons here.
+        let old_reasons = self.reasons.replace(reasons);
+        let tiles = self.tiles.borrow();
+        for (rel, why) in self.reasons.borrow().iter() {
+            if let Some(tile) = tiles.get(rel).filter(|_| old_reasons.get(rel) != Some(why)) {
+                tile.set_chips(&chips(why));
+            }
+        }
+        drop(tiles);
         crate::grid::splice(&self.store, &self.selection, &old, &items);
         // The first suspect is picked whenever none is, as in the grid, so the Menu key and the
         // culling keys always have one.
@@ -327,6 +381,18 @@ impl Quality {
             false => "suspects",
         });
         window.sync_info();
+        // Compare opened from here keeps what is still listed.
+        let compare = window.compare.borrow().clone();
+        if let Some(compare) = compare.filter(|c| c.opened_from(Front::Quality).is_some()) {
+            let listed: HashSet<&Item> = items.iter().collect();
+            compare.step_through(
+                compare
+                    .pool()
+                    .into_iter()
+                    .filter(|i| listed.contains(i))
+                    .collect(),
+            );
+        }
     }
 
     /// Scan again, as the library changed, while the tab is open.
@@ -336,10 +402,11 @@ impl Quality {
         }
     }
 
-    /// Say how many photos the analysis pass has yet to measure, and scan again once it is done
-    /// with a batch the scan did not see, the window having heard of `heard` batches.
-    pub fn analysing(self: &Rc<Self>, left: usize, heard: u64) {
-        if self.page.parent().is_none() {
+    /// Say how many photos the analysis pass has yet to measure, as the count `nth` found, and
+    /// scan again once it is done with a batch the scan did not see, the window having heard of
+    /// `heard` batches.
+    pub fn analysing(self: &Rc<Self>, left: usize, heard: u64, nth: u64) {
+        if !analysis::newer(&self.counted, nth) || self.page.parent().is_none() {
             return;
         }
         analysis::show_left(&self.banner, left);
@@ -348,11 +415,37 @@ impl Quality {
         }
     }
 
-    /// Every suspect listed, which the grid takes as its items as it lists them.
+    /// Every suspect listed and their partners, which the grid takes as its items as it lists
+    /// them.
     pub fn items(&self) -> Vec<Item> {
+        let mut items = self.suspects();
+        items.extend(self.partners.borrow().values().flatten().cloned());
+        items
+    }
+
+    /// The RAW+JPEG partners of `items` among the suspects listed.
+    pub fn partners(&self, items: &[Item]) -> Vec<Item> {
+        let partners = self.partners.borrow();
+        (items.iter())
+            .flat_map(|i| partners.get(&i.rel()).into_iter().flatten().cloned())
+            .collect()
+    }
+
+    /// Every suspect listed, in its order.
+    fn suspects(&self) -> Vec<Item> {
         (0..self.store.n_items())
             .filter_map(|i| self.store.item(i).and_downcast::<Item>())
             .collect()
+    }
+
+    /// The photos compare steps through from here: the selected suspects where two or more are,
+    /// else every suspect, as compare from the grid takes its selection or its folder.
+    pub fn pool(&self) -> Vec<Item> {
+        let selected = self.selected();
+        match selected.len() > 1 {
+            true => selected,
+            false => self.suspects(),
+        }
     }
 
     /// The suspects selected, which the Info pane shows and the culling keys act on.
@@ -386,6 +479,7 @@ impl Quality {
     pub fn clear(&self) {
         self.store.remove_all();
         self.reasons.borrow_mut().clear();
+        self.partners.take();
         self.ticket.set(self.ticket.get() + 1);
     }
 
@@ -399,6 +493,18 @@ impl Quality {
     #[cfg(feature = "bench")]
     pub fn activate(&self, position: u32) {
         self.view.emit_by_name::<()>("activate", &[&position]);
+    }
+
+    /// Press `key` alone on the suspects.
+    #[cfg(feature = "bench")]
+    pub fn press(&self, key: gtk::gdk::Key) -> bool {
+        self.key(key, gtk::gdk::ModifierType::empty())
+    }
+
+    /// Select every suspect, as Select All does.
+    #[cfg(feature = "bench")]
+    pub fn select_all(&self) {
+        self.selection.select_all();
     }
 
     /// Select every suspect and reject them, as Select All and Reject Selected do.
@@ -426,11 +532,12 @@ impl Quality {
     }
 }
 
-/// The cells' factory: a tile with the suspect's reasons as chips, `menu`
-/// opening a photo's menu on a right click at a point of its tile.
+/// The cells' factory: a tile with the suspect's reasons as chips, kept in `tiles` while bound,
+/// `menu` opening a photo's menu on a right click at a point of its tile.
 fn factory(
     thumbs: &Rc<Thumbs>,
     reasons: &Reasons,
+    tiles: &Tiles,
     menu: impl Fn(&Item, &gtk::Widget, (f64, f64)) + 'static,
 ) -> gtk::SignalListItemFactory {
     let menu = Rc::new(menu);
@@ -445,22 +552,36 @@ fn factory(
         list_item.set_child(Some(&tile.root));
         tile
     };
-    let (thumbs_bound, reasons) = (thumbs.clone(), reasons.clone());
+    let (thumbs_bound, reasons, bound) = (thumbs.clone(), reasons.clone(), tiles.clone());
     let bind = move |list_item: &gtk::ListItem, tile: &Rc<Tile>| {
         let Some(item) = list_item.item().and_downcast::<Item>() else {
             return;
         };
         let rel = item.rel();
-        let reasons = reasons.borrow();
-        let chips: Vec<&str> = (reasons.get(&rel).into_iter().flatten())
-            .map(|reason| match reason {
-                Reason::Blurred => "Blurred",
-                Reason::Overexposed => "Overexposed",
-                Reason::Underexposed => "Underexposed",
-            })
-            .collect();
-        tile.bind(&item, "", &chips, &thumbs_bound);
+        let why = reasons.borrow().get(&rel).cloned().unwrap_or_default();
+        tile.bind(&item, "", &chips(&why), &thumbs_bound);
+        bound.borrow_mut().insert(rel, tile.clone());
     };
-    let thumbs = thumbs.clone();
-    crate::grid::list_factory(setup, bind, move |_, tile| tile.unbind(&thumbs))
+    let (thumbs, tiles) = (thumbs.clone(), tiles.clone());
+    let unbind = move |_: &gtk::ListItem, tile: &Rc<Tile>| {
+        if let Some(rel) = tile.item().map(|i| i.rel()) {
+            let mut tiles = tiles.borrow_mut();
+            if tiles.get(&rel).is_some_and(|t| Rc::ptr_eq(t, tile)) {
+                tiles.remove(&rel);
+            }
+        }
+        tile.unbind(&thumbs);
+    };
+    crate::grid::list_factory(setup, bind, unbind)
+}
+
+/// What a suspect's chips say for `reasons`.
+fn chips(reasons: &[Reason]) -> Vec<&'static str> {
+    (reasons.iter())
+        .map(|reason| match reason {
+            Reason::Blurred => "Blurred",
+            Reason::Overexposed => "Overexposed",
+            Reason::Underexposed => "Underexposed",
+        })
+        .collect()
 }

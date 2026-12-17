@@ -2,15 +2,21 @@
 //!
 //! No event marks the pass's end, so each burst of `Event::Analysed` has the library count the
 //! photos it has yet to measure, on a worker, and the views open say how many are left in a
-//! banner and look again once none is and a batch landed since they last looked.
+//! banner and look again once none is and a batch landed since they last looked. The counts are
+//! numbered as they are asked, so one that lands after a newer one is dropped.
 
 use crate::window::Window;
 use gtk::glib;
+use std::cell::Cell;
 use std::rc::Rc;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
 
 /// How long a burst of the pass's batches gathers before the photos left are counted.
 const SETTLE: Duration = Duration::from_millis(300);
+
+/// The counts asked so far, in every window, which number them.
+static COUNTS: AtomicU64 = AtomicU64::new(0);
 
 /// The banner a view says the pass's progress in, hidden until it has photos left.
 pub fn banner() -> adw::Banner {
@@ -33,6 +39,16 @@ pub fn ended(left: usize, asked: u64, heard: u64) -> bool {
     left == 0 && heard > asked
 }
 
+/// Whether the count `nth` was asked after the newest one a view took in, `counted`, which it
+/// then is, so a count that lands late never brings back photos the pass has measured since.
+pub fn newer(counted: &Cell<u64>, nth: u64) -> bool {
+    let newer = nth > counted.get();
+    if newer {
+        counted.set(nth);
+    }
+    newer
+}
+
 impl Window {
     /// Count the photos left to measure once a burst of the pass's batches has gathered.
     pub(crate) fn analysed(self: &Rc<Self>) {
@@ -52,19 +68,20 @@ impl Window {
 
     /// Count the photos the analysis pass has yet to measure on a worker, and tell the views.
     pub(crate) fn count_unanalysed(self: &Rc<Self>) {
+        let nth = COUNTS.fetch_add(1, Ordering::Relaxed) + 1;
         self.ask_library(
             "count",
             |l| l.unanalysed(),
-            |window, left| {
+            move |window, left| {
                 let Ok(left) = left else {
                     return;
                 };
                 let heard = window.batches.get();
                 if let Some(groups) = window.groups.borrow().clone() {
-                    groups.analysing(left, heard);
+                    groups.analysing(left, heard, nth);
                 }
                 if let Some(quality) = window.quality.borrow().clone() {
-                    quality.analysing(left, heard);
+                    quality.analysing(left, heard, nth);
                 }
             },
         );
@@ -73,7 +90,8 @@ impl Window {
 
 #[cfg(test)]
 mod tests {
-    use super::ended;
+    use super::{ended, newer};
+    use std::cell::Cell;
 
     #[test]
     fn a_view_looks_again_once_the_pass_ends_with_a_batch_it_did_not_see() {
@@ -83,5 +101,13 @@ mod tests {
         );
         assert!(!ended(0, 4, 4), "the view saw every batch");
         assert!(!ended(2, 3, 4), "photos are still waiting");
+    }
+
+    #[test]
+    fn a_count_that_lands_after_a_newer_one_is_dropped() {
+        let counted = Cell::new(0);
+        assert!(newer(&counted, 2));
+        assert!(!newer(&counted, 1), "asked before the one that landed");
+        assert!(newer(&counted, 3));
     }
 }

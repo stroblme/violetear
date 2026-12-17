@@ -1,6 +1,8 @@
 //! Compare: two photos side by side, as Lightroom's Compare view has them, the select kept on the
 //! left and a candidate on the right that steps through the rest of the selection, or of the
-//! folder when one photo was selected.
+//! folder when one photo was selected. Opened from the duplicates or quality tab it steps through
+//! the active photo's group or the selected suspects instead, follows the tab as it lists them
+//! again and goes back to it.
 //!
 //! Zoom and pan are linked between the sides until unlinked, so each side shows the same part of
 //! its photo, as fractions of the photo's width and height, at the same zoom in file pixels. The
@@ -12,6 +14,7 @@ use crate::decodes::Decodes;
 use crate::item::Item;
 use crate::tile::set_class;
 use crate::viewer::Viewer;
+use crate::views::Front;
 use crate::window::Window;
 use crate::{cull, fade, menu};
 use adw::prelude::*;
@@ -41,6 +44,9 @@ pub struct Compare {
     link: gtk::ToggleButton,
     /// The photos the candidate steps through, the select among them.
     pool: RefCell<Vec<Item>>,
+    /// The tab compare was opened from, which Escape goes back to: the duplicates or the quality
+    /// tab, or the grid for the grid, the loupe and the rest.
+    from: Cell<Front>,
     active: Cell<usize>,
     /// Set while one side follows the other, so the follower's moves are not followed back.
     syncing: Cell<bool>,
@@ -103,6 +109,7 @@ impl Compare {
             decodes,
             link,
             pool: RefCell::default(),
+            from: Cell::new(Front::Grid),
             active: Cell::new(CANDIDATE),
             syncing: Cell::new(false),
             window: Rc::downgrade(window),
@@ -194,9 +201,10 @@ impl Compare {
     }
 
     /// Compare `select` with `candidate`, the candidate stepping through `pool`, with the
-    /// candidate the active side.
-    pub fn open(self: &Rc<Self>, pool: Vec<Item>, select: &Item, candidate: &Item) {
+    /// candidate the active side, opened from the tab `from`.
+    pub fn open(self: &Rc<Self>, pool: Vec<Item>, select: &Item, candidate: &Item, from: Front) {
         self.pool.replace(pool);
+        self.from.set(from);
         // Fitted, whatever the last comparison was zoomed to.
         for side in &self.sides {
             side.viewer.clear();
@@ -310,9 +318,9 @@ impl Compare {
 
     /// What a key does in compare: Left and Right step the candidate, Shift+Left and Shift+Right
     /// make the left or the right side the active one, Up makes the candidate the select, Down
-    /// swaps the two, `L` links and unlinks the zoom, Escape goes back to the grid, `+`, `-`,
-    /// `Ctrl+0` and `Ctrl+1` zoom, and the culling keys cull the active side's photo. Tab moves
-    /// the keyboard on as everywhere.
+    /// swaps the two, `L` links and unlinks the zoom, Escape goes back to the tab compare was
+    /// opened from, `+`, `-`, `Ctrl+0` and `Ctrl+1` zoom, and the culling keys cull the active
+    /// side's photo. Tab moves the keyboard on as everywhere.
     fn key(self: &Rc<Self>, key: gdk::Key, state: gdk::ModifierType) -> bool {
         use gdk::Key;
         let Some(window) = self.window.upgrade() else {
@@ -328,7 +336,7 @@ impl Compare {
             Key::Right | Key::KP_Right => self.step(true),
             Key::Up | Key::KP_Up => self.promote(),
             Key::Down | Key::KP_Down => self.swap(),
-            Key::Escape => window.grid_with(self.item(SELECT).as_ref()),
+            Key::Escape => self.back(&window, self.from.get(), self.item(SELECT).as_ref()),
             Key::plus | Key::equal | Key::KP_Add => self.step_zoom(false),
             Key::minus | Key::KP_Subtract => self.step_zoom(true),
             Key::_0 | Key::KP_0 if ctrl => self.zoom(active, None, None),
@@ -410,18 +418,67 @@ impl Compare {
         self.decodes.renamed(moves);
     }
 
-    /// Drop the photos at `rels`, deleted, from the pool, a gone candidate stepped on as Right
-    /// steps it and a gone select followed by the candidate as Up does, and go back to the grid
-    /// once no second photo is left.
+    /// Go back to the tab `from`, which compare was opened from, with `select` its active or
+    /// selected photo, or to the grid where that tab is closed.
+    fn back(&self, window: &Rc<Window>, from: Front, select: Option<&Item>) {
+        let open = |page: &gtk::Widget| page.parent().is_some();
+        let groups = window.groups.borrow().clone();
+        let quality = window.quality.borrow().clone();
+        let groups = groups.filter(|g| from == Front::Groups && open(g.page.upcast_ref()));
+        let quality = quality.filter(|q| from == Front::Quality && open(q.page.upcast_ref()));
+        if let Some(groups) = groups {
+            window
+                .tabs
+                .set_selected_page(&window.tabs.page(&groups.page));
+            groups.back(select);
+        } else if let Some(quality) = quality {
+            window
+                .tabs
+                .set_selected_page(&window.tabs.page(&quality.page));
+            quality.focus();
+        } else {
+            window.grid_with(select);
+        }
+    }
+
+    /// The select and the candidate, while compare is open from the tab `from`, which then has it
+    /// [`step_through`](Self::step_through) its photos as it lists them again.
+    pub fn opened_from(&self, from: Front) -> Option<[Item; 2]> {
+        let open = self.from.get() == from && self.page.parent().is_some();
+        open.then_some([self.item(SELECT)?, self.item(CANDIDATE)?])
+    }
+
+    /// The tab compare was opened from.
+    pub fn from(&self) -> Front {
+        self.from.get()
+    }
+
+    /// The photos the candidate steps through.
+    pub fn pool(&self) -> Vec<Item> {
+        self.pool.borrow().clone()
+    }
+
+    /// Drop the photos at `rels`, deleted, from the pool, as [`step_through`](Self::step_through)
+    /// does.
     pub fn gone(self: &Rc<Self>, rels: &HashSet<String>) {
-        let (Some(select), Some(candidate)) = (self.item(SELECT), self.item(CANDIDATE)) else {
-            return;
-        };
-        let old = self.pool.take();
-        let pool: Vec<Item> = (old.iter())
+        let pool: Vec<Item> = (self.pool.borrow().iter())
             .filter(|i| !rels.contains(&i.rel()))
             .cloned()
             .collect();
+        self.step_through(pool);
+    }
+
+    /// Step through `pool` from now on, a candidate no longer in it stepped on as Right steps it
+    /// and a select no longer in it followed by the candidate as Up does, and go back to the tab
+    /// compare was opened from once no second photo is left.
+    pub fn step_through(self: &Rc<Self>, pool: Vec<Item>) {
+        let (Some(select), Some(candidate)) = (self.item(SELECT), self.item(CANDIDATE)) else {
+            return;
+        };
+        if *self.pool.borrow() == pool {
+            return;
+        }
+        let old = self.pool.take();
         // The photo of the pool nearest after `from`, else before it, but `skip`.
         let near = |from: &Item, skip: &Item| {
             let at = old.iter().position(|i| i == from)?;
@@ -439,10 +496,12 @@ impl Compare {
         match (sides, self.window.upgrade()) {
             (Some((select, candidate)), _) => self.show(&select, &candidate),
             (None, Some(window)) => {
+                // Read first, as closing the tab clears it.
+                let from = self.from.get();
                 if self.page.parent().is_some() {
                     window.tabs.close_page(&window.tabs.page(&self.page));
                 }
-                window.grid_with(None);
+                self.back(&window, from, None);
             }
             (None, None) => {}
         }
@@ -458,6 +517,7 @@ impl Compare {
             }
         }
         self.pool.take();
+        self.from.set(Front::Grid);
     }
 
     /// Press `key` with `state` in compare, as `COLIBRI_BENCH_COMPARE` does.
@@ -479,6 +539,12 @@ impl Compare {
     #[cfg(feature = "bench")]
     pub fn room(&self) -> (f64, f64) {
         self.sides[SELECT].viewer.room()
+    }
+
+    /// The paths of the photos the candidate steps through.
+    #[cfg(feature = "bench")]
+    pub fn pool_rels(&self) -> Vec<String> {
+        self.pool.borrow().iter().map(Item::rel).collect()
     }
 
     /// The select's side and its photo, which `COLIBRI_BENCH_MENU` right-clicks.
@@ -548,9 +614,10 @@ fn beside<T: PartialEq + Clone>(pool: &[T], from: &T, skip: &T, forward: bool) -
     .cloned()
 }
 
-/// Compare the grid's selection where it holds two or more photos, the current photo among them
-/// and the select, or else the current photo with the one after it in the grid, or before it at
-/// the grid's end.
+/// Compare the current photo, the select, with the rest of the duplicates or similar group it
+/// lies in where that tab is in front, with the rest of the selected suspects where the quality
+/// tab is, and else with the rest of the grid's selection where it holds two or more photos, the
+/// select among them, or with the one after it in the grid, or before it at the grid's end.
 pub fn open(window: &Rc<Window>) {
     let (Some(grid), Some(compare)) = (window.grid(), window.compare.borrow().clone()) else {
         return;
@@ -558,10 +625,28 @@ pub fn open(window: &Rc<Window>) {
     let Some(select) = window.current().into_iter().next() else {
         return;
     };
-    let selected = grid.selected();
-    let pool = match selected.len() > 1 && selected.contains(&select) {
-        true => selected,
-        false => grid.items().collect(),
+    let from = window.front();
+    let groups = window
+        .groups
+        .borrow()
+        .clone()
+        .filter(|_| from == Front::Groups);
+    let quality = window
+        .quality
+        .borrow()
+        .clone()
+        .filter(|_| from == Front::Quality);
+    let (pool, from) = match (groups, quality) {
+        (Some(groups), _) => (groups.group_of(&select), Front::Groups),
+        (_, Some(quality)) => (quality.pool(), Front::Quality),
+        _ => {
+            let selected = grid.selected();
+            let pool = match selected.len() > 1 && selected.contains(&select) {
+                true => selected,
+                false => grid.items().collect(),
+            };
+            (pool, Front::Grid)
+        }
     };
     let candidate =
         beside(&pool, &select, &select, true).or_else(|| beside(&pool, &select, &select, false));
@@ -569,7 +654,7 @@ pub fn open(window: &Rc<Window>) {
         return window.toast("Compare needs a second photo");
     };
     window.note_opened(&select.rel());
-    compare.open(pool, &select, &candidate);
+    compare.open(pool, &select, &candidate, from);
     window.bring_up(&compare.page, "view-dual-symbolic", "Compare");
 }
 

@@ -29,7 +29,7 @@ It follows the [GNOME Human Interface Guidelines](https://developer.gnome.org/hi
   The window stops the library it lets go of as the next one opens, since a long query such as the duplicates scan may hold it a while.
   A worker that panics or fails says why on its way out (`Event::WorkerGone`), since nothing indexes or watches the library after it.
 - **The index** (`index`) is SQLite with WAL, one file a library in `~/.cache/colibri/index/`, named by a hash of the library's canonical root.
-  It holds `folders`, `photos` (each file's stat, its EXIF, its sidecar's fields and what the analysis pass measured) and `tags`, indexed on a folder's order (capture time, then name) and on capture time and rating.
+  It holds `folders`, `photos` (each file's stat, its EXIF, its sidecar's fields, what the analysis pass measured and the blake3 hash a duplicates find read) and `tags`, indexed on a folder's order (capture time, then name) and on capture time and rating.
   Photos alike in capture time and name come by their folder, so two in different folders keep one order.
   An index of another schema version, or one SQLite cannot read, is deleted and built anew, which costs the same however large it is.
   Every write is `BEGIN IMMEDIATE`, so a second writer waits under the busy timeout and never fails at once with "database is locked".
@@ -112,8 +112,12 @@ It follows the [GNOME Human Interface Guidelines](https://developer.gnome.org/hi
 - **Stacks** (`stack`) are worked out from the photos a query returns each time it runs, so nothing about them is stored and a stack holds only what the query matched.
   Partners stack first under their rendered file, the JPEG of a RAW+JPEG pair, and sit where it does, since a CR3 reads no capture time.
   A burst then chains the stacks of one folder and one camera whose tops were taken at most `burst_gap_s` apart, a second by default, its first shot on top.
-- **The timeline** counts the photos a query matches on each day of their capture time in one grouped query, the undated apart, and sums the days into months and years.
+- **The timeline** counts the photos a query matches on each day of their capture time, the undated apart, and sums the days into months and years.
+  A file with no capture time of its own, as a CR3 reads none, counts on its partner's day, the earliest of the files of its folder that share its stem.
+  While the grid shows stacks the window counts the stacks of the whole library instead, each once on the day of its first photo with a capture time (user decision 2026-12-16), which reads every photo at each burst of news, about 270 ms for 50,000 photos against 47 ms for the index's own count, so the timeline counts one burst at a time.
+  A library on a host over ssh counts every file all the same, since its stacks would fetch every photo's row at each burst.
 - **Duplicates** (`similar`) are files whose blake3 hashes match, and only files that share their size with another are read, an empty placeholder never.
+  The index keeps each hash in the file's row until a walk writes the row again for another size or mtime, so a find reads only the files new or changed since the last, 6 ms for 2,000 files of 1 MiB found again where reading them took 190 ms.
   **Similar photos** are those whose pHashes lie at most `similar_distance` bits apart, 10 by default, a group being every photo linked to another of it by such a pair.
   A pHash is the 8 × 8 lowest frequencies of the luma's DCT at 32 × 32, each bit telling whether one lies above their median, as Python's ImageHash computes it, since a dHash compares neighbours along rows only and reads a gradient down as all but the same as one across.
   The generated library's unrelated photos lie 16 bits apart or more.
@@ -459,6 +463,8 @@ It follows the [GNOME Human Interface Guidelines](https://developer.gnome.org/hi
   Save Search as Smart Album… (`win.save-search`, its `+` button and the palette) asks for a name for the grid's search, a name an album holds taking the new query, and a rename refuses a name another album holds.
   A deleted album comes back from the toast's Undo, and every change goes through the shell into `config.toml`, so a hand edit of the file shows in the list too.
 - Timeline is a `GtkListView` over a `GtkTreeListModel` of years, their months and their days with each one's count, the undated last under No Date, which searches `taken:none`.
+  It counts the photos as the grid shows them, a stack once while stacks show and every file on its own while they do not, a CR3 on its JPEG's day, and counts again as the Stacks toggle moves (user decision 2026-12-16).
+  A search for a span still reads each file's own capture time, so with stacks off a CR3 counts in its JPEG's span but lists under No Date.
   Each row's key is its span as `taken:` reads it, and each span's children are a store of their own, spliced as the counts change, so a row that stays keeps its expansion and only its count moves.
   The months and days are named in the user's language as GLib's `g_date_time_format` names them, a month in the form it takes alone (`%OB`).
   A click picks its row on its release and opens or closes a year or a month, as a folder's row in the Folders pane, and a double click leaves it as its first click did.
@@ -540,6 +546,8 @@ It follows the [GNOME Human Interface Guidelines](https://developer.gnome.org/hi
 
 - `C` in the grid or the loupe shows two photos side by side, as Lightroom's Compare view does, the select on the left and the candidate on the right, each over its name, stars, label and flag.
   With two or more photos selected the candidate steps through the rest of the selection, and with one it steps through the folder from the photo after it.
+- `C` in the duplicates or similar photos tab compares in place, the active photo with the rest of its group, and in the quality tab the selected suspects, or the one selected with the rest of the suspects as the grid takes its folder (user decision 2026-12-16).
+  Compare then steps through a list of its own, which follows the tab as it lists its photos again, taking in the group's new photos or dropping those the tab no longer lists, while a list from the grid stays as it opened.
 - Zoom and pan are linked between the sides, so `+`, `-`, `Ctrl+0`, `Ctrl+1`, Ctrl+scroll, a pinch or a drag on one side brings the other to the same zoom and the same point, counted in fractions of each photo's width and height.
   Along an axis where one side's photo fits, the other's stays where it was, so a portrait beside a landscape keeps each panned along its own.
   Each side holds the zoom asked for to its own floor, so zooming out fits a large photo beside one held at a tenth.
@@ -549,7 +557,7 @@ It follows the [GNOME Human Interface Guidelines](https://developer.gnome.org/hi
 - The culling keys act on the active side, outlined in the accent colour, which a click picks, or Shift+Left and Shift+Right for the left and the right side, and the Info pane shows its photo.
   Tab moves the keyboard on through the sides and compare's buttons and out of it, as everywhere (user decision 2026-12-15).
 - A right click on a side makes it the active one and opens its photo's menu (Photo menu), whose Open shows the photo in the loupe's tab and leaves Compare open in its own.
-- Escape goes back to the grid with the select selected alone.
+- Escape goes back to the grid with the select selected alone, or to the tab compare was opened from with the select its active photo in the duplicates.
 
 ### Survey
 
@@ -584,12 +592,14 @@ It follows the [GNOME Human Interface Guidelines](https://developer.gnome.org/hi
 ### Duplicates and similar photos
 
 - Find Duplicates… and Find Similar Photos… in the primary menu look through the whole library on a worker and list the groups in one tab, newest first, each a row of its photos with their names, their folders on a line of their own and their sizes, and for similar ones how many bits each lies from the group's first.
-  A `GtkListView` holds the groups, so only the rows on screen hold tiles, and a row shows its first 24 photos with a count of the rest, so a timelapse of thousands of alike frames stays one row.
-- The arrows, Home and End move the active photo, outlined in the accent colour, Left and Right through a group and on into the next, Up and Down to the group before or after, and the culling keys act on it.
+  A `GtkListView` holds the groups, so only the rows on screen hold tiles, and a row shows its first 24 photos over a Show 24 More button, which shows the next 24 of the group, so a timelapse of thousands of alike frames stays one row (user decision 2026-12-16).
+  A group keeps the photos Show More brought in while a find lists any of them again.
+- The arrows, Home and End move the active photo, outlined in the accent colour, over every photo a row shows, Left and Right through a group and on into the next, Up and Down to the group before or after, and the culling keys act on it.
   Enter or a double-click opens the active photo itself in the loupe, as the Folders pane opens a photo, its folder shown in the grid where the grid does not list it.
   A right click on a photo makes it the active one and opens its menu (Photo menu).
 - Reject All but the Best, the button over each group or `B` for the active photo's, keeps the group's highest rated photo, of those rated alike the largest file and of those alike in size the oldest, and rejects the rest through the culling's writes, with Undo in the toast (user decision 2026-12-15).
 - The groups are looked for again after each burst of the library's news, one find at a time, so news during a find asks once more as it lands, and only the rows from the first group that changed on are laid out again, the active photo kept where it is still listed.
+  A find whose photos keep their paths, sizes and mtimes, as after a cull, which writes only sidecars, takes the last find's groups again without hashing or comparing anything, unless a similar find's distance changed or the analysis pass measured a batch since.
 - While the analysis pass still measures photos a banner counts them, and the similar photos are looked for again once it is done with a batch the last find did not see, since only a measured photo has a pHash, while duplicates need no pass.
 - A library without groups says so in an `AdwStatusPage`, and Escape goes back to the grid.
 
@@ -601,7 +611,7 @@ It follows the [GNOME Human Interface Guidelines](https://developer.gnome.org/hi
   The suspects are selected as the grid's photos are, with the pointer, Shift, Ctrl, `Ctrl+A` or Select All, and Reject Selected or `X` rejects them through the culling's writes, with Undo in the toast.
   The first suspect is selected whenever a scan leaves none selected, so the Menu key and the culling keys always have one.
 - A right click on a suspect opens the menu of the selection where it is part of it, else of the suspect alone, selected as a click would (Photo menu).
-- The culling keys act on the selection, the Info pane shows it, and Enter or a double-click opens a suspect itself in the loupe, as in the duplicates.
+- The culling keys act on the selection, the Info pane shows it, `C` compares the selected suspects (Compare), and Enter or a double-click opens a suspect itself in the loupe, as in the duplicates.
 - The scan runs again after each burst of the library's news, merged into the list by path as the grid's answers are, so the selection stays, and a banner counts the photos the analysis pass has yet to measure until it is done, when the scan runs again if a batch landed since it last ran.
 
 ### Culling
@@ -610,6 +620,9 @@ It follows the [GNOME Human Interface Guidelines](https://developer.gnome.org/hi
   Purple and no label come from the Info pane.
 - A closed stack's top stands for its partners, so a culling key or an Info edit of it reaches the RAW beside its JPEG too and both sidecars say the same, as darktable and Lightroom each read their own.
   The other shots of a burst are left as they were, as in Lightroom, where a key on a closed stack acts on its top alone, since each shot is a photo of its own.
+- A culling key or an Info edit in the duplicates or quality tab, or in compare opened from one, reaches each RAW+JPEG partner of the photos it acts on, the files of their folder that share their stem, whatever the grid shows (user decision 2026-12-16).
+  A partner the tab lists itself is culled only on its own, so the best a group keeps stays as it was.
+  Edit RAW+JPEG Partners Together (Preferences, `cull_partners` in the config, on by default) turns that off, so such an edit acts on its photos alone, and an Info entry written as the pane moves on goes by the tab then in front.
 - Stars given to a rejected photo lift the reject and a reject takes the stars, since a sidecar keeps both in `xmp:Rating` as darktable writes it.
   A reject lifted with `U` therefore leaves the photo unrated, as in darktable, and the window's Undo is the way back to the stars it had (user decision 2026-12-15).
 - An edit shows on the photo at once and is written through `Library::set_meta` on the window's one writer thread, in order, so a slow disk never holds up typing and two quick edits of one photo land as they were made.
@@ -859,7 +872,7 @@ It follows the [GNOME Human Interface Guidelines](https://developer.gnome.org/hi
 
 ### Preferences
 
-- An `AdwPreferencesDialog` holds an Appearance group, with Theme as an `AdwComboRow` (System, Light, Dark, Solarized) and Focus Mode as an `AdwSwitchRow`, on by default and subtitled with what it fades, a Culling group with Auto Advance, off by default, and Delete Whole Stacks, on by default, a Slideshow group with the Interval in seconds, 4 by default, and the library's Hidden Folders, each with a button that shows it in the grid again, after accent's agent folders.
+- An `AdwPreferencesDialog` holds an Appearance group, with Theme as an `AdwComboRow` (System, Light, Dark, Solarized) and Focus Mode as an `AdwSwitchRow`, on by default and subtitled with what it fades, a Culling group with Auto Advance, off by default, Delete Whole Stacks, on by default, and Edit RAW+JPEG Partners Together, on by default (user decision 2026-12-16), a Slideshow group with the Interval in seconds, 4 by default, and the library's Hidden Folders, each with a button that shows it in the grid again, after accent's agent folders.
 - A destructive Restore Defaults `AdwButtonRow` ends it and keeps the recent libraries, the one reopened at startup, the smart albums, the presets, the export presets, the last import's template and mode, the Nextcloud accounts and each library's hidden folders, since they are the user's and not settings with a default.
   It asks nothing first, as what it resets is two picks away from coming back.
 - A click outside it closes it.

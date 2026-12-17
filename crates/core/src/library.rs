@@ -199,11 +199,20 @@ impl Library {
         self.index().located(folder, q)
     }
 
-    /// The groups of files in the library that hold the same bytes, newest first. It reads every
-    /// file that shares its size with another, so a window calls it off its main thread.
+    /// The groups of files in the library that hold the same bytes, newest first. It reads each
+    /// file that shares its size with another and whose hash the index does not keep from an
+    /// earlier find at its size and mtime, so a window calls it off its main thread. The index is
+    /// let go while the files are read.
     pub fn duplicates(&self) -> Result<Vec<Vec<String>>> {
-        let rels = self.index().same_size()?;
-        Ok(similar::duplicates(&self.root, rels))
+        let mut files = self.index().same_size()?;
+        let kept: Vec<bool> = files.iter().map(|f| f.hash.is_some()).collect();
+        similar::hash(&self.root, &mut files);
+        let read: Vec<_> = (files.iter().zip(kept))
+            .filter(|(file, kept)| !kept && file.hash.is_some())
+            .map(|(file, _)| file)
+            .collect();
+        self.index().put_hashes(&read)?;
+        Ok(similar::duplicates(files))
     }
 
     /// The groups of photos whose pHashes lie at most `max_distance` bits apart, linked through
@@ -845,6 +854,69 @@ mod tests {
                 ("blurred.jpg", &[quality::Reason::Blurred][..]),
                 ("clipped.jpg", &[quality::Reason::Overexposed][..]),
             ]
+        );
+    }
+
+    /// A duplicates find reads a file once and takes its hash from the index after, until a walk
+    /// writes its row again for another mtime.
+    #[test]
+    fn a_duplicates_find_keeps_each_hash_until_its_file_changes() {
+        let root = tempfile::tempdir().unwrap();
+        let path = |rel: &str| root.path().join(rel);
+        fs::write(path("a.CR3"), "same").unwrap();
+        fs::write(path("b.CR3"), "same").unwrap();
+        fs::write(path("c.CR3"), "else").unwrap();
+        let set_mtime = |rel: &str, at| {
+            let file = fs::File::options().write(true).open(path(rel)).unwrap();
+            file.set_modified(at).unwrap();
+        };
+        let mtime = fs::metadata(path("c.CR3")).unwrap().modified().unwrap();
+        let cache = tempfile::tempdir().unwrap();
+        let library = Library::open_once_at(root.path(), cache.path()).unwrap();
+        assert_eq!(library.duplicates().unwrap(), [["a.CR3", "b.CR3"]]);
+
+        // Its size and mtime as they were, so only the kept hash can say what it holds.
+        fs::write(path("c.CR3"), "same").unwrap();
+        set_mtime("c.CR3", mtime);
+        assert_eq!(library.duplicates().unwrap(), [["a.CR3", "b.CR3"]]);
+        drop(library);
+
+        set_mtime("c.CR3", mtime + Duration::from_secs(1));
+        let library = Library::open_once_at(root.path(), cache.path()).unwrap();
+        assert_eq!(library.duplicates().unwrap(), [["a.CR3", "b.CR3", "c.CR3"]]);
+    }
+
+    /// Times two duplicates finds over 2000 files of one size, each its own bytes, as the
+    /// uncompressed RAWs or TIFFs of one camera are.
+    #[test]
+    #[ignore = "a timing, run with --release --ignored --nocapture"]
+    fn duplicates_of_2000_same_size_files() {
+        let root = tempfile::tempdir().unwrap();
+        let mut state = 7u64;
+        for i in 0..2000 {
+            let bytes: Vec<u8> = (0..1 << 20)
+                .map(|_| {
+                    state = state.wrapping_mul(6364136223846793005).wrapping_add(1);
+                    (state >> 56) as u8
+                })
+                .collect();
+            fs::write(root.path().join(format!("IMG_{i:04}.CR3")), bytes).unwrap();
+        }
+        let cache = tempfile::tempdir().unwrap();
+        let library = Library::open_once_at(root.path(), cache.path()).unwrap();
+        let started = std::time::Instant::now();
+        let first = library.duplicates().unwrap();
+        let first_ms = started.elapsed().as_secs_f64() * 1000.0;
+        let started = std::time::Instant::now();
+        library.duplicates().unwrap();
+        let again_ms = started.elapsed().as_secs_f64() * 1000.0;
+        // What a find that keeps its groups reads, as the window's after a cull.
+        let started = std::time::Instant::now();
+        library.photos_under("", &Query::default()).unwrap();
+        let listed_ms = started.elapsed().as_secs_f64() * 1000.0;
+        println!(
+            "bench duplicates 2000 same-size files of 1 MiB first {first_ms:.0} ms again {again_ms:.0} ms listed {listed_ms:.0} ms groups={}",
+            first.len()
         );
     }
 

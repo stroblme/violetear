@@ -7,7 +7,7 @@
 
 mod filter;
 
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::path::{Path, PathBuf};
 
 use chrono::{DateTime, Datelike, FixedOffset, NaiveDate, NaiveDateTime};
@@ -18,12 +18,13 @@ use rusqlite::{Connection, OptionalExtension, Transaction, TransactionBehavior, 
 use crate::photo::{Exif, Flag, Gps, Kind, Label, Meta, Photo};
 use crate::quality::{Measures, Reason, Suspect, Thresholds};
 use crate::query::Query;
+use crate::stack::Stack;
 use crate::{Error, Result};
 
 pub use crate::walk::{File, Stat};
 
 /// Bump on any change to [`SCHEMA`]: an index of another version is deleted and built anew.
-const SCHEMA_VERSION: i64 = 4;
+const SCHEMA_VERSION: i64 = 5;
 
 const SCHEMA: &str = r#"
 -- Every folder the walk kept, the root being ''.
@@ -74,7 +75,10 @@ CREATE TABLE photos(
     sharpness    REAL,
     highlights   REAL,
     shadows      REAL,
-    brightness   REAL
+    brightness   REAL,
+    -- The file's blake3 hash, NULL until a duplicates find has read it, kept while the row's size
+    -- and mtime stay what they were, so a find reads only the files new or changed since.
+    blake3       BLOB
 );
 CREATE TABLE tags(photo INTEGER NOT NULL, tag TEXT NOT NULL);
 -- A folder's photos in the order they are shown, and the two filters a search narrows most by.
@@ -120,6 +124,15 @@ impl Timeline {
         self.sum_by(|day| (day.year(), day.month()))
     }
 
+    /// `stacks` counted once each, as the grid shows them while it shows stacks, on the day of
+    /// their first photo with a capture time, the top's where it has one.
+    pub fn of_stacks(stacks: &[Stack]) -> Timeline {
+        counted(stacks.iter().map(|stack| {
+            let taken = stack.photos.iter().find_map(|p| p.exif.taken);
+            taken.map(|t| t.date())
+        }))
+    }
+
     /// The days' counts summed over each run of days that share a `key`.
     fn sum_by<K: PartialEq>(&self, key: impl Fn(NaiveDate) -> K) -> Vec<(K, u32)> {
         let mut sums: Vec<(K, u32)> = Vec::new();
@@ -132,6 +145,15 @@ impl Timeline {
         }
         sums
     }
+}
+
+/// A photo that shares its size with another, which a duplicates find hashes, and the blake3
+/// hash its row keeps, `None` until one is read.
+pub(crate) struct SameSize {
+    pub rel: String,
+    pub size: i64,
+    pub mtime_ns: i64,
+    pub hash: Option<blake3::Hash>,
 }
 
 /// One connection to a library's index.
@@ -221,30 +243,30 @@ impl Index {
     }
 
     /// How many photos `q` matches on each day, in `folder` and every folder below it, `""`
-    /// being the whole library.
+    /// being the whole library. A file with no capture time of its own, as a CR3 reads none,
+    /// counts on its partner's day, the earliest of the files of its folder that share its stem.
     pub fn timeline(&self, folder: &str, q: &Query) -> Result<Timeline> {
         let (cond, values) = scope(folder, true, q);
-        // `taken` is the capture time read as UTC, so its UTC date is the day the camera said.
-        let sql = format!(
-            "SELECT date(taken / 1000.0, 'unixepoch'), count(*) FROM photos WHERE {cond}
-             GROUP BY 1 ORDER BY 1"
-        );
+        let sql = format!("SELECT folder, name, taken FROM photos WHERE {cond}");
         let mut stmt = self.conn.prepare_cached(&sql)?;
         let rows = stmt.query_map(rusqlite::params_from_iter(values), |r| {
-            Ok((r.get::<_, Option<String>>(0)?, r.get::<_, u32>(1)?))
+            let at: Option<i64> = r.get(2)?;
+            Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?, at))
         })?;
-        let mut timeline = Timeline::default();
-        for row in rows {
-            match row? {
-                (Some(day), count) => {
-                    let day = NaiveDate::parse_from_str(&day, "%Y-%m-%d")
-                        .map_err(|e| Error::Library(format!("the index's day {day}: {e}")))?;
-                    timeline.days.push((day, count));
-                }
-                (None, count) => timeline.undated = count,
+        let rows: Vec<(String, String, Option<i64>)> = rows.collect::<rusqlite::Result<_>>()?;
+        let stem = |name: &str| Path::new(name).file_stem().map(|s| s.to_os_string());
+        let mut partners: HashMap<(&str, _), i64> = HashMap::new();
+        for (folder, name, at) in &rows {
+            if let Some(at) = *at {
+                let earliest = partners.entry((folder.as_str(), stem(name))).or_insert(at);
+                *earliest = (*earliest).min(at);
             }
         }
-        Ok(timeline)
+        // `taken` is the capture time read as UTC, so its UTC date is the day the camera said.
+        Ok(counted(rows.iter().map(|(folder, name, at)| {
+            let at = at.or_else(|| partners.get(&(folder.as_str(), stem(name))).copied());
+            at.and_then(taken).map(|t| t.date())
+        })))
     }
 
     /// The photos in `folder` and every folder below it that `q` matches and that the analysis
@@ -303,16 +325,44 @@ impl Index {
         Ok(rows.collect::<rusqlite::Result<_>>()?)
     }
 
-    /// The paths of the photos that share their size with another, newest first, which are all
-    /// an exact duplicate can be. An empty file, such as a placeholder, is no photo's duplicate.
-    pub(crate) fn same_size(&self) -> Result<Vec<String>> {
+    /// The photos that share their size with another, newest first, which are all an exact
+    /// duplicate can be, each with the blake3 hash kept of it. An empty file, such as a
+    /// placeholder, is no photo's duplicate.
+    pub(crate) fn same_size(&self) -> Result<Vec<SameSize>> {
         let mut stmt = self.conn.prepare_cached(
-            "SELECT rel FROM photos WHERE size IN
+            "SELECT rel, size, mtime_ns, blake3 FROM photos WHERE size IN
                  (SELECT size FROM photos WHERE size > 0 GROUP BY size HAVING count(*) > 1)
              ORDER BY taken DESC, rel",
         )?;
-        let rows = stmt.query_map([], |r| r.get(0))?;
+        let rows = stmt.query_map([], |r| {
+            let kept: Option<[u8; 32]> = r.get(3)?;
+            Ok(SameSize {
+                rel: r.get(0)?,
+                size: r.get(1)?,
+                mtime_ns: r.get(2)?,
+                hash: kept.map(blake3::Hash::from_bytes),
+            })
+        })?;
         Ok(rows.collect::<rusqlite::Result<_>>()?)
+    }
+
+    /// Keep each blake3 hash of `read`, a file's from a duplicates find, in its row while the row
+    /// still holds the size and mtime it was read at.
+    pub(crate) fn put_hashes(&mut self, read: &[&SameSize]) -> Result<()> {
+        if read.is_empty() {
+            return Ok(());
+        }
+        let tx = self.write_tx()?;
+        let mut put = tx.prepare_cached(
+            "UPDATE photos SET blake3 = ?4 WHERE rel = ?1 AND size = ?2 AND mtime_ns = ?3",
+        )?;
+        for file in read {
+            let hash = file.hash.as_ref().map(|h| h.as_bytes().as_slice());
+            put.execute(params![file.rel, file.size, file.mtime_ns, hash])?;
+        }
+        drop(put);
+        tx.commit()?;
+        Ok(())
     }
 
     /// Each measured photo that `q` matches, by its path and pHash, newest first.
@@ -435,6 +485,21 @@ impl Index {
     }
 }
 
+/// `dates` counted by the day each names, oldest first, those that name none apart.
+fn counted(dates: impl Iterator<Item = Option<NaiveDate>>) -> Timeline {
+    let (mut days, mut undated) = (BTreeMap::new(), 0);
+    for date in dates {
+        match date {
+            Some(day) => *days.entry(day).or_insert(0) += 1,
+            None => undated += 1,
+        }
+    }
+    Timeline {
+        days: days.into_iter().collect(),
+        undated,
+    }
+}
+
 /// The condition that a row lies in `folder`, or with `below` in any folder under it too, and
 /// that `q` matches, with the values of its `?1` (the folder), `?2`…
 fn scope(folder: &str, below: bool, q: &Query) -> (String, Vec<Value>) {
@@ -468,7 +533,9 @@ pub fn put(tx: &Transaction, file: &File, exif: &Exif, meta: &Meta) -> Result<()
              height = excluded.height, rating = excluded.rating, flag = excluded.flag,
              label = excluded.label, caption = excluded.caption, title = excluded.title,
              zone = excluded.zone, xmp_lat = excluded.xmp_lat, xmp_lon = excluded.xmp_lon,
-             xmp_ele = excluded.xmp_ele
+             xmp_ele = excluded.xmp_ele,
+             blake3 = CASE WHEN size = excluded.size AND mtime_ns = excluded.mtime_ns
+                 THEN blake3 END
          RETURNING id",
         )?
         .query_row(
@@ -713,11 +780,12 @@ impl From<rusqlite::Error> for Error {
 pub(crate) mod tests {
     use super::*;
 
-    /// Write a row for an image at `rel` with `exif`, as a walk would have read it.
+    /// Write a row for a photo at `rel` with `exif`, of the kind its extension names, as a walk
+    /// would have read it.
     pub(crate) fn put_image(index: &mut Index, rel: &str, exif: &Exif) {
         let file = File {
             rel: rel.to_string(),
-            kind: Kind::Image,
+            kind: Kind::of(Path::new(rel)).unwrap_or(Kind::Image),
             stat: Stat {
                 size: 1,
                 mtime_ns: 1,
@@ -770,6 +838,78 @@ pub(crate) mod tests {
     /// A listing leaves out a hidden folder below it, with the folders inside that one, while the
     /// hidden folder itself or one inside it lists its own photos, and a folder that only begins
     /// like the hidden one stays.
+    /// Times the timeline's count of 50,000 photos, half of them CR3s beside their JPEGs, and
+    /// the stacks worked out from every photo, as the timeline counts them while stacks show.
+    #[test]
+    #[ignore = "a timing, run with --release --ignored --nocapture"]
+    fn timeline_of_50000_photos() {
+        let cache = tempfile::tempdir().unwrap();
+        let mut index = Index::open_at(&cache.path().join("i.db")).unwrap();
+        let start = NaiveDateTime::parse_from_str("2025-01-01 00:00", "%Y-%m-%d %H:%M").unwrap();
+        let tx = index.write_tx().unwrap();
+        for i in 0..25_000 {
+            for (ext, kind) in [("JPG", Kind::Image), ("CR3", Kind::Raw)] {
+                let file = File {
+                    rel: format!("{}/IMG_{i:05}.{ext}", i / 500),
+                    kind,
+                    stat: Stat {
+                        size: 1,
+                        mtime_ns: 1,
+                        xmp_mtime_ns: None,
+                    },
+                    ino: 1,
+                };
+                let exif = Exif {
+                    taken: (kind == Kind::Image).then(|| start + chrono::Duration::seconds(i * 97)),
+                    model: "R6".to_string(),
+                    ..Default::default()
+                };
+                put(&tx, &file, &exif, &Meta::default()).unwrap();
+            }
+        }
+        tx.commit().unwrap();
+        let started = std::time::Instant::now();
+        let counted = index.timeline("", &Query::default()).unwrap();
+        let counted_ms = started.elapsed().as_secs_f64() * 1000.0;
+        let started = std::time::Instant::now();
+        let photos = index.photos("", true, &Query::default()).unwrap();
+        let stacks = crate::stack::stacks(photos, std::time::Duration::from_secs(1));
+        Timeline::of_stacks(&stacks);
+        let stacked_ms = started.elapsed().as_secs_f64() * 1000.0;
+        println!(
+            "bench timeline 50000 photos counted {counted_ms:.0} ms undated={} stacked {stacked_ms:.0} ms stacks={}",
+            counted.undated,
+            stacks.len()
+        );
+    }
+
+    /// A CR3 counts on its JPEG's day, and while stacks show the pair and the burst it starts
+    /// count once.
+    #[test]
+    fn a_raw_takes_its_partners_day_and_a_stack_counts_once() {
+        let cache = tempfile::tempdir().unwrap();
+        let mut index = Index::open_at(&cache.path().join("i.db")).unwrap();
+        let at = |t: &str| Exif {
+            taken: NaiveDateTime::parse_from_str(&format!("2025-08-03 {t}"), "%Y-%m-%d %H:%M:%S")
+                .ok(),
+            model: "R6".to_string(),
+            ..Default::default()
+        };
+        put_image(&mut index, "a/IMG_1.JPG", &at("10:00:00"));
+        put_image(&mut index, "a/IMG_1.CR3", &Exif::default());
+        put_image(&mut index, "a/IMG_2.JPG", &at("10:00:01"));
+        // Its stem only begins like the pair's.
+        put_image(&mut index, "a/IMG_10.CR3", &Exif::default());
+        let day = NaiveDate::from_ymd_opt(2025, 8, 3).unwrap();
+
+        let files = index.timeline("", &Query::default()).unwrap();
+        assert_eq!((files.days, files.undated), (vec![(day, 3)], 1));
+        let photos = index.photos("", true, &Query::default()).unwrap();
+        let stacks = crate::stack::stacks(photos, std::time::Duration::from_secs(1));
+        let stacked = Timeline::of_stacks(&stacks);
+        assert_eq!((stacked.days, stacked.undated), (vec![(day, 1)], 1));
+    }
+
     #[test]
     fn a_listing_leaves_out_the_hidden_folders_below_it() {
         let cache = tempfile::tempdir().unwrap();

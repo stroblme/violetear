@@ -92,6 +92,13 @@ pub fn similar(window: &Rc<Window>, shot: Option<PathBuf>) {
     const COPY: &str = "2025/2025-08 Alps/IMG_0105-copy.JPG";
     const SMALL: &str = "2025/2025-08 Alps/IMG_0105-small.jpg";
     const LATER: &str = "2025/2025-08 Alps/IMG_0105-later.JPG";
+    // More copies than a group's row shows at first.
+    const LINKS: usize = 30;
+    // A RAW+JPEG pair of the generated library, and a copy of its JPEG.
+    const PAIRED: &str = "2025/2025-08 Alps/IMG_0102.JPG";
+    const RAW: &str = "2025/2025-08 Alps/IMG_0102.CR3";
+    const TWIN: &str = "2025/2025-08 Alps/IMG_0102-twin.JPG";
+    let done = Rc::new(std::cell::Cell::new(false));
     let (mut step, mut last, mut waited) = (0, String::new(), 0);
     poll(window, move |window| {
         let Some(root) = ready(window, 1, "similar") else {
@@ -208,8 +215,147 @@ pub fn similar(window: &Rc<Window>, shot: Option<PathBuf>) {
                 if groups.len() != 1 || !together(&groups, &[SOURCE, COPY, LATER]) {
                     fail("similar", "the exact copies are not the one duplicate");
                 }
-                return true;
+                // Compared in place, the active photo with the rest of its group.
+                last = window
+                    .current()
+                    .first()
+                    .map(|i| i.rel())
+                    .unwrap_or_default();
+                if let Some(groups) = window.groups.borrow().clone() {
+                    groups.press(gdk::Key::c);
+                }
+                waited = 0;
             }
+            8 => {
+                let Some(compare) = window.compare.borrow().clone() else {
+                    return false;
+                };
+                let pool = compare.pool_rels();
+                if window.front() != crate::views::Front::Compare || pool.is_empty() {
+                    return false;
+                }
+                let shot = shot.as_ref().map(|s| s.with_extension("compare.png"));
+                if !pictured(window, shot.as_deref(), &mut waited) {
+                    return false;
+                }
+                let select = compare.select_side().1.map(|i| i.rel());
+                println!(
+                    "bench similar compare pool={} select={select:?}",
+                    pool.len()
+                );
+                let group = listed(window).and_then(|g| g.into_iter().next());
+                if Some(pool) != group || select.as_ref() != Some(&last) {
+                    fail(
+                        "similar",
+                        "compare did not take the active photo and its group",
+                    );
+                }
+                // Enough more copies that the group's row shows only some of them.
+                for i in 0..LINKS {
+                    let link = root.join(format!("2025/2025-08 Alps/IMG_0105-link-{i:02}.JPG"));
+                    if let Err(e) = std::fs::hard_link(root.join(SOURCE), link) {
+                        fail("similar", &format!("cannot link {SOURCE}: {e}"));
+                    }
+                }
+            }
+            // Compare follows the group as the tab lists the copies, and Escape goes back to it.
+            9 => {
+                let Some(compare) = window.compare.borrow().clone() else {
+                    return false;
+                };
+                let n = listed(window).map_or(0, |g| g.first().map_or(0, Vec::len));
+                if n < 3 + LINKS || compare.pool_rels().len() != n {
+                    return false;
+                }
+                compare.press(gdk::Key::Escape, gdk::ModifierType::empty());
+                let back = window.front();
+                println!("bench similar compare followed pool={n} back={back:?}");
+                if back != crate::views::Front::Groups {
+                    fail(
+                        "similar",
+                        "Escape in compare did not go back to the duplicates",
+                    );
+                }
+                waited = 0;
+            }
+            10 => {
+                let Some(groups) = window.groups.borrow().clone() else {
+                    return false;
+                };
+                let Some(rels) = listed(window).and_then(|g| g.into_iter().next()) else {
+                    return false;
+                };
+                let n = rels.len();
+                if n < 3 + LINKS || groups.shown(0).is_none() {
+                    return false;
+                }
+                let shot = shot.as_ref().map(|s| s.with_extension("more.png"));
+                groups.scroll_to_end();
+                if !pictured(window, shot.as_deref(), &mut waited) {
+                    return false;
+                }
+                let before = groups.shown(0).unwrap_or_default();
+                if !groups.more(0) {
+                    fail("similar", "the group's row offers no Show 24 More");
+                }
+                let after = groups.shown(0).unwrap_or_default();
+                // The last photo the row showed at first, then one Show 24 More brought in.
+                groups.activate(&rels[before - 1]);
+                groups.press(gdk::Key::Right);
+                let right = window.current().first().map(|i| i.rel());
+                groups.press(gdk::Key::End);
+                let end = window.current().first().map(|i| i.rel());
+                println!(
+                    "bench similar more shown={before}->{after} of={n} right={right:?} end={end:?}"
+                );
+                if after != n || right.as_ref() != rels.get(before) || end.as_ref() != rels.last() {
+                    fail(
+                        "similar",
+                        "Show 24 More did not show the rest or the arrows did not reach it",
+                    );
+                }
+                // A copy of a JPEG whose CR3 lies beside it, while the grid shows another folder,
+                // so no closed stack of the grid's stands for the pair.
+                if let Err(e) = std::fs::copy(root.join(PAIRED), root.join(TWIN)) {
+                    fail("similar", &format!("cannot copy {PAIRED}: {e}"));
+                }
+                window.show_folder("2026");
+            }
+            // Rated in the tab, it reaches its CR3 while Preferences say so, and not once off.
+            11 => {
+                let Some(groups) = window.groups.borrow().clone() else {
+                    return false;
+                };
+                let shown = window
+                    .grid()
+                    .is_some_and(|g| g.settled() && g.folder() == "2026");
+                if !shown || !listed(window).is_some_and(|g| together(&g, &[PAIRED, TWIN])) {
+                    return false;
+                }
+                window
+                    .tabs
+                    .set_selected_page(&window.tabs.page(&groups.page));
+                groups.activate(PAIRED);
+                groups.press(gdk::Key::_2);
+                window.shell.update(|c| c.cull_partners = false);
+                groups.press(gdk::Key::_3);
+                let (writes, done) = (window.writes.clone(), done.clone());
+                glib::spawn_future_local(async move {
+                    writes.run(|| ()).await;
+                    let rating =
+                        |rel: &str| sidecar::read(&root.join(rel)).unwrap_or_default().rating;
+                    let (jpeg, raw) = (rating(PAIRED), rating(RAW));
+                    println!("bench similar partners jpeg={jpeg:?} raw={raw:?}");
+                    if (jpeg, raw) != (Some(3), Some(2)) {
+                        fail(
+                            "similar",
+                            "a cull in the tab did not reach the partner as asked",
+                        );
+                    }
+                    done.set(true);
+                });
+            }
+            12 => return done.get(),
             _ => return false,
         }
         step += 1;
@@ -279,6 +425,41 @@ pub fn quality(window: &Rc<Window>, shot: Option<PathBuf>) {
                 if !found {
                     fail("quality", "the blurred photo is no suspect");
                 }
+                // Compared in place, the selected suspects.
+                quality.select_all();
+                quality.press(gdk::Key::c);
+                waited = 0;
+            }
+            3 => {
+                let Some(compare) = window.compare.borrow().clone() else {
+                    return false;
+                };
+                let mut pool = compare.pool_rels();
+                if window.front() != crate::views::Front::Compare || pool.is_empty() {
+                    return false;
+                }
+                let shot = shot.as_ref().map(|s| s.with_extension("compare.png"));
+                if !pictured(window, shot.as_deref(), &mut waited) {
+                    return false;
+                }
+                let mut listed: Vec<String> = (quality.listed().unwrap_or_default().into_iter())
+                    .map(|(rel, _)| rel)
+                    .collect();
+                compare.press(gdk::Key::Escape, gdk::ModifierType::empty());
+                let back = window.front();
+                println!(
+                    "bench quality compare pool={} of={} back={back:?}",
+                    pool.len(),
+                    listed.len()
+                );
+                pool.sort();
+                listed.sort();
+                if pool != listed || back != crate::views::Front::Quality {
+                    fail(
+                        "quality",
+                        "compare did not take the selected suspects or go back to them",
+                    );
+                }
                 quality.reject_all();
                 asked = quality.asked();
                 let (writes, written) = (window.writes.clone(), written.clone());
@@ -293,7 +474,7 @@ pub fn quality(window: &Rc<Window>, shot: Option<PathBuf>) {
                 });
             }
             // The rejection's write comes back as the library's news, which scans again.
-            3 => {
+            4 => {
                 let Some(suspects) = quality.listed().filter(|_| written.get()) else {
                     return false;
                 };
@@ -311,7 +492,7 @@ pub fn quality(window: &Rc<Window>, shot: Option<PathBuf>) {
                 let at = suspects.iter().position(|(rel, _)| rel == BLURRED);
                 quality.activate(at.unwrap_or_default() as u32);
             }
-            4 => {
+            5 => {
                 let shown = window.loupe().and_then(|l| l.item()).map(|i| i.rel());
                 if window.front() != crate::views::Front::Loupe || shown.as_deref() != Some(BLURRED)
                 {

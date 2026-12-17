@@ -28,10 +28,12 @@
 //!   with `Ctrl+Shift+F`, then runs a smart album and a span of the timeline, picking a folder
 //!   after each, printing `bench search shown`, `hidden`, `from-loupe`, `album … folder=` and
 //!   `span … folder=` lines, clicks a year of the timeline open and shut, `bench search timeline
-//!   clicks`, and prints `bench search backspace` once a BackSpace pressed with the
-//!   `Ctrl+F` that slides the bar in has emptied its query. It exits 1 where the grid, the bar or
-//!   the Stacks toggle do not follow, the span loses its search or a folder keeps the album's or
-//!   the span's (`grid.rs`).
+//!   clicks`, reads the timeline's counts with stacks and with every photo on its own, `bench
+//!   search timeline stacked … flat …` (pictures of each), and prints `bench search backspace`
+//!   once a BackSpace pressed with the `Ctrl+F` that slides the bar in has emptied its query. It
+//!   exits 1 where the grid, the bar or the Stacks toggle do not follow, the span loses its
+//!   search, a folder keeps the album's or the span's, or the timeline counts a stack more than
+//!   once (`grid.rs`).
 //! - `COLIBRI_BENCH_CULL=1` with a folder inside `/tmp`: opens the loupe on the first photo,
 //!   presses `3` and `P` there, waits for the sidecar writes and prints
 //!   `bench cull <rel> rating=<n> flag=<f>` as the sidecar file reads back. It writes, so it
@@ -126,18 +128,31 @@
 //!   tab's item, rates the group's last photo 3 from the tab, adds a second exact copy and prints
 //!   `bench similar followed groups=<n> active=<rel> rating=<n>` once the tab lists it unasked,
 //!   presses Enter there and prints `bench similar opened <rel>` once the loupe shows that photo,
-//!   and lists the duplicates the same way as `bench similar duplicates=<n>`. It exits 1 unless
-//!   the copies are grouped with their photo, the grid shares the tab's items, the tab follows
-//!   the added copy keeping its active photo and rating, Enter opens that photo and the exact
-//!   copies are the one duplicate.
+//!   and lists the duplicates the same way as `bench similar duplicates=<n>`. It presses `C` there
+//!   and prints `bench similar compare pool=<n> select=<rel>` once compare shows the active photo
+//!   with the rest of its group (a picture at `<file>.compare.png`), then links 30 more copies and
+//!   prints `bench similar compare followed pool=<n> back=<view>` once compare steps through them
+//!   too and Escape has gone back. Last it presses the group's Show 24 More (a picture at
+//!   `<file>.more.png` before it), steps Right from the last photo the row showed at first and
+//!   presses End, and prints `bench similar more shown=<n>-><m> of=<k> right=<rel> end=<rel>`.
+//!   Then it copies `IMG_0102.JPG`, whose CR3 lies beside it, rates it 2 in the duplicates, turns
+//!   Edit RAW+JPEG Partners Together off and rates it 3, and prints `bench similar partners
+//!   jpeg=<n> raw=<n>` as the two sidecars read back. It exits 1 unless the copies are grouped with their photo, the grid shares the tab's items,
+//!   the tab follows the added copy keeping its active photo and rating, Enter opens that photo,
+//!   the exact copies are the one duplicate, compare takes the group, follows it and goes back to
+//!   the tab, Show 24 More shows the rest of the group, which the arrows reach, and the first
+//!   rating reached the CR3 and the second did not.
 //! - `COLIBRI_BENCH_QUALITY=1` (or `<file.png>` for a picture of the suspects) with a folder
 //!   inside `/tmp`: adds two copies of one photo blurred
 //!   by a Gaussian of σ 3 and of σ 5, waits for the analysis pass, lists the quality suspects of
-//!   the whole library as `bench quality suspects=<n> <rel>:<reasons> …`, then rejects them all
-//!   and prints `bench quality rejected <rel> flag=<f>` as the first copy's sidecar reads back,
-//!   `bench quality kept selected=<n> of=<m>` once the write's news has the tab scan again, and
-//!   `bench quality opened <rel>` once activating that copy, as Enter does, shows it in the loupe.
-//!   It exits 1 unless the copy is a suspect, its sidecar holds the reject, the scan after it
+//!   the whole library as `bench quality suspects=<n> <rel>:<reasons> …`, selects them all,
+//!   presses `C` and prints `bench quality compare pool=<n> of=<m> back=<view>` once compare
+//!   steps through them (a picture at `<file>.compare.png`) and Escape has gone back. Then it
+//!   rejects them all and prints `bench quality rejected <rel> flag=<f>` as the first copy's
+//!   sidecar reads back, `bench quality kept selected=<n> of=<m>` once the write's news has the
+//!   tab scan again, and `bench quality opened <rel>` once activating that copy, as Enter does,
+//!   shows it in the loupe. It exits 1 unless the copy is a suspect, compare takes the selected
+//!   suspects and goes back to the tab, the copy's sidecar holds the reject, the scan after it
 //!   keeps every suspect selected and the loupe opens on it.
 //! - `COLIBRI_BENCH_VIDEO=1` with a folder inside `/tmp` whose first video `make drills` made a
 //!   real clip of: plays it in the loupe and prints `bench video <name> prepared <ms> duration

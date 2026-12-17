@@ -11,21 +11,24 @@ use gtk::prelude::*;
 use std::cell::{Cell, RefCell};
 use std::cmp::Reverse;
 use std::collections::HashMap;
+use std::hash::{DefaultHasher, Hash, Hasher};
 use std::rc::{Rc, Weak};
 
-/// A row of the list: the group's heading, its Reject All but the Best button and its tiles.
+/// A row of the list: the group's heading, its Reject All but the Best button, its tiles and its
+/// Show More button under them.
 pub(super) struct Row {
     pub root: gtk::Box,
     pub title: gtk::Label,
     pub subtitle: gtk::Label,
     pub tiles: gtk::FlowBox,
-    pub more: gtk::Label,
+    pub more: gtk::Button,
     pub shown: RefCell<Vec<Rc<Tile>>>,
     /// The group bound, which the button rejects in and a click on a tile picks in.
     pub group: Rc<Cell<Option<usize>>>,
 }
 
-/// A row's widgets, its button rejecting in the group the row is bound to through `groups`.
+/// A row's widgets, its buttons rejecting in or showing more of the group the row is bound to
+/// through `groups`.
 pub(super) fn row(groups: &Weak<Groups>) -> Row {
     let title = gtk::Label::builder()
         .xalign(0.0)
@@ -51,9 +54,10 @@ pub(super) fn row(groups: &Weak<Groups>) -> Row {
         .column_spacing(6)
         .row_spacing(6)
         .build();
-    let more = gtk::Label::builder()
-        .xalign(0.0)
-        .css_classes(["dimmed"])
+    // Never taking the keyboard, which stays with the photos.
+    let more = gtk::Button::builder()
+        .halign(gtk::Align::Start)
+        .focus_on_click(false)
         .build();
     let root = gtk::Box::builder()
         .orientation(gtk::Orientation::Vertical)
@@ -81,25 +85,43 @@ pub(super) fn row(groups: &Weak<Groups>) -> Row {
             groups.keep_best(at);
         }
     });
+    let (weak, group) = (groups.clone(), row.group.clone());
+    row.more.connect_clicked(move |_| {
+        if let (Some(groups), Some(at)) = (weak.upgrade(), group.get()) {
+            groups.show_more(at);
+        }
+    });
     row
 }
 
+/// A find's groups, each photo as its path and, for similar ones, how many bits it lies from its
+/// group's first.
+pub(super) type Found = Vec<Vec<(String, Option<u32>)>>;
+
 /// `groups` of paths with the photos `photos` holds under them, a path the index no longer holds
 /// left out, and a group left with one photo with it.
-pub(super) fn with_photos(
-    groups: Vec<Vec<(String, Option<u32>)>>,
-    photos: Vec<Photo>,
-) -> Vec<Vec<(Photo, Option<u32>)>> {
+pub(super) fn with_photos(groups: &Found, photos: Vec<Photo>) -> Vec<Vec<(Photo, Option<u32>)>> {
     let mut photos: HashMap<String, Photo> =
         photos.into_iter().map(|p| (p.rel.clone(), p)).collect();
-    (groups.into_iter())
+    (groups.iter())
         .map(|group| {
-            (group.into_iter())
-                .filter_map(|(rel, distance)| Some((photos.remove(&rel)?, distance)))
+            (group.iter())
+                .filter_map(|(rel, distance)| Some((photos.remove(rel)?, *distance)))
                 .collect::<Vec<_>>()
         })
         .filter(|group| group.len() > 1)
         .collect()
+}
+
+/// What a find reads its groups from, as one number: each photo's path, size and mtime, which a
+/// sidecar's change leaves as they were, and `salt`.
+pub(super) fn fingerprint(photos: &[Photo], salt: impl Hash) -> u64 {
+    let mut hasher = DefaultHasher::new();
+    salt.hash(&mut hasher);
+    for photo in photos {
+        (&photo.rel, photo.size, photo.mtime_ns).hash(&mut hasher);
+    }
+    hasher.finish()
 }
 
 /// What a tile says under a photo's folder: its size, in the decimal units GNOME uses, and how far
@@ -160,6 +182,15 @@ mod tests {
         let size = glib::format_size(photo.size).to_string();
         assert_eq!(details(&photo, Some(3)), format!("{size} · 3 bits"));
         assert_eq!(details(&photo, None), size);
+    }
+
+    #[test]
+    fn a_find_reads_the_same_until_a_file_changes_not_a_sidecar() {
+        let photos = |rating, size| [sized("a.jpg", rating, size, 1).photo().clone()];
+        let read = fingerprint(&photos(None, 1), ());
+        assert_eq!(fingerprint(&photos(Some(3), 1), ()), read, "a cull");
+        assert_ne!(fingerprint(&photos(None, 2), ()), read, "the file changed");
+        assert_ne!(fingerprint(&photos(None, 1), 10), read, "another distance");
     }
 
     #[test]

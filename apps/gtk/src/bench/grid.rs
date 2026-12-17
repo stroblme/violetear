@@ -155,7 +155,10 @@ pub fn resize(window: &Rc<Window>, shot: PathBuf) {
 /// with the query, `bench search from-loupe query=dscf photos=<n>`. Then a smart album's search
 /// shows the hidden bar with its own query, `bench search album query=<q> photos=<n>`, a click on
 /// a year of the timeline opens and picks it, a second closes it and a double click leaves it
-/// open, `bench search timeline clicks open=[true, false, true]`, and once
+/// open, `bench search timeline clicks open=[true, false, true]`, and the year and No Date count
+/// fewer with stacks than with every photo on its own, `bench search timeline stacked 2025=<n>
+/// none=<m> flat 2025=<n> none=<m>` (pictures at `<shot>.stacked.png` and `<shot>.flat.png`).
+/// Once
 /// Escape has hidden it, `Ctrl+F` and BackSpace pressed at once empty it, `bench search backspace
 /// photos=<all>`. It exits 1 where any of it does not hold. A `shot` that is no `1` gets pictures
 /// of the window with the bar shown as `<shot>` and hidden as `<shot>.hidden.png`.
@@ -214,7 +217,11 @@ pub fn search(window: &Rc<Window>, shot: PathBuf) {
         )
         .await;
         println!("bench search hidden photos={all}");
-        picture(&window, shot.map(|s| s.with_extension("hidden.png"))).await;
+        picture(
+            &window,
+            shot.clone().map(|s| s.with_extension("hidden.png")),
+        )
+        .await;
         xtest("key ctrl+f").await;
         soon(
             &win,
@@ -330,6 +337,38 @@ pub fn search(window: &Rc<Window>, shot: PathBuf) {
         let why = "a click on a year of the timeline never picked it";
         soon(&win, 5, "search", why, || {
             shows(span).filter(|_| window.timeline.picked())
+        })
+        .await;
+        // The timeline counts each stack once while stacks show, and every file without them,
+        // a CR3 on its JPEG's day.
+        let counts = || ["2025", "none"].map(|key| window.timeline.count(key).unwrap_or(0));
+        let stacked = counts();
+        picture(
+            &window,
+            shot.clone().map(|s| s.with_extension("stacked.png")),
+        )
+        .await;
+        window.stacks.set_active(false);
+        let why = "the timeline never counted every photo on its own";
+        let flat = soon(&win, 5, "search", why, || {
+            Some(counts()).filter(|c| *c != stacked)
+        })
+        .await;
+        picture(&window, shot.clone().map(|s| s.with_extension("flat.png"))).await;
+        println!(
+            "bench search timeline stacked 2025={} none={} flat 2025={} none={}",
+            stacked[0], stacked[1], flat[0], flat[1]
+        );
+        if stacked[0] >= flat[0] {
+            fail(
+                "search",
+                "the timeline counted a stack more than once while stacks show",
+            );
+        }
+        window.stacks.set_active(true);
+        let why = "the timeline never counted the stacks again";
+        soon(&win, 5, "search", why, || {
+            Some(counts()).filter(|c| *c == stacked)
         })
         .await;
         window.panes.set_visible_child_name("folders");

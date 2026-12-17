@@ -1,7 +1,8 @@
 //! Duplicates and similar photos.
 //!
 //! Exact duplicates are files whose blake3 hashes match, and only files that share their size
-//! with another are read for one. Similar photos are those whose pHashes, which the worker's
+//! with another are read for one, each once while its size and mtime stay, as the index keeps the
+//! hash. Similar photos are those whose pHashes, which the worker's
 //! analysis pass keeps in the index, differ in at most a few of their 64 bits, a group being
 //! every photo linked to another of it by such a pair.
 
@@ -12,6 +13,7 @@ use std::path::Path;
 
 use rayon::prelude::*;
 
+use crate::index::SameSize;
 use crate::{Error, Result};
 
 /// One photo of a group of similar ones.
@@ -114,28 +116,33 @@ pub(crate) fn groups(hashes: &[u64], max_distance: u32) -> Vec<Vec<(usize, u32)>
     groups
 }
 
-/// The groups of `rels`, files under `root`, that hold the same bytes, each and all in the order
-/// of `rels`. Every file is read, so `rels` are those that share their size with another.
-pub(crate) fn duplicates(root: &Path, rels: Vec<String>) -> Vec<Vec<String>> {
-    let hashes: Vec<Option<blake3::Hash>> = rels
-        .par_iter()
-        .map(|rel| {
-            (content(&root.join(rel)))
+/// The blake3 hash of each of `files`, under `root`, that the index keeps none of, read on
+/// rayon, as the files that share their size with another, without their hash, are what a
+/// duplicates find reads. A file that does not read stays without one.
+pub(crate) fn hash(root: &Path, files: &mut [SameSize]) {
+    files
+        .par_iter_mut()
+        .filter(|file| file.hash.is_none())
+        .for_each(|file| {
+            file.hash = (content(&root.join(&file.rel)))
                 .inspect_err(|e| tracing::debug!("{e}"))
-                .ok()
-        })
-        .collect();
+                .ok();
+        });
+}
+
+/// The groups of `files` whose hashes match, each and all in the order of `files`.
+pub(crate) fn duplicates(files: Vec<SameSize>) -> Vec<Vec<String>> {
     let mut groups: Vec<Vec<String>> = Vec::new();
     let mut by_hash: HashMap<blake3::Hash, usize> = HashMap::new();
-    for (rel, hash) in rels.into_iter().zip(hashes) {
-        let Some(hash) = hash else {
+    for file in files {
+        let Some(hash) = file.hash else {
             continue;
         };
         match by_hash.entry(hash) {
-            Entry::Occupied(e) => groups[*e.get()].push(rel),
+            Entry::Occupied(e) => groups[*e.get()].push(file.rel),
             Entry::Vacant(e) => {
                 e.insert(groups.len());
-                groups.push(vec![rel]);
+                groups.push(vec![file.rel]);
             }
         }
     }
