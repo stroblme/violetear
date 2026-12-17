@@ -76,6 +76,8 @@ pub struct Groups {
     ticket: Cell<u64>,
     /// The analysis pass's batches the window had heard of as the newest find was asked.
     heard: Cell<u64>,
+    /// The newest count of the photos left to measure taken in (`analysis::newer`).
+    counted: Cell<u64>,
     /// Whether the newest find is on its way, and whether the library changed since it was asked,
     /// so it looks again once it lands.
     running: Cell<bool>,
@@ -130,6 +132,7 @@ impl Groups {
             thumbs,
             ticket: Cell::new(0),
             heard: Cell::new(0),
+            counted: Cell::new(0),
             running: Cell::new(false),
             again: Cell::new(false),
             window: Rc::downgrade(window),
@@ -391,11 +394,14 @@ impl Groups {
         }
     }
 
-    /// Say how many photos the analysis pass has yet to measure, and look again once it is done
-    /// with a batch the find did not see, the window having heard of `heard` batches, since only
-    /// measured photos have a pHash to group by.
-    pub fn analysing(self: &Rc<Self>, left: usize, heard: u64) {
-        if self.find.get() != Find::Similar || self.page.parent().is_none() {
+    /// Say how many photos the analysis pass has yet to measure, as the count `nth` found, and
+    /// look again once it is done with a batch the find did not see, the window having heard of
+    /// `heard` batches, since only measured photos have a pHash to group by.
+    pub fn analysing(self: &Rc<Self>, left: usize, heard: u64, nth: u64) {
+        if !analysis::newer(&self.counted, nth)
+            || self.find.get() != Find::Similar
+            || self.page.parent().is_none()
+        {
             return;
         }
         analysis::show_left(&self.banner, left);

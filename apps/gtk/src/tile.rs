@@ -124,18 +124,7 @@ impl Tile {
         self.unbind(thumbs);
         self.details.set_label(details);
         self.details.set_visible(!details.is_empty());
-        while let Some(chip) = self.chips.first_child() {
-            self.chips.remove(&chip);
-        }
-        for chip in chips {
-            self.chips.append(
-                &gtk::Label::builder()
-                    .label(*chip)
-                    .css_classes(["caption", "colibri-chip"])
-                    .build(),
-            );
-        }
-        self.chips.set_visible(!chips.is_empty());
+        self.set_chips(chips);
         let weak = Rc::downgrade(self);
         let redraw = move |_: &Item| {
             if let Some(tile) = weak.upgrade() {
@@ -174,6 +163,22 @@ impl Tile {
             .borrow()
             .as_ref()
             .map(|(item, _)| item.clone())
+    }
+
+    /// Show `chips`, each saying why the photo is listed, none where empty.
+    pub fn set_chips(&self, chips: &[&str]) {
+        while let Some(chip) = self.chips.first_child() {
+            self.chips.remove(&chip);
+        }
+        for chip in chips {
+            self.chips.append(
+                &gtk::Label::builder()
+                    .label(*chip)
+                    .css_classes(["caption", "colibri-chip"])
+                    .build(),
+            );
+        }
+        self.chips.set_visible(!chips.is_empty());
     }
 
     /// Outline the tile as the one the keys act on, or not.

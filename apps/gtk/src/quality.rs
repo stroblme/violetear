@@ -26,6 +26,9 @@ use std::rc::{Rc, Weak};
 /// Each suspect's reasons, by its path, which the cells read as they bind.
 type Reasons = Rc<RefCell<HashMap<String, Vec<Reason>>>>;
 
+/// The tiles bound, by their photo's path, whose chips a scan redraws where the reasons changed.
+type Tiles = Rc<RefCell<HashMap<String, Rc<Tile>>>>;
+
 pub struct Quality {
     /// The tab's page: the scope and the actions over the suspects.
     pub page: gtk::Box,
@@ -33,6 +36,7 @@ pub struct Quality {
     store: gio::ListStore,
     selection: gtk::MultiSelection,
     reasons: Reasons,
+    tiles: Tiles,
     thumbs: Rc<Thumbs>,
     /// The grid's folder or the whole library.
     scope: adw::ToggleGroup,
@@ -46,6 +50,8 @@ pub struct Quality {
     ticket: Cell<u64>,
     /// The analysis pass's batches the window had heard of as the newest scan was asked.
     heard: Cell<u64>,
+    /// The newest count of the photos left to measure taken in (`analysis::newer`).
+    counted: Cell<u64>,
     /// The scan whose answer is listed.
     #[cfg(feature = "bench")]
     landed: Cell<u64>,
@@ -61,6 +67,7 @@ impl Quality {
         let store = gio::ListStore::new::<Item>();
         let selection = gtk::MultiSelection::new(Some(store.clone()));
         let reasons = Reasons::default();
+        let tiles = Tiles::default();
         let weak = Rc::downgrade(window);
         let menu = move |item: &Item, tile: &gtk::Widget, at| {
             if let Some(quality) = weak.upgrade().and_then(|w| w.quality.borrow().clone()) {
@@ -69,7 +76,7 @@ impl Quality {
         };
         let view = gtk::GridView::builder()
             .model(&selection)
-            .factory(&factory(&thumbs, &reasons, menu))
+            .factory(&factory(&thumbs, &reasons, &tiles, menu))
             .enable_rubberband(true)
             .max_columns(12)
             .css_classes(["colibri-quality"])
@@ -131,6 +138,7 @@ impl Quality {
             store,
             selection,
             reasons,
+            tiles,
             thumbs,
             scope,
             reject,
@@ -140,6 +148,7 @@ impl Quality {
             folder: RefCell::default(),
             ticket: Cell::new(0),
             heard: Cell::new(0),
+            counted: Cell::new(0),
             #[cfg(feature = "bench")]
             landed: Cell::new(0),
             window: Rc::downgrade(window),
@@ -312,7 +321,15 @@ impl Quality {
                 }
             })
             .collect();
-        self.reasons.replace(reasons);
+        // A suspect that stays bound keeps its tile, whose chips follow its reasons here.
+        let old_reasons = self.reasons.replace(reasons);
+        let tiles = self.tiles.borrow();
+        for (rel, why) in self.reasons.borrow().iter() {
+            if let Some(tile) = tiles.get(rel).filter(|_| old_reasons.get(rel) != Some(why)) {
+                tile.set_chips(&chips(why));
+            }
+        }
+        drop(tiles);
         crate::grid::splice(&self.store, &self.selection, &old, &items);
         // The first suspect is picked whenever none is, as in the grid, so the Menu key and the
         // culling keys always have one.
@@ -340,10 +357,11 @@ impl Quality {
         }
     }
 
-    /// Say how many photos the analysis pass has yet to measure, and scan again once it is done
-    /// with a batch the scan did not see, the window having heard of `heard` batches.
-    pub fn analysing(self: &Rc<Self>, left: usize, heard: u64) {
-        if self.page.parent().is_none() {
+    /// Say how many photos the analysis pass has yet to measure, as the count `nth` found, and
+    /// scan again once it is done with a batch the scan did not see, the window having heard of
+    /// `heard` batches.
+    pub fn analysing(self: &Rc<Self>, left: usize, heard: u64, nth: u64) {
+        if !analysis::newer(&self.counted, nth) || self.page.parent().is_none() {
             return;
         }
         analysis::show_left(&self.banner, left);
@@ -430,11 +448,12 @@ impl Quality {
     }
 }
 
-/// The cells' factory: a tile with the suspect's reasons as chips, `menu`
-/// opening a photo's menu on a right click at a point of its tile.
+/// The cells' factory: a tile with the suspect's reasons as chips, kept in `tiles` while bound,
+/// `menu` opening a photo's menu on a right click at a point of its tile.
 fn factory(
     thumbs: &Rc<Thumbs>,
     reasons: &Reasons,
+    tiles: &Tiles,
     menu: impl Fn(&Item, &gtk::Widget, (f64, f64)) + 'static,
 ) -> gtk::SignalListItemFactory {
     let menu = Rc::new(menu);
@@ -449,22 +468,36 @@ fn factory(
         list_item.set_child(Some(&tile.root));
         tile
     };
-    let (thumbs_bound, reasons) = (thumbs.clone(), reasons.clone());
+    let (thumbs_bound, reasons, bound) = (thumbs.clone(), reasons.clone(), tiles.clone());
     let bind = move |list_item: &gtk::ListItem, tile: &Rc<Tile>| {
         let Some(item) = list_item.item().and_downcast::<Item>() else {
             return;
         };
         let rel = item.rel();
-        let reasons = reasons.borrow();
-        let chips: Vec<&str> = (reasons.get(&rel).into_iter().flatten())
-            .map(|reason| match reason {
-                Reason::Blurred => "Blurred",
-                Reason::Overexposed => "Overexposed",
-                Reason::Underexposed => "Underexposed",
-            })
-            .collect();
-        tile.bind(&item, "", &chips, &thumbs_bound);
+        let why = reasons.borrow().get(&rel).cloned().unwrap_or_default();
+        tile.bind(&item, "", &chips(&why), &thumbs_bound);
+        bound.borrow_mut().insert(rel, tile.clone());
     };
-    let thumbs = thumbs.clone();
-    crate::grid::list_factory(setup, bind, move |_, tile| tile.unbind(&thumbs))
+    let (thumbs, tiles) = (thumbs.clone(), tiles.clone());
+    let unbind = move |_: &gtk::ListItem, tile: &Rc<Tile>| {
+        if let Some(rel) = tile.item().map(|i| i.rel()) {
+            let mut tiles = tiles.borrow_mut();
+            if tiles.get(&rel).is_some_and(|t| Rc::ptr_eq(t, tile)) {
+                tiles.remove(&rel);
+            }
+        }
+        tile.unbind(&thumbs);
+    };
+    crate::grid::list_factory(setup, bind, unbind)
+}
+
+/// What a suspect's chips say for `reasons`.
+fn chips(reasons: &[Reason]) -> Vec<&'static str> {
+    (reasons.iter())
+        .map(|reason| match reason {
+            Reason::Blurred => "Blurred",
+            Reason::Overexposed => "Overexposed",
+            Reason::Underexposed => "Underexposed",
+        })
+        .collect()
 }
