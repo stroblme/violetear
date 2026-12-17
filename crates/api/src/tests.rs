@@ -70,7 +70,7 @@ fn a_library_is_read_rated_and_fetched_over_the_wire() {
     assert!(!library.located("", &Query::default()).unwrap().is_empty());
     library.unanalysed().unwrap();
     // The analysis pass's answers cross the wire too, whatever it has measured so far.
-    library.similar(10).unwrap();
+    library.similar(10, &Query::default()).unwrap();
     let limits = colibri_core::quality::Thresholds::default();
     (library.quality_suspects("", &Query::default(), &limits)).unwrap();
 

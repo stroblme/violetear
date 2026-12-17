@@ -16,7 +16,7 @@ use crate::loupe::Loupe;
 use crate::settings::Preferences;
 use crate::shell::Shell;
 use crate::source::Source;
-use crate::statusbar::Bar;
+use crate::statusbar::{Bar, Progress};
 use crate::timeline::Timeline;
 use crate::toasts::{Toast, Toasts};
 use crate::work::Serial;
@@ -63,6 +63,9 @@ pub struct Window {
     pub(crate) stacks: gtk::ToggleButton,
     /// The bar under the main column (`statusbar.rs`).
     pub(crate) status: Bar,
+    /// The window's one operation bar, right above the status bar, which any work holds while it
+    /// runs (`statusbar.rs`).
+    pub(crate) busy: Rc<Progress>,
     /// The empty state's list of recent folders.
     recent: gtk::ListBox,
     pub(crate) toasts: Rc<Toasts>,
@@ -207,7 +210,14 @@ impl Window {
         toolbar.add_top_bar(&header);
         let status = Bar::new();
         toolbar.add_bottom_bar(status.widget());
-        toolbar.set_content(Some(&column(&tabs, &tab_bar, &banner, &empty)));
+        // The operation bar lies over the bottom of the column, so it reserves no height.
+        let busy = Progress::new();
+        let main = gtk::Overlay::builder()
+            .child(&column(&tabs, &tab_bar, &banner, &empty))
+            .css_classes(["colibri-main"])
+            .build();
+        main.add_overlay(busy.widget());
+        toolbar.set_content(Some(&main));
         // One flat background across the sidebar, the chrome and the photos.
         sidebar_column.add_css_class("colibri-flat");
         toolbar.add_css_class("colibri-flat");
@@ -234,6 +244,7 @@ impl Window {
             .content(toasts.widget())
             .build();
         install_collapse(&window, &split, &sidebar_column);
+        crate::source::set_hidden(&shell.config.borrow().libraries);
         let writes = Serial::new("colibri-writes");
         // The edits just made reach their sidecars before the window goes.
         let flushed = writes.clone();
@@ -264,6 +275,7 @@ impl Window {
             redo,
             stacks,
             status,
+            busy,
             recent,
             toasts,
             library: RefCell::default(),
@@ -377,6 +389,30 @@ impl Window {
         {
             grid.refresh();
         }
+        if old.libraries != new.libraries {
+            crate::source::set_hidden(&new.libraries);
+            self.folders.set_hidden(&self.hidden());
+            self.refresh_soon();
+        }
+    }
+
+    /// The folders hidden from the grid of the library open.
+    pub(crate) fn hidden(&self) -> Vec<String> {
+        let Some(library) = self.library() else {
+            return Vec::new();
+        };
+        self.shell
+            .config
+            .borrow()
+            .hidden(&library.address())
+            .to_vec()
+    }
+
+    /// Hide the folder `rel` of the library open from the grid, or show it again.
+    pub(crate) fn hide_folder(self: &Rc<Self>, rel: &str, hidden: bool) {
+        if let Some(address) = self.library().map(|l| l.address()) {
+            self.shell.update(|c| c.set_hidden(&address, rel, hidden));
+        }
     }
 
     fn fill_recent(self: &Rc<Self>) {
@@ -384,9 +420,11 @@ impl Window {
         start::fill(&self.recent, &recent, &Rc::downgrade(self));
     }
 
-    /// The window's Preferences, built at its first call.
+    /// The window's Preferences, built at its first call, on the library open.
     pub(crate) fn prefs(&self) -> &Preferences {
-        self.prefs.get_or_init(|| Preferences::new(&self.shell))
+        let prefs = self.prefs.get_or_init(|| Preferences::new(&self.shell));
+        prefs.set_library(self.library().map(|l| l.address()));
+        prefs
     }
 
     /// Set an open Preferences to a config taken in from the file.

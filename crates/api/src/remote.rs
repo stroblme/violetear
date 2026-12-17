@@ -199,10 +199,10 @@ impl RemoteLibrary {
         self.client.call("unanalysed", json!([]))
     }
 
-    /// The groups of photos whose pHashes lie at most `max_distance` bits apart, worked out on
-    /// the host, whose index holds them.
-    pub fn similar(&self, max_distance: u32) -> Result<Vec<Vec<Alike>>> {
-        self.client.call("similar", json!([max_distance]))
+    /// The groups of the photos `q` matches whose pHashes lie at most `max_distance` bits apart,
+    /// worked out on the host, whose index holds them.
+    pub fn similar(&self, max_distance: u32, q: &Query) -> Result<Vec<Vec<Alike>>> {
+        self.client.call("similar", json!([max_distance, q]))
     }
 
     /// Write `meta` into the sidecars of the photo at `rel` on the host and into its index.

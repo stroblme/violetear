@@ -207,11 +207,11 @@ impl Library {
     }
 
     /// The groups of photos whose pHashes lie at most `max_distance` bits apart, linked through
-    /// any chain of such pairs, newest first. Only the photos the analysis pass has measured take
-    /// part, so RAW and video never do. It compares every pair, so a window calls it off its main
-    /// thread.
-    pub fn similar(&self, max_distance: u32) -> Result<Vec<Vec<Alike>>> {
-        let hashed = self.index().hashes()?;
+    /// any chain of such pairs, newest first. Only the photos the analysis pass has measured and
+    /// `q` matches take part, so RAW and video never do, and a photo left out links no group. It
+    /// compares every pair, so a window calls it off its main thread.
+    pub fn similar(&self, max_distance: u32, q: &Query) -> Result<Vec<Vec<Alike>>> {
+        let hashed = self.index().hashes(q)?;
         let hashes: Vec<u64> = hashed.iter().map(|(_, hash)| *hash).collect();
         let groups = similar::groups(&hashes, max_distance);
         Ok((groups.into_iter())
@@ -810,7 +810,7 @@ mod tests {
         analysed(&events, 4);
 
         assert_eq!(library.duplicates().unwrap(), [["a-copy.jpg", "a.jpg"]]);
-        let similar = library.similar(8).unwrap();
+        let similar = library.similar(8, &Query::default()).unwrap();
         let rels: Vec<Vec<&str>> = (similar.iter())
             .map(|g| g.iter().map(|a| a.rel.as_str()).collect())
             .collect();

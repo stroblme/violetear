@@ -224,6 +224,11 @@ drill_preset_export() {
 		on_copy COLIBRI_BENCH_PRESET_EXPORT=1
 }
 
+drill_busy() {
+	expect 'bench busy quick=off before=off pulsing=pulse filled=0.50 after=off' "the operation bar flashed for a quick work or never pulsed once a work had run for 160 ms, filled or went as its work ended" \
+		env COLIBRI_BENCH_BUSY=1 timeout 60 "$colibri"
+}
+
 drill_map() {
 	expect 'bench map zoom=13 markers=' "the map never clustered the located photos" \
 		on_copy COLIBRI_BENCH_MAP=1

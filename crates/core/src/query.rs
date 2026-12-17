@@ -68,6 +68,26 @@ const NAMES: [&str; 9] = [
 ];
 
 impl Query {
+    /// This query leaving out each of `hidden`, folders hidden from the grid, that lies below
+    /// `folder`, with the folders inside it, as a listing of `folder` does, while one of them or a
+    /// folder inside it lists its own photos.
+    // ponytail: through `-folder:`, which folds case, so a hidden `a/Edited` leaves out a sibling
+    // `a/edited` too; an exact match of its own if two such folders ever meet.
+    pub fn hiding(mut self, hidden: &[String], folder: &str) -> Query {
+        let below = |h: &str| match folder {
+            "" => !h.is_empty(),
+            folder => h
+                .strip_prefix(folder)
+                .is_some_and(|rest| rest.starts_with('/')),
+        };
+        self.filters
+            .extend(hidden.iter().filter(|h| below(h)).map(|h| Filter {
+                negated: true,
+                term: Term::Folder(h.clone()),
+            }));
+        self
+    }
+
     /// Read `text` into its words and qualifiers.
     pub fn parse(text: &str) -> Query {
         let mut query = Query::default();

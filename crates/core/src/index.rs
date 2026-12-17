@@ -315,13 +315,18 @@ impl Index {
         Ok(rows.collect::<rusqlite::Result<_>>()?)
     }
 
-    /// Each measured photo's path and pHash, newest first.
-    pub(crate) fn hashes(&self) -> Result<Vec<(String, u64)>> {
-        let mut stmt = self.conn.prepare_cached(
+    /// Each measured photo that `q` matches, by its path and pHash, newest first.
+    pub(crate) fn hashes(&self, q: &Query) -> Result<Vec<(String, u64)>> {
+        let (cond, values) = scope("", true, q);
+        let sql = format!(
             "SELECT rel, phash FROM photos
-             WHERE analysed_mtime_ns = mtime_ns AND phash IS NOT NULL ORDER BY taken DESC, rel",
-        )?;
-        let rows = stmt.query_map([], |r| Ok((r.get(0)?, r.get::<_, i64>(1)? as u64)))?;
+             WHERE analysed_mtime_ns = mtime_ns AND phash IS NOT NULL AND {cond}
+             ORDER BY taken DESC, rel"
+        );
+        let mut stmt = self.conn.prepare_cached(&sql)?;
+        let rows = stmt.query_map(rusqlite::params_from_iter(values), |r| {
+            Ok((r.get(0)?, r.get::<_, i64>(1)? as u64))
+        })?;
         Ok(rows.collect::<rusqlite::Result<_>>()?)
     }
 
@@ -760,6 +765,42 @@ pub(crate) mod tests {
         );
         let count = |q: &str| index.photos("", true, &Query::parse(q)).unwrap().len();
         assert_eq!((count("taken:none"), count("-taken:none")), (1, 4));
+    }
+
+    /// A listing leaves out a hidden folder below it, with the folders inside that one, while the
+    /// hidden folder itself or one inside it lists its own photos, and a folder that only begins
+    /// like the hidden one stays.
+    #[test]
+    fn a_listing_leaves_out_the_hidden_folders_below_it() {
+        let cache = tempfile::tempdir().unwrap();
+        let mut index = Index::open_at(&cache.path().join("i.db")).unwrap();
+        for rel in [
+            "a/x.jpg",
+            "a/h/y.jpg",
+            "a/h/s/z.jpg",
+            "a/h/t/w.jpg",
+            "a/hh/v.jpg",
+        ] {
+            put_image(&mut index, rel, &Exif::default());
+        }
+        let hidden = ["a/h".to_string(), "a/h/t".to_string()];
+        let listed = |folder: &str| {
+            let q = Query::default().hiding(&hidden, folder);
+            let mut rels: Vec<String> = (index.photos(folder, true, &q).unwrap().into_iter())
+                .map(|p| p.rel)
+                .collect();
+            rels.sort();
+            rels
+        };
+        assert_eq!(listed(""), ["a/hh/v.jpg", "a/x.jpg"]);
+        assert_eq!(listed("a"), ["a/hh/v.jpg", "a/x.jpg"]);
+        assert_eq!(listed("a/h"), ["a/h/s/z.jpg", "a/h/y.jpg"]);
+        assert_eq!(listed("a/h/s"), ["a/h/s/z.jpg"]);
+        assert_eq!(listed("a/h/t"), ["a/h/t/w.jpg"]);
+        let counted = index
+            .timeline("", &Query::default().hiding(&hidden, ""))
+            .unwrap();
+        assert_eq!(counted.undated, 2);
     }
 
     #[test]

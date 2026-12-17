@@ -11,8 +11,9 @@
 //! the index on a worker each time it is opened and after each burst of the library's news while
 //! it is open, so only the folders open cost a query, and a rename reaches the rows at once. The
 //! selection follows the photo of the loupe and the folder of the grid while either is in front.
-//! A row's menu, by a right click, the Menu key or Shift+F10, opens a terminal in a folder and is
-//! the photo menu on a photo, which it picks first.
+//! A row's menu, by a right click, the Menu key or Shift+F10, opens a terminal in a folder or hides
+//! it from the grid, a hidden folder's row dimmed, and is the photo menu on a photo, which it picks
+//! first.
 
 use crate::grid::changed_span;
 use crate::source::Source;
@@ -60,6 +61,10 @@ struct State {
     stores: RefCell<HashMap<String, gio::ListStore>>,
     /// Set while the selection follows the view in front, which picks nothing.
     following: Cell<bool>,
+    /// The folders hidden from the grid, whose rows are dimmed.
+    hidden: RefCell<HashSet<String>>,
+    /// The rows the factory made, by their list item.
+    rows: Rc<RefCell<HashMap<gtk::ListItem, Row>>>,
     window: RefCell<Weak<Window>>,
 }
 
@@ -99,7 +104,8 @@ impl State {
         self.pick(rel);
     }
 
-    /// The menu of the row of `rel`: Open in Terminal on a folder, the photo menu on a photo.
+    /// The menu of the row of `rel`: Open in Terminal and Hide from Grid or Show in Grid on a
+    /// folder, the root's aside, and the photo menu on a photo.
     fn menu(&self, rel: &str) -> gio::Menu {
         if !self.is_folder(rel) {
             return menu::photo_menu();
@@ -108,7 +114,27 @@ impl State {
         let open = gio::MenuItem::new(Some("Open in Terminal"), None);
         open.set_action_and_target_value(Some("win.terminal-here"), Some(&rel.to_variant()));
         menu.append_item(&open);
+        if !rel.is_empty() {
+            let hide = match self.hidden.borrow().contains(rel) {
+                true => "Show in Grid",
+                false => "Hide from Grid",
+            };
+            let hide = gio::MenuItem::new(Some(hide), None);
+            hide.set_action_and_target_value(Some("win.hide-folder"), Some(&rel.to_variant()));
+            menu.append_item(&hide);
+        }
         menu
+    }
+
+    /// Dim the row `shown` while its folder is hidden from the grid.
+    fn dim(&self, shown: &Row) {
+        let hidden = self.hidden.borrow().contains(&*shown.rel.borrow());
+        if let Some(row) = shown.expander.child() {
+            match hidden {
+                true => row.add_css_class("dimmed"),
+                false => row.remove_css_class("dimmed"),
+            }
+        }
     }
 
     /// The rows of the folder `rel` as the tree lists them, made at its first asking.
@@ -284,6 +310,9 @@ impl Folders {
     pub fn open(&self, window: &Rc<Window>, name: &str) {
         self.state.window.replace(Rc::downgrade(window));
         self.state.name.replace(name.to_string());
+        self.state
+            .hidden
+            .replace(window.hidden().into_iter().collect());
         self.state.folders.borrow_mut().clear();
         self.state.children.borrow_mut().clear();
         self.state.photos.borrow_mut().clear();
@@ -316,6 +345,14 @@ impl Folders {
         });
         self.view.set_model(Some(&selection));
         self.root.set_visible_child_name("tree");
+    }
+
+    /// Dim the rows of `hidden`, the folders hidden from the grid now, and no others.
+    pub fn set_hidden(&self, hidden: &[String]) {
+        self.state.hidden.replace(hidden.iter().cloned().collect());
+        for shown in self.state.rows.borrow().values() {
+            self.state.dim(shown);
+        }
     }
 
     fn selection(&self) -> Option<gtk::SingleSelection> {
@@ -672,7 +709,7 @@ struct Row {
 /// which GTK does before it frees a row, as it may not tell the list item so.
 fn factory(state: &Rc<State>) -> gtk::SignalListItemFactory {
     let factory = gtk::SignalListItemFactory::new();
-    let rows: Rc<RefCell<HashMap<gtk::ListItem, Row>>> = Rc::default();
+    let rows = state.rows.clone();
     let (made, menu_of) = (rows.clone(), state.clone());
     factory.connect_setup(move |_, obj| {
         let Some(list_item) = obj.downcast_ref::<gtk::ListItem>() else {
@@ -755,6 +792,7 @@ fn factory(state: &Rc<State>) -> gtk::SignalListItemFactory {
         };
         shown.label.set_label(&name);
         shown.rel.replace(rel.clone());
+        state.dim(shown);
         // The root row never closes, so it shows no arrow and the actions `-` and `/` close a
         // folder by are off.
         let root = rel.is_empty();

@@ -182,6 +182,17 @@ pub fn install(window: &Rc<Window>) {
             }
         });
     }
+    // Hide from Grid and Show in Grid on a folder's row name its folder, which they turn the
+    // other way.
+    let hide = gio::SimpleAction::new("hide-folder", Some(glib::VariantTy::STRING));
+    let weak = Rc::downgrade(window);
+    hide.connect_activate(move |_, rel| {
+        if let (Some(window), Some(rel)) = (weak.upgrade(), rel.and_then(|v| v.str())) {
+            let hidden = window.hidden().iter().any(|h| h == rel);
+            window.hide_folder(rel, !hidden);
+        }
+    });
+    window.window.add_action(&hide);
 }
 
 /// Run the `win.` action `name`, with `target` for one with a parameter.

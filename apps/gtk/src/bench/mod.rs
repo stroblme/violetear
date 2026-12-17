@@ -174,6 +174,11 @@
 //!   `preset-export/` beside the library, and prints `bench preset-export <file> <w>x<h>
 //!   gps=<stripped|kept>` for each, then `bench preset-export ok`. It exits 1 unless both lost
 //!   their place and the large photo came out at 800.
+//! - `COLIBRI_BENCH_BUSY=1`: holds the window's operation bar as a work does and prints `bench
+//!   busy quick=<s> before=<s> pulsing=<s> filled=<s> after=<s>`, what it shows for a work ended
+//!   within 160 ms, then for a longer one before 160 ms, after it, filled halfway and once ended,
+//!   each `off`, `pulse` or the fraction. It exits 1 unless they are `off`, `off`, `pulse`, `0.50`
+//!   and `off`. A value that is no `1` names a picture of the window while the bar pulses.
 //! - `COLIBRI_BENCH_MAP=1` with a folder inside `/tmp`: places four photos of the Family folder in
 //!   Zürich through the core, opens the map on the whole library, and prints `bench map fitted
 //!   zoom=<z> markers=<n> clusters=<m> photos=<p> located=<l> tiles=drawn` once it has fitted every
@@ -373,6 +378,9 @@ pub fn install_bench_hooks(window: &Rc<Window>) {
     }
     if std::env::var_os("COLIBRI_BENCH_PRESET_EXPORT").is_some() {
         edit::preset_export(window);
+    }
+    if let Some(shot) = shot("COLIBRI_BENCH_BUSY") {
+        edit::busy(window, shot);
     }
     if let Some(what) = std::env::var_os("COLIBRI_BENCH_OPEN") {
         match what.to_str() {

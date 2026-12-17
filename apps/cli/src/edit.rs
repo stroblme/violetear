@@ -2,7 +2,6 @@
 //! them, the EXIF and the sidecar going along, since the app holds its own edits in memory.
 
 use std::collections::BTreeMap;
-use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
@@ -145,13 +144,18 @@ pub fn run(args: &Args, json: bool) -> Result<ExitCode> {
 }
 
 /// Refuse a batch into `out` that would save two of `files` as one file, or one of them over
-/// itself, before anything is saved. A file is known by its device and inode, which a card's
-/// case-insensitive volume gives `X.JPG` and `X.jpg` alike.
+/// itself (`export::destinations`), before anything is saved.
 fn refuse_clashes(files: &[PathBuf], out: &Path, opts: &ExportOptions) -> Result<()> {
-    let id = |path: &Path| (path.metadata().ok()).map(|m| (m.dev(), m.ino()));
     let dests = export::destinations(files, out, opts);
     for (i, (file, dest)) in files.iter().zip(&dests).enumerate() {
-        let Ok(dest) = dest else { continue };
+        let dest = match dest {
+            Ok(dest) => dest,
+            Err(colibri_core::Error::Itself(_)) => bail!(
+                "cannot save {} over itself, which --overwrite --yes does",
+                file.display()
+            ),
+            Err(_) => continue,
+        };
         if let Some(first) = dests[..i]
             .iter()
             .position(|d| d.as_ref().ok() == Some(dest))
@@ -161,12 +165,6 @@ fn refuse_clashes(files: &[PathBuf], out: &Path, opts: &ExportOptions) -> Result
                 "cannot save {first} and {} both as {}",
                 file.display(),
                 dest.display()
-            );
-        }
-        if id(dest).is_some() && id(dest) == id(file) {
-            bail!(
-                "cannot save {} over itself, which --overwrite --yes does",
-                file.display()
             );
         }
     }

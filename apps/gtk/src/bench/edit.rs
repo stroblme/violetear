@@ -463,3 +463,50 @@ pub fn preset_export(window: &Rc<Window>) {
         true
     });
 }
+
+/// `COLIBRI_BENCH_BUSY`: hold the window's operation bar as a work does once the window has
+/// settled, and print what it shows: nothing for a work that ends within
+/// [`OPENING`](crate::loading::OPENING), then for a longer one nothing before it, a pulse after
+/// it, the fraction it fills to and nothing once it has ended, with a picture of the window at
+/// `shot` while it pulses.
+pub fn busy(window: &Rc<Window>, shot: Option<PathBuf>) {
+    let done: Rc<Cell<bool>> = Rc::default();
+    let mut started = false;
+    poll(window, move |window| {
+        if !started && super::settled(window) {
+            started = true;
+            glib::spawn_future_local(busy_steps(window.clone(), done.clone(), shot.clone()));
+        }
+        done.get()
+    });
+}
+
+async fn busy_steps(window: Rc<Window>, done: Rc<Cell<bool>>, shot: Option<PathBuf>) {
+    let wait = |ms| glib::timeout_future(std::time::Duration::from_millis(ms));
+    let quick = window.busy.start();
+    wait(80).await;
+    drop(quick);
+    wait(160).await;
+    let quick = window.busy.shown();
+    let work = window.busy.start();
+    wait(80).await;
+    let before = window.busy.shown();
+    wait(240).await;
+    let pulsing = window.busy.shown();
+    if let Some(path) = shot {
+        while !super::shot(&window.window, &path) {
+            wait(20).await;
+        }
+    }
+    work.fill(0.5);
+    let filled = window.busy.shown();
+    drop(work);
+    let after = window.busy.shown();
+    let said =
+        format!("quick={quick} before={before} pulsing={pulsing} filled={filled} after={after}");
+    if said != "quick=off before=off pulsing=pulse filled=0.50 after=off" {
+        fail("busy", &said);
+    }
+    println!("bench busy {said}");
+    done.set(true);
+}

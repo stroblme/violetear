@@ -1,5 +1,7 @@
 //! Saving an edit: Save As into a folder, Overwrite Original once confirmed, and a preset laid
-//! onto the grid's selection and saved into a folder, each run off the main thread.
+//! onto the grid's selection and saved into a folder, each run off the main thread. Save As and
+//! Overwrite Original hold the window's operation bar meanwhile, while the batch counts its photos
+//! on a bar in its dialog, which stays up until the batch has ended.
 //!
 //! The core's `export` does the work and carries the original's EXIF and sidecar along. Each
 //! dialog sits over a function that saves without asking, which the export drill calls, since a
@@ -7,7 +9,7 @@
 //! editor decoded, whose sidecar is not beside it, so its metadata as the window holds it goes
 //! along in a sidecar of its own.
 
-use super::export::Output;
+use super::export::{Output, Target};
 use crate::item::Item;
 use crate::window::{Window, name_of};
 use crate::work::off_thread;
@@ -19,6 +21,9 @@ use gtk::glib;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::sync::Mutex;
+
+/// The folder beside a photo that a save goes into until another is picked.
+const EDITED: &str = "edited";
 
 /// The format of a source a save may write over, `None` for one colibri cannot encode.
 pub fn format_of(path: &Path) -> Option<Format> {
@@ -37,8 +42,13 @@ pub async fn save_to(
 ) -> Result<(), String> {
     let library = window.library().ok_or("the library is closed")?;
     let (rel, meta, saved) = (item.rel(), item.meta(), params.clone());
+    let _busy = window.busy.start();
     let done = off_thread("save", move || {
         let source = library.file(&rel).map_err(|e| e.to_string())?;
+        // The default folder, `edited` beside the photo, is made by its first save.
+        if let Some(dir) = dest.parent() {
+            std::fs::create_dir_all(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
+        }
         export::export(&source, &params, &dest, &opts).map_err(|e| e.to_string())?;
         if library.local().is_none() {
             carry(&dest, meta, opts.metadata).map_err(|e| e.to_string())?;
@@ -53,6 +63,35 @@ pub async fn save_to(
         }
         Some(Err(e)) => Err(e),
         None => Err("its encoder stopped".to_string()),
+    }
+}
+
+/// The folder `folder` as the library at `root` names it, where a save would make it inside the
+/// library, `None` for one that is there already or lies outside it.
+fn made_in(root: &Path, folder: &Path) -> Option<String> {
+    let rel = folder.strip_prefix(root).ok()?.to_str()?;
+    (!rel.is_empty() && !folder.exists()).then(|| rel.to_string())
+}
+
+/// Hide `folder` from the grid where a save is about to make it inside the library open, before
+/// its photos could reach the grid (user decision 2026-12-16), answering its path there.
+fn hide_new(window: &Rc<Window>, folder: &Path) -> Option<String> {
+    let library = window.library()?;
+    let rel = made_in(library.local()?.root(), folder)?;
+    window.hide_folder(&rel, true);
+    Some(rel)
+}
+
+/// What a save's toast adds where it hid its folder, `hid` by [`hide_new`], which is shown in the
+/// grid again where the save never made it.
+fn hidden_said(window: &Rc<Window>, hid: Option<String>, folder: &Path) -> &'static str {
+    match hid {
+        Some(rel) if !folder.exists() => {
+            window.hide_folder(&rel, false);
+            ""
+        }
+        Some(_) => ", which is now hidden from the grid",
+        None => "",
     }
 }
 
@@ -81,27 +120,22 @@ pub fn save_as(window: &Rc<Window>) {
     let library = window.library();
     let local = library.as_ref().and_then(|l| l.local());
     let source = local.map(|l| l.root().join(&rel)).unwrap_or_default();
-    // A photo elsewhere saves into the Pictures folder here until another is picked.
+    // A photo saves into `edited` beside it, and one elsewhere into the Pictures folder here,
+    // until another is picked.
     let here = match local {
-        Some(_) => source.parent().map(Path::to_path_buf).unwrap_or_default(),
+        Some(_) => source.parent().map(|p| p.join(EDITED)).unwrap_or_default(),
         None => {
             glib::user_special_dir(glib::UserDirectory::Pictures).unwrap_or_else(glib::home_dir)
         }
     };
     let folder = window.edit.folder.borrow().clone().unwrap_or(here.clone());
-    let stem = Path::new(&rel)
+    let name = Path::new(&rel)
         .file_stem()
         .map(|s| s.to_string_lossy().into_owned());
-    let stem = stem.unwrap_or_default();
-    // Beside the original a name of its own, so the save never meets it.
-    let name = match folder == here {
-        true => format!("{stem}-edit"),
-        false => stem,
-    };
-    let (dialog, page, save) = dialog("Save As", "_Save");
-    let entry = adw::EntryRow::builder().title("Name").text(&name).build();
-    let output = Output::new(window, folder, None);
-    output.add_to(&page, &[entry.upcast_ref()]);
+    let (dialog, page, _, save) = dialog("Save As", "_Save");
+    let target = Target::One(name.unwrap_or_default(), local.map(|_| source));
+    let output = Output::new(window, folder, target, &save);
+    output.add_to(&page);
     let weak = Rc::downgrade(window);
     save.connect_clicked(glib::clone!(
         #[weak]
@@ -110,20 +144,26 @@ pub fn save_as(window: &Rc<Window>) {
             let Some(window) = weak.upgrade() else {
                 return;
             };
-            let name = entry.text().trim().to_string();
-            if name.is_empty() {
+            let Some(dest) = output.dest() else {
                 return;
-            }
+            };
             let (folder, opts) = (output.folder.borrow().clone(), output.options());
-            let dest = folder.join(format!("{name}.{}", opts.format.extensions()[0]));
             dialog.close();
             let (item, params) = (item.clone(), window.edit.params(&item.rel()));
+            let here = here.clone();
+            let hid = hide_new(&window, &folder);
             glib::spawn_future_local(async move {
-                let file = name_of(&dest);
-                match save_to(&window, &item, params, dest, opts).await {
+                let (file, place) = (name_of(&dest), name_of(&folder));
+                let saved = save_to(&window, &item, params, dest, opts).await;
+                let hidden = hidden_said(&window, hid, &folder);
+                match saved {
                     Ok(()) => {
-                        window.edit.folder.replace(Some(folder));
-                        window.toast(&format!("Saved {file}"));
+                        window.toast(&format!("Saved {file} into {place}{hidden}"));
+                        // Only a folder picked is kept, so the next photo saves beside itself.
+                        window
+                            .edit
+                            .folder
+                            .replace((folder != here).then_some(folder));
                     }
                     Err(why) => window.toast(&format!("Cannot save {file}: {why}")),
                 }
@@ -186,6 +226,7 @@ pub async fn overwrite_now(window: &Rc<Window>, item: &Item) -> Result<(), Strin
     };
     let params = window.edit.params(&item.rel());
     let dest = source.clone();
+    let _busy = window.busy.start();
     let done = off_thread("save", move || {
         export::export(&source, &params, &dest, &opts)
     })
@@ -204,8 +245,10 @@ pub async fn overwrite_now(window: &Rc<Window>, item: &Item) -> Result<(), Strin
 }
 
 /// Ask for adjustments, an export preset and a folder, then lay the adjustments onto each photo
-/// selected in the grid and save them all there as the rows say, showing how far it got. The
-/// answer is the dialog's rows and its Save button, which the preset export drill presses.
+/// selected in the grid and save them all there as the rows say, showing how far it got. Its
+/// Cancel turns to Close as the batch starts, which leaves it saving with the window's operation
+/// bar counting. The answer is the dialog's rows and its Save button, which the preset export
+/// drill presses.
 pub fn batch(window: &Rc<Window>) -> Option<(Rc<Output>, gtk::Button)> {
     let items = window.grid().map(|g| g.selected()).unwrap_or_default();
     let names: Vec<String> = window
@@ -222,14 +265,14 @@ pub fn batch(window: &Rc<Window>) -> Option<(Rc<Output>, gtk::Button)> {
     }
     let root = window.library()?.local()?.root().to_path_buf();
     let first = root.join(items[0].rel());
-    let here = first.parent().map(Path::to_path_buf).unwrap_or_default();
+    let here = first.parent().map(|p| p.join(EDITED)).unwrap_or_default();
     let folder = window.edit.folder.borrow().clone().unwrap_or(here);
     let n = items.len();
     let title = match n {
         1 => "Apply a Preset to One Photo".to_string(),
         n => format!("Apply a Preset to {n} Photos"),
     };
-    let (dialog, page, save) = dialog(&title, "_Save");
+    let (dialog, page, cancel, save) = dialog(&title, "_Save");
     let labels: Vec<&str> = std::iter::once("None")
         .chain(names.iter().map(String::as_str))
         .collect();
@@ -242,8 +285,9 @@ pub fn batch(window: &Rc<Window>) -> Option<(Rc<Output>, gtk::Button)> {
     let group = adw::PreferencesGroup::new();
     group.add(&preset);
     page.add(&group);
-    let output = Output::new(window, folder, Some(first));
-    output.add_to(&page, &[]);
+    let sources: Vec<PathBuf> = items.iter().map(|i| root.join(i.rel())).collect();
+    let output = Output::new(window, folder, Target::Batch(sources.clone()), &save);
+    output.add_to(&page);
     let progress = gtk::ProgressBar::builder()
         .show_text(true)
         .margin_start(12)
@@ -275,7 +319,6 @@ pub fn batch(window: &Rc<Window>) -> Option<(Rc<Output>, gtk::Button)> {
                 }
                 None => Params::default(),
             };
-            let sources: Vec<PathBuf> = items.iter().map(|i| root.join(i.rel())).collect();
             let folder = form.folder.borrow().clone();
             save.set_sensitive(false);
             // The progress stays readable while every row waits.
@@ -284,7 +327,7 @@ pub fn batch(window: &Rc<Window>) -> Option<(Rc<Output>, gtk::Button)> {
                 row = child.next_sibling();
                 child.set_sensitive(false);
             }
-            dialog.set_can_close(false);
+            cancel.set_label("_Close");
             progress_group.set_visible(true);
             progress_group.set_sensitive(true);
             progress.set_text(Some(&format!("0 of {n}")));
@@ -292,7 +335,7 @@ pub fn batch(window: &Rc<Window>) -> Option<(Rc<Output>, gtk::Button)> {
                 &window,
                 &dialog,
                 &progress,
-                sources,
+                sources.clone(),
                 params,
                 folder,
                 form.options(),
@@ -303,8 +346,8 @@ pub fn batch(window: &Rc<Window>) -> Option<(Rc<Output>, gtk::Button)> {
     Some((output, save))
 }
 
-/// Save `sources` with `params` into `folder` on the pool, the bar counting them, then close
-/// `dialog` and say how it went.
+/// Save `sources` with `params` into `folder` on the pool, the dialog's bar and the window's
+/// operation bar counting them, then close `dialog` and say how it went.
 fn run_batch(
     window: &Rc<Window>,
     dialog: &adw::Dialog,
@@ -315,12 +358,18 @@ fn run_batch(
     opts: ExportOptions,
 ) {
     let n = sources.len();
+    let hid = hide_new(window, &folder);
     let (tx, mut rx) = futures_channel::mpsc::unbounded::<usize>();
-    let bar = progress.downgrade();
+    let (bar, busy) = (progress.downgrade(), Rc::new(window.busy.start()));
+    let filled = Rc::downgrade(&busy);
     glib::spawn_future_local(async move {
         while let Ok(done) = rx.recv().await {
+            let fraction = done as f64 / n as f64;
+            if let Some(busy) = filled.upgrade() {
+                busy.fill(fraction);
+            }
             if let Some(bar) = bar.upgrade() {
-                bar.set_fraction(done as f64 / n as f64);
+                bar.set_fraction(fraction);
                 bar.set_text(Some(&format!("{done} of {n}")));
             }
         }
@@ -339,8 +388,8 @@ fn run_batch(
         })
         .await
         .unwrap_or_default();
+        drop(busy);
         if let Some(dialog) = dialog.upgrade() {
-            dialog.set_can_close(true);
             dialog.close();
         }
         let Some(window) = weak.upgrade() else {
@@ -350,12 +399,13 @@ fn run_batch(
         crate::bench::exported(&results);
         let saved = results.iter().filter(|r| r.is_ok()).count();
         let place = name_of(&folder);
+        let hidden = hidden_said(&window, hid, &folder);
         let failed = results.iter().find_map(|r| r.as_ref().err());
         let said = match (saved, failed) {
-            (1, None) => format!("Saved one photo to {place}"),
-            (_, None) => format!("Saved {saved} photos to {place}"),
+            (1, None) => format!("Saved one photo to {place}{hidden}"),
+            (_, None) => format!("Saved {saved} photos to {place}{hidden}"),
             (saved, Some(e)) => {
-                format!("Saved {saved} of {n} photos to {place}. Cannot save the rest: {e}")
+                format!("Saved {saved} of {n} photos to {place}{hidden}. Cannot save the rest: {e}")
             }
         };
         window.toast(&said);
@@ -363,8 +413,11 @@ fn run_batch(
 }
 
 /// A dialog titled `title` with Cancel and an `action` button in its header over a page, and
-/// the action button.
-fn dialog(title: &str, action: &str) -> (adw::Dialog, adw::PreferencesPage, gtk::Button) {
+/// the two buttons.
+fn dialog(
+    title: &str,
+    action: &str,
+) -> (adw::Dialog, adw::PreferencesPage, gtk::Button, gtk::Button) {
     let page = adw::PreferencesPage::new();
     let header = adw::HeaderBar::builder()
         .show_start_title_buttons(false)
@@ -393,5 +446,24 @@ fn dialog(title: &str, action: &str) -> (adw::Dialog, adw::PreferencesPage, gtk:
             dialog.close();
         }
     ));
-    (dialog, page, save)
+    (dialog, page, cancel, save)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Only a folder the save would make inside the library is hidden, by its path there.
+    #[test]
+    fn a_save_hides_the_folder_it_makes_in_the_library() {
+        let root = tempfile::tempdir().unwrap();
+        let root = root.path();
+        let made = root.join("2026").join(EDITED);
+        assert_eq!(made_in(root, &made).as_deref(), Some("2026/edited"));
+        std::fs::create_dir_all(&made).unwrap();
+        assert_eq!(made_in(root, &made), None, "it is there already");
+        let outside = tempfile::tempdir().unwrap();
+        assert_eq!(made_in(root, &outside.path().join(EDITED)), None);
+        assert_eq!(made_in(root, root), None);
+    }
 }

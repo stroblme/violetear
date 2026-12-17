@@ -1,12 +1,22 @@
 //! The status bar under the main column, after accent's: for now only the zoom of the view in
 //! front at its end, which a click fits and a right-click offers Zoom to Fit and Zoom to 100 %
 //! for. The bar fades with the rest of the chrome in focus mode.
+//!
+//! Right above it lies the window's one operation bar ([`Progress`]), which any work holds while
+//! it runs, whatever started it.
 
 use crate::actions::label_of;
+use crate::loading::OPENING;
 use crate::window::Window;
-use gtk::gio;
 use gtk::prelude::*;
+use gtk::{gio, glib};
+use std::cell::Cell;
 use std::rc::Rc;
+use std::time::Duration;
+
+/// How often the operation bar pulses while its work counts nothing, accent's, as GTK has no
+/// progress bar that moves on its own.
+const PULSE: Duration = Duration::from_millis(80);
 
 pub struct Bar {
     row: gtk::Box,
@@ -78,6 +88,154 @@ impl Bar {
     }
 }
 
+/// The window's one operation bar, accent's: laid over the bottom of the main column so it reserves
+/// no height, inset as the status bar's text is and lifted 4 px off it. It fades in once a work
+/// has run for [`OPENING`], so a quick one never flashes it, fills where the work counts and pulses
+/// otherwise, and goes at once as the last work holding it ends, before its toast.
+pub struct Progress {
+    bar: gtk::ProgressBar,
+    /// How many works hold the bar up.
+    held: Cell<usize>,
+    /// The pulse's timer, shared with it, as it clears the slot when it stops itself.
+    pulsing: Rc<Cell<Option<glib::SourceId>>>,
+}
+
+/// A work's hold on the operation bar, from its start until this drops: the bar comes up once the
+/// work has run for [`OPENING`] and goes as the last hold drops.
+pub struct Operation(Rc<Hold>);
+
+struct Hold {
+    progress: Rc<Progress>,
+    /// Whether the bar came up for the work.
+    up: Cell<bool>,
+    /// How far the work says it has got, `None` while it counts nothing.
+    fraction: Cell<Option<f64>>,
+}
+
+impl Progress {
+    pub fn new() -> Rc<Progress> {
+        let bar = gtk::ProgressBar::builder()
+            .margin_start(12)
+            .margin_end(12)
+            .margin_bottom(4)
+            .valign(gtk::Align::End)
+            .can_target(false)
+            .build();
+        // Added, as the builder's `css-classes` would take away its `horizontal`, which sizes it.
+        bar.add_css_class("colibri-operation");
+        Rc::new(Progress {
+            bar,
+            held: Cell::new(0),
+            pulsing: Rc::default(),
+        })
+    }
+
+    pub fn widget(&self) -> &gtk::Widget {
+        self.bar.upcast_ref()
+    }
+
+    /// A work starting now, which holds the bar from once it has run for [`OPENING`] until the
+    /// answer drops.
+    pub fn start(self: &Rc<Self>) -> Operation {
+        let hold = Rc::new(Hold {
+            progress: self.clone(),
+            up: Cell::new(false),
+            fraction: Cell::new(None),
+        });
+        let weak = Rc::downgrade(&hold);
+        glib::timeout_add_local_once(OPENING, move || {
+            if let Some(hold) = weak.upgrade() {
+                hold.up.set(true);
+                hold.progress.held.set(hold.progress.held.get() + 1);
+                hold.progress.put(hold.fraction.get());
+            }
+        });
+        Operation(hold)
+    }
+
+    /// Show the bar at `fraction`, or pulsing for `None`.
+    fn put(&self, fraction: Option<f64>) {
+        self.bar.add_css_class("up");
+        match fraction {
+            Some(fraction) => {
+                self.stop();
+                self.bar.set_fraction(fraction.clamp(0.0, 1.0));
+            }
+            None => self.pulse(),
+        }
+    }
+
+    /// Pulse the bar, a pulse running left alone, as starting it again would hold the bar at the
+    /// start of its trough.
+    fn pulse(&self) {
+        let running = self.pulsing.take().unwrap_or_else(|| {
+            let (bar, slot) = (self.bar.downgrade(), self.pulsing.clone());
+            glib::timeout_add_local(PULSE, move || {
+                // A window closed under the work takes the bar out of its tree.
+                match bar.upgrade().filter(|bar| bar.root().is_some()) {
+                    Some(bar) => {
+                        bar.pulse();
+                        glib::ControlFlow::Continue
+                    }
+                    None => {
+                        slot.take();
+                        glib::ControlFlow::Break
+                    }
+                }
+            })
+        });
+        self.pulsing.set(Some(running));
+    }
+
+    fn stop(&self) {
+        if let Some(id) = self.pulsing.take() {
+            id.remove();
+        }
+    }
+
+    /// A hold let go, the bar gone at once with the last of them.
+    fn release(&self) {
+        self.held.set(self.held.get().saturating_sub(1));
+        if self.held.get() == 0 {
+            self.stop();
+            self.bar.remove_css_class("up");
+            self.bar.set_fraction(0.0);
+        }
+    }
+
+    /// What the bar shows, for the drills: `off` while it is faded out, `pulse`, or how far along
+    /// it is.
+    #[cfg(feature = "bench")]
+    pub fn shown(&self) -> String {
+        let pulsing = self.pulsing.take();
+        let shown = match (self.bar.has_css_class("up"), pulsing.is_some()) {
+            (false, _) => "off".to_string(),
+            (true, true) => "pulse".to_string(),
+            (true, false) => format!("{:.2}", self.bar.fraction()),
+        };
+        self.pulsing.set(pulsing);
+        shown
+    }
+}
+
+impl Operation {
+    /// How far the work has got, from 0 to 1, which fills the bar in place of its pulse.
+    pub fn fill(&self, fraction: f64) {
+        self.0.fraction.set(Some(fraction));
+        if self.0.up.get() {
+            self.0.progress.put(Some(fraction));
+        }
+    }
+}
+
+impl Drop for Operation {
+    fn drop(&mut self) {
+        if self.0.up.get() {
+            self.0.progress.release();
+        }
+    }
+}
+
 /// A zoom as the readout says it, accent's image tab's: "Fit" while fitted, else whole percent.
 pub fn zoom_text(zoom: Option<f64>) -> String {
     match zoom {
@@ -86,9 +244,14 @@ pub fn zoom_text(zoom: Option<f64>) -> String {
     }
 }
 
-/// The bar's own CSS: accent's padding, and a button held to the caption's line, where Adwaita's
-/// button minimum would make the bar 46 px tall in place of 29.
+/// The bar's own CSS: accent's padding, a button held to the caption's line, where Adwaita's
+/// button minimum would make the bar 46 px tall in place of 29, and the operation bar fading in
+/// but going at once. A scroller of the main column draws no line where it meets the bar, which
+/// Adwaita's undershoot draws while there is more below.
 pub fn css() -> &'static str {
     ".colibri-statusbar { padding: 6px 12px; } \
-     .colibri-bar-button { min-height: 0; padding: 0 6px; border-radius: 6px; }"
+     .colibri-bar-button { min-height: 0; padding: 0 6px; border-radius: 6px; } \
+     .colibri-operation { opacity: 0; } \
+     .colibri-operation.up { opacity: 1; transition: opacity 250ms ease; } \
+     .colibri-main scrolledwindow > undershoot.bottom { box-shadow: none; background: none; }"
 }
