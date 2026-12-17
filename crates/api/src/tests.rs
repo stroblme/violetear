@@ -205,3 +205,37 @@ fn a_photo_crosses_the_wire_whole() {
     let back = serde_json::to_string(&query).unwrap();
     assert_eq!(serde_json::from_str::<Query>(&back).unwrap(), query);
 }
+
+/// A list longer than a part comes as lines of its own, which the client reads back whole, so a
+/// large answer never holds the link's other lines up behind it all the way.
+#[test]
+fn a_long_answer_comes_in_parts_and_reads_whole() {
+    use std::io::{BufRead, Write};
+    let (server_in, client_out) = std::io::pipe().unwrap();
+    let (client_in, mut server_out) = std::io::pipe().unwrap();
+    let server = std::thread::spawn(move || {
+        for line in std::io::BufReader::new(server_in).lines() {
+            let msg: serde_json::Value = serde_json::from_str(&line.unwrap()).unwrap();
+            // The client's ping comes first, without an id.
+            if let Some(id) = msg.get("id") {
+                let lines =
+                    rpc::answer_lines(id, Ok(serde_json::json!((0..2500).collect::<Vec<u32>>())));
+                for line in &lines {
+                    server_out.write_all(line).unwrap();
+                }
+                return lines.len();
+            }
+        }
+        0
+    });
+    let (events, _heard) = std::sync::mpsc::channel();
+    let client = rpc::Client::new(
+        Box::new(client_out),
+        Box::new(client_in),
+        events,
+        String::new(),
+    );
+    let answer: Vec<u32> = client.call("photos_under", serde_json::json!([])).unwrap();
+    assert_eq!(answer, (0..2500).collect::<Vec<u32>>());
+    assert_eq!(server.join().unwrap(), 2500usize.div_ceil(rpc::PART));
+}

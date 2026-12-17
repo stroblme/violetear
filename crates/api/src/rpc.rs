@@ -2,11 +2,13 @@
 //! session's stdio, after accent's `rpc`.
 //!
 //! A request carries an id that its answer carries back, and the library's events come from the
-//! host as `event` notifications. A failure is `{code, message, data}` with the error itself as
-//! `data`, so its kind survives the wire. The client pings every [`PING`], and a host that has
-//! been pinged ends after [`SILENCE`] without a line, so a link that died without closing leaves
-//! no server behind. A call waits [`DEADLINE`] from the last byte either side read, so a long
-//! answer still crossing a slow link is a busy link and not a lost one.
+//! host as `event` notifications. A list longer than [`PART`] comes in parts, each a line of its
+//! own, the parts but the last as `part` notifications that carry the request's id. A failure is
+//! `{code, message, data}` with the error itself as `data`, so its kind survives the wire. The
+//! client pings every [`PING`], and a host that has been pinged ends after [`SILENCE`] without a
+//! line, so a link that died without closing leaves no server behind. A call waits [`DEADLINE`]
+//! from the last byte either side read, so a long answer still crossing a slow link is a busy link
+//! and not a lost one.
 
 use std::collections::HashMap;
 use std::io::{BufRead, BufReader, Read, Write};
@@ -39,8 +41,15 @@ pub const SILENCE: Duration = Duration::from_secs(90);
 /// query. The library's reads share one connection and take turns all the same.
 const WORKERS: usize = 4;
 
-/// Answers and events waiting for the host's writer, beyond which their threads wait.
-const UNWRITTEN: usize = 256;
+/// How many items of a list go in one line, about 120 KB of photos, so a large answer, as
+/// `photos_under("")` of 50,000 photos at about 25 MB, never holds up every other line behind it
+/// for the whole of its way.
+pub(crate) const PART: usize = 256;
+
+/// Answers and events waiting for the host's writer, beyond which their threads wait. One, so the
+/// parts of a long list go out one at a time and an answer that comes meanwhile takes its turn
+/// among them, where a longer queue would hold it up behind every part.
+const UNWRITTEN: usize = 1;
 
 /// JSON-RPC's own code for a method the server does not have.
 const NO_METHOD: i64 = -32601;
@@ -98,8 +107,14 @@ fn emit(out: &Mutex<Box<dyn Write + Send>>, line: &[u8]) -> std::io::Result<()> 
 
 // ------------------------------------------------------------------- client
 
+/// What reaches a call waiting for its answer, the parts of a long list before the answer.
+enum Reply {
+    Part(Vec<Value>),
+    Done(Result<Value>),
+}
+
 /// The calls waiting for their answers, by request id.
-type Waiting = Arc<Mutex<HashMap<u64, Sender<Result<Value>>>>>;
+type Waiting = Arc<Mutex<HashMap<u64, Sender<Reply>>>>;
 
 /// The window's end of a `serve`, which writes requests and hands each answer to its caller.
 pub struct Client {
@@ -210,9 +225,11 @@ impl Client {
         }
         let sent = Instant::now();
         let quiet = || (*locked(&self.heard)).max(sent).elapsed();
+        let mut parts = Vec::new();
         let answer = loop {
             match rx.recv_timeout(DEADLINE.saturating_sub(quiet())) {
-                Ok(answer) => break answer?,
+                Ok(Reply::Part(items)) => parts.extend(items),
+                Ok(Reply::Done(answer)) => break answer?,
                 Err(RecvTimeoutError::Disconnected) => return Err(lost()),
                 // Something came meanwhile, so the deadline starts again from it.
                 Err(RecvTimeoutError::Timeout) if quiet() < DEADLINE => {}
@@ -221,6 +238,13 @@ impl Client {
                     return Err(Error::Remote(format!("{method} timed out")));
                 }
             }
+        };
+        let answer = match answer {
+            Value::Array(last) if !parts.is_empty() => {
+                parts.extend(last);
+                Value::Array(parts)
+            }
+            answer => answer,
         };
         serde_json::from_value(answer)
             .map_err(|e| Error::Protocol(format!("{method} answered something unreadable: {e}")))
@@ -248,15 +272,23 @@ impl Drop for Client {
     }
 }
 
-/// One line from the host, an answer for its caller or an event for the window.
-fn route(msg: Value, pending: &Waiting, events: &Sender<Event>) {
+/// One line from the host, an answer or a part of one for its caller, or an event for the window.
+fn route(mut msg: Value, pending: &Waiting, events: &Sender<Event>) {
     if let Some(id) = msg.get("id").and_then(Value::as_u64) {
         let answer = match msg.get("error") {
             Some(e) => Err(from_wire(e)),
-            None => Ok(msg.get("result").cloned().unwrap_or(Value::Null)),
+            None => Ok(msg["result"].take()),
         };
         if let Some(tx) = locked(pending).remove(&id) {
-            let _ = tx.send(answer);
+            let _ = tx.send(Reply::Done(answer));
+        }
+    } else if msg.get("method").and_then(Value::as_str) == Some("part") {
+        let id = msg.pointer("/params/id").and_then(Value::as_u64);
+        let items = msg.pointer_mut("/params/result").map(Value::take);
+        if let (Some(id), Some(Value::Array(items))) = (id, items)
+            && let Some(tx) = locked(pending).get(&id)
+        {
+            let _ = tx.send(Reply::Part(items));
         }
     } else if msg.get("method").and_then(Value::as_str) == Some("event") {
         match serde_json::from_value::<Event>(msg["params"].clone()) {
@@ -399,7 +431,7 @@ pub(crate) fn serve_with(
                     // while this one answers.
                     let msg = locked(&queue).recv();
                     let Ok(msg) = msg else { break };
-                    if let Some(line) = answer(&host, &msg) {
+                    for line in answer(&host, &msg) {
                         let _ = lines.send(line);
                     }
                 }
@@ -477,19 +509,43 @@ fn refuse(e: &Error, input: impl Read, output: &mut impl Write) {
     }
 }
 
-/// The answer to `msg` as the line it is sent as, `None` for a notification.
-fn answer(host: &Host, msg: &Value) -> Option<Vec<u8>> {
-    let id = msg.get("id")?;
+/// The answer to `msg` as the lines it is sent as, none for a notification.
+fn answer(host: &Host, msg: &Value) -> Vec<Vec<u8>> {
+    let Some(id) = msg.get("id") else {
+        return Vec::new();
+    };
     let method = msg
         .get("method")
         .and_then(Value::as_str)
         .unwrap_or_default();
     let params = msg.get("params").cloned().unwrap_or(json!([]));
-    let line = match dispatch(host, method, &params) {
+    answer_lines(id, dispatch(host, method, &params))
+}
+
+/// The lines that answer request `id` with `result`, a list longer than [`PART`] in parts, each
+/// but the last a `part` notification and the last the answer itself.
+pub(crate) fn answer_lines(id: &Value, result: Result<Value>) -> Vec<Vec<u8>> {
+    let mut lines = Vec::new();
+    let result = match result {
+        Ok(Value::Array(items)) => {
+            let mut items = items.into_iter();
+            while items.len() > PART {
+                let part: Vec<Value> = items.by_ref().take(PART).collect();
+                let params = json!({"id": id, "result": part});
+                lines.push(encode(
+                    &json!({"jsonrpc": "2.0", "method": "part", "params": params}),
+                ));
+            }
+            Ok(Value::Array(items.collect()))
+        }
+        result => result,
+    };
+    let line = match result {
         Ok(result) => json!({"jsonrpc": "2.0", "id": id, "result": result}),
         Err(e) => json!({"jsonrpc": "2.0", "id": id, "error": to_wire(&e)}),
     };
-    Some(encode(&line))
+    lines.push(encode(&line));
+    lines
 }
 
 /// Argument `n` of `params`, read as a `T`.
