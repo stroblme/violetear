@@ -16,7 +16,7 @@ It follows the [GNOME Human Interface Guidelines](https://developer.gnome.org/hi
 
 - The **stack** is GTK4 + libadwaita in Rust on Linux, with one core crate under the app and the command line.
   Code comes over from accent by copying and adapting it, and no crate is shared between the two.
-- The **crates** are `crates/core` (`colibri-core`), which holds no UI types, `crates/api` (`colibri-api`), a library on a host over ssh, `crates/dav` (`colibri-dav`), a library on Nextcloud or another WebDAV server, `apps/gtk` (`colibri`), the desktop app, and `apps/cli` (`colibri-cli`), the command line.
+- The **crates** are `crates/core` (`colibri-core`), which holds no UI types, `crates/api` (`colibri-api`), a library on a host over ssh, `crates/dav` (`colibri-dav`), a library on Nextcloud or another WebDAV server, `crates/camera` (`colibri-camera`), a Sony camera tethered over USB, `apps/gtk` (`colibri`), the desktop app, and `apps/cli` (`colibri-cli`), the command line.
   The core's modules are the library and its worker (`library`), the photo types (`photo`), sidecars (`sidecar`), embedded EXIF (`exif`), pixels (`decode`), colour conversion (`color`), the editing engine (`develop`), saves of an edit and export presets (`export`), geotagging from a GPX track (`geotag`), a photo rendered for a printed page (`print`), imports (`import`), batch renames and their name templates (`rename`), thumbnails (`thumb`), searches (`query`), the palette's fuzzy matching (`fuzzy`), stacks (`stack`), what deleting photos takes (`trash`), duplicates and similar photos (`similar`), the quality scan (`quality`), safe saves (`fs`), colibri's own directories (`paths`) and the config (`config`).
 - **Errors** are one enum in the core whose messages read as the end of "Cannot <what>: <why>", their context formatted where they are made.
   Callers match on the kind and never on a message.
@@ -151,7 +151,7 @@ It follows the [GNOME Human Interface Guidelines](https://developer.gnome.org/hi
   A library whose root is gone, as on a drive since unplugged, is refused before anything is copied, since the copies would make its folders afresh under the mount point.
 - **Name templates** are text with tokens in braces, `{name}`, `{ext}`, `{year}`, `{month}`, `{day}`, `{hour}`, `{minute}`, `{second}`, `{camera}` and `{seq}` or `{seq:N}`, as in `{year}/{year}-{month}-{day}/{camera}_{seq:4}`.
   A template names a file up to its extension, which every file keeps, so a RAW+JPEG pair stays a pair and its sidecars keep finding it.
-  The capture time comes from EXIF or else the mtime, read once for a group so a CR3 takes its JPEG's, and `{seq}` counts the batch in capture order.
+  The capture time comes from EXIF or else the mtime, read once for a group so a CR3 takes its JPEG's, and `{seq}` counts the batch in capture order, or a tethered session's shots from the first free number.
   An unknown token is refused, and so is a name with an empty part or one starting with a dot, which covers an empty, absolute or `..` path.
 - **Batch rename** (`rename`) names the selected photos in their folders by a template without `/`, each with its partners and every sidecar, Lightroom's under the RAW's new stem.
   Its plan lists each conflict before anything moves, a stem photos of two stems would share or a name held by a file that stays, its sidecars' names included, a stem a photo that stays holds, which would stack the two, and a `<stem>.xmp` two RAWs would share.
@@ -286,7 +286,17 @@ It follows the [GNOME Human Interface Guidelines](https://developer.gnome.org/hi
   They run headless under Xvfb on a private session bus with scratch XDG directories (`build-aux/headless.sh`), on a generated library only (`make library`).
   A web address the app opens there, as a Nextcloud sign-in does, is only noted in `$HEADLESS_DIR/opened`, since with no portal GIO would start the user's own browser on their profile.
   A drill that opens a terminal ends its holder with `fuser -k` on the holder's lock in the scratch `TMPDIR`.
-- Tethering a Sony Alpha comes next, over USB and then Wi-Fi through colibri's own PTP in Rust, and an Android companion sharing the Rust core follows later after accent's model (user decisions 2026-12-17).
+- **Tethering** (`crates/camera`) talks to a Sony Alpha through colibri's own PTP in Rust over `nusb`, with libgphoto2's Sony code as the reference, ported with its copyright lines (user decisions 2026-12-17).
+  A session claims the camera's still-image interface and takes it over as Sony's remote, through the connect phases with the extended device info at protocol 3.00 between them, or 2 where the camera speaks no newer one, and puts the computer's settings before the camera's dials.
+  A shot is a half and a full press of the shutter, held until the camera has focus or for a second, as libgphoto2 holds it.
+  The camera counts the files it holds in `ObjectInMemory`, and each is read from one handle in turn once the count says so, since libgphoto2 found a file read earlier crashes the firmware, while an event only wakes the poll.
+  A shot fired on the camera's own shutter therefore comes the same way, and a file waits a second for a partner of its stem, so a RAW+JPEG pair lands as one shot, or lands alone as the session ends, since the camera let go of it as it was read.
+  The crate stays out of `colibri-cli` and its musl server, as `crates/dav` does, and its tests and the drill drive a fake camera that replays the a7C II's recorded answers with a made-up serial.
+  Wi-Fi follows through the camera's FTP push and PTP/IP, and an Android companion sharing the Rust core comes later after accent's model.
+- **A tethered shot lands** (`import::land_shot`) in a folder of a library here, named by the import's template under it as an import names photos under the library, so the default template files it into a dated folder below.
+  `{seq}` counts the session's shots from the first number that frees every file's name, its sidecars' and its stem, and a RAW+JPEG pair keeps one name (user decision 2026-12-17).
+  Each file lands as an import's copy does, a synced temp file renamed in that never replaces, and the watcher brings it into the grid as any new photo.
+  A template that does not read lands the shot under the camera's own name with a toast, and a pair half written keeps its half, since the camera holds the shot no more once it was read.
 - Local masks and a GNOME Shell search provider are not planned.
 
 ## Command line
@@ -488,7 +498,7 @@ It follows the [GNOME Human Interface Guidelines](https://developer.gnome.org/hi
 
 - One `AdwTabView` + `AdwTabBar` fill the main column, the bar styled `.inline` and hidden while it holds a single tab.
 - The grid's tab is pinned, an icon at the start of the bar with no close button, since a library always has its grid.
-- The loupe, Compare, Survey, the map, the duplicates or similar photos and the quality suspects are one tab each, opened right after the grid's and reused by every photo opened or search run, as accent reuses its preview tab, and closing one lets go of what it decoded or listed.
+- The loupe, Compare, Survey, the map, the duplicates or similar photos, the quality suspects and the camera are one tab each, opened right after the grid's and reused by every photo opened or search run, as accent reuses its preview tab, and closing one lets go of what it decoded or listed.
 - Terminals are tabs of their own, as many as are opened, at the end of the bar.
 - Close Tab (`Ctrl+W`, `win.close-tab`) closes the tab in front, any but the grid's.
 
@@ -738,6 +748,7 @@ It follows the [GNOME Human Interface Guidelines](https://developer.gnome.org/hi
 - An `AdwDialog` (`Ctrl+Shift+I`, `win.import`) lists the cards and cameras mounted in an `AdwComboRow`, a card being a mount with a `DCIM` folder and a camera one that gvfs mounts through gphoto2, read through its FUSE path.
   The row's folder button adds any folder, its `DCIM` taken where it is a card's root.
 - A card or a camera mounted while a library is open is offered in a toast with Import…, or listed in the dialog where it is open.
+  A Sony camera in PC Remote mode holds nothing to import, told by its USB product id among those libgphoto2 lists for that mode, so its toast offers Open Camera in place of Import….
 - The source is scanned on a worker, and the template entry, the config's `import_template`, is planned from that scan once typing pauses for 300 ms.
   One plan runs at a time, since a plan hashes every photo the library may hold already, and the scan keeps those hashes for the next.
 - Under the entry the first photo's destination shows, or in the error colour why the template names no file.
@@ -751,6 +762,16 @@ It follows the [GNOME Human Interface Guidelines](https://developer.gnome.org/hi
   Edits not saved are asked about after Stop and Close and before the run stops, so their Cancel leaves the import running and the window open.
 - A toast says what was copied, skipped and failed, and the dialog closes, or stays with each failed photo listed with why in the plan's order and Close in place of Import.
 - The library's watcher sees the copies land, so the index is never told.
+
+### Camera
+
+- The Camera tab (`camera/`) tethers a Sony Alpha in PC Remote mode (user decisions 2026-12-17), opened by Camera in the palette and from the toast a camera raises as it connects, for a library here alone, since its shots land in a folder of it.
+- It looks for the camera on USB, lets go of the mount GNOME's gvfs made of it, which would hold its interface, and starts a session on a thread of its own.
+  Meanwhile its stage says it looks and connects beside a spinner, and where it finds no camera or loses one it says why with Try Again.
+- The stage fills the tab and says where shots land, the folder and the template under it, until the first lands and shows there, leaving room for Phase 1b's live view above a strip of settings.
+- Under it the session's shots stand in a row as they land, the newest last and scrolled into view, and a click opens one in the loupe, while a new session starts a row of its own.
+- A bar at the bottom names the camera, counts its shots and gives the last one's path, shows the folder they land in, the grid's when the tab first opens or another of the library chosen through its button, and holds Shoot (`F12`, Lightroom's key for it), which works while the camera is connected.
+- Closing the tab, or opening another library, ends the session on its thread, which lands what the camera handed over and closes the session on the camera, and a window that closes waits up to five seconds for that.
 
 ### Batch rename
 
@@ -1058,6 +1079,12 @@ It follows the [GNOME Human Interface Guidelines](https://developer.gnome.org/hi
 | Pause the Slideshow | `Space` |
 | Next or Previous Photo in the Slideshow | `Right`, `Left` |
 | End the Slideshow | `Escape` |
+
+### Camera
+
+| Action | Keys |
+| --- | --- |
+| Shoot | `F12` |
 
 ### Terminal
 
