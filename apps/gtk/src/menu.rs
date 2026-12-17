@@ -8,8 +8,8 @@ use gtk::prelude::*;
 use gtk::{gdk, gio, glib};
 
 /// The photo menu's sections: what opens or shows the photos, culling, what renames or places
-/// them, where they are, and what is made of them.
-const SECTIONS: [&[&str]; 4] = [
+/// them, where they are, what is made of them, and what takes them away.
+const SECTIONS: [&[&str]; 5] = [
     &[
         "win.open-photo",
         "win.compare",
@@ -25,6 +25,7 @@ const SECTIONS: [&[&str]; 4] = [
         "win.open-in-terminal",
     ],
     &["win.save-as", "win.batch", "win.print"],
+    &["win.trash"],
 ];
 
 /// The culling submenus, after the first section, each the keys' own choices.

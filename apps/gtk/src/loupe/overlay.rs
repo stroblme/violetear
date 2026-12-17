@@ -184,7 +184,8 @@ impl Loupe {
     }
 
     /// The tool keys: `R` crops, `Q` heals, Escape and Enter put a tool down, Delete removes
-    /// the disc picked, `[` and `]` size the discs, and `D` shows the edit pane.
+    /// the disc picked and stays the tool's with none picked, so it never trashes the photo under
+    /// a tool, `[` and `]` size the discs, and `D` shows the edit pane.
     pub(super) fn tool_key(self: &Rc<Self>, key: gdk::Key) -> bool {
         use gdk::Key;
         let tool = self.overlay.tool.get();
@@ -201,7 +202,9 @@ impl Loupe {
             }),
             Key::Escape if tool != Tool::None => self.set_tool(Tool::None),
             Key::Return | Key::KP_Enter if tool.uncropped() => self.set_tool(Tool::None),
-            Key::Delete | Key::BackSpace | Key::KP_Delete => return self.remove_picked(),
+            Key::Delete | Key::BackSpace | Key::KP_Delete => {
+                return self.remove_picked() || tool != Tool::None;
+            }
             Key::bracketleft => return self.resize(0.8),
             Key::bracketright => return self.resize(1.25),
             Key::d | Key::D => match self.window.upgrade() {

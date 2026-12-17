@@ -410,6 +410,44 @@ impl Compare {
         self.decodes.renamed(moves);
     }
 
+    /// Drop the photos at `rels`, deleted, from the pool, a gone candidate stepped on as Right
+    /// steps it and a gone select followed by the candidate as Up does, and go back to the grid
+    /// once no second photo is left.
+    pub fn gone(self: &Rc<Self>, rels: &HashSet<String>) {
+        let (Some(select), Some(candidate)) = (self.item(SELECT), self.item(CANDIDATE)) else {
+            return;
+        };
+        let old = self.pool.take();
+        let pool: Vec<Item> = (old.iter())
+            .filter(|i| !rels.contains(&i.rel()))
+            .cloned()
+            .collect();
+        // The photo of the pool nearest after `from`, else before it, but `skip`.
+        let near = |from: &Item, skip: &Item| {
+            let at = old.iter().position(|i| i == from)?;
+            (old[at + 1..].iter().chain(old[..at].iter().rev()))
+                .find(|i| *i != skip && pool.contains(i))
+                .cloned()
+        };
+        let sides = match (pool.contains(&select), pool.contains(&candidate)) {
+            (true, true) => Some((select, candidate)),
+            (true, false) => near(&candidate, &select).map(|next| (select, next)),
+            (false, true) => near(&candidate, &candidate).map(|next| (candidate, next)),
+            (false, false) => None,
+        };
+        self.pool.replace(pool);
+        match (sides, self.window.upgrade()) {
+            (Some((select, candidate)), _) => self.show(&select, &candidate),
+            (None, Some(window)) => {
+                if self.page.parent().is_some() {
+                    window.tabs.close_page(&window.tabs.page(&self.page));
+                }
+                window.grid_with(None);
+            }
+            (None, None) => {}
+        }
+    }
+
     /// Let go of the photos and what is decoded of them, as the tab closes.
     pub fn clear(&self) {
         self.decodes.clear();

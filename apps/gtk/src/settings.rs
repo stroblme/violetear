@@ -164,6 +164,17 @@ fn culling_group(rows: &Rc<Rows>) -> adw::PreferencesGroup {
     });
     rows.follow(&advance, |row, c| row.set_active(c.auto_advance));
     group.add(&advance);
+    let stacks = adw::SwitchRow::builder()
+        .title("Delete Whole Stacks")
+        .subtitle("Move every photo of a closed stack to the Trash with its top")
+        .active(rows.shell.config.borrow().trash_stacks)
+        .build();
+    stacks.connect_active_notify({
+        let rows = rows.clone();
+        move |row| rows.set(|c| c.trash_stacks = row.is_active())
+    });
+    rows.follow(&stacks, |row, c| row.set_active(c.trash_stacks));
+    group.add(&stacks);
     group
 }
 

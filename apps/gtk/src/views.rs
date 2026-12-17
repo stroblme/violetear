@@ -587,6 +587,7 @@ impl Window {
             }
         });
         self.tabs.add_controller(keys);
+        crate::trash::connect(self);
         let weak = Rc::downgrade(self);
         self.panes.connect_visible_child_name_notify(move |_| {
             if let Some(loupe) = weak.upgrade().and_then(|w| w.loupe()) {

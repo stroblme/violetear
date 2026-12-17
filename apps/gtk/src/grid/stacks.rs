@@ -77,6 +77,16 @@ impl Grid {
             .collect()
     }
 
+    /// The stacks shown closed, each a cell of its top alone, which a deletion of the top takes
+    /// whole where Delete Whole Stacks is on.
+    pub fn closed(&self) -> Vec<Stack> {
+        let opened = self.opened.borrow();
+        (self.answer.borrow().iter())
+            .filter(|s| s.photos.len() > 1 && !opened.contains(&s.top().rel))
+            .cloned()
+            .collect()
+    }
+
     /// `items` with the partners each closed stack's top among them hides, which an edit of the
     /// top writes to as well.
     pub fn with_partners(&self, items: &[Item]) -> Vec<Item> {

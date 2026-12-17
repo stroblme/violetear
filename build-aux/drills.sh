@@ -269,6 +269,11 @@ drill_undo() {
 		on_copy COLIBRI_BENCH_UNDO=1
 }
 
+drill_delete() {
+	expect 'bench delete compare candidate=' "Delete never took a closed stack's photos and sidecars or the loupe's or compare's photo, or the grid, the loupe or compare did not step on to the photo after them" \
+		on_copy COLIBRI_BENCH_DELETE=1
+}
+
 drill_sidebar() {
 	expect 'bench sidebar width=280 narrowest=200 cut=none' "the sidebar never opened at 280 px or dragged down to 200 px or cut a label at 280 px" \
 		on_copy COLIBRI_BENCH_SIDEBAR=1
