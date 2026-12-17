@@ -87,6 +87,9 @@ pub struct Groups {
     groups: RefCell<Vec<Group>>,
     /// The rows bound, by the group each shows.
     rows: RefCell<HashMap<usize, Rc<Row>>>,
+    /// The RAW+JPEG partners of each photo listed that has any, by its path, which a cull here
+    /// reaches (`cull::with_partners`).
+    partners: RefCell<HashMap<String, Vec<Item>>>,
     /// The photo the keys act on, as its group and its place in it.
     active: Cell<(usize, usize)>,
     thumbs: Rc<Thumbs>,
@@ -150,6 +153,7 @@ impl Groups {
             store,
             groups: RefCell::default(),
             rows: RefCell::default(),
+            partners: RefCell::default(),
             active: Cell::new((0, 0)),
             thumbs,
             ticket: Cell::new(0),
@@ -325,8 +329,10 @@ impl Groups {
                             .collect(),
                     }),
                 };
+                let listed: Vec<String> = groups.iter().flatten().map(|(r, _)| r.clone()).collect();
+                let partners = crate::cull::partners(&listed, &photos);
                 let shown = with_photos(&groups, photos);
-                Ok((read, groups, shown))
+                Ok((read, groups, shown, partners))
             });
             let found = found.await;
             let Some(groups) = weak.upgrade().filter(|g| g.ticket.get() == ticket) else {
@@ -337,9 +343,9 @@ impl Groups {
             };
             groups.running.set(false);
             match found {
-                Some(Ok((read, found, shown))) => {
+                Some(Ok((read, found, shown, partners))) => {
                     groups.last.replace(Some((read, found)));
-                    groups.show(&window, shown, asked);
+                    groups.show(&window, shown, partners, asked);
                 }
                 Some(Err(e)) => window.toast(&format!("Cannot look through the library: {e}")),
                 None => {}
@@ -359,9 +365,16 @@ impl Groups {
     /// shows in every view and a cull here writes what the grid's edits left. A photo held already
     /// takes in what the find read, unless a write landed after the grid's query `asked`, and the
     /// rows from the first group that changed on are laid out again, the active photo kept. A
-    /// group keeps the photos Show More brought into its row while it holds any of them.
-    fn show(&self, window: &Window, found: Vec<Vec<(Photo, Option<u32>)>>, asked: u64) {
-        let shared = window.shared();
+    /// group keeps the photos Show More brought into its row while it holds any of them, and the
+    /// listed photos' `partners` are kept for a cull here.
+    fn show(
+        &self,
+        window: &Window,
+        found: Vec<Vec<(Photo, Option<u32>)>>,
+        partners: HashMap<String, Vec<Photo>>,
+        asked: u64,
+    ) {
+        let mut shared = window.shared();
         let more: HashMap<Item, usize> = (self.groups.borrow().iter())
             .filter(|g| g.shown.get() > SHOWN)
             .flat_map(|g| g.items.iter().map(|i| (i.clone(), g.shown.get())))
@@ -371,15 +384,10 @@ impl Groups {
                 let (items, details): (Vec<Item>, Vec<String>) = (group.into_iter())
                     .map(|(photo, distance)| {
                         let details = details(&photo, distance);
-                        let item = match shared.get(&photo.rel) {
-                            Some(item) => {
-                                if item.update(photo, asked) {
-                                    self.thumbs.want(item);
-                                }
-                                item.clone()
-                            }
-                            None => window.item(photo),
-                        };
+                        let (item, changed) = window.item_of(&shared, photo, asked);
+                        if changed {
+                            self.thumbs.want(&item);
+                        }
                         (item, details)
                     })
                     .unzip();
@@ -391,6 +399,21 @@ impl Groups {
                 }
             })
             .collect();
+        // A partner listed too is the one item of its photo.
+        shared.extend(
+            groups
+                .iter()
+                .flat_map(|g| g.items.iter().map(|i| (i.rel(), i.clone()))),
+        );
+        let partners = (partners.into_iter())
+            .map(|(rel, photos)| {
+                let items = photos
+                    .into_iter()
+                    .map(|p| window.item_of(&shared, p, asked).0);
+                (rel, items.collect())
+            })
+            .collect();
+        self.partners.replace(partners);
         let n = groups.len();
         let active = self.active_item().and_then(|item| {
             (groups.iter().enumerate()).find_map(|(at, g)| {
@@ -467,10 +490,21 @@ impl Groups {
         }
     }
 
-    /// Every photo of the groups, which the grid takes as its items as it lists them.
+    /// Every photo of the groups and their partners, which the grid takes as its items as it
+    /// lists them.
     pub fn items(&self) -> Vec<Item> {
+        let partners = self.partners.borrow();
         (self.groups.borrow().iter())
             .flat_map(|g| g.items.iter().cloned())
+            .chain(partners.values().flatten().cloned())
+            .collect()
+    }
+
+    /// The RAW+JPEG partners of `items` among the photos listed.
+    pub fn partners(&self, items: &[Item]) -> Vec<Item> {
+        let partners = self.partners.borrow();
+        (items.iter())
+            .flat_map(|i| partners.get(&i.rel()).into_iter().flatten().cloned())
             .collect()
     }
 
@@ -639,6 +673,7 @@ impl Groups {
     pub fn clear(&self) {
         self.store.remove_all();
         self.groups.take();
+        self.partners.take();
         self.last.take();
         self.ticket.set(self.ticket.get() + 1);
         self.running.set(false);

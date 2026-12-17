@@ -175,6 +175,17 @@ fn culling_group(rows: &Rc<Rows>) -> adw::PreferencesGroup {
     });
     rows.follow(&stacks, |row, c| row.set_active(c.trash_stacks));
     group.add(&stacks);
+    let partners = adw::SwitchRow::builder()
+        .title("Edit RAW+JPEG Partners Together")
+        .subtitle("Rate, flag, label and tag a photo’s partners with it in the duplicates and quality tabs")
+        .active(rows.shell.config.borrow().cull_partners)
+        .build();
+    partners.connect_active_notify({
+        let rows = rows.clone();
+        move |row| rows.set(|c| c.cull_partners = row.is_active())
+    });
+    rows.follow(&partners, |row, c| row.set_active(c.cull_partners));
+    group.add(&partners);
     group
 }
 

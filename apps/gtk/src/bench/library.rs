@@ -94,6 +94,11 @@ pub fn similar(window: &Rc<Window>, shot: Option<PathBuf>) {
     const LATER: &str = "2025/2025-08 Alps/IMG_0105-later.JPG";
     // More copies than a group's row shows at first.
     const LINKS: usize = 30;
+    // A RAW+JPEG pair of the generated library, and a copy of its JPEG.
+    const PAIRED: &str = "2025/2025-08 Alps/IMG_0102.JPG";
+    const RAW: &str = "2025/2025-08 Alps/IMG_0102.CR3";
+    const TWIN: &str = "2025/2025-08 Alps/IMG_0102-twin.JPG";
+    let done = Rc::new(std::cell::Cell::new(false));
     let (mut step, mut last, mut waited) = (0, String::new(), 0);
     poll(window, move |window| {
         let Some(root) = ready(window, 1, "similar") else {
@@ -309,8 +314,48 @@ pub fn similar(window: &Rc<Window>, shot: Option<PathBuf>) {
                         "Show 24 More did not show the rest or the arrows did not reach it",
                     );
                 }
-                return true;
+                // A copy of a JPEG whose CR3 lies beside it, while the grid shows another folder,
+                // so no closed stack of the grid's stands for the pair.
+                if let Err(e) = std::fs::copy(root.join(PAIRED), root.join(TWIN)) {
+                    fail("similar", &format!("cannot copy {PAIRED}: {e}"));
+                }
+                window.show_folder("2026");
             }
+            // Rated in the tab, it reaches its CR3 while Preferences say so, and not once off.
+            11 => {
+                let Some(groups) = window.groups.borrow().clone() else {
+                    return false;
+                };
+                let shown = window
+                    .grid()
+                    .is_some_and(|g| g.settled() && g.folder() == "2026");
+                if !shown || !listed(window).is_some_and(|g| together(&g, &[PAIRED, TWIN])) {
+                    return false;
+                }
+                window
+                    .tabs
+                    .set_selected_page(&window.tabs.page(&groups.page));
+                groups.activate(PAIRED);
+                groups.press(gdk::Key::_2);
+                window.shell.update(|c| c.cull_partners = false);
+                groups.press(gdk::Key::_3);
+                let (writes, done) = (window.writes.clone(), done.clone());
+                glib::spawn_future_local(async move {
+                    writes.run(|| ()).await;
+                    let rating =
+                        |rel: &str| sidecar::read(&root.join(rel)).unwrap_or_default().rating;
+                    let (jpeg, raw) = (rating(PAIRED), rating(RAW));
+                    println!("bench similar partners jpeg={jpeg:?} raw={raw:?}");
+                    if (jpeg, raw) != (Some(3), Some(2)) {
+                        fail(
+                            "similar",
+                            "a cull in the tab did not reach the partner as asked",
+                        );
+                    }
+                    done.set(true);
+                });
+            }
+            12 => return done.get(),
             _ => return false,
         }
         step += 1;

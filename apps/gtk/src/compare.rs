@@ -448,6 +448,11 @@ impl Compare {
         open.then_some([self.item(SELECT)?, self.item(CANDIDATE)?])
     }
 
+    /// The tab compare was opened from.
+    pub fn from(&self) -> Front {
+        self.from.get()
+    }
+
     /// The photos the candidate steps through.
     pub fn pool(&self) -> Vec<Item> {
         self.pool.borrow().clone()

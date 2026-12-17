@@ -11,6 +11,7 @@
 //! focus_mode = false
 //! auto_advance = true
 //! trash_stacks = false
+//! cull_partners = true
 //! stacks = true
 //! import_template = "{year}/{year}-{month}-{day}/{name}"
 //! import_move = false
@@ -91,6 +92,9 @@ pub struct Config {
     pub auto_advance: bool,
     /// Move every photo of a closed stack to the Trash with its top. On by default.
     pub trash_stacks: bool,
+    /// Reach a photo's RAW+JPEG partners with a cull or an Info edit in the duplicates and
+    /// quality tabs. On by default.
+    pub cull_partners: bool,
     /// Show a stack as one cell in the grid, as the header's Stacks toggle says. On by default.
     pub stacks: bool,
     /// The name template the last import filed its photos by (`rename::Template`).
@@ -172,6 +176,7 @@ impl Default for Config {
             focus_mode: true,
             auto_advance: false,
             trash_stacks: true,
+            cull_partners: true,
             stacks: true,
             import_template: "{year}/{year}-{month}-{day}/{name}".to_string(),
             import_move: false,

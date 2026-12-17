@@ -4,12 +4,18 @@
 //! Every edit shows at once on the photos' items and is written by [`write`] on the window's one
 //! writer thread, in order, so a slow disk never holds up typing and two quick edits of one photo
 //! land as they were made.
+//!
+//! An edit reaches the partners a closed stack's top stands for in the grid, and in the duplicates
+//! or quality tab every RAW+JPEG partner the tab does not list itself, while Preferences say so.
 
 use crate::fade;
 use crate::item::Item;
+use crate::views::Front;
 use crate::window::{Window, photos};
-use colibri_core::{Flag, Label, Meta};
+use colibri_core::{Flag, Label, Meta, Photo};
 use gtk::{gdk, glib};
+use std::collections::{HashMap, HashSet};
+use std::path::{Path, PathBuf};
 use std::rc::Rc;
 
 /// What a culling key does.
@@ -102,15 +108,86 @@ pub fn apply(window: &Rc<Window>, items: &[Item], edit: Edit, counted: bool) {
     }
 }
 
-/// `items` and the partners a closed stack's top among them stands for, each with its meta as
+/// `items` and the partners an edit of them reaches ([`with_partners`]), each with its meta as
 /// `change` leaves it.
 pub fn changed(window: &Window, items: &[Item], change: impl Fn(&mut Meta)) -> Vec<(Item, Meta)> {
-    let changed = window.with_partners(items).into_iter().map(|item| {
+    let changed = with_partners(window, items).into_iter().map(|item| {
         let mut meta = item.meta();
         change(&mut meta);
         (item, meta)
     });
     changed.collect()
+}
+
+/// Whom an edit reaches besides its photos.
+#[derive(Debug, PartialEq)]
+enum Reach {
+    /// The partners a closed stack's top among them hides in the grid.
+    Stacks,
+    /// The RAW+JPEG partners the duplicates or quality tab keeps of them.
+    Tab(Front),
+    /// No other photo.
+    Alone,
+}
+
+/// Whom an edit made in the view `from` reaches, with Edit RAW+JPEG Partners Together `on`: in
+/// the duplicates or quality tab, and in compare opened from one, the tab's partners or none,
+/// whatever the grid holds, and elsewhere the grid's closed stacks.
+fn reach(from: Front, on: bool) -> Reach {
+    match from {
+        Front::Groups | Front::Quality if on => Reach::Tab(from),
+        Front::Groups | Front::Quality => Reach::Alone,
+        _ => Reach::Stacks,
+    }
+}
+
+/// `items` with the partners an edit of them reaches ([`reach`]).
+// ponytail: an Info entry written as the pane moves on to another tab's photos goes by the tab
+// now in front.
+fn with_partners(window: &Window, items: &[Item]) -> Vec<Item> {
+    let from = match window.front() {
+        Front::Compare => (window.compare.borrow().as_ref()).map_or(Front::Grid, |c| c.from()),
+        front => front,
+    };
+    let partners = match reach(from, window.shell.config.borrow().cull_partners) {
+        Reach::Stacks => return window.with_partners(items),
+        Reach::Alone => return items.to_vec(),
+        Reach::Tab(Front::Groups) => (window.groups.borrow().as_ref()).map(|g| g.partners(items)),
+        Reach::Tab(_) => (window.quality.borrow().as_ref()).map(|q| q.partners(items)),
+    };
+    let mut all = items.to_vec();
+    let mut seen: HashSet<Item> = all.iter().cloned().collect();
+    all.extend(
+        partners
+            .into_iter()
+            .flatten()
+            .filter(|p| seen.insert(p.clone())),
+    );
+    all
+}
+
+/// The partners among `photos` of each photo `listed` names that has any, by its path: the other
+/// files of its folder that share its stem, as a stack pairs them, and that `listed` leaves out,
+/// since a photo listed is culled on its own, as the best a group keeps.
+pub fn partners(listed: &[String], photos: &[Photo]) -> HashMap<String, Vec<Photo>> {
+    let stem = |rel: &str| Path::new(rel).with_extension("");
+    let named: HashSet<&str> = listed.iter().map(String::as_str).collect();
+    let wanted: HashSet<PathBuf> = listed.iter().map(|rel| stem(rel)).collect();
+    let mut by_stem: HashMap<PathBuf, Vec<&Photo>> = HashMap::new();
+    for photo in photos.iter().filter(|p| !named.contains(p.rel.as_str())) {
+        let key = stem(&photo.rel);
+        if wanted.contains(&key) {
+            by_stem.entry(key).or_default().push(photo);
+        }
+    }
+    (listed.iter())
+        .filter_map(|rel| {
+            let others: Vec<Photo> = (by_stem.get(&stem(rel))?.iter())
+                .map(|p| (*p).clone())
+                .collect();
+            (!others.is_empty()).then(|| (rel.clone(), others))
+        })
+        .collect()
 }
 
 /// Write `metas` as [`store`] does, as a step of the window's history, and answer its id, `None`
@@ -205,6 +282,42 @@ pub fn store(window: &Rc<Window>, metas: Vec<(Item, Meta)>) -> Vec<(Item, Meta)>
 mod tests {
     use super::*;
     use gdk::{Key, ModifierType as M};
+
+    #[test]
+    fn a_photos_partners_share_its_folder_and_its_stem() {
+        let photo = |rel: &str| Photo {
+            rel: rel.to_string(),
+            kind: colibri_core::Kind::Image,
+            size: 1,
+            mtime_ns: 1,
+            exif: Default::default(),
+            meta: Default::default(),
+        };
+        let photos = ["a/IMG_1.JPG", "a/IMG_1.CR3", "a/IMG_10.JPG", "b/IMG_1.CR3"];
+        let photos = photos.into_iter().chain(["a/IMG_2.JPG", "a/IMG_2.tif"]);
+        let photos: Vec<Photo> = photos.map(photo).collect();
+        let listed = ["a/IMG_1.JPG", "a/IMG_10.JPG", "a/IMG_2.JPG", "a/IMG_2.tif"];
+        let found = partners(&listed.map(String::from), &photos);
+        let rels = |rel: &str| found[rel].iter().map(|p| p.rel.clone()).collect::<Vec<_>>();
+        assert_eq!(rels("a/IMG_1.JPG"), ["a/IMG_1.CR3"]);
+        assert!(
+            !found.contains_key("a/IMG_10.JPG"),
+            "a stem that only begins alike"
+        );
+        assert!(
+            !found.contains_key("a/IMG_2.JPG"),
+            "a partner listed is culled alone"
+        );
+    }
+
+    #[test]
+    fn a_tabs_edit_reaches_its_partners_or_none_and_elsewhere_the_closed_stacks() {
+        assert_eq!(reach(Front::Groups, true), Reach::Tab(Front::Groups));
+        let off = reach(Front::Quality, false);
+        assert_eq!(off, Reach::Alone, "switched off, whatever the grid holds");
+        assert_eq!(reach(Front::Grid, false), Reach::Stacks);
+        assert_eq!(reach(Front::Loupe, true), Reach::Stacks);
+    }
 
     #[test]
     fn lightrooms_keys_cull_alone() {

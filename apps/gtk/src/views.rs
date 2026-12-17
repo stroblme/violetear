@@ -318,6 +318,21 @@ impl Window {
         item
     }
 
+    /// The item `known` holds for `photo`, which takes `photo` in unless a write landed after the
+    /// grid's query `asked`, or else a new one, and whether its file changed, so a tab asks for
+    /// its thumbnail again.
+    pub(crate) fn item_of(
+        &self,
+        known: &HashMap<String, Item>,
+        photo: colibri_core::Photo,
+        asked: u64,
+    ) -> (Item, bool) {
+        match known.get(&photo.rel) {
+            Some(item) => (item.clone(), item.update(photo, asked)),
+            None => (self.item(photo), false),
+        }
+    }
+
     /// `items` with the partners each closed stack's top among them stands for in the grid.
     pub(crate) fn with_partners(&self, items: &[Item]) -> Vec<Item> {
         match self.grid() {
