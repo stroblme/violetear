@@ -14,19 +14,21 @@ use std::collections::HashMap;
 use std::hash::{DefaultHasher, Hash, Hasher};
 use std::rc::{Rc, Weak};
 
-/// A row of the list: the group's heading, its Reject All but the Best button and its tiles.
+/// A row of the list: the group's heading, its Reject All but the Best button, its tiles and its
+/// Show More button under them.
 pub(super) struct Row {
     pub root: gtk::Box,
     pub title: gtk::Label,
     pub subtitle: gtk::Label,
     pub tiles: gtk::FlowBox,
-    pub more: gtk::Label,
+    pub more: gtk::Button,
     pub shown: RefCell<Vec<Rc<Tile>>>,
     /// The group bound, which the button rejects in and a click on a tile picks in.
     pub group: Rc<Cell<Option<usize>>>,
 }
 
-/// A row's widgets, its button rejecting in the group the row is bound to through `groups`.
+/// A row's widgets, its buttons rejecting in or showing more of the group the row is bound to
+/// through `groups`.
 pub(super) fn row(groups: &Weak<Groups>) -> Row {
     let title = gtk::Label::builder()
         .xalign(0.0)
@@ -52,9 +54,10 @@ pub(super) fn row(groups: &Weak<Groups>) -> Row {
         .column_spacing(6)
         .row_spacing(6)
         .build();
-    let more = gtk::Label::builder()
-        .xalign(0.0)
-        .css_classes(["dimmed"])
+    // Never taking the keyboard, which stays with the photos.
+    let more = gtk::Button::builder()
+        .halign(gtk::Align::Start)
+        .focus_on_click(false)
         .build();
     let root = gtk::Box::builder()
         .orientation(gtk::Orientation::Vertical)
@@ -80,6 +83,12 @@ pub(super) fn row(groups: &Weak<Groups>) -> Row {
     reject.connect_clicked(move |_| {
         if let (Some(groups), Some(at)) = (weak.upgrade(), group.get()) {
             groups.keep_best(at);
+        }
+    });
+    let (weak, group) = (groups.clone(), row.group.clone());
+    row.more.connect_clicked(move |_| {
+        if let (Some(groups), Some(at)) = (weak.upgrade(), group.get()) {
+            groups.show_more(at);
         }
     });
     row

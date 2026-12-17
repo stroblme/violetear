@@ -26,8 +26,8 @@ use std::collections::HashMap;
 use std::rc::{Rc, Weak};
 use std::sync::Arc;
 
-/// The most photos a group's row shows, the rest counted under them, so a timelapse of thousands
-/// of alike frames stays one row of tiles.
+/// The photos a group's row shows at first, and how many more each press of its Show More button
+/// shows, so a timelapse of thousands of alike frames stays one row of tiles.
 const SHOWN: usize = 24;
 
 /// What the tab lists.
@@ -49,11 +49,26 @@ impl Find {
     }
 }
 
-/// One group: its photos, and what each one's tile says under its folder.
-#[derive(PartialEq)]
+/// One group: its photos, what each one's tile says under its folder, and how many of them its
+/// row shows, which Show More raises and a find of the same group keeps.
 struct Group {
     items: Vec<Item>,
     details: Vec<String>,
+    shown: Cell<usize>,
+}
+
+impl Group {
+    /// How many photos the row shows, which the arrows reach.
+    fn shown(&self) -> usize {
+        self.items.len().min(self.shown.get())
+    }
+}
+
+/// Alike as the rows lay them out, whatever their rows show.
+impl PartialEq for Group {
+    fn eq(&self, other: &Group) -> bool {
+        self.items == other.items && self.details == other.details
+    }
 }
 
 pub struct Groups {
@@ -198,8 +213,9 @@ impl Groups {
             Find::Duplicates => "The same bytes",
             Find::Similar => "Alike by their pHash",
         });
+        let shown_n = group.shown();
         let mut shown = row.shown.borrow_mut();
-        while shown.len() < n.min(SHOWN) {
+        while shown.len() < shown_n {
             let tile = Tile::new();
             let child = gtk::FlowBoxChild::builder()
                 .child(&tile.root)
@@ -232,7 +248,7 @@ impl Groups {
         }
         for (place, tile) in shown.iter().enumerate() {
             let child = tile.root.parent();
-            match group.items.get(place) {
+            match group.items.get(place).filter(|_| place < shown_n) {
                 Some(item) => {
                     tile.bind(item, &group.details[place], &[], &self.thumbs);
                     tile.set_active(self.active.get() == (at, place));
@@ -240,18 +256,22 @@ impl Groups {
                 None => tile.unbind(&self.thumbs),
             }
             if let Some(child) = child {
-                child.set_visible(place < n);
+                child.set_visible(place < shown_n);
             }
         }
-        row.more
-            .set_label(&format!("And {} more", n.saturating_sub(SHOWN)));
-        row.more.set_visible(n > SHOWN);
+        let more = (n - shown_n).min(SHOWN);
+        row.more.set_label(&format!("Show {more} More"));
+        row.more.set_visible(more > 0);
         self.rows.borrow_mut().insert(at, row.clone());
     }
 
     fn unbind(&self, row: &Row) {
+        // Only its own entry, as a row bound to the group since may hold it already.
         if let Some(at) = row.group.take() {
-            self.rows.borrow_mut().remove(&at);
+            let mut rows = self.rows.borrow_mut();
+            if rows.get(&at).is_some_and(|r| std::ptr::eq(r.as_ref(), row)) {
+                rows.remove(&at);
+            }
         }
         for tile in row.shown.borrow().iter() {
             tile.unbind(&self.thumbs);
@@ -336,12 +356,17 @@ impl Groups {
     /// Show `found`, each photo the one item the window has for it (`Window::shared`), so an edit
     /// shows in every view and a cull here writes what the grid's edits left. A photo held already
     /// takes in what the find read, unless a write landed after the grid's query `asked`, and the
-    /// rows from the first group that changed on are laid out again, the active photo kept.
+    /// rows from the first group that changed on are laid out again, the active photo kept. A
+    /// group keeps the photos Show More brought into its row while it holds any of them.
     fn show(&self, window: &Window, found: Vec<Vec<(Photo, Option<u32>)>>, asked: u64) {
         let shared = window.shared();
+        let more: HashMap<Item, usize> = (self.groups.borrow().iter())
+            .filter(|g| g.shown.get() > SHOWN)
+            .flat_map(|g| g.items.iter().map(|i| (i.clone(), g.shown.get())))
+            .collect();
         let groups: Vec<Group> = (found.into_iter())
             .map(|group| {
-                let (items, details) = (group.into_iter())
+                let (items, details): (Vec<Item>, Vec<String>) = (group.into_iter())
                     .map(|(photo, distance)| {
                         let details = details(&photo, distance);
                         let item = match shared.get(&photo.rel) {
@@ -356,14 +381,19 @@ impl Groups {
                         (item, details)
                     })
                     .unzip();
-                Group { items, details }
+                let shown = items.iter().filter_map(|i| more.get(i)).max();
+                Group {
+                    items,
+                    details,
+                    shown: Cell::new(shown.map_or(SHOWN, |&n| n)),
+                }
             })
             .collect();
         let n = groups.len();
         let active = self.active_item().and_then(|item| {
             (groups.iter().enumerate()).find_map(|(at, g)| {
                 let place = g.items.iter().position(|i| *i == item)?;
-                (place < SHOWN).then_some((at, place))
+                (place < g.shown()).then_some((at, place))
             })
         });
         let was = self.active.replace(active.unwrap_or((0, 0)));
@@ -514,6 +544,17 @@ impl Groups {
         }
     }
 
+    /// Show the next [`SHOWN`] photos of group `at` in its row, which the arrows then reach.
+    fn show_more(self: &Rc<Self>, at: usize) {
+        if let Some(group) = self.groups.borrow().get(at) {
+            group.shown.set(group.shown.get() + SHOWN);
+        }
+        let row = self.rows.borrow().get(&at).cloned();
+        if let Some(row) = row {
+            self.bind(&row, at);
+        }
+    }
+
     /// What a key does in the tab: Left and Right step through the photos, Up and Down move to
     /// the group before or after, Enter opens the photo in the loupe, `B` keeps the group's best,
     /// Escape goes back to the grid, and the culling keys cull the photo.
@@ -522,9 +563,7 @@ impl Groups {
         let Some(window) = self.window.upgrade() else {
             return false;
         };
-        let sizes: Vec<usize> = (self.groups.borrow().iter())
-            .map(|g| g.items.len().min(SHOWN))
-            .collect();
+        let sizes: Vec<usize> = self.groups.borrow().iter().map(Group::shown).collect();
         let Some(&last) = sizes.last() else {
             if key == Key::Escape {
                 window.grid_with(None);
@@ -597,5 +636,34 @@ impl Groups {
     #[cfg(feature = "bench")]
     pub fn press(self: &Rc<Self>, key: gdk::Key) -> bool {
         self.key(key, gdk::ModifierType::empty())
+    }
+
+    /// Press the Show More button of group `at`'s row, while the row is laid out.
+    #[cfg(feature = "bench")]
+    pub fn more(&self, at: usize) -> bool {
+        let row = self.rows.borrow().get(&at).cloned();
+        row.filter(|r| r.more.is_visible())
+            .map(|r| r.more.emit_clicked())
+            .is_some()
+    }
+
+    /// Scroll to the end of the groups, for a picture of the last row's Show More.
+    #[cfg(feature = "bench")]
+    pub fn scroll_to_end(&self) {
+        let adjustment = self.scroller.vadjustment();
+        adjustment.set_value(adjustment.upper() - adjustment.page_size());
+    }
+
+    /// How many tiles group `at`'s row shows, while it is laid out.
+    #[cfg(feature = "bench")]
+    pub fn shown(&self, at: usize) -> Option<usize> {
+        let row = self.rows.borrow().get(&at).cloned()?;
+        let shown = row.shown.borrow();
+        Some(
+            shown
+                .iter()
+                .filter(|t| t.root.parent().is_some_and(|c| c.is_visible()))
+                .count(),
+        )
     }
 }

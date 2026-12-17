@@ -126,10 +126,14 @@
 //!   tab's item, rates the group's last photo 3 from the tab, adds a second exact copy and prints
 //!   `bench similar followed groups=<n> active=<rel> rating=<n>` once the tab lists it unasked,
 //!   presses Enter there and prints `bench similar opened <rel>` once the loupe shows that photo,
-//!   and lists the duplicates the same way as `bench similar duplicates=<n>`. It exits 1 unless
-//!   the copies are grouped with their photo, the grid shares the tab's items, the tab follows
-//!   the added copy keeping its active photo and rating, Enter opens that photo and the exact
-//!   copies are the one duplicate.
+//!   and lists the duplicates the same way as `bench similar duplicates=<n>`. Then it links 30
+//!   more copies, presses the group's Show 24 More once the tab lists them (a picture at
+//!   `<file>.more.png` before it), steps Right from the last photo the row showed at first and
+//!   presses End, and prints `bench similar more shown=<n>-><m> of=<k> right=<rel> end=<rel>`.
+//!   It exits 1 unless the copies are grouped with their photo, the grid shares the tab's items,
+//!   the tab follows the added copy keeping its active photo and rating, Enter opens that photo,
+//!   the exact copies are the one duplicate and Show 24 More shows the rest of the group, which
+//!   the arrows reach.
 //! - `COLIBRI_BENCH_QUALITY=1` (or `<file.png>` for a picture of the suspects) with a folder
 //!   inside `/tmp`: adds two copies of one photo blurred
 //!   by a Gaussian of σ 3 and of σ 5, waits for the analysis pass, lists the quality suspects of

@@ -92,6 +92,8 @@ pub fn similar(window: &Rc<Window>, shot: Option<PathBuf>) {
     const COPY: &str = "2025/2025-08 Alps/IMG_0105-copy.JPG";
     const SMALL: &str = "2025/2025-08 Alps/IMG_0105-small.jpg";
     const LATER: &str = "2025/2025-08 Alps/IMG_0105-later.JPG";
+    // More copies than a group's row shows at first.
+    const LINKS: usize = 30;
     let (mut step, mut last, mut waited) = (0, String::new(), 0);
     poll(window, move |window| {
         let Some(root) = ready(window, 1, "similar") else {
@@ -207,6 +209,51 @@ pub fn similar(window: &Rc<Window>, shot: Option<PathBuf>) {
                 }
                 if groups.len() != 1 || !together(&groups, &[SOURCE, COPY, LATER]) {
                     fail("similar", "the exact copies are not the one duplicate");
+                }
+                // Enough more copies that the group's row shows only some of them.
+                for i in 0..LINKS {
+                    let link = root.join(format!("2025/2025-08 Alps/IMG_0105-link-{i:02}.JPG"));
+                    if let Err(e) = std::fs::hard_link(root.join(SOURCE), link) {
+                        fail("similar", &format!("cannot link {SOURCE}: {e}"));
+                    }
+                }
+                waited = 0;
+            }
+            8 => {
+                let Some(groups) = window.groups.borrow().clone() else {
+                    return false;
+                };
+                let Some(rels) = listed(window).and_then(|g| g.into_iter().next()) else {
+                    return false;
+                };
+                let n = rels.len();
+                if n < 3 + LINKS || groups.shown(0).is_none() {
+                    return false;
+                }
+                let shot = shot.as_ref().map(|s| s.with_extension("more.png"));
+                groups.scroll_to_end();
+                if !pictured(window, shot.as_deref(), &mut waited) {
+                    return false;
+                }
+                let before = groups.shown(0).unwrap_or_default();
+                if !groups.more(0) {
+                    fail("similar", "the group's row offers no Show 24 More");
+                }
+                let after = groups.shown(0).unwrap_or_default();
+                // The last photo the row showed at first, then one Show 24 More brought in.
+                groups.activate(&rels[before - 1]);
+                groups.press(gdk::Key::Right);
+                let right = window.current().first().map(|i| i.rel());
+                groups.press(gdk::Key::End);
+                let end = window.current().first().map(|i| i.rel());
+                println!(
+                    "bench similar more shown={before}->{after} of={n} right={right:?} end={end:?}"
+                );
+                if after != n || right.as_ref() != rels.get(before) || end.as_ref() != rels.last() {
+                    fail(
+                        "similar",
+                        "Show 24 More did not show the rest or the arrows did not reach it",
+                    );
                 }
                 return true;
             }
