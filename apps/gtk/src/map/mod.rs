@@ -432,6 +432,11 @@ impl Map {
         let mut pins = self.pins.borrow_mut();
         let mut kept = HashMap::new();
         let mut wanted = Vec::new();
+        // Where the markers so far stand, which each next one steps off, in the order of their
+        // grid squares, so that order alone settles who steps aside.
+        // ponytail: only the markers laid out count, so a chain of them each stepping off the
+        // last could reach in from past half a screen and move one on a pan; lay out more if so.
+        let mut placed = Vec::new();
         for cluster in clusters.iter().filter(near) {
             let members: Vec<String> = (cluster.members.iter())
                 .map(|&i| spots[i].rel.clone())
@@ -456,8 +461,10 @@ impl Map {
             };
             // Stepped off the cities' names it would cover, as far as the zoom shows.
             let place = cluster::world(cluster.lat, cluster.lon);
-            let (dx, dy) = self.names.nudge(&self.map, place, zoom);
-            let (lat, lon) = cluster::location(place.0 + dx / scale, place.1 + dy / scale);
+            let (dx, dy) = self.names.nudge(&self.map, place, zoom, &placed);
+            let at = (place.0 + dx / scale, place.1 + dy / scale);
+            placed.push(at);
+            let (lat, lon) = cluster::location(at.0, at.1);
             pin.marker.set_location(lat, lon);
             if pin.picture.paintable().is_none() {
                 wanted.push(pin.top.clone());
@@ -576,6 +583,23 @@ impl Map {
                 Some(((mx - px) * scale, (my - py) * scale))
             })
             .collect()
+    }
+
+    /// How many pairs of the markers shown overlap, edges that meet apart, for the map drill.
+    #[cfg(feature = "bench")]
+    pub fn overlaps(&self) -> usize {
+        let (scale, edge) = (2f64.powf(self.zoom()), f64::from(PIN + 4) - 0.5);
+        let pins = self.pins.borrow();
+        let at: Vec<(f64, f64)> = (pins.values())
+            .map(|p| cluster::world(p.marker.latitude(), p.marker.longitude()))
+            .collect();
+        let apart = |a: (f64, f64), b: (f64, f64)| {
+            ((a.0 - b.0) * scale).abs() >= edge || ((a.1 - b.1) * scale).abs() >= edge
+        };
+        (0..at.len())
+            .flat_map(|i| (i + 1..at.len()).map(move |j| (i, j)))
+            .filter(|&(i, j)| !apart(at[i], at[j]))
+            .count()
     }
 
     /// Centre the map on `lat` and `lon` at `zoom` at once, as the map drill does.
