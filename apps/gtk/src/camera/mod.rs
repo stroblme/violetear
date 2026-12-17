@@ -24,6 +24,8 @@ const POLL: Duration = Duration::from_millis(100);
 /// A shot's thumbnail in the strip, and the last shot on the stage, the spec's xx-large.
 const THUMB: u32 = 128;
 const STAGE: u32 = 1024;
+/// How long a camera another program still holds is waited for, ten times.
+const BUSY: Duration = Duration::from_millis(200);
 const NO_CAMERA: &str = "Connect a Sony Alpha by USB with its USB Connection Mode set to PC Remote";
 
 /// What the tab asks of the session.
@@ -57,6 +59,8 @@ pub struct Camera {
     folder_label: gtk::Label,
     /// The folder shots land in, from the library's root.
     folder: RefCell<String>,
+    /// The template the session names them by, under that folder.
+    template: RefCell<String>,
     commands: RefCell<Option<mpsc::Sender<Command>>>,
     /// The camera's name while a session is up.
     ready: RefCell<Option<String>>,
@@ -195,6 +199,7 @@ impl Camera {
             said,
             folder_label,
             folder: RefCell::new(folder),
+            template: RefCell::default(),
             commands: RefCell::default(),
             ready: RefCell::default(),
             session: Cell::new(0),
@@ -260,7 +265,16 @@ impl Camera {
             };
             unmount(&found.device()).await;
             if camera.looking.replace(false) {
-                camera.start(move || Ok(Box::new(found.open()?)));
+                camera.start(move || {
+                    // gvfs's daemon may let go of the camera a moment after its mount went.
+                    for _ in 0..10 {
+                        match found.open() {
+                            Err(colibri_camera::Error::Busy) => std::thread::sleep(BUSY),
+                            opened => return Ok(Box::new(opened?)),
+                        }
+                    }
+                    Ok(Box::new(found.open()?))
+                });
             }
         });
     }
@@ -277,6 +291,7 @@ impl Camera {
         let (tell, mut news) = futures_channel::mpsc::unbounded();
         let folder = root.join(&*self.folder.borrow());
         let template = window.shell.config.borrow().import_template.clone();
+        self.template.replace(template.clone());
         let started = std::thread::Builder::new()
             .name("camera".into())
             .spawn(move || session(link, folder, &template, &asked, &tell));
@@ -284,6 +299,13 @@ impl Camera {
             return self.ended(Some(format!("Cannot start the session: {e}")));
         }
         self.commands.replace(Some(commands));
+        // A session shows its own shots.
+        while let Some(tile) = self.strip.first_child() {
+            self.strip.remove(&tile);
+        }
+        self.shots.set_visible(false);
+        self.landed.set(0);
+        self.last.set_paintable(None::<&gtk::gdk::Paintable>);
         self.say("Connecting", "", true);
         let (weak, nth) = (Rc::downgrade(self), self.session.get() + 1);
         self.session.set(nth);
@@ -306,12 +328,11 @@ impl Camera {
                 self.said.set_label(&format!("{name} is connected"));
                 self.ready.replace(Some(name.clone()));
                 if self.landed.get() == 0 {
-                    let place = self.folder_label.label();
-                    self.say(
-                        &name,
-                        &format!("Shoot here or on the camera, and each shot lands in {place}"),
-                        false,
+                    let (place, template) = (self.folder_label.label(), self.template.borrow());
+                    let said = format!(
+                        "Shoot here or on the camera, and each shot lands in {place} as {template}"
                     );
+                    self.say(&name, &said, false);
                 } else {
                     self.stage.set_visible_child_name("last");
                 }
@@ -342,7 +363,7 @@ impl Camera {
         };
         let name = self.ready.borrow().clone().unwrap_or_default();
         self.said
-            .set_label(&format!("{name} is connected, {shots}"));
+            .set_label(&format!("{name} is connected, {shots}, the last as {rel}"));
         let picture = gtk::Picture::builder()
             .content_fit(gtk::ContentFit::Cover)
             .width_request(96)
@@ -546,6 +567,16 @@ fn session(
     let model = info.model.clone();
     // `{seq}` counts this session's shots from the first free number.
     let mut next = 1;
+    let land = |shot: colibri_camera::Shot, folder: &Path, next: &mut usize| {
+        let files: Vec<(String, Vec<u8>)> = shot.into_iter().map(|f| (f.name, f.bytes)).collect();
+        match colibri_core::import::land_shot(folder, template, &files, &model, next) {
+            Ok(paths) => say(News::Landed(paths)),
+            Err(e) => say(News::Lost(format!(
+                "Cannot save the shot {}: {e}",
+                files[0].0
+            ))),
+        }
+    };
     let failed = loop {
         match asked.try_recv() {
             Ok(Command::Shoot) => {
@@ -562,17 +593,13 @@ fn session(
             Err(e) => break Some(format!("Cannot reach the camera: {e}")),
         };
         for shot in shots {
-            let files: Vec<(String, Vec<u8>)> =
-                shot.into_iter().map(|f| (f.name, f.bytes)).collect();
-            match colibri_core::import::land_shot(&folder, template, &files, &model, &mut next) {
-                Ok(paths) => say(News::Landed(paths)),
-                Err(e) => say(News::Lost(format!(
-                    "Cannot save the shot {}: {e}",
-                    files[0].0
-                ))),
-            }
+            land(shot, &folder, &mut next);
         }
     };
+    // The files read and still waiting for a partner, which the camera holds no more.
+    for shot in camera.rest() {
+        land(shot, &folder, &mut next);
+    }
     if failed.is_none()
         && let Err(e) = camera.close()
     {
