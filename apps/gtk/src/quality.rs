@@ -4,7 +4,8 @@
 //! The scan rejects nothing itself. The suspects are selected as the grid's photos are, with the
 //! pointer, Shift, Ctrl and `Ctrl+A` or Select All, the first one whenever a scan leaves none
 //! selected, and Reject Selected, or `X`, rejects them through the culling's writes with Undo in
-//! its toast. Enter or a double-click opens a suspect in the loupe. The scan runs again after
+//! its toast. Enter or a double-click opens a suspect in the loupe, and `C` compares the selected
+//! suspects, or the one selected with the rest. The scan runs again after
 //! each burst of the library's news, keeping the selection. The thresholds are the config's
 //! `[quality]` table.
 
@@ -13,6 +14,7 @@ use crate::cull::{self, Edit};
 use crate::grid::thumbs::Thumbs;
 use crate::item::Item;
 use crate::tile::Tile;
+use crate::views::Front;
 use crate::window::Window;
 use crate::work::off_thread;
 use adw::prelude::*;
@@ -20,7 +22,7 @@ use colibri_core::quality::Reason;
 use colibri_core::{Flag, Query};
 use gtk::{gio, glib};
 use std::cell::{Cell, RefCell};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::rc::{Rc, Weak};
 
 /// Each suspect's reasons, by its path, which the cells read as they bind.
@@ -213,27 +215,30 @@ impl Quality {
         });
         let keys = gtk::EventControllerKey::new();
         let weak = Rc::downgrade(self);
-        keys.connect_key_pressed(move |_, key, _, state| {
-            let Some(quality) = weak.upgrade() else {
-                return glib::Propagation::Proceed;
-            };
-            let Some(window) = quality.window.upgrade() else {
-                return glib::Propagation::Proceed;
-            };
-            if key == gtk::gdk::Key::Escape {
-                window.grid_with(None);
-                return glib::Propagation::Stop;
-            }
-            match cull::key(&window, &quality.selected(), key, state) {
-                true => glib::Propagation::Stop,
-                false => glib::Propagation::Proceed,
-            }
+        keys.connect_key_pressed(move |_, key, _, state| match weak.upgrade() {
+            Some(quality) if quality.key(key, state) => glib::Propagation::Stop,
+            _ => glib::Propagation::Proceed,
         });
         self.view.add_controller(keys);
         let thumbs = self.thumbs.clone();
         self.view.connect_scale_factor_notify(move |view| {
             thumbs.set_edge(crate::grid::thumb_edge(view.scale_factor()));
         });
+    }
+
+    /// What a key does on the suspects: Escape goes back to the grid, `C` compares them, and the
+    /// culling keys cull the selection.
+    fn key(&self, key: gtk::gdk::Key, state: gtk::gdk::ModifierType) -> bool {
+        use gtk::gdk::Key;
+        let Some(window) = self.window.upgrade() else {
+            return false;
+        };
+        match key {
+            Key::Escape => window.grid_with(None),
+            Key::c | Key::C if cull::alone(state) => crate::compare::open(&window),
+            _ => return cull::key(&window, &self.selected(), key, state),
+        }
+        true
     }
 
     /// Scan the grid's folder, or the whole library as the scope says.
@@ -303,7 +308,7 @@ impl Quality {
     /// already takes in what the scan read, unless a write landed after the grid's query `asked`,
     /// and only the runs that changed are spliced, keeping the selection.
     fn show(&self, window: &Window, suspects: Vec<colibri_core::quality::Suspect>, asked: u64) {
-        let old = self.items();
+        let old = self.suspects();
         let shared = window.shared();
         let mut reasons = HashMap::new();
         let items: Vec<Item> = (suspects.into_iter())
@@ -348,6 +353,18 @@ impl Quality {
             false => "suspects",
         });
         window.sync_info();
+        // Compare opened from here keeps what is still listed.
+        let compare = window.compare.borrow().clone();
+        if let Some(compare) = compare.filter(|c| c.opened_from(Front::Quality).is_some()) {
+            let listed: HashSet<&Item> = items.iter().collect();
+            compare.step_through(
+                compare
+                    .pool()
+                    .into_iter()
+                    .filter(|i| listed.contains(i))
+                    .collect(),
+            );
+        }
     }
 
     /// Scan again, as the library changed, while the tab is open.
@@ -372,9 +389,24 @@ impl Quality {
 
     /// Every suspect listed, which the grid takes as its items as it lists them.
     pub fn items(&self) -> Vec<Item> {
+        self.suspects()
+    }
+
+    /// Every suspect listed, in its order.
+    fn suspects(&self) -> Vec<Item> {
         (0..self.store.n_items())
             .filter_map(|i| self.store.item(i).and_downcast::<Item>())
             .collect()
+    }
+
+    /// The photos compare steps through from here: the selected suspects where two or more are,
+    /// else every suspect, as compare from the grid takes its selection or its folder.
+    pub fn pool(&self) -> Vec<Item> {
+        let selected = self.selected();
+        match selected.len() > 1 {
+            true => selected,
+            false => self.suspects(),
+        }
     }
 
     /// The suspects selected, which the Info pane shows and the culling keys act on.
@@ -421,6 +453,18 @@ impl Quality {
     #[cfg(feature = "bench")]
     pub fn activate(&self, position: u32) {
         self.view.emit_by_name::<()>("activate", &[&position]);
+    }
+
+    /// Press `key` alone on the suspects.
+    #[cfg(feature = "bench")]
+    pub fn press(&self, key: gtk::gdk::Key) -> bool {
+        self.key(key, gtk::gdk::ModifierType::empty())
+    }
+
+    /// Select every suspect, as Select All does.
+    #[cfg(feature = "bench")]
+    pub fn select_all(&self) {
+        self.selection.select_all();
     }
 
     /// Select every suspect and reject them, as Select All and Reject Selected do.

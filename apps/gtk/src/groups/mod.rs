@@ -5,8 +5,9 @@
 //! The groups come from the library on a worker, newest first, and again after each burst of its
 //! news, and each row lays out the photos of the group it is bound to, so only the rows on screen
 //! hold tiles. The arrows move the photo the culling keys act on, outlined in the accent colour,
-//! Enter opens it in the loupe, and Reject All but the Best (`B`) keeps a group's highest rated
-//! photo, the largest and then the oldest of those rated alike, and rejects the rest.
+//! Enter opens it in the loupe, `C` compares it with the rest of its group, and Reject All but the
+//! Best (`B`) keeps a group's highest rated photo, the largest and then the oldest of those rated
+//! alike, and rejects the rest.
 
 mod rows;
 
@@ -15,6 +16,7 @@ use crate::cull::{self, Edit};
 use crate::grid::thumbs::Thumbs;
 use crate::item::Item;
 use crate::tile::Tile;
+use crate::views::Front;
 use crate::window::Window;
 use crate::work::off_thread;
 use adw::prelude::*;
@@ -427,6 +429,16 @@ impl Groups {
         self.stack
             .set_visible_child_name(if n == 0 { "empty" } else { "groups" });
         window.sync_info();
+        // Compare opened from here steps through its group as listed now.
+        let compare = window.compare.borrow().clone();
+        if let Some((compare, shown)) =
+            compare.and_then(|c| Some((c.clone(), c.opened_from(Front::Groups)?)))
+        {
+            let group = (self.groups.borrow().iter())
+                .find(|g| shown.iter().any(|i| g.items.contains(i)))
+                .map(|g| g.items.clone());
+            compare.step_through(group.unwrap_or_default());
+        }
     }
 
     /// Look again, as the library changed, while the tab is open, or once the find on its way
@@ -460,6 +472,27 @@ impl Groups {
         (self.groups.borrow().iter())
             .flat_map(|g| g.items.iter().cloned())
             .collect()
+    }
+
+    /// Every photo of the group `item` lies in, which compare steps through from here.
+    pub fn group_of(&self, item: &Item) -> Vec<Item> {
+        let groups = self.groups.borrow();
+        let group = groups.iter().find(|g| g.items.contains(item));
+        group.map_or_else(Vec::new, |g| g.items.clone())
+    }
+
+    /// Give the tab the keyboard again, `select` the active photo where its row shows it, as
+    /// compare opened from here goes back.
+    pub fn back(self: &Rc<Self>, select: Option<&Item>) {
+        let at = select.and_then(|item| {
+            (self.groups.borrow().iter().enumerate()).find_map(|(at, g)| {
+                Some((at, g.items[..g.shown()].iter().position(|i| i == item)?))
+            })
+        });
+        if let Some(at) = at {
+            self.set_active(at);
+        }
+        self.page.grab_focus();
     }
 
     /// The photo the culling keys act on.
@@ -556,8 +589,9 @@ impl Groups {
     }
 
     /// What a key does in the tab: Left and Right step through the photos, Up and Down move to
-    /// the group before or after, Enter opens the photo in the loupe, `B` keeps the group's best,
-    /// Escape goes back to the grid, and the culling keys cull the photo.
+    /// the group before or after, Enter opens the photo in the loupe, `C` compares it with the
+    /// rest of its group, `B` keeps the group's best, Escape goes back to the grid, and the
+    /// culling keys cull the photo.
     fn key(self: &Rc<Self>, key: gdk::Key, state: gdk::ModifierType) -> bool {
         use gdk::Key;
         let Some(window) = self.window.upgrade() else {
@@ -590,6 +624,7 @@ impl Groups {
             Key::Left | Key::KP_Left | Key::Right | Key::KP_Right => {}
             Key::Up | Key::KP_Up | Key::Down | Key::KP_Down => {}
             Key::b | Key::B if cull::alone(state) => self.keep_best(at),
+            Key::c | Key::C if cull::alone(state) => crate::compare::open(&window),
             Key::Return | Key::KP_Enter | Key::ISO_Enter => self.open_active(),
             Key::Escape => window.grid_with(None),
             _ => {
