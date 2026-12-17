@@ -101,6 +101,16 @@ pub fn fit(
     Some((lat, lon, z.clamp(1.0, max_zoom)))
 }
 
+/// The whole zoom level a step in, or out with `out`, goes to from `zoom`, a level a hair off a
+/// whole one counting as that one, so the step still moves a whole level.
+pub fn stepped(zoom: f64, out: bool) -> f64 {
+    const HAIR: f64 = 1e-6;
+    match out {
+        true => (zoom - HAIR).ceil() - 1.0,
+        false => (zoom + HAIR).floor() + 1.0,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -141,6 +151,16 @@ mod tests {
         assert_eq!(fiji.len(), 1);
         assert!(fiji[0].lon.abs() > 179.9, "{}", fiji[0].lon);
         assert_eq!(clusters(&[(51.48, -0.01), (51.48, 0.01)], 8, 64.0).len(), 1);
+    }
+
+    #[test]
+    fn a_step_lands_on_the_next_whole_level() {
+        assert_eq!(stepped(4.0, false), 5.0);
+        assert_eq!(stepped(4.0, true), 3.0);
+        assert_eq!(stepped(4.3, false), 5.0);
+        assert_eq!(stepped(4.3, true), 4.0);
+        assert_eq!(stepped(4.999_999_9, false), 6.0);
+        assert_eq!(stepped(3.000_000_1, true), 2.0);
     }
 
     #[test]

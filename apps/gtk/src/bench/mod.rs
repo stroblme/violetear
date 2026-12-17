@@ -183,8 +183,10 @@
 //!   Zürich through the core, opens the map on the whole library, and prints `bench map fitted
 //!   zoom=<z> markers=<n> clusters=<m> photos=<p> located=<l> tiles=drawn` once it has fitted every
 //!   place and drawn that view's tiles, then `bench map zoom=13 markers=<n> clusters=<m>
-//!   photos=<p>` zoomed into the Alps. It exits 1 unless the fit shows every located photo, its
-//!   tiles are drawn within five seconds and the Alps part into markers.
+//!   photos=<p>` zoomed into the Alps, then `bench map zurich markers=<n> nudged=<k>` at Show on
+//!   Map's zoom over Zürich. It exits 1 unless the fit shows every located photo, its tiles are
+//!   drawn within five seconds, the Alps part into markers and a marker over Zürich steps off the
+//!   city's name.
 //! - `COLIBRI_BENCH_GEOTAG=1` with a folder inside `/tmp`: writes a GPX beside it that covers the
 //!   first half of the Family folder's photos, opens the Geotag dialog on that folder with it, and
 //!   prints `bench geotag matched=<n> unmatched=<m>` from its plan. Then it applies

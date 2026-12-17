@@ -5,10 +5,11 @@
 //! A click on a cluster selects its photos in the grid and a double-click opens the loupe on its
 //! top photo, as Space and Enter do on the one that has the keyboard. The clusters are worked out
 //! once for each whole zoom level (`cluster.rs`), and only those on screen or within half a screen
-//! of it get a marker (`pin.rs`), so a large library costs a few dozen widgets. The world comes
-//! from `tiles.rs`.
+//! of it get a marker (`pin.rs`), so a large library costs a few dozen widgets. A marker steps
+//! off the cities' names it would cover (`names.rs`), and the world comes from `tiles.rs`.
 
 mod cluster;
+mod names;
 mod pin;
 mod tiles;
 #[cfg(feature = "bench")]
@@ -30,7 +31,7 @@ use shumate::prelude::*;
 use std::cell::{Cell, RefCell};
 use std::collections::{HashMap, HashSet};
 use std::rc::{Rc, Weak};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 /// The grid square that gathers a cluster, a little larger than a marker so two seldom overlap.
 const CELL: f64 = 64.0;
@@ -40,6 +41,8 @@ const CELL: f64 = 64.0;
 pub const CLOSE: f64 = 12.0;
 /// The thumbnail each marker asks for, the spec's normal size, sharp at twice a marker's edge.
 const THUMB: u32 = 128;
+/// How long a step of `+` or `-` takes, libshumate's own zoom animation.
+const STEP_MS: u32 = 200;
 
 thread_local! {
     /// The maps made, which [`restyle`] draws again.
@@ -105,6 +108,8 @@ pub struct Map {
     clusters: RefCell<Option<(u32, Vec<cluster::Cluster>)>>,
     /// The markers shown, by the grid square of their cluster.
     pins: RefCell<HashMap<(i64, i64), Pin>>,
+    /// The cities' names, which a marker steps off.
+    names: names::Names,
     /// Each photo's thumbnail once read, `None` while it is on its way or has none.
     textures: RefCell<HashMap<String, Option<gdk::Texture>>>,
     /// The folder and the search the photos were last asked for, which the map fits itself to
@@ -112,6 +117,8 @@ pub struct Map {
     scope: RefCell<Option<(String, String)>>,
     /// A place Show on Map asked for, which goes before the fit.
     wanted: Cell<Option<(f64, f64)>>,
+    /// The level a step of `+` or `-` is on its way to, and when it set off.
+    aim: Cell<Option<(f64, Instant)>>,
     /// Counts the queries asked, so only the newest answer lands.
     ticket: Cell<u64>,
     /// Whether a new layout waits on idle, so a drag lays out once a frame.
@@ -157,6 +164,7 @@ pub fn show_place(window: &Rc<Window>, lat: f64, lon: f64) {
 impl Map {
     fn new(window: &Rc<Window>) -> Rc<Map> {
         let map = simple_map();
+        map.set_show_zoom_buttons(false);
         let viewport = map.viewport().expect("a map has a viewport");
         let markers = shumate::MarkerLayer::new_full(&viewport, gtk::SelectionMode::None);
         map.add_overlay_layer(&markers);
@@ -185,9 +193,11 @@ impl Map {
             spots: RefCell::default(),
             clusters: RefCell::default(),
             pins: RefCell::default(),
+            names: names::Names::default(),
             textures: RefCell::default(),
             scope: RefCell::default(),
             wanted: Cell::new(None),
+            aim: Cell::new(None),
             ticket: Cell::new(0),
             due: Cell::new(false),
             stale: Cell::new(false),
@@ -245,21 +255,37 @@ impl Map {
             let (Some(window), Some(map)) = (weak.upgrade(), map.upgrade()) else {
                 return glib::Propagation::Proceed;
             };
-            let inner = map.map.map();
             match key {
                 gdk::Key::Escape => window.grid_with(None),
-                gdk::Key::plus | gdk::Key::equal | gdk::Key::KP_Add => {
-                    inner.inspect(shumate::Map::zoom_in);
-                }
-                gdk::Key::minus | gdk::Key::KP_Subtract => {
-                    inner.inspect(shumate::Map::zoom_out);
-                }
+                gdk::Key::plus | gdk::Key::equal | gdk::Key::KP_Add => map.step(false),
+                gdk::Key::minus | gdk::Key::KP_Subtract => map.step(true),
                 _ if cull::key(&window, &window.current(), key, state) => {}
                 _ => return glib::Propagation::Proceed,
             }
             glib::Propagation::Stop
         });
         self.page.add_controller(keys);
+    }
+
+    /// Zoom in, or out with `out`, to the next whole level, as a fit and the clusters reckon in
+    /// whole levels, where libshumate's own step is a fifth of one. A press while the last step's
+    /// animation runs goes on from the level that step is headed to.
+    ///
+    /// libshumate declares `animation-completed` with a marshaller for an argument it never
+    /// passes, so a handler only raises a critical, and a step is taken as running for as long as
+    /// its animation takes.
+    fn step(&self, out: bool) {
+        let (Some(viewport), Some(inner)) = (self.map.viewport(), self.map.map()) else {
+            return;
+        };
+        let from = match self.aim.get() {
+            Some((to, set_off)) if set_off.elapsed() < Duration::from_millis(STEP_MS.into()) => to,
+            _ => viewport.zoom_level(),
+        };
+        let (min, max) = (viewport.min_zoom_level(), viewport.max_zoom_level());
+        let to = cluster::stepped(from, out).clamp(f64::from(min), f64::from(max));
+        inner.go_to_full_with_duration(viewport.latitude(), viewport.longitude(), to, STEP_MS);
+        self.aim.set(Some((to, Instant::now())));
     }
 
     /// Ask the library for the located photos of the grid's folder and search on a worker, now
@@ -428,6 +454,11 @@ impl Map {
                     pin
                 }
             };
+            // Stepped off the cities' names it would cover, as far as the zoom shows.
+            let place = cluster::world(cluster.lat, cluster.lon);
+            let (dx, dy) = self.names.nudge(&self.map, place, zoom);
+            let (lat, lon) = cluster::location(place.0 + dx / scale, place.1 + dy / scale);
+            pin.marker.set_location(lat, lon);
             if pin.picture.paintable().is_none() {
                 wanted.push(pin.top.clone());
             }
@@ -527,6 +558,24 @@ impl Map {
     pub fn located(&self) -> Option<usize> {
         self.scope.borrow().as_ref()?;
         Some(self.spots.borrow().len())
+    }
+
+    /// How far each marker shown stands from its cluster's place, in pixels, for the map drill.
+    #[cfg(feature = "bench")]
+    pub fn nudges(&self) -> Vec<(f64, f64)> {
+        let scale = 2f64.powf(self.zoom());
+        let (clusters, pins) = (self.clusters.borrow(), self.pins.borrow());
+        let Some((_, clusters)) = clusters.as_ref() else {
+            return Vec::new();
+        };
+        (clusters.iter())
+            .filter_map(|c| {
+                let marker = &pins.get(&c.cell)?.marker;
+                let (px, py) = cluster::world(c.lat, c.lon);
+                let (mx, my) = cluster::world(marker.latitude(), marker.longitude());
+                Some(((mx - px) * scale, (my - py) * scale))
+            })
+            .collect()
     }
 
     /// Centre the map on `lat` and `lon` at `zoom` at once, as the map drill does.

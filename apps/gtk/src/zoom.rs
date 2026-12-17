@@ -9,15 +9,22 @@ use std::rc::Rc;
 const ZOOM_STEP: i64 = 10;
 /// A two-finger scroll's pixels to a wheel notch, about what a notch scrolls.
 const SWIPE_TURN: f64 = 40.0;
-/// Below a tenth a photo is a stamp, and past eight times its pixels are blocks.
+/// Below a tenth a photo is a stamp, unless it fits its view only further out, and past eight
+/// times its pixels are blocks.
 pub const MIN_SCALE: f64 = 0.1;
 pub const MAX_SCALE: f64 = 8.0;
 
-/// A zoom held to [`MIN_SCALE`]..=[`MAX_SCALE`], one that is not finite being 1.
-pub fn clamp_scale(scale: f64) -> f64 {
-    match scale.is_finite() {
-        true => scale.clamp(MIN_SCALE, MAX_SCALE),
-        false => 1.0,
+/// `zoom` held to [`MIN_SCALE`]..=[`MAX_SCALE`], one that is not finite being 1, for a photo that
+/// `fit` fits in its view. A photo that fits only below a tenth may go down to that fit, and a
+/// zoom at or below it is fitted, `None`, so zooming out always reaches the whole photo.
+pub fn held(zoom: f64, fit: Option<f64>) -> Option<f64> {
+    let floor = fit.map_or(MIN_SCALE, |fit| fit.min(MIN_SCALE));
+    if fit.is_some_and(|fit| fit < MIN_SCALE && zoom <= fit) {
+        return None;
+    }
+    match zoom.is_finite() {
+        true => Some(zoom.clamp(floor, MAX_SCALE)),
+        false => Some(1.0),
     }
 }
 
@@ -161,8 +168,18 @@ mod tests {
         assert_eq!(stepped_zoom(1.37, false), 1.4);
         assert_eq!(stepped_zoom(1.37, true), 1.3);
         assert_eq!(stepped_zoom(2.2999998, false), 2.4);
-        assert_eq!(clamp_scale(f64::NAN), 1.0);
-        assert_eq!(clamp_scale(100.0), MAX_SCALE);
+    }
+
+    /// A photo that fits at 6 % reaches its fit, where a tenth would hold it larger than its view.
+    #[test]
+    fn zooming_out_reaches_the_fit_of_a_photo_a_tenth_overflows() {
+        assert_eq!(held(0.0, Some(0.06)), None);
+        assert_eq!(held(0.06, Some(0.06)), None);
+        assert_eq!(held(0.08, Some(0.06)), Some(0.08));
+        // One that fits at more than a tenth keeps the tenth as its floor.
+        assert_eq!(held(0.0, Some(0.5)), Some(MIN_SCALE));
+        assert_eq!(held(f64::NAN, Some(0.06)), Some(1.0));
+        assert_eq!(held(100.0, None), Some(MAX_SCALE));
     }
 
     #[test]

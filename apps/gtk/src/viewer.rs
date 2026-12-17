@@ -13,7 +13,7 @@
 use crate::decodes::{self, Decodes, Shown};
 use crate::item::Item;
 use crate::loading::{self, Wait};
-use crate::zoom::{self, clamp_scale, stepped_zoom};
+use crate::zoom::{self, stepped_zoom};
 use adw::prelude::*;
 use gtk::gdk;
 use std::cell::{Cell, RefCell};
@@ -39,6 +39,10 @@ pub struct Viewer {
     /// The scroller with whatever the owner draws over it, the size and place of the scroller.
     stage: gtk::Overlay,
     scroller: gtk::ScrolledWindow,
+    /// The photo's place in the scroller, the zoom's size while zoomed and the view's while
+    /// fitted, with the picture laid over it, as a picture's own natural size is its texture's
+    /// and would take the view's whole width or height where a zoom asks for less.
+    sizer: gtk::Overlay,
     picture: gtk::Picture,
     failed: adw::StatusPage,
     /// The preview's decode on its way, and the whole decode a zoom asked for with the corner
@@ -64,10 +68,10 @@ impl Viewer {
         let picture = gtk::Picture::builder()
             .content_fit(gtk::ContentFit::ScaleDown)
             .can_shrink(true)
-            .hexpand(true)
-            .vexpand(true)
             .build();
-        let scroller = gtk::ScrolledWindow::builder().child(&picture).build();
+        let sizer = gtk::Overlay::builder().hexpand(true).vexpand(true).build();
+        sizer.add_overlay(&picture);
+        let scroller = gtk::ScrolledWindow::builder().child(&sizer).build();
         let failed = adw::StatusPage::builder()
             .icon_name("image-missing-symbolic")
             .title("Can’t Show This Photo Yet")
@@ -102,6 +106,7 @@ impl Viewer {
             page,
             stage,
             scroller,
+            sizer,
             picture,
             failed,
             wait: Wait::default(),
@@ -311,18 +316,23 @@ impl Viewer {
 
     /// The zoom the photo is drawn at: the one asked for, or the one fitting it gave.
     pub fn zoom_now(&self) -> Option<f64> {
-        if let Some(zoom) = self.zoom.get() {
-            return Some(zoom);
-        }
+        self.zoom.get().or_else(|| self.fit())
+    }
+
+    /// The zoom that fits the photo in the view, never past the preview's own pixels, reckoned
+    /// from the view's room less the room the loupe's tools leave, as a zoomed photo's picture is
+    /// the zoom's size.
+    fn fit(&self) -> Option<f64> {
         let Some(Shown::Photo { texture, full, .. }) = self.shown() else {
             return None;
         };
         let (tw, th) = (f64::from(texture.width()), f64::from(texture.height()));
-        let (pw, ph) = (
-            f64::from(self.picture.width()),
-            f64::from(self.picture.height()),
+        let p = &self.picture;
+        let (rw, rh) = (
+            f64::from(self.scroller.width() - p.margin_start() - p.margin_end()),
+            f64::from(self.scroller.height() - p.margin_top() - p.margin_bottom()),
         );
-        let fitted = (pw / tw).min(ph / th).min(1.0);
+        let fitted = (rw / tw).min(rh / th).min(1.0);
         Some(tw * fitted * f64::from(self.picture.scale_factor()) / f64::from(full.0.max(1)))
     }
 
@@ -357,13 +367,13 @@ impl Viewer {
         if self.picture.paintable().as_ref() != Some(texture.upcast_ref()) {
             self.picture.set_paintable(Some(&texture));
         }
-        let zoom = zoom.map(clamp_scale);
+        let zoom = zoom.and_then(|zoom| zoom::held(zoom, self.fit()));
         self.zoom.set(zoom);
         let Some(zoom) = zoom else {
             self.picture.set_content_fit(gtk::ContentFit::ScaleDown);
-            self.picture.set_halign(gtk::Align::Fill);
-            self.picture.set_valign(gtk::Align::Fill);
-            self.picture.set_size_request(-1, -1);
+            self.sizer.set_halign(gtk::Align::Fill);
+            self.sizer.set_valign(gtk::Align::Fill);
+            self.sizer.set_size_request(-1, -1);
             return;
         };
         let scale = f64::from(self.picture.scale_factor());
@@ -373,9 +383,14 @@ impl Viewer {
             (side(full.0, was), side(full.1, was))
         });
         self.picture.set_content_fit(gtk::ContentFit::Fill);
-        self.picture.set_halign(gtk::Align::Center);
-        self.picture.set_valign(gtk::Align::Center);
-        self.picture.set_size_request(size.0, size.1);
+        self.sizer.set_halign(gtk::Align::Center);
+        self.sizer.set_valign(gtk::Align::Center);
+        // The room the loupe leaves around the photo for its tools lies outside the zoom's size.
+        let p = &self.picture;
+        self.sizer.set_size_request(
+            size.0 + p.margin_start() + p.margin_end(),
+            size.1 + p.margin_top() + p.margin_bottom(),
+        );
         let middle = (
             f64::from(self.scroller.width()) / 2.0,
             f64::from(self.scroller.height()) / 2.0,
