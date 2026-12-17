@@ -54,6 +54,9 @@ rayon = "1"
 roxmltree = "0.21"
 # A photo's embedded EXIF (`exif`).
 kamadak-exif = "0.6.2"
+# A RAW's embedded preview, and the EXIF of one kamadak-exif cannot read (`raw`), pure Rust
+# (LGPL-2.1), the decoder RAW development will read through too (user decision 2026-12-17).
+rawler = "0.8"
 # TIFF exports with Deflate and the EXIF's fields in their own directories, which `image`'s
 # encoder writes neither of. 0.11 is the copy `image` pulls in.
 tiff = { version = "0.11", default-features = false, features = ["deflate"] }

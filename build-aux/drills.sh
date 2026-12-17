@@ -310,6 +310,11 @@ drill_camera() {
 		on_copy COLIBRI_BENCH_CAMERA=1
 }
 
+drill_raw() {
+	expect 'bench raw loupe .* editable=false' "a RAW's cell never showed its embedded preview beside a placeholder's broken-image sign, or the loupe showed it as other than its preview" \
+		on_copy COLIBRI_BENCH_RAW=1
+}
+
 if [ -n "${HEADLESS_DIR-}" ]; then
 	# Inside the launch headless.sh set up for the one drill named.
 	"drill_$1"

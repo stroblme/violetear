@@ -395,6 +395,13 @@
 //!   none was read before the camera counted it, no frame was fetched behind the grid or after
 //!   the camera said a shot waits in it, ISO 400 showed as asked until the camera took it, and
 //!   each tab's close closed its session.
+//! - `COLIBRI_BENCH_RAW=1` (or a folder for pictures of the grid and the loupe) with a folder
+//!   inside `/tmp`: writes a DNG of `IMG_0106.JPG` beside it, shows the Alps folder with every
+//!   photo on its own and prints `bench raw cell thumbnail=<w>x<h> placeholder=missing` once the
+//!   DNG's cell shows its preview and the zero-byte `IMG_0102.CR3` the broken-image sign, then
+//!   `bench raw loupe shown=600x400 full=600x400 editable=false` once the loupe shows the DNG's
+//!   preview, exiting 1 where it shows another size or offers the RAW to the editor
+//!   (`previews.rs`).
 
 mod camera;
 mod commands;
@@ -405,6 +412,7 @@ mod library;
 mod loupe;
 mod output;
 mod places;
+mod previews;
 mod reload;
 mod remote;
 mod shell;
@@ -580,6 +588,9 @@ pub fn install_bench_hooks(window: &Rc<Window>) {
     }
     if let Some(shot) = shot("COLIBRI_BENCH_CAMERA") {
         camera::camera(window, shot);
+    }
+    if let Some(shots) = std::env::var_os("COLIBRI_BENCH_RAW") {
+        previews::raw(window, PathBuf::from(shots));
     }
 }
 

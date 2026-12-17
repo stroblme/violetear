@@ -19,11 +19,12 @@ pub mod photo;
 pub mod print;
 pub mod quality;
 pub mod query;
+mod raw;
 pub mod rename;
 pub mod sidecar;
 pub mod similar;
 pub mod stack;
-#[cfg(feature = "test-support")]
+#[cfg(any(test, feature = "test-support"))]
 pub mod testing;
 pub mod thumb;
 pub mod trash;
