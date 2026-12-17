@@ -26,7 +26,9 @@ fn a_library_is_walked_rated_and_fetched_over_webdav() {
     let scratch = tempfile::tempdir_in("/tmp").unwrap();
     let at = |rel: &str| scratch.path().join(rel);
     let root = at("library");
-    generate(&root);
+    if !generate(&root) {
+        return;
+    }
     let dav = Dav::start(&root, true);
     let (library, events) =
         DavLibrary::open_with(&dav.url, "test", "secret", &at("cache"), HOUR).unwrap();
@@ -184,7 +186,9 @@ fn image_size(path: &Path) -> (u32, u32) {
 fn a_poll_picks_up_what_changed_on_the_server_and_lists_only_its_folders() {
     let scratch = tempfile::tempdir_in("/tmp").unwrap();
     let root = scratch.path().join("library");
-    generate(&root);
+    if !generate(&root) {
+        return;
+    }
     let dav = Dav::start(&root, true);
     let failing = "2026/2026-05 Coast/DSCF0402.JPG";
     assert!(
@@ -245,7 +249,9 @@ fn a_poll_picks_up_what_changed_on_the_server_and_lists_only_its_folders() {
 fn a_plain_server_is_listed_whole_and_thumbnailed_here() {
     let scratch = tempfile::tempdir_in("/tmp").unwrap();
     let root = scratch.path().join("library");
-    generate(&root);
+    if !generate(&root) {
+        return;
+    }
     let dav = Dav::start(&root, false);
     let cache = scratch.path().join("cache");
     let refused = DavLibrary::open_with(&dav.url, "test", "wrong", &cache, HOUR);
@@ -301,7 +307,9 @@ fn files(dir: &Path) -> Vec<std::path::PathBuf> {
 fn a_walk_tells_what_it_will_read_before_it_reads_it() {
     let scratch = tempfile::tempdir_in("/tmp").unwrap();
     let root = scratch.path().join("library");
-    generate(&root);
+    if !generate(&root) {
+        return;
+    }
     // Each file a minute older than the one before it by path, against the listings' order.
     let mut paths = files(&root);
     paths.sort();

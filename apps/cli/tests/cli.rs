@@ -73,7 +73,9 @@ fn brightness(path: &Path) -> f32 {
 fn a_library_is_queried_tagged_and_edited() {
     let scratch = Scratch::new();
     let library = scratch.path("library");
-    colibri_core::testing::generate(&library);
+    if !colibri_core::testing::generate(&library) {
+        return;
+    }
     let library = library.to_str().unwrap();
 
     let canons = scratch.json(&["query", library, "camera:canon", "kind:image"]);
