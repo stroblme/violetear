@@ -12,9 +12,9 @@
 // the Free Software Foundation; either version 2 of the License, or (at your option) any later
 // version", and LGPL-2.1 §3 lets this copy be under the GPL-3.0-or-later colibri is under.
 
-//! Tethering a Sony Alpha through colibri's own PTP (user decisions 2026-12-17,
-//! `docs/research/sony-tethering.md`): a session that takes the camera over as Sony's remote,
-//! presses its shutter and downloads each shot, a shot fired on the camera's own shutter as well.
+//! Tethering a Sony Alpha through colibri's own PTP (user decisions 2026-12-17): a session that
+//! takes the camera over as Sony's remote, presses its shutter and downloads each shot, a shot
+//! fired on the camera's own shutter as well.
 //!
 //! The camera is reached through a [`Transport`], USB on `nusb` (`usb.rs`) or the fake camera of
 //! the tests and drills (`fake.rs`). Everything here blocks, so a window runs it on a thread.

@@ -1,6 +1,6 @@
-//! The Camera tab: a Sony Alpha in PC Remote mode tethered over USB (user decisions 2026-12-17,
-//! `docs/research/sony-tethering.md`), with where it stands, the folder its shots land in, Shoot
-//! (`F12`) and the session's shots as they land.
+//! The Camera tab: a Sony Alpha in PC Remote mode tethered over USB (user decisions 2026-12-17),
+//! with where it stands, the folder its shots land in, Shoot (`F12`) and the session's shots as
+//! they land.
 //!
 //! A thread of the tab's own holds the session (`colibri_camera::Camera`) and polls it for shots,
 //! fired from here or on the camera's own shutter, and lands each in the folder named by the
