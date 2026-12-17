@@ -272,27 +272,42 @@ impl Library {
 
     /// Write each place `planned` (`geotag::plan`) into its photo's sidecar and row through
     /// [`edit_meta`](Self::edit_meta), leaving a photo that has a place already, from its sidecar or
-    /// its EXIF, as it is unless `replace`. The paths written, in order, and an error stops it.
-    pub fn geotag(&self, planned: &[(String, Option<Gps>)], replace: bool) -> Result<Vec<String>> {
-        let mut written = Vec::new();
+    /// its EXIF, as it is unless `replace`. Answers the paths written and those that failed with
+    /// why, each in order, as a photo it cannot write does not hold up the others.
+    pub fn geotag(
+        &self,
+        planned: &[(String, Option<Gps>)],
+        replace: bool,
+    ) -> (Vec<String>, Vec<(String, Error)>) {
+        let (mut written, mut failed) = (Vec::new(), Vec::new());
         for (rel, gps) in planned {
             let Some(gps) = gps else {
                 continue;
             };
-            // The guard is dropped here, before `set_meta` locks the index again.
-            let photo = self.index().photo_at(rel)?;
-            let photo = photo.ok_or_else(|| Error::NotFound(rel.clone()))?;
-            if photo.exif.gps.is_some() && !replace {
-                continue;
+            match self.place(rel, *gps, replace) {
+                Ok(true) => written.push(rel.clone()),
+                Ok(false) => {}
+                Err(e) => failed.push((rel.clone(), e)),
             }
-            let meta = Meta {
-                gps: Some(*gps),
-                ..photo.meta.clone()
-            };
-            self.edit_meta(rel, &photo.meta, &meta)?;
-            written.push(rel.clone());
         }
-        Ok(written)
+        (written, failed)
+    }
+
+    /// Give the photo at `rel` the place `gps` as [`geotag`](Self::geotag) does, answering
+    /// whether it wrote it.
+    fn place(&self, rel: &str, gps: Gps, replace: bool) -> Result<bool> {
+        // The guard is dropped here, before `edit_meta` locks the index again.
+        let photo = self.index().photo_at(rel)?;
+        let photo = photo.ok_or_else(|| Error::NotFound(rel.to_string()))?;
+        if photo.exif.gps.is_some() && !replace {
+            return Ok(false);
+        }
+        let meta = Meta {
+            gps: Some(gps),
+            ..photo.meta.clone()
+        };
+        self.edit_meta(rel, &photo.meta, &meta)?;
+        Ok(true)
     }
 
     /// Stop the worker, which ends at the next folder or batch it takes up, while the reads go
@@ -1024,7 +1039,10 @@ mod tests {
             ele: None,
         };
         let postcard = "Scans/postcard-1.png";
+        // A photo gone from the disk before the write, which the geotag goes on past.
+        let gone = "Scans/gone.png";
         let planned = [
+            (gone.to_string(), Some(gps(0.0, 0.0))),
             (postcard.to_string(), Some(gps(38.7223, -9.1393))),
             (exif_only.to_string(), Some(gps(46.5, 8.0))),
             ("Scans/negative-1.tif".to_string(), None),
@@ -1036,7 +1054,10 @@ mod tests {
         let exif_place = located(exif_only).unwrap();
         assert!((exif_place.0 - 46.574_247).abs() < 1e-6, "{exif_place:?}");
 
-        assert_eq!(library.geotag(&planned, false).unwrap(), [postcard]);
+        let (written, failed) = library.geotag(&planned, false);
+        assert_eq!(written, [postcard]);
+        let failed: Vec<&str> = failed.iter().map(|(rel, _)| rel.as_str()).collect();
+        assert_eq!(failed, [gone]);
         assert_eq!(located(postcard), Some((38.7223, -9.1393)));
         assert_eq!(
             located(exif_only),
@@ -1044,7 +1065,7 @@ mod tests {
             "an EXIF place is kept"
         );
         assert_eq!(located("Scans/negative-1.tif"), None);
-        assert_eq!(library.geotag(&planned, true).unwrap().len(), 2);
+        assert_eq!(library.geotag(&planned, true).0.len(), 2);
         assert_eq!(
             located(exif_only),
             Some((46.5, 8.0)),

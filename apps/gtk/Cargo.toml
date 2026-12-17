@@ -30,6 +30,8 @@ tracing.workspace = true
 tracing-subscriber.workspace = true
 gtk = { package = "gtk4", version = "0.11", features = ["v4_18"] }
 adw = { package = "libadwaita", version = "0.9", features = ["v1_8"] }
+# The gtk crate's own glib, for the geotag dialog's named time zones (`TimeZone::from_identifier`).
+glib = { version = "0.22", features = ["v2_68"] }
 # The map. No feature past 1.5, as Ubuntu 26.04 ships a 1.6 beta.
 shumate = { package = "libshumate", version = "0.8", features = ["v1_5"] }
 # The library's events reach the main loop through a channel it awaits (`events::start`).

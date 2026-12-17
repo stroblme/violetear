@@ -63,6 +63,29 @@ const GPS_LONGITUDE: Prop = Prop(EXIF, "exif", "GPSLongitude");
 const GPS_ALTITUDE: Prop = Prop(EXIF, "exif", "GPSAltitude");
 const GPS_ALTITUDE_REF: Prop = Prop(EXIF, "exif", "GPSAltitudeRef");
 const GPS_VERSION: Prop = Prop(EXIF, "exif", "GPSVersionID");
+/// What a GPS fix says of itself beside its place, each the start of an `exif:` property's name:
+/// the hemispheres some tools write apart from the coordinates, its time and date, its
+/// satellites, status, measure mode and precision, its datum, how it was found and what its area
+/// is called, its differential correction and how the camera moved. None of it holds of another
+/// place or of none, while the direction the camera pointed and its subject's place
+/// (`GPSImgDirection`, `GPSDest…`) do.
+const GPS_FIX: [&str; 15] = [
+    "GPSLatitudeRef",
+    "GPSLongitudeRef",
+    "GPSTimeStamp",
+    "GPSDateStamp",
+    "GPSSatellites",
+    "GPSStatus",
+    "GPSMeasureMode",
+    "GPSDOP",
+    "GPSHPositioningError",
+    "GPSMapDatum",
+    "GPSProcessingMethod",
+    "GPSAreaInformation",
+    "GPSDifferential",
+    "GPSSpeed",
+    "GPSTrack",
+];
 const PHOTOSHOP: &str = "http://ns.adobe.com/photoshop/1.0/";
 /// The extension of the RAW a Lightroom sidecar belongs to, as `CR3`.
 const SIDECAR_FOR: Prop = Prop(PHOTOSHOP, "photoshop", "SidecarForExtension");
@@ -475,6 +498,9 @@ fn edit(path: &Path, bytes: &[u8], meta: &Meta) -> Result<Option<String>> {
         // Another tool's version stays, and goes only with the place, as darktable removes it.
         if gps.is_none() || xmp.find(GPS_VERSION).is_none() {
             xmp.set(GPS_VERSION, gps.and_then(|_| text("2.2.0.0")), true);
+        }
+        for name in GPS_FIX {
+            xmp.remove_all(EXIF, name);
         }
     }
     let Some(out) = xmp.finish() else {
@@ -1385,6 +1411,58 @@ mod tests {
                 !packet.contains("kept") || text.contains("<!-- kept -->"),
                 "{text}"
             );
+        }
+    }
+
+    /// A camera's own fix, its time, speed and datum in attributes and its date in an element,
+    /// beside the direction it pointed and its subject's place, which no place of the camera says.
+    #[test]
+    fn a_new_place_or_its_removal_clears_the_old_fixs_fields_and_keeps_the_rest() {
+        let dir = tempfile::tempdir().unwrap();
+        let photo = dir.path().join("photo.jpg");
+        let fix = r#"<x:xmpmeta xmlns:x="adobe:ns:meta/"><rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#"><rdf:Description rdf:about="" xmlns:exif="http://ns.adobe.com/exif/1.0/" xmlns:xmp="http://ns.adobe.com/xap/1.0/" exif:GPSLatitude="46,34.45N" exif:GPSLongitude="8,0.79E" exif:GPSLatitudeRef="N" exif:GPSTimeStamp="2025-08-03T06:01:00Z" exif:GPSSpeed="12/1" exif:GPSSpeedRef="K" exif:GPSMapDatum="WGS-84" exif:GPSImgDirection="270/1" exif:GPSImgDirectionRef="T"><exif:GPSDateStamp>2025:08:03</exif:GPSDateStamp><exif:GPSDestLatitude>46,35.0N</exif:GPSDestLatitude></rdf:Description></rdf:RDF></x:xmpmeta>"#;
+        let stale = [
+            "GPSLatitudeRef",
+            "GPSTimeStamp",
+            "GPSSpeed",
+            "GPSSpeedRef",
+            "GPSMapDatum",
+            "GPSDateStamp",
+        ];
+        let kept = ["GPSImgDirection", "GPSImgDirectionRef", "GPSDestLatitude"];
+        let gps = |lat, lon| {
+            Some(Gps {
+                lat,
+                lon,
+                ele: None,
+            })
+        };
+        for place in [gps(-17.0, 179.9), None] {
+            std::fs::write(path_for(&photo), fix).unwrap();
+            let before = read(&photo).unwrap();
+            let rated = Meta {
+                rating: Some(3),
+                ..before.clone()
+            };
+            change(&photo, &before, &rated).unwrap();
+            assert!(
+                sidecar_text(&photo).contains("GPSTimeStamp"),
+                "a rating keeps them"
+            );
+            let moved = Meta {
+                gps: place,
+                ..rated.clone()
+            };
+            change(&photo, &rated, &moved).unwrap();
+            assert_eq!(read(&photo).unwrap(), moved);
+            let text = sidecar_text(&photo);
+            for name in stale {
+                assert!(!text.contains(&format!("exif:{name}=")), "{name}: {text}");
+                assert!(!text.contains(&format!("<exif:{name}>")), "{name}: {text}");
+            }
+            for name in kept {
+                assert!(text.contains(&format!("exif:{name}")), "{name}: {text}");
+            }
         }
     }
 }

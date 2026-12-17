@@ -15,8 +15,8 @@ mod tiles;
 #[cfg(feature = "bench")]
 pub(crate) use tiles::ASKED;
 
-pub use cluster::fit;
-pub use pin::css;
+pub use cluster::{across, fit, world};
+pub use pin::{css, stand};
 
 use crate::cull;
 use crate::item::Item;
@@ -425,8 +425,7 @@ impl Map {
         let scale = 2f64.powf(zoom);
         let (cx, cy) = cluster::world(viewport.latitude(), viewport.longitude());
         let (width, height) = (f64::from(self.map.width()), f64::from(self.map.height()));
-        let near = |c: &&cluster::Cluster| {
-            let (x, y) = cluster::world(c.lat, c.lon);
+        let near = |(x, y): (f64, f64)| {
             ((x - cx) * scale).abs() <= width && ((y - cy) * scale).abs() <= height
         };
         let mut pins = self.pins.borrow_mut();
@@ -437,7 +436,13 @@ impl Map {
         // ponytail: only the markers laid out count, so a chain of them each stepping off the
         // last could reach in from past half a screen and move one on a pan; lay out more if so.
         let mut placed = Vec::new();
-        for cluster in clusters.iter().filter(near) {
+        for cluster in clusters.iter() {
+            // On the copy of the world nearest the view, as it repeats across the antimeridian.
+            let (x, y) = cluster::world(cluster.lat, cluster.lon);
+            let place = (cluster::across(x, cx), y);
+            if !near(place) {
+                continue;
+            }
             let members: Vec<String> = (cluster.members.iter())
                 .map(|&i| spots[i].rel.clone())
                 .collect();
@@ -460,12 +465,10 @@ impl Map {
                 }
             };
             // Stepped off the cities' names it would cover, as far as the zoom shows.
-            let place = cluster::world(cluster.lat, cluster.lon);
             let (dx, dy) = self.names.nudge(&self.map, place, zoom, &placed);
             let at = (place.0 + dx / scale, place.1 + dy / scale);
             placed.push(at);
-            let (lat, lon) = cluster::location(at.0, at.1);
-            pin.marker.set_location(lat, lon);
+            pin.stand(&viewport, at);
             if pin.picture.paintable().is_none() {
                 wanted.push(pin.top.clone());
             }
@@ -577,10 +580,9 @@ impl Map {
         };
         (clusters.iter())
             .filter_map(|c| {
-                let marker = &pins.get(&c.cell)?.marker;
+                let (mx, my) = pins.get(&c.cell)?.at.get();
                 let (px, py) = cluster::world(c.lat, c.lon);
-                let (mx, my) = cluster::world(marker.latitude(), marker.longitude());
-                Some(((mx - px) * scale, (my - py) * scale))
+                Some(((mx - cluster::across(px, mx)) * scale, (my - py) * scale))
             })
             .collect()
     }
@@ -590,9 +592,7 @@ impl Map {
     pub fn overlaps(&self) -> usize {
         let (scale, edge) = (2f64.powf(self.zoom()), f64::from(PIN + 4) - 0.5);
         let pins = self.pins.borrow();
-        let at: Vec<(f64, f64)> = (pins.values())
-            .map(|p| cluster::world(p.marker.latitude(), p.marker.longitude()))
-            .collect();
+        let at: Vec<(f64, f64)> = pins.values().map(|p| p.at.get()).collect();
         let apart = |a: (f64, f64), b: (f64, f64)| {
             ((a.0 - b.0) * scale).abs() >= edge || ((a.1 - b.1) * scale).abs() >= edge
         };
@@ -600,6 +600,34 @@ impl Map {
             .flat_map(|i| (i + 1..at.len()).map(move |j| (i, j)))
             .filter(|&(i, j)| !apart(at[i], at[j]))
             .count()
+    }
+
+    /// How many photos the markers on screen hold, each drawn within two pixels of the world
+    /// point it stands on, past the antimeridian included, for the map drill.
+    #[cfg(feature = "bench")]
+    pub fn shown(&self) -> usize {
+        let Some(viewport) = self.map.viewport() else {
+            return 0;
+        };
+        let scale = 2f64.powf(viewport.zoom_level());
+        let (cx, cy) = cluster::world(viewport.latitude(), viewport.longitude());
+        let (width, height) = (f64::from(self.map.width()), f64::from(self.map.height()));
+        let on = |p: &&Pin| {
+            let (x, y) = p.at.get();
+            let (sx, sy) = (
+                (x - cx) * scale + width / 2.0,
+                (y - cy) * scale + height / 2.0,
+            );
+            let drawn = p.frame.compute_bounds(&self.map).map(|b| b.center());
+            p.marker.is_child_visible()
+                && (0.0..width).contains(&sx)
+                && (0.0..height).contains(&sy)
+                && drawn.is_some_and(|c| {
+                    (f64::from(c.x()) - sx).abs() < 2.0 && (f64::from(c.y()) - sy).abs() < 2.0
+                })
+        };
+        let pins = self.pins.borrow();
+        pins.values().filter(on).map(|p| p.members.len()).sum()
     }
 
     /// Centre the map on `lat` and `lon` at `zoom` at once, as the map drill does.

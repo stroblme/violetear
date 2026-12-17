@@ -19,17 +19,25 @@ const FAMILY: &str = "2026/2026-01 Family";
 const ZURICH: (f64, f64) = (47.3769, 8.5417);
 /// The Alps folder's place in the generated library, which the map drill zooms into.
 const ALPS: (f64, f64) = (46.5583, 7.9958);
+/// Places either side of the antimeridian: two a stone's throw apart on it, which share a
+/// cluster whose place lies west of it, and Fiji and Samoa further off.
+const SEAM: [(f64, f64); 4] = [
+    (-16.8, 179.972),
+    (-16.8, -179.998),
+    (-17.7, 178.1),
+    (-13.8, -171.8),
+];
 
-/// The paths a geotag wrote and what its photos held before, for its undo.
-type Geotagged = (Vec<String>, Vec<(Item, Meta)>);
+/// The paths a geotag wrote, what its photos held before, for its undo, and how many failed.
+type Geotagged = (Vec<String>, Vec<(Item, Meta)>, usize);
 
 thread_local! {
     static GEOTAGGED: RefCell<Option<Geotagged>> = const { RefCell::new(None) };
 }
 
 /// What the geotag dialog just wrote, as it reports it.
-pub fn geotagged(written: &[String], before: &[(Item, Meta)]) {
-    GEOTAGGED.replace(Some((written.to_vec(), before.to_vec())));
+pub fn geotagged(written: &[String], before: &[(Item, Meta)], failed: usize) {
+    GEOTAGGED.replace(Some((written.to_vec(), before.to_vec(), failed)));
 }
 
 /// The photos of the grid once its answer holds only `folder`'s, in its order.
@@ -43,11 +51,16 @@ fn shown_in(window: &Window, folder: &str) -> Option<Vec<Item>> {
 /// `COLIBRI_BENCH_MAP`: place the Family folder's first four photos in Zürich through the core,
 /// open the map on the whole library and print its markers fitted to every place once its tiles
 /// are asked for, then zoomed into the Alps, where no two markers overlap, then close up over
-/// Zürich, where their marker steps off the city's name.
+/// Zürich, where their marker steps off the city's name. Then it moves the four photos across the
+/// antimeridian ([`SEAM`]) and shows the Family folder, whose fit frames them the short way with
+/// every one shown, and the cluster on the antimeridian shows from either side of it.
 pub fn map(window: &Rc<Window>) {
     let mut step = 0;
     // The polls since the fit.
     let mut waited = 0;
+    let mut zurich: Vec<String> = Vec::new();
+    // The photos shown from west of the antimeridian.
+    let mut west = 0;
     poll(window, move |window| {
         let Some(library) = window.library().filter(|_| WALKED.get()) else {
             return false;
@@ -75,7 +88,8 @@ pub fn map(window: &Rc<Window>) {
                         (item.rel(), Some(gps))
                     })
                     .collect();
-                let placed = library.geotag(&plan, false).unwrap_or_default();
+                zurich = plan.iter().map(|(rel, _)| rel.clone()).collect();
+                let (placed, _) = library.geotag(&plan, false);
                 println!("bench map geotagged {}", placed.len());
                 window.show_folder("");
                 crate::map::open_with(window);
@@ -140,6 +154,73 @@ pub fn map(window: &Rc<Window>) {
                     eprintln!("bench map: the marker over Zürich covers the city's name");
                     std::process::exit(1);
                 }
+                let plan: Vec<(String, Option<Gps>)> = (zurich.iter().zip(SEAM))
+                    .map(|(rel, (lat, lon))| {
+                        (
+                            rel.clone(),
+                            Some(Gps {
+                                lat,
+                                lon,
+                                ele: None,
+                            }),
+                        )
+                    })
+                    .collect();
+                library.geotag(&plan, true);
+                window.show_folder(FAMILY);
+                crate::map::open_with(window);
+                (step, waited) = (3, 0);
+            }
+            // The fit across the antimeridian, once its markers are laid out and drawn.
+            3 => {
+                let Some(map) = window.map.borrow().clone() else {
+                    return false;
+                };
+                if map.located() != Some(SEAM.len()) {
+                    return false;
+                }
+                let (markers, _, photos) = map.counts();
+                let shown = map.shown();
+                waited += 1;
+                if shown < SEAM.len() && waited < 100 {
+                    return false;
+                }
+                println!(
+                    "bench map seam fitted zoom={:.1} markers={markers} photos={photos} shown={shown}",
+                    map.zoom()
+                );
+                if map.zoom() < 5.0 || shown != SEAM.len() {
+                    eprintln!(
+                        "bench map: the fit across the antimeridian zooms out or leaves photos out"
+                    );
+                    std::process::exit(1);
+                }
+                map.go(SEAM[0].0, 179.9, 10.0);
+                (step, waited) = (4, 0);
+            }
+            // The cluster on the antimeridian seen from west of it, then from east of it.
+            4 | 5 => {
+                let Some(map) = window.map.borrow().clone() else {
+                    return false;
+                };
+                let shown = map.shown();
+                waited += 1;
+                if shown < 2 && waited < 100 {
+                    return false;
+                }
+                if step == 4 {
+                    west = shown;
+                    map.go(SEAM[0].0, -179.9, 10.0);
+                    (step, waited) = (5, 0);
+                    return false;
+                }
+                println!("bench map seam joined west={west} east={shown}");
+                if (west, shown) != (2, 2) {
+                    eprintln!(
+                        "bench map: the cluster on the antimeridian shows on one side of it only"
+                    );
+                    std::process::exit(1);
+                }
                 return true;
             }
             _ => {}
@@ -149,11 +230,14 @@ pub fn map(window: &Rc<Window>) {
 }
 
 /// `COLIBRI_BENCH_GEOTAG`: write a GPX that covers the first half of the Family folder's photos,
-/// open the Geotag dialog on that folder with it, apply its plan, read one photo's place back from
-/// its sidecar, then undo and read it again.
+/// open the Geotag dialog on that folder with it, scroll over two of its spin buttons, delete the
+/// last photo it places and apply its plan, read one photo's place back from its sidecar, then
+/// undo and read it again.
 pub fn geotag(window: &Rc<Window>) {
     let mut step = 0;
     let mut dialog: Option<Rc<crate::geotag::Geotag>> = None;
+    let mut removed: Option<String> = None;
+    let scrolled: Rc<RefCell<Option<Vec<Scrolled>>>> = Rc::default();
     poll(window, move |window| {
         let Some(root) = super::root_of(window).filter(|_| WALKED.get()) else {
             return false;
@@ -169,7 +253,7 @@ pub fn geotag(window: &Rc<Window>) {
                     return false;
                 };
                 let gpx = root.with_file_name("track.gpx");
-                if let Err(e) = std::fs::write(&gpx, track(&items)) {
+                if let Err(e) = std::fs::write(&gpx, track(&items, false)) {
                     eprintln!("bench geotag cannot write {}: {e}", gpx.display());
                     std::process::exit(1);
                 }
@@ -186,19 +270,66 @@ pub fn geotag(window: &Rc<Window>) {
                     return false;
                 };
                 println!("bench geotag matched={placed} unmatched={left}");
+                let spins = dialog.as_ref().map(|d| d.spins()).unwrap_or_default();
+                let (weak, seen) = (Rc::downgrade(window), scrolled.clone());
+                glib::spawn_future_local(async move {
+                    if let Some(window) = weak.upgrade() {
+                        seen.replace(Some(scroll_over(&window, &spins).await));
+                    }
+                });
+                step = 20;
+            }
+            20 => {
+                let Some(seen) = scrolled.take() else {
+                    return false;
+                };
+                let said: Vec<String> = (seen.iter())
+                    .map(|(over, from, to, top, moved)| {
+                        format!("over={over} value={from}->{to} page={top:.0}->{moved:.0}")
+                    })
+                    .collect();
+                println!("bench geotag scroll {}", said.join(" "));
+                let passed = |(over, from, to, top, moved): &(bool, f64, f64, f64, f64)| {
+                    *over && from == to && moved > top
+                };
+                if seen.len() != 2 || !seen.iter().all(passed) {
+                    eprintln!(
+                        "bench geotag: a scroll over a spin button changed it or left the dialog where it was"
+                    );
+                    std::process::exit(1);
+                }
+                // A photo gone before the write, which the others go on past.
+                let gone = dialog.as_ref().and_then(|d| d.last_placed());
+                if let Some(gone) = &gone {
+                    let _ = std::fs::remove_file(root.join(gone));
+                }
                 if let Some(dialog) = dialog.take() {
                     dialog.confirm();
                 }
+                removed = gone;
                 step = 3;
             }
             3 => {
-                let Some((written, before)) = GEOTAGGED.with_borrow(Clone::clone) else {
+                let Some((written, before, failed)) = GEOTAGGED.with_borrow(Clone::clone) else {
                     return false;
                 };
                 let Some(rel) = written.first() else {
                     eprintln!("bench geotag wrote nothing");
                     std::process::exit(1);
                 };
+                let covered = before.iter().all(|(i, _)| written.contains(&i.rel()));
+                if failed != 1
+                    || removed.as_ref().is_some_and(|r| written.contains(r))
+                    || !covered
+                    || before.len() != written.len()
+                {
+                    eprintln!(
+                        "bench geotag: the photo deleted ({removed:?}) is among the {} written, or {failed} failed, or Undo covers {} photos",
+                        written.len(),
+                        before.len()
+                    );
+                    std::process::exit(1);
+                }
                 let place = colibri_core::sidecar::read(&root.join(rel))
                     .ok()
                     .and_then(|m| m.gps);
@@ -207,16 +338,17 @@ pub fn geotag(window: &Rc<Window>) {
                     std::process::exit(1);
                 };
                 println!(
-                    "bench geotag {rel} lat={:.6} lon={:.6} written={}",
+                    "bench geotag {rel} lat={:.6} lon={:.6} written={} failed={failed} undo={}",
                     place.lat,
                     place.lon,
-                    written.len()
+                    written.len(),
+                    before.len()
                 );
                 crate::geotag::undo(window, &before);
                 step = 4;
             }
             _ => {
-                let Some((written, _)) = GEOTAGGED.with_borrow(Clone::clone) else {
+                let Some((written, ..)) = GEOTAGGED.with_borrow(Clone::clone) else {
                     return false;
                 };
                 let rel = &written[0];
@@ -232,39 +364,84 @@ pub fn geotag(window: &Rc<Window>) {
     });
 }
 
-/// A GPX track heading east from Zürich a minute a point, from a minute before the first of
-/// `items` was taken to a minute after the middle one, in the zone the dialog starts on.
-fn track(items: &[Item]) -> String {
+/// What a scroll over a spin button did: whether the pointer was over it, its value before and
+/// after, and where the dialog's page stood before and after.
+type Scrolled = (bool, f64, f64, f64, f64);
+
+/// Scroll a wheel's notch down over each of `spins` in turn through `build-aux/xtest.py`, once
+/// the pointer would land on it, as the dialog's opening animation moves it for a moment, or
+/// after two and a half seconds.
+async fn scroll_over(window: &Window, spins: &[gtk::SpinButton]) -> Vec<Scrolled> {
+    let mut seen = Vec::new();
+    for spin in spins {
+        let Some(page) = spin.ancestor(gtk::ScrolledWindow::static_type()) else {
+            continue;
+        };
+        let Ok(page) = page.downcast::<gtk::ScrolledWindow>() else {
+            continue;
+        };
+        let mut tries = 0;
+        let (x, y, over) = loop {
+            let bounds = spin.compute_bounds(&window.window);
+            let (x, y) = bounds.map_or((0.0, 0.0), |b| (b.center().x(), b.center().y()));
+            let picked = (window.window).pick(x.into(), y.into(), gtk::PickFlags::DEFAULT);
+            let over = picked
+                .is_some_and(|w| w == *spin.upcast_ref::<gtk::Widget>() || w.is_ancestor(spin));
+            tries += 1;
+            if over || tries == 50 {
+                break (x, y, over);
+            }
+            glib::timeout_future(Duration::from_millis(50)).await;
+        };
+        let (sx, sy) = window.window.surface_transform();
+        let (value, top) = (spin.value(), page.vadjustment().value());
+        let at = format!("{:.0} {:.0}", f64::from(x) + sx, f64::from(y) + sy);
+        super::loupe::xtest(&format!("move {at}; sleep 0.2; scroll -1; sleep 0.4")).await;
+        seen.push((over, value, spin.value(), top, page.vadjustment().value()));
+    }
+    seen
+}
+
+/// A GPX track heading east from Zürich a minute a point, or with `sparse` across the
+/// antimeridian from Fiji ten minutes a point, from a point's spacing before the first of `items`
+/// was taken to one after the middle one, in the zone the dialog starts on.
+fn track(items: &[Item], sparse: bool) -> String {
+    let ((lat, from), east, every) = match sparse {
+        true => ((-16.8, 179.8), 0.05, 10),
+        false => (ZURICH, 0.001, 1),
+    };
     let taken: Vec<chrono::NaiveDateTime> =
         items.iter().filter_map(|i| i.photo().exif.taken).collect();
     let (first, middle) = (taken[0], taken[taken.len() / 2]);
-    let zone = crate::geotag::local_offset(first.and_utc());
-    let start = first.and_utc() - chrono::Duration::minutes(i64::from(zone) + 1);
-    let end = middle.and_utc() - chrono::Duration::minutes(i64::from(zone) - 1);
+    let zone = crate::geotag::offset_at(&glib::TimeZone::local(), first).local_minus_utc() / 60;
+    let start = first.and_utc() - chrono::Duration::minutes(i64::from(zone) + every);
+    let end = middle.and_utc() - chrono::Duration::minutes(i64::from(zone) - every);
     let mut gpx = String::from(
         "<?xml version=\"1.0\"?>\n<gpx version=\"1.1\" creator=\"colibri-bench\" xmlns=\"http://www.topografix.com/GPX/1/1\"><trk><trkseg>\n",
     );
     let mut at = start;
     let mut i = 0;
     while at <= end {
-        let lon = ZURICH.1 + 0.001 * f64::from(i);
+        let lon = from + east * f64::from(i);
+        let lon = if lon > 180.0 { lon - 360.0 } else { lon };
         let time = at.format("%Y-%m-%dT%H:%M:%SZ");
         let _ = writeln!(
             gpx,
-            "<trkpt lat=\"{}\" lon=\"{lon:.4}\"><ele>410</ele><time>{time}</time></trkpt>",
-            ZURICH.0
+            "<trkpt lat=\"{lat}\" lon=\"{lon:.4}\"><ele>410</ele><time>{time}</time></trkpt>"
         );
-        at += chrono::Duration::minutes(1);
+        at += chrono::Duration::minutes(every);
         i += 1;
     }
     gpx.push_str("</trkseg></trk></gpx>\n");
     gpx
 }
 
-/// `COLIBRI_BENCH_OPEN=<map|info|geotag|export>`: once the walk has landed, open the Map tab, the
-/// Info pane on a photo placed in Zürich, the Geotag dialog on the Family folder with the drill's
-/// track, or the batch dialog on two photos with an export preset picked, and leave it to the
-/// pointer for a screenshot. It prints nothing and does not quit.
+/// `COLIBRI_BENCH_OPEN=<map|seam|info|geotag|geotag-seam|export>`: once the walk has landed, open
+/// the Map tab, the Map tab on the Family folder with four photos placed across the antimeridian,
+/// the Info pane on a photo placed in Zürich, the Geotag dialog on the Family folder with the
+/// drill's track or a sparse one across the antimeridian, or the batch dialog on two photos with
+/// an export preset picked, and leave it to the pointer for a screenshot. It prints nothing and
+/// does not quit.
 pub fn open(window: &Rc<Window>, what: String) {
     let weak = Rc::downgrade(window);
     let mut step = 0;
@@ -299,6 +476,27 @@ pub fn open(window: &Rc<Window>, what: String) {
                 step = 1;
                 return glib::ControlFlow::Continue;
             }
+            ("seam", _) => {
+                let (Some(items), Some(library)) = (shown(FAMILY), window.library()) else {
+                    return glib::ControlFlow::Continue;
+                };
+                let plan: Vec<(String, Option<Gps>)> = (items.iter().zip(SEAM))
+                    .map(|(i, (lat, lon))| {
+                        (
+                            i.rel(),
+                            Some(Gps {
+                                lat,
+                                lon,
+                                ele: None,
+                            }),
+                        )
+                    })
+                    .collect();
+                if let Some(library) = library.local() {
+                    library.geotag(&plan, true);
+                }
+                crate::map::open(&window);
+            }
             ("info", _) => {
                 let Some(mut items) = shown(FAMILY) else {
                     return glib::ControlFlow::Continue;
@@ -325,7 +523,7 @@ pub fn open(window: &Rc<Window>, what: String) {
                     return glib::ControlFlow::Continue;
                 };
                 let gpx = root.with_file_name("track.gpx");
-                let _ = std::fs::write(&gpx, track(&items));
+                let _ = std::fs::write(&gpx, track(&items, what == "geotag-seam"));
                 if let Some(dialog) = crate::geotag::open_with(&window) {
                     dialog.load(gpx);
                 }

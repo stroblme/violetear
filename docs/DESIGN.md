@@ -91,6 +91,8 @@ It follows the [GNOME Human Interface Guidelines](https://developer.gnome.org/hi
 - **A photo's place** in its sidecar is `exif:GPSLatitude` and `exif:GPSLongitude`, read in XMP's `DDD,MM.mmk` and `DDD,MM,SSk` forms or in decimal degrees as darktable also reads them, with `exif:GPSAltitude` and its `exif:GPSAltitudeRef`.
   colibri writes them as darktable does, the minutes to a millionth and the altitude in tenths of a metre beside its reference, because digiKam reads no decimal degrees and darktable no altitude without its reference.
   It adds `exif:GPSVersionID="2.2.0.0"` where the file holds none, and removing a place removes those five properties as darktable does.
+  A new place or its removal also takes off what the old fix said of itself, its hemispheres written apart, its time and date, satellites, status, measure mode, precision, datum, method, area name, differential correction, speed and track (`sidecar::GPS_FIX`), which an Undo of the place does not bring back.
+  The direction the camera pointed and its subject's place, `exif:GPSImgDirection` and `exif:GPSDest…`, stay, since no place of the camera implies them, where digiKam takes those off too once a place moves more than 100 m.
   A place compares to a ten-millionth of a degree, about a centimetre, so one written reads back the same.
   The index keeps the sidecar's place apart from the EXIF's and hands out the sidecar's first, so a rating change neither drops the one nor copies the other into the sidecar.
 - **Saves** write a temp file in the same folder, fsync it, give it the mode and owner of the file it replaces and rename it over that file.
@@ -250,9 +252,10 @@ It follows the [GNOME Human Interface Guidelines](https://developer.gnome.org/hi
   The template's tokens are import's, so `{seq}` counts the batch in capture order and its `/` makes folders under the destination.
   JPEGs are written by jpeg-encoder, which is based in part on the work of the Independent JPEG Group.
 - **Geotagging** (`geotag`) places photos by the `trkpt`s of a GPX 1.0 or 1.1 track, read by their local name with their `time` and `ele`.
-  A capture time names no zone, so it is read in the zone its `OffsetTimeOriginal` names, else in one the user gives, less how far the camera's clock ran ahead.
-  Between two points at most five minutes apart the place is interpolated linearly, as darktable does, while across a longer gap, where the logger paused or lost its signal, the nearest point stands if it lies within those five minutes.
-  A plan comes first and writes nothing, and `Library::geotag` then writes each place through `edit_meta`, leaving a photo that has a place already unless asked.
+  A capture time names no zone, so it is read in the zone its `OffsetTimeOriginal` names, else at the offset a zone the user gives had at that time, less how far the camera's clock ran ahead.
+  Between two points at most the largest gap apart the place is interpolated linearly, as darktable does, and across the antimeridian where that way is the shorter, while across a longer gap, where the logger paused or lost its signal, the nearest point stands if it lies within the largest gap.
+  The largest gap is twice the track's usual spacing, the lower median of the spacings of its points, and never under five minutes (`geotag::gap`), so a logger sampling every ten minutes still places the photos between its points while a pause of more than one missed point leaves them.
+  A plan comes first and writes nothing, and `Library::geotag` then writes each place through `edit_meta`, leaving a photo that has a place already unless asked, and goes on past a photo it cannot write, answering what it wrote and what failed.
   `Library::located` lists the photos with a place for a map, the sidecar's place before the EXIF's.
 - **A print** (`print`) decodes the whole photo again, edits it as a save does and shrinks it in linear light to fit the page's printable area at the printer's resolution, or to cover it for a page it fills, never growing it, before it is converted exactly to 8-bit sRGB.
 - **The map's world** is Natural Earth's land, water, country borders, urban areas, rivers and names of countries and cities, bundled as vector tiles in `map/world.tiles` and drawn by libshumate's vector renderer in a style colibri writes for the theme in force, so a map never reaches the network (user decision 2026-12-15).
@@ -618,10 +621,13 @@ It follows the [GNOME Human Interface Guidelines](https://developer.gnome.org/hi
   The names are read with libshumate's `VectorReader` from the bundled tiles around the marker, so the map knows their points and the zoom each shows from, and each is the box libshumate keeps clear around it, its ink as wide and its text size as high with two pixels about it.
   libshumate does not say which names its own collisions hide, so a marker steps off those too, and a pan never moves it.
 - Only the clusters on screen or within half a screen of it get a marker, and a marker whose photos did not change is kept, so a large library costs a few dozen widgets and a pan adds only the markers it brings in.
+- A marker stands on the copy of the world nearest the view, so a cluster across the antimeridian shows on whichever side of it the view is, and the test for being on screen reckons the short way round.
+  libshumate clamps a marker's longitude to ±180 and places it by that alone, so a marker past the antimeridian stands on it while its own layout draws its frame the rest of the way at the view's zoom (`map/pin.rs`), as the Geotag preview's dots do too.
 - A click on a marker, or Space on the one with the keyboard, selects its photos in the grid, where the Info pane and the culling keys act on them, and a double-click or Enter opens the loupe on its top photo, or on the first one the grid shows where a closed stack hides the top.
   A right click selects them and opens their menu (Photo menu).
   A marker whose photos are all selected is outlined in the accent colour.
 - The map fits every place into view whenever the folder or the search changes, or places come where there were none, and then the arrows pan, `+` and `-` zoom, Tab reaches the markers and Escape goes back to the grid.
+  A fit leaves out the widest gap between the places round the world, so places either side of the antimeridian are framed the short way across it.
   It has no zoom buttons, and `+` and `-` step to the next whole level, as a fit and the clusters reckon in whole levels where libshumate's own step is a fifth of one.
   A press while a step's animation runs goes on from the level it is headed to, the step taken as running for as long as its animation takes, since libshumate declares `animation-completed` with a marshaller for an argument it never passes.
   A fit and Show on Map go no closer than zoom 12, where the world still draws a coast or a name, while the map zooms on to 18 so photos close together still part (user decision 2026-12-15).
@@ -794,10 +800,13 @@ It follows the [GNOME Human Interface Guidelines](https://developer.gnome.org/hi
 - Geotag from GPX…, in a photo's menu, the palette and the map's empty state, opens an `AdwDialog` on the grid's selection with each RAW's partner, or on every photo of the grid's folder and search while one or none is selected, those closed stacks hide among them.
 - The track chosen in `GtkFileDialog` is read on a worker, and its row then gives the track's span and how many points it holds.
 - The camera clock's lead in hours, minutes and seconds, negative where it ran behind, the time zone for photos whose EXIF names none, the largest gap and Replace Existing Places plan again on a worker once changes pause for 200 ms.
-  The time zone starts at the system's offset on the day the track begins, so daylight saving time is right for the photos and not for today.
+  The time zone is a named zone of the system's tzdata, those its `zone.tab` lists by country and UTC, searched as it is typed with the system's own first, and each photo is read at the offset its zone had on its own date, so daylight saving time holds for every photo (user decision 2026-12-17).
+  GLib's `TimeZone` reads the zones from the tzdata, which the GNOME runtime ships too.
+  The largest gap starts at the track's own as a track is read (Architecture).
+  A scroll over the dialog's spin buttons scrolls the dialog and leaves their values as they are (user decision 2026-12-17).
 - The preview draws the track on a small map with the photos it places as dots, counts the photos placed and lists each photo left with why, whether it has a place already, was taken outside the track or in a gap of it, or has no capture time.
-- Apply writes the places on the window's writer through `Library::geotag` and gives the grid's items their places at once, since every later metadata edit writes a photo's whole sidecar.
-  A toast says how many photos it placed, with Undo, which writes back the place each held before.
+- Apply writes the places on the window's writer through `Library::geotag` and gives the grid's items their places at once, as Undo writes what changed from what an item holds.
+  A toast says how many photos it placed, and how many could not be with why the first could not, and its Undo writes back the place each photo written held before.
 
 ### Slideshow
 
