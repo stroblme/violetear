@@ -23,7 +23,7 @@ use crate::{Error, Result};
 pub use crate::walk::{File, Stat};
 
 /// Bump on any change to [`SCHEMA`]: an index of another version is deleted and built anew.
-const SCHEMA_VERSION: i64 = 4;
+const SCHEMA_VERSION: i64 = 5;
 
 const SCHEMA: &str = r#"
 -- Every folder the walk kept, the root being ''.
@@ -74,7 +74,10 @@ CREATE TABLE photos(
     sharpness    REAL,
     highlights   REAL,
     shadows      REAL,
-    brightness   REAL
+    brightness   REAL,
+    -- The file's blake3 hash, NULL until a duplicates find has read it, kept while the row's size
+    -- and mtime stay what they were, so a find reads only the files new or changed since.
+    blake3       BLOB
 );
 CREATE TABLE tags(photo INTEGER NOT NULL, tag TEXT NOT NULL);
 -- A folder's photos in the order they are shown, and the two filters a search narrows most by.
@@ -132,6 +135,15 @@ impl Timeline {
         }
         sums
     }
+}
+
+/// A photo that shares its size with another, which a duplicates find hashes, and the blake3
+/// hash its row keeps, `None` until one is read.
+pub(crate) struct SameSize {
+    pub rel: String,
+    pub size: i64,
+    pub mtime_ns: i64,
+    pub hash: Option<blake3::Hash>,
 }
 
 /// One connection to a library's index.
@@ -303,16 +315,44 @@ impl Index {
         Ok(rows.collect::<rusqlite::Result<_>>()?)
     }
 
-    /// The paths of the photos that share their size with another, newest first, which are all
-    /// an exact duplicate can be. An empty file, such as a placeholder, is no photo's duplicate.
-    pub(crate) fn same_size(&self) -> Result<Vec<String>> {
+    /// The photos that share their size with another, newest first, which are all an exact
+    /// duplicate can be, each with the blake3 hash kept of it. An empty file, such as a
+    /// placeholder, is no photo's duplicate.
+    pub(crate) fn same_size(&self) -> Result<Vec<SameSize>> {
         let mut stmt = self.conn.prepare_cached(
-            "SELECT rel FROM photos WHERE size IN
+            "SELECT rel, size, mtime_ns, blake3 FROM photos WHERE size IN
                  (SELECT size FROM photos WHERE size > 0 GROUP BY size HAVING count(*) > 1)
              ORDER BY taken DESC, rel",
         )?;
-        let rows = stmt.query_map([], |r| r.get(0))?;
+        let rows = stmt.query_map([], |r| {
+            let kept: Option<[u8; 32]> = r.get(3)?;
+            Ok(SameSize {
+                rel: r.get(0)?,
+                size: r.get(1)?,
+                mtime_ns: r.get(2)?,
+                hash: kept.map(blake3::Hash::from_bytes),
+            })
+        })?;
         Ok(rows.collect::<rusqlite::Result<_>>()?)
+    }
+
+    /// Keep each blake3 hash of `read`, a file's from a duplicates find, in its row while the row
+    /// still holds the size and mtime it was read at.
+    pub(crate) fn put_hashes(&mut self, read: &[&SameSize]) -> Result<()> {
+        if read.is_empty() {
+            return Ok(());
+        }
+        let tx = self.write_tx()?;
+        let mut put = tx.prepare_cached(
+            "UPDATE photos SET blake3 = ?4 WHERE rel = ?1 AND size = ?2 AND mtime_ns = ?3",
+        )?;
+        for file in read {
+            let hash = file.hash.as_ref().map(|h| h.as_bytes().as_slice());
+            put.execute(params![file.rel, file.size, file.mtime_ns, hash])?;
+        }
+        drop(put);
+        tx.commit()?;
+        Ok(())
     }
 
     /// Each measured photo that `q` matches, by its path and pHash, newest first.
@@ -468,7 +508,9 @@ pub fn put(tx: &Transaction, file: &File, exif: &Exif, meta: &Meta) -> Result<()
              height = excluded.height, rating = excluded.rating, flag = excluded.flag,
              label = excluded.label, caption = excluded.caption, title = excluded.title,
              zone = excluded.zone, xmp_lat = excluded.xmp_lat, xmp_lon = excluded.xmp_lon,
-             xmp_ele = excluded.xmp_ele
+             xmp_ele = excluded.xmp_ele,
+             blake3 = CASE WHEN size = excluded.size AND mtime_ns = excluded.mtime_ns
+                 THEN blake3 END
          RETURNING id",
         )?
         .query_row(

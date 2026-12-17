@@ -20,10 +20,11 @@ use crate::work::off_thread;
 use adw::prelude::*;
 use colibri_core::{Flag, Photo, Query};
 use gtk::{gdk, gio, glib};
-use rows::{Row, all_but_best, details, row, with_photos};
+use rows::{Found, Row, all_but_best, details, fingerprint, row, with_photos};
 use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
 use std::rc::{Rc, Weak};
+use std::sync::Arc;
 
 /// The most photos a group's row shows, the rest counted under them, so a timelapse of thousands
 /// of alike frames stays one row of tiles.
@@ -74,6 +75,10 @@ pub struct Groups {
     thumbs: Rc<Thumbs>,
     /// Counts the finds asked, so only the newest answer lands.
     ticket: Cell<u64>,
+    /// The newest find's groups and the `fingerprint` of what it read them from, which a find
+    /// that reads the same takes again rather than hashing or comparing the photos anew, as after
+    /// a cull, which changes only sidecars.
+    last: RefCell<Option<(u64, Arc<Found>)>>,
     /// The analysis pass's batches the window had heard of as the newest find was asked.
     heard: Cell<u64>,
     /// The newest count of the photos left to measure taken in (`analysis::newer`).
@@ -131,6 +136,7 @@ impl Groups {
             active: Cell::new((0, 0)),
             thumbs,
             ticket: Cell::new(0),
+            last: RefCell::default(),
             heard: Cell::new(0),
             counted: Cell::new(0),
             running: Cell::new(false),
@@ -264,6 +270,7 @@ impl Groups {
         if self.find.replace(find) != find {
             self.store.remove_all();
             self.groups.take();
+            self.last.take();
         }
         let ticket = self.ticket.get() + 1;
         self.ticket.set(ticket);
@@ -274,22 +281,30 @@ impl Groups {
             self.stack.set_visible_child_name("busy");
         }
         let distance = window.shell.config.borrow().similar_distance;
+        // Similar photos also move with the distance and with each batch the analysis pass measures.
+        let salt = (find == Find::Similar).then_some((distance, self.heard.get()));
+        let last = self.last.borrow().clone();
         let weak = Rc::downgrade(self);
         glib::spawn_future_local(async move {
             let found = off_thread("find", move || -> colibri_api::Result<_> {
                 let photos = library.photos_under("", &Query::default())?;
-                let groups: Vec<Vec<(String, Option<u32>)>> = match find {
-                    Find::Duplicates => (library.local().map(|l| l.duplicates()))
-                        .transpose()?
-                        .unwrap_or_default()
-                        .into_iter()
-                        .map(|g| g.into_iter().map(|rel| (rel, None)).collect())
-                        .collect(),
-                    Find::Similar => (library.similar(distance)?.into_iter())
-                        .map(|g| g.into_iter().map(|a| (a.rel, Some(a.distance))).collect())
-                        .collect(),
+                let read = fingerprint(&photos, salt);
+                let groups = match last {
+                    Some((was, groups)) if was == read => groups,
+                    _ => Arc::new(match find {
+                        Find::Duplicates => (library.local().map(|l| l.duplicates()))
+                            .transpose()?
+                            .unwrap_or_default()
+                            .into_iter()
+                            .map(|g| g.into_iter().map(|rel| (rel, None)).collect())
+                            .collect(),
+                        Find::Similar => (library.similar(distance)?.into_iter())
+                            .map(|g| g.into_iter().map(|a| (a.rel, Some(a.distance))).collect())
+                            .collect(),
+                    }),
                 };
-                Ok(with_photos(groups, photos))
+                let shown = with_photos(&groups, photos);
+                Ok((read, groups, shown))
             });
             let found = found.await;
             let Some(groups) = weak.upgrade().filter(|g| g.ticket.get() == ticket) else {
@@ -300,7 +315,10 @@ impl Groups {
             };
             groups.running.set(false);
             match found {
-                Some(Ok(found)) => groups.show(&window, found, asked),
+                Some(Ok((read, found, shown))) => {
+                    groups.last.replace(Some((read, found)));
+                    groups.show(&window, shown, asked);
+                }
                 Some(Err(e)) => window.toast(&format!("Cannot look through the library: {e}")),
                 None => {}
             }
@@ -383,9 +401,6 @@ impl Groups {
 
     /// Look again, as the library changed, while the tab is open, or once the find on its way
     /// lands, so a run of news costs one find at a time.
-    // ponytail: a find reads every file that shares its size with another and compares every
-    // pHash pair again, which a cull's own news asks for too. Keep the blake3 hashes in the index
-    // by size and mtime if a large library feels it.
     pub fn refresh(self: &Rc<Self>) {
         if self.running.get() {
             self.again.set(true);
@@ -550,6 +565,7 @@ impl Groups {
     pub fn clear(&self) {
         self.store.remove_all();
         self.groups.take();
+        self.last.take();
         self.ticket.set(self.ticket.get() + 1);
         self.running.set(false);
         self.again.set(false);
