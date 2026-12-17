@@ -102,7 +102,7 @@ pub fn import(window: &Rc<Window>, source: PathBuf) {
 }
 
 /// Start importing `source` through the Import dialog and close the window, or the dialog by its
-/// close button where `window_closes` is unset, in the same turn of the main loop, which the run's
+/// Cancel where `window_closes` is unset, in the same turn of the main loop, which the run's
 /// end cannot come before, and print what it asked and whether the window stayed. Then answer
 /// Stop, and print how many temp files the library holds as the window goes, or once the dialog
 /// has closed with the window still open.
@@ -157,12 +157,8 @@ pub fn import_close(window: &Rc<Window>, source: PathBuf, window_closes: bool) {
         if window_closes {
             window.window.close();
         } else {
-            // As the dialog's close button does, whose close attempt is Escape's too.
-            let view = (window.window.visible_dialog()).and_then(|d| d.child());
-            if view.is_none_or(|v| v.activate_action("sheet.close", None).is_err()) {
-                eprintln!("bench {drill}: the dialog has no sheet.close");
-                std::process::exit(1);
-            }
+            // Whose close attempt is Escape's too.
+            dialog.cancel();
         }
         let alert = (window.window.visible_dialog()).and_downcast::<adw::AlertDialog>();
         let asked = alert.as_ref().map(|a| a.response_label("stop"));
