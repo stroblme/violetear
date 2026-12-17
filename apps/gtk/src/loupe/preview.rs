@@ -514,6 +514,7 @@ impl Loupe {
         self.before_label.set_visible(false);
         self.overlay.left_photo();
         self.drop_part();
+        self.left_file();
     }
 
     /// How many renders came back, for the editing drill.

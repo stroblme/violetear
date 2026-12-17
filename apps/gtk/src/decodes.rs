@@ -16,6 +16,7 @@ use crate::source::Source;
 use crate::window::Window;
 use crate::work::off_thread;
 use colibri_core::decode::Rgba32F;
+use colibri_core::fs::Etag;
 use colibri_core::{Kind, color, decode};
 use gtk::prelude::*;
 use gtk::{gdk, glib};
@@ -48,6 +49,9 @@ type Landed = Box<dyn Fn(&str, bool)>;
 /// starts.
 type Dropped = Arc<AtomicBool>;
 
+/// A file's size and mtime in nanoseconds, as the index keeps them for a photo.
+type Stamp = (u64, i64);
+
 /// The decoded photos of a view, by path, and the decodes on their way.
 pub struct Decodes {
     /// Whose library the photos are fetched from, asked at each decode, so a reconnect's new
@@ -59,6 +63,10 @@ pub struct Decodes {
     landed: RefCell<Option<Landed>>,
     /// Whether each preview's linear pixels are kept beside its texture.
     pixels: Cell<bool>,
+    /// The file each photo held was decoded from, by its path, which tells one changed on disk
+    /// since: its stat where the library is here, else the index's, and the index's as it was
+    /// asked for.
+    stamps: RefCell<HashMap<String, (Stamp, Stamp)>>,
 }
 
 impl Decodes {
@@ -69,6 +77,7 @@ impl Decodes {
             asked: RefCell::default(),
             landed: RefCell::default(),
             pixels: Cell::new(false),
+            stamps: RefCell::default(),
         })
     }
 
@@ -81,6 +90,19 @@ impl Decodes {
     /// written over.
     pub fn forget(&self, rel: &str) {
         self.held.borrow_mut().retain(|(r, _)| r != rel);
+        self.stamps.borrow_mut().remove(rel);
+    }
+
+    /// Whether the file of `item`, held, changed on disk since it was decoded, as the index now
+    /// says: its row has moved since, and not to the file decoded, as it does when the index
+    /// catches up with a file written just before the decode.
+    pub fn stale(&self, item: &Item) -> bool {
+        let photo = item.photo();
+        let now = (photo.size, photo.mtime_ns);
+        let stamps = self.stamps.borrow();
+        stamps
+            .get(&photo.rel)
+            .is_some_and(|(file, asked)| now != *asked && now != *file)
     }
 
     /// Tell `landed` of each decode as it lands, with its path and whether it is the photo whole.
@@ -103,6 +125,7 @@ impl Decodes {
     /// Let go of every photo but those in `rels`, and of the decodes on their way of the others.
     pub fn keep_only(&self, rels: &HashSet<String>) {
         self.held.borrow_mut().retain(|(rel, _)| rels.contains(rel));
+        self.stamps.borrow_mut().retain(|rel, _| rels.contains(rel));
         self.asked.borrow_mut().retain(|item, dropped| {
             let keep = rels.contains(&item.rel());
             if !keep {
@@ -120,6 +143,11 @@ impl Decodes {
                 rel.clone_from(to);
             }
         }
+        let mut stamps = self.stamps.borrow_mut();
+        let moved: Vec<(String, (Stamp, Stamp))> = (moves.iter())
+            .filter_map(|(from, to)| Some((to.clone(), stamps.remove(from)?)))
+            .collect();
+        stamps.extend(moved);
     }
 
     /// Let go of every photo and every decode on its way, as the view's tab closes.
@@ -164,14 +192,19 @@ impl Decodes {
         };
         let file = upright(&item.photo().exif);
         let keep = self.pixels.get();
+        let indexed = (item.photo().size, item.photo().mtime_ns);
         let (weak, asked, item) = (Rc::downgrade(self), rel.clone(), item.clone());
         let gone = dropped.clone();
         glib::spawn_future_local(async move {
             let loaded = off_thread("decode", move || {
                 runs(&gone).then(|| {
-                    load(&source, &asked, edge).map(|(texture, pixels)| {
+                    // Stat before the read, so a change during it still reads as one.
+                    let stat = (source.local()).and_then(|l| Etag::of(&l.root().join(&asked)).ok());
+                    let stamp = (stat.map_or(indexed, |e| (e.size, e.mtime_ns)), indexed);
+                    let loaded = load(&source, &asked, edge).map(|(texture, pixels)| {
                         (texture, pixels.is_some(), pixels.filter(|_| keep))
-                    })
+                    });
+                    (loaded, stamp)
                 })
             })
             .await;
@@ -186,7 +219,11 @@ impl Decodes {
             if item.rel() != rel {
                 return decodes.decode(&item, edge);
             }
-            let shown = match loaded.flatten() {
+            let (loaded, stamp) = match loaded.flatten() {
+                Some((loaded, stamp)) => (Some(loaded), Some(stamp)),
+                None => (None, None),
+            };
+            let shown = match loaded {
                 Some(Ok((texture, core, pixels))) => {
                     let own = (texture.width(), texture.height());
                     let full = if core {
@@ -205,6 +242,9 @@ impl Decodes {
                 None => Shown::Failed("Its decoder stopped".to_string()),
             };
             decodes.keep(&rel, shown);
+            if let Some(stamp) = stamp {
+                decodes.stamps.borrow_mut().insert(rel.clone(), stamp);
+            }
             decodes.tell(&rel, false);
         });
     }

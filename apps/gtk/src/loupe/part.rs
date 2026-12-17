@@ -234,7 +234,9 @@ impl Loupe {
     /// one of the photo's pixels to one of the screen's.
     fn part_wanted(&self) -> Option<(String, Params, f32)> {
         let (rel, params) = self.adjustments()?;
-        if params == Params::default() || self.preview.before.get() {
+        // A file changed on disk since its preview would cut its part from another photo.
+        let stale = self.item().is_some_and(|i| self.decodes.stale(&i));
+        if params == Params::default() || self.preview.before.get() || stale {
             return None;
         }
         let zoom = self.viewer.zoom().flatten()?;

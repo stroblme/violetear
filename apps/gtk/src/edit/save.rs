@@ -227,21 +227,30 @@ pub async fn overwrite_now(window: &Rc<Window>, item: &Item) -> Result<(), Strin
     let params = window.edit.params(&item.rel());
     let dest = source.clone();
     let _busy = window.busy.start();
+    // The index's news of our own write is no change by another tool.
+    let loupe = window.loupe();
+    if let Some(loupe) = &loupe {
+        loupe.writing(Some(item.rel()));
+    }
     let done = off_thread("save", move || {
         export::export(&source, &params, &dest, &opts)
     })
     .await;
-    match done {
+    let written = match done {
         Some(Ok(())) => {
             window.edit.forget(item);
-            if let Some(loupe) = window.loupe() {
+            if let Some(loupe) = &loupe {
                 loupe.forget(&item.rel());
             }
             Ok(())
         }
         Some(Err(e)) => Err(e.to_string()),
         None => Err("its encoder stopped".to_string()),
+    };
+    if let Some(loupe) = &loupe {
+        loupe.writing(None);
     }
+    written
 }
 
 /// Ask for adjustments, an export preset and a folder, then lay the adjustments onto each photo

@@ -299,6 +299,11 @@ drill_split() {
 		on_copy COLIBRI_BENCH_SPLIT=1
 }
 
+drill_reload() {
+	expect 'bench reload unedited reloaded=true banner=false' "a file changed on disk under an unsaved edit never asked in a banner, Reload or Keep Editing did not do what they say, or an unedited photo did not reload without asking" \
+		on_copy COLIBRI_BENCH_RELOAD=1
+}
+
 if [ -n "${HEADLESS_DIR-}" ]; then
 	# Inside the launch headless.sh set up for the one drill named.
 	"drill_$1"

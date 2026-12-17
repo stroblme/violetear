@@ -314,6 +314,7 @@ impl Edit {
         };
         if let Some(loupe) = window.loupe().filter(|l| l.item().as_ref() == Some(item)) {
             loupe.changed();
+            loupe.edits_settled();
         }
         window.sync_front();
     }
@@ -439,6 +440,16 @@ impl Edit {
             history.saved(params);
         }
         item.set_edited(self.unsaved(&item.rel()));
+        self.settled(item);
+    }
+
+    /// Tell the loupe showing `item` that its edits may no longer be unsaved, for a preview Keep
+    /// Editing kept.
+    fn settled(&self, item: &Item) {
+        let loupe = self.window().and_then(|w| w.loupe());
+        if let Some(loupe) = loupe.filter(|l| l.item().as_ref() == Some(item)) {
+            loupe.edits_settled();
+        }
     }
 
     /// Drop `item`'s edits, as once they are written into it.
@@ -448,6 +459,7 @@ impl Edit {
         if self.item().as_ref() == Some(item) {
             self.refresh();
         }
+        self.settled(item);
         if let Some(window) = self.window() {
             window.sync_front();
         }
@@ -491,6 +503,9 @@ impl Edit {
             item.set_edited(false);
         }
         self.refresh();
+        if let Some(loupe) = self.window().and_then(|w| w.loupe()) {
+            loupe.edits_settled();
+        }
     }
 
     /// List the config's presets in the pane.

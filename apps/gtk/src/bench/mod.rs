@@ -130,9 +130,9 @@
 //! - `COLIBRI_BENCH_EXPORT=1` with a folder inside `/tmp`: edits that photo with an exposure and
 //!   a crop, saves it as a JPEG into `export/` beside the library through Save As's own save,
 //!   then over the original through Overwrite's, and prints `bench export <file> <w>x<h> <ms>
-//!   overwrite <ms> ok` once both read back at the crop's size, the photo no longer reads as
-//!   unsaved and the overwrite dropped its edits. It writes, so it refuses a library outside
-//!   `/tmp`.
+//!   overwrite <ms> reloads=0 ok` once both read back at the crop's size, the photo no longer
+//!   reads as unsaved, the overwrite dropped its edits and the index's news of it reloaded nothing.
+//!   It writes, so it refuses a library outside `/tmp`.
 //! - `COLIBRI_BENCH_STACKS=1` with a folder inside `/tmp`: prints the grid's cells as
 //!   `bench stacks stacked=<n> opened=<m> flat=<k> saved=<bool>`, with stacks, with the first
 //!   stack opened and with every photo on its own, and whether the config took the last, and
@@ -324,6 +324,14 @@
 //!   edit, `bench split dragged at=0.75` once a drag moved the divider a quarter of the photo, and
 //!   `bench split backslash tap=on,off hold=on,off` once two taps of `\` turned the original on
 //!   and off and a hold showed it only while held (`split.rs`).
+//! - `COLIBRI_BENCH_RELOAD=1` (or `<file.png>` for a picture of the banner) with a folder inside
+//!   `/tmp`: opens `DSCF0401.JPG` in the loupe, raises its exposure a stop and writes another
+//!   photo over its file, and prints `bench reload asked` once the banner asks, `bench reload kept
+//!   same=true part=false` once Keep Editing kept the old preview with no part of the new file at
+//!   100 %, `bench reload dropped reloaded=true` once undoing the edit reloaded it, `bench reload
+//!   reloaded exposure=1.0` once Reload decoded a second write with a new edit over it, and
+//!   `bench reload unedited reloaded=true banner=false` once a write over it unedited reloaded it
+//!   without asking (`reload.rs`).
 //! - `COLIBRI_BENCH_DAV_LOADING=<library>` with a library inside `/tmp`: opens it through
 //!   colibri-dav's test server with each answer held back 100 ms, and prints `bench dav-loading
 //!   held places=<n> photos=<m> rows=<k>` once the grid holds places for the photos still coming,
@@ -349,6 +357,7 @@ mod library;
 mod loupe;
 mod output;
 mod places;
+mod reload;
 mod remote;
 mod shell;
 mod sidebar;
@@ -456,6 +465,9 @@ pub fn install_bench_hooks(window: &Rc<Window>) {
     }
     if let Some(shot) = shot("COLIBRI_BENCH_SPLIT") {
         split::split(window, shot);
+    }
+    if let Some(shot) = shot("COLIBRI_BENCH_RELOAD") {
+        reload::reload(window, shot);
     }
     let hold = |name: &str| std::env::var(name).ok().map(|v| v == "hold");
     if let Some(hold) = hold("COLIBRI_BENCH_VIDEO") {

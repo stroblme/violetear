@@ -385,7 +385,8 @@ fn report(name: &str, times: &[(f64, f64)]) {
 
 /// `COLIBRI_BENCH_EXPORT`, with a library inside `/tmp`: edit the large photo, save it beside
 /// the library through Save As's own save and then over the original through Overwrite's, and
-/// check each file's size is the crop's and the edits went with the overwrite.
+/// check each file's size is the crop's, the edits went with the overwrite and the index's news of
+/// it reloaded nothing.
 pub fn export(window: &Rc<Window>) {
     // Whether the photo is asked for, and whether its edit has begun.
     let (opened, started) = (Cell::new(false), Cell::new(false));
@@ -446,12 +447,17 @@ pub fn export(window: &Rc<Window>) {
                 }
             });
             let (w, h) = check.unwrap_or_else(|why| fail("export", &why));
-            // Then over the original itself, which takes the crop's size and drops the edits.
+            // Then over the original itself, which takes the crop's size and drops the edits, and
+            // whose news of the write, once the index has it, reloads nothing.
             let at = Instant::now();
+            let reloads = || crate::loupe::RELOADS.load(std::sync::atomic::Ordering::Relaxed);
+            let before = reloads();
             save::overwrite_now(&window, &item)
                 .await
                 .unwrap_or_else(|why| fail("export", &why));
             let over = at.elapsed().as_secs_f64() * 1e3;
+            glib::timeout_future(std::time::Duration::from_millis(1500)).await;
+            let reloaded = reloads() - before;
             let read = colibri_core::decode::decode(&source).map_err(|e| e.to_string());
             let size = read
                 .map(|d| (d.pixels.width, d.pixels.height))
@@ -463,9 +469,15 @@ pub fn export(window: &Rc<Window>) {
                 );
             }
             println!(
-                "bench export {} {w}x{h} {ms:.0} overwrite {over:.0} ok",
+                "bench export {} {w}x{h} {ms:.0} overwrite {over:.0} reloads={reloaded} ok",
                 dest.display()
             );
+            if reloaded > 0 {
+                fail(
+                    "export",
+                    "the index's news of the overwrite reloaded the photo",
+                );
+            }
             if let Some(app) = gtk::prelude::GtkWindowExt::application(&window.window) {
                 gtk::prelude::ApplicationExt::quit(&app);
             }

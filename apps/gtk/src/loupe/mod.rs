@@ -6,9 +6,11 @@
 //! (`preview.rs`), and the part in view at full resolution once zoomed past the preview
 //! (`part.rs`), with the crop and retouching tools drawn over it (`overlay.rs`, placed by
 //! `stage.rs`). `\` shows the original, and `Y` the original and the edit side by side in one
-//! photo (`split.rs`). A video plays in place of the photo view
+//! photo (`split.rs`). A file another tool changed reloads, or asks first while its edits are
+//! not saved (`disk.rs`). A video plays in place of the photo view
 //! (`video.rs`).
 
+mod disk;
 mod overlay;
 mod part;
 mod preview;
@@ -16,6 +18,8 @@ mod split;
 mod stage;
 mod video;
 
+#[cfg(feature = "bench")]
+pub use disk::RELOADS;
 pub use overlay::Tool;
 #[cfg(feature = "bench")]
 pub(crate) use stage::turned;
@@ -49,6 +53,7 @@ pub struct Loupe {
     overlay: overlay::Overlay,
     preview: preview::Preview,
     split: split::Split,
+    disk: disk::Disk,
     /// When `\` was pressed and last repeated, and whether the original showed before, while
     /// it is held, and the key it was pressed on, whose release ends the hold whatever the
     /// modifiers let go of first make of it.
@@ -85,6 +90,8 @@ impl Loupe {
         for label in &split.labels {
             viewer.add_overlay(label);
         }
+        let disk = disk::Disk::new();
+        viewer.add_overlay(&disk.banner);
         let (preview, frames) = preview::Preview::new();
         preview.part.picture.set_content_fit(gtk::ContentFit::Fill);
         viewer.add_on_photo(&preview.part.picture);
@@ -98,6 +105,7 @@ impl Loupe {
             overlay,
             preview,
             split,
+            disk,
             backslash: Cell::new(None),
             backslash_key: Cell::new(0),
             video,
@@ -108,6 +116,7 @@ impl Loupe {
         loupe.hear_renders(frames);
         loupe.connect_overlay();
         loupe.connect_split();
+        loupe.connect_disk();
         loupe
     }
 
@@ -179,6 +188,7 @@ impl Loupe {
             };
             loupe.render();
             loupe.redraw_tools();
+            loupe.check_file();
             if let Some(window) = loupe.window.upgrade() {
                 window.sync_edit();
             }
