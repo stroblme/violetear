@@ -356,7 +356,11 @@ It follows the [GNOME Human Interface Guidelines](https://developer.gnome.org/hi
   A photo is read again where its etag or the stamp of its sidecars has moved, the stamp being a hash of their etags, because `getlastmodified` counts whole seconds.
   A photo the server refuses to send is left out, and its folder and those above it keep their old etags, so the next walk lists them again and reads it then, while a link that breaks off ends the walk.
   Four requests run at once, as the ssh remote's transfers do.
+- **What is coming** is known once the folders are listed and before a photo is read, since each listing names its files, so the walk keeps the photos it is about to read where the window asks for them (`DavLibrary::coming`) and says `Event::Folders`, and the window holds their places until each lands (user decision 2026-12-17).
+  It writes the photos 16 to a transaction and says each one's `Event::Changed` once it is in, so a first walk lands its photos every second or two where a read takes about 0.13 s, at the cost of each batch waiting for its slowest read.
+  A photo leaves what is coming only after its row is committed, so the window, which asks what is coming before it asks the index, finds each photo in the one or the other.
 - **The test server** (`test_server`) serves a folder as Nextcloud does, its previews and its login flow included, or as a plain WebDAV server, and the `test-server` feature lends it to the window's drills, so no test reaches the network.
+  It can hold each answer back, as a distant server's comes late, which the loading drill does to see the window while the photos are on their way.
 - **Against a real server** the ignored test `crates/dav/tests/nextcloud.rs` times a generated library, run by hand.
   On Nextcloud 35 in Docker on SQLite with an app password, its 68 photos took 9 s to walk first, at 80 requests, and a reopen 0.18 s, while a preview took 0.09 s and a rating 0.7 s (2026-12-14).
   A request alone took about as long as one of four at once did, so that server gained little from the four, and a first walk there costs about 0.13 s a photo.
@@ -366,7 +370,7 @@ It follows the [GNOME Human Interface Guidelines](https://developer.gnome.org/hi
   A JPEG, PNG or WebP without EXIF costs the grown read too, as the EXIF crate looks for it up to the file's end, while a format the crate does not parse, as a CR3, never does.
   Sidecars are fetched whole, and a video or an empty placeholder is not read, as the core reads nothing from either.
 - **Watching** has no inotify to go by, so the worker walks again every 30 s (`POLL`), as often as the Nextcloud desktop client asks, and finds the root's etag unmoved at the cost of one request.
-  A walk that listed anything reports each row it wrote as `Event::Changed` or `Event::Removed` and then `Event::Walked`, as a local walk does, while one that found the root's etag unmoved says nothing.
+  A walk that listed anything reports each row it wrote as `Event::Changed` or `Event::Removed` as it writes it, and then `Event::Walked`, while one that found the root's etag unmoved says nothing.
   A walk whose link broke off is tried again at the next poll, since a link that drops for a while comes back, while a login the server refuses ends the worker with `Event::WorkerGone`.
 - **Sidecars** are read and written by the core's own code through a store of the server's (`sidecar::Store`), so a RAW's `<stem>.xmp` is kept in step exactly as on disk.
   A sidecar is written with `If-Match` on the etag it was read at, or with `If-None-Match: *` where none was there, so one changed on the server meanwhile is refused with a 412, which surfaces as `ChangedOnDisk` as a local save's refusal does.
@@ -438,6 +442,8 @@ It follows the [GNOME Human Interface Guidelines](https://developer.gnome.org/hi
   On a busy development server the tree drill opens a folder of 3000 photos in about 370 ms, most of it the query on a worker, and the chunks cut the longest the main loop is held meanwhile from about 65 ms to about 20 ms, where a splice of 25 rows takes 3 to 7 ms and the longest turns hold no splice.
   A row makes its menu only as it opens, since a popover made with each row held the main loop for 40 to 80 ms as GTK made the 200 rows around the view.
 - A folder's arrow shows while it holds folders or photos, and until its photos are first listed.
+- A photo a walk over WebDAV has listed and not yet read has its row already, by its name among the others and dimmed until its photo lands, so a folder's rows keep their places as the walk goes on (user decision 2026-12-17).
+  Such a row picks nothing and opens no menu, as the index does not hold its photo yet.
 - The folders are read again with the grid, after a burst of the library's news.
 - A row's menu, by a right click, the Menu key or Shift+F10, holds Open in Terminal on a folder, which opens a shell in it, and Hide from Grid, or Show in Grid on a hidden one, on every folder but the root, and is the photo menu on a photo, which it picks first, as the photo menu acts on the photos in front.
 - A folder hidden from the grid stays in the tree with its row dimmed, and picking it or a folder inside it shows its photos as any folder's (user decision 2026-12-16).
@@ -488,6 +494,10 @@ It follows the [GNOME Human Interface Guidelines](https://developer.gnome.org/hi
 - Thumbnails come from the shared cache for the cells GTK keeps, about thirty rows around the view with the columns held to what fits the width, asked for in batches of a thread per core on a worker that makes their textures too, one batch at a time, so a fast scroll leaves what it passed behind.
   Each batch takes the cells nearest the middle of the view once GTK has laid them out, so a jump fills the view before the rows around it.
   A cell is tinted until its thumbnail lands, and a photo without one (RAW, video or HEIC with no thumbnail GNOME made) shows the broken-image sign.
+- While a walk over WebDAV reads the photos it has listed, a tinted cell after the photos holds the place of each one the folder will show, while nothing is searched, so the grid keeps its length as each lands and its last held place goes (user decision 2026-12-17).
+  The places are a store of their own after the grid's under one selection, so no view steps onto one and a click neither selects nor opens it.
+  A photo lands where its capture time puts it, unknown before its EXIF is read, and one that joins a stack takes no cell of its own, so only the cells already landed may move.
+  GTK keeps the cell at the top of the view in place as cells land above it, so a grid scrolled to its top stays there while places are held, where it would otherwise follow a held place down.
   The last 256 photos scrolled away keep theirs, so scrolling back is instant while the memory stays bounded.
 - The column limit follows the width from an idle, as GTK drops a relayout asked for while it lays the grid out, which left a widened grid on its old columns until a photo was selected.
 - Selection is multiple, with rubber-band, Shift and Ctrl, and the first photo is selected whenever an answer leaves none selected, so the culling keys always have one, while a selection `Ctrl+Shift+A` emptied stays empty as long as the grid shows any of the same photos.
@@ -497,7 +507,7 @@ It follows the [GNOME Human Interface Guidelines](https://developer.gnome.org/hi
   A click on the count or Shift+S on the selection opens a stack in place, its photos after its top and every cell of it tinted, and closes it again.
   The grid keeps the stacks of its last answer, so opening or closing one lays the store out again without asking the library, and the loupe, compare and survey step through the store, which shows a closed stack's top alone.
 - A config's `burst_gap_s` that is negative or NaN joins no burst and one too large for a `Duration` joins every shot of a camera in a folder.
-- A folder without photos and a search without matches each say so in an `AdwStatusPage`.
+- A folder without photos and a search without matches each say so in an `AdwStatusPage`, but while a library elsewhere is opening, whose photos are still on their way (Loading).
 
 ### Loupe
 
@@ -774,6 +784,7 @@ It follows the [GNOME Human Interface Guidelines](https://developer.gnome.org/hi
   The list is kept until the library's news, so a second opening is instant, and the photos opened lately are kept for each library in the state directory, a photo gone from the library leaving them and a renamed one staying under its new name.
   Picking one opens it in the loupe, showing its folder in the grid first where the grid does not list it.
 - Open Recent (`Ctrl+R`) lists the recent libraries but the one open, here or elsewhere, ending with Open Folder…, Open Remote Library… and Add Nextcloud Account…, one of which leads where the query names it.
+  A library picked there opens in a window of its own (Opening a library), and each has a cross that forgets it, as Delete does on the row highlighted while the entry has nothing after its caret to delete, after accent's, the highlight staying where it was.
 - Enter or a click picks the highlighted row, which runs once the dialog has closed and given the keyboard back, the arrows and a page move the highlight, Home and End too while the entry is empty, and Escape or a click outside closes it.
 - The list is handed a screenful of rows as it opens and the rest a screenful a frame once it has opened, and each query draws the rows listed again in place, as accent found a list view's widgets cost about 0.7 ms each.
 
@@ -807,6 +818,11 @@ It follows the [GNOME Human Interface Guidelines](https://developer.gnome.org/hi
 ### Opening a library
 
 - A window is open on one library at a time, and opening another drops the one before it along with its worker.
+- A library picked from the recent libraries, in Open Recent or in the empty state's list, opens in a window of its own, as accent's opening does, so the window it was picked in keeps its library and its edits not saved (user decision 2026-12-17).
+  A library open in a window already raises that window instead, after accent's "one vault never has two windows", and a window with no library open takes the library itself, as accent's start screen gives way to the vault's window.
+  Where another window has it open, that window comes up and the empty one goes, unless it holds a tab such as a terminal's.
+  A folder found gone is said in the window it was picked in.
+  Open Folder…, Open Remote Library… and Add Nextcloud Account… open in the window they were asked from, and a second launch's library opens in the first window, even where another window has it open.
 - Open Folder… (`Ctrl+O`, `win.open-folder`) asks for a folder in `GtkFileDialog`, and the main column's empty state offers it as a pill button over Open Remote Library… and Add Nextcloud Account… and the recent libraries.
 - Opening titles the window with the library's name over where it is, a folder from home, `host:/path` over ssh or a Nextcloud folder on its server, and makes it the newest recent library and the one reopened at startup.
 - The recent list keeps ten libraries, newest first, each removable, a folder by its path beside a folder's icon and a library elsewhere by its address, `ssh://host/path` or a Nextcloud folder's WebDAV address, beside a server's.
@@ -873,6 +889,10 @@ It follows the [GNOME Human Interface Guidelines](https://developer.gnome.org/hi
   It lies over the bottom of the main column so it reserves no height, inset as the status bar's text is and lifted 4 px off it.
   It fades in once the work has taken 160 ms, fills where the work counts and pulses otherwise, and goes at once before the work's toast, each work holding it through an `Operation` that it drops as it ends.
   Save As and Overwrite Original pulse it, and a batch fills it by photos once its dialog is closed while it runs.
+  A work that starts while the bar is up for another comes up at once, so a work that takes over from another never has it go out between them.
+- A library elsewhere holds the bar until its first walk has landed or its worker has gone, a Nextcloud folder from its connection and a library over ssh from once its dialog has connected it, and meanwhile neither the grid nor the Folders pane says it is empty (user decision 2026-12-17).
+  The bar pulses until a walk over WebDAV has listed what it reads, and then fills by the photos read, while a library over ssh, whose host's walk tells nothing before its end, pulses throughout.
+  A first walk whose link broke off leaves the bar up until the next poll's walk lands.
 
 ## Colour
 
