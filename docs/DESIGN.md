@@ -16,7 +16,7 @@ It follows the [GNOME Human Interface Guidelines](https://developer.gnome.org/hi
 
 - The **stack** is GTK4 + libadwaita in Rust on Linux, with one core crate under the app and the command line.
   Code comes over from accent by copying and adapting it, and no crate is shared between the two.
-- The **crates** are `crates/core` (`colibri-core`), which holds no UI types, `crates/api` (`colibri-api`), a library on a host over ssh, `crates/dav` (`colibri-dav`), a library on Nextcloud or another WebDAV server, `crates/camera` (`colibri-camera`), a Sony camera tethered over USB, `apps/gtk` (`colibri`), the desktop app, and `apps/cli` (`colibri-cli`), the command line.
+- The **crates** are `crates/core` (`colibri-core`), which holds no UI types, `crates/api` (`colibri-api`), a library on a host over ssh, `crates/dav` (`colibri-dav`), a library on Nextcloud or another WebDAV server, `crates/camera` (`colibri-camera`), a Sony camera tethered over USB and its shots taken over the network, `apps/gtk` (`colibri`), the desktop app, and `apps/cli` (`colibri-cli`), the command line.
   The core's modules are the library and its worker (`library`), the photo types (`photo`), sidecars (`sidecar`), embedded EXIF (`exif`), pixels (`decode`), colour conversion (`color`), the editing engine (`develop`), saves of an edit and export presets (`export`), geotagging from a GPX track (`geotag`), a photo rendered for a printed page (`print`), imports (`import`), batch renames and their name templates (`rename`), thumbnails (`thumb`), searches (`query`), the palette's fuzzy matching (`fuzzy`), stacks (`stack`), what deleting photos takes (`trash`), duplicates and similar photos (`similar`), the quality scan (`quality`), safe saves (`fs`), colibri's own directories (`paths`) and the config (`config`).
 - **Errors** are one enum in the core whose messages read as the end of "Cannot <what>: <why>", their context formatted where they are made.
   Callers match on the kind and never on a message.
@@ -292,7 +292,8 @@ It follows the [GNOME Human Interface Guidelines](https://developer.gnome.org/hi
   A drill that opens a terminal ends its holder with `fuser -k` on the holder's lock in the scratch `TMPDIR`.
 - **Tethering** (`crates/camera`) talks to a Sony Alpha through colibri's own PTP in Rust over `nusb`, with libgphoto2's Sony code as the reference, ported with its copyright lines (user decisions 2026-12-17).
   A session claims the camera's still-image interface and takes it over as Sony's remote, through the connect phases with the extended device info at protocol 3.00 between them, or 2 where the camera speaks no newer one, and puts the computer's settings before the camera's dials.
-  A shot is a half and a full press of the shutter, held until the camera has focus or for a second, as libgphoto2 holds it.
+  A shot is a half and a full press of the shutter, held until the camera's focus indication says it found focus or none, or for three seconds at most where libgphoto2 holds it for one, since in a dark room the a7C II found focus later than that.
+  The indication reads 2 or 6 for focus and 3 for none, as Alpha-Fairy found it, a file the camera holds already counts as focus, and without focus the tab says so at once, since a camera that puts focus first fires nothing then.
   The camera counts the files it holds in `ObjectInMemory`, and each is read from one handle in turn once the count says so, since libgphoto2 found a file read earlier crashes the firmware, while an event only wakes the poll.
   A shot fired on the camera's own shutter therefore comes the same way, and a file waits a second for a partner of its stem, so a RAW+JPEG pair lands as one shot, or lands alone as the session ends, since the camera let go of it as it was read.
   The live view is a JPEG the camera keeps at object `0xffffc002` behind a header whose first two numbers give its offset and length, read with its info first as libgphoto2 reads it.
@@ -302,7 +303,15 @@ It follows the [GNOME Human Interface Guidelines](https://developer.gnome.org/hi
   A setting goes to the camera in its own type through `SDIO_SetExtDevicePropValue`, the aperture in 32 bits as libgphoto2 sends it, which a body of protocol 3 takes as it is, while the stepping a body of protocol 2 needs is left out until colibri meets one.
   The crate stays out of `colibri-cli` and its musl server, as `crates/dav` does, and its tests and the drill drive a fake camera that replays the a7C II's recorded answers with a made-up serial.
   Its live view is a generated landscape behind the a7C II's recorded header, refused when asked for sooner than 33 ms after the last frame, and a setting written shows only three reads of the settings later.
-  Wi-Fi follows through the camera's FTP push and PTP/IP, and an Android companion sharing the Rust core comes later after accent's model.
+  Over Wi-Fi the FTP receiver and PTP/IP control are built side by side (user decision 2026-12-17), and an Android companion sharing the Rust core comes later after accent's model.
+- **The FTP receiver** (`camera::ftp`) is a plain FTP server on threads of `std::net`, which the camera's Auto FTP Transfer logs in to as `colibri` with a password made for the window, in passive mode on port 2121 and the eight ports after it.
+  Its folders exist for the camera alone, a path that leaves the root or a file that is no photo is refused before its data comes, and nothing is listed, so the camera never finds a name taken.
+  A data connection is taken only from the camera's own address, and a wrong password waits a second before its answer.
+  A file waits a second for its partner as a USB shot's does, and for as long as a file of its stem is still on its way, since a RAW over Wi-Fi takes seconds.
+  FTPES waits for a certificate the camera trusts.
+- **PTP/IP** (`camera::ptpip`) carries the session USB carries, its transport framing each operation as PTP/IP packets and each answer back as a USB container, so the session never knows which link it runs on.
+  With Access Authen. on the camera runs an SSH server that takes the user and password it shows by keyboard-interactive login, and the system `ssh` forwards a local port to the camera's PTP/IP as a master in the background (`camera::ssh`), asking on the terminal or through colibri's askpass.
+  It is a spike whose go or no-go is the camera crate's `wifi` example on the camera, so the Camera tab offers no control over Wi-Fi yet, and its tests drive it through a responder on localhost in front of the fake camera.
 - **A tethered shot lands** (`import::land_shot`) in a folder of a library here, named by the import's template under it as an import names photos under the library, so the default template files it into a dated folder below.
   `{seq}` counts the session's shots from the first number that frees every file's name, its sidecars' and its stem, and a RAW+JPEG pair keeps one name (user decision 2026-12-17).
   Each file lands as an import's copy does, a synced temp file renamed in that never replaces, and the watcher brings it into the grid as any new photo.
@@ -807,8 +816,13 @@ It follows the [GNOME Human Interface Guidelines](https://developer.gnome.org/hi
   A value picked shows beside a spinner until the camera reports it, since a setting can take seconds, and after five seconds the strip goes back to what the camera says with a toast.
 - Under it the session's shots stand in a row as they land, the newest last and scrolled into view, and a click opens one in the loupe, while a new session starts a row of its own.
 - A bar at the bottom names the camera, counts its shots and gives the last one's path, shows the folder they land in, the grid's when the tab first opens or another of the library chosen through its button, and holds Shoot (`F12`, Lightroom's key for it), which works while the camera is connected.
-  Focus (`Shift+F12`) presses the shutter halfway and holds it as Shoot does, until the camera has focus or for a second.
-- Closing the tab, or opening another library, ends the session on its thread, which lands what the camera handed over and closes the session on the camera, and a window that closes waits up to five seconds for that.
+  Focus (`Shift+F12`) presses the shutter halfway and holds it as Shoot does, and both say No focus in a toast at once where the camera found none.
+- FTP Transfer in the bar turns the FTP receiver on (user decision 2026-12-17), so the camera's Auto FTP Transfer sends each shot over the network with or without a camera on USB.
+  A panel above the bar gives what the camera's Server Setting asks for, this computer's address on the network its default route leaves by, the port, the user, the password, Secure Protocol off and Passive Mode on, and says that plain FTP sends the password and the photos unencrypted.
+  The password is made the first time the switch goes on and kept while the window lives, so the camera's setting holds across turning it off and on.
+  Its shots land in the folder and by the template a USB session's do, `{seq}` counting from the first free number since the switch went on, and while no camera is on USB the stage says that shots come over FTP.
+  A port another program holds turns the switch back off with a toast.
+- Closing the tab, or opening another library, ends the session and the FTP receiver on their threads, which land what the camera handed over and close the session on the camera, and a window that closes waits up to five seconds for that.
 
 ### Batch rename
 

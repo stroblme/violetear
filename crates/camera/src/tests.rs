@@ -10,6 +10,19 @@ fn bytes(text: &str) -> Vec<u8> {
         .collect()
 }
 
+/// What libgphoto2 2.5.34 sent the a7C II up to its first look at the storage, which a session
+/// that only shoots skips.
+const CONNECT: [&str; 8] = [
+    "10 00 00 00 01 00 02 10 00 00 00 00 01 00 00 00",
+    "0c 00 00 00 01 00 01 10 01 00 00 00",
+    "18 00 00 00 01 00 01 92 02 00 00 00 01 00 00 00 00 00 00 00 00 00 00 00",
+    "18 00 00 00 01 00 01 92 03 00 00 00 02 00 00 00 00 00 00 00 00 00 00 00",
+    "14 00 00 00 01 00 02 92 04 00 00 00 2c 01 00 00 01 00 00 00",
+    "18 00 00 00 01 00 01 92 05 00 00 00 03 00 00 00 00 00 00 00 00 00 00 00",
+    "10 00 00 00 01 00 05 92 06 00 00 00 5a d2 00 00",
+    "0d 00 00 00 02 00 05 92 06 00 00 00 01",
+];
+
 /// Poll `camera` until it hands over a shot, for three seconds at most.
 fn next_shot(camera: &mut Camera) -> Shot {
     let start = Instant::now();
@@ -28,19 +41,37 @@ fn a_session_connects_as_libgphoto2_connected_to_the_a7c_ii() {
     assert_eq!(camera.info.model, "ILCE-7CM2");
     assert_eq!(camera.info.serial, "00000000000000001234567890123456");
     assert_eq!(camera.protocol, 300);
-    // What libgphoto2 2.5.34 sent the camera up to its first look at the storage, which a
-    // session that only shoots skips.
-    let recorded = [
-        "10 00 00 00 01 00 02 10 00 00 00 00 01 00 00 00",
-        "0c 00 00 00 01 00 01 10 01 00 00 00",
-        "18 00 00 00 01 00 01 92 02 00 00 00 01 00 00 00 00 00 00 00 00 00 00 00",
-        "18 00 00 00 01 00 01 92 03 00 00 00 02 00 00 00 00 00 00 00 00 00 00 00",
-        "14 00 00 00 01 00 02 92 04 00 00 00 2c 01 00 00 01 00 00 00",
-        "18 00 00 00 01 00 01 92 05 00 00 00 03 00 00 00 00 00 00 00 00 00 00 00",
-        "10 00 00 00 01 00 05 92 06 00 00 00 5a d2 00 00",
-        "0d 00 00 00 02 00 05 92 06 00 00 00 01",
-    ];
-    assert_eq!(fake.sent(), recorded.map(bytes));
+    assert_eq!(fake.sent(), CONNECT.map(bytes));
+    camera.close().unwrap();
+}
+
+#[test]
+fn a_session_over_ptpip_runs_as_one_over_usb() {
+    // Larger than a PTP/IP data packet, so a shot comes in several.
+    let photo: Vec<u8> = (0..200_000u32).map(|i| i as u8).collect();
+    let fake = Fake::new(photo.clone());
+    let addr = crate::serve_ptpip(fake.clone()).unwrap();
+    let mut camera = Camera::connect(Box::new(PtpIp::connect(addr, "colibri").unwrap())).unwrap();
+    assert_eq!(
+        (camera.info.model.as_str(), camera.protocol),
+        ("ILCE-7CM2", 300)
+    );
+    assert_eq!(fake.sent(), CONNECT.map(bytes));
+    // The settings, a shot and the live view take data, and a setting and the presses send it.
+    camera.poll(Duration::ZERO).unwrap();
+    assert_eq!(camera.props().len(), 390);
+    camera.set(ISO, &Value::Int(400)).unwrap();
+    fake.raw(true);
+    assert!(camera.shoot().unwrap());
+    let shot = next_shot(&mut camera);
+    let names: Vec<&str> = shot.iter().map(|f| f.name.as_str()).collect();
+    assert_eq!(names, ["DSC00001.ARW", "DSC00001.JPG"]);
+    assert!(shot[1].bytes == photo);
+    std::thread::sleep(Duration::from_millis(40));
+    assert_eq!(
+        camera.frame().unwrap().as_deref(),
+        Some(fake::LIVE_VIEW_JPEG)
+    );
     camera.close().unwrap();
 }
 
@@ -77,6 +108,28 @@ fn a_shot_from_the_computer_lands_once_the_camera_counts_it() {
         }]
     );
     assert_eq!(fake.early(), 0);
+}
+
+#[test]
+fn shoot_says_at_once_that_the_camera_found_no_focus_and_so_fired_nothing() {
+    let fake = Fake::new(PHOTO.to_vec());
+    let mut camera = Camera::connect(Box::new(fake.clone())).unwrap();
+    // Autofocus that fails lets go of the shutter as the camera says so.
+    fake.focus(3);
+    let start = Instant::now();
+    assert!(!camera.shoot().unwrap());
+    assert!(start.elapsed() < Duration::from_secs(1));
+    // Autofocus that searches for ever lets go once the hold runs out.
+    fake.focus(5);
+    let start = Instant::now();
+    assert!(!camera.focus().unwrap());
+    assert!(start.elapsed() >= FOCUS);
+    for _ in 0..3 {
+        assert!(camera.poll(Duration::ZERO).unwrap().is_empty());
+    }
+    fake.focus(2);
+    assert!(camera.shoot().unwrap());
+    assert_eq!(next_shot(&mut camera)[0].name, "DSC00001.JPG");
 }
 
 #[test]

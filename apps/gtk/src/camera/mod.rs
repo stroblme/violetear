@@ -9,6 +9,8 @@
 //! While the tab is in front the thread also fetches live-view frames and decodes them, handing
 //! the newest to the tab, and each poll reads the camera's settings for the strip.
 
+mod ftp;
+
 use crate::window::Window;
 use crate::work::off_thread;
 use adw::prelude::*;
@@ -64,6 +66,9 @@ enum News {
     Settings(Vec<Prop>),
     /// The camera did not take the setting of this code, with why.
     Refused(u16, String),
+    /// Shoot or Focus let go of the shutter as the camera found no focus, so a camera that needs
+    /// focus fired nothing.
+    NoFocus,
     /// A shot landed, its rendered file first.
     Landed(Vec<PathBuf>),
     /// A shot that did not land, with why.
@@ -171,7 +176,15 @@ pub struct Camera {
     looking: Cell<bool>,
     /// What tells that the session's thread is done, by hanging up.
     done: RefCell<Option<mpsc::Receiver<()>>>,
+    /// Why the last session ended, or that none started, which the stage says while no camera is
+    /// on USB.
+    why: RefCell<String>,
+    /// The FTP receiver, which takes shots with or without a camera on USB.
+    ftp: ftp::Ftp,
     landed: Cell<usize>,
+    /// How many times the tab said that the camera found no focus, for the drill.
+    #[cfg(feature = "bench")]
+    pub(crate) no_focus: Cell<u32>,
     /// Every shot landed, by its files' paths, for the drill.
     #[cfg(feature = "bench")]
     pub(crate) paths: RefCell<Vec<Vec<PathBuf>>>,
@@ -339,15 +352,18 @@ impl Camera {
             .margin_top(6)
             .margin_bottom(6)
             .build();
+        let ftp = ftp::Ftp::new();
         said.set_hexpand(true);
         bar.append(&said);
         bar.append(&pick);
+        bar.append(&ftp.switch);
         bar.append(&shoot);
         let page = gtk::Box::new(gtk::Orientation::Vertical, 0);
         page.append(&stage);
         page.append(&settings);
         page.append(&gtk::Separator::new(gtk::Orientation::Horizontal));
         page.append(&shots);
+        page.append(&ftp.panel);
         page.append(&bar);
         let camera = Rc::new(Camera {
             page,
@@ -370,7 +386,11 @@ impl Camera {
             session: Cell::new(0),
             looking: Cell::new(false),
             done: RefCell::default(),
+            why: RefCell::new(NO_CAMERA.to_string()),
+            ftp,
             landed: Cell::new(0),
+            #[cfg(feature = "bench")]
+            no_focus: Cell::new(0),
             #[cfg(feature = "bench")]
             paths: RefCell::default(),
             #[cfg(feature = "bench")]
@@ -412,6 +432,12 @@ impl Camera {
         pick.connect_clicked(move |_| {
             if let Some(camera) = weak.upgrade() {
                 camera.pick_folder();
+            }
+        });
+        let weak = Rc::downgrade(&camera);
+        camera.ftp.switch.connect_toggled(move |switch| {
+            if let Some(camera) = weak.upgrade() {
+                camera.receive(switch.is_active());
             }
         });
         camera
@@ -610,6 +636,11 @@ impl Camera {
                 }
                 window.toast(&why);
             }
+            News::NoFocus => {
+                window.toast("No focus");
+                #[cfg(feature = "bench")]
+                self.no_focus.set(self.no_focus.get() + 1);
+            }
             News::Connected(name) => {
                 self.said.set_label(&format!("{name} is connected"));
                 self.ready.replace(Some(name.clone()));
@@ -649,9 +680,12 @@ impl Camera {
             1 => "1 shot".to_string(),
             n => format!("{n} shots"),
         };
-        let name = self.ready.borrow().clone().unwrap_or_default();
+        let from = match self.ready.borrow().as_ref() {
+            Some(name) => format!("{name} is connected"),
+            None => "Taking shots over FTP".to_string(),
+        };
         self.said
-            .set_label(&format!("{name} is connected, {shots}, the last as {rel}"));
+            .set_label(&format!("{from}, {shots}, the last as {rel}"));
         let picture = gtk::Picture::builder()
             .content_fit(gtk::ContentFit::Cover)
             .width_request(96)
@@ -724,11 +758,32 @@ impl Camera {
         self.ready.take();
         self.said.set_label("");
         self.settings.set_visible(false);
-        let why = why.unwrap_or_else(|| NO_CAMERA.to_string());
-        self.say("No Camera", &why, false);
+        self.why
+            .replace(why.unwrap_or_else(|| NO_CAMERA.to_string()));
+        self.idle();
         if let Some(window) = self.window.upgrade() {
             window.sync_front();
         }
+    }
+
+    /// Say on the stage, while no camera is on USB nor looked for, that shots come over FTP
+    /// where its receiver is on, and why no camera is on USB, with Try Again.
+    fn idle(&self) {
+        if self.commands.borrow().is_some() || self.looking.get() {
+            return;
+        }
+        let why = self.why.borrow().clone();
+        if !self.ftp.on() {
+            return self.say("No Camera", &why, false);
+        }
+        let template = (self.window.upgrade())
+            .map(|w| w.shell.config.borrow().import_template.clone())
+            .unwrap_or_default();
+        let said = format!(
+            "Each shot the camera sends by FTP Transfer lands in {} as {template}\n\n{why}",
+            self.folder_label.label()
+        );
+        self.say("Taking Shots over FTP", &said, false);
     }
 
     /// Name the folder shots land in, the library's own name for its root.
@@ -785,6 +840,7 @@ impl Camera {
         if let Some(commands) = self.commands.borrow().as_ref() {
             let _ = commands.send(Command::Folder(path.to_path_buf()));
         }
+        self.ftp.move_to(path);
     }
 
     /// Whether a session is up, which Shoot needs.
@@ -840,20 +896,27 @@ impl Camera {
             .is_some()
     }
 
-    /// End the session and wait for it, [`FINISH`] at most, as the window closes.
+    /// End the session and the FTP receiver and wait for both, [`FINISH`] at most, as the window
+    /// closes.
     fn finish(&self) {
         self.clear();
-        if let Some(done) = self.done.take() {
-            let _ = done.recv_timeout(FINISH);
+        let until = Instant::now() + FINISH;
+        for done in [self.done.take(), self.ftp.done.take()]
+            .into_iter()
+            .flatten()
+        {
+            let _ = done.recv_timeout(until.saturating_duration_since(Instant::now()));
         }
     }
 
-    /// End the session, on its own thread, as the tab closes, and pass over its news from now on.
+    /// End the session and the FTP receiver, on their own threads, as the tab closes, and pass
+    /// over the session's news from now on.
     pub fn clear(&self) {
         self.looking.set(false);
         self.commands.take();
         self.ready.take();
         self.session.set(self.session.get() + 1);
+        self.ftp.switch.set_active(false);
     }
 }
 
@@ -871,6 +934,37 @@ async fn unmount(device: &str) {
                 tracing::warn!("cannot let go of gvfs's mount of the camera: {e}");
             }
         }
+    }
+}
+
+/// Land `shot` in `folder` named by `template`, `{seq}` counting from `next`, and tell where it
+/// landed or why it did not, `camera` naming the camera where the shot's EXIF names none.
+fn land(
+    shot: colibri_camera::Shot,
+    folder: &Path,
+    template: &str,
+    camera: &str,
+    next: &mut usize,
+    say: &dyn Fn(News),
+) {
+    let files: Vec<(String, Vec<u8>)> = shot.into_iter().map(|f| (f.name, f.bytes)).collect();
+    let landed = match colibri_core::import::land_shot(folder, template, &files, camera, next) {
+        // A template edited by hand that does not read never costs a shot, which the camera
+        // holds no more, so it keeps the camera's name.
+        Err(colibri_core::Error::Template(why)) => {
+            say(News::Lost(format!(
+                "The import template does not read, so the shot keeps the camera's name: {why}"
+            )));
+            colibri_core::import::land_shot(folder, "{name}", &files, camera, next)
+        }
+        landed => landed,
+    };
+    match landed {
+        Ok(paths) => say(News::Landed(paths)),
+        Err(e) => say(News::Lost(format!(
+            "Cannot save the shot {}: {e}",
+            files[0].0
+        ))),
     }
 }
 
@@ -899,43 +993,22 @@ fn session(
     let model = info.model.clone();
     // `{seq}` counts this session's shots from the first free number.
     let mut next = 1;
-    let land = |shot: colibri_camera::Shot, folder: &Path, next: &mut usize| {
-        let files: Vec<(String, Vec<u8>)> = shot.into_iter().map(|f| (f.name, f.bytes)).collect();
-        let landed = match colibri_core::import::land_shot(folder, template, &files, &model, next) {
-            // A template edited by hand that does not read never costs a shot, which the camera
-            // holds no more, so it keeps the camera's name.
-            Err(colibri_core::Error::Template(why)) => {
-                say(News::Lost(format!(
-                    "The import template does not read, so the shot keeps the camera's name: {why}"
-                )));
-                colibri_core::import::land_shot(folder, "{name}", &files, &model, next)
-            }
-            landed => landed,
-        };
-        match landed {
-            Ok(paths) => say(News::Landed(paths)),
-            Err(e) => say(News::Lost(format!(
-                "Cannot save the shot {}: {e}",
-                files[0].0
-            ))),
-        }
-    };
     // Whether the tab is in front, when the live view may be asked for again after the camera
     // failed a frame and whether that was told, and whether no frame was ready when last asked.
     let (mut live, mut resume, mut told_stall, mut waiting) = (false, Instant::now(), false, false);
     let mut told: Vec<Prop> = Vec::new();
     let failed = loop {
         match asked.try_recv() {
-            Ok(Command::Shoot) => {
-                if let Err(e) = camera.shoot() {
-                    break Some(format!("Cannot shoot: {e}"));
-                }
-            }
-            Ok(Command::Focus) => {
-                if let Err(e) = camera.focus() {
-                    break Some(format!("Cannot focus: {e}"));
-                }
-            }
+            Ok(Command::Shoot) => match camera.shoot() {
+                Ok(true) => {}
+                Ok(false) => say(News::NoFocus),
+                Err(e) => break Some(format!("Cannot shoot: {e}")),
+            },
+            Ok(Command::Focus) => match camera.focus() {
+                Ok(true) => {}
+                Ok(false) => say(News::NoFocus),
+                Err(e) => break Some(format!("Cannot focus: {e}")),
+            },
             Ok(Command::Folder(to)) => (folder, next) = (to, 1),
             Ok(Command::Live(on)) => live = on,
             // A camera gone fails the poll right after.
@@ -962,7 +1035,7 @@ fn session(
             Err(e) => break Some(format!("Cannot reach the camera: {e}")),
         };
         for shot in shots {
-            land(shot, &folder, &mut next);
+            land(shot, &folder, template, &model, &mut next, &say);
         }
         let settings: Vec<Prop> = (SETTINGS.iter())
             .filter_map(|(code, _)| camera.props().iter().find(|p| p.code == *code).cloned())
@@ -989,7 +1062,7 @@ fn session(
                 }
             }
             Ok(None) => waiting = true,
-            Err(colibri_camera::Error::Usb(e)) => {
+            Err(colibri_camera::Error::Link(e)) => {
                 break Some(format!("Cannot reach the camera: {e}"));
             }
             // The session shoots on meanwhile.
@@ -1006,7 +1079,7 @@ fn session(
     };
     // The files read and still waiting for a partner, which the camera holds no more.
     for shot in camera.rest() {
-        land(shot, &folder, &mut next);
+        land(shot, &folder, template, &model, &mut next, &say);
     }
     if failed.is_none()
         && let Err(e) = camera.close()

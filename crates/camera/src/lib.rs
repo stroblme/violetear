@@ -20,8 +20,11 @@
 //! The camera is reached through a [`Transport`], USB on `nusb` (`usb.rs`) or the fake camera of
 //! the tests and drills (`fake.rs`). Everything here blocks, so a window runs it on a thread.
 
+pub mod ftp;
 mod ptp;
+mod ptpip;
 mod settings;
+mod ssh;
 mod usb;
 
 #[cfg(any(test, feature = "fake"))]
@@ -29,8 +32,12 @@ mod fake;
 
 #[cfg(any(test, feature = "fake"))]
 pub use fake::Fake;
-pub use ptp::{DeviceInfo, Form, Prop, Value};
+pub use ptp::{DeviceInfo, FOCUS_FOUND, Form, Prop, Value};
+pub use ptpip::PtpIp;
+#[cfg(any(test, feature = "fake"))]
+pub use ptpip::serve as serve_ptpip;
 pub use settings::{EXPOSURE_BIAS, F_NUMBER, FOCUS_MODE, ISO, SETTINGS, SHUTTER_SPEED, label};
+pub use ssh::Forward;
 pub use usb::{Found, Usb, find};
 
 use std::time::{Duration, Instant};
@@ -38,8 +45,9 @@ use std::time::{Duration, Instant};
 /// Why the camera cannot be reached, read as the end of "Cannot <what>: <why>".
 #[derive(Debug, thiserror::Error)]
 pub enum Error {
+    /// The link to the camera failed, its USB or its network.
     #[error("{0}")]
-    Usb(String),
+    Link(String),
     /// Another program holds the camera's interface.
     #[error("another program holds the camera, as GNOME holds a camera it mounted")]
     Busy,
@@ -80,8 +88,9 @@ pub type Shot = Vec<File>;
 /// How long a file waits for a partner of its stem before it lands alone, since a RAW+JPEG pair
 /// comes as two files that may not be counted at once.
 const SETTLE: Duration = Duration::from_secs(1);
-/// How long the shutter is held for focus at most, as libgphoto2 holds it.
-const FOCUS: Duration = Duration::from_secs(1);
+/// How long the shutter is held for focus at most. libgphoto2 holds it for a second, which in a
+/// dark room let go before the a7C II found focus, so this leaves autofocus three.
+const FOCUS: Duration = Duration::from_secs(3);
 /// The most one bulk read asks for, a multiple of any packet size.
 const CHUNK: usize = 1 << 20;
 /// The most files one poll downloads, so a long burst fired on the camera never keeps a press
@@ -97,8 +106,8 @@ pub struct Camera {
     pub info: DeviceInfo,
     /// The Sony protocol the camera speaks, 300 for 3.00 and 200 for 2.
     pub protocol: u16,
-    /// The files downloaded whose partner may still come, with when each came.
-    held: Vec<(File, Instant)>,
+    /// The files downloaded whose partner may still come.
+    held: Pairs,
     /// Every property as the camera described it last.
     props: Vec<Prop>,
 }
@@ -114,7 +123,7 @@ impl Camera {
             rest: Vec::new(),
             info: DeviceInfo::default(),
             protocol: 200,
-            held: Vec::new(),
+            held: Pairs::default(),
             props: Vec::new(),
         };
         camera.transact("open a session", ptp::OPEN_SESSION, &[1], None)?;
@@ -168,37 +177,52 @@ impl Camera {
         Ok(())
     }
 
-    /// Press the shutter halfway and fully, hold it until the camera has focus or a second has
-    /// passed, unless it focuses by hand, and let go, as libgphoto2 does. The shot comes from
-    /// [`Camera::poll`], as one fired on the camera's own shutter does.
-    pub fn shoot(&mut self) -> Result<()> {
+    /// Press the shutter halfway and fully, hold it until the camera says it has focus or found
+    /// none, or for [`FOCUS`], unless it focuses by hand, and let go, as libgphoto2 does. Answers
+    /// whether it had focus, since a camera that needs focus to fire fires nothing without. The
+    /// shot comes from [`Camera::poll`], as one fired on the camera's own shutter does.
+    pub fn shoot(&mut self) -> Result<bool> {
         self.control(ptp::HALF_PRESS, 2)?;
         self.control(ptp::FULL_PRESS, 2)?;
-        self.hold_for_focus()?;
+        let focused = self.hold_for_focus()?;
         self.control(ptp::FULL_PRESS, 1)?;
-        self.control(ptp::HALF_PRESS, 1)
+        self.control(ptp::HALF_PRESS, 1)?;
+        Ok(focused)
     }
 
     /// Press the shutter halfway, hold it as [`Camera::shoot`] does and let go, which focuses
-    /// without a shot.
-    pub fn focus(&mut self) -> Result<()> {
+    /// without a shot, answering whether it had focus.
+    pub fn focus(&mut self) -> Result<bool> {
         self.control(ptp::HALF_PRESS, 2)?;
-        self.hold_for_focus()?;
-        self.control(ptp::HALF_PRESS, 1)
+        let focused = self.hold_for_focus()?;
+        self.control(ptp::HALF_PRESS, 1)?;
+        Ok(focused)
     }
 
-    /// Wait until the camera has focus or [`FOCUS`] has passed, unless it focuses by hand.
-    fn hold_for_focus(&mut self) -> Result<()> {
+    /// Wait until the camera's focus indication says it has focus or found none, or [`FOCUS`] has
+    /// passed, and answer whether it had focus. A camera that focuses by hand has, and so has one
+    /// that holds a file already, since it fired.
+    ///
+    /// The indication reads 2 for focus in AF-S and 6 in AF-C, 3 where autofocus failed and 1 or
+    /// 5 while it is idle or searching, as Alpha-Fairy found on newer Alphas. libgphoto2 lets go at
+    /// 2 or 3 as well, reading 3 as focus on an RX0, whose lens has a fixed focus.
+    fn hold_for_focus(&mut self) -> Result<bool> {
         let start = Instant::now();
         self.read_props()?;
-        let manual = ptp::number(&self.props, FOCUS_MODE) == Some(1);
-        while !manual
-            && start.elapsed() < FOCUS
-            && !matches!(ptp::number(&self.props, ptp::FOCUS_FOUND), Some(2 | 3))
-        {
-            self.read_props()?;
+        if ptp::number(&self.props, FOCUS_MODE) == Some(1) {
+            return Ok(true);
         }
-        Ok(())
+        loop {
+            if ptp::number(&self.props, ptp::OBJECT_IN_MEMORY).is_some_and(|n| n != 0) {
+                return Ok(true);
+            }
+            match ptp::number(&self.props, FOCUS_FOUND) {
+                Some(2 | 6) => return Ok(true),
+                Some(3) => return Ok(false),
+                _ if start.elapsed() >= FOCUS => return Ok(false),
+                _ => self.read_props()?,
+            }
+        }
     }
 
     /// Ask the camera to change setting `code` to `value`, which shows in [`Camera::props`] only
@@ -284,34 +308,15 @@ impl Camera {
                 0..=4 => format!("capt{:04}.JPG", self.tid),
                 _ => info.name,
             };
-            self.held.push((File { name, bytes }, Instant::now()));
+            self.held.push(File { name, bytes });
         }
-        Ok(self.complete(Instant::now()))
+        Ok(self.held.complete(Instant::now(), &[]))
     }
 
     /// Every file downloaded and not handed over yet, as shots, whether its partner came or not,
     /// for a session that ends, since the camera let go of them as they were read.
     pub fn rest(&mut self) -> Vec<Shot> {
-        self.complete(Instant::now() + SETTLE)
-    }
-
-    /// The shots among the files held that are complete at `now`, in the order they came.
-    fn complete(&mut self, now: Instant) -> Vec<Shot> {
-        let mut shots = Vec::new();
-        let mut held = std::mem::take(&mut self.held);
-        while let Some((first, _)) = held.first() {
-            let first = stem(&first.name);
-            let (shot, rest): (Vec<_>, Vec<_>) =
-                held.into_iter().partition(|(f, _)| stem(&f.name) == first);
-            held = rest;
-            let newest = shot.iter().map(|(_, at)| *at).max();
-            if shot.len() > 1 || newest.is_some_and(|at| now - at >= SETTLE) {
-                shots.push(shot.into_iter().map(|(f, _)| f).collect());
-            } else {
-                self.held.extend(shot);
-            }
-        }
-        shots
+        self.held.rest()
     }
 
     /// Close the session, which gives the camera its own controls back.
@@ -392,6 +397,51 @@ impl Camera {
         tracing::trace!("received {}", hex(&bytes[..bytes.len().min(64)]));
         ptp::Container::parse(&bytes).ok_or(Error::Garbled("a container"))
     }
+}
+
+/// The files of shots whose partner may still come, each with when it came, so a RAW+JPEG pair
+/// that comes as two files lands as one shot.
+#[derive(Default)]
+struct Pairs(Vec<(File, Instant)>);
+
+impl Pairs {
+    fn push(&mut self, file: File) {
+        self.0.push((file, Instant::now()));
+    }
+
+    /// The shots complete at `now`, in the order they came: the files sharing a stem, or one that
+    /// waited [`SETTLE`] for a partner, unless a file of their stem is still on its way, as the
+    /// stems `coming` say.
+    fn complete(&mut self, now: Instant, coming: &[String]) -> Vec<Shot> {
+        let mut shots = Vec::new();
+        let mut held = std::mem::take(&mut self.0);
+        while let Some((first, _)) = held.first() {
+            let first = stem(&first.name);
+            let (shot, rest): (Vec<_>, Vec<_>) =
+                held.into_iter().partition(|(f, _)| stem(&f.name) == first);
+            held = rest;
+            let newest = shot.iter().map(|(_, at)| *at).max();
+            let settled = shot.len() > 1 || newest.is_some_and(|at| now - at >= SETTLE);
+            if settled && !coming.contains(&first) {
+                shots.push(shot.into_iter().map(|(f, _)| f).collect());
+            } else {
+                self.0.extend(shot);
+            }
+        }
+        shots
+    }
+
+    /// Every file held, as shots, whether its partner came or not.
+    fn rest(&mut self) -> Vec<Shot> {
+        self.complete(Instant::now() + SETTLE, &[])
+    }
+}
+
+/// `N` bytes of the system's randomness.
+fn random<const N: usize>() -> std::io::Result<[u8; N]> {
+    let mut bytes = [0; N];
+    std::io::Read::read_exact(&mut std::fs::File::open("/dev/urandom")?, &mut bytes)?;
+    Ok(bytes)
 }
 
 /// `name` without its extension, in upper case, so `DSC1.ARW` and `DSC1.jpg` share it.

@@ -142,16 +142,16 @@ impl Transport for Usb {
 
 fn usb(e: nusb::Error) -> Error {
     match e.kind() {
-        nusb::ErrorKind::PermissionDenied => Error::Usb(format!(
+        nusb::ErrorKind::PermissionDenied => Error::Link(format!(
             "{e}, as no rule gives this seat's user the camera (systemd's 70-uaccess.rules does for a still-image interface)"
         )),
-        _ => Error::Usb(e.to_string()),
+        _ => Error::Link(e.to_string()),
     }
 }
 
 fn transfer(e: TransferError) -> Error {
     match e {
-        TransferError::Disconnected => Error::Usb("the camera was unplugged or turned off".into()),
-        e => Error::Usb(e.to_string()),
+        TransferError::Disconnected => Error::Link("the camera was unplugged or turned off".into()),
+        e => Error::Link(e.to_string()),
     }
 }
