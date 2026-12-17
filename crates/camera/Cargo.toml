@@ -18,3 +18,7 @@ thiserror.workspace = true
 tracing.workspace = true
 # USB without libusb, in pure Rust, MIT or Apache-2.0 (user decision 2026-12-17).
 nusb = "0.2.9"
+
+[dev-dependencies]
+# The shoot example's dump of each container, with `-v`.
+tracing-subscriber.workspace = true
