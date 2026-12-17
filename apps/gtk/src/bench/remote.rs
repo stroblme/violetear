@@ -1,4 +1,5 @@
-//! `COLIBRI_BENCH_REMOTE` and `COLIBRI_BENCH_DAV`: a library elsewhere, opened with no network.
+//! `COLIBRI_BENCH_REMOTE`, `COLIBRI_BENCH_DAV` and `COLIBRI_BENCH_DAV_LOADING`: a library
+//! elsewhere, opened with no network.
 //!
 //! The ssh drill serves the library through the `colibri-cli serve` beside the app on a local
 //! pipe (`RemoteLibrary::on_pipe`), since neither development machine logs into itself over ssh
@@ -25,7 +26,7 @@ use std::cell::RefCell;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::sync::mpsc::Receiver;
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 thread_local! {
     /// The WebDAV drill's server, which lives as long as the app.
@@ -74,6 +75,70 @@ pub fn dav(window: &Rc<Window>, root: PathBuf) {
         println!("bench dav opened {} ms", start.elapsed().as_millis());
         window.show_source(Source::Dav(Detached::new(library)), events);
         drive(&window, "dav", start, root);
+    });
+}
+
+/// Open the library at `root` through colibri-dav's test server, each answer held back 100 ms,
+/// and print what the window shows while its photos are on their way and once they have landed,
+/// pictured into the folder `COLIBRI_BENCH_DAV_SHOTS` names, if it names one.
+pub fn dav_loading(window: &Rc<Window>, root: PathBuf) {
+    only_in_tmp("dav-loading", &root);
+    let served = Dav::start(&root, true);
+    served.slow(Duration::from_millis(100));
+    let url = served.url.clone();
+    SERVER.set(Some(served));
+    let shots = std::env::var_os("COLIBRI_BENCH_DAV_SHOTS").map(PathBuf::from);
+    let window = window.clone();
+    glib::spawn_future_local(async move {
+        let opened = off_thread("dav", move || DavLibrary::open(&url, "test", "secret"));
+        let (library, events) = landed("dav-loading", opened.await);
+        window.show_source(Source::Dav(Detached::new(library)), events);
+        let (mut step, mut said_empty) = (0, false);
+        let mut seen: Option<Instant> = None;
+        poll(&window, move |window| {
+            let Some(grid) = window.grid() else {
+                return false;
+            };
+            let ((places, empty), photos) = (grid.places(), grid.store.n_items());
+            let (bar, rows) = (window.busy.shown(), window.folders.waiting());
+            said_empty |= empty && !WALKED.get();
+            // A picture the renderer could not take yet is taken at the next look.
+            let shoot = |name: &str| match &shots {
+                Some(dir) => super::shot(&window.window, &dir.join(name)),
+                None => true,
+            };
+            match step {
+                0 if places > 0 => {
+                    println!("bench dav-loading held places={places} photos={photos} rows={rows}");
+                    // A folder of photos opened, whose rows wait for them.
+                    for rel in ["2026", "2026/2026-05 Coast"] {
+                        window.folders.expand(rel, true);
+                    }
+                }
+                1 if places > 0 && photos > 0 && bar != "off" => {
+                    // A while later, as GTK lays the bar's fill out at a frame to come.
+                    let seen = *seen.get_or_insert_with(Instant::now);
+                    if seen.elapsed() < Duration::from_millis(150) || !shoot("dav-loading.png") {
+                        return false;
+                    }
+                    println!(
+                        "bench dav-loading landing photos={photos} places={places} rows={rows} bar={bar}"
+                    );
+                }
+                2 if WALKED.get() && places == 0 && grid.settled() && grid.painted().is_some() => {
+                    if !shoot("dav-loaded.png") {
+                        return false;
+                    }
+                    println!(
+                        "bench dav-loading landed photos={photos} rows={rows} bar={bar} said-empty={said_empty}"
+                    );
+                    return true;
+                }
+                _ => return false,
+            }
+            step += 1;
+            false
+        });
     });
 }
 

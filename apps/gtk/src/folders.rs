@@ -13,7 +13,8 @@
 //! selection follows the photo of the loupe and the folder of the grid while either is in front.
 //! A row's menu, by a right click, the Menu key or Shift+F10, opens a terminal in a folder or hides
 //! it from the grid, a hidden folder's row dimmed, and is the photo menu on a photo, which it picks
-//! first.
+//! first. A photo a walk over WebDAV has listed and not yet read has its row already, dimmed until
+//! its photo lands, so its folder's rows keep their places as the walk goes on.
 
 use crate::grid::changed_span;
 use crate::source::Source;
@@ -63,6 +64,9 @@ struct State {
     following: Cell<bool>,
     /// The folders hidden from the grid, whose rows are dimmed.
     hidden: RefCell<HashSet<String>>,
+    /// The photos of the folders listed that the library's walk has yet to bring, whose rows are
+    /// dimmed until they land.
+    waiting: RefCell<HashSet<String>>,
     /// The rows the factory made, by their list item.
     rows: Rc<RefCell<HashMap<gtk::ListItem, Row>>>,
     window: RefCell<Weak<Window>>,
@@ -77,10 +81,16 @@ impl State {
         rel.is_empty() || self.folders.borrow().contains(rel)
     }
 
+    /// Whether `rel` is a photo still coming, whose row holds its place and does nothing yet, as
+    /// the index does not hold the photo.
+    fn waits(&self, rel: &str) -> bool {
+        self.waiting.borrow().contains(rel)
+    }
+
     /// Show the folder `rel` in the grid, or the photo `rel` in the view in front, as picking
     /// its row does.
     fn pick(&self, rel: &str) {
-        let Some(window) = self.window() else {
+        let Some(window) = self.window().filter(|_| !self.waits(rel)) else {
             return;
         };
         match self.is_folder(rel) {
@@ -126,9 +136,10 @@ impl State {
         menu
     }
 
-    /// Dim the row `shown` while its folder is hidden from the grid.
+    /// Dim the row `shown` while its folder is hidden from the grid or its photo still coming.
     fn dim(&self, shown: &Row) {
-        let hidden = self.hidden.borrow().contains(&*shown.rel.borrow());
+        let rel = shown.rel.borrow();
+        let hidden = self.hidden.borrow().contains(&*rel) || self.waits(&rel);
         if let Some(row) = shown.expander.child() {
             match hidden {
                 true => row.add_css_class("dimmed"),
@@ -165,8 +176,9 @@ impl State {
         Some((folders.len() + at) as u32)
     }
 
-    /// List the photos of the folder `rel` on a worker, and splice them into its rows as they
-    /// land, unless a newer listing was asked meanwhile or another library opened.
+    /// List the photos of the folder `rel` on a worker, those the library's walk has yet to bring
+    /// among them, and splice them into its rows as they land, unless a newer listing was asked
+    /// meanwhile or another library opened.
     fn list(self: &Rc<Self>, rel: &str) {
         let Some(window) = self.window().filter(|w| w.library().is_some()) else {
             return;
@@ -174,10 +186,17 @@ impl State {
         let ticket = self.ask(rel);
         let (state, folder, asked) = (Rc::downgrade(self), rel.to_string(), rel.to_string());
         let list = move |library: &Source| {
+            // Before the photos, so each photo still coming is in the one or the other.
+            let coming = library.coming().photos;
             library.photos(&asked, &Query::default()).map(|photos| {
                 let mut rels: Vec<String> = photos.into_iter().map(|p| p.rel).collect();
+                let listed: HashSet<&str> = rels.iter().map(String::as_str).collect();
+                let waiting: Vec<String> = (coming.into_iter())
+                    .filter(|rel| parent_of(rel) == asked && !listed.contains(rel.as_str()))
+                    .collect();
+                rels.extend(waiting.iter().cloned());
                 rels.sort_unstable_by(|a, b| natural(a, b));
-                rels
+                (rels, waiting)
             })
         };
         window.ask_library("tree", list, move |window, listed| {
@@ -188,10 +207,27 @@ impl State {
                 return;
             }
             match listed {
-                Ok(rels) => state.fill(folder, rels, ticket),
+                Ok((rels, waiting)) => {
+                    state.wait_for(&folder, waiting);
+                    state.fill(folder, rels, ticket)
+                }
                 Err(e) => window.toast(&format!("Cannot list the photos: {e}")),
             }
         });
+    }
+
+    /// Take `waiting` as the photos of the folder `folder` still coming, and dim the rows again.
+    fn wait_for(&self, folder: &str, waiting: Vec<String>) {
+        let mut all = self.waiting.borrow_mut();
+        if waiting.is_empty() && !all.iter().any(|rel| parent_of(rel) == folder) {
+            return;
+        }
+        all.retain(|rel| parent_of(rel) != folder);
+        all.extend(waiting);
+        drop(all);
+        for shown in self.rows.borrow().values() {
+            self.dim(shown);
+        }
     }
 
     /// Number a new listing of the folder `rel`, so one asked before it never lands.
@@ -274,7 +310,7 @@ impl Folders {
                         .selected_item(),
                 )
             });
-            match selected.filter(|_| menu::asked(key, state)) {
+            match selected.filter(|rel| menu::asked(key, state) && !menu_of.waits(rel)) {
                 Some(rel) => {
                     let at = menu::focus_in(host.upcast_ref(), &view);
                     menu::popup(&host, &menu_of.menu(&rel), at);
@@ -291,8 +327,11 @@ impl Folders {
             let Some(window) = activated.window() else {
                 return;
             };
-            let row = view.model().and_then(|m| m.item(position));
-            match rel_of(row).filter(|rel| !activated.is_folder(rel)) {
+            let rel = rel_of(view.model().and_then(|m| m.item(position)));
+            if rel.as_deref().is_some_and(|rel| activated.waits(rel)) {
+                return;
+            }
+            match rel.filter(|rel| !activated.is_folder(rel)) {
                 Some(photo) => window.pick_photo(&photo, true),
                 None => {
                     if let Some(grid) = window.grid() {
@@ -318,6 +357,7 @@ impl Folders {
         self.state.photos.borrow_mut().clear();
         self.state.asked.borrow_mut().clear();
         self.state.stores.borrow_mut().clear();
+        self.state.waiting.borrow_mut().clear();
         let top = gio::ListStore::new::<gtk::StringObject>();
         top.append(&gtk::StringObject::new(""));
         let state = self.state.clone();
@@ -524,6 +564,12 @@ impl Folders {
         (rows, photos)
     }
 
+    /// How many photos' rows wait dimmed for their photos, for `COLIBRI_BENCH_DAV_LOADING`.
+    #[cfg(feature = "bench")]
+    pub fn waiting(&self) -> usize {
+        self.state.waiting.borrow().len()
+    }
+
     /// Open or close the folder `rel`, where its row is listed, for `COLIBRI_BENCH_TREE`.
     #[cfg(feature = "bench")]
     pub fn expand(&self, rel: &str, open: bool) -> bool {
@@ -666,6 +712,11 @@ fn listed<'a>(lists: &'a HashMap<String, Vec<String>>, folder: &str) -> &'a [Str
     lists.get(folder).map_or(&[], Vec::as_slice)
 }
 
+/// The folder `rel` lies directly in, `""` for the root.
+fn parent_of(rel: &str) -> &str {
+    rel.rsplit_once('/').map_or("", |(parent, _)| parent)
+}
+
 /// The folder or photo a tree row, as the list hands it out, stands for.
 fn rel_of(row: Option<glib::Object>) -> Option<String> {
     rel_of_row(&row.and_downcast::<gtk::TreeListRow>()?)
@@ -737,6 +788,9 @@ fn factory(state: &Rc<State>) -> gtk::SignalListItemFactory {
         let clicked = Rc::clone(&rel);
         menu::on_right_click(&row, move |row, at| {
             let rel = clicked.borrow().clone();
+            if menu_of.waits(&rel) {
+                return;
+            }
             if item.upgrade().is_some_and(|i| !i.is_selected()) {
                 let select = (false, false).to_variant();
                 let _ = row.activate_action("listitem.select", Some(&select));

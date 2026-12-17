@@ -68,8 +68,9 @@ pub fn page() -> (adw::StatusPage, gtk::ListBox) {
     (page, list)
 }
 
-/// List `recent` in `list`, newest first, each row opening its folder in `window`. A folder that
-/// is gone shows dimmed until it is removed, and the heading goes with the last row.
+/// List `recent` in `list`, newest first, each row opening its library as picked in `window`
+/// (`Shell::open_recent`). A folder that is gone shows dimmed until it is removed, and the
+/// heading goes with the last row.
 pub fn fill(list: &gtk::ListBox, recent: &[PathBuf], window: &Weak<Window>) {
     list.remove_all();
     for path in recent {
@@ -100,7 +101,7 @@ fn row(path: &Path, window: &Weak<Window>) -> adw::ActionRow {
         let window = window.clone();
         row.connect_activated(move |_| {
             if let Some(window) = window.upgrade() {
-                window.open_address(&address);
+                window.shell.open_recent(&window, &address);
             }
         });
     } else {

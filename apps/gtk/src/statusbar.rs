@@ -135,19 +135,22 @@ impl Progress {
     }
 
     /// A work starting now, which holds the bar from once it has run for [`OPENING`] until the
-    /// answer drops.
+    /// answer drops, or at once where the bar is up already, so a work that takes over from
+    /// another never has it go out between them.
     pub fn start(self: &Rc<Self>) -> Operation {
         let hold = Rc::new(Hold {
             progress: self.clone(),
             up: Cell::new(false),
             fraction: Cell::new(None),
         });
+        if self.held.get() > 0 {
+            hold.raise();
+            return Operation(hold);
+        }
         let weak = Rc::downgrade(&hold);
         glib::timeout_add_local_once(OPENING, move || {
             if let Some(hold) = weak.upgrade() {
-                hold.up.set(true);
-                hold.progress.held.set(hold.progress.held.get() + 1);
-                hold.progress.put(hold.fraction.get());
+                hold.raise();
             }
         });
         Operation(hold)
@@ -215,6 +218,15 @@ impl Progress {
         };
         self.pulsing.set(pulsing);
         shown
+    }
+}
+
+impl Hold {
+    /// Bring the bar up for the work.
+    fn raise(&self) {
+        self.up.set(true);
+        self.progress.held.set(self.progress.held.get() + 1);
+        self.progress.put(self.fraction.get());
     }
 }
 

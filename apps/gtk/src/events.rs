@@ -41,6 +41,10 @@ pub fn start(window: &Rc<Window>, events: Receiver<Event>, nth: u64) {
 impl Window {
     /// The panes and tabs that show the library hear of its changes here.
     fn on_event(self: &Rc<Self>, event: Event) {
+        // The first walk landed, or no walk ever will, either of which ends an opening's wait.
+        if matches!(event, Event::Walked | Event::WorkerGone(_)) {
+            self.loading.take();
+        }
         match event {
             Event::Walked | Event::Changed(_) | Event::Removed(_) | Event::Folders => {
                 self.refresh_soon()
@@ -67,6 +71,8 @@ impl Window {
             // Said once, since nothing indexes or watches the library after it.
             Event::WorkerGone(why) => {
                 tracing::warn!("{why}");
+                // The places held for photos still coming, which none are now, go.
+                self.refresh_soon();
                 let address = self.library().map(|l| l.address());
                 let weak = Rc::downgrade(self);
                 let reopen = move || {

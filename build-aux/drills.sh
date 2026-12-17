@@ -279,6 +279,16 @@ drill_sidebar() {
 		on_copy COLIBRI_BENCH_SIDEBAR=1
 }
 
+drill_dav_loading() {
+	expect 'bench dav-loading landed .* said-empty=false' "a library over WebDAV said it was empty while its photos were on their way, or held no places for them" \
+		elsewhere COLIBRI_BENCH_DAV_LOADING
+}
+
+drill_recent() {
+	expect 'bench recent raised windows=2' "a library picked in Open Recent never opened in a window of its own, or picking it again opened another window in place of raising its own" \
+		on_copy COLIBRI_BENCH_RECENT=1
+}
+
 if [ -n "${HEADLESS_DIR-}" ]; then
 	# Inside the launch headless.sh set up for the one drill named.
 	"drill_$1"
