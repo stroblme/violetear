@@ -1062,7 +1062,7 @@ fn session(
                 }
             }
             Ok(None) => waiting = true,
-            Err(colibri_camera::Error::Usb(e)) => {
+            Err(colibri_camera::Error::Link(e)) => {
                 break Some(format!("Cannot reach the camera: {e}"));
             }
             // The session shoots on meanwhile.

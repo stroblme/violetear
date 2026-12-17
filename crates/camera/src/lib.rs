@@ -22,7 +22,9 @@
 
 pub mod ftp;
 mod ptp;
+mod ptpip;
 mod settings;
+mod ssh;
 mod usb;
 
 #[cfg(any(test, feature = "fake"))]
@@ -31,7 +33,11 @@ mod fake;
 #[cfg(any(test, feature = "fake"))]
 pub use fake::Fake;
 pub use ptp::{DeviceInfo, FOCUS_FOUND, Form, Prop, Value};
+pub use ptpip::PtpIp;
+#[cfg(any(test, feature = "fake"))]
+pub use ptpip::serve as serve_ptpip;
 pub use settings::{EXPOSURE_BIAS, F_NUMBER, FOCUS_MODE, ISO, SETTINGS, SHUTTER_SPEED, label};
+pub use ssh::Forward;
 pub use usb::{Found, Usb, find};
 
 use std::time::{Duration, Instant};
@@ -39,8 +45,9 @@ use std::time::{Duration, Instant};
 /// Why the camera cannot be reached, read as the end of "Cannot <what>: <why>".
 #[derive(Debug, thiserror::Error)]
 pub enum Error {
+    /// The link to the camera failed, its USB or its network.
     #[error("{0}")]
-    Usb(String),
+    Link(String),
     /// Another program holds the camera's interface.
     #[error("another program holds the camera, as GNOME holds a camera it mounted")]
     Busy,
@@ -428,6 +435,13 @@ impl Pairs {
     fn rest(&mut self) -> Vec<Shot> {
         self.complete(Instant::now() + SETTLE, &[])
     }
+}
+
+/// `N` bytes of the system's randomness.
+fn random<const N: usize>() -> std::io::Result<[u8; N]> {
+    let mut bytes = [0; N];
+    std::io::Read::read_exact(&mut std::fs::File::open("/dev/urandom")?, &mut bytes)?;
+    Ok(bytes)
 }
 
 /// `name` without its extension, in upper case, so `DSC1.ARW` and `DSC1.jpg` share it.

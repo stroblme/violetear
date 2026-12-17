@@ -146,9 +146,7 @@ impl Drop for Receiver {
 /// those alike on a camera's keyboard, as `l` and `1`.
 pub fn password() -> std::io::Result<String> {
     const ALPHABET: &[u8] = b"abcdefghjkmnpqrstuvwxyz23456789";
-    let mut bytes = [0; 10];
-    std::fs::File::open("/dev/urandom")?.read_exact(&mut bytes)?;
-    Ok((bytes.iter())
+    Ok((crate::random::<10>()?.iter())
         .map(|b| ALPHABET[usize::from(*b) % ALPHABET.len()] as char)
         .collect())
 }

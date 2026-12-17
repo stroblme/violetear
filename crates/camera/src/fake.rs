@@ -386,7 +386,7 @@ impl Transport for Fake {
         }
         let at = state.at;
         let Some(answer) = state.answers.front() else {
-            return Err(Error::Usb("the fake camera has nothing to say".into()));
+            return Err(Error::Link("the fake camera has nothing to say".into()));
         };
         let n = max.min(answer.len() - at);
         let (chunk, len) = (answer[at..at + n].to_vec(), answer.len());

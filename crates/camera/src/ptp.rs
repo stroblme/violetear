@@ -19,7 +19,6 @@
 pub(crate) const COMMAND: u16 = 1;
 pub(crate) const DATA: u16 = 2;
 pub(crate) const RESPONSE: u16 = 3;
-#[cfg(any(test, feature = "fake"))]
 pub(crate) const EVENT: u16 = 4;
 /// The header every container starts with: its length, its type, its code and its transaction.
 pub(crate) const HEADER: usize = 12;
