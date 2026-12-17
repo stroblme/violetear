@@ -72,6 +72,7 @@ impl Quality {
             .factory(&factory(&thumbs, &reasons, menu))
             .enable_rubberband(true)
             .max_columns(12)
+            .css_classes(["colibri-quality"])
             .build();
         let scroller = gtk::ScrolledWindow::builder()
             .child(&view)
