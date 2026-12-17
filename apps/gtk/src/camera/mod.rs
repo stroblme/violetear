@@ -65,6 +65,9 @@ pub struct Camera {
     /// Whether the camera is being looked for, before its session starts.
     looking: Cell<bool>,
     landed: Cell<usize>,
+    /// Every shot landed, by its files' paths, for the drill.
+    #[cfg(feature = "bench")]
+    pub(crate) paths: RefCell<Vec<Vec<PathBuf>>>,
     window: Weak<Window>,
 }
 
@@ -197,6 +200,8 @@ impl Camera {
             session: Cell::new(0),
             looking: Cell::new(false),
             landed: Cell::new(0),
+            #[cfg(feature = "bench")]
+            paths: RefCell::default(),
             window: Rc::downgrade(window),
         });
         camera.show_folder();
@@ -396,6 +401,8 @@ impl Camera {
             }
         });
         self.stage.set_visible_child_name("last");
+        #[cfg(feature = "bench")]
+        self.paths.borrow_mut().push(paths);
     }
 
     /// Show the session ended, saying `why` where it failed, with Try Again.
@@ -470,6 +477,25 @@ impl Camera {
     /// Whether a session is up, which Shoot needs.
     pub fn ready(&self) -> bool {
         self.ready.borrow().is_some()
+    }
+
+    /// Whether the stage and every shot of the strip show their thumbnails, for the drill's
+    /// picture.
+    #[cfg(feature = "bench")]
+    pub(crate) fn shown(&self) -> bool {
+        let mut tile = self.strip.first_child();
+        while let Some(button) = tile {
+            let picture = button.first_child().and_then(|b| b.first_child());
+            if picture
+                .and_downcast::<gtk::Picture>()
+                .and_then(|p| p.paintable())
+                .is_none()
+            {
+                return false;
+            }
+            tile = button.next_sibling();
+        }
+        self.last.paintable().is_some()
     }
 
     /// End the session, on its own thread, as the tab closes, and pass over its news from now on.
@@ -553,4 +579,14 @@ fn session(
         tracing::debug!("the camera's session did not close: {e}");
     }
     say(News::Ended(failed));
+}
+
+/// Start a session on `link` in the Camera tab, brought to the front, for the drills, whose fake
+/// camera reaches the app only here.
+#[cfg(feature = "bench")]
+pub(crate) fn open_with(window: &Rc<Window>, link: Box<dyn Transport>) -> Option<Rc<Camera>> {
+    let camera = made(window)?;
+    window.bring_up(&camera.page, "camera-photo-symbolic", "Camera");
+    camera.start(move || Ok(link));
+    Some(camera)
 }
