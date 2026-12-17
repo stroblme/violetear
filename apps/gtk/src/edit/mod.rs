@@ -414,6 +414,14 @@ impl Edit {
         }
     }
 
+    /// Drop the edits of the photos at `rels`, gone from the library.
+    pub fn gone(&self, rels: &[String]) {
+        let mut edits = self.edits.borrow_mut();
+        for rel in rels {
+            edits.remove(rel);
+        }
+    }
+
     /// Keep the edits of the photos `moves` renames, each `(from, to)`, under their new names,
     /// all taken out first so a swap's two photos keep their own.
     pub fn renamed(&self, moves: &[(String, String)]) {

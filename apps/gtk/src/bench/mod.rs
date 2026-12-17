@@ -306,8 +306,9 @@
 //!   in the loupe by Delete, answering Move to Trash and the Delete Permanently that follows where
 //!   GIO refuses the scratch directory's trash, and prints `bench delete stack photos=<n>
 //!   files=<m> next=<rel> via=<trash|delete>` once the stack's photos and sidecars are gone and
-//!   the grid selects the photo after it, `bench delete loupe shown=<rel>` once the loupe shows
-//!   the photo after its own, and `bench delete compare candidate=<rel>` once compare's candidate
+//!   the grid selects the photo after it, `bench delete loupe shown=<rel> unsaved=0` once the
+//!   loupe shows the photo after its own, edited first, whose question names the edits not saved,
+//!   which go with it, and `bench delete compare candidate=<rel>` once compare's candidate
 //!   has stepped on (`trash.rs`).
 //! - `COLIBRI_BENCH_DAV_LOADING=<library>` with a library inside `/tmp`: opens it through
 //!   colibri-dav's test server with each answer held back 100 ms, and prints `bench dav-loading

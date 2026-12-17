@@ -28,12 +28,13 @@ const XMP: &str = r#"<x:xmpmeta xmlns:x="adobe:ns:meta/"><rdf:RDF xmlns:rdf="htt
 /// question printed as `bench delete asked "<heading>" "<body>"`. It prints `bench delete stack
 /// photos=<n> files=<m> next=<rel> via=<trash|delete>` once the stack's photos and sidecars are
 /// gone from the library and the grid selects the photo after it, then does the same to
-/// [`SHOWN`] in the loupe, `bench delete loupe shown=<rel>` once the loupe shows the next photo,
+/// [`SHOWN`] in the loupe, edited first, so its question has to name the edits not saved, `bench
+/// delete loupe shown=<rel> unsaved=0` once the loupe shows the next photo and no edits are left,
 /// and to compare's candidate, `bench delete compare candidate=<rel>` once the photo after it is
 /// the candidate.
 /// A `shot` that is no `1` gets pictures of the two questions as `<shot>` and
-/// `<shot>.permanent.png`. It deletes, so it refuses a library outside `/tmp` and a trash outside
-/// the launch's scratch data directory.
+/// `<shot>.permanent.png`, and of the loupe's as `<shot>.edits.png`. It deletes, so it refuses a
+/// library outside `/tmp` and a trash outside the launch's scratch data directory.
 pub fn delete(window: &Rc<Window>, shot: Option<PathBuf>) {
     let data = glib::user_data_dir();
     if !data.starts_with("/tmp") {
@@ -102,16 +103,37 @@ pub fn delete(window: &Rc<Window>, shot: Option<PathBuf>) {
             },
         )
         .await;
+        // Edited and not saved, which the question names and which goes with the photo.
+        let why = "the Edit pane never took the loupe's photo";
+        soon(&win, 10, "delete", why, || {
+            (window.edit.item().as_ref() == Some(&shown)).then_some(())
+        })
+        .await;
+        window.edit.change("exposure", |p| p.exposure = 0.5);
         let path = root.join(SHOWN);
         let files = vec![sidecar::path_for(&path), path];
         xtest("key Delete").await;
-        answer(&window, &files, None).await;
+        let why = "the question never named the edits not saved";
+        soon(&win, 10, "delete", why, || {
+            let asked = (window.window.visible_dialog()).and_downcast::<adw::AlertDialog>();
+            asked.filter(|d| d.body().contains("edits are not saved"))
+        })
+        .await;
+        let edits = shot.as_ref().map(|s| s.with_extension("edits.png"));
+        answer(&window, &files, edits.as_deref()).await;
         let why = "the loupe never showed the photo after the one deleted";
         soon(&win, 10, "delete", why, || {
             (loupe.item().as_ref() == Some(&next)).then_some(())
         })
         .await;
-        println!("bench delete loupe shown={}", next.rel());
+        println!(
+            "bench delete loupe shown={} unsaved={}",
+            next.rel(),
+            window.edit.unsaved_count()
+        );
+        if window.edit.unsaved_count() != 0 {
+            fail("delete", "the photo deleted kept its edits");
+        }
         // Compare's candidate, after which the next photo of the pool is the candidate.
         grid.select_images(3);
         window.grid_with(None);

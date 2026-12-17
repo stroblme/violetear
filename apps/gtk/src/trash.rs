@@ -52,20 +52,15 @@ pub fn ask(window: &Rc<Window>) {
     };
     let whole = window.shell.config.borrow().trash_stacks;
     let rels = colibri_core::trash::photos(&chosen, &closed, whole);
-    let (heading, body) = match &rels[..] {
+    let heading = match &rels[..] {
         [] => return,
-        [one] => (
-            format!("Move {} to the Trash?", name(one)),
-            "Its ratings and tags go with it, and it can be restored from the Trash.",
-        ),
-        many => (
-            format!("Move {} Photos to the Trash?", many.len()),
-            "Their ratings and tags go with them, and they can be restored from the Trash.",
-        ),
+        [one] => format!("Move {} to the Trash?", name(one)),
+        many => format!("Move {} Photos to the Trash?", many.len()),
     };
+    let unsaved = rels.iter().filter(|rel| window.edit.unsaved(rel)).count();
     let dialog = adw::AlertDialog::builder()
         .heading(heading)
-        .body(body)
+        .body(body(rels.len(), unsaved))
         .close_response("cancel")
         .default_response("cancel")
         .build();
@@ -78,6 +73,22 @@ pub fn ask(window: &Rc<Window>) {
         }
     });
     dialog.present(Some(&window.window));
+}
+
+/// What the question says of `n` photos, `unsaved` of them with edits not saved, which go with
+/// them, since an edit is written nowhere until it is saved.
+fn body(n: usize, unsaved: usize) -> String {
+    let kept = match n {
+        1 => "Its ratings and tags go with it, and it can be restored from the Trash.",
+        _ => "Their ratings and tags go with them, and they can be restored from the Trash.",
+    };
+    let lost = match (n, unsaved) {
+        (_, 0) => String::new(),
+        (1, _) => " Its edits are not saved and will be lost.".to_string(),
+        (_, 1) => " One of them has edits that are not saved, which will be lost.".to_string(),
+        (_, u) => format!(" {u} of them have edits that are not saved, which will be lost."),
+    };
+    format!("{kept}{lost}")
 }
 
 /// Move the photos at `rels` to the Trash with their sidecars, with one toast for all of them,
@@ -199,6 +210,8 @@ fn delete(
 /// Step the view in front on from the photos `gone`: the loupe shows `next`, or goes back to the
 /// grid with none left, the grid selects it, and compare and survey drop what they showed of them.
 fn step(window: &Rc<Window>, gone: &[String], next: Option<Item>) {
+    // Their edits went with them, as the question said, so closing the window asks about none.
+    window.edit.gone(gone);
     let gone: HashSet<String> = gone.iter().cloned().collect();
     match window.front() {
         Front::Loupe => match (window.loupe(), next) {
@@ -293,5 +306,13 @@ mod tests {
         assert_eq!(gone(&["d", "e"]), Some(2), "the one before at the end");
         assert_eq!(gone(&["a", "b", "c", "d", "e"]), None);
         assert_eq!(gone(&["x"]), None, "a partner a closed stack hid");
+    }
+
+    #[test]
+    fn the_question_names_the_edits_lost() {
+        assert!(!body(1, 0).contains("edits") && !body(3, 0).contains("edits"));
+        assert!(body(1, 1).ends_with(" Its edits are not saved and will be lost."));
+        assert!(body(3, 1).contains(" One of them has edits that are not saved"));
+        assert!(body(3, 2).contains(" 2 of them have edits that are not saved"));
     }
 }
