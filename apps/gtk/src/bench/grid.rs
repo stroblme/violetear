@@ -43,8 +43,8 @@ async fn picture(window: &Rc<Window>, shot: Option<PathBuf>) {
 /// hands one back far down the grid, and prints `bench grid jumped on-screen=<n> late=<k>` at the
 /// first frame with every cell on screen painted, `k` counting the batches of thumbnails since
 /// that went with a cell off screen while one on screen waited. It exits 1 where any did, as the
-/// one cell bound first going alone and the rows above the view loading first did. Last it
-/// unselects every photo ([`unselect`]).
+/// one cell bound first going alone and the rows above the view loading first did. Then it
+/// unselects every photo ([`unselect`]) and drops a batch on its way ([`dropped`]).
 pub fn grid(window: &Rc<Window>) {
     let (step, from) = (std::cell::Cell::new(0), std::cell::Cell::new(0));
     super::after_paint(window, move |window| {
@@ -105,7 +105,53 @@ async fn unselect(win: glib::WeakRef<adw::ApplicationWindow>, grid: Rc<Grid>) {
         fail("grid", "an answer selected a photo again");
     }
     println!("bench grid unselected kept=true");
+    dropped(&win, &grid).await;
     quit(&win);
+}
+
+/// The grid drill's leg for a batch's cancel: with each thumbnail held back 400 ms before it is
+/// made, it jumps to the last photo, whose cells none has painted, and once their batch is on its
+/// way on to a quarter of the way down, so the cells let their photos go. It prints `bench grid
+/// dropped=<n> back=painted` once jumping back to the last photo painted its cells again, `n`
+/// counting the photos batches dropped, and exits 1 where none was dropped or the dropped photos
+/// never came back.
+async fn dropped(win: &glib::WeakRef<adw::ApplicationWindow>, grid: &Rc<Grid>) {
+    use std::sync::atomic::Ordering;
+    let jump = |at: u32| {
+        if let Some(item) = grid.store.item(at).and_downcast::<crate::item::Item>() {
+            grid.select(&item);
+        }
+    };
+    let (last, before) = (grid.store.n_items() - 1, grid.dropping().1);
+    crate::decodes::DELAY_MS.store(400, Ordering::Relaxed);
+    jump(last);
+    let sent = || (grid.dropping().0 > 0).then_some(());
+    soon(win, 10, "grid", "the last photos' batch never went", sent).await;
+    jump(last / 4);
+    let why = "a batch whose cells let their photos go made them all the same";
+    soon(win, 10, "grid", why, || {
+        (grid.dropping().1 > before).then_some(())
+    })
+    .await;
+    crate::decodes::DELAY_MS.store(0, Ordering::Relaxed);
+    jump(last);
+    let painted = || {
+        let cells = grid.cells();
+        let mut shown = cells.iter().filter(|(shown, _)| *shown).peekable();
+        (shown.peek().is_some() && shown.all(|(_, painted)| *painted)).then_some(())
+    };
+    soon(
+        win,
+        10,
+        "grid",
+        "the dropped photos never came back",
+        painted,
+    )
+    .await;
+    println!(
+        "bench grid dropped={} back=painted",
+        grid.dropping().1 - before
+    );
 }
 
 /// `COLIBRI_BENCH_RESIZE`: once the grid is painted, narrows the window to 1000 px and widens it

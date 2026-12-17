@@ -16,7 +16,9 @@
 //!   late=<k>` once the cells on screen are painted, exiting 1 where a batch of thumbnails went
 //!   with a cell off screen while one on screen waited. Then it unselects every photo by
 //!   `Ctrl+Shift+A` and prints `bench grid unselected kept=true` once the next answer has landed
-//!   with none selected (`grid.rs`).
+//!   with none selected. Last, with each thumbnail held back 400 ms, it jumps to the last photo
+//!   and away again while that batch waits, and prints `bench grid dropped=<n> back=painted` once
+//!   the batch dropped the photos whose cells let them go and jumping back painted them (`grid.rs`).
 //! - `COLIBRI_BENCH_RESIZE=1` (or `<file.png>` for a picture after it) with a folder: once the
 //!   grid is painted, narrows the window to 1000 px and widens it to 1400 px through
 //!   `build-aux/xtest.py`, and prints `bench resize width=<w>-><w'> columns before=<n> after=<m>
@@ -406,7 +408,8 @@
 //!   whose first video `make drills` made a real clip of: shows the Family folder and prints
 //!   `bench frame clip=<w>x<h> bars=true placeholder=missing cached=true` once the clip's cell
 //!   shows its first frame of colour bars, which the shared cache holds as its thumbnail, while
-//!   the empty placeholder keeps the broken-image sign (`previews.rs`).
+//!   the empty placeholder keeps the broken-image sign and is noted in the cache's `fail/`
+//!   (`previews.rs`).
 
 mod camera;
 mod commands;

@@ -673,6 +673,13 @@ impl Grid {
         self.thumbs.late.get()
     }
 
+    /// How many photos the batch of thumbnails on its way holds, and how many photos batches
+    /// dropped as their cells let them go.
+    #[cfg(feature = "bench")]
+    pub fn dropping(&self) -> (usize, usize) {
+        self.thumbs.dropping()
+    }
+
     /// Whether the cells on screen are painted with their thumbnails, and how many have one.
     #[cfg(feature = "bench")]
     pub fn painted(&self) -> Option<usize> {

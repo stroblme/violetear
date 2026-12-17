@@ -239,24 +239,33 @@ impl Source {
 
     /// The thumbnails of the photos at `rels`, each told to `made` as it lands, a thread per core
     /// making them for a local library, one call and one stream for a batch from a host, and as
-    /// many fetches as a server takes at once over WebDAV.
+    /// many fetches as a server takes at once over WebDAV. A photo `wanted` no longer wants as its
+    /// turn comes, or as its wave from a host is fetched, is told [`Cancelled`] and not made.
+    ///
+    /// [`Cancelled`]: colibri_core::Error::Cancelled
     pub fn thumbnails(
         &self,
         rels: &[String],
         edge: u32,
+        wanted: impl Fn(&str) -> bool + Sync,
         made: impl Fn(&str, Result<PathBuf>) + Sync,
     ) {
+        let rel_of = |path: &'_ Path, root: &Path| -> Option<String> {
+            Some(path.strip_prefix(root).ok()?.to_str()?.to_string())
+        };
         match self {
             Source::Local(library) => {
                 let root = library.root();
                 let paths: Vec<PathBuf> = rels.iter().map(|rel| root.join(rel)).collect();
-                return thumb::thumbnails(&paths::thumbnails_dir(), &paths, edge, |path, png| {
-                    if let Some(rel) = path.strip_prefix(root).ok().and_then(Path::to_str) {
-                        made(rel, png.map_err(Into::into));
+                let wanted = |path: &Path| rel_of(path, root).is_none_or(|rel| wanted(&rel));
+                let dir = paths::thumbnails_dir();
+                return thumb::thumbnails_while(&dir, &paths, edge, wanted, |path, png| {
+                    if let Some(rel) = rel_of(path, root) {
+                        made(&rel, png.map_err(Into::into));
                     }
                 });
             }
-            Source::Ssh { library, .. } => return library.thumbnails(rels, edge, made),
+            Source::Ssh { library, .. } => return library.thumbnails(rels, edge, wanted, made),
             Source::Dav(_) => {}
         }
         let next = AtomicUsize::new(0);
@@ -264,7 +273,10 @@ impl Source {
             for _ in 0..colibri_api::transfer::SESSIONS.min(rels.len()) {
                 scope.spawn(|| {
                     while let Some(rel) = rels.get(next.fetch_add(1, Ordering::Relaxed)) {
-                        made(rel, self.thumbnail(rel, edge));
+                        match wanted(rel) {
+                            true => made(rel, self.thumbnail(rel, edge)),
+                            false => made(rel, Err(colibri_core::Error::Cancelled.into())),
+                        }
                     }
                 });
             }

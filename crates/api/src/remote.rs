@@ -231,15 +231,17 @@ impl RemoteLibrary {
     /// makes each, told to `made` as each lands. A batch costs one call, whose answer names each
     /// thumbnail as the host has it ready, and the copies the cache lacks come in waves, each one
     /// `tar` of what has been named since the last began. A host whose thumbnails were made names
-    /// them all at once, so they come in one wave.
+    /// them all at once, so they come in one wave. A photo `wanted` no longer wants as its wave
+    /// is fetched is told [`Cancelled`](colibri_core::Error::Cancelled) and left out of it.
     pub fn thumbnails(
         &self,
         rels: &[String],
         edge_px: u32,
+        wanted: impl Fn(&str) -> bool + Sync,
         made: impl Fn(&str, Result<PathBuf>) + Sync,
     ) {
         let (named, waves) = channel::<(usize, Bytes)>();
-        let made = &made;
+        let (made, wanted) = (&made, &wanted);
         std::thread::scope(|scope| {
             scope.spawn(move || {
                 while let Ok(first) = waves.recv() {
@@ -248,6 +250,13 @@ impl RemoteLibrary {
                     while let Ok(next) = waves.recv_timeout(BEHIND) {
                         wave.push(next);
                     }
+                    wave.retain(|(at, _)| {
+                        let keep = wanted(&rels[*at]);
+                        if !keep {
+                            made(&rels[*at], Err(colibri_core::Error::Cancelled.into()));
+                        }
+                        keep
+                    });
                     let files: Vec<_> =
                         wave.iter().map(|(_, b)| (b.path.clone(), b.etag)).collect();
                     (self.cache).fetch_all(&files, &self.shell, |at, copy| {

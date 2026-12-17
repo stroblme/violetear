@@ -2,7 +2,8 @@
 //! decodes in a muted `GtkMediaFile` that is never shown, and which goes into the shared
 //! thumbnail cache, so GNOME Files and the next start find it there. One video at a time, as each
 //! holds a pipeline and its decoder, and only for a video that a cell still shows and a library
-//! here holds. A video that shows no frame keeps its placeholder.
+//! here holds. A video that shows no frame keeps its placeholder and is noted in the cache as one
+//! no thumbnail could be made of, so it is not tried again until it changes.
 
 use crate::item::Item;
 use crate::window::Window;
@@ -12,7 +13,7 @@ use gtk::prelude::*;
 use gtk::{gdk, glib, graphene};
 use std::cell::{Cell, RefCell};
 use std::collections::VecDeque;
-use std::path::PathBuf;
+use std::path::Path;
 use std::rc::{Rc, Weak};
 use std::time::Duration;
 
@@ -73,9 +74,33 @@ impl Frames {
         self.busy.set(true);
         let frames = Rc::downgrade(self);
         glib::spawn_future_local(async move {
-            if let Some(texture) = frame(&window, path, edge).await {
-                item.set_thumbnail(Some(&texture));
-                item.set_missing(false);
+            let (root, asked) = (paths::thumbnails_dir(), path.clone());
+            let tried = off_thread("frame", move || {
+                // A placeholder, which would start GStreamer for nothing.
+                let empty = std::fs::metadata(&asked).is_ok_and(|m| m.len() == 0);
+                if empty {
+                    thumb::fail(&root, &asked);
+                }
+                empty || thumb::failed(&root, &asked)
+            })
+            .await;
+            if tried == Some(false) {
+                let drawn = frame(&window, &path).await;
+                let root = paths::thumbnails_dir();
+                let read = off_thread("frame", move || match drawn {
+                    Some((size, rgba)) => {
+                        let png = thumb::store(&root, &path, edge, size, rgba).ok()?;
+                        gdk::Texture::from_filename(png).ok()
+                    }
+                    None => {
+                        thumb::fail(&root, &path);
+                        None
+                    }
+                });
+                if let Some(texture) = read.await.flatten() {
+                    item.set_thumbnail(Some(&texture));
+                    item.set_missing(false);
+                }
             }
             if let Some(frames) = frames.upgrade() {
                 frames.busy.set(false);
@@ -85,11 +110,10 @@ impl Frames {
     }
 }
 
-/// The first frame of the video at `path`, drawn by `window`'s renderer, written into the cache
-/// as its thumbnail at `edge` pixels and read back as the texture its cell shows, or `None` where
-/// GTK's media shows no frame of it within [`PATIENCE`].
-async fn frame(window: &Window, path: PathBuf, edge: u32) -> Option<gdk::Texture> {
-    let media = gtk::MediaFile::for_filename(&path);
+/// The first frame of the video at `path` as `window`'s renderer draws it, its size and its RGBA
+/// pixels, or `None` where GTK's media shows no frame of it within [`PATIENCE`].
+async fn frame(window: &Window, path: &Path) -> Option<((u32, u32), Vec<u8>)> {
+    let media = gtk::MediaFile::for_filename(path);
     media.set_muted(true);
     let (tx, rx) = futures_channel::oneshot::channel::<()>();
     let tx = Rc::new(RefCell::new(Some(tx)));
@@ -135,11 +159,5 @@ async fn frame(window: &Window, path: PathBuf, edge: u32) -> Option<gdk::Texture
         })
         .flatten();
     media.clear();
-    let (size, rgba) = drawn?;
-    off_thread("frame", move || {
-        let png = thumb::store(&paths::thumbnails_dir(), &path, edge, size, rgba);
-        gdk::Texture::from_filename(png.ok()?).ok()
-    })
-    .await
-    .flatten()
+    drawn
 }

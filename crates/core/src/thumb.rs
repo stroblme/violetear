@@ -3,7 +3,9 @@
 //!
 //! A thumbnail is `<root>/<size>/<MD5 of the photo's URI>.png`, and its tEXt chunks name the
 //! photo and the mtime it had, as the
-//! [thumbnail spec](https://specifications.freedesktop.org/thumbnail-spec/latest/) has it.
+//! [thumbnail spec](https://specifications.freedesktop.org/thumbnail-spec/latest/) has it. A
+//! photo no thumbnail could be made of is noted the same way in `<root>/fail/colibri-<version>/`,
+//! so it is not tried again until it changes.
 
 use std::fmt::Write as _;
 use std::fs::{DirBuilder, File};
@@ -11,6 +13,7 @@ use std::io::{BufReader, Write as _};
 use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::{DirBuilderExt, MetadataExt};
 use std::path::{Path, PathBuf};
+use std::sync::OnceLock;
 
 use image::metadata::Orientation;
 use rayon::prelude::*;
@@ -33,7 +36,8 @@ const SIZES: [(&str, u32); 4] = [
 /// It is the spec's smallest size that holds `edge_px` × `edge_px`, 1024 at most, and a smaller
 /// photo is never grown. A RAW's is made from its largest embedded picture, and colibri makes
 /// none for a video, so for those one another app made at another size stands in first, the
-/// nearest larger first.
+/// nearest larger first. A photo that does not decode is noted as failed, and a note that still
+/// stands for it fails at once.
 pub fn thumbnail(root: &Path, path: &Path, edge_px: u32) -> Result<PathBuf> {
     let Entry {
         path,
@@ -54,8 +58,46 @@ pub fn thumbnail(root: &Path, path: &Path, edge_px: u32) -> Result<PathBuf> {
             return Ok(made);
         }
     }
-    save(&thumb, &render(&path, edge, &keys)?)?;
+    let failed = root.join(FAILED).join(&name);
+    if valid(&failed, &keys) {
+        let why = format!("{}: no thumbnail could be made of it", path.display());
+        return Err(Error::Thumb(why));
+    }
+    match render(&path, edge, &keys) {
+        Ok(png) => save(&thumb, &png)?,
+        // A video is for GTK's media to try, and a file that did not open may open later.
+        Err(e @ (Error::Decode(_) | Error::Thumb(_))) if Kind::of(&path) != Some(Kind::Video) => {
+            note(&failed, &keys);
+            return Err(e);
+        }
+        Err(e) => return Err(e),
+    }
     Ok(thumb)
+}
+
+/// Note in the cache at `root` that no thumbnail of `path` could be made outside the core, as of
+/// a video GTK's media shows no frame of, so it is not tried again until it changes.
+pub fn fail(root: &Path, path: &Path) {
+    if let Ok(Entry { name, keys, .. }) = Entry::of(path, 0) {
+        note(&root.join(FAILED).join(name), &keys);
+    }
+}
+
+/// Whether the cache at `root` notes that no thumbnail of `path` as it is now could be made.
+pub fn failed(root: &Path, path: &Path) -> bool {
+    Entry::of(path, 0).is_ok_and(|e| valid(&root.join(FAILED).join(e.name), &e.keys))
+}
+
+/// Where colibri notes its failures under the cache's root, as the spec has each app note its own.
+const FAILED: &str = concat!("fail/colibri-", env!("CARGO_PKG_VERSION"));
+
+/// Note at `failed` that the photo `keys` name has no thumbnail, in an empty PNG holding them as
+/// the spec's failures do. A note that cannot be written only means the photo is tried again.
+fn note(failed: &Path, keys: &[(&str, String)]) {
+    let png = encode(failed, &image::RgbaImage::new(1, 1), keys);
+    if let Err(e) = png.and_then(|png| save(failed, &png)) {
+        tracing::debug!("noting a failed thumbnail: {e}");
+    }
 }
 
 /// Write `rgba`, `width` × `height` sRGB pixels with straight alpha that something outside the
@@ -127,9 +169,39 @@ pub fn thumbnails(
     edge_px: u32,
     done: impl Fn(&Path, Result<PathBuf>) + Sync,
 ) {
-    paths
-        .par_iter()
-        .for_each(|path| done(path, thumbnail(root, path, edge_px)));
+    thumbnails_while(root, paths, edge_px, |_| true, done);
+}
+
+/// [`thumbnails`] on threads of their own, one a core, apart from the global pool the editing
+/// engine renders on, so a render never waits behind a batch. Each photo `wanted` no longer wants
+/// as its turn comes is left out and told [`Error::Cancelled`], so a grid that moves on drops
+/// the photos it no longer shows.
+pub fn thumbnails_while(
+    root: &Path,
+    paths: &[PathBuf],
+    edge_px: u32,
+    wanted: impl Fn(&Path) -> bool + Sync,
+    done: impl Fn(&Path, Result<PathBuf>) + Sync,
+) {
+    static POOL: OnceLock<Option<rayon::ThreadPool>> = OnceLock::new();
+    let batch = || {
+        paths.par_iter().for_each(|path| match wanted(path) {
+            true => done(path, thumbnail(root, path, edge_px)),
+            false => done(path, Err(Error::Cancelled)),
+        })
+    };
+    let pool = POOL.get_or_init(|| {
+        let threads = rayon::ThreadPoolBuilder::new().thread_name(|i| format!("colibri-thumb-{i}"));
+        // Without them the batch takes the global pool, as it did before it had its own.
+        threads
+            .build()
+            .inspect_err(|e| tracing::warn!("the thumbnail threads: {e}"))
+            .ok()
+    });
+    match pool {
+        Some(pool) => pool.install(batch),
+        None => batch(),
+    }
 }
 
 /// A PNG of `path` in sRGB no longer than `edge` either way, as a thumbnail is made, for a cache of
@@ -354,6 +426,63 @@ mod tests {
         let stored = store(&root, &video, 168, (512, 288), vec![200; 512 * 288 * 4]).unwrap();
         assert_eq!(image::image_dimensions(&stored).unwrap(), (256, 144));
         assert_eq!(thumbnail(&root, &video, 168).unwrap(), stored);
+    }
+
+    #[test]
+    fn a_photo_that_does_not_decode_is_tried_again_only_once_it_changes() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().join("thumbnails");
+        let photo = dir.path().join("broken.jpg");
+        std::fs::write(&photo, b"no JPEG").unwrap();
+        assert!(matches!(
+            thumbnail(&root, &photo, 168),
+            Err(Error::Decode(_))
+        ));
+        assert!(failed(&root, &photo));
+        assert!(matches!(
+            thumbnail(&root, &photo, 168),
+            Err(Error::Thumb(_))
+        ));
+
+        image::RgbImage::new(60, 40).save(&photo).unwrap();
+        let later = SystemTime::now() + Duration::from_secs(10);
+        File::options()
+            .write(true)
+            .open(&photo)
+            .unwrap()
+            .set_modified(later)
+            .unwrap();
+        assert!(!failed(&root, &photo));
+        assert!(thumbnail(&root, &photo, 168).is_ok());
+
+        // A video is GTK's to fail, which its frame notes from outside the core.
+        let video = dir.path().join("clip.mp4");
+        std::fs::write(&video, b"frames").unwrap();
+        assert!(thumbnail(&root, &video, 168).is_err());
+        assert!(!failed(&root, &video));
+        fail(&root, &video);
+        assert!(failed(&root, &video));
+    }
+
+    #[test]
+    fn a_photo_no_longer_wanted_is_left_out_of_its_batch() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().join("thumbnails");
+        let photos = ["a.png", "b.png"].map(|name| dir.path().join(name));
+        for photo in &photos {
+            image::RgbImage::new(60, 40).save(photo).unwrap();
+        }
+        let made = std::sync::Mutex::new(Vec::new());
+        let wanted = |path: &Path| path.ends_with("a.png");
+        thumbnails_while(&root, &photos, 168, wanted, |path, thumb| {
+            let name = path.file_name().unwrap().to_owned();
+            made.lock()
+                .unwrap()
+                .push((name, thumb.map_err(|e| e == Error::Cancelled)));
+        });
+        let mut made = made.into_inner().unwrap();
+        made.sort();
+        assert!(made[0].1.is_ok() && made[1].1 == Err(true), "{made:?}");
     }
 
     #[test]

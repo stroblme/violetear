@@ -102,8 +102,8 @@ async fn picture(window: &Rc<Window>, shots: &Path, name: &str) {
 /// `COLIBRI_BENCH_FRAME`: show the Family folder, whose first video `make drills` made a real clip
 /// of colour bars, and print `bench frame clip=<w>x<h> bars=true placeholder=missing cached=true`
 /// once the clip's cell shows a frame, its leftmost bar unlike its rightmost, that the shared
-/// cache holds as its thumbnail, while the zero-byte video keeps the broken-image sign. A folder
-/// in place of `1` takes a picture of the grid into it.
+/// cache holds as its thumbnail, while the zero-byte video keeps the broken-image sign and is
+/// noted as failed. A folder in place of `1` takes a picture of the grid into it.
 pub fn frame(window: &Rc<Window>, shots: PathBuf) {
     let window = window.clone();
     glib::spawn_future_local(async move {
@@ -113,8 +113,13 @@ pub fn frame(window: &Rc<Window>, shots: PathBuf) {
         let item = |name: &str| window.grid()?.items().find(|i| i.rel().ends_with(name));
         let why = "the clip's cell never showed a frame";
         let texture = soon(&win, 20, "frame", why, || item(CLIP)?.thumbnail()).await;
-        // The placeholder's frame is asked for after the clip's and fails at once.
-        glib::timeout_future(Duration::from_secs(2)).await;
+        let thumbnails = colibri_core::paths::thumbnails_dir();
+        let why = "the placeholder was never noted as a video no frame could be made of";
+        let empty = root.join(FAMILY).join(NO_CLIP);
+        soon(&win, 20, "frame", why, || {
+            colibri_core::thumb::failed(&thumbnails, &empty).then_some(())
+        })
+        .await;
         let placeholder = item(NO_CLIP).is_some_and(|i| i.missing() && i.thumbnail().is_none());
         let (w, h) = (texture.width() as usize, texture.height() as usize);
         let mut rgba = vec![0u8; w * h * 4];
@@ -122,7 +127,6 @@ pub fn frame(window: &Rc<Window>, shots: PathBuf) {
         let at = |x: usize| &rgba[x * 4..x * 4 + 3];
         let bars = (at(w / 14).iter().zip(at(w - w / 14))).any(|(a, b)| a.abs_diff(*b) > 64);
         let edge = crate::grid::thumb_edge(window.window.scale_factor());
-        let thumbnails = colibri_core::paths::thumbnails_dir();
         let cached =
             colibri_core::thumb::thumbnail(&thumbnails, &root.join(FAMILY).join(CLIP), edge);
         println!(
