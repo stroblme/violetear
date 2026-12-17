@@ -193,7 +193,9 @@ impl Camera {
             while self.link.event(Duration::ZERO)?.is_some() {}
         }
         for _ in 0..BATCH {
-            let count = ptp::number(&self.props()?, ptp::OBJECT_IN_MEMORY).unwrap_or(0);
+            // A blob read short of the count would read as no shot for ever.
+            let count = ptp::number(&self.props()?, ptp::OBJECT_IN_MEMORY)
+                .ok_or(Error::Garbled("settings without the count of its files"))?;
             if count <= 0x8000 {
                 break;
             }
@@ -211,6 +213,12 @@ impl Camera {
             self.held.push((File { name, bytes }, Instant::now()));
         }
         Ok(self.complete(Instant::now()))
+    }
+
+    /// Every file downloaded and not handed over yet, as shots, whether its partner came or not,
+    /// for a session that ends, since the camera let go of them as they were read.
+    pub fn rest(&mut self) -> Vec<Shot> {
+        self.complete(Instant::now() + SETTLE)
     }
 
     /// The shots among the files held that are complete at `now`, in the order they came.

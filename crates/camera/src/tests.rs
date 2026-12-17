@@ -95,6 +95,20 @@ fn a_raw_and_jpeg_fired_on_the_camera_land_together() {
 }
 
 #[test]
+fn a_file_waiting_for_a_partner_is_handed_over_as_the_session_ends() {
+    let fake = Fake::new(PHOTO.to_vec());
+    let mut camera = Camera::connect(Box::new(fake.clone())).unwrap();
+    fake.press();
+    // Counted as 1 first, then downloaded, and held for a partner.
+    for _ in 0..2 {
+        assert!(camera.poll(Duration::ZERO).unwrap().is_empty());
+    }
+    let rest = camera.rest();
+    assert_eq!(rest.len(), 1);
+    assert_eq!(rest[0][0].name, "DSC00001.JPG");
+}
+
+#[test]
 fn a_file_filling_its_last_packet_reads_whole_with_its_response_after() {
     // A data container of exactly two packets, ended by an empty transfer.
     let photo = vec![0xab; 2 * 512 - ptp::HEADER];

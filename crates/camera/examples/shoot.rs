@@ -17,6 +17,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             .with_writer(std::io::stderr)
             .init();
     }
+    // Made first, as a shot is gone from the camera's memory once it is read.
+    std::fs::create_dir_all(&folder)?;
     let found = find()?;
     for camera in &found {
         let mode = match camera.remote {

@@ -1,5 +1,6 @@
-// The product ids of Sony's bodies in PC Remote mode come from libgphoto2's model list
-// (camlibs/ptp2/library.c, its "Control" entries), LGPL-2.1-or-later.
+// Ported from libgphoto2 (LGPL-2.1-or-later): the product ids of Sony's bodies in PC Remote
+// mode, the "Control" entries of the model list in camlibs/ptp2/library.c.
+//
 // Copyright (C) 2003-2026 Marcus Meissner <marcus@jet.franken.de> and libgphoto2's contributors.
 
 //! The cameras on USB and the transport to one on `nusb`: its still-image interface claimed whole,
