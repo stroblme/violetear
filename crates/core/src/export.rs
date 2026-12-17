@@ -306,19 +306,47 @@ pub fn export(source: &Path, params: &Params, dest: &Path, opts: &ExportOptions)
     let embedded = [exif.as_deref(), xmp.as_deref(), iptc.as_deref()];
     let bytes = encode(pixels, embedded, opts.format)
         .map_err(|e| Error::Encode(format!("{}: {e}", dest.display())))?;
-    // A file that was not there at the check never lands on one made since.
-    let written = match expected {
-        Some(_) => crate::fs::write(dest, &bytes, expected),
-        None => crate::fs::write_new(dest, &bytes),
-    }?;
-    let landed = match (beside, sidecar_expected) {
-        (Some(xmp), None) => crate::fs::write_new(&dest_sidecar, &xmp).map(|_| ()),
-        (Some(xmp), Some(at)) => crate::fs::write(&dest_sidecar, &xmp, Some(at)).map(|_| ()),
-        // A copy carrying nothing takes away the sidecar of the file it replaced.
-        (None, Some(at)) if !same => crate::fs::remove(&dest_sidecar, at),
-        (None, _) => Ok(()),
+    write_both(dest, &bytes, expected, beside, sidecar_expected, same)
+}
+
+/// Write the photo's `bytes` to `dest`, and `beside` as its sidecar, each over the file its etag
+/// names, or where nothing was without one, and a file that was not there at the check never
+/// lands on one made since. Both are written and synced, and the sidecar checked, before the
+/// photo lands, so a sidecar that cannot be written, as one another tool changed during the render
+/// or one a full disk refuses, stops the save with the photo and its sidecar as they were. A copy
+/// carrying no sidecar takes away the one of the file it replaced, while writing over the source
+/// (`same`) without one leaves its own.
+fn write_both(
+    dest: &Path,
+    bytes: &[u8],
+    expected: Option<Etag>,
+    beside: Option<Vec<u8>>,
+    sidecar_expected: Option<Etag>,
+    same: bool,
+) -> Result<()> {
+    let stage = |path: &Path, bytes: &[u8], at: Option<Etag>| match at {
+        Some(_) => crate::fs::stage(path, bytes, at),
+        None => crate::fs::stage_new(path, bytes),
     };
-    // A new photo goes again where its sidecar cannot follow, so it never stands without it.
+    let dest_sidecar = sidecar::path_for(dest);
+    let photo = stage(dest, bytes, expected)?;
+    let staged = (beside.as_deref())
+        .map(|xmp| stage(&dest_sidecar, xmp, sidecar_expected))
+        .transpose()?;
+    let removed = sidecar_expected.filter(|_| beside.is_none() && !same);
+    match (&staged, removed) {
+        (Some(staged), _) => staged.check()?,
+        (None, Some(at)) => crate::fs::check(&dest_sidecar, at)?,
+        (None, None) => {}
+    }
+    let written = photo.land()?;
+    let landed = match (staged, removed) {
+        (Some(staged), _) => staged.land().map(|_| ()),
+        (None, Some(at)) => crate::fs::remove(&dest_sidecar, at),
+        (None, None) => Ok(()),
+    };
+    // A sidecar changed between the photo's rename and its own still fails, and a new photo then
+    // goes again, so it never stands without it.
     if landed.is_err() && expected.is_none() {
         let _ = crate::fs::remove(dest, written);
     }
@@ -997,6 +1025,35 @@ mod tests {
             "{refused:?}"
         );
         assert!(decode::decode(&dest).is_ok(), "the photo is no sidecar");
+    }
+
+    /// A sidecar another tool changed during the render, an etag older than the file, stops the
+    /// save before the photo is written over, so both stay as they were and no temp file is left.
+    #[test]
+    fn a_sidecar_that_cannot_be_written_leaves_the_photo_as_it_was() {
+        let dir = tempfile::tempdir().unwrap();
+        let source = photo(dir.path());
+        let dest = dir.path().join("out.jpg");
+        std::fs::copy(&source, &dest).unwrap();
+        let dest_sidecar = sidecar::path_for(&dest);
+        std::fs::write(&dest_sidecar, XMP).unwrap();
+        let seen = Etag::of(&dest_sidecar).unwrap();
+        std::fs::write(&dest_sidecar, format!("{XMP} ")).unwrap();
+        let before = std::fs::read(&dest).unwrap();
+        let refused = write_both(
+            &dest,
+            b"new",
+            Some(Etag::of(&dest).unwrap()),
+            Some(XMP.into()),
+            Some(seen),
+            false,
+        );
+        assert!(
+            matches!(refused, Err(Error::ChangedOnDisk { .. })),
+            "{refused:?}"
+        );
+        assert_eq!(std::fs::read(&dest).unwrap(), before);
+        assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 4);
     }
 
     /// An overwrite that carries no sidecar takes away the one there, which described the file
