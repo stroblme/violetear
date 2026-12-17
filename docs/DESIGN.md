@@ -185,7 +185,8 @@ It follows the [GNOME Human Interface Guidelines](https://developer.gnome.org/hi
   Each output pixel finds its source through the distortion model for green and the TCA model from there for red and blue, takes the vignetting gain of that point and is sampled with Catmull-Rom bicubic interpolation.
   The source points are worked out on a grid of 8 pixels and interpolated in between, and the photo is scaled about its centre until its border lands inside the source, the best fit darktable's auto scale finds.
   Without a profile, or without a focal length for a zoom, the stage does nothing, while a manual vignetting amount in EV at the corners needs no profile.
-  The database loads on the first lookup in about 40 ms, which a save causes only with lens correction on and the editor once, on its render thread, to say whether the photo has a profile.
+  The database loads on the first lookup in about 40 ms, which a save causes only with lens correction on.
+  The window reads it on a thread of its own once a library is open, so the editor's first render, which looks the profile up to say whether the photo has one, no longer waits the 120 ms it took on AMCOMP under load (2026-12-17).
 - **Retouch** works right after lens correction and before any colour, so its spots stay on the content whatever the geometry does and lie in the corrected photo's coordinates.
   Turning lens correction on or off after placing spots moves the content under them by the distortion, a few pixels near the corners.
   A clone copies its source disc, and a heal lays the source's details over the light of the ring around the disc blurred inwards, a frequency separation that darktable's Poisson heal would improve on.
@@ -229,6 +230,7 @@ It follows the [GNOME Human Interface Guidelines](https://developer.gnome.org/hi
   The copy leaves darktable's edit history behind, its `darktable:history…`, `mask…` and `iop_order…` properties and the `blendop…` and `multi_…` arrays of its first sidecars, since darktable would apply it again to the photo already rendered (user decision 2026-12-15).
   It keeps `darktable:auto_presets_applied`, because darktable reads a sidecar with its `xmp_version` but without that flag as a legacy edit, while one with the flag but no history gets darktable's defaults as a new photo does.
   Camera Raw's settings stay behind too, every `crs:` property Lightroom and Photoshop write, since Lightroom would apply them again as well (user decision 2026-12-16).
+  An overwrite takes darktable's history and Camera Raw's settings out of the source's own sidecar too, since darktable or Lightroom would apply them again to the photo that now holds the edit, and keeps every other field there (user decision 2026-12-17).
   What goes along is all the metadata, all but the place, or the copyright alone.
   Leaving the place out takes the GPS directory out of the EXIF, its bytes zeroed so no reader finds them, and every `exif:GPS…` property out of the sidecar's copy, or out of the source's own sidecar when the photo is written over (user decision 2026-12-15).
   The place's names go with it, `photoshop:City`, `State` and `Country`, `Iptc4xmpCore:Location` and `CountryCode` and the IPTC Extension's `LocationCreated` and `LocationShown`, and so do the IPTC's content location, city, sublocation, state and country, while a tag or a caption naming a place stays.
@@ -238,7 +240,9 @@ It follows the [GNOME Human Interface Guidelines](https://developer.gnome.org/hi
   Writing over the source with the copyright alone strips its own sidecar as leaving the place out does, so its ratings and tags stay (user decision 2026-12-15).
   A file that exists, or whose sidecar does, is written over only on request, each gated on the etag taken before the source was read.
   An overwrite that carries no sidecar takes away the one there, since it described the file replaced (user decision 2026-12-15).
-  A new file or sidecar never lands on one made during the render either, and a new photo whose sidecar cannot follow is taken away again.
+  A new file or sidecar never lands on one made during the render either.
+  The photo and its sidecar are both written and synced, and the sidecar checked, before the photo lands (`fs::Staged`), so a sidecar another tool changed during the render, or one a full disk refuses, stops the save with both files as they were.
+  Only a change between the two renames is left, and a new photo whose sidecar cannot follow then is taken away again.
   A batch saves one file per core, each named by a name template with the format's extension, `{name}` by default, and a name two sources share goes to the first.
   The template's tokens are import's, so `{seq}` counts the batch in capture order and its `/` makes folders under the destination.
   JPEGs are written by jpeg-encoder, which is based in part on the work of the Independent JPEG Group.
@@ -652,6 +656,7 @@ It follows the [GNOME Human Interface Guidelines](https://developer.gnome.org/hi
 
 - Delete, or Move to Trash… in a photo's menu and the palette (`win.trash`), asks "Move 3 Photos to the Trash?" in an `AdwAlertDialog` and then moves the current photos to the Trash through GIO, each with its sidecar and a RAW with Lightroom's `<stem>.xmp` where it is the RAW's (`trash.rs`, user decisions 2026-12-16).
   One toast says how many went and a file that fails says why in a toast of its own, and there is no Undo, as the Trash is the way back.
+- The question says how many of the photos have edits not saved, which go with them, since an edit is written nowhere until it is saved, so the user can cancel and save first.
 - A closed stack's cell takes every photo of its stack while Delete Whole Stacks is on (Preferences, `trash_stacks` in the config, on by default) and only its top while it is off, and with every photo shown on its own Delete takes the selected photos alone.
   The duplicates and quality views show photos and not cells, so there a photo goes alone.
 - A file GIO cannot trash, as one on a system mount such as `/tmp` or in a sandbox without a trash portal, comes up in one "Delete Permanently?" question that says it cannot be undone, as accent's Delete does (user decision 2026-12-16), so such a photo is asked about twice.
@@ -747,6 +752,7 @@ It follows the [GNOME Human Interface Guidelines](https://developer.gnome.org/hi
 - The grid's items take their new names the moment the renames land, the partners its closed stacks hide and the duplicates' and quality tabs' photos included, so the selection, the loupe, the tabs and the Info pane follow at once, and the loupe keeps what it decoded.
   A closed stack keeps its partners by its top's item, so a culling key on a renamed pair still reaches its RAW.
   A thumbnail or a decode still on its way reads the file under its old name, so it is asked for again under the new one as it lands.
+  An edited photo's render on its way is dropped as it lands for the same reason, so the loupe asks for it again under the new name, which its edits follow.
 - Until the watcher's news an answer from the index still holds the old names, and each is taken as its renamed item's while the file there is still that item's by size and mtime, which tells a swap's answers before and after the news apart.
   A photo an answer leaves out is no longer waited for, since the grid lets go of its item.
   A scan of the duplicates or quality tab takes an old name as its renamed item's in the same way.
