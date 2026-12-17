@@ -42,8 +42,8 @@ fn shown_in(window: &Window, folder: &str) -> Option<Vec<Item>> {
 
 /// `COLIBRI_BENCH_MAP`: place the Family folder's first four photos in Zürich through the core,
 /// open the map on the whole library and print its markers fitted to every place once its tiles
-/// are asked for, then zoomed into the Alps, then close up over Zürich, where their marker steps
-/// off the city's name.
+/// are asked for, then zoomed into the Alps, where no two markers overlap, then close up over
+/// Zürich, where their marker steps off the city's name.
 pub fn map(window: &Rc<Window>) {
     let mut step = 0;
     // The polls since the fit.
@@ -119,6 +119,13 @@ pub fn map(window: &Rc<Window>) {
                 map.go(ALPS.0, ALPS.1, 13.0);
                 let (close, clusters, photos) = map.counts();
                 println!("bench map zoom=13 markers={close} clusters={clusters} photos={photos}");
+                // The Alps' markers, a few dozen pixels apart, each stepping off those before it.
+                let overlaps = map.overlaps();
+                println!("bench map apart zoom=13 overlaps={overlaps}");
+                if overlaps > 0 {
+                    eprintln!("bench map: {overlaps} pairs of the Alps' markers overlap");
+                    std::process::exit(1);
+                }
                 if close <= 1 {
                     eprintln!("bench map: the Alps never parted into clusters");
                     std::process::exit(1);

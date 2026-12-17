@@ -1,6 +1,6 @@
-//! The maps' world: land, water, country borders and the names of countries and cities from
-//! Natural Earth, bundled as vector tiles and drawn by libshumate's vector renderer in the theme's
-//! colours, so a map never reaches the network.
+//! The maps' world: land, water, country borders, towns, rivers and the names of countries and
+//! cities from Natural Earth, bundled as vector tiles and drawn by libshumate's vector renderer in
+//! the theme's colours, so a map never reaches the network.
 //!
 //! `world.tiles` holds zoom levels 0 to [`DEPTH`], made by `build-aux/world-tiles.py` (`make
 //! world`), and a deeper zoom draws the deepest tiles larger, as libshumate overzooms them.
@@ -37,15 +37,17 @@ pub fn world() -> shumate::MapSource {
     renderer.upcast()
 }
 
-/// The style: a flat land and the water a shade darker, thin borders, and the names in the
-/// theme's text colour, the countries' in capitals.
+/// The style: a flat land and the water a shade darker, the towns a quiet shade away from the
+/// land, rivers as thin lines of the water's colour, thin borders, and the names in the theme's
+/// text colour, the countries' in capitals.
 fn style(dark: bool) -> serde_json::Value {
     let (text, view) = crate::theme::view_colors(dark);
     let mix = |t: f32| mix(text, view, t);
-    // The view's own colour goes to the lighter of the two.
-    let (land, water) = match dark {
-        true => (mix(0.10), view.to_string()),
-        false => (view.to_string(), mix(0.12)),
+    // The view's own colour goes to the lighter of the land and the water, and the towns lie a
+    // little further from the water than the land does.
+    let (land, water, towns) = match dark {
+        true => (mix(0.10), view.to_string(), mix(0.16)),
+        false => (view.to_string(), mix(0.12), mix(0.05)),
     };
     // A place's name from the zoom Natural Earth gives it, `min_zoom` in the tiles.
     let names = |class: &str| {
@@ -61,8 +63,14 @@ fn style(dark: bool) -> serde_json::Value {
         "sources": {"world": {"type": "vector", "tiles": ["colibri:{z}/{x}/{y}"], "maxzoom": DEPTH}},
         "layers": [
             {"id": "land", "type": "background", "paint": {"background-color": land}},
+            {"id": "towns", "type": "fill", "source": "world", "source-layer": "landuse",
+             "paint": {"fill-color": towns}},
             {"id": "water", "type": "fill", "source": "world", "source-layer": "water",
              "paint": {"fill-color": water}},
+            {"id": "rivers", "type": "line", "source": "world", "source-layer": "waterway",
+             "layout": {"line-cap": "round", "line-join": "round"},
+             "paint": {"line-color": water,
+                       "line-width": ["interpolate", ["linear"], ["zoom"], 4, 0.6, 8, 1.4, 12, 2.2]}},
             {"id": "borders", "type": "line", "source": "world", "source-layer": "boundary",
              "paint": {"line-color": mix(0.45),
                        "line-width": ["interpolate", ["linear"], ["zoom"], 1, 0.5, 6, 1.2, 12, 2]}},

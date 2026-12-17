@@ -1,3 +1,3 @@
-world.tiles is made by build-aux/world-tiles.py (`make world`) from Natural Earth's 1:50m and 1:10m ocean, lakes, land borders, countries and populated places, https://www.naturalearthdata.com/.
+world.tiles is made by build-aux/world-tiles.py (`make world`) from Natural Earth's 1:50m and 1:10m ocean, lakes, land borders, countries and populated places, and its 1:10m urban areas and rivers, https://www.naturalearthdata.com/.
 Natural Earth is in the public domain, as its terms of use say (https://www.naturalearthdata.com/about/terms-of-use/): "All versions of Natural Earth raster + vector map data found on this website are in the public domain."
 colibri credits it as "Made with Natural Earth" in the map's corner and in the About dialog.
