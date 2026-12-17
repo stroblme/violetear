@@ -280,6 +280,69 @@ async fn stepped_fast(window: &Rc<Window>) {
     }
 }
 
+/// An edited photo whose decode and render are each held back 400 ms: blank, then the spinner
+/// from 160 ms on until its render lands, with no blank view meanwhile, as the decode lands.
+/// Prints `bench loading edited spinner-at=<ms> landed=<ms>`, with a picture at
+/// `<shot>.edited.png` between the decode and the render unless `shot` is `1`.
+async fn edited(window: &Rc<Window>, shot: &Path) {
+    let (Some(grid), Some(loupe)) = (window.grid(), window.loupe()) else {
+        fail("loading", "no grid or loupe");
+    };
+    let viewer = loupe.viewer().clone();
+    let items: Vec<_> = grid.items().collect();
+    let jpeg = |at: &usize| {
+        let rel = items[*at].rel();
+        rel.ends_with(".JPG") && !rel.ends_with(LARGE)
+    };
+    let first = (0..items.len()).find(jpeg);
+    let second = first.and_then(|first| (first + 4..items.len()).find(jpeg));
+    let (Some(first), Some(second)) = (first, second) else {
+        fail("loading", "the library holds too few photos");
+    };
+    // Both edited, so the render kept is the second's and the first's decode is let go.
+    crate::decodes::DELAY_MS.store(0, Ordering::Relaxed);
+    for at in [first, second] {
+        window.open_loupe(at as u32);
+        soon(|| (window.edit.item().as_ref() == Some(&items[at])).then_some(())).await;
+        window.edit.change("exposure", |p| p.exposure = 1.0);
+        soon(|| viewer.zoom().map(|_| ())).await;
+    }
+    crate::decodes::DELAY_MS.store(400, Ordering::Relaxed);
+    let start = Instant::now();
+    window.open_loupe(first as u32);
+    soon(|| viewer.spinners().0.then_some(())).await;
+    let spun = ms(start);
+    let mut pictured = shot == Path::new("1");
+    loop {
+        let spinning = viewer.spinners().0;
+        if !spinning && viewer.zoom().is_some() {
+            break;
+        }
+        if !spinning {
+            fail(
+                "loading",
+                "an edited photo went blank before its render landed",
+            );
+        }
+        if start.elapsed() > Duration::from_secs(10) {
+            fail("loading", NEVER);
+        }
+        if !pictured && loupe.pixels().is_some() {
+            pictured = true;
+            glib::timeout_future(Duration::from_millis(60)).await;
+            super::shot(&window.window, &shot.with_extension("edited.png"));
+        }
+        glib::timeout_future(Duration::from_millis(10)).await;
+    }
+    println!(
+        "bench loading edited spinner-at={spun:.0} landed={:.0}",
+        ms(start)
+    );
+    if spun < crate::loading::OPENING.as_secs_f64() * 1000.0 - 1.0 {
+        fail("loading", "the spinner came up before its wait was over");
+    }
+}
+
 /// How many spinners have come up so far.
 fn shown() -> u32 {
     crate::loading::SHOWN.load(Ordering::Relaxed)
@@ -302,9 +365,10 @@ async fn soon<T>(ready: impl Fn() -> Option<T>) -> T {
 
 /// `COLIBRI_BENCH_LOADING`: a small photo in the loupe with no spinner, then with each decode
 /// held back 400 ms another photo, the large one zoomed past its preview, a run of photos stepped
-/// through at once and three photos in survey, each with its spinner, timed from the ask. A
-/// `shot` that is no `1` gets the window while the loupe's spinner is up, and as
-/// `<shot>.sharper.png` while the corner's is.
+/// through at once, an edited photo with its render held back too and three photos in survey,
+/// each with its spinner, timed from the ask. A `shot` that is no `1` gets the window while the
+/// loupe's spinner is up, as `<shot>.sharper.png` while the corner's is and as
+/// `<shot>.edited.png` while an edit waits for its render.
 pub fn loading(window: &Rc<Window>, shot: PathBuf) {
     let (weak, win) = (Rc::downgrade(window), window.window.downgrade());
     glib::spawn_future_local(async move {
@@ -388,6 +452,7 @@ pub fn loading(window: &Rc<Window>, shot: PathBuf) {
             ms(start)
         );
         stepped_fast(&window).await;
+        edited(&window, &shot).await;
         // Three photos in survey, which decodes its own.
         let (Some(grid), Some(survey)) = (window.grid(), window.survey.borrow().clone()) else {
             fail("loading", "no survey");

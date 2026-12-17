@@ -236,12 +236,19 @@ impl Viewer {
         self.next
             .set(zoom.map(|zoom| (zoom, centre.map(|c| c.unwrap_or(0.5)))));
         self.sharpened();
+        // Ended at once where the photo is decoded already, unless the owner has nothing to show
+        // for it yet.
+        self.start_wait();
         if self.decoded().is_some() {
             return self.display();
         }
         self.picture.set_paintable(None::<&gdk::Paintable>);
         self.page.set_visible_child_name("photo");
         self.decodes.decode(item, self.edge());
+    }
+
+    /// Put the spinner up in the photo's place once the wait has taken a moment.
+    fn start_wait(&self) {
         let page = self.page.downgrade();
         self.wait.start(move || {
             if let Some(page) = page.upgrade() {
@@ -284,29 +291,47 @@ impl Viewer {
     /// Draw what [`Self::shown`] gives again, at the zoom it has.
     pub fn repaint(&self) {
         self.set_zoom(self.zoom.get(), None);
+        self.settle();
     }
 
-    /// Show what is decoded for the photo, fitted, crossfading from the spinner where it is up.
+    /// Show what is decoded for the photo, fitted, and tell the owner, who may have nothing to
+    /// show for it until later.
     fn display(&self) {
+        match self.decoded() {
+            Some(Shown::Photo { .. }) => self.set_zoom(None, None),
+            Some(Shown::Failed(why)) => self.failed.set_description(Some(&why)),
+            None => return,
+        }
+        self.settle();
+        if let Some(shown) = self.on_shown.borrow().as_ref() {
+            shown();
+        }
+    }
+
+    /// End the wait with what the view shows of the photo, crossfading from the spinner where it
+    /// is up. A decoded photo the owner has nothing to show for yet, as an edit before its first
+    /// render, waits as a decode does, blank and then a spinner, so it never flashes as it was.
+    fn settle(&self) {
+        let page = match self.shown() {
+            Some(Shown::Photo { .. }) => "photo",
+            Some(Shown::Failed(_)) => "failed",
+            None if matches!(self.decoded(), Some(Shown::Photo { .. })) => {
+                if !self.wait.on() {
+                    self.start_wait();
+                }
+                if self.page.visible_child_name().as_deref() != Some(LOADING) {
+                    self.page.set_visible_child_name("photo");
+                }
+                return;
+            }
+            None => return,
+        };
         let fade = match self.page.visible_child_name().as_deref() {
             Some(LOADING) => gtk::StackTransitionType::Crossfade,
             _ => gtk::StackTransitionType::None,
         };
-        match self.decoded() {
-            Some(Shown::Photo { .. }) => {
-                self.page.set_visible_child_full("photo", fade);
-                self.set_zoom(None, None);
-            }
-            Some(Shown::Failed(why)) => {
-                self.failed.set_description(Some(&why));
-                self.page.set_visible_child_full("failed", fade);
-            }
-            None => return,
-        }
+        self.page.set_visible_child_full(page, fade);
         self.wait.done();
-        if let Some(shown) = self.on_shown.borrow().as_ref() {
-            shown();
-        }
     }
 
     fn decoded(&self) -> Option<Shown> {

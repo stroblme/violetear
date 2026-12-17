@@ -302,8 +302,8 @@ fn runs(dropped: &Dropped) -> bool {
     true
 }
 
-/// How long each decode waits before it starts, in milliseconds, which `COLIBRI_BENCH_LOADING`
-/// sets to see a decode that takes a moment.
+/// How long each decode, and each render of an edit, waits before it starts, in milliseconds,
+/// which `COLIBRI_BENCH_LOADING` sets to see one that takes a moment.
 #[cfg(feature = "bench")]
 pub static DELAY_MS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 
@@ -312,7 +312,7 @@ pub static DELAY_MS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64
 pub static DROPPED: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
 
 #[cfg(feature = "bench")]
-fn bench_delay() {
+pub(crate) fn bench_delay() {
     let ms = DELAY_MS.load(Ordering::Relaxed);
     std::thread::sleep(std::time::Duration::from_millis(ms));
 }

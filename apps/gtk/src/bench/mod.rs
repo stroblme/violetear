@@ -259,10 +259,12 @@
 //!   spinner-at=<ms> landed=<ms>`, the large photo zoomed to 100 % as `bench loading sharper
 //!   spinner-at=<ms> landed=<ms>` for the corner's spinner, a run of up to 30 photos stepped
 //!   through at once as `bench loading stepped photos=<n> landed=<ms> dropped=<k>`, `k` counting
-//!   the decodes of photos stepped past let go of before they started, and three photos in survey
-//!   as `bench loading survey spinner-at=<ms> painted=<ms>`. It exits 1 where the quick photo
-//!   showed a spinner or a slow one showed none, or showed it before 160 ms, or where no decode
-//!   of a photo stepped past was let go.
+//!   the decodes of photos stepped past let go of before they started, an edited photo with its
+//!   render held back too as `bench loading edited spinner-at=<ms> landed=<ms>`, and three photos
+//!   in survey as `bench loading survey spinner-at=<ms> painted=<ms>`. It exits 1 where the quick
+//!   photo showed a spinner or a slow one showed none, or showed it before 160 ms, where no decode
+//!   of a photo stepped past was let go, or where the edited photo went blank before its render
+//!   landed.
 //! - `COLIBRI_BENCH_TREE=1` (or `<file.png>` for pictures of the tree) with a folder inside
 //!   `/tmp`: adds `Burst/` with 3000 photos, links to one, and once the watcher has brought them
 //!   in opens it in the Folders pane and prints `bench tree expanded rows=<n> photos=<m> <ms>
