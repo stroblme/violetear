@@ -4,12 +4,19 @@
 //! The file is open only while the video is on screen: the widget opens it as it is mapped and
 //! lets it go as it is unmapped, so a step to a photo, the grid brought to the front and the tab
 //! closed all stop it. A stream that fails says why in a status page in place of the video.
+//!
+//! The loupe keeps the keyboard and hands the video its keys (`Video::key`).
 
 use adw::prelude::*;
-use gtk::gio;
+use gtk::{gdk, gio};
 use std::cell::RefCell;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
+
+/// How far `,` and `.` seek, in microseconds.
+const SEEK: i64 = 5_000_000;
+/// How much Up and Down turn the volume, of its whole.
+const TURN: f64 = 0.1;
 
 pub(super) struct Video {
     /// The video over its controls, or a status page saying why it cannot be played.
@@ -93,11 +100,24 @@ impl Video {
         }
     }
 
-    /// Play or pause, as Space does.
-    pub(super) fn toggle(&self) {
-        if let Some(stream) = self.video.media_stream() {
-            stream.set_playing(!stream.is_playing());
+    /// What `key` does to the video: Space plays and pauses it, `,` and `.` seek five seconds
+    /// back and forward, Up and Down turn its volume and `V` mutes and unmutes it. A stream that
+    /// failed takes none of them.
+    pub(super) fn key(&self, key: gdk::Key) -> bool {
+        use gdk::Key;
+        let Some(stream) = self.video.media_stream().filter(|s| s.error().is_none()) else {
+            return false;
+        };
+        match key {
+            Key::space | Key::KP_Space => stream.set_playing(!stream.is_playing()),
+            Key::comma => seek(&stream, -SEEK),
+            Key::period => seek(&stream, SEEK),
+            Key::Up | Key::KP_Up => turn(&stream, TURN),
+            Key::Down | Key::KP_Down => turn(&stream, -TURN),
+            Key::v | Key::V => mute(&stream, !stream.is_muted()),
+            _ => return false,
         }
+        true
     }
 
     /// Whether the stream is prepared, its duration and position in microseconds and whether it
@@ -113,6 +133,12 @@ impl Video {
         ))
     }
 
+    /// The stream of the file open, for `COLIBRI_BENCH_VIDEO`.
+    #[cfg(feature = "bench")]
+    pub(super) fn stream(&self) -> Option<gtk::MediaStream> {
+        self.video.media_stream()
+    }
+
     /// Why the stream failed, as the status page in its place says, for `COLIBRI_BENCH_VIDEO`.
     #[cfg(feature = "bench")]
     pub(super) fn error(&self) -> Option<String> {
@@ -121,6 +147,46 @@ impl Video {
         }
         Some(self.failed.description()?.to_string())
     }
+}
+
+/// Seek `by` microseconds from where `stream` is, within its length.
+fn seek(stream: &gtk::MediaStream, by: i64) {
+    if stream.is_seekable() {
+        stream.seek((stream.timestamp() + by).clamp(0, stream.duration()));
+    }
+}
+
+/// Turn `stream`'s volume `by` a share of its whole, as the controls' volume button does, where
+/// muted counts as none and none mutes it.
+fn turn(stream: &gtk::MediaStream, by: f64) {
+    let volume = if stream.is_muted() {
+        0.0
+    } else {
+        stream.volume()
+    };
+    match turned(volume, by) {
+        Some(volume) => {
+            stream.set_volume(volume);
+            stream.set_muted(false);
+        }
+        None => mute(stream, true),
+    }
+}
+
+/// Mute or unmute `stream` at the volume it has, which GTK's controls set to none as it mutes,
+/// and unmute one turned down to none at full volume, so it never unmutes silent.
+fn mute(stream: &gtk::MediaStream, muted: bool) {
+    let volume = stream.volume();
+    stream.set_muted(muted);
+    stream.set_volume(match muted || volume >= TURN / 2.0 {
+        true => volume,
+        false => 1.0,
+    });
+}
+
+/// `volume` turned `by`, within the whole, or `None` for less than half a turn, which mutes.
+fn turned(volume: f64, by: f64) -> Option<f64> {
+    Some((volume + by).min(1.0)).filter(|v| *v >= TURN / 2.0)
 }
 
 /// What a GStreamer error says, without the element it names first or the debugging lines after.
@@ -140,5 +206,13 @@ mod tests {
             "Could not determine type of stream."
         );
         assert_eq!(super::reason("No such file"), "No such file");
+    }
+
+    #[test]
+    fn a_turn_stays_within_the_whole_and_mutes_at_none() {
+        assert_eq!(super::turned(0.0, 0.1), Some(0.1));
+        assert_eq!(super::turned(0.95, 0.1), Some(1.0));
+        assert_eq!(super::turned(0.1, -0.1), None);
+        assert_eq!(super::turned(0.3 - 0.1 - 0.1, -0.1), None);
     }
 }

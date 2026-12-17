@@ -36,6 +36,14 @@ fn position(window: &Window, name: &str) -> Option<u32> {
     Some(at as u32)
 }
 
+/// The keys the video drill seeks with, each with how far it lands from where the clip was, in
+/// microseconds.
+const SEEKS: [(gdk::Key, i64); 3] = [
+    (gdk::Key::period, 5_000_000),
+    (gdk::Key::comma, -5_000_000),
+    (gdk::Key::period, 5_000_000),
+];
+
 /// What the video drill is waiting for.
 #[derive(Clone, Copy, PartialEq)]
 enum Video {
@@ -44,14 +52,17 @@ enum Video {
     Clip(Instant),
     /// The clip prepared after the milliseconds held, now waiting to play a fifth of a second.
     Playing(Instant, f64),
+    /// The seek of [`SEEKS`] held pressed at the position held, waiting for it to land.
+    Seek(Instant, f64, usize, i64),
     /// The empty placeholder asked for, waiting for its stream's error.
     Empty(Instant),
 }
 
 /// `COLIBRI_BENCH_VIDEO`: open the real clip in the loupe, wait for its stream to be prepared and
-/// to play a fifth of a second, pause it with Space, go back to the grid and check the file was
-/// let go of, then open the empty placeholder and wait for the error its status page shows. With
-/// `hold` it opens the clip and leaves it playing, for a picture.
+/// to play a fifth of a second, seek it with `.`, `,` and `.`, turn it down with Down and mute and
+/// unmute it with `V`, pause it with Space, go back to the grid and check the file was let go of,
+/// then open the empty placeholder and wait for the error its status page shows. With `hold` it
+/// opens the clip and leaves it playing, for a picture.
 pub fn video(window: &Rc<Window>, hold: bool) {
     let phase = Cell::new(Video::Walk);
     let said = RefCell::new(String::new());
@@ -73,6 +84,9 @@ pub fn video(window: &Rc<Window>, hold: bool) {
             Video::Clip(at) | Video::Playing(at, _) if at.elapsed() > PATIENCE => {
                 fail("video", "the clip never played")
             }
+            Video::Seek(at, _, i, _) if at.elapsed() > PATIENCE => {
+                fail("video", &format!("seek {i} never landed"))
+            }
             Video::Clip(at) => {
                 if let Some(e) = error {
                     fail("video", &format!("the clip's stream failed: {e}"));
@@ -82,12 +96,50 @@ pub fn video(window: &Rc<Window>, hold: bool) {
                 }
             }
             Video::Playing(at, prepared) => {
-                let Some((_, duration, position, playing)) = state else {
+                let Some((_, _, position, _)) = state else {
                     fail("video", "the clip's stream went");
                 };
                 if position < 200_000 {
                     return true;
                 }
+                loupe.press(SEEKS[0].0);
+                phase.set(Video::Seek(at, prepared, 0, position));
+            }
+            Video::Seek(at, prepared, i, from) => {
+                let Some(stream) = loupe.video_stream() else {
+                    fail("video", "the clip's stream went");
+                };
+                let by = SEEKS[i].1;
+                let moved = stream.timestamp() - from;
+                if stream.is_seeking() || !(by - 300_000..by + 1_000_000).contains(&moved) {
+                    return true;
+                }
+                if let Some(&(key, _)) = SEEKS.get(i + 1) {
+                    loupe.press(key);
+                    phase.set(Video::Seek(at, prepared, i + 1, stream.timestamp()));
+                    return true;
+                }
+                loupe.press(gdk::Key::Down);
+                let volume = (!stream.is_muted()).then(|| format!("{:.2}", stream.volume()));
+                loupe.press(gdk::Key::v);
+                let muted = stream.is_muted();
+                loupe.press(gdk::Key::v);
+                let unmuted = !stream.is_muted();
+                let seeks: Vec<String> = (SEEKS.iter())
+                    .map(|(_, by)| format!("{:+}", by / 1_000_000))
+                    .collect();
+                println!(
+                    "bench video keys seek={} s volume={} muted={muted} unmuted={unmuted}",
+                    seeks.join(","),
+                    volume.as_deref().unwrap_or("muted")
+                );
+                if volume.as_deref() != Some("0.90") || !muted || !unmuted {
+                    fail(
+                        "video",
+                        "Down, or V twice, did not turn the clip down, mute and unmute it",
+                    );
+                }
+                let (duration, playing) = (stream.duration(), stream.is_playing());
                 loupe.press(gdk::Key::space);
                 let paused = loupe.video_state().is_some_and(|s| !s.3);
                 window.back_to_grid();

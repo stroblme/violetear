@@ -292,9 +292,10 @@ impl Loupe {
     }
 
     /// What a key does in the loupe: the arrows step, Escape leaves a tool or goes back to the
-    /// grid, Space plays and pauses a video, `+`, `-`, `Ctrl+0` and `Ctrl+1` zoom, `\` shows the
-    /// original, `Y` the split view, the tool keys pick a tool, `C` and `N` open compare and
-    /// survey, and the culling keys cull the photo shown.
+    /// grid, a video's own keys play, seek and turn it up or down (`video::Video::key`), `+`,
+    /// `-`, `Ctrl+0` and `Ctrl+1` zoom, `\` shows the original, `Y` the split view, the tool keys
+    /// pick a tool, `C` and `N` open compare and survey, and the culling keys cull the photo
+    /// shown.
     fn key(self: &Rc<Self>, key: gdk::Key, state: gdk::ModifierType) -> bool {
         use gdk::Key;
         let Some(window) = self.window.upgrade() else {
@@ -308,7 +309,7 @@ impl Loupe {
             Key::Left | Key::KP_Left => self.step(-1),
             Key::Right | Key::KP_Right => self.step(1),
             Key::Escape => window.back_to_grid(),
-            Key::space | Key::KP_Space if self.playing() => self.video.toggle(),
+            _ if self.playing() && cull::alone(state) && self.video.key(key) => {}
             Key::backslash if !ctrl => self.press_backslash(),
             Key::y | Key::Y if !ctrl => self.toggle_split(),
             Key::plus | Key::equal | Key::KP_Add => self.step_zoom(false),
@@ -346,6 +347,12 @@ impl Loupe {
     #[cfg(feature = "bench")]
     pub fn video_state(&self) -> Option<(bool, i64, i64, bool)> {
         self.video.state()
+    }
+
+    /// The video's stream, for `COLIBRI_BENCH_VIDEO`.
+    #[cfg(feature = "bench")]
+    pub fn video_stream(&self) -> Option<gtk::MediaStream> {
+        self.video.stream()
     }
 
     /// Why the video's stream failed, for `COLIBRI_BENCH_VIDEO`.
