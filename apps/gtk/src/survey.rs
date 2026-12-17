@@ -62,6 +62,9 @@ pub struct Survey {
     active: Cell<usize>,
     /// The grid's selection and the tabs, heard while survey is open, with the handlers.
     followed: RefCell<Vec<(glib::Object, glib::SignalHandlerId)>>,
+    /// The grid's selection as survey last took it, so only a change of it is followed and a
+    /// survey of compare's photos stays until the selection changes.
+    seen: RefCell<Vec<Item>>,
     window: Weak<Window>,
 }
 
@@ -76,6 +79,7 @@ impl Survey {
             wait: Wait::default(),
             active: Cell::new(0),
             followed: RefCell::default(),
+            seen: RefCell::default(),
             window: Rc::downgrade(window),
         });
         let keys = gtk::EventControllerKey::new();
@@ -108,6 +112,9 @@ impl Survey {
         self.drop_tiles();
         self.lay(&items);
         self.set_active(0);
+        let selected = self.window.upgrade().and_then(|w| w.grid());
+        self.seen
+            .replace(selected.map(|g| g.selected()).unwrap_or_default());
         self.follow_grid();
     }
 
@@ -183,8 +190,9 @@ impl Survey {
         }
     }
 
-    /// Show the grid's selection as it is now while survey is in front, the active photo staying
-    /// where it is still selected. An empty selection leaves survey as it is.
+    /// Show the grid's selection as it is now while survey is in front, where it changed since
+    /// survey last took it, the active photo staying where it is still selected. An empty
+    /// selection leaves survey as it is.
     fn follow(self: &Rc<Self>) {
         let Some(window) = self.window.upgrade() else {
             return;
@@ -193,13 +201,10 @@ impl Survey {
             return;
         };
         let selected = grid.selected();
-        let same = {
-            let tiles = self.tiles.borrow();
-            tiles.iter().map(|t| &t.item).eq(selected.iter())
-        };
-        if same || selected.is_empty() {
+        if selected.is_empty() || *self.seen.borrow() == selected {
             return;
         }
+        self.seen.replace(selected.clone());
         let active = self.active_item();
         self.lay(&selected);
         let at = active.and_then(|item| self.at(&item));
@@ -429,7 +434,9 @@ impl Survey {
             self.reshape();
             self.set_active(at.min(left - 1));
         }
-        // After the active tile has moved on, as the grid's news of it asks for the current photo.
+        // After the active tile has moved on, as the grid's news of it asks for the current photo,
+        // and as followed already, so the rest of the survey stays.
+        self.seen.borrow_mut().retain(|item| *item != tile.item);
         if let Some(grid) = window.grid() {
             grid.deselect(&tile.item);
         }
@@ -551,16 +558,22 @@ impl Survey {
     }
 }
 
-/// Survey the grid's selection, where it holds two or more photos.
+/// Survey the grid's selection, where it holds two or more photos, as `N` does.
 pub fn open(window: &Rc<Window>) {
-    let (Some(grid), Some(survey)) = (window.grid(), window.survey.borrow().clone()) else {
+    if let Some(grid) = window.grid() {
+        open_on(window, grid.selected());
+    }
+}
+
+/// Survey `items`, where they are two or more.
+pub fn open_on(window: &Rc<Window>, items: Vec<Item>) {
+    let Some(survey) = window.survey.borrow().clone() else {
         return;
     };
-    let selected = grid.selected();
-    if selected.len() < 2 {
+    if items.len() < 2 {
         return window.toast("Select two or more photos to survey");
     }
-    survey.open(selected);
+    survey.open(items);
     window.bring_up(&survey.page, "view-app-grid-symbolic", "Survey");
 }
 

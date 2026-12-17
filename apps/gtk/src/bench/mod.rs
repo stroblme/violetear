@@ -90,10 +90,12 @@
 //!   inside `/tmp`: surveys the grid's first six images, drops one and changes the grid's
 //!   selection with survey in front and behind, printing `bench survey-follow <opened|dropped|
 //!   followed|came-back> tiles=<n> … held=<n>`, rates the first and the last tile with Auto
-//!   Advance on, printing `bench survey-follow advanced to=1 rated=3 last=<n>`, and last prints
-//!   `bench survey-follow pair hugged=2` for a portrait beside a landscape. It exits 1 where survey holds a photo it does not show, misses a
-//!   change of the selection or draws a photo's outline around more than the photo
-//!   (`survey.rs`).
+//!   Advance on, printing `bench survey-follow advanced to=1 rated=3 last=<n>`, compares three
+//!   photos, rates the candidate with Auto Advance on and runs Survey there, printing `bench
+//!   survey-follow from-compare advanced=true tiles=2 selected=3 held=2`, and last prints `bench
+//!   survey-follow pair hugged=2` for a portrait beside a landscape. It exits 1 where survey holds
+//!   a photo it does not show, misses a change of the selection, draws a photo's outline around
+//!   more than the photo, or where compare's candidate or Survey does not follow (`survey.rs`).
 //! - `COLIBRI_BENCH_MENU=1` with a folder inside `/tmp`: opens the photo menu by real input
 //!   through `build-aux/xtest.py`, by Menu in the grid and a right click on its card's padding
 //!   (`bench menu grid-card`), a right click on compare's select once
@@ -103,7 +105,8 @@
 //!   of a copy it makes of `IMG_0105.JPG`, Menu in the quality view on a blurred copy of it and
 //!   Menu on a map marker, each pressed twice. It prints `bench menu <view> menus=<n>
 //!   current=<rel>` for each, the map's with the count of the marker's photos, and exits 1 unless
-//!   one menu is open on the photos it was asked for, without the commands the view hides, or the
+//!   one menu is open on the photos it was asked for, without the commands the view hides, Survey
+//!   among them in the loupe whatever the grid selects, where compare's offers Survey, or where the
 //!   right click moved the loupe's photo. In compare it picks Open and prints `bench menu opened
 //!   <rel> compare-kept=true` once the loupe shows the select with compare still open, and it ends
 //!   with `bench menu done`. It writes, so it refuses a library outside `/tmp`.

@@ -1,6 +1,7 @@
 //! `COLIBRI_BENCH_SURVEY_FOLLOW`: survey following the grid's selection and holding only the
-//! photos it shows, with the outline around each photo as it is drawn, and its active tile
-//! following a cull with Auto Advance.
+//! photos it shows, with the outline around each photo as it is drawn, its active tile and
+//! compare's candidate following a cull with Auto Advance, and compare's Survey taking the photos
+//! compare shows.
 
 use super::{fail, quit, ready, soon};
 use crate::item::Item;
@@ -19,7 +20,9 @@ const LANDSCAPE: &str = "2025/2025-08 Alps/IMG_0105.JPG";
 /// `hugged` counting the photos whose frame, the outline's, is as large as the photo is drawn.
 /// Drop the active one by `/` (`dropped tiles=5 held=5`), select three in the grid while survey
 /// is in front (`followed tiles=3 held=3`), and four with the grid in front, bringing survey back
-/// (`came-back tiles=4 was=3`), and rates with Auto Advance on ([`advanced`]). Last it surveys
+/// (`came-back tiles=4 was=3`), and rates with Auto Advance on ([`advanced`]). Then it compares
+/// three photos selected, rates the candidate with Auto Advance on and surveys compare's photos
+/// through its Survey (`from-compare advanced=true tiles=2 selected=3`). Last it surveys
 /// [`PORTRAIT`] beside [`LANDSCAPE`], selected in the
 /// grid, and prints `bench survey-follow pair hugged=2`, with a picture of each survey at `shot`
 /// and `<shot>.pair.png` unless that is `1`. It exits 1 where survey holds a photo it does not
@@ -81,6 +84,34 @@ pub fn follow(window: &Rc<Window>, shot: PathBuf) {
         let (_, held) = laid(4, "survey brought back did not follow the selection").await;
         says(&format!("came-back tiles=4 was={was} held={held}"), 4, held);
         advanced(&window, &survey);
+
+        // Compare of three photos selected, which steps its candidate on after a rating with Auto
+        // Advance, and whose Survey takes the two photos it shows.
+        window.grid_with(None);
+        grid.select_images(3);
+        let selected = grid.selected();
+        crate::compare::open(&window);
+        let Some(compare) = window.compare.borrow().clone() else {
+            fail("survey-follow", "no compare");
+        };
+        window.shell.config.borrow_mut().auto_advance = true;
+        compare.press(gtk::gdk::Key::_4, gtk::gdk::ModifierType::empty());
+        window.shell.config.borrow_mut().auto_advance = false;
+        let shown = compare.shown();
+        let advanced = shown == [selected[0].clone(), selected[2].clone()];
+        gtk::gio::prelude::ActionGroupExt::activate_action(&window.window, "survey", None);
+        let (items, held) = laid(2, "Survey from compare's menu never painted").await;
+        println!(
+            "bench survey-follow from-compare advanced={advanced} tiles={} selected={} held={held}",
+            items.len(),
+            grid.selected().len()
+        );
+        if !advanced || items != shown {
+            fail(
+                "survey-follow",
+                "compare did not step on, or its Survey took other photos than it shows",
+            );
+        }
 
         // The pair alone selected in the grid, then survey brought back.
         window.grid_with(None);

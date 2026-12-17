@@ -156,7 +156,7 @@ fn culling_group(rows: &Rc<Rows>) -> adw::PreferencesGroup {
     let advance = adw::SwitchRow::builder()
         .title("Auto Advance")
         .subtitle(
-            "Show the next photo after rating, flagging or labelling one in the loupe or survey",
+            "Show the next photo after rating, flagging or labelling one in the loupe, compare or survey",
         )
         .active(rows.shell.config.borrow().auto_advance)
         .build();
