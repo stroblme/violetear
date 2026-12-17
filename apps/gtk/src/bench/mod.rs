@@ -402,6 +402,11 @@
 //!   `bench raw loupe shown=600x400 full=600x400 editable=false` once the loupe shows the DNG's
 //!   preview, exiting 1 where it shows another size or offers the RAW to the editor
 //!   (`previews.rs`).
+//! - `COLIBRI_BENCH_FRAME=1` (or a folder for a picture of the grid) with a folder inside `/tmp`
+//!   whose first video `make drills` made a real clip of: shows the Family folder and prints
+//!   `bench frame clip=<w>x<h> bars=true placeholder=missing cached=true` once the clip's cell
+//!   shows its first frame of colour bars, which the shared cache holds as its thumbnail, while
+//!   the empty placeholder keeps the broken-image sign (`previews.rs`).
 
 mod camera;
 mod commands;
@@ -591,6 +596,9 @@ pub fn install_bench_hooks(window: &Rc<Window>) {
     }
     if let Some(shots) = std::env::var_os("COLIBRI_BENCH_RAW") {
         previews::raw(window, PathBuf::from(shots));
+    }
+    if let Some(shots) = std::env::var_os("COLIBRI_BENCH_FRAME") {
+        previews::frame(window, PathBuf::from(shots));
     }
 }
 

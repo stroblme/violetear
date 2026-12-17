@@ -19,6 +19,7 @@
 //! the grid keeps its length as they land and no view ever steps onto one ([`Grid::hold_places`]).
 
 mod cell;
+mod frames;
 mod stacks;
 pub mod thumbs;
 
@@ -105,7 +106,7 @@ impl Grid {
                 grid.menu(item, cell, at);
             }
         };
-        let factory = cell::factory(&thumbs, open, menu);
+        let factory = cell::factory(&thumbs, &frames::Frames::new(window), open, menu);
         // A held place is no photo, so a click neither selects nor opens it.
         factory.connect_bind(|_, obj| {
             if let Some(list_item) = obj.downcast_ref::<gtk::ListItem>() {

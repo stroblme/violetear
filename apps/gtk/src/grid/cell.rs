@@ -7,6 +7,7 @@
 //! stack's top carries its count in a button that opens and closes it, and the cells of an open
 //! stack are tinted.
 
+use super::frames::Frames;
 use super::thumbs::Thumbs;
 use crate::badges::Badges;
 use crate::item::Item;
@@ -23,9 +24,11 @@ pub const THUMB: i32 = 168;
 /// The cells' factory, `open` opening or closing the stack a cell's count button belongs to and
 /// `menu` opening a photo's menu on a right click at a point of its cell. Binding a photo puts
 /// the cell's handlers on it and unbinding takes them off again, which GTK does before it frees a
-/// cell, as it may not tell the list item so.
+/// cell, as it may not tell the list item so. A video the cache holds no thumbnail of asks
+/// `frames` for one of its frames.
 pub fn factory(
     thumbs: &Rc<Thumbs>,
+    frames: &Rc<Frames>,
     open: impl Fn(&Item) + 'static,
     menu: impl Fn(&Item, &gtk::Widget, (f64, f64)) + 'static,
 ) -> gtk::SignalListItemFactory {
@@ -47,23 +50,25 @@ pub fn factory(
         list_item.set_child(Some(&cell.root));
         cell
     };
-    let thumbs_bound = thumbs.clone();
+    let (thumbs_bound, frames) = (thumbs.clone(), frames.clone());
     let bind = move |list_item: &gtk::ListItem, cell: &Rc<Cell>| {
         let Some(item) = list_item.item().and_downcast::<Item>() else {
             return;
         };
         cell.show(&item);
         cell.show_thumbnail(&item);
+        frames.ask(&item, edge(cell.root.scale_factor()));
         let weak = Rc::downgrade(cell);
         let redraw = move |item: &Item| {
             if let Some(cell) = weak.upgrade() {
                 cell.show(item);
             }
         };
-        let weak = Rc::downgrade(cell);
+        let (weak, frames) = (Rc::downgrade(cell), frames.clone());
         let repaint = move |item: &Item| {
             if let Some(cell) = weak.upgrade() {
                 cell.show_thumbnail(item);
+                frames.ask(item, edge(cell.root.scale_factor()));
             }
         };
         let handlers = vec![

@@ -35,21 +35,14 @@ const SIZES: [(&str, u32); 4] = [
 /// none for a video, so for those one another app made at another size stands in first, the
 /// nearest larger first.
 pub fn thumbnail(root: &Path, path: &Path, edge_px: u32) -> Result<PathBuf> {
-    let path = std::path::absolute(path).map_err(|e| Error::io(path.display(), e))?;
-    let meta = std::fs::metadata(&path).map_err(|e| Error::io(path.display(), e))?;
-    let at = (SIZES.iter())
-        .position(|&(_, edge)| edge_px <= edge)
-        .unwrap_or(SIZES.len() - 1);
+    let Entry {
+        path,
+        at,
+        name,
+        keys,
+    } = Entry::of(path, edge_px)?;
     let (folder, edge) = SIZES[at];
-    let uri = uri(&path);
-    let name = format!("{:x}.png", md5::compute(&uri));
     let thumb = root.join(folder).join(&name);
-    let keys = [
-        ("Thumb::URI", uri),
-        ("Thumb::MTime", meta.mtime().to_string()),
-        // Optional in the spec, and GNOME writes none.
-        ("Thumb::Size", meta.len().to_string()),
-    ];
     if valid(&thumb, &keys) {
         return Ok(thumb);
     }
@@ -63,6 +56,67 @@ pub fn thumbnail(root: &Path, path: &Path, edge_px: u32) -> Result<PathBuf> {
     }
     save(&thumb, &render(&path, edge, &keys)?)?;
     Ok(thumb)
+}
+
+/// Write `rgba`, `width` × `height` sRGB pixels with straight alpha that something outside the
+/// core made of `path`, as GTK's media makes a video's frame, as its thumbnail at the spec's
+/// smallest size that holds `edge_px`, shrunk to fit it.
+pub fn store(
+    root: &Path,
+    path: &Path,
+    edge_px: u32,
+    (width, height): (u32, u32),
+    rgba: Vec<u8>,
+) -> Result<PathBuf> {
+    let Entry {
+        path,
+        at,
+        name,
+        keys,
+    } = Entry::of(path, edge_px)?;
+    let (folder, edge) = SIZES[at];
+    let image = image::RgbaImage::from_raw(width, height, rgba).ok_or_else(|| {
+        let why = format!("{width} × {height} pixels do not fit their bytes");
+        Error::Thumb(format!("{}: {why}", path.display()))
+    })?;
+    let image = decode::shrink(image::DynamicImage::ImageRgba8(image), edge, true)?;
+    let thumb = root.join(folder).join(name);
+    save(&thumb, &encode(&path, &image.into_rgba8(), &keys)?)?;
+    Ok(thumb)
+}
+
+/// A photo's thumbnail in the cache: the photo's absolute path, the spec's size it is asked at, of
+/// [`SIZES`], its file's name in each size's folder and the keys that say which photo, as it is
+/// now, it shows.
+struct Entry {
+    path: PathBuf,
+    at: usize,
+    name: String,
+    keys: [(&'static str, String); 3],
+}
+
+impl Entry {
+    fn of(path: &Path, edge_px: u32) -> Result<Entry> {
+        let path = std::path::absolute(path).map_err(|e| Error::io(path.display(), e))?;
+        let meta = std::fs::metadata(&path).map_err(|e| Error::io(path.display(), e))?;
+        let at = (SIZES.iter())
+            .position(|&(_, edge)| edge_px <= edge)
+            .unwrap_or(SIZES.len() - 1);
+        let uri = uri(&path);
+        let name = format!("{:x}.png", md5::compute(&uri));
+        let keys = [
+            ("Thumb::URI", uri),
+            ("Thumb::MTime", meta.mtime().to_string()),
+            // Optional in the spec, and GNOME writes none.
+            ("Thumb::Size", meta.len().to_string()),
+        ];
+        Ok(Entry {
+            path,
+            at,
+            name,
+            keys,
+        })
+    }
 }
 
 /// [`thumbnail`] for each of `paths`, one file per core, handing each result to `done` as it is
@@ -126,7 +180,11 @@ fn render(path: &Path, edge: u32, keys: &[(&str, String)]) -> Result<Vec<u8>> {
         return Err(Error::Thumb(why));
     }
     let (rgba, _) = pixels(path, edge)?;
+    encode(path, &rgba, keys)
+}
 
+/// A PNG of `path`'s `rgba`, holding `keys` as tEXt chunks.
+fn encode(path: &Path, rgba: &image::RgbaImage, keys: &[(&str, String)]) -> Result<Vec<u8>> {
     let failed = |e: png::EncodingError| Error::Thumb(format!("{}: {e}", path.display()));
     let mut png = Vec::new();
     let mut encoder = png::Encoder::new(&mut png, rgba.width(), rgba.height());
@@ -139,7 +197,7 @@ fn render(path: &Path, edge: u32, keys: &[(&str, String)]) -> Result<Vec<u8>> {
             .map_err(failed)?;
     }
     let mut writer = encoder.write_header().map_err(failed)?;
-    writer.write_image_data(&rgba).map_err(failed)?;
+    writer.write_image_data(rgba).map_err(failed)?;
     writer.finish().map_err(failed)?;
     Ok(png)
 }
@@ -285,6 +343,17 @@ mod tests {
         let placeholder = dir.path().join("IMG_0102.CR3");
         std::fs::write(&placeholder, b"").unwrap();
         assert!(thumbnail(&root, &placeholder, 168).is_err());
+    }
+
+    #[test]
+    fn a_frame_made_outside_the_core_is_the_videos_thumbnail() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().join("thumbnails");
+        let video = dir.path().join("clip.mp4");
+        std::fs::write(&video, b"frames").unwrap();
+        let stored = store(&root, &video, 168, (512, 288), vec![200; 512 * 288 * 4]).unwrap();
+        assert_eq!(image::image_dimensions(&stored).unwrap(), (256, 144));
+        assert_eq!(thumbnail(&root, &video, 168).unwrap(), stored);
     }
 
     #[test]

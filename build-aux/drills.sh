@@ -315,6 +315,11 @@ drill_raw() {
 		on_copy COLIBRI_BENCH_RAW=1
 }
 
+drill_frame() {
+	expect 'bench frame clip=.* cached=true\|bench video skipped' "a video's cell never showed a frame of it from the shared cache, or the empty placeholder showed one" \
+		on_clip COLIBRI_BENCH_FRAME=1
+}
+
 if [ -n "${HEADLESS_DIR-}" ]; then
 	# Inside the launch headless.sh set up for the one drill named.
 	"drill_$1"
