@@ -6,6 +6,10 @@
 //! The loupe, compare and survey each hold their own, told of each decode as it lands, and the
 //! loupe's keeps each preview in linear light too, which the editor renders from. A photo of a
 //! library elsewhere is decoded from the copy [`Source::file`] fetches, on the same worker.
+//!
+//! A decode the view no longer wants, as of a photo stepped past, is let go: one still waiting
+//! for a worker never starts, and one already running is dropped as it lands, so a view stepped
+//! through fast never waits behind the photos it has left.
 
 use crate::item::Item;
 use crate::source::Source;
@@ -16,10 +20,11 @@ use colibri_core::{Kind, color, decode};
 use gtk::prelude::*;
 use gtk::{gdk, glib};
 use std::cell::{Cell, RefCell};
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::path::Path;
 use std::rc::{Rc, Weak};
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 /// A photo as a view holds it.
 #[derive(Clone)]
@@ -39,14 +44,18 @@ pub enum Shown {
 /// What hears of each decode as it lands, with its path and whether it is the photo whole.
 type Landed = Box<dyn Fn(&str, bool)>;
 
+/// Set once the view no longer wants a decode on its way, which the worker reads before it
+/// starts.
+type Dropped = Arc<AtomicBool>;
+
 /// The decoded photos of a view, by path, and the decodes on their way.
 pub struct Decodes {
     /// Whose library the photos are fetched from, asked at each decode, so a reconnect's new
     /// link serves the next one.
     window: Weak<Window>,
     held: RefCell<Vec<(String, Shown)>>,
-    /// The photos whose decode is on its way.
-    asked: RefCell<HashSet<Item>>,
+    /// The photos whose decode is on its way, each with the flag that lets it go.
+    asked: RefCell<HashMap<Item, Dropped>>,
     landed: RefCell<Option<Landed>>,
     /// Whether each preview's linear pixels are kept beside its texture.
     pixels: Cell<bool>,
@@ -91,9 +100,16 @@ impl Decodes {
         held.push((rel.to_string(), shown));
     }
 
-    /// Let go of every photo but those in `rels`.
+    /// Let go of every photo but those in `rels`, and of the decodes on their way of the others.
     pub fn keep_only(&self, rels: &HashSet<String>) {
         self.held.borrow_mut().retain(|(rel, _)| rels.contains(rel));
+        self.asked.borrow_mut().retain(|item, dropped| {
+            let keep = rels.contains(&item.rel());
+            if !keep {
+                dropped.store(true, Ordering::Relaxed);
+            }
+            keep
+        });
     }
 
     /// Keep what is held for the photos `moves` renames, each `(from, to)`, under their new names,
@@ -106,9 +122,31 @@ impl Decodes {
         }
     }
 
-    /// Let go of every photo, as the view's tab closes.
+    /// Let go of every photo and every decode on its way, as the view's tab closes.
     pub fn clear(&self) {
-        self.held.borrow_mut().clear();
+        self.keep_only(&HashSet::new());
+    }
+
+    /// Note a decode of `item` on its way, answering the flag that lets it go, or `None` where
+    /// one is on its way already.
+    fn ask(&self, item: &Item) -> Option<Dropped> {
+        let mut asked = self.asked.borrow_mut();
+        if asked.contains_key(item) {
+            return None;
+        }
+        let dropped = Dropped::default();
+        asked.insert(item.clone(), dropped.clone());
+        Some(dropped)
+    }
+
+    /// Note the decode of `item` asked with `dropped` as landed, answering whether it is still
+    /// wanted. One let go of meanwhile leaves a newer ask for the photo on its way.
+    fn answered(&self, item: &Item, dropped: &Dropped) -> bool {
+        let mut asked = self.asked.borrow_mut();
+        if asked.get(item).is_some_and(|d| Arc::ptr_eq(d, dropped)) {
+            asked.remove(item);
+        }
+        !dropped.load(Ordering::Relaxed)
     }
 
     /// Decode `item` on a worker at most `edge` pixels either way, unless it is held or on its
@@ -118,30 +156,37 @@ impl Decodes {
         let Some(source) = self.source() else {
             return;
         };
-        if self.get(&rel).is_some() || !self.asked.borrow_mut().insert(item.clone()) {
+        if self.get(&rel).is_some() {
             return;
         }
+        let Some(dropped) = self.ask(item) else {
+            return;
+        };
         let file = upright(&item.photo().exif);
         let keep = self.pixels.get();
         let (weak, asked, item) = (Rc::downgrade(self), rel.clone(), item.clone());
+        let gone = dropped.clone();
         glib::spawn_future_local(async move {
             let loaded = off_thread("decode", move || {
-                #[cfg(feature = "bench")]
-                bench_delay();
-                load(&source, &asked, edge)
-                    .map(|(texture, pixels)| (texture, pixels.is_some(), pixels.filter(|_| keep)))
+                runs(&gone).then(|| {
+                    load(&source, &asked, edge).map(|(texture, pixels)| {
+                        (texture, pixels.is_some(), pixels.filter(|_| keep))
+                    })
+                })
             })
             .await;
             let Some(decodes) = weak.upgrade() else {
                 return;
             };
-            decodes.asked.borrow_mut().remove(&item);
+            if !decodes.answered(&item, &dropped) {
+                return;
+            }
             // A rename on the way leaves the file read under another name, so the photo is
             // decoded again under its new one.
             if item.rel() != rel {
                 return decodes.decode(&item, edge);
             }
-            let shown = match loaded {
+            let shown = match loaded.flatten() {
                 Some(Ok((texture, core, pixels))) => {
                     let own = (texture.width(), texture.height());
                     let full = if core {
@@ -181,9 +226,9 @@ impl Decodes {
         let Some(source) = self.source() else {
             return false;
         };
-        if !self.asked.borrow_mut().insert(item.clone()) {
+        let Some(dropped) = self.ask(item) else {
             return false;
-        }
+        };
         // Held as it was asked for, so a second zoom meanwhile asks nothing more.
         self.keep(
             &rel,
@@ -195,11 +240,12 @@ impl Decodes {
             },
         );
         let (asked, item) = (rel.clone(), item.clone());
-        let weak = Rc::downgrade(self);
+        let (weak, gone) = (Rc::downgrade(self), dropped.clone());
         glib::spawn_future_local(async move {
             let whole = off_thread("decode", move || {
-                #[cfg(feature = "bench")]
-                bench_delay();
+                if !runs(&gone) {
+                    return None;
+                }
                 let path = source.file(&asked).ok()?;
                 decode::decode(&path).ok().map(|d| texture(&d.pixels))
             })
@@ -207,7 +253,9 @@ impl Decodes {
             let Some(decodes) = weak.upgrade() else {
                 return;
             };
-            decodes.asked.borrow_mut().remove(&item);
+            if !decodes.answered(&item, &dropped) {
+                return;
+            }
             // A rename on the way may have read another photo's file, so the preview stays.
             let whole = whole.flatten().filter(|_| item.rel() == rel);
             let rel = item.rel();
@@ -241,14 +289,31 @@ impl Decodes {
     }
 }
 
+/// Whether a decode runs as the worker takes it up, which one let go of before then does not. A
+/// bench build holds one that runs back by `DELAY_MS` first.
+fn runs(dropped: &Dropped) -> bool {
+    if dropped.load(Ordering::Relaxed) {
+        #[cfg(feature = "bench")]
+        DROPPED.fetch_add(1, Ordering::Relaxed);
+        return false;
+    }
+    #[cfg(feature = "bench")]
+    bench_delay();
+    true
+}
+
 /// How long each decode waits before it starts, in milliseconds, which `COLIBRI_BENCH_LOADING`
 /// sets to see a decode that takes a moment.
 #[cfg(feature = "bench")]
 pub static DELAY_MS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 
+/// How many decodes were let go of before they started, for `COLIBRI_BENCH_LOADING`.
+#[cfg(feature = "bench")]
+pub static DROPPED: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+
 #[cfg(feature = "bench")]
 fn bench_delay() {
-    let ms = DELAY_MS.load(std::sync::atomic::Ordering::Relaxed);
+    let ms = DELAY_MS.load(Ordering::Relaxed);
     std::thread::sleep(std::time::Duration::from_millis(ms));
 }
 

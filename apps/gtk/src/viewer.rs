@@ -56,6 +56,9 @@ pub struct Viewer {
     item: RefCell<Option<Item>>,
     /// The zoom asked for, `None` while fitted.
     zoom: Cell<Option<f64>>,
+    /// The zoom and the point of the photo in the middle of the view that the photo shown takes
+    /// as it is first drawn, as a step in the loupe keeps the view of the photo before it.
+    next: Cell<Option<(f64, [f64; 2])>>,
     /// Told each time a photo is put up, fitted.
     on_shown: RefCell<Option<Box<dyn Fn()>>>,
     /// Told each time the photo is drawn at a zoom, fitted included, for the status bar.
@@ -116,6 +119,7 @@ impl Viewer {
             decodes: decodes.clone(),
             item: RefCell::default(),
             zoom: Cell::new(None),
+            next: Cell::new(None),
             on_shown: RefCell::default(),
             on_zoomed: RefCell::default(),
             show_as: RefCell::default(),
@@ -220,8 +224,17 @@ impl Viewer {
     /// Show `item`, fitted, from what is decoded already or once its decode lands, blank until
     /// then and a spinner once the decode has taken a moment.
     pub fn show(&self, item: &Item) {
+        self.show_at(item, (None, [None; 2]));
+    }
+
+    /// Show `item` as [`Self::show`] does, at `view`'s zoom around the same point, as fractions
+    /// of its width and height, where `view` is zoomed, and centred along a side the photo of
+    /// `view` fitted along.
+    pub fn show_at(&self, item: &Item, (zoom, centre): View) {
         self.item.replace(Some(item.clone()));
         self.zoom.set(None);
+        self.next
+            .set(zoom.map(|zoom| (zoom, centre.map(|c| c.unwrap_or(0.5)))));
         self.sharpened();
         if self.decoded().is_some() {
             return self.display();
@@ -241,6 +254,7 @@ impl Viewer {
     pub fn hold(&self, item: &Item) {
         self.item.replace(Some(item.clone()));
         self.zoom.set(None);
+        self.next.set(None);
         self.wait.done();
         self.sharpened();
         self.picture.set_paintable(None::<&gdk::Paintable>);
@@ -367,6 +381,8 @@ impl Viewer {
         if self.picture.paintable().as_ref() != Some(texture.upcast_ref()) {
             self.picture.set_paintable(Some(&texture));
         }
+        let next = self.next.take();
+        let zoom = next.map_or(zoom, |(zoom, _)| Some(zoom));
         let zoom = zoom.and_then(|zoom| zoom::held(zoom, self.fit()));
         self.zoom.set(zoom);
         let Some(zoom) = zoom else {
@@ -396,6 +412,9 @@ impl Viewer {
             f64::from(self.scroller.height()) / 2.0,
         );
         zoom::keep_under(&self.scroller, was, size, at.unwrap_or(middle));
+        if let Some((_, centre)) = next {
+            self.set_centre(centre.map(Some));
+        }
         if more
             && f64::from(full.0) * zoom > f64::from(texture.width())
             && let Some(item) = self.item()
@@ -430,8 +449,12 @@ impl Viewer {
         }
     }
 
+    /// The zoom and the centre, or those the photo shown takes as it is first drawn.
     pub fn view(&self) -> View {
-        (self.zoom.get(), self.centre())
+        match self.next.get() {
+            Some((zoom, centre)) => (Some(zoom), centre.map(Some)),
+            None => (self.zoom.get(), self.centre()),
+        }
     }
 
     /// Draw the photo at `view`'s zoom around its centre.
@@ -445,6 +468,7 @@ impl Viewer {
         self.picture.set_paintable(None::<&gdk::Paintable>);
         self.item.take();
         self.zoom.set(None);
+        self.next.set(None);
         self.wait.done();
         self.sharpened();
     }

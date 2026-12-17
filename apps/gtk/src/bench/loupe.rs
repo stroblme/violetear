@@ -1,6 +1,7 @@
 //! The loupe's drills: `COLIBRI_BENCH_ZOOM`, which zooms the large photo by Ctrl+scroll with real
-//! input through `build-aux/xtest.py` and measures how far the point under the pointer moves, and
-//! `COLIBRI_BENCH_LOADING`, which times the spinners of decodes held back on purpose.
+//! input through `build-aux/xtest.py` and measures how far the point under the pointer moves, then
+//! steps on zoomed, and `COLIBRI_BENCH_LOADING`, which times the spinners of decodes held back on
+//! purpose.
 
 use super::{NEVER, WALKED, fail, ms, until};
 use crate::window::Window;
@@ -76,8 +77,9 @@ const LEGS: [Leg; 4] = [
 /// in and five out with Ctrl held, or through a pinch's zooms, printing after each step how far
 /// the point under the pointer before it moved, `bench zoom <leg> zoom=<z> drift=<dx>,<dy>`, a
 /// side the photo does not fill being centred, and the worst over the sides it fills as
-/// `bench zoom <leg> worst=<px>`. It exits 1 where that passes two pixels.
-pub fn zoom(window: &Rc<Window>) {
+/// `bench zoom <leg> worst=<px>`. It exits 1 where that passes two pixels. Then it steps on
+/// zoomed ([`zoom_kept`]), with a picture at `shot` unless that is `1`.
+pub fn zoom(window: &Rc<Window>, shot: PathBuf) {
     let (weak, win) = (Rc::downgrade(window), window.window.downgrade());
     glib::spawn_future_local(async move {
         let loupe = until(&win, || {
@@ -151,10 +153,131 @@ pub fn zoom(window: &Rc<Window>) {
             eprintln!("bench zoom: the point under the pointer moved");
             std::process::exit(1);
         }
+        if let Some(window) = weak.upgrade() {
+            zoom_kept(&window, &shot).await;
+        }
         if let Some(app) = win.upgrade().and_then(|w| w.application()) {
             app.quit();
         }
     });
+}
+
+/// The zoom and the centre a step keeps: five photos of the generated size in a row, the first
+/// zoomed to 300 % off its middle and stepped from three times at once with each decode held
+/// back, so the second and third wait for theirs, and the last stepped from fitted. Prints `bench
+/// zoom step zoom=<z> centre=<x>,<y> of <x>,<y>` and `bench zoom step fitted=<bool>`, exiting 1
+/// where the step lost either.
+async fn zoom_kept(window: &Rc<Window>, shot: &Path) {
+    let (Some(grid), Some(loupe)) = (window.grid(), window.loupe()) else {
+        fail("zoom", "no grid or loupe");
+    };
+    let items: Vec<_> = grid.items().collect();
+    let small = |at: usize| {
+        items.get(at).is_some_and(|i| {
+            i.photo().kind == colibri_core::Kind::Image
+                && i.rel().ends_with(".JPG")
+                && !i.rel().ends_with(LARGE)
+        })
+    };
+    let Some(first) = (0..items.len()).find(|&at| (at..at + 5).all(small)) else {
+        fail("zoom", "no five photos of the generated size in a row");
+    };
+    let viewer = loupe.viewer().clone();
+    let win = window.window.downgrade();
+    window.open_loupe(first as u32);
+    until(&win, || viewer.zoom()).await;
+    // The photo after it decoded ahead.
+    glib::timeout_future(Duration::from_millis(300)).await;
+    viewer.set_zoom(Some(3.0), None);
+    viewer.set_centre([Some(0.4), Some(0.55)]);
+    let (zoom, [Some(x), Some(y)]) = viewer.view() else {
+        fail("zoom", "the photo does not fill its view at 300 %");
+    };
+    crate::decodes::DELAY_MS.store(300, Ordering::Relaxed);
+    for _ in 0..3 {
+        loupe.step(1);
+    }
+    let third = items[first + 3].clone();
+    let at = |viewer: &crate::viewer::Viewer| {
+        let drawn = viewer.item().as_ref() == Some(&third) && viewer.zoom().is_some();
+        drawn.then(|| viewer.view())
+    };
+    let (kept, [kx, ky]) = until(&win, || at(&viewer)).await;
+    crate::decodes::DELAY_MS.store(0, Ordering::Relaxed);
+    let (kx, ky) = (kx.unwrap_or(0.5), ky.unwrap_or(0.5));
+    let z = kept.unwrap_or_default();
+    println!("bench zoom step zoom={z:.2} centre={kx:.2},{ky:.2} of {x:.2},{y:.2}");
+    if shot != Path::new("1") {
+        // Past the crossfade from the spinner.
+        glib::timeout_future(Duration::from_millis(400)).await;
+        super::shot(&window.window, shot);
+    }
+    if kept != zoom || (kx - x).abs() > 0.01 || (ky - y).abs() > 0.01 {
+        fail("zoom", "a step lost the zoom or the centre");
+    }
+    viewer.set_zoom(None, None);
+    loupe.step(1);
+    let fourth = items[first + 4].clone();
+    let fitted = until(&win, || {
+        (viewer.item().as_ref() == Some(&fourth))
+            .then(|| viewer.zoom())
+            .flatten()
+    })
+    .await;
+    println!("bench zoom step fitted={}", fitted.is_none());
+    if fitted.is_some() {
+        fail("zoom", "a step from a fitted photo zoomed the next");
+    }
+}
+
+/// The loupe stepped through up to 30 photos at once, no video among them, each decode held back:
+/// the decodes of the photos stepped past that had not started are let go, so the last photo
+/// lands about one decode later. Prints `bench loading stepped photos=<n> landed=<ms>
+/// dropped=<k>`, exiting 1 where none was let go.
+async fn stepped_fast(window: &Rc<Window>) {
+    let (Some(grid), Some(loupe)) = (window.grid(), window.loupe()) else {
+        fail("loading", "no grid or loupe");
+    };
+    let items: Vec<_> = grid.items().collect();
+    let kinds: Vec<_> = items.iter().map(|i| i.photo().kind).collect();
+    // The longest run without a video, which the loupe would play.
+    let (mut from, mut start, mut longest) = (0, 0, 0);
+    for run in kinds.split(|k| *k == colibri_core::Kind::Video) {
+        if run.len() > longest {
+            (start, longest) = (from, run.len());
+        }
+        from += run.len() + 1;
+    }
+    // Ending on a photo the core decodes, as a raw shows why it cannot be shown.
+    let last = (start..start + longest.min(31))
+        .rev()
+        .find(|&at| kinds[at] == colibri_core::Kind::Image);
+    let Some(last) = last.filter(|last| last - start >= 12) else {
+        fail("loading", "the library holds no run of a dozen photos");
+    };
+    let viewer = loupe.viewer().clone();
+    let (begun, before) = (
+        Instant::now(),
+        crate::decodes::DROPPED.load(Ordering::Relaxed),
+    );
+    window.open_loupe(start as u32);
+    for _ in start..last {
+        loupe.step(1);
+    }
+    soon(|| {
+        let shown = viewer.item().as_ref() == Some(&items[last]);
+        (shown && viewer.zoom().is_some()).then_some(())
+    })
+    .await;
+    let dropped = crate::decodes::DROPPED.load(Ordering::Relaxed) - before;
+    println!(
+        "bench loading stepped photos={} landed={:.0} dropped={dropped}",
+        last - start,
+        ms(begun)
+    );
+    if dropped == 0 {
+        fail("loading", "no decode of a photo stepped past was let go");
+    }
 }
 
 /// How many spinners have come up so far.
@@ -178,9 +301,10 @@ async fn soon<T>(ready: impl Fn() -> Option<T>) -> T {
 }
 
 /// `COLIBRI_BENCH_LOADING`: a small photo in the loupe with no spinner, then with each decode
-/// held back 400 ms another photo, the large one zoomed past its preview and three photos in
-/// survey, each with its spinner, timed from the ask. A `shot` that is no `1` gets the window
-/// while the loupe's spinner is up, and as `<shot>.sharper.png` while the corner's is.
+/// held back 400 ms another photo, the large one zoomed past its preview, a run of photos stepped
+/// through at once and three photos in survey, each with its spinner, timed from the ask. A
+/// `shot` that is no `1` gets the window while the loupe's spinner is up, and as
+/// `<shot>.sharper.png` while the corner's is.
 pub fn loading(window: &Rc<Window>, shot: PathBuf) {
     let (weak, win) = (Rc::downgrade(window), window.window.downgrade());
     glib::spawn_future_local(async move {
@@ -263,6 +387,7 @@ pub fn loading(window: &Rc<Window>, shot: PathBuf) {
             "bench loading sharper spinner-at={spun:.0} landed={:.0}",
             ms(start)
         );
+        stepped_fast(&window).await;
         // Three photos in survey, which decodes its own.
         let (Some(grid), Some(survey)) = (window.grid(), window.survey.borrow().clone()) else {
             fail("loading", "no survey");
