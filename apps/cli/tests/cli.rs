@@ -259,11 +259,13 @@ fn serve_answers_on_stdout_and_ends_with_stdin() {
     stdin
         .write_all(b"{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"hello\",\"params\":[]}\n")
         .unwrap();
-    let mut line = String::new();
-    BufReader::new(serve.stdout.take().unwrap())
-        .read_line(&mut line)
+    // The library's events share the lines, and the walk of an empty folder can land before the
+    // answer.
+    let answer = BufReader::new(serve.stdout.take().unwrap())
+        .lines()
+        .map(|line| serde_json::from_str::<serde_json::Value>(&line.unwrap()).unwrap())
+        .find(|line| line["id"] == 1)
         .unwrap();
-    let answer: serde_json::Value = serde_json::from_str(&line).unwrap();
     let root = library.canonicalize().unwrap();
     assert_eq!(answer["result"]["root"], root.to_str().unwrap());
     assert!(scratch.path("XDG_CACHE_HOME/colibri/index").is_dir());
