@@ -217,6 +217,14 @@ impl Compare {
         self.sides[side].viewer.item()
     }
 
+    /// The select and the candidate.
+    pub fn shown(&self) -> Vec<Item> {
+        [SELECT, CANDIDATE]
+            .into_iter()
+            .filter_map(|side| self.item(side))
+            .collect()
+    }
+
     /// The photo the culling keys act on, the active side's.
     pub fn active_item(&self) -> Option<Item> {
         self.item(self.active.get())
@@ -320,7 +328,8 @@ impl Compare {
     /// make the left or the right side the active one, Up makes the candidate the select, Down
     /// swaps the two, `L` links and unlinks the zoom, Escape goes back to the tab compare was
     /// opened from, `+`, `-`, `Ctrl+0` and `Ctrl+1` zoom, and the culling keys cull the active
-    /// side's photo. Tab moves the keyboard on as everywhere.
+    /// side's photo, stepping the candidate on after a cull of it with Auto Advance. Tab moves the
+    /// keyboard on as everywhere.
     fn key(self: &Rc<Self>, key: gdk::Key, state: gdk::ModifierType) -> bool {
         use gdk::Key;
         let Some(window) = self.window.upgrade() else {
@@ -344,7 +353,12 @@ impl Compare {
             Key::l | Key::L if cull::alone(state) => self.link.set_active(!self.link.is_active()),
             _ => {
                 let items: Vec<Item> = self.item(active).into_iter().collect();
-                return cull::key(&window, &items, key, state);
+                if !cull::key(&window, &items, key, state) {
+                    return false;
+                }
+                if active == CANDIDATE && window.shell.config.borrow().auto_advance {
+                    self.step(true);
+                }
             }
         }
         true

@@ -30,14 +30,19 @@ pub fn spinner(size: i32) -> adw::Spinner {
 /// What a view waits for. Each [`start`](Wait::start) and [`done`](Wait::done) ends the wait
 /// before it, so the timer of a photo since stepped away from, or landed, does nothing.
 #[derive(Clone, Default)]
-pub struct Wait(Rc<Cell<u64>>);
+pub struct Wait {
+    /// Counts the waits started and ended, so a timer knows whether its own is still on.
+    nth: Rc<Cell<u64>>,
+    on: Rc<Cell<bool>>,
+}
 
 impl Wait {
     /// Run `show` once [`OPENING`] has passed, unless the wait has ended by then.
     pub fn start(&self, show: impl FnOnce() + 'static) {
-        let nth = self.0.get() + 1;
-        self.0.set(nth);
-        let now = self.0.clone();
+        let nth = self.nth.get() + 1;
+        self.nth.set(nth);
+        self.on.set(true);
+        let now = self.nth.clone();
         glib::timeout_add_local_once(OPENING, move || {
             if now.get() == nth {
                 #[cfg(feature = "bench")]
@@ -49,6 +54,12 @@ impl Wait {
 
     /// End the wait, as what it waited for has landed.
     pub fn done(&self) {
-        self.0.set(self.0.get() + 1);
+        self.nth.set(self.nth.get() + 1);
+        self.on.set(false);
+    }
+
+    /// Whether a wait is on, its spinner up or still to come.
+    pub fn on(&self) -> bool {
+        self.on.get()
     }
 }

@@ -5,12 +5,16 @@
 //! keys act on and the Info pane shows. `/` or a photo's close button drops it from the survey and
 //! from the selection, Enter or a double-click opens it in the loupe, and a reject is dimmed. A
 //! photo whose decode takes a moment shows a spinner in its place (`loading.rs`).
+//!
+//! Survey follows the grid's selection while it is in front and as it comes to the front, and
+//! decodes only the photos it shows.
 
 use crate::badges::Badges;
 use crate::decodes::{self, Decodes, Shown};
 use crate::item::Item;
 use crate::loading::{self, Wait};
 use crate::tile::set_class;
+use crate::views::Front;
 use crate::window::Window;
 use crate::{cull, menu};
 use adw::prelude::*;
@@ -35,6 +39,9 @@ struct Tile {
     root: gtk::Box,
     /// The photo and its caption, dimmed while the photo is rejected.
     content: gtk::Box,
+    /// The photo with its close button, as large as the photo is drawn once it is decoded, which
+    /// the outline goes around, and the place it will take until then.
+    fitted: gtk::AspectFrame,
     picture: gtk::Picture,
     /// Over a photo that cannot be shown, with why as its tooltip.
     broken: gtk::Image,
@@ -53,6 +60,11 @@ pub struct Survey {
     /// The tiles' decodes on their way.
     wait: Wait,
     active: Cell<usize>,
+    /// The grid's selection and the tabs, heard while survey is open, with the handlers.
+    followed: RefCell<Vec<(glib::Object, glib::SignalHandlerId)>>,
+    /// The grid's selection as survey last took it, so only a change of it is followed and a
+    /// survey of compare's photos stays until the selection changes.
+    seen: RefCell<Vec<Item>>,
     window: Weak<Window>,
 }
 
@@ -66,6 +78,8 @@ impl Survey {
             decodes: Decodes::new(window),
             wait: Wait::default(),
             active: Cell::new(0),
+            followed: RefCell::default(),
+            seen: RefCell::default(),
             window: Rc::downgrade(window),
         });
         let keys = gtk::EventControllerKey::new();
@@ -96,14 +110,41 @@ impl Survey {
     /// Survey `items`, the first of them active.
     pub fn open(self: &Rc<Self>, items: Vec<Item>) {
         self.drop_tiles();
+        self.lay(&items);
+        self.set_active(0);
+        let selected = self.window.upgrade().and_then(|w| w.grid());
+        self.seen
+            .replace(selected.map(|g| g.selected()).unwrap_or_default());
+        self.follow_grid();
+    }
+
+    /// Show a tile for each of `items` in their order, keeping the tiles there are for them with
+    /// what is decoded of them, and let go of the rest and their decodes.
+    fn lay(self: &Rc<Self>, items: &[Item]) {
+        let mut old = self.tiles.take();
         let edge = decodes::edge(&self.page) / 2;
-        for item in &items {
-            let tile = self.tile(item);
-            tile.root.set_parent(&self.page);
-            self.redraw(&tile);
-            self.decodes.decode(item, edge);
-            self.tiles.borrow_mut().push(tile);
+        let tiles: Vec<Tile> = (items.iter())
+            .map(|item| {
+                let tile = match old.iter().position(|t| t.item == *item) {
+                    Some(at) => old.remove(at),
+                    None => {
+                        let tile = self.tile(item);
+                        self.redraw(&tile);
+                        self.decodes.decode(item, edge);
+                        tile
+                    }
+                };
+                // Put back in the order of `items`.
+                tile.root.unparent();
+                tile.root.set_parent(&self.page);
+                tile
+            })
+            .collect();
+        for tile in old {
+            tile.item.disconnect(tile.handler);
+            tile.root.unparent();
         }
+        self.tiles.replace(tiles);
         self.decodes
             .keep_only(&items.iter().map(Item::rel).collect::<HashSet<_>>());
         let weak = Rc::downgrade(self);
@@ -118,7 +159,56 @@ impl Survey {
             }
         });
         self.reshape();
-        self.set_active(0);
+    }
+
+    /// Hear the grid's selection and the tabs, so survey shows the selection as it changes while
+    /// survey is in front, or as survey comes to the front.
+    fn follow_grid(self: &Rc<Self>) {
+        self.unfollow();
+        let Some(window) = self.window.upgrade() else {
+            return;
+        };
+        let weak = Rc::downgrade(self);
+        let follow = move || {
+            if let Some(survey) = weak.upgrade() {
+                survey.follow();
+            }
+        };
+        let mut followed = self.followed.borrow_mut();
+        if let Some(selection) = window.grid().and_then(|g| g.view.model()) {
+            let follow = follow.clone();
+            let handler = selection.connect_selection_changed(move |_, _, _| follow());
+            followed.push((selection.upcast(), handler));
+        }
+        let handler = window.tabs.connect_selected_page_notify(move |_| follow());
+        followed.push((window.tabs.clone().upcast(), handler));
+    }
+
+    fn unfollow(&self) {
+        for (object, handler) in self.followed.take() {
+            object.disconnect(handler);
+        }
+    }
+
+    /// Show the grid's selection as it is now while survey is in front, where it changed since
+    /// survey last took it, the active photo staying where it is still selected. An empty
+    /// selection leaves survey as it is.
+    fn follow(self: &Rc<Self>) {
+        let Some(window) = self.window.upgrade() else {
+            return;
+        };
+        let Some(grid) = window.grid().filter(|_| window.front() == Front::Survey) else {
+            return;
+        };
+        let selected = grid.selected();
+        if selected.is_empty() || *self.seen.borrow() == selected {
+            return;
+        }
+        self.seen.replace(selected.clone());
+        let active = self.active_item();
+        self.lay(&selected);
+        let at = active.and_then(|item| self.at(&item));
+        self.set_active(at.unwrap_or(self.active.get().min(selected.len() - 1)));
     }
 
     /// A tile for `item`, with its handlers.
@@ -126,8 +216,6 @@ impl Survey {
         let picture = gtk::Picture::builder()
             .content_fit(gtk::ContentFit::ScaleDown)
             .can_shrink(true)
-            .hexpand(true)
-            .vexpand(true)
             .build();
         let close = gtk::Button::builder()
             .icon_name("window-close-symbolic")
@@ -137,7 +225,7 @@ impl Survey {
             .margin_top(6)
             .margin_end(6)
             .focusable(false)
-            .css_classes(["osd", "circular", "colibri-drop"])
+            .css_classes(["osd", "circular"])
             .build();
         let broken = gtk::Image::builder()
             .icon_name("image-missing-symbolic")
@@ -147,13 +235,20 @@ impl Survey {
             .build();
         let spinner = loading::spinner(32);
         spinner.set_visible(false);
+        let photo = gtk::Overlay::builder().child(&picture).build();
+        photo.add_overlay(&close);
+        let fitted = gtk::AspectFrame::builder()
+            .obey_child(false)
+            .child(&photo)
+            .css_classes(["colibri-photo"])
+            .build();
         let frame = gtk::Overlay::builder()
-            .child(&picture)
+            .child(&fitted)
+            .hexpand(true)
             .vexpand(true)
             .build();
         frame.add_overlay(&broken);
         frame.add_overlay(&spinner);
-        frame.add_overlay(&close);
         let badges = Badges::new(true);
         let content = gtk::Box::builder()
             .orientation(gtk::Orientation::Vertical)
@@ -202,6 +297,7 @@ impl Survey {
             item: item.clone(),
             root,
             content,
+            fitted,
             picture,
             broken,
             spinner,
@@ -211,7 +307,9 @@ impl Survey {
     }
 
     /// Show the tile's photo once it is decoded, or the broken-image sign where it cannot be, its
-    /// caption, and its dimming as a reject.
+    /// caption, and its dimming as a reject. The photo's frame takes the photo's size once it is
+    /// decoded, centred, as a photo is never drawn larger than its decode, and the room the photo
+    /// will take until then, by the shape its file gives.
     fn redraw(&self, tile: &Tile) {
         let photo = tile.item.photo();
         tile.badges.show(&photo);
@@ -228,6 +326,19 @@ impl Survey {
         if texture.is_some() || why.is_some() {
             tile.spinner.set_visible(false);
         }
+        let ratio = match &texture {
+            Some(texture) => f64::from(texture.width()) / f64::from(texture.height()),
+            None => {
+                decodes::upright(&photo.exif).map_or(ASPECT, |(w, h)| f64::from(w) / f64::from(h))
+            }
+        };
+        tile.fitted.set_ratio(ratio as f32);
+        let align = match texture {
+            Some(_) => gtk::Align::Center,
+            None => gtk::Align::Fill,
+        };
+        tile.fitted.set_halign(align);
+        tile.fitted.set_valign(align);
         tile.picture.set_paintable(texture.as_ref());
         tile.broken.set_visible(why.is_some());
         tile.broken.set_tooltip_text(why.as_deref());
@@ -311,6 +422,8 @@ impl Survey {
         let tile = self.tiles.borrow_mut().remove(at);
         tile.item.disconnect(tile.handler);
         tile.root.unparent();
+        let rels = self.tiles.borrow().iter().map(|t| t.item.rel()).collect();
+        self.decodes.keep_only(&rels);
         let left = self.tiles.borrow().len();
         if left == 0 {
             if self.page.parent().is_some() {
@@ -321,14 +434,17 @@ impl Survey {
             self.reshape();
             self.set_active(at.min(left - 1));
         }
-        // After the active tile has moved on, as the grid's news of it asks for the current photo.
+        // After the active tile has moved on, as the grid's news of it asks for the current photo,
+        // and as followed already, so the rest of the survey stays.
+        self.seen.borrow_mut().retain(|item| *item != tile.item);
         if let Some(grid) = window.grid() {
             grid.deselect(&tile.item);
         }
     }
 
     /// What a key does in survey: the arrows move the active tile, Enter opens it in the loupe,
-    /// `/` drops it, Escape goes back to the grid, and the culling keys cull its photo.
+    /// `/` drops it, Escape goes back to the grid, and the culling keys cull its photo, moving on
+    /// to the next tile with Auto Advance.
     fn key(&self, key: gdk::Key, state: gdk::ModifierType) -> bool {
         use gdk::Key;
         let Some(window) = self.window.upgrade() else {
@@ -353,7 +469,12 @@ impl Survey {
             Key::Escape => window.grid_with(None),
             _ => {
                 let items: Vec<Item> = self.active_item().into_iter().collect();
-                return cull::key(&window, &items, key, state);
+                if !cull::key(&window, &items, key, state) {
+                    return false;
+                }
+                if window.shell.config.borrow().auto_advance {
+                    self.set_active((at + 1).min(n - 1));
+                }
             }
         }
         true
@@ -383,9 +504,11 @@ impl Survey {
         }
     }
 
-    /// Let go of the tiles and what is decoded of them, as the tab closes.
+    /// Let go of the tiles and what is decoded of them, and stop following the grid, as the tab
+    /// closes.
     pub fn clear(&self) {
         self.wait.done();
+        self.unfollow();
         self.drop_tiles();
         self.decodes.clear();
     }
@@ -404,18 +527,53 @@ impl Survey {
         let painted = tiles.iter().filter(|t| t.picture.paintable().is_some());
         (self.page.imp().laid.get(), painted.count(), tiles.len())
     }
+
+    /// The tiles, the active one, how many photos are held decoded, and of the tiles painted how
+    /// many have the outline's frame as large as the photo is drawn, for
+    /// `COLIBRI_BENCH_SURVEY_FOLLOW`.
+    #[cfg(feature = "bench")]
+    pub fn state(&self) -> (Vec<Item>, usize, usize, usize) {
+        let tiles = self.tiles.borrow();
+        let hugged = tiles.iter().filter(|tile| {
+            let (Some(photo), Some(texture)) = (tile.fitted.child(), tile.picture.paintable())
+            else {
+                return false;
+            };
+            let (w, h) = (f64::from(photo.width()), f64::from(photo.height()));
+            let (tw, th) = (
+                f64::from(texture.intrinsic_width()),
+                f64::from(texture.intrinsic_height()),
+            );
+            // Drawn fitted and never enlarged, as `ContentFit::ScaleDown` draws it.
+            let scale = (w / tw).min(h / th).min(1.0);
+            (w - tw * scale).abs() <= 1.0 && (h - th * scale).abs() <= 1.0
+        });
+        let items = tiles.iter().map(|t| t.item.clone()).collect();
+        (
+            items,
+            self.active.get(),
+            self.decodes.held(),
+            hugged.count(),
+        )
+    }
 }
 
-/// Survey the grid's selection, where it holds two or more photos.
+/// Survey the grid's selection, where it holds two or more photos, as `N` does.
 pub fn open(window: &Rc<Window>) {
-    let (Some(grid), Some(survey)) = (window.grid(), window.survey.borrow().clone()) else {
+    if let Some(grid) = window.grid() {
+        open_on(window, grid.selected());
+    }
+}
+
+/// Survey `items`, where they are two or more.
+pub fn open_on(window: &Rc<Window>, items: Vec<Item>) {
+    let Some(survey) = window.survey.borrow().clone() else {
         return;
     };
-    let selected = grid.selected();
-    if selected.len() < 2 {
+    if items.len() < 2 {
         return window.toast("Select two or more photos to survey");
     }
-    survey.open(selected);
+    survey.open(items);
     window.bring_up(&survey.page, "view-app-grid-symbolic", "Survey");
 }
 
@@ -513,14 +671,12 @@ glib::wrapper! {
         @implements gtk::Accessible, gtk::Buildable, gtk::ConstraintTarget;
 }
 
-/// The outline of the active tile, drawn inside it so moving it moves nothing, and each tile's
-/// close button, shown while the pointer is over the tile.
+/// The outline around the active tile's photo, kept clear of the photo and drawn within the
+/// tile's padding, so moving it moves nothing.
 pub fn css() -> &'static str {
-    ".colibri-tile { padding: 6px; border-radius: 10px; \
-       outline: 2px solid transparent; outline-offset: -2px; } \
-     .colibri-tile.colibri-active { outline-color: var(--accent-color); } \
-     .colibri-tile .colibri-drop { opacity: 0; } \
-     .colibri-tile:hover .colibri-drop { opacity: 1; }"
+    ".colibri-tile { padding: 6px; } \
+     .colibri-tile .colibri-photo { outline: 2px solid transparent; outline-offset: 2px; } \
+     .colibri-tile.colibri-active .colibri-photo { outline-color: var(--accent-color); }"
 }
 
 #[cfg(test)]

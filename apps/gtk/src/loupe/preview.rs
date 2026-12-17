@@ -133,6 +133,8 @@ fn run(slot: &Slot, frames: &UnboundedSender<Frame>) {
 }
 
 fn render(held: &mut Held, job: Box<Job>) -> Frame {
+    #[cfg(feature = "bench")]
+    crate::decodes::bench_delay();
     let same =
         (held.as_ref()).is_some_and(|(input, _, _)| input.as_ptr() == Arc::as_ptr(&job.input));
     if !same {
@@ -342,7 +344,8 @@ impl Loupe {
         if self.preview.before.get() || params == Params::default() {
             return Some(decoded);
         }
-        // An edited photo stays blank until its render lands, so it never flashes as it was.
+        // An edited photo waits for its render as for a decode (`Viewer::settle`), so it never
+        // flashes as it was.
         let rendered = self.preview.rendered.borrow();
         let rendered = rendered.as_ref().filter(|r| r.rel == rel)?;
         let (w, h) = geometry::frame_size(full.0 as u32, full.1 as u32, &rendered.geometry);

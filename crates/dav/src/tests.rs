@@ -288,11 +288,32 @@ fn a_plain_server_is_listed_whole_and_thumbnailed_here() {
     );
 }
 
+/// Every file under `dir`.
+fn files(dir: &Path) -> Vec<std::path::PathBuf> {
+    let mut found = Vec::new();
+    for entry in std::fs::read_dir(dir).unwrap().flatten() {
+        match entry.file_type().unwrap().is_dir() {
+            true => found.extend(files(&entry.path())),
+            false => found.push(entry.path()),
+        }
+    }
+    found
+}
+
 #[test]
 fn a_walk_tells_what_it_will_read_before_it_reads_it() {
     let scratch = tempfile::tempdir_in("/tmp").unwrap();
     let root = scratch.path().join("library");
     generate(&root);
+    // Each file a minute older than the one before it by path, against the listings' order.
+    let mut paths = files(&root);
+    paths.sort();
+    let newest = std::time::SystemTime::UNIX_EPOCH + Duration::from_secs(1_800_000_000);
+    for (i, path) in paths.iter().enumerate() {
+        let file = std::fs::File::options().write(true).open(path).unwrap();
+        file.set_modified(newest - Duration::from_secs(60 * i as u64))
+            .unwrap();
+    }
     let dav = Dav::start(&root, true);
     let server = crate::http::Server::new(&dav.url, "test", "secret").unwrap();
     let mut index = colibri_core::index::Index::open_at(&scratch.path().join("index.db")).unwrap();
@@ -319,4 +340,13 @@ fn a_walk_tells_what_it_will_read_before_it_reads_it() {
     assert!(changed(&told[1].0) && told[1].1 == n - crate::walk::BATCH);
     assert_eq!(told.iter().filter(|(e, _)| changed(e)).count(), n);
     assert_eq!(told.last().unwrap().1, 0);
+    // Read oldest first, so photos landing in a grid by capture time mostly append.
+    let mtimes: Vec<_> = (told.iter())
+        .filter_map(|(e, _)| match e {
+            Event::Changed(rel) => Some(std::fs::metadata(root.join(rel)).unwrap().modified()),
+            _ => None,
+        })
+        .map(Result::unwrap)
+        .collect();
+    assert!(mtimes.is_sorted(), "read by mtime, newest last");
 }

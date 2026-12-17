@@ -19,7 +19,7 @@ pub(crate) use stage::turned;
 use crate::decodes::{Decodes, Shown};
 use crate::grid::Grid;
 use crate::item::Item;
-use crate::viewer::Viewer;
+use crate::viewer::{View, Viewer};
 use crate::window::Window;
 use crate::{cull, fade, menu};
 use adw::prelude::*;
@@ -187,6 +187,11 @@ impl Loupe {
     /// Show `item`, fitted, from what is decoded already or once its decode lands, or play it if
     /// it is a video, and decode its neighbours in the grid ahead.
     pub fn show(self: &Rc<Self>, item: &Item) {
+        self.show_at(item, (None, [None; 2]));
+    }
+
+    /// Show `item` as [`Self::show`] does, at `view`'s zoom and centre where it is zoomed.
+    fn show_at(self: &Rc<Self>, item: &Item, view: View) {
         self.left_photo();
         // A video elsewhere would be fetched whole, so it shows as its thumbnail.
         let window = self.window.upgrade();
@@ -200,7 +205,7 @@ impl Loupe {
             self.viewer.page.set_visible_child_name("video");
         } else {
             self.video.stop();
-            self.viewer.show(item);
+            self.viewer.show_at(item, view);
         }
         self.ahead();
     }
@@ -215,7 +220,8 @@ impl Loupe {
         self.viewer.page.visible_child_name().as_deref() == Some("video")
     }
 
-    /// Step `by` photos through the grid's list, staying at its ends.
+    /// Step `by` photos through the grid's list, staying at its ends, keeping the zoom and the
+    /// point in the middle of the view, as Lightroom does.
     pub fn step(self: &Rc<Self>, by: i32) {
         let (Some(window), Some(item)) = (self.window.upgrade(), self.item()) else {
             return;
@@ -230,7 +236,7 @@ impl Loupe {
         };
         if let Some(next) = next {
             fade::hide(&window);
-            self.show(&next);
+            self.show_at(&next, self.viewer.view());
             window.loupe_moved();
         }
     }

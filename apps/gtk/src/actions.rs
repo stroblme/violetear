@@ -233,7 +233,7 @@ fn run(window: &Rc<Window>, name: &str, target: Option<&glib::Variant>) {
             });
         }
         "compare" => crate::compare::open(window),
-        "survey" => crate::survey::open(window),
+        "survey" => crate::survey::open_on(window, window.viewed()),
         "rate" | "flag" | "label" => {
             if let Some(edit) = target.and_then(|t| culling(name, t)) {
                 cull::apply(window, &current(), edit, false);
@@ -415,7 +415,8 @@ struct Facts {
     front: Front,
     /// The photos the commands act on.
     current: Vec<Item>,
-    /// How many photos the grid selects and shows.
+    /// How many photos Survey takes (`Window::viewed`), the grid's selection outside the loupe and
+    /// compare, and how many the grid shows.
     selected: usize,
     shown: usize,
     /// Whether the history of the view in front has a step to undo and one to redo.
@@ -454,7 +455,7 @@ impl Facts {
             local: window.library().is_some_and(|l| l.local().is_some()),
             front,
             current: window.current(),
-            selected: grid.as_ref().map_or(0, |g| g.selected().len()),
+            selected: window.viewed().len(),
             shown: grid.as_ref().map_or(0, |g| g.store.n_items() as usize),
             history,
             copied: window.edit.copied(),

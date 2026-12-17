@@ -1,6 +1,7 @@
-//! The slideshow (`F5`): the grid's selection, or its whole list from the current photo when one
-//! photo or none is selected, shown one photo at a time fullscreen on black, crossfading to the
-//! next after the interval Preferences sets.
+//! The slideshow (`F5`): the grid's selection, or the loupe's or compare's photos while that view
+//! is in front, or the grid's whole list from the current photo where that is one photo or none,
+//! shown one photo at a time fullscreen on black, crossfading to the next after the interval
+//! Preferences sets.
 //!
 //! It is a window of its own over the main one, so ending it leaves the main window as it was.
 //! Each photo is decoded at the monitor's size on a worker with its edits rendered through the
@@ -74,8 +75,9 @@ pub struct Slideshow {
     transitions: RefCell<Vec<(std::time::Instant, bool)>>,
 }
 
-/// Start the slideshow on the grid's selection, or on the grid's photos from the current one
-/// when one photo or none is selected.
+/// Start the slideshow on the photos the view in front shows or the grid selects
+/// (`Window::viewed`), or on the grid's photos from the current one where that is one photo or
+/// none.
 pub fn start(window: &Rc<Window>) {
     if let Some(show) = SHOWING.with_borrow(Clone::clone) {
         return show.window.present();
@@ -83,7 +85,7 @@ pub fn start(window: &Rc<Window>) {
     let (Some(grid), Some(library)) = (window.grid(), window.library()) else {
         return;
     };
-    let selected = grid.selected();
+    let selected = window.viewed();
     let (items, first) = match selected.len() {
         2.. => (selected, None),
         _ => (grid.items().collect(), window.current().first().cloned()),

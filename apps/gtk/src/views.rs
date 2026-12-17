@@ -288,6 +288,16 @@ impl Window {
         }
     }
 
+    /// The photos Survey and Slideshow take: the loupe's photo or compare's two while that view
+    /// is in front, as their menus are about the photos they show, the grid's selection otherwise.
+    pub(crate) fn viewed(&self) -> Vec<Item> {
+        match self.front() {
+            Front::Loupe => self.loupe().and_then(|l| l.item()).into_iter().collect(),
+            Front::Compare => (self.compare.borrow().as_ref()).map_or_else(Vec::new, |c| c.shown()),
+            _ => self.grid().map(|grid| grid.selected()).unwrap_or_default(),
+        }
+    }
+
     /// The photos the duplicates and quality tabs hold, whose items the grid takes as it lists
     /// them.
     pub(crate) fn held(&self) -> Vec<Item> {

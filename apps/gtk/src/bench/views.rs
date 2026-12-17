@@ -362,6 +362,10 @@ pub fn menu(window: &Rc<Window>) {
         ))
         .await;
         one_menu_on(&window, &select, "compare", &["compare", "geotag", "batch"]);
+        // Survey takes compare's two photos, where the loupe's one hides it.
+        if !(window.window.lookup_action("survey")).is_some_and(|a| a.is_enabled()) {
+            fail("menu", "compare's menu hides win.survey");
+        }
         // Its Open, the menu's first item, which has the keyboard as it opens.
         xtest("key Return; sleep 0.4").await;
         soon(&win, 10, "menu", NEVER, || {
@@ -393,7 +397,8 @@ pub fn menu(window: &Rc<Window>) {
             y + sy
         ))
         .await;
-        let loupe_hides = &["open-photo", "geotag", "batch"];
+        // Survey too, as the loupe shows one photo whatever the grid selects.
+        let loupe_hides = &["open-photo", "geotag", "batch", "survey"];
         one_menu_on(&window, &select, "loupe-click", loupe_hides);
         xtest("key Escape; sleep 0.3").await;
         if viewer.view() != view {

@@ -88,7 +88,7 @@ pub struct Config {
     /// Fade the header bars, the tab bar and the sidebar while photos are stepped through from
     /// the keyboard. On by default.
     pub focus_mode: bool,
-    /// Show the next photo after one is culled in the loupe. Off by default.
+    /// Show the next photo after one is culled in the loupe, compare or survey. Off by default.
     pub auto_advance: bool,
     /// Move every photo of a closed stack to the Trash with its top. On by default.
     pub trash_stacks: bool,
