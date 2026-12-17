@@ -86,6 +86,13 @@
 //!   survey to the first frame with every photo painted. Then it drops the active photo and prints
 //!   `bench survey dropped count=<n> selected=<m>`, exiting 1 unless both are five. It refuses a
 //!   library outside `/tmp`, as the compare drill does.
+//! - `COLIBRI_BENCH_SURVEY_FOLLOW=1` (or `<file.png>` for pictures of two surveys) with a folder
+//!   inside `/tmp`: surveys the grid's first six images, drops one and changes the grid's
+//!   selection with survey in front and behind, printing `bench survey-follow <opened|dropped|
+//!   followed|came-back> tiles=<n> … held=<n>` and last `bench survey-follow pair hugged=2` for a
+//!   portrait beside a landscape. It exits 1 where survey holds a photo it does not show, misses a
+//!   change of the selection or draws a photo's outline around more than the photo
+//!   (`survey.rs`).
 //! - `COLIBRI_BENCH_MENU=1` with a folder inside `/tmp`: opens the photo menu by real input
 //!   through `build-aux/xtest.py`, by Menu in the grid and a right click on its card's padding
 //!   (`bench menu grid-card`), a right click on compare's select once
@@ -326,6 +333,7 @@ mod places;
 mod remote;
 mod shell;
 mod sidebar;
+mod survey;
 mod trash;
 mod tree;
 mod views;
@@ -399,6 +407,9 @@ pub fn install_bench_hooks(window: &Rc<Window>) {
     }
     if std::env::var_os("COLIBRI_BENCH_SURVEY").is_some() {
         views::survey(window);
+    }
+    if let Some(shot) = std::env::var_os("COLIBRI_BENCH_SURVEY_FOLLOW") {
+        survey::follow(window, PathBuf::from(shot));
     }
     if std::env::var_os("COLIBRI_BENCH_MENU").is_some() {
         views::menu(window);

@@ -278,6 +278,12 @@ impl Decodes {
         true
     }
 
+    /// How many photos are held, for `COLIBRI_BENCH_SURVEY_FOLLOW`.
+    #[cfg(feature = "bench")]
+    pub fn held(&self) -> usize {
+        self.held.borrow().len()
+    }
+
     fn source(&self) -> Option<Arc<Source>> {
         self.window.upgrade()?.library()
     }

@@ -159,6 +159,11 @@ drill_survey() {
 		on_copy COLIBRI_BENCH_SURVEY=1
 }
 
+drill_survey_follow() {
+	expect 'bench survey-follow pair hugged=2' "survey did not follow the selection or outline the photo" \
+		on_copy COLIBRI_BENCH_SURVEY_FOLLOW=1
+}
+
 drill_menu() {
 	expect 'bench menu done' "the photo menu never opened by the keys in the grid or the loupe or survey or the duplicates or the quality view or on the map or by a right click on a grid card's padding, in compare or the loupe or offered what the view hides or its Open never reached the loupe or Shift+Left, Shift+Right or Tab failed in compare" \
 		on_copy COLIBRI_BENCH_MENU=1
