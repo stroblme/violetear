@@ -425,11 +425,20 @@ impl Edit {
     /// Keep the edits of the photos `moves` renames, each `(from, to)`, under their new names,
     /// all taken out first so a swap's two photos keep their own.
     pub fn renamed(&self, moves: &[(String, String)]) {
-        let mut edits = self.edits.borrow_mut();
-        let moved: Vec<(String, History)> = (moves.iter())
-            .filter_map(|(from, to)| Some((to.clone(), edits.remove(from)?)))
-            .collect();
-        edits.extend(moved);
+        {
+            let mut edits = self.edits.borrow_mut();
+            let moved: Vec<(String, History)> = (moves.iter())
+                .filter_map(|(from, to)| Some((to.clone(), edits.remove(from)?)))
+                .collect();
+            edits.extend(moved);
+        }
+        // A render in flight under the loupe's photo's old name is dropped as it lands, so it is
+        // asked again under the new one.
+        if let Some(loupe) = self.window().and_then(|w| w.loupe())
+            && (loupe.item()).is_some_and(|item| moves.iter().any(|(_, to)| *to == item.rel()))
+        {
+            loupe.rerender();
+        }
     }
 
     /// Drop every edit, as the library they were made in goes.

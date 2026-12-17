@@ -70,7 +70,12 @@ enum Phase {
         asked: u64,
         at: Instant,
     },
+    /// The photo renamed while a render of it was on its way.
+    Renamed,
 }
+
+/// What the rename leg adds to the photo's name.
+const RENAMED: &str = "-renamed";
 
 /// The sliders moved, each by a move's number: exposure and luminance noise reduction, the
 /// slowest stage, through their sliders, and the master curve's middle point as its editor sets
@@ -88,8 +93,10 @@ fn slide(window: &Window, which: usize, n: usize) {
 }
 
 /// `COLIBRI_BENCH_EDIT`: each move waits for the frame that shows it, which is the latency a
-/// drag feels, then a burst shows that only the newest of many moves is rendered, and last the
-/// loupe's tools are dragged, with a picture of the turned crop at `shot` unless it is `1`.
+/// drag feels, then a burst shows that only the newest of many moves is rendered, and the loupe's
+/// tools are dragged, with a picture of the turned crop at `shot` unless it is `1`. Last the photo
+/// is renamed while a render of it is on its way, which prints `bench edit renamed rendered=<n>`
+/// once that render shows under its new name, so the edit drill writes into its library.
 pub fn latency(window: &Rc<Window>, shot_at: PathBuf) {
     let shot_at = (shot_at != Path::new("1")).then_some(shot_at);
     let phase = RefCell::new(Phase::Opening);
@@ -157,7 +164,8 @@ pub fn latency(window: &Rc<Window>, shot_at: PathBuf) {
                 );
                 tools(window, &loupe);
                 let Some(_) = &shot_at else {
-                    return true;
+                    *phase = rename(window, &loupe);
+                    return false;
                 };
                 let (asked, _, _, _) = loupe.renders();
                 let at = Instant::now();
@@ -171,11 +179,39 @@ pub fn latency(window: &Rc<Window>, shot_at: PathBuf) {
                     return false;
                 }
                 let path = shot_at.as_deref().unwrap_or(Path::new("1"));
-                return shot(&window.window, path);
+                if shot(&window.window, path) {
+                    *phase = rename(window, &loupe);
+                }
+            }
+            Phase::Renamed => {
+                let (asked, shown, _, _) = loupe.renders();
+                let renamed = loupe.item().is_some_and(|i| i.rel().contains(RENAMED));
+                if !renamed || shown < asked {
+                    window.window.queue_draw();
+                    return false;
+                }
+                println!("bench edit renamed rendered={shown}");
+                return true;
             }
         }
         false
     });
+}
+
+/// Rename the loupe's photo while a slow render of it, noise reduction's, is on its way, which
+/// [`Phase::Renamed`] then waits to see shown under its new name.
+fn rename(window: &Rc<Window>, loupe: &Loupe) -> Phase {
+    let Some(root) = super::root_of(window) else {
+        fail("edit", "no library is open");
+    };
+    only_in_tmp("edit", &root);
+    let rel = loupe.item().map(|item| item.rel()).unwrap_or_default();
+    let template = format!("{{name}}{RENAMED}");
+    let plan = colibri_core::rename::plan(&root, &[rel], &template)
+        .unwrap_or_else(|e| fail("edit", &e.to_string()));
+    window.edit.slide("luma-nr", 0.9);
+    crate::rename::undo(window, plan);
+    Phase::Renamed
 }
 
 /// Place a heal spot by a drag that moves its source, which one undo takes away, then hold the
