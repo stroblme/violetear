@@ -224,7 +224,10 @@
 //!   markers none of which overlap and a marker over Zürich steps off the city's name.
 //! - `COLIBRI_BENCH_GEOTAG=1` with a folder inside `/tmp`: writes a GPX beside it that covers the
 //!   first half of the Family folder's photos, opens the Geotag dialog on that folder with it, and
-//!   prints `bench geotag matched=<n> unmatched=<m>` from its plan. Then it deletes the last
+//!   prints `bench geotag matched=<n> unmatched=<m>` from its plan. It scrolls a wheel's notch
+//!   over the clock's hours and the largest gap through `build-aux/xtest.py` and prints `bench
+//!   geotag scroll over=true value=<v>-><v> page=<p>-><q> …` for each, exiting 1 unless their
+//!   values stayed and the dialog scrolled. Then it deletes the last
 //!   photo the plan places, applies the plan, prints `bench geotag <rel> lat=<..> lon=<..>
 //!   written=<n> failed=1 undo=<n>` as the first photo's sidecar reads back, and runs the toast's
 //!   Undo until `bench geotag undone <rel> place=none`. It exits 1 unless the deleted photo alone

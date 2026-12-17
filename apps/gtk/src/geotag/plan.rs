@@ -1,18 +1,12 @@
 //! What the Geotag dialog's preview makes of a plan: which photos Apply writes, as
-//! `Library::geotag` chooses them, and why each of the others is left, with the time zones the
-//! dialog offers.
+//! `Library::geotag` chooses them, and why each of the others is left, with the named time zones
+//! the dialog offers and their offsets at a photo's time, which GLib reads from the system's tzdata.
 
-use chrono::{DateTime, Duration, FixedOffset, Utc};
+use chrono::{DateTime, Duration, FixedOffset, NaiveDateTime, Offset, Utc};
 use colibri_core::geotag::{self, Point};
 use colibri_core::{Gps, Photo};
 use gtk::glib;
-
-/// The UTC offsets in use somewhere, in minutes, which the time zone row offers.
-pub const ZONES: [i32; 38] = [
-    -720, -660, -600, -570, -540, -480, -420, -360, -300, -240, -210, -180, -120, -60, 0, 60, 120,
-    180, 210, 240, 270, 300, 330, 345, 360, 390, 420, 480, 525, 540, 570, 600, 630, 660, 720, 765,
-    780, 840,
-];
+use std::path::PathBuf;
 
 /// Why a photo is not placed.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -51,11 +45,12 @@ pub struct Planned {
 pub fn planned(
     photos: &[Photo],
     track: &[Point],
-    zone: FixedOffset,
+    zone: &glib::TimeZone,
     offset: Duration,
     gap: Duration,
     replace: bool,
 ) -> Planned {
+    let zone = |at| offset_at(zone, at);
     let plan = geotag::plan(photos, track, zone, offset, gap);
     let (first, last) = (track[0].time - gap, track[track.len() - 1].time + gap);
     let (mut misses, mut placed) = (Vec::new(), Vec::new());
@@ -79,24 +74,34 @@ pub fn planned(
     }
 }
 
-/// The system's offset from UTC at `at`, in minutes, which changes with daylight saving time.
-pub(crate) fn local_offset(at: DateTime<Utc>) -> i32 {
-    glib::DateTime::from_unix_local(at.timestamp())
-        .map_or(0, |t| (t.utc_offset().as_seconds() / 60) as i32)
+/// The named zones of the system's tzdata that its `zone.tab` lists by country, and UTC, the
+/// system's own zone first and the rest in order.
+pub fn zones() -> Vec<String> {
+    let dir = std::env::var_os("TZDIR").map_or_else(|| "/usr/share/zoneinfo".into(), PathBuf::from);
+    let table = std::fs::read_to_string(dir.join("zone.tab")).unwrap_or_default();
+    let named = (table.lines())
+        .filter(|line| !line.starts_with('#'))
+        .filter_map(|line| line.split('\t').nth(2));
+    let mut zones: Vec<String> = named.chain(["UTC"]).map(str::to_string).collect();
+    zones.sort();
+    zones.dedup();
+    let local = glib::TimeZone::local().identifier().to_string();
+    zones.retain(|zone| *zone != local);
+    zones.insert(0, local);
+    zones
 }
 
-/// Where among [`ZONES`] the offset nearest `minutes` is.
-pub fn nearest_zone(minutes: i32) -> u32 {
-    (ZONES.iter().enumerate())
-        .min_by_key(|(_, m)| (*m - minutes).abs())
-        .map_or(0, |(at, _)| at as u32)
+/// The offset from UTC `zone` had at the local time `at`, daylight saving time as it was on that
+/// day. A time the clocks skipped as they went forward reads as GLib moves it on past the change.
+pub fn offset_at(zone: &glib::TimeZone, at: NaiveDateTime) -> FixedOffset {
+    let (interval, _) = zone.adjust_time(glib::TimeType::Standard, at.and_utc().timestamp());
+    FixedOffset::east_opt(zone.offset(interval)).unwrap_or(Utc.fix())
 }
 
-/// A UTC offset as the time zone row names it, `UTC+05:30`.
-pub fn zone_name(minutes: i32) -> String {
-    let sign = if minutes < 0 { '−' } else { '+' };
-    let m = minutes.abs();
-    format!("UTC{sign}{:02}:{:02}", m / 60, m % 60)
+/// The offset from UTC `zone` had at the instant `at`.
+pub fn offset_then(zone: &glib::TimeZone, at: DateTime<Utc>) -> FixedOffset {
+    let interval = zone.find_interval(glib::TimeType::Universal, at.timestamp());
+    FixedOffset::east_opt(zone.offset(interval)).unwrap_or(Utc.fix())
 }
 
 #[cfg(test)]
@@ -155,9 +160,9 @@ mod tests {
             photo("after.jpg", Some(59), false),
             photo("undated.jpg", None, false),
         ];
-        let utc = FixedOffset::east_opt(0).unwrap();
         let gap = Duration::minutes(5);
-        let planned = planned(&photos, &track(), utc, Duration::zero(), gap, false);
+        let utc = glib::TimeZone::utc();
+        let planned = planned(&photos, &track(), &utc, Duration::zero(), gap, false);
         assert_eq!(planned.placed.len(), 1);
         let misses: Vec<(&str, Miss)> = (planned.misses.iter())
             .map(|(rel, miss)| (rel.as_str(), *miss))
@@ -176,22 +181,32 @@ mod tests {
     }
 
     fn planned_with_replace(photos: &[Photo]) -> Planned {
-        let utc = FixedOffset::east_opt(0).unwrap();
         planned(
             photos,
             &track(),
-            utc,
+            &glib::TimeZone::utc(),
             Duration::zero(),
             Duration::minutes(5),
             true,
         )
     }
 
+    /// Zürich on winter and summer time, and on the night its clocks went forward in 2026.
     #[test]
-    fn zones_are_named_and_the_nearest_is_found() {
-        assert_eq!(zone_name(-210), "UTC−03:30");
-        assert_eq!(zone_name(345), "UTC+05:45");
-        assert_eq!(ZONES[nearest_zone(61) as usize], 60);
-        assert_eq!(ZONES[nearest_zone(0) as usize], 0);
+    fn a_named_zone_keeps_the_offset_of_each_date_and_the_systems_comes_first() {
+        let zurich = glib::TimeZone::from_identifier(Some("Europe/Zurich")).unwrap();
+        let at = |month, day, hour| {
+            let date = chrono::NaiveDate::from_ymd_opt(2026, month, day).unwrap();
+            date.and_hms_opt(hour, 30, 0).unwrap()
+        };
+        let east = |at| offset_at(&zurich, at).local_minus_utc() / 3600;
+        assert_eq!((east(at(1, 1, 12)), east(at(7, 1, 12))), (1, 2));
+        assert_eq!(east(at(3, 29, 2)), 2, "02:30 never was");
+        let noon = at(7, 1, 10).and_utc();
+        assert_eq!(offset_then(&zurich, noon).local_minus_utc(), 7200);
+        let zones = zones();
+        assert_eq!(zones[0], glib::TimeZone::local().identifier());
+        assert!(zones.iter().any(|z| z == "Europe/Zurich"));
+        assert!(zones.iter().any(|z| z == "UTC"));
     }
 }

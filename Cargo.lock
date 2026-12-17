@@ -498,6 +498,7 @@ dependencies = [
  "colibri-core",
  "colibri-dav",
  "futures-channel",
+ "glib",
  "gtk4",
  "image",
  "libadwaita",

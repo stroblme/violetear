@@ -5,18 +5,19 @@
 //! Replace plans again once the changes pause, the preview saying how many photos match, which do
 //! not and why (`plan.rs`), with the track and the matched photos on a small map. Apply writes the places on
 //! the window's writer through `Library::geotag`, and the toast's Undo puts back what each photo
-//! held before.
+//! held before. A scroll over the spin buttons scrolls the dialog and leaves their values be.
 
 mod plan;
 
-pub(crate) use plan::local_offset;
-use plan::{Miss, Planned, ZONES, nearest_zone, planned, zone_name};
+#[cfg(feature = "bench")]
+pub(crate) use plan::offset_at;
+use plan::{Miss, Planned, offset_then, planned, zones};
 
 use crate::item::Item;
 use crate::window::{Window, photos};
 use crate::work::{Later, off_thread};
 use adw::prelude::*;
-use chrono::{DateTime, Duration, FixedOffset, Utc};
+use chrono::{DateTime, Duration, Utc};
 use colibri_core::geotag::{self, Point};
 use colibri_core::{Gps, Meta, Photo};
 use gtk::{gio, glib};
@@ -44,6 +45,8 @@ pub struct Geotag {
     minutes: gtk::SpinButton,
     seconds: gtk::SpinButton,
     zone: adw::ComboRow,
+    /// The zones the time zone row offers, by their tzdata names, the system's first.
+    zones: Vec<String>,
     gap: adw::SpinRow,
     replace: adw::SwitchRow,
     preview: adw::PreferencesGroup,
@@ -174,14 +177,21 @@ impl Geotag {
             fields.append(field);
         }
         clock.add_suffix(&fields);
-        let names: Vec<String> = ZONES.iter().map(|&m| zone_name(m)).collect();
+        let zones = zones();
+        let names: Vec<String> = zones.iter().map(|z| z.replace('_', " ")).collect();
         let zone = adw::ComboRow::builder()
             .title("Time Zone")
             .subtitle("For photos whose EXIF names none")
             .model(&gtk::StringList::new(
                 &names.iter().map(String::as_str).collect::<Vec<_>>(),
             ))
-            .selected(nearest_zone(local_offset(Utc::now())))
+            .expression(gtk::PropertyExpression::new(
+                gtk::StringObject::static_type(),
+                gtk::Expression::NONE,
+                "string",
+            ))
+            .enable_search(true)
+            .search_match_mode(gtk::StringFilterMatchMode::Substring)
             .build();
         let gap = adw::SpinRow::builder()
             .title("Largest Gap")
@@ -268,6 +278,7 @@ impl Geotag {
             minutes,
             seconds,
             zone,
+            zones,
             gap,
             replace,
             preview,
@@ -312,6 +323,10 @@ impl Geotag {
         for spin in [&geotag.hours, &geotag.minutes, &geotag.seconds] {
             let replan = replan.clone();
             spin.connect_value_changed(move |_| replan());
+            pass_scroll(spin);
+        }
+        if let Some(spin) = spin_in(geotag.gap.upcast_ref()) {
+            pass_scroll(&spin);
         }
         let again = replan.clone();
         geotag.gap.connect_value_notify(move |_| again());
@@ -383,14 +398,13 @@ impl Geotag {
         self.apply.set_sensitive(false);
     }
 
-    /// Take `track` in: its span and points under the file's name, the zone the system had when
-    /// it began, the largest gap its spacing gives, its line on the small map, and a plan by it.
+    /// Take `track` in: its span and points under the file's name, the largest gap its spacing
+    /// gives, its line on the small map, and a plan by it.
     fn show_track(self: &Rc<Self>, track: Vec<Point>) {
         let (first, last) = (track[0].time, track[track.len() - 1].time);
-        self.zone.set_selected(nearest_zone(local_offset(first)));
-        let zone = self.zone_offset();
+        let zone = self.time_zone();
         let at = |t: DateTime<Utc>| {
-            let local = t.with_timezone(&zone);
+            let local = t.with_timezone(&offset_then(&zone, t));
             local.format("%-d %B %Y, %H:%M").to_string()
         };
         let points = match track.len() {
@@ -421,9 +435,10 @@ impl Geotag {
     }
 
     /// The time zone picked.
-    fn zone_offset(&self) -> FixedOffset {
-        let minutes = ZONES[(self.zone.selected() as usize).min(ZONES.len() - 1)];
-        FixedOffset::east_opt(minutes * 60).expect("a zone within a day")
+    fn time_zone(&self) -> glib::TimeZone {
+        let name = self.zones.get(self.zone.selected() as usize);
+        name.and_then(|name| glib::TimeZone::from_identifier(Some(name)))
+            .unwrap_or_else(glib::TimeZone::local)
     }
 
     /// How far the camera's clock ran ahead.
@@ -456,12 +471,12 @@ impl Geotag {
         let ticket = self.ticket.get() + 1;
         self.ticket.set(ticket);
         let photos: Vec<Photo> = self.items.iter().map(|i| i.photo().clone()).collect();
-        let (zone, offset, replace) = (self.zone_offset(), self.offset(), self.replace.is_active());
+        let (zone, offset, replace) = (self.time_zone(), self.offset(), self.replace.is_active());
         let gap = Duration::minutes(self.gap.value().round() as i64);
         let weak = Rc::downgrade(self);
         glib::spawn_future_local(async move {
             let planned = off_thread("geotag", move || {
-                planned(&photos, &track, zone, offset, gap, replace)
+                planned(&photos, &track, &zone, offset, gap, replace)
             })
             .await;
             if let (Some(geotag), Some(planned)) =
@@ -623,6 +638,16 @@ impl Geotag {
             .map(|p| (p.placed.len(), p.plan.len() - p.placed.len()))
     }
 
+    /// The clock's hours and the largest gap's spin buttons, for the geotag drill.
+    #[cfg(feature = "bench")]
+    pub fn spins(&self) -> Vec<gtk::SpinButton> {
+        let gap = spin_in(self.gap.upcast_ref());
+        [Some(self.hours.clone()), gap]
+            .into_iter()
+            .flatten()
+            .collect()
+    }
+
     /// The last photo the plan shown places, for the geotag drill.
     #[cfg(feature = "bench")]
     pub fn last_placed(&self) -> Option<String> {
@@ -646,6 +671,38 @@ pub fn undo(window: &Rc<Window>, places: &[(Item, Meta)]) {
         (item.clone(), meta)
     });
     crate::cull::store(window, metas.collect());
+}
+
+/// Let a scroll over `spin` reach the dialog's page in place of changing its value (user decision
+/// 2026-12-17), by taking off the spin button's own scroll controller, as GTK offers no switch.
+fn pass_scroll(spin: &gtk::SpinButton) {
+    let controllers = spin.observe_controllers();
+    let scrolls: Vec<gtk::EventController> = (0..controllers.n_items())
+        .filter_map(|i| {
+            controllers
+                .item(i)
+                .and_downcast::<gtk::EventControllerScroll>()
+        })
+        .map(Cast::upcast)
+        .collect();
+    for scroll in scrolls {
+        spin.remove_controller(&scroll);
+    }
+}
+
+/// The first spin button in `widget`, itself included, as an `AdwSpinRow` keeps its own inside.
+fn spin_in(widget: &gtk::Widget) -> Option<gtk::SpinButton> {
+    if let Some(spin) = widget.downcast_ref::<gtk::SpinButton>() {
+        return Some(spin.clone());
+    }
+    let mut child = widget.first_child();
+    while let Some(widget) = child {
+        if let Some(spin) = spin_in(&widget) {
+            return Some(spin);
+        }
+        child = widget.next_sibling();
+    }
+    None
 }
 
 /// The dots' CSS: a disc in the accent colour with a white rim.

@@ -149,12 +149,14 @@ pub fn map(window: &Rc<Window>) {
 }
 
 /// `COLIBRI_BENCH_GEOTAG`: write a GPX that covers the first half of the Family folder's photos,
-/// open the Geotag dialog on that folder with it, delete the last photo it places and apply its
-/// plan, read one photo's place back from its sidecar, then undo and read it again.
+/// open the Geotag dialog on that folder with it, scroll over two of its spin buttons, delete the
+/// last photo it places and apply its plan, read one photo's place back from its sidecar, then
+/// undo and read it again.
 pub fn geotag(window: &Rc<Window>) {
     let mut step = 0;
     let mut dialog: Option<Rc<crate::geotag::Geotag>> = None;
     let mut removed: Option<String> = None;
+    let scrolled: Rc<RefCell<Option<Vec<Scrolled>>>> = Rc::default();
     poll(window, move |window| {
         let Some(root) = super::root_of(window).filter(|_| WALKED.get()) else {
             return false;
@@ -187,6 +189,34 @@ pub fn geotag(window: &Rc<Window>) {
                     return false;
                 };
                 println!("bench geotag matched={placed} unmatched={left}");
+                let spins = dialog.as_ref().map(|d| d.spins()).unwrap_or_default();
+                let (weak, seen) = (Rc::downgrade(window), scrolled.clone());
+                glib::spawn_future_local(async move {
+                    if let Some(window) = weak.upgrade() {
+                        seen.replace(Some(scroll_over(&window, &spins).await));
+                    }
+                });
+                step = 20;
+            }
+            20 => {
+                let Some(seen) = scrolled.take() else {
+                    return false;
+                };
+                let said: Vec<String> = (seen.iter())
+                    .map(|(over, from, to, top, moved)| {
+                        format!("over={over} value={from}->{to} page={top:.0}->{moved:.0}")
+                    })
+                    .collect();
+                println!("bench geotag scroll {}", said.join(" "));
+                let passed = |(over, from, to, top, moved): &(bool, f64, f64, f64, f64)| {
+                    *over && from == to && moved > top
+                };
+                if seen.len() != 2 || !seen.iter().all(passed) {
+                    eprintln!(
+                        "bench geotag: a scroll over a spin button changed it or left the dialog where it was"
+                    );
+                    std::process::exit(1);
+                }
                 // A photo gone before the write, which the others go on past.
                 let gone = dialog.as_ref().and_then(|d| d.last_placed());
                 if let Some(gone) = &gone {
@@ -253,13 +283,51 @@ pub fn geotag(window: &Rc<Window>) {
     });
 }
 
+/// What a scroll over a spin button did: whether the pointer was over it, its value before and
+/// after, and where the dialog's page stood before and after.
+type Scrolled = (bool, f64, f64, f64, f64);
+
+/// Scroll a wheel's notch down over each of `spins` in turn through `build-aux/xtest.py`, once
+/// the pointer would land on it, as the dialog's opening animation moves it for a moment, or
+/// after two and a half seconds.
+async fn scroll_over(window: &Window, spins: &[gtk::SpinButton]) -> Vec<Scrolled> {
+    let mut seen = Vec::new();
+    for spin in spins {
+        let Some(page) = spin.ancestor(gtk::ScrolledWindow::static_type()) else {
+            continue;
+        };
+        let Ok(page) = page.downcast::<gtk::ScrolledWindow>() else {
+            continue;
+        };
+        let mut tries = 0;
+        let (x, y, over) = loop {
+            let bounds = spin.compute_bounds(&window.window);
+            let (x, y) = bounds.map_or((0.0, 0.0), |b| (b.center().x(), b.center().y()));
+            let picked = (window.window).pick(x.into(), y.into(), gtk::PickFlags::DEFAULT);
+            let over = picked
+                .is_some_and(|w| w == *spin.upcast_ref::<gtk::Widget>() || w.is_ancestor(spin));
+            tries += 1;
+            if over || tries == 50 {
+                break (x, y, over);
+            }
+            glib::timeout_future(Duration::from_millis(50)).await;
+        };
+        let (sx, sy) = window.window.surface_transform();
+        let (value, top) = (spin.value(), page.vadjustment().value());
+        let at = format!("{:.0} {:.0}", f64::from(x) + sx, f64::from(y) + sy);
+        super::loupe::xtest(&format!("move {at}; sleep 0.2; scroll -1; sleep 0.4")).await;
+        seen.push((over, value, spin.value(), top, page.vadjustment().value()));
+    }
+    seen
+}
+
 /// A GPX track heading east from Zürich a minute a point, from a minute before the first of
 /// `items` was taken to a minute after the middle one, in the zone the dialog starts on.
 fn track(items: &[Item]) -> String {
     let taken: Vec<chrono::NaiveDateTime> =
         items.iter().filter_map(|i| i.photo().exif.taken).collect();
     let (first, middle) = (taken[0], taken[taken.len() / 2]);
-    let zone = crate::geotag::local_offset(first.and_utc());
+    let zone = crate::geotag::offset_at(&glib::TimeZone::local(), first).local_minus_utc() / 60;
     let start = first.and_utc() - chrono::Duration::minutes(i64::from(zone) + 1);
     let end = middle.and_utc() - chrono::Duration::minutes(i64::from(zone) - 1);
     let mut gpx = String::from(

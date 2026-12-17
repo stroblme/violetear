@@ -1,7 +1,8 @@
 //! Geotagging from a GPX track, each photo placed where the track was when it was taken.
 //!
 //! A camera's clock names no zone and may run off, so a capture time becomes UTC through the zone
-//! the photo's EXIF names, or else the one given, less how far the clock ran ahead. Between two
+//! the photo's EXIF names, or else the offset the zone given had at that time, less how far the
+//! clock ran ahead. Between two
 //! track points at most `max_gap` apart the place is interpolated linearly, as darktable does, and
 //! across a longer gap, where the logger paused or lost its signal, the nearest point stands if it
 //! lies within `max_gap`. [`plan`] writes nothing, and `Library::geotag` writes what it planned.
@@ -64,12 +65,13 @@ pub fn parse(text: &str) -> Result<Vec<Point>> {
 /// Each of `photos` by its path with the place `track` puts it at, `None` where it has no capture
 /// time or lies farther than `max_gap` from every point.
 ///
-/// A capture time is read in the zone the photo's EXIF names, else in `zone`, and `offset` is how
-/// far the camera's clock ran ahead of the true time, so a clock 30 s fast takes 30 s off.
+/// A capture time is read in the zone the photo's EXIF names, else in the offset `zone` gives for
+/// that local time, and `offset` is how far the camera's clock ran ahead of the true time, so a
+/// clock 30 s fast takes 30 s off.
 pub fn plan(
     photos: &[Photo],
     track: &[Point],
-    zone: FixedOffset,
+    zone: impl Fn(NaiveDateTime) -> FixedOffset,
     offset: Duration,
     max_gap: Duration,
 ) -> Vec<(String, Option<Gps>)> {
@@ -77,7 +79,7 @@ pub fn plan(
     track.sort_by_key(|p| p.time);
     (photos.iter())
         .map(|photo| {
-            let at = taken_utc(photo, zone, offset);
+            let at = taken_utc(photo, &zone, offset);
             (
                 photo.rel.clone(),
                 at.and_then(|at| place(&track, at, max_gap)),
@@ -86,11 +88,21 @@ pub fn plan(
         .collect()
 }
 
-/// When `photo` was taken as [`plan`] reads it: its capture time in the zone its EXIF names, else
-/// in `zone`, less `offset`. `None` for a photo without a capture time.
-pub fn taken_utc(photo: &Photo, zone: FixedOffset, offset: Duration) -> Option<DateTime<Utc>> {
-    let east = photo.exif.zone.unwrap_or(zone).local_minus_utc();
-    (photo.exif.taken).map(|t| (t - offset - Duration::seconds(i64::from(east))).and_utc())
+/// When `photo` was taken as [`plan`] reads it: its capture time less `offset`, in the zone its
+/// EXIF names, else in the offset `zone` gives for that local time. `None` for a photo without a
+/// capture time.
+pub fn taken_utc(
+    photo: &Photo,
+    zone: impl Fn(NaiveDateTime) -> FixedOffset,
+    offset: Duration,
+) -> Option<DateTime<Utc>> {
+    let local = photo.exif.taken? - offset;
+    let east = photo
+        .exif
+        .zone
+        .unwrap_or_else(|| zone(local))
+        .local_minus_utc();
+    Some((local - Duration::seconds(i64::from(east))).and_utc())
 }
 
 /// Where `track`, oldest first, was at `at`, on a straight line in degrees between two points,
@@ -145,6 +157,7 @@ fn utc(text: &str) -> Option<DateTime<Utc>> {
 mod tests {
     use super::*;
     use crate::photo::{Exif, Kind};
+    use chrono::Datelike;
 
     const GPX: &str = r#"<?xml version="1.0" encoding="UTF-8"?>
 <gpx version="1.1" creator="colibri" xmlns="http://www.topografix.com/GPX/1/1">
@@ -195,7 +208,7 @@ mod tests {
             photo("undated.jpg", None, None),
         ];
         let zone = FixedOffset::east_opt(2 * 3600).unwrap();
-        let planned = plan(&photos, &track, zone, Duration::seconds(30), MAX_GAP);
+        let planned = plan(&photos, &track, |_| zone, Duration::seconds(30), MAX_GAP);
         let near = |got: Option<Gps>, (lat, lon, ele): (f64, f64, f64)| {
             let close = |a: f64, b: f64| (a - b).abs() < 1e-9;
             got.is_some_and(|g| {
@@ -241,7 +254,7 @@ mod tests {
             photo("paused.jpg", Some("06:50:00"), None),
         ];
         let utc = FixedOffset::east_opt(0).unwrap();
-        let planned = plan(&photos, &track, utc, Duration::zero(), gap(&track));
+        let planned = plan(&photos, &track, |_| utc, Duration::zero(), gap(&track));
         let lon = planned[0].1.map(|g| g.lon);
         assert!(
             lon.is_some_and(|lon| (lon - 8.05).abs() < 1e-9),
@@ -259,9 +272,30 @@ mod tests {
             photo("east.jpg", Some("06:00:45"), None),
         ];
         let utc = FixedOffset::east_opt(0).unwrap();
-        let planned = plan(&photos, &track, utc, Duration::zero(), MAX_GAP);
+        let planned = plan(&photos, &track, |_| utc, Duration::zero(), MAX_GAP);
         let lon = |i: usize| planned[i].1.map_or(0.0, |g| g.lon);
         assert!((lon(0) - 179.95).abs() < 1e-9, "{planned:?}");
         assert!((lon(1) + 179.95).abs() < 1e-9, "{planned:?}");
+    }
+
+    /// A zone on summer time from April, asked for the photo's own time, a clock 30 s fast taken
+    /// off first.
+    #[test]
+    fn the_zone_gives_the_offset_at_each_photos_own_time() {
+        let track = track(&[(0, 8.0), (2, 8.2)]);
+        let asked = std::cell::RefCell::new(Vec::new());
+        let summer = |at: NaiveDateTime| {
+            asked.borrow_mut().push(at);
+            let hours = if at.month() >= 4 { 2 } else { 1 };
+            FixedOffset::east_opt(hours * 3600).unwrap()
+        };
+        let photos = [photo("summer.jpg", Some("08:01:30"), None)];
+        let planned = plan(&photos, &track, summer, Duration::seconds(30), MAX_GAP);
+        assert!(
+            planned[0].1.is_some_and(|g| (g.lon - 8.1).abs() < 1e-9),
+            "{planned:?}"
+        );
+        let expected = NaiveDateTime::parse_from_str("2025-08-03 08:01:00", "%Y-%m-%d %H:%M:%S");
+        assert_eq!(*asked.borrow(), [expected.unwrap()]);
     }
 }
