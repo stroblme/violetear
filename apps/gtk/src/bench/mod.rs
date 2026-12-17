@@ -67,7 +67,10 @@
 //!   its decode is on its way and prints `bench rename decoded <name>` once the loupe shows it
 //!   under its new name. Its undo, refused by a file at the old name, prints `bench rename
 //!   refused-undo kept=true` once the step is back to be undone, and with that file gone it prints
-//!   `bench rename undone-again <name>`. Last it parks that photo as a rename killed on its way
+//!   `bench rename undone-again <name>`. Then it renames compare's active photo and survey's the
+//!   same way, of images other than that one, and prints `bench rename compare decoded <name>` and
+//!   `bench rename survey decoded <name>` once each view shows its photo under the new name,
+//!   exiting 1 where one did not follow. Last it parks that photo as a rename killed on its way
 //!   leaves it, with a journal naming no live process, opens the library again and prints
 //!   `bench rename put-back photos=<n> home=<bool> freed=<bool>` once the open has put it back,
 //!   `freed` saying whether the grid before the open was let go. It writes, so it refuses a

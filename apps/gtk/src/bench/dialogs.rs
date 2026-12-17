@@ -3,6 +3,8 @@
 //! each dialog through its own code and poll for what its work and the watcher make of the library.
 
 use super::{WALKED, only_in_tmp, quit};
+use crate::item::Item;
+use crate::views::Front;
 use crate::window::Window;
 use adw::prelude::*;
 use colibri_core::{Event, Kind, import, rename};
@@ -196,15 +198,18 @@ fn temps(dir: &Path) -> usize {
 /// Rename the grid's first three photos through the Rename dialog, print the selection's names
 /// once the watcher has brought the new ones in, then undo and print them again. Then rename the
 /// loupe's photo while its decode is on its way, print its name once the loupe shows it, and undo
-/// that rename first against a file at its old name and then once that file is gone. Last, leave
-/// that photo parked by a rename whose process is gone, open the library again and print what
-/// the open put back.
+/// that rename first against a file at its old name and then once that file is gone. Then rename
+/// compare's and survey's active photos the same way and print each once its view shows it.
+/// Last, leave that photo parked by a rename whose process is gone, open the library again and
+/// print what the open put back.
 pub fn rename(window: &Rc<Window>) {
     const TEMPLATE: &str = "trip-{seq:2}";
     let mut step = 0;
     let mut before: Vec<String> = Vec::new();
     // The loupe's photo's name before its rename.
     let mut old = String::new();
+    // Compare's or survey's active photo's name before its rename.
+    let mut active = String::new();
     // The grid's photos before the library opens again, which the new grid takes the place of.
     let mut earlier: Option<glib::WeakRef<gtk::GridView>> = None;
     // Whether the rating asked for during the undo has landed.
@@ -363,23 +368,99 @@ pub fn rename(window: &Rc<Window>) {
                         "bench rename undone-again {}",
                         names(std::slice::from_ref(&old))
                     );
-                    // As a run killed after parking the photo leaves it, its journal naming a pid
-                    // above the kernel's largest, which no process has.
-                    let from = root.join(&old);
-                    let parked = from.with_file_name(".colibri-rename-4194304-0-0");
-                    let etag = (std::fs::rename(&from, &parked).ok())
-                        .and_then(|()| colibri_core::fs::Etag::of(&parked).ok());
-                    let Some(etag) = etag else {
-                        eprintln!("bench rename: cannot park {old}");
-                        std::process::exit(1);
-                    };
-                    let (m, s, i) = (etag.mtime_ns, etag.size, etag.ino);
-                    let journal = format!("4194304\00\0{m}\0{s}\0{i}\0{old}\0{old}-x");
-                    let _ = std::fs::write(root.join(".colibri-rename-4194304-0.journal"), journal);
-                    earlier = Some(grid.view.downgrade());
-                    window.open(&root);
                     step = 11;
                 }
+            }
+            // Compare's active photo, then survey's, renamed while their decodes are on their
+            // way, both among the images but the loupe's, which is parked last.
+            11 | 16 => {
+                window.grid_with(None);
+                let images: Vec<Item> = (grid.items())
+                    .filter(|i| i.photo().kind == Kind::Image && i.rel() != old)
+                    .take(if step == 11 { 2 } else { 3 })
+                    .collect();
+                grid.select_items(&images);
+                crate::decodes::DELAY_MS.store(2500, Ordering::Relaxed);
+                match step {
+                    11 => crate::compare::open(window),
+                    _ => crate::survey::open(window),
+                }
+                UNDO.take();
+                step += 1;
+            }
+            12 | 17 => {
+                let view = if step == 12 {
+                    Front::Compare
+                } else {
+                    Front::Survey
+                };
+                if let [item] = &window.current()[..]
+                    && window.front() == view
+                {
+                    active = item.rel();
+                    let _ = WidgetExt::activate_action(&window.window, "win.rename", None);
+                    step += 1;
+                }
+            }
+            13 | 18 => {
+                if let Some(dialog) = window.renaming.borrow().clone() {
+                    dialog.set_template("{name}-x");
+                    step += 1;
+                }
+            }
+            14 | 19 => {
+                if let Some(dialog) = window.renaming.borrow().clone().filter(|d| d.ready()) {
+                    dialog.confirm();
+                    step += 1;
+                }
+            }
+            15 | 20 => {
+                let (view, shown) = match step {
+                    15 => {
+                        let compare = window.compare.borrow().clone();
+                        let compare = compare.filter(|c| c.sides().iter().all(|s| s.0.is_some()));
+                        ("compare", compare.and_then(|c| c.active_item()))
+                    }
+                    _ => {
+                        let survey = window.survey.borrow().clone();
+                        let survey = survey.filter(|s| s.laid().1 == s.laid().2);
+                        ("survey", survey.and_then(|s| s.active_item()))
+                    }
+                };
+                if let Some(rel) = shown
+                    .map(|i| i.rel())
+                    .filter(|_| UNDO.with_borrow(Option::is_some))
+                {
+                    println!(
+                        "bench rename {view} decoded {}",
+                        names(std::slice::from_ref(&rel))
+                    );
+                    let (stem, ext) = active.rsplit_once('.').unwrap_or((&active, ""));
+                    if rel != format!("{stem}-x.{ext}") {
+                        eprintln!("bench rename: {view} did not follow the rename");
+                        std::process::exit(1);
+                    }
+                    crate::decodes::DELAY_MS.store(0, Ordering::Relaxed);
+                    step += 1;
+                }
+            }
+            21 => {
+                // As a run killed after parking the photo leaves it, its journal naming a pid
+                // above the kernel's largest, which no process has.
+                let from = root.join(&old);
+                let parked = from.with_file_name(".colibri-rename-4194304-0-0");
+                let etag = (std::fs::rename(&from, &parked).ok())
+                    .and_then(|()| colibri_core::fs::Etag::of(&parked).ok());
+                let Some(etag) = etag else {
+                    eprintln!("bench rename: cannot park {old}");
+                    std::process::exit(1);
+                };
+                let (m, s, i) = (etag.mtime_ns, etag.size, etag.ino);
+                let journal = format!("4194304\00\0{m}\0{s}\0{i}\0{old}\0{old}-x");
+                let _ = std::fs::write(root.join(".colibri-rename-4194304-0.journal"), journal);
+                earlier = Some(grid.view.downgrade());
+                window.open(&root);
+                step = 22;
             }
             _ => {
                 let journal = root.join(".colibri-rename-4194304-0.journal");
