@@ -15,7 +15,7 @@
 //! The holder lives in `$TMPDIR/colibri-<uid>`, so the drill refuses a `TMPDIR` that is not the
 //! scratch one `build-aux/headless.sh` gives, and with it the user's own holder and shells.
 
-use super::{WALKED, ms, only_in_tmp};
+use super::{WALKED, ms, only_in_tmp, quit};
 use crate::terminal::Term;
 use crate::window::Window;
 use adw::prelude::*;
@@ -282,9 +282,7 @@ async fn end(window: &Rc<Window>, term: &Rc<Term>, lock: &Path) {
         "bench shell ended held={held} recorded={recorded} tabs={}",
         window.terminals().len()
     );
-    if let Some(app) = window.window.application() {
-        app.quit();
-    }
+    quit(&window.window.downgrade());
 }
 
 /// Look every 5 ms until `ready` gives something or `limit` passes.
@@ -303,8 +301,6 @@ async fn until<T>(limit: Duration, ready: impl Fn() -> Option<T>) -> Option<T> {
 
 /// Quit the app, then fail saying `why`.
 fn fail(window: &Window, why: &str) {
-    if let Some(app) = window.window.application() {
-        app.quit();
-    }
+    quit(&window.window.downgrade());
     super::fail("shell", why);
 }

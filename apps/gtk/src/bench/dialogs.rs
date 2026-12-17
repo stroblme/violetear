@@ -2,7 +2,7 @@
 //! `COLIBRI_BENCH_IMPORT_STOP`, `COLIBRI_BENCH_OPEN_IMPORT` and `COLIBRI_BENCH_RENAME`, which drive
 //! each dialog through its own code and poll for what its work and the watcher make of the library.
 
-use super::{WALKED, only_in_tmp};
+use super::{WALKED, only_in_tmp, quit};
 use crate::window::Window;
 use adw::prelude::*;
 use colibri_core::{Event, Kind, import, rename};
@@ -130,9 +130,7 @@ pub fn import_close(window: &Rc<Window>, source: PathBuf, window_closes: bool) {
             if !open {
                 std::process::exit(1);
             }
-            if let Some(app) = window.window.application() {
-                app.quit();
-            }
+            quit(&window.window.downgrade());
             return glib::ControlFlow::Break;
         }
         if !opened {
@@ -423,9 +421,7 @@ pub(super) fn poll(window: &Rc<Window>, mut drill: impl FnMut(&Rc<Window>) -> bo
         if !drill(&window) {
             return glib::ControlFlow::Continue;
         }
-        if let Some(app) = window.window.application() {
-            app.quit();
-        }
+        quit(&window.window.downgrade());
         glib::ControlFlow::Break
     });
 }

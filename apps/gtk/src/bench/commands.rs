@@ -4,7 +4,7 @@
 
 use super::dialogs::poll;
 use super::loupe::xtest;
-use super::{fail, ms, ready, soon};
+use super::{fail, ms, quit, ready, soon};
 use crate::palette::{self, Mode, Palette};
 use crate::window::Window;
 use adw::prelude::*;
@@ -286,9 +286,7 @@ async fn info(window: Weak<Window>, root: PathBuf) {
     if focus.is_some_and(|f| f.is::<gtk::Label>()) {
         fail("undo", "Tab from the Tags entry stopped on a details value");
     }
-    if let Some(app) = window.window.application() {
-        app.quit();
-    }
+    quit(&window.window.downgrade());
 }
 
 /// Forget a library in Open Recent by Delete, see Delete with text after the caret delete text

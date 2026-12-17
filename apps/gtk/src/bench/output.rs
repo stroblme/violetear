@@ -2,7 +2,7 @@
 //! each on a library inside `/tmp` and stepped on a timer, since the video plays and the
 //! slideshow paints in a window of its own.
 
-use super::{fail, only_in_tmp, quit, ready};
+use super::{fail, ms, only_in_tmp, quit, ready};
 use crate::item::Item;
 use crate::window::Window;
 use colibri_core::Kind;
@@ -133,7 +133,7 @@ pub fn video(window: &Rc<Window>, hold: bool) {
             }
             Video::Clip(at) => {
                 if state.is_some_and(|(prepared, ..)| prepared) {
-                    phase.set(Video::Playing(at, at.elapsed().as_secs_f64() * 1e3));
+                    phase.set(Video::Playing(at, ms(at)));
                 }
             }
             Video::Playing(at, prepared) => {
@@ -393,7 +393,7 @@ pub fn print(window: &Rc<Window>, to: String) {
                 "bench print pages={} turns={} bytes={bytes} ms={:.0} result={result:?}",
                 turns.len(),
                 turns.join(","),
-                at.elapsed().as_secs_f64() * 1e3,
+                ms(at),
             );
             // The edit's crop leaves the first photo upright, as the EXIF does the second.
             if result != gtk::PrintOperationResult::Apply

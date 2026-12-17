@@ -599,7 +599,7 @@ fn cull(window: &Rc<Window>) {
         for key in [gdk::Key::_3, gdk::Key::p] {
             loupe.press(key);
         }
-        let (writes, app) = (window.writes.clone(), window.window.application());
+        let (writes, win) = (window.writes.clone(), window.window.downgrade());
         glib::spawn_future_local(async move {
             writes.run(|| ()).await;
             let meta = colibri_core::sidecar::read(&root.join(&rel)).unwrap_or_default();
@@ -608,9 +608,7 @@ fn cull(window: &Rc<Window>) {
                 meta.rating.unwrap_or(0),
                 meta.flag.name()
             );
-            if let Some(app) = app {
-                app.quit();
-            }
+            quit(&win);
         });
         false
     });
@@ -729,9 +727,7 @@ fn after_paint(window: &Rc<Window>, drill: impl Fn(&Rc<Window>) -> bool + 'stati
         };
         if drill(&window) {
             done.set(true);
-            if let Some(app) = window.window.application() {
-                app.quit();
-            }
+            quit(&window.window.downgrade());
         }
     });
 }
@@ -758,10 +754,7 @@ fn prefs(window: &Rc<Window>) {
         else {
             return false;
         };
-        println!(
-            "bench prefs open {:.1}",
-            asked.elapsed().as_secs_f64() * 1000.0
-        );
+        println!("bench prefs open {:.1}", ms(asked));
         true
     });
 }

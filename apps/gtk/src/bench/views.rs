@@ -5,7 +5,7 @@
 use super::dialogs::heard_of;
 use super::library::measured;
 use super::loupe::xtest;
-use super::{NEVER, after_paint, fail, ready, soon, until};
+use super::{NEVER, after_paint, fail, ms, quit, ready, soon, until};
 use crate::item::Item;
 use crate::window::Window;
 use adw::prelude::*;
@@ -152,9 +152,9 @@ pub fn compare(window: &Rc<Window>, shot: PathBuf) {
                     },
                     none,
                 );
-                let (writes, app, rel) = (
+                let (writes, win, rel) = (
                     window.writes.clone(),
-                    window.window.application(),
+                    window.window.downgrade(),
                     candidate.rel(),
                 );
                 glib::spawn_future_local(async move {
@@ -165,9 +165,7 @@ pub fn compare(window: &Rc<Window>, shot: PathBuf) {
                         eprintln!("bench compare: the sidecar holds no {stars} stars");
                         std::process::exit(1);
                     }
-                    if let Some(app) = app {
-                        app.quit();
-                    }
+                    quit(&win);
                 });
             }
             // Waiting for the sidecar's write.
@@ -213,7 +211,7 @@ pub fn survey(window: &Rc<Window>) {
         }
         println!(
             "bench survey layout {rows}x{columns} tile={w}x{h} painted {:.1}",
-            at.elapsed().as_secs_f64() * 1000.0
+            ms(at)
         );
         survey.press(gdk::Key::slash);
         dropped.set(true);
@@ -505,8 +503,6 @@ pub fn menu(window: &Rc<Window>) {
         }
         xtest("key Escape; sleep 0.3").await;
         println!("bench menu done");
-        if let Some(app) = window.window.application() {
-            app.quit();
-        }
+        quit(&win);
     });
 }

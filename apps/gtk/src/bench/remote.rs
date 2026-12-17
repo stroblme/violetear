@@ -9,7 +9,7 @@
 //! with the rating in a sidecar beside it, as Save As does.
 
 use super::dialogs::poll;
-use super::{WALKED, only_in_tmp};
+use super::{WALKED, only_in_tmp, quit};
 use crate::edit::save;
 use crate::item::Item;
 use crate::source::{Detached, Source};
@@ -209,9 +209,7 @@ fn drive(window: &Rc<Window>, name: &'static str, start: Instant, root: PathBuf)
                     rated.elapsed().as_millis()
                 );
                 save_as(&window, name, &item, &root).await;
-                if let Some(app) = window.window.application() {
-                    app.quit();
-                }
+                quit(&window.window.downgrade());
             });
             step = 2;
             false
