@@ -2,6 +2,9 @@
 //! the commands (`Ctrl+P`) and the recent libraries (Open Recent, `Ctrl+R`), each matched fuzzily
 //! as it is typed, a leading `>` switching to the commands.
 //!
+//! Open Recent's rows each have a cross that forgets the library, as Delete does on the row
+//! highlighted while the entry has nothing after its caret, after accent's.
+//!
 //! Go to Photo opens on the photos opened lately, which each library keeps in the state
 //! directory, and on the rest of the library's photos once a worker has listed them, a list kept
 //! until the library's news. Commands lists the action table's commands that apply to the window
@@ -251,8 +254,8 @@ pub struct Palette {
     stack: gtk::Stack,
     /// The commands that applied as it opened, with their labels and first chords.
     commands: Vec<(&'static str, &'static str, &'static str)>,
-    /// The recent libraries but the one open, by their addresses.
-    libraries: Vec<String>,
+    /// The recent libraries but the one open, by their addresses, less those forgotten here.
+    libraries: RefCell<Vec<String>>,
     /// The library's photos, once listed, and those opened lately.
     photos: RefCell<Option<Rc<Vec<String>>>>,
     recent: Vec<String>,
@@ -335,7 +338,7 @@ pub fn open(window: &Rc<Window>, mode: Mode) -> Rc<Palette> {
         list,
         stack,
         commands,
-        libraries,
+        libraries: RefCell::new(libraries),
         photos: RefCell::new(state.photos.borrow().clone()),
         recent: state.recent.borrow().clone(),
         picked: state.picked.borrow().clone(),
@@ -411,6 +414,7 @@ impl Palette {
                 {
                     glib::Propagation::Proceed
                 }
+                gdk::Key::Delete | gdk::Key::KP_Delete => palette.delete(),
                 _ => palette.walk(key),
             }
         });
@@ -501,10 +505,9 @@ impl Palette {
                 && !fuzzy::rank(&[label_of(action)], &[], query, Corpus::Words).is_empty()
         };
         let (lead, end): (Vec<&str>, Vec<&str>) = OPENERS.into_iter().partition(named);
-        let hits = fuzzy::rank(&self.libraries, &[], query, Corpus::Paths);
-        let libraries = hits
-            .into_iter()
-            .map(|i| Row::Library(self.libraries[i].clone()));
+        let libraries = self.libraries.borrow();
+        let hits = fuzzy::rank(&libraries, &[], query, Corpus::Paths);
+        let libraries = hits.into_iter().map(|i| Row::Library(libraries[i].clone()));
         (lead.into_iter().map(opener))
             .chain(libraries)
             .chain(end.into_iter().map(opener))
@@ -625,6 +628,36 @@ impl Palette {
         }
     }
 
+    /// Forget the highlighted recent library on Delete, unless the entry's text takes the key.
+    fn delete(&self) -> glib::Propagation {
+        let (text, caret) = (self.entry.text(), self.entry.position());
+        if !delete_is_free(&text, caret, self.entry.selection_bounds().is_some()) {
+            return glib::Propagation::Proceed;
+        }
+        match self.selected().as_deref() {
+            Some(Row::Library(address)) => {
+                self.forget(address);
+                glib::Propagation::Stop
+            }
+            _ => glib::Propagation::Proceed,
+        }
+    }
+
+    /// Take `address` out of the recent libraries and out of the list, the highlight staying
+    /// where it was, and give the keyboard back to the entry, which a click on a cross takes.
+    fn forget(&self, address: &str) {
+        if let Some(window) = self.window.upgrade() {
+            window.forget(Path::new(address));
+        }
+        self.libraries.borrow_mut().retain(|a| a != address);
+        let at = self.selection.selected();
+        self.refresh(&self.entry.text());
+        if at < self.model.n_items() {
+            self.selection.set_selected(at);
+        }
+        self.entry.grab_focus();
+    }
+
     /// Open the photo, run the command or open the library `row` names.
     fn run(&self, row: &Row) {
         let Some(window) = self.window.upgrade() else {
@@ -645,7 +678,8 @@ impl Palette {
         }
     }
 
-    /// A row: an icon, a name, a dimmed place and a command's chord at its end.
+    /// A row: an icon, a name, a dimmed place, and a command's chord or a library's cross at its
+    /// end.
     fn factory(self: &Rc<Self>) -> gtk::SignalListItemFactory {
         let factory = gtk::SignalListItemFactory::new();
         let weak = Rc::downgrade(self);
@@ -670,10 +704,31 @@ impl Palette {
             let keys = adw::ShortcutLabel::new("");
             keys.add_css_class("dimmed");
             keys.add_css_class("caption");
+            // A cross, as the empty state's rows have, which leaves the keyboard in the entry.
+            let forget = gtk::Button::builder()
+                .icon_name("window-close-symbolic")
+                .tooltip_text("Remove from Recents")
+                .valign(gtk::Align::Center)
+                .focusable(false)
+                .focus_on_click(false)
+                .css_classes(["flat", "circular"])
+                .build();
+            let (palette, item_ref) = (weak.clone(), item.downgrade());
+            forget.connect_clicked(move |_| {
+                let row = item_ref.upgrade().and_then(|item| item.item());
+                let row = row.and_downcast::<glib::BoxedAnyObject>();
+                let row = row.map(|object| object.borrow::<Rc<Row>>().clone());
+                if let (Some(palette), Some(Row::Library(address))) =
+                    (palette.upgrade(), row.as_deref())
+                {
+                    palette.forget(address);
+                }
+            });
             row.append(&gtk::Image::new());
             row.append(&name);
             row.append(&place);
             row.append(&keys);
+            row.append(&forget);
             item.set_child(Some(&row));
         });
         factory.connect_bind(move |_, obj| {
@@ -689,12 +744,14 @@ impl Palette {
             let icon = row.first_child().and_downcast::<gtk::Image>();
             let name = icon.as_ref().and_then(|i| i.next_sibling());
             let place = name.as_ref().and_then(|n| n.next_sibling());
-            let keys = row.last_child().and_downcast::<adw::ShortcutLabel>();
-            let (Some(icon), Some(name), Some(place), Some(keys)) = (
+            let forget = row.last_child();
+            let keys = forget.as_ref().and_then(|f| f.prev_sibling());
+            let (Some(icon), Some(name), Some(place), Some(keys), Some(forget)) = (
                 icon,
                 name.and_downcast::<gtk::Label>(),
                 place.and_downcast::<gtk::Label>(),
-                keys,
+                keys.and_downcast::<adw::ShortcutLabel>(),
+                forget,
             ) else {
                 return;
             };
@@ -720,6 +777,7 @@ impl Palette {
             place.set_text(&under);
             keys.set_accelerator(accel);
             keys.set_visible(!accel.is_empty());
+            forget.set_visible(matches!(&*shown, Row::Library(_)));
         });
         factory
     }
@@ -750,6 +808,12 @@ impl Palette {
         *self.shown.borrow() == self.entry.text() && !self.debounce.waiting()
     }
 
+    /// The entry's text, for `COLIBRI_BENCH_RECENT`.
+    #[cfg(feature = "bench")]
+    pub fn text(&self) -> String {
+        self.entry.text().to_string()
+    }
+
     /// Pick the highlighted row, as Enter does.
     #[cfg(feature = "bench")]
     pub fn enter(&self) {
@@ -757,9 +821,23 @@ impl Palette {
     }
 }
 
+/// Whether Delete in an entry holding `text`, with its caret at `caret` and text `selected` or
+/// not, is free for the list: with nothing selected and nothing after the caret to delete.
+fn delete_is_free(text: &str, caret: i32, selected: bool) -> bool {
+    !selected && caret as usize >= text.chars().count()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn delete_forgets_a_library_only_with_nothing_after_the_caret() {
+        assert!(delete_is_free("", 0, false));
+        assert!(delete_is_free("lisböa", 6, false), "counted in characters");
+        assert!(!delete_is_free("lisbon", 3, false));
+        assert!(!delete_is_free("lisbon", 6, true));
+    }
 
     #[test]
     fn only_a_leading_angle_switches_to_the_commands() {

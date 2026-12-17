@@ -280,11 +280,15 @@
 //!   with the operation bar up, and `bench dav-loading landed photos=<m> rows=0 bar=off
 //!   said-empty=<bool>` once the walk has landed, whether the grid said it was empty meanwhile.
 //!   `COLIBRI_BENCH_DAV_SHOTS=<folder>` takes a picture at the last two.
-//! - `COLIBRI_BENCH_RECENT=1` with a folder inside `/tmp`: adds the launch's empty library to the
-//!   recent libraries, picks it in Open Recent and prints `bench recent opened windows=2 here=<name>
-//!   new=<name>` once it is open in a second window while the first keeps its own, then picks it
-//!   there again and prints `bench recent raised windows=2` once its window was raised and no
-//!   third one opened. It exits 1 where the first window lost its library.
+//! - `COLIBRI_BENCH_RECENT=1` (or `<file.png>` for a picture of Open Recent) with a folder inside
+//!   `/tmp`: adds the launch's empty library and a missing folder to the recent libraries, opens
+//!   Open Recent and presses Down and Delete through `build-aux/xtest.py`, printing `bench recent
+//!   forgot=true rows=<rows>` once the missing folder is forgotten, then types `lib`, Home and
+//!   Delete, printing `bench recent kept=true text=ib` as the text took the key. It picks the
+//!   empty library and prints `bench recent opened windows=2 here=<name> new=<name>` once it is
+//!   open in a second window while the first keeps its own, then picks it there again and prints
+//!   `bench recent raised windows=2` once its window was raised and no third one opened. It exits
+//!   1 where Delete forgot the wrong library or none, or the first window lost its library.
 
 mod commands;
 mod dialogs;

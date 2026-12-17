@@ -291,31 +291,100 @@ async fn info(window: Weak<Window>, root: PathBuf) {
     }
 }
 
-/// Pick the launch's empty library in Open Recent, see it open in a second window while the first
-/// keeps the copy, then pick it again in the first and see the second raised and no third opened.
+/// Forget a library in Open Recent by Delete, see Delete with text after the caret delete text
+/// instead, then pick the launch's empty library there, see it open in a second window while the
+/// first keeps the copy, and pick it again in the first to see the second raised and no third
+/// opened.
 pub fn recent(window: &Rc<Window>) {
     let mut step = 0;
-    let mut other = String::new();
-    // The palette of the second pick, which lets go of itself once it has run the row.
+    let (mut other, mut gone) = (String::new(), String::new());
+    let mut open: Option<Rc<Palette>> = None;
+    // The palette of the last pick, which lets go of itself once it has run the row.
     let mut picked = Weak::new();
+    let pressed: Rc<Cell<bool>> = Rc::default();
+    let mut opened = Instant::now();
+    let shot = (std::env::var("COLIBRI_BENCH_RECENT").ok())
+        .filter(|v| v.ends_with(".png"))
+        .map(PathBuf::from);
+    let press = move |steps: &'static str, pressed: &Rc<Cell<bool>>| {
+        let pressed = pressed.clone();
+        pressed.set(false);
+        glib::spawn_future_local(async move {
+            xtest(steps).await;
+            pressed.set(true);
+        });
+    };
     poll(window, move |window| {
         let Some(root) = ready(window, 1, "recent") else {
             return false;
         };
         let windows = window.shell.windows();
         let name = |w: &Window| w.library().map(|l| l.name()).unwrap_or_default();
+        let recent = || window.shell.config.borrow().recent_libraries.clone();
+        let settled = open
+            .as_ref()
+            .filter(|p| p.settled() && !p.rows().0.is_empty());
         match step {
             0 => {
-                let there = root.with_file_name("library");
-                other = there.display().to_string();
+                let (there, missing) =
+                    (root.with_file_name("library"), root.with_file_name("gone"));
+                (other, gone) = (there.display().to_string(), missing.display().to_string());
                 window.shell.update(|c| {
+                    c.touch_library(&missing);
                     c.touch_library(&there);
                     c.touch_library(&root);
                 });
-                // The libraries but the one open lead, so the empty one is the first row.
-                palette::open(window, Mode::Libraries).enter();
+                // The libraries but the one open lead: the empty one, then the missing one.
+                open = Some(palette::open(window, Mode::Libraries));
+                opened = Instant::now();
             }
-            1 => {
+            // Once libadwaita's spring has opened the dialog, about 400 ms after it is presented.
+            1 if opened.elapsed().as_millis() > 600 => {
+                if settled.is_none()
+                    || shot
+                        .as_ref()
+                        .is_some_and(|s| !super::shot(&window.window, s))
+                {
+                    return false;
+                }
+                // On the dialog's title, as a row under the pointer takes the highlight.
+                press(
+                    "move 550 192; focus; key Down; key Delete; sleep 0.3",
+                    &pressed,
+                );
+            }
+            2 if pressed.get() => {
+                let Some(palette) = settled else {
+                    return false;
+                };
+                let forgot = !recent().iter().any(|p| p.display().to_string() == gone);
+                println!("bench recent forgot={forgot} rows={}", first(palette, 2));
+                if !forgot {
+                    fail("recent", "Delete never forgot the highlighted library");
+                }
+                press("type lib; key Home; key Delete; sleep 0.3", &pressed);
+            }
+            3 if pressed.get() => {
+                let Some(palette) = settled else {
+                    return false;
+                };
+                let kept = recent().iter().any(|p| p.display().to_string() == other);
+                println!("bench recent kept={kept} text={}", palette.text());
+                if !kept {
+                    fail(
+                        "recent",
+                        "Delete forgot a library with text after the caret",
+                    );
+                }
+                palette.type_query("");
+            }
+            4 => {
+                let Some(palette) = settled.filter(|p| p.text().is_empty()) else {
+                    return false;
+                };
+                palette.enter();
+            }
+            5 => {
                 let Some(new) = windows.get(1).filter(|w| w.is_open(&other)) else {
                     return false;
                 };
@@ -332,7 +401,7 @@ pub fn recent(window: &Rc<Window>) {
                 recent.enter();
                 picked = Rc::downgrade(&recent);
             }
-            2 if picked.upgrade().is_none() => {
+            6 if picked.upgrade().is_none() => {
                 println!("bench recent raised windows={}", windows.len());
                 if windows.len() != 2 {
                     fail("recent", "picking it again opened a window");
