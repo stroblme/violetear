@@ -20,6 +20,7 @@
 //! The camera is reached through a [`Transport`], USB on `nusb` (`usb.rs`) or the fake camera of
 //! the tests and drills (`fake.rs`). Everything here blocks, so a window runs it on a thread.
 
+pub mod ftp;
 mod ptp;
 mod settings;
 mod usb;
@@ -98,8 +99,8 @@ pub struct Camera {
     pub info: DeviceInfo,
     /// The Sony protocol the camera speaks, 300 for 3.00 and 200 for 2.
     pub protocol: u16,
-    /// The files downloaded whose partner may still come, with when each came.
-    held: Vec<(File, Instant)>,
+    /// The files downloaded whose partner may still come.
+    held: Pairs,
     /// Every property as the camera described it last.
     props: Vec<Prop>,
 }
@@ -115,7 +116,7 @@ impl Camera {
             rest: Vec::new(),
             info: DeviceInfo::default(),
             protocol: 200,
-            held: Vec::new(),
+            held: Pairs::default(),
             props: Vec::new(),
         };
         camera.transact("open a session", ptp::OPEN_SESSION, &[1], None)?;
@@ -300,34 +301,15 @@ impl Camera {
                 0..=4 => format!("capt{:04}.JPG", self.tid),
                 _ => info.name,
             };
-            self.held.push((File { name, bytes }, Instant::now()));
+            self.held.push(File { name, bytes });
         }
-        Ok(self.complete(Instant::now()))
+        Ok(self.held.complete(Instant::now(), &[]))
     }
 
     /// Every file downloaded and not handed over yet, as shots, whether its partner came or not,
     /// for a session that ends, since the camera let go of them as they were read.
     pub fn rest(&mut self) -> Vec<Shot> {
-        self.complete(Instant::now() + SETTLE)
-    }
-
-    /// The shots among the files held that are complete at `now`, in the order they came.
-    fn complete(&mut self, now: Instant) -> Vec<Shot> {
-        let mut shots = Vec::new();
-        let mut held = std::mem::take(&mut self.held);
-        while let Some((first, _)) = held.first() {
-            let first = stem(&first.name);
-            let (shot, rest): (Vec<_>, Vec<_>) =
-                held.into_iter().partition(|(f, _)| stem(&f.name) == first);
-            held = rest;
-            let newest = shot.iter().map(|(_, at)| *at).max();
-            if shot.len() > 1 || newest.is_some_and(|at| now - at >= SETTLE) {
-                shots.push(shot.into_iter().map(|(f, _)| f).collect());
-            } else {
-                self.held.extend(shot);
-            }
-        }
-        shots
+        self.held.rest()
     }
 
     /// Close the session, which gives the camera its own controls back.
@@ -407,6 +389,44 @@ impl Camera {
         self.rest = bytes.split_off(len);
         tracing::trace!("received {}", hex(&bytes[..bytes.len().min(64)]));
         ptp::Container::parse(&bytes).ok_or(Error::Garbled("a container"))
+    }
+}
+
+/// The files of shots whose partner may still come, each with when it came, so a RAW+JPEG pair
+/// that comes as two files lands as one shot.
+#[derive(Default)]
+struct Pairs(Vec<(File, Instant)>);
+
+impl Pairs {
+    fn push(&mut self, file: File) {
+        self.0.push((file, Instant::now()));
+    }
+
+    /// The shots complete at `now`, in the order they came: the files sharing a stem, or one that
+    /// waited [`SETTLE`] for a partner, unless a file of their stem is still on its way, as the
+    /// stems `coming` say.
+    fn complete(&mut self, now: Instant, coming: &[String]) -> Vec<Shot> {
+        let mut shots = Vec::new();
+        let mut held = std::mem::take(&mut self.0);
+        while let Some((first, _)) = held.first() {
+            let first = stem(&first.name);
+            let (shot, rest): (Vec<_>, Vec<_>) =
+                held.into_iter().partition(|(f, _)| stem(&f.name) == first);
+            held = rest;
+            let newest = shot.iter().map(|(_, at)| *at).max();
+            let settled = shot.len() > 1 || newest.is_some_and(|at| now - at >= SETTLE);
+            if settled && !coming.contains(&first) {
+                shots.push(shot.into_iter().map(|(f, _)| f).collect());
+            } else {
+                self.0.extend(shot);
+            }
+        }
+        shots
+    }
+
+    /// Every file held, as shots, whether its partner came or not.
+    fn rest(&mut self) -> Vec<Shot> {
+        self.complete(Instant::now() + SETTLE, &[])
     }
 }
 

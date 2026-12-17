@@ -367,7 +367,7 @@
 //!   open in a second window while the first keeps its own, then picks it there again and prints
 //!   `bench recent raised windows=2` once its window was raised and no third one opened. It exits
 //!   1 where Delete forgot the wrong library or none, or the first window lost its library.
-//! - `COLIBRI_BENCH_CAMERA=1` (or `<file.png>` for a picture of the Camera tab after two shots)
+//! - `COLIBRI_BENCH_CAMERA=1` (or `<file.png>` for a picture of the Camera tab after its FTP upload)
 //!   with a folder inside `/tmp`: connects the camera crate's fake camera in the Camera tab, which
 //!   reaches the app only through `camera::open_with`, printing `bench camera connected <ms>`, and
 //!   shoots once under the import's default template, printing `bench camera dated <rel>`, then
@@ -378,12 +378,17 @@
 //!   the strip, printing `bench camera set ISO=400 pending=true applied <ms>` once the fake camera
 //!   reports it, and turns the camera's shutter dial and gives it a lens of other apertures,
 //!   printing `bench camera followed shutter=1/250 aperture=<label> apertures=5
-//!   exposure-shown-only=true` once the strip follows. Then it shoots from the tab, fires the
-//!   camera's own shutter and shoots a RAW+JPEG pair, printing `bench camera shot|fired|pair
-//!   <names>` as each lands, `bench camera listed files=5` once the grid lists them, each on its
-//!   own, and `bench camera closed session=closed` once closing the tab closed the session. It
-//!   exits 1 unless the first takes `2025/2025-08-03/DSC00001.JPG` and the rest `tether_002.JPG`,
-//!   `tether_003.JPG` and `tether_004.JPG` with `tether_004.ARW`, they hold what the camera sent,
+//!   exposure-shown-only=true` once the strip follows. Then the fake camera finds no focus, and
+//!   Shoot prints `bench camera no-focus said <ms>` once the tab said so. Then it shoots from the
+//!   tab, fires the camera's own shutter and shoots a RAW+JPEG pair, printing `bench camera
+//!   shot|fired|pair <names>` as each lands, turns the FTP receiver on at any free port and
+//!   uploads a RAW+JPEG pair to it as a camera's FTP Transfer does, printing `bench camera ftp
+//!   <names> replies=226,226 landed <ms>`, then `bench camera listed files=7` once the grid lists
+//!   them, each on its own, and `bench camera closed session=closed ftp=closed` once closing the
+//!   tab closed the session and freed the receiver's port. It exits 1 unless the first takes
+//!   `2025/2025-08-03/DSC00001.JPG` and the rest `tether_002.JPG`, `tether_003.JPG`,
+//!   `tether_004.JPG` with `tether_004.ARW` and over FTP `tether_005.JPG` with `tether_005.ARW`,
+//!   the shot without focus took no name, they hold what the camera sent,
 //!   none was read before the camera counted it, no frame was fetched behind the grid or after
 //!   the camera said a shot waits in it, ISO 400 showed as asked until the camera took it, and
 //!   each tab's close closed its session.

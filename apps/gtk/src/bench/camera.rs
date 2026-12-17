@@ -8,6 +8,7 @@ use colibri_camera::{EXPOSURE_BIAS, F_NUMBER, Fake, ISO, SHUTTER_SPEED};
 use gtk::glib;
 use gtk::prelude::*;
 use std::cell::Cell;
+use std::net::{Ipv4Addr, SocketAddr, TcpStream};
 use std::path::PathBuf;
 use std::rc::Rc;
 use std::time::{Duration, Instant};
@@ -25,6 +26,9 @@ const NAMES: [&[&str]; 3] = [
     &["tether_003.JPG"],
     &["tether_004.JPG", "tether_004.ARW"],
 ];
+
+/// The names the RAW+JPEG pair uploaded by FTP takes after the second session's shots.
+const FTP: [&str; 2] = ["tether_005.JPG", "tether_005.ARW"];
 
 /// How long the live view's frame rate is counted.
 const COUNTED: Duration = Duration::from_secs(2);
@@ -138,10 +142,6 @@ async fn drill(weak: std::rc::Weak<Window>, root: PathBuf, picture: Option<PathB
     fake.press();
     let never = "the shot fired on the camera never landed";
     soon(&win, 10, "camera", never, landed(3)).await;
-    if let Some(picture) = &picture {
-        until(&win, || camera.shown().then_some(())).await;
-        until(&win, || shot(&window.window, picture).then_some(())).await;
-    }
     fake.raw(true);
     shoot();
     soon(
@@ -177,6 +177,11 @@ async fn drill(weak: std::rc::Weak<Window>, root: PathBuf, picture: Option<PathB
     if fake.busy() > 0 {
         failed("a live-view frame was asked for after the camera said a shot waits in its memory");
     }
+    let addr = ftp(&window, &camera, &photo).await;
+    if let Some(picture) = &picture {
+        until(&win, || camera.shown().then_some(())).await;
+        until(&win, || shot(&window.window, picture).then_some(())).await;
+    }
     // The watcher brings them into the grid as any new photo, shown each on its own, since the
     // fake camera's shots share their capture time and so stack as a burst.
     window.stacks.set_active(false);
@@ -186,6 +191,7 @@ async fn drill(weak: std::rc::Weak<Window>, root: PathBuf, picture: Option<PathB
             .flat_map(|shot| shot.iter())
             .copied()
             .chain([DATED])
+            .chain(FTP)
     };
     let listed = || {
         let shown: Vec<String> = window.grid()?.items().map(|i| i.rel()).collect();
@@ -203,8 +209,67 @@ async fn drill(weak: std::rc::Weak<Window>, root: PathBuf, picture: Option<PathB
     .await;
     println!("bench camera listed files={}", files().count());
     close(&window, &camera, &fake).await;
-    println!("bench camera closed session=closed");
+    // Closing the tab turns the FTP receiver off, which frees its port.
+    let never = "closing the tab never stopped the FTP receiver";
+    soon(&win, 10, "camera", never, || {
+        TcpStream::connect(addr).is_err().then_some(())
+    })
+    .await;
+    println!("bench camera closed session=closed ftp=closed");
     quit(&win);
+}
+
+/// Turn the FTP receiver on at any free port and upload a RAW+JPEG pair to it as a camera's FTP
+/// Transfer does, which lands as the counting template's next shot beside the USB session's,
+/// and answer the receiver's address.
+async fn ftp(window: &Rc<Window>, camera: &Rc<Camera>, photo: &[u8]) -> SocketAddr {
+    let win = window.window.downgrade();
+    let Some((port, password)) = camera.receive_anywhere() else {
+        fail("camera", "the FTP receiver did not start");
+    };
+    if !camera.ftp_shown() {
+        fail(
+            "camera",
+            "the panel does not show the receiver's address and password",
+        );
+    }
+    let addr = SocketAddr::from((Ipv4Addr::LOCALHOST, port));
+    let (asked, jpeg) = (Instant::now(), photo.to_vec());
+    let uploading = std::thread::spawn(move || {
+        let files: [(&str, &[u8]); 2] = [("DSC00010.JPG", &jpeg), ("DSC00010.ARW", &[0x49; 64])];
+        colibri_camera::ftp::upload(addr, &password, &files, Duration::ZERO)
+    });
+    let landed = || (camera.paths.borrow().len() >= 5).then_some(());
+    soon(&win, 10, "camera", "the FTP upload never landed", landed).await;
+    let took = ms(asked);
+    let done = || uploading.is_finished().then_some(());
+    soon(&win, 10, "camera", "the FTP upload never ended", done).await;
+    let ended = match uploading.join() {
+        Ok(Ok(ended)) => ended,
+        _ => fail("camera", "the FTP upload failed"),
+    };
+    let root = window
+        .library()
+        .and_then(|l| Some(l.local()?.root().to_path_buf()));
+    let names: Vec<String> = (camera.paths.borrow()[4].iter())
+        .map(|p| {
+            let rel = root.as_deref().and_then(|root| p.strip_prefix(root).ok());
+            rel.unwrap_or(p).display().to_string()
+        })
+        .collect();
+    let codes: Vec<&str> = ended.iter().map(|e| e.get(..3).unwrap_or(e)).collect();
+    println!(
+        "bench camera ftp {} replies={} landed {took:.0}",
+        names.join(","),
+        codes.join(",")
+    );
+    if names != FTP || codes != ["226", "226"] {
+        fail(
+            "camera",
+            "the FTP upload did not land as the next shot of the template",
+        );
+    }
+    addr
 }
 
 /// Count the live view's frames shown and the fake camera's handed over for [`COUNTED`], with the
