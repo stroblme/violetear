@@ -1,5 +1,6 @@
 //! `COLIBRI_BENCH_SURVEY_FOLLOW`: survey following the grid's selection and holding only the
-//! photos it shows, with the outline around each photo as it is drawn.
+//! photos it shows, with the outline around each photo as it is drawn, and its active tile
+//! following a cull with Auto Advance.
 
 use super::{fail, quit, ready, soon};
 use crate::item::Item;
@@ -18,7 +19,8 @@ const LANDSCAPE: &str = "2025/2025-08 Alps/IMG_0105.JPG";
 /// `hugged` counting the photos whose frame, the outline's, is as large as the photo is drawn.
 /// Drop the active one by `/` (`dropped tiles=5 held=5`), select three in the grid while survey
 /// is in front (`followed tiles=3 held=3`), and four with the grid in front, bringing survey back
-/// (`came-back tiles=4 was=3`). Last it surveys [`PORTRAIT`] beside [`LANDSCAPE`], selected in the
+/// (`came-back tiles=4 was=3`), and rates with Auto Advance on ([`advanced`]). Last it surveys
+/// [`PORTRAIT`] beside [`LANDSCAPE`], selected in the
 /// grid, and prints `bench survey-follow pair hugged=2`, with a picture of each survey at `shot`
 /// and `<shot>.pair.png` unless that is `1`. It exits 1 where survey holds a photo it does not
 /// show, misses a change of the selection or outlines a photo's slot.
@@ -78,6 +80,7 @@ pub fn follow(window: &Rc<Window>, shot: PathBuf) {
             .set_selected_page(&window.tabs.page(&survey.page));
         let (_, held) = laid(4, "survey brought back did not follow the selection").await;
         says(&format!("came-back tiles=4 was={was} held={held}"), 4, held);
+        advanced(&window, &survey);
 
         // The pair alone selected in the grid, then survey brought back.
         window.grid_with(None);
@@ -98,6 +101,35 @@ pub fn follow(window: &Rc<Window>, shot: PathBuf) {
         picture(&window, &shot, "pair.png").await;
         quit(&win);
     });
+}
+
+/// With Auto Advance on, a rating on the first tile moves the active tile to the second, and one
+/// on the last leaves it there. Prints `bench survey-follow advanced to=1 rated=3 last=<n>`.
+fn advanced(window: &Window, survey: &crate::survey::Survey) {
+    window.shell.config.borrow_mut().auto_advance = true;
+    let key = |key: gtk::gdk::Key| survey.press(key);
+    let (items, n) = (survey.state().0, survey.state().0.len());
+    for _ in 0..n {
+        key(gtk::gdk::Key::Left);
+    }
+    key(gtk::gdk::Key::_3);
+    let (to, rated) = (survey.state().1, items[0].photo().meta.rating);
+    for _ in 0..n {
+        key(gtk::gdk::Key::Right);
+    }
+    key(gtk::gdk::Key::_2);
+    let last = survey.state().1;
+    window.shell.config.borrow_mut().auto_advance = false;
+    println!(
+        "bench survey-follow advanced to={to} rated={} last={last}",
+        rated.unwrap_or_default()
+    );
+    if to != 1 || rated != Some(3) || last != n - 1 {
+        fail(
+            "survey-follow",
+            "a rating with Auto Advance did not move to the next tile",
+        );
+    }
 }
 
 /// A picture of the window at `shot` with `extension`, unless `shot` is `1`.

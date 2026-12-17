@@ -436,7 +436,8 @@ impl Survey {
     }
 
     /// What a key does in survey: the arrows move the active tile, Enter opens it in the loupe,
-    /// `/` drops it, Escape goes back to the grid, and the culling keys cull its photo.
+    /// `/` drops it, Escape goes back to the grid, and the culling keys cull its photo, moving on
+    /// to the next tile with Auto Advance.
     fn key(&self, key: gdk::Key, state: gdk::ModifierType) -> bool {
         use gdk::Key;
         let Some(window) = self.window.upgrade() else {
@@ -461,7 +462,12 @@ impl Survey {
             Key::Escape => window.grid_with(None),
             _ => {
                 let items: Vec<Item> = self.active_item().into_iter().collect();
-                return cull::key(&window, &items, key, state);
+                if !cull::key(&window, &items, key, state) {
+                    return false;
+                }
+                if window.shell.config.borrow().auto_advance {
+                    self.set_active((at + 1).min(n - 1));
+                }
             }
         }
         true

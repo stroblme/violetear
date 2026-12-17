@@ -89,8 +89,9 @@
 //! - `COLIBRI_BENCH_SURVEY_FOLLOW=1` (or `<file.png>` for pictures of two surveys) with a folder
 //!   inside `/tmp`: surveys the grid's first six images, drops one and changes the grid's
 //!   selection with survey in front and behind, printing `bench survey-follow <opened|dropped|
-//!   followed|came-back> tiles=<n> … held=<n>` and last `bench survey-follow pair hugged=2` for a
-//!   portrait beside a landscape. It exits 1 where survey holds a photo it does not show, misses a
+//!   followed|came-back> tiles=<n> … held=<n>`, rates the first and the last tile with Auto
+//!   Advance on, printing `bench survey-follow advanced to=1 rated=3 last=<n>`, and last prints
+//!   `bench survey-follow pair hugged=2` for a portrait beside a landscape. It exits 1 where survey holds a photo it does not show, misses a
 //!   change of the selection or draws a photo's outline around more than the photo
 //!   (`survey.rs`).
 //! - `COLIBRI_BENCH_MENU=1` with a folder inside `/tmp`: opens the photo menu by real input
