@@ -1,8 +1,8 @@
 //! The grid's thumbnails, read for the cells on screen and nothing else.
 //!
-//! A cell that shows a photo asks for its thumbnail, and the asks go in small batches to the
-//! library's `thumbnails` on a worker, one batch at a time, so a fast scroll leaves the photos it
-//! passed behind once they are off screen. Each batch takes the cells nearest the middle of the
+//! A cell that shows a photo asks for its thumbnail, and the asks go in batches to the library's
+//! `thumbnails` on a worker (`Source::thumbnail_batch`), one batch at a time, so a fast scroll
+//! leaves the photos it passed behind once they are off screen. Each batch takes the cells nearest the middle of the
 //! view once a frame has laid them out, so a jump fills the view before the rows around it, which
 //! GTK binds first. Each texture is made on the worker too. A photo no cell shows keeps its
 //! texture among the last [`KEEP`] such photos, so scrolling back is instant while the memory
@@ -154,7 +154,7 @@ impl Thumbs {
                     .and_then(|c| c.upgrade())
                     .map_or(i32::MAX, |c| off_middle(&c))
             });
-            let size = std::thread::available_parallelism().map_or(4, |n| n.get());
+            let size = source.thumbnail_batch();
             *queue = shown.split_off(size.min(shown.len()));
             #[cfg(feature = "bench")]
             if seen(&shown).any(|on| !on) && seen(&queue).any(|on| on) {

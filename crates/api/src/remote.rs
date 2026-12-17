@@ -223,6 +223,32 @@ impl RemoteLibrary {
         self.cache.fetch(&made.path, made.etag, &self.shell)
     }
 
+    /// The local copies of the thumbnails of the photos at `rels`, as [`thumbnail`](Self::thumbnail)
+    /// makes each, told to `made` as each lands. A batch costs one call for the etags, and one
+    /// session for the copies the cache lacks, however many photos it holds.
+    pub fn thumbnails(&self, rels: &[String], edge_px: u32, made: impl Fn(&str, Result<PathBuf>)) {
+        let answered = self.client.call("thumbnails", json!([rels, edge_px]));
+        let answered: Vec<Result<Bytes>> = match answered {
+            Ok(answered) if Vec::len(&answered) == rels.len() => Ok(answered),
+            Ok(_) => Err(Error::Protocol(
+                "thumbnails answered another batch".to_string(),
+            )),
+            Err(e) => Err(e),
+        }
+        .unwrap_or_else(|e| rels.iter().map(|_| Err(e.clone())).collect());
+        let (mut files, mut whose) = (Vec::new(), Vec::new());
+        for (rel, bytes) in rels.iter().zip(answered) {
+            match bytes {
+                Ok(bytes) => {
+                    files.push((bytes.path, bytes.etag));
+                    whose.push(rel);
+                }
+                Err(e) => made(rel, Err(e)),
+            }
+        }
+        (self.cache).fetch_all(&files, &self.shell, |at, copy| made(whose[at], copy));
+    }
+
     /// A local copy of the photo at `rel`, and the host's etag of the file it was fetched as.
     pub fn read(&self, rel: &str) -> Result<(PathBuf, Etag)> {
         let file: Bytes = self.client.call("read", json!([rel]))?;

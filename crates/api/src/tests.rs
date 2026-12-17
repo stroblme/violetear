@@ -126,6 +126,32 @@ fn a_library_is_read_rated_and_fetched_over_the_wire() {
     wait(&events, |e| *e == Event::Changed(other.to_string()));
     assert!(library.read("../outside").is_err());
 
+    // A batch of thumbnails costs one session for the copies the cache lacks, a second batch
+    // none, and a photo that has none fails alone.
+    let mut batch: Vec<String> = (library.photos("2025/2025-08 Alps", &Query::default()))
+        .unwrap()
+        .into_iter()
+        .map(|p| p.rel)
+        .filter(|rel| rel.ends_with(".JPG"))
+        .collect();
+    assert!(batch.len() >= 2);
+    batch.push("2025/missing.jpg".to_string());
+    let made = std::sync::Mutex::new(Vec::new());
+    library.thumbnails(&batch, 256, |rel, png| {
+        made.lock().unwrap().push((rel.to_string(), png))
+    });
+    let made = made.into_inner().unwrap();
+    assert_eq!(made.len(), batch.len());
+    for (rel, png) in &made {
+        match png {
+            Ok(png) => assert!(std::fs::read(png).unwrap().starts_with(b"\x89PNG")),
+            Err(_) => assert_eq!(rel, "2025/missing.jpg"),
+        }
+    }
+    assert_eq!(fetched(), 4);
+    library.thumbnails(&batch, 256, |_, _| ());
+    assert_eq!(fetched(), 4);
+
     drop(library);
     server.join().unwrap().unwrap();
 }

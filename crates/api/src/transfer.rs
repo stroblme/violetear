@@ -2,13 +2,14 @@
 //! which a library over WebDAV (`colibri-dav`) fills through [`Cache::get`] as well.
 //!
 //! Bytes never travel in the protocol, as in accent, since base64 through a JSON parser is
-//! neither fast nor debuggable. They come by `cat` over the master into
-//! `~/.cache/colibri/remote/<host>/`, one flat folder a host, each copy named by a hash of its
+//! neither fast nor debuggable. They come by `cat` over the master, or a batch of thumbnails by
+//! one `tar`, into `~/.cache/colibri/remote/<host>/`, one flat folder a host, each copy named by a hash of its
 //! path on the host and the etag it was fetched at. A hit is therefore one `exists`, a file that
 //! changed on the host is a new name, and nothing from the wire picks where a copy is written.
 //! The folder is bounded in size, and the copies used least recently go first, by their mtime,
 //! which a hit sets to now.
 
+use std::collections::HashMap;
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
@@ -85,10 +86,7 @@ impl Cache {
                 return Err(Error::Remote(said.trim().to_string()));
             }
             if copied.map_err(|e| cached(path, e))? != etag.size {
-                return Err(Error::Remote(format!(
-                    "{} changed on the host while it was fetched",
-                    path.display()
-                )));
+                return Err(changed(path));
             }
             Ok(())
         })
@@ -103,15 +101,129 @@ impl Cache {
         name: &str,
         fill: impl FnOnce(&mut std::fs::File) -> Result<()>,
     ) -> Result<PathBuf> {
-        let copy = self.dir.join(name);
-        if touch(&copy) {
+        if let Some(copy) = self.hit(name) {
             return Ok(copy);
         }
         let _turn = self.session();
         // Another caller may have fetched it while this one waited for its turn.
-        if touch(&copy) {
+        if let Some(copy) = self.hit(name) {
             return Ok(copy);
         }
+        self.land(name, fill)
+    }
+
+    /// The copy called `name` where the cache has it, marked used now for the sweep.
+    pub fn hit(&self, name: &str) -> Option<PathBuf> {
+        let copy = self.dir.join(name);
+        touch(&copy).then_some(copy)
+    }
+
+    /// The local copies of the files on the host at `files`, each as it was at its etag, told to
+    /// `done` by its place in `files` as each lands. The cache's come at once, and the others
+    /// through one `tar` of them all run with `shell`, one session where a `cat` each would take
+    /// a round trip each. tar frames each file with its name and size, so a file that changed
+    /// since its etag, or went, fails alone.
+    pub fn fetch_all(
+        &self,
+        files: &[(PathBuf, Etag)],
+        shell: &[String],
+        done: impl Fn(usize, Result<PathBuf>),
+    ) {
+        // Each file the cache lacks, named from the root as tar names it, and its places.
+        let mut missing: HashMap<PathBuf, Vec<usize>> = HashMap::new();
+        for (at, (path, etag)) in files.iter().enumerate() {
+            match (self.hit(&name(path, *etag)), path.strip_prefix("/")) {
+                (Some(copy), _) => done(at, Ok(copy)),
+                (None, Ok(from_root)) => {
+                    missing.entry(from_root.to_path_buf()).or_default().push(at)
+                }
+                (None, Err(_)) => done(
+                    at,
+                    Err(Error::Protocol(format!(
+                        "{} is no host path",
+                        path.display()
+                    ))),
+                ),
+            }
+        }
+        if missing.is_empty() {
+            return;
+        }
+        let _turn = self.session();
+        let mut argv = shell.to_vec();
+        let names: Vec<String> = (missing.keys())
+            .map(|p| ssh::quote(&p.to_string_lossy()))
+            .collect();
+        // `-h` follows a link as `cat` would.
+        argv.push(format!("tar -chf - -C / -- {}", names.join(" ")));
+        let said = match self.untar(&argv, files, &mut missing, &done) {
+            Ok(said) => said,
+            Err(e) => e.to_string(),
+        };
+        for at in missing.into_values().flatten() {
+            let why = match said.is_empty() {
+                true => format!("{} never came from the host", files[at].0.display()),
+                false => said.clone(),
+            };
+            done(at, Err(Error::Remote(why)));
+        }
+    }
+
+    /// Run the `tar` in `argv`, landing each file of `missing` it sends that matches its etag in
+    /// `files` and taking it out of `missing`, and answer what tar said on stderr.
+    fn untar(
+        &self,
+        argv: &[String],
+        files: &[(PathBuf, Etag)],
+        missing: &mut HashMap<PathBuf, Vec<usize>>,
+        done: &impl Fn(usize, Result<PathBuf>),
+    ) -> Result<String> {
+        let mut tar = ssh::command(argv)
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .map_err(ssh::no_ssh)?;
+        let stdout = tar
+            .stdout
+            .take()
+            .ok_or(Error::Remote("tar has no stdout".to_string()))?;
+        let mut archive = tar::Archive::new(stdout);
+        let entries = archive
+            .entries()
+            .map_err(|e| Error::Remote(format!("tar: {e}")))?;
+        for entry in entries {
+            let mut entry = entry.map_err(|e| Error::Remote(format!("tar: {e}")))?;
+            let places = entry.path().ok().and_then(|p| missing.remove(p.as_ref()));
+            let Some(places) = places else { continue };
+            let (path, etag) = &files[places[0]];
+            let landed = match entry.size() == etag.size {
+                true => self.land(&name(path, *etag), |part| {
+                    std::io::copy(&mut entry, part).map_err(|e| cached(path, e))?;
+                    Ok(())
+                }),
+                false => Err(changed(path)),
+            };
+            for at in places {
+                done(at, landed.clone());
+            }
+        }
+        let mut said = String::new();
+        if let Some(mut stderr) = tar.stderr.take() {
+            let _ = stderr.read_to_string(&mut said);
+        }
+        let _ = tar.wait();
+        Ok(said.trim().to_string())
+    }
+
+    /// Write the copy called `name` through `fill` into a temp file of its own, which takes the
+    /// name only once `fill` has succeeded, so a cut fetch never stands in for a whole one.
+    fn land(
+        &self,
+        name: &str,
+        fill: impl FnOnce(&mut std::fs::File) -> Result<()>,
+    ) -> Result<PathBuf> {
+        let copy = self.dir.join(name);
         let mut part =
             tempfile::NamedTempFile::new_in(&self.dir).map_err(|e| cached(&self.dir, e))?;
         fill(part.as_file_mut())?;
@@ -218,6 +330,14 @@ fn sweep(dir: &Path, keep: u64) -> u64 {
     used
 }
 
+/// The file at `path` on the host, which no longer has the etag it was asked for at.
+fn changed(path: &Path) -> Error {
+    Error::Remote(format!(
+        "{} changed on the host while it was fetched",
+        path.display()
+    ))
+}
+
 /// A file of the cache that could not be read or written, by its path.
 fn cached(path: &Path, e: std::io::Error) -> Error {
     Error::Remote(format!("{}: {e}", path.display()))
@@ -273,5 +393,37 @@ mod tests {
         assert_eq!(std::fs::read(&c_copy).unwrap(), [3; 30]);
         assert!(a_copy.exists() && !b_copy.exists());
         assert_eq!(*locked(&cache.used), 60);
+    }
+
+    /// One `tar` brings every copy the cache lacks, each checked against its etag, so a file that
+    /// changed since and one that went fail alone, and a second batch is the cache's.
+    #[test]
+    fn a_batch_comes_in_one_stream() {
+        let dir = tempfile::tempdir().unwrap();
+        let cache = Cache::open(dir.path().join("cache"), LIMIT).unwrap();
+        let sessions = dir.path().join("sessions");
+        let count = format!(
+            "echo >> {}; eval \"$0\"",
+            ssh::quote(&sessions.to_string_lossy())
+        );
+        let shell = ["sh", "-c", &count].map(String::from);
+        let files: Vec<(PathBuf, Etag)> = (1..=3u8)
+            .map(|n| {
+                let path = dir.path().join(format!("{n}.png"));
+                std::fs::write(&path, [n; 30]).unwrap();
+                (path.clone(), Etag::of(&path).unwrap())
+            })
+            .collect();
+        std::fs::write(&files[1].0, [2; 31]).unwrap();
+        std::fs::remove_file(&files[2].0).unwrap();
+        let made = Mutex::new(Vec::new());
+        cache.fetch_all(&files, &shell, |at, copy| locked(&made).push((at, copy)));
+        let mut made = made.into_inner().unwrap();
+        made.sort_by_key(|(at, _)| *at);
+        assert_eq!(std::fs::read(made[0].1.as_ref().unwrap()).unwrap(), [1; 30]);
+        assert!(made[1].1.is_err() && made[2].1.is_err());
+        cache.fetch_all(&files[..1], &shell, |_, copy| assert!(copy.is_ok()));
+        let sessions = std::fs::read_to_string(&sessions).unwrap();
+        assert_eq!(sessions.lines().count(), 1);
     }
 }

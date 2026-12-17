@@ -22,6 +22,9 @@ serde_json = { version = "1", features = ["float_roundtrip"] }
 blake3 = "1"
 # The temp file a fetched copy is written to before it is renamed into the cache.
 tempfile.workspace = true
+# Reads the stream a batch of thumbnails comes in from the host's `tar`, which frames each file
+# with its name and size. No xattrs, which a copy in the cache never takes.
+tar = { version = "0.4", default-features = false }
 
 [dev-dependencies]
 colibri-core = { workspace = true, features = ["test-support"] }

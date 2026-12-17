@@ -227,23 +227,37 @@ impl Source {
         }
     }
 
+    /// How many thumbnails the grid asks for at once: one a core where each is made or fetched on
+    /// its own, and over ssh, where a batch costs one call and one stream however large it is, as
+    /// many as a view holds.
+    pub fn thumbnail_batch(&self) -> usize {
+        match self {
+            Source::Ssh { .. } => 64,
+            _ => std::thread::available_parallelism().map_or(4, |n| n.get()),
+        }
+    }
+
     /// The thumbnails of the photos at `rels`, each told to `made` as it lands, a thread per core
-    /// making them for a local library and as many fetches as a host or a server takes at once
-    /// for one elsewhere.
+    /// making them for a local library, one call and one stream for a batch from a host, and as
+    /// many fetches as a server takes at once over WebDAV.
     pub fn thumbnails(
         &self,
         rels: &[String],
         edge: u32,
         made: impl Fn(&str, Result<PathBuf>) + Sync,
     ) {
-        if let Source::Local(library) = self {
-            let root = library.root();
-            let paths: Vec<PathBuf> = rels.iter().map(|rel| root.join(rel)).collect();
-            return thumb::thumbnails(&paths::thumbnails_dir(), &paths, edge, |path, png| {
-                if let Some(rel) = path.strip_prefix(root).ok().and_then(Path::to_str) {
-                    made(rel, png.map_err(Into::into));
-                }
-            });
+        match self {
+            Source::Local(library) => {
+                let root = library.root();
+                let paths: Vec<PathBuf> = rels.iter().map(|rel| root.join(rel)).collect();
+                return thumb::thumbnails(&paths::thumbnails_dir(), &paths, edge, |path, png| {
+                    if let Some(rel) = path.strip_prefix(root).ok().and_then(Path::to_str) {
+                        made(rel, png.map_err(Into::into));
+                    }
+                });
+            }
+            Source::Ssh { library, .. } => return library.thumbnails(rels, edge, made),
+            Source::Dav(_) => {}
         }
         let next = AtomicUsize::new(0);
         std::thread::scope(|scope| {

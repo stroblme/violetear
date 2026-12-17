@@ -13,7 +13,7 @@ use std::io::{BufRead, BufReader, Read, Write};
 use std::path::{Component, Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::mpsc::{RecvTimeoutError, Sender, channel, sync_channel};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, PoisonError};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
@@ -503,6 +503,33 @@ fn ok<T: serde::Serialize>(r: colibri_core::Result<T>) -> Result<Value> {
     serde_json::to_value(r?).map_err(|e| Error::Protocol(format!("cannot answer: {e}")))
 }
 
+/// Where the thumbnail of each photo at `rels` is on the host and its etag, or why it has none,
+/// made one a core where the freedesktop cache lacks it, as a local batch is.
+fn thumbnails(host: &Host, rels: &[String], edge_px: u32) -> Vec<Result<Bytes>> {
+    let photos: Vec<PathBuf> = (rels.iter())
+        .filter_map(|rel| host.inside(rel).ok())
+        .collect();
+    let made = Mutex::new(HashMap::new());
+    thumb::thumbnails(&host.thumbs, &photos, edge_px, |photo, png| {
+        locked(&made).insert(photo.to_path_buf(), png);
+    });
+    let mut made = made.into_inner().unwrap_or_else(PoisonError::into_inner);
+    (rels.iter())
+        .map(|rel| {
+            let photo = host.inside(rel)?;
+            let path = match made.remove(&photo) {
+                Some(png) => png?,
+                // The same photo asked for twice was answered the first time.
+                None => thumb::thumbnail(&host.thumbs, &photo, edge_px)?,
+            };
+            Ok(Bytes {
+                etag: Etag::of(&path)?,
+                path,
+            })
+        })
+        .collect()
+}
+
 /// The methods a remote library offers, each named after the `Library` method it answers with.
 fn dispatch(host: &Host, method: &str, p: &Value) -> Result<Value> {
     let library = &host.library;
@@ -527,6 +554,7 @@ fn dispatch(host: &Host, method: &str, p: &Value) -> Result<Value> {
             let path = host.inside(&arg::<String>(p, 0)?)?;
             ok(Etag::of(&path).map(|etag| Bytes { path, etag }))
         }
+        "thumbnails" => ok(Ok(thumbnails(host, &arg::<Vec<String>>(p, 0)?, arg(p, 1)?))),
         "thumbnail" => {
             let photo = host.inside(&arg::<String>(p, 0)?)?;
             ok(
