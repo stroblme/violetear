@@ -162,9 +162,12 @@ pub(crate) fn walk(
         .cloned()
         .collect();
     removed.sort_unstable();
-    let changed: Vec<&Found> = (found.iter())
+    // Oldest first, so photos landing in a grid sorted by capture time, which most photos' mtimes
+    // follow, mostly append to it rather than shift among each other.
+    let mut changed: Vec<&Found> = (found.iter())
         .filter(|f| known.files.get(&f.entry.rel) != Some(&(f.entry.tag(), f.xmp)))
         .collect();
+    changed.sort_by_key(|f| f.entry.mtime_ns);
     let new: Vec<&str> = (seen.iter().copied())
         .filter(|rel| !known.index_folders.iter().any(|k| k == rel))
         .collect();
