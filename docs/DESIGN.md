@@ -203,10 +203,13 @@ It follows the [GNOME Human Interface Guidelines](https://developer.gnome.org/hi
   The roll-off's knee therefore sits at white by default, since a rendered photo already fits the display, and lens correction starts off.
 - **Each stage's output is cached** by `Pipeline`, so a change re-runs only the stages from the first one whose adjustments changed.
   A save keeps no stage's output and runs the stages in place on the whole photo.
+- **A part of the photo** renders through the same stages, as darktable's full-resolution preview does (`Pipeline::part`), each stage told where its pixels lie in the whole photo, so the lens's centre, the spots and the detail stages' radii are the whole photo's.
+  Its input is the part of the whole decode that the stages read, widened from the output's part back through the geometry, sharpening, noise reduction, the spots under it with their sources and the lens's distortion, and the part renders as the whole photo would, cut to it, which a test pins down.
+  On a synthetic 24 MP photo a 1400 × 900 part at 100 % took 180 ms to cut and first render with the colour stages and 670 ms with lens correction and every detail stage on, and an exposure move 45 ms and 240 ms after, on AMCOMP at a load of 13 (2026-12-17).
 - **Adjustments** (`Params`) are plain data with serde, each slider from −1 to 1 and exposure in EV, so a preset is their TOML, an older preset reads with defaults for what it lacks and a newer one's unknown key is passed over, since a config that did not parse would be moved aside whole.
   Every point in them is normalised, centres to the photo's width and height and radii to its short edge, so an edit made on the preview applies to the whole photo unchanged.
   The detail stages' radii are normalised too, so a preview resembles the export shrunk to its size.
-  A preview cannot show detail at the scale of the whole photo's pixels, though, since shrinking has averaged most of their noise away and a radius under a preview pixel still blurs one, so it overstates noise reduction and understates sharpening.
+  A preview cannot show detail at the scale of the whole photo's pixels, though, since shrinking has averaged most of their noise away and a radius under a preview pixel still blurs one, so it overstates noise reduction and understates sharpening, which a zoom to 100 % shows as the export has it.
   `geometry::to_source` and `geometry::from_source` carry a point between the output and the source, for the crop overlay and the spots, and `Geometry::turned` and `Geometry::mirrored` turn or mirror what the screen shows with the crop and keystone carried along.
   A preset in `config.toml` holds only what differs from the defaults, each value written as the f32 it is, so it reads as what it changes and a preset of the defaults is an empty table.
   The automatic fixes are pure functions of the pipeline's input, auto exposure taking the median luminance to middle grey and auto white balance turning the average colour grey.
@@ -545,8 +548,16 @@ It follows the [GNOME Human Interface Guidelines](https://developer.gnome.org/hi
 - An edited photo shows in the loupe's photo view in place of its decode, as the engine renders the preview the loupe's store keeps in linear light, on one thread holding one `Pipeline`, so each stage's output is kept from one render to the next.
   The loupe puts its newest adjustments in a slot that holds one, which the thread takes whenever it is free, so a drag that outruns the renders skips to its latest values and never queues stale ones.
   Each render comes back as a `GdkMemoryTexture` with the histogram of its bytes, and an edited photo waits for its first render as a slow photo waits for its decode (Loading), so it never flashes as it was.
-- `\` shows the original in place of the edit until it is pressed again, as in Lightroom, and a step to another photo shows that photo's edit.
-  A zoom past the preview leaves an edited photo at its preview's pixels, since the whole decode is not edited.
+- `\` shows the original in place of the edit, a tap until it is tapped again, as in Lightroom, and a long press only while it is held, past GTK's long-press time (`gtk-long-press-time`, 500 ms by default) as a long-press gesture waits (user decision 2026-12-17).
+  The original shows whole over the split view too, and a step to another photo shows that photo's edit.
+- `Y`, or Before and After in the Edit pane, shows the original left of a vertical divider and the edit right of it in one photo, sharing the zoom and the pan, as Lightroom's split view does, with Before and After in the bottom corners (`split.rs`, user decision 2026-12-17).
+  The render thread lays the two together in each render, the original through the edit's geometry alone, so both halves keep the same crop and rotation, and a drag near the divider moves it, where it stays while the split view is on.
+- A zoom past the preview's pixels renders the part of an edited photo in view at full resolution through the same pipeline (Architecture), at the zoom's scale and never past one of the photo's pixels to one of the screen's, from the photo decoded whole on a worker.
+  The render thread holds one pipeline for that part, which a slider's move keeps and a pan or a zoom makes anew, and the preview shows enlarged under the last part rendered meanwhile, and a zoom back to the preview lets go of the part and the whole decode, so their memory is held only while they are in view.
+  The thread takes the preview's render and the part's by turns, and each part newer than the one shown lands at its own place, so a drag at 100 % shows the parts as they come with the histogram following.
+- A file another tool changed while the loupe holds its decode reloads at the zoom it has, and while its photo holds edits not saved a banner over the loupe asks first (`disk.rs`, user decision 2026-12-17).
+  Reload decodes the new file and renders the same adjustments over it, and Keep Editing goes on with the old preview until the edit is saved or dropped, when the photo reloads, while a save meanwhile renders the file as it is on disk now with the edit, which the banner says.
+  A photo's decode is stamped with its file's size and mtime, read as it is decoded, so the index's news of a change tells it apart from a rating, and an overwrite of ours is no news to ask about.
 - The tools draw over the photo in the engine's own normalised points, so nothing is kept in screen pixels once a drag ends.
   The crop tool (`R`) shows the photo uncropped under its rectangle, thirds and handles, held to an aspect when one is picked, and a line drawn with the straighten tool, or with Ctrl in the crop tool, is made level or upright.
   Heal (`Q`), clone and red-eye place a disc by click, a spot's source beside it, a drag moves the disc or its source, `[` and `]` size it and Delete removes the one picked.
@@ -680,7 +691,7 @@ It follows the [GNOME Human Interface Guidelines](https://developer.gnome.org/hi
 
 - The Edit pane edits the loupe's photo while the loupe is in front with its preview decoded, and says so in a compact status page otherwise, as for a RAW, while a video's says that videos are never edited.
   `D` in the loupe brings it to the front with the keyboard on its first control, and Escape there hands the keyboard back to the photo.
-- The histogram of the latest render heads it over Auto Exposure and Auto White Balance and a strip of the built-in looks.
+- The histogram of the latest render heads it over Auto Exposure and Auto White Balance, Before and After, which turns the loupe's split view on and off, and a strip of the built-in looks.
   What red, green and blue all reach is drawn in the text colour and each channel's rise above it added over the others, so a grey photo's histogram reads grey as Lightroom's and darktable's do.
   Collapsible groups after Lightroom's Develop panel follow, White Balance, Light with clarity, Color with the HSL mixer, Curve, Detail, Lens Correction, Geometry and Retouch, and the presets, Save As…, Reset All and Overwrite… end the pane.
 - Each group starts shut, and its header holds a Revert that shows only while the group differs from its defaults, as Reset All shows only while anything does.
@@ -922,6 +933,7 @@ It follows the [GNOME Human Interface Guidelines](https://developer.gnome.org/hi
 - The loupe, each side of compare and each tile of survey wait so, each photo with a wait of its own, which a step to another photo ends.
 - A zoom past the preview keeps the preview up while the photo is decoded whole, and once that has taken 160 ms a 16 px spinner on a badge's pill in the view's top right corner says a sharper photo is coming.
   A centred spinner would hide the very part being zoomed into, while the preview enlarged is already the photo, only softer.
+  An edited photo's part in view waits so while it renders at full resolution, after each pan and zoom too.
 - An edited photo waits for its first render the same way, blank and then a centred spinner once it has taken 160 ms, crossfading to the render, so it never shows as it was (user decision 2026-12-17).
 - The window has one operation bar for all other work, as in accent, a `GtkProgressBar` right above the status bar whatever started the work (`statusbar::Progress`).
   It lies over the bottom of the main column so it reserves no height, inset as the status bar's text is and lifted 4 px off it.
@@ -1026,7 +1038,8 @@ It follows the [GNOME Human Interface Guidelines](https://developer.gnome.org/hi
 
 | Action | Keys |
 | --- | --- |
-| Show the Original | `\` |
+| Show the Original, While Held | `\`, held |
+| Before and After Side by Side | `Y` |
 | Edit Pane | `D` |
 | Crop, Heal | `R`, `Q` |
 | Put the Tool Down | `Escape`, `Enter` |
