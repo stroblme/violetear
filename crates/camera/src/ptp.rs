@@ -1,5 +1,6 @@
 // Ported from libgphoto2 (LGPL-2.1-or-later): the containers, datasets and Sony property
-// descriptions of camlibs/ptp2/ptp.h, ptp-pack.c and ptp.c.
+// descriptions of camlibs/ptp2/ptp.h, ptp-pack.c and ptp.c, and the live-view frame's header as
+// camera_capture_preview of library.c reads it.
 //
 // Copyright (C) 2001-2004 Mariusz Woloszyn <emsi@ipartners.pl>
 // Copyright (C) 2003-2024 Marcus Meissner <marcus@jet.franken.de>

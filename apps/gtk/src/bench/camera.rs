@@ -163,7 +163,7 @@ async fn drill(weak: std::rc::Weak<Window>, root: PathBuf, picture: Option<PathB
         failed("a shot was read before the camera counted it");
     }
     if fake.busy() > 0 {
-        failed("a live-view frame was asked for while a shot waited in the camera's memory");
+        failed("a live-view frame was asked for after the camera said a shot waits in its memory");
     }
     // The watcher brings them into the grid as any new photo, shown each on its own, since the
     // fake camera's shots share their capture time and so stack as a burst.

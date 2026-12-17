@@ -219,23 +219,26 @@ fn a_half_press_focuses_without_a_shot() {
 
 #[test]
 fn settings_read_as_a_photographer_reads_them() {
-    // Values the a7C II offered, with what gphoto2 printed for them in brackets.
+    // Values the a7C II offered, each with what gphoto2 printed for it.
     let cases = [
-        (ISO, 0x00ff_ffff, "Auto"),              // Auto ISO
-        (ISO, 0x1000_0040, "64 Multi Frame NR"), // 64 Multi Frame Noise Reduction
-        (ISO, 100, "100"),                       // 100
-        (SHUTTER_SPEED, 19_660_810, "30″"),      // 30
-        (SHUTTER_SPEED, 2_097_162, "3.2″"),      // 32/10
-        (SHUTTER_SPEED, 65_736, "1/200"),        // 1/200
-        (SHUTTER_SPEED, 0, "Bulb"),              // Bulb
-        (F_NUMBER, 180, "f/1.8"),                // f/1,8
-        (F_NUMBER, 1000, "f/10"),                // f/10
-        (EXPOSURE_BIAS, 300, "+0.3 EV"),         // 0,3
-        (EXPOSURE_BIAS, -1700, "−1.7 EV"),       // -1,7
-        (EXPOSURE_BIAS, 0, "±0.0 EV"),           // 0
-        (FOCUS_MODE, 2, "AF-S"),                 // Automatic
-        (FOCUS_MODE, 0x8005, "AF-A"),            // AF-A
-        (FOCUS_MODE, 1, "MF"),                   // Manual
+        (ISO, 0x00ff_ffff, "Auto"), // Auto ISO
+        // 64 Multi Frame Noise Reduction, an extended speed Sony shows as a number.
+        (ISO, 0x1000_0040, "64"),
+        // Multi Frame Noise Reduction as libgphoto2 reads its flag, which no recording holds.
+        (ISO, 0x0100_0040, "64 Multi Frame NR"),
+        (ISO, 100, "100"),                  // 100
+        (SHUTTER_SPEED, 19_660_810, "30″"), // 30
+        (SHUTTER_SPEED, 2_097_162, "3.2″"), // 32/10
+        (SHUTTER_SPEED, 65_736, "1/200"),   // 1/200
+        (SHUTTER_SPEED, 0, "Bulb"),         // Bulb
+        (F_NUMBER, 180, "f/1.8"),           // f/1,8
+        (F_NUMBER, 1000, "f/10"),           // f/10
+        (EXPOSURE_BIAS, 300, "+0.3 EV"),    // 0,3
+        (EXPOSURE_BIAS, -1700, "−1.7 EV"),  // -1,7
+        (EXPOSURE_BIAS, 0, "±0.0 EV"),      // 0
+        (FOCUS_MODE, 2, "AF-S"),            // Automatic
+        (FOCUS_MODE, 0x8005, "AF-A"),       // AF-A
+        (FOCUS_MODE, 1, "MF"),              // Manual
     ];
     for (code, value, label) in cases {
         assert_eq!(super::label(code, &Value::Int(value)), label);

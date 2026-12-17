@@ -18,13 +18,16 @@ use std::cell::{Cell, RefCell};
 use std::path::{Path, PathBuf};
 use std::rc::{Rc, Weak};
 use std::sync::{Arc, Mutex, PoisonError, mpsc};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 /// How long a poll waits for the camera's news, which a press of Shoot waits behind at most.
 const POLL: Duration = Duration::from_millis(100);
 /// How long the live view waits after the camera had no frame ready, where libgphoto2 waits 20 ms,
 /// so a frame comes at most this late.
 const RETRY: Duration = Duration::from_millis(10);
+/// How long the live view rests after the camera failed a frame, since libgphoto2 fails only that
+/// one call and a body may refuse frames for a while.
+const STALLED: Duration = Duration::from_secs(1);
 /// How long a setting asked of the camera shows as asked before the strip goes back to what the
 /// camera says, since a setting can take seconds.
 const PENDING: Duration = Duration::from_secs(5);
@@ -55,6 +58,8 @@ enum News {
     Connected(String),
     /// A live-view frame waits in the session's slot.
     Frame,
+    /// The camera failed a frame, so the stage drops the one it shows.
+    Stalled,
     /// The settings of the strip as the camera describes them now.
     Settings(Vec<Prop>),
     /// The camera did not take the setting of this code, with why.
@@ -581,6 +586,14 @@ impl Camera {
         };
         match news {
             News::Frame => return self.show_frame(),
+            News::Stalled => {
+                self.live.set_paintable(None::<&gdk::Paintable>);
+                let stage = match self.last.paintable() {
+                    Some(_) => "last",
+                    None => "status",
+                };
+                return self.stage.set_visible_child_name(stage);
+            }
             News::Settings(props) => {
                 for dial in &self.dials {
                     match props.iter().find(|p| p.code == dial.code) {
@@ -907,9 +920,9 @@ fn session(
             ))),
         }
     };
-    // Whether the tab is in front, whether the camera gives a live view, and whether it had no
-    // frame ready when last asked.
-    let (mut live, mut gives_live, mut waiting) = (false, true, false);
+    // Whether the tab is in front, when the live view may be asked for again after the camera
+    // failed a frame and whether that was told, and whether no frame was ready when last asked.
+    let (mut live, mut resume, mut told_stall, mut waiting) = (false, Instant::now(), false, false);
     let mut told: Vec<Prop> = Vec::new();
     let failed = loop {
         match asked.try_recv() {
@@ -938,7 +951,7 @@ fn session(
         // ponytail: the settings are read before each frame, which the a7C II took 11 to 128 ms
         // for under libgphoto2's debug log; read them every POLL while viewing if that halves the
         // frame rate.
-        let viewing = live && gives_live;
+        let viewing = live && Instant::now() >= resume;
         let wait = match (viewing, waiting) {
             (false, _) => POLL,
             (true, false) => Duration::ZERO,
@@ -979,10 +992,15 @@ fn session(
             Err(colibri_camera::Error::Usb(e)) => {
                 break Some(format!("Cannot reach the camera: {e}"));
             }
-            // The session shoots on without it.
+            // The session shoots on meanwhile.
             Err(e) => {
-                gives_live = false;
-                say(News::Lost(format!("The camera gives no live view: {e}")));
+                resume = Instant::now() + STALLED;
+                say(News::Stalled);
+                if !std::mem::replace(&mut told_stall, true) {
+                    say(News::Lost(format!(
+                        "The camera gave no live-view frame: {e}"
+                    )));
+                }
             }
         }
     };

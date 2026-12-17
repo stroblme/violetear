@@ -31,8 +31,9 @@ pub const SETTINGS: [(u16, &str); 5] = [
     (FOCUS_MODE, "Focus"),
 ];
 
-/// Sony's ISO is the speed in its low 24 bits, all set for Auto, and Multi Frame Noise Reduction
-/// in its top 8.
+/// Sony's ISO is the speed in its low 24 bits, all set for Auto, and flags in its top 8, 1 and 2
+/// for Multi Frame Noise Reduction as libgphoto2 reads them. The a7C II flags its extended speeds
+/// with 0x10, which libgphoto2 also calls noise reduction, and Sony shows them as numbers.
 const ISO_AUTO: i128 = 0x00ff_ffff;
 
 /// `value` of setting `code` as a photographer reads it, as `1/200`, `f/1.8` or `+0.3 EV`.
@@ -49,8 +50,9 @@ pub fn label(code: u16, value: &Value) -> String {
                 speed => speed.to_string(),
             };
             match v >> 24 {
-                0 => speed,
-                _ => format!("{speed} Multi Frame NR"),
+                1 => format!("{speed} Multi Frame NR"),
+                2 => format!("{speed} Multi Frame NR High"),
+                _ => speed,
             }
         }
         SHUTTER_SPEED if v == 0 => "Bulb".into(),

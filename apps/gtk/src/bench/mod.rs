@@ -384,9 +384,9 @@
 //!   own, and `bench camera closed session=closed` once closing the tab closed the session. It
 //!   exits 1 unless the first takes `2025/2025-08-03/DSC00001.JPG` and the rest `tether_002.JPG`,
 //!   `tether_003.JPG` and `tether_004.JPG` with `tether_004.ARW`, they hold what the camera sent,
-//!   none was read before the camera counted it, no frame was fetched behind the grid or while a
-//!   shot waited in the camera, ISO 400 showed as asked until the camera took it, and each tab's
-//!   close closed its session.
+//!   none was read before the camera counted it, no frame was fetched behind the grid or after
+//!   the camera said a shot waits in it, ISO 400 showed as asked until the camera took it, and
+//!   each tab's close closed its session.
 
 mod camera;
 mod commands;

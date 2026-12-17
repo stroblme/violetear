@@ -70,7 +70,9 @@ struct State {
     /// When the last live-view frame was handed over, and how many were.
     frame_at: Option<Instant>,
     frames: u32,
-    /// Live-view frames asked for while a file waited in memory.
+    /// What the last read of the settings said `ObjectInMemory` was, and the live-view frames
+    /// asked for since while it said a file waits.
+    reported: u16,
     busy: u32,
 }
 
@@ -96,6 +98,7 @@ impl Fake {
             writes: Vec::new(),
             frame_at: None,
             frames: 0,
+            reported: 0,
             busy: 0,
         })))
     }
@@ -152,7 +155,8 @@ impl Fake {
         self.state().frames
     }
 
-    /// How many live-view frames were asked for while a file waited in the camera's memory.
+    /// How many live-view frames were asked for after the settings said a file waits in the
+    /// camera's memory, which is all a computer can know of it.
     pub fn busy(&self) -> u32 {
         self.state().busy
     }
@@ -223,7 +227,8 @@ impl State {
                 self.changed();
             }
         }
-        self.put_value(ptp::OBJECT_IN_MEMORY, self.in_memory().into());
+        self.reported = self.in_memory();
+        self.put_value(ptp::OBJECT_IN_MEMORY, self.reported.into());
         self.put_value(ptp::FOCUS_FOUND, if self.focused { 2 } else { 1 });
         self.counting = self.counting.saturating_sub(1);
         self.props.clone()
@@ -274,7 +279,7 @@ impl State {
             }
             ptp::SDIO_GET_ALL_EXT_DEVICE_PROP_INFO => (Some(self.read_props()), ptp::OK),
             ptp::GET_OBJECT_INFO | ptp::GET_OBJECT if params.first() == Some(&ptp::LIVE_VIEW) => {
-                if self.in_memory() != 0 {
+                if self.reported != 0 {
                     self.busy += 1;
                 }
                 // As the a7C II described its frame.

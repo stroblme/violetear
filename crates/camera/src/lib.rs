@@ -1,5 +1,6 @@
-// Ported from libgphoto2 (LGPL-2.1-or-later): Sony's connect and capture of
-// camlibs/ptp2/library.c (camera_init, camera_sony_capture, camera_wait_for_event), the
+// Ported from libgphoto2 (LGPL-2.1-or-later): Sony's connect, capture and live view of
+// camlibs/ptp2/library.c (camera_init, camera_sony_capture, camera_wait_for_event,
+// camera_capture_preview), its settings written as config.c's _put_Sony_* write them, the
 // transactions of ptp.c and the framing of usb.c.
 //
 // Copyright (C) 2001-2005 Mariusz Woloszyn <emsi@ipartners.pl>
@@ -204,7 +205,8 @@ impl Camera {
     /// once the camera took it, and that may take seconds. A body of protocol 3 takes the value
     /// itself, as libgphoto2 sets it.
     // ponytail: protocol 2 bodies step a setting through ControlDevice (libgphoto2's
-    // _put_sony_value_*), which is left out until colibri meets one; they refuse this.
+    // _put_sony_value_*), which is left out until colibri meets one, and how one answers this is
+    // untested.
     pub fn set(&mut self, code: u16, value: &Value) -> Result<()> {
         let kind = match self.props.iter().find(|p| p.code == code) {
             // libgphoto2 writes the aperture in 32 bits, though the camera describes it in 16.
@@ -217,8 +219,9 @@ impl Camera {
         (self.transact("change the setting", set, &[code.into()], Some(&data))).map(drop)
     }
 
-    /// The live view's next frame, a JPEG, or `None` while the camera has none ready or holds a
-    /// file in its memory, as libgphoto2 reads it: the frame's info, then the frame.
+    /// The live view's next frame, a JPEG, or `None` while the camera has none ready or its
+    /// settings last read said a file waits in its memory, as libgphoto2 reads it: the frame's
+    /// info, then the frame.
     ///
     /// libgphoto2 asks again for up to 50 tries, which here is the caller's next turn, so a press
     /// of Shoot never waits behind it.
