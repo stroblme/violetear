@@ -20,8 +20,8 @@ use std::sync::OnceLock;
 use rayon::prelude::*;
 use serde::{Deserialize, Serialize};
 
-use super::Rgba32F;
 use super::geometry::catmull_rom;
+use super::{Frame, Rgba32F};
 use crate::photo::Exif;
 
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
@@ -134,10 +134,54 @@ pub(super) fn find(info: &LensInfo) -> Option<Profile> {
     })
 }
 
-/// `src` corrected as `lens` and its `profile` say, into `dst`.
-pub(super) fn apply(lens: &Lens, profile: Option<&Profile>, src: &Rgba32F, dst: &mut Rgba32F) {
+/// `src`, the part `frame` says of its photo, corrected as `lens` and its `profile` say, into
+/// `dst`.
+pub(super) fn apply(
+    lens: &Lens,
+    profile: Option<&Profile>,
+    frame: &Frame,
+    src: &Rgba32F,
+    dst: &mut Rgba32F,
+) {
     let profile = profile.filter(|_| lens.corrects());
-    Correction::new(lens, profile, src.width, src.height).run(src, dst);
+    let (width, height) = frame.size;
+    Correction::new(lens, profile, width, height).run(src, dst, frame.at);
+}
+
+/// The part `[x0, y0, x1, y1]` of a photo of `size` that holds the corrected photo's part `rect`
+/// and what it samples, as far as the bicubic's taps reach, since the correction writes onto the
+/// grid it reads from.
+pub(super) fn reach(
+    lens: &Lens,
+    profile: Option<&Profile>,
+    (width, height): (u32, u32),
+    rect: [i64; 4],
+) -> [i64; 4] {
+    let profile = profile.filter(|_| lens.corrects());
+    let correction = Correction::new(lens, profile, width, height);
+    if !(correction.distortion || correction.tca) {
+        return rect;
+    }
+    // A lens's smooth model maps the part's inside within what its border maps to.
+    let [x0, y0, x1, y1] = rect;
+    let along = |a: i64, b: i64| (a..b).step_by(CELL).chain([b - 1]);
+    let border: Vec<(i64, i64)> = (along(x0, x1).flat_map(|x| [(x, y0), (x, y1 - 1)]))
+        .chain(along(y0, y1).flat_map(|y| [(x0, y), (x1 - 1, y)]))
+        .collect();
+    let mut out = [x0, y0, x1, y1].map(|v| v as f32);
+    for (x, y) in border {
+        let s = correction.sources(x as f32, y as f32);
+        for c in 0..3 {
+            let [u, v] = [s[2 * c], s[2 * c + 1]];
+            out = [out[0].min(u), out[1].min(v), out[2].max(u), out[3].max(v)];
+        }
+    }
+    [
+        out[0].floor() as i64 - 2,
+        out[1].floor() as i64 - 2,
+        out[2].ceil() as i64 + 3,
+        out[3].ceil() as i64 + 3,
+    ]
 }
 
 /// The corrections set up for a photo's size, those of its profile that LensFun holds
@@ -238,16 +282,28 @@ impl Correction {
         out
     }
 
-    /// `src` corrected into `dst`. The source points and gains are worked out on a grid of
-    /// `CELL` pixels and interpolated bilinearly in between, which the smooth lens models allow
-    /// within a thousandth of a pixel at 24 MP. Without distortion or TCA each pixel keeps its
-    /// place and takes only its gain.
-    fn run(&self, src: &Rgba32F, dst: &mut Rgba32F) {
-        let columns = src.width as usize / CELL + 2;
-        let rows = src.height as usize / CELL + 2;
+    /// `src`, which lies at `at` in its photo, corrected into `dst`. The source points and gains
+    /// are worked out on a grid of `CELL` pixels of the photo and interpolated bilinearly in
+    /// between, which the smooth lens models allow within a thousandth of a pixel at 24 MP, so a
+    /// part takes the points the whole photo does. Without distortion or TCA each pixel keeps
+    /// its place and takes only its gain.
+    fn run(&self, src: &Rgba32F, dst: &mut Rgba32F, (ax, ay): (u32, u32)) {
+        let (ax, ay) = (ax as usize, ay as usize);
+        let (gx, gy) = (ax / CELL, ay / CELL);
+        let columns = (ax + src.width as usize) / CELL + 2 - gx;
+        let rows = (ay + src.height as usize) / CELL + 2 - gy;
+        let (fx, fy) = (ax as f32, ay as f32);
         let grid: Vec<[f32; 7]> = (0..columns * rows)
             .into_par_iter()
-            .map(|i| self.sources(((i % columns) * CELL) as f32, ((i / columns) * CELL) as f32))
+            .map(|i| {
+                let (x, y) = ((gx + i % columns) * CELL, (gy + i / columns) * CELL);
+                let mut s = self.sources(x as f32, y as f32);
+                for c in 0..3 {
+                    s[2 * c] -= fx;
+                    s[2 * c + 1] -= fy;
+                }
+                s
+            })
             .collect();
         let warps = self.distortion || self.tca;
         let (w, h) = (src.width as isize, src.height as isize);
@@ -259,9 +315,9 @@ impl Correction {
             .enumerate()
             .for_each(|(y, row)| {
                 let (grid, data) = (grid.as_slice(), src.data.as_slice());
-                let (j, ty) = (y / CELL, (y % CELL) as f32 / CELL as f32);
+                let (j, ty) = ((ay + y) / CELL - gy, ((ay + y) % CELL) as f32 / CELL as f32);
                 for (x, out) in row.as_chunks_mut::<4>().0.iter_mut().enumerate() {
-                    let (i, tx) = (x / CELL, (x % CELL) as f32 / CELL as f32);
+                    let (i, tx) = ((ax + x) / CELL - gx, ((ax + x) % CELL) as f32 / CELL as f32);
                     let cell = |i: usize, j: usize| grid[j * columns + i];
                     let top = mix(cell(i, j), cell(i + 1, j), tx);
                     let s = mix(top, mix(cell(i, j + 1), cell(i + 1, j + 1), tx), ty);
@@ -364,7 +420,7 @@ mod tests {
         };
         let src = ramp();
         let mut out = Rgba32F::default();
-        apply(&lens, Some(&profile), &src, &mut out);
+        apply(&lens, Some(&profile), &Frame::of(&src), &src, &mut out);
 
         let correction = Correction::new(&lens, Some(&profile), 300, 200);
         let (h, d, centre) = (100.0, 1.0 - a - b - c, [149.5f32, 99.5]);
@@ -422,7 +478,7 @@ mod tests {
             ..Lens::default()
         };
         let mut out = Rgba32F::default();
-        apply(&lens, Some(&profile), &grey, &mut out);
+        apply(&lens, Some(&profile), &Frame::of(&grey), &grey, &mut out);
         assert!(at(&out, 0, 0) > 1.5 * 0.2, "{}", at(&out, 0, 0));
         assert!((at(&out, 150, 100) - 0.2).abs() < 1e-3);
 
@@ -430,7 +486,7 @@ mod tests {
             manual_vignetting: -1.0,
             ..Lens::default()
         };
-        apply(&manual, None, &grey, &mut out);
+        apply(&manual, None, &Frame::of(&grey), &grey, &mut out);
         assert!((at(&out, 0, 0) - 0.1).abs() < 1e-6, "{}", at(&out, 0, 0));
     }
 

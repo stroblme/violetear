@@ -1,0 +1,306 @@
+//! The part of an edited photo in view, rendered at full resolution once a zoom goes past the
+//! preview's pixels, as darktable's full-resolution preview renders it.
+//!
+//! The photo is decoded whole on a worker the first time, and the render thread holds one
+//! pipeline over the part a view needs at the zoom's scale, never more than one of the photo's
+//! pixels to one of the screen's ([`Pipeline::part`]). A slider's move keeps that pipeline's
+//! stages while the view stays, and a pan or a zoom makes the part anew. Meanwhile the preview
+//! shows enlarged under the last part rendered, with the corner's small spinner, and a zoom back
+//! to the preview lets go of the part's pipeline and of the whole decode.
+
+use super::Loupe;
+use crate::decodes::{Shown, srgb_texture};
+use crate::work::off_thread;
+use colibri_core::develop::{LensInfo, Params, Pipeline, Rgba32F, geometry, scaled_size};
+use colibri_core::{color, decode};
+use gtk::prelude::*;
+use gtk::{gdk, glib};
+use std::cell::{Cell, RefCell};
+use std::rc::Rc;
+use std::sync::{Arc, Weak};
+use std::time::Instant;
+
+/// A part asked for.
+pub(super) struct Job {
+    rel: String,
+    whole: Arc<Rgba32F>,
+    lens: LensInfo,
+    params: Params,
+    scale: f32,
+    /// `[x, y, width, height]` of the output at `scale`.
+    out: [u32; 4],
+    /// The same as fractions of the output, `[left, top, right, bottom]`, where it is drawn.
+    part: [f64; 4],
+    seq: u64,
+}
+
+pub(super) enum Ask {
+    Render(Box<Job>),
+    /// Let go of the part's pipeline, as the zoom is back at the preview.
+    Drop,
+}
+
+/// A part rendered.
+pub(super) struct Frame {
+    rel: String,
+    seq: u64,
+    texture: gdk::Texture,
+    part: [f64; 4],
+    /// How long the engine took, a new part made included.
+    ms: f64,
+}
+
+/// The part's pipeline on the render thread, with the whole decode it was cut from, held weakly
+/// as the preview's is.
+pub(super) type Held = Option<(Weak<Rgba32F>, Pipeline)>;
+
+/// Render `job`, from the pipeline held where it covers the part and its adjustments, else from
+/// a new one, the old let go of first so two parts are never held at once.
+pub(super) fn render(held: &mut Held, job: Box<Job>) -> Option<Frame> {
+    let start = Instant::now();
+    let covers = (held.as_ref()).is_some_and(|(whole, pipeline)| {
+        whole.as_ptr() == Arc::as_ptr(&job.whole)
+            && pipeline.covers(job.scale, &job.params, job.out)
+    });
+    if !covers {
+        *held = None;
+        let made = Pipeline::part(&job.whole, job.scale, job.lens, &job.params, job.out);
+        let pipeline = made
+            .inspect_err(|e| tracing::warn!("Cannot render the part in view: {e}"))
+            .ok()?;
+        *held = Some((Arc::downgrade(&job.whole), pipeline));
+    }
+    let (_, pipeline) = held.as_mut()?;
+    let out = pipeline.render(&job.params);
+    let texture = srgb_texture(out.width, out.height, color::to_srgb8(out));
+    Some(Frame {
+        rel: job.rel,
+        seq: job.seq,
+        texture,
+        part: job.part,
+        ms: start.elapsed().as_secs_f64() * 1e3,
+    })
+}
+
+/// The photo, the adjustments, the scale and the output's part a part was asked with.
+type Asked = (String, Params, f32, [u32; 4]);
+
+/// The loupe's side of the part.
+#[derive(Default)]
+pub(super) struct State {
+    /// The photo decoded whole, by its path, once a zoom past the preview asked for it.
+    whole: RefCell<Option<(String, Arc<Rgba32F>)>>,
+    /// The path of the photo whose whole decode is on its way, or failed.
+    decoding: RefCell<Option<String>>,
+    /// What the last part was asked with, so the same again asks nothing.
+    last: RefCell<Option<Asked>>,
+    asked: Cell<u64>,
+    /// The number of the part shown, below which none lands, raised to the last asked as the
+    /// part is let go of.
+    floor: Cell<u64>,
+    /// Whether anything is held or shown, which a zoom back to the preview lets go of.
+    active: Cell<bool>,
+    /// Whether a look at the view is due once the zoom or the pan has been laid out.
+    due: Cell<bool>,
+    /// The part shown over the preview.
+    pub(super) picture: gtk::Picture,
+    /// The size of the part shown and what the engine took for it, and how many parts were
+    /// shown, for the editing drill.
+    #[cfg(feature = "bench")]
+    shown: Cell<Option<(i32, i32, f64)>>,
+    #[cfg(feature = "bench")]
+    count: Cell<u32>,
+}
+
+impl State {
+    /// Keep the whole decode under its photo's new name.
+    pub(super) fn renamed(&self, moves: &[(String, String)]) {
+        if let Some((rel, _)) = self.whole.borrow_mut().as_mut()
+            && let Some((_, to)) = moves.iter().find(|(from, _)| from == rel)
+        {
+            rel.clone_from(to);
+        }
+        self.last.take();
+    }
+
+    /// Let go of the whole decode and what was asked, so a part on its way lands as stale,
+    /// answering whether anything was held.
+    fn clear(&self) -> bool {
+        self.whole.take();
+        self.decoding.take();
+        self.last.take();
+        self.floor.set(self.asked.get());
+        self.active.replace(false)
+    }
+}
+
+impl Loupe {
+    /// Look at the view again once the zoom or the pan just made is laid out.
+    pub(super) fn want_part_soon(self: &Rc<Self>) {
+        if self.preview.part.due.replace(true) {
+            return;
+        }
+        let weak = Rc::downgrade(self);
+        glib::idle_add_local_once(move || {
+            if let Some(loupe) = weak.upgrade() {
+                loupe.preview.part.due.set(false);
+                loupe.want_part();
+            }
+        });
+    }
+
+    /// Ask for the part in view where the zoom has gone past the preview's pixels of an edited
+    /// photo, decoding the photo whole first, and let go of the part otherwise.
+    pub(super) fn want_part(&self) {
+        let Some((rel, params, scale)) = self.part_wanted() else {
+            return self.drop_part();
+        };
+        let state = &self.preview.part;
+        state.active.set(true);
+        let whole = (state.whole.borrow().as_ref())
+            .filter(|(r, _)| *r == rel)
+            .map(|(_, whole)| whole.clone());
+        let Some(whole) = whole else {
+            return self.decode_whole(&rel);
+        };
+        let Some(view) = self.viewer.in_view() else {
+            return;
+        };
+        let (w, h) = scaled_size(whole.width, whole.height, scale);
+        let (fw, fh) = geometry::frame_size(w, h, &params.geometry);
+        let (fw, fh) = (f64::from(fw), f64::from(fh));
+        let [x0, y0] = [view[0] * fw, view[1] * fh].map(|v| v.floor());
+        let [x1, y1] = [(view[2] * fw).ceil().min(fw), (view[3] * fh).ceil().min(fh)];
+        let out = [x0, y0, (x1 - x0).max(1.0), (y1 - y0).max(1.0)].map(|v| v as u32);
+        let asked = Some((rel.clone(), params.clone(), scale, out));
+        if *state.last.borrow() == asked {
+            return;
+        }
+        state.last.replace(asked);
+        let seq = state.asked.get() + 1;
+        state.asked.set(seq);
+        let lens =
+            (self.item()).map_or_else(LensInfo::default, |i| LensInfo::from(&i.photo().exif));
+        let part = [x0 / fw, y0 / fh, x1 / fw, y1 / fh];
+        self.preview.put_part(Ask::Render(Box::new(Job {
+            rel,
+            whole,
+            lens,
+            params,
+            scale,
+            out,
+            part,
+            seq,
+        })));
+        self.viewer.sharpen();
+    }
+
+    /// The photo shown, its adjustments and the scale a part of it renders at, where the photo
+    /// is edited, shows its edit and is zoomed past the preview's pixels: the zoom, never past
+    /// one of the photo's pixels to one of the screen's.
+    fn part_wanted(&self) -> Option<(String, Params, f32)> {
+        let (rel, params) = self.adjustments()?;
+        if params == Params::default() || self.preview.before.get() {
+            return None;
+        }
+        let zoom = self.viewer.zoom().flatten()?;
+        let Some(Shown::Photo { full, .. }) = self.viewer.shown() else {
+            return None;
+        };
+        let rendered = self.preview.rendered.borrow();
+        let preview = rendered.as_ref().filter(|r| r.rel == rel)?.texture.width();
+        (zoom * f64::from(full.0) > f64::from(preview)).then(|| (rel, params, zoom.min(1.0) as f32))
+    }
+
+    /// Decode the photo at `rel` whole on a worker, unless that is on its way or failed, and ask
+    /// for its part once it lands.
+    fn decode_whole(&self, rel: &str) {
+        let state = &self.preview.part;
+        if state.decoding.borrow().as_deref() == Some(rel) {
+            return;
+        }
+        let Some(source) = self.window.upgrade().and_then(|w| w.library()) else {
+            return;
+        };
+        state.decoding.replace(Some(rel.to_string()));
+        self.viewer.sharpen();
+        let (window, asked) = (self.window.clone(), rel.to_string());
+        glib::spawn_future_local(async move {
+            let path = asked.clone();
+            let whole = off_thread("decode", move || {
+                let file = source.file(&path).ok()?;
+                decode::decode(&file).ok().map(|d| Arc::new(d.pixels))
+            })
+            .await
+            .flatten();
+            let Some(loupe) = window.upgrade().and_then(|w| w.loupe()) else {
+                return;
+            };
+            let state = &loupe.preview.part;
+            // Let go of meanwhile, or failed, which is not tried again for this photo.
+            if state.decoding.borrow().as_deref() != Some(&asked) {
+                return;
+            }
+            let Some(whole) = whole else {
+                return loupe.viewer.sharpened();
+            };
+            state.decoding.take();
+            state.whole.replace(Some((asked, whole)));
+            loupe.want_part();
+        });
+    }
+
+    /// Show `frame` over the preview, if it is of the photo shown, newer than the part shown
+    /// and still wanted, so a drag shows each part as it lands, each at its own place, and the
+    /// corner's spinner goes with the newest.
+    pub(super) fn part_landed(&self, frame: Frame) {
+        let state = &self.preview.part;
+        let current = self.item().is_some_and(|i| i.rel() == frame.rel);
+        if !current || frame.seq <= state.floor.get() || self.part_wanted().is_none() {
+            return;
+        }
+        state.floor.set(frame.seq);
+        tracing::trace!(ms = frame.ms, "part landed");
+        #[cfg(feature = "bench")]
+        {
+            let (w, h) = (frame.texture.width(), frame.texture.height());
+            state.shown.set(Some((w, h, frame.ms)));
+            state.count.set(state.count.get() + 1);
+        }
+        state.picture.set_paintable(Some(&frame.texture));
+        self.viewer.place_on_photo(&state.picture, Some(frame.part));
+        if frame.seq == state.asked.get() {
+            self.viewer.sharpened();
+        }
+    }
+
+    /// Let go of the part, its pipeline and the whole decode, where anything is held.
+    pub(super) fn drop_part(&self) {
+        let state = &self.preview.part;
+        if !state.clear() {
+            return;
+        }
+        self.viewer.place_on_photo(&state.picture, None);
+        state.picture.set_paintable(None::<&gdk::Paintable>);
+        self.preview.put_part(Ask::Drop);
+        self.viewer.sharpened();
+    }
+
+    /// The size of the part shown and what the engine took for it, for the editing drill.
+    #[cfg(feature = "bench")]
+    pub fn part_shown(&self) -> Option<(i32, i32, f64)> {
+        self.preview.part.shown.get()
+    }
+
+    /// How many parts were shown, for the editing drill.
+    #[cfg(feature = "bench")]
+    pub fn parts_shown(&self) -> u32 {
+        self.preview.part.count.get()
+    }
+
+    /// Whether the last part asked for has landed, for the editing drill.
+    #[cfg(feature = "bench")]
+    pub fn part_settled(&self) -> bool {
+        self.preview.part.floor.get() == self.preview.part.asked.get()
+    }
+}

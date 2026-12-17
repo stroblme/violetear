@@ -15,7 +15,7 @@
 use rayon::prelude::*;
 use serde::{Deserialize, Serialize};
 
-use super::Rgba32F;
+use super::{Frame, Rgba32F};
 
 #[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
 #[serde(default)]
@@ -63,10 +63,12 @@ const RING: f32 = 1.5;
 /// 2.2 times in sRGB levels, around GEGL's default of twice.
 const REDNESS: [f32; 2] = [0.5, 0.7];
 
-pub(super) fn apply(retouch: &Retouch, image: &mut Rgba32F) {
-    let short = image.width.min(image.height) as f32;
-    let (w, h) = (image.width as f32, image.height as f32);
-    let px = |[x, y]: [f32; 2]| [x * w, y * h];
+/// `retouch` on `image`, the part `frame` says of its photo.
+pub(super) fn apply(retouch: &Retouch, frame: &Frame, image: &mut Rgba32F) {
+    let (w, h) = (frame.size.0 as f32, frame.size.1 as f32);
+    let short = w.min(h);
+    let (ax, ay) = (frame.at.0 as f32, frame.at.1 as f32);
+    let px = |[x, y]: [f32; 2]| [x * w - ax, y * h - ay];
     let feather = retouch.feather.max(0.0) * short;
     for spot in &retouch.spots {
         let disc = Circle {
@@ -91,6 +93,57 @@ pub(super) fn apply(retouch: &Retouch, image: &mut Rgba32F) {
             feather,
         };
         red_eye(image, &disc);
+    }
+}
+
+/// The part `[x0, y0, x1, y1]` of a photo of `size` that the spots read to retouch its part
+/// `rect`: each disc whose spot reaches into it with the disc's own surroundings and its source,
+/// and so on for the spots under those, as a heal blurs as far as its region reaches.
+///
+/// ponytail: one rectangle around them all, so a source far from the part grows it towards the
+/// whole photo. A part per source, read beside the main one, would keep it to the view.
+pub(super) fn reach(retouch: &Retouch, (width, height): (u32, u32), rect: [i64; 4]) -> [i64; 4] {
+    let (w, h) = (width as f32, height as f32);
+    let short = w.min(h);
+    let around = |[x, y]: [f32; 2], r: f32| {
+        let [x, y] = [x * w, y * h];
+        [
+            (x - r).floor(),
+            (y - r).floor(),
+            (x + r).ceil(),
+            (y + r).ceil(),
+        ]
+        .map(|v| v as i64)
+    };
+    let meets = |a: [i64; 4], b: [i64; 4]| a[0] < b[2] && b[0] < a[2] && a[1] < b[3] && b[1] < a[3];
+    let union = |a: [i64; 4], b: [i64; 4]| {
+        [
+            a[0].min(b[0]),
+            a[1].min(b[1]),
+            a[2].max(b[2]),
+            a[3].max(b[3]),
+        ]
+    };
+    let mut rect = rect;
+    loop {
+        let before = rect;
+        for spot in &retouch.spots {
+            let r = spot.dst.radius * short;
+            // A heal's region, the ring and three of its blur's sigmas, else the disc itself.
+            let reach = match spot.kind {
+                SpotKind::Heal => RING * r + 1.5 * r,
+                SpotKind::Clone => r,
+            } + 2.0;
+            if meets(around(spot.dst.centre, r + 1.0), rect) {
+                rect = union(
+                    rect,
+                    union(around(spot.dst.centre, reach), around(spot.src, reach)),
+                );
+            }
+        }
+        if rect == before {
+            return rect;
+        }
     }
 }
 
@@ -345,7 +398,7 @@ mod tests {
             feather: 0.05,
             ..Retouch::default()
         };
-        apply(&retouch, &mut image);
+        apply(&retouch, &Frame::of(&image), &mut image);
         // Inside the feather, 7.5 pixels from the centre, every pixel is the one 50 to its right.
         for y in 20..30 {
             for x in 20..30 {
@@ -383,7 +436,7 @@ mod tests {
             feather: 0.02,
             ..Retouch::default()
         };
-        apply(&retouch, &mut image);
+        apply(&retouch, &Frame::of(&image), &mut image);
 
         // The pixels within 8 of the centre, where the blemish was, well inside the feather.
         let inside: Vec<(u32, u32)> = (42..58)
@@ -432,7 +485,7 @@ mod tests {
             feather: 0.1,
             ..Retouch::default()
         };
-        apply(&retouch, &mut image);
+        apply(&retouch, &Frame::of(&image), &mut image);
         let red = at(&image, 15, 15);
         assert!((red[0] - 0.045).abs() < 1e-6, "{red:?}");
         assert_eq!((red[1], red[2]), (0.05, 0.04));

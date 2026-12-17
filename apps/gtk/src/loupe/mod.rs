@@ -3,11 +3,13 @@
 //!
 //! The photo is shown by a [`Viewer`] from the loupe's [`Decodes`], its neighbours decoded ahead
 //! so a step lands at once. An edited photo shows as the engine renders its preview
-//! (`preview.rs`), with the crop and retouching tools drawn over it (`overlay.rs`, placed by
+//! (`preview.rs`), and the part in view at full resolution once zoomed past the preview
+//! (`part.rs`), with the crop and retouching tools drawn over it (`overlay.rs`, placed by
 //! `stage.rs`), and `\` shows the original. A video plays in place of the photo view
 //! (`video.rs`).
 
 mod overlay;
+mod part;
 mod preview;
 mod stage;
 mod video;
@@ -71,6 +73,8 @@ impl Loupe {
         viewer.add_overlay(&overlay.area);
         viewer.add_overlay(&before_label);
         let (preview, frames) = preview::Preview::new();
+        preview.part.picture.set_content_fit(gtk::ContentFit::Fill);
+        viewer.add_on_photo(&preview.part.picture);
         let video = video::Video::new();
         viewer.page.add_named(&video.page, Some("video"));
         let loupe = Rc::new(Loupe {
@@ -150,7 +154,11 @@ impl Loupe {
         });
         let weak = Rc::downgrade(self);
         self.viewer.on_zoomed(move || {
-            if let Some(window) = weak.upgrade().and_then(|l| l.window.upgrade()) {
+            let Some(loupe) = weak.upgrade() else {
+                return;
+            };
+            loupe.want_part_soon();
+            if let Some(window) = loupe.window.upgrade() {
                 window.sync_front();
             }
         });
@@ -158,6 +166,7 @@ impl Loupe {
         self.viewer.on_panned(move || {
             if let Some(loupe) = weak.upgrade() {
                 loupe.redraw_tools();
+                loupe.want_part_soon();
             }
         });
     }
@@ -369,6 +378,7 @@ impl Loupe {
         self.video.stop();
         self.decodes.clear();
         self.viewer.clear();
+        self.drop_part();
         self.preview.clear();
         self.overlay.tool.set(Tool::None);
         self.overlay.area.set_can_target(false);

@@ -22,7 +22,7 @@ use std::f64::consts::FRAC_PI_2;
 use rayon::prelude::*;
 use serde::{Deserialize, Serialize};
 
-use super::{Mat, Rgba32F, inverse, mul};
+use super::{Frame, Mat, Rgba32F, inverse, mul};
 
 #[derive(Debug, Clone, Copy, PartialEq, Default, Serialize, Deserialize)]
 #[serde(default)]
@@ -181,10 +181,30 @@ pub fn from_source(width: u32, height: u32, geometry: &Geometry, point: [f32; 2]
     ]
 }
 
-/// `geometry` applied to `src` into `dst`, which takes the output's size.
-pub(super) fn apply(geometry: &Geometry, src: &Rgba32F, dst: &mut Rgba32F) {
-    let plan = plan(src.width, src.height, geometry);
-    resample(src, &plan, geometry.warps(), dst);
+/// `geometry` applied to `src`, the part `frame` says of its photo, into `dst`, which takes the
+/// size of the output's part the frame asks for, or of the whole output.
+pub(super) fn apply(geometry: &Geometry, frame: &Frame, src: &Rgba32F, dst: &mut Rgba32F) {
+    let plan = plan(frame.size.0, frame.size.1, geometry);
+    let out = frame.out.unwrap_or([0, 0, plan.size.0, plan.size.1]);
+    resample(src, &plan, geometry.warps(), frame.at, out, dst);
+}
+
+/// The part `[x0, y0, x1, y1]` of a photo of `size` that the output's part `out`, `[x, y, width,
+/// height]`, shows, as far as the bicubic's taps reach. A projective map takes the part's
+/// corners to the corners of what it shows.
+pub(super) fn source_of(
+    geometry: &Geometry,
+    (width, height): (u32, u32),
+    out: [u32; 4],
+) -> [i64; 4] {
+    let plan = plan(width, height, geometry);
+    let [x, y, w, h] = out.map(f64::from);
+    let corners =
+        [[x, y], [x + w, y], [x, y + h], [x + w, y + h]].map(|p| project(&plan.to_source, p));
+    let (xs, ys) = (corners.map(|p| p[0]), corners.map(|p| p[1]));
+    let low = |v: [f64; 4]| v.into_iter().fold(f64::INFINITY, f64::min).floor() as i64 - 2;
+    let high = |v: [f64; 4]| v.into_iter().fold(f64::NEG_INFINITY, f64::max).ceil() as i64 + 2;
+    [low(xs), low(ys), high(xs), high(ys)]
 }
 
 /// What a geometry does to a photo of a given size.
@@ -365,10 +385,17 @@ fn project(m: &Mat, [x, y]: [f64; 2]) -> [f64; 2] {
     [u / w, v / w]
 }
 
-/// `src` sampled for each pixel of the output `plan` describes, with bicubic interpolation where
-/// it `warps`, else the nearest pixel, which then sits exactly under each output pixel.
-fn resample(src: &Rgba32F, plan: &Plan, warps: bool, dst: &mut Rgba32F) {
-    let (width, height) = plan.size;
+/// `src`, which lies at `at` in the source, sampled for each pixel of the part `out` of the output
+/// `plan` describes, with bicubic interpolation where it `warps`, else the nearest pixel, which
+/// then sits exactly under each output pixel.
+fn resample(
+    src: &Rgba32F,
+    plan: &Plan,
+    warps: bool,
+    at: (u32, u32),
+    [ox, oy, width, height]: [u32; 4],
+    dst: &mut Rgba32F,
+) {
     dst.width = width;
     dst.height = height;
     dst.data.resize(width as usize * height as usize * 4, 0.0);
@@ -382,11 +409,11 @@ fn resample(src: &Rgba32F, plan: &Plan, warps: bool, dst: &mut Rgba32F) {
         .par_chunks_mut(width as usize * 4)
         .enumerate()
         .for_each(|(row, out)| {
-            let y = row as f64 + 0.5;
+            let y = f64::from(oy) + row as f64 + 0.5;
             for (col, out) in out.as_chunks_mut::<4>().0.iter_mut().enumerate() {
-                let [u, v] = project(m, [col as f64 + 0.5, y]);
-                // Index space, where pixel centres are whole numbers.
-                let (u, v) = (u - 0.5, v - 0.5);
+                let [u, v] = project(m, [f64::from(ox) + col as f64 + 0.5, y]);
+                // Index space of `src`, where pixel centres are whole numbers.
+                let (u, v) = (u - 0.5 - f64::from(at.0), v - 0.5 - f64::from(at.1));
                 if !warps {
                     *out = pixel(u.round() as isize, v.round() as isize);
                     continue;
@@ -435,7 +462,7 @@ mod tests {
 
     fn render(src: &Rgba32F, g: &Geometry) -> Rgba32F {
         let mut out = Rgba32F::default();
-        apply(g, src, &mut out);
+        apply(g, &Frame::of(src), src, &mut out);
         out
     }
 
@@ -600,7 +627,7 @@ mod tests {
         ] {
             assert_eq!(frame_size(7, 5, &g), (7, 5));
             let mut out = Rgba32F::default();
-            resample(&src, &plan(7, 5, &g), true, &mut out);
+            resample(&src, &plan(7, 5, &g), true, (0, 0), [0, 0, 7, 5], &mut out);
             assert_eq!(out, src);
         }
     }

@@ -195,26 +195,30 @@ impl Stage {
         }
     }
 
-    /// Whether the stage does nothing, for a photo whose lens resolved to `lens`.
-    fn is_identity(self, params: &Params, lens: Option<&lens::Profile>) -> bool {
+    /// Whether the stage does nothing, for a photo whose lens resolved to `lens`, of which
+    /// `frame` renders. Geometry cuts a part of the output in any case.
+    fn is_identity(self, params: &Params, lens: Option<&lens::Profile>, frame: &Frame) -> bool {
         match self {
             Stage::Lens => params.lens.is_identity(lens),
             Stage::Retouch => params.retouch.is_identity(),
             Stage::Denoise => !params.detail.denoises(),
             Stage::Sharpen => !params.detail.sharpens(),
-            Stage::Geometry => params.geometry.is_identity(),
+            Stage::Geometry => params.geometry.is_identity() && frame.out.is_none(),
             _ => self.same(params, &Params::default(), lens),
         }
     }
 
-    /// Run the stage from `src` into `dst`, or on `dst` in place without a `src`.
+    /// Run the stage from `src` into `dst`, or on `dst` in place without a `src`, either being
+    /// the part `frame` says of the photo.
     fn run(
         self,
         params: &Params,
         lens: Option<&lens::Profile>,
+        frame: &Frame,
         src: Option<&Rgba32F>,
         dst: &mut Rgba32F,
     ) {
+        let short = frame.size.0.min(frame.size.1) as f32;
         let data = src.map(|s| s.data.as_slice());
         // Retouching and the detail stages work in place, so they start from a copy of their input.
         if let Some(src) = src
@@ -224,24 +228,112 @@ impl Stage {
         }
         match self {
             Stage::Lens => match src {
-                Some(src) => lens::apply(&params.lens, lens, src, dst),
-                None => lens::apply(&params.lens, lens, &std::mem::take(dst), dst),
+                Some(src) => lens::apply(&params.lens, lens, frame, src, dst),
+                None => lens::apply(&params.lens, lens, frame, &std::mem::take(dst), dst),
             },
-            Stage::Retouch => retouch::apply(&params.retouch, dst),
-            Stage::Denoise => detail::denoise(&params.detail, dst),
+            Stage::Retouch => retouch::apply(&params.retouch, frame, dst),
+            Stage::Denoise => detail::denoise(&params.detail, short, dst),
             Stage::Scene => map(data, &mut dst.data, scene::prepare(params)),
             Stage::Tone => map(data, &mut dst.data, tone::prepare(params.tone)),
             Stage::Color => color::run(&params.color, data, &mut dst.data),
             Stage::Curve => map(data, &mut dst.data, curve::prepare(&params.curves)),
-            Stage::Sharpen => detail::sharpen(&params.detail, dst),
+            Stage::Sharpen => detail::sharpen(&params.detail, short, dst),
             Stage::Display => map(data, &mut dst.data, display::prepare(params.rolloff)),
             // A new size cannot be written in place, so the input is moved out first.
             Stage::Geometry => match src {
-                Some(src) => geometry::apply(&params.geometry, src, dst),
-                None => geometry::apply(&params.geometry, &std::mem::take(dst), dst),
+                Some(src) => geometry::apply(&params.geometry, frame, src, dst),
+                None => geometry::apply(&params.geometry, frame, &std::mem::take(dst), dst),
             },
         }
     }
+}
+
+/// Where the pixels a stage works on lie in their photo: the whole photo's size, the top left
+/// corner of the part held, both in the part's pixels, and the part of the output to render,
+/// `[x, y, width, height]`, `None` for all of it.
+#[derive(Debug, Clone, Copy, PartialEq)]
+struct Frame {
+    size: (u32, u32),
+    at: (u32, u32),
+    out: Option<[u32; 4]>,
+}
+
+impl Frame {
+    /// `pixels` as the whole photo.
+    fn of(pixels: &Rgba32F) -> Frame {
+        Frame {
+            size: (pixels.width, pixels.height),
+            at: (0, 0),
+            out: None,
+        }
+    }
+}
+
+/// The part `[x0, y0, x1, y1]` of a photo of `size` that the stages read to render the output's
+/// part `out`, `[x, y, width, height]`, under `params` with the lens's `profile`, each stage
+/// widening what the one after it reads by how far it reads around a pixel.
+fn reach(
+    params: &Params,
+    profile: Option<&lens::Profile>,
+    size: (u32, u32),
+    out: [u32; 4],
+) -> [i64; 4] {
+    let short = size.0.min(size.1) as f32;
+    let grow = |[x0, y0, x1, y1]: [i64; 4], by: i64| [x0 - by, y0 - by, x1 + by, y1 + by];
+    let mut rect = geometry::source_of(&params.geometry, size, out);
+    if params.detail.sharpens() {
+        rect = grow(rect, detail::sharpen_reach(&params.detail, short) + 1);
+    }
+    if params.detail.denoises() {
+        rect = grow(rect, detail::denoise_reach(&params.detail, short) + 1);
+    }
+    if !params.retouch.is_identity() {
+        rect = retouch::reach(&params.retouch, size, rect);
+    }
+    if !params.lens.is_identity(profile) {
+        rect = lens::reach(&params.lens, profile, size, rect);
+    }
+    let (w, h) = (i64::from(size.0), i64::from(size.1));
+    let [x0, y0] = [rect[0].clamp(0, w - 1), rect[1].clamp(0, h - 1)];
+    [x0, y0, rect[2].clamp(x0 + 1, w), rect[3].clamp(y0 + 1, h)]
+}
+
+/// The size of a `width` × `height` photo shrunk by `scale`, as [`Pipeline::part`] shrinks it.
+pub fn scaled_size(width: u32, height: u32, scale: f32) -> (u32, u32) {
+    let side = |n: u32| ((n as f32 * scale).round() as u32).clamp(1, n);
+    (side(width), side(height))
+}
+
+/// The part `[x0, y0, x1, y1]` of `whole` shrunk by `scale`, in the shrunk photo's pixels.
+fn cut(whole: &Rgba32F, scale: f32, [x0, y0, x1, y1]: [i64; 4]) -> Result<Rgba32F> {
+    let source = |v: i64, round: fn(f32) -> f32, n: u32| (round(v as f32 / scale) as u32).min(n);
+    let (sx0, sy0) = (
+        source(x0, f32::floor, whole.width - 1),
+        source(y0, f32::floor, whole.height - 1),
+    );
+    let (sx1, sy1) = (
+        source(x1, f32::ceil, whole.width).max(sx0 + 1),
+        source(y1, f32::ceil, whole.height).max(sy0 + 1),
+    );
+    let row = 4 * whole.width as usize;
+    let data = (sy0..sy1)
+        .flat_map(|y| {
+            let start = y as usize * row + 4 * sx0 as usize;
+            &whole.data[start..start + 4 * (sx1 - sx0) as usize]
+        })
+        .copied()
+        .collect();
+    let part = Rgba32F {
+        width: sx1 - sx0,
+        height: sy1 - sy0,
+        data,
+    };
+    let size = ((x1 - x0) as u32, (y1 - y0) as u32);
+    if size == (part.width, part.height) {
+        return Ok(part);
+    }
+    let alpha = part.data.as_chunks::<4>().0.iter().any(|p| p[3] < 1.0);
+    decode::resized(part, size.0, size.1, alpha)
 }
 
 /// The values one rayon task works on, a whole number of RGBA pixels.
@@ -304,15 +396,21 @@ pub fn read_lens_database() {
 fn apply(pixels: &mut Rgba32F, params: &Params, lens: &LensInfo) {
     let profile = params.lens.enabled.then(|| lens::find(lens)).flatten();
     for stage in STAGES {
-        if !stage.is_identity(params, profile.as_ref()) {
-            stage.run(params, profile.as_ref(), None, pixels);
+        let frame = Frame::of(pixels);
+        if !stage.is_identity(params, profile.as_ref(), &frame) {
+            stage.run(params, profile.as_ref(), &frame, None, pixels);
         }
     }
 }
 
-/// The stages over one photo, each one's output kept for the next render.
+/// The stages over one photo, or over the part of it a zoom past the preview shows, each one's
+/// output kept for the next render.
 pub struct Pipeline {
     input: Rgba32F,
+    /// Where `input` lies in its photo, and the part of the output rendered.
+    frame: Frame,
+    /// The scale of a part's photo, which a part with another needs anew.
+    scale: f32,
     lens: LensInfo,
     /// `lens`'s profile, looked up the first time lens correction is on.
     profile: OnceLock<Option<lens::Profile>>,
@@ -329,6 +427,8 @@ impl Pipeline {
     /// A pipeline over `input`, the screen-sized preview or the whole photo.
     pub fn new(input: Rgba32F) -> Pipeline {
         Pipeline {
+            frame: Frame::of(&input),
+            scale: 1.0,
             input,
             lens: LensInfo::default(),
             profile: OnceLock::new(),
@@ -347,6 +447,49 @@ impl Pipeline {
             params: None,
             ..self
         }
+    }
+
+    /// A pipeline over the part of `whole`, the photo at full size, that renders `out`, `[x, y,
+    /// width, height]` of what `params` make of the photo shrunk by `scale`, as a zoom past the
+    /// preview shows the part in view. Its input is what the stages read for that part, shrunk
+    /// alike, so the part renders as the whole photo would, cut to `out`.
+    pub fn part(
+        whole: &Rgba32F,
+        scale: f32,
+        lens: LensInfo,
+        params: &Params,
+        out: [u32; 4],
+    ) -> Result<Pipeline> {
+        let profile = params.lens.enabled.then(|| lens::find(&lens)).flatten();
+        let size = scaled_size(whole.width, whole.height, scale);
+        let rect = reach(params, profile.as_ref(), size, out);
+        let input = cut(whole, scale, rect)?;
+        let mut pipeline = Pipeline::new(input).with_lens(lens);
+        let _ = pipeline.profile.set(profile);
+        pipeline.frame = Frame {
+            size,
+            at: (rect[0] as u32, rect[1] as u32),
+            out: Some(out),
+        };
+        pipeline.scale = scale;
+        Ok(pipeline)
+    }
+
+    /// Whether this pipeline, made by [`Self::part`], renders `out` at `scale` under `params`
+    /// from what its input holds, so a slider's move keeps its stages' outputs where a pan or
+    /// a zoom needs a new part.
+    pub fn covers(&self, scale: f32, params: &Params, out: [u32; 4]) -> bool {
+        if self.scale != scale || self.frame.out != Some(out) {
+            return false;
+        }
+        let profile = match params.lens.enabled {
+            true => self.profile.get_or_init(|| lens::find(&self.lens)).as_ref(),
+            false => self.profile.get().and_then(Option::as_ref),
+        };
+        let [x0, y0, x1, y1] = reach(params, profile, self.frame.size, out);
+        let (ax, ay) = (i64::from(self.frame.at.0), i64::from(self.frame.at.1));
+        let (w, h) = (i64::from(self.input.width), i64::from(self.input.height));
+        x0 >= ax && y0 >= ay && x1 <= ax + w && y1 <= ay + h
     }
 
     /// The name of the lens profile LensFun holds for the photo, `None` where it holds none, in
@@ -378,7 +521,7 @@ impl Pipeline {
             None => 0,
         };
         for (i, stage) in STAGES.iter().enumerate().skip(first) {
-            if stage.is_identity(params, profile) {
+            if stage.is_identity(params, profile, &self.frame) {
                 self.outputs[i] = None;
                 continue;
             }
@@ -388,7 +531,7 @@ impl Pipeline {
                 data: vec![0.0; src.data.len()],
                 ..*src
             });
-            stage.run(params, profile, Some(src), dst);
+            stage.run(params, profile, &self.frame, Some(src), dst);
             #[cfg(test)]
             self.runs.push(*stage);
         }
@@ -590,7 +733,13 @@ mod tests {
         let input = photo();
         let mut out = input.clone();
         for stage in STAGES {
-            stage.run(&Params::default(), None, Some(&input), &mut out);
+            stage.run(
+                &Params::default(),
+                None,
+                &Frame::of(&input),
+                Some(&input),
+                &mut out,
+            );
             for (o, i) in out.data.iter().zip(&input.data) {
                 assert!(
                     (o - i).abs() <= 1e-5 + 1e-5 * i.abs(),
@@ -747,6 +896,110 @@ mod tests {
     }
 
     /// A preview shrunk with Lanczos3 holds negatives and values above 1 at hard edges.
+    /// A part renders as the whole photo does, cut to it, with every stage on, a heal reaching in
+    /// from beside it and the lens's distortion and TCA, in the middle of the output and at its
+    /// corner.
+    #[test]
+    fn a_part_renders_as_the_whole_photo_cut_to_it() {
+        let input = paint(360, 240, |x, y| {
+            let n = noise(x, y, 7);
+            [
+                0.3 + 0.1 * n,
+                0.2 + x as f32 / 900.0,
+                0.4 + y as f32 / 600.0,
+            ]
+        });
+        let mut params = busy();
+        params.lens.manual_vignetting = 0.0;
+        params.retouch.spots.push(Spot {
+            kind: SpotKind::Clone,
+            dst: Disc {
+                centre: [0.45, 0.5],
+                radius: 0.04,
+            },
+            src: [0.8, 0.2],
+        });
+        let canon = LensInfo {
+            make: "Canon".into(),
+            model: "Canon EOS R6".into(),
+            lens: "RF24-105mm F4 L IS USM".into(),
+            focal_mm: Some(24.0),
+            aperture: Some(4.0),
+        };
+        check_part(&input, &canon, &params);
+        // The lens alone too, whose distortion the margins of the other stages would hide, on a
+        // photo large enough for it to move pixels further than the bicubic's taps reach.
+        let lens = Params {
+            lens: params.lens,
+            ..Params::default()
+        };
+        let large = paint(1500, 1000, |x, y| [noise(x, y, 3), x as f32 / 1500.0, 0.5]);
+        check_part(&large, &canon, &lens);
+        // And noise reduction alone, whose boxes clarity's would hide.
+        let denoise = Params {
+            detail: Detail {
+                luma_nr: 0.5,
+                chroma_nr: 0.5,
+                ..Detail::default()
+            },
+            ..Params::default()
+        };
+        check_part(&large, &canon, &denoise);
+        // At half size, where the part is cut from the whole decode and shrunk, against the
+        // whole photo shrunk first, both by the same whole number of pixels, away from the
+        // shrink's edges.
+        let ramp = paint(360, 240, |x, y| [x as f32 / 360.0, y as f32 / 240.0, 0.5]);
+        let straightened = Params {
+            exposure: 0.3,
+            geometry: Geometry {
+                straighten: 2.0,
+                ..Geometry::default()
+            },
+            ..Params::default()
+        };
+        let small = decode::resized(ramp.clone(), 180, 120, false).unwrap();
+        let whole = Pipeline::new(small).render(&straightened).clone();
+        let out = [40, 30, 60, 40];
+        let mut part = Pipeline::part(&ramp, 0.5, LensInfo::default(), &straightened, out).unwrap();
+        let got = part.render(&straightened);
+        for row in 3..out[3] - 3 {
+            for col in 3..out[2] - 3 {
+                let i = ((row * out[2] + col) * 4) as usize;
+                let j = (((out[1] + row) * whole.width + out[0] + col) * 4) as usize;
+                for c in 0..3 {
+                    let (a, b) = (got.data[i + c], whole.data[j + c]);
+                    assert!(
+                        (a - b).abs() < 2e-3,
+                        "half size at {col},{row}: {a} for {b}"
+                    );
+                }
+            }
+        }
+    }
+
+    fn check_part(input: &Rgba32F, canon: &LensInfo, params: &Params) {
+        let mut whole = Pipeline::new(input.clone()).with_lens(canon.clone());
+        let rendered = whole.render(params).clone();
+        let (fw, fh) = (rendered.width, rendered.height);
+        for out in [[fw / 4, fh / 3, fw / 3, fh / 4], [0, 0, fw / 2, fh / 3]] {
+            let mut part = Pipeline::part(input, 1.0, canon.clone(), params, out).unwrap();
+            assert!(part.covers(1.0, params, out) && !part.covers(0.5, params, out));
+            let got = part.render(params);
+            let [x, y, w, h] = out;
+            assert_eq!((got.width, got.height), (w, h));
+            for row in 0..h {
+                for col in 0..w {
+                    let i = ((row * w + col) * 4) as usize;
+                    let j = (((y + row) * fw + x + col) * 4) as usize;
+                    for c in 0..4 {
+                        let (a, b) = (got.data[i + c], rendered.data[j + c]);
+                        assert!((a - b).abs() < 1e-3, "{out:?} at {col},{row}: {a} for {b}");
+                    }
+                }
+            }
+        }
+    }
+
     #[test]
     fn values_outside_zero_to_one_stay_finite_through_every_stage() {
         let input = Rgba32F {
@@ -853,7 +1106,7 @@ mod tests {
         println!("bench preview-2048 histogram {:.1} ms", ms(start));
         let mut source = pipeline.input().clone();
         let start = Instant::now();
-        retouch::apply(&params.retouch, &mut source);
+        retouch::apply(&params.retouch, &Frame::of(&source), &mut source);
         println!("bench preview-2048 heal-spot stage {:.1} ms", ms(start));
         // Each stage alone, lens correction through the RF 24-105's profile.
         let canon = LensInfo {
@@ -865,12 +1118,12 @@ mod tests {
         };
         let profile = lens::find(&canon);
         let input = pipeline.input().clone();
-        let mut out = input.clone();
+        let (frame, mut out) = (Frame::of(&input), input.clone());
         let mut stage = |name: &str, stage: Stage, params: &Params| {
             let runs = (0..9)
                 .map(|_| {
                     let start = Instant::now();
-                    stage.run(params, profile.as_ref(), Some(&input), &mut out);
+                    stage.run(params, profile.as_ref(), &frame, Some(&input), &mut out);
                     ms(start)
                 })
                 .collect();
@@ -941,12 +1194,36 @@ mod tests {
         };
         for (name, params, lens) in [
             ("all stages", &without, LensInfo::default()),
-            ("with lens and detail", &everything, canon),
+            ("with lens and detail", &everything, canon.clone()),
         ] {
             let mut pixels = full.clone();
             let start = Instant::now();
             apply(&mut pixels, params, &lens);
             println!("bench full-24mp {name} in place {:.0} ms", ms(start));
+        }
+
+        // The part a 1400 × 900 view shows at 1:1, as a zoom past the preview renders it: made
+        // and first rendered, and rendered again as exposure moves, which keeps the stages
+        // before it.
+        for (name, params) in [("colour", &without), ("lens and detail", &everything)] {
+            let out = [2000, 1300, 1400, 900];
+            let start = Instant::now();
+            let mut part = Pipeline::part(&full, 1.0, canon.clone(), params, out).unwrap();
+            part.render(params);
+            let first = ms(start);
+            let mut params = params.clone();
+            let runs = (0..9)
+                .map(|i| {
+                    params.exposure = i as f32 / 20.0;
+                    let start = Instant::now();
+                    part.render(&params);
+                    ms(start)
+                })
+                .collect();
+            println!(
+                "bench part-24mp-1400x900 {name} first {first:.0} ms exposure {:.1} ms",
+                median(runs)
+            );
         }
     }
 }

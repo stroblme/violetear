@@ -6,9 +6,10 @@
 //! from its own on. The loupe asks by putting its newest adjustments in a slot that holds one,
 //! which the thread takes whenever it is free, so a drag that outruns the renders skips to its
 //! latest values and never queues stale ones. Each render comes back as a `GdkMemoryTexture` with
-//! the histogram of its bytes, and is shown if nothing newer has been shown.
+//! the histogram of its bytes, and is shown if nothing newer has been shown. The same thread
+//! renders the part in view of a zoom past the preview (`part.rs`), from a slot of its own.
 
-use super::Loupe;
+use super::{Loupe, part};
 use crate::decodes::{Shown, srgb_texture};
 use crate::item::Item;
 use colibri_core::color;
@@ -53,35 +54,80 @@ enum Ask {
     Quit,
 }
 
-/// The one ask waiting for the thread, the newest one.
+/// The asks waiting for the thread, the newest of the preview's and of the part's, and whether
+/// the last taken was the part's.
+#[derive(Default)]
+struct Waiting {
+    ask: Option<Ask>,
+    part: Option<part::Ask>,
+    parted: bool,
+}
+
+/// An ask the thread took.
+enum Taken {
+    Preview(Ask),
+    Part(part::Ask),
+}
+
 #[derive(Default)]
 struct Slot {
-    ask: Mutex<Option<Ask>>,
+    waiting: Mutex<Waiting>,
     ready: Condvar,
 }
 
 impl Slot {
     fn put(&self, ask: Ask) {
-        *self.ask.lock().unwrap_or_else(PoisonError::into_inner) = Some(ask);
+        self.lock().ask = Some(ask);
         self.ready.notify_one();
     }
 
-    fn take(&self) -> Ask {
-        let mut ask = self.ask.lock().unwrap_or_else(PoisonError::into_inner);
+    fn put_part(&self, ask: part::Ask) {
+        self.lock().part = Some(ask);
+        self.ready.notify_one();
+    }
+
+    fn lock(&self) -> std::sync::MutexGuard<'_, Waiting> {
+        self.waiting.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// The next ask: the preview's while it lets go or quits, else the preview's and the part's
+    /// by turns while both wait, so a drag at 100 % keeps the preview and its histogram moving
+    /// under the parts.
+    fn take(&self) -> Taken {
+        let mut waiting = self.lock();
         loop {
-            if let Some(ask) = ask.take() {
-                return ask;
+            let ending = matches!(waiting.ask, Some(Ask::Drop | Ask::Quit));
+            let first = ending || waiting.parted;
+            match (waiting.ask.take(), waiting.part.take()) {
+                (Some(ask), part) if first || part.is_none() => {
+                    (waiting.part, waiting.parted) = (part, false);
+                    return Taken::Preview(ask);
+                }
+                (ask, Some(part)) => {
+                    (waiting.ask, waiting.parted) = (ask, true);
+                    return Taken::Part(part);
+                }
+                _ => {}
             }
-            ask = self.ready.wait(ask).unwrap_or_else(PoisonError::into_inner);
+            waiting = self
+                .ready
+                .wait(waiting)
+                .unwrap_or_else(PoisonError::into_inner);
         }
     }
+}
+
+/// What the thread hands back.
+pub(super) enum Landed {
+    Preview(Box<Frame>),
+    Part(part::Frame),
 }
 
 /// The render thread, which ends when this is dropped.
 struct Renderer(Arc<Slot>);
 
 impl Renderer {
-    fn new() -> (Renderer, UnboundedReceiver<Frame>) {
+    fn new() -> (Renderer, UnboundedReceiver<Landed>) {
         let slot = Arc::new(Slot::default());
         let (tx, rx) = futures_channel::mpsc::unbounded();
         let theirs = slot.clone();
@@ -106,27 +152,38 @@ impl Drop for Renderer {
 /// profile's name.
 type Held = Option<(std::sync::Weak<Rgba32F>, Pipeline, Option<String>)>;
 
-/// The thread's loop: each ask taken as it comes, the pipeline kept while the photo stays.
-fn run(slot: &Slot, frames: &UnboundedSender<Frame>) {
-    let mut held: Held = None;
+/// The thread's loop: each ask taken as it comes, the pipelines kept while the photo and the
+/// part in view stay.
+fn run(slot: &Slot, frames: &UnboundedSender<Landed>) {
+    let (mut held, mut part): (Held, part::Held) = (None, None);
     loop {
-        let job = match slot.take() {
-            Ask::Render(job) => job,
-            Ask::Drop => {
-                held = None;
+        let rendered = match slot.take() {
+            Taken::Preview(Ask::Render(job)) => catch_unwind(AssertUnwindSafe(|| {
+                Some(Landed::Preview(Box::new(render(&mut held, job))))
+            })),
+            Taken::Preview(Ask::Drop) => {
+                (held, part) = (None, None);
                 continue;
             }
-            Ask::Quit => return,
+            Taken::Preview(Ask::Quit) => return,
+            Taken::Part(part::Ask::Render(job)) => catch_unwind(AssertUnwindSafe(|| {
+                part::render(&mut part, job).map(Landed::Part)
+            })),
+            Taken::Part(part::Ask::Drop) => {
+                part = None;
+                continue;
+            }
         };
-        match catch_unwind(AssertUnwindSafe(|| render(&mut held, job))) {
-            Ok(frame) => {
-                if frames.unbounded_send(frame).is_err() {
+        match rendered {
+            Ok(Some(landed)) => {
+                if frames.unbounded_send(landed).is_err() {
                     return;
                 }
             }
+            Ok(None) => {}
             Err(_) => {
                 tracing::warn!("a render panicked");
-                held = None;
+                (held, part) = (None, None);
             }
         }
     }
@@ -165,9 +222,9 @@ fn render(held: &mut Held, job: Box<Job>) -> Frame {
 }
 
 /// A render shown, of the photo at `rel`.
-struct Rendered {
-    rel: String,
-    texture: gdk::Texture,
+pub(super) struct Rendered {
+    pub(super) rel: String,
+    pub(super) texture: gdk::Texture,
     geometry: Geometry,
 }
 
@@ -180,9 +237,11 @@ pub(super) struct Preview {
     /// What the last render was asked with, so the same again, as a crop dragged while the crop
     /// tool shows the photo uncropped, asks nothing.
     last: RefCell<Option<(String, Params)>>,
-    rendered: RefCell<Option<Rendered>>,
+    pub(super) rendered: RefCell<Option<Rendered>>,
     /// Whether `\` shows the original.
     pub(super) before: Cell<bool>,
+    /// The part in view of a zoom past the preview.
+    pub(super) part: part::State,
     /// What the engine took for the render shown, and how many renders came back, for the
     /// editing drill.
     #[cfg(feature = "bench")]
@@ -192,7 +251,7 @@ pub(super) struct Preview {
 }
 
 impl Preview {
-    pub(super) fn new() -> (Preview, UnboundedReceiver<Frame>) {
+    pub(super) fn new() -> (Preview, UnboundedReceiver<Landed>) {
         let (renderer, frames) = Renderer::new();
         let preview = Preview {
             renderer,
@@ -201,6 +260,7 @@ impl Preview {
             last: RefCell::default(),
             rendered: RefCell::default(),
             before: Cell::new(false),
+            part: part::State::default(),
             #[cfg(feature = "bench")]
             ms: Cell::new(0.0),
             #[cfg(feature = "bench")]
@@ -217,32 +277,41 @@ impl Preview {
             rendered.rel.clone_from(to);
         }
         self.last.take();
+        self.part.renamed(moves);
     }
 
-    /// Let go of the render and the pipeline.
+    /// Let go of the render and the pipelines.
     pub(super) fn clear(&self) {
         self.rendered.take();
         self.last.take();
         self.renderer.0.put(Ask::Drop);
     }
+
+    /// Ask for a part, or to let go of it, in place of the part asked for before.
+    pub(super) fn put_part(&self, ask: part::Ask) {
+        self.renderer.0.put_part(ask);
+    }
 }
 
 impl Loupe {
     /// Show each render as it lands.
-    pub(super) fn hear_renders(self: &Rc<Self>, mut frames: UnboundedReceiver<Frame>) {
+    pub(super) fn hear_renders(self: &Rc<Self>, mut frames: UnboundedReceiver<Landed>) {
         let weak = Rc::downgrade(self);
         glib::spawn_future_local(async move {
-            while let Ok(frame) = frames.recv().await {
+            while let Ok(landed) = frames.recv().await {
                 let Some(loupe) = weak.upgrade() else {
                     return;
                 };
-                loupe.landed(frame);
+                match landed {
+                    Landed::Preview(frame) => loupe.landed(*frame),
+                    Landed::Part(frame) => loupe.part_landed(frame),
+                }
             }
         });
     }
 
     /// The photo shown's adjustments, as the tool in use shows them: uncropped while cropping.
-    fn adjustments(&self) -> Option<(String, Params)> {
+    pub(super) fn adjustments(&self) -> Option<(String, Params)> {
         let window = self.window.upgrade()?;
         let rel = self.item()?.rel();
         let mut params = window.edit.params(&rel);
@@ -253,8 +322,10 @@ impl Loupe {
     }
 
     /// Ask for the photo shown to be rendered with its adjustments, once it is edited or while
-    /// the edit pane shows its histogram, and once its preview is decoded.
+    /// the edit pane shows its histogram, and once its preview is decoded, and for the part in
+    /// view where a zoom has gone past the preview.
     pub fn render(&self) {
+        self.want_part();
         let Some(window) = self.window.upgrade() else {
             return;
         };
@@ -324,6 +395,7 @@ impl Loupe {
             geometry: frame.geometry,
         }));
         self.paint();
+        self.want_part();
     }
 
     /// What the viewer shows of `item`'s `decoded` photo: its render once it is edited, with the
@@ -378,6 +450,7 @@ impl Loupe {
         self.preview.before.set(before);
         self.before_label.set_visible(before);
         self.paint();
+        self.want_part();
     }
 
     /// A step to another photo shows its edit, not its original.
@@ -387,6 +460,7 @@ impl Loupe {
         self.preview.before.set(false);
         self.before_label.set_visible(false);
         self.overlay.left_photo();
+        self.drop_part();
     }
 
     /// How many renders came back, for the editing drill.

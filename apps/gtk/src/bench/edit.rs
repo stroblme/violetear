@@ -75,7 +75,19 @@ enum Phase {
     },
     /// The photo renamed while a render of it was on its way.
     Renamed,
+    /// Zoomed to 100 % at `at`, waiting for the part in view rendered at full resolution.
+    Part {
+        at: Instant,
+    },
+    /// Exposure moved once a frame at 100 %, `moves` so far, `before` parts shown before them.
+    PartDrag {
+        moves: usize,
+        before: u32,
+    },
 }
+
+/// How many moves the drag at 100 % makes.
+const DRAG: usize = 30;
 
 /// What the rename leg adds to the photo's name.
 const RENAMED: &str = "-renamed";
@@ -97,9 +109,14 @@ fn slide(window: &Window, which: usize, n: usize) {
 
 /// `COLIBRI_BENCH_EDIT`: each move waits for the frame that shows it, which is the latency a
 /// drag feels, then a burst shows that only the newest of many moves is rendered, and the loupe's
-/// tools are dragged, with a picture of the turned crop at `shot` unless it is `1`. Last the photo
-/// is renamed while a render of it is on its way, which prints `bench edit renamed rendered=<n>`
-/// once that render shows under its new name, so the edit drill writes into its library.
+/// tools are dragged, with a picture of the turned crop at `shot` unless it is `1`. Then the
+/// photo is renamed while a render of it is on its way, which prints `bench edit renamed
+/// rendered=<n>` once that render shows under its new name, so the edit drill writes into its
+/// library. Last it zooms to 100 % and prints `bench edit part <w>x<h> view <w>x<h> render <ms>
+/// wall <ms>` once the part in view has rendered at full resolution, with its picture at
+/// `<shot>.part.png`, and `bench edit part-drag moves=30 parts=<n>` once exposure has moved on
+/// each of 30 frames and the last part has landed, `n` the parts shown since the first move, two
+/// at least.
 pub fn latency(window: &Rc<Window>, shot_at: PathBuf) {
     let shot_at = (shot_at != Path::new("1")).then_some(shot_at);
     let phase = RefCell::new(Phase::Opening);
@@ -200,6 +217,65 @@ pub fn latency(window: &Rc<Window>, shot_at: PathBuf) {
                     return false;
                 }
                 println!("bench edit renamed rendered={shown}");
+                // The tool put down and the sun's edge in view, where the picture shows detail.
+                loupe.set_tool(Tool::None);
+                loupe.viewer().set_view((Some(1.0), [Some(0.6), Some(0.12)]));
+                *phase = Phase::Part { at: Instant::now() };
+            }
+            &Phase::Part { at } => {
+                let Some((w, h, ms)) = loupe.part_shown() else {
+                    window.window.queue_draw();
+                    return false;
+                };
+                let picture = shot_at.as_ref().map(|path| path.with_extension("part.png"));
+                if picture.is_some_and(|path| !shot(&window.window, &path)) {
+                    return false;
+                }
+                let (vw, vh) = loupe.viewer().room();
+                let scale = f64::from(window.window.scale_factor());
+                println!(
+                    "bench edit part {w}x{h} view {:.0}x{:.0} render {ms:.0} wall {:.0}",
+                    vw * scale,
+                    vh * scale,
+                    at.elapsed().as_secs_f64() * 1e3
+                );
+                // The part in view at 100 %, one of its pixels to one of the screen's.
+                let fits = |n: i32, room: f64| n > 0 && f64::from(n) <= room * scale + 1.0;
+                if !fits(w, vw) || !fits(h, vh) || f64::from(w) < vw * scale / 2.0 {
+                    fail("edit", "the part in view at 100 % is not the view's size");
+                }
+                let before = loupe.parts_shown();
+                *phase = Phase::PartDrag { moves: 0, before };
+            }
+            &Phase::PartDrag { moves, before } => {
+                // Clarity's large box first, so each part takes longer than a frame, as a 24 MP
+                // photo's would, and only one shown before the next move could ask its own.
+                if moves == 0 {
+                    window.edit.change("clarity", |p| p.detail.clarity = 0.5);
+                    window.edit.end_step();
+                }
+                if moves < DRAG {
+                    window.edit.slide("exposure", 0.02 * (moves + 1) as f64);
+                    *phase = Phase::PartDrag {
+                        moves: moves + 1,
+                        before,
+                    };
+                    return false;
+                }
+                // Each part newer than the one shown lands while the drag goes on, so once the
+                // last has landed more than it alone were shown.
+                if !loupe.part_settled() {
+                    window.window.queue_draw();
+                    return false;
+                }
+                let parts = loupe.parts_shown() - before;
+                println!("bench edit part-drag moves={DRAG} parts={parts}");
+                if parts < 2 {
+                    fail(
+                        "edit",
+                        "only the last part showed while a slider moved at 100 %",
+                    );
+                }
                 return true;
             }
         }
