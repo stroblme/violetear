@@ -1,6 +1,6 @@
 [workspace]
 resolver = "3"
-members = ["crates/core", "crates/api", "crates/dav", "apps/gtk", "apps/cli"]
+members = ["crates/core", "crates/api", "crates/dav", "crates/camera", "apps/gtk", "apps/cli"]
 # apps/gtk needs gtk4/libadwaita/vte-2.91-gtk4 dev headers; build it explicitly with `cargo build -p colibri`.
 # apps/cli, crates/api and crates/dav stay out as well, so a plain `cargo test` remains the core's
 # own quick suite; build them with `cargo build -p colibri-cli -p colibri-api -p colibri-dav`, and
@@ -18,6 +18,7 @@ repository = "https://github.com/stroblme/colibri"
 colibri-core = { path = "crates/core" }
 colibri-api = { path = "crates/api" }
 colibri-dav = { path = "crates/dav" }
+colibri-camera = { path = "crates/camera" }
 thiserror = "2"
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }

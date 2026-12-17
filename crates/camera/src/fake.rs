@@ -1,0 +1,274 @@
+//! A fake Sony camera for the tests and the window's drills: a PTP responder over memory that
+//! answers as the a7C II answered libgphoto2 in Phase 0, its device info, extended device info and
+//! settings replayed from that recording with a made-up serial, and each of its shots the photo
+//! it was handed, with a zero-byte RAW beside it in RAW+JPEG mode, as the generated library's RAWs
+//! are.
+//!
+//! It keeps the recording's hazards: a shot is counted in `ObjectInMemory` as 1 before 0x8001,
+//! reading a file before it counts is refused and noted, and `ObjectAdded` comes after the file
+//! was read.
+
+use crate::ptp::{self, Container, ObjectInfo};
+use crate::{Error, Result, Transport};
+use std::collections::VecDeque;
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::time::Duration;
+
+const DEVICE_INFO: &[u8] = include_bytes!("../tests/fixtures/sony-ilce-7cm2-deviceinfo.bin");
+const EXTENSION: &[u8] = include_bytes!("../tests/fixtures/sony-ilce-7cm2-extdeviceinfo.bin");
+const PROPS: &[u8] = include_bytes!("../tests/fixtures/sony-ilce-7cm2-props.bin");
+/// The a7C II's bulk packet.
+const PACKET: usize = 512;
+const GENERAL_ERROR: u16 = 0x2002;
+const NOT_SUPPORTED: u16 = 0x2005;
+const OBJECT_ADDED: u16 = 0xc201;
+const PROP_CHANGED: u16 = 0xc203;
+
+/// The camera, whose clones share it: one is the transport a session takes, another presses its
+/// shutter.
+#[derive(Clone)]
+pub struct Fake(Arc<Mutex<State>>);
+
+struct State {
+    photo: Vec<u8>,
+    raw: bool,
+    /// Every transfer the computer sent but the empty ones.
+    sent: Vec<Vec<u8>>,
+    /// A command waiting for its data phase.
+    waiting: Option<Container>,
+    /// The containers to answer with, the first read up to `at`.
+    answers: VecDeque<Vec<u8>>,
+    at: usize,
+    /// Whether the empty transfer after an answer that filled its last packet is still to read.
+    empty: bool,
+    events: VecDeque<Vec<u8>>,
+    /// The files in memory, the first at [`ptp::SHOT_HANDLE`].
+    memory: VecDeque<(ObjectInfo, Vec<u8>)>,
+    /// Reads of the settings left before the files shot last are counted, which show 1 meanwhile.
+    counting: u32,
+    focused: bool,
+    pressed: bool,
+    shots: u32,
+    /// Files asked for before the camera counted them.
+    early: u32,
+    /// Where the blob holds the values of `ObjectInMemory` and `FocusFound`.
+    in_memory: usize,
+    focus: usize,
+}
+
+impl Fake {
+    /// A camera in PC Remote mode whose shots are `photo`, a JPEG.
+    pub fn new(photo: Vec<u8>) -> Fake {
+        let place = |code| {
+            let mut at = 8;
+            while let Some((prop, n)) = ptp::sony_prop(&PROPS[at..]) {
+                if prop.code == code {
+                    // After its code, type, two flags and its default of the same width.
+                    return at + 6 + if prop.kind == 2 { 1 } else { 2 };
+                }
+                at += n;
+            }
+            unreachable!("the recording describes {code:04x}")
+        };
+        Fake(Arc::new(Mutex::new(State {
+            photo,
+            raw: false,
+            sent: Vec::new(),
+            waiting: None,
+            answers: VecDeque::new(),
+            at: 0,
+            empty: false,
+            events: VecDeque::new(),
+            memory: VecDeque::new(),
+            counting: 0,
+            focused: false,
+            pressed: false,
+            shots: 0,
+            early: 0,
+            in_memory: place(ptp::OBJECT_IN_MEMORY),
+            focus: place(ptp::FOCUS_FOUND),
+        })))
+    }
+
+    fn state(&self) -> MutexGuard<'_, State> {
+        self.0.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// Save a RAW beside each JPEG from now on, or not.
+    pub fn raw(&self, raw: bool) {
+        self.state().raw = raw;
+    }
+
+    /// Fire the camera's own shutter, which leaves a shot in its memory as one from the computer.
+    pub fn press(&self) {
+        self.state().shoot();
+    }
+
+    /// Every transfer the computer sent but the empty ones, in order.
+    pub fn sent(&self) -> Vec<Vec<u8>> {
+        self.state().sent.clone()
+    }
+
+    /// How many files were asked for before the camera counted them, which a real body's firmware
+    /// may not survive.
+    pub fn early(&self) -> u32 {
+        self.state().early
+    }
+}
+
+impl State {
+    fn shoot(&mut self) {
+        self.shots += 1;
+        let name = format!("DSC{:05}", self.shots);
+        if self.raw {
+            self.put(format!("{name}.ARW"), ptp::SONY_RAW, Vec::new());
+        }
+        self.put(format!("{name}.JPG"), ptp::JPEG, self.photo.clone());
+        self.counting = 1;
+        (self.events).push_back(ptp::operation(ptp::EVENT, PROP_CHANGED, u32::MAX, &[0]));
+    }
+
+    fn put(&mut self, name: String, format: u16, bytes: Vec<u8>) {
+        let size = bytes.len() as u32;
+        self.memory
+            .push_back((ObjectInfo { format, size, name }, bytes));
+    }
+
+    /// What `ObjectInMemory` says now.
+    fn in_memory(&self) -> u16 {
+        match (self.counting, self.memory.len()) {
+            (1.., _) => 1,
+            (_, 0) => 0,
+            (_, n) => 0x8000 + n as u16,
+        }
+    }
+
+    /// Answer `command`, whose data phase was `data`.
+    fn answer(&mut self, command: &Container, data: &[u8]) {
+        let params = command.params();
+        let (reply, code): (Option<Vec<u8>>, u16) = match command.code {
+            ptp::OPEN_SESSION | ptp::CLOSE_SESSION | ptp::SDIO_SET_EXT_DEVICE_PROP_VALUE => {
+                (None, ptp::OK)
+            }
+            ptp::GET_DEVICE_INFO => (Some(DEVICE_INFO.to_vec()), ptp::OK),
+            ptp::SDIO_CONNECT => (Some(vec![0; 8]), ptp::OK),
+            ptp::SDIO_GET_EXT_DEVICE_INFO => (Some(EXTENSION.to_vec()), ptp::OK),
+            ptp::SDIO_CONTROL_DEVICE => {
+                let pressed = data.first() == Some(&2);
+                match params.first().map(|&b| b as u16) {
+                    Some(ptp::HALF_PRESS) => self.focused = pressed,
+                    Some(ptp::FULL_PRESS) if pressed => self.pressed = true,
+                    Some(ptp::FULL_PRESS) if std::mem::take(&mut self.pressed) => self.shoot(),
+                    _ => {}
+                }
+                (None, ptp::OK)
+            }
+            ptp::SDIO_GET_ALL_EXT_DEVICE_PROP_INFO => {
+                let mut blob = PROPS.to_vec();
+                let count = self.in_memory().to_le_bytes();
+                blob[self.in_memory..self.in_memory + 2].copy_from_slice(&count);
+                blob[self.focus] = if self.focused { 2 } else { 1 };
+                self.counting = self.counting.saturating_sub(1);
+                (Some(blob), ptp::OK)
+            }
+            ptp::GET_OBJECT_INFO | ptp::GET_OBJECT if params.first() == Some(&ptp::SHOT_HANDLE) => {
+                match (self.in_memory() > 0x8000, command.code) {
+                    (false, _) => {
+                        self.early += 1;
+                        (None, GENERAL_ERROR)
+                    }
+                    (true, ptp::GET_OBJECT_INFO) => {
+                        (self.memory.front().map(|(i, _)| i.pack()), ptp::OK)
+                    }
+                    (true, _) => {
+                        let bytes = self.memory.pop_front().map(|(_, b)| b).unwrap_or_default();
+                        let added = [ptp::SHOT_HANDLE];
+                        (self.events).push_back(ptp::operation(
+                            ptp::EVENT,
+                            OBJECT_ADDED,
+                            u32::MAX,
+                            &added,
+                        ));
+                        (Some(bytes), ptp::OK)
+                    }
+                }
+            }
+            _ => (None, NOT_SUPPORTED),
+        };
+        if let Some(reply) = reply {
+            (self.answers).push_back(ptp::data(command.code, command.tid, &reply));
+        }
+        let extra: &[u32] = match command.code {
+            // As the a7C II answered.
+            ptp::SDIO_GET_EXT_DEVICE_INFO => &[0x136],
+            _ => &[],
+        };
+        (self.answers).push_back(ptp::operation(ptp::RESPONSE, code, command.tid, extra));
+    }
+}
+
+impl Transport for Fake {
+    fn write(&mut self, bytes: &[u8]) -> Result<()> {
+        let mut state = self.state();
+        if bytes.is_empty() {
+            return Ok(());
+        }
+        state.sent.push(bytes.to_vec());
+        let container = Container::parse(bytes).ok_or(Error::Garbled("a container"))?;
+        match container.kind {
+            ptp::COMMAND
+                if matches!(
+                    container.code,
+                    ptp::SDIO_CONTROL_DEVICE | ptp::SDIO_SET_EXT_DEVICE_PROP_VALUE
+                ) =>
+            {
+                state.waiting = Some(container)
+            }
+            ptp::COMMAND => state.answer(&container, &[]),
+            _ => match state.waiting.take() {
+                Some(command) if command.tid == container.tid => {
+                    state.answer(&command, &container.payload)
+                }
+                _ => return Err(Error::Garbled("data with no command")),
+            },
+        }
+        Ok(())
+    }
+
+    fn read(&mut self, max: usize) -> Result<Vec<u8>> {
+        assert!(
+            max > 0 && max.is_multiple_of(PACKET),
+            "a read of {max} bytes"
+        );
+        let mut state = self.state();
+        if std::mem::take(&mut state.empty) {
+            return Ok(Vec::new());
+        }
+        let at = state.at;
+        let Some(answer) = state.answers.front() else {
+            return Err(Error::Usb("the fake camera has nothing to say".into()));
+        };
+        let n = max.min(answer.len() - at);
+        let (chunk, len) = (answer[at..at + n].to_vec(), answer.len());
+        state.at += n;
+        if state.at == len {
+            state.answers.pop_front();
+            state.at = 0;
+            // A read filled to its end does not wait for the empty packet after it.
+            state.empty = len.is_multiple_of(PACKET) && n == max;
+        }
+        Ok(chunk)
+    }
+
+    fn event(&mut self, wait: Duration) -> Result<Option<Vec<u8>>> {
+        let event = self.state().events.pop_front();
+        if event.is_none() {
+            std::thread::sleep(wait);
+        }
+        Ok(event)
+    }
+
+    fn packet(&self) -> usize {
+        PACKET
+    }
+}

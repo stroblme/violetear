@@ -1,0 +1,20 @@
+[package]
+name = "colibri-camera"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+
+# A crate of its own, as colibri-dav is, since colibri-cli links the core for `serve` and is built
+# static for every host a remote library is uploaded to, which then carried a USB stack it never
+# uses.
+[features]
+# `Fake`, a camera answering PTP over memory, for the window's drills. The crate's tests have it
+# without the feature.
+fake = []
+
+[dependencies]
+thiserror.workspace = true
+tracing.workspace = true
+# USB without libusb, in pure Rust, MIT or Apache-2.0 (user decision 2026-12-17).
+nusb = "0.2.9"
