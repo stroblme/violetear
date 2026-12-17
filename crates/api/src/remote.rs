@@ -24,6 +24,10 @@ use crate::ssh::{self, Url};
 use crate::transfer::{self, Cache};
 use crate::{Error, Result};
 
+/// How long a wave of thumbnails waits for the next to be named before its `tar` starts, so a
+/// batch the host names at once goes in one.
+const BEHIND: Duration = Duration::from_millis(50);
+
 pub struct RemoteLibrary {
     /// The library's canonical root on the host.
     root: PathBuf,
@@ -221,6 +225,59 @@ impl RemoteLibrary {
     pub fn thumbnail(&self, rel: &str, edge_px: u32) -> Result<PathBuf> {
         let made: Bytes = self.client.call("thumbnail", json!([rel, edge_px]))?;
         self.cache.fetch(&made.path, made.etag, &self.shell)
+    }
+
+    /// The local copies of the thumbnails of the photos at `rels`, as [`thumbnail`](Self::thumbnail)
+    /// makes each, told to `made` as each lands. A batch costs one call, whose answer names each
+    /// thumbnail as the host has it ready, and the copies the cache lacks come in waves, each one
+    /// `tar` of what has been named since the last began. A host whose thumbnails were made names
+    /// them all at once, so they come in one wave.
+    pub fn thumbnails(
+        &self,
+        rels: &[String],
+        edge_px: u32,
+        made: impl Fn(&str, Result<PathBuf>) + Sync,
+    ) {
+        let (named, waves) = channel::<(usize, Bytes)>();
+        let made = &made;
+        std::thread::scope(|scope| {
+            scope.spawn(move || {
+                while let Ok(first) = waves.recv() {
+                    let mut wave = vec![first];
+                    // What comes close behind goes along.
+                    while let Ok(next) = waves.recv_timeout(BEHIND) {
+                        wave.push(next);
+                    }
+                    let files: Vec<_> =
+                        wave.iter().map(|(_, b)| (b.path.clone(), b.etag)).collect();
+                    (self.cache).fetch_all(&files, &self.shell, |at, copy| {
+                        made(&rels[wave[at].0], copy)
+                    });
+                }
+            });
+            let mut answered = vec![false; rels.len()];
+            let call = self.client.call_each(
+                "thumbnails",
+                json!([rels, edge_px]),
+                |item: Result<(usize, Result<Bytes>)>| {
+                    let (at, bytes) = match item {
+                        Ok(item) if item.0 < rels.len() && !answered[item.0] => item,
+                        _ => return,
+                    };
+                    answered[at] = true;
+                    match bytes {
+                        Ok(bytes) => drop(named.send((at, bytes))),
+                        Err(e) => made(&rels[at], Err(e)),
+                    }
+                },
+            );
+            drop(named);
+            let missing = Error::Protocol("thumbnails left a photo out".to_string());
+            let why = call.err().unwrap_or(missing);
+            for (rel, _) in rels.iter().zip(answered).filter(|(_, answered)| !answered) {
+                made(rel, Err(why.clone()));
+            }
+        });
     }
 
     /// A local copy of the photo at `rel`, and the host's etag of the file it was fetched as.

@@ -126,6 +126,39 @@ fn a_library_is_read_rated_and_fetched_over_the_wire() {
     wait(&events, |e| *e == Event::Changed(other.to_string()));
     assert!(library.read("../outside").is_err());
 
+    // A batch of thumbnails comes in at most a session a thumbnail the host makes, a second
+    // batch in none, and a photo that has none fails alone. Once the host has made them all, a
+    // batch the cache lacks comes in one session.
+    let mut batch: Vec<String> = (library.photos("2025/2025-08 Alps", &Query::default()))
+        .unwrap()
+        .into_iter()
+        .map(|p| p.rel)
+        .filter(|rel| rel.ends_with(".JPG"))
+        .collect();
+    assert!(batch.len() >= 2);
+    batch.push("2025/missing.jpg".to_string());
+    let made = std::sync::Mutex::new(Vec::new());
+    library.thumbnails(&batch, 256, |rel, png| {
+        made.lock().unwrap().push((rel.to_string(), png))
+    });
+    let made = made.into_inner().unwrap();
+    assert_eq!(made.len(), batch.len());
+    for (rel, png) in &made {
+        match png {
+            Ok(png) => assert!(std::fs::read(png).unwrap().starts_with(b"\x89PNG")),
+            Err(_) => assert_eq!(rel, "2025/missing.jpg"),
+        }
+    }
+    let after = fetched();
+    assert!(after > 3 && after < 3 + batch.len());
+    library.thumbnails(&batch, 256, |_, _| ());
+    assert_eq!(fetched(), after);
+    for copy in std::fs::read_dir(at("remote")).unwrap() {
+        std::fs::remove_file(copy.unwrap().path()).unwrap();
+    }
+    library.thumbnails(&batch, 256, |_, _| ());
+    assert_eq!(fetched(), after + 1);
+
     drop(library);
     server.join().unwrap().unwrap();
 }
@@ -178,4 +211,38 @@ fn a_photo_crosses_the_wire_whole() {
     let query = Query::parse("rating:>=4 taken:2026-05 -flag:reject tag:a beach");
     let back = serde_json::to_string(&query).unwrap();
     assert_eq!(serde_json::from_str::<Query>(&back).unwrap(), query);
+}
+
+/// A list longer than a part comes as lines of its own, which the client reads back whole, so a
+/// large answer never holds the link's other lines up behind it all the way.
+#[test]
+fn a_long_answer_comes_in_parts_and_reads_whole() {
+    use std::io::{BufRead, Write};
+    let (server_in, client_out) = std::io::pipe().unwrap();
+    let (client_in, mut server_out) = std::io::pipe().unwrap();
+    let server = std::thread::spawn(move || {
+        for line in std::io::BufReader::new(server_in).lines() {
+            let msg: serde_json::Value = serde_json::from_str(&line.unwrap()).unwrap();
+            // The client's ping comes first, without an id.
+            if let Some(id) = msg.get("id") {
+                let lines =
+                    rpc::answer_lines(id, Ok(serde_json::json!((0..2500).collect::<Vec<u32>>())));
+                for line in &lines {
+                    server_out.write_all(line).unwrap();
+                }
+                return lines.len();
+            }
+        }
+        0
+    });
+    let (events, _heard) = std::sync::mpsc::channel();
+    let client = rpc::Client::new(
+        Box::new(client_out),
+        Box::new(client_in),
+        events,
+        String::new(),
+    );
+    let answer: Vec<u32> = client.call("photos_under", serde_json::json!([])).unwrap();
+    assert_eq!(answer, (0..2500).collect::<Vec<u32>>());
+    assert_eq!(server.join().unwrap(), 2500usize.div_ceil(rpc::PART));
 }

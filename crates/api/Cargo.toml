@@ -20,8 +20,14 @@ serde_json = { version = "1", features = ["float_roundtrip"] }
 # Names the uploaded server by its content, the control socket and a cached file by what they
 # hold. Already in the core.
 blake3 = "1"
+# Checks that the server's XZ archive is the one `make server` packed from the binary beside it,
+# by the SHA-256 sums written with it, as accent does.
+sha2 = "0.11"
 # The temp file a fetched copy is written to before it is renamed into the cache.
 tempfile.workspace = true
+# Reads the stream a batch of thumbnails comes in from the host's `tar`, which frames each file
+# with its name and size. No xattrs, which a copy in the cache never takes.
+tar = { version = "0.4", default-features = false }
 
 [dev-dependencies]
 colibri-core = { workspace = true, features = ["test-support"] }

@@ -259,23 +259,29 @@ pub fn serve_cmd(server: &str, root: &Path) -> String {
     format!("{server} serve {}", quote(&root.to_string_lossy()))
 }
 
-/// Print `uname -sm`, then the installed server's size, 0 where it is missing. The answer is read
-/// off stdout and not the exit status, so a session that failed is not taken for a missing
-/// server, and a size that differs is a binary an upload left cut short.
+/// Print `uname -sm`, then the installed server's size, 0 where it is missing, then `xz` where the
+/// host can unpack an archive and `raw` where not. The answer is read off stdout and not the exit
+/// status, so a session that failed is not taken for a missing server, and a size that differs is
+/// a binary an upload left cut short.
 fn have_server_cmd(hash: &str) -> String {
     let installed = server_path(hash);
-    format!("uname -sm; if test -x {installed}; then wc -c < {installed}; else echo 0; fi")
+    format!(
+        "uname -sm; if test -x {installed}; then wc -c < {installed}; else echo 0; fi; \
+         if command -v xz >/dev/null 2>&1; then echo xz; else echo raw; fi"
+    )
 }
 
-/// Take `size` bytes from stdin into a temp file of the upload's own, check their length, and
-/// rename it to the server's name. Then remove the older builds no process on the host runs,
-/// which leaves them all where there is no `/proc` to tell.
-fn install_server_cmd(hash: &str, size: u64) -> String {
+/// Take the server from stdin into a temp file of the upload's own, unpacked from its XZ archive
+/// where `xz`, check that it is `size` bytes, and rename it to the server's name. Then remove the
+/// older builds no process on the host runs, which leaves them all where there is no `/proc` to
+/// tell.
+fn install_server_cmd(hash: &str, size: u64, xz: bool) -> String {
     let dir = format!("$HOME/{SERVER_DIR}");
     let installed = server_path(hash);
+    let read = if xz { "xz -dc" } else { "cat" };
     format!(
         "mkdir -p {dir} && tmp=$(mktemp {dir}/.{name}.XXXXXX) && \
-         if ! cat > \"$tmp\"; then rm -f \"$tmp\"; echo 'cannot receive the server' >&2; exit 1; fi && \
+         if ! {read} > \"$tmp\"; then rm -f \"$tmp\"; echo 'cannot receive the server' >&2; exit 1; fi && \
          if [ \"$(wc -c < \"$tmp\")\" -ne {size} ]; then \
          rm -f \"$tmp\"; echo 'the upload was cut short' >&2; exit 1; fi && \
          chmod 755 \"$tmp\" && mv -f \"$tmp\" {installed} && \
@@ -320,8 +326,38 @@ struct Server {
 struct Build {
     /// As `uname -m` names it, one of [`SERVER_ARCHES`].
     arch: &'static str,
-    /// The binary as it was hashed, which is what an upload sends.
+    /// The binary as it was hashed, which is what an upload sends unpacked.
     bytes: Vec<u8>,
+    /// Where it was read, beside which `make server` leaves its XZ archive and the sums that bind
+    /// the archive to it.
+    path: PathBuf,
+}
+
+impl Build {
+    /// The XZ archive of the binary, where the sums beside it name both the binary and the
+    /// archive, each by its SHA-256, and the binary's length. A rebuild or a cut `make server` can
+    /// leave an archive of another build beside the binary, which would otherwise go out under
+    /// this build's hash.
+    fn archive(&self) -> Option<Vec<u8>> {
+        let sums = std::fs::read_to_string(self.path.with_extension("xz.sha256")).ok()?;
+        let [raw, packed, size] = sums.lines().collect::<Vec<_>>()[..] else {
+            return None;
+        };
+        if raw != sha256(&self.bytes) || size.parse() != Ok(self.bytes.len()) {
+            return None;
+        }
+        let archive = std::fs::read(self.path.with_extension("xz")).ok()?;
+        (sha256(&archive) == packed).then_some(archive)
+    }
+}
+
+/// The SHA-256 of `bytes` in hex, as `sha256sum` writes the sums `make server` leaves.
+fn sha256(bytes: &[u8]) -> String {
+    use sha2::{Digest, Sha256};
+    Sha256::digest(bytes)
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect()
 }
 
 impl Server {
@@ -334,7 +370,7 @@ impl Server {
             };
             let bytes = std::fs::read(&path)
                 .map_err(|e| Error::Remote(format!("{}: {e}", path.display())))?;
-            builds.push(Build { arch, bytes });
+            builds.push(Build { arch, bytes, path });
         }
         if builds.is_empty() {
             return Err(Error::Remote(
@@ -443,8 +479,8 @@ pub fn prepare(
         }
         answer => answer?,
     };
-    if let Some(build) = missing {
-        upload(url, ctl, &server.hash, build, say)?;
+    if let Some((build, xz)) = missing {
+        upload(url, ctl, &server.hash, build, xz, say)?;
     }
     Ok(server.hash)
 }
@@ -463,13 +499,14 @@ fn dial(url: &Url, ctl: &Path, quiet: bool) -> Result<()> {
     })
 }
 
-/// The build the host still needs, `None` where it holds it already.
+/// The build the host still needs, and whether it can unpack an archive, `None` where it holds the
+/// build already.
 fn installed<'s>(
     url: &Url,
     ctl: &Path,
     server: &'s Server,
     say: &dyn Fn(&str, Option<f64>),
-) -> Result<Option<&'s Build>> {
+) -> Result<Option<(&'s Build, bool)>> {
     say("Checking the server on the host", None);
     let out = command(&run(url, ctl, &have_server_cmd(&server.hash)))
         .stdin(Stdio::null())
@@ -487,21 +524,26 @@ fn installed<'s>(
         ));
     };
     let build = server.for_host(&url.host, system)?;
-    Ok((size != build.bytes.len()).then_some(build))
+    Ok((size != build.bytes.len()).then_some((build, lines.next() == Some("xz"))))
 }
 
-/// Put `build` on the host under the name `hash`, saying how much of it went.
+/// Put `build` on the host under the name `hash`, as its XZ archive where the host has `xz` to
+/// unpack it, saying how much of it went.
 fn upload(
     url: &Url,
     ctl: &Path,
     hash: &str,
     build: &Build,
+    xz: bool,
     say: &dyn Fn(&str, Option<f64>),
 ) -> Result<()> {
     let mb = |bytes: usize| format!("{:.1}", bytes as f64 / (1024.0 * 1024.0));
-    let total = build.bytes.len();
-    let argv = run(url, ctl, &install_server_cmd(hash, total as u64));
-    send(&argv, &build.bytes, &|done| {
+    let archive = xz.then(|| build.archive()).flatten();
+    let bytes = archive.as_deref().unwrap_or(&build.bytes);
+    let total = bytes.len();
+    let size = build.bytes.len() as u64;
+    let argv = run(url, ctl, &install_server_cmd(hash, size, archive.is_some()));
+    send(&argv, bytes, &|done| {
         say(
             &format!("Uploading the server ({} / {} MB)", mb(done), mb(total)),
             Some(done as f64 / total as f64),
@@ -603,6 +645,7 @@ mod tests {
             builds: vec![Build {
                 arch: "x86_64",
                 bytes: Vec::new(),
+                path: PathBuf::new(),
             }],
         };
         assert_eq!(
@@ -627,27 +670,77 @@ mod tests {
         let dir = home.path().join(SERVER_DIR);
         std::fs::create_dir_all(&dir).unwrap();
         std::fs::write(dir.join(server_name("0000000000000000")), b"old").unwrap();
-        let sh = |hash: &str, size: u64| {
+        let sh = |hash: &str, size: u64, xz: bool| {
             let set_home = format!("HOME={}", home.path().display());
             [
                 "env",
                 &set_home,
                 "sh",
                 "-c",
-                &install_server_cmd(hash, size),
+                &install_server_cmd(hash, size, xz),
             ]
             .map(String::from)
         };
         let binary = vec![7u8; 600_000];
-        send(&sh("0123456789abcdef", 600_000), &binary, &|_| ()).unwrap();
+        send(&sh("0123456789abcdef", 600_000, false), &binary, &|_| ()).unwrap();
         assert_eq!(
             std::fs::read(dir.join(server_name("0123456789abcdef"))).unwrap(),
             binary
         );
         assert!(!dir.join(server_name("0000000000000000")).exists());
 
-        let short = send(&sh("fedcba9876543210", 600_001), &binary, &|_| ());
+        let short = send(&sh("fedcba9876543210", 600_001, false), &binary, &|_| ());
         assert_eq!(short, Err(Error::Remote("the upload was cut short".into())));
         assert!(!dir.join(server_name("fedcba9876543210")).exists());
+
+        // An archive lands unpacked, and one cut short never lands.
+        let installed = dir.join(server_name("0123456789abcdef"));
+        let packed = Command::new("xz")
+            .arg("-c")
+            .arg(&installed)
+            .output()
+            .unwrap()
+            .stdout;
+        send(&sh("1111111111111111", 600_000, true), &packed, &|_| ()).unwrap();
+        assert_eq!(
+            std::fs::read(dir.join(server_name("1111111111111111"))).unwrap(),
+            binary
+        );
+        let cut = send(
+            &sh("2222222222222222", 600_000, true),
+            &packed[..packed.len() - 8],
+            &|_| (),
+        );
+        assert!(cut.is_err());
+        assert!(!dir.join(server_name("2222222222222222")).exists());
+    }
+
+    /// A build's archive goes out only where the sums beside it name both it and the binary, so
+    /// an archive a rebuild left behind is never sent under the new build's hash.
+    #[test]
+    fn an_archive_goes_out_only_beside_the_binary_it_packs() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("colibri-cli");
+        let build = |bytes: &[u8]| {
+            std::fs::write(&path, bytes).unwrap();
+            Build {
+                arch: "x86_64",
+                bytes: bytes.to_vec(),
+                path: path.clone(),
+            }
+        };
+        let old = build(&[1; 1000]);
+        assert_eq!(old.archive(), None);
+        let packed = Command::new("xz")
+            .arg("-c")
+            .arg(&path)
+            .output()
+            .unwrap()
+            .stdout;
+        std::fs::write(path.with_extension("xz"), &packed).unwrap();
+        let sums = format!("{}\n{}\n1000\n", sha256(&old.bytes), sha256(&packed));
+        std::fs::write(path.with_extension("xz.sha256"), sums).unwrap();
+        assert_eq!(old.archive(), Some(packed));
+        assert_eq!(build(&[2; 1000]).archive(), None);
     }
 }

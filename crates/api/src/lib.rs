@@ -3,8 +3,8 @@
 //! The host runs `colibri-cli serve`, uploaded over an ssh ControlMaster, which opens the
 //! library there and answers JSON-RPC over the session's stdio (`rpc`). [`RemoteLibrary`] is the
 //! window's side, with the reads and writes of `colibri_core::Library`, and the bytes of a photo
-//! or a thumbnail come by `cat` over the same master into a local cache keyed by etag
-//! (`transfer`). `ssh` builds the ssh command lines and makes the host ready.
+//! or a thumbnail come by `cat`, a batch of thumbnails by one `tar`, over the same master into a
+//! local cache keyed by etag (`transfer`). `ssh` builds the ssh command lines and makes the host ready.
 
 pub mod remote;
 pub mod rpc;

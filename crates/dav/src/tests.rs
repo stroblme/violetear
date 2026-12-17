@@ -131,13 +131,15 @@ fn a_library_is_walked_rated_and_fetched_over_webdav() {
         Flag::Pick
     );
 
-    // A JPEG's thumbnail is Nextcloud's preview, a scan's, which it makes none of, is made here
-    // from a copy, and a second ask of either or of a copy is a hit.
+    // A JPEG's thumbnail is Nextcloud's preview, named for the kind the server sent, a scan's,
+    // which it makes none of, is made here from a copy, and a second ask of either or of a copy is
+    // a hit that asks the server nothing.
     let thumb = library.thumbnail(rel, 256).unwrap();
     assert_eq!(
         std::fs::read(&thumb).unwrap(),
         std::fs::read(root.join(rel)).unwrap()
     );
+    assert_eq!(thumb.extension().unwrap(), "jpg");
     let scan = "Scans/postcard-1.png";
     let made = library.thumbnail(scan, 256).unwrap();
     let size = image_size(&made);
@@ -163,12 +165,7 @@ fn a_library_is_walked_rated_and_fetched_over_webdav() {
     assert_eq!(library.thumbnail(rel, 256).unwrap(), thumb);
     assert_eq!(library.thumbnail(scan, 256).unwrap(), made);
     assert_eq!(library.read(scan).unwrap(), (copy, etag));
-    assert!(
-        dav.requests()
-            .iter()
-            .all(|r| r.path.starts_with("/index.php")),
-        "only a preview's 404"
-    );
+    assert_eq!(dav.requests().len(), 0);
     assert!(library.read("../outside.jpg").is_err());
 }
 
