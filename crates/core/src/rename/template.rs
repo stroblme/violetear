@@ -99,6 +99,11 @@ impl Template {
         (self.0.iter()).any(|part| matches!(part, Part::Text(text) if text.contains('/')))
     }
 
+    /// Whether the template numbers its files by `{seq}`.
+    pub fn counts(&self) -> bool {
+        self.0.iter().any(|part| matches!(part, Part::Seq(_)))
+    }
+
     /// The path `fields` make for a file with the extension `ext`, relative and with `/` between
     /// folders, `-{suffix}` going before the extension unless it is 0.
     ///

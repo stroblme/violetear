@@ -8,7 +8,7 @@ mod template;
 
 pub(crate) use journal::recover;
 pub use template::TOKENS;
-pub(crate) use template::{Group, Template, ext, groups, stem};
+pub(crate) use template::{Fields, Group, Template, ext, groups, stem};
 
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::path::{Path, PathBuf};
