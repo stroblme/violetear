@@ -12,6 +12,7 @@ use std::net::{TcpListener, TcpStream};
 use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
+use std::time::Duration;
 
 use colibri_core::fs::Etag;
 use percent_encoding::{NON_ALPHANUMERIC, percent_decode_str, utf8_percent_encode};
@@ -66,6 +67,8 @@ struct Shared {
     failing: Mutex<Option<String>>,
     /// How often its login flow was polled, the first poll finding nobody signed in yet.
     polls: Mutex<u32>,
+    /// How long each answer waits, as a distant server's would.
+    slow: Mutex<Duration>,
 }
 
 impl Dav {
@@ -86,6 +89,7 @@ impl Dav {
             meddled: Mutex::default(),
             failing: Mutex::default(),
             polls: Mutex::default(),
+            slow: Mutex::default(),
         });
         let serving = shared.clone();
         // It ends with the test's process.
@@ -116,6 +120,11 @@ impl Dav {
     /// Answer each `GET` of the file at `rel` with a 500, or with `None` none.
     pub fn fail(&self, rel: Option<&str>) {
         *self.shared.failing.lock().unwrap() = rel.map(String::from);
+    }
+
+    /// Hold each answer back by `wait`, as a distant server's comes late.
+    pub fn slow(&self, wait: Duration) {
+        *self.shared.slow.lock().unwrap() = wait;
     }
 
     /// Change the file at `rel` right after its next `GET`, as another tool would.
@@ -152,6 +161,8 @@ fn serve(stream: TcpStream, shared: &Shared) -> std::io::Result<()> {
     let mut body = vec![0; length.unwrap_or(0)];
     reader.read_exact(&mut body)?;
     shared.requests.lock().unwrap().push(request.clone());
+    let slow = *shared.slow.lock().unwrap();
+    std::thread::sleep(slow);
 
     let (status, headers, body) = respond(shared, &request, &body);
     let mut out = stream;

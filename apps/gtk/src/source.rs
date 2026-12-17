@@ -21,7 +21,7 @@ use colibri_core::quality::{Suspect, Thresholds};
 use colibri_core::similar::Alike;
 use colibri_core::stack::{self, Stack};
 use colibri_core::{Library, Meta, Photo, Query, paths, thumb};
-use colibri_dav::DavLibrary;
+use colibri_dav::{Coming, DavLibrary};
 use std::collections::BTreeMap;
 use std::ops::Deref;
 use std::path::{Path, PathBuf};
@@ -144,6 +144,16 @@ impl Source {
     pub fn located(&self, folder: &str, q: &Query) -> Result<Vec<(String, f64, f64)>> {
         let q = &self.hiding(q, folder);
         each!(self, l => l.located(folder, q))
+    }
+
+    /// The photos the walk under way has listed and has yet to read, which the grid and the
+    /// Folders pane hold the places of, and none where its walk tells nothing before its end, as a
+    /// folder's here or a host's.
+    pub fn coming(&self) -> Coming {
+        match self {
+            Source::Dav(library) => library.coming(),
+            _ => Coming::default(),
+        }
     }
 
     pub fn unanalysed(&self) -> Result<usize> {

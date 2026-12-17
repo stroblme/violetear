@@ -16,7 +16,7 @@ use crate::loupe::Loupe;
 use crate::settings::Preferences;
 use crate::shell::Shell;
 use crate::source::Source;
-use crate::statusbar::{Bar, Progress};
+use crate::statusbar::{Bar, Operation, Progress};
 use crate::timeline::Timeline;
 use crate::toasts::{Toast, Toasts};
 use crate::work::Serial;
@@ -66,6 +66,9 @@ pub struct Window {
     /// The window's one operation bar, right above the status bar, which any work holds while it
     /// runs (`statusbar.rs`).
     pub(crate) busy: Rc<Progress>,
+    /// The operation bar's hold from opening a library elsewhere until its first walk has landed,
+    /// meanwhile the grid never says it is empty.
+    pub(crate) loading: RefCell<Option<Operation>>,
     /// The empty state's list of recent folders.
     recent: gtk::ListBox,
     pub(crate) toasts: Rc<Toasts>,
@@ -276,6 +279,7 @@ impl Window {
             stacks,
             status,
             busy,
+            loading: RefCell::default(),
             recent,
             toasts,
             library: RefCell::default(),
@@ -438,6 +442,14 @@ impl Window {
 
     pub(crate) fn show_sidebar(&self) {
         self.toggle.set_active(true);
+    }
+
+    /// Fill the operation bar of an opening by how much of `coming` has landed, once the walk
+    /// has listed what it reads.
+    pub(crate) fn fill_loading(&self, coming: &colibri_dav::Coming) {
+        if let Some(loading) = self.loading.borrow().as_ref().filter(|_| coming.listed > 0) {
+            loading.fill(1.0 - coming.photos.len() as f64 / coming.listed as f64);
+        }
     }
 
     pub fn toast(&self, title: &str) {

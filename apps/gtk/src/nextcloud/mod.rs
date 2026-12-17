@@ -98,6 +98,8 @@ async fn open_on(
     address: &str,
     password: String,
 ) -> Result<(), Error> {
+    // The operation bar from the connection on, which the opening's own wait takes over.
+    let _connecting = window.busy.start();
     let (url, login) = (address.to_string(), account.login.clone());
     let opened = off_thread("nextcloud", move || {
         DavLibrary::open(&url, &login, &password)

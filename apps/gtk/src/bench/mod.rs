@@ -273,6 +273,13 @@
 //!   the grid selects the photo after it, `bench delete loupe shown=<rel>` once the loupe shows
 //!   the photo after its own, and `bench delete compare candidate=<rel>` once compare's candidate
 //!   has stepped on (`trash.rs`).
+//! - `COLIBRI_BENCH_DAV_LOADING=<library>` with a library inside `/tmp`: opens it through
+//!   colibri-dav's test server with each answer held back 100 ms, and prints `bench dav-loading
+//!   held places=<n> photos=<m> rows=<k>` once the grid holds places for the photos still coming,
+//!   `bench dav-loading landing photos=<m> places=<n> rows=<k> bar=<shown>` once some have landed
+//!   with the operation bar up, and `bench dav-loading landed photos=<m> rows=0 bar=off
+//!   said-empty=<bool>` once the walk has landed, whether the grid said it was empty meanwhile.
+//!   `COLIBRI_BENCH_DAV_SHOTS=<folder>` takes a picture at the last two.
 //! - `COLIBRI_BENCH_RECENT=1` with a folder inside `/tmp`: adds the launch's empty library to the
 //!   recent libraries, picks it in Open Recent and prints `bench recent opened windows=2 here=<name>
 //!   new=<name>` once it is open in a second window while the first keeps its own, then picks it
@@ -441,6 +448,9 @@ pub fn install_bench_hooks(window: &Rc<Window>) {
     }
     if let Some(shots) = std::env::var_os("COLIBRI_BENCH_SIDEBAR") {
         sidebar::sidebar(window, PathBuf::from(shots));
+    }
+    if let Some(root) = std::env::var_os("COLIBRI_BENCH_DAV_LOADING") {
+        remote::dav_loading(window, PathBuf::from(root));
     }
     if std::env::var_os("COLIBRI_BENCH_RECENT").is_some() {
         commands::recent(window);

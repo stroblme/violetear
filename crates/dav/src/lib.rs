@@ -37,8 +37,18 @@ use crate::walk::Sidecars;
 /// not, since WebDAV tells a client of no change. The Nextcloud desktop client asks as often.
 pub const POLL: Duration = Duration::from_secs(30);
 
+/// The photos the walk under way has listed and has yet to read, and how many it listed, so the
+/// window can hold their places until each lands as [`Event::Changed`].
+#[derive(Debug, Default, Clone, PartialEq, Eq)]
+pub struct Coming {
+    pub photos: Vec<String>,
+    pub listed: usize,
+}
+
 pub struct DavLibrary {
     server: Arc<Server>,
+    /// What the worker's walk has yet to read, shared with it.
+    coming: Arc<Mutex<Coming>>,
     /// The caller's connection: the reads, and the rows `set_meta` writes.
     index: Mutex<Index>,
     cache: Cache,
@@ -86,15 +96,21 @@ impl DavLibrary {
         let copies = Cache::open(cache.join("dav").join(&key), transfer::LIMIT)?;
         let (events, heard) = mpsc::channel();
         let (stop, stopped) = mpsc::channel();
+        let coming = Arc::new(Mutex::new(Coming::default()));
         let worker = std::thread::Builder::new()
             .name("colibri-dav".to_string())
             .spawn({
-                let server = server.clone();
-                move || library::report_end(&events, || work(&server, &db, &stopped, &events, poll))
+                let (server, coming) = (server.clone(), coming.clone());
+                move || {
+                    library::report_end(&events, || {
+                        work(&server, &db, &stopped, &events, poll, &coming)
+                    })
+                }
             })
             .map_err(|e| colibri_core::Error::io("the library worker", e))?;
         let library = DavLibrary {
             server,
+            coming,
             index: Mutex::new(index),
             cache: copies,
             stop: Some(stop),
@@ -132,6 +148,11 @@ impl DavLibrary {
     /// Each photo in `folder` and below that `q` matches and that has a place, for a map.
     pub fn located(&self, folder: &str, q: &Query) -> Result<Vec<(String, f64, f64)>> {
         Ok(self.index().located(folder, q)?)
+    }
+
+    /// The photos the walk under way has listed and has yet to read, none between walks.
+    pub fn coming(&self) -> Coming {
+        lock(&self.coming).clone()
     }
 
     /// None, since the analysis pass does not run over WebDAV, whose photos it would download
@@ -215,15 +236,27 @@ impl DavLibrary {
     }
 
     fn index(&self) -> MutexGuard<'_, Index> {
-        // A read that panicked leaves the connection as usable as before.
-        self.index.lock().unwrap_or_else(PoisonError::into_inner)
+        lock(&self.index)
     }
 
-    /// Walk the library now on the caller's connection, as the worker does every poll.
+    /// Walk the library now on the caller's connection, as the worker does every poll, and
+    /// answer what it told of, `None` where the root's etag had not moved.
     #[cfg(test)]
     pub(crate) fn walk(&self) -> Result<Option<walk::Walked>> {
-        walk::walk(&self.server, &mut self.index())
+        let walked = std::cell::RefCell::new(walk::Walked::default());
+        let tell = |e| match e {
+            Event::Changed(rel) => walked.borrow_mut().changed.push(rel),
+            Event::Removed(rel) => walked.borrow_mut().removed.push(rel),
+            _ => {}
+        };
+        let listed = walk::walk(&self.server, &mut self.index(), &tell, &self.coming)?;
+        Ok(listed.then(|| walked.into_inner()))
     }
+}
+
+/// `mutex`'s guard, as a holder that panicked leaves what it guards as usable as before.
+fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
+    mutex.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
 /// The names of the folders directly in the folder at `url`, by name, as a folder chooser lists
@@ -251,28 +284,28 @@ impl Drop for DavLibrary {
 
 /// The worker's life: a walk, then another every `poll` until the library is dropped. A walk that
 /// fails is tried again at the next poll, as a link that drops for a while comes back, while a
-/// login the server refuses ends the worker.
+/// login the server refuses ends the worker. A walk tells of the rows it writes as it writes them.
 fn work(
     server: &Server,
     db: &Path,
     stop: &Receiver<()>,
     events: &Sender<Event>,
     poll: Duration,
+    coming: &Mutex<Coming>,
 ) -> Result<()> {
     let mut index = Index::open_at(db)?;
     let mut first = true;
     loop {
-        match walk::walk(server, &mut index) {
-            Ok(walked) => {
-                if let Some(walked) = &walked {
-                    let changed = walked.changed.iter().cloned().map(Event::Changed);
-                    let removed = walked.removed.iter().cloned().map(Event::Removed);
-                    for event in changed.chain(removed) {
-                        let _ = events.send(event);
-                    }
-                }
+        let tell = |e| {
+            let _ = events.send(e);
+        };
+        let walked = walk::walk(server, &mut index, &tell, coming);
+        // What a walk cut short had yet to read comes at the next one.
+        *lock(coming) = Coming::default();
+        match walked {
+            Ok(listed) => {
                 // A poll that finds the root's etag where it was says nothing.
-                if walked.is_some() || first {
+                if listed || first {
                     let _ = events.send(Event::Walked);
                 }
                 first = false;

@@ -11,6 +11,10 @@
 //!
 //! While the grid shows stacks a cell stands for a stack, its top's item marked with the count
 //! (`stacks.rs`).
+//!
+//! While a walk over WebDAV reads the photos it has listed, a tinted cell after the photos holds
+//! the place of each one the folder will show, kept in a store of its own after the grid's, so
+//! the grid keeps its length as they land and no view ever steps onto one ([`Grid::hold_places`]).
 
 mod cell;
 mod stacks;
@@ -22,7 +26,8 @@ use crate::work::off_thread;
 use crate::{cull, menu};
 use adw::prelude::*;
 use colibri_core::stack::Stack;
-use colibri_core::{Photo, Query};
+use colibri_core::{Exif, Kind, Meta, Photo, Query};
+use colibri_dav::Coming;
 use gtk::{gdk, gio, glib};
 use std::cell::{Cell, RefCell};
 use std::collections::{HashMap, HashSet};
@@ -41,6 +46,9 @@ pub struct Grid {
     pub page: gtk::Box,
     pub view: gtk::GridView,
     pub store: gio::ListStore,
+    /// The places held for the photos still coming, after the store's under one selection, so a
+    /// position in the store is one in the view.
+    waiting: gio::ListStore,
     selection: gtk::MultiSelection,
     pub search: gtk::SearchEntry,
     /// Hidden until `Ctrl+F` or `Ctrl+Shift+F` shows it ([`Grid::find`]), as accent's find bar.
@@ -77,8 +85,11 @@ pub struct Grid {
 
 impl Grid {
     pub fn new(window: &Rc<Window>) -> Rc<Grid> {
-        let store = gio::ListStore::new::<Item>();
-        let selection = gtk::MultiSelection::new(Some(store.clone()));
+        let (store, waiting) = (gio::ListStore::new::<Item>(), gio::ListStore::new::<Item>());
+        let both = gio::ListStore::new::<gio::ListModel>();
+        both.append(&store);
+        both.append(&waiting);
+        let selection = gtk::MultiSelection::new(Some(gtk::FlattenListModel::new(Some(both))));
         let thumbs = Thumbs::new(window, cell::edge(window.window.scale_factor()));
         let weak = Rc::downgrade(window);
         let open = move |item: &Item| {
@@ -92,9 +103,18 @@ impl Grid {
                 grid.menu(item, cell, at);
             }
         };
+        let factory = cell::factory(&thumbs, open, menu);
+        // A held place is no photo, so a click neither selects nor opens it.
+        factory.connect_bind(|_, obj| {
+            if let Some(list_item) = obj.downcast_ref::<gtk::ListItem>() {
+                let photo = (list_item.item().and_downcast::<Item>()).is_some_and(|i| !held(&i));
+                list_item.set_selectable(photo);
+                list_item.set_activatable(photo);
+            }
+        });
         let view = gtk::GridView::builder()
             .model(&selection)
-            .factory(&cell::factory(&thumbs, open, menu))
+            .factory(&factory)
             .enable_rubberband(true)
             .css_classes(["colibri-grid"])
             .build();
@@ -150,6 +170,7 @@ impl Grid {
             page,
             view,
             store,
+            waiting,
             selection,
             search,
             bar,
@@ -312,14 +333,19 @@ impl Grid {
             .then(|| burst_gap(window.shell.config.borrow().burst_gap_s));
         let window = self.window.clone();
         glib::spawn_future_local(async move {
-            let found = off_thread("query", move || match gap {
-                Some(gap) => library.stacks_under(&folder, &query, gap),
-                None => (library.photos_under(&folder, &query)).map(|photos| {
-                    photos
-                        .into_iter()
-                        .map(|p| Stack { photos: vec![p] })
-                        .collect()
-                }),
+            let found = off_thread("query", move || {
+                // Before the photos, so each photo still coming is in the one or the other.
+                let coming = library.coming();
+                let stacks = match gap {
+                    Some(gap) => library.stacks_under(&folder, &query, gap),
+                    None => (library.photos_under(&folder, &query)).map(|photos| {
+                        photos
+                            .into_iter()
+                            .map(|p| Stack { photos: vec![p] })
+                            .collect()
+                    }),
+                };
+                stacks.map(|stacks| (stacks, coming))
             })
             .await;
             let Some(window) = window.upgrade() else {
@@ -329,15 +355,42 @@ impl Grid {
                 return;
             };
             match found {
-                Some(Ok(stacks)) => {
+                Some(Ok((stacks, coming))) => {
+                    // GTK keeps the cell at the top of the view in place as cells land above
+                    // it, which would follow a held place down the grid as photos land.
+                    let top = grid.waiting.n_items() > 0
+                        && (grid.view.vadjustment()).is_some_and(|a| a.value() <= 0.0);
                     grid.answer.replace(stacks);
                     grid.answered.set(ticket);
                     grid.lay_out();
+                    grid.hold_places(&window, &coming);
+                    window.fill_loading(&coming);
+                    if top && grid.view.model().is_some_and(|m| m.n_items() > 0) {
+                        grid.view.scroll_to(0, gtk::ListScrollFlags::NONE, None);
+                    }
                 }
                 Some(Err(e)) => window.toast(&format!("Cannot list the photos: {e}")),
                 None => {}
             }
         });
+    }
+
+    /// Hold a tinted cell after the photos for each of `coming` the folder will show and the
+    /// answer does not yet, while nothing is searched, which no photo still coming can match.
+    fn hold_places(&self, window: &Window, coming: &Coming) {
+        let n = match self.search.text().trim().is_empty() && !coming.photos.is_empty() {
+            true => {
+                let answer = self.answer.borrow();
+                let shown = (answer.iter().flat_map(|s| &s.photos)).map(|p| p.rel.as_str());
+                let hidden = window.hidden();
+                waiting(&coming.photos, &self.folder(), &hidden, &shown.collect())
+            }
+            false => 0,
+        };
+        let had = self.waiting.n_items() as usize;
+        let places: Vec<Item> = (had..n).map(|_| place()).collect();
+        self.waiting
+            .splice(n.min(had) as u32, had.saturating_sub(n) as u32, &places);
     }
 
     /// The number of the last query asked.
@@ -433,8 +486,11 @@ impl Grid {
         self.renamed.borrow_mut().rename(self.items(), moves);
     }
 
-    /// The status page in place of the photos while there are none, saying why.
+    /// The status page in place of the photos while there are none, saying why, but while a
+    /// library elsewhere is opening, whose photos are still on their way.
     fn show_empty(&self, empty: bool) {
+        let opening = (self.window.upgrade()).is_some_and(|w| w.loading.borrow().is_some());
+        let empty = empty && !opening;
         if empty {
             let searched = !self.search.text().trim().is_empty();
             self.empty.set_icon_name(Some(match searched {
@@ -460,9 +516,12 @@ impl Grid {
         (0..self.store.n_items()).filter_map(|i| self.store.item(i).and_downcast::<Item>())
     }
 
-    /// The selected photos, in the grid's order.
+    /// The selected photos, in the grid's order, the places held for photos still coming aside,
+    /// which a rubber band may take.
     pub fn selected(&self) -> Vec<Item> {
-        selected(&self.selection)
+        let mut selected = selected(&self.selection);
+        selected.retain(|item| !held(item));
+        selected
     }
 
     /// Select `item` alone, scrolled to and holding the keyboard, as the loupe hands back.
@@ -517,6 +576,9 @@ impl Grid {
     /// Open the menu of `item`, right-clicked at `at` in its `cell`: of the selection where the
     /// photo is part of it, else of the photo alone, selected as a click would.
     fn menu(&self, item: &Item, cell: &gtk::Widget, at: (f64, f64)) {
+        if held(item) {
+            return;
+        }
         let selected = (self.store.find(item)).is_some_and(|i| self.selection.is_selected(i));
         if !selected {
             self.select(item);
@@ -568,6 +630,14 @@ impl Grid {
     #[cfg(feature = "bench")]
     pub fn searching(&self) -> bool {
         self.bar.is_search_mode()
+    }
+
+    /// How many places are held for photos still coming, and whether the page says the grid is
+    /// empty, for `COLIBRI_BENCH_DAV_LOADING`.
+    #[cfg(feature = "bench")]
+    pub fn places(&self) -> (u32, bool) {
+        let empty = self.stack.visible_child_name().as_deref() == Some("empty");
+        (self.waiting.n_items(), empty)
     }
 
     /// Whether the newest query asked has landed in the store.
@@ -747,6 +817,44 @@ pub fn selected(selection: &gtk::MultiSelection) -> Vec<Item> {
         .collect()
 }
 
+/// A place held for a photo still coming: an item of no photo, its thumbnail marked asked for so
+/// its cell stays tinted.
+fn place() -> Item {
+    let item = Item::new(Photo {
+        rel: String::new(),
+        kind: Kind::Image,
+        size: 0,
+        mtime_ns: 0,
+        exif: Exif::default(),
+        meta: Meta::default(),
+    });
+    item.ask(true);
+    item
+}
+
+/// Whether `item` is a place held for a photo still coming, as no photo's path is empty.
+fn held(item: &Item) -> bool {
+    item.rel().is_empty()
+}
+
+/// How many of `coming` the grid of `folder` will show and does not yet: those below it, but in a
+/// folder of `hidden` below it, as its listing leaves them out (`Query::hiding`), and not `shown`.
+fn waiting(coming: &[String], folder: &str, hidden: &[String], shown: &HashSet<&str>) -> usize {
+    let below = |rel: &str, dir: &str| {
+        dir.is_empty()
+            || rel
+                .strip_prefix(dir)
+                .is_some_and(|rest| rest.starts_with('/'))
+    };
+    let hidden: Vec<&String> = (hidden.iter())
+        .filter(|h| below(h, folder) && h.as_str() != folder)
+        .collect();
+    (coming.iter())
+        .filter(|rel| below(rel, folder) && !shown.contains(rel.as_str()))
+        .filter(|rel| !hidden.iter().any(|h| below(rel, h)))
+        .count()
+}
+
 /// The most runs an answer is spliced in, past which it goes in as the one span round them all,
 /// as the photos of a walk landing all over the folder would each tell GTK of a change.
 const MAX_RUNS: usize = 64;
@@ -912,6 +1020,22 @@ mod tests {
         renamed.rename([a.clone(), b.clone()].into_iter(), &swap);
         renamed.left(&HashSet::from([a.clone()]));
         assert_eq!(renamed.0, HashMap::from([("p2".to_string(), a.clone())]));
+    }
+
+    #[test]
+    fn a_place_is_held_for_each_photo_coming_that_the_folder_will_show() {
+        let coming =
+            ["a/1.jpg", "a/b/2.jpg", "a/hid/3.jpg", "c/4.jpg", "a/5.jpg"].map(String::from);
+        let hidden = ["a/hid".to_string()];
+        let shown = HashSet::from(["a/5.jpg"]);
+        assert_eq!(waiting(&coming, "a", &hidden, &shown), 2, "1 and 2");
+        assert_eq!(waiting(&coming, "", &hidden, &shown), 3, "1, 2 and 4");
+        assert_eq!(
+            waiting(&coming, "a/hid", &hidden, &shown),
+            1,
+            "a hidden folder's own"
+        );
+        assert_eq!(waiting(&coming, "a/b", &[], &HashSet::new()), 1);
     }
 
     #[test]

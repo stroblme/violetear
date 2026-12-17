@@ -118,6 +118,9 @@ impl Window {
         events: std::sync::mpsc::Receiver<colibri_core::Event>,
     ) {
         let (name, address) = (source.name(), source.address());
+        // Until its first walk has landed, which a library elsewhere takes a while for.
+        let elsewhere = source.local().is_none();
+        self.loading.replace(elsewhere.then(|| self.busy.start()));
         self.connection_up();
         self.palette.open(Path::new(&address));
         self.put_library(source, events);

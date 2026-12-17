@@ -8,8 +8,8 @@ use colibri_api::Error;
 use colibri_core::testing::{generate, wait};
 use colibri_core::{Event, Flag, Label, Library, Meta, Query, sidecar};
 
-use crate::DavLibrary;
 use crate::test_server::Dav;
+use crate::{Coming, DavLibrary};
 
 /// What two libraries should agree on of each photo, the mtime aside, which WebDAV counts in
 /// whole seconds.
@@ -286,4 +286,37 @@ fn a_plain_server_is_listed_whole_and_thumbnailed_here() {
             .iter()
             .all(|r| !r.path.starts_with("/index.php"))
     );
+}
+
+#[test]
+fn a_walk_tells_what_it_will_read_before_it_reads_it() {
+    let scratch = tempfile::tempdir_in("/tmp").unwrap();
+    let root = scratch.path().join("library");
+    generate(&root);
+    let dav = Dav::start(&root, true);
+    let server = crate::http::Server::new(&dav.url, "test", "secret").unwrap();
+    let mut index = colibri_core::index::Index::open_at(&scratch.path().join("index.db")).unwrap();
+    index
+        .connection()
+        .execute_batch(crate::walk::TABLES)
+        .unwrap();
+    let coming = std::sync::Mutex::new(Coming::default());
+    // Each event with how many photos were still to come as it was told.
+    let told = std::cell::RefCell::new(Vec::new());
+    let tell = |e| {
+        told.borrow_mut()
+            .push((e, coming.lock().unwrap().photos.len()))
+    };
+    assert!(crate::walk::walk(&server, &mut index, &tell, &coming).unwrap());
+    let told = told.into_inner();
+    let n = coming.lock().unwrap().listed;
+    assert_eq!(
+        told[0],
+        (Event::Folders, n),
+        "every photo is told before a read"
+    );
+    let changed = |e: &Event| matches!(e, Event::Changed(_));
+    assert!(changed(&told[1].0) && told[1].1 == n - crate::walk::BATCH);
+    assert_eq!(told.iter().filter(|(e, _)| changed(e)).count(), n);
+    assert_eq!(told.last().unwrap().1, 0);
 }

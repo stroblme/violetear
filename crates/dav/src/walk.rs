@@ -12,17 +12,18 @@ use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
-use std::sync::OnceLock;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::{Mutex, OnceLock};
 
 use colibri_api::transfer::SESSIONS;
 use colibri_api::{Error, Result};
 use colibri_core::index::{self, File, Index, Stat};
 use colibri_core::sidecar::{self, Store};
-use colibri_core::{Exif, Kind, Meta, exif};
+use colibri_core::{Event, Exif, Kind, Meta, exif};
 use rusqlite::{OptionalExtension, params};
 
 use crate::http::{Entry, Server};
+use crate::{Coming, lock};
 
 /// The walk's own tables: the etag of each folder whose rows are in, and of each photo with the
 /// stamp of its sidecars and Nextcloud's id of it.
@@ -32,8 +33,11 @@ CREATE TABLE IF NOT EXISTS dav_files(rel TEXT PRIMARY KEY, etag TEXT NOT NULL, x
     fileid INTEGER) WITHOUT ROWID;
 ";
 
-/// Photos per write transaction, as the local walk writes them.
-const BATCH: usize = 256;
+/// Photos per write transaction, each told of once it is in, so a first walk lands its photos
+/// every second or two where a read takes about 0.13 s (Nextcloud).
+/// ponytail: a batch waits for its slowest read, which may cost a first walk a tenth; reads
+/// streamed into the transactions are the upgrade if that is measured.
+pub(crate) const BATCH: usize = 4 * SESSIONS;
 
 /// The bytes of a photo its EXIF is first read from, a JPEG's largest APP1 segment.
 const HEAD: u64 = 64 << 10;
@@ -41,7 +45,9 @@ const HEAD: u64 = 64 << 10;
 /// The bytes read where the head ended inside its metadata, as much as the core reads of a TIFF.
 const GROWN: u64 = 1 << 20;
 
-/// What a walk wrote: the photos whose rows it wrote, read first, and those whose rows it deleted.
+/// What a walk wrote, as it told it: the photos whose rows it wrote, read first, and those whose
+/// rows it deleted.
+#[cfg(test)]
 #[derive(Debug, Default)]
 pub(crate) struct Walked {
     pub changed: Vec<String>,
@@ -57,9 +63,16 @@ struct Found<'a> {
     names: &'a [OsString],
 }
 
-/// Walk the library on `server` into `index`, `None` where the root's etag has not moved since
-/// the last walk, which then cost one request.
-pub(crate) fn walk(server: &Server, index: &mut Index) -> Result<Option<Walked>> {
+/// Walk the library on `server` into `index`, answering `false` where the root's etag has not
+/// moved since the last walk, which then cost one request. Once the folders are listed, `coming`
+/// holds the photos to read, and `tell` hears [`Event::Folders`], then each photo's
+/// [`Event::Changed`] or [`Event::Removed`] once its row is in or gone.
+pub(crate) fn walk(
+    server: &Server,
+    index: &mut Index,
+    tell: &dyn Fn(Event),
+    coming: &Mutex<Coming>,
+) -> Result<bool> {
     let root = server.list("", 1)?;
     let this = (root.iter().find(|e| e.rel.is_empty()))
         .ok_or_else(|| Error::Protocol("the root's listing leaves the root out".to_string()))?;
@@ -68,7 +81,7 @@ pub(crate) fn walk(server: &Server, index: &mut Index) -> Result<Option<Walked>>
     let propagates = this.fileid.is_some();
     let known_root = folder_etag(index, "")?;
     if propagates && this.etag.is_some() && this.etag == known_root {
-        return Ok(None);
+        return Ok(false);
     }
     let known = Known::read(index)?;
     let unmoved =
@@ -156,6 +169,7 @@ pub(crate) fn walk(server: &Server, index: &mut Index) -> Result<Option<Walked>>
         .filter(|rel| !known.index_folders.iter().any(|k| k == rel))
         .collect();
 
+    let folders_moved = !new.is_empty() || !gone.is_empty();
     let tx = index.write_tx()?;
     for rel in new {
         index::put_folder(&tx, rel, true)?;
@@ -169,6 +183,19 @@ pub(crate) fn walk(server: &Server, index: &mut Index) -> Result<Option<Walked>>
         sql(tx.execute("DELETE FROM dav_files WHERE rel = ?1", [rel]))?;
     }
     tx.commit().map_err(colibri_core::Error::from)?;
+    for rel in &removed {
+        tell(Event::Removed(rel.clone()));
+    }
+    // The folders are in and the photos to read known, so the window lists both again.
+    if !changed.is_empty() {
+        *lock(coming) = Coming {
+            photos: changed.iter().map(|f| f.entry.rel.clone()).collect(),
+            listed: changed.len(),
+        };
+    }
+    if folders_moved || !changed.is_empty() {
+        tell(Event::Folders);
+    }
 
     // The folders of the photos that could not be read, whose etags, and their parents', stay
     // as they were, so the next walk lists them again and reads those photos then.
@@ -178,6 +205,7 @@ pub(crate) fn walk(server: &Server, index: &mut Index) -> Result<Option<Walked>>
     // a walk on a dead link ends at once, not after a timeout for each photo.
     let lost = AtomicBool::new(false);
     for batch in changed.chunks(BATCH) {
+        let told = written.len();
         let read = parallel(batch, |photo| {
             if lost.load(Ordering::Relaxed) {
                 return Err(Error::Lost("the link broke off".to_string()));
@@ -219,6 +247,15 @@ pub(crate) fn walk(server: &Server, index: &mut Index) -> Result<Option<Walked>>
             ))?;
         }
         tx.commit().map_err(colibri_core::Error::from)?;
+        // After the commit, so a read of the index after one of `coming` finds each photo in
+        // either. The batch is the head of what is coming, read and unread alike.
+        let mut left = lock(coming);
+        let read = batch.len().min(left.photos.len());
+        left.photos.drain(..read);
+        drop(left);
+        for rel in &written[told..] {
+            tell(Event::Changed(rel.clone()));
+        }
     }
 
     // Each listed folder's etag, now that the rows below it are in.
@@ -242,11 +279,7 @@ pub(crate) fn walk(server: &Server, index: &mut Index) -> Result<Option<Walked>>
         }
     }
     tx.commit().map_err(colibri_core::Error::from)?;
-
-    Ok(Some(Walked {
-        changed: written,
-        removed,
-    }))
+    Ok(true)
 }
 
 /// What the index holds: the walk's etags of folders and photos, and the core's folders.
