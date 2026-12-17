@@ -11,3 +11,4 @@ CLAUDE.md
 /build-aux/build
 /.flatpak-builder
 /.claude/worktrees
+docs/research
