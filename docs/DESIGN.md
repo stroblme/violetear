@@ -91,7 +91,8 @@ It follows the [GNOME Human Interface Guidelines](https://developer.gnome.org/hi
 - **A photo's place** in its sidecar is `exif:GPSLatitude` and `exif:GPSLongitude`, read in XMP's `DDD,MM.mmk` and `DDD,MM,SSk` forms or in decimal degrees as darktable also reads them, with `exif:GPSAltitude` and its `exif:GPSAltitudeRef`.
   colibri writes them as darktable does, the minutes to a millionth and the altitude in tenths of a metre beside its reference, because digiKam reads no decimal degrees and darktable no altitude without its reference.
   It adds `exif:GPSVersionID="2.2.0.0"` where the file holds none, and removing a place removes those five properties as darktable does.
-  A new place or its removal also takes off what the old fix said of itself, its hemispheres written apart, its time and date, satellites, status, measure mode, precision, datum, method, area name, differential correction, speed and track (`sidecar::GPS_FIX`), which an Undo of the place does not bring back.
+  A new place writes `exif:GPSMapDatum="WGS-84"`, the datum of a GPX track and of the map, as digiKam does, and a removed place takes it off with the rest (user decision 2026-12-17).
+  A new place or its removal also takes off what the old fix said of itself, its hemispheres written apart, its time and date, satellites, status, measure mode, precision, method, area name, differential correction, speed and track (`sidecar::GPS_FIX`), which an Undo of the place does not bring back.
   The direction the camera pointed and its subject's place, `exif:GPSImgDirection` and `exif:GPSDest…`, stay, since no place of the camera implies them, where digiKam takes those off too once a place moves more than 100 m.
   A place compares to a ten-millionth of a degree, about a centimetre, so one written reads back the same.
   The index keeps the sidecar's place apart from the EXIF's and hands out the sidecar's first, so a rating change neither drops the one nor copies the other into the sidecar.
@@ -576,8 +577,11 @@ It follows the [GNOME Human Interface Guidelines](https://developer.gnome.org/hi
   Heal (`Q`), clone and red-eye place a disc by click, a spot's source beside it, a drag moves the disc or its source, `[` and `]` size it and Delete removes the one picked.
 - The loupe and each side of compare are one photo view (`viewer.rs`), and the loupe, compare and survey each decode through a store of their own (`decodes.rs`), told of each decode as it lands.
   A store lets go of the decodes of the photos its view has left, so one that has not started never starts and one running is dropped as it lands, and stepping fast never waits behind photos stepped past.
-- A video plays in place of the photo view in a `GtkVideo` with its controls, through GTK's own GStreamer backend, and starts as it is shown.
-  Space plays and pauses it, and the video never takes the keyboard, so the arrows still step and the culling keys and the Info pane work on it as on a photo.
+- A video plays in place of the photo view in a `GtkVideo` with its controls, through GTK's own GStreamer backend, and starts muted as it is shown, whether a step, a cull with Auto Advance or the grid brought it there (user decision 2026-12-17).
+  Unmuting one, by its volume button or `V`, holds for the rest of the session with the volume it was left at, and Play Videos Automatically (Preferences, `autoplay_videos` in the config, on by default) turned off leaves each video paused on its first frame for Space.
+  The video never takes the keyboard, so the arrows still step and the culling keys and the Info pane work on it as on a photo, while the loupe hands it the keys of its own, Space playing and pausing it, `,` and `.` seeking five seconds back and forward, Up and Down turning its volume a tenth and `V` muting and unmuting it.
+  GTK's controls set a stream's volume to none as they show it muted, so a mute keeps the volume it had and an unmute at none comes back at full volume.
+  A video seen before in the session goes on from where it was left, which is held in memory alone, and one that ended starts over.
   Its file is open only while it is on screen, opened as the video is mapped and let go as it is unmapped, so a step, the grid brought to the front and the tab closed all stop it.
   A video is never decoded, and a stream that fails says why in a status page in its place.
 
@@ -938,7 +942,7 @@ It follows the [GNOME Human Interface Guidelines](https://developer.gnome.org/hi
 
 ### Preferences
 
-- An `AdwPreferencesDialog` holds an Appearance group, with Theme as an `AdwComboRow` (System, Light, Dark, Solarized) and Focus Mode as an `AdwSwitchRow`, on by default and subtitled with what it fades, a Culling group with Auto Advance, off by default, Delete Whole Stacks, on by default, and Edit RAW+JPEG Partners Together, on by default (user decision 2026-12-16), a Slideshow group with the Interval in seconds, 4 by default, and the library's Hidden Folders, each with a button that shows it in the grid again, after accent's agent folders.
+- An `AdwPreferencesDialog` holds an Appearance group, with Theme as an `AdwComboRow` (System, Light, Dark, Solarized) and Focus Mode as an `AdwSwitchRow`, on by default and subtitled with what it fades, a Culling group with Auto Advance, off by default, Delete Whole Stacks, on by default, Edit RAW+JPEG Partners Together, on by default (user decision 2026-12-16), and Play Videos Automatically, on by default (user decision 2026-12-17), a Slideshow group with the Interval in seconds, 4 by default, and the library's Hidden Folders, each with a button that shows it in the grid again, after accent's agent folders.
 - A destructive Restore Defaults `AdwButtonRow` ends it and keeps the recent libraries, the one reopened at startup, the smart albums, the presets, the export presets, the last import's template and mode, the Nextcloud accounts and each library's hidden folders, since they are the user's and not settings with a default.
   It asks nothing first, as what it resets is two picks away from coming back.
 - A click outside it closes it.
@@ -1027,6 +1031,9 @@ It follows the [GNOME Human Interface Guidelines](https://developer.gnome.org/hi
 | Next or Previous Photo in the Loupe | `Right`, `Left` |
 | Back to the Grid | `Escape` |
 | Play or Pause a Video | `Space` |
+| Seek a Video 5 Seconds Back or Forward | `,`, `.` |
+| Turn a Video's Volume Up or Down | `Up`, `Down` |
+| Mute or Unmute a Video | `V` |
 | Show Stacks or Every Photo | `S` |
 | Open or Close the Selected Stacks | `Shift+S` |
 | Zoom In, Zoom Out | `+`, `-`, Ctrl+scroll |
