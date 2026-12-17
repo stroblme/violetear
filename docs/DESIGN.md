@@ -336,18 +336,26 @@ It follows the [GNOME Human Interface Guidelines](https://developer.gnome.org/hi
 - **The server is uploaded** by a connection, the static musl `colibri-cli` built for the machine `uname -sm` names, to `~/.cache/colibri/server/colibri-cli-<hash>` on the host.
   The hash is the blake3 of every build's hash, so the host's copy is named before the host says what it runs, a rebuild is uploaded once, and an upload removes the older builds no process runs.
   It lands in a temp file of its own that is renamed into place only once its length checks out, so a cut upload never runs, and a host other than Linux on x86_64 or aarch64 is refused with what it runs.
+  A host with `xz` is sent the XZ archive `make server` packs beside the binary and unpacks it into that temp file, while a host without it gets the binary itself, as accent sends its servers.
+  The archive goes out only where the sums beside it name both it and the binary by their SHA-256 and the binary's length, since a rebuild can leave an older archive behind that would otherwise go out under the new hash.
+  Piped through a link slowed to 0.7 MB/s, about what a VPN gave, into the host's `xz -dc`, the x86_64 server took 6.3 s as its 4.2 MB archive where its 14.0 MB took 20.3 s (2026-12-17).
 - **`make server`** builds both servers with `cargo zigbuild` into `target/<arch>-unknown-linux-musl/server/colibri-cli`, since the bundled SQLite needs a musl C compiler, which zig brings without root.
   Cargo's `server` profile builds them with full LTO and the thin crates at "s", 13.6 MB for x86_64 and 10.4 MB for aarch64 (2026-12-14).
-  The app finds them as accent does, nothing embedded in it, looking up to four folders above its binary in `lib/colibri/colibri-cli-<arch>`, where an install puts them, and in a development build's target folder (`ssh::server_places`).
+  Each is packed beside itself as `colibri-cli.xz` with its sums in `colibri-cli.xz.sha256`, written last, so a cut run leaves no sums that name the new archive.
+  The app finds them as accent does, nothing embedded in it, looking up to four folders above its binary in `lib/colibri/colibri-cli-<arch>`, where an install puts them beside their archives and sums, and in a development build's target folder (`ssh::server_places`).
 - **Prompts** go to the program `ssh::set_askpass` names, which ssh runs with `COLIBRI_ASKPASS` set for a passphrase or an unknown host key, as accent's window answers them in a dialog.
   Without one the master dials in BatchMode, so a test or a command line fails at a prompt and never waits on one nobody sees.
   `RemoteLibrary::connect_quietly` dials in BatchMode whatever is set, so a reconnect nobody asked for never puts up a passphrase dialog.
   Every one-shot command runs in BatchMode over the master, and an address whose host or login begins with a dash is refused, since ssh would read it as an option.
 - **The protocol** is JSON-RPC 2.0 over the session's stdio, one object a line, and a failure carries the error itself as `data`, so its kind survives the wire.
+  A list longer than 256 items comes in parts, each a line of its own, the parts but the last as `part` notifications carrying the request's id and the last as the answer, which the client puts back together.
+  The host's writer queues one line at most, so an answer that comes meanwhile takes its turn among the parts, where `photos_under("")` of 50,000 photos would otherwise hold every other line up behind its 25 MB.
+  A call sent during the listing of 10,000 photos over a pipe slowed to 0.7 MB/s waited 0.8 s for its answer where it waited 5.3 s behind one line, while the listing itself took its 7.2 s either way and the window still gets it whole (2026-12-17).
+  Over ssh the channel's window and the network's buffers lie after the host's writer, so there an answer can still wait behind what they hold.
   The library's events come as `event` notifications, and a link lost unasked reaches the window as `Event::WorkerGone`, whose Reopen connects again.
   The window pings every 10 s, and a host that has been pinged ends after 90 s without a line, so a link that died without closing leaves no server behind.
   A call waits 30 s from the last byte either side read, so a long answer crossing a slow link is a busy link and not a lost one, and four threads answer on the host, so a thumbnail being made never holds up a query.
-- **The methods** are `hello`, `folders`, `photos`, `photos_under`, `timeline`, `located`, `quality_suspects`, `unanalysed`, `similar`, `set_meta`, `edit_meta`, `thumbnail` and `read`, each answered by the `Library` method or the core function of its name.
+- **The methods** are `hello`, `folders`, `photos`, `photos_under`, `timeline`, `located`, `quality_suspects`, `unanalysed`, `similar`, `set_meta`, `edit_meta`, `thumbnail`, `thumbnails` and `read`, each answered by the `Library` method or the core function of its name.
   `RemoteLibrary` offers them as `Library` does, so the window can hold either behind one type, which works out the stacks from the answer of `photos_under` alike for both.
   Its `thumbnail` and `read` answer the path of a local copy, as `thumb::thumbnail` does, since the core decodes from a path.
 - **Not offered yet** are import, which copies from a card on this machine and needs an upload, and batch rename, whose plan and undo need methods of their own.
@@ -360,6 +368,12 @@ It follows the [GNOME Human Interface Guidelines](https://developer.gnome.org/hi
   `thumbnail` and `read` answer where the bytes are on the host and their etag, and a `cat` over the master fetches them into `~/.cache/colibri/remote/<host>/` unless a copy at that etag is there.
   Each copy is named by a hash of its host path and its etag, so a hit costs one round trip, a changed file gets a new name, and nothing from the wire picks where a copy is written.
   A copy lands in a temp file renamed into place once its length matches the etag, and four `cat`s run at once, well under the ten sessions sshd gives a connection.
+  The grid asks `thumbnails` for a batch of photos in one call, whose answer names each thumbnail in a part of its own as the host has it ready, and the copies the cache lacks come in waves over the master.
+  Each wave is one `tar` of what was named since the last began, which frames each file with its name and size, so a file that changed since its etag or went fails alone.
+  A host whose thumbnails are made names them all at once, so a batch then costs one call and one session, while one that has to make them shows the first as soon as it is made and keeps the call from its deadline.
+  A batch takes up to 64 photos, as many as a view holds, and a wave takes one of the four sessions.
+  Over a pipe slowed to 200 ms a round trip, with each session costing two, the drills' grid of 62 thumbnails took 1.5 s where a call and a `cat` each took 10.7 s (2026-12-17).
+  A host on four cores making 64 thumbnails of 24 MP photos had the first here after 0.85 s and all after 12.2 s, against 11.8 s for the first when the batch was answered whole (2026-12-17).
   The cache holds 2 GiB at most, and past that it removes the copies used least recently, by an mtime each hit sets to now, until three quarters are left.
 
 ## Nextcloud
@@ -410,8 +424,10 @@ It follows the [GNOME Human Interface Guidelines](https://developer.gnome.org/hi
   The etags the `PUT`s answer go into the row with the new metadata, so the walk that lists the folder for that write finds the photo up to date.
 - **Thumbnails** are Nextcloud's previews (`/index.php/core/preview?fileId=…&x=…&y=…&a=1`), asked for by the file's id from the walk.
   Where the server makes none, as a plain WebDAV server or Nextcloud without a provider for the format, the photo is fetched and its thumbnail made here (`thumb::png`), never into the shared `~/.cache/thumbnails`, whose keys name local files.
+  Nextcloud's 404 is kept as an empty copy in the cache under the preview's name, so a photo it makes no preview of is not asked for again at that etag, while an answer that is no image, as a proxy's login page, is not kept.
 - **Bytes** go into colibri-api's etag cache in `~/.cache/colibri/dav/<hash of the address>/`, so the loupe and the editor decode a local copy.
   A copy is named by a hash of its path and of the etag the last walk read, a preview by the size asked for too, so a hit costs no request.
+  A preview's copy takes the extension of the kind of image the server sent, JPEG, PNG, WebP or GIF, since the core's decoder goes by it, and is found again under each.
   A copy is fetched with `If-Match`, so its bytes are those its etag names, and a file changed on the server since the last walk is refused until the next poll has seen it.
 - **The analysis pass** does not run, since it would download every photo whole, so `unanalysed` answers 0 and the quality scan and similar photos find nothing.
   Running it from the previews is left for later, as their resampling and compression would move the sharpness measure by an amount not measured yet.
@@ -526,7 +542,7 @@ It follows the [GNOME Human Interface Guidelines](https://developer.gnome.org/hi
   The strip sits under the photo, so it reads in the theme's own colours over any photo, and only a RAW or Video badge and an edited photo's pencil lie over it, on Adwaita's `.osd` pill.
   The badges and a stack's count sit on the corners of the photo as it is fitted into the square, so a landscape or a portrait carries them on itself and not on the empty band beside it.
   Each cell's card, which a selection highlights, keeps 3 px from its neighbours, as GNOME's file chooser does, so selected neighbours stand apart.
-- Thumbnails come from the shared cache for the cells GTK keeps, about thirty rows around the view with the columns held to what fits the width, asked for in batches of a thread per core on a worker that makes their textures too, one batch at a time, so a fast scroll leaves what it passed behind.
+- Thumbnails come from the shared cache for the cells GTK keeps, about thirty rows around the view with the columns held to what fits the width, asked for in batches of a thread per core, or of 64 from a host over ssh, on a worker that makes their textures too, one batch at a time, so a fast scroll leaves what it passed behind.
   Each batch takes the cells nearest the middle of the view once GTK has laid them out, so a jump fills the view before the rows around it.
   A cell is tinted until its thumbnail lands, and a photo without one (RAW, video or HEIC with no thumbnail GNOME made) shows the broken-image sign.
 - While a walk over WebDAV reads the photos it has listed, a tinted cell after the photos holds the place of each one the folder will show, while nothing is searched, so the grid keeps its length as each lands and its last held place goes (user decision 2026-12-17).
