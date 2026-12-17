@@ -258,7 +258,7 @@ fn one_menu_on(window: &Window, item: &Item, view: &str, hidden: &[&str]) {
 }
 
 /// `COLIBRI_BENCH_MENU`: the photo menu by real input through `build-aux/xtest.py`, as Menu in
-/// the grid, a right click on compare's select, which makes it the active side and whose Open
+/// the grid and a right click on its card's padding, a right click on compare's select, which makes it the active side and whose Open
 /// shows it in the loupe with compare left open, Shift+F10 in survey, Menu in the duplicates of a
 /// photo copied for them and Menu on a map marker, each pressed a second time with the menu open
 /// to see it opens no second one.
@@ -291,6 +291,21 @@ pub fn menu(window: &Rc<Window>) {
             fail("menu", "the grid selected no photo");
         };
         one_menu_on(&window, &first, "grid", &[]);
+        xtest("key Escape; sleep 0.3").await;
+        // The same photo by a right click on its card beside the photo, its padding.
+        let card = std::iter::successors(grid.view.first_child(), |c| c.next_sibling())
+            .find(|c| c.state_flags().contains(gtk::StateFlags::SELECTED));
+        let Some(bounds) = card.and_then(|c| c.compute_bounds(&window.window)) else {
+            fail("menu", "the grid shows no selected card");
+        };
+        let (sx, sy) = window.window.surface_transform();
+        xtest(&format!(
+            "move {:.0} {:.0}; down 3; up 3; sleep 0.4",
+            f64::from(bounds.x()) + 2.0 + sx,
+            f64::from(bounds.y() + bounds.height() / 2.0) + sy
+        ))
+        .await;
+        one_menu_on(&window, &first, "grid-card", &[]);
         xtest("key Escape; sleep 0.3").await;
         // Compare's select, the side not active, by a right click.
         grid.select_images(2);

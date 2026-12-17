@@ -365,6 +365,17 @@ impl Survey {
         self.decodes.renamed(moves);
     }
 
+    /// Drop the tiles of the photos at `rels`, deleted, as `/` drops one.
+    pub fn gone(&self, rels: &HashSet<String>) {
+        loop {
+            let at = (self.tiles.borrow().iter()).position(|t| rels.contains(&t.item.rel()));
+            let Some(at) = at else {
+                break;
+            };
+            self.drop_at(at);
+        }
+    }
+
     fn drop_tiles(&self) {
         for tile in self.tiles.take() {
             tile.item.disconnect(tile.handler);

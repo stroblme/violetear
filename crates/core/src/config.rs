@@ -10,6 +10,7 @@
 //! theme = "solarized"
 //! focus_mode = false
 //! auto_advance = true
+//! trash_stacks = false
 //! stacks = true
 //! import_template = "{year}/{year}-{month}-{day}/{name}"
 //! import_move = false
@@ -88,6 +89,8 @@ pub struct Config {
     pub focus_mode: bool,
     /// Show the next photo after one is culled in the loupe. Off by default.
     pub auto_advance: bool,
+    /// Move every photo of a closed stack to the Trash with its top. On by default.
+    pub trash_stacks: bool,
     /// Show a stack as one cell in the grid, as the header's Stacks toggle says. On by default.
     pub stacks: bool,
     /// The name template the last import filed its photos by (`rename::Template`).
@@ -168,6 +171,7 @@ impl Default for Config {
             theme: Theme::System,
             focus_mode: true,
             auto_advance: false,
+            trash_stacks: true,
             stacks: true,
             import_template: "{year}/{year}-{month}-{day}/{name}".to_string(),
             import_move: false,

@@ -63,6 +63,7 @@ mod theme;
 mod tile;
 mod timeline;
 mod toasts;
+mod trash;
 mod viewer;
 mod views;
 mod window;

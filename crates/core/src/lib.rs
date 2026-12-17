@@ -26,6 +26,7 @@ pub mod stack;
 #[cfg(feature = "test-support")]
 pub mod testing;
 pub mod thumb;
+pub mod trash;
 mod walk;
 mod watch;
 

@@ -90,7 +90,10 @@ pub fn factory(
 }
 
 struct Cell {
+    /// The list item's child, the whole card, which hears the right click.
     root: gtk::Box,
+    /// The thumbnail over the strip, centred in the card.
+    body: gtk::Box,
     square: Square,
     badge: gtk::Label,
     badges: Badges,
@@ -145,7 +148,7 @@ impl Cell {
 
         let badges = Badges::new(false);
 
-        let root = gtk::Box::builder()
+        let body = gtk::Box::builder()
             .orientation(gtk::Orientation::Vertical)
             .spacing(4)
             .margin_start(4)
@@ -154,10 +157,17 @@ impl Cell {
             .margin_bottom(2)
             .halign(gtk::Align::Center)
             .build();
-        root.append(&square.frame);
-        root.append(&badges.strip);
+        body.append(&square.frame);
+        body.append(&badges.strip);
+        // The whole card, padding included, so a right click anywhere on it is the cell's.
+        let root = gtk::Box::builder()
+            .orientation(gtk::Orientation::Vertical)
+            .css_classes(["colibri-cell"])
+            .build();
+        root.append(&body);
         Cell {
             root,
+            body,
             square,
             badge,
             badges,
@@ -193,14 +203,14 @@ impl Cell {
             false => "Open Stack (Shift+S)",
         }));
         set_class(&self.stack, "colibri-open", open);
-        set_class(&self.root, "colibri-open-stack", open);
+        set_class(&self.body, "colibri-open-stack", open);
         set_class(
-            &self.root,
+            &self.body,
             "colibri-rejected",
             photo.meta.flag == Flag::Reject,
         );
         let name = photo.rel.rsplit('/').next().unwrap_or(&photo.rel);
-        self.root.set_tooltip_text(Some(name));
+        self.body.set_tooltip_text(Some(name));
     }
 
     /// The thumbnail, a placeholder while it is on its way, or the broken-image sign, with the
@@ -219,10 +229,13 @@ impl Cell {
     }
 }
 
-/// The cells' CSS: the badges, an open stack's tint and the dimmed reject, which the tiles and
-/// survey dim their rejects with too.
+/// The cells' CSS: the card's padding moved from the list item onto the cell, a gap round each
+/// card, as GNOME's file chooser leaves one, so selected neighbours stand apart, the badges, an
+/// open stack's tint and the dimmed reject, which the tiles and survey dim their rejects with too.
 pub fn css() -> &'static str {
-    ".colibri-badge { padding: 0 6px; border-radius: 9px; } \
+    ".colibri-grid > child { padding: 0; margin: 3px; } \
+     .colibri-cell { padding: 3px; } \
+     .colibri-badge { padding: 0 6px; border-radius: 9px; } \
      .colibri-edited { padding: 4px; border-radius: 99px; } \
      .colibri-stack { min-height: 0; padding: 2px 8px; border-radius: 99px; } \
      .colibri-stack.colibri-open { background-color: var(--accent-bg-color); \

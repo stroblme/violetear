@@ -215,10 +215,12 @@ pub fn set_class(widget: &impl IsA<gtk::Widget>, class: &str, on: bool) {
     }
 }
 
-/// The square's CSS with its tint while it waits, and the chips', in the warning colour, since
-/// each says why a photo may be one to reject.
+/// The square's CSS with its tint while it waits, the chips', in the warning colour, since each
+/// says why a photo may be one to reject, and the gap round each tile of the quality view, as
+/// round a grid cell, so selected neighbours stand apart.
 pub fn css() -> &'static str {
     ".colibri-thumb { border-radius: 6px; } \
+     .colibri-quality > child { margin: 3px; } \
      .colibri-loading { background-color: alpha(currentColor, 0.06); } \
      .colibri-chip { padding: 0 6px; border-radius: 99px; color: var(--warning-color); \
        background-color: alpha(var(--warning-color), 0.12); }"

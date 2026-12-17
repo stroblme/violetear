@@ -27,7 +27,8 @@
 //!   and hides it with Escape through `build-aux/xtest.py`, and from the loupe brings it back
 //!   with `Ctrl+Shift+F`, then runs a smart album and a span of the timeline, picking a folder
 //!   after each, printing `bench search shown`, `hidden`, `from-loupe`, `album … folder=` and
-//!   `span … folder=` lines, and `bench search backspace` once a BackSpace pressed with the
+//!   `span … folder=` lines, clicks a year of the timeline open and shut, `bench search timeline
+//!   clicks`, and prints `bench search backspace` once a BackSpace pressed with the
 //!   `Ctrl+F` that slides the bar in has emptied its query. It exits 1 where the grid, the bar or
 //!   the Stacks toggle do not follow, the span loses its search or a folder keeps the album's or
 //!   the span's (`grid.rs`).
@@ -84,7 +85,8 @@
 //!   `bench survey dropped count=<n> selected=<m>`, exiting 1 unless both are five. It refuses a
 //!   library outside `/tmp`, as the compare drill does.
 //! - `COLIBRI_BENCH_MENU=1` with a folder inside `/tmp`: opens the photo menu by real input
-//!   through `build-aux/xtest.py`, by Menu in the grid, a right click on compare's select once
+//!   through `build-aux/xtest.py`, by Menu in the grid and a right click on its card's padding
+//!   (`bench menu grid-card`), a right click on compare's select once
 //!   Shift+Left and Shift+Right have made each side active and Tab has taken the keyboard out of
 //!   compare (`bench menu compare-keys left=true right=true tabs-out=<n> kept=true`), a right
 //!   click on the loupe's zoomed photo and Menu there, Shift+F10 in survey, Menu in the duplicates
@@ -263,6 +265,14 @@
 //!   sidebar width=<w> narrowest=<n> cut=<labels>`, those cut at 280 px. It exits 1 unless both
 //!   looks show as on, the sidebar opens at 280 px and drags down to 200 px, and neither pane cuts
 //!   a label at 280 px.
+//! - `COLIBRI_BENCH_DELETE=1` (or `<file.png>` for pictures of its two questions) with a folder
+//!   inside `/tmp`: deletes the closed stack of `IMG_0102.JPG` in the grid and then `DSCF0405.JPG`
+//!   in the loupe by Delete, answering Move to Trash and the Delete Permanently that follows where
+//!   GIO refuses the scratch directory's trash, and prints `bench delete stack photos=<n>
+//!   files=<m> next=<rel> via=<trash|delete>` once the stack's photos and sidecars are gone and
+//!   the grid selects the photo after it, `bench delete loupe shown=<rel>` once the loupe shows
+//!   the photo after its own, and `bench delete compare candidate=<rel>` once compare's candidate
+//!   has stepped on (`trash.rs`).
 
 mod commands;
 mod dialogs;
@@ -275,6 +285,7 @@ mod places;
 mod remote;
 mod shell;
 mod sidebar;
+mod trash;
 mod tree;
 mod views;
 
@@ -367,6 +378,9 @@ pub fn install_bench_hooks(window: &Rc<Window>) {
     }
     if let Some(shot) = shot("COLIBRI_BENCH_QUALITY") {
         library::quality(window, shot);
+    }
+    if let Some(shot) = shot("COLIBRI_BENCH_DELETE") {
+        trash::delete(window, shot);
     }
     let hold = |name: &str| std::env::var(name).ok().map(|v| v == "hold");
     if let Some(hold) = hold("COLIBRI_BENCH_VIDEO") {

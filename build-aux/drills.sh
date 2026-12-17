@@ -120,7 +120,7 @@ drill_resize() {
 }
 
 drill_search() {
-	expect 'bench search backspace' "the grid's search bar never showed or hid or filtered as its keys and a smart album and a span of the timeline asked or a folder picked after them kept their search or a BackSpace as it slid in was lost" \
+	expect 'bench search backspace' "the grid's search bar never showed or hid or filtered as its keys and a smart album and a span of the timeline asked or a folder picked after them kept their search or a click on a year of the timeline did not open or close it or a BackSpace as it slid in was lost" \
 		on_copy COLIBRI_BENCH_SEARCH=1
 }
 
@@ -160,7 +160,7 @@ drill_survey() {
 }
 
 drill_menu() {
-	expect 'bench menu done' "the photo menu never opened by the keys in the grid or the loupe or survey or the duplicates or the quality view or on the map or by a right click in compare or the loupe or offered what the view hides or its Open never reached the loupe or Shift+Left, Shift+Right or Tab failed in compare" \
+	expect 'bench menu done' "the photo menu never opened by the keys in the grid or the loupe or survey or the duplicates or the quality view or on the map or by a right click on a grid card's padding, in compare or the loupe or offered what the view hides or its Open never reached the loupe or Shift+Left, Shift+Right or Tab failed in compare" \
 		on_copy COLIBRI_BENCH_MENU=1
 }
 
@@ -267,6 +267,11 @@ drill_palette_bulk() {
 drill_undo() {
 	expect 'bench undo tab focus=' "the window's history never undid or redid a rating or the Info pane never followed a culling key or the index's news or Tab from its Tags stopped on a details value" \
 		on_copy COLIBRI_BENCH_UNDO=1
+}
+
+drill_delete() {
+	expect 'bench delete compare candidate=' "Delete never took a closed stack's photos and sidecars or the loupe's or compare's photo, or the grid, the loupe or compare did not step on to the photo after them" \
+		on_copy COLIBRI_BENCH_DELETE=1
 }
 
 drill_sidebar() {

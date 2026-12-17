@@ -1,6 +1,7 @@
 //! The timeline in the Library pane: the library's photos counted by the year, month and day they
 //! were taken, as a tree, with the undated under No Date. Picking a row searches the whole
-//! library for its `taken:` span, and Enter hands the keyboard to the photos.
+//! library for its `taken:` span, a click opens or closes a year or a month as one does a folder
+//! in the Folders pane, and Enter hands the keyboard to the photos.
 //!
 //! Each row's key is the span as `taken:` reads it (`2025`, `2025-08`, `2025-08-03`, `none`), and
 //! each row's children are a store of their own, spliced as the counts change, so a row that
@@ -127,6 +128,7 @@ impl Timeline {
                 window.grid_with(None);
             }
         });
+        view.add_controller(clicks(&timeline.selection));
         timeline
     }
 
@@ -191,6 +193,23 @@ impl Timeline {
         self.selection.set_selected(0);
     }
 
+    /// Where the row of span `key` shows in `window`, the middle of its name, and whether it is
+    /// open, for `COLIBRI_BENCH_SEARCH`.
+    #[cfg(feature = "bench")]
+    pub fn row(&self, key: &str, window: &gtk::Widget) -> Option<((f64, f64), bool)> {
+        let scroller = self.root.child_by_name("tree")?;
+        let view = scroller.downcast::<gtk::ScrolledWindow>().ok()?.child()?;
+        let expander = std::iter::successors(view.first_child(), |c| c.next_sibling())
+            .filter_map(|row| row.first_child()?.downcast::<gtk::TreeExpander>().ok())
+            .find(|e| key_of(e.list_row().map(Cast::upcast)).as_deref() == Some(key))?;
+        let bounds = expander.child()?.compute_bounds(window)?;
+        let middle = (
+            f64::from(bounds.x() + bounds.width() / 2.0),
+            f64::from(bounds.y() + bounds.height() / 2.0),
+        );
+        Some((middle, expander.list_row()?.is_expanded()))
+    }
+
     /// Take the pick away from a span whose search `text` no longer is, as a search typed or an
     /// album picked since.
     pub fn sync(&self, text: &str) {
@@ -247,6 +266,61 @@ fn label(key: &str) -> String {
 fn key_of(row: Option<glib::Object>) -> Option<String> {
     let row = row.and_downcast::<gtk::TreeListRow>()?;
     Some(row.item().and_downcast::<Span>()?.key())
+}
+
+/// The tree's clicks, as the Folders pane's: a press on a row and its release on it open or close
+/// a year or a month and pick the row, a row picked already included. The second press of a
+/// double click activates the row, as the list would were the first click its own, so a row stays
+/// as the first click left it.
+fn clicks(selection: &gtk::SingleSelection) -> gtk::GestureClick {
+    let click = gtk::GestureClick::builder()
+        .button(gtk::gdk::BUTTON_PRIMARY)
+        .propagation_phase(gtk::PropagationPhase::Capture)
+        .build();
+    // The row a press landed on, which its release opens.
+    let pressed: Rc<RefCell<Option<gtk::TreeListRow>>> = Rc::default();
+    let on_press = pressed.clone();
+    click.connect_pressed(move |gesture, presses, x, y| {
+        let Some(view) = gesture.widget().and_downcast::<gtk::ListView>() else {
+            return;
+        };
+        let row = row_at(&view, x, y);
+        on_press.replace(row.clone().filter(|_| presses == 1));
+        if let Some(row) = row.filter(|_| presses == 2) {
+            gesture.set_state(gtk::EventSequenceState::Claimed);
+            let at = row.position().to_variant();
+            let _ = view.activate_action("list.activate-item", Some(&at));
+        }
+    });
+    let selection = selection.downgrade();
+    click.connect_released(move |gesture, presses, x, y| {
+        let Some(row) = pressed.take().filter(|_| presses == 1) else {
+            return;
+        };
+        let (Some(view), Some(selection)) = (
+            gesture.widget().and_downcast::<gtk::ListView>(),
+            selection.upgrade(),
+        ) else {
+            return;
+        };
+        if row_at(&view, x, y).as_ref() == Some(&row) {
+            gesture.set_state(gtk::EventSequenceState::Claimed);
+            row.set_expanded(!row.is_expanded());
+            selection.set_selected(row.position());
+        }
+    });
+    click
+}
+
+/// The tree row at `x`, `y` in `view`, which the expander around the widget there holds.
+fn row_at(view: &gtk::ListView, x: f64, y: f64) -> Option<gtk::TreeListRow> {
+    let mut widget = view.pick(x, y, gtk::PickFlags::DEFAULT)?;
+    loop {
+        match widget.downcast::<gtk::TreeExpander>() {
+            Ok(expander) => return expander.list_row(),
+            Err(other) => widget = other.parent()?,
+        }
+    }
 }
 
 /// The rows' factory: the span's name and its count in an expander, the count following the span
