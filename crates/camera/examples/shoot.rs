@@ -4,7 +4,7 @@
 //! `cargo run -p colibri-camera --example shoot -- <folder> [-v]`, where `-v` dumps each container
 //! on stderr.
 
-use colibri_camera::{Camera, Error, find};
+use colibri_camera::{Camera, Error, FOCUS_FOUND, find};
 use std::path::Path;
 use std::time::{Duration, Instant};
 
@@ -44,10 +44,20 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         camera.protocol / 100,
         camera.protocol % 100
     );
-    camera.shoot()?;
-    // libgphoto2 waits 35 seconds, the longest exposure and the save after it.
+    let focused = camera.shoot()?;
+    // The focus indication as the hold last read it, unverified on the a7C II: 2 or 6 for focus,
+    // 3 for none found, 1 or 5 idle or searching.
+    let indication = camera.props().iter().find(|p| p.code == FOCUS_FOUND);
+    println!(
+        "focus {}, indication {:?}",
+        if focused { "found" } else { "not found" },
+        indication.map(|p| &p.current)
+    );
+    // libgphoto2 waits 35 seconds, the longest exposure and the save after it, and a camera
+    // without focus fires at once or not at all.
+    let wait = if focused { 35 } else { 2 };
     let start = Instant::now();
-    while start.elapsed() < Duration::from_secs(35) {
+    while start.elapsed() < Duration::from_secs(wait) {
         if let Some(shot) = camera.poll(Duration::from_millis(250))?.pop() {
             for file in shot {
                 let path = Path::new(&folder).join(&file.name);
@@ -58,5 +68,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             return Ok(());
         }
     }
-    Err("no shot came within 35 seconds, as one without focus never fires".into())
+    if !focused {
+        camera.close()?;
+        return Err("No focus, so the camera fired nothing".into());
+    }
+    Err("no shot came within 35 seconds".into())
 }

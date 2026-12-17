@@ -114,6 +114,18 @@ async fn drill(weak: std::rc::Weak<Window>, root: PathBuf, picture: Option<PathB
     connect(&window, &fake).await;
     live(&window, &camera, &fake).await;
     settings(&window, &camera, &fake).await;
+    // A camera that finds no focus fires nothing, which the tab says at once, and the names below
+    // count no shot for it.
+    fake.focus(3);
+    let asked = Instant::now();
+    shoot();
+    let never = "the tab never said that the camera found no focus";
+    soon(&win, 10, "camera", never, || {
+        (camera.no_focus.get() > 0).then_some(())
+    })
+    .await;
+    println!("bench camera no-focus said {:.0}", ms(asked));
+    fake.focus(2);
     shoot();
     soon(
         &win,

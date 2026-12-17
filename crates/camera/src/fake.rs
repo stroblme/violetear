@@ -57,7 +57,9 @@ struct State {
     memory: VecDeque<(ObjectInfo, Vec<u8>)>,
     /// Reads of the settings left before the files shot last are counted, which show 1 meanwhile.
     counting: u32,
-    focused: bool,
+    /// Whether the shutter is pressed halfway, and what its focus indication reads meanwhile.
+    half: bool,
+    focus: u8,
     pressed: bool,
     shots: u32,
     /// Files asked for before the camera counted them.
@@ -90,7 +92,8 @@ impl Fake {
             events: VecDeque::new(),
             memory: VecDeque::new(),
             counting: 0,
-            focused: false,
+            half: false,
+            focus: 2,
             pressed: false,
             shots: 0,
             early: 0,
@@ -110,6 +113,13 @@ impl Fake {
     /// Save a RAW beside each JPEG from now on, or not.
     pub fn raw(&self, raw: bool) {
         self.state().raw = raw;
+    }
+
+    /// Have the focus indication read `indication` while the shutter is pressed halfway, 2 being
+    /// focus, 3 autofocus failing and 5 searching for ever. A camera without focus fires nothing,
+    /// as one does in AF-S with its focus put before the release.
+    pub fn focus(&self, indication: u8) {
+        self.state().focus = indication;
     }
 
     /// Fire the camera's own shutter, which leaves a shot in its memory as one from the computer.
@@ -229,7 +239,8 @@ impl State {
         }
         self.reported = self.in_memory();
         self.put_value(ptp::OBJECT_IN_MEMORY, self.reported.into());
-        self.put_value(ptp::FOCUS_FOUND, if self.focused { 2 } else { 1 });
+        let indication = if self.half { self.focus } else { 1 };
+        self.put_value(ptp::FOCUS_FOUND, indication.into());
         self.counting = self.counting.saturating_sub(1);
         self.props.clone()
     }
@@ -270,9 +281,13 @@ impl State {
             ptp::SDIO_CONTROL_DEVICE => {
                 let pressed = data.first() == Some(&2);
                 match params.first().map(|&b| b as u16) {
-                    Some(ptp::HALF_PRESS) => self.focused = pressed,
+                    Some(ptp::HALF_PRESS) => self.half = pressed,
                     Some(ptp::FULL_PRESS) if pressed => self.pressed = true,
-                    Some(ptp::FULL_PRESS) if std::mem::take(&mut self.pressed) => self.shoot(),
+                    Some(ptp::FULL_PRESS)
+                        if std::mem::take(&mut self.pressed) && matches!(self.focus, 2 | 6) =>
+                    {
+                        self.shoot()
+                    }
                     _ => {}
                 }
                 (None, ptp::OK)

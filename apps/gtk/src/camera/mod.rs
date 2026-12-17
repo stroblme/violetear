@@ -64,6 +64,9 @@ enum News {
     Settings(Vec<Prop>),
     /// The camera did not take the setting of this code, with why.
     Refused(u16, String),
+    /// Shoot or Focus let go of the shutter as the camera found no focus, so a camera that needs
+    /// focus fired nothing.
+    NoFocus,
     /// A shot landed, its rendered file first.
     Landed(Vec<PathBuf>),
     /// A shot that did not land, with why.
@@ -172,6 +175,9 @@ pub struct Camera {
     /// What tells that the session's thread is done, by hanging up.
     done: RefCell<Option<mpsc::Receiver<()>>>,
     landed: Cell<usize>,
+    /// How many times the tab said that the camera found no focus, for the drill.
+    #[cfg(feature = "bench")]
+    pub(crate) no_focus: Cell<u32>,
     /// Every shot landed, by its files' paths, for the drill.
     #[cfg(feature = "bench")]
     pub(crate) paths: RefCell<Vec<Vec<PathBuf>>>,
@@ -371,6 +377,8 @@ impl Camera {
             looking: Cell::new(false),
             done: RefCell::default(),
             landed: Cell::new(0),
+            #[cfg(feature = "bench")]
+            no_focus: Cell::new(0),
             #[cfg(feature = "bench")]
             paths: RefCell::default(),
             #[cfg(feature = "bench")]
@@ -609,6 +617,11 @@ impl Camera {
                     dial.sync();
                 }
                 window.toast(&why);
+            }
+            News::NoFocus => {
+                window.toast("No focus");
+                #[cfg(feature = "bench")]
+                self.no_focus.set(self.no_focus.get() + 1);
             }
             News::Connected(name) => {
                 self.said.set_label(&format!("{name} is connected"));
@@ -926,16 +939,16 @@ fn session(
     let mut told: Vec<Prop> = Vec::new();
     let failed = loop {
         match asked.try_recv() {
-            Ok(Command::Shoot) => {
-                if let Err(e) = camera.shoot() {
-                    break Some(format!("Cannot shoot: {e}"));
-                }
-            }
-            Ok(Command::Focus) => {
-                if let Err(e) = camera.focus() {
-                    break Some(format!("Cannot focus: {e}"));
-                }
-            }
+            Ok(Command::Shoot) => match camera.shoot() {
+                Ok(true) => {}
+                Ok(false) => say(News::NoFocus),
+                Err(e) => break Some(format!("Cannot shoot: {e}")),
+            },
+            Ok(Command::Focus) => match camera.focus() {
+                Ok(true) => {}
+                Ok(false) => say(News::NoFocus),
+                Err(e) => break Some(format!("Cannot focus: {e}")),
+            },
             Ok(Command::Folder(to)) => (folder, next) = (to, 1),
             Ok(Command::Live(on)) => live = on,
             // A camera gone fails the poll right after.

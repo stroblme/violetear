@@ -29,7 +29,7 @@ mod fake;
 
 #[cfg(any(test, feature = "fake"))]
 pub use fake::Fake;
-pub use ptp::{DeviceInfo, Form, Prop, Value};
+pub use ptp::{DeviceInfo, FOCUS_FOUND, Form, Prop, Value};
 pub use settings::{EXPOSURE_BIAS, F_NUMBER, FOCUS_MODE, ISO, SETTINGS, SHUTTER_SPEED, label};
 pub use usb::{Found, Usb, find};
 
@@ -80,8 +80,9 @@ pub type Shot = Vec<File>;
 /// How long a file waits for a partner of its stem before it lands alone, since a RAW+JPEG pair
 /// comes as two files that may not be counted at once.
 const SETTLE: Duration = Duration::from_secs(1);
-/// How long the shutter is held for focus at most, as libgphoto2 holds it.
-const FOCUS: Duration = Duration::from_secs(1);
+/// How long the shutter is held for focus at most. libgphoto2 holds it for a second, which in a
+/// dark room let go before the a7C II found focus, so this leaves autofocus three.
+const FOCUS: Duration = Duration::from_secs(3);
 /// The most one bulk read asks for, a multiple of any packet size.
 const CHUNK: usize = 1 << 20;
 /// The most files one poll downloads, so a long burst fired on the camera never keeps a press
@@ -168,37 +169,52 @@ impl Camera {
         Ok(())
     }
 
-    /// Press the shutter halfway and fully, hold it until the camera has focus or a second has
-    /// passed, unless it focuses by hand, and let go, as libgphoto2 does. The shot comes from
-    /// [`Camera::poll`], as one fired on the camera's own shutter does.
-    pub fn shoot(&mut self) -> Result<()> {
+    /// Press the shutter halfway and fully, hold it until the camera says it has focus or found
+    /// none, or for [`FOCUS`], unless it focuses by hand, and let go, as libgphoto2 does. Answers
+    /// whether it had focus, since a camera that needs focus to fire fires nothing without. The
+    /// shot comes from [`Camera::poll`], as one fired on the camera's own shutter does.
+    pub fn shoot(&mut self) -> Result<bool> {
         self.control(ptp::HALF_PRESS, 2)?;
         self.control(ptp::FULL_PRESS, 2)?;
-        self.hold_for_focus()?;
+        let focused = self.hold_for_focus()?;
         self.control(ptp::FULL_PRESS, 1)?;
-        self.control(ptp::HALF_PRESS, 1)
+        self.control(ptp::HALF_PRESS, 1)?;
+        Ok(focused)
     }
 
     /// Press the shutter halfway, hold it as [`Camera::shoot`] does and let go, which focuses
-    /// without a shot.
-    pub fn focus(&mut self) -> Result<()> {
+    /// without a shot, answering whether it had focus.
+    pub fn focus(&mut self) -> Result<bool> {
         self.control(ptp::HALF_PRESS, 2)?;
-        self.hold_for_focus()?;
-        self.control(ptp::HALF_PRESS, 1)
+        let focused = self.hold_for_focus()?;
+        self.control(ptp::HALF_PRESS, 1)?;
+        Ok(focused)
     }
 
-    /// Wait until the camera has focus or [`FOCUS`] has passed, unless it focuses by hand.
-    fn hold_for_focus(&mut self) -> Result<()> {
+    /// Wait until the camera's focus indication says it has focus or found none, or [`FOCUS`] has
+    /// passed, and answer whether it had focus. A camera that focuses by hand has, and so has one
+    /// that holds a file already, since it fired.
+    ///
+    /// The indication reads 2 for focus in AF-S and 6 in AF-C, 3 where autofocus failed and 1 or
+    /// 5 while it is idle or searching, as Alpha-Fairy found on newer Alphas. libgphoto2 lets go at
+    /// 2 or 3 as well, reading 3 as focus on an RX0, whose lens has a fixed focus.
+    fn hold_for_focus(&mut self) -> Result<bool> {
         let start = Instant::now();
         self.read_props()?;
-        let manual = ptp::number(&self.props, FOCUS_MODE) == Some(1);
-        while !manual
-            && start.elapsed() < FOCUS
-            && !matches!(ptp::number(&self.props, ptp::FOCUS_FOUND), Some(2 | 3))
-        {
-            self.read_props()?;
+        if ptp::number(&self.props, FOCUS_MODE) == Some(1) {
+            return Ok(true);
         }
-        Ok(())
+        loop {
+            if ptp::number(&self.props, ptp::OBJECT_IN_MEMORY).is_some_and(|n| n != 0) {
+                return Ok(true);
+            }
+            match ptp::number(&self.props, FOCUS_FOUND) {
+                Some(2 | 6) => return Ok(true),
+                Some(3) => return Ok(false),
+                _ if start.elapsed() >= FOCUS => return Ok(false),
+                _ => self.read_props()?,
+            }
+        }
     }
 
     /// Ask the camera to change setting `code` to `value`, which shows in [`Camera::props`] only

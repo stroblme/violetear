@@ -47,8 +47,8 @@ pub(crate) const VENDOR_SONY: u32 = 0x11;
 /// The protocol Sony's bodies from 2020 on speak, asked for first.
 pub(crate) const SONY_PROTOCOL_3: u16 = 0x12c;
 
-/// 2 or 3 once the camera has focus.
-pub(crate) const FOCUS_FOUND: u16 = 0xd213;
+/// The camera's focus indication, which [`crate::Camera::shoot`] holds the shutter for.
+pub const FOCUS_FOUND: u16 = 0xd213;
 /// How many files wait in the camera's memory, 0x8000 and up once they can be read.
 pub(crate) const OBJECT_IN_MEMORY: u16 = 0xd215;
 /// Whether the camera's dials or the computer win, 1 for the computer.

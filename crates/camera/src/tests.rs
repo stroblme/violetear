@@ -80,6 +80,28 @@ fn a_shot_from_the_computer_lands_once_the_camera_counts_it() {
 }
 
 #[test]
+fn shoot_says_at_once_that_the_camera_found_no_focus_and_so_fired_nothing() {
+    let fake = Fake::new(PHOTO.to_vec());
+    let mut camera = Camera::connect(Box::new(fake.clone())).unwrap();
+    // Autofocus that fails lets go of the shutter as the camera says so.
+    fake.focus(3);
+    let start = Instant::now();
+    assert!(!camera.shoot().unwrap());
+    assert!(start.elapsed() < Duration::from_secs(1));
+    // Autofocus that searches for ever lets go once the hold runs out.
+    fake.focus(5);
+    let start = Instant::now();
+    assert!(!camera.focus().unwrap());
+    assert!(start.elapsed() >= FOCUS);
+    for _ in 0..3 {
+        assert!(camera.poll(Duration::ZERO).unwrap().is_empty());
+    }
+    fake.focus(2);
+    assert!(camera.shoot().unwrap());
+    assert_eq!(next_shot(&mut camera)[0].name, "DSC00001.JPG");
+}
+
+#[test]
 fn a_raw_and_jpeg_fired_on_the_camera_land_together() {
     let fake = Fake::new(PHOTO.to_vec());
     let mut camera = Camera::connect(Box::new(fake.clone())).unwrap();
