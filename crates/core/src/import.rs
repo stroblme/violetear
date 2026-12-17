@@ -11,8 +11,8 @@ use std::sync::{Mutex, PoisonError};
 
 use crate::fs::Etag;
 use crate::photo::Kind;
-use crate::rename::{Group, Listings, Template, ext, groups, move_back, stem};
-use crate::{Error, Result, sidecar};
+use crate::rename::{Fields, Group, Listings, Template, ext, groups, move_back, stem};
+use crate::{Error, Result, exif, sidecar};
 
 /// How many photos a run copies at once. Cameras and cards are bound by their I/O, so a few copies
 /// in flight overlap one file's transfer with another's fsync and rename, while more would only
@@ -295,6 +295,96 @@ pub fn run(
     })
 }
 
+/// Land a tethered shot, its files as the camera named them with their bytes, in `folder`, named
+/// by `template` under it as an import names photos under the library, so a RAW+JPEG pair keeps
+/// one name, and answer where each landed, its rendered file first.
+///
+/// The capture time and the camera come from the first file whose EXIF has a capture time, the
+/// JPEG before its RAW, else from now and `camera`. `{seq}` takes the first number from `next`
+/// that frees every file's name, its sidecars' and its stem, as an import's suffix does, and
+/// `next` moves past it, so a session counts its shots from the first free number in the folder.
+/// A template without `{seq}` takes the import's first free suffix instead. Each file lands as an
+/// import's copy does, a synced temp file renamed in that never replaces, and a name another
+/// file took meanwhile has the shot try the next.
+pub fn land_shot(
+    folder: &Path,
+    template: &str,
+    files: &[(String, Vec<u8>)],
+    camera: &str,
+    next: &mut usize,
+) -> Result<Vec<PathBuf>> {
+    let template = Template::parse(template)?;
+    let mut files: Vec<&(String, Vec<u8>)> = files.iter().collect();
+    files.sort_by_key(|(name, _)| (Kind::of(Path::new(name)) != Some(Kind::Image), name.clone()));
+    let first = files
+        .first()
+        .ok_or_else(|| Error::NotFound("a shot's file".into()))?;
+    let exif = files.iter().find_map(|(_, bytes)| {
+        let (exif, _) = exif::read_head(bytes);
+        Some((exif.taken?, exif.model))
+    });
+    let (taken, model) =
+        exif.unwrap_or_else(|| (chrono::Local::now().naive_local(), String::new()));
+    let mut fields = Fields {
+        name: stem(Path::new(&first.0)),
+        taken,
+        camera: if model.is_empty() {
+            camera.into()
+        } else {
+            model
+        },
+        seq: (*next).max(1),
+    };
+    let mut suffix = 0;
+    loop {
+        let render = |(name, _): &&(String, Vec<u8>)| {
+            Ok(folder.join(template.render(&fields, &ext(Path::new(name)), suffix)?))
+        };
+        let dests = files.iter().map(render).collect::<Result<Vec<_>>>()?;
+        // Listed afresh each time, as a name taken meanwhile sends the shot round again.
+        let mut listed = Listings::default();
+        let none = HashSet::new();
+        let mut fits = true;
+        for dest in &dests {
+            fits = fits && name_free(&mut listed, dest, &dests, &none)?;
+        }
+        if fits {
+            match land(&files, &dests) {
+                Ok(()) => {
+                    *next = fields.seq + 1;
+                    return Ok(dests);
+                }
+                Err(Error::Exists(_)) => {}
+                Err(e) => return Err(e),
+            }
+        }
+        match template.counts() {
+            true => fields.seq += 1,
+            false => suffix += 1,
+        }
+    }
+}
+
+/// Write each of `files` to its place in `dests`, taking back those landed where a later one
+/// finds its name taken, so a pair lands whole under one name. A write that fails otherwise keeps
+/// what landed, since the camera holds the shot no more.
+fn land(files: &[&(String, Vec<u8>)], dests: &[PathBuf]) -> Result<()> {
+    for (i, ((_, bytes), dest)) in files.iter().zip(dests).enumerate() {
+        if let Some(parent) = dest.parent() {
+            std::fs::create_dir_all(parent).map_err(|e| Error::io(parent.display(), e))?;
+        }
+        if let Err(e) = crate::fs::write_new(dest, bytes) {
+            if matches!(e, Error::Exists(_)) {
+                for landed in &dests[..i] {
+                    let _ = std::fs::remove_file(landed);
+                }
+            }
+            return Err(e);
+        }
+    }
+    Ok(())
+}
+
 /// Copy `item`'s photo and then its sidecars, and for a move delete the sources after. A move
 /// within one filesystem renames them instead, and puts back what moved if a sidecar cannot follow.
 /// `copied` is told the photo's bytes as [`crate::fs::copy_new`] tells them, and can stop it, while
@@ -346,6 +436,28 @@ fn walk(dir: &Path, photos: &mut HashMap<PathBuf, u64>) -> Result<()> {
     Ok(())
 }
 
+/// Whether a new file can take `dest`, its partners going to `dests`: nothing holds its name or its
+/// sidecars', a RAW's Lightroom one included, `claimed` holds none of them, and no photo of its
+/// folder but those at `dests` shares its stem, which would stack the two.
+fn name_free(
+    listed: &mut Listings,
+    dest: &Path,
+    dests: &[PathBuf],
+    claimed: &HashSet<PathBuf>,
+) -> Result<bool> {
+    let mut names = sidecar::lightroom_paths(dest);
+    names.extend([dest.to_path_buf(), sidecar::path_for(dest)]);
+    for name in &names {
+        if claimed.contains(name) || listed.size_at(name)?.is_some() {
+            return Ok(false);
+        }
+    }
+    let dir = dest.parent().unwrap_or(dest);
+    let photos = listed.listing(dir)?.keys().map(|name| dir.join(name));
+    let mut alike = photos.filter(|p| Kind::of(p).is_some() && stem(p) == stem(dest));
+    Ok(!alike.any(|p| !dests.contains(&p)))
+}
+
 /// The destination folders a plan looks into, each listed once, and the files it compared.
 struct Folders<'a> {
     listed: Listings,
@@ -372,15 +484,8 @@ impl Folders<'_> {
             let fits = match self.listed.size_at(dest)? {
                 Some(size) => size == sizes[file] && self.same(file, dest)?,
                 None => {
-                    let mut names = sidecar::lightroom_paths(dest);
-                    names.extend([dest.clone(), sidecar::path_for(dest)]);
-                    let mut free = !self.stems.contains(&dest.with_extension(""));
-                    for name in &names {
-                        free = free
-                            && !self.claimed.contains(name)
-                            && self.listed.size_at(name)?.is_none();
-                    }
-                    free && !self.stem_held(dest, dests)?
+                    !self.stems.contains(&dest.with_extension(""))
+                        && name_free(&mut self.listed, dest, dests, &self.claimed)?
                 }
             };
             if !fits {
@@ -388,14 +493,6 @@ impl Folders<'_> {
             }
         }
         Ok(true)
-    }
-
-    /// Whether a photo of `dest`'s folder other than those at `dests` shares its stem.
-    fn stem_held(&mut self, dest: &Path, dests: &[PathBuf]) -> Result<bool> {
-        let dir = dest.parent().unwrap_or(dest);
-        let photos = self.listed.listing(dir)?.keys().map(|name| dir.join(name));
-        let mut alike = photos.filter(|p| Kind::of(p).is_some() && stem(p) == stem(dest));
-        Ok(alike.any(|p| !dests.contains(&p)))
     }
 
     /// The file in `dest`'s folder with the content of `file`, `dest` itself looked at first.
@@ -511,6 +608,38 @@ mod tests {
     }
 
     const TEMPLATE: &str = "{year}/{year}-{month}-{day}/{name}";
+
+    #[test]
+    fn a_tethered_shot_takes_the_first_free_number_and_keeps_its_pair() {
+        let tmp = tempfile::tempdir().unwrap();
+        let folder = tmp.path();
+        // EXIF from a Canon EOS R6 that says 2025-08-03 06:43:56.
+        let fixture = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/IMG_0104.JPG");
+        let jpeg = std::fs::read(fixture).unwrap();
+        // Its stem is held, so a partner landing beside it would stack with it.
+        put(folder, "trip_001.jpg", "held", "2025-08-03 08:00:00");
+        let pair = [
+            ("DSC00001.ARW".to_string(), Vec::new()),
+            ("DSC00001.JPG".to_string(), jpeg.clone()),
+        ];
+        let mut next = 1;
+        let landed = land_shot(folder, "trip_{seq:3}", &pair, "ILCE-7CM2", &mut next).unwrap();
+        let (jpg, arw) = (folder.join("trip_002.JPG"), folder.join("trip_002.ARW"));
+        assert_eq!(landed, [jpg.clone(), arw]);
+        assert_eq!(std::fs::read(&jpg).unwrap(), jpeg);
+        assert_eq!(next, 3);
+        // The camera's own name under the template's folders, suffixed where one is held.
+        std::fs::create_dir(folder.join("2025")).unwrap();
+        put(
+            &folder.join("2025"),
+            "DSC00001.JPG",
+            "held",
+            "2025-08-03 08:00:00",
+        );
+        let one = [("DSC00001.JPG".to_string(), jpeg)];
+        let landed = land_shot(folder, "{year}/{name}", &one, "ILCE-7CM2", &mut next).unwrap();
+        assert_eq!(landed, [folder.join("2025/DSC00001-1.JPG")]);
+    }
 
     #[test]
     fn a_plan_keeps_pairs_together_skips_duplicates_and_suffixes_collisions() {

@@ -38,6 +38,7 @@ pub enum Front {
     Groups,
     Quality,
     Map,
+    Camera,
     Terminal,
 }
 
@@ -94,6 +95,7 @@ impl Window {
             (page_of(&self.groups, |g| &g.page), Front::Groups),
             (page_of(&self.quality, |q| &q.page), Front::Quality),
             (page_of(&self.map, |m| &m.page), Front::Map),
+            (page_of(&self.camera, |c| &c.page), Front::Camera),
         ];
         let view = views.into_iter().find(|(page, _)| is(page.clone()));
         view.map_or(Front::Terminal, |(_, front)| front)
@@ -138,7 +140,9 @@ impl Window {
         let groups = self.groups.take().map(|g| g.page.clone().upcast());
         let quality = self.quality.take().map(|q| q.page.clone().upcast());
         let map = self.map.take().map(|m| m.page.clone().upcast());
-        for page in [grid, loupe, compare, survey, groups, quality, map]
+        // Its session ends with it, as the shots belong to the library let go of.
+        let camera = self.camera.take().map(|c| c.page.clone().upcast());
+        for page in [grid, loupe, compare, survey, groups, quality, map, camera]
             .into_iter()
             .flatten()
             .filter_map(|child: gtk::Widget| child.parent().map(|_| self.tabs.page(&child)))
@@ -658,6 +662,10 @@ impl Window {
             let map = window.map.borrow().clone();
             if let Some(map) = map.filter(|m| child == *m.page.upcast_ref::<gtk::Widget>()) {
                 map.clear();
+            }
+            let camera = window.camera.borrow().clone();
+            if let Some(camera) = camera.filter(|c| child == *c.page.upcast_ref::<gtk::Widget>()) {
+                camera.clear();
             }
         });
     }

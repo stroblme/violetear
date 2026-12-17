@@ -348,7 +348,20 @@
 //!   open in a second window while the first keeps its own, then picks it there again and prints
 //!   `bench recent raised windows=2` once its window was raised and no third one opened. It exits
 //!   1 where Delete forgot the wrong library or none, or the first window lost its library.
+//! - `COLIBRI_BENCH_CAMERA=1` (or `<file.png>` for a picture of the Camera tab after two shots)
+//!   with a folder inside `/tmp`: connects the camera crate's fake camera in the Camera tab, which
+//!   reaches the app only through `camera::open_with`, printing `bench camera connected <ms>`, and
+//!   shoots once under the import's default template, printing `bench camera dated <rel>`, then
+//!   closes the tab. Then it puts `tether_001.JPG` in the root, names shots by `tether_{seq:3}`,
+//!   connects again, shoots from the tab, fires the camera's own shutter and shoots a RAW+JPEG
+//!   pair, printing `bench camera shot|fired|pair <names>` as each lands, `bench camera listed
+//!   files=5` once the grid lists them, each on its own, and `bench camera closed session=closed`
+//!   once closing the tab closed the session. It exits 1 unless the first takes
+//!   `2025/2025-08-03/DSC00001.JPG` and the rest `tether_002.JPG`, `tether_003.JPG` and
+//!   `tether_004.JPG` with `tether_004.ARW`, they hold what the camera sent, none was read before
+//!   the camera counted it and each tab's close closed its session.
 
+mod camera;
 mod commands;
 mod dialogs;
 mod edit;
@@ -529,6 +542,9 @@ pub fn install_bench_hooks(window: &Rc<Window>) {
     }
     if std::env::var_os("COLIBRI_BENCH_RECENT").is_some() {
         commands::recent(window);
+    }
+    if let Some(shot) = shot("COLIBRI_BENCH_CAMERA") {
+        camera::camera(window, shot);
     }
 }
 

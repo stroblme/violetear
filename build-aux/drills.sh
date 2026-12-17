@@ -304,6 +304,11 @@ drill_reload() {
 		on_copy COLIBRI_BENCH_RELOAD=1
 }
 
+drill_camera() {
+	expect 'bench camera closed session=closed' "the fake camera's shots never landed in the Camera tab under the template's next free numbers, a pair split, or closing the tab never ended the session" \
+		on_copy COLIBRI_BENCH_CAMERA=1
+}
+
 if [ -n "${HEADLESS_DIR-}" ]; then
 	# Inside the launch headless.sh set up for the one drill named.
 	"drill_$1"

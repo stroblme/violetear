@@ -21,6 +21,7 @@ mod askpass;
 mod badges;
 #[cfg(feature = "bench")]
 mod bench;
+mod camera;
 mod compare;
 mod connect;
 mod cull;

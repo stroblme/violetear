@@ -1,0 +1,186 @@
+//! The Camera tab's drill, `COLIBRI_BENCH_CAMERA`, on the camera crate's fake camera, which
+//! reaches the app only through `camera::open_with` and never as a USB device.
+
+use super::{after_paint, fail, ms, quit, ready, shot, soon, until};
+use crate::camera::Camera;
+use crate::window::Window;
+use colibri_camera::Fake;
+use gtk::glib;
+use gtk::prelude::*;
+use std::cell::Cell;
+use std::path::PathBuf;
+use std::rc::Rc;
+use std::time::Instant;
+
+/// The generated photo the fake camera shoots, taken on 2025-08-03 by its EXIF.
+const PHOTO: &str = "2025/2025-08 Alps/IMG_0105.JPG";
+/// Where the import's default template files the first session's shot.
+const DATED: &str = "2025/2025-08-03/DSC00001.JPG";
+/// The template the second session names its shots by, which counts them.
+const TEMPLATE: &str = "tether_{seq:3}";
+/// The names the second session's shots take beside the `tether_001.JPG` the drill puts in the
+/// folder first: a shot from the tab, one fired on the camera and a RAW+JPEG pair from the tab.
+const NAMES: [&[&str]; 3] = [
+    &["tether_002.JPG"],
+    &["tether_003.JPG"],
+    &["tether_004.JPG", "tether_004.ARW"],
+];
+
+/// `COLIBRI_BENCH_CAMERA`: shoot once from the Camera tab under the import's default template and
+/// close it, then under a counting one shoot from the tab, fire the camera's own shutter and shoot
+/// a RAW+JPEG pair, printing where each landed, and wait for the grid to list them before closing
+/// the tab again, which ends each session.
+pub fn camera(window: &Rc<Window>, picture: Option<PathBuf>) {
+    let started = Cell::new(false);
+    after_paint(window, move |window| {
+        let Some(root) = ready(window, 1, "camera") else {
+            return false;
+        };
+        if !started.replace(true) {
+            glib::spawn_future_local(drill(Rc::downgrade(window), root, picture.clone()));
+        }
+        false
+    });
+}
+
+/// Connect `fake` in the Camera tab, brought to the front.
+async fn connect(window: &Rc<Window>, fake: &Fake) -> Rc<Camera> {
+    let win = window.window.downgrade();
+    let asked = Instant::now();
+    let camera = crate::camera::open_with(window, Box::new(fake.clone()))
+        .unwrap_or_else(|| fail("camera", "the library offers no Camera tab"));
+    let never = "the fake camera never connected";
+    soon(&win, 10, "camera", never, || camera.ready().then_some(())).await;
+    println!("bench camera connected {:.0}", ms(asked));
+    camera
+}
+
+/// Close the Camera tab and wait for its session to close on `fake`.
+async fn close(window: &Rc<Window>, camera: &Camera, fake: &Fake) {
+    window.tabs.close_page(&window.tabs.page(&camera.page));
+    let closed = || {
+        let close = [0x03, 0x10];
+        (fake.sent().iter())
+            .any(|c| c.get(6..8) == Some(&close[..]))
+            .then_some(())
+    };
+    let never = "closing the tab never closed the camera's session";
+    soon(&window.window.downgrade(), 10, "camera", never, closed).await;
+}
+
+async fn drill(weak: std::rc::Weak<Window>, root: PathBuf, picture: Option<PathBuf>) {
+    let Some(window) = weak.upgrade() else {
+        return;
+    };
+    let win = window.window.downgrade();
+    let failed = |why: &str| -> ! { fail("camera", why) };
+    let photo = std::fs::read(root.join(PHOTO)).unwrap_or_else(|e| failed(&e.to_string()));
+    // As the tab's button and F12 do.
+    let shoot = || {
+        WidgetExt::activate_action(&window.window, "win.shoot", None)
+            .unwrap_or_else(|_| failed("Shoot was not offered"))
+    };
+    let rel = |path: &PathBuf| {
+        path.strip_prefix(&root)
+            .unwrap_or(path)
+            .display()
+            .to_string()
+    };
+
+    let first = Fake::new(photo.clone());
+    let camera = connect(&window, &first).await;
+    let landed = |n: usize| {
+        let camera = camera.clone();
+        move || (camera.paths.borrow().len() >= n).then_some(())
+    };
+    shoot();
+    soon(&win, 10, "camera", "the first shot never landed", landed(1)).await;
+    let dated = rel(&camera.paths.borrow()[0][0]);
+    println!("bench camera dated {dated}");
+    if dated != DATED {
+        failed("the default template filed the shot elsewhere");
+    }
+    close(&window, &camera, &first).await;
+
+    // The folder holds the template's first number, so the session's first shot takes the next.
+    std::fs::write(root.join("tether_001.JPG"), &photo).unwrap_or_else(|e| failed(&e.to_string()));
+    window.shell.update(|c| c.import_template = TEMPLATE.into());
+    let fake = Fake::new(photo.clone());
+    connect(&window, &fake).await;
+    shoot();
+    soon(
+        &win,
+        10,
+        "camera",
+        "the shot from the tab never landed",
+        landed(2),
+    )
+    .await;
+    fake.press();
+    let never = "the shot fired on the camera never landed";
+    soon(&win, 10, "camera", never, landed(3)).await;
+    if let Some(picture) = &picture {
+        until(&win, || camera.shown().then_some(())).await;
+        until(&win, || shot(&window.window, picture).then_some(())).await;
+    }
+    fake.raw(true);
+    shoot();
+    soon(
+        &win,
+        10,
+        "camera",
+        "the RAW+JPEG pair never landed",
+        landed(4),
+    )
+    .await;
+    let names: Vec<Vec<String>> = (camera.paths.borrow()[1..].iter())
+        .map(|shot| shot.iter().map(rel).collect())
+        .collect();
+    for (said, names) in ["shot", "fired", "pair"].iter().zip(&names) {
+        println!("bench camera {said} {}", names.join(","));
+    }
+    if names != NAMES.map(|n| n.iter().map(|n| n.to_string()).collect::<Vec<_>>()) {
+        failed("the shots took other names");
+    }
+    let jpegs = NAMES
+        .iter()
+        .map(|shot| root.join(shot[0]))
+        .chain([root.join(DATED)]);
+    if !jpegs
+        .into_iter()
+        .all(|jpeg| std::fs::read(jpeg).is_ok_and(|b| b == photo))
+    {
+        failed("a shot's file does not hold what the camera sent");
+    }
+    if first.early() + fake.early() > 0 {
+        failed("a shot was read before the camera counted it");
+    }
+    // The watcher brings them into the grid as any new photo, shown each on its own, since the
+    // fake camera's shots share their capture time and so stack as a burst.
+    window.stacks.set_active(false);
+    let files = || {
+        NAMES
+            .iter()
+            .flat_map(|shot| shot.iter())
+            .copied()
+            .chain([DATED])
+    };
+    let listed = || {
+        let shown: Vec<String> = window.grid()?.items().map(|i| i.rel()).collect();
+        files()
+            .all(|name| shown.iter().any(|rel| rel == name))
+            .then_some(())
+    };
+    soon(
+        &win,
+        10,
+        "camera",
+        "the grid never listed the shots",
+        listed,
+    )
+    .await;
+    println!("bench camera listed files={}", files().count());
+    close(&window, &camera, &fake).await;
+    println!("bench camera closed session=closed");
+    quit(&win);
+}

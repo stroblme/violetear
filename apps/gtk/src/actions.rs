@@ -66,6 +66,10 @@ pub const ACTIONS: &[(&str, &str, &[&str])] = &[
     ("win.map", "Map", &[]),
     ("win.show-on-map", "Show on Map", &[]),
     ("win.geotag", "Geotag from GPX…", &[]),
+    // The Camera tab, opened from the palette and from the toast of a camera in PC Remote mode,
+    // and its shutter on `F12`, Lightroom's key for it, which no text takes.
+    ("win.camera", "Camera", &[]),
+    ("win.shoot", "Shoot", &["F12"]),
     ("win.slideshow", "Slideshow", &["F5"]),
     ("win.print", "Print…", &[]),
     ("win.copy-path", "Copy Path", &[]),
@@ -264,6 +268,8 @@ fn run(window: &Rc<Window>, name: &str, target: Option<&glib::Variant>) {
             }
         }
         "geotag" => crate::geotag::open(window),
+        "camera" => crate::camera::open(window),
+        "shoot" => crate::camera::shoot(window),
         "slideshow" => crate::slideshow::start(window),
         "print" => crate::print::print(window),
         "copy-path" => window.copy_paths(&current()),
@@ -426,6 +432,8 @@ struct Facts {
     /// Whether the Edit pane holds a photo, which Save As saves.
     editing: bool,
     zoom: Zoom,
+    /// Whether the Camera tab's session is up, which Shoot needs.
+    shooting: bool,
 }
 
 /// What the view in front zooms.
@@ -461,6 +469,7 @@ impl Facts {
             copied: window.edit.copied(),
             editing: window.edit.item().is_some(),
             zoom,
+            shooting: (window.camera.borrow().as_ref()).is_some_and(|c| c.ready()),
         }
     }
 
@@ -492,6 +501,9 @@ impl Facts {
             "win.geotag" => grid && !one && self.library,
             "win.slideshow" => grid && self.library,
             "win.show-on-map" => (self.current.iter()).any(|i| i.photo().exif.gps.is_some()),
+            // A library elsewhere offers no tethering, as its shots land in a folder here.
+            "win.camera" => self.local,
+            "win.shoot" => self.shooting && self.front == Front::Camera,
             "win.zoom-fit" => self.zoom != Zoom::None,
             "win.zoom-actual" => self.zoom == Zoom::Photo,
             "win.copy-path" | "win.open-in-terminal" | "win.show-in-files" | "win.trash" => {
@@ -740,6 +752,7 @@ const SHORTCUTS: &[(&str, &[Shortcut])] = &[
             Key("Open in Terminal on a Folder's Row", "Menu <Shift>F10"),
         ],
     ),
+    ("Camera", &[Action("win.shoot")]),
     (
         "Application",
         &[
@@ -831,6 +844,7 @@ mod tests {
             copied: false,
             editing: false,
             zoom: Zoom::None,
+            shooting: false,
         }
     }
 

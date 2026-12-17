@@ -1,0 +1,338 @@
+// Ported from libgphoto2 (LGPL-2.1-or-later): Sony's connect and capture of
+// camlibs/ptp2/library.c (camera_init, camera_sony_capture, camera_wait_for_event), the
+// transactions of ptp.c and the framing of usb.c.
+//
+// Copyright (C) 2001-2005 Mariusz Woloszyn <emsi@ipartners.pl>
+// Copyright (C) 2003-2026 Marcus Meissner <marcus@jet.franken.de>
+// Copyright (C) 2005 Hubert Figuiere <hfiguiere@teaser.fr>
+// Copyright (C) 2006-2008 Linus Walleij <triad@df.lth.se>
+// Copyright (C) 2009-2024 Axel Waggershauser <awagger@web.de>
+//
+// libgphoto2 is licensed "under the terms of the GNU Lesser General Public License as published by
+// the Free Software Foundation; either version 2 of the License, or (at your option) any later
+// version", and LGPL-2.1 §3 lets this copy be under the GPL-3.0-or-later colibri is under.
+
+//! Tethering a Sony Alpha through colibri's own PTP (user decisions 2026-12-17): a session that
+//! takes the camera over as Sony's remote, presses its shutter and downloads each shot, a shot
+//! fired on the camera's own shutter as well.
+//!
+//! The camera is reached through a [`Transport`], USB on `nusb` (`usb.rs`) or the fake camera of
+//! the tests and drills (`fake.rs`). Everything here blocks, so a window runs it on a thread.
+
+mod ptp;
+mod usb;
+
+#[cfg(any(test, feature = "fake"))]
+mod fake;
+
+#[cfg(any(test, feature = "fake"))]
+pub use fake::Fake;
+pub use ptp::{DeviceInfo, Form, Prop, Value};
+pub use usb::{Found, Usb, find};
+
+use std::time::{Duration, Instant};
+
+/// Why the camera cannot be reached, read as the end of "Cannot <what>: <why>".
+#[derive(Debug, thiserror::Error)]
+pub enum Error {
+    #[error("{0}")]
+    Usb(String),
+    /// Another program holds the camera's interface.
+    #[error("another program holds the camera, as GNOME holds a camera it mounted")]
+    Busy,
+    #[error("the camera refused to {what} (0x{code:04x})")]
+    Refused { what: &'static str, code: u16 },
+    #[error("the camera sent {0} that does not read")]
+    Garbled(&'static str),
+    /// The camera speaks no Sony remote, as in MTP or Mass Storage mode.
+    #[error("the camera is not in PC Remote mode")]
+    NotRemote,
+}
+
+pub type Result<T> = std::result::Result<T, Error>;
+
+/// How PTP reaches the camera: its bulk pipes and its interrupt pipe, a transfer at a time.
+pub trait Transport: Send {
+    /// Send `bytes` as one transfer on the bulk OUT pipe.
+    fn write(&mut self, bytes: &[u8]) -> Result<()>;
+    /// Receive one transfer of up to `max` bytes, a multiple of [`Transport::packet`], from the
+    /// bulk IN pipe, ended early by a short packet.
+    fn read(&mut self, max: usize) -> Result<Vec<u8>>;
+    /// Receive one event from the interrupt pipe, waiting up to `wait` for it.
+    fn event(&mut self, wait: Duration) -> Result<Option<Vec<u8>>>;
+    /// The bulk pipes' packet size.
+    fn packet(&self) -> usize;
+}
+
+/// A file of a shot, under the name the camera gave it, as `DSC09145.JPG`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct File {
+    pub name: String,
+    pub bytes: Vec<u8>,
+}
+
+/// What one press of the shutter made: a JPEG, a RAW or the two, sharing their stem.
+pub type Shot = Vec<File>;
+
+/// How long a file waits for a partner of its stem before it lands alone, since a RAW+JPEG pair
+/// comes as two files that may not be counted at once.
+const SETTLE: Duration = Duration::from_secs(1);
+/// How long the shutter is held for focus at most, as libgphoto2 holds it.
+const FOCUS: Duration = Duration::from_secs(1);
+/// The most one bulk read asks for, a multiple of any packet size.
+const CHUNK: usize = 1 << 20;
+/// The most files one poll downloads, so a long burst fired on the camera never keeps a press
+/// of Shoot waiting for all of it.
+const BATCH: usize = 16;
+
+/// A session with a Sony camera taken over as its remote.
+pub struct Camera {
+    link: Box<dyn Transport>,
+    tid: u32,
+    /// What a read brought past the container it ended, the start of the next.
+    rest: Vec<u8>,
+    pub info: DeviceInfo,
+    /// The Sony protocol the camera speaks, 300 for 3.00 and 200 for 2.
+    pub protocol: u16,
+    /// The files downloaded whose partner may still come, with when each came.
+    held: Vec<(File, Instant)>,
+}
+
+impl Camera {
+    /// Open a session on the camera behind `link` and take it over as libgphoto2 does: its device
+    /// info, Sony's connect phases 1 and 2, its extended device info at protocol 3.00 where it
+    /// speaks that and 2 otherwise, phase 3, and the computer's settings put before its dials.
+    pub fn connect(link: Box<dyn Transport>) -> Result<Camera> {
+        let mut camera = Camera {
+            link,
+            tid: 0,
+            rest: Vec::new(),
+            info: DeviceInfo::default(),
+            protocol: 200,
+            held: Vec::new(),
+        };
+        camera.transact("open a session", ptp::OPEN_SESSION, &[1], None)?;
+        let (info, _) = camera.transact("say who it is", ptp::GET_DEVICE_INFO, &[], None)?;
+        camera.info = DeviceInfo::parse(&info).ok_or(Error::Garbled("its device info"))?;
+        if camera.info.vendor != ptp::VENDOR_SONY
+            || !(camera.info.operations).contains(&ptp::SDIO_GET_EXT_DEVICE_INFO)
+        {
+            return Err(Error::NotRemote);
+        }
+        camera.sdio_connect(1)?;
+        camera.sdio_connect(2)?;
+        // Asked again while it sends nothing, as libgphoto2 asks up to 20 times.
+        for _ in 0..20 {
+            let asked = [ptp::SONY_PROTOCOL_3.into(), 1];
+            let what = "say what it offers";
+            let (data, _) = camera.transact(what, ptp::SDIO_GET_EXT_DEVICE_INFO, &asked, None)?;
+            if let Some((version, _)) = ptp::sony_extension(&data) {
+                camera.protocol = if version == ptp::SONY_PROTOCOL_3 {
+                    300
+                } else {
+                    200
+                };
+                break;
+            }
+        }
+        camera.sdio_connect(3)?;
+        let code = ptp::PRIORITY_MODE.into();
+        let set = ptp::SDIO_SET_EXT_DEVICE_PROP_VALUE;
+        // A body that keeps its dials first still shoots, as libgphoto2 only logs this failing.
+        if let Err(e) = camera.transact("put the computer first", set, &[code], Some(&[1])) {
+            tracing::debug!("the camera keeps its dials first: {e}");
+        }
+        Ok(camera)
+    }
+
+    fn sdio_connect(&mut self, phase: u32) -> Result<()> {
+        let params = [phase, 0, 0];
+        (self.transact("connect", ptp::SDIO_CONNECT, &params, None)).map(drop)
+    }
+
+    /// Every property the camera describes, read afresh.
+    pub fn props(&mut self) -> Result<Vec<Prop>> {
+        let op = ptp::SDIO_GET_ALL_EXT_DEVICE_PROP_INFO;
+        let (blob, _) = self.transact("describe its settings", op, &[], None)?;
+        Ok(ptp::sony_props(&blob))
+    }
+
+    /// Press the shutter halfway and fully, hold it until the camera has focus or a second has
+    /// passed, unless it focuses by hand, and let go, as libgphoto2 does. The shot comes from
+    /// [`Camera::poll`], as one fired on the camera's own shutter does.
+    pub fn shoot(&mut self) -> Result<()> {
+        self.control(ptp::HALF_PRESS, 2)?;
+        self.control(ptp::FULL_PRESS, 2)?;
+        let start = Instant::now();
+        let mut props = self.props()?;
+        let manual = ptp::number(&props, ptp::FOCUS_MODE) == Some(1);
+        while !manual
+            && start.elapsed() < FOCUS
+            && !matches!(ptp::number(&props, ptp::FOCUS_FOUND), Some(2 | 3))
+        {
+            props = self.props()?;
+        }
+        self.control(ptp::FULL_PRESS, 1)?;
+        self.control(ptp::HALF_PRESS, 1)
+    }
+
+    fn control(&mut self, button: u16, value: u16) -> Result<()> {
+        let (op, data) = (ptp::SDIO_CONTROL_DEVICE, value.to_le_bytes());
+        (self.transact("press the shutter", op, &[button.into()], Some(&data))).map(drop)
+    }
+
+    /// Wait up to `wait` for the camera's news, download what waits in its memory and answer the
+    /// shots complete by now: files sharing a stem, or one that waited [`SETTLE`] for a partner.
+    ///
+    /// The camera counts the files it holds in `ObjectInMemory`, from 0x8001 once one can be read,
+    /// each from one handle in turn. An event only says to look, since libgphoto2 found a file
+    /// read before the count says so crashes the firmware, and the a7C II sent its `ObjectAdded`
+    /// after its file was read.
+    pub fn poll(&mut self, wait: Duration) -> Result<Vec<Shot>> {
+        if self.link.event(wait)?.is_some() {
+            while self.link.event(Duration::ZERO)?.is_some() {}
+        }
+        for _ in 0..BATCH {
+            // A blob read short of the count would read as no shot for ever.
+            let count = ptp::number(&self.props()?, ptp::OBJECT_IN_MEMORY)
+                .ok_or(Error::Garbled("settings without the count of its files"))?;
+            if count <= 0x8000 {
+                break;
+            }
+            let handle = [ptp::SHOT_HANDLE];
+            let what = "say what it shot";
+            let (info, _) = self.transact(what, ptp::GET_OBJECT_INFO, &handle, None)?;
+            let info = ptp::ObjectInfo::parse(&info).ok_or(Error::Garbled("a shot's info"))?;
+            let (bytes, _) = self.transact("hand over a shot", ptp::GET_OBJECT, &handle, None)?;
+            let name = match info.name.len() {
+                // A file with no name of its own, as libgphoto2 names one.
+                0..=4 if info.format == ptp::SONY_RAW => format!("capt{:04}.ARW", self.tid),
+                0..=4 => format!("capt{:04}.JPG", self.tid),
+                _ => info.name,
+            };
+            self.held.push((File { name, bytes }, Instant::now()));
+        }
+        Ok(self.complete(Instant::now()))
+    }
+
+    /// Every file downloaded and not handed over yet, as shots, whether its partner came or not,
+    /// for a session that ends, since the camera let go of them as they were read.
+    pub fn rest(&mut self) -> Vec<Shot> {
+        self.complete(Instant::now() + SETTLE)
+    }
+
+    /// The shots among the files held that are complete at `now`, in the order they came.
+    fn complete(&mut self, now: Instant) -> Vec<Shot> {
+        let mut shots = Vec::new();
+        let mut held = std::mem::take(&mut self.held);
+        while let Some((first, _)) = held.first() {
+            let first = stem(&first.name);
+            let (shot, rest): (Vec<_>, Vec<_>) =
+                held.into_iter().partition(|(f, _)| stem(&f.name) == first);
+            held = rest;
+            let newest = shot.iter().map(|(_, at)| *at).max();
+            if shot.len() > 1 || newest.is_some_and(|at| now - at >= SETTLE) {
+                shots.push(shot.into_iter().map(|(f, _)| f).collect());
+            } else {
+                self.held.extend(shot);
+            }
+        }
+        shots
+    }
+
+    /// Close the session, which gives the camera its own controls back.
+    pub fn close(mut self) -> Result<()> {
+        (self.transact("close the session", ptp::CLOSE_SESSION, &[], None)).map(drop)
+    }
+
+    /// Run operation `code` with `params`, sending `out` as its data phase, and answer the data
+    /// the camera sent back and its response's parameters, refusing a response that is not OK.
+    fn transact(
+        &mut self,
+        what: &'static str,
+        code: u16,
+        params: &[u32],
+        out: Option<&[u8]>,
+    ) -> Result<(Vec<u8>, Vec<u32>)> {
+        let tid = self.tid;
+        self.tid += 1;
+        self.send(&ptp::operation(ptp::COMMAND, code, tid, params))?;
+        if let Some(out) = out {
+            self.send(&ptp::data(code, tid, out))?;
+        }
+        let mut answer = self.receive()?;
+        let mut data = Vec::new();
+        // A camera that refuses answers with the response where the data would be.
+        if answer.kind == ptp::DATA && answer.tid == tid {
+            data = std::mem::take(&mut answer.payload);
+            answer = self.receive()?;
+        }
+        if answer.kind != ptp::RESPONSE || answer.tid != tid {
+            return Err(Error::Garbled("an answer out of turn"));
+        }
+        match answer.code {
+            // libgphoto2 goes on with a session left open, as one a crash left.
+            ptp::OK | ptp::SESSION_ALREADY_OPEN => Ok((data, answer.params())),
+            code => Err(Error::Refused { what, code }),
+        }
+    }
+
+    /// Send one container, ended by an empty transfer where it fills its last packet, so the
+    /// camera knows where it ends.
+    fn send(&mut self, bytes: &[u8]) -> Result<()> {
+        tracing::trace!("sent {}", hex(bytes));
+        self.link.write(bytes)?;
+        if bytes.len().is_multiple_of(self.link.packet()) {
+            self.link.write(&[])?;
+        }
+        Ok(())
+    }
+
+    /// Receive one container, read a packet first, as its header says how long it is, and the
+    /// rest in transfers of up to [`CHUNK`].
+    fn receive(&mut self) -> Result<ptp::Container> {
+        let packet = self.link.packet();
+        let mut bytes = std::mem::take(&mut self.rest);
+        // An empty transfer first is the end of one that filled its last packet.
+        for _ in 0..2 {
+            if bytes.is_empty() {
+                bytes = self.link.read(packet)?;
+            }
+        }
+        let len = match bytes.get(..4) {
+            Some(len) => u32::from_le_bytes(len.try_into().unwrap_or_default()) as usize,
+            None => return Err(Error::Garbled("a short container")),
+        };
+        if len < ptp::HEADER {
+            return Err(Error::Garbled("a short container"));
+        }
+        while bytes.len() < len {
+            let want = (len - bytes.len()).div_ceil(packet) * packet;
+            let more = self.link.read(want.min(CHUNK))?;
+            if more.is_empty() {
+                return Err(Error::Garbled("a container shorter than it says"));
+            }
+            bytes.extend(more);
+        }
+        self.rest = bytes.split_off(len);
+        tracing::trace!("received {}", hex(&bytes[..bytes.len().min(64)]));
+        ptp::Container::parse(&bytes).ok_or(Error::Garbled("a container"))
+    }
+}
+
+/// `name` without its extension, in upper case, so `DSC1.ARW` and `DSC1.jpg` share it.
+fn stem(name: &str) -> String {
+    let stem = name.rsplit_once('.').map_or(name, |(stem, _)| stem);
+    stem.to_uppercase()
+}
+
+fn hex(bytes: &[u8]) -> String {
+    bytes
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
+#[cfg(test)]
+mod tests;
