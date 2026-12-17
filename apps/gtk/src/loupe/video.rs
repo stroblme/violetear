@@ -8,12 +8,14 @@
 //! The loupe keeps the keyboard and hands the video its keys (`Video::key`). A video plays as it
 //! is shown, unless Play Videos Automatically is off, and muted until one is unmuted, by its
 //! volume button or `V`, which then holds for the rest of the session (user decision
-//! 2026-12-17).
+//! 2026-12-17). A video seen before in the session goes on from where it was left, which is
+//! held in memory alone.
 
 use crate::window::Window;
 use adw::prelude::*;
 use gtk::{gdk, gio};
 use std::cell::{Cell, RefCell};
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::rc::{Rc, Weak};
 
@@ -25,6 +27,9 @@ const TURN: f64 = 0.1;
 thread_local! {
     /// Whether videos play muted and the volume they play at, kept from each video for the next.
     static SOUND: Cell<(bool, f64)> = const { Cell::new((true, 1.0)) };
+    /// Where each video seen was left, in microseconds.
+    // ponytail: an entry for every video seen until colibri quits, a few bytes each.
+    static LEFT: RefCell<HashMap<PathBuf, i64>> = RefCell::default();
 }
 
 pub(super) struct Video {
@@ -65,8 +70,12 @@ impl Video {
                 this.open();
             }
         });
-        this.video
-            .connect_unmap(|video| video.set_file(None::<&gio::File>));
+        let weak = Rc::downgrade(&this);
+        this.video.connect_unmap(move |_| {
+            if let Some(this) = weak.upgrade() {
+                this.close();
+            }
+        });
         this
     }
 
@@ -81,20 +90,30 @@ impl Video {
 
     /// Let go of the video, as a photo takes its place.
     pub(super) fn stop(&self) {
+        self.close();
         self.path.take();
+    }
+
+    /// Let go of the file open, keeping where it was left.
+    fn close(&self) {
+        let path = self.video.file().and_then(|f| f.path());
+        if let (Some(path), Some(stream)) = (path, self.video.media_stream()) {
+            leave(path, &stream);
+        }
         self.video.set_file(None::<&gio::File>);
     }
 
-    /// Open the video shown, from its start, played as Play Videos Automatically says now or
-    /// paused on its first frame, and say why if its stream fails.
+    /// Open the video shown, from where it was left if it was seen before, played as Play Videos
+    /// Automatically says now or paused on its first frame, and say why if its stream fails.
     fn open(self: &Rc<Self>) {
         let Some(path) = self.path.borrow().clone() else {
             return;
         };
+        self.close();
         let autoplay =
             (self.window.upgrade()).is_some_and(|w| w.shell.config.borrow().autoplay_videos);
         self.video.set_autoplay(autoplay);
-        self.video.set_file(Some(&gio::File::for_path(path)));
+        self.video.set_file(Some(&gio::File::for_path(&path)));
         let Some(stream) = self.video.media_stream() else {
             return;
         };
@@ -103,6 +122,14 @@ impl Video {
         mute(&stream, muted);
         stream.connect_muted_notify(keep_sound);
         stream.connect_volume_notify(keep_sound);
+        // A seek before the stream is prepared goes unheard.
+        if let Some(at) = LEFT.with_borrow(|left| left.get(&path).copied()) {
+            stream.connect_prepared_notify(move |stream| {
+                if stream.is_prepared() && stream.is_seekable() {
+                    stream.seek(at);
+                }
+            });
+        }
         let weak = Rc::downgrade(self);
         stream.connect_error_notify(move |stream| {
             if let (Some(this), Some(e)) = (weak.upgrade(), stream.error()) {
@@ -166,6 +193,18 @@ impl Video {
         }
         Some(self.failed.description()?.to_string())
     }
+}
+
+/// Keep where `stream`, of the video at `path`, was left, or forget it once it ended so it starts
+/// over. A stream not prepared yet or seeking says nothing of where it is, so what was kept stays.
+fn leave(path: PathBuf, stream: &gtk::MediaStream) {
+    if !stream.is_prepared() || stream.is_seeking() {
+        return;
+    }
+    LEFT.with_borrow_mut(|left| match stream.is_ended() {
+        true => left.remove(&path),
+        false => left.insert(path, stream.timestamp()),
+    });
 }
 
 /// Keep `stream`'s sound for the videos after it.
