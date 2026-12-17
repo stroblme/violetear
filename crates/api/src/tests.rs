@@ -126,8 +126,9 @@ fn a_library_is_read_rated_and_fetched_over_the_wire() {
     wait(&events, |e| *e == Event::Changed(other.to_string()));
     assert!(library.read("../outside").is_err());
 
-    // A batch of thumbnails costs one session for the copies the cache lacks, a second batch
-    // none, and a photo that has none fails alone.
+    // A batch of thumbnails comes in at most a session a thumbnail the host makes, a second
+    // batch in none, and a photo that has none fails alone. Once the host has made them all, a
+    // batch the cache lacks comes in one session.
     let mut batch: Vec<String> = (library.photos("2025/2025-08 Alps", &Query::default()))
         .unwrap()
         .into_iter()
@@ -148,9 +149,15 @@ fn a_library_is_read_rated_and_fetched_over_the_wire() {
             Err(_) => assert_eq!(rel, "2025/missing.jpg"),
         }
     }
-    assert_eq!(fetched(), 4);
+    let after = fetched();
+    assert!(after > 3 && after < 3 + batch.len());
     library.thumbnails(&batch, 256, |_, _| ());
-    assert_eq!(fetched(), 4);
+    assert_eq!(fetched(), after);
+    for copy in std::fs::read_dir(at("remote")).unwrap() {
+        std::fs::remove_file(copy.unwrap().path()).unwrap();
+    }
+    library.thumbnails(&batch, 256, |_, _| ());
+    assert_eq!(fetched(), after + 1);
 
     drop(library);
     server.join().unwrap().unwrap();

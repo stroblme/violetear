@@ -192,14 +192,33 @@ impl Cache {
             .stderr(Stdio::piped())
             .spawn()
             .map_err(ssh::no_ssh)?;
-        let stdout = tar
-            .stdout
-            .take()
-            .ok_or(Error::Remote("tar has no stdout".to_string()))?;
+        let stdout = tar.stdout.take();
+        let read = stdout
+            .ok_or(Error::Remote("tar has no stdout".to_string()))
+            .and_then(|stdout| self.land_each(stdout, files, missing, done));
+        // tar is ended where its stream broke off, so the wait never hangs on a stuck session.
+        if read.is_err() {
+            let _ = tar.kill();
+        }
+        let mut said = String::new();
+        if let Some(mut stderr) = tar.stderr.take() {
+            let _ = stderr.read_to_string(&mut said);
+        }
+        let _ = tar.wait();
+        read.map(|()| said.trim().to_string())
+    }
+
+    /// Land each file of `missing` in the tar stream `stdout` that matches its etag in `files`,
+    /// taking it out of `missing`.
+    fn land_each(
+        &self,
+        stdout: impl Read,
+        files: &[(PathBuf, Etag)],
+        missing: &mut HashMap<PathBuf, Vec<usize>>,
+        done: &impl Fn(usize, Result<PathBuf>),
+    ) -> Result<()> {
         let mut archive = tar::Archive::new(stdout);
-        let entries = archive
-            .entries()
-            .map_err(|e| Error::Remote(format!("tar: {e}")))?;
+        let entries = (archive.entries()).map_err(|e| Error::Remote(format!("tar: {e}")))?;
         for entry in entries {
             let mut entry = entry.map_err(|e| Error::Remote(format!("tar: {e}")))?;
             let places = entry.path().ok().and_then(|p| missing.remove(p.as_ref()));
@@ -216,12 +235,7 @@ impl Cache {
                 done(at, landed.clone());
             }
         }
-        let mut said = String::new();
-        if let Some(mut stderr) = tar.stderr.take() {
-            let _ = stderr.read_to_string(&mut said);
-        }
-        let _ = tar.wait();
-        Ok(said.trim().to_string())
+        Ok(())
     }
 
     /// Write a copy through `fill` into a temp file of its own, which takes the name `fill`
