@@ -224,9 +224,11 @@
 //!   markers none of which overlap and a marker over Zürich steps off the city's name.
 //! - `COLIBRI_BENCH_GEOTAG=1` with a folder inside `/tmp`: writes a GPX beside it that covers the
 //!   first half of the Family folder's photos, opens the Geotag dialog on that folder with it, and
-//!   prints `bench geotag matched=<n> unmatched=<m>` from its plan. Then it applies
-//!   the plan, prints `bench geotag <rel> lat=<..> lon=<..> written=<n>` as the first photo's
-//!   sidecar reads back, and runs the toast's Undo until `bench geotag undone <rel> place=none`.
+//!   prints `bench geotag matched=<n> unmatched=<m>` from its plan. Then it deletes the last
+//!   photo the plan places, applies the plan, prints `bench geotag <rel> lat=<..> lon=<..>
+//!   written=<n> failed=1 undo=<n>` as the first photo's sidecar reads back, and runs the toast's
+//!   Undo until `bench geotag undone <rel> place=none`. It exits 1 unless the deleted photo alone
+//!   failed and Undo covers exactly the photos written.
 //! - `COLIBRI_BENCH_REMOTE=<library>` with a library inside `/tmp`: opens it as a library on a
 //!   host through the `colibri-cli serve` beside the app on a local pipe, as no machine logs into
 //!   itself over ssh without a prompt, and prints `bench remote opened <ms>`, `bench remote grid

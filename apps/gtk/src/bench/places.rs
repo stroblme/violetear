@@ -20,16 +20,16 @@ const ZURICH: (f64, f64) = (47.3769, 8.5417);
 /// The Alps folder's place in the generated library, which the map drill zooms into.
 const ALPS: (f64, f64) = (46.5583, 7.9958);
 
-/// The paths a geotag wrote and what its photos held before, for its undo.
-type Geotagged = (Vec<String>, Vec<(Item, Meta)>);
+/// The paths a geotag wrote, what its photos held before, for its undo, and how many failed.
+type Geotagged = (Vec<String>, Vec<(Item, Meta)>, usize);
 
 thread_local! {
     static GEOTAGGED: RefCell<Option<Geotagged>> = const { RefCell::new(None) };
 }
 
 /// What the geotag dialog just wrote, as it reports it.
-pub fn geotagged(written: &[String], before: &[(Item, Meta)]) {
-    GEOTAGGED.replace(Some((written.to_vec(), before.to_vec())));
+pub fn geotagged(written: &[String], before: &[(Item, Meta)], failed: usize) {
+    GEOTAGGED.replace(Some((written.to_vec(), before.to_vec(), failed)));
 }
 
 /// The photos of the grid once its answer holds only `folder`'s, in its order.
@@ -75,7 +75,7 @@ pub fn map(window: &Rc<Window>) {
                         (item.rel(), Some(gps))
                     })
                     .collect();
-                let placed = library.geotag(&plan, false).unwrap_or_default();
+                let (placed, _) = library.geotag(&plan, false);
                 println!("bench map geotagged {}", placed.len());
                 window.show_folder("");
                 crate::map::open_with(window);
@@ -149,11 +149,12 @@ pub fn map(window: &Rc<Window>) {
 }
 
 /// `COLIBRI_BENCH_GEOTAG`: write a GPX that covers the first half of the Family folder's photos,
-/// open the Geotag dialog on that folder with it, apply its plan, read one photo's place back from
-/// its sidecar, then undo and read it again.
+/// open the Geotag dialog on that folder with it, delete the last photo it places and apply its
+/// plan, read one photo's place back from its sidecar, then undo and read it again.
 pub fn geotag(window: &Rc<Window>) {
     let mut step = 0;
     let mut dialog: Option<Rc<crate::geotag::Geotag>> = None;
+    let mut removed: Option<String> = None;
     poll(window, move |window| {
         let Some(root) = super::root_of(window).filter(|_| WALKED.get()) else {
             return false;
@@ -186,19 +187,38 @@ pub fn geotag(window: &Rc<Window>) {
                     return false;
                 };
                 println!("bench geotag matched={placed} unmatched={left}");
+                // A photo gone before the write, which the others go on past.
+                let gone = dialog.as_ref().and_then(|d| d.last_placed());
+                if let Some(gone) = &gone {
+                    let _ = std::fs::remove_file(root.join(gone));
+                }
                 if let Some(dialog) = dialog.take() {
                     dialog.confirm();
                 }
+                removed = gone;
                 step = 3;
             }
             3 => {
-                let Some((written, before)) = GEOTAGGED.with_borrow(Clone::clone) else {
+                let Some((written, before, failed)) = GEOTAGGED.with_borrow(Clone::clone) else {
                     return false;
                 };
                 let Some(rel) = written.first() else {
                     eprintln!("bench geotag wrote nothing");
                     std::process::exit(1);
                 };
+                let covered = before.iter().all(|(i, _)| written.contains(&i.rel()));
+                if failed != 1
+                    || removed.as_ref().is_some_and(|r| written.contains(r))
+                    || !covered
+                    || before.len() != written.len()
+                {
+                    eprintln!(
+                        "bench geotag: the photo deleted ({removed:?}) is among the {} written, or {failed} failed, or Undo covers {} photos",
+                        written.len(),
+                        before.len()
+                    );
+                    std::process::exit(1);
+                }
                 let place = colibri_core::sidecar::read(&root.join(rel))
                     .ok()
                     .and_then(|m| m.gps);
@@ -207,16 +227,17 @@ pub fn geotag(window: &Rc<Window>) {
                     std::process::exit(1);
                 };
                 println!(
-                    "bench geotag {rel} lat={:.6} lon={:.6} written={}",
+                    "bench geotag {rel} lat={:.6} lon={:.6} written={} failed={failed} undo={}",
                     place.lat,
                     place.lon,
-                    written.len()
+                    written.len(),
+                    before.len()
                 );
                 crate::geotag::undo(window, &before);
                 step = 4;
             }
             _ => {
-                let Some((written, _)) = GEOTAGGED.with_borrow(Clone::clone) else {
+                let Some((written, ..)) = GEOTAGGED.with_borrow(Clone::clone) else {
                     return false;
                 };
                 let rel = &written[0];

@@ -15,6 +15,18 @@ use crate::{Error, Result};
 /// How far a photo may lie from the track points that place it, unless the caller says.
 pub const MAX_GAP: Duration = Duration::minutes(5);
 
+/// The largest gap a photo may lie in for `track`, oldest first: twice the usual spacing of its
+/// points, the lower median, so a logger sampling less often than [`MAX_GAP`] still places the photos
+/// between its points while a pause of more than one missed point leaves them, and never less
+/// than [`MAX_GAP`].
+pub fn gap(track: &[Point]) -> Duration {
+    let mut spacings: Vec<Duration> = track.windows(2).map(|w| w[1].time - w[0].time).collect();
+    spacings.sort();
+    let usual = spacings.get(spacings.len().saturating_sub(1) / 2);
+    let usual = usual.copied().unwrap_or_default();
+    (usual * 2).max(MAX_GAP)
+}
+
 /// One point of a track.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Point {
@@ -81,8 +93,8 @@ pub fn taken_utc(photo: &Photo, zone: FixedOffset, offset: Duration) -> Option<D
     (photo.exif.taken).map(|t| (t - offset - Duration::seconds(i64::from(east))).and_utc())
 }
 
-/// Where `track`, oldest first, was at `at`.
-// ponytail: a straight line in degrees, which goes the long way round across the antimeridian.
+/// Where `track`, oldest first, was at `at`, on a straight line in degrees between two points,
+/// which crosses the antimeridian where that way is the shorter.
 fn place(track: &[Point], at: DateTime<Utc>, max_gap: Duration) -> Option<Gps> {
     let next = track.partition_point(|p| p.time < at);
     let before = next.checked_sub(1).map(|i| track[i]);
@@ -96,9 +108,15 @@ fn place(track: &[Point], at: DateTime<Utc>, max_gap: Duration) -> Option<Gps> {
             span => (at - a.time).num_milliseconds() as f64 / span as f64,
         };
         let mix = |x: f64, y: f64| x + share * (y - x);
+        let east = b.gps.lon - a.gps.lon;
+        let lon = a.gps.lon + share * (east - 360.0 * (east / 360.0).round());
         return Some(Gps {
             lat: mix(a.gps.lat, b.gps.lat),
-            lon: mix(a.gps.lon, b.gps.lon),
+            lon: match lon {
+                180.0.. => lon - 360.0,
+                ..-180.0 => lon + 360.0,
+                _ => lon,
+            },
             ele: a.gps.ele.zip(b.gps.ele).map(|(x, y)| mix(x, y)),
         });
     }
@@ -191,5 +209,59 @@ mod tests {
         assert_eq!(planned[4].0, "undated.jpg");
 
         assert!(matches!(parse("<kml/>"), Err(Error::Gpx(_))));
+    }
+
+    /// Points `(minute, longitude)` after 06:00 UTC on the photos' day, at 46° north.
+    fn track(points: &[(i64, f64)]) -> Vec<Point> {
+        let six = utc("2025-08-03T06:00:00Z").unwrap();
+        (points.iter())
+            .map(|&(minute, lon)| Point {
+                time: six + Duration::minutes(minute),
+                gps: Gps {
+                    lat: 46.0,
+                    lon,
+                    ele: None,
+                },
+            })
+            .collect()
+    }
+
+    /// A logger every ten minutes that paused for an hour after its third point.
+    #[test]
+    fn a_sparse_loggers_photos_are_interpolated_while_a_pause_still_leaves_them() {
+        let track = track(&[(0, 8.0), (10, 8.1), (20, 8.2), (80, 9.0), (90, 9.1)]);
+        assert_eq!(gap(&track), Duration::minutes(20));
+        assert_eq!(
+            gap(&parse(GPX).unwrap()),
+            MAX_GAP,
+            "a dense logger keeps five minutes"
+        );
+        let photos = [
+            photo("between.jpg", Some("06:05:00"), None),
+            photo("paused.jpg", Some("06:50:00"), None),
+        ];
+        let utc = FixedOffset::east_opt(0).unwrap();
+        let planned = plan(&photos, &track, utc, Duration::zero(), gap(&track));
+        let lon = planned[0].1.map(|g| g.lon);
+        assert!(
+            lon.is_some_and(|lon| (lon - 8.05).abs() < 1e-9),
+            "{planned:?}"
+        );
+        assert_eq!(planned[1].1, None, "{planned:?}");
+    }
+
+    /// Points either side of the antimeridian, a minute apart.
+    #[test]
+    fn a_photo_between_points_across_the_antimeridian_is_placed_the_short_way() {
+        let track = track(&[(0, 179.9), (1, -179.9)]);
+        let photos = [
+            photo("west.jpg", Some("06:00:15"), None),
+            photo("east.jpg", Some("06:00:45"), None),
+        ];
+        let utc = FixedOffset::east_opt(0).unwrap();
+        let planned = plan(&photos, &track, utc, Duration::zero(), MAX_GAP);
+        let lon = |i: usize| planned[i].1.map_or(0.0, |g| g.lon);
+        assert!((lon(0) - 179.95).abs() < 1e-9, "{planned:?}");
+        assert!((lon(1) + 179.95).abs() < 1e-9, "{planned:?}");
     }
 }

@@ -384,7 +384,7 @@ impl Geotag {
     }
 
     /// Take `track` in: its span and points under the file's name, the zone the system had when
-    /// it began, its line on the small map, and a plan by it.
+    /// it began, the largest gap its spacing gives, its line on the small map, and a plan by it.
     fn show_track(self: &Rc<Self>, track: Vec<Point>) {
         let (first, last) = (track[0].time, track[track.len() - 1].time);
         self.zone.set_selected(nearest_zone(local_offset(first)));
@@ -411,6 +411,10 @@ impl Geotag {
         {
             crate::map::jump(&self.map, lat, lon, zoom);
         }
+        // The track's own default, which a sparse logger raises.
+        let gap = geotag::gap(&track).num_seconds() as f64 / 60.0;
+        self.gap
+            .set_value(gap.ceil().min(self.gap.adjustment().upper()));
         self.track.replace(track);
         self.preview.set_visible(true);
         self.replan();
@@ -550,7 +554,7 @@ impl Geotag {
                 .writes
                 .run(move || match library.local() {
                     Some(library) => library.geotag(&plan, replace),
-                    None => Ok(Vec::new()),
+                    None => Default::default(),
                 })
                 .await;
             let ticket = window.grid().map_or(0, |g| g.ticket());
@@ -563,16 +567,25 @@ impl Geotag {
             geotag.dialog.set_can_close(true);
             geotag.dialog.close();
             match written {
-                Some(Ok(written)) => geotag.placed(&window, &planned.plan, &written),
-                Some(Err(e)) => window.toast(&format!("Cannot geotag the photos: {e}")),
+                Some((written, failed)) if written.is_empty() && !failed.is_empty() => {
+                    window.toast(&format!("Cannot geotag the photos: {}", failed[0].1));
+                }
+                Some((written, failed)) => geotag.placed(&window, &planned.plan, &written, &failed),
                 None => window.toast("Cannot geotag the photos: its writer stopped"),
             }
         });
     }
 
-    /// Give the photos at `written` the places `plan` gave them at once, since every later
-    /// metadata edit writes a photo's whole sidecar, and say so with Undo.
-    fn placed(&self, window: &Rc<Window>, plan: &[(String, Option<Gps>)], written: &[String]) {
+    /// Give the photos at `written` the places `plan` gave them at once, as Undo writes what
+    /// changed from what an item holds, and say so with Undo, and how many of the photos `failed`
+    /// and why the first did.
+    fn placed(
+        &self,
+        window: &Rc<Window>,
+        plan: &[(String, Option<Gps>)],
+        written: &[String],
+        failed: &[(String, colibri_core::Error)],
+    ) {
         let wrote: HashSet<&str> = written.iter().map(String::as_str).collect();
         let (mut before, mut after) = (Vec::new(), Vec::new());
         // The plan holds the photos of the items in their order.
@@ -585,12 +598,20 @@ impl Geotag {
         }
         window.refresh_soon();
         #[cfg(feature = "bench")]
-        crate::bench::geotagged(written, &before);
+        crate::bench::geotagged(written, &before, failed.len());
         let step = window.record(
             move |window| undo(window, &before),
             move |window| undo(window, &after),
         );
-        window.toast_undo(&format!("Placed {}", photos(written.len())), step);
+        let said = match failed {
+            [] => format!("Placed {}", photos(written.len())),
+            [(_, why), ..] => format!(
+                "Placed {}, {} could not be: {why}",
+                photos(written.len()),
+                failed.len()
+            ),
+        };
+        window.toast_undo(&said, step);
     }
 
     /// The plan shown, as photos placed and photos not, for the geotag drill.
@@ -600,6 +621,17 @@ impl Geotag {
         planned
             .as_ref()
             .map(|p| (p.placed.len(), p.plan.len() - p.placed.len()))
+    }
+
+    /// The last photo the plan shown places, for the geotag drill.
+    #[cfg(feature = "bench")]
+    pub fn last_placed(&self) -> Option<String> {
+        let planned = self.planned.borrow();
+        let planned = planned.as_ref()?;
+        let missed: HashSet<&str> = planned.misses.iter().map(|(r, _)| r.as_str()).collect();
+        let mut placed = (planned.plan.iter().rev())
+            .filter(|(rel, gps)| gps.is_some() && !missed.contains(rel.as_str()));
+        placed.next().map(|(rel, _)| rel.clone())
     }
 }
 
