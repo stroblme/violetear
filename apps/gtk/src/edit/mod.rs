@@ -242,6 +242,25 @@ impl Edit {
         self.pane.set_histogram(Some(histogram.clone()));
     }
 
+    /// Turn the loupe's split view on or off, as the pane's toggle does.
+    fn toggle_split(&self) {
+        match self.window().and_then(|w| w.loupe()) {
+            Some(loupe) => loupe.toggle_split(),
+            None => self.pane.show_split(false),
+        }
+    }
+
+    /// The loupe's split view went on or off, which the pane's toggle shows.
+    pub fn split_changed(&self, on: bool) {
+        self.pane.show_split(on);
+    }
+
+    /// Whether the pane's split view toggle is on, for the split drill.
+    #[cfg(feature = "bench")]
+    pub fn split_shown(&self) -> bool {
+        self.pane.split_shown()
+    }
+
     /// The loupe took up `tool`, which the pane's toggles show.
     pub fn tool_changed(&self, tool: Tool) {
         self.pane.show_tool(tool);

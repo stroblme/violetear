@@ -8,7 +8,7 @@
 //! shows enlarged under the last part rendered, with the corner's small spinner, and a zoom back
 //! to the preview lets go of the part's pipeline and of the whole decode.
 
-use super::Loupe;
+use super::{Loupe, split};
 use crate::decodes::{Shown, srgb_texture};
 use crate::work::off_thread;
 use colibri_core::develop::{LensInfo, Params, Pipeline, Rgba32F, geometry, scaled_size};
@@ -31,6 +31,8 @@ pub(super) struct Job {
     out: [u32; 4],
     /// The same as fractions of the output, `[left, top, right, bottom]`, where it is drawn.
     part: [f64; 4],
+    /// Where a split view's divider stands, as a fraction of the output's width.
+    split: Option<f64>,
     seq: u64,
 }
 
@@ -50,29 +52,58 @@ pub(super) struct Frame {
     ms: f64,
 }
 
-/// The part's pipeline on the render thread, with the whole decode it was cut from, held weakly
-/// as the preview's is.
-pub(super) type Held = Option<(Weak<Rgba32F>, Pipeline)>;
+/// The part's pipelines on the render thread, the edit's and, for a split view, the original's,
+/// with the whole decode they were cut from, held weakly as the preview's is.
+pub(super) type Held = Option<(Weak<Rgba32F>, Pipeline, Option<Pipeline>)>;
 
 /// Render `job`, from the pipeline held where it covers the part and its adjustments, else from
 /// a new one, the old let go of first so two parts are never held at once.
 pub(super) fn render(held: &mut Held, job: Box<Job>) -> Option<Frame> {
     let start = Instant::now();
-    let covers = (held.as_ref()).is_some_and(|(whole, pipeline)| {
+    let original = job.split.map(|_| split::original(&job.params));
+    let covers = (held.as_ref()).is_some_and(|(whole, edit, before)| {
+        let before = match (before, &original) {
+            (Some(before), Some(params)) => before.covers(job.scale, params, job.out),
+            (_, None) => true,
+            (None, Some(_)) => false,
+        };
         whole.as_ptr() == Arc::as_ptr(&job.whole)
-            && pipeline.covers(job.scale, &job.params, job.out)
+            && edit.covers(job.scale, &job.params, job.out)
+            && before
     });
     if !covers {
         *held = None;
-        let made = Pipeline::part(&job.whole, job.scale, job.lens, &job.params, job.out);
-        let pipeline = made
-            .inspect_err(|e| tracing::warn!("Cannot render the part in view: {e}"))
-            .ok()?;
-        *held = Some((Arc::downgrade(&job.whole), pipeline));
+        let part = |lens: LensInfo, params: &Params| {
+            Pipeline::part(&job.whole, job.scale, lens, params, job.out)
+                .inspect_err(|e| tracing::warn!("Cannot render the part in view: {e}"))
+                .ok()
+        };
+        let before = match &original {
+            Some(params) => Some(part(LensInfo::default(), params)?),
+            None => None,
+        };
+        *held = Some((
+            Arc::downgrade(&job.whole),
+            part(job.lens, &job.params)?,
+            before,
+        ));
     }
-    let (_, pipeline) = held.as_mut()?;
-    let out = pipeline.render(&job.params);
-    let texture = srgb_texture(out.width, out.height, color::to_srgb8(out));
+    let (_, edit, before) = held.as_mut()?;
+    let out = edit.render(&job.params);
+    let (width, height) = (out.width, out.height);
+    let mut bytes = color::to_srgb8(out);
+    if let (Some(before), Some(params), Some(at)) = (before, &original, job.split) {
+        // The divider's column in the part, from its place in the whole output.
+        let [left, _, right, _] = job.part;
+        let x = (at - left) / (right - left) * f64::from(width);
+        split::splice(
+            &mut bytes,
+            &color::to_srgb8(before.render(params)),
+            width,
+            x.round(),
+        );
+    }
+    let texture = srgb_texture(width, height, bytes);
     Some(Frame {
         rel: job.rel,
         seq: job.seq,
@@ -82,8 +113,9 @@ pub(super) fn render(held: &mut Held, job: Box<Job>) -> Option<Frame> {
     })
 }
 
-/// The photo, the adjustments, the scale and the output's part a part was asked with.
-type Asked = (String, Params, f32, [u32; 4]);
+/// The photo, the adjustments, the scale, the output's part and the split's divider a part was
+/// asked with.
+type Asked = (String, Params, f32, [u32; 4], Option<f64>);
 
 /// The loupe's side of the part.
 #[derive(Default)]
@@ -172,7 +204,8 @@ impl Loupe {
         let [x0, y0] = [view[0] * fw, view[1] * fh].map(|v| v.floor());
         let [x1, y1] = [(view[2] * fw).ceil().min(fw), (view[3] * fh).ceil().min(fh)];
         let out = [x0, y0, (x1 - x0).max(1.0), (y1 - y0).max(1.0)].map(|v| v as u32);
-        let asked = Some((rel.clone(), params.clone(), scale, out));
+        let split = self.split();
+        let asked = Some((rel.clone(), params.clone(), scale, out, split));
         if *state.last.borrow() == asked {
             return;
         }
@@ -190,6 +223,7 @@ impl Loupe {
             scale,
             out,
             part,
+            split,
             seq,
         })));
         self.viewer.sharpen();

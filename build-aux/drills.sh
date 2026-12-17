@@ -294,6 +294,11 @@ drill_recent() {
 		on_copy COLIBRI_BENCH_RECENT=1
 }
 
+drill_split() {
+	expect 'bench split backslash tap=on,off hold=on,off' "Y never showed the original left of the divider and the edit right of it, the divider did not follow a drag, or \\ did not toggle on a tap and show the original only while held" \
+		on_copy COLIBRI_BENCH_SPLIT=1
+}
+
 if [ -n "${HEADLESS_DIR-}" ]; then
 	# Inside the launch headless.sh set up for the one drill named.
 	"drill_$1"

@@ -34,7 +34,7 @@ const MOVES: usize = 30;
 
 /// Open the large photo in the loupe once the walk has landed, the Edit pane in front, and
 /// answer whether it is open.
-fn open_large(window: &Rc<Window>) -> bool {
+pub(super) fn open_large(window: &Rc<Window>) -> bool {
     let Some(grid) = window
         .grid()
         .filter(|g| WALKED.get() && g.store.n_items() > 0)
@@ -219,7 +219,9 @@ pub fn latency(window: &Rc<Window>, shot_at: PathBuf) {
                 println!("bench edit renamed rendered={shown}");
                 // The tool put down and the sun's edge in view, where the picture shows detail.
                 loupe.set_tool(Tool::None);
-                loupe.viewer().set_view((Some(1.0), [Some(0.6), Some(0.12)]));
+                loupe
+                    .viewer()
+                    .set_view((Some(1.0), [Some(0.6), Some(0.12)]));
                 *phase = Phase::Part { at: Instant::now() };
             }
             &Phase::Part { at } => {

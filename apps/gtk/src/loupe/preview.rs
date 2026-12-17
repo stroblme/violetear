@@ -9,7 +9,7 @@
 //! the histogram of its bytes, and is shown if nothing newer has been shown. The same thread
 //! renders the part in view of a zoom past the preview (`part.rs`), from a slot of its own.
 
-use super::{Loupe, part};
+use super::{Loupe, part, split};
 use crate::decodes::{Shown, srgb_texture};
 use crate::item::Item;
 use colibri_core::color;
@@ -21,7 +21,7 @@ use std::cell::{Cell, RefCell};
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::rc::Rc;
 use std::sync::{Arc, Condvar, Mutex, PoisonError};
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 /// A render asked for.
 struct Job {
@@ -30,6 +30,8 @@ struct Job {
     /// The camera and lens its EXIF names, which lens correction looks up.
     lens: LensInfo,
     params: Params,
+    /// Where a split view's divider stands, as a fraction of the output's width.
+    split: Option<f64>,
     seq: u64,
 }
 
@@ -147,10 +149,18 @@ impl Drop for Renderer {
     }
 }
 
-/// The pipeline of the photo shown, with the decode it was made over, held weakly so a photo
-/// let go of frees its pixels and its address cannot come back as another's, and its lens
-/// profile's name.
-type Held = Option<(std::sync::Weak<Rgba32F>, Pipeline, Option<String>)>;
+/// The pipelines of the photo shown, the edit's and, for a split view, the original's.
+struct Pipelines {
+    /// The decode they were made over, held weakly so a photo let go of frees its pixels and its
+    /// address cannot come back as another's.
+    input: std::sync::Weak<Rgba32F>,
+    edit: Pipeline,
+    original: Option<Pipeline>,
+    /// The name of the photo's lens profile.
+    profile: Option<String>,
+}
+
+type Held = Option<Pipelines>;
 
 /// The thread's loop: each ask taken as it comes, the pipelines kept while the photo and the
 /// part in view stay.
@@ -192,23 +202,36 @@ fn run(slot: &Slot, frames: &UnboundedSender<Landed>) {
 fn render(held: &mut Held, job: Box<Job>) -> Frame {
     #[cfg(feature = "bench")]
     crate::decodes::bench_delay();
-    let same =
-        (held.as_ref()).is_some_and(|(input, _, _)| input.as_ptr() == Arc::as_ptr(&job.input));
+    let same = (held.as_ref()).is_some_and(|p| p.input.as_ptr() == Arc::as_ptr(&job.input));
     if !same {
         // The old one goes first, so two photos' stages are never held at once.
         *held = None;
-        let pipeline = Pipeline::new((*job.input).clone()).with_lens(job.lens);
-        let profile = pipeline.lens_profile().map(String::from);
-        *held = Some((Arc::downgrade(&job.input), pipeline, profile));
+        let edit = Pipeline::new((*job.input).clone()).with_lens(job.lens);
+        let profile = edit.lens_profile().map(String::from);
+        *held = Some(Pipelines {
+            input: Arc::downgrade(&job.input),
+            edit,
+            original: None,
+            profile,
+        });
     }
-    let (_, pipeline, profile) = held.as_mut().expect("made above");
-    let profile = profile.clone();
+    let pipelines = held.as_mut().expect("made above");
+    let profile = pipelines.profile.clone();
     // From here, so the copy of the preview and LensFun's first lookup are not counted.
     let start = Instant::now();
-    let out = pipeline.render(&job.params);
+    let out = pipelines.edit.render(&job.params);
     let (width, height) = (out.width, out.height);
-    let bytes = color::to_srgb8(out);
+    let mut bytes = color::to_srgb8(out);
     let histogram = Histogram::from_srgb8(&bytes);
+    match job.split {
+        Some(at) => {
+            let original =
+                (pipelines.original).get_or_insert_with(|| Pipeline::new((*job.input).clone()));
+            let before = color::to_srgb8(original.render(&split::original(&job.params)));
+            split::splice(&mut bytes, &before, width, (at * f64::from(width)).round());
+        }
+        None => pipelines.original = None,
+    }
     let texture = srgb_texture(width, height, bytes);
     Frame {
         rel: job.rel,
@@ -236,7 +259,7 @@ pub(super) struct Preview {
     shown: Cell<u64>,
     /// What the last render was asked with, so the same again, as a crop dragged while the crop
     /// tool shows the photo uncropped, asks nothing.
-    last: RefCell<Option<(String, Params)>>,
+    last: RefCell<Option<(String, Params, Option<f64>)>>,
     pub(super) rendered: RefCell<Option<Rendered>>,
     /// Whether `\` shows the original.
     pub(super) before: Cell<bool>,
@@ -342,7 +365,8 @@ impl Loupe {
         else {
             return;
         };
-        let asked = Some((rel.clone(), params.clone()));
+        let split = self.split();
+        let asked = Some((rel.clone(), params.clone(), split));
         if *self.preview.last.borrow() == asked {
             return;
         }
@@ -356,6 +380,7 @@ impl Loupe {
             input,
             lens,
             params,
+            split,
             seq,
         })));
     }
@@ -444,13 +469,41 @@ impl Loupe {
         self.redraw_tools();
     }
 
-    /// Show the original in place of the edit, or the edit again, as `\` does.
-    pub fn toggle_before(self: &Rc<Self>) {
-        let before = !self.preview.before.get();
-        self.preview.before.set(before);
+    /// Show the original in place of the edit, or the edit again, over the split view too.
+    fn set_before(&self, before: bool) {
+        if self.preview.before.replace(before) == before {
+            return;
+        }
         self.before_label.set_visible(before);
+        self.render();
         self.paint();
-        self.want_part();
+    }
+
+    /// `\` pressed: the original at once, which a tap keeps and a long press shows only while it
+    /// is held. A press while the key is held is its repeat, unless the last came long ago, as
+    /// when the key went up after the loupe lost the keyboard.
+    pub(super) fn press_backslash(&self) {
+        let now = Instant::now();
+        if let Some((first, last, was)) = self.backslash.get()
+            && now - last < Duration::from_secs(1)
+        {
+            self.backslash.set(Some((first, now, was)));
+            return;
+        }
+        self.backslash
+            .set(Some((now, now, self.preview.before.get())));
+        self.set_before(true);
+    }
+
+    /// `\` released: a tap turns the original on or off from where it was, and a press held for
+    /// GTK's long-press time, as a long-press gesture waits, puts back what showed before it.
+    pub(super) fn release_backslash(&self) {
+        let Some((first, _, was)) = self.backslash.take() else {
+            return;
+        };
+        let long = gtk::Settings::default().map_or(500, |s| s.gtk_long_press_time());
+        let held = first.elapsed() >= Duration::from_millis(u64::from(long));
+        self.set_before(if held { was } else { !was });
     }
 
     /// A step to another photo shows its edit, not its original.

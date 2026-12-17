@@ -317,6 +317,13 @@
 //!   loupe shows the photo after its own, edited first, whose question names the edits not saved,
 //!   which go with it, and `bench delete compare candidate=<rel>` once compare's candidate
 //!   has stepped on (`trash.rs`).
+//! - `COLIBRI_BENCH_SPLIT=1` (or `<file.png>` for a picture of the split view) with a folder:
+//!   opens `DSCF0401.JPG` in the loupe with the Edit pane in front, raises its exposure a stop and
+//!   presses `Y` through `build-aux/xtest.py`, and prints `bench split on left=<a>-><b>
+//!   right=<a>-><b> pane=true` once the left of the divider shows the original and the right the
+//!   edit, `bench split dragged at=0.75` once a drag moved the divider a quarter of the photo, and
+//!   `bench split backslash tap=on,off hold=on,off` once two taps of `\` turned the original on
+//!   and off and a hold showed it only while held (`split.rs`).
 //! - `COLIBRI_BENCH_DAV_LOADING=<library>` with a library inside `/tmp`: opens it through
 //!   colibri-dav's test server with each answer held back 100 ms, and prints `bench dav-loading
 //!   held places=<n> photos=<m> rows=<k>` once the grid holds places for the photos still coming,
@@ -345,6 +352,7 @@ mod places;
 mod remote;
 mod shell;
 mod sidebar;
+mod split;
 mod survey;
 mod trash;
 mod tree;
@@ -445,6 +453,9 @@ pub fn install_bench_hooks(window: &Rc<Window>) {
     }
     if let Some(shot) = shot("COLIBRI_BENCH_DELETE") {
         trash::delete(window, shot);
+    }
+    if let Some(shot) = shot("COLIBRI_BENCH_SPLIT") {
+        split::split(window, shot);
     }
     let hold = |name: &str| std::env::var(name).ok().map(|v| v == "hold");
     if let Some(hold) = hold("COLIBRI_BENCH_VIDEO") {
