@@ -192,8 +192,15 @@ impl Source {
         q.clone().hiding(hidden, folder)
     }
 
+    /// Write `meta` whole, as a drill sets a photo up, where an edit writes what it changed alone
+    /// ([`Source::edit_meta`]).
+    #[cfg(feature = "bench")]
     pub fn set_meta(&self, rel: &str, meta: &Meta) -> Result<()> {
         each!(self, l => l.set_meta(rel, meta))
+    }
+
+    pub fn edit_meta(&self, rel: &str, before: &Meta, after: &Meta) -> Result<Meta> {
+        each!(self, l => l.edit_meta(rel, before, after))
     }
 
     /// The photo at `rel` as a file here: itself in a local library, else a copy fetched into

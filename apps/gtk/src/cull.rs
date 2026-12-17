@@ -198,25 +198,49 @@ pub fn write(window: &Rc<Window>, metas: Vec<(Item, Meta)>) -> Option<u64> {
 }
 
 /// Keep the write that left the photos of `before` as they are now as a step of the window's
-/// history, whose undo writes `before` back and whose redo writes them as they are now, neither
-/// a step of its own.
+/// history, whose undo writes the fields it changed back and whose redo writes them again, each
+/// over what the photo holds by then ([`walked`]), neither a step of its own.
 fn record(window: &Rc<Window>, before: Vec<(Item, Meta)>) -> Option<u64> {
     if before.is_empty() {
         return None;
     }
-    let after: Vec<(Item, Meta)> = (before.iter())
-        .map(|(item, _)| (item.clone(), item.meta()))
+    let steps: Vec<(Item, Meta, Meta)> = (before.into_iter())
+        .map(|(item, old)| {
+            let now = item.meta();
+            (item, old, now)
+        })
         .collect();
+    let back = steps.clone();
     Some(window.record(
-        move |window| drop(store(window, before.clone())),
-        move |window| drop(store(window, after.clone())),
+        move |window| drop(store(window, walked(&back, true))),
+        move |window| drop(store(window, walked(&steps, false))),
     ))
 }
 
-/// Give each item its meta at once, and write those that changed into their sidecars on the
-/// window's writer, as no step of the window's history. A write that fails puts the photo back as
-/// it was, unless it changed again meanwhile, and says why. The answer is what each changed photo
-/// held before.
+/// What each photo of `steps`, with what it held before and after its step, holds once the step
+/// is walked back, or forward again where `back` is unset: the fields the step changed laid over
+/// what it holds now, so a change made since to any other field, as another tool's, stays.
+fn walked(steps: &[(Item, Meta, Meta)], back: bool) -> Vec<(Item, Meta)> {
+    (steps.iter())
+        .map(|(item, before, after)| {
+            let (from, to) = if back {
+                (after, before)
+            } else {
+                (before, after)
+            };
+            (
+                item.clone(),
+                colibri_core::sidecar::merged(&item.meta(), from, to),
+            )
+        })
+        .collect()
+}
+
+/// Give each item its meta at once, and write what changed into their sidecars on the window's
+/// writer, as no step of the window's history. Each write carries the fields it changes, which
+/// land over what the sidecar says by then, so another tool's change to any other field stays and
+/// shows on the photo once it lands. A write that fails puts the photo back as it was, unless it
+/// changed again meanwhile, and says why. The answer is what each changed photo held before.
 pub fn store(window: &Rc<Window>, metas: Vec<(Item, Meta)>) -> Vec<(Item, Meta)> {
     let Some(library) = window.library() else {
         return Vec::new();
@@ -230,20 +254,23 @@ pub fn store(window: &Rc<Window>, metas: Vec<(Item, Meta)>) -> Vec<(Item, Meta)>
         }
         item.set_meta(meta.clone());
         item.writing();
-        jobs.push((item.rel(), meta.clone()));
+        jobs.push((item.rel(), old.clone(), meta));
         before.push((item, old));
     }
     if jobs.is_empty() {
         return before;
     }
+    let wrote: Vec<Meta> = jobs.iter().map(|(_, _, meta)| meta.clone()).collect();
     let (writes, written, weak) = (window.writes.clone(), before.clone(), Rc::downgrade(window));
+    // A rename on its way to the writer moves the photos before these writes reach them.
+    let (followed, made) = window.renames.now();
     glib::spawn_future_local(async move {
-        let failed = writes
+        let landed = writes
             .run(move || {
                 (jobs.into_iter())
-                    .filter_map(|(rel, meta)| match library.set_meta(&rel, &meta) {
-                        Ok(()) => None,
-                        Err(e) => Some((rel, meta, e)),
+                    .map(|(rel, old, meta)| {
+                        let rel = crate::rename::renamed(&made, followed, &rel);
+                        (library.edit_meta(&rel, &old, &meta), rel)
                     })
                     .collect::<Vec<_>>()
             })
@@ -260,13 +287,20 @@ pub fn store(window: &Rc<Window>, metas: Vec<(Item, Meta)>) -> Vec<(Item, Meta)>
         // A query asked before the write may land after it with the old values, so the views
         // ask once more.
         window.refresh_soon();
-        for (rel, meta, _) in &failed {
-            let back = written.iter().find(|(item, _)| item.rel() == *rel);
-            if let Some((item, old)) = back.filter(|(item, _)| item.meta() == *meta) {
-                item.set_meta(old.clone());
+        let mut failed = Vec::new();
+        for (((item, old), meta), (landed, rel)) in written.iter().zip(&wrote).zip(landed) {
+            let now = match landed {
+                Ok(now) => now,
+                Err(e) => {
+                    failed.push((rel, e));
+                    old.clone()
+                }
+            };
+            if item.meta() == *meta && now != *meta {
+                item.set_meta(now);
             }
         }
-        if let Some((rel, _, e)) = failed.first() {
+        if let Some((rel, e)) = failed.first() {
             let name = rel.rsplit('/').next().unwrap_or(rel);
             let more = match failed.len() {
                 1 => String::new(),
@@ -308,6 +342,33 @@ mod tests {
             !found.contains_key("a/IMG_2.JPG"),
             "a partner listed is culled alone"
         );
+    }
+
+    /// A rating's undo and redo write the rating alone, so a label another tool set since stays.
+    #[test]
+    fn a_step_walks_its_own_fields_alone() {
+        let rated = |stars| Meta {
+            rating: Some(stars),
+            ..Meta::default()
+        };
+        let item = Item::new(Photo {
+            rel: "a.jpg".to_string(),
+            kind: colibri_core::Kind::Image,
+            size: 1,
+            mtime_ns: 1,
+            exif: Default::default(),
+            meta: Meta {
+                label: Some(Label::Red),
+                ..rated(3)
+            },
+        });
+        let steps = [(item, rated(2), rated(3))];
+        let labelled = |stars| Meta {
+            label: Some(Label::Red),
+            ..rated(stars)
+        };
+        assert_eq!(walked(&steps, true)[0].1, labelled(2));
+        assert_eq!(walked(&steps, false)[0].1, labelled(3));
     }
 
     #[test]

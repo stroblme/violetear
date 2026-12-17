@@ -210,6 +210,12 @@ impl RemoteLibrary {
         self.client.call("set_meta", json!([rel, meta]))
     }
 
+    /// Write what an edit changed from `before` to `after` into the sidecars of the photo at `rel`
+    /// on the host, over what they read as there now, and into its index, answering what they hold.
+    pub fn edit_meta(&self, rel: &str, before: &Meta, after: &Meta) -> Result<Meta> {
+        self.client.call("edit_meta", json!([rel, before, after]))
+    }
+
     /// A local copy of the thumbnail of the photo at `rel`, the spec's smallest size that holds
     /// `edge_px`, made on the host in its freedesktop cache where it has none.
     pub fn thumbnail(&self, rel: &str, edge_px: u32) -> Result<PathBuf> {

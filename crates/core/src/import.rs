@@ -11,13 +11,20 @@ use std::sync::{Mutex, PoisonError};
 
 use crate::fs::Etag;
 use crate::photo::Kind;
-use crate::rename::{Group, Listings, Template, ext, groups, move_back};
+use crate::rename::{Group, Listings, Template, ext, groups, move_back, stem};
 use crate::{Error, Result, sidecar};
 
 /// How many photos a run copies at once. Cameras and cards are bound by their I/O, so a few copies
 /// in flight overlap one file's transfer with another's fsync and rename, while more would only
 /// queue at the device. rayon's pool, a thread per core, stays free for thumbnails meanwhile.
 const THREADS: usize = 4;
+
+/// How much of a file [`Folders::same`] compares before reading it whole.
+const HEAD: u64 = 64 * 1024;
+
+/// The hash of each file a plan compared, of its head or of it whole, with the etag it was read
+/// at.
+type Hashes = HashMap<(PathBuf, bool), (Etag, blake3::Hash)>;
 
 /// What an import does with each photo of its source, which [`run`] carries out.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
@@ -106,7 +113,7 @@ pub struct Scan {
     sidecars: HashMap<PathBuf, (Option<PathBuf>, Option<PathBuf>)>,
     /// The hash of each file a plan compared, with the etag it was read at, so a plan for another
     /// template reads again only a file that changed since.
-    hashes: Mutex<HashMap<PathBuf, (Etag, blake3::Hash)>>,
+    hashes: Mutex<Hashes>,
 }
 
 impl Scan {
@@ -136,39 +143,27 @@ impl Scan {
     /// Partners, the files of one folder that share a stem, get one name and one suffix, and
     /// sidecars go with their photo, Lightroom's under the RAW's new stem. A photo is skipped as a
     /// duplicate where a file in its destination folder has the same size and content, or where
-    /// the plan copies one of the same name, size, capture time and content already, its partners
-    /// too. A destination held by another file, by its name or its sidecars', takes the first
-    /// suffix that frees every partner's.
+    /// the plan copies one of the same size, capture time and content already, but only along
+    /// with every partner and where they lie together already, so a pair always lands as one. A
+    /// destination held by another file, by its name or its sidecars', or whose stem another photo
+    /// holds or the plan gives another, takes the first suffix that frees every partner's.
     pub fn plan(&self, library: &Path, template: &str) -> Result<Plan> {
         let template = Template::parse(template)?;
         let sizes = &self.sizes;
         let mut folders = Folders {
             listed: Listings::default(),
             claimed: HashSet::new(),
+            stems: HashSet::new(),
             hashes: &self.hashes,
         };
         let mut plan = Plan {
             library: library.to_path_buf(),
             ..Plan::default()
         };
-        // Each copy planned so far by its name, size and capture time, with where it goes.
+        // Each copy planned so far by its size and capture time, with where it goes.
         let mut copies: HashMap<_, Vec<(&Path, PathBuf)>> = HashMap::new();
         for group in &self.groups {
-            let key = |i: usize| {
-                let file = &group.files[i];
-                (file.file_name(), sizes[file], group.fields.taken)
-            };
-            // The same photos twice in the source, as in two of a card's folders, skipped only with
-            // every partner so that a pair stays together.
-            // ponytail: a twin renamed on the card is copied twice. Comparing every photo of one
-            // size would catch it, but read a card of uncompressed RAWs whole.
-            let twins: Option<Vec<PathBuf>> = (group.files.iter().enumerate())
-                .map(|(i, file)| {
-                    (copies.get(&key(i)).into_iter().flatten())
-                        .find(|(twin, _)| folders.same(file, twin).unwrap_or(false))
-                        .map(|(_, dest)| dest.clone())
-                })
-                .collect();
+            let key = |i: usize| (sizes[&group.files[i]], group.fields.taken);
             let mut suffix = 0;
             let dests = loop {
                 let dests = (group.files.iter())
@@ -179,12 +174,25 @@ impl Scan {
                 }
                 suffix += 1;
             };
-            for (i, (file, dest)) in group.files.iter().zip(dests).enumerate() {
-                let size = sizes[file];
-                let held = match folders.copy_of(file, size, &dest)? {
-                    Some(held) => Some(held),
-                    None => twins.as_ref().map(|twins| twins[i].clone()),
+            // Where the library holds each photo already, or the plan copies its twin from
+            // elsewhere in the source, as from two of a card's folders.
+            let mut held = Vec::new();
+            for (i, (file, dest)) in group.files.iter().zip(&dests).enumerate() {
+                let found = match folders.copy_of(file, sizes[file], dest)? {
+                    Some(found) => Some(found),
+                    None => (copies.get(&key(i)).into_iter().flatten())
+                        .find(|(twin, _)| folders.same(file, twin).unwrap_or(false))
+                        .map(|(_, dest)| dest.clone()),
                 };
+                held.push(found);
+            }
+            let mut places = held.iter().flatten().map(|h| h.with_extension(""));
+            let first = places.next();
+            let together = held.iter().all(Option::is_some) && places.all(|p| Some(p) == first);
+            for ((i, (file, dest)), held) in group.files.iter().zip(dests).enumerate().zip(held) {
+                let size = sizes[file];
+                // A photo held elsewhere is copied beside its partners all the same.
+                let held = held.filter(|held| together || *held == dest);
                 let (action, dest) = match held {
                     Some(held) => {
                         plan.duplicates += 1;
@@ -212,6 +220,7 @@ impl Scan {
                     plan.bytes += size;
                     (copies.entry(key(i)).or_default()).push((file, item.dest.clone()));
                     folders.claimed.insert(item.dest.clone());
+                    folders.stems.insert(item.dest.with_extension(""));
                     // Two RAWs of one stem from two folders would share Lightroom's.
                     folders
                         .claimed
@@ -342,14 +351,17 @@ struct Folders<'a> {
     listed: Listings,
     /// The destinations the plan's copies and their sidecars take.
     claimed: HashSet<PathBuf>,
+    /// The stems the plan's copies take, each a path without its extension.
+    stems: HashSet<PathBuf>,
     /// The scan's hashes, which outlive the plan.
-    hashes: &'a Mutex<HashMap<PathBuf, (Etag, blake3::Hash)>>,
+    hashes: &'a Mutex<Hashes>,
 }
 
 impl Folders<'_> {
     /// Whether each of `files` can go to its destination in `dests`, which it can where nothing
-    /// holds the name or its sidecars', a RAW's Lightroom one included, or where the name holds a
-    /// file of the same content.
+    /// holds the name or its sidecars', a RAW's Lightroom one included, and no photo but those at
+    /// `dests` or of another copy holds its stem, or where the name holds a file of the same
+    /// content.
     fn fit(
         &mut self,
         files: &[PathBuf],
@@ -362,13 +374,13 @@ impl Folders<'_> {
                 None => {
                     let mut names = sidecar::lightroom_paths(dest);
                     names.extend([dest.clone(), sidecar::path_for(dest)]);
-                    let mut free = true;
+                    let mut free = !self.stems.contains(&dest.with_extension(""));
                     for name in &names {
                         free = free
                             && !self.claimed.contains(name)
                             && self.listed.size_at(name)?.is_none();
                     }
-                    free
+                    free && !self.stem_held(dest, dests)?
                 }
             };
             if !fits {
@@ -376,6 +388,14 @@ impl Folders<'_> {
             }
         }
         Ok(true)
+    }
+
+    /// Whether a photo of `dest`'s folder other than those at `dests` shares its stem.
+    fn stem_held(&mut self, dest: &Path, dests: &[PathBuf]) -> Result<bool> {
+        let dir = dest.parent().unwrap_or(dest);
+        let photos = self.listed.listing(dir)?.keys().map(|name| dir.join(name));
+        let mut alike = photos.filter(|p| Kind::of(p).is_some() && stem(p) == stem(dest));
+        Ok(alike.any(|p| !dests.contains(&p)))
     }
 
     /// The file in `dest`'s folder with the content of `file`, `dest` itself looked at first.
@@ -395,24 +415,42 @@ impl Folders<'_> {
     }
 
     /// Whether `held` has the content of `file`, which a folder or a file that does not read has
-    /// not.
+    /// not. Their heads are compared first, so the shots of a burst of uncompressed RAWs, of one
+    /// size and second, are told apart without being read whole.
     fn same(&self, file: &Path, held: &Path) -> Result<bool> {
-        let hash = self.hash(file)?;
-        Ok(self.hash(held).is_ok_and(|held| held == hash))
+        for whole in [false, true] {
+            let hash = self.hash(file, whole)?;
+            if self.hash(held, whole).ok() != Some(hash) {
+                return Ok(false);
+            }
+        }
+        Ok(true)
     }
 
-    /// The blake3 hash of the file at `path`, read again only once its etag changes.
-    fn hash(&self, path: &Path) -> Result<blake3::Hash> {
+    /// The blake3 hash of the file at `path`, or of its first [`HEAD`] bytes unless `whole`, read
+    /// again only once its etag changes.
+    fn hash(&self, path: &Path, whole: bool) -> Result<blake3::Hash> {
         let etag = Etag::of(path)?;
         // One plan runs at a time, so the lock is held while a file is read.
         let mut hashes = self.hashes.lock().unwrap_or_else(PoisonError::into_inner);
-        if let Some(&(at, hash)) = hashes.get(path)
+        let key = (path.to_path_buf(), whole);
+        if let Some(&(at, hash)) = hashes.get(&key)
             && at == etag
         {
             return Ok(hash);
         }
-        let hash = crate::similar::content(path)?;
-        hashes.insert(path.to_path_buf(), (etag, hash));
+        let hash = match whole {
+            true => crate::similar::content(path)?,
+            false => {
+                use std::io::Read as _;
+                let mut head = Vec::new();
+                let file = std::fs::File::open(path).map_err(|e| Error::io(path.display(), e))?;
+                (file.take(HEAD).read_to_end(&mut head))
+                    .map_err(|e| Error::io(path.display(), e))?;
+                blake3::hash(&head)
+            }
+        };
+        hashes.insert(key, (etag, hash));
         Ok(hash)
     }
 }
@@ -741,6 +779,55 @@ mod tests {
         ];
         assert_eq!(actions.collect::<Vec<_>>(), expected);
         assert_eq!((plan.copies, plan.suffixed, plan.duplicates), (1, 2, 1));
+    }
+
+    /// A copy never takes a stem a photo of its folder holds, as an unrelated RAW, nor one the plan
+    /// gives another photo, either of which would stack the two as partners.
+    #[test]
+    fn a_copy_never_lands_beside_an_unrelated_photo_of_its_stem() {
+        let (_tmp, card, library) = empty();
+        let at = "2025-08-03 08:00:00";
+        put(&card, "IMG_0001.JPG", "jpeg", at);
+        std::fs::create_dir(card.join("101CANON")).unwrap();
+        put(&card.join("101CANON"), "IMG_0002.NEF", "nef", at);
+        put(&card, "IMG_0002.JPG", "other", "2025-08-03 09:00:00");
+        put(&library, "IMG_0001.CR3", "unrelated", at);
+        let plan = plan(&card, &library, "{name}").unwrap();
+        let mut dests: Vec<_> = plan.files.iter().map(|i| i.dest.clone()).collect();
+        dests.sort();
+        let names = ["IMG_0001-1.JPG", "IMG_0002-1.JPG", "IMG_0002.NEF"];
+        assert_eq!(dests, names.map(|n| library.join(n)));
+    }
+
+    /// A photo the library holds under another name is copied all the same where its partner is,
+    /// so the pair lands together.
+    #[test]
+    fn a_duplicate_held_under_another_name_goes_along_with_its_partner() {
+        let (_tmp, card, library) = empty();
+        let at = "2025-08-03 08:00:00";
+        put(&card, "IMG_0001.JPG", "jpeg", at);
+        put(&card, "IMG_0001.CR3", "raw", at);
+        put(&library, "kept.jpg", "jpeg", at);
+        let plan = plan(&card, &library, "{name}").unwrap();
+        let actions: Vec<_> = plan
+            .files
+            .iter()
+            .map(|i| (i.action, i.dest.clone()))
+            .collect();
+        let copy = |name: &str| (Action::Copy, library.join(name));
+        assert_eq!(actions, [copy("IMG_0001.JPG"), copy("IMG_0001.CR3")]);
+    }
+
+    /// A photo the card holds twice, renamed the second time, is copied once.
+    #[test]
+    fn a_twin_renamed_on_the_card_is_copied_once() {
+        let (_tmp, card, library) = empty();
+        let at = "2025-08-03 08:00:00";
+        put(&card, "IMG_0001.JPG", "same", at);
+        put(&card, "holiday.JPG", "same", at);
+        let plan = plan(&card, &library, "{name}").unwrap();
+        let actions: Vec<_> = plan.files.iter().map(|i| i.action).collect();
+        assert_eq!(actions, [Action::Copy, Action::Duplicate]);
     }
 
     /// The scan gives Lightroom's sidecar to the RAW it names alone, not to another of its stem.

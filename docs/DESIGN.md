@@ -55,9 +55,9 @@ It follows the [GNOME Human Interface Guidelines](https://developer.gnome.org/hi
   A photo whose mtime has moved on is measured again and its old measures are not read meanwhile, while a sidecar's change keeps them, and a file that does not decode, or whose decoder panics, is measured once and left empty.
   Each batch reaches the window as `Event::Analysed` with its count, and RAW and video wait until they have decoders.
   No event marks the pass's end, so `Library::unanalysed` counts the photos it has yet to measure.
-- **Reads run on the caller's thread** through the library's own connection, and so does `set_meta`.
-  It writes the sidecars and then the row with their new stamp, so the watcher's news of that write finds nothing to read.
-  The connection is let go while the sidecars are written, so a read never waits for their fsync, and a lock of `set_meta`'s own keeps two writes of one photo from crossing.
+- **Reads run on the caller's thread** through the library's own connection, and so do `set_meta` and `edit_meta`, which writes what an edit changed alone.
+  Each writes the sidecars and then the row with their new stamp, so the watcher's news of that write finds nothing to read.
+  The connection is let go while the sidecars are written, so a read never waits for their fsync, and a lock of their own keeps two writes of one photo from crossing.
   Where Lightroom's sidecar fails after a RAW's own landed, the row waits for that news instead.
 - **Library and culling come first.**
   Editing works on rendered formats (JPEG, PNG, HEIF, AVIF, TIFF, JPEG XL, WebP), and RAW development comes later as a decode stage in front of the same pipeline.
@@ -75,6 +75,8 @@ It follows the [GNOME Human Interface Guidelines](https://developer.gnome.org/hi
   It also updates or removes each alias of a changed field that the file already holds, such as `digiKam:ColorLabel`, because digiKam would read the stale one first.
   A reject is `xmp:Rating="-1"` as darktable writes it, so a rejected photo's sidecar keeps no stars, and a label name colibri does not know, such as digiKam's `Orange`, stays until the user sets another.
   Each edit is spliced into the original text and read back before the safe save, so every other byte stays as another tool wrote it.
+  An edit's write (`sidecar::change`) carries only the fields the edit changed and sets them over what the sidecar reads as under the same etag gate, so another tool's change to any other field stays, while one to the same field gives way to the later write, the stars and a reject together since `xmp:Rating` holds both.
+  A packet whose `rdf:RDF` holds no `rdf:Description` gets an empty one to take the write.
   A sidecar that already says what colibri would write is left alone, and a changed one gets a new mtime, which darktable compares to notice it.
 - **Lightroom's sidecar** of a RAW, DNG included, is `<stem>.xmp`, as `IMG_1.CR3` has `IMG_1.xmp`, and it is read as `.XMP` too.
   It belongs to the RAW whose extension its `photoshop:SidecarForExtension` names in any case, or to the only RAW of its stem in the folder where it names none.
@@ -122,7 +124,7 @@ It follows the [GNOME Human Interface Guidelines](https://developer.gnome.org/hi
   A pHash is the 8 × 8 lowest frequencies of the luma's DCT at 32 × 32, each bit telling whether one lies above their median, as Python's ImageHash computes it, since a dHash compares neighbours along rows only and reads a gradient down as all but the same as one across.
   The generated library's unrelated photos lie 16 bits apart or more.
   Every pair is compared on rayon, 1.7 s for 100,000 photos on eight cores, a block of 256 rows at a time that leaves out the pairs already joined, so a timelapse of 20,000 alike frames holds about 80 MB of pairs and not 3 GB, and both lists come newest first from calls a window makes off its main thread.
-- **The quality scan** (`quality`) suggests rejecting a photo that is blurred, overexposed or underexposed, and writes nothing until the user rejects it through `set_meta`.
+- **The quality scan** (`quality`) suggests rejecting a photo that is blurred, overexposed or underexposed, and writes nothing until the user rejects it through `edit_meta`.
   Sharpness is the energy of the luma's Laplacian over the energy of its gradient at 512 px, about 2 for a step across one pixel and 2/w for one spread over w pixels.
   Contrast and how many edges a photo holds therefore cancel out, which the plain variance of the Laplacian does not do.
   Blurred by a Gaussian whose σ is one or two pixels, 59 of the generated library's 64 photos fall under the default, and 56 at three pixels, while the misses are its flattest photos, judged by their 8-bit steps and noise, or lie just over the default.
@@ -138,8 +140,10 @@ It follows the [GNOME Human Interface Guidelines](https://developer.gnome.org/hi
   Lightroom's goes along under the RAW's new stem, its `SidecarForExtension` left as it is.
   The source is scanned once, its EXIF read on a thread per core and its sidecars found, and each template is planned from that scan, which keeps every hash a plan takes beside the file's etag, so trying templates walks a camera only once and reads a file again only once it changed.
   A photo whose size and blake3 hash match a file in its destination folder is skipped as a duplicate, and a destination another file holds, by its name or its sidecars', a RAW's `<stem>.xmp` among them, takes the first `-1`, `-2` … that frees every partner's.
-  A photo the source holds twice, under one name, size, capture time and hash, is copied once, and the second is skipped only along with every partner, so a pair stays together.
-  Only photos of one name and capture time are compared, since a card of uncompressed RAWs holds photos of one size and would otherwise be read whole.
+  So does one whose stem another photo of the folder holds or the plan gives another copy, since the two would stack as partners.
+  A photo the source holds twice, of one size, capture time and hash whatever its names, is copied once.
+  A duplicate is skipped only along with every partner and where they lie together already, so a pair stays together, and one the library holds under another name is otherwise copied beside its partner.
+  Only photos of one size and capture time are compared, their first 64 KiB before the whole, so the shots of a burst of uncompressed RAWs, alike in size and second, are told apart without reading them whole.
   Each copy is a temp file in the destination folder, synced with the source's mtime and renamed in with `renameat2`'s `RENAME_NOREPLACE`, so nothing is ever written over.
   It goes a mebibyte at a time, each a `copy_file_range` that btrfs and XFS answer with a reflink, so a cancel stops a large copy at the next and takes its temp file away.
   A run copies four photos at once, since cameras and cards are bound by their I/O, and a move deletes a source only once it and its sidecars are copied.
@@ -150,15 +154,18 @@ It follows the [GNOME Human Interface Guidelines](https://developer.gnome.org/hi
   The capture time comes from EXIF or else the mtime, read once for a group so a CR3 takes its JPEG's, and `{seq}` counts the batch in capture order.
   An unknown token is refused, and so is a name with an empty part or one starting with a dot, which covers an empty, absolute or `..` path.
 - **Batch rename** (`rename`) names the selected photos in their folders by a template without `/`, each with its partners and every sidecar, Lightroom's under the RAW's new stem.
-  Its plan lists each conflict before anything moves, a name two photos would share or one held by a file that stays, its sidecars' names included, and a `<stem>.xmp` two RAWs would share.
+  Its plan lists each conflict before anything moves, a stem photos of two stems would share or a name held by a file that stays, its sidecars' names included, a stem a photo that stays holds, which would stack the two, and a `<stem>.xmp` two RAWs would share.
   A run parks a file under a hidden temp name only where it moves onto a name a moving file leaves, and moves the rest straight to their new names, so a swap or a cycle lands, while a failure on the way puts everything back.
   Case is ignored in that test, since FAT and exFAT take a name in another case for the same file.
   Its journal, `.colibri-rename-<pid>-<n>.journal` in the library's root, lists each move with its file's etag and lies there from before the first move until the last has landed or been put back (user decision 2026-12-15).
   The next open plays back a journal whose process has gone, told by its pid and that process's start, and puts every file back where it was before the run, sidecars included, a parked one known by its name and one under its new name by its etag, before the walk lists them.
+  The journal names the machine, its boot and the pid namespace the run had, since only there does `/proc` know its pid (user decision 2026-12-17).
+  A journal of an earlier boot of this machine is played back at once, while one this `/proc` cannot see, another machine's or one from beside a Flatpak's sandbox, waits until its ctime is a day old, as a walk's leftover temp file does, and a journal from before the machine was kept counts as this machine's.
   A file whose old name was taken since stays under its new one, so nothing in sight is hidden, and the journal waits for a later open, while one that leads out of the library is never played.
+  A journal whose every file lies under its new name belongs to a run that finished before its journal went, so it goes and nothing moves.
   It returns the reverse plan, so an Undo is one more run.
   Neither an import nor a rename tells the index, since the watcher sees their files land.
-  A sidecar write (`set_meta`) therefore looks for its photo on the disk, so a culling key just after a rename lands before the watcher's news, and a photo gone from the disk never gets a sidecar.
+  A sidecar write (`set_meta`, `edit_meta`) therefore looks for its photo on the disk, so a culling key just after a rename lands before the watcher's news, and a photo gone from the disk never gets a sidecar.
 - **Edits are held in memory** with undo until they are saved to a new folder or written over the original on request.
   No slider values are recorded anywhere, so a saved photo does not reopen with its sliders, and overwriting a lossy format re-encodes it.
   A saved edit carries the original's EXIF and its sidecar along, so ratings and tags survive a Save As or an overwrite.
@@ -238,7 +245,7 @@ It follows the [GNOME Human Interface Guidelines](https://developer.gnome.org/hi
 - **Geotagging** (`geotag`) places photos by the `trkpt`s of a GPX 1.0 or 1.1 track, read by their local name with their `time` and `ele`.
   A capture time names no zone, so it is read in the zone its `OffsetTimeOriginal` names, else in one the user gives, less how far the camera's clock ran ahead.
   Between two points at most five minutes apart the place is interpolated linearly, as darktable does, while across a longer gap, where the logger paused or lost its signal, the nearest point stands if it lies within those five minutes.
-  A plan comes first and writes nothing, and `Library::geotag` then writes each place through `set_meta`, leaving a photo that has a place already unless asked.
+  A plan comes first and writes nothing, and `Library::geotag` then writes each place through `edit_meta`, leaving a photo that has a place already unless asked.
   `Library::located` lists the photos with a place for a map, the sidecar's place before the EXIF's.
 - **A print** (`print`) decodes the whole photo again, edits it as a save does and shrinks it in linear light to fit the page's printable area at the printer's resolution, or to cover it for a page it fills, never growing it, before it is converted exactly to 8-bit sRGB.
 - **The map's world** is Natural Earth's land, water, country borders, urban areas, rivers and names of countries and cities, bundled as vector tiles in `map/world.tiles` and drawn by libshumate's vector renderer in a style colibri writes for the theme in force, so a map never reaches the network (user decision 2026-12-15).
@@ -285,7 +292,7 @@ It follows the [GNOME Human Interface Guidelines](https://developer.gnome.org/hi
   The first argument then names the library only where it is that library or a folder outside it, so neither a search word nor a folder of the library, as `2025/2025-08 Alps`, reads as one.
 - `query` and `meta` walk the library once on their own thread (`Library::open_once`), so they read an index brought up to date, at a stat a photo where it was current already.
   No worker watches the library or runs the analysis pass meanwhile, so a command quits once it has answered and leaves the measuring to the app and to `serve`.
-- `meta set` writes through `Library::set_meta`, so a sidecar takes exactly what the app writes, and stars lift a reject while a reject takes the stars, as the culling keys have it.
+- `meta set` writes through `Library::edit_meta`, so a sidecar takes exactly what the app writes, and stars lift a reject while a reject takes the stars, as the culling keys have it.
 - `edit` renders photos and saves them through `export` with their EXIF and sidecars, into `--out`, each named after its source, or over the originals with `--overwrite --yes`.
   A file already in `--out` is written over only with `--replace`, and two photos saved under one name, or a photo saved over itself, are refused before anything is saved, where the app's batch gives the name to the first.
   The app keeps its edits in memory, so this is how an agent edits a photo.
@@ -304,7 +311,7 @@ It follows the [GNOME Human Interface Guidelines](https://developer.gnome.org/hi
   The system `ssh` holds one ControlMaster per host (`ControlMaster=auto`, `ControlPersist=60`), so `~/.ssh/config`, ProxyJump and the agent stay ssh's job and two libraries on one host share one login.
   A library on an sshfs mount needs none of this, since it is read as a local one.
 - The host runs `colibri-cli serve <library>`, which opens the library with `Library::open` as the app does, so its index lives in the host's `~/.cache/colibri/` and its thumbnails in the host's `~/.cache/thumbnails`.
-  The host's files and sidecars stay the truth, and the server writes nothing into the library but the sidecars `set_meta` asks for.
+  The host's files and sidecars stay the truth, and the server writes nothing into the library but the sidecars `set_meta` and `edit_meta` ask for.
 - **The server is uploaded** by a connection, the static musl `colibri-cli` built for the machine `uname -sm` names, to `~/.cache/colibri/server/colibri-cli-<hash>` on the host.
   The hash is the blake3 of every build's hash, so the host's copy is named before the host says what it runs, a rebuild is uploaded once, and an upload removes the older builds no process runs.
   It lands in a temp file of its own that is renamed into place only once its length checks out, so a cut upload never runs, and a host other than Linux on x86_64 or aarch64 is refused with what it runs.
@@ -319,7 +326,7 @@ It follows the [GNOME Human Interface Guidelines](https://developer.gnome.org/hi
   The library's events come as `event` notifications, and a link lost unasked reaches the window as `Event::WorkerGone`, whose Reopen connects again.
   The window pings every 10 s, and a host that has been pinged ends after 90 s without a line, so a link that died without closing leaves no server behind.
   A call waits 30 s from the last byte either side read, so a long answer crossing a slow link is a busy link and not a lost one, and four threads answer on the host, so a thumbnail being made never holds up a query.
-- **The methods** are `hello`, `folders`, `photos`, `photos_under`, `timeline`, `located`, `quality_suspects`, `unanalysed`, `similar`, `set_meta`, `thumbnail` and `read`, each answered by the `Library` method or the core function of its name.
+- **The methods** are `hello`, `folders`, `photos`, `photos_under`, `timeline`, `located`, `quality_suspects`, `unanalysed`, `similar`, `set_meta`, `edit_meta`, `thumbnail` and `read`, each answered by the `Library` method or the core function of its name.
   `RemoteLibrary` offers them as `Library` does, so the window can hold either behind one type, which works out the stacks from the answer of `photos_under` alike for both.
   Its `thumbnail` and `read` answer the path of a local copy, as `thumb::thumbnail` does, since the core decodes from a path.
 - **Not offered yet** are import, which copies from a card on this machine and needs an upload, and batch rename, whose plan and undo need methods of their own.
@@ -345,7 +352,7 @@ It follows the [GNOME Human Interface Guidelines](https://developer.gnome.org/hi
   A login name may be an email address while the files lie under the user's id, so the id comes from the OCS API with the new password before the library's address is made.
 - **`list_folders`** lists the folders directly in a folder, one level a request, as the window's folder chooser walks an account a level at a time.
   It offers the reads and writes of `Library` and `RemoteLibrary` with colibri-api's errors, so a window holds any of the three behind one type.
-  The server's files and sidecars stay the truth, and nothing but the sidecars `set_meta` writes is ever written there.
+  The server's files and sidecars stay the truth, and nothing but the sidecars `set_meta` and `edit_meta` write is ever written there.
 - **HTTP** is ureq 3, blocking and with no async runtime, over rustls with aws-lc-rs, the provider rustls maintains since it deprecated ring's for lacking post-quantum key exchange.
   TLS trusts the system's root certificates through `rustls-native-certs`, as GNOME's own apps do, so a server signed by the user's own CA works once the system trusts it.
   The stack adds 18 crates and about 4.1 MB to a stripped binary, where ring would have added 2.0 MB (2026-12-14).
@@ -631,11 +638,13 @@ It follows the [GNOME Human Interface Guidelines](https://developer.gnome.org/hi
   Edit RAW+JPEG Partners Together (Preferences, `cull_partners` in the config, on by default) turns that off, so such an edit acts on its photos alone, and an Info entry written as the pane moves on goes by the tab then in front.
 - Stars given to a rejected photo lift the reject and a reject takes the stars, since a sidecar keeps both in `xmp:Rating` as darktable writes it.
   A reject lifted with `U` therefore leaves the photo unrated, as in darktable, and the window's Undo is the way back to the stars it had (user decision 2026-12-15).
-- An edit shows on the photo at once and is written through `Library::set_meta` on the window's one writer thread, in order, so a slow disk never holds up typing and two quick edits of one photo land as they were made.
+- An edit shows on the photo at once and is written through `Library::edit_meta` on the window's one writer thread, in order, so a slow disk never holds up typing and two quick edits of one photo land as they were made.
+  The write carries the fields the edit changed alone, so another tool's change to the photo's other fields stays and shows on it once the write lands.
+  A write asked for while a rename or its Undo is on its way finds the photo under the name the rename leaves it, since the writer makes the rename first.
   A write that fails puts the photo back and says why in a toast, and the window waits for the writes on their way as it closes, opens another library or quits.
 - An edit of several photos says what it did in a toast with Undo ("Rated 12 photos 3 stars"), which writes back what each held before.
 - Every culling and metadata write is a step of the window's history (`history.rs`), a rating or a flag, a label, an Info pane edit, a place cleared, a geotag and a batch rename, which Undo and Redo walk wherever the loupe is not in front.
-  A step is the pair of writes that put the photos back and forth, the same writes a toast's Undo makes, so a toast's Undo is the history's Undo of its step, and one made before others is undone with no redo, as the steps after it start from what it left.
+  A step is the pair of writes that put the fields it changed back and forth over what the photos hold by then, so a change another tool made since to any other field stays, the same writes a toast's Undo makes, so a toast's Undo is the history's Undo of its step, and one made before others is undone with no redo, as the steps after it start from what it left.
   The history keeps a hundred steps, a new step drops those undone before it, and every step goes with the library it was made in.
 - Auto Advance (Preferences, `auto_advance` in the config, off by default) shows the next photo after a culling key in the loupe, steps compare's candidate on after one on the candidate, and moves survey's active photo on to the next (user decision 2026-12-17).
 
@@ -717,13 +726,14 @@ It follows the [GNOME Human Interface Guidelines](https://developer.gnome.org/hi
   One plan runs at a time, since a plan hashes every photo the library may hold already, and the scan keeps those hashes for the next.
 - Under the entry the first photo's destination shows, or in the error colour why the template names no file.
 - The plan lists every photo with where it goes in a `GtkListView`, a duplicate dimmed beside the file the library holds or the copy the plan makes of its twin, and a suffixed name marked Renamed, and a line under it counts the copies, the suffixes and the duplicates and gives the size of the copies.
-- Move Photos (`import_move`) deletes each source once it is copied, so its first press asks again in the dialog itself, the button turning destructive beside a warning, and any change takes the question back.
-- Import keeps the template and the mode in the config and runs on a worker under a progress bar of the bytes copied with Cancel, which stops the copies on their way, the dialog staying up until it is done.
-- Escape, the dialog's close button, closing the window and quitting during a run all ask first in an `AdwAlertDialog`, Stop the Import?, whose default and close response is Keep Importing (user decisions 2026-12-15).
-  From the dialog its Stop Import cancels the run as Cancel does and closes the dialog once the copies on their way have stopped and taken their temp files away, and from the window its Stop and Close closes the window after the dialog.
+- Move Photos (`import_move`) deletes each source once it is copied, so its first press asks again in the dialog itself, the button turning destructive and a warning taking the place of the counts under the list, and any change takes the question back.
+- The header bar holds Cancel at its start and Import at its end, as Rename's does, in place of a close button and a button under the list (user decision 2026-12-17).
+- Import keeps the template and the mode in the config and runs on a worker under a progress bar of the bytes copied, the dialog staying up until it is done.
+- Escape, Cancel, closing the window and quitting during a run all ask first in an `AdwAlertDialog`, Stop the Import?, whose default and close response is Keep Importing (user decisions 2026-12-15).
+  From the dialog its Stop Import stops the copies on their way and closes the dialog once they have stopped and taken their temp files away, even where copies failed, and from the window its Stop and Close closes the window after the dialog.
   A window never closes under a dialog, since libadwaita turns its close into a close attempt of the dialog in front from within the window's `close-request`, so the dialog tells the two apart by whether that emission is running (`g_signal_get_invocation_hint`).
   Edits not saved are asked about after Stop and Close and before the run stops, so their Cancel leaves the import running and the window open.
-- A toast says what was copied, skipped and failed, and the dialog closes, or stays with each failed photo listed with why in the plan's order.
+- A toast says what was copied, skipped and failed, and the dialog closes, or stays with each failed photo listed with why in the plan's order and Close in place of Import.
 - The library's watcher sees the copies land, so the index is never told.
 
 ### Batch rename
@@ -734,10 +744,12 @@ It follows the [GNOME Human Interface Guidelines](https://developer.gnome.org/hi
 - The renames run on the window's writer after the sidecar writes asked for before them, and a toast says "Renamed 3 photos" with Undo, which runs the plan back.
 - The window's Undo or Redo of a rename that fails puts its step back where it was, so the next one tries it again.
 - An open that put back a rename stopped on its way says so in a toast, "Gave 3 photos of a stopped rename their names back".
-- The grid's items take their new names the moment the renames land, so the selection, the loupe and the Info pane follow at once, and the loupe keeps what it decoded.
+- The grid's items take their new names the moment the renames land, the partners its closed stacks hide and the duplicates' and quality tabs' photos included, so the selection, the loupe, the tabs and the Info pane follow at once, and the loupe keeps what it decoded.
+  A closed stack keeps its partners by its top's item, so a culling key on a renamed pair still reaches its RAW.
   A thumbnail or a decode still on its way reads the file under its old name, so it is asked for again under the new one as it lands.
 - Until the watcher's news an answer from the index still holds the old names, and each is taken as its renamed item's while the file there is still that item's by size and mtime, which tells a swap's answers before and after the news apart.
   A photo an answer leaves out is no longer waited for, since the grid lets go of its item.
+  A scan of the duplicates or quality tab takes an old name as its renamed item's in the same way.
 
 ### Geotag from GPX
 

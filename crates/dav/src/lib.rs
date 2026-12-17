@@ -179,6 +179,22 @@ impl DavLibrary {
         walk::set_stamp(&index, rel, stamp)
     }
 
+    /// [`set_meta`](Self::set_meta) of what an edit changed, the fields that differ between
+    /// `before` and `after`, over what the sidecars on the server read as now
+    /// ([`sidecar::change_in`]). Answers what they and the row then hold.
+    pub fn edit_meta(&self, rel: &str, before: &Meta, after: &Meta) -> Result<Meta> {
+        if self.index().photo_at(rel)?.is_none() {
+            return Err(colibri_core::Error::NotFound(rel.to_string()).into());
+        }
+        let sidecars = Sidecars::new(&self.server, None);
+        let meta = sidecar::change_in(Path::new(rel), before, after, &sidecars)?;
+        let stamp = sidecars.stamp(Path::new(rel));
+        let mut index = self.index();
+        index.set_meta(rel, &meta, stamp)?;
+        walk::set_stamp(&index, rel, stamp)?;
+        Ok(meta)
+    }
+
     /// A local copy of a thumbnail of the photo at `rel`, `edge_px` pixels at most either way:
     /// Nextcloud's preview, or where the server makes none one made here from a copy of the photo.
     pub fn thumbnail(&self, rel: &str, edge_px: u32) -> Result<PathBuf> {

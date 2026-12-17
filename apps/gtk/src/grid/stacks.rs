@@ -6,7 +6,9 @@
 //!
 //! A closed stack's top stands for its partners, the RAW beside its JPEG, so an edit of the top
 //! reaches them too and both sidecars say the same, as darktable and Lightroom each read their
-//! own. The rest of a burst is left as it was, since its shots are photos of their own.
+//! own. The rest of a burst is left as it was, since its shots are photos of their own. The
+//! partners are kept by the top's item, so a rename of the pair, which the index hears of only
+//! from the watcher, never parts them.
 
 use super::Grid;
 use crate::cull;
@@ -33,27 +35,41 @@ impl Grid {
     /// the rest after it.
     pub(super) fn lay_out(&self) {
         let rows = rows(&self.answer.borrow(), &self.opened.borrow());
-        let left = self.merge(rows, self.answered.get());
-        self.hide_partners(left);
+        let (left, placed) = self.merge(rows, self.answered.get());
+        let mut kept: HashSet<Item> = self.hide_partners(left, &placed);
+        kept.extend(placed.into_values());
+        // The tabs' photos stay waited for, as a scan of theirs may still name them as they were.
+        kept.extend(self.window.upgrade().map(|w| w.held()).unwrap_or_default());
+        self.renamed.borrow_mut().left(&kept);
         self.landed(self.answered.get());
     }
 
-    /// Keep an item for each partner a closed stack hides under its top, the item `known` gives
-    /// its path where there is one, the store's, a tab's or a partner's before, so an edit of the
-    /// top reaches it.
-    fn hide_partners(&self, mut known: HashMap<String, Item>) {
+    /// Keep an item for each partner a closed stack hides under its top's item in `placed`, by
+    /// the path the answer gives the top: the item renamed away from its path, or the item `known`
+    /// gives its path, the store's, a tab's or a partner's before, so an edit of the top reaches
+    /// it. Answers the partners' items.
+    fn hide_partners(
+        &self,
+        mut known: HashMap<String, Item>,
+        placed: &HashMap<String, Item>,
+    ) -> HashSet<Item> {
         let ticket = self.answered.get();
         let opened = self.opened.borrow();
+        let mut renamed = self.renamed.borrow_mut();
         let mut partners = HashMap::new();
         for stack in self.answer.borrow().iter() {
             let top = stack.top();
+            let Some(item) = placed.get(&top.rel) else {
+                continue;
+            };
             if stack.photos.len() < 2 || opened.contains(&top.rel) {
                 continue;
             }
             let hidden: Vec<Item> = (stack.photos[1..].iter())
                 .filter(|photo| partners_by_name(&top.rel, &photo.rel))
-                .map(|photo| match known.remove(&photo.rel) {
-                    Some(item) => {
+                .map(|photo| match renamed.take(photo, &mut known) {
+                    Some((item, false)) => item,
+                    Some((item, true)) => {
                         item.update(photo.clone(), ticket);
                         item
                     }
@@ -61,10 +77,12 @@ impl Grid {
                 })
                 .collect();
             if !hidden.is_empty() {
-                partners.insert(top.rel.clone(), hidden);
+                partners.insert(item.clone(), hidden);
             }
         }
+        let hidden = partners.values().flatten().cloned().collect();
         self.partners.replace(partners);
+        hidden
     }
 
     /// Every photo of the last answer in its order, those closed stacks hide among them, as the
@@ -94,7 +112,7 @@ impl Grid {
         let mut all = items.to_vec();
         let mut seen: HashSet<&Item> = items.iter().collect();
         for item in items {
-            for partner in partners.get(&item.photo().rel).into_iter().flatten() {
+            for partner in partners.get(item).into_iter().flatten() {
                 if seen.insert(partner) {
                     all.push(partner.clone());
                 }

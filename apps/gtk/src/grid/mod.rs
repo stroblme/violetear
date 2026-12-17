@@ -6,8 +6,10 @@
 //! store by path, so an answer that changes a few photos changes only their rows, and the scroll,
 //! the selection and the thumbnails of the rest stay as they were.
 //!
-//! A renamed photo keeps its item under its new name from the moment the rename lands, and the
-//! index's answers still holding its old name, until the watcher's news of it, are taken as its.
+//! A renamed photo keeps its item under its new name from the moment the rename lands, the
+//! partners its closed stack hides and the photos the duplicates and quality tabs hold included,
+//! and the index's answers still holding its old name, until the watcher's news of it, are taken
+//! as its.
 //!
 //! While the grid shows stacks a cell stands for a stack, its top's item marked with the count
 //! (`stacks.rs`).
@@ -73,9 +75,9 @@ pub struct Grid {
     /// The top of the stack opened to show a photo it hid as the Folders pane picked it, which
     /// closes again as the next photo the pane picks lies outside it ([`Grid::reveal`]).
     revealed: RefCell<Option<String>>,
-    /// The partners a closed stack hides under its top, by the top's path, which an edit of the
+    /// The partners a closed stack hides under its top, by the top's item, which an edit of the
     /// top reaches too (`stacks.rs`).
-    partners: RefCell<HashMap<String, Vec<Item>>>,
+    partners: RefCell<HashMap<Item, Vec<Item>>>,
     renamed: RefCell<Renamed>,
     /// What to do once the answer to the query numbered with it has landed, as the Folders pane
     /// picks a photo the grid did not list.
@@ -403,10 +405,10 @@ impl Grid {
     /// runs that changed.
     /// A photo renamed since is found under its old name until the index has caught up
     /// ([`Renamed::take`]). Answers the items it did not place, by path, which the partners of
-    /// a stack it closed take (`stacks.rs`).
-    fn merge(&self, rows: Vec<Row>, ticket: u64) -> HashMap<String, Item> {
+    /// a stack it closed take (`stacks.rs`), and those it placed, by the path the answer gives.
+    fn merge(&self, rows: Vec<Row>, ticket: u64) -> (HashMap<String, Item>, HashMap<String, Item>) {
         let Some(window) = self.window.upgrade() else {
-            return HashMap::new();
+            return Default::default();
         };
         let old: Vec<Item> = self.items().collect();
         // A partner a closed stack hid keeps its item as the stack opens, and one it shows as it
@@ -420,7 +422,9 @@ impl Grid {
         let mut renamed = self.renamed.borrow_mut();
         let mut items = Vec::with_capacity(rows.len());
         let mut placed = HashSet::new();
+        let mut answered = HashMap::with_capacity(rows.len());
         for (photo, stack, open) in rows {
+            let rel = photo.rel.clone();
             let item = match renamed.take(&photo, &mut by_rel) {
                 Some((item, false)) => item,
                 Some((item, true)) => {
@@ -439,12 +443,12 @@ impl Grid {
             if item.open() != open {
                 item.set_open(open);
             }
+            answered.insert(rel, item.clone());
             // An answer between the two halves of a rename may hold both of its names.
             if placed.insert(item.clone()) {
                 items.push(item);
             }
         }
-        renamed.left(&placed);
         drop(renamed);
         let unselected = self.selection.selection().is_empty();
         let gone = splice(&self.store, &self.selection, &old, &items);
@@ -458,7 +462,7 @@ impl Grid {
         // A selected photo the answer left out leaves the selection with no word of it.
         window.sync_info();
         by_rel.retain(|_, item| !placed.contains(item));
-        by_rel
+        (by_rel, answered)
     }
 
     /// Run what waited for the answer to query `ticket`, once it is laid out.
@@ -480,10 +484,20 @@ impl Grid {
     }
 
     /// Give the photos `moves` renames, each `(from, to)` relative to the library, their new
-    /// names at once. Their old names in the index's answers are taken as theirs until it answers
-    /// with the new ones.
+    /// names at once, those the store shows, those its closed stacks hide and those the
+    /// duplicates and quality tabs hold. Their old names in the index's answers are taken as
+    /// theirs until it answers with the new ones.
     pub fn rename(&self, moves: &[(String, String)]) {
-        self.renamed.borrow_mut().rename(self.items(), moves);
+        let hidden: Vec<Item> = self.partners.borrow().values().flatten().cloned().collect();
+        let held = self.window.upgrade().map(|w| w.held()).unwrap_or_default();
+        let items = self.items().chain(hidden).chain(held);
+        self.renamed.borrow_mut().rename(items, moves);
+    }
+
+    /// The item renamed away from the name an answer gives `photo`, while the file there is still
+    /// its, as a tab's scan before the watcher's news of the rename finds it.
+    pub fn renamed_item(&self, photo: &Photo) -> Option<Item> {
+        self.renamed.borrow().get(photo)
     }
 
     /// The status page in place of the photos while there are none, saying why, but while a
@@ -790,16 +804,22 @@ impl Renamed {
     /// up with its rename. The file tells a swap's answers before the watcher's news and after it
     /// apart.
     fn take(&mut self, photo: &Photo, by_rel: &mut HashMap<String, Item>) -> Option<(Item, bool)> {
-        let same_file = |item: &&Item| {
-            let had = item.photo();
-            (had.size, had.mtime_ns) == (photo.size, photo.mtime_ns)
-        };
-        if let Some(item) = self.0.get(&photo.rel).filter(same_file) {
-            return Some((item.clone(), false));
+        if let Some(item) = self.get(photo) {
+            return Some((item, false));
         }
         let item = by_rel.remove(&photo.rel)?;
         self.0.retain(|_, held| *held != item);
         Some((item, true))
+    }
+
+    /// The item renamed away from `photo`'s name while the file there is still its file by size
+    /// and mtime.
+    fn get(&self, photo: &Photo) -> Option<Item> {
+        let same_file = |item: &&Item| {
+            let had = item.photo();
+            (had.size, had.mtime_ns) == (photo.size, photo.mtime_ns)
+        };
+        self.0.get(&photo.rel).filter(same_file).cloned()
     }
 
     /// Stop waiting for the photos an answer left out, `placed` being its items, as the grid lets

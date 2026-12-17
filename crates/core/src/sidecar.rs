@@ -243,6 +243,53 @@ pub fn write(photo: &Path, meta: &Meta) -> Result<()> {
 
 /// [`write`] through `store`.
 pub fn write_to<S: Store>(photo: &Path, meta: &Meta, store: &S) -> Result<()> {
+    write_with(photo, store, |_| meta.clone()).map(|_| ())
+}
+
+/// Write what an edit changed, the fields that differ between `before` and `after`, into
+/// `photo`'s sidecars over what they read as now, as [`write`] writes, so another tool's change to
+/// any other field since `before` was read stays, and one to the same field gives way to this
+/// later write. Answers what the sidecars then hold.
+pub fn change(photo: &Path, before: &Meta, after: &Meta) -> Result<Meta> {
+    change_in(photo, before, after, &Disk)
+}
+
+/// [`change`] through `store`.
+pub fn change_in<S: Store>(photo: &Path, before: &Meta, after: &Meta, store: &S) -> Result<Meta> {
+    write_with(photo, store, |now| merged(now, before, after))
+}
+
+/// `now` with the fields that differ between `before` and `after` taken from `after`, the stars and
+/// the flag through their setters, since a sidecar keeps the stars and a reject in one property.
+pub fn merged(now: &Meta, before: &Meta, after: &Meta) -> Meta {
+    let mut meta = now.clone();
+    if before.rating != after.rating {
+        meta.set_rating(after.rating.unwrap_or(0));
+    }
+    if before.flag != after.flag {
+        meta.set_flag(after.flag);
+    }
+    if before.label != after.label {
+        meta.label = after.label;
+    }
+    if before.tags != after.tags {
+        meta.tags.clone_from(&after.tags);
+    }
+    if before.title != after.title {
+        meta.title.clone_from(&after.title);
+    }
+    if before.caption != after.caption {
+        meta.caption.clone_from(&after.caption);
+    }
+    if before.gps != after.gps {
+        meta.gps = after.gps;
+    }
+    meta
+}
+
+/// [`write_to`] of what `meta` makes of the fields the sidecar reads as, read and written under
+/// one etag gate, answering what it wrote.
+fn write_with<S: Store>(photo: &Path, store: &S, meta: impl FnOnce(&Meta) -> Meta) -> Result<Meta> {
     let path = path_for(photo);
     let lightroom = lightroom(photo, store)?;
     let (bytes, etag) = match store.load(&path)? {
@@ -252,12 +299,15 @@ pub fn write_to<S: Store>(photo: &Path, meta: &Meta, store: &S) -> Result<()> {
             _ => (TEMPLATE.as_bytes().to_vec(), None),
         },
     };
-    let ours = edit(&path, &bytes, meta)?;
+    let doc = parse(&path, &bytes)?;
+    let now = Xmp::new(&doc).ok_or_else(|| damaged(&path, "it holds no rdf:RDF"))?;
+    let meta = meta(&fields(&now));
+    let ours = edit(&path, &bytes, &meta)?;
     let theirs = match lightroom {
         Some((at, found)) => {
             let (bytes, etag) =
                 found.map_or_else(|| (new_lightroom(photo), None), |(b, e)| (b, Some(e)));
-            edit(&at, &bytes, meta)?.map(|text| (at, text, etag))
+            edit(&at, &bytes, &meta)?.map(|text| (at, text, etag))
         }
         None => None,
     };
@@ -273,7 +323,7 @@ pub fn write_to<S: Store>(photo: &Path, meta: &Meta, store: &S) -> Result<()> {
                 e => e,
             })?;
     }
-    Ok(())
+    Ok(meta)
 }
 
 /// Lightroom's sidecar of `photo`: where it is with its bytes and etag, or where a new one goes
@@ -346,7 +396,8 @@ fn edit(path: &Path, bytes: &[u8], meta: &Meta) -> Result<Option<String>> {
         return Ok(None);
     }
     if !xmp.has_description() {
-        return Err(damaged(path, "it holds no rdf:Description to write into"));
+        let described = xmp::described(&doc).ok_or_else(|| damaged(path, "it holds no rdf:RDF"))?;
+        return edit(path, described.as_bytes(), meta);
     }
     let text = |s: &str| Some(Value::Text(s.to_string()));
     let stars = usize::from(new.rating.unwrap_or(0));
@@ -1264,5 +1315,70 @@ mod tests {
         assert_eq!(read(&raw).unwrap(), Meta::default());
         write(&raw, &rated).unwrap();
         assert_eq!(std::fs::read_to_string(&jpegs).unwrap(), unnamed);
+    }
+
+    /// A change made from a stale read writes only its own fields, so another tool's label stays,
+    /// while its rating, the field both changed, is the later write's, a reject lifted with it.
+    #[test]
+    fn a_change_writes_only_its_own_fields_over_what_the_sidecar_says_now() {
+        let dir = tempfile::tempdir().unwrap();
+        let photo = dir.path().join("photo.jpg");
+        let seen = Meta {
+            rating: Some(2),
+            ..Meta::default()
+        };
+        write(&photo, &seen).unwrap();
+        let theirs = Meta {
+            rating: None,
+            flag: Flag::Reject,
+            label: Some(Label::Red),
+            ..seen.clone()
+        };
+        write(&photo, &theirs).unwrap();
+        let mut ours = seen.clone();
+        ours.set_rating(3);
+        let written = change(&photo, &seen, &ours).unwrap();
+        let expected = Meta {
+            rating: Some(3),
+            label: Some(Label::Red),
+            ..Meta::default()
+        };
+        assert_eq!(
+            (written, read(&photo).unwrap()),
+            (expected.clone(), expected)
+        );
+    }
+
+    /// A packet whose `rdf:RDF` holds no description gets one to take a write, every other byte
+    /// kept.
+    #[test]
+    fn a_packet_without_a_description_gets_one_to_write_into() {
+        let dir = tempfile::tempdir().unwrap();
+        let photo = dir.path().join("photo.jpg");
+        let rated = Meta {
+            rating: Some(4),
+            ..Meta::default()
+        };
+        let rdf = r#"xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#""#;
+        for packet in [
+            format!("<x:xmpmeta xmlns:x=\"adobe:ns:meta/\">\n <rdf:RDF {rdf}/>\n</x:xmpmeta>\n"),
+            format!(
+                "<x:xmpmeta xmlns:x=\"adobe:ns:meta/\"><rdf:RDF {rdf}><!-- kept --></rdf:RDF></x:xmpmeta>"
+            ),
+        ] {
+            std::fs::write(path_for(&photo), &packet).unwrap();
+            write(&photo, &rated).unwrap();
+            assert_eq!(read(&photo).unwrap(), rated, "{packet}");
+            let text = sidecar_text(&photo);
+            assert!(
+                text.starts_with("<x:xmpmeta xmlns:x=\"adobe:ns:meta/\">"),
+                "{text}"
+            );
+            assert!(text.contains("<rdf:Description rdf:about=\"\""), "{text}");
+            assert!(
+                !packet.contains("kept") || text.contains("<!-- kept -->"),
+                "{text}"
+            );
+        }
     }
 }

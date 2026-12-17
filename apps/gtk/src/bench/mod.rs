@@ -50,8 +50,8 @@
 //!   `AdwAlertDialog` takes no click under Xvfb, and prints `bench import-close closed temp=<n>`
 //!   as the window closes once the run has stopped, `n` counting the temp files left in the
 //!   library. It writes, so it refuses a library outside `/tmp`.
-//! - `COLIBRI_BENCH_IMPORT_STOP=<source>`: the same with the dialog's close button in place of the
-//!   window's, so the question offers Stop Import, and it prints
+//! - `COLIBRI_BENCH_IMPORT_STOP=<source>`: the same with the dialog's Cancel in place of the
+//!   window's close button, so the question offers Stop Import, and it prints
 //!   `bench import-stop closed open=<bool> temp=<n>` once the dialog has closed, exiting 1 unless
 //!   the window stayed.
 //! - `COLIBRI_BENCH_OPEN_IMPORT=<source>` with a folder: opens the Import dialog on `<source>`

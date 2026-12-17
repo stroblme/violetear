@@ -20,11 +20,16 @@ const SOURCE: &str = "2025/2025-08 Alps/IMG_0105.JPG";
 
 /// Count the grid's cells with stacks, with the first stack opened and with every photo on its
 /// own, and print them with whether the config took the last, after opening and closing a
-/// RAW+JPEG pair's stack, which has to keep its partner's item.
+/// RAW+JPEG pair's stack, which has to keep its partner's item. Then rename a pair's top with its
+/// partner and lay the grid out again from the answer before the rename, as a query before the
+/// watcher's news does, and rate the top, which has to reach the RAW under its new name.
 pub fn stacks(window: &Rc<Window>) {
     let (mut step, mut counts) = (0, Vec::new());
+    // The pair's top and partner under their new names, and whether the rating landed.
+    let mut renamed = (String::new(), String::new());
+    let done = Rc::new(std::cell::Cell::new(false));
     poll(window, move |window| {
-        let (Some(_), Some(grid)) = (ready(window, 1, "stacks"), window.grid()) else {
+        let (Some(root), Some(grid)) = (ready(window, 1, "stacks"), window.grid()) else {
             return false;
         };
         if step == 0 {
@@ -61,7 +66,7 @@ pub fn stacks(window: &Rc<Window>) {
             2 => {
                 grid.stack_key(gdk::Key::s, gdk::ModifierType::empty());
             }
-            _ => {
+            3 => {
                 let [stacked, opened, flat] = counts[..] else {
                     return false;
                 };
@@ -75,8 +80,67 @@ pub fn stacks(window: &Rc<Window>) {
                 if !saved {
                     fail("stacks", "every photo on its own never reached the config");
                 }
-                return true;
+                grid.stack_key(gdk::Key::s, gdk::ModifierType::empty());
             }
+            4 => {
+                let pair = grid.items().find_map(|top| {
+                    let partners = grid.with_partners(std::slice::from_ref(&top));
+                    Some((top, partners.get(1)?.clone()))
+                });
+                let Some((top, partner)) = pair else {
+                    fail("stacks", "the generated library shows no RAW+JPEG pair");
+                };
+                let suffixed = |rel: String| {
+                    let path = Path::new(&rel);
+                    let stem = path.file_stem().unwrap_or_default().to_string_lossy();
+                    let ext = path.extension().unwrap_or_default().to_string_lossy();
+                    path.with_file_name(format!("{stem}-s.{ext}"))
+                        .display()
+                        .to_string()
+                };
+                renamed = (suffixed(top.rel()), suffixed(partner.rel()));
+                grid.select(&top);
+                let _ = WidgetExt::activate_action(&window.window, "win.rename", None);
+            }
+            5 => match window.renaming.borrow().clone() {
+                Some(dialog) => dialog.set_template("{name}-s"),
+                None => return false,
+            },
+            6 => match window.renaming.borrow().clone().filter(|d| d.ready()) {
+                Some(dialog) => dialog.confirm(),
+                None => return false,
+            },
+            7 => {
+                if window.renaming.borrow().is_some() {
+                    return false;
+                }
+                let Some(top) = grid.items().find(|i| i.rel() == renamed.0) else {
+                    fail("stacks", "the pair's top never took its new name");
+                };
+                grid.toggle_stacks(std::slice::from_ref(&top));
+                grid.toggle_stacks(std::slice::from_ref(&top));
+                let kept = (grid.with_partners(std::slice::from_ref(&top)).iter())
+                    .any(|p| p.rel() == renamed.1);
+                if !kept {
+                    fail("stacks", "a renamed pair's top lost its partner");
+                }
+                crate::cull::apply(window, &[top], crate::cull::Edit::Stars(2), false);
+                let (writes, done, raw) =
+                    (window.writes.clone(), done.clone(), root.join(&renamed.1));
+                glib::spawn_future_local(async move {
+                    writes.run(|| ()).await;
+                    let rating = sidecar::read(&raw).unwrap_or_default().rating;
+                    println!("bench stacks renamed partner=true raw={rating:?}");
+                    if rating != Some(2) {
+                        fail(
+                            "stacks",
+                            "a cull of a renamed pair's top never reached its RAW",
+                        );
+                    }
+                    done.set(true);
+                });
+            }
+            _ => return done.get(),
         }
         step += 1;
         false
@@ -355,7 +419,61 @@ pub fn similar(window: &Rc<Window>, shot: Option<PathBuf>) {
                     done.set(true);
                 });
             }
-            12 => return done.get(),
+            // Renamed from the tab while the grid shows another folder, the pair's items take
+            // their new names at once, and a cull in the tab reaches the RAW under its new one.
+            12 => {
+                let Some(groups) = window.groups.borrow().clone().filter(|_| done.get()) else {
+                    return false;
+                };
+                done.set(false);
+                window.shell.update(|c| c.cull_partners = true);
+                groups.activate(PAIRED);
+                let _ = WidgetExt::activate_action(&window.window, "win.rename", None);
+            }
+            13 => match window.renaming.borrow().clone() {
+                Some(dialog) => dialog.set_template("{name}-r"),
+                None => return false,
+            },
+            14 => match window.renaming.borrow().clone().filter(|d| d.ready()) {
+                Some(dialog) => dialog.confirm(),
+                None => return false,
+            },
+            15 => {
+                if window.renaming.borrow().is_some() {
+                    return false;
+                }
+                let (jpeg, raw) = (
+                    PAIRED.replace(".JPG", "-r.JPG"),
+                    RAW.replace(".CR3", "-r.CR3"),
+                );
+                let named = tab(&jpeg).is_some() && tab(PAIRED).is_none();
+                println!("bench similar renamed named={named}");
+                if !named {
+                    fail(
+                        "similar",
+                        "the tab's photo outside the grid kept its old name",
+                    );
+                }
+                if let Some(groups) = window.groups.borrow().clone() {
+                    groups.press(gdk::Key::_4);
+                }
+                let (writes, done) = (window.writes.clone(), done.clone());
+                glib::spawn_future_local(async move {
+                    writes.run(|| ()).await;
+                    let rating =
+                        |rel: &str| sidecar::read(&root.join(rel)).unwrap_or_default().rating;
+                    let (jpeg, raw) = (rating(&jpeg), rating(&raw));
+                    println!("bench similar renamed jpeg={jpeg:?} raw={raw:?}");
+                    if (jpeg, raw) != (Some(4), Some(4)) {
+                        fail(
+                            "similar",
+                            "a cull in the tab after a rename did not reach the partner",
+                        );
+                    }
+                    done.set(true);
+                });
+            }
+            16 => return done.get(),
             _ => return false,
         }
         step += 1;
@@ -380,8 +498,9 @@ fn together(groups: &[Vec<String>], rels: &[&str]) -> bool {
 
 /// Add two blurred copies of a photo, wait for the analysis pass, print the suspects the quality
 /// tab lists, then reject them all and print what the first blurred photo's sidecar holds and
-/// whether the suspects stay selected once the tab has looked again, and open the blurred photo in
-/// the loupe as Enter does.
+/// whether the suspects stay selected once the tab has looked again, open the blurred photo in
+/// the loupe as Enter does, and rename it there, which the tab has to list under its new name with
+/// its reasons.
 pub fn quality(window: &Rc<Window>, shot: Option<PathBuf>) {
     const BLURRED: &str = "2025/2025-08 Alps/IMG_0105-blurred.jpg";
     const BLURRED_MORE: &str = "2025/2025-08 Alps/IMG_0105-blurred-more.jpg";
@@ -499,6 +618,33 @@ pub fn quality(window: &Rc<Window>, shot: Option<PathBuf>) {
                     return false;
                 }
                 println!("bench quality opened {BLURRED}");
+                let _ = WidgetExt::activate_action(&window.window, "win.rename", None);
+            }
+            6 => match window.renaming.borrow().clone() {
+                Some(dialog) => dialog.set_template("{name}-r"),
+                None => return false,
+            },
+            7 => match window.renaming.borrow().clone().filter(|d| d.ready()) {
+                Some(dialog) => dialog.confirm(),
+                None => return false,
+            },
+            8 => {
+                if window.renaming.borrow().is_some() {
+                    return false;
+                }
+                let renamed = BLURRED.replace(".jpg", "-r.jpg");
+                let Some(listed) = quality.listed() else {
+                    return false;
+                };
+                let why = listed.iter().find(|(rel, _)| *rel == renamed);
+                let kept = why.is_some_and(|(_, why)| why.contains(&Reason::Blurred));
+                println!("bench quality renamed reasons={kept}");
+                if !kept {
+                    fail(
+                        "quality",
+                        "a renamed suspect lost its name or its reasons in the tab",
+                    );
+                }
                 return true;
             }
             _ => return false,

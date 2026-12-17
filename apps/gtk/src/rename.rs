@@ -17,6 +17,7 @@ use std::cell::{Cell, RefCell};
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::rc::{Rc, Weak};
+use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
 /// How long typing pauses before the preview is planned again.
@@ -334,6 +335,13 @@ fn conflicts(conflicts: &[Conflict]) -> HashMap<&str, Vec<String>> {
                 let taken = format!("{} is taken by a file that stays", name(to));
                 said.entry(from).or_default().push(taken);
             }
+            Conflict::Partner { to, from } => {
+                let partner = format!(
+                    "{} stays under the new name and would stack with it",
+                    name(to)
+                );
+                said.entry(from).or_default().push(partner);
+            }
         }
     }
     said
@@ -352,6 +360,43 @@ enum Run {
     Redo,
 }
 
+/// The renames the window's writer made, each by its number, and how many of them the views have
+/// followed, so a sidecar write asked for before the views followed one finds its photo under the
+/// new name on the writer ([`renamed`]).
+#[derive(Default)]
+pub struct Ledger {
+    /// The number of the last rename asked for.
+    asked: Cell<u64>,
+    /// The number of the last rename the views followed, or that failed.
+    followed: Cell<u64>,
+    made: Made,
+}
+
+/// The moves of each rename the writer made, by its number.
+pub type Made = Arc<Mutex<Vec<(u64, Vec<(String, String)>)>>>;
+
+impl Ledger {
+    /// What a write asked for now takes to the writer to find its photos there ([`renamed`]).
+    pub fn now(&self) -> (u64, Made) {
+        (self.followed.get(), self.made.clone())
+    }
+}
+
+/// `rel` under the names the renames made after the `followed`th give it, as a write asked for
+/// before the views followed them finds its photo, run on the writer after those renames. The
+/// renames no later write needs are let go, since every later one was asked for after them.
+pub fn renamed(made: &Made, followed: u64, rel: &str) -> String {
+    let mut made = made.lock().unwrap_or_else(PoisonError::into_inner);
+    made.retain(|(n, _)| *n > followed);
+    let mut rel = rel.to_string();
+    for (_, moves) in made.iter() {
+        if let Some((_, to)) = moves.iter().find(|(from, _)| *from == rel) {
+            rel.clone_from(to);
+        }
+    }
+    rel
+}
+
 /// Make `plan`'s renames on the window's writer, after the sidecar writes asked for before them,
 /// have the views follow and say so in a toast. A new rename is a step of the window's history
 /// too, whose Undo the toast offers. Answers the plan that runs the renames back, `None` where
@@ -363,7 +408,23 @@ async fn run(window: &Rc<Window>, plan: Plan, how: Run) -> Option<Plan> {
     let moves: Vec<(String, String)> = (plan.moves.iter())
         .map(|m| (m.from.clone(), m.to.clone()))
         .collect();
-    let ran = window.writes.run(move || rename::run(&plan)).await;
+    let ledger = &window.renames;
+    let n = ledger.asked.get() + 1;
+    ledger.asked.set(n);
+    let (made, landed) = (ledger.made.clone(), moves.clone());
+    let ran = window
+        .writes
+        .run(move || {
+            let ran = rename::run(&plan);
+            if ran.is_ok() {
+                made.lock()
+                    .unwrap_or_else(PoisonError::into_inner)
+                    .push((n, landed));
+            }
+            ran
+        })
+        .await;
+    let followed = || ledger.followed.set(ledger.followed.get().max(n));
     let report = match ran {
         Some(Ok(report)) => report,
         failed => {
@@ -375,10 +436,12 @@ async fn run(window: &Rc<Window>, plan: Plan, how: Run) -> Option<Plan> {
                 Run::New | Run::Redo => format!("Cannot rename the photos: {why}"),
                 Run::Undo => format!("Cannot undo the rename: {why}"),
             });
+            followed();
             return None;
         }
     };
     follow(window, &moves);
+    followed();
     let photos = crate::window::photos(photos);
     match how {
         Run::Undo => window.toast(&format!("Gave {photos} their names back")),
@@ -451,4 +514,31 @@ fn follow(window: &Window, moves: &[(String, String)]) {
     // Retitles the loupe's tab after its photo's new name.
     window.loupe_moved();
     window.sync_info();
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A write asked for before the views followed two renames, a swap and then a move of the
+    /// swapped photo, finds each photo where both left it, and once they followed the first, where
+    /// the second left it.
+    #[test]
+    fn a_write_finds_its_photo_where_the_renames_not_followed_left_it() {
+        let made = Made::default();
+        let moves = |pairs: &[(&str, &str)]| -> Vec<(String, String)> {
+            pairs
+                .iter()
+                .map(|(f, t)| (f.to_string(), t.to_string()))
+                .collect()
+        };
+        made.lock()
+            .unwrap()
+            .push((1, moves(&[("a", "b"), ("b", "a")])));
+        made.lock().unwrap().push((2, moves(&[("a", "c")])));
+        assert_eq!([renamed(&made, 0, "a"), renamed(&made, 0, "b")], ["b", "c"]);
+        assert_eq!(renamed(&made, 1, "a"), "c");
+        assert_eq!(renamed(&made, 2, "a"), "a");
+        assert!(made.lock().unwrap().is_empty(), "every rename was let go");
+    }
 }

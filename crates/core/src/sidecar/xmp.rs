@@ -275,6 +275,32 @@ impl<'a, 'input> Xmp<'a, 'input> {
     }
 }
 
+/// The text of `doc`, whose `rdf:RDF` holds no top-level description, with an empty one added to
+/// it under the file's own prefix, so a write has a description to go into.
+pub fn described(doc: &Document) -> Option<String> {
+    let rdf = doc.descendants().find(|n| n.has_tag_name((RDF, "RDF")))?;
+    let text = doc.input_text();
+    let (range, qname) = (rdf.range(), qname(text, rdf));
+    let prefix = qname.strip_suffix("RDF").unwrap_or_default();
+    let nl = if text.contains("\r\n") { "\r\n" } else { "\n" };
+    let indent = indent(text, range.start);
+    let desc = format!("{nl}{indent} <{prefix}Description {prefix}about=\"\"/>");
+    let element = &text[range.clone()];
+    let (at, with) = match element.ends_with("/>") {
+        true => (
+            range.end - 2..range.end,
+            format!(">{desc}{nl}{indent}</{qname}>"),
+        ),
+        // After what it holds, before its end tag, the last `</` in it.
+        false => {
+            let end_tag = range.start + element.rfind("</").unwrap_or(element.len());
+            let at = text[..end_tag].trim_end().len();
+            (at..at, desc)
+        }
+    };
+    Some(format!("{}{with}{}", &text[..at.start], &text[at.end..]))
+}
+
 /// `value` as the element `qname`, its later lines indented from `indent` as Exiv2 writes them.
 fn render(qname: &str, rdf: &str, value: &Value, indent: &str, nl: &str) -> String {
     let Value::Array(kind, items) = value else {

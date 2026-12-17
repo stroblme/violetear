@@ -8,7 +8,7 @@ mod template;
 
 pub(crate) use journal::recover;
 pub use template::TOKENS;
-pub(crate) use template::{Group, Template, ext, groups};
+pub(crate) use template::{Group, Template, ext, groups, stem};
 
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::path::{Path, PathBuf};
@@ -16,7 +16,6 @@ use std::sync::atomic::{AtomicU64, Ordering};
 
 use crate::photo::Kind;
 use crate::{Error, Result, sidecar};
-use template::stem;
 
 /// The renames of one batch, which [`run`] makes.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -44,11 +43,15 @@ pub struct Move {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Conflict {
-    /// Several photos, or the Lightroom sidecars of several RAWs, would be named `to`.
+    /// Photos of several stems would take the new stem `to`, which stacks them as partners, or
+    /// the Lightroom sidecars of several RAWs would be named `to`.
     Shared { to: String, from: Vec<String> },
     /// `to`, the new name of the photo `from` or of one of its sidecars, is held by a file that
     /// stays.
     Taken { to: String, from: String },
+    /// `to`, a photo that stays, holds the new stem of the photo `from`, so the two would stack
+    /// as partners.
+    Partner { to: String, from: String },
 }
 
 /// Plan renaming the photos `rels` of the library at `root` by `template`, each in its folder.
@@ -114,9 +117,9 @@ pub fn plan(root: &Path, rels: &[String], template: &str) -> Result<Plan> {
             .to_string()
     };
     let mut conflicts = Vec::new();
-    for (to, from) in targets {
+    for (to, from) in &targets {
         if let [from] = from[..] {
-            let mut names = vec![to.clone(), sidecar::path_for(to)];
+            let mut names = vec![(*to).clone(), sidecar::path_for(to)];
             names.extend(sidecar::lightroom_paths(to));
             for taken in names {
                 if folders.size_at(&taken)?.is_some() && !leaving.contains(&taken) {
@@ -126,10 +129,35 @@ pub fn plan(root: &Path, rels: &[String], template: &str) -> Result<Plan> {
                     });
                 }
             }
-        } else {
+        }
+    }
+    // Each new stem, a path without its extension, with the old stems that take it and their
+    // files, since files of one folder and stem stack as partners.
+    let mut stems: BTreeMap<PathBuf, (BTreeSet<PathBuf>, Vec<&PathBuf>)> = BTreeMap::new();
+    for (from, to) in &renames {
+        let (olds, files) = stems.entry(to.with_extension("")).or_default();
+        olds.insert(from.with_extension(""));
+        files.push(from);
+    }
+    for (new, (olds, files)) in &stems {
+        if olds.len() > 1 {
             conflicts.push(Conflict::Shared {
-                to: rel(to),
-                from: from.into_iter().map(|f| rel(f)).collect(),
+                to: rel(new),
+                from: files.iter().map(|f| rel(f)).collect(),
+            });
+            continue;
+        }
+        let dir = new.parent().unwrap_or(root);
+        let mut staying: Vec<PathBuf> = (folders.listing(dir)?.keys())
+            .map(|name| dir.join(name))
+            .filter(|p| Kind::of(p).is_some() && p.with_extension("") == *new)
+            .filter(|p| !leaving.contains(p) && !targets.contains_key(p))
+            .collect();
+        staying.sort();
+        for photo in staying {
+            conflicts.push(Conflict::Partner {
+                to: rel(&photo),
+                from: rel(files[0]),
             });
         }
     }
@@ -158,7 +186,10 @@ pub fn plan(root: &Path, rels: &[String], template: &str) -> Result<Plan> {
 /// lies in the library's root meanwhile, so the next open puts every file back where a kill
 /// stopped the run on its way.
 pub fn run(plan: &Plan) -> Result<Report> {
-    if let Some(Conflict::Shared { to, .. } | Conflict::Taken { to, .. }) = plan.conflicts.first() {
+    if let Some(
+        Conflict::Shared { to, .. } | Conflict::Taken { to, .. } | Conflict::Partner { to, .. },
+    ) = plan.conflicts.first()
+    {
         return Err(Error::Exists(plan.root.join(to).display().to_string()));
     }
     static RUNS: AtomicU64 = AtomicU64::new(0);
@@ -381,7 +412,7 @@ mod tests {
     }
 
     #[test]
-    fn the_next_open_puts_back_a_run_stopped_at_any_step_but_leaves_a_live_one() {
+    fn the_next_open_puts_back_a_run_stopped_at_any_step_but_leaves_a_live_or_finished_one() {
         let lib = tempfile::tempdir().unwrap();
         let dir = lib.path();
         // In capture order p2 comes first, so `p{seq}` swaps the two, and c goes straight to p3.
@@ -410,11 +441,25 @@ mod tests {
             let moved = (steps[..kill].iter())
                 .filter(|(f, _)| Kind::of(f).is_some())
                 .count();
-            assert_eq!(recover(dir) > 0, moved > 0, "killed after {kill} steps");
+            // Killed after its last move, before its journal went, the run has finished.
+            let finished = kill == steps.len();
+            let back = recover(dir);
+            assert_eq!(
+                back > 0,
+                moved > 0 && !finished,
+                "killed after {kill} steps"
+            );
+            assert!(!journal.exists(), "killed after {kill} steps");
             let after: Vec<(String, String)> = (names(dir).into_iter())
                 .map(|n| (read(dir, &n), n))
                 .collect();
-            assert_eq!(after, before, "killed after {kill} steps");
+            match finished {
+                true => assert_eq!(
+                    (read(dir, "p1.jpg"), read(dir, "p3.jpg")),
+                    ("older".into(), "last".into())
+                ),
+                false => assert_eq!(after, before, "killed after {kill} steps"),
+            }
         }
     }
 
@@ -454,7 +499,7 @@ mod tests {
         assert_eq!(
             shared.conflicts,
             [Conflict::Shared {
-                to: "same.jpg".into(),
+                to: "same".into(),
                 from: rels(&["a.jpg", "b.jpg"]),
             }]
         );
@@ -490,6 +535,31 @@ mod tests {
                 Err(Error::NotFound(gone.into()))
             );
         }
+    }
+
+    /// A new name whose stem a photo that stays holds, or that two photos of other stems would
+    /// share whatever their extensions, is a conflict, since either would stack them as partners.
+    #[test]
+    fn a_rename_never_names_a_photo_as_the_partner_of_another() {
+        let lib = tempfile::tempdir().unwrap();
+        let dir = lib.path();
+        for name in ["a.jpg", "b.CR3", "c.jpg", "d.CR3"] {
+            put(dir, name, name, 3000);
+        }
+        let beside = plan(dir, &rels(&["a.jpg"]), "b").unwrap();
+        let partner = Conflict::Partner {
+            to: "b.CR3".into(),
+            from: "a.jpg".into(),
+        };
+        assert_eq!(beside.conflicts, [partner]);
+        let shared = plan(dir, &rels(&["c.jpg", "d.CR3"]), "same").unwrap();
+        assert_eq!(
+            shared.conflicts,
+            [Conflict::Shared {
+                to: "same".into(),
+                from: rels(&["c.jpg", "d.CR3"]),
+            }]
+        );
     }
 
     #[test]

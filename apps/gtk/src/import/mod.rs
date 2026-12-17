@@ -65,6 +65,8 @@ pub struct Import {
     rows: gio::ListStore,
     summary: gtk::Label,
     progress: gtk::ProgressBar,
+    /// The header's Cancel at its start and the action at its end, as the Rename dialog has them.
+    dismiss: gtk::Button,
     button: gtk::Button,
     library: PathBuf,
     /// The source scanned or being scanned, which picking it again leaves alone.
@@ -127,7 +129,14 @@ fn open_on(window: &Rc<Window>, first: Option<Candidate>) {
 impl Import {
     fn new(window: &Rc<Window>, library: &Path) -> Rc<Import> {
         let config = window.shell.config.borrow().clone();
-        let header = adw::HeaderBar::new();
+        let dismiss = gtk::Button::with_label("Cancel");
+        let button = gtk::Button::with_label("Import");
+        let header = adw::HeaderBar::builder()
+            .show_start_title_buttons(false)
+            .show_end_title_buttons(false)
+            .build();
+        header.pack_start(&dismiss);
+        header.pack_end(&button);
         let choose = gtk::Button::builder()
             .icon_name("folder-open-symbolic")
             .tooltip_text("Choose Folder…")
@@ -199,11 +208,6 @@ impl Import {
             .show_text(true)
             .visible(false)
             .build();
-        let button = gtk::Button::builder()
-            .label("Import")
-            .valign(gtk::Align::Center)
-            .css_classes(["pill"])
-            .build();
         let bottom = gtk::Box::builder()
             .spacing(18)
             .margin_start(18)
@@ -213,7 +217,6 @@ impl Import {
             .build();
         bottom.append(&summary);
         bottom.append(&progress);
-        bottom.append(&button);
 
         let view = adw::ToolbarView::new();
         view.add_top_bar(&header);
@@ -238,6 +241,7 @@ impl Import {
             rows,
             summary,
             progress,
+            dismiss,
             button,
             library: library.to_path_buf(),
             scanning: RefCell::default(),
@@ -280,6 +284,13 @@ impl Import {
         self.button.connect_clicked(move |_| {
             if let Some(import) = weak.upgrade() {
                 import.pressed();
+            }
+        });
+        // During a run it asks to stop first, as Escape does.
+        let dialog = self.dialog.downgrade();
+        self.dismiss.connect_clicked(move |_| {
+            if let Some(dialog) = dialog.upgrade() {
+                dialog.close();
             }
         });
         let weak = Rc::downgrade(self);
@@ -541,6 +552,8 @@ impl Import {
             row.set_sensitive(choosing);
         }
         self.dialog.set_can_close(stage != Stage::Running);
+        // Once a run failed, the action closes the dialog.
+        self.dismiss.set_visible(stage != Stage::Failed);
         self.progress.set_visible(stage == Stage::Running);
         self.summary.set_visible(stage != Stage::Running);
         self.summary.remove_css_class("warning");
@@ -553,20 +566,25 @@ impl Import {
             n => format!("{n} Photos"),
         };
         let (label, class) = match stage {
-            Stage::Choosing if self.moving.is_active() => {
+            Stage::Choosing | Stage::Running if self.moving.is_active() => {
                 (format!("Move {photos}"), "suggested-action")
             }
-            Stage::Choosing if copies > 0 => (format!("Import {photos}"), "suggested-action"),
-            Stage::Choosing => ("Import".to_string(), "suggested-action"),
+            Stage::Choosing | Stage::Running if copies > 0 => {
+                (format!("Import {photos}"), "suggested-action")
+            }
+            Stage::Choosing | Stage::Running => ("Import".to_string(), "suggested-action"),
             Stage::Confirming => (format!("Move {photos}"), "destructive-action"),
-            Stage::Running => ("Cancel".to_string(), ""),
             Stage::Failed => ("Close".to_string(), ""),
         };
         self.button.set_label(&label);
         if !class.is_empty() {
             self.button.add_css_class(class);
         }
-        self.button.set_sensitive(!choosing || copies > 0);
+        self.button.set_sensitive(match stage {
+            Stage::Running => false,
+            Stage::Failed => true,
+            Stage::Choosing | Stage::Confirming => copies > 0,
+        });
         match (stage, plan.as_ref()) {
             (Stage::Confirming, _) => {
                 self.summary.add_css_class("warning");
@@ -594,7 +612,8 @@ impl Import {
                 self.show_stage();
             }
             Stage::Choosing | Stage::Confirming => self.start(),
-            Stage::Running => self.stop(),
+            // The action waits during a run, which Cancel asks to stop.
+            Stage::Running => {}
             Stage::Failed => {
                 self.dialog.close();
             }
@@ -780,6 +799,12 @@ impl Import {
         drop(plan);
         self.stage.set(Stage::Failed);
         self.show_stage();
+    }
+
+    /// Press Cancel, as `COLIBRI_BENCH_IMPORT_STOP` does.
+    #[cfg(feature = "bench")]
+    pub fn cancel(&self) {
+        self.dismiss.emit_clicked();
     }
 
     /// What the plan shown copies and skips as duplicates, once it has landed, as
