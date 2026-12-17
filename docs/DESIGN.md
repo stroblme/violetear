@@ -286,7 +286,7 @@ It follows the [GNOME Human Interface Guidelines](https://developer.gnome.org/hi
   They run headless under Xvfb on a private session bus with scratch XDG directories (`build-aux/headless.sh`), on a generated library only (`make library`).
   A web address the app opens there, as a Nextcloud sign-in does, is only noted in `$HEADLESS_DIR/opened`, since with no portal GIO would start the user's own browser on their profile.
   A drill that opens a terminal ends its holder with `fuser -k` on the holder's lock in the scratch `TMPDIR`.
-- Tethering a Sony Alpha comes next, over USB and then Wi-Fi through colibri's own PTP in Rust, and an Android companion sharing the Rust core follows later after accent's model (user decisions 2026-12-17, `docs/research/sony-tethering.md`).
+- Tethering a Sony Alpha comes next, over USB and then Wi-Fi through colibri's own PTP in Rust, and an Android companion sharing the Rust core follows later after accent's model (user decisions 2026-12-17).
 - Local masks and a GNOME Shell search provider are not planned.
 
 ## Command line
