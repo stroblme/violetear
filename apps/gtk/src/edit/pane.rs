@@ -51,6 +51,8 @@ pub struct Pane {
     overwrite: gtk::Button,
     /// The looks' toggles, in `develop::looks()`'s order.
     looks: RefCell<Vec<gtk::ToggleButton>>,
+    /// The split view's toggle, before and after side by side in the loupe.
+    split: gtk::ToggleButton,
     /// The Lens Correction group's switches, the profile's first.
     switches: RefCell<Vec<adw::SwitchRow>>,
     /// Whether LensFun holds a profile for the photo's lens.
@@ -103,6 +105,10 @@ impl Pane {
             reset_all: gtk::Button::with_label("Reset All"),
             overwrite: gtk::Button::with_label("Overwrite…"),
             looks: RefCell::default(),
+            split: gtk::ToggleButton::builder()
+                .label("Before and After")
+                .tooltip_text("Y")
+                .build(),
             switches: RefCell::default(),
             profile: Cell::new(false),
             column,
@@ -136,6 +142,15 @@ impl Pane {
             autos.append(&button);
         }
         self.column.append(&autos);
+        let weak = Rc::downgrade(edit);
+        let pane = Rc::downgrade(self);
+        self.split.connect_toggled(move |_| {
+            let quiet = pane.upgrade().is_none_or(|p| p.quiet.get());
+            if let Some(edit) = weak.upgrade().filter(|_| !quiet) {
+                edit.toggle_split();
+            }
+        });
+        self.column.append(&self.split);
         self.looks();
 
         let group = self.group("White Balance", |p| p.white_balance = Default::default());
@@ -592,6 +607,19 @@ impl Pane {
         for (toggle, look) in self.looks.borrow().iter().zip(develop::looks()) {
             toggle.set_active(look.holds(params));
         }
+    }
+
+    /// Whether the split view's toggle is on, for the split drill.
+    #[cfg(feature = "bench")]
+    pub fn split_shown(&self) -> bool {
+        self.split.is_active()
+    }
+
+    /// Show the split view's toggle as `on`, writing nothing back.
+    pub fn show_split(&self, on: bool) {
+        self.quiet.set(true);
+        self.split.set_active(on);
+        self.quiet.set(false);
     }
 
     /// Draw `histogram`, in the pane and behind the curve, or nothing with `None`.

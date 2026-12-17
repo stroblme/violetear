@@ -36,6 +36,22 @@ fn double_click() -> std::time::Duration {
     std::time::Duration::from_millis(ms.max(0) as u64)
 }
 
+/// Read LensFun's database once, on a thread of its own once the main loop is idle, as a library
+/// opens, so the first render of the session finds it read and does not wait for it.
+fn read_lens_database_ahead() {
+    static AHEAD: std::sync::Once = std::sync::Once::new();
+    AHEAD.call_once(|| {
+        glib::idle_add_local_once(|| {
+            let spawned = std::thread::Builder::new()
+                .name("colibri-lensfun".to_string())
+                .spawn(develop::read_lens_database);
+            if let Err(e) = spawned {
+                tracing::warn!("Cannot read LensFun's database ahead: {e}");
+            }
+        });
+    });
+}
+
 pub struct Edit {
     /// The pane: the controls, or a status page while the loupe is not in front.
     pub root: gtk::Stack,
@@ -189,13 +205,17 @@ impl Edit {
     }
 
     /// Offer Overwrite only while the pane edits a photo in a format colibri writes, as it acts
-    /// on that one. Save As follows the photos in front (`Window::sync_front`).
+    /// on that one. Save As follows the photos in front (`Window::sync_front`). Once a library is
+    /// open, which syncs these, LensFun's database is read ahead too.
     pub fn sync_actions(&self) {
         let Some(window) = self.window() else {
             return;
         };
         let item = self.item();
         let library = window.library();
+        if library.is_some() {
+            read_lens_database_ahead();
+        }
         let unoffered = library.as_ref().and_then(|l| l.unoffered("win.overwrite"));
         let overwritable = unoffered.is_none()
             && (item.as_ref()).is_some_and(|i| save::format_of(i.rel().as_ref()).is_some());
@@ -220,6 +240,25 @@ impl Edit {
     /// The loupe's histogram of its latest render.
     pub fn set_histogram(&self, histogram: &Histogram) {
         self.pane.set_histogram(Some(histogram.clone()));
+    }
+
+    /// Turn the loupe's split view on or off, as the pane's toggle does.
+    fn toggle_split(&self) {
+        match self.window().and_then(|w| w.loupe()) {
+            Some(loupe) => loupe.toggle_split(),
+            None => self.pane.show_split(false),
+        }
+    }
+
+    /// The loupe's split view went on or off, which the pane's toggle shows.
+    pub fn split_changed(&self, on: bool) {
+        self.pane.show_split(on);
+    }
+
+    /// Whether the pane's split view toggle is on, for the split drill.
+    #[cfg(feature = "bench")]
+    pub fn split_shown(&self) -> bool {
+        self.pane.split_shown()
     }
 
     /// The loupe took up `tool`, which the pane's toggles show.
@@ -275,6 +314,7 @@ impl Edit {
         };
         if let Some(loupe) = window.loupe().filter(|l| l.item().as_ref() == Some(item)) {
             loupe.changed();
+            loupe.edits_settled();
         }
         window.sync_front();
     }
@@ -400,6 +440,16 @@ impl Edit {
             history.saved(params);
         }
         item.set_edited(self.unsaved(&item.rel()));
+        self.settled(item);
+    }
+
+    /// Tell the loupe showing `item` that its edits may no longer be unsaved, for a preview Keep
+    /// Editing kept.
+    fn settled(&self, item: &Item) {
+        let loupe = self.window().and_then(|w| w.loupe());
+        if let Some(loupe) = loupe.filter(|l| l.item().as_ref() == Some(item)) {
+            loupe.edits_settled();
+        }
     }
 
     /// Drop `item`'s edits, as once they are written into it.
@@ -409,19 +459,37 @@ impl Edit {
         if self.item().as_ref() == Some(item) {
             self.refresh();
         }
+        self.settled(item);
         if let Some(window) = self.window() {
             window.sync_front();
+        }
+    }
+
+    /// Drop the edits of the photos at `rels`, gone from the library.
+    pub fn gone(&self, rels: &[String]) {
+        let mut edits = self.edits.borrow_mut();
+        for rel in rels {
+            edits.remove(rel);
         }
     }
 
     /// Keep the edits of the photos `moves` renames, each `(from, to)`, under their new names,
     /// all taken out first so a swap's two photos keep their own.
     pub fn renamed(&self, moves: &[(String, String)]) {
-        let mut edits = self.edits.borrow_mut();
-        let moved: Vec<(String, History)> = (moves.iter())
-            .filter_map(|(from, to)| Some((to.clone(), edits.remove(from)?)))
-            .collect();
-        edits.extend(moved);
+        {
+            let mut edits = self.edits.borrow_mut();
+            let moved: Vec<(String, History)> = (moves.iter())
+                .filter_map(|(from, to)| Some((to.clone(), edits.remove(from)?)))
+                .collect();
+            edits.extend(moved);
+        }
+        // A render in flight under the loupe's photo's old name is dropped as it lands, so it is
+        // asked again under the new one.
+        if let Some(loupe) = self.window().and_then(|w| w.loupe())
+            && (loupe.item()).is_some_and(|item| moves.iter().any(|(_, to)| *to == item.rel()))
+        {
+            loupe.rerender();
+        }
     }
 
     /// Drop every edit, as the library they were made in goes.
@@ -435,6 +503,9 @@ impl Edit {
             item.set_edited(false);
         }
         self.refresh();
+        if let Some(loupe) = self.window().and_then(|w| w.loupe()) {
+            loupe.edits_settled();
+        }
     }
 
     /// List the config's presets in the pane.

@@ -294,6 +294,16 @@ drill_recent() {
 		on_copy COLIBRI_BENCH_RECENT=1
 }
 
+drill_split() {
+	expect 'bench split backslash tap=on,off hold=on,off' "Y never showed the original left of the divider and the edit right of it, the divider did not follow a drag, or \\ did not toggle on a tap and show the original only while held" \
+		on_copy COLIBRI_BENCH_SPLIT=1
+}
+
+drill_reload() {
+	expect 'bench reload unedited reloaded=true banner=false' "a file changed on disk under an unsaved edit never asked in a banner, Reload or Keep Editing did not do what they say, or an unedited photo did not reload without asking" \
+		on_copy COLIBRI_BENCH_RELOAD=1
+}
+
 if [ -n "${HEADLESS_DIR-}" ]; then
 	# Inside the launch headless.sh set up for the one drill named.
 	"drill_$1"

@@ -65,31 +65,7 @@ pub fn read(path: &Path) -> Result<(Vec<u8>, Etag)> {
 /// `expected: None` writes whatever is there, and [`write_new`] writes where nothing is. A symlink
 /// is written through, its target replaced.
 pub fn write(path: &Path, bytes: &[u8], expected: Option<Etag>) -> Result<Etag> {
-    let failed = |e| Error::io(path.display(), e);
-    let canonical = canonical_target(path).map_err(failed)?;
-    let parent = canonical
-        .parent()
-        .ok_or_else(|| Error::Io(format!("{} has no parent", path.display())))?;
-
-    let existing = std::fs::metadata(&canonical).ok();
-    let mut tmp = temp_file(parent, existing.as_ref()).map_err(failed)?;
-    tmp.as_file_mut().write_all(bytes).map_err(failed)?;
-    tmp.as_file().sync_all().map_err(failed)?;
-    if let Some(m) = &existing {
-        keep_owner(tmp.path(), m, &canonical);
-    }
-
-    let _turn = turn(&canonical);
-    // ponytail: no directory fsync after the rename. The rename is atomic, so a crash can only
-    // lose the whole save, never half of it.
-    if let Some(expected) = expected {
-        unchanged(&canonical, path, expected)?;
-    }
-    // A temp file that does not land is removed as it drops.
-    let file = tmp
-        .persist(&canonical)
-        .map_err(|e| Error::io(path.display(), e.error))?;
-    Ok(Etag::from_meta(&file.metadata().map_err(failed)?))
+    stage(path, bytes, expected)?.land()
 }
 
 /// Write `bytes` to `path` where nothing is, as a new sidecar or export is, refusing a file made
@@ -99,16 +75,113 @@ pub fn write(path: &Path, bytes: &[u8], expected: Option<Etag>) -> Result<Etag> 
 /// The temp file beside `path` is synced and renamed into place by `land`, so a refusal keeps
 /// what the other file holds.
 pub fn write_new(path: &Path, bytes: &[u8]) -> Result<Etag> {
+    stage_new(path, bytes)?.land()
+}
+
+/// A save's bytes written and synced in a temp file beside the file they are for, and not yet
+/// renamed into its place, so a save of two files has both ready, and checks the second, before
+/// the first lands. A temp file that does not land is removed as it drops.
+pub struct Staged {
+    tmp: tempfile::NamedTempFile,
+    path: PathBuf,
+    canonical: PathBuf,
+    /// The etag the file it replaces must still have, any file with `None`.
+    expected: Option<Etag>,
+    /// Whether it lands only where nothing is, as [`write_new`] writes.
+    new: bool,
+}
+
+/// `bytes` staged to land over `path` as [`write`] writes them.
+pub fn stage(path: &Path, bytes: &[u8], expected: Option<Etag>) -> Result<Staged> {
+    staged(path, bytes, expected, false)
+}
+
+/// `bytes` staged to land at `path` where nothing is, as [`write_new`] writes them.
+pub fn stage_new(path: &Path, bytes: &[u8]) -> Result<Staged> {
+    staged(path, bytes, None, true)
+}
+
+fn staged(path: &Path, bytes: &[u8], expected: Option<Etag>, new: bool) -> Result<Staged> {
     let failed = |e| Error::io(path.display(), e);
-    let parent = path
+    let (canonical, existing) = match new {
+        // A new file's temp file lies beside its name and takes a new file's mode, whatever was
+        // made at that name meanwhile.
+        true => (path.to_path_buf(), None),
+        false => {
+            let canonical = canonical_target(path).map_err(failed)?;
+            let existing = std::fs::metadata(&canonical).ok();
+            (canonical, existing)
+        }
+    };
+    let parent = canonical
         .parent()
         .ok_or_else(|| Error::Io(format!("{} has no parent", path.display())))?;
-    let mut tmp = temp_file(parent, None).map_err(failed)?;
+    let mut tmp = temp_file(parent, existing.as_ref()).map_err(failed)?;
     tmp.as_file_mut().write_all(bytes).map_err(failed)?;
     tmp.as_file().sync_all().map_err(failed)?;
-    let (file, temp) = tmp.into_parts();
-    land(temp, path)?;
-    Ok(Etag::from_meta(&file.metadata().map_err(failed)?))
+    if let Some(m) = &existing {
+        keep_owner(tmp.path(), m, &canonical);
+    }
+    Ok(Staged {
+        tmp,
+        path: path.to_path_buf(),
+        canonical,
+        expected,
+        new,
+    })
+}
+
+impl Staged {
+    /// Refuse now what [`Self::land`] would refuse as things stand, a file changed since its
+    /// etag or one made where a new file goes.
+    pub fn check(&self) -> Result<()> {
+        if self.new && self.path.symlink_metadata().is_ok() {
+            return Err(Error::Exists(self.path.display().to_string()));
+        }
+        match self.expected {
+            Some(expected) => check(&self.path, expected),
+            None => Ok(()),
+        }
+    }
+
+    /// Rename the temp file into place, refusing as [`write`] or [`write_new`] would, and
+    /// return the new file's etag.
+    pub fn land(self) -> Result<Etag> {
+        let Staged {
+            tmp,
+            path,
+            canonical,
+            expected,
+            new,
+        } = self;
+        let failed = |e| Error::io(path.display(), e);
+        let file = match new {
+            true => {
+                let (file, temp) = tmp.into_parts();
+                land(temp, &path)?;
+                file
+            }
+            false => {
+                let _turn = turn(&canonical);
+                // ponytail: no directory fsync after the rename. The rename is atomic, so a crash
+                // can only lose the whole save, never half of it.
+                if let Some(expected) = expected {
+                    unchanged(&canonical, &path, expected)?;
+                }
+                // A temp file that does not land is removed as it drops.
+                tmp.persist(&canonical).map_err(|e| failed(e.error))?
+            }
+        };
+        Ok(Etag::from_meta(&file.metadata().map_err(failed)?))
+    }
+}
+
+/// Refuse with [`Error::ChangedOnDisk`] unless the file at `path` still has `expected`'s etag,
+/// as a save of two files checks the second before the first lands.
+pub fn check(path: &Path, expected: Etag) -> Result<()> {
+    let canonical = canonical_target(path).map_err(|e| Error::io(path.display(), e))?;
+    let _turn = turn(&canonical);
+    unchanged(&canonical, path, expected)
 }
 
 /// Remove the file at `path`, refusing with [`Error::ChangedOnDisk`] if it changed since

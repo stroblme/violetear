@@ -103,10 +103,10 @@ const THRESHOLD: f32 = 0.05;
 const CLARITY_RADIUS: f32 = 0.03;
 const CLARITY_EPS: f32 = 0.01;
 
-/// Luminance and colour noise reduction on `image` in place.
-pub(super) fn denoise(detail: &Detail, image: &mut Rgba32F) {
+/// Luminance and colour noise reduction on `image` in place, part of a photo whose short edge is
+/// `short` pixels.
+pub(super) fn denoise(detail: &Detail, short: f32, image: &mut Rgba32F) {
     let width = image.width as usize;
-    let short = image.width.min(image.height) as f32;
     let [mut l, mut a, mut b] = planes(image);
     if detail.luma_nr > 0.0 {
         // ponytail: one guided filter over a small box smooths fine noise only. darktable's
@@ -140,10 +140,10 @@ pub(super) fn denoise(detail: &Detail, image: &mut Rgba32F) {
         });
 }
 
-/// The unsharp mask and clarity on `image` in place.
-pub(super) fn sharpen(detail: &Detail, image: &mut Rgba32F) {
+/// The unsharp mask and clarity on `image` in place, part of a photo whose short edge is
+/// `short` pixels.
+pub(super) fn sharpen(detail: &Detail, short: f32, image: &mut Rgba32F) {
     let width = image.width as usize;
-    let short = image.width.min(image.height) as f32;
     let oklab = Oklab::new();
     let l: Vec<f32> = image
         .data
@@ -185,6 +185,27 @@ pub(super) fn sharpen(detail: &Detail, image: &mut Rgba32F) {
                 }
             }
         });
+}
+
+/// How far noise reduction reads around a pixel, on a photo whose short edge is `short` pixels: a
+/// guided filter's two boxes, the colour's guided by the lightness already filtered.
+pub(super) fn denoise_reach(detail: &Detail, short: f32) -> i64 {
+    let boxes = |on: bool, r: f32| if on { 2 * radius(r, short) } else { 0 };
+    (boxes(detail.luma_nr > 0.0, LUMA_RADIUS) + boxes(detail.chroma_nr > 0.0, CHROMA_RADIUS)) as i64
+}
+
+/// How far sharpening and clarity read around a pixel, on a photo whose short edge is `short`
+/// pixels: the Gaussian's three sigmas, or the clarity filter's two boxes.
+pub(super) fn sharpen_reach(detail: &Detail, short: f32) -> i64 {
+    let blur = match detail.sharpen_amount != 0.0 {
+        true => (3.0 * detail.sharpen_radius * short).ceil() as usize,
+        false => 0,
+    };
+    let clarity = match detail.clarity != 0.0 {
+        true => 2 * radius(CLARITY_RADIUS, short),
+        false => 0,
+    };
+    blur.max(clarity) as i64
 }
 
 /// `image`'s Oklab L, a and b as three planes.
@@ -405,7 +426,7 @@ mod tests {
             chroma_nr: 1.0,
             ..Detail::default()
         };
-        denoise(&detail, &mut out);
+        denoise(&detail, image.width.min(image.height) as f32, &mut out);
         for (xs, c) in [(40..160, 1), (240..360, 1), (40..160, 0), (240..360, 2)] {
             let (before, after) = (stats(&image, xs.clone(), c), stats(&out, xs.clone(), c));
             assert!(
@@ -433,7 +454,7 @@ mod tests {
             sharpen_radius: 0.1,
             ..Detail::default()
         };
-        sharpen(&detail, &mut out);
+        sharpen(&detail, image.width.min(image.height) as f32, &mut out);
         let at = |image: &Rgba32F, x: u32| image.data[(x * 4) as usize + 1];
         let slope = |image: &Rgba32F| at(image, 101) - at(image, 99);
         assert!(slope(&out) > 1.2 * slope(&image), "{}", slope(&out));

@@ -154,9 +154,11 @@ impl Loupe {
         picture.set_margin_bottom(room);
     }
 
-    /// Draw the tools again, while one is up, as each redraw repaints the photo under them.
+    /// Draw the tools again, while one is up, and the split view's divider while it is on, as
+    /// each redraw repaints the photo under them.
     pub(super) fn redraw_tools(&self) {
-        if self.overlay.tool.get() != Tool::None {
+        self.sync_split();
+        if self.overlay.tool.get() != Tool::None || self.split_on() {
             self.overlay.area.queue_draw();
         }
     }
@@ -313,7 +315,7 @@ impl Loupe {
     }
 
     /// Where the photo lies in the area, as `[x, y, width, height]` in its pixels.
-    fn image_rect(&self) -> Option<[f64; 4]> {
+    pub(super) fn image_rect(&self) -> Option<[f64; 4]> {
         let Some(Shown::Photo { texture, .. }) = self.viewer.shown() else {
             return None;
         };
@@ -534,6 +536,7 @@ impl Loupe {
     }
 
     fn draw(&self, cr: &cairo::Context) {
+        self.draw_split(cr);
         let tool = self.overlay.tool.get();
         if tool == Tool::None || self.preview.before.get() {
             return;

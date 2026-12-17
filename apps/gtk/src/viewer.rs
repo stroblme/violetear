@@ -64,6 +64,12 @@ pub struct Viewer {
     /// Told each time the photo is drawn at a zoom, fitted included, for the status bar.
     on_zoomed: RefCell<Option<Box<dyn Fn()>>>,
     show_as: RefCell<Option<ShowAs>>,
+    /// The widgets drawn over parts of the photo, each with its part as fractions of the photo's
+    /// width and height, `[left, top, right, bottom]`, shown only while it has one and the photo
+    /// is zoomed.
+    on_photo: RefCell<Vec<(gtk::Widget, Option<[f64; 4]>)>>,
+    /// The size the zoomed photo is drawn at, `None` while it is fitted.
+    drawn: Cell<Option<(i32, i32)>>,
 }
 
 impl Viewer {
@@ -123,6 +129,8 @@ impl Viewer {
             on_shown: RefCell::default(),
             on_zoomed: RefCell::default(),
             show_as: RefCell::default(),
+            on_photo: RefCell::default(),
+            drawn: Cell::new(None),
         });
         viewer.drag_to_pan();
         viewer
@@ -151,6 +159,66 @@ impl Viewer {
     /// Draw `widget` over the photo, the size and place of its view.
     pub fn add_overlay(&self, widget: &impl IsA<gtk::Widget>) {
         self.stage.add_overlay(widget);
+    }
+
+    /// Draw `widget` over the photo, moving and scaling with it, over the part of it
+    /// [`Self::place_on_photo`] gives, and nowhere until then.
+    pub fn add_on_photo(&self, widget: &impl IsA<gtk::Widget>) {
+        widget.set_can_target(false);
+        widget.set_visible(false);
+        self.sizer.add_overlay(widget);
+        self.on_photo
+            .borrow_mut()
+            .push((widget.clone().upcast(), None));
+    }
+
+    /// Draw `widget` over `part` of the photo, `[left, top, right, bottom]` as fractions of its
+    /// width and height, or nowhere with `None`.
+    pub fn place_on_photo(&self, widget: &impl IsA<gtk::Widget>, part: Option<[f64; 4]>) {
+        let widget = widget.upcast_ref::<gtk::Widget>();
+        for (w, at) in self.on_photo.borrow_mut().iter_mut() {
+            if w == widget {
+                *at = part;
+            }
+        }
+        self.lay_on_photo();
+    }
+
+    /// Lay the widgets over their parts of the photo at the size it is drawn at.
+    fn lay_on_photo(&self) {
+        let p = &self.picture;
+        for (widget, part) in self.on_photo.borrow().iter() {
+            let (Some([l, t, r, b]), Some((w, h))) = (part, self.drawn.get()) else {
+                widget.set_visible(false);
+                continue;
+            };
+            let x = |f: f64| (f * f64::from(w)).round() as i32;
+            let y = |f: f64| (f * f64::from(h)).round() as i32;
+            widget.set_margin_start(p.margin_start() + x(*l));
+            widget.set_margin_end(p.margin_end() + w - x(*r));
+            widget.set_margin_top(p.margin_top() + y(*t));
+            widget.set_margin_bottom(p.margin_bottom() + h - y(*b));
+            widget.set_visible(true);
+        }
+    }
+
+    /// The part of the zoomed photo in view, `[left, top, right, bottom]` as fractions of its
+    /// width and height, `None` while it is fitted or not laid out.
+    pub fn in_view(&self) -> Option<[f64; 4]> {
+        self.drawn.get()?;
+        let b = self.picture.compute_bounds(&self.scroller)?;
+        let (x, y, w, h) = (
+            f64::from(b.x()),
+            f64::from(b.y()),
+            f64::from(b.width()),
+            f64::from(b.height()),
+        );
+        let (vw, vh) = (
+            f64::from(self.scroller.width()),
+            f64::from(self.scroller.height()),
+        );
+        let part = [-x / w, -y / h, (vw - x) / w, (vh - y) / h].map(|f| f.clamp(0.0, 1.0));
+        (w > 0.0 && h > 0.0 && part[2] > part[0] && part[3] > part[1]).then_some(part)
     }
 
     /// Show what `show_as` makes of each photo's decode in its place, `None` for nothing yet.
@@ -267,8 +335,19 @@ impl Viewer {
         self.picture.set_paintable(None::<&gdk::Paintable>);
     }
 
+    /// Say in the corner that a sharper photo is coming, once it has taken a moment, as the
+    /// loupe renders the part of an edit in view.
+    pub fn sharpen(&self) {
+        let sharper = self.sharper.downgrade();
+        self.sharpening.start(move || {
+            if let Some(sharper) = sharper.upgrade() {
+                sharper.set_visible(true);
+            }
+        });
+    }
+
     /// Stop saying a sharper photo is coming, as it has landed or the photo is no longer shown.
-    fn sharpened(&self) {
+    pub fn sharpened(&self) {
         self.sharpening.done();
         self.sharper.set_visible(false);
     }
@@ -398,6 +477,8 @@ impl Viewer {
         }) = self.shown()
         else {
             self.picture.set_paintable(None::<&gdk::Paintable>);
+            self.drawn.set(None);
+            self.lay_on_photo();
             return;
         };
         // The zoom drawn at before, which a zoom keeps the point under `at` from, none before the
@@ -415,6 +496,8 @@ impl Viewer {
             self.sizer.set_halign(gtk::Align::Fill);
             self.sizer.set_valign(gtk::Align::Fill);
             self.sizer.set_size_request(-1, -1);
+            self.drawn.set(None);
+            self.lay_on_photo();
             return;
         };
         let scale = f64::from(self.picture.scale_factor());
@@ -432,6 +515,8 @@ impl Viewer {
             size.0 + p.margin_start() + p.margin_end(),
             size.1 + p.margin_top() + p.margin_bottom(),
         );
+        self.drawn.set(Some(size));
+        self.lay_on_photo();
         let middle = (
             f64::from(self.scroller.width()) / 2.0,
             f64::from(self.scroller.height()) / 2.0,
@@ -445,12 +530,7 @@ impl Viewer {
             && let Some(item) = self.item()
             && self.decodes.decode_whole(&item)
         {
-            let sharper = self.sharper.downgrade();
-            self.sharpening.start(move || {
-                if let Some(sharper) = sharper.upgrade() {
-                    sharper.set_visible(true);
-                }
-            });
+            self.sharpen();
         }
     }
 
@@ -493,6 +573,8 @@ impl Viewer {
         self.picture.set_paintable(None::<&gdk::Paintable>);
         self.item.take();
         self.zoom.set(None);
+        self.drawn.set(None);
+        self.lay_on_photo();
         self.next.set(None);
         self.wait.done();
         self.sharpened();

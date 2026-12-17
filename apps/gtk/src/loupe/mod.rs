@@ -3,15 +3,23 @@
 //!
 //! The photo is shown by a [`Viewer`] from the loupe's [`Decodes`], its neighbours decoded ahead
 //! so a step lands at once. An edited photo shows as the engine renders its preview
-//! (`preview.rs`), with the crop and retouching tools drawn over it (`overlay.rs`, placed by
-//! `stage.rs`), and `\` shows the original. A video plays in place of the photo view
+//! (`preview.rs`), and the part in view at full resolution once zoomed past the preview
+//! (`part.rs`), with the crop and retouching tools drawn over it (`overlay.rs`, placed by
+//! `stage.rs`). `\` shows the original, and `Y` the original and the edit side by side in one
+//! photo (`split.rs`). A file another tool changed reloads, or asks first while its edits are
+//! not saved (`disk.rs`). A video plays in place of the photo view
 //! (`video.rs`).
 
+mod disk;
 mod overlay;
+mod part;
 mod preview;
+mod split;
 mod stage;
 mod video;
 
+#[cfg(feature = "bench")]
+pub use disk::RELOADS;
 pub use overlay::Tool;
 #[cfg(feature = "bench")]
 pub(crate) use stage::turned;
@@ -30,6 +38,7 @@ use std::cell::Cell;
 use std::collections::HashSet;
 use std::rc::{Rc, Weak};
 use std::sync::Arc;
+use std::time::Instant;
 
 pub struct Loupe {
     /// The tab's page, which holds the keyboard while the loupe is in front, a plain box around
@@ -43,6 +52,13 @@ pub struct Loupe {
     before_label: gtk::Label,
     overlay: overlay::Overlay,
     preview: preview::Preview,
+    split: split::Split,
+    disk: disk::Disk,
+    /// When `\` was pressed and last repeated, and whether the original showed before, while
+    /// it is held, and the key it was pressed on, whose release ends the hold whatever the
+    /// modifiers let go of first make of it.
+    backslash: Cell<Option<(Instant, Instant, bool)>>,
+    backslash_key: Cell<u32>,
     video: Rc<video::Video>,
     /// Where the photo shown last stood in the grid's list, which a step goes on from once a
     /// search or a removal has taken it out.
@@ -70,7 +86,15 @@ impl Loupe {
         let overlay = overlay::Overlay::new();
         viewer.add_overlay(&overlay.area);
         viewer.add_overlay(&before_label);
+        let split = split::Split::new();
+        for label in &split.labels {
+            viewer.add_overlay(label);
+        }
+        let disk = disk::Disk::new();
+        viewer.add_overlay(&disk.banner);
         let (preview, frames) = preview::Preview::new();
+        preview.part.picture.set_content_fit(gtk::ContentFit::Fill);
+        viewer.add_on_photo(&preview.part.picture);
         let video = video::Video::new();
         viewer.page.add_named(&video.page, Some("video"));
         let loupe = Rc::new(Loupe {
@@ -80,6 +104,10 @@ impl Loupe {
             before_label,
             overlay,
             preview,
+            split,
+            disk,
+            backslash: Cell::new(None),
+            backslash_key: Cell::new(0),
             video,
             at: Cell::new(0),
             window: Rc::downgrade(window),
@@ -87,15 +115,31 @@ impl Loupe {
         loupe.connect();
         loupe.hear_renders(frames);
         loupe.connect_overlay();
+        loupe.connect_split();
+        loupe.connect_disk();
         loupe
     }
 
     fn connect(self: &Rc<Self>) {
         let keys = gtk::EventControllerKey::new();
         let weak = Rc::downgrade(self);
-        keys.connect_key_pressed(move |_, key, _, state| match weak.upgrade() {
-            Some(loupe) if loupe.key(key, state) => glib::Propagation::Stop,
-            _ => glib::Propagation::Proceed,
+        keys.connect_key_pressed(move |_, key, code, state| match weak.upgrade() {
+            Some(loupe) => {
+                if key == gdk::Key::backslash {
+                    loupe.backslash_key.set(code);
+                }
+                match loupe.key(key, state) {
+                    true => glib::Propagation::Stop,
+                    false => glib::Propagation::Proceed,
+                }
+            }
+            None => glib::Propagation::Proceed,
+        });
+        let weak = Rc::downgrade(self);
+        keys.connect_key_released(move |_, _, code, _| {
+            if let Some(loupe) = weak.upgrade().filter(|l| l.backslash_key.get() == code) {
+                loupe.release_backslash();
+            }
         });
         self.page.add_controller(keys);
         // A click on the photo gives the loupe the keyboard, as a click into accent's document.
@@ -144,13 +188,18 @@ impl Loupe {
             };
             loupe.render();
             loupe.redraw_tools();
+            loupe.check_file();
             if let Some(window) = loupe.window.upgrade() {
                 window.sync_edit();
             }
         });
         let weak = Rc::downgrade(self);
         self.viewer.on_zoomed(move || {
-            if let Some(window) = weak.upgrade().and_then(|l| l.window.upgrade()) {
+            let Some(loupe) = weak.upgrade() else {
+                return;
+            };
+            loupe.want_part_soon();
+            if let Some(window) = loupe.window.upgrade() {
                 window.sync_front();
             }
         });
@@ -158,6 +207,7 @@ impl Loupe {
         self.viewer.on_panned(move || {
             if let Some(loupe) = weak.upgrade() {
                 loupe.redraw_tools();
+                loupe.want_part_soon();
             }
         });
     }
@@ -243,8 +293,8 @@ impl Loupe {
 
     /// What a key does in the loupe: the arrows step, Escape leaves a tool or goes back to the
     /// grid, Space plays and pauses a video, `+`, `-`, `Ctrl+0` and `Ctrl+1` zoom, `\` shows the
-    /// original, the tool keys pick a tool, `C` and `N` open compare and survey, and the culling
-    /// keys cull the photo shown.
+    /// original, `Y` the split view, the tool keys pick a tool, `C` and `N` open compare and
+    /// survey, and the culling keys cull the photo shown.
     fn key(self: &Rc<Self>, key: gdk::Key, state: gdk::ModifierType) -> bool {
         use gdk::Key;
         let Some(window) = self.window.upgrade() else {
@@ -259,7 +309,8 @@ impl Loupe {
             Key::Right | Key::KP_Right => self.step(1),
             Key::Escape => window.back_to_grid(),
             Key::space | Key::KP_Space if self.playing() => self.video.toggle(),
-            Key::backslash if !ctrl => self.toggle_before(),
+            Key::backslash if !ctrl => self.press_backslash(),
+            Key::y | Key::Y if !ctrl => self.toggle_split(),
             Key::plus | Key::equal | Key::KP_Add => self.step_zoom(false),
             Key::minus | Key::KP_Subtract => self.step_zoom(true),
             Key::_0 | Key::KP_0 if ctrl => self.viewer.set_zoom(None, None),
@@ -369,6 +420,7 @@ impl Loupe {
         self.video.stop();
         self.decodes.clear();
         self.viewer.clear();
+        self.drop_part();
         self.preview.clear();
         self.overlay.tool.set(Tool::None);
         self.overlay.area.set_can_target(false);

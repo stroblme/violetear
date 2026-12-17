@@ -34,7 +34,7 @@ const MOVES: usize = 30;
 
 /// Open the large photo in the loupe once the walk has landed, the Edit pane in front, and
 /// answer whether it is open.
-fn open_large(window: &Rc<Window>) -> bool {
+pub(super) fn open_large(window: &Rc<Window>) -> bool {
     let Some(grid) = window
         .grid()
         .filter(|g| WALKED.get() && g.store.n_items() > 0)
@@ -50,8 +50,11 @@ fn open_large(window: &Rc<Window>) -> bool {
 /// What the editing drill is doing.
 enum Phase {
     Opening,
-    /// Waiting for the first render, the histogram's.
-    Rendering,
+    /// Waiting for the first render, the histogram's, timed from the paint that shows the Edit
+    /// pane holding the photo, as it asks for that render.
+    Rendering {
+        since: Option<Instant>,
+    },
     /// Move `n` of the slider `which` was made at `at`, asking render `asked`.
     Moving {
         which: usize,
@@ -70,7 +73,24 @@ enum Phase {
         asked: u64,
         at: Instant,
     },
+    /// The photo renamed while a render of it was on its way.
+    Renamed,
+    /// Zoomed to 100 % at `at`, waiting for the part in view rendered at full resolution.
+    Part {
+        at: Instant,
+    },
+    /// Exposure moved once a frame at 100 %, `moves` so far, `before` parts shown before them.
+    PartDrag {
+        moves: usize,
+        before: u32,
+    },
 }
+
+/// How many moves the drag at 100 % makes.
+const DRAG: usize = 30;
+
+/// What the rename leg adds to the photo's name.
+const RENAMED: &str = "-renamed";
 
 /// The sliders moved, each by a move's number: exposure and luminance noise reduction, the
 /// slowest stage, through their sliders, and the master curve's middle point as its editor sets
@@ -88,8 +108,15 @@ fn slide(window: &Window, which: usize, n: usize) {
 }
 
 /// `COLIBRI_BENCH_EDIT`: each move waits for the frame that shows it, which is the latency a
-/// drag feels, then a burst shows that only the newest of many moves is rendered, and last the
-/// loupe's tools are dragged, with a picture of the turned crop at `shot` unless it is `1`.
+/// drag feels, then a burst shows that only the newest of many moves is rendered, and the loupe's
+/// tools are dragged, with a picture of the turned crop at `shot` unless it is `1`. Then the
+/// photo is renamed while a render of it is on its way, which prints `bench edit renamed
+/// rendered=<n>` once that render shows under its new name, so the edit drill writes into its
+/// library. Last it zooms to 100 % and prints `bench edit part <w>x<h> view <w>x<h> render <ms>
+/// wall <ms>` once the part in view has rendered at full resolution, with its picture at
+/// `<shot>.part.png`, and `bench edit part-drag moves=30 parts=<n>` once exposure has moved on
+/// each of 30 frames and the last part has landed, `n` the parts shown since the first move, two
+/// at least.
 pub fn latency(window: &Rc<Window>, shot_at: PathBuf) {
     let shot_at = (shot_at != Path::new("1")).then_some(shot_at);
     let phase = RefCell::new(Phase::Opening);
@@ -102,17 +129,23 @@ pub fn latency(window: &Rc<Window>, shot_at: PathBuf) {
         match &*phase {
             Phase::Opening => {
                 if open_large(window) {
-                    *phase = Phase::Rendering;
+                    *phase = Phase::Rendering { since: None };
                 }
             }
-            Phase::Rendering => {
+            &Phase::Rendering { since } => {
+                let since = since.or_else(|| window.edit.item().map(|_| Instant::now()));
                 let (_, shown, size, ms) = loupe.renders();
-                if shown > 0 {
-                    println!(
-                        "bench edit preview {}x{} first-render {ms:.1}",
-                        size.0, size.1
-                    );
-                    *phase = start(window, &loupe, 0, 0);
+                match since.filter(|_| shown > 0) {
+                    Some(at) => {
+                        println!(
+                            "bench edit preview {}x{} first-render {ms:.1} first-wall {:.1}",
+                            size.0,
+                            size.1,
+                            at.elapsed().as_secs_f64() * 1e3
+                        );
+                        *phase = start(window, &loupe, 0, 0);
+                    }
+                    None => *phase = Phase::Rendering { since },
                 }
             }
             &Phase::Moving {
@@ -157,7 +190,8 @@ pub fn latency(window: &Rc<Window>, shot_at: PathBuf) {
                 );
                 tools(window, &loupe);
                 let Some(_) = &shot_at else {
-                    return true;
+                    *phase = rename(window, &loupe);
+                    return false;
                 };
                 let (asked, _, _, _) = loupe.renders();
                 let at = Instant::now();
@@ -171,11 +205,100 @@ pub fn latency(window: &Rc<Window>, shot_at: PathBuf) {
                     return false;
                 }
                 let path = shot_at.as_deref().unwrap_or(Path::new("1"));
-                return shot(&window.window, path);
+                if shot(&window.window, path) {
+                    *phase = rename(window, &loupe);
+                }
+            }
+            Phase::Renamed => {
+                let (asked, shown, _, _) = loupe.renders();
+                let renamed = loupe.item().is_some_and(|i| i.rel().contains(RENAMED));
+                if !renamed || shown < asked {
+                    window.window.queue_draw();
+                    return false;
+                }
+                println!("bench edit renamed rendered={shown}");
+                // The tool put down and the sun's edge in view, where the picture shows detail.
+                loupe.set_tool(Tool::None);
+                loupe
+                    .viewer()
+                    .set_view((Some(1.0), [Some(0.6), Some(0.12)]));
+                *phase = Phase::Part { at: Instant::now() };
+            }
+            &Phase::Part { at } => {
+                let Some((w, h, ms)) = loupe.part_shown() else {
+                    window.window.queue_draw();
+                    return false;
+                };
+                let picture = shot_at.as_ref().map(|path| path.with_extension("part.png"));
+                if picture.is_some_and(|path| !shot(&window.window, &path)) {
+                    return false;
+                }
+                let (vw, vh) = loupe.viewer().room();
+                let scale = f64::from(window.window.scale_factor());
+                println!(
+                    "bench edit part {w}x{h} view {:.0}x{:.0} render {ms:.0} wall {:.0}",
+                    vw * scale,
+                    vh * scale,
+                    at.elapsed().as_secs_f64() * 1e3
+                );
+                // The part in view at 100 %, one of its pixels to one of the screen's.
+                let fits = |n: i32, room: f64| n > 0 && f64::from(n) <= room * scale + 1.0;
+                if !fits(w, vw) || !fits(h, vh) || f64::from(w) < vw * scale / 2.0 {
+                    fail("edit", "the part in view at 100 % is not the view's size");
+                }
+                let before = loupe.parts_shown();
+                *phase = Phase::PartDrag { moves: 0, before };
+            }
+            &Phase::PartDrag { moves, before } => {
+                // Clarity's large box first, so each part takes longer than a frame, as a 24 MP
+                // photo's would, and only one shown before the next move could ask its own.
+                if moves == 0 {
+                    window.edit.change("clarity", |p| p.detail.clarity = 0.5);
+                    window.edit.end_step();
+                }
+                if moves < DRAG {
+                    window.edit.slide("exposure", 0.02 * (moves + 1) as f64);
+                    *phase = Phase::PartDrag {
+                        moves: moves + 1,
+                        before,
+                    };
+                    return false;
+                }
+                // Each part newer than the one shown lands while the drag goes on, so once the
+                // last has landed more than it alone were shown.
+                if !loupe.part_settled() {
+                    window.window.queue_draw();
+                    return false;
+                }
+                let parts = loupe.parts_shown() - before;
+                println!("bench edit part-drag moves={DRAG} parts={parts}");
+                if parts < 2 {
+                    fail(
+                        "edit",
+                        "only the last part showed while a slider moved at 100 %",
+                    );
+                }
+                return true;
             }
         }
         false
     });
+}
+
+/// Rename the loupe's photo while a slow render of it, noise reduction's, is on its way, which
+/// [`Phase::Renamed`] then waits to see shown under its new name.
+fn rename(window: &Rc<Window>, loupe: &Loupe) -> Phase {
+    let Some(root) = super::root_of(window) else {
+        fail("edit", "no library is open");
+    };
+    only_in_tmp("edit", &root);
+    let rel = loupe.item().map(|item| item.rel()).unwrap_or_default();
+    let template = format!("{{name}}{RENAMED}");
+    let plan = colibri_core::rename::plan(&root, &[rel], &template)
+        .unwrap_or_else(|e| fail("edit", &e.to_string()));
+    window.edit.slide("luma-nr", 0.9);
+    crate::rename::undo(window, plan);
+    Phase::Renamed
 }
 
 /// Place a heal spot by a drag that moves its source, which one undo takes away, then hold the
@@ -262,7 +385,8 @@ fn report(name: &str, times: &[(f64, f64)]) {
 
 /// `COLIBRI_BENCH_EXPORT`, with a library inside `/tmp`: edit the large photo, save it beside
 /// the library through Save As's own save and then over the original through Overwrite's, and
-/// check each file's size is the crop's and the edits went with the overwrite.
+/// check each file's size is the crop's, the edits went with the overwrite and the index's news of
+/// it reloaded nothing.
 pub fn export(window: &Rc<Window>) {
     // Whether the photo is asked for, and whether its edit has begun.
     let (opened, started) = (Cell::new(false), Cell::new(false));
@@ -323,12 +447,17 @@ pub fn export(window: &Rc<Window>) {
                 }
             });
             let (w, h) = check.unwrap_or_else(|why| fail("export", &why));
-            // Then over the original itself, which takes the crop's size and drops the edits.
+            // Then over the original itself, which takes the crop's size and drops the edits, and
+            // whose news of the write, once the index has it, reloads nothing.
             let at = Instant::now();
+            let reloads = || crate::loupe::RELOADS.load(std::sync::atomic::Ordering::Relaxed);
+            let before = reloads();
             save::overwrite_now(&window, &item)
                 .await
                 .unwrap_or_else(|why| fail("export", &why));
             let over = at.elapsed().as_secs_f64() * 1e3;
+            glib::timeout_future(std::time::Duration::from_millis(1500)).await;
+            let reloaded = reloads() - before;
             let read = colibri_core::decode::decode(&source).map_err(|e| e.to_string());
             let size = read
                 .map(|d| (d.pixels.width, d.pixels.height))
@@ -340,9 +469,15 @@ pub fn export(window: &Rc<Window>) {
                 );
             }
             println!(
-                "bench export {} {w}x{h} {ms:.0} overwrite {over:.0} ok",
+                "bench export {} {w}x{h} {ms:.0} overwrite {over:.0} reloads={reloaded} ok",
                 dest.display()
             );
+            if reloaded > 0 {
+                fail(
+                    "export",
+                    "the index's news of the overwrite reloaded the photo",
+                );
+            }
             if let Some(app) = gtk::prelude::GtkWindowExt::application(&window.window) {
                 gtk::prelude::ApplicationExt::quit(&app);
             }

@@ -1,0 +1,125 @@
+//! The split view drill, `COLIBRI_BENCH_SPLIT`, which turns the split view on by `Y`, drags its
+//! divider and taps and holds `\` through `build-aux/xtest.py`, as real keys and a real drag.
+
+use super::edit::open_large;
+use super::loupe::xtest;
+use super::tree::next_frame;
+use super::{fail, quit, soon, until};
+use crate::decodes::Shown;
+use crate::loupe::Loupe;
+use crate::window::Window;
+use gtk::glib;
+use gtk::prelude::*;
+use std::path::PathBuf;
+use std::rc::Rc;
+use std::time::Duration;
+
+/// `COLIBRI_BENCH_SPLIT`: opens the large photo with the Edit pane in front, raises its exposure
+/// a stop and presses `Y`, then prints `bench split on left=<before>-><after> right=<before>-><after>
+/// pane=<toggle>`, each side's mean level at a quarter and three quarters across, once the left
+/// shows the original, darker, and the right the edit as it was. It drags the divider a quarter
+/// of the photo to the right, `bench split dragged at=<fraction>`, with a picture at `shot`
+/// unless it is `1`, and last taps `\` twice and holds it, `bench split backslash tap=on,off
+/// hold=on,off`, what each showed during and after. It exits 1 otherwise.
+pub fn split(window: &Rc<Window>, shot: Option<PathBuf>) {
+    let (weak, win) = (Rc::downgrade(window), window.window.downgrade());
+    glib::spawn_future_local(async move {
+        let window = until(&win, || weak.upgrade().filter(open_large)).await;
+        let why = "the Edit pane never took the loupe's photo";
+        let loupe = soon(&win, 10, "split", why, || {
+            let loupe = window.loupe()?;
+            (window.edit.item().is_some() && loupe.page.is_mapped()).then_some(loupe)
+        })
+        .await;
+        window.edit.change("exposure", |p| p.exposure = 1.0);
+        window.edit.end_step();
+        let edit = rendered(&win, &loupe).await;
+        loupe.page.grab_focus();
+        xtest("move 700 400; focus; key y").await;
+        let why = "Y never turned the split view on";
+        soon(&win, 10, "split", why, || loupe.split_on().then_some(())).await;
+        let split = rendered(&win, &loupe).await;
+        let pane = window.edit.split_shown();
+        println!(
+            "bench split on left={:.0}->{:.0} right={:.0}->{:.0} pane={pane}",
+            edit[0], split[0], edit[1], split[1]
+        );
+        if split[0] > edit[0] - 10.0 || (split[1] - edit[1]).abs() > 2.0 || !pane {
+            fail(
+                "split",
+                "the left did not show the original or the right not the edit",
+            );
+        }
+        // The divider dragged a quarter of the photo to the right.
+        let why = "the divider never showed";
+        let (x, y, width) = soon(&win, 10, "split", why, || loupe.divider_point()).await;
+        let to = x + width / 4.0;
+        xtest(&format!("drag {x:.0} {y:.0} {to:.0} {y:.0}")).await;
+        rendered(&win, &loupe).await;
+        let at = loupe.split_at();
+        println!("bench split dragged at={at:.2}");
+        if (at - 0.75).abs() > 0.03 {
+            fail("split", "the divider did not follow the drag");
+        }
+        if let Some(path) = &shot {
+            glib::timeout_future(Duration::from_millis(300)).await;
+            next_frame(&window).await;
+            super::shot(&window.window, path);
+        }
+        // A tap of `\` turns the original on and another off, and a hold shows it while held.
+        let mut seen = Vec::new();
+        for steps in [
+            "key backslash",
+            "key backslash",
+            "keydown backslash; sleep 0.9",
+        ] {
+            xtest(steps).await;
+            seen.push(loupe.before());
+        }
+        xtest("keyup backslash").await;
+        glib::timeout_future(Duration::from_millis(100)).await;
+        seen.push(loupe.before());
+        let said = |on: bool| if on { "on" } else { "off" };
+        let said = format!(
+            "tap={},{} hold={},{}",
+            said(seen[0]),
+            said(seen[1]),
+            said(seen[2]),
+            said(seen[3])
+        );
+        println!("bench split backslash {said}");
+        if said != "tap=on,off hold=on,off" {
+            fail("split", &said);
+        }
+        quit(&win);
+    });
+}
+
+/// Each side's mean level, at a quarter and three quarters across the photo, once the render
+/// asked for has landed.
+async fn rendered(win: &glib::WeakRef<adw::ApplicationWindow>, loupe: &Loupe) -> [f64; 2] {
+    let why = "the render asked for never landed";
+    let texture = soon(win, 10, "split", why, || {
+        let (asked, shown, _, _) = loupe.renders();
+        let Some(Shown::Photo { texture, .. }) = loupe.viewer().shown() else {
+            return None;
+        };
+        (shown >= asked && shown > 0).then_some(texture)
+    })
+    .await;
+    let (w, h) = (texture.width() as usize, texture.height() as usize);
+    let mut bytes = vec![0u8; w * h * 4];
+    texture.download(&mut bytes, w * 4);
+    let mean = |x: usize| {
+        let sum: f64 = (0..h)
+            .map(|y| {
+                bytes[(y * w + x) * 4..][..3]
+                    .iter()
+                    .map(|&v| f64::from(v))
+                    .sum::<f64>()
+            })
+            .sum();
+        sum / (3 * h) as f64
+    };
+    [mean(w / 4), mean(3 * w / 4)]
+}

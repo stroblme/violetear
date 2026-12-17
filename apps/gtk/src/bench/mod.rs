@@ -110,22 +110,29 @@
 //!   right click moved the loupe's photo. In compare it picks Open and prints `bench menu opened
 //!   <rel> compare-kept=true` once the loupe shows the select with compare still open, and it ends
 //!   with `bench menu done`. It writes, so it refuses a library outside `/tmp`.
-//! - `COLIBRI_BENCH_EDIT=1` (or `<file.png>` for a picture of the turned crop) with a folder:
-//!   opens its `DSCF0401.JPG`, the generated photo at a camera's size, in the loupe with the Edit
-//!   pane in front, and prints `bench edit preview <w>x<h>`, then for exposure and noise reduction
-//!   moved through their sliders and for the curve's middle point `bench edit <slider> median
-//!   <ms> worst <ms> render median <ms> worst <ms> n=<moves>`, each move timed from the change to
-//!   the frame that shows it before the next is made, and `bench edit burst <moves> moves <n>
-//!   renders last-frame <ms>` for moves made all at once. Last it drags the loupe's tools and
-//!   prints `bench edit spot steps=1` once a spot placed and its source dragged go in one undo,
-//!   and `bench edit crop turned=<aspect> back=<aspect>` once a crop held to 3:2 keeps 2:3 after a
-//!   quarter turn and 3:2 after its undo, and exits 1 otherwise.
+//! - `COLIBRI_BENCH_EDIT=1` (or `<file.png>` for a picture of the turned crop) with a folder
+//!   inside `/tmp`: opens its `DSCF0401.JPG`, the generated photo at a camera's size, in the loupe
+//!   with the Edit pane in front, and prints `bench edit preview <w>x<h> first-render <ms>
+//!   first-wall <ms>`, the engine's time and the time from the pane taking the photo, then for
+//!   exposure and noise reduction moved through their sliders and for the curve's middle point
+//!   `bench edit <slider> median <ms> worst <ms> render median <ms> worst <ms> n=<moves>`, each
+//!   move timed from the change to the frame that shows it before the next is made, and `bench
+//!   edit burst <moves> moves <n> renders last-frame <ms>` for moves made all at once. Then it
+//!   drags the loupe's tools and prints `bench edit spot steps=1` once a spot placed and its
+//!   source dragged go in one undo, and `bench edit crop turned=<aspect> back=<aspect>` once a
+//!   crop held to 3:2 keeps 2:3 after a quarter turn and 3:2 after its undo, and exits 1
+//!   otherwise. Then it renames the photo while a render of it is on its way and prints `bench
+//!   edit renamed rendered=<n>` once that render shows under the new name, and last it zooms to
+//!   100 % and prints `bench edit part <w>x<h> view <w>x<h> render <ms> wall <ms>` once the part
+//!   in view has rendered at full resolution, the view's size, and `bench edit part-drag moves=30
+//!   parts=<n>` once exposure moved on each of 30 frames and the last part landed, with parts
+//!   shown meanwhile, and fails otherwise.
 //! - `COLIBRI_BENCH_EXPORT=1` with a folder inside `/tmp`: edits that photo with an exposure and
 //!   a crop, saves it as a JPEG into `export/` beside the library through Save As's own save,
 //!   then over the original through Overwrite's, and prints `bench export <file> <w>x<h> <ms>
-//!   overwrite <ms> ok` once both read back at the crop's size, the photo no longer reads as
-//!   unsaved and the overwrite dropped its edits. It writes, so it refuses a library outside
-//!   `/tmp`.
+//!   overwrite <ms> reloads=0 ok` once both read back at the crop's size, the photo no longer
+//!   reads as unsaved, the overwrite dropped its edits and the index's news of it reloaded nothing.
+//!   It writes, so it refuses a library outside `/tmp`.
 //! - `COLIBRI_BENCH_STACKS=1` with a folder inside `/tmp`: prints the grid's cells as
 //!   `bench stacks stacked=<n> opened=<m> flat=<k> saved=<bool>`, with stacks, with the first
 //!   stack opened and with every photo on its own, and whether the config took the last, and
@@ -306,9 +313,25 @@
 //!   in the loupe by Delete, answering Move to Trash and the Delete Permanently that follows where
 //!   GIO refuses the scratch directory's trash, and prints `bench delete stack photos=<n>
 //!   files=<m> next=<rel> via=<trash|delete>` once the stack's photos and sidecars are gone and
-//!   the grid selects the photo after it, `bench delete loupe shown=<rel>` once the loupe shows
-//!   the photo after its own, and `bench delete compare candidate=<rel>` once compare's candidate
+//!   the grid selects the photo after it, `bench delete loupe shown=<rel> unsaved=0` once the
+//!   loupe shows the photo after its own, edited first, whose question names the edits not saved,
+//!   which go with it, and `bench delete compare candidate=<rel>` once compare's candidate
 //!   has stepped on (`trash.rs`).
+//! - `COLIBRI_BENCH_SPLIT=1` (or `<file.png>` for a picture of the split view) with a folder:
+//!   opens `DSCF0401.JPG` in the loupe with the Edit pane in front, raises its exposure a stop and
+//!   presses `Y` through `build-aux/xtest.py`, and prints `bench split on left=<a>-><b>
+//!   right=<a>-><b> pane=true` once the left of the divider shows the original and the right the
+//!   edit, `bench split dragged at=0.75` once a drag moved the divider a quarter of the photo, and
+//!   `bench split backslash tap=on,off hold=on,off` once two taps of `\` turned the original on
+//!   and off and a hold showed it only while held (`split.rs`).
+//! - `COLIBRI_BENCH_RELOAD=1` (or `<file.png>` for a picture of the banner) with a folder inside
+//!   `/tmp`: opens `DSCF0401.JPG` in the loupe, raises its exposure a stop and writes another
+//!   photo over its file, and prints `bench reload asked` once the banner asks, `bench reload kept
+//!   same=true part=false` once Keep Editing kept the old preview with no part of the new file at
+//!   100 %, `bench reload dropped reloaded=true` once undoing the edit reloaded it, `bench reload
+//!   reloaded exposure=1.0` once Reload decoded a second write with a new edit over it, and
+//!   `bench reload unedited reloaded=true banner=false` once a write over it unedited reloaded it
+//!   without asking (`reload.rs`).
 //! - `COLIBRI_BENCH_DAV_LOADING=<library>` with a library inside `/tmp`: opens it through
 //!   colibri-dav's test server with each answer held back 100 ms, and prints `bench dav-loading
 //!   held places=<n> photos=<m> rows=<k>` once the grid holds places for the photos still coming,
@@ -334,9 +357,11 @@ mod library;
 mod loupe;
 mod output;
 mod places;
+mod reload;
 mod remote;
 mod shell;
 mod sidebar;
+mod split;
 mod survey;
 mod trash;
 mod tree;
@@ -437,6 +462,12 @@ pub fn install_bench_hooks(window: &Rc<Window>) {
     }
     if let Some(shot) = shot("COLIBRI_BENCH_DELETE") {
         trash::delete(window, shot);
+    }
+    if let Some(shot) = shot("COLIBRI_BENCH_SPLIT") {
+        split::split(window, shot);
+    }
+    if let Some(shot) = shot("COLIBRI_BENCH_RELOAD") {
+        reload::reload(window, shot);
     }
     let hold = |name: &str| std::env::var(name).ok().map(|v| v == "hold");
     if let Some(hold) = hold("COLIBRI_BENCH_VIDEO") {
