@@ -62,14 +62,15 @@ import_close() {
 		"$library" "$colibri" "$1"
 }
 
-# on_clip [VAR=value…]: a launch on a scratch copy whose first video is a real clip of two seconds,
-# H.264 in MP4 as a phone writes it, or a line saying the video drill is skipped where GStreamer
-# cannot encode one.
+# on_clip [VAR=value…]: a launch on a scratch copy whose first video is a real clip of ten seconds,
+# H.264 with silent Opus in MP4, or a line saying the video drill is skipped where GStreamer
+# cannot encode one. Its sound goes to a fake sink, never to the user's sound server.
 on_clip() {
-	env "$@" sh -c 'cp -r "$0" "$HEADLESS_DIR/copy" && \
-		{ gst-launch-1.0 -q videotestsrc num-buffers=60 ! video/x-raw,format=I420,width=640,height=360 ! \
-			x264enc ! mp4mux ! filesink location="$HEADLESS_DIR/copy/2026/2026-01 Family/PXL_20260101_150300000.mp4" \
-			>/dev/null 2>&1 || { echo "bench video skipped: gst-launch-1.0 cannot encode H.264 into MP4 here"; exit 0; }; } && \
+	env "$@" GST_PLUGIN_FEATURE_RANK=fakeaudiosink:MAX sh -c 'cp -r "$0" "$HEADLESS_DIR/copy" && \
+		{ gst-launch-1.0 -q videotestsrc num-buffers=300 ! video/x-raw,format=I420,width=640,height=360 ! \
+			x264enc ! mux. audiotestsrc wave=silence samplesperbuffer=960 num-buffers=500 ! opusenc ! mux. \
+			mp4mux name=mux ! filesink location="$HEADLESS_DIR/copy/2026/2026-01 Family/PXL_20260101_150300000.mp4" \
+			>/dev/null 2>&1 || { echo "bench video skipped: gst-launch-1.0 cannot encode H.264 and Opus into MP4 here"; exit 0; }; } && \
 		exec timeout 60 "$1" "$HEADLESS_DIR/copy"' "$library" "$colibri"
 }
 
@@ -210,7 +211,7 @@ drill_quality() {
 }
 
 drill_video() {
-	expect 'bench video .* released=true\|bench video skipped' "the clip never played in the loupe or its file was never let go" \
+	expect 'bench video .* released=true\|bench video skipped' "the clip never waited muted on its first frame with Play Videos Automatically off, never played muted, its seek, volume and mute keys or its volume button did not do what they say, it did not go on from where it was left with its sound, or its file was never let go" \
 		on_clip COLIBRI_BENCH_VIDEO=1
 }
 

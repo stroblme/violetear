@@ -63,13 +63,16 @@ const GPS_LONGITUDE: Prop = Prop(EXIF, "exif", "GPSLongitude");
 const GPS_ALTITUDE: Prop = Prop(EXIF, "exif", "GPSAltitude");
 const GPS_ALTITUDE_REF: Prop = Prop(EXIF, "exif", "GPSAltitudeRef");
 const GPS_VERSION: Prop = Prop(EXIF, "exif", "GPSVersionID");
+/// The datum a place is in, which a new place writes as `WGS-84`, the datum of GPX and of the map,
+/// as digiKam writes it.
+const GPS_DATUM: Prop = Prop(EXIF, "exif", "GPSMapDatum");
 /// What a GPS fix says of itself beside its place, each the start of an `exif:` property's name:
 /// the hemispheres some tools write apart from the coordinates, its time and date, its
-/// satellites, status, measure mode and precision, its datum, how it was found and what its area
-/// is called, its differential correction and how the camera moved. None of it holds of another
-/// place or of none, while the direction the camera pointed and its subject's place
-/// (`GPSImgDirection`, `GPSDest…`) do.
-const GPS_FIX: [&str; 15] = [
+/// satellites, status, measure mode and precision, how it was found and what its area is called,
+/// its differential correction and how the camera moved. None of it holds of another place or of
+/// none, while the direction the camera pointed and its subject's place (`GPSImgDirection`,
+/// `GPSDest…`) do.
+const GPS_FIX: [&str; 14] = [
     "GPSLatitudeRef",
     "GPSLongitudeRef",
     "GPSTimeStamp",
@@ -79,7 +82,6 @@ const GPS_FIX: [&str; 15] = [
     "GPSMeasureMode",
     "GPSDOP",
     "GPSHPositioningError",
-    "GPSMapDatum",
     "GPSProcessingMethod",
     "GPSAreaInformation",
     "GPSDifferential",
@@ -502,6 +504,7 @@ fn edit(path: &Path, bytes: &[u8], meta: &Meta) -> Result<Option<String>> {
         for name in GPS_FIX {
             xmp.remove_all(EXIF, name);
         }
+        xmp.set(GPS_DATUM, gps.and_then(|_| text("WGS-84")), true);
     }
     let Some(out) = xmp.finish() else {
         return Ok(None);
@@ -914,6 +917,7 @@ mod tests {
             r#"exif:GPSAltitude="25/10""#,
             r#"exif:GPSAltitudeRef="1""#,
             r#"exif:GPSVersionID="2.0.0.0""#,
+            r#"exif:GPSMapDatum="WGS-84""#,
         ] {
             assert!(text.contains(written), "{written} in {text}");
         }
@@ -922,14 +926,18 @@ mod tests {
         write(&photo, &meta).unwrap();
         let text = sidecar_text(&photo);
         assert!(
-            !text.contains("GPSLatitude") && !text.contains("GPSVersionID"),
+            !text.contains("GPSLatitude")
+                && !text.contains("GPSVersionID")
+                && !text.contains("GPSMapDatum"),
             "{text}"
         );
 
         let bare = photo.with_file_name("bare.jpg");
         meta.gps = gps(-22.9519, -43.2105, None);
         write(&bare, &meta).unwrap();
-        assert!(sidecar_text(&bare).contains(r#"exif:GPSVersionID="2.2.0.0""#));
+        let text = sidecar_text(&bare);
+        assert!(text.contains(r#"exif:GPSVersionID="2.2.0.0""#), "{text}");
+        assert!(text.contains(r#"exif:GPSMapDatum="WGS-84""#), "{text}");
         assert_eq!(read(&bare).unwrap(), meta);
     }
 
@@ -1420,7 +1428,7 @@ mod tests {
     fn a_new_place_or_its_removal_clears_the_old_fixs_fields_and_keeps_the_rest() {
         let dir = tempfile::tempdir().unwrap();
         let photo = dir.path().join("photo.jpg");
-        let fix = r#"<x:xmpmeta xmlns:x="adobe:ns:meta/"><rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#"><rdf:Description rdf:about="" xmlns:exif="http://ns.adobe.com/exif/1.0/" xmlns:xmp="http://ns.adobe.com/xap/1.0/" exif:GPSLatitude="46,34.45N" exif:GPSLongitude="8,0.79E" exif:GPSLatitudeRef="N" exif:GPSTimeStamp="2025-08-03T06:01:00Z" exif:GPSSpeed="12/1" exif:GPSSpeedRef="K" exif:GPSMapDatum="WGS-84" exif:GPSImgDirection="270/1" exif:GPSImgDirectionRef="T"><exif:GPSDateStamp>2025:08:03</exif:GPSDateStamp><exif:GPSDestLatitude>46,35.0N</exif:GPSDestLatitude></rdf:Description></rdf:RDF></x:xmpmeta>"#;
+        let fix = r#"<x:xmpmeta xmlns:x="adobe:ns:meta/"><rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#"><rdf:Description rdf:about="" xmlns:exif="http://ns.adobe.com/exif/1.0/" xmlns:xmp="http://ns.adobe.com/xap/1.0/" exif:GPSLatitude="46,34.45N" exif:GPSLongitude="8,0.79E" exif:GPSLatitudeRef="N" exif:GPSTimeStamp="2025-08-03T06:01:00Z" exif:GPSSpeed="12/1" exif:GPSSpeedRef="K" exif:GPSMapDatum="TOKYO" exif:GPSImgDirection="270/1" exif:GPSImgDirectionRef="T"><exif:GPSDateStamp>2025:08:03</exif:GPSDateStamp><exif:GPSDestLatitude>46,35.0N</exif:GPSDestLatitude></rdf:Description></rdf:RDF></x:xmpmeta>"#;
         let stale = [
             "GPSLatitudeRef",
             "GPSTimeStamp",
@@ -1456,10 +1464,17 @@ mod tests {
             change(&photo, &rated, &moved).unwrap();
             assert_eq!(read(&photo).unwrap(), moved);
             let text = sidecar_text(&photo);
-            for name in stale {
+            // A new place is in digiKam's datum, which a removed place takes with it.
+            let datum = r#"exif:GPSMapDatum="WGS-84""#;
+            assert_eq!(text.contains(datum), place.is_some(), "{text}");
+            let gone = stale
+                .iter()
+                .filter(|n| place.is_none() || **n != "GPSMapDatum");
+            for name in gone {
                 assert!(!text.contains(&format!("exif:{name}=")), "{name}: {text}");
                 assert!(!text.contains(&format!("<exif:{name}>")), "{name}: {text}");
             }
+            assert!(!text.contains("TOKYO"), "{text}");
             for name in kept {
                 assert!(text.contains(&format!("exif:{name}")), "{name}: {text}");
             }

@@ -36,22 +36,43 @@ fn position(window: &Window, name: &str) -> Option<u32> {
     Some(at as u32)
 }
 
+/// The keys the video drill seeks with, each with how far it lands from where the clip was, in
+/// microseconds.
+const SEEKS: [(gdk::Key, i64); 3] = [
+    (gdk::Key::period, 5_000_000),
+    (gdk::Key::comma, -5_000_000),
+    (gdk::Key::period, 5_000_000),
+];
+
 /// What the video drill is waiting for.
 #[derive(Clone, Copy, PartialEq)]
 enum Video {
     Walk,
-    /// The clip asked for at the instant held.
+    /// The clip asked for with Play Videos Automatically off at the instant held, waiting for
+    /// its first frame.
+    Still(Instant),
+    /// The clip asked for again at the instant held.
     Clip(Instant),
     /// The clip prepared after the milliseconds held, now waiting to play a fifth of a second.
     Playing(Instant, f64),
+    /// The seek of [`SEEKS`] held pressed at the position held, waiting for it to land.
+    Seek(Instant, f64, usize, i64),
+    /// The loupe's tab brought back with Play Videos Automatically off at the instant held,
+    /// waiting for the clip to wait where it was left with the volume it was left at, and since
+    /// when it is prepared.
+    Resume(Instant, i64, f64, Option<Instant>),
     /// The empty placeholder asked for, waiting for its stream's error.
     Empty(Instant),
 }
 
-/// `COLIBRI_BENCH_VIDEO`: open the real clip in the loupe, wait for its stream to be prepared and
-/// to play a fifth of a second, pause it with Space, go back to the grid and check the file was
-/// let go of, then open the empty placeholder and wait for the error its status page shows. With
-/// `hold` it opens the clip and leaves it playing, for a picture.
+/// `COLIBRI_BENCH_VIDEO`: open the real clip in the loupe with Play Videos Automatically off and
+/// check it waits muted on its first frame, then open it again to play and wait for its stream to
+/// be prepared and to play a fifth of a second muted. Seek it with `.`, `,` and `.`, unmute it
+/// with its volume button, turn it down with Down and mute and unmute it with `V`, pause it with
+/// Space, go back to the grid and check the file was let go of. Then turn Play Videos
+/// Automatically off, bring the loupe's tab back and check the clip waits where it was left with
+/// the sound it was left with, and open the empty placeholder and wait for the error its status
+/// page shows. With `hold` it opens the clip to play and stays, for a picture.
 pub fn video(window: &Rc<Window>, hold: bool) {
     let phase = Cell::new(Video::Walk);
     let said = RefCell::new(String::new());
@@ -63,33 +84,120 @@ pub fn video(window: &Rc<Window>, hold: bool) {
             return true;
         };
         let (state, error) = (loupe.video_state(), loupe.video_error());
+        if let Some(e) = error
+            .as_ref()
+            .filter(|_| !matches!(phase.get(), Video::Empty(_)))
+        {
+            fail("video", &format!("the clip's stream failed: {e}"));
+        }
         match phase.get() {
             Video::Walk => {
-                let at = position(window, CLIP).unwrap_or_else(|| fail("video", "no clip"));
-                window.open_loupe(at);
-                phase.set(Video::Clip(Instant::now()));
+                window.shell.config.borrow_mut().autoplay_videos = hold;
+                window.open_loupe(position_of(window, CLIP));
+                phase.set(Video::Still(Instant::now()));
                 return !hold;
             }
-            Video::Clip(at) | Video::Playing(at, _) if at.elapsed() > PATIENCE => {
+            Video::Still(at) | Video::Clip(at) | Video::Playing(at, _) | Video::Resume(at, ..)
+                if at.elapsed() > PATIENCE =>
+            {
                 fail("video", "the clip never played")
             }
-            Video::Clip(at) => {
-                if let Some(e) = error {
-                    fail("video", &format!("the clip's stream failed: {e}"));
+            Video::Seek(at, _, i, _) if at.elapsed() > PATIENCE => {
+                fail("video", &format!("seek {i} never landed"))
+            }
+            Video::Still(at) => {
+                let Some(stream) = loupe.video_stream() else {
+                    return true;
+                };
+                let frame = stream.upcast_ref::<gdk::Paintable>().intrinsic_width();
+                if !stream.is_prepared() || frame == 0 || at.elapsed() < Duration::from_millis(500)
+                {
+                    return true;
                 }
+                let (playing, muted) = (stream.is_playing(), stream.is_muted());
+                println!(
+                    "bench video still playing={playing} frame={frame} at={:.1} s muted={muted}",
+                    stream.timestamp() as f64 / 1e6
+                );
+                if playing || stream.timestamp() > 50_000 || !muted {
+                    fail(
+                        "video",
+                        "the clip opened with Play Videos Automatically off played, left its first \
+                         frame or had its sound on",
+                    );
+                }
+                window.back_to_grid();
+                window.shell.config.borrow_mut().autoplay_videos = true;
+                window.open_loupe(position_of(window, CLIP));
+                phase.set(Video::Clip(Instant::now()));
+            }
+            Video::Clip(at) => {
                 if state.is_some_and(|(prepared, ..)| prepared) {
                     phase.set(Video::Playing(at, at.elapsed().as_secs_f64() * 1e3));
                 }
             }
             Video::Playing(at, prepared) => {
-                let Some((_, duration, position, playing)) = state else {
+                let Some(stream) = loupe.video_stream() else {
                     fail("video", "the clip's stream went");
                 };
+                let position = stream.timestamp();
                 if position < 200_000 {
                     return true;
                 }
+                if !stream.is_muted() {
+                    fail("video", "the clip played with its sound on");
+                }
+                loupe.press(SEEKS[0].0);
+                phase.set(Video::Seek(at, prepared, 0, position));
+            }
+            Video::Seek(at, prepared, i, from) => {
+                let Some(stream) = loupe.video_stream() else {
+                    fail("video", "the clip's stream went");
+                };
+                let by = SEEKS[i].1;
+                let moved = stream.timestamp() - from;
+                if stream.is_seeking() || !(by - 300_000..by + 1_000_000).contains(&moved) {
+                    return true;
+                }
+                if let Some(&(key, _)) = SEEKS.get(i + 1) {
+                    loupe.press(key);
+                    phase.set(Video::Seek(at, prepared, i + 1, stream.timestamp()));
+                    return true;
+                }
+                let button = super::sidebar::descendants(loupe.page.upcast_ref())
+                    .into_iter()
+                    .find_map(|w| w.downcast::<gtk::ScaleButton>().ok())
+                    .unwrap_or_else(|| fail("video", "no volume button"));
+                button.set_value(0.5);
+                // GTK's button unmutes at the volume the stream had, whatever it was set to.
+                let (unmuted_by_button, left) = (!stream.is_muted(), stream.volume());
+                loupe.press(gdk::Key::Down);
+                let turned = (stream.volume() - (left - 0.1)).abs() < 1e-3;
+                let volume = (!stream.is_muted()).then(|| format!("{:.2}", stream.volume()));
+                loupe.press(gdk::Key::v);
+                let muted = stream.is_muted();
+                loupe.press(gdk::Key::v);
+                let unmuted = !stream.is_muted();
+                let seeks: Vec<String> = (SEEKS.iter())
+                    .map(|(_, by)| format!("{:+}", by / 1_000_000))
+                    .collect();
+                println!(
+                    "bench video keys seek={} s button={unmuted_by_button} volume={} muted={muted} \
+                     unmuted={unmuted}",
+                    seeks.join(","),
+                    volume.as_deref().unwrap_or("muted")
+                );
+                if !(unmuted_by_button && volume.is_some() && turned && muted && unmuted) {
+                    fail(
+                        "video",
+                        "the volume button did not unmute the clip, or Down or V twice did not turn \
+                         it down, mute and unmute it",
+                    );
+                }
+                let (duration, playing) = (stream.duration(), stream.is_playing());
                 loupe.press(gdk::Key::space);
                 let paused = loupe.video_state().is_some_and(|s| !s.3);
+                let left_at = stream.timestamp();
                 window.back_to_grid();
                 let released = loupe.video_state().is_none();
                 said.replace(format!(
@@ -100,8 +208,41 @@ pub fn video(window: &Rc<Window>, hold: bool) {
                 if !(playing && paused && released) {
                     fail("video", &said.borrow());
                 }
-                let empty = position_of(window, EMPTY);
-                window.open_loupe(empty);
+                window.shell.config.borrow_mut().autoplay_videos = false;
+                window
+                    .tabs
+                    .set_selected_page(&window.tabs.page(&loupe.page));
+                phase.set(Video::Resume(Instant::now(), left_at, left - 0.1, None));
+            }
+            Video::Resume(at, left_at, left, since) => {
+                let Some(stream) = loupe.video_stream().filter(|s| s.is_prepared()) else {
+                    return true;
+                };
+                let since = since.unwrap_or_else(Instant::now);
+                phase.set(Video::Resume(at, left_at, left, Some(since)));
+                // Started over, it could not reach where it was left in a second and a half.
+                let on = !stream.is_seeking() && stream.timestamp() >= left_at - 500_000;
+                if !on && since.elapsed() < Duration::from_millis(1500) {
+                    return true;
+                }
+                let (playing, muted) = (stream.is_playing(), stream.is_muted());
+                println!(
+                    "bench video resumed on={on} left={:.1} s playing={playing} muted={muted} \
+                     volume={:.2}",
+                    left_at as f64 / 1e6,
+                    stream.volume()
+                );
+                let held = !muted && (stream.volume() - left).abs() < 1e-3;
+                if !(on && !playing && held) {
+                    fail(
+                        "video",
+                        "the clip brought back with Play Videos Automatically off played or did \
+                         not wait where it was left with the sound it was left with",
+                    );
+                }
+                window.shell.config.borrow_mut().autoplay_videos = true;
+                window.back_to_grid();
+                window.open_loupe(position_of(window, EMPTY));
                 phase.set(Video::Empty(at));
             }
             Video::Empty(at) => {
