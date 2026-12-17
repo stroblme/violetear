@@ -631,18 +631,24 @@ pub(crate) fn without_gps(path: &Path, bytes: &[u8]) -> Result<Vec<u8>> {
 /// apply to it again, and without [`STALE`], which describes the photo as it was. Bytes that do
 /// not read as XMP stay as they are, since no tool reads either from them.
 pub(crate) fn for_copy(path: &Path, bytes: &[u8]) -> Vec<u8> {
-    let history = DARKTABLE_HISTORY.map(|start| (DARKTABLE, start));
-    let props: Vec<_> = (history.into_iter())
-        .chain([(CAMERA_RAW, "")])
-        .chain(STALE)
-        .collect();
+    let props: Vec<_> = other_edits().chain(STALE).collect();
     without(path, bytes, &props).unwrap_or_else(|_| bytes.to_vec())
 }
 
-/// The sidecar `bytes` at `path` without its `tiff:Orientation`, for the photo written over
-/// upright. Bytes that do not read as XMP stay as they are, as [`for_copy`] keeps them.
-pub(crate) fn upright(path: &Path, bytes: &[u8]) -> Vec<u8> {
-    without(path, bytes, &[(TIFF, "Orientation")]).unwrap_or_else(|_| bytes.to_vec())
+/// The sidecar `bytes` at `path` for the photo written over with its edit: without its
+/// `tiff:Orientation`, as the pixels are upright now, and without darktable's edit history and
+/// Camera Raw's settings, which either would apply to the edit again, every other field staying.
+/// Bytes that do not read as XMP stay as they are, as [`for_copy`] keeps them.
+pub(crate) fn for_overwrite(path: &Path, bytes: &[u8]) -> Vec<u8> {
+    let props: Vec<_> = other_edits().chain([(TIFF, "Orientation")]).collect();
+    without(path, bytes, &props).unwrap_or_else(|_| bytes.to_vec())
+}
+
+/// The edits other tools keep in a sidecar, darktable's history and Camera Raw's settings, as
+/// [`without`] takes them.
+fn other_edits() -> impl Iterator<Item = (&'static str, &'static str)> {
+    let history = DARKTABLE_HISTORY.map(|start| (DARKTABLE, start));
+    history.into_iter().chain([(CAMERA_RAW, "")])
 }
 
 /// The sidecar `bytes` at `path` without every property of each namespace in `props` whose name

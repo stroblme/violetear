@@ -255,8 +255,9 @@ impl Default for ExportOptions {
 /// `opts.overwrite` allows it, and so is one made there during the render where none was before.
 /// The copy of the sidecar leaves darktable's history and Camera Raw's settings behind, and an
 /// overwrite carrying none takes away the sidecar there, which described the file replaced.
-/// Writing over the source leaves its sidecar where it is, without its `tiff:Orientation` and
-/// without the place unless [`Metadata::All`] keeps it. A file written over is refused as
+/// Writing over the source leaves its sidecar where it is, without its `tiff:Orientation`,
+/// darktable's history and Camera Raw's settings, and without the place unless [`Metadata::All`]
+/// keeps it. A file written over is refused as
 /// [`Error::ChangedOnDisk`] if it changed after the check, and a new photo whose sidecar cannot
 /// follow is taken away again.
 pub fn export(source: &Path, params: &Params, dest: &Path, opts: &ExportOptions) -> Result<()> {
@@ -326,8 +327,8 @@ pub fn export(source: &Path, params: &Params, dest: &Path, opts: &ExportOptions)
 
 /// What becomes of the sidecar beside the destination, `None` for none or, writing over the source
 /// (`same`), for its own as it is. A copy gets what [`carried_xmp`] keeps of `source`'s sidecar,
-/// and the source keeps its own upright, as its pixels now are, and without the place unless
-/// `metadata` keeps all.
+/// and the source keeps its own as [`sidecar::for_overwrite`] leaves it, and without the place
+/// unless `metadata` keeps all.
 fn sidecar_beside(source: &Path, metadata: Metadata, same: bool) -> Result<Option<Vec<u8>>> {
     let path = sidecar::path_for(source);
     let xmp = match crate::fs::read(&path) {
@@ -338,8 +339,8 @@ fn sidecar_beside(source: &Path, metadata: Metadata, same: bool) -> Result<Optio
     match same {
         true => {
             let kept = match metadata {
-                Metadata::All => sidecar::upright(&path, &xmp),
-                _ => sidecar::upright(&path, &sidecar::without_gps(&path, &xmp)?),
+                Metadata::All => sidecar::for_overwrite(&path, &xmp),
+                _ => sidecar::for_overwrite(&path, &sidecar::without_gps(&path, &xmp)?),
             };
             Ok(Some(kept).filter(|s| *s != xmp))
         }
@@ -1105,6 +1106,38 @@ mod tests {
             export(&source, &Params::default(), &source, &opts).unwrap();
             assert_eq!(Etag::of(&path).unwrap(), upright, "{metadata:?}");
         }
+    }
+
+    /// Writing over the source leaves darktable's history and Camera Raw's settings out of its own
+    /// sidecar, which darktable or Lightroom would apply again to the photo now holding the edit,
+    /// and keeps every other field.
+    #[test]
+    fn writing_over_the_source_leaves_the_edits_of_other_tools_out_of_its_own_sidecar() {
+        let dir = tempfile::tempdir().unwrap();
+        let source = photo(dir.path());
+        let fixture = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/darktable.xmp");
+        let edited = std::fs::read_to_string(fixture).unwrap().replace(
+            r#"xmp:Rating="1""#,
+            r#"xmp:Rating="1" xmlns:crs="http://ns.adobe.com/camera-raw-settings/1.0/" crs:Exposure2012="+0.35""#,
+        );
+        std::fs::write(sidecar::path_for(&source), edited).unwrap();
+        let opts = ExportOptions {
+            overwrite: true,
+            ..ExportOptions::default()
+        };
+        export(&source, &Params::default(), &source, &opts).unwrap();
+        let xmp = std::fs::read_to_string(sidecar::path_for(&source)).unwrap();
+        assert!(
+            !xmp.contains("darktable:history")
+                && !xmp.contains("iop_order")
+                && !xmp.contains("Exposure2012"),
+            "{xmp}"
+        );
+        assert!(
+            xmp.contains("auto_presets_applied") && xmp.contains("hlrecovery.arw"),
+            "{xmp}"
+        );
+        assert_eq!(sidecar::read(&source).unwrap().rating, Some(1));
     }
 
     #[test]
