@@ -100,6 +100,7 @@ Start with an hour on the laptop with the `gphoto2` CLI and a USB capture (Phase
 ## 5. Plan
 
 **Phase 0, protocol check on the laptop (no code, about an hour, by the user).**
+`docs/research/sony-phase0.sh` runs the steps below and writes the logs, the capture and the shots into one folder.
 Set USB Connection Mode to PC Remote, plug the camera in and unmount what gvfs mounted (`gio mount -l`, then `gio mount -u` on its `gphoto2://` address).
 Run the `gphoto2` CLI with `--summary`, `--list-all-config`, `--capture-image-and-download` and `--capture-preview`, each with `--debug --debug-logfile`, with a `usbmon` capture beside it.
 The issue's reporter captured and previewed before the model entry existed, so the distribution's libgphoto2 most likely drives the body through its generic PTP match, and only where it does not does libgphoto2's master need building into a scratch prefix.
