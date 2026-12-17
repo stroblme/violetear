@@ -36,6 +36,22 @@ fn double_click() -> std::time::Duration {
     std::time::Duration::from_millis(ms.max(0) as u64)
 }
 
+/// Read LensFun's database once, on a thread of its own once the main loop is idle, as a library
+/// opens, so the first render of the session finds it read and does not wait for it.
+fn read_lens_database_ahead() {
+    static AHEAD: std::sync::Once = std::sync::Once::new();
+    AHEAD.call_once(|| {
+        glib::idle_add_local_once(|| {
+            let spawned = std::thread::Builder::new()
+                .name("colibri-lensfun".to_string())
+                .spawn(develop::read_lens_database);
+            if let Err(e) = spawned {
+                tracing::warn!("Cannot read LensFun's database ahead: {e}");
+            }
+        });
+    });
+}
+
 pub struct Edit {
     /// The pane: the controls, or a status page while the loupe is not in front.
     pub root: gtk::Stack,
@@ -189,13 +205,17 @@ impl Edit {
     }
 
     /// Offer Overwrite only while the pane edits a photo in a format colibri writes, as it acts
-    /// on that one. Save As follows the photos in front (`Window::sync_front`).
+    /// on that one. Save As follows the photos in front (`Window::sync_front`). Once a library is
+    /// open, which syncs these, LensFun's database is read ahead too.
     pub fn sync_actions(&self) {
         let Some(window) = self.window() else {
             return;
         };
         let item = self.item();
         let library = window.library();
+        if library.is_some() {
+            read_lens_database_ahead();
+        }
         let unoffered = library.as_ref().and_then(|l| l.unoffered("win.overwrite"));
         let overwritable = unoffered.is_none()
             && (item.as_ref()).is_some_and(|i| save::format_of(i.rel().as_ref()).is_some());

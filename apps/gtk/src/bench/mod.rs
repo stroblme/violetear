@@ -112,8 +112,9 @@
 //!   with `bench menu done`. It writes, so it refuses a library outside `/tmp`.
 //! - `COLIBRI_BENCH_EDIT=1` (or `<file.png>` for a picture of the turned crop) with a folder
 //!   inside `/tmp`: opens its `DSCF0401.JPG`, the generated photo at a camera's size, in the loupe
-//!   with the Edit pane in front, and prints `bench edit preview <w>x<h>`, then for exposure and
-//!   noise reduction moved through their sliders and for the curve's middle point
+//!   with the Edit pane in front, and prints `bench edit preview <w>x<h> first-render <ms>
+//!   first-wall <ms>`, the engine's time and the time from the pane taking the photo, then for
+//!   exposure and noise reduction moved through their sliders and for the curve's middle point
 //!   `bench edit <slider> median <ms> worst <ms> render median <ms> worst <ms> n=<moves>`, each
 //!   move timed from the change to the frame that shows it before the next is made, and `bench
 //!   edit burst <moves> moves <n> renders last-frame <ms>` for moves made all at once. Then it

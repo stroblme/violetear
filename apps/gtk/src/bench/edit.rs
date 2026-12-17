@@ -50,8 +50,11 @@ fn open_large(window: &Rc<Window>) -> bool {
 /// What the editing drill is doing.
 enum Phase {
     Opening,
-    /// Waiting for the first render, the histogram's.
-    Rendering,
+    /// Waiting for the first render, the histogram's, timed from the paint that shows the Edit
+    /// pane holding the photo, as it asks for that render.
+    Rendering {
+        since: Option<Instant>,
+    },
     /// Move `n` of the slider `which` was made at `at`, asking render `asked`.
     Moving {
         which: usize,
@@ -109,17 +112,23 @@ pub fn latency(window: &Rc<Window>, shot_at: PathBuf) {
         match &*phase {
             Phase::Opening => {
                 if open_large(window) {
-                    *phase = Phase::Rendering;
+                    *phase = Phase::Rendering { since: None };
                 }
             }
-            Phase::Rendering => {
+            &Phase::Rendering { since } => {
+                let since = since.or_else(|| window.edit.item().map(|_| Instant::now()));
                 let (_, shown, size, ms) = loupe.renders();
-                if shown > 0 {
-                    println!(
-                        "bench edit preview {}x{} first-render {ms:.1}",
-                        size.0, size.1
-                    );
-                    *phase = start(window, &loupe, 0, 0);
+                match since.filter(|_| shown > 0) {
+                    Some(at) => {
+                        println!(
+                            "bench edit preview {}x{} first-render {ms:.1} first-wall {:.1}",
+                            size.0,
+                            size.1,
+                            at.elapsed().as_secs_f64() * 1e3
+                        );
+                        *phase = start(window, &loupe, 0, 0);
+                    }
+                    None => *phase = Phase::Rendering { since },
                 }
             }
             &Phase::Moving {

@@ -293,6 +293,12 @@ pub(crate) fn render(source: &Path, params: &Params) -> Result<Decoded> {
     Ok(decoded)
 }
 
+/// Read LensFun's database, which the first lens lookup of a session waits for otherwise, as an
+/// editor's first render does to say whether the photo has a profile.
+pub fn read_lens_database() {
+    lens::database();
+}
+
 /// `params` rendered onto `pixels` in place, keeping no stage's output, as a save does. The
 /// geometry gives `pixels` the size of its crop, and `lens` names the lens it was taken with.
 fn apply(pixels: &mut Rgba32F, params: &Params, lens: &LensInfo) {

@@ -93,20 +93,29 @@ pub(super) struct Profile {
 /// EXIF rarely records one.
 const DISTANCE: f32 = 1000.0;
 
-/// The profile of the lens `info` names, `None` where LensFun holds none. The database is read
-/// on the first call, in about 40 ms.
-pub(super) fn find(info: &LensInfo) -> Option<Profile> {
+/// LensFun's database, read on the first call, in about 40 ms, `None` where it does not read.
+pub(super) fn database() -> Option<&'static lensfun::Database> {
     static DATABASE: OnceLock<Option<lensfun::Database>> = OnceLock::new();
+    let read = || {
+        let start = std::time::Instant::now();
+        let database = lensfun::Database::load_bundled()
+            .inspect_err(|e| tracing::warn!("cannot read LensFun's database: {e}"))
+            .ok();
+        let ms = start.elapsed().as_secs_f64() * 1e3;
+        let thread = std::thread::current();
+        tracing::debug!(ms, thread = ?thread.name(), "read LensFun's database");
+        database
+    };
+    DATABASE.get_or_init(read).as_ref()
+}
+
+/// The profile of the lens `info` names, `None` where LensFun holds none. The database is read
+/// on the first call.
+pub(super) fn find(info: &LensInfo) -> Option<Profile> {
     if info.lens.is_empty() {
         return None;
     }
-    let database = DATABASE
-        .get_or_init(|| {
-            lensfun::Database::load_bundled()
-                .inspect_err(|e| tracing::warn!("cannot read LensFun's database: {e}"))
-                .ok()
-        })
-        .as_ref()?;
+    let database = database()?;
     let camera = database
         .find_cameras(Some(&info.make), &info.model)
         .into_iter()
