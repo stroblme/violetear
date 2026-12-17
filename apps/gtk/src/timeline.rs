@@ -6,16 +6,22 @@
 //! Each row's key is the span as `taken:` reads it (`2025`, `2025-08`, `2025-08-03`, `none`), and
 //! each row's children are a store of their own, spliced as the counts change, so a row that
 //! stays keeps its expansion and only its count moves.
+//!
+//! It counts the photos as the grid shows them: a stack once while stacks show, and every file on
+//! its own otherwise or over ssh, a CR3 on its JPEG's day.
 
 use crate::grid::changed_span;
 use crate::window::Window;
+use crate::work::off_thread;
 use adw::prelude::*;
+use colibri_core::Query;
 use colibri_core::index::Timeline as Counts;
 use gtk::subclass::prelude::*;
 use gtk::{gio, glib};
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
 use std::rc::{Rc, Weak};
+use std::time::Duration;
 
 /// The key of the undated photos' row.
 const UNDATED: &str = "none";
@@ -63,6 +69,12 @@ pub struct Timeline {
     selection: gtk::SingleSelection,
     /// Each span's children by its key, the years and No Date under `""`.
     stores: RefCell<HashMap<String, gio::ListStore>>,
+    /// Counts the libraries opened, so a count of the one before never lands.
+    ticket: Cell<u64>,
+    /// Whether a count is on its way, and whether the library changed since it was asked, so it
+    /// counts again once it lands, one count at a time.
+    counting: Cell<bool>,
+    again: Cell<bool>,
     window: Rc<RefCell<Weak<Window>>>,
 }
 
@@ -97,6 +109,9 @@ impl Timeline {
                 root,
                 selection,
                 stores,
+                ticket: Cell::new(0),
+                counting: Cell::new(false),
+                again: Cell::new(false),
                 window: Rc::default(),
             }
         });
@@ -142,15 +157,83 @@ impl Timeline {
             .clone()
     }
 
-    /// List the library open in `window`, whose counts [`set`](Self::set) brings.
-    pub fn open(&self, window: &Rc<Window>) {
-        self.window.replace(Rc::downgrade(window));
+    /// List the library open in `window`, whose counts [`refresh`](Self::refresh) brings, and
+    /// count again as the grid shows stacks or every photo, from the window's first library on.
+    pub fn open(self: &Rc<Self>, window: &Rc<Window>) {
+        let first = self
+            .window
+            .replace(Rc::downgrade(window))
+            .upgrade()
+            .is_none();
+        if first {
+            let (weak, timeline) = (Rc::downgrade(window), Rc::downgrade(self));
+            window.stacks.connect_toggled(move |_| {
+                if let (Some(window), Some(timeline)) = (weak.upgrade(), timeline.upgrade()) {
+                    timeline.refresh(&window);
+                }
+            });
+        }
+        self.ticket.set(self.ticket.get() + 1);
+        self.counting.set(false);
+        self.again.set(false);
         self.root.set_visible_child_name("tree");
+    }
+
+    /// Count the library's photos by the day they were taken on a worker, one count at a time,
+    /// and show them: each stack once while the grid shows stacks, a burst's shots joined by the
+    /// config's `burst_gap_s` as the grid joins them, and else every file. A library on a host
+    /// over ssh counts every file, since its stacks would fetch every photo at each burst of news.
+    // ponytail: the stacks are worked out from every photo of the library at each burst of its
+    // news, about 270 ms for 50,000 on AMCOMP, as the grid at the library's root works out its
+    // own. A count in the index's own query, the gap passed down, if a large library feels it.
+    pub fn refresh(self: &Rc<Self>, window: &Rc<Window>) {
+        if self.counting.replace(true) {
+            self.again.set(true);
+            return;
+        }
+        let Some(library) = window.library() else {
+            self.counting.set(false);
+            return;
+        };
+        let over_ssh = matches!(library.as_ref(), crate::source::Source::Ssh { .. });
+        let gap = (window.stacks.is_active() && !over_ssh).then(|| {
+            let seconds = window.shell.config.borrow().burst_gap_s;
+            // As the grid's `burst_gap`, none for a negative or NaN gap.
+            Duration::try_from_secs_f64(seconds.max(0.0)).unwrap_or(Duration::MAX)
+        });
+        let (ticket, weak, window) = (
+            self.ticket.get(),
+            Rc::downgrade(self),
+            Rc::downgrade(window),
+        );
+        glib::spawn_future_local(async move {
+            let found = off_thread("timeline", move || match gap {
+                Some(gap) => (library.stacks_under("", &Query::default(), gap))
+                    .map(|stacks| Counts::of_stacks(&stacks)),
+                None => library.timeline("", &Query::default()),
+            });
+            let found = found.await;
+            let Some(timeline) = weak.upgrade().filter(|t| t.ticket.get() == ticket) else {
+                return;
+            };
+            timeline.counting.set(false);
+            let Some(window) = window.upgrade() else {
+                return;
+            };
+            match found {
+                Some(Ok(counts)) => timeline.set(&counts),
+                Some(Err(e)) => window.toast(&format!("Cannot count the photos by date: {e}")),
+                None => {}
+            }
+            if timeline.again.take() {
+                timeline.refresh(&window);
+            }
+        });
     }
 
     /// Show `counts`, adding and removing only the rows of spans that came or went and changing
     /// the counts of the rest in place.
-    pub fn set(&self, counts: &Counts) {
+    fn set(&self, counts: &Counts) {
         let tree = tree(counts);
         // The spans whose children the tree has asked for, and those it has yet to ask for, which
         // are filled now so the tree finds them full.
@@ -185,6 +268,20 @@ impl Timeline {
     /// Whether a span is picked, its `taken:` being the search.
     pub fn picked(&self) -> bool {
         self.selection.selected_item().is_some()
+    }
+
+    /// The count the row of span `key` shows, once the tree has it.
+    #[cfg(feature = "bench")]
+    pub fn count(&self, key: &str) -> Option<u32> {
+        let parent = match key.len() {
+            7 | 10 => &key[..key.len() - 3],
+            _ => "",
+        };
+        let store = self.stores.borrow().get(parent)?.clone();
+        (0..store.n_items())
+            .filter_map(|i| store.item(i).and_downcast::<Span>())
+            .find(|span| span.key() == key)
+            .map(|span| span.count())
     }
 
     /// Pick the first span, as a click on its row does.

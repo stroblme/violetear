@@ -28,10 +28,12 @@
 //!   with `Ctrl+Shift+F`, then runs a smart album and a span of the timeline, picking a folder
 //!   after each, printing `bench search shown`, `hidden`, `from-loupe`, `album … folder=` and
 //!   `span … folder=` lines, clicks a year of the timeline open and shut, `bench search timeline
-//!   clicks`, and prints `bench search backspace` once a BackSpace pressed with the
-//!   `Ctrl+F` that slides the bar in has emptied its query. It exits 1 where the grid, the bar or
-//!   the Stacks toggle do not follow, the span loses its search or a folder keeps the album's or
-//!   the span's (`grid.rs`).
+//!   clicks`, reads the timeline's counts with stacks and with every photo on its own, `bench
+//!   search timeline stacked … flat …` (pictures of each), and prints `bench search backspace`
+//!   once a BackSpace pressed with the `Ctrl+F` that slides the bar in has emptied its query. It
+//!   exits 1 where the grid, the bar or the Stacks toggle do not follow, the span loses its
+//!   search, a folder keeps the album's or the span's, or the timeline counts a stack more than
+//!   once (`grid.rs`).
 //! - `COLIBRI_BENCH_CULL=1` with a folder inside `/tmp`: opens the loupe on the first photo,
 //!   presses `3` and `P` there, waits for the sidecar writes and prints
 //!   `bench cull <rel> rating=<n> flag=<f>` as the sidecar file reads back. It writes, so it

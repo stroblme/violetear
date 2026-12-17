@@ -16,7 +16,6 @@ use crate::window::Window;
 use crate::work::off_thread;
 use crate::{compare, cull, menu, survey};
 use adw::prelude::*;
-use colibri_core::Query;
 use gtk::{gdk, gio, glib};
 use std::collections::HashMap;
 use std::rc::Rc;
@@ -249,11 +248,7 @@ impl Window {
 
     /// Count the library's photos by the day they were taken on a worker, for the timeline.
     fn refresh_timeline(self: &Rc<Self>) {
-        let count = |l: &Source| l.timeline("", &Query::default());
-        self.ask_library("timeline", count, |window, found| match found {
-            Ok(counts) => window.timeline.set(&counts),
-            Err(e) => window.toast(&format!("Cannot count the photos by date: {e}")),
-        });
+        self.timeline.refresh(self);
     }
 
     /// Search the whole library for `query` in the grid, brought to the front, as a smart album

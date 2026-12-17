@@ -7,7 +7,7 @@
 
 mod filter;
 
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::path::{Path, PathBuf};
 
 use chrono::{DateTime, Datelike, FixedOffset, NaiveDate, NaiveDateTime};
@@ -18,6 +18,7 @@ use rusqlite::{Connection, OptionalExtension, Transaction, TransactionBehavior, 
 use crate::photo::{Exif, Flag, Gps, Kind, Label, Meta, Photo};
 use crate::quality::{Measures, Reason, Suspect, Thresholds};
 use crate::query::Query;
+use crate::stack::Stack;
 use crate::{Error, Result};
 
 pub use crate::walk::{File, Stat};
@@ -121,6 +122,15 @@ impl Timeline {
     /// How many photos each month has, as its year and month, oldest first.
     pub fn months(&self) -> Vec<((i32, u32), u32)> {
         self.sum_by(|day| (day.year(), day.month()))
+    }
+
+    /// `stacks` counted once each, as the grid shows them while it shows stacks, on the day of
+    /// their first photo with a capture time, the top's where it has one.
+    pub fn of_stacks(stacks: &[Stack]) -> Timeline {
+        counted(stacks.iter().map(|stack| {
+            let taken = stack.photos.iter().find_map(|p| p.exif.taken);
+            taken.map(|t| t.date())
+        }))
     }
 
     /// The days' counts summed over each run of days that share a `key`.
@@ -233,30 +243,30 @@ impl Index {
     }
 
     /// How many photos `q` matches on each day, in `folder` and every folder below it, `""`
-    /// being the whole library.
+    /// being the whole library. A file with no capture time of its own, as a CR3 reads none,
+    /// counts on its partner's day, the earliest of the files of its folder that share its stem.
     pub fn timeline(&self, folder: &str, q: &Query) -> Result<Timeline> {
         let (cond, values) = scope(folder, true, q);
-        // `taken` is the capture time read as UTC, so its UTC date is the day the camera said.
-        let sql = format!(
-            "SELECT date(taken / 1000.0, 'unixepoch'), count(*) FROM photos WHERE {cond}
-             GROUP BY 1 ORDER BY 1"
-        );
+        let sql = format!("SELECT folder, name, taken FROM photos WHERE {cond}");
         let mut stmt = self.conn.prepare_cached(&sql)?;
         let rows = stmt.query_map(rusqlite::params_from_iter(values), |r| {
-            Ok((r.get::<_, Option<String>>(0)?, r.get::<_, u32>(1)?))
+            let at: Option<i64> = r.get(2)?;
+            Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?, at))
         })?;
-        let mut timeline = Timeline::default();
-        for row in rows {
-            match row? {
-                (Some(day), count) => {
-                    let day = NaiveDate::parse_from_str(&day, "%Y-%m-%d")
-                        .map_err(|e| Error::Library(format!("the index's day {day}: {e}")))?;
-                    timeline.days.push((day, count));
-                }
-                (None, count) => timeline.undated = count,
+        let rows: Vec<(String, String, Option<i64>)> = rows.collect::<rusqlite::Result<_>>()?;
+        let stem = |name: &str| Path::new(name).file_stem().map(|s| s.to_os_string());
+        let mut partners: HashMap<(&str, _), i64> = HashMap::new();
+        for (folder, name, at) in &rows {
+            if let Some(at) = *at {
+                let earliest = partners.entry((folder.as_str(), stem(name))).or_insert(at);
+                *earliest = (*earliest).min(at);
             }
         }
-        Ok(timeline)
+        // `taken` is the capture time read as UTC, so its UTC date is the day the camera said.
+        Ok(counted(rows.iter().map(|(folder, name, at)| {
+            let at = at.or_else(|| partners.get(&(folder.as_str(), stem(name))).copied());
+            at.and_then(taken).map(|t| t.date())
+        })))
     }
 
     /// The photos in `folder` and every folder below it that `q` matches and that the analysis
@@ -472,6 +482,21 @@ impl Index {
     /// its rows were read at. That table lives and dies with the file, as the rows do.
     pub fn connection(&self) -> &Connection {
         &self.conn
+    }
+}
+
+/// `dates` counted by the day each names, oldest first, those that name none apart.
+fn counted(dates: impl Iterator<Item = Option<NaiveDate>>) -> Timeline {
+    let (mut days, mut undated) = (BTreeMap::new(), 0);
+    for date in dates {
+        match date {
+            Some(day) => *days.entry(day).or_insert(0) += 1,
+            None => undated += 1,
+        }
+    }
+    Timeline {
+        days: days.into_iter().collect(),
+        undated,
     }
 }
 
@@ -755,11 +780,12 @@ impl From<rusqlite::Error> for Error {
 pub(crate) mod tests {
     use super::*;
 
-    /// Write a row for an image at `rel` with `exif`, as a walk would have read it.
+    /// Write a row for a photo at `rel` with `exif`, of the kind its extension names, as a walk
+    /// would have read it.
     pub(crate) fn put_image(index: &mut Index, rel: &str, exif: &Exif) {
         let file = File {
             rel: rel.to_string(),
-            kind: Kind::Image,
+            kind: Kind::of(Path::new(rel)).unwrap_or(Kind::Image),
             stat: Stat {
                 size: 1,
                 mtime_ns: 1,
@@ -812,6 +838,78 @@ pub(crate) mod tests {
     /// A listing leaves out a hidden folder below it, with the folders inside that one, while the
     /// hidden folder itself or one inside it lists its own photos, and a folder that only begins
     /// like the hidden one stays.
+    /// Times the timeline's count of 50,000 photos, half of them CR3s beside their JPEGs, and
+    /// the stacks worked out from every photo, as the timeline counts them while stacks show.
+    #[test]
+    #[ignore = "a timing, run with --release --ignored --nocapture"]
+    fn timeline_of_50000_photos() {
+        let cache = tempfile::tempdir().unwrap();
+        let mut index = Index::open_at(&cache.path().join("i.db")).unwrap();
+        let start = NaiveDateTime::parse_from_str("2025-01-01 00:00", "%Y-%m-%d %H:%M").unwrap();
+        let tx = index.write_tx().unwrap();
+        for i in 0..25_000 {
+            for (ext, kind) in [("JPG", Kind::Image), ("CR3", Kind::Raw)] {
+                let file = File {
+                    rel: format!("{}/IMG_{i:05}.{ext}", i / 500),
+                    kind,
+                    stat: Stat {
+                        size: 1,
+                        mtime_ns: 1,
+                        xmp_mtime_ns: None,
+                    },
+                    ino: 1,
+                };
+                let exif = Exif {
+                    taken: (kind == Kind::Image).then(|| start + chrono::Duration::seconds(i * 97)),
+                    model: "R6".to_string(),
+                    ..Default::default()
+                };
+                put(&tx, &file, &exif, &Meta::default()).unwrap();
+            }
+        }
+        tx.commit().unwrap();
+        let started = std::time::Instant::now();
+        let counted = index.timeline("", &Query::default()).unwrap();
+        let counted_ms = started.elapsed().as_secs_f64() * 1000.0;
+        let started = std::time::Instant::now();
+        let photos = index.photos("", true, &Query::default()).unwrap();
+        let stacks = crate::stack::stacks(photos, std::time::Duration::from_secs(1));
+        Timeline::of_stacks(&stacks);
+        let stacked_ms = started.elapsed().as_secs_f64() * 1000.0;
+        println!(
+            "bench timeline 50000 photos counted {counted_ms:.0} ms undated={} stacked {stacked_ms:.0} ms stacks={}",
+            counted.undated,
+            stacks.len()
+        );
+    }
+
+    /// A CR3 counts on its JPEG's day, and while stacks show the pair and the burst it starts
+    /// count once.
+    #[test]
+    fn a_raw_takes_its_partners_day_and_a_stack_counts_once() {
+        let cache = tempfile::tempdir().unwrap();
+        let mut index = Index::open_at(&cache.path().join("i.db")).unwrap();
+        let at = |t: &str| Exif {
+            taken: NaiveDateTime::parse_from_str(&format!("2025-08-03 {t}"), "%Y-%m-%d %H:%M:%S")
+                .ok(),
+            model: "R6".to_string(),
+            ..Default::default()
+        };
+        put_image(&mut index, "a/IMG_1.JPG", &at("10:00:00"));
+        put_image(&mut index, "a/IMG_1.CR3", &Exif::default());
+        put_image(&mut index, "a/IMG_2.JPG", &at("10:00:01"));
+        // Its stem only begins like the pair's.
+        put_image(&mut index, "a/IMG_10.CR3", &Exif::default());
+        let day = NaiveDate::from_ymd_opt(2025, 8, 3).unwrap();
+
+        let files = index.timeline("", &Query::default()).unwrap();
+        assert_eq!((files.days, files.undated), (vec![(day, 3)], 1));
+        let photos = index.photos("", true, &Query::default()).unwrap();
+        let stacks = crate::stack::stacks(photos, std::time::Duration::from_secs(1));
+        let stacked = Timeline::of_stacks(&stacks);
+        assert_eq!((stacked.days, stacked.undated), (vec![(day, 1)], 1));
+    }
+
     #[test]
     fn a_listing_leaves_out_the_hidden_folders_below_it() {
         let cache = tempfile::tempdir().unwrap();
