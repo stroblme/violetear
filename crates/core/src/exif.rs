@@ -1,7 +1,8 @@
 //! A photo's embedded EXIF: capture time, camera, lens, exposure, GPS and orientation.
 //!
-//! `kamadak-exif` reads it from JPEG, TIFF and the TIFF-based raws, PNG, WebP and HEIF. A file it
-//! cannot read, a CR3, a video or a placeholder among them, has no EXIF, which is no error.
+//! `kamadak-exif` reads it from JPEG, TIFF and the TIFF-based raws, PNG, WebP and HEIF, and
+//! `rawler` from a RAW it cannot read, as a CR3, a RAF, an ORF or an RW2. A file neither reads, a
+//! video or a placeholder among them, has no EXIF, which is no error.
 
 mod dimensions;
 
@@ -13,8 +14,8 @@ use std::path::Path;
 use ::exif::{Context, In, Reader, Tag, Value};
 use chrono::{FixedOffset, NaiveDateTime};
 
-use crate::photo::Exif;
-use crate::{Error, Result};
+use crate::photo::{Exif, Kind};
+use crate::{Error, Result, raw};
 
 /// How much of a TIFF is read first, since a raw keeps its EXIF near the start of tens of
 /// megabytes and the crate reads a whole TIFF into memory.
@@ -29,6 +30,13 @@ pub fn read(path: &Path) -> Result<Exif> {
     let mut file = BufReader::new(file);
     let mut out = match parse(&mut file) {
         Ok(exif) => fill(&exif),
+        Err(e) if Kind::of(path) == Some(Kind::Raw) => raw::exif(path).unwrap_or_else(|raw| {
+            tracing::debug!(
+                "{}: no EXIF read: {e}, nor by rawler: {raw}",
+                path.display()
+            );
+            Exif::default()
+        }),
         Err(e) => {
             tracing::debug!("{}: no EXIF read: {e}", path.display());
             Exif::default()
