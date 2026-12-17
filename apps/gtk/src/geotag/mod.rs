@@ -21,6 +21,7 @@ use chrono::{DateTime, Duration, Utc};
 use colibri_core::geotag::{self, Point};
 use colibri_core::{Gps, Meta, Photo};
 use gtk::{gio, glib};
+use shumate::prelude::*;
 use std::cell::{Cell, RefCell};
 use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
@@ -523,6 +524,8 @@ impl Geotag {
         self.misses.set_visible(!planned.misses.is_empty());
         self.dots.remove_all();
         let placed = &planned.placed;
+        let viewport = self.map.viewport().expect("a map has a viewport");
+        let (middle, _) = crate::map::world(viewport.latitude(), viewport.longitude());
         for gps in placed.iter().step_by(placed.len().div_ceil(DOTS).max(1)) {
             let dot = gtk::Box::builder()
                 .width_request(10)
@@ -531,10 +534,11 @@ impl Geotag {
                 .build();
             let marker = shumate::Marker::builder()
                 .child(&dot)
-                .latitude(gps.lat)
-                .longitude(gps.lon)
                 .can_target(false)
                 .build();
+            // On the copy of the world nearest the preview's middle, past the antimeridian too.
+            let (x, y) = crate::map::world(gps.lat, gps.lon);
+            crate::map::stand(&marker, &viewport, (crate::map::across(x, middle), y));
             self.dots.add_marker(&marker);
         }
         self.apply.set_sensitive(!planned.placed.is_empty());

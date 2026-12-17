@@ -219,9 +219,15 @@
 //!   zoom=<z> markers=<n> clusters=<m> photos=<p> located=<l> tiles=drawn` once it has fitted every
 //!   place and drawn that view's tiles, then `bench map zoom=13 markers=<n> clusters=<m>
 //!   photos=<p>` zoomed into the Alps and `bench map apart zoom=13 overlaps=<o>`, then `bench map
-//!   zurich markers=<n> nudged=<k>` at Show on Map's zoom over Zürich. It exits 1 unless the fit
+//!   zurich markers=<n> nudged=<k>` at Show on Map's zoom over Zürich. Then it moves those four
+//!   photos across the antimeridian, two of them a stone's throw apart on it, and shows the Family
+//!   folder, printing `bench map seam fitted zoom=<z> markers=<n> photos=4 shown=<s>` once the fit
+//!   has drawn its markers and `bench map seam joined west=<w> east=<e>`, the photos the cluster
+//!   on the antimeridian shows at zoom 10 from either side of it. It exits 1 unless the fit
 //!   shows every located photo, its tiles are drawn within five seconds, the Alps part into
-//!   markers none of which overlap and a marker over Zürich steps off the city's name.
+//!   markers none of which overlap, a marker over Zürich steps off the city's name, the fit across
+//!   the antimeridian goes past zoom 5 with every photo drawn and the cluster on it shows both its
+//!   photos from either side.
 //! - `COLIBRI_BENCH_GEOTAG=1` with a folder inside `/tmp`: writes a GPX beside it that covers the
 //!   first half of the Family folder's photos, opens the Geotag dialog on that folder with it, and
 //!   prints `bench geotag matched=<n> unmatched=<m>` from its plan. It scrolls a wheel's notch
@@ -260,9 +266,10 @@
 //!   `bench undo info mixed=true` once the pane follows the index's news, and presses Tab in the
 //!   Tags entry, printing `bench undo tab focus=<widget>`, and exits 1 where Tab stopped on a
 //!   details value. It writes, so it refuses a library outside `/tmp`.
-//! - `COLIBRI_BENCH_OPEN=<map|info|geotag|export|nextcloud>` with a folder inside `/tmp`: opens the
-//!   Map tab, the Info pane on a photo placed in Zürich, the Geotag dialog with the
-//!   geotag drill's track, the batch dialog with the preset export drill's preset, or Add
+//! - `COLIBRI_BENCH_OPEN=<map|seam|info|geotag|geotag-seam|export|nextcloud>` with a folder inside
+//!   `/tmp`: opens the Map tab, the Map tab on the Family folder with four of its photos placed
+//!   across the antimeridian, the Info pane on a photo placed in Zürich, the Geotag dialog with the
+//!   geotag drill's track or one across the antimeridian a point every ten minutes, the batch dialog with the preset export drill's preset, or Add
 //!   Nextcloud Account… signing in through the test server over the folder, and leaves it to the
 //!   pointer for a screenshot. It prints nothing and does not quit.
 //! - `COLIBRI_BENCH_ZOOM=1` (or `<file.png>` for a picture after the steps) with a folder: opens

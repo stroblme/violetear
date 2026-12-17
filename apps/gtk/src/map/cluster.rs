@@ -9,7 +9,7 @@ use std::collections::BTreeMap;
 use std::f64::consts::PI;
 
 /// The world's width in pixels at zoom 0, one tile.
-const TILE: f64 = 256.0;
+pub const TILE: f64 = 256.0;
 /// The farthest latitude Web Mercator draws, where the world is square.
 const MAX_LATITUDE: f64 = 85.051_128_78;
 
@@ -22,7 +22,14 @@ pub fn world(lat: f64, lon: f64) -> (f64, f64) {
     (x, y)
 }
 
-/// The latitude and longitude of the world point `(x, y)`.
+/// The copy of the world point across `x` nearest `to`, the short way round the antimeridian, as
+/// the world repeats past its edges.
+pub fn across(x: f64, to: f64) -> f64 {
+    x + ((to - x) / TILE).round() * TILE
+}
+
+/// The latitude and longitude of the world point `(x, y)`, a longitude past ±180 for one past the
+/// world's edges.
 pub fn location(x: f64, y: f64) -> (f64, f64) {
     let lat = (PI * (1.0 - 2.0 * y / TILE)).sinh().atan().to_degrees();
     (lat, x / TILE * 360.0 - 180.0)
@@ -64,8 +71,11 @@ pub fn clusters(spots: &[(f64, f64)], zoom: u32, cell: f64) -> Vec<Cluster> {
             let n = members.len() as f64;
             // Each across from the first the short way round, then back onto the world.
             let first = points[members[0]].0;
-            let across = |x: f64| x + ((first - x) / TILE).round() * TILE;
-            let x = members.iter().map(|&i| across(points[i].0)).sum::<f64>() / n;
+            let x = members
+                .iter()
+                .map(|&i| across(points[i].0, first))
+                .sum::<f64>()
+                / n;
             let y = members.iter().map(|&i| points[i].1).sum::<f64>() / n;
             let (lat, lon) = location(x.rem_euclid(TILE), y);
             Cluster {
@@ -80,24 +90,35 @@ pub fn clusters(spots: &[(f64, f64)], zoom: u32, cell: f64) -> Vec<Cluster> {
 
 /// The centre and the zoom, at most `max_zoom`, that show every one of `spots` within the middle
 /// four fifths of a `width` × `height` view, `None` for no spots.
+///
+/// Across, the span is the least that holds every spot round the world, which leaves out the
+/// widest gap between neighbours, the antimeridian's among them and kept out among equals, so
+/// spots either side of the antimeridian are framed the short way across it.
 pub fn fit(
     spots: &[(f64, f64)],
     width: f64,
     height: f64,
     max_zoom: f64,
 ) -> Option<(f64, f64, f64)> {
-    let points = spots.iter().map(|&(lat, lon)| world(lat, lon));
-    let (lo, hi) = points.fold(None, |bounds, (x, y)| match bounds {
-        None => Some(((x, y), (x, y))),
-        Some(((lx, ly), (hx, hy))) => Some(((lx.min(x), ly.min(y)), (hx.max(x), hy.max(y)))),
-    })?;
+    let points: Vec<(f64, f64)> = spots.iter().map(|&(lat, lon)| world(lat, lon)).collect();
+    let (top, bottom) = (points.iter()).fold((f64::MAX, f64::MIN), |(top, bottom), p| {
+        (top.min(p.1), bottom.max(p.1))
+    });
+    let mut xs: Vec<f64> = points.iter().map(|p| p.0).collect();
+    xs.sort_by(f64::total_cmp);
+    let (first, last) = (*xs.first()?, *xs.last()?);
+    // Each gap and the spot east of it.
+    let gaps = xs.windows(2).map(|w| (w[1] - w[0], w[1]));
+    let (gap, west) =
+        (gaps.chain([(first + TILE - last, first)])).max_by(|a, b| a.0.total_cmp(&b.0))?;
+    let across = TILE - gap;
     // How many doublings bring `extent` to four fifths of `size`.
     let zoom = |extent: f64, size: f64| match extent > 0.0 {
         true => (0.8 * size / extent).log2(),
         false => max_zoom,
     };
-    let z = zoom(hi.0 - lo.0, width).min(zoom(hi.1 - lo.1, height));
-    let (lat, lon) = location((lo.0 + hi.0) / 2.0, (lo.1 + hi.1) / 2.0);
+    let z = zoom(across, width).min(zoom(bottom - top, height));
+    let (lat, lon) = location((west + across / 2.0).rem_euclid(TILE), (top + bottom) / 2.0);
     Some((lat, lon, z.clamp(1.0, max_zoom)))
 }
 
@@ -151,6 +172,31 @@ mod tests {
         assert_eq!(fiji.len(), 1);
         assert!(fiji[0].lon.abs() > 179.9, "{}", fiji[0].lon);
         assert_eq!(clusters(&[(51.48, -0.01), (51.48, 0.01)], 8, 64.0).len(), 1);
+    }
+
+    /// Fiji and Samoa, either side of the antimeridian, and two photos a stone's throw apart on
+    /// it, framed the short way across it, and the copy of a place nearest a view across it.
+    #[test]
+    fn a_fit_across_the_antimeridian_frames_the_places_the_short_way() {
+        let spots = [
+            (-17.7, 178.1),
+            (-13.8, -171.8),
+            (-16.8, 179.99),
+            (-16.8, -179.99),
+        ];
+        let (lat, lon, zoom) = fit(&spots, 800.0, 600.0, 15.0).unwrap();
+        assert!(lon < -176.0 && lon > -177.5 && lat < -14.0, "{lat} {lon}");
+        assert!(zoom > 5.0, "{zoom}");
+        let scale = 2f64.powf(zoom);
+        let (cx, cy) = world(lat, lon);
+        for (x, y) in spots.map(|(lat, lon)| world(lat, lon)) {
+            let x = across(x, cx);
+            assert!(((x - cx) * scale).abs() <= 400.0 && ((y - cy) * scale).abs() <= 300.0);
+        }
+        assert_eq!(across(1.0, 255.0), 257.0);
+        assert_eq!(across(255.0, 1.0), -1.0);
+        assert_eq!(across(100.0, 120.0), 100.0);
+        assert!((location(257.0, 128.0).1 - 181.40625).abs() < 1e-9);
     }
 
     #[test]

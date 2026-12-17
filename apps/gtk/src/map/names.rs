@@ -58,12 +58,13 @@ impl Names {
         let around = (tx - 1..=tx + 1).flat_map(|x| (ty - 1..=ty + 1).map(move |y| (x, y)));
         let mut boxes = Vec::new();
         let mut read = self.read.borrow_mut();
-        // ponytail: no wrap at the antimeridian, as the map's markers have none there either.
-        for (cx, cy) in around.filter(|&(x, y)| (0..side).contains(&x) && (0..side).contains(&y)) {
-            let cities =
-                (read.entry((cx, cy, depth))).or_insert_with(|| tiles::cities(cx, cy, depth));
+        for (cx, cy) in around.filter(|&(_, y)| (0..side).contains(&y)) {
+            // A column past the world's edge is one across the antimeridian, a world away.
+            let (column, away) = (cx.rem_euclid(side), f64::from(cx.div_euclid(side)) * 256.0);
+            let cities = (read.entry((column, cy, depth)))
+                .or_insert_with(|| tiles::cities(column, cy, depth));
             for city in cities.iter().filter(|c| c.zoom <= level) {
-                let at = ((city.x - x) * scale, (city.y - y) * scale);
+                let at = ((city.x + away - x) * scale, (city.y - y) * scale);
                 if at.0.abs() > near + WIDEST || at.1.abs() > near + size {
                     continue;
                 }

@@ -1,12 +1,19 @@
 //! A cluster's marker: its top photo's thumbnail in a rounded frame with how many photos it
 //! holds, selecting them in the grid on a click or Space and opening the loupe on its top photo on
 //! a double-click or Enter.
+//!
+//! A marker stands on the copy of the world nearest the view, which may lie past the
+//! antimeridian. libshumate clamps a marker's longitude to ±180 and places it by that alone, so
+//! such a marker stands on the antimeridian and its own layout draws its child the rest of the
+//! way ([`stand`]).
 
-use super::cluster::Cluster;
+use super::cluster::{self, Cluster};
 use crate::item::Item;
 use crate::window::Window;
 use gtk::prelude::*;
+use gtk::subclass::prelude::*;
 use gtk::{gdk, glib};
+use shumate::prelude::*;
 use std::collections::HashSet;
 use std::rc::{Rc, Weak};
 
@@ -20,6 +27,9 @@ pub struct Pin {
     pub picture: gtk::Picture,
     pub members: Vec<String>,
     pub top: String,
+    /// The world point it stands on, past the world's edges for one past the antimeridian.
+    #[cfg(feature = "bench")]
+    pub at: std::cell::Cell<(f64, f64)>,
 }
 
 impl Pin {
@@ -76,8 +86,85 @@ impl Pin {
             picture,
             members,
             top,
+            #[cfg(feature = "bench")]
+            at: std::cell::Cell::new(cluster::world(cluster.lat, cluster.lon)),
         }
     }
+
+    /// Stand the marker on the map of `viewport` on the world point `at` ([`stand`]).
+    pub fn stand(&self, viewport: &shumate::Viewport, at: (f64, f64)) {
+        stand(&self.marker, viewport, at);
+        #[cfg(feature = "bench")]
+        self.at.set(at);
+    }
+}
+
+/// Stand `marker` on the map of `viewport` on the world point `(x, y)`, which may lie past the
+/// antimeridian, where it stands on the antimeridian and its layout ([`Past`]) draws its child the
+/// rest of the way.
+pub fn stand(marker: &shumate::Marker, viewport: &shumate::Viewport, (x, y): (f64, f64)) {
+    let layout = marker.layout_manager().and_downcast::<Past>();
+    let layout = layout.unwrap_or_else(|| {
+        let layout: Past = glib::Object::new();
+        layout.imp().viewport.set(Some(viewport));
+        marker.set_layout_manager(Some(layout.clone()));
+        layout
+    });
+    let edge = x.clamp(0.0, cluster::TILE);
+    layout.imp().past.set(x - edge);
+    let (lat, lon) = cluster::location(edge, y);
+    marker.set_location(lat, lon);
+    // The location may stay where the rest past the antimeridian changed.
+    marker.queue_allocate();
+}
+
+mod imp {
+    use gtk::subclass::prelude::*;
+    use gtk::{glib, graphene, gsk};
+    use shumate::prelude::*;
+    use std::cell::Cell;
+
+    /// A marker's layout, which draws its child [`past`](Self::past) world pixels, at the view's
+    /// zoom, from where libshumate stands it. The layer lays the marker out again as the view
+    /// moves, and the map stands it again as the view zooms.
+    #[derive(Default)]
+    pub struct Past {
+        pub past: Cell<f64>,
+        pub viewport: glib::WeakRef<shumate::Viewport>,
+    }
+
+    #[glib::object_subclass]
+    impl ObjectSubclass for Past {
+        const NAME: &'static str = "ColibriPastLayout";
+        type Type = super::Past;
+        type ParentType = gtk::LayoutManager;
+    }
+
+    impl ObjectImpl for Past {}
+
+    impl LayoutManagerImpl for Past {
+        fn measure(
+            &self,
+            marker: &gtk::Widget,
+            orientation: gtk::Orientation,
+            for_size: i32,
+        ) -> (i32, i32, i32, i32) {
+            (marker.first_child()).map_or((0, 0, -1, -1), |c| c.measure(orientation, for_size))
+        }
+
+        fn allocate(&self, marker: &gtk::Widget, width: i32, height: i32, baseline: i32) {
+            let zoom = self.viewport.upgrade().map_or(0.0, |v| v.zoom_level());
+            let dx = (self.past.get() * 2f64.powf(zoom)) as f32;
+            let moved = gsk::Transform::new().translate(&graphene::Point::new(dx, 0.0));
+            if let Some(child) = marker.first_child() {
+                child.allocate(width, height, baseline, Some(moved));
+            }
+        }
+    }
+}
+
+glib::wrapper! {
+    pub struct Past(ObjectSubclass<imp::Past>) @extends gtk::LayoutManager;
 }
 
 /// A click or Space selects the marker's photos in the grid, a double-click or Enter opens the
