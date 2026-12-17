@@ -4,11 +4,12 @@
 Usage: build-aux/world-tiles.py <out-file>, run by `make world`, which supplies shapely, pyshp and
 mapbox-vector-tile through uv.
 
-It downloads Natural Earth's ocean, lakes, land borders, countries and populated places and cuts
-them into Mapbox Vector Tiles for zoom levels 0 to DEPTH, the 1:50m data up to zoom 3 and the
-1:10m data below it. The layers take OpenMapTiles' names: `water` (class ocean or lake),
-`boundary` and `place` (class country or city, with its name, the zoom it shows from and a
-rank). A place shows from Natural Earth's own zoom, except a country smaller than SMALL_KM2,
+It downloads Natural Earth's ocean, lakes, land borders, countries and populated places, and its
+urban areas and rivers, and cuts them into Mapbox Vector Tiles for zoom levels 0 to DEPTH, the
+1:50m data up to zoom 3 and the 1:10m data below it, where the urban areas and rivers start. The
+layers take OpenMapTiles' names: `water` (class ocean or lake), `boundary`, `landuse` (class
+residential), `waterway` (class river) and `place` (class country or city, with its name, the zoom
+it shows from and a rank). A place shows from Natural Earth's own zoom, except a country smaller than SMALL_KM2,
 whose name waits until SMALL_ZOOM (user decision 2026-12-15). Every place goes into the deepest
 tiles, as a deeper zoom draws them larger.
 
@@ -37,6 +38,8 @@ MAX_LAT = 85.0511287798
 SMALL_KM2 = 2000
 SMALL_ZOOM = 7
 NATURAL_EARTH = "https://naciscdn.org/naturalearth"
+# Each layer's geometry, as a cut can leave a polygon's edge as a line.
+KINDS = {"water": "Polygon", "boundary": "LineString", "landuse": "Polygon", "waterway": "LineString"}
 
 
 def read(name):
@@ -66,17 +69,21 @@ def km2(geom):
 
 
 def sources():
-    """Each zoom's water and borders, simplified to half a tile pixel before they are cut, so two
-    tiles draw an edge alike where they meet, and the places."""
+    """Each zoom's water and borders, and from zoom 4 its urban areas and rivers, simplified to half
+    a tile pixel before they are cut, so two tiles draw an edge alike where they meet, and the
+    places."""
     zooms = {}
     for scale, levels in (("50m", range(0, 4)), ("10m", range(4, DEPTH + 1))):
         water = [(project(g), {"class": "ocean"}) for g, _ in read(f"{scale}/physical/ne_{scale}_ocean")]
         water += [(project(g), {"class": "lake"}) for g, _ in read(f"{scale}/physical/ne_{scale}_lakes")]
         borders = [(project(g), {"admin_level": 2}) for g, _ in read(f"{scale}/cultural/ne_{scale}_admin_0_boundary_lines_land")]
+        layers = [("water", water), ("boundary", borders)]
+        if scale == "10m":
+            layers.append(("landuse", [(project(g), {"class": "residential"}) for g, _ in read("10m/cultural/ne_10m_urban_areas")]))
+            layers.append(("waterway", [(project(g), {"class": "river"}) for g, _ in read("10m/physical/ne_10m_rivers_lake_centerlines")]))
         for z in levels:
             tolerance = 0.5 / EXTENT / (1 << z)
-            zooms[z] = {name: [(g.simplify(tolerance), props) for g, props in features]
-                        for name, features in (("water", water), ("boundary", borders))}
+            zooms[z] = {name: [(g.simplify(tolerance), props) for g, props in features] for name, features in layers}
     places = []
     for g, r in read("50m/cultural/ne_50m_admin_0_countries"):
         shown = float(r["MIN_LABEL"]) if km2(g) >= SMALL_KM2 else max(float(r["MIN_LABEL"]), SMALL_ZOOM)
@@ -95,11 +102,13 @@ def tile(z, x, y, zooms, places, trees):
     area = box(x / n - pad, y / n - pad, (x + 1) / n + pad, (y + 1) / n + pad)
     to_tile = [n * EXTENT, 0, 0, n * EXTENT, -x * EXTENT, -y * EXTENT]
     layers = []
-    for name, kind in (("water", "Polygon"), ("boundary", "LineString")):
+    for name, kind in KINDS.items():
+        if name not in zooms[z]:
+            continue
         features = []
         for i in trees[z][name].query(area):
             geom, props = zooms[z][name][i]
-            # Only the parts of the layer's own kind, as a cut can leave a polygon's edge as a line.
+            # Only the parts of the layer's own kind.
             parts = [p for p in shapely.get_parts(geom.intersection(area)) if p.geom_type == kind]
             if parts:
                 cut = shapely.union_all(parts) if kind == "Polygon" else shapely.multilinestrings(parts)
