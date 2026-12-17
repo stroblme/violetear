@@ -84,10 +84,17 @@ server:
 		echo "    uv tool install cargo-zigbuild && ln -s \$$HOME/.local/share/uv/tools/cargo-zigbuild/bin/python-zig \$$HOME/.local/bin/zig"; \
 		exit 1; }
 	rustup target add $(SERVER_ARCHES:%=%-unknown-linux-musl)
+	@# Each build is packed beside itself as the XZ archive an upload sends, with the SHA-256 of the
+	@# binary, that of the archive and the binary's length in sums the app checks before it sends
+	@# the archive, as accent packs its servers. The sums go last, so a cut run leaves none that
+	@# name the new archive.
 	@for arch in $(SERVER_ARCHES); do \
-		$(CARGO) zigbuild -p colibri-cli --profile server --target "$$arch-unknown-linux-musl" \
-			|| exit 1; \
-		echo "Server binary: $(call SERVER_BIN,$$arch)"; \
+		bin=$(call SERVER_BIN,$$arch); \
+		$(CARGO) zigbuild -p colibri-cli --profile server --target "$$arch-unknown-linux-musl" && \
+		xz -6 -c "$$bin" > "$$bin.xz.part" && mv -f "$$bin.xz.part" "$$bin.xz" && \
+		{ sha256sum < "$$bin"; sha256sum < "$$bin.xz"; wc -c < "$$bin"; } | sed 's/ .*//' \
+			> "$$bin.xz.sha256" || exit 1; \
+		echo "Server binary: $$bin, $$(wc -c < "$$bin.xz") bytes packed"; \
 	done
 
 # An installed binary's symbols, in a file named by its build id under $(LIBDIR)/debug, where gdb
@@ -111,11 +118,12 @@ install: dist
 		$(DESTDIR)$(DATADIR)/icons/hicolor/symbolic/apps/$(APP_ID)-symbolic.svg
 	@# Best effort: `make server` needs a musl toolchain, and everything but a library on another
 	@# machine works without it. $(LIBDIR)/colibri is `../lib/colibri` seen from the binary in
-	@# $(BINDIR), one of the places `ssh::server_places` looks.
-	-@for arch in $(SERVER_ARCHES); do \
-		test ! -f $(call SERVER_BIN,$$arch) || \
-			install -Dm644 $(call SERVER_BIN,$$arch) $(DESTDIR)$(LIBDIR)/colibri/colibri-cli-$$arch; \
-	done; true
+	@# $(BINDIR), one of the places `ssh::server_places` looks, and each server's archive and sums
+	@# go beside it.
+	-@for arch in $(SERVER_ARCHES); do for suffix in "" .xz .xz.sha256; do \
+		test ! -f $(call SERVER_BIN,$$arch)$$suffix || install -Dm644 \
+			$(call SERVER_BIN,$$arch)$$suffix $(DESTDIR)$(LIBDIR)/colibri/colibri-cli-$$arch$$suffix; \
+	done; done; true
 	@# Best effort: without these the launcher and icon can take a re-login to appear. Never into
 	@# a DESTDIR, whose caches would end up in a package and clash with the system's own.
 ifndef DESTDIR
