@@ -334,6 +334,13 @@ fn conflicts(conflicts: &[Conflict]) -> HashMap<&str, Vec<String>> {
                 let taken = format!("{} is taken by a file that stays", name(to));
                 said.entry(from).or_default().push(taken);
             }
+            Conflict::Partner { to, from } => {
+                let partner = format!(
+                    "{} stays under the new name and would stack with it",
+                    name(to)
+                );
+                said.entry(from).or_default().push(partner);
+            }
         }
     }
     said
