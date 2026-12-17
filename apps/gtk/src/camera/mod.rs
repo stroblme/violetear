@@ -1,26 +1,30 @@
 //! The Camera tab: a Sony Alpha in PC Remote mode tethered over USB (user decisions 2026-12-17),
-//! with where it stands, the folder its shots land in, Shoot (`F12`) and the session's shots as
-//! they land.
+//! with its live view, the folder its shots land in, Shoot (`F12`) and the session's shots as they
+//! land.
 //!
 //! A thread of the tab's own holds the session (`colibri_camera::Camera`) and polls it for shots,
 //! fired from here or on the camera's own shutter, and lands each in the folder named by the
 //! import's template (`import::land_shot`), so the watcher brings it into the grid as any new
 //! photo. GNOME's gvfs mounts a camera it sees and so holds it, so that mount is let go first.
-//! The stage above the shots leaves room for Phase 1b's live view over a strip of settings.
+//! While the tab is in front the thread also fetches live-view frames and decodes them, handing
+//! the newest to the tab.
 
 use crate::window::Window;
 use crate::work::off_thread;
 use adw::prelude::*;
 use colibri_camera::Transport;
-use gtk::{gio, glib};
+use gtk::{gdk, gio, glib};
 use std::cell::{Cell, RefCell};
 use std::path::{Path, PathBuf};
 use std::rc::{Rc, Weak};
-use std::sync::mpsc;
+use std::sync::{Arc, Mutex, PoisonError, mpsc};
 use std::time::Duration;
 
 /// How long a poll waits for the camera's news, which a press of Shoot waits behind at most.
 const POLL: Duration = Duration::from_millis(100);
+/// How long the live view waits after the camera had no frame ready, where libgphoto2 waits 20 ms,
+/// so a frame comes at most this late.
+const RETRY: Duration = Duration::from_millis(10);
 /// A shot's thumbnail in the strip, and the last shot on the stage, the spec's xx-large.
 const THUMB: u32 = 128;
 const STAGE: u32 = 1024;
@@ -35,11 +39,15 @@ enum Command {
     Shoot,
     /// Land the shots in this folder from now on.
     Folder(PathBuf),
+    /// Fetch the live view, while the tab is in front, or stop.
+    Live(bool),
 }
 
 /// What the session tells the tab.
 enum News {
     Connected(String),
+    /// A live-view frame waits in the session's slot.
+    Frame,
     /// A shot landed, its rendered file first.
     Landed(Vec<PathBuf>),
     /// A shot that did not land, with why.
@@ -48,13 +56,21 @@ enum News {
     Ended(Option<String>),
 }
 
+/// Where the session leaves the newest live-view frame, decoded, for the tab to take. A frame the
+/// tab has not taken yet is replaced, so a busy main loop skips frames and never queues them.
+type Slot = Arc<Mutex<Option<gdk::Texture>>>;
+
 pub struct Camera {
     pub page: gtk::Box,
     stage: gtk::Stack,
     status: adw::StatusPage,
     retry: gtk::Button,
-    /// The last shot, which the stage shows once one landed.
+    /// The last shot, which the stage shows once one landed where no live view comes.
     last: gtk::Picture,
+    /// The live view, which the stage shows once its first frame came.
+    live: gtk::Picture,
+    /// The session's newest frame.
+    slot: RefCell<Slot>,
     strip: gtk::Box,
     shots: gtk::ScrolledWindow,
     said: gtk::Label,
@@ -76,6 +92,9 @@ pub struct Camera {
     /// Every shot landed, by its files' paths, for the drill.
     #[cfg(feature = "bench")]
     pub(crate) paths: RefCell<Vec<Vec<PathBuf>>>,
+    /// How many live-view frames were shown, for the drill.
+    #[cfg(feature = "bench")]
+    pub(crate) frames: Cell<u32>,
     window: Weak<Window>,
 }
 
@@ -93,13 +112,8 @@ pub fn open(window: &Rc<Window>) {
 
 /// Shoot, as the button and `F12` do.
 pub fn shoot(window: &Window) {
-    if let Some(commands) = window
-        .camera
-        .borrow()
-        .as_ref()
-        .and_then(|c| c.commands.borrow().clone())
-    {
-        let _ = commands.send(Command::Shoot);
+    if let Some(camera) = window.camera.borrow().as_ref() {
+        camera.ask(Command::Shoot);
     }
 }
 
@@ -144,13 +158,21 @@ impl Camera {
             .margin_start(12)
             .margin_end(12)
             .build();
-        // Where the live view and its strip of settings go in Phase 1b.
+        // Where it stands, the live view, or the last shot where no live view comes.
         let stage = gtk::Stack::builder()
             .vexpand(true)
             .transition_type(gtk::StackTransitionType::Crossfade)
             .build();
+        let live = gtk::Picture::builder()
+            .content_fit(gtk::ContentFit::Contain)
+            .margin_top(12)
+            .margin_bottom(12)
+            .margin_start(12)
+            .margin_end(12)
+            .build();
         stage.add_named(&status, Some("status"));
         stage.add_named(&last, Some("last"));
+        stage.add_named(&live, Some("live"));
         let strip = gtk::Box::builder()
             .spacing(6)
             .margin_start(12)
@@ -207,6 +229,8 @@ impl Camera {
             status,
             retry,
             last,
+            live,
+            slot: RefCell::default(),
             strip,
             shots,
             said,
@@ -221,9 +245,24 @@ impl Camera {
             landed: Cell::new(0),
             #[cfg(feature = "bench")]
             paths: RefCell::default(),
+            #[cfg(feature = "bench")]
+            frames: Cell::new(0),
             window: Rc::downgrade(window),
         });
         camera.show_folder();
+        // The live view runs while the tab is in front.
+        let weak = Rc::downgrade(&camera);
+        camera.page.connect_map(move |_| {
+            if let Some(camera) = weak.upgrade() {
+                camera.ask(Command::Live(true));
+            }
+        });
+        let weak = Rc::downgrade(&camera);
+        camera.page.connect_unmap(move |_| {
+            if let Some(camera) = weak.upgrade() {
+                camera.ask(Command::Live(false));
+            }
+        });
         let weak = Rc::downgrade(&camera);
         camera.retry.connect_clicked(move |_| {
             if let Some(camera) = weak.upgrade() {
@@ -237,6 +276,33 @@ impl Camera {
             }
         });
         camera
+    }
+
+    /// Ask `command` of the session, where one is up.
+    fn ask(&self, command: Command) {
+        if let Some(commands) = self.commands.borrow().as_ref() {
+            let _ = commands.send(command);
+        }
+    }
+
+    /// Show the session's newest frame in the stage.
+    fn show_frame(&self) {
+        let frame = self
+            .slot
+            .borrow()
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .take();
+        let Some(frame) = frame else {
+            return;
+        };
+        self.live.set_paintable(Some(&frame));
+        // Unless the session is ending meanwhile.
+        if self.ready() {
+            self.stage.set_visible_child_name("live");
+        }
+        #[cfg(feature = "bench")]
+        self.frames.set(self.frames.get() + 1);
     }
 
     fn root(&self) -> Option<PathBuf> {
@@ -307,14 +373,19 @@ impl Camera {
         let template = window.shell.config.borrow().import_template.clone();
         self.template.replace(template.clone());
         let (finished, done) = mpsc::channel::<()>();
+        let slot = Slot::default();
+        self.slot.replace(slot.clone());
         let started = std::thread::Builder::new()
             .name("camera".into())
             .spawn(move || {
-                session(link, folder, &template, &asked, &tell);
+                session(link, folder, &template, &asked, &tell, &slot);
                 drop(finished);
             });
         if let Err(e) = started {
             return self.ended(Some(format!("Cannot start the session: {e}")));
+        }
+        if self.page.is_mapped() {
+            let _ = commands.send(Command::Live(true));
         }
         self.commands.replace(Some(commands));
         self.done.replace(Some(done));
@@ -325,6 +396,7 @@ impl Camera {
         self.shots.set_visible(false);
         self.landed.set(0);
         self.last.set_paintable(None::<&gtk::gdk::Paintable>);
+        self.live.set_paintable(None::<&gtk::gdk::Paintable>);
         self.say("Connecting", "", true);
         let (weak, nth) = (Rc::downgrade(self), self.session.get() + 1);
         self.session.set(nth);
@@ -343,10 +415,13 @@ impl Camera {
             return;
         };
         match news {
+            News::Frame => return self.show_frame(),
             News::Connected(name) => {
                 self.said.set_label(&format!("{name} is connected"));
                 self.ready.replace(Some(name.clone()));
-                if self.landed.get() == 0 {
+                if self.live.paintable().is_some() {
+                    self.stage.set_visible_child_name("live");
+                } else if self.landed.get() == 0 {
                     let (place, template) = (self.folder_label.label(), self.template.borrow());
                     let said = format!(
                         "Shoot here or on the camera, and each shot lands in {place} as {template}"
@@ -440,7 +515,10 @@ impl Camera {
                 camera.last.set_paintable(texture.as_ref());
             }
         });
-        self.stage.set_visible_child_name("last");
+        // The live view keeps the stage, where one comes.
+        if self.live.paintable().is_none() {
+            self.stage.set_visible_child_name("last");
+        }
         #[cfg(feature = "bench")]
         self.paths.borrow_mut().push(paths);
     }
@@ -519,8 +597,8 @@ impl Camera {
         self.ready.borrow().is_some()
     }
 
-    /// Whether the stage and every shot of the strip show their thumbnails, for the drill's
-    /// picture.
+    /// Whether the stage shows its live view or last shot and every shot of the strip its
+    /// thumbnail, for the drill's picture.
     #[cfg(feature = "bench")]
     pub(crate) fn shown(&self) -> bool {
         let mut tile = self.strip.first_child();
@@ -535,7 +613,7 @@ impl Camera {
             }
             tile = button.next_sibling();
         }
-        self.last.paintable().is_some()
+        self.live.paintable().is_some() || self.last.paintable().is_some()
     }
 
     /// End the session and wait for it, [`FINISH`] at most, as the window closes.
@@ -573,13 +651,15 @@ async fn unmount(device: &str) {
 }
 
 /// The session on the camera `link` opens: shoot when asked, poll for shots and land each in
-/// `folder` named by `template`, until the tab lets go of its end of `asked` or the camera goes.
+/// `folder` named by `template` and, while the tab is in front, leave each live-view frame decoded
+/// in `slot`, until the tab lets go of its end of `asked` or the camera goes.
 fn session(
     link: impl FnOnce() -> colibri_camera::Result<Box<dyn Transport>>,
     mut folder: PathBuf,
     template: &str,
     asked: &mpsc::Receiver<Command>,
     tell: &futures_channel::mpsc::UnboundedSender<News>,
+    slot: &Slot,
 ) {
     let say = |news| _ = tell.unbounded_send(news);
     let mut camera = match link().and_then(colibri_camera::Camera::connect) {
@@ -615,6 +695,9 @@ fn session(
             ))),
         }
     };
+    // Whether the tab is in front, whether the camera gives a live view, and whether it had no
+    // frame ready when last asked.
+    let (mut live, mut gives_live, mut waiting) = (false, true, false);
     let failed = loop {
         match asked.try_recv() {
             Ok(Command::Shoot) => {
@@ -623,15 +706,52 @@ fn session(
                 }
             }
             Ok(Command::Folder(to)) => (folder, next) = (to, 1),
+            Ok(Command::Live(on)) => live = on,
             Err(mpsc::TryRecvError::Disconnected) => break None,
             Err(mpsc::TryRecvError::Empty) => {}
         }
-        let shots = match camera.poll(POLL) {
+        // ponytail: the settings are read before each frame, which the a7C II took 11 to 128 ms
+        // for under libgphoto2's debug log; read them every POLL while viewing if that halves the
+        // frame rate.
+        let viewing = live && gives_live;
+        let wait = match (viewing, waiting) {
+            (false, _) => POLL,
+            (true, false) => Duration::ZERO,
+            (true, true) => RETRY,
+        };
+        let shots = match camera.poll(wait) {
             Ok(shots) => shots,
             Err(e) => break Some(format!("Cannot reach the camera: {e}")),
         };
         for shot in shots {
             land(shot, &folder, &mut next);
+        }
+        if !viewing {
+            continue;
+        }
+        match camera.frame() {
+            Ok(Some(jpeg)) => {
+                waiting = false;
+                match gdk::Texture::from_bytes(&glib::Bytes::from_owned(jpeg)) {
+                    Ok(frame) => {
+                        let mut newest = slot.lock().unwrap_or_else(PoisonError::into_inner);
+                        // The tab hears of a frame only where it took the last one.
+                        if newest.replace(frame).is_none() {
+                            say(News::Frame);
+                        }
+                    }
+                    Err(e) => tracing::debug!("a live-view frame does not decode: {e}"),
+                }
+            }
+            Ok(None) => waiting = true,
+            Err(colibri_camera::Error::Usb(e)) => {
+                break Some(format!("Cannot reach the camera: {e}"));
+            }
+            // The session shoots on without it.
+            Err(e) => {
+                gives_live = false;
+                say(News::Lost(format!("The camera gives no live view: {e}")));
+            }
         }
     };
     // The files read and still waiting for a partner, which the camera holds no more.

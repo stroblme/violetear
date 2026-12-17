@@ -2,21 +2,29 @@
 //! answers as the a7C II answered libgphoto2 in Phase 0, its device info, extended device info and
 //! settings replayed from that recording with a made-up serial, and each of its shots the photo
 //! it was handed, with a zero-byte RAW beside it in RAW+JPEG mode, as the generated library's RAWs
-//! are.
+//! are. Its live view is a landscape ImageMagick drew at the recorded frame's 1024×680, behind the
+//! header the a7C II sent with its frame.
 //!
 //! It keeps the recording's hazards: a shot is counted in `ObjectInMemory` as 1 before 0x8001,
 //! reading a file before it counts is refused and noted, and `ObjectAdded` comes after the file
-//! was read.
+//! was read. A live-view frame asked for too soon is refused, as libgphoto2 found.
 
 use crate::ptp::{self, Container, ObjectInfo};
 use crate::{Error, Result, Transport};
 use std::collections::VecDeque;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 const DEVICE_INFO: &[u8] = include_bytes!("../tests/fixtures/sony-ilce-7cm2-deviceinfo.bin");
 const EXTENSION: &[u8] = include_bytes!("../tests/fixtures/sony-ilce-7cm2-extdeviceinfo.bin");
 const PROPS: &[u8] = include_bytes!("../tests/fixtures/sony-ilce-7cm2-props.bin");
+/// What came before the JPEG in the a7C II's live-view frame, its offset and length first.
+const LIVE_VIEW_HEADER: &[u8] =
+    include_bytes!("../tests/fixtures/sony-ilce-7cm2-liveview-header.bin");
+pub(crate) const LIVE_VIEW_JPEG: &[u8] = include_bytes!("../tests/fixtures/liveview.jpg");
+/// How often a new live-view frame is ready, 30 a second. That is a guess, as Phase 0 recorded a
+/// single frame.
+const FRAME: Duration = Duration::from_millis(33);
 /// The a7C II's bulk packet.
 const PACKET: usize = 512;
 const GENERAL_ERROR: u16 = 0x2002;
@@ -54,6 +62,11 @@ struct State {
     /// Where the blob holds the values of `ObjectInMemory` and `FocusFound`.
     in_memory: usize,
     focus: usize,
+    /// When the last live-view frame was handed over, and how many were.
+    frame_at: Option<Instant>,
+    frames: u32,
+    /// Live-view frames asked for while a file waited in memory.
+    busy: u32,
 }
 
 impl Fake {
@@ -87,6 +100,9 @@ impl Fake {
             early: 0,
             in_memory: place(ptp::OBJECT_IN_MEMORY),
             focus: place(ptp::FOCUS_FOUND),
+            frame_at: None,
+            frames: 0,
+            busy: 0,
         })))
     }
 
@@ -114,6 +130,16 @@ impl Fake {
     pub fn early(&self) -> u32 {
         self.state().early
     }
+
+    /// How many live-view frames were handed over.
+    pub fn frames(&self) -> u32 {
+        self.state().frames
+    }
+
+    /// How many live-view frames were asked for while a file waited in the camera's memory.
+    pub fn busy(&self) -> u32 {
+        self.state().busy
+    }
 }
 
 impl State {
@@ -132,6 +158,16 @@ impl State {
         let size = bytes.len() as u32;
         self.memory
             .push_back((ObjectInfo { format, size, name }, bytes));
+    }
+
+    /// The live view's next frame: the recorded header, its JPEG's length put right, and the JPEG.
+    fn frame(&mut self) -> Vec<u8> {
+        self.frames += 1;
+        self.frame_at = Some(Instant::now());
+        let mut frame = LIVE_VIEW_HEADER.to_vec();
+        frame[4..8].copy_from_slice(&(LIVE_VIEW_JPEG.len() as u32).to_le_bytes());
+        frame.extend(LIVE_VIEW_JPEG);
+        frame
     }
 
     /// What `ObjectInMemory` says now.
@@ -170,6 +206,24 @@ impl State {
                 blob[self.focus] = if self.focused { 2 } else { 1 };
                 self.counting = self.counting.saturating_sub(1);
                 (Some(blob), ptp::OK)
+            }
+            ptp::GET_OBJECT_INFO | ptp::GET_OBJECT if params.first() == Some(&ptp::LIVE_VIEW) => {
+                if self.in_memory() != 0 {
+                    self.busy += 1;
+                }
+                // As the a7C II described its frame.
+                let info = ObjectInfo {
+                    format: ptp::JPEG,
+                    size: 0x4b000,
+                    name: "DSC09999.JPG".into(),
+                };
+                match command.code {
+                    ptp::GET_OBJECT_INFO => (Some(info.pack()), ptp::OK),
+                    _ if self.frame_at.is_some_and(|at| at.elapsed() < FRAME) => {
+                        (None, ptp::ACCESS_DENIED)
+                    }
+                    _ => (Some(self.frame()), ptp::OK),
+                }
             }
             ptp::GET_OBJECT_INFO | ptp::GET_OBJECT if params.first() == Some(&ptp::SHOT_HANDLE) => {
                 match (self.in_memory() > 0x8000, command.code) {

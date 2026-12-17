@@ -36,6 +36,10 @@ pub(crate) const SDIO_CONTROL_DEVICE: u16 = 0x9207;
 pub(crate) const SDIO_GET_ALL_EXT_DEVICE_PROP_INFO: u16 = 0x9209;
 
 pub(crate) const OK: u16 = 0x2001;
+/// What the live-view object answers while the camera has no frame for it, as a ZV-1 does for up
+/// to a second, and while it is asked again too soon.
+pub(crate) const INVALID_OBJECT_HANDLE: u16 = 0x2009;
+pub(crate) const ACCESS_DENIED: u16 = 0x200f;
 pub(crate) const SESSION_ALREADY_OPEN: u16 = 0x201e;
 
 pub(crate) const VENDOR_SONY: u32 = 0x11;
@@ -55,6 +59,8 @@ pub(crate) const HALF_PRESS: u16 = 0xd2c1;
 pub(crate) const FULL_PRESS: u16 = 0xd2c2;
 /// The one handle the files in the camera's memory are read from, each in turn.
 pub(crate) const SHOT_HANDLE: u32 = 0xffff_c001;
+/// The live view's frame, a JPEG behind a header.
+pub(crate) const LIVE_VIEW: u32 = 0xffff_c002;
 /// The formats of a shot.
 #[cfg(any(test, feature = "fake"))]
 pub(crate) const JPEG: u16 = 0x3801;
@@ -63,6 +69,16 @@ pub(crate) const SONY_RAW: u16 = 0xb101;
 const STRING: u16 = 0xffff;
 /// An array type is its element's type with this bit.
 const ARRAY: u16 = 0x4000;
+
+/// The JPEG of a live-view frame, which the frame's header places: its offset in the first 32
+/// bits and its length in the next. libgphoto2 found a header holding `FF D8` itself, so the JPEG
+/// has to start where the offset says.
+pub(crate) fn live_view_jpeg(frame: &[u8]) -> Option<&[u8]> {
+    let mut r = Reader::new(frame);
+    let (offset, len) = (r.u32()? as usize, r.u32()? as usize);
+    let jpeg = frame.get(offset..offset.checked_add(len)?)?;
+    jpeg.starts_with(&[0xff, 0xd8]).then_some(jpeg)
+}
 
 /// One container as it came: a command, data, a response or an event.
 #[derive(Debug, Clone, PartialEq, Eq)]

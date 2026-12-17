@@ -14,7 +14,7 @@
 
 //! Tethering a Sony Alpha through colibri's own PTP (user decisions 2026-12-17): a session that
 //! takes the camera over as Sony's remote, presses its shutter and downloads each shot, a shot
-//! fired on the camera's own shutter as well.
+//! fired on the camera's own shutter as well, and fetches its live view.
 //!
 //! The camera is reached through a [`Transport`], USB on `nusb` (`usb.rs`) or the fake camera of
 //! the tests and drills (`fake.rs`). Everything here blocks, so a window runs it on a thread.
@@ -96,6 +96,8 @@ pub struct Camera {
     pub protocol: u16,
     /// The files downloaded whose partner may still come, with when each came.
     held: Vec<(File, Instant)>,
+    /// Every property as the camera described it last.
+    props: Vec<Prop>,
 }
 
 impl Camera {
@@ -110,6 +112,7 @@ impl Camera {
             info: DeviceInfo::default(),
             protocol: 200,
             held: Vec::new(),
+            props: Vec::new(),
         };
         camera.transact("open a session", ptp::OPEN_SESSION, &[1], None)?;
         let (info, _) = camera.transact("say who it is", ptp::GET_DEVICE_INFO, &[], None)?;
@@ -150,11 +153,16 @@ impl Camera {
         (self.transact("connect", ptp::SDIO_CONNECT, &params, None)).map(drop)
     }
 
-    /// Every property the camera describes, read afresh.
-    pub fn props(&mut self) -> Result<Vec<Prop>> {
+    /// Every property as the camera described it last, which [`Camera::poll`] reads afresh.
+    pub fn props(&self) -> &[Prop] {
+        &self.props
+    }
+
+    fn read_props(&mut self) -> Result<()> {
         let op = ptp::SDIO_GET_ALL_EXT_DEVICE_PROP_INFO;
         let (blob, _) = self.transact("describe its settings", op, &[], None)?;
-        Ok(ptp::sony_props(&blob))
+        self.props = ptp::sony_props(&blob);
+        Ok(())
     }
 
     /// Press the shutter halfway and fully, hold it until the camera has focus or a second has
@@ -164,16 +172,44 @@ impl Camera {
         self.control(ptp::HALF_PRESS, 2)?;
         self.control(ptp::FULL_PRESS, 2)?;
         let start = Instant::now();
-        let mut props = self.props()?;
-        let manual = ptp::number(&props, ptp::FOCUS_MODE) == Some(1);
+        self.read_props()?;
+        let manual = ptp::number(&self.props, ptp::FOCUS_MODE) == Some(1);
         while !manual
             && start.elapsed() < FOCUS
-            && !matches!(ptp::number(&props, ptp::FOCUS_FOUND), Some(2 | 3))
+            && !matches!(ptp::number(&self.props, ptp::FOCUS_FOUND), Some(2 | 3))
         {
-            props = self.props()?;
+            self.read_props()?;
         }
         self.control(ptp::FULL_PRESS, 1)?;
         self.control(ptp::HALF_PRESS, 1)
+    }
+
+    /// The live view's next frame, a JPEG, or `None` while the camera has none ready or holds a
+    /// file in its memory, as libgphoto2 reads it: the frame's info, then the frame.
+    ///
+    /// libgphoto2 asks again for up to 50 tries, which here is the caller's next turn, so a press
+    /// of Shoot never waits behind it.
+    pub fn frame(&mut self) -> Result<Option<Vec<u8>>> {
+        // Unread files stall the camera, and no recording shows a frame read meanwhile is safe.
+        if ptp::number(&self.props, ptp::OBJECT_IN_MEMORY).is_some_and(|n| n != 0) {
+            return Ok(None);
+        }
+        let handle = [ptp::LIVE_VIEW];
+        let not_yet = |e: &Error| {
+            matches!(e, Error::Refused { code, .. }
+                if [ptp::INVALID_OBJECT_HANDLE, ptp::ACCESS_DENIED].contains(code))
+        };
+        let what = "describe its live view";
+        match self.transact(what, ptp::GET_OBJECT_INFO, &handle, None) {
+            Err(e) if not_yet(&e) => return Ok(None),
+            answer => answer?,
+        };
+        let frame = match self.transact("hand over its live view", ptp::GET_OBJECT, &handle, None) {
+            Err(e) if not_yet(&e) => return Ok(None),
+            answer => answer?.0,
+        };
+        let jpeg = ptp::live_view_jpeg(&frame).ok_or(Error::Garbled("a live-view frame"))?;
+        Ok(Some(jpeg.to_vec()))
     }
 
     fn control(&mut self, button: u16, value: u16) -> Result<()> {
@@ -181,8 +217,9 @@ impl Camera {
         (self.transact("press the shutter", op, &[button.into()], Some(&data))).map(drop)
     }
 
-    /// Wait up to `wait` for the camera's news, download what waits in its memory and answer the
-    /// shots complete by now: files sharing a stem, or one that waited [`SETTLE`] for a partner.
+    /// Wait up to `wait` for the camera's news, read its settings afresh, download what waits in
+    /// its memory and answer the shots complete by now: files sharing a stem, or one that waited
+    /// [`SETTLE`] for a partner.
     ///
     /// The camera counts the files it holds in `ObjectInMemory`, from 0x8001 once one can be read,
     /// each from one handle in turn. An event only says to look, since libgphoto2 found a file
@@ -193,8 +230,9 @@ impl Camera {
             while self.link.event(Duration::ZERO)?.is_some() {}
         }
         for _ in 0..BATCH {
+            self.read_props()?;
             // A blob read short of the count would read as no shot for ever.
-            let count = ptp::number(&self.props()?, ptp::OBJECT_IN_MEMORY)
+            let count = ptp::number(&self.props, ptp::OBJECT_IN_MEMORY)
                 .ok_or(Error::Garbled("settings without the count of its files"))?;
             if count <= 0x8000 {
                 break;

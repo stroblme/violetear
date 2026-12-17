@@ -10,7 +10,7 @@ use gtk::prelude::*;
 use std::cell::Cell;
 use std::path::PathBuf;
 use std::rc::Rc;
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 /// The generated photo the fake camera shoots, taken on 2025-08-03 by its EXIF.
 const PHOTO: &str = "2025/2025-08 Alps/IMG_0105.JPG";
@@ -26,10 +26,13 @@ const NAMES: [&[&str]; 3] = [
     &["tether_004.JPG", "tether_004.ARW"],
 ];
 
+/// How long the live view's frame rate is counted.
+const COUNTED: Duration = Duration::from_secs(2);
+
 /// `COLIBRI_BENCH_CAMERA`: shoot once from the Camera tab under the import's default template and
-/// close it, then under a counting one shoot from the tab, fire the camera's own shutter and shoot
-/// a RAW+JPEG pair, printing where each landed, and wait for the grid to list them before closing
-/// the tab again, which ends each session.
+/// close it, then under a counting one watch the live view, shoot from the tab,
+/// fire the camera's own shutter and shoot a RAW+JPEG pair, printing where each landed, and wait
+/// for the grid to list them before closing the tab again, which ends each session.
 pub fn camera(window: &Rc<Window>, picture: Option<PathBuf>) {
     let started = Cell::new(false);
     after_paint(window, move |window| {
@@ -107,6 +110,7 @@ async fn drill(weak: std::rc::Weak<Window>, root: PathBuf, picture: Option<PathB
     window.shell.update(|c| c.import_template = TEMPLATE.into());
     let fake = Fake::new(photo.clone());
     connect(&window, &fake).await;
+    live(&window, &camera, &fake).await;
     shoot();
     soon(
         &win,
@@ -155,6 +159,9 @@ async fn drill(weak: std::rc::Weak<Window>, root: PathBuf, picture: Option<PathB
     if first.early() + fake.early() > 0 {
         failed("a shot was read before the camera counted it");
     }
+    if fake.busy() > 0 {
+        failed("a live-view frame was asked for while a shot waited in the camera's memory");
+    }
     // The watcher brings them into the grid as any new photo, shown each on its own, since the
     // fake camera's shots share their capture time and so stack as a burst.
     window.stacks.set_active(false);
@@ -183,4 +190,63 @@ async fn drill(weak: std::rc::Weak<Window>, root: PathBuf, picture: Option<PathB
     close(&window, &camera, &fake).await;
     println!("bench camera closed session=closed");
     quit(&win);
+}
+
+/// Count the live view's frames shown and the fake camera's handed over for [`COUNTED`], with the
+/// longest the main loop went without a turn meanwhile, then bring the grid to the front and see
+/// no frame fetched, and the Camera tab back and see frames again.
+async fn live(window: &Rc<Window>, camera: &Rc<Camera>, fake: &Fake) {
+    let win = window.window.downgrade();
+    let never = "the live view never showed a frame";
+    soon(&win, 10, "camera", never, || {
+        (camera.frames.get() > 0).then_some(())
+    })
+    .await;
+    // A tick every 2 ms, as the tree drill counts its stalls.
+    let (last, stall) = (
+        Rc::new(Cell::new(Instant::now())),
+        Rc::new(Cell::new(0.0f64)),
+    );
+    let ticker = glib::timeout_add_local(Duration::from_millis(2), {
+        let (last, stall) = (last.clone(), stall.clone());
+        move || {
+            let gap = last.replace(Instant::now()).elapsed().as_secs_f64() * 1000.0;
+            stall.set(stall.get().max(gap));
+            glib::ControlFlow::Continue
+        }
+    });
+    let (shown, handed, start) = (camera.frames.get(), fake.frames(), Instant::now());
+    glib::timeout_future(COUNTED).await;
+    ticker.remove();
+    let secs = start.elapsed().as_secs_f64();
+    println!(
+        "bench camera live fps={:.1} camera-fps={:.1} longest-stall {:.1}",
+        f64::from(camera.frames.get() - shown) / secs,
+        f64::from(fake.frames() - handed) / secs,
+        stall.get()
+    );
+    let Some(grid) = window.grid() else {
+        fail("camera", "the library has no grid");
+    };
+    window.tabs.set_selected_page(&window.tabs.page(&grid.page));
+    // A frame on its way when the tab left may still land.
+    glib::timeout_future(Duration::from_millis(200)).await;
+    let paused = fake.frames();
+    glib::timeout_future(Duration::from_millis(500)).await;
+    let fetched = fake.frames() - paused;
+    window
+        .tabs
+        .set_selected_page(&window.tabs.page(&camera.page));
+    let never = "the live view never came back with the tab";
+    soon(&win, 10, "camera", never, || {
+        (fake.frames() > paused + 1).then_some(())
+    })
+    .await;
+    println!("bench camera paused fetched={fetched} resumed=true");
+    if fetched > 0 {
+        fail(
+            "camera",
+            "the live view went on with the tab behind the grid",
+        );
+    }
 }

@@ -371,14 +371,18 @@
 //!   with a folder inside `/tmp`: connects the camera crate's fake camera in the Camera tab, which
 //!   reaches the app only through `camera::open_with`, printing `bench camera connected <ms>`, and
 //!   shoots once under the import's default template, printing `bench camera dated <rel>`, then
-//!   closes the tab. Then it puts `tether_001.JPG` in the root, names shots by `tether_{seq:3}`,
-//!   connects again, shoots from the tab, fires the camera's own shutter and shoots a RAW+JPEG
-//!   pair, printing `bench camera shot|fired|pair <names>` as each lands, `bench camera listed
-//!   files=5` once the grid lists them, each on its own, and `bench camera closed session=closed`
-//!   once closing the tab closed the session. It exits 1 unless the first takes
-//!   `2025/2025-08-03/DSC00001.JPG` and the rest `tether_002.JPG`, `tether_003.JPG` and
-//!   `tether_004.JPG` with `tether_004.ARW`, they hold what the camera sent, none was read before
-//!   the camera counted it and each tab's close closed its session.
+//!   closes the tab. Then it puts `tether_001.JPG` in the root, names shots by `tether_{seq:3}` and
+//!   connects again. It counts the live view's frames for two seconds, printing `bench camera live
+//!   fps=<shown> camera-fps=<handed over> longest-stall <ms>`, brings the grid to the front and
+//!   the Camera tab back, printing `bench camera paused fetched=0 resumed=true`. Then it shoots
+//!   from the tab, fires the camera's own shutter and shoots a RAW+JPEG pair, printing `bench
+//!   camera shot|fired|pair <names>` as each lands, `bench camera listed files=5` once the grid
+//!   lists them, each on its own, and `bench camera closed session=closed` once closing the tab
+//!   closed the session. It exits 1 unless the first takes `2025/2025-08-03/DSC00001.JPG` and the
+//!   rest `tether_002.JPG`, `tether_003.JPG` and `tether_004.JPG` with `tether_004.ARW`, they hold
+//!   what the camera sent, none was read before the camera counted it, no frame was fetched
+//!   behind the grid or while a shot waited in the camera, and each tab's close closed its
+//!   session.
 
 mod camera;
 mod commands;

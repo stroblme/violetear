@@ -120,3 +120,34 @@ fn a_file_filling_its_last_packet_reads_whole_with_its_response_after() {
     camera.shoot().unwrap();
     assert_eq!(next_shot(&mut camera)[0].name, "DSC00002.JPG");
 }
+
+#[test]
+fn a_live_view_frame_is_the_jpeg_behind_its_header_asked_for_as_libgphoto2_asked() {
+    let fake = Fake::new(PHOTO.to_vec());
+    let mut camera = Camera::connect(Box::new(fake.clone())).unwrap();
+    let before = fake.sent().len();
+    assert_eq!(
+        camera.frame().unwrap().as_deref(),
+        Some(fake::LIVE_VIEW_JPEG)
+    );
+    // As gphoto2 --capture-preview asked the a7C II, but for their transactions.
+    let asked: Vec<Vec<u8>> = (fake.sent()[before..].iter())
+        .map(|c| [&c[..8], &c[12..]].concat())
+        .collect();
+    let recorded = [
+        "10 00 00 00 01 00 08 10 02 c0 ff ff",
+        "10 00 00 00 01 00 09 10 02 c0 ff ff",
+    ];
+    assert_eq!(asked, recorded.map(bytes));
+    // Asked again at once, the camera has no new frame yet.
+    assert_eq!(camera.frame().unwrap(), None);
+    // Nor is one asked for while a shot waits in its memory.
+    fake.press();
+    camera.poll(Duration::ZERO).unwrap();
+    std::thread::sleep(Duration::from_millis(40));
+    assert_eq!(camera.frame().unwrap(), None);
+    next_shot(&mut camera);
+    camera.poll(Duration::ZERO).unwrap();
+    assert!(camera.frame().unwrap().is_some());
+    assert_eq!((fake.busy(), fake.early()), (0, 0));
+}
