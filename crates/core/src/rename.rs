@@ -412,7 +412,7 @@ mod tests {
     }
 
     #[test]
-    fn the_next_open_puts_back_a_run_stopped_at_any_step_but_leaves_a_live_one() {
+    fn the_next_open_puts_back_a_run_stopped_at_any_step_but_leaves_a_live_or_finished_one() {
         let lib = tempfile::tempdir().unwrap();
         let dir = lib.path();
         // In capture order p2 comes first, so `p{seq}` swaps the two, and c goes straight to p3.
@@ -441,11 +441,25 @@ mod tests {
             let moved = (steps[..kill].iter())
                 .filter(|(f, _)| Kind::of(f).is_some())
                 .count();
-            assert_eq!(recover(dir) > 0, moved > 0, "killed after {kill} steps");
+            // Killed after its last move, before its journal went, the run has finished.
+            let finished = kill == steps.len();
+            let back = recover(dir);
+            assert_eq!(
+                back > 0,
+                moved > 0 && !finished,
+                "killed after {kill} steps"
+            );
+            assert!(!journal.exists(), "killed after {kill} steps");
             let after: Vec<(String, String)> = (names(dir).into_iter())
                 .map(|n| (read(dir, &n), n))
                 .collect();
-            assert_eq!(after, before, "killed after {kill} steps");
+            match finished {
+                true => assert_eq!(
+                    (read(dir, "p1.jpg"), read(dir, "p3.jpg")),
+                    ("older".into(), "last".into())
+                ),
+                false => assert_eq!(after, before, "killed after {kill} steps"),
+            }
         }
     }
 

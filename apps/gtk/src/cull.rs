@@ -262,11 +262,16 @@ pub fn store(window: &Rc<Window>, metas: Vec<(Item, Meta)>) -> Vec<(Item, Meta)>
     }
     let wrote: Vec<Meta> = jobs.iter().map(|(_, _, meta)| meta.clone()).collect();
     let (writes, written, weak) = (window.writes.clone(), before.clone(), Rc::downgrade(window));
+    // A rename on its way to the writer moves the photos before these writes reach them.
+    let (followed, made) = window.renames.now();
     glib::spawn_future_local(async move {
         let landed = writes
             .run(move || {
                 (jobs.into_iter())
-                    .map(|(rel, old, meta)| (library.edit_meta(&rel, &old, &meta), rel))
+                    .map(|(rel, old, meta)| {
+                        let rel = crate::rename::renamed(&made, followed, &rel);
+                        (library.edit_meta(&rel, &old, &meta), rel)
+                    })
                     .collect::<Vec<_>>()
             })
             .await

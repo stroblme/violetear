@@ -25,11 +25,11 @@ use std::cell::{Cell, RefCell};
 use std::collections::{HashMap, HashSet};
 use std::rc::{Rc, Weak};
 
-/// Each suspect's reasons, by its path, which the cells read as they bind.
-type Reasons = Rc<RefCell<HashMap<String, Vec<Reason>>>>;
+/// Each suspect's reasons, by its item, so a rename keeps them, which the cells read as they bind.
+type Reasons = Rc<RefCell<HashMap<Item, Vec<Reason>>>>;
 
-/// The tiles bound, by their photo's path, whose chips a scan redraws where the reasons changed.
-type Tiles = Rc<RefCell<HashMap<String, Rc<Tile>>>>;
+/// The tiles bound, by their photo's item, whose chips a scan redraws where the reasons changed.
+type Tiles = Rc<RefCell<HashMap<Item, Rc<Tile>>>>;
 
 pub struct Quality {
     /// The tab's page: the scope and the actions over the suspects.
@@ -39,9 +39,9 @@ pub struct Quality {
     selection: gtk::MultiSelection,
     reasons: Reasons,
     tiles: Tiles,
-    /// The RAW+JPEG partners of each suspect that has any, by its path, which a cull here reaches
+    /// The RAW+JPEG partners of each suspect that has any, by its item, which a cull here reaches
     /// (`cull::with_partners`).
-    partners: RefCell<HashMap<String, Vec<Item>>>,
+    partners: RefCell<HashMap<Item, Vec<Item>>>,
     thumbs: Rc<Thumbs>,
     /// The grid's folder or the whole library.
     scope: adw::ToggleGroup,
@@ -333,32 +333,38 @@ impl Quality {
         let old = self.suspects();
         let mut shared = window.shared();
         let mut reasons = HashMap::new();
+        let mut listed = HashMap::new();
         let items: Vec<Item> = (suspects.into_iter())
             .map(|suspect| {
-                reasons.insert(suspect.photo.rel.clone(), suspect.reasons);
+                let rel = suspect.photo.rel.clone();
                 let (item, changed) = window.item_of(&shared, suspect.photo, asked);
                 if changed {
                     self.thumbs.want(&item);
                 }
+                reasons.insert(item.clone(), suspect.reasons);
+                listed.insert(rel, item.clone());
                 item
             })
             .collect();
         // A partner listed too is the one item of its photo.
         shared.extend(items.iter().map(|i| (i.rel(), i.clone())));
         let partners = (partners.into_iter())
-            .map(|(rel, photos)| {
+            .filter_map(|(rel, photos)| {
                 let items = photos
                     .into_iter()
                     .map(|p| window.item_of(&shared, p, asked).0);
-                (rel, items.collect())
+                Some((listed.get(&rel)?.clone(), items.collect()))
             })
             .collect();
         self.partners.replace(partners);
         // A suspect that stays bound keeps its tile, whose chips follow its reasons here.
         let old_reasons = self.reasons.replace(reasons);
         let tiles = self.tiles.borrow();
-        for (rel, why) in self.reasons.borrow().iter() {
-            if let Some(tile) = tiles.get(rel).filter(|_| old_reasons.get(rel) != Some(why)) {
+        for (item, why) in self.reasons.borrow().iter() {
+            if let Some(tile) = tiles
+                .get(item)
+                .filter(|_| old_reasons.get(item) != Some(why))
+            {
                 tile.set_chips(&chips(why));
             }
         }
@@ -427,7 +433,7 @@ impl Quality {
     pub fn partners(&self, items: &[Item]) -> Vec<Item> {
         let partners = self.partners.borrow();
         (items.iter())
-            .flat_map(|i| partners.get(&i.rel()).into_iter().flatten().cloned())
+            .flat_map(|i| partners.get(i).into_iter().flatten().cloned())
             .collect()
     }
 
@@ -523,9 +529,8 @@ impl Quality {
             (0..self.store.n_items())
                 .filter_map(|i| self.store.item(i).and_downcast::<Item>())
                 .map(|item| {
-                    let rel = item.rel();
-                    let why = reasons.get(&rel).cloned().unwrap_or_default();
-                    (rel, why)
+                    let why = reasons.get(&item).cloned().unwrap_or_default();
+                    (item.rel(), why)
                 })
                 .collect()
         })
@@ -557,17 +562,16 @@ fn factory(
         let Some(item) = list_item.item().and_downcast::<Item>() else {
             return;
         };
-        let rel = item.rel();
-        let why = reasons.borrow().get(&rel).cloned().unwrap_or_default();
+        let why = reasons.borrow().get(&item).cloned().unwrap_or_default();
         tile.bind(&item, "", &chips(&why), &thumbs_bound);
-        bound.borrow_mut().insert(rel, tile.clone());
+        bound.borrow_mut().insert(item, tile.clone());
     };
     let (thumbs, tiles) = (thumbs.clone(), tiles.clone());
     let unbind = move |_: &gtk::ListItem, tile: &Rc<Tile>| {
-        if let Some(rel) = tile.item().map(|i| i.rel()) {
+        if let Some(item) = tile.item() {
             let mut tiles = tiles.borrow_mut();
-            if tiles.get(&rel).is_some_and(|t| Rc::ptr_eq(t, tile)) {
-                tiles.remove(&rel);
+            if tiles.get(&item).is_some_and(|t| Rc::ptr_eq(t, tile)) {
+                tiles.remove(&item);
             }
         }
         tile.unbind(&thumbs);

@@ -325,13 +325,17 @@ impl Window {
 
     /// The item `known` holds for `photo`, which takes `photo` in unless a write landed after the
     /// grid's query `asked`, or else a new one, and whether its file changed, so a tab asks for
-    /// its thumbnail again.
+    /// its thumbnail again. A photo renamed a moment ago is the item renamed away from its name.
     pub(crate) fn item_of(
         &self,
         known: &HashMap<String, Item>,
         photo: colibri_core::Photo,
         asked: u64,
     ) -> (Item, bool) {
+        // Renamed a moment ago, and named as it was until the watcher's news of it.
+        if let Some(item) = self.grid().and_then(|g| g.renamed_item(&photo)) {
+            return (item, false);
+        }
         match known.get(&photo.rel) {
             Some(item) => (item.clone(), item.update(photo, asked)),
             None => (self.item(photo), false),

@@ -213,6 +213,8 @@ pub fn rename(window: &Rc<Window>) {
     let mut old = String::new();
     // The grid's photos before the library opens again, which the new grid takes the place of.
     let mut earlier: Option<glib::WeakRef<gtk::GridView>> = None;
+    // Whether the rating asked for during the undo has landed.
+    let rated = Rc::new(Cell::new(false));
     poll(window, move |window| {
         let Some(grid) = window
             .grid()
@@ -279,12 +281,29 @@ pub fn rename(window: &Rc<Window>) {
                     if let Some(undo) = UNDO.take() {
                         crate::rename::undo(window, undo);
                     }
+                    // Asked for under the new names while the undo is on its way.
+                    let four = crate::cull::Edit::Stars(4);
+                    crate::cull::apply(window, &grid.selected(), four, false);
+                    let (writes, rated) = (window.writes.clone(), rated.clone());
+                    glib::spawn_future_local(async move {
+                        writes.run(|| ()).await;
+                        rated.set(true);
+                    });
                     step = 4;
                 }
             }
             4 => {
-                if selected == before && grid.renaming() == 0 && heard(&before) {
-                    println!("bench rename undone {}", names(&selected));
+                if selected == before && grid.renaming() == 0 && heard(&before) && rated.get() {
+                    let rating = |rel: &String| {
+                        let read = colibri_core::sidecar::read(&root.join(rel));
+                        read.unwrap_or_default().rating
+                    };
+                    let rated = before.iter().all(|rel| rating(rel) == Some(4));
+                    println!("bench rename undone {} rated={rated}", names(&selected));
+                    if !rated {
+                        eprintln!("bench rename: a rating asked for during the undo never landed");
+                        std::process::exit(1);
+                    }
                     let image = (grid.items()).position(|i| i.photo().kind == Kind::Image);
                     let Some(at) = image else {
                         eprintln!("bench rename: the library holds no image");

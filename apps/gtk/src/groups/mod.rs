@@ -87,9 +87,9 @@ pub struct Groups {
     groups: RefCell<Vec<Group>>,
     /// The rows bound, by the group each shows.
     rows: RefCell<HashMap<usize, Rc<Row>>>,
-    /// The RAW+JPEG partners of each photo listed that has any, by its path, which a cull here
+    /// The RAW+JPEG partners of each photo listed that has any, by its item, which a cull here
     /// reaches (`cull::with_partners`).
-    partners: RefCell<HashMap<String, Vec<Item>>>,
+    partners: RefCell<HashMap<Item, Vec<Item>>>,
     /// The photo the keys act on, as its group and its place in it.
     active: Cell<(usize, usize)>,
     thumbs: Rc<Thumbs>,
@@ -375,6 +375,7 @@ impl Groups {
         asked: u64,
     ) {
         let mut shared = window.shared();
+        let mut listed = HashMap::new();
         let more: HashMap<Item, usize> = (self.groups.borrow().iter())
             .filter(|g| g.shown.get() > SHOWN)
             .flat_map(|g| g.items.iter().map(|i| (i.clone(), g.shown.get())))
@@ -384,10 +385,12 @@ impl Groups {
                 let (items, details): (Vec<Item>, Vec<String>) = (group.into_iter())
                     .map(|(photo, distance)| {
                         let details = details(&photo, distance);
+                        let rel = photo.rel.clone();
                         let (item, changed) = window.item_of(&shared, photo, asked);
                         if changed {
                             self.thumbs.want(&item);
                         }
+                        listed.insert(rel, item.clone());
                         (item, details)
                     })
                     .unzip();
@@ -406,11 +409,11 @@ impl Groups {
                 .flat_map(|g| g.items.iter().map(|i| (i.rel(), i.clone()))),
         );
         let partners = (partners.into_iter())
-            .map(|(rel, photos)| {
+            .filter_map(|(rel, photos)| {
                 let items = photos
                     .into_iter()
                     .map(|p| window.item_of(&shared, p, asked).0);
-                (rel, items.collect())
+                Some((listed.get(&rel)?.clone(), items.collect()))
             })
             .collect();
         self.partners.replace(partners);
@@ -504,7 +507,7 @@ impl Groups {
     pub fn partners(&self, items: &[Item]) -> Vec<Item> {
         let partners = self.partners.borrow();
         (items.iter())
-            .flat_map(|i| partners.get(&i.rel()).into_iter().flatten().cloned())
+            .flat_map(|i| partners.get(i).into_iter().flatten().cloned())
             .collect()
     }
 

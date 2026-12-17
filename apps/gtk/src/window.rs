@@ -115,6 +115,9 @@ pub struct Window {
     pub(crate) importing: RefCell<Option<Rc<crate::import::Import>>>,
     /// The Rename dialog while it is open (`rename.rs`).
     pub(crate) renaming: RefCell<Option<Rc<crate::rename::Rename>>>,
+    /// The renames the writer made that a sidecar write may have been asked for before the views
+    /// followed (`rename.rs`).
+    pub(crate) renames: crate::rename::Ledger,
     /// The Geotag dialog while it is open (`geotag.rs`).
     pub(crate) geotagging: RefCell<Option<Rc<crate::geotag::Geotag>>>,
     /// The shells in tabs (`terminal/`).
@@ -305,6 +308,7 @@ impl Window {
             prefs: OnceCell::new(),
             importing: RefCell::default(),
             renaming: RefCell::default(),
+            renames: Default::default(),
             geotagging: RefCell::default(),
             terminals: Default::default(),
         });
