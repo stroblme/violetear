@@ -362,6 +362,7 @@ It follows the [GNOME Human Interface Guidelines](https://developer.gnome.org/hi
   Four requests run at once, as the ssh remote's transfers do.
 - **What is coming** is known once the folders are listed and before a photo is read, since each listing names its files, so the walk keeps the photos it is about to read where the window asks for them (`DavLibrary::coming`) and says `Event::Folders`, and the window holds their places until each lands (user decision 2026-12-17).
   It writes the photos 16 to a transaction and says each one's `Event::Changed` once it is in, so a first walk lands its photos every second or two where a read takes about 0.13 s, at the cost of each batch waiting for its slowest read.
+  It reads them oldest first by their mtime, as the grid sorts by capture time, which most photos' mtimes follow, so photos landing mostly append to the grid instead of shifting among each other (user decision 2026-12-17).
   A photo leaves what is coming only after its row is committed, so the window, which asks what is coming before it asks the index, finds each photo in the one or the other.
 - **The test server** (`test_server`) serves a folder as Nextcloud does, its previews and its login flow included, or as a plain WebDAV server, and the `test-server` feature lends it to the window's drills, so no test reaches the network.
   It can hold each answer back, as a distant server's comes late, which the loading drill does to see the window while the photos are on their way.
@@ -518,7 +519,7 @@ It follows the [GNOME Human Interface Guidelines](https://developer.gnome.org/hi
 ### Loupe
 
 - One photo fitted to the tab until zoomed, decoded on a worker at the monitor's size (`decode::decode_scaled`), converted for the screen (`color::to_srgb8`) and shown as a `GdkMemoryTexture` in a `GtkPicture`.
-  The photos either side of it are decoded ahead, so a step lands at once, and each photo starts fitted.
+  The photos either side of it are decoded ahead, so a step lands at once.
 - A file the core cannot decode shows as GDK reads it, else as its thumbnail, else as an `AdwStatusPage` saying why it cannot be shown yet.
 - Zoom and pan follow accent's image tab, so `+` and `-` step a tenth, `Ctrl+0` fits and `Ctrl+1` is 100 %, Ctrl+scroll keeps what is under the pointer there, a pinch zooms between the fingers, and a drag moves a zoomed photo.
   A zoom counts the file's own pixels, 100 % being one of them to one of the display's, so a zoom past what the preview holds decodes the photo whole and swaps it in.
@@ -527,16 +528,19 @@ It follows the [GNOME Human Interface Guidelines](https://developer.gnome.org/hi
   The wheel is heard on its way down to the photo's scroller, since the scroller hears it first on its way back up and would scroll the photo by it wherever the photo fills the view.
   A side of the photo shorter than the view is centred in it, so its point stays put only once the photo fills that side, and a zoom keeps the point from where the centring had put it.
 - Left and Right step through the grid's photos in its order, and Escape goes back to the grid with the photo selected there.
+  A step keeps the zoom and the place, as Lightroom does, so the next photo shows the same point at the same zoom, counted in fractions of each photo's width and height as compare's linked zoom counts it, and a photo at fit stays at fit (user decision 2026-12-17).
+  A photo opened from the grid or elsewhere starts fitted.
 - A right click on the photo, or the Menu key or Shift+F10, opens its menu (Photo menu), while the primary button stays the pan's and the tools'.
 - An edited photo shows in the loupe's photo view in place of its decode, as the engine renders the preview the loupe's store keeps in linear light, on one thread holding one `Pipeline`, so each stage's output is kept from one render to the next.
   The loupe puts its newest adjustments in a slot that holds one, which the thread takes whenever it is free, so a drag that outruns the renders skips to its latest values and never queues stale ones.
-  Each render comes back as a `GdkMemoryTexture` with the histogram of its bytes, and an edited photo stays blank until its first render lands, so it never flashes as it was.
+  Each render comes back as a `GdkMemoryTexture` with the histogram of its bytes, and an edited photo waits for its first render as a slow photo waits for its decode (Loading), so it never flashes as it was.
 - `\` shows the original in place of the edit until it is pressed again, as in Lightroom, and a step to another photo shows that photo's edit.
   A zoom past the preview leaves an edited photo at its preview's pixels, since the whole decode is not edited.
 - The tools draw over the photo in the engine's own normalised points, so nothing is kept in screen pixels once a drag ends.
   The crop tool (`R`) shows the photo uncropped under its rectangle, thirds and handles, held to an aspect when one is picked, and a line drawn with the straighten tool, or with Ctrl in the crop tool, is made level or upright.
   Heal (`Q`), clone and red-eye place a disc by click, a spot's source beside it, a drag moves the disc or its source, `[` and `]` size it and Delete removes the one picked.
 - The loupe and each side of compare are one photo view (`viewer.rs`), and the loupe, compare and survey each decode through a store of their own (`decodes.rs`), told of each decode as it lands.
+  A store lets go of the decodes of the photos its view has left, so one that has not started never starts and one running is dropped as it lands, and stepping fast never waits behind photos stepped past.
 - A video plays in place of the photo view in a `GtkVideo` with its controls, through GTK's own GStreamer backend, and starts as it is shown.
   Space plays and pauses it, and the video never takes the keyboard, so the arrows still step and the culling keys and the Info pane work on it as on a photo.
   Its file is open only while it is on screen, opened as the video is mapped and let go as it is unmapped, so a step, the grid brought to the front and the tab closed all stop it.
@@ -563,8 +567,10 @@ It follows the [GNOME Human Interface Guidelines](https://developer.gnome.org/hi
 
 - `N` with two or more photos selected lays them out to fill the tab, as Lightroom's Survey view does, in the rows and columns that show them largest for their average shape, with the last row centred (`survey::layout`).
   Each photo sits over its name and badges, decoded at half the monitor's size, and a reject is dimmed.
-- The arrows and a click move the active photo, outlined in the accent colour, which the culling keys act on and the Info pane shows.
-- `/` or the close button a photo shows under the pointer drops it from the survey and from the grid's selection, and dropping the last one closes the tab.
+- The arrows and a click move the active photo, which the culling keys act on and the Info pane shows, its photo outlined in the accent colour as it is drawn, or where it will be drawn while it is on its way.
+- `/` or the close button in each photo's corner drops it from the survey and from the grid's selection, and dropping the last one closes the tab.
+- Survey follows the grid's selection as it changes, while survey is in front or as it comes to the front again, keeping the active photo where it is still selected, so a survey of compare's photos stays until the selection changes, while an empty selection leaves it as it is.
+  It holds and decodes only the photos it shows, so a photo dropped lets go of its decode.
 - A right click on a photo makes it the active one and opens its menu (Photo menu).
 - Enter or a double-click opens the active photo in the loupe, and Escape goes back to the grid with the selection as it is.
 
@@ -631,7 +637,7 @@ It follows the [GNOME Human Interface Guidelines](https://developer.gnome.org/hi
 - Every culling and metadata write is a step of the window's history (`history.rs`), a rating or a flag, a label, an Info pane edit, a place cleared, a geotag and a batch rename, which Undo and Redo walk wherever the loupe is not in front.
   A step is the pair of writes that put the photos back and forth, the same writes a toast's Undo makes, so a toast's Undo is the history's Undo of its step, and one made before others is undone with no redo, as the steps after it start from what it left.
   The history keeps a hundred steps, a new step drops those undone before it, and every step goes with the library it was made in.
-- Auto Advance (Preferences, `auto_advance` in the config, off by default) shows the next photo after a culling key in the loupe.
+- Auto Advance (Preferences, `auto_advance` in the config, off by default) shows the next photo after a culling key in the loupe, steps compare's candidate on after one on the candidate, and moves survey's active photo on to the next (user decision 2026-12-17).
 
 ### Deleting
 
@@ -745,7 +751,7 @@ It follows the [GNOME Human Interface Guidelines](https://developer.gnome.org/hi
 
 ### Slideshow
 
-- `F5` (`win.slideshow`) shows the grid's selection, or with one photo or none selected the grid's photos from the current one, in a window of its own, fullscreen on black, so ending it leaves the main window as it was.
+- `F5` (`win.slideshow`) shows the grid's selection, or compare's two photos while compare is in front, or the grid's photos from the current one where the grid selects one photo or none or the loupe is in front, in a window of its own, fullscreen on black, so ending it leaves the main window as it was.
 - Each photo is fitted to the screen and crossfades into the next after the interval Preferences sets, 4 s by default, the fade lasting 600 ms or half a shorter interval.
 - Space pauses and says so, Left and Right step and wrap around, and Escape or the close button ends it.
   The pointer and the close button show while the pointer moves and hide once it has been still for 2 s.
@@ -821,6 +827,7 @@ It follows the [GNOME Human Interface Guidelines](https://developer.gnome.org/hi
 - A command that does not apply to the photos is hidden, as Edit for a RAW, a video or several photos, Survey for one photo, Show on Map for a photo with no place, Show in Files, Copy Path, Open in Terminal and Move to Trash… in a library elsewhere, and Open in the loupe, Compare in compare and Survey in survey, which would only start them over.
   The duplicates and quality views hide the commands on the grid's selection, which they do not show, Survey, Slideshow, Geotag from GPX… and Apply a Preset to the Selection….
   Compare (user decision 2026-12-15) and the loupe hide the last two, since their menu is about the one photo shown.
+  Their Survey and Slideshow take the photos the view shows and not the grid's selection, so the loupe's menu hides Survey and starts the slideshow from its photo, while compare's surveys and shows its two photos, and `N` still surveys the grid's selection.
 - The popover hangs off a plain box, as GTK lays a popover out again only as its parent is allocated, gives the keyboard back as it closes and is let go of from an idle, since `closed` comes inside the item's own click.
 
 ### Empty states
@@ -897,7 +904,7 @@ It follows the [GNOME Human Interface Guidelines](https://developer.gnome.org/hi
 - The loupe, each side of compare and each tile of survey wait so, each photo with a wait of its own, which a step to another photo ends.
 - A zoom past the preview keeps the preview up while the photo is decoded whole, and once that has taken 160 ms a 16 px spinner on a badge's pill in the view's top right corner says a sharper photo is coming.
   A centred spinner would hide the very part being zoomed into, while the preview enlarged is already the photo, only softer.
-- An edited photo stays blank while its first render is on its way, as it never shows as it was.
+- An edited photo waits for its first render the same way, blank and then a centred spinner once it has taken 160 ms, crossfading to the render, so it never shows as it was (user decision 2026-12-17).
 - The window has one operation bar for all other work, as in accent, a `GtkProgressBar` right above the status bar whatever started the work (`statusbar::Progress`).
   It lies over the bottom of the main column so it reserves no height, inset as the status bar's text is and lifted 4 px off it.
   It fades in once the work has taken 160 ms, fills where the work counts and pulses otherwise, and goes at once before the work's toast, each work holding it through an `Operation` that it drops as it ends.
