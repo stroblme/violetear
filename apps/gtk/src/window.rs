@@ -101,6 +101,8 @@ pub struct Window {
     pub(crate) batches: Cell<u64>,
     /// The Map tab, made at its first opening and reused (`map/`).
     pub(crate) map: RefCell<Option<Rc<crate::map::Map>>>,
+    /// The Camera tab, made at its first opening and reused (`camera/`).
+    pub(crate) camera: RefCell<Option<Rc<crate::camera::Camera>>>,
     /// The sidecar writes, one after another (`cull::write`).
     pub(crate) writes: Serial,
     /// The culling and metadata writes Undo and Redo walk outside the loupe (`history.rs`).
@@ -301,6 +303,7 @@ impl Window {
             counting: RefCell::default(),
             batches: Cell::new(0),
             map: RefCell::default(),
+            camera: RefCell::default(),
             writes,
             history: History::default(),
             palette,

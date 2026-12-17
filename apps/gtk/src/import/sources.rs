@@ -3,6 +3,7 @@
 //!
 //! A card is a mount with a `DCIM` folder, and a camera one that gvfs mounts through gphoto2,
 //! read through its FUSE path. Each is looked at on a worker, as a camera may be slow to answer.
+//! A Sony camera in PC Remote mode holds nothing to import, so its toast opens the Camera tab.
 
 use super::open_on;
 use crate::toasts::Toast;
@@ -58,21 +59,35 @@ pub fn watch(window: &Rc<Window>) {
         let monitor = MOUNTS.with(|m| m.get_or_init(gio::VolumeMonitor::get).clone());
         monitor.connect_mount_added(move |_, mount| {
             if let (Some(window), Some(found)) = (weak.upgrade(), candidate(mount)) {
-                offer(&window, found);
+                // The device node gvfs names a camera's mount by.
+                let device = mount.volume().and_then(|v| v.identifier("unix-device"));
+                offer(&window, found, device.map(String::from));
             }
         });
     });
 }
 
-/// Look at `found`, a mount just added, on a worker, and offer it where it is a source.
-fn offer(window: &Rc<Window>, found: Candidate) {
+/// Look at `found`, a mount just added of the USB `device`, on a worker, and offer it where it is
+/// a source, or the Camera tab for a camera in PC Remote mode.
+fn offer(window: &Rc<Window>, found: Candidate, device: Option<String>) {
     let weak = Rc::downgrade(window);
     glib::spawn_future_local(async move {
-        let found = off_thread("mounts", move || probe(vec![found])).await;
-        let source = found.and_then(|found| found.into_iter().next());
+        let camera = found.kind == Kind::Camera;
+        let found = off_thread("mounts", move || {
+            let remote = camera && device.is_some_and(|device| remote(&device));
+            (probe(vec![found]), remote)
+        })
+        .await;
+        let (source, remote) = match found {
+            Some((found, remote)) => (found.into_iter().next(), remote),
+            None => (None, false),
+        };
         let (Some(window), Some(source)) = (weak.upgrade(), source) else {
             return;
         };
+        if remote {
+            return offer_camera(&window, &source.name);
+        }
         let open = window.importing.borrow().clone();
         if let Some(import) = open {
             return import.put(vec![source], false);
@@ -93,6 +108,29 @@ fn offer(window: &Rc<Window>, found: Candidate) {
         });
         window.toasts.add(toast);
     });
+}
+
+/// Whether the camera at the USB `device` is a Sony in PC Remote mode, told by its product id.
+fn remote(device: &str) -> bool {
+    let found = colibri_camera::find().unwrap_or_default();
+    found
+        .iter()
+        .any(|camera| camera.remote && camera.device() == device)
+}
+
+/// Offer the Camera tab for the camera `name` in a toast, for a library here, as its shots land
+/// in a folder of it.
+fn offer_camera(window: &Rc<Window>, name: &str) {
+    if window.library().is_none_or(|l| l.local().is_none()) {
+        return;
+    }
+    let weak = Rc::downgrade(window);
+    let toast = Toast::new(&format!("{name} is connected")).button("_Open Camera", move || {
+        if let Some(window) = weak.upgrade() {
+            crate::camera::open(&window);
+        }
+    });
+    window.toasts.add(toast);
 }
 
 /// `mount` as a place to import from, a camera where gphoto2 mounts it. One with no local path,
