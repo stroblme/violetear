@@ -273,6 +273,11 @@
 //!   the grid selects the photo after it, `bench delete loupe shown=<rel>` once the loupe shows
 //!   the photo after its own, and `bench delete compare candidate=<rel>` once compare's candidate
 //!   has stepped on (`trash.rs`).
+//! - `COLIBRI_BENCH_RECENT=1` with a folder inside `/tmp`: adds the launch's empty library to the
+//!   recent libraries, picks it in Open Recent and prints `bench recent opened windows=2 here=<name>
+//!   new=<name>` once it is open in a second window while the first keeps its own, then picks it
+//!   there again and prints `bench recent raised windows=2` once its window was raised and no
+//!   third one opened. It exits 1 where the first window lost its library.
 
 mod commands;
 mod dialogs;
@@ -436,6 +441,9 @@ pub fn install_bench_hooks(window: &Rc<Window>) {
     }
     if let Some(shots) = std::env::var_os("COLIBRI_BENCH_SIDEBAR") {
         sidebar::sidebar(window, PathBuf::from(shots));
+    }
+    if std::env::var_os("COLIBRI_BENCH_RECENT").is_some() {
+        commands::recent(window);
     }
 }
 

@@ -1,6 +1,6 @@
-//! The drills of the window's commands, `COLIBRI_BENCH_PALETTE` and `COLIBRI_BENCH_UNDO`, which
-//! drive the palette and the window's history through their own code. Both write, so both refuse
-//! a library outside `/tmp`.
+//! The drills of the window's commands, `COLIBRI_BENCH_PALETTE`, `COLIBRI_BENCH_UNDO` and
+//! `COLIBRI_BENCH_RECENT`, which drive the palette and the window's history through their own
+//! code. They write, so they refuse a library outside `/tmp`.
 
 use super::dialogs::poll;
 use super::loupe::xtest;
@@ -289,4 +289,59 @@ async fn info(window: Weak<Window>, root: PathBuf) {
     if let Some(app) = window.window.application() {
         app.quit();
     }
+}
+
+/// Pick the launch's empty library in Open Recent, see it open in a second window while the first
+/// keeps the copy, then pick it again in the first and see the second raised and no third opened.
+pub fn recent(window: &Rc<Window>) {
+    let mut step = 0;
+    let mut other = String::new();
+    // The palette of the second pick, which lets go of itself once it has run the row.
+    let mut picked = Weak::new();
+    poll(window, move |window| {
+        let Some(root) = ready(window, 1, "recent") else {
+            return false;
+        };
+        let windows = window.shell.windows();
+        let name = |w: &Window| w.library().map(|l| l.name()).unwrap_or_default();
+        match step {
+            0 => {
+                let there = root.with_file_name("library");
+                other = there.display().to_string();
+                window.shell.update(|c| {
+                    c.touch_library(&there);
+                    c.touch_library(&root);
+                });
+                // The libraries but the one open lead, so the empty one is the first row.
+                palette::open(window, Mode::Libraries).enter();
+            }
+            1 => {
+                let Some(new) = windows.get(1).filter(|w| w.is_open(&other)) else {
+                    return false;
+                };
+                println!(
+                    "bench recent opened windows={} here={} new={}",
+                    windows.len(),
+                    name(window),
+                    name(new)
+                );
+                if !window.is_open(&root.display().to_string()) {
+                    fail("recent", "the window the pick was made in lost its library");
+                }
+                let recent = palette::open(window, Mode::Libraries);
+                recent.enter();
+                picked = Rc::downgrade(&recent);
+            }
+            2 if picked.upgrade().is_none() => {
+                println!("bench recent raised windows={}", windows.len());
+                if windows.len() != 2 {
+                    fail("recent", "picking it again opened a window");
+                }
+                return true;
+            }
+            _ => return false,
+        }
+        step += 1;
+        false
+    });
 }

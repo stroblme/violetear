@@ -359,8 +359,6 @@ impl Window {
         });
         window.window.present();
         tracing::debug!(t_ms = crate::ms(), "window presented");
-        #[cfg(feature = "bench")]
-        crate::bench::install_bench_hooks(&window);
         window
     }
 

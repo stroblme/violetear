@@ -641,7 +641,7 @@ impl Palette {
                     let _ = WidgetExt::activate_action(&window.window, &name, target.as_ref());
                 }
             }
-            Row::Library(address) => window.open_address(address),
+            Row::Library(address) => window.shell.open_recent(&window, address),
         }
     }
 

@@ -83,6 +83,35 @@ impl Shell {
         glib::ExitCode::SUCCESS
     }
 
+    /// Open the recent library at `address` picked in `from`, as accent's opening does: the
+    /// window that has it open comes to the front, and otherwise it opens in a window of its own,
+    /// so `from` keeps its library and its edits (user decision 2026-12-17). A window with no
+    /// library open takes it itself, as accent's start screen gives way to the vault's window,
+    /// and goes where another window has it, unless it holds a tab, such as a terminal's. A
+    /// folder found gone is said in `from`, as no window of its own would show it.
+    pub fn open_recent(self: &Rc<Self>, from: &Rc<Window>, address: &str) {
+        let open = (self.windows.borrow().iter())
+            .find(|w| w.is_open(address))
+            .cloned();
+        let gone = !elsewhere(address) && !Path::new(address).is_dir();
+        let here = from.library().is_none() || gone;
+        match open {
+            Some(window) => {
+                window.window.present();
+                if from.library().is_none() && from.tabs.n_pages() == 0 {
+                    from.window.close();
+                }
+            }
+            None if here => from.open_address(address),
+            None => {
+                let app = from.window.application().and_downcast::<adw::Application>();
+                if let Some(app) = app {
+                    self.new_window(&app).open_address(address);
+                }
+            }
+        }
+    }
+
     fn new_window(self: &Rc<Self>, app: &adw::Application) -> Rc<Window> {
         let window = Window::build(app, self);
         let shell = Rc::downgrade(self);
@@ -96,7 +125,18 @@ impl Shell {
             window.toast("Cannot read config.toml. It is kept as config.toml.broken");
         }
         self.windows.borrow_mut().push(window.clone());
+        // Only the first window drives a drill, as a drill may open others.
+        #[cfg(feature = "bench")]
+        if self.windows.borrow().len() == 1 {
+            crate::bench::install_bench_hooks(&window);
+        }
         window
+    }
+
+    /// The windows open, for the drills.
+    #[cfg(feature = "bench")]
+    pub fn windows(&self) -> Vec<Rc<Window>> {
+        self.windows.borrow().clone()
     }
 
     /// Change the config, apply it to every window and write it a second later.
