@@ -142,6 +142,10 @@ impl Groups {
             _ => glib::Propagation::Proceed,
         });
         groups.page.add_controller(keys);
+        let thumbs = groups.thumbs.clone();
+        groups.page.connect_scale_factor_notify(move |page| {
+            thumbs.set_edge(crate::grid::thumb_edge(page.scale_factor()));
+        });
         groups
     }
 

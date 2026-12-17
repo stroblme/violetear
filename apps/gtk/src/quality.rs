@@ -221,6 +221,10 @@ impl Quality {
             }
         });
         self.view.add_controller(keys);
+        let thumbs = self.thumbs.clone();
+        self.view.connect_scale_factor_notify(move |view| {
+            thumbs.set_edge(crate::grid::thumb_edge(view.scale_factor()));
+        });
     }
 
     /// Scan the grid's folder, or the whole library as the scope says.
