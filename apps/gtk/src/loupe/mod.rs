@@ -95,7 +95,7 @@ impl Loupe {
         let (preview, frames) = preview::Preview::new();
         preview.part.picture.set_content_fit(gtk::ContentFit::Fill);
         viewer.add_on_photo(&preview.part.picture);
-        let video = video::Video::new();
+        let video = video::Video::new(window);
         viewer.page.add_named(&video.page, Some("video"));
         let loupe = Rc::new(Loupe {
             page,

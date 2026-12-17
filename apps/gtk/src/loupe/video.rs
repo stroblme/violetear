@@ -5,18 +5,27 @@
 //! lets it go as it is unmapped, so a step to a photo, the grid brought to the front and the tab
 //! closed all stop it. A stream that fails says why in a status page in place of the video.
 //!
-//! The loupe keeps the keyboard and hands the video its keys (`Video::key`).
+//! The loupe keeps the keyboard and hands the video its keys (`Video::key`). A video plays as it
+//! is shown, unless Play Videos Automatically is off, and muted until one is unmuted, by its
+//! volume button or `V`, which then holds for the rest of the session (user decision
+//! 2026-12-17).
 
+use crate::window::Window;
 use adw::prelude::*;
 use gtk::{gdk, gio};
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::path::{Path, PathBuf};
-use std::rc::Rc;
+use std::rc::{Rc, Weak};
 
 /// How far `,` and `.` seek, in microseconds.
 const SEEK: i64 = 5_000_000;
 /// How much Up and Down turn the volume, of its whole.
 const TURN: f64 = 0.1;
+
+thread_local! {
+    /// Whether videos play muted and the volume they play at, kept from each video for the next.
+    static SOUND: Cell<(bool, f64)> = const { Cell::new((true, 1.0)) };
+}
 
 pub(super) struct Video {
     /// The video over its controls, or a status page saying why it cannot be played.
@@ -25,13 +34,13 @@ pub(super) struct Video {
     failed: adw::StatusPage,
     /// The video shown, opened while the widget is mapped.
     path: RefCell<Option<PathBuf>>,
+    window: Weak<Window>,
 }
 
 impl Video {
-    pub(super) fn new() -> Rc<Video> {
+    pub(super) fn new(window: &Rc<Window>) -> Rc<Video> {
         // Never the keyboard's, so the loupe keeps it for its keys, Space among them.
         let video = gtk::Video::builder()
-            .autoplay(true)
             .can_focus(false)
             .hexpand(true)
             .vexpand(true)
@@ -48,6 +57,7 @@ impl Video {
             video,
             failed,
             path: RefCell::default(),
+            window: Rc::downgrade(window),
         });
         let weak = Rc::downgrade(&this);
         this.video.connect_map(move |_| {
@@ -75,15 +85,24 @@ impl Video {
         self.video.set_file(None::<&gio::File>);
     }
 
-    /// Open the video shown, from its start, and say why if its stream fails.
+    /// Open the video shown, from its start, played as Play Videos Automatically says now or
+    /// paused on its first frame, and say why if its stream fails.
     fn open(self: &Rc<Self>) {
         let Some(path) = self.path.borrow().clone() else {
             return;
         };
+        let autoplay =
+            (self.window.upgrade()).is_some_and(|w| w.shell.config.borrow().autoplay_videos);
+        self.video.set_autoplay(autoplay);
         self.video.set_file(Some(&gio::File::for_path(path)));
         let Some(stream) = self.video.media_stream() else {
             return;
         };
+        let (muted, volume) = SOUND.get();
+        stream.set_volume(volume);
+        mute(&stream, muted);
+        stream.connect_muted_notify(keep_sound);
+        stream.connect_volume_notify(keep_sound);
         let weak = Rc::downgrade(self);
         stream.connect_error_notify(move |stream| {
             if let (Some(this), Some(e)) = (weak.upgrade(), stream.error()) {
@@ -147,6 +166,11 @@ impl Video {
         }
         Some(self.failed.description()?.to_string())
     }
+}
+
+/// Keep `stream`'s sound for the videos after it.
+fn keep_sound(stream: &gtk::MediaStream) {
+    SOUND.set((stream.is_muted(), stream.volume()));
 }
 
 /// Seek `by` microseconds from where `stream` is, within its length.

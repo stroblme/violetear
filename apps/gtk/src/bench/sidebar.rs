@@ -190,7 +190,7 @@ fn looks(window: &Window) -> Vec<gtk::ToggleButton> {
 }
 
 /// `root` and every widget under it.
-fn descendants(root: &gtk::Widget) -> Vec<gtk::Widget> {
+pub(super) fn descendants(root: &gtk::Widget) -> Vec<gtk::Widget> {
     let (mut all, mut todo) = (Vec::new(), vec![root.clone()]);
     while let Some(widget) = todo.pop() {
         todo.extend(std::iter::successors(widget.first_child(), |c| {

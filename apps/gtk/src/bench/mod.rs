@@ -174,12 +174,15 @@
 //!   keeps every suspect selected and the loupe opens on it.
 //! - `COLIBRI_BENCH_VIDEO=1` with a folder inside `/tmp` whose first video `make drills` made a
 //!   real clip of: plays it in the loupe and prints `bench video keys seek=+5,-5,+5 s
-//!   volume=0.90 muted=true unmuted=true` once it has played a fifth of a second, `.`, `,` and
-//!   `.` landed five seconds on, back and on, and Down and `V` twice turned it down, muted and
-//!   unmuted it, then `bench video <name> prepared <ms> duration <s> playing=true paused=true
-//!   released=true placeholder-error="<why>"` once Space paused it, the grid brought to the front
-//!   let its file go and the empty placeholder said why it cannot play. `hold` opens the clip and
-//!   stays, for a picture.
+//!   button=true volume=0.90 muted=true unmuted=true` once it has played a fifth of a second
+//!   muted, `.`, `,` and `.` landed five seconds on, back and on, its volume button unmuted it and
+//!   Down and `V` twice turned it down, muted and unmuted it. Once Space paused it and the grid
+//!   brought to the front let its file go it opens it again with Play Videos Automatically off
+//!   and prints `bench video still playing=false frame=640 at=0.0 s muted=false volume=0.90` as
+//!   it waits on its first frame with the sound it was left with, then `bench video <name>
+//!   prepared <ms> duration <s> playing=true paused=true released=true placeholder-error="<why>"`
+//!   once the empty placeholder said why it cannot play. `hold` opens the clip and stays, for a
+//!   picture.
 //! - `COLIBRI_BENCH_SLIDESHOW=1` with a folder inside `/tmp`: runs the slideshow over the grid's
 //!   first five images every half a second and prints `bench slideshow transition <n> <ms>
 //!   ready=<bool>` for each, the time since the one before and whether its decode was ready by

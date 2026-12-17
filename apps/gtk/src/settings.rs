@@ -188,6 +188,17 @@ fn culling_group(rows: &Rc<Rows>) -> adw::PreferencesGroup {
     });
     rows.follow(&partners, |row, c| row.set_active(c.cull_partners));
     group.add(&partners);
+    let autoplay = adw::SwitchRow::builder()
+        .title("Play Videos Automatically")
+        .subtitle("Start a video muted as the loupe shows it, until one is unmuted")
+        .active(rows.shell.config.borrow().autoplay_videos)
+        .build();
+    autoplay.connect_active_notify({
+        let rows = rows.clone();
+        move |row| rows.set(|c| c.autoplay_videos = row.is_active())
+    });
+    rows.follow(&autoplay, |row, c| row.set_active(c.autoplay_videos));
+    group.add(&autoplay);
     group
 }
 
