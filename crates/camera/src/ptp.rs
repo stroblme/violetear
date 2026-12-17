@@ -46,8 +46,6 @@ pub(crate) const VENDOR_SONY: u32 = 0x11;
 /// The protocol Sony's bodies from 2020 on speak, asked for first.
 pub(crate) const SONY_PROTOCOL_3: u16 = 0x12c;
 
-/// The focus mode, 1 being manual.
-pub(crate) const FOCUS_MODE: u16 = 0x500a;
 /// 2 or 3 once the camera has focus.
 pub(crate) const FOCUS_FOUND: u16 = 0xd213;
 /// How many files wait in the camera's memory, 0x8000 and up once they can be read.
@@ -69,6 +67,23 @@ pub(crate) const SONY_RAW: u16 = 0xb101;
 const STRING: u16 = 0xffff;
 /// An array type is its element's type with this bit.
 const ARRAY: u16 = 0x4000;
+
+/// `value` laid out as the PTP data type `kind` lays it out, `None` for one that is no number.
+pub(crate) fn pack(kind: u16, value: &Value) -> Option<Vec<u8>> {
+    let Value::Int(v) = *value else {
+        return None;
+    };
+    let bytes = v.to_le_bytes();
+    let width = match kind {
+        1 | 2 => 1,
+        3 | 4 => 2,
+        5 | 6 => 4,
+        7 | 8 => 8,
+        9 | 10 => 16,
+        _ => return None,
+    };
+    Some(bytes[..width].to_vec())
+}
 
 /// The JPEG of a live-view frame, which the frame's header places: its offset in the first 32
 /// bits and its length in the next. libgphoto2 found a header holding `FF D8` itself, so the JPEG
@@ -441,7 +456,7 @@ mod tests {
             .collect();
         assert_eq!(read, LOGGED.lines().collect::<Vec<_>>());
         // As gphoto2 --summary showed them.
-        assert_eq!(number(&props, FOCUS_MODE), Some(0x8005));
+        assert_eq!(number(&props, crate::settings::FOCUS_MODE), Some(0x8005));
         assert_eq!(number(&props, OBJECT_IN_MEMORY), Some(0));
         assert_eq!(number(&props, 0xd21e), Some(0x1000_0040));
         let iso = props.iter().find(|p| p.code == 0xd21e).unwrap();

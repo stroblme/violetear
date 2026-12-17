@@ -4,7 +4,7 @@
 use super::{after_paint, fail, ms, quit, ready, shot, soon, until};
 use crate::camera::Camera;
 use crate::window::Window;
-use colibri_camera::Fake;
+use colibri_camera::{EXPOSURE_BIAS, F_NUMBER, Fake, ISO, SHUTTER_SPEED};
 use gtk::glib;
 use gtk::prelude::*;
 use std::cell::Cell;
@@ -28,9 +28,11 @@ const NAMES: [&[&str]; 3] = [
 
 /// How long the live view's frame rate is counted.
 const COUNTED: Duration = Duration::from_secs(2);
+/// The apertures another lens offers, f/4 to f/16 with the recording's f/10 among them.
+const APERTURES: [i128; 5] = [400, 560, 800, 1000, 1600];
 
 /// `COLIBRI_BENCH_CAMERA`: shoot once from the Camera tab under the import's default template and
-/// close it, then under a counting one watch the live view, shoot from the tab,
+/// close it, then under a counting one watch the live view and the settings, shoot from the tab,
 /// fire the camera's own shutter and shoot a RAW+JPEG pair, printing where each landed, and wait
 /// for the grid to list them before closing the tab again, which ends each session.
 pub fn camera(window: &Rc<Window>, picture: Option<PathBuf>) {
@@ -111,6 +113,7 @@ async fn drill(weak: std::rc::Weak<Window>, root: PathBuf, picture: Option<PathB
     let fake = Fake::new(photo.clone());
     connect(&window, &fake).await;
     live(&window, &camera, &fake).await;
+    settings(&window, &camera, &fake).await;
     shoot();
     soon(
         &win,
@@ -247,6 +250,56 @@ async fn live(window: &Rc<Window>, camera: &Rc<Camera>, fake: &Fake) {
         fail(
             "camera",
             "the live view went on with the tab behind the grid",
+        );
+    }
+}
+
+/// Pick ISO 400, which shows as asked until the fake camera reports it a few reads later, then
+/// turn its shutter dial and give it a lens of other apertures, which the strip follows.
+async fn settings(window: &Rc<Window>, camera: &Rc<Camera>, fake: &Fake) {
+    let win = window.window.downgrade();
+    let never = "the strip never showed the camera's settings";
+    soon(&win, 10, "camera", never, || camera.dial(ISO)).await;
+    let asked = Instant::now();
+    if !camera.pick(ISO, 400) {
+        fail("camera", "ISO 400 is not among the strip's choices");
+    }
+    let pending = camera
+        .dial(ISO)
+        .is_some_and(|(label, pending, _, _)| label == "400" && pending);
+    let applied = || camera.dial(ISO).filter(|(_, pending, _, _)| !pending);
+    let (label, ..) = soon(&win, 10, "camera", "ISO 400 never applied", applied).await;
+    println!(
+        "bench camera set ISO={label} pending={pending} applied {:.0}",
+        ms(asked)
+    );
+    if label != "400" || !pending {
+        fail(
+            "camera",
+            "ISO 400 did not show as asked until the camera took it",
+        );
+    }
+    fake.change(SHUTTER_SPEED, 0x1_00fa);
+    fake.choices(F_NUMBER, &APERTURES);
+    let followed = || {
+        let (shutter, ..) = camera.dial(SHUTTER_SPEED)?;
+        let (aperture, _, listed, _) = camera.dial(F_NUMBER)?;
+        (shutter == "1/250" && listed == APERTURES.len()).then_some((shutter, aperture, listed))
+    };
+    let never = "the strip never followed the camera's dial and lens";
+    let (shutter, aperture, listed) = soon(&win, 10, "camera", never, followed).await;
+    // The recording's mode lets the camera alone set its exposure compensation.
+    let exposure = camera
+        .dial(EXPOSURE_BIAS)
+        .is_some_and(|(.., sensitive)| !sensitive);
+    println!(
+        "bench camera followed shutter={shutter} aperture={aperture} apertures={listed} \
+         exposure-shown-only={exposure}"
+    );
+    if !exposure {
+        fail(
+            "camera",
+            "the camera's own exposure compensation could be set from the strip",
         );
     }
 }

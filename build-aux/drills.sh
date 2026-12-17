@@ -306,7 +306,7 @@ drill_reload() {
 }
 
 drill_camera() {
-	expect 'bench camera closed session=closed' "the fake camera's live view never reached the Camera tab, its shots never landed under the template's next free numbers, a pair split, or closing the tab never ended the session" \
+	expect 'bench camera closed session=closed' "the fake camera's live view or settings never reached the Camera tab, its shots never landed under the template's next free numbers, a pair split, or closing the tab never ended the session" \
 		on_copy COLIBRI_BENCH_CAMERA=1
 }
 

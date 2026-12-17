@@ -151,3 +151,93 @@ fn a_live_view_frame_is_the_jpeg_behind_its_header_asked_for_as_libgphoto2_asked
     assert!(camera.frame().unwrap().is_some());
     assert_eq!((fake.busy(), fake.early()), (0, 0));
 }
+
+#[test]
+fn a_setting_written_shows_once_the_camera_reports_it() {
+    let fake = Fake::new(PHOTO.to_vec());
+    let mut camera = Camera::connect(Box::new(fake.clone())).unwrap();
+    let current = |camera: &Camera, code| {
+        let prop = camera.props().iter().find(|p| p.code == code).unwrap();
+        (prop.current.clone(), prop.form.clone())
+    };
+    camera.poll(Duration::ZERO).unwrap();
+    assert_eq!(current(&camera, ISO).0, Value::Int(0x1000_0040));
+    let before = fake.sent().len();
+    camera.set(ISO, &Value::Int(400)).unwrap();
+    // The value in the property's 32 bits, as libgphoto2 sends it.
+    let sent: Vec<Vec<u8>> = (fake.sent()[before..].iter())
+        .map(|c| [&c[..8], &c[12..]].concat())
+        .collect();
+    let expected = [
+        "10 00 00 00 01 00 05 92 1e d2 00 00",
+        "10 00 00 00 02 00 05 92 90 01 00 00",
+    ];
+    assert_eq!(sent, expected.map(bytes));
+    camera.poll(Duration::ZERO).unwrap();
+    assert_eq!(current(&camera, ISO).0, Value::Int(0x1000_0040));
+    for _ in 0..2 {
+        camera.poll(Duration::ZERO).unwrap();
+    }
+    assert_eq!(current(&camera, ISO).0, Value::Int(400));
+    // The aperture goes in 32 bits, as libgphoto2 sends it, though it reads in 16.
+    camera.set(F_NUMBER, &Value::Int(560)).unwrap();
+    assert_eq!(fake.sent().last().unwrap()[12..], [0x30, 0x02, 0, 0]);
+    // A dial turned on the camera and a lens of other apertures.
+    fake.change(SHUTTER_SPEED, 0x1_00fa);
+    fake.choices(F_NUMBER, &[400, 560, 800]);
+    camera.poll(Duration::ZERO).unwrap();
+    assert_eq!(current(&camera, SHUTTER_SPEED).0, Value::Int(0x1_00fa));
+    let choices = [400, 560, 800].map(Value::Int).to_vec();
+    assert_eq!(current(&camera, F_NUMBER).1, Form::Choices(choices));
+    for _ in 0..3 {
+        camera.poll(Duration::ZERO).unwrap();
+    }
+    assert_eq!(current(&camera, F_NUMBER).0, Value::Int(560));
+    // Every other property still reads as recorded.
+    assert_eq!(camera.props().len(), 390);
+}
+
+#[test]
+fn a_half_press_focuses_without_a_shot() {
+    let fake = Fake::new(PHOTO.to_vec());
+    let mut camera = Camera::connect(Box::new(fake.clone())).unwrap();
+    let before = fake.sent().len();
+    camera.focus().unwrap();
+    let presses: Vec<Vec<u8>> = (fake.sent()[before..].iter())
+        .filter(|c| c[6..8] == [0x07, 0x92])
+        .map(|c| [&c[..8], &c[12..]].concat())
+        .collect();
+    let expected = [
+        "10 00 00 00 01 00 07 92 c1 d2 00 00",
+        "0e 00 00 00 02 00 07 92 02 00",
+        "10 00 00 00 01 00 07 92 c1 d2 00 00",
+        "0e 00 00 00 02 00 07 92 01 00",
+    ];
+    assert_eq!(presses, expected.map(bytes));
+    assert!(camera.poll(Duration::ZERO).unwrap().is_empty());
+}
+
+#[test]
+fn settings_read_as_a_photographer_reads_them() {
+    // Values the a7C II offered, with what gphoto2 printed for them in brackets.
+    let cases = [
+        (ISO, 0x00ff_ffff, "Auto"),              // Auto ISO
+        (ISO, 0x1000_0040, "64 Multi Frame NR"), // 64 Multi Frame Noise Reduction
+        (ISO, 100, "100"),                       // 100
+        (SHUTTER_SPEED, 19_660_810, "30″"),      // 30
+        (SHUTTER_SPEED, 2_097_162, "3.2″"),      // 32/10
+        (SHUTTER_SPEED, 65_736, "1/200"),        // 1/200
+        (SHUTTER_SPEED, 0, "Bulb"),              // Bulb
+        (F_NUMBER, 180, "f/1.8"),                // f/1,8
+        (F_NUMBER, 1000, "f/10"),                // f/10
+        (EXPOSURE_BIAS, 300, "+0.3 EV"),         // 0,3
+        (EXPOSURE_BIAS, -1700, "−1.7 EV"),       // -1,7
+        (EXPOSURE_BIAS, 0, "±0.0 EV"),           // 0
+        (FOCUS_MODE, 2, "AF-S"),                 // Automatic
+        (FOCUS_MODE, 0x8005, "AF-A"),            // AF-A
+        (FOCUS_MODE, 1, "MF"),                   // Manual
+    ];
+    for (code, value, label) in cases {
+        assert_eq!(super::label(code, &Value::Int(value)), label);
+    }
+}

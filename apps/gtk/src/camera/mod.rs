@@ -1,18 +1,18 @@
 //! The Camera tab: a Sony Alpha in PC Remote mode tethered over USB (user decisions 2026-12-17),
-//! with its live view, the folder its shots land in, Shoot (`F12`) and the session's shots as they
-//! land.
+//! with its live view over a strip of its settings, the folder its shots land in, Shoot (`F12`),
+//! Focus (`Shift+F12`) and the session's shots as they land.
 //!
 //! A thread of the tab's own holds the session (`colibri_camera::Camera`) and polls it for shots,
 //! fired from here or on the camera's own shutter, and lands each in the folder named by the
 //! import's template (`import::land_shot`), so the watcher brings it into the grid as any new
 //! photo. GNOME's gvfs mounts a camera it sees and so holds it, so that mount is let go first.
 //! While the tab is in front the thread also fetches live-view frames and decodes them, handing
-//! the newest to the tab.
+//! the newest to the tab, and each poll reads the camera's settings for the strip.
 
 use crate::window::Window;
 use crate::work::off_thread;
 use adw::prelude::*;
-use colibri_camera::Transport;
+use colibri_camera::{Form, Prop, SETTINGS, Transport, Value};
 use gtk::{gdk, gio, glib};
 use std::cell::{Cell, RefCell};
 use std::path::{Path, PathBuf};
@@ -25,6 +25,9 @@ const POLL: Duration = Duration::from_millis(100);
 /// How long the live view waits after the camera had no frame ready, where libgphoto2 waits 20 ms,
 /// so a frame comes at most this late.
 const RETRY: Duration = Duration::from_millis(10);
+/// How long a setting asked of the camera shows as asked before the strip goes back to what the
+/// camera says, since a setting can take seconds.
+const PENDING: Duration = Duration::from_secs(5);
 /// A shot's thumbnail in the strip, and the last shot on the stage, the spec's xx-large.
 const THUMB: u32 = 128;
 const STAGE: u32 = 1024;
@@ -37,10 +40,14 @@ const NO_CAMERA: &str = "Connect a Sony Alpha by USB with its USB Connection Mod
 /// What the tab asks of the session.
 enum Command {
     Shoot,
+    /// Press the shutter halfway, which focuses.
+    Focus,
     /// Land the shots in this folder from now on.
     Folder(PathBuf),
     /// Fetch the live view, while the tab is in front, or stop.
     Live(bool),
+    /// Change the setting of this code to this value.
+    Set(u16, Value),
 }
 
 /// What the session tells the tab.
@@ -48,6 +55,10 @@ enum News {
     Connected(String),
     /// A live-view frame waits in the session's slot.
     Frame,
+    /// The settings of the strip as the camera describes them now.
+    Settings(Vec<Prop>),
+    /// The camera did not take the setting of this code, with why.
+    Refused(u16, String),
     /// A shot landed, its rendered file first.
     Landed(Vec<PathBuf>),
     /// A shot that did not land, with why.
@@ -60,6 +71,70 @@ enum News {
 /// tab has not taken yet is replaced, so a busy main loop skips frames and never queues them.
 type Slot = Arc<Mutex<Option<gdk::Texture>>>;
 
+/// One setting of the strip: a dropdown of the camera's choices.
+struct Dial {
+    code: u16,
+    name: &'static str,
+    item: gtk::Box,
+    dropdown: gtk::DropDown,
+    /// Shown while the value picked waits for the camera to report it.
+    spinner: adw::Spinner,
+    /// The values the dropdown lists, in its order.
+    values: RefCell<Vec<Value>>,
+    /// The value the camera reports.
+    current: RefCell<Value>,
+    /// The value picked, until the camera reports it.
+    asked: RefCell<Option<Value>>,
+    /// Set while the dropdown is changed to show the camera, which then asks nothing of it.
+    syncing: Cell<bool>,
+}
+
+impl Dial {
+    /// Show the value picked until the camera reports it, else the camera's.
+    fn sync(&self) {
+        let shown = self.asked.borrow().clone();
+        let shown = shown.unwrap_or_else(|| self.current.borrow().clone());
+        let at = self.values.borrow().iter().position(|v| *v == shown);
+        self.syncing.set(true);
+        self.dropdown
+            .set_selected(at.map_or(gtk::INVALID_LIST_POSITION, |at| at as u32));
+        self.syncing.set(false);
+        self.spinner.set_visible(self.asked.borrow().is_some());
+    }
+
+    /// Take the camera's description of the setting: its choices, its value and whether it can be
+    /// set from here, which a mode can forbid.
+    fn describe(&self, prop: &Prop) {
+        let mut values = match &prop.form {
+            Form::Choices(values) => values.clone(),
+            _ => Vec::new(),
+        };
+        let settable = prop.get_set == 1 && prop.enabled == 1 && !values.is_empty();
+        if !values.contains(&prop.current) {
+            values.push(prop.current.clone());
+        }
+        if *self.values.borrow() != values {
+            let labels: Vec<String> = (values.iter())
+                .map(|v| colibri_camera::label(self.code, v))
+                .collect();
+            let labels: Vec<&str> = labels.iter().map(String::as_str).collect();
+            self.syncing.set(true);
+            (self.dropdown).set_model(Some(&gtk::StringList::new(&labels)));
+            self.syncing.set(false);
+            self.values.replace(values);
+        }
+        self.current.replace(prop.current.clone());
+        let asked = self.asked.borrow().clone();
+        // Taken, or no longer among the choices, as another lens can make it.
+        if asked.is_some_and(|a| a == prop.current || !self.values.borrow().contains(&a)) {
+            self.asked.take();
+        }
+        self.dropdown.set_sensitive(settable);
+        self.item.set_visible(true);
+        self.sync();
+    }
+}
+
 pub struct Camera {
     pub page: gtk::Box,
     stage: gtk::Stack,
@@ -71,6 +146,9 @@ pub struct Camera {
     live: gtk::Picture,
     /// The session's newest frame.
     slot: RefCell<Slot>,
+    /// The strip of settings under the stage, and its settings.
+    settings: gtk::Box,
+    dials: Vec<Rc<Dial>>,
     strip: gtk::Box,
     shots: gtk::ScrolledWindow,
     said: gtk::Label,
@@ -114,6 +192,13 @@ pub fn open(window: &Rc<Window>) {
 pub fn shoot(window: &Window) {
     if let Some(camera) = window.camera.borrow().as_ref() {
         camera.ask(Command::Shoot);
+    }
+}
+
+/// Press the shutter halfway, which focuses, as `Shift+F12` does.
+pub fn focus(window: &Window) {
+    if let Some(camera) = window.camera.borrow().as_ref() {
+        camera.ask(Command::Focus);
     }
 }
 
@@ -173,6 +258,41 @@ impl Camera {
         stage.add_named(&status, Some("status"));
         stage.add_named(&last, Some("last"));
         stage.add_named(&live, Some("live"));
+        let settings = gtk::Box::builder()
+            .spacing(18)
+            .halign(gtk::Align::Center)
+            .margin_start(12)
+            .margin_end(12)
+            .margin_bottom(6)
+            .visible(false)
+            .build();
+        let dials: Vec<Rc<Dial>> = (SETTINGS.iter())
+            .map(|&(code, name)| {
+                let dropdown = gtk::DropDown::builder().tooltip_text(name).build();
+                let spinner = adw::Spinner::builder().visible(false).build();
+                let item = gtk::Box::new(gtk::Orientation::Horizontal, 6);
+                item.append(
+                    &gtk::Label::builder()
+                        .label(name)
+                        .css_classes(["dimmed"])
+                        .build(),
+                );
+                item.append(&dropdown);
+                item.append(&spinner);
+                settings.append(&item);
+                Rc::new(Dial {
+                    code,
+                    name,
+                    item,
+                    dropdown,
+                    spinner,
+                    values: RefCell::default(),
+                    current: RefCell::new(Value::Int(0)),
+                    asked: RefCell::default(),
+                    syncing: Cell::new(false),
+                })
+            })
+            .collect();
         let strip = gtk::Box::builder()
             .spacing(6)
             .margin_start(12)
@@ -220,6 +340,7 @@ impl Camera {
         bar.append(&shoot);
         let page = gtk::Box::new(gtk::Orientation::Vertical, 0);
         page.append(&stage);
+        page.append(&settings);
         page.append(&gtk::Separator::new(gtk::Orientation::Horizontal));
         page.append(&shots);
         page.append(&bar);
@@ -231,6 +352,8 @@ impl Camera {
             last,
             live,
             slot: RefCell::default(),
+            settings,
+            dials,
             strip,
             shots,
             said,
@@ -250,6 +373,17 @@ impl Camera {
             window: Rc::downgrade(window),
         });
         camera.show_folder();
+        for dial in &camera.dials {
+            let (weak, code) = (Rc::downgrade(&camera), dial.code);
+            dial.dropdown.connect_selected_notify(move |dropdown| {
+                if let Some(camera) = weak.upgrade()
+                    && let Some(dial) = camera.dials.iter().find(|d| d.code == code)
+                    && !dial.syncing.get()
+                {
+                    camera.picked(dial, dropdown.selected());
+                }
+            });
+        }
         // The live view runs while the tab is in front.
         let weak = Rc::downgrade(&camera);
         camera.page.connect_map(move |_| {
@@ -283,6 +417,33 @@ impl Camera {
         if let Some(commands) = self.commands.borrow().as_ref() {
             let _ = commands.send(command);
         }
+    }
+
+    /// Ask the camera for the value at `at` of `dial`, picked in its dropdown, which shows as
+    /// asked until the camera reports it, or for [`PENDING`] at most.
+    fn picked(&self, dial: &Rc<Dial>, at: u32) {
+        let Some(value) = dial.values.borrow().get(at as usize).cloned() else {
+            return;
+        };
+        if value == *dial.current.borrow() {
+            dial.asked.take();
+            return dial.sync();
+        }
+        dial.asked.replace(Some(value.clone()));
+        dial.sync();
+        self.ask(Command::Set(dial.code, value.clone()));
+        let (weak, dial) = (self.window.clone(), dial.clone());
+        glib::timeout_add_local_once(PENDING, move || {
+            if *dial.asked.borrow() != Some(value) {
+                return;
+            }
+            dial.asked.take();
+            dial.sync();
+            if let Some(window) = weak.upgrade() {
+                let kept = colibri_camera::label(dial.code, &dial.current.borrow());
+                window.toast(&format!("The camera kept {} at {kept}", dial.name));
+            }
+        });
     }
 
     /// Show the session's newest frame in the stage.
@@ -397,6 +558,10 @@ impl Camera {
         self.landed.set(0);
         self.last.set_paintable(None::<&gtk::gdk::Paintable>);
         self.live.set_paintable(None::<&gtk::gdk::Paintable>);
+        self.settings.set_visible(false);
+        for dial in &self.dials {
+            dial.asked.take();
+        }
         self.say("Connecting", "", true);
         let (weak, nth) = (Rc::downgrade(self), self.session.get() + 1);
         self.session.set(nth);
@@ -416,6 +581,22 @@ impl Camera {
         };
         match news {
             News::Frame => return self.show_frame(),
+            News::Settings(props) => {
+                for dial in &self.dials {
+                    match props.iter().find(|p| p.code == dial.code) {
+                        Some(prop) => dial.describe(prop),
+                        None => dial.item.set_visible(false),
+                    }
+                }
+                return self.settings.set_visible(!props.is_empty());
+            }
+            News::Refused(code, why) => {
+                if let Some(dial) = self.dials.iter().find(|d| d.code == code) {
+                    dial.asked.take();
+                    dial.sync();
+                }
+                window.toast(&why);
+            }
             News::Connected(name) => {
                 self.said.set_label(&format!("{name} is connected"));
                 self.ready.replace(Some(name.clone()));
@@ -529,6 +710,7 @@ impl Camera {
         self.commands.take();
         self.ready.take();
         self.said.set_label("");
+        self.settings.set_visible(false);
         let why = why.unwrap_or_else(|| NO_CAMERA.to_string());
         self.say("No Camera", &why, false);
         if let Some(window) = self.window.upgrade() {
@@ -616,6 +798,35 @@ impl Camera {
         self.live.paintable().is_some() || self.last.paintable().is_some()
     }
 
+    /// What setting `code` shows, for the drill: its label, whether it waits for the camera, how
+    /// many choices it lists and whether it can be set.
+    #[cfg(feature = "bench")]
+    pub(crate) fn dial(&self, code: u16) -> Option<(String, bool, usize, bool)> {
+        let dial = self.dials.iter().find(|d| d.code == code)?;
+        let selected = dial
+            .dropdown
+            .selected_item()
+            .and_downcast::<gtk::StringObject>()?;
+        let listed = dial.values.borrow().len();
+        let (pending, sensitive) = (dial.spinner.is_visible(), dial.dropdown.is_sensitive());
+        Some((selected.string().into(), pending, listed, sensitive))
+    }
+
+    /// Pick `value` for setting `code` in its dropdown, as a click does, for the drill.
+    #[cfg(feature = "bench")]
+    pub(crate) fn pick(&self, code: u16, value: i128) -> bool {
+        let Some(dial) = self.dials.iter().find(|d| d.code == code) else {
+            return false;
+        };
+        let at = dial
+            .values
+            .borrow()
+            .iter()
+            .position(|v| *v == Value::Int(value));
+        at.inspect(|&at| dial.dropdown.set_selected(at as u32))
+            .is_some()
+    }
+
     /// End the session and wait for it, [`FINISH`] at most, as the window closes.
     fn finish(&self) {
         self.clear();
@@ -650,9 +861,10 @@ async fn unmount(device: &str) {
     }
 }
 
-/// The session on the camera `link` opens: shoot when asked, poll for shots and land each in
-/// `folder` named by `template` and, while the tab is in front, leave each live-view frame decoded
-/// in `slot`, until the tab lets go of its end of `asked` or the camera goes.
+/// The session on the camera `link` opens: shoot, focus and change settings when asked, poll for
+/// shots and land each in `folder` named by `template`, tell the settings of the strip as they
+/// change and, while the tab is in front, leave each live-view frame decoded in `slot`, until the
+/// tab lets go of its end of `asked` or the camera goes.
 fn session(
     link: impl FnOnce() -> colibri_camera::Result<Box<dyn Transport>>,
     mut folder: PathBuf,
@@ -698,6 +910,7 @@ fn session(
     // Whether the tab is in front, whether the camera gives a live view, and whether it had no
     // frame ready when last asked.
     let (mut live, mut gives_live, mut waiting) = (false, true, false);
+    let mut told: Vec<Prop> = Vec::new();
     let failed = loop {
         match asked.try_recv() {
             Ok(Command::Shoot) => {
@@ -705,8 +918,20 @@ fn session(
                     break Some(format!("Cannot shoot: {e}"));
                 }
             }
+            Ok(Command::Focus) => {
+                if let Err(e) = camera.focus() {
+                    break Some(format!("Cannot focus: {e}"));
+                }
+            }
             Ok(Command::Folder(to)) => (folder, next) = (to, 1),
             Ok(Command::Live(on)) => live = on,
+            // A camera gone fails the poll right after.
+            Ok(Command::Set(code, value)) => {
+                if let Err(e) = camera.set(code, &value) {
+                    let label = colibri_camera::label(code, &value);
+                    say(News::Refused(code, format!("Cannot set {label}: {e}")));
+                }
+            }
             Err(mpsc::TryRecvError::Disconnected) => break None,
             Err(mpsc::TryRecvError::Empty) => {}
         }
@@ -725,6 +950,13 @@ fn session(
         };
         for shot in shots {
             land(shot, &folder, &mut next);
+        }
+        let settings: Vec<Prop> = (SETTINGS.iter())
+            .filter_map(|(code, _)| camera.props().iter().find(|p| p.code == *code).cloned())
+            .collect();
+        if settings != told {
+            told = settings.clone();
+            say(News::Settings(settings));
         }
         if !viewing {
             continue;

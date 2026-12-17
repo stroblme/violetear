@@ -70,6 +70,8 @@ pub const ACTIONS: &[(&str, &str, &[&str])] = &[
     // and its shutter on `F12`, Lightroom's key for it, which no text takes.
     ("win.camera", "Camera", &[]),
     ("win.shoot", "Shoot", &["F12"]),
+    // The shutter's half press, which focuses, beside Shoot.
+    ("win.focus", "Focus", &["<Shift>F12"]),
     ("win.slideshow", "Slideshow", &["F5"]),
     ("win.print", "Print…", &[]),
     ("win.copy-path", "Copy Path", &[]),
@@ -270,6 +272,7 @@ fn run(window: &Rc<Window>, name: &str, target: Option<&glib::Variant>) {
         "geotag" => crate::geotag::open(window),
         "camera" => crate::camera::open(window),
         "shoot" => crate::camera::shoot(window),
+        "focus" => crate::camera::focus(window),
         "slideshow" => crate::slideshow::start(window),
         "print" => crate::print::print(window),
         "copy-path" => window.copy_paths(&current()),
@@ -504,6 +507,7 @@ impl Facts {
             // A library elsewhere offers no tethering, as its shots land in a folder here.
             "win.camera" => self.local,
             "win.shoot" => self.shooting && self.front == Front::Camera,
+            "win.focus" => self.shooting && self.front == Front::Camera,
             "win.zoom-fit" => self.zoom != Zoom::None,
             "win.zoom-actual" => self.zoom == Zoom::Photo,
             "win.copy-path" | "win.open-in-terminal" | "win.show-in-files" | "win.trash" => {
@@ -755,7 +759,7 @@ const SHORTCUTS: &[(&str, &[Shortcut])] = &[
             Key("Open in Terminal on a Folder's Row", "Menu <Shift>F10"),
         ],
     ),
-    ("Camera", &[Action("win.shoot")]),
+    ("Camera", &[Action("win.shoot"), Action("win.focus")]),
     (
         "Application",
         &[

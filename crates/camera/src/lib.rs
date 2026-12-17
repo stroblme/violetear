@@ -14,12 +14,13 @@
 
 //! Tethering a Sony Alpha through colibri's own PTP (user decisions 2026-12-17): a session that
 //! takes the camera over as Sony's remote, presses its shutter and downloads each shot, a shot
-//! fired on the camera's own shutter as well, and fetches its live view.
+//! fired on the camera's own shutter as well, fetches its live view and changes its settings.
 //!
 //! The camera is reached through a [`Transport`], USB on `nusb` (`usb.rs`) or the fake camera of
 //! the tests and drills (`fake.rs`). Everything here blocks, so a window runs it on a thread.
 
 mod ptp;
+mod settings;
 mod usb;
 
 #[cfg(any(test, feature = "fake"))]
@@ -28,6 +29,7 @@ mod fake;
 #[cfg(any(test, feature = "fake"))]
 pub use fake::Fake;
 pub use ptp::{DeviceInfo, Form, Prop, Value};
+pub use settings::{EXPOSURE_BIAS, F_NUMBER, FOCUS_MODE, ISO, SETTINGS, SHUTTER_SPEED, label};
 pub use usb::{Found, Usb, find};
 
 use std::time::{Duration, Instant};
@@ -171,17 +173,48 @@ impl Camera {
     pub fn shoot(&mut self) -> Result<()> {
         self.control(ptp::HALF_PRESS, 2)?;
         self.control(ptp::FULL_PRESS, 2)?;
+        self.hold_for_focus()?;
+        self.control(ptp::FULL_PRESS, 1)?;
+        self.control(ptp::HALF_PRESS, 1)
+    }
+
+    /// Press the shutter halfway, hold it as [`Camera::shoot`] does and let go, which focuses
+    /// without a shot.
+    pub fn focus(&mut self) -> Result<()> {
+        self.control(ptp::HALF_PRESS, 2)?;
+        self.hold_for_focus()?;
+        self.control(ptp::HALF_PRESS, 1)
+    }
+
+    /// Wait until the camera has focus or [`FOCUS`] has passed, unless it focuses by hand.
+    fn hold_for_focus(&mut self) -> Result<()> {
         let start = Instant::now();
         self.read_props()?;
-        let manual = ptp::number(&self.props, ptp::FOCUS_MODE) == Some(1);
+        let manual = ptp::number(&self.props, FOCUS_MODE) == Some(1);
         while !manual
             && start.elapsed() < FOCUS
             && !matches!(ptp::number(&self.props, ptp::FOCUS_FOUND), Some(2 | 3))
         {
             self.read_props()?;
         }
-        self.control(ptp::FULL_PRESS, 1)?;
-        self.control(ptp::HALF_PRESS, 1)
+        Ok(())
+    }
+
+    /// Ask the camera to change setting `code` to `value`, which shows in [`Camera::props`] only
+    /// once the camera took it, and that may take seconds. A body of protocol 3 takes the value
+    /// itself, as libgphoto2 sets it.
+    // ponytail: protocol 2 bodies step a setting through ControlDevice (libgphoto2's
+    // _put_sony_value_*), which is left out until colibri meets one; they refuse this.
+    pub fn set(&mut self, code: u16, value: &Value) -> Result<()> {
+        let kind = match self.props.iter().find(|p| p.code == code) {
+            // libgphoto2 writes the aperture in 32 bits, though the camera describes it in 16.
+            Some(_) if code == F_NUMBER => 6,
+            Some(prop) => prop.kind,
+            None => return Err(Error::Garbled("a setting it never described")),
+        };
+        let data = ptp::pack(kind, value).ok_or(Error::Garbled("a setting that is no number"))?;
+        let set = ptp::SDIO_SET_EXT_DEVICE_PROP_VALUE;
+        (self.transact("change the setting", set, &[code.into()], Some(&data))).map(drop)
     }
 
     /// The live view's next frame, a JPEG, or `None` while the camera has none ready or holds a

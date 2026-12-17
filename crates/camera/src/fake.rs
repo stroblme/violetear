@@ -7,10 +7,11 @@
 //!
 //! It keeps the recording's hazards: a shot is counted in `ObjectInMemory` as 1 before 0x8001,
 //! reading a file before it counts is refused and noted, and `ObjectAdded` comes after the file
-//! was read. A live-view frame asked for too soon is refused, as libgphoto2 found.
+//! was read. A setting written shows only a few reads of the settings later, as a real body takes
+//! up to seconds, and a live-view frame asked for too soon is refused, as libgphoto2 found.
 
-use crate::ptp::{self, Container, ObjectInfo};
-use crate::{Error, Result, Transport};
+use crate::ptp::{self, Container, ObjectInfo, Reader};
+use crate::{Error, Prop, Result, Transport, Value};
 use std::collections::VecDeque;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
@@ -25,6 +26,8 @@ pub(crate) const LIVE_VIEW_JPEG: &[u8] = include_bytes!("../tests/fixtures/livev
 /// How often a new live-view frame is ready, 30 a second. That is a guess, as Phase 0 recorded a
 /// single frame.
 const FRAME: Duration = Duration::from_millis(33);
+/// How many reads of the settings pass before a setting written shows.
+const SETTING_READS: u32 = 3;
 /// The a7C II's bulk packet.
 const PACKET: usize = 512;
 const GENERAL_ERROR: u16 = 0x2002;
@@ -59,9 +62,11 @@ struct State {
     shots: u32,
     /// Files asked for before the camera counted them.
     early: u32,
-    /// Where the blob holds the values of `ObjectInMemory` and `FocusFound`.
-    in_memory: usize,
-    focus: usize,
+    /// The settings as `SDIO_GetAllExtDevicePropInfo` answers them, the recording's at first.
+    props: Vec<u8>,
+    /// The settings written, each with its value and the reads of the settings left until it
+    /// shows.
+    writes: Vec<(u16, Vec<u8>, u32)>,
     /// When the last live-view frame was handed over, and how many were.
     frame_at: Option<Instant>,
     frames: u32,
@@ -72,17 +77,6 @@ struct State {
 impl Fake {
     /// A camera in PC Remote mode whose shots are `photo`, a JPEG.
     pub fn new(photo: Vec<u8>) -> Fake {
-        let place = |code| {
-            let mut at = 8;
-            while let Some((prop, n)) = ptp::sony_prop(&PROPS[at..]) {
-                if prop.code == code {
-                    // After its code, type, two flags and its default of the same width.
-                    return at + 6 + if prop.kind == 2 { 1 } else { 2 };
-                }
-                at += n;
-            }
-            unreachable!("the recording describes {code:04x}")
-        };
         Fake(Arc::new(Mutex::new(State {
             photo,
             raw: false,
@@ -98,8 +92,8 @@ impl Fake {
             pressed: false,
             shots: 0,
             early: 0,
-            in_memory: place(ptp::OBJECT_IN_MEMORY),
-            focus: place(ptp::FOCUS_FOUND),
+            props: PROPS.to_vec(),
+            writes: Vec::new(),
             frame_at: None,
             frames: 0,
             busy: 0,
@@ -131,6 +125,28 @@ impl Fake {
         self.state().early
     }
 
+    /// Turn a dial on the camera: setting `code` is `value` from now on.
+    pub fn change(&self, code: u16, value: i128) {
+        let mut state = self.state();
+        state.put_value(code, value);
+        state.changed();
+    }
+
+    /// Offer `choices` for setting `code` from now on, as another lens or mode does.
+    pub fn choices(&self, code: u16, choices: &[i128]) {
+        let mut state = self.state();
+        let (at, n, prop) = find(&state.props, code).expect("the recording describes it");
+        let mut form = vec![2];
+        form.extend((choices.len() as u16).to_le_bytes());
+        for &choice in choices {
+            form.extend(ptp::pack(prop.kind, &Value::Int(choice)).unwrap_or_default());
+        }
+        // After its code, type, two flags, default and value.
+        let start = at + 6 + 2 * width(prop.kind);
+        state.props.splice(start..at + n, form);
+        state.changed();
+    }
+
     /// How many live-view frames were handed over.
     pub fn frames(&self) -> u32 {
         self.state().frames
@@ -142,6 +158,23 @@ impl Fake {
     }
 }
 
+/// Where property `code` starts in the settings `blob`, how long it is and what it says.
+fn find(blob: &[u8], code: u16) -> Option<(usize, usize, Prop)> {
+    let mut at = 8;
+    while let Some((prop, n)) = blob.get(at..).and_then(ptp::sony_prop) {
+        if prop.code == code {
+            return Some((at, n, prop));
+        }
+        at += n;
+    }
+    None
+}
+
+/// How many bytes a number of the PTP data type `kind` takes.
+fn width(kind: u16) -> usize {
+    ptp::pack(kind, &Value::Int(0)).map_or(0, |b| b.len())
+}
+
 impl State {
     fn shoot(&mut self) {
         self.shots += 1;
@@ -151,13 +184,49 @@ impl State {
         }
         self.put(format!("{name}.JPG"), ptp::JPEG, self.photo.clone());
         self.counting = 1;
-        (self.events).push_back(ptp::operation(ptp::EVENT, PROP_CHANGED, u32::MAX, &[0]));
+        self.changed();
     }
 
     fn put(&mut self, name: String, format: u16, bytes: Vec<u8>) {
         let size = bytes.len() as u32;
         self.memory
             .push_back((ObjectInfo { format, size, name }, bytes));
+    }
+
+    /// Set the current value of property `code` to `value`, where the recording describes it.
+    fn put_value(&mut self, code: u16, value: i128) {
+        if let Some((at, _, prop)) = find(&self.props, code) {
+            let (at, n) = (at + 6 + width(prop.kind), width(prop.kind));
+            self.props[at..at + n].copy_from_slice(&value.to_le_bytes()[..n]);
+        }
+    }
+
+    /// Tell the computer a setting changed.
+    fn changed(&mut self) {
+        (self.events).push_back(ptp::operation(ptp::EVENT, PROP_CHANGED, u32::MAX, &[0]));
+    }
+
+    /// The settings as they read now, with the settings written whose time came.
+    fn read_props(&mut self) -> Vec<u8> {
+        for write in &mut self.writes {
+            write.2 -= 1;
+        }
+        let (due, waiting) = std::mem::take(&mut self.writes)
+            .into_iter()
+            .partition(|w| w.2 == 0);
+        self.writes = waiting;
+        for (code, bytes, _) in due {
+            let kind = find(&self.props, code).map(|(_, _, p)| p.kind);
+            // The aperture comes in 32 bits for its 16, whose low half holds it.
+            if let Some(Value::Int(v)) = kind.and_then(|kind| Reader::new(&bytes).value(kind)) {
+                self.put_value(code, v);
+                self.changed();
+            }
+        }
+        self.put_value(ptp::OBJECT_IN_MEMORY, self.in_memory().into());
+        self.put_value(ptp::FOCUS_FOUND, if self.focused { 2 } else { 1 });
+        self.counting = self.counting.saturating_sub(1);
+        self.props.clone()
     }
 
     /// The live view's next frame: the recorded header, its JPEG's length put right, and the JPEG.
@@ -183,7 +252,11 @@ impl State {
     fn answer(&mut self, command: &Container, data: &[u8]) {
         let params = command.params();
         let (reply, code): (Option<Vec<u8>>, u16) = match command.code {
-            ptp::OPEN_SESSION | ptp::CLOSE_SESSION | ptp::SDIO_SET_EXT_DEVICE_PROP_VALUE => {
+            ptp::OPEN_SESSION | ptp::CLOSE_SESSION => (None, ptp::OK),
+            ptp::SDIO_SET_EXT_DEVICE_PROP_VALUE => {
+                if let Some(&code) = params.first() {
+                    (self.writes).push((code as u16, data.to_vec(), SETTING_READS));
+                }
                 (None, ptp::OK)
             }
             ptp::GET_DEVICE_INFO => (Some(DEVICE_INFO.to_vec()), ptp::OK),
@@ -199,14 +272,7 @@ impl State {
                 }
                 (None, ptp::OK)
             }
-            ptp::SDIO_GET_ALL_EXT_DEVICE_PROP_INFO => {
-                let mut blob = PROPS.to_vec();
-                let count = self.in_memory().to_le_bytes();
-                blob[self.in_memory..self.in_memory + 2].copy_from_slice(&count);
-                blob[self.focus] = if self.focused { 2 } else { 1 };
-                self.counting = self.counting.saturating_sub(1);
-                (Some(blob), ptp::OK)
-            }
+            ptp::SDIO_GET_ALL_EXT_DEVICE_PROP_INFO => (Some(self.read_props()), ptp::OK),
             ptp::GET_OBJECT_INFO | ptp::GET_OBJECT if params.first() == Some(&ptp::LIVE_VIEW) => {
                 if self.in_memory() != 0 {
                     self.busy += 1;
