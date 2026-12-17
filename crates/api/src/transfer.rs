@@ -109,7 +109,15 @@ impl Cache {
         if let Some(copy) = self.hit(name) {
             return Ok(copy);
         }
-        self.land(name, fill)
+        self.land(|part| fill(part).map(|()| name.to_string()))
+    }
+
+    /// The copy whose name `fill` answers once it has written it, as a server's answer tells what
+    /// kind of file it sent, at most [`SESSIONS`] at once. The caller looks for the copy first with
+    /// [`hit`](Self::hit) under each name it may have.
+    pub fn put(&self, fill: impl FnOnce(&mut std::fs::File) -> Result<String>) -> Result<PathBuf> {
+        let _turn = self.session();
+        self.land(fill)
     }
 
     /// The copy called `name` where the cache has it, marked used now for the sweep.
@@ -198,9 +206,9 @@ impl Cache {
             let Some(places) = places else { continue };
             let (path, etag) = &files[places[0]];
             let landed = match entry.size() == etag.size {
-                true => self.land(&name(path, *etag), |part| {
+                true => self.land(|part| {
                     std::io::copy(&mut entry, part).map_err(|e| cached(path, e))?;
-                    Ok(())
+                    Ok(name(path, *etag))
                 }),
                 false => Err(changed(path)),
             };
@@ -216,17 +224,12 @@ impl Cache {
         Ok(said.trim().to_string())
     }
 
-    /// Write the copy called `name` through `fill` into a temp file of its own, which takes the
-    /// name only once `fill` has succeeded, so a cut fetch never stands in for a whole one.
-    fn land(
-        &self,
-        name: &str,
-        fill: impl FnOnce(&mut std::fs::File) -> Result<()>,
-    ) -> Result<PathBuf> {
-        let copy = self.dir.join(name);
+    /// Write a copy through `fill` into a temp file of its own, which takes the name `fill`
+    /// answers only once `fill` has succeeded, so a cut fetch never stands in for a whole one.
+    fn land(&self, fill: impl FnOnce(&mut std::fs::File) -> Result<String>) -> Result<PathBuf> {
         let mut part =
             tempfile::NamedTempFile::new_in(&self.dir).map_err(|e| cached(&self.dir, e))?;
-        fill(part.as_file_mut())?;
+        let copy = self.dir.join(fill(part.as_file_mut())?);
         (part.as_file_mut().flush()).map_err(|e| cached(part.path(), e))?;
         let size = (part.as_file().metadata()).map_err(|e| cached(part.path(), e))?;
         let size = size.len();

@@ -80,6 +80,15 @@ impl Entry {
     }
 }
 
+/// The kinds of image a Nextcloud preview comes as, and the extension its copy takes, which the
+/// core's decoder goes by.
+pub(crate) const PREVIEWS: [(&str, &str); 4] = [
+    ("image/jpeg", "jpg"),
+    ("image/png", "png"),
+    ("image/webp", "webp"),
+    ("image/gif", "gif"),
+];
+
 /// A library's server: the address of its root and the login every request carries.
 pub(crate) struct Server {
     agent: ureq::Agent,
@@ -238,9 +247,16 @@ impl Server {
     }
 
     /// Write Nextcloud's preview of the file `fileid`, `edge` pixels at most either way, into
-    /// `into`, refused as [`colibri_core::Error::NotFound`] where the server makes none, as for a
-    /// format it has no provider for, and for a plain WebDAV server.
-    pub fn preview(&self, fileid: i64, edge: u32, into: &mut impl Write) -> Result<()> {
+    /// `into`, and answer the extension of its kind among [`PREVIEWS`], or `None` where the server
+    /// says with a 404 that it makes none, as for a format it has no provider for. A plain WebDAV
+    /// server, which has no previews, and an answer of no such kind, as a login page some proxy
+    /// sends, are refused as [`colibri_core::Error::NotFound`].
+    pub fn preview(
+        &self,
+        fileid: i64,
+        edge: u32,
+        into: &mut impl Write,
+    ) -> Result<Option<&'static str>> {
         let none = || {
             Error::Core(colibri_core::Error::NotFound(format!(
                 "a preview of {fileid}"
@@ -250,17 +266,18 @@ impl Server {
             return Err(none());
         };
         let url = format!("{previews}?fileId={fileid}&x={edge}&y={edge}&a=1");
-        let mut response = self.send("a preview", self.request("GET", &url).body(()))?;
-        // A login page some proxy answers with is no preview.
-        let kind = response.headers().get("content-type");
-        if !kind
+        let mut response = match self.send("a preview", self.request("GET", &url).body(())) {
+            Err(Error::Core(colibri_core::Error::NotFound(_))) => return Ok(None),
+            response => response?,
+        };
+        let kind = (response.headers().get("content-type"))
             .and_then(|k| k.to_str().ok())
-            .is_some_and(|k| k.starts_with("image/"))
-        {
+            .and_then(|k| k.split(';').next());
+        let Some((_, ext)) = PREVIEWS.iter().find(|(of, _)| Some(*of) == kind) else {
             return Err(none());
-        }
+        };
         std::io::copy(&mut response.body_mut().as_reader(), into).map_err(|e| self.lost(e))?;
-        Ok(())
+        Ok(Some(ext))
     }
 
     /// The address of the file at `rel`.

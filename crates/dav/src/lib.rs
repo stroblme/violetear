@@ -30,7 +30,7 @@ use colibri_core::fs::Etag;
 use colibri_core::index::{Index, Timeline};
 use colibri_core::{Event, Kind, Meta, Photo, Query, library, paths, sidecar, thumb};
 
-use crate::http::Server;
+use crate::http::{PREVIEWS, Server};
 use crate::walk::Sidecars;
 
 /// How often the worker asks the server whether the library changed, one request when it has
@@ -202,12 +202,22 @@ impl DavLibrary {
         let name =
             |what: &str| ssh::hash_of(format!("{what}\0{rel}\0{etag}\0{edge_px}").as_bytes());
         if let Some(fileid) = fileid {
-            let preview = (self.cache).get(&name("preview"), |into| {
-                self.server.preview(fileid, edge_px, into)
-            });
-            match preview {
-                Err(Error::Core(colibri_core::Error::NotFound(_))) => {}
-                made => return made,
+            // What the server answered at this etag, a preview named for its kind or an empty
+            // `.none` where it makes none, so a photo without one is asked for only once.
+            let preview = name("preview");
+            let answered = (PREVIEWS.iter().map(|(_, ext)| *ext).chain(["none"]))
+                .find_map(|ext| self.cache.hit(&format!("{preview}.{ext}")));
+            let answered = match answered {
+                Some(copy) => Ok(copy),
+                None => self.cache.put(|into| {
+                    let ext = self.server.preview(fileid, edge_px, into)?;
+                    Ok(format!("{preview}.{}", ext.unwrap_or("none")))
+                }),
+            };
+            match answered {
+                Ok(copy) if copy.extension().is_some_and(|ext| ext != "none") => return Ok(copy),
+                Ok(_) | Err(Error::Core(colibri_core::Error::NotFound(_))) => {}
+                Err(e) => return Err(e),
             }
         }
         if !matches!(Kind::of(Path::new(rel)), Some(Kind::Image)) {
