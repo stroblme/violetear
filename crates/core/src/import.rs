@@ -366,15 +366,18 @@ pub fn land_shot(
 }
 
 /// Write each of `files` to its place in `dests`, taking back those landed where a later one
-/// finds its name taken, so a pair lands whole or not at all.
+/// finds its name taken, so a pair lands whole under one name. A write that fails otherwise keeps
+/// what landed, since the camera holds the shot no more.
 fn land(files: &[&(String, Vec<u8>)], dests: &[PathBuf]) -> Result<()> {
     for (i, ((_, bytes), dest)) in files.iter().zip(dests).enumerate() {
         if let Some(parent) = dest.parent() {
             std::fs::create_dir_all(parent).map_err(|e| Error::io(parent.display(), e))?;
         }
         if let Err(e) = crate::fs::write_new(dest, bytes) {
-            for landed in &dests[..i] {
-                let _ = std::fs::remove_file(landed);
+            if matches!(e, Error::Exists(_)) {
+                for landed in &dests[..i] {
+                    let _ = std::fs::remove_file(landed);
+                }
             }
             return Err(e);
         }

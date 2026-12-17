@@ -24,6 +24,8 @@ const POLL: Duration = Duration::from_millis(100);
 /// A shot's thumbnail in the strip, and the last shot on the stage, the spec's xx-large.
 const THUMB: u32 = 128;
 const STAGE: u32 = 1024;
+/// How long a window that closes waits for its session to land what the camera handed over.
+const FINISH: Duration = Duration::from_secs(5);
 /// How long a camera another program still holds is waited for, ten times.
 const BUSY: Duration = Duration::from_millis(200);
 const NO_CAMERA: &str = "Connect a Sony Alpha by USB with its USB Connection Mode set to PC Remote";
@@ -68,6 +70,8 @@ pub struct Camera {
     session: Cell<u64>,
     /// Whether the camera is being looked for, before its session starts.
     looking: Cell<bool>,
+    /// What tells that the session's thread is done, by hanging up.
+    done: RefCell<Option<mpsc::Receiver<()>>>,
     landed: Cell<usize>,
     /// Every shot landed, by its files' paths, for the drill.
     #[cfg(feature = "bench")]
@@ -108,6 +112,15 @@ fn made(window: &Rc<Window>) -> Option<Rc<Camera>> {
         let folder = window.grid().map(|g| g.folder()).unwrap_or_default();
         let camera = Camera::new(window, folder);
         window.camera.replace(Some(camera.clone()));
+        // The shots the camera handed over land before the window goes, since the process may
+        // end with it.
+        let weak = Rc::downgrade(&camera);
+        window.window.connect_close_request(move |_| {
+            if let Some(camera) = weak.upgrade() {
+                camera.finish();
+            }
+            glib::Propagation::Proceed
+        });
         camera
     }))
 }
@@ -204,6 +217,7 @@ impl Camera {
             ready: RefCell::default(),
             session: Cell::new(0),
             looking: Cell::new(false),
+            done: RefCell::default(),
             landed: Cell::new(0),
             #[cfg(feature = "bench")]
             paths: RefCell::default(),
@@ -292,13 +306,18 @@ impl Camera {
         let folder = root.join(&*self.folder.borrow());
         let template = window.shell.config.borrow().import_template.clone();
         self.template.replace(template.clone());
+        let (finished, done) = mpsc::channel::<()>();
         let started = std::thread::Builder::new()
             .name("camera".into())
-            .spawn(move || session(link, folder, &template, &asked, &tell));
+            .spawn(move || {
+                session(link, folder, &template, &asked, &tell);
+                drop(finished);
+            });
         if let Err(e) = started {
             return self.ended(Some(format!("Cannot start the session: {e}")));
         }
         self.commands.replace(Some(commands));
+        self.done.replace(Some(done));
         // A session shows its own shots.
         while let Some(tile) = self.strip.first_child() {
             self.strip.remove(&tile);
@@ -519,6 +538,14 @@ impl Camera {
         self.last.paintable().is_some()
     }
 
+    /// End the session and wait for it, [`FINISH`] at most, as the window closes.
+    fn finish(&self) {
+        self.clear();
+        if let Some(done) = self.done.take() {
+            let _ = done.recv_timeout(FINISH);
+        }
+    }
+
     /// End the session, on its own thread, as the tab closes, and pass over its news from now on.
     pub fn clear(&self) {
         self.looking.set(false);
@@ -569,7 +596,18 @@ fn session(
     let mut next = 1;
     let land = |shot: colibri_camera::Shot, folder: &Path, next: &mut usize| {
         let files: Vec<(String, Vec<u8>)> = shot.into_iter().map(|f| (f.name, f.bytes)).collect();
-        match colibri_core::import::land_shot(folder, template, &files, &model, next) {
+        let landed = match colibri_core::import::land_shot(folder, template, &files, &model, next) {
+            // A template edited by hand that does not read never costs a shot, which the camera
+            // holds no more, so it keeps the camera's name.
+            Err(colibri_core::Error::Template(why)) => {
+                say(News::Lost(format!(
+                    "The import template does not read, so the shot keeps the camera's name: {why}"
+                )));
+                colibri_core::import::land_shot(folder, "{name}", &files, &model, next)
+            }
+            landed => landed,
+        };
+        match landed {
             Ok(paths) => say(News::Landed(paths)),
             Err(e) => say(News::Lost(format!(
                 "Cannot save the shot {}: {e}",
