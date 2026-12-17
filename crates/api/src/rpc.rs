@@ -522,6 +522,7 @@ fn dispatch(host: &Host, method: &str, p: &Value) -> Result<Value> {
         "unanalysed" => ok(library.unanalysed()),
         "similar" => ok(library.similar(arg(p, 0)?, &arg(p, 1)?)),
         "set_meta" => ok(library.set_meta(&arg::<String>(p, 0)?, &arg(p, 1)?)),
+        "edit_meta" => ok(library.edit_meta(&arg::<String>(p, 0)?, &arg(p, 1)?, &arg(p, 2)?)),
         "read" => {
             let path = host.inside(&arg::<String>(p, 0)?)?;
             ok(Etag::of(&path).map(|etag| Bytes { path, etag }))

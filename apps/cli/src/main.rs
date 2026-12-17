@@ -234,9 +234,9 @@ fn run(cmd: Cmd, json: bool) -> Result<ExitCode> {
             let (library, rels) = photos.split();
             let library = open(&library)?;
             for photo in found(&library, &rels)? {
-                let mut meta = photo.meta;
+                let mut meta = photo.meta.clone();
                 change.apply(&mut meta);
-                (library.set_meta(&photo.rel, &meta))
+                (library.edit_meta(&photo.rel, &photo.meta, &meta))
                     .with_context(|| format!("cannot write the metadata of {}", photo.rel))?;
             }
             print_photos(&found(&library, &rels)?, json)?;

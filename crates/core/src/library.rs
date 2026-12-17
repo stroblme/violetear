@@ -255,8 +255,23 @@ impl Library {
         self.index().set_meta(rel, meta, walk::xmp_stamp(&path))
     }
 
+    /// [`set_meta`](Self::set_meta) of what an edit changed, the fields that differ between
+    /// `before` and `after`, over what the sidecars read as now ([`sidecar::change`]), so another
+    /// tool's change to any other field stays. Answers what the sidecars and the row then hold.
+    pub fn edit_meta(&self, rel: &str, before: &Meta, after: &Meta) -> Result<Meta> {
+        let _writing = self.writing.lock().unwrap_or_else(PoisonError::into_inner);
+        let path = self.root.join(rel);
+        let listed = rel_of(&self.root, &path).is_some() && Kind::of(&path).is_some();
+        if !listed || !path.is_file() {
+            return Err(Error::NotFound(rel.to_string()));
+        }
+        let meta = sidecar::change(&path, before, after)?;
+        self.index().set_meta(rel, &meta, walk::xmp_stamp(&path))?;
+        Ok(meta)
+    }
+
     /// Write each place `planned` (`geotag::plan`) into its photo's sidecar and row through
-    /// [`set_meta`](Self::set_meta), leaving a photo that has a place already, from its sidecar or
+    /// [`edit_meta`](Self::edit_meta), leaving a photo that has a place already, from its sidecar or
     /// its EXIF, as it is unless `replace`. The paths written, in order, and an error stops it.
     pub fn geotag(&self, planned: &[(String, Option<Gps>)], replace: bool) -> Result<Vec<String>> {
         let mut written = Vec::new();
@@ -272,9 +287,9 @@ impl Library {
             }
             let meta = Meta {
                 gps: Some(*gps),
-                ..photo.meta
+                ..photo.meta.clone()
             };
-            self.set_meta(rel, &meta)?;
+            self.edit_meta(rel, &photo.meta, &meta)?;
             written.push(rel.clone());
         }
         Ok(written)
