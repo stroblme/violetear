@@ -1,5 +1,6 @@
 // Ported from libgphoto2 (LGPL-2.1-or-later): the containers, datasets and Sony property
-// descriptions of camlibs/ptp2/ptp.h, ptp-pack.c and ptp.c.
+// descriptions of camlibs/ptp2/ptp.h, ptp-pack.c and ptp.c, and the live-view frame's header as
+// camera_capture_preview of library.c reads it.
 //
 // Copyright (C) 2001-2004 Mariusz Woloszyn <emsi@ipartners.pl>
 // Copyright (C) 2003-2024 Marcus Meissner <marcus@jet.franken.de>
@@ -36,14 +37,16 @@ pub(crate) const SDIO_CONTROL_DEVICE: u16 = 0x9207;
 pub(crate) const SDIO_GET_ALL_EXT_DEVICE_PROP_INFO: u16 = 0x9209;
 
 pub(crate) const OK: u16 = 0x2001;
+/// What the live-view object answers while the camera has no frame for it, as a ZV-1 does for up
+/// to a second, and while it is asked again too soon.
+pub(crate) const INVALID_OBJECT_HANDLE: u16 = 0x2009;
+pub(crate) const ACCESS_DENIED: u16 = 0x200f;
 pub(crate) const SESSION_ALREADY_OPEN: u16 = 0x201e;
 
 pub(crate) const VENDOR_SONY: u32 = 0x11;
 /// The protocol Sony's bodies from 2020 on speak, asked for first.
 pub(crate) const SONY_PROTOCOL_3: u16 = 0x12c;
 
-/// The focus mode, 1 being manual.
-pub(crate) const FOCUS_MODE: u16 = 0x500a;
 /// 2 or 3 once the camera has focus.
 pub(crate) const FOCUS_FOUND: u16 = 0xd213;
 /// How many files wait in the camera's memory, 0x8000 and up once they can be read.
@@ -55,6 +58,8 @@ pub(crate) const HALF_PRESS: u16 = 0xd2c1;
 pub(crate) const FULL_PRESS: u16 = 0xd2c2;
 /// The one handle the files in the camera's memory are read from, each in turn.
 pub(crate) const SHOT_HANDLE: u32 = 0xffff_c001;
+/// The live view's frame, a JPEG behind a header.
+pub(crate) const LIVE_VIEW: u32 = 0xffff_c002;
 /// The formats of a shot.
 #[cfg(any(test, feature = "fake"))]
 pub(crate) const JPEG: u16 = 0x3801;
@@ -63,6 +68,33 @@ pub(crate) const SONY_RAW: u16 = 0xb101;
 const STRING: u16 = 0xffff;
 /// An array type is its element's type with this bit.
 const ARRAY: u16 = 0x4000;
+
+/// `value` laid out as the PTP data type `kind` lays it out, `None` for one that is no number.
+pub(crate) fn pack(kind: u16, value: &Value) -> Option<Vec<u8>> {
+    let Value::Int(v) = *value else {
+        return None;
+    };
+    let bytes = v.to_le_bytes();
+    let width = match kind {
+        1 | 2 => 1,
+        3 | 4 => 2,
+        5 | 6 => 4,
+        7 | 8 => 8,
+        9 | 10 => 16,
+        _ => return None,
+    };
+    Some(bytes[..width].to_vec())
+}
+
+/// The JPEG of a live-view frame, which the frame's header places: its offset in the first 32
+/// bits and its length in the next. libgphoto2 found a header holding `FF D8` itself, so the JPEG
+/// has to start where the offset says.
+pub(crate) fn live_view_jpeg(frame: &[u8]) -> Option<&[u8]> {
+    let mut r = Reader::new(frame);
+    let (offset, len) = (r.u32()? as usize, r.u32()? as usize);
+    let jpeg = frame.get(offset..offset.checked_add(len)?)?;
+    jpeg.starts_with(&[0xff, 0xd8]).then_some(jpeg)
+}
 
 /// One container as it came: a command, data, a response or an event.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -425,7 +457,7 @@ mod tests {
             .collect();
         assert_eq!(read, LOGGED.lines().collect::<Vec<_>>());
         // As gphoto2 --summary showed them.
-        assert_eq!(number(&props, FOCUS_MODE), Some(0x8005));
+        assert_eq!(number(&props, crate::settings::FOCUS_MODE), Some(0x8005));
         assert_eq!(number(&props, OBJECT_IN_MEMORY), Some(0));
         assert_eq!(number(&props, 0xd21e), Some(0x1000_0040));
         let iso = props.iter().find(|p| p.code == 0xd21e).unwrap();

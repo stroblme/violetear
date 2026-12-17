@@ -295,7 +295,13 @@ It follows the [GNOME Human Interface Guidelines](https://developer.gnome.org/hi
   A shot is a half and a full press of the shutter, held until the camera has focus or for a second, as libgphoto2 holds it.
   The camera counts the files it holds in `ObjectInMemory`, and each is read from one handle in turn once the count says so, since libgphoto2 found a file read earlier crashes the firmware, while an event only wakes the poll.
   A shot fired on the camera's own shutter therefore comes the same way, and a file waits a second for a partner of its stem, so a RAW+JPEG pair lands as one shot, or lands alone as the session ends, since the camera let go of it as it was read.
+  The live view is a JPEG the camera keeps at object `0xffffc002` behind a header whose first two numbers give its offset and length, read with its info first as libgphoto2 reads it.
+  A frame the camera has not ready yet is asked for again on the session's next turn, where libgphoto2 tries 50 times in a row, so Shoot never waits behind it, and no frame is asked for once a read of the settings said a file waits in the camera's memory.
+  A frame the camera fails otherwise is asked for again a second later with a single toast, since libgphoto2 fails only that one call, and the stage drops the frame it showed meanwhile.
+  Every poll reads all the camera's settings in one blob, which is how the strip learns of a dial turned on the camera or of choices another lens or mode brings.
+  A setting goes to the camera in its own type through `SDIO_SetExtDevicePropValue`, the aperture in 32 bits as libgphoto2 sends it, which a body of protocol 3 takes as it is, while the stepping a body of protocol 2 needs is left out until colibri meets one.
   The crate stays out of `colibri-cli` and its musl server, as `crates/dav` does, and its tests and the drill drive a fake camera that replays the a7C II's recorded answers with a made-up serial.
+  Its live view is a generated landscape behind the a7C II's recorded header, refused when asked for sooner than 33 ms after the last frame, and a setting written shows only three reads of the settings later.
   Wi-Fi follows through the camera's FTP push and PTP/IP, and an Android companion sharing the Rust core comes later after accent's model.
 - **A tethered shot lands** (`import::land_shot`) in a folder of a library here, named by the import's template under it as an import names photos under the library, so the default template files it into a dated folder below.
   `{seq}` counts the session's shots from the first number that frees every file's name, its sidecars' and its stem, and a RAW+JPEG pair keeps one name (user decision 2026-12-17).
@@ -778,9 +784,14 @@ It follows the [GNOME Human Interface Guidelines](https://developer.gnome.org/hi
 - The Camera tab (`camera/`) tethers a Sony Alpha in PC Remote mode (user decisions 2026-12-17), opened by Camera in the palette and from the toast a camera raises as it connects, for a library here alone, since its shots land in a folder of it.
 - It looks for the camera on USB, lets go of the mount GNOME's gvfs made of it, which would hold its interface, and starts a session on a thread of its own.
   Meanwhile its stage says it looks and connects beside a spinner, and where it finds no camera or loses one it says why with Try Again.
-- The stage fills the tab and says where shots land, the folder and the template under it, until the first lands and shows there, leaving room for Phase 1b's live view above a strip of settings.
+- The stage fills the tab and says where shots land, the folder and the template under it, until the camera's live view comes, above a strip of its settings (user decision 2026-12-17).
+  The session's thread fetches and decodes the frames while the tab is in front and leaves only the newest for the main loop to show, so a busy window skips frames and never queues them.
+  The live view pauses while the tab is behind another or a shot is fetched, and a camera that gives none shows each shot on the stage as it lands.
+- The strip offers ISO, shutter speed, aperture, exposure compensation and focus mode, each a dropdown of the choices the camera lists, which it follows as they change with the lens and the mode, and a setting the camera alone may change is greyed out.
+  A value picked shows beside a spinner until the camera reports it, since a setting can take seconds, and after five seconds the strip goes back to what the camera says with a toast.
 - Under it the session's shots stand in a row as they land, the newest last and scrolled into view, and a click opens one in the loupe, while a new session starts a row of its own.
 - A bar at the bottom names the camera, counts its shots and gives the last one's path, shows the folder they land in, the grid's when the tab first opens or another of the library chosen through its button, and holds Shoot (`F12`, Lightroom's key for it), which works while the camera is connected.
+  Focus (`Shift+F12`) presses the shutter halfway and holds it as Shoot does, until the camera has focus or for a second.
 - Closing the tab, or opening another library, ends the session on its thread, which lands what the camera handed over and closes the session on the camera, and a window that closes waits up to five seconds for that.
 
 ### Batch rename
@@ -1101,6 +1112,7 @@ It follows the [GNOME Human Interface Guidelines](https://developer.gnome.org/hi
 | Action | Keys |
 | --- | --- |
 | Shoot | `F12` |
+| Focus | `Shift+F12` |
 
 ### Terminal
 
