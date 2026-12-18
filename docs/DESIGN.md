@@ -208,7 +208,7 @@ It follows the [GNOME Human Interface Guidelines](https://developer.gnome.org/hi
   A save keeps no stage's output and runs the stages in place on the whole photo.
 - **A part of the photo** renders through the same stages, as darktable's full-resolution preview does (`Pipeline::part`), each stage told where its pixels lie in the whole photo, so the lens's centre, the spots and the detail stages' radii are the whole photo's.
   Its input is the part of the whole decode that the stages read, widened from the output's part back through the geometry, sharpening, noise reduction, the spots under it with their sources and the lens's distortion, and the part renders as the whole photo would, cut to it, which a test pins down.
-  On a synthetic 24 MP photo a 1400 × 900 part at 100 % took 180 ms to cut and first render with the colour stages and 670 ms with lens correction and every detail stage on, and an exposure move 45 ms and 240 ms after, on AMCOMP at a load of 13 (2026-12-17).
+  On a synthetic 24 MP photo a 1400 × 900 part at 100 % took 100 ms to cut and first render with the colour stages and 360 ms with lens correction and every detail stage on, and an exposure move 33 ms and 76 ms after, on AMCOMP at a load of 5 (2026-12-18).
 - **Adjustments** (`Params`) are plain data with serde, each slider from −1 to 1 and exposure in EV, so a preset is their TOML, an older preset reads with defaults for what it lacks and a newer one's unknown key is passed over, since a config that did not parse would be moved aside whole.
   Every point in them is normalised, centres to the photo's width and height and radii to its short edge, so an edit made on the preview applies to the whole photo unchanged.
   The detail stages' radii are normalised too, so a preview resembles the export shrunk to its size.
@@ -249,7 +249,9 @@ It follows the [GNOME Human Interface Guidelines](https://developer.gnome.org/hi
   A new file or sidecar never lands on one made during the render either.
   The photo and its sidecar are both written and synced, and the sidecar checked, before the photo lands (`fs::Staged`), so a sidecar another tool changed during the render, or one a full disk refuses, stops the save with both files as they were.
   Only a change between the two renames is left, and a new photo whose sidecar cannot follow then is taken away again.
-  A batch saves one file per core, each named by a name template with the format's extension, `{name}` by default, and a name two sources share goes to the first.
+  A batch saves as many files at once as the available memory holds at the peak one takes, 37 bytes a pixel of its first photo, the most a 24 MP save took as measured, one with transparency, every detail stage and a straighten, and one per core at most.
+  Stopping it lets the files in flight finish, and the ones it never started say so.
+  Each is named by a name template with the format's extension, `{name}` by default, and a name two sources share goes to the first.
   The template's tokens are import's, so `{seq}` counts the batch in capture order and its `/` makes folders under the destination.
   JPEGs are written by jpeg-encoder, which is based in part on the work of the Independent JPEG Group.
 - **Geotagging** (`geotag`) places photos by the `trkpt`s of a GPX 1.0 or 1.1 track, read by their local name with their `time` and `ele`.
@@ -552,6 +554,7 @@ It follows the [GNOME Human Interface Guidelines](https://developer.gnome.org/hi
 - The readout is the control that fits, so a click is Zoom to Fit, `Ctrl+0`'s, and a right click opens Zoom to Fit and Zoom to 100 % upward over a photo, the press taken whatever the view so it never reaches the window under the bar.
   On the map a click fits every place into view.
 - A readout with nothing to say keeps its room, so the bar is one height in every view and the photo above it never moves as a video or the grid comes to the front.
+- At its start it holds accent's Stop while a work that can be stopped holds the operation bar, so far a batch save, which keeps the photos already saved.
 - It fades with the rest of the chrome in focus mode.
 - A scroller of the main column draws no line where it meets the bar, which Adwaita's undershoot draws while there is more below.
 
@@ -787,7 +790,8 @@ It follows the [GNOME Human Interface Guidelines](https://developer.gnome.org/hi
 - Overwrite Original… asks first and drops the photo's edits once the file holds them, and it is offered only for the formats colibri writes.
 - Copy Edits and Paste Edits (`Ctrl+Shift+C`, `Ctrl+Shift+V`) carry the adjustments from one photo onto the loupe's photo or the grid's selection, leaving out the spots and the geometry, which belong to the photo they were placed on.
 - A preset holds the same, saved by name from the Edit pane into the config's `presets`, and Apply a Preset to the Selection… lays one, or none, onto the grid's selection and saves the photos into a folder, a bar counting the photos and a toast saying how it went.
-  Its Cancel turns to Close as the batch starts, which leaves the batch saving with the window's operation bar counting the photos.
+  Its Cancel stays as the batch starts and stops the batch once the photos in flight are saved, while Escape closes the dialog and leaves the batch saving with the window's operation bar counting the photos, whose Stop stops it the same way.
+  The toast then says how many photos were saved before it stopped.
 - Save As and the batch dialog share their rows (`edit/export.rs`), an export preset to start from, the format and a JPEG's quality, the size, what metadata goes along and a watermark's text, corner and opacity.
   The size is the original's, a long or a short edge in pixels or a box to fit inside.
 - Picking an export preset fills the rows, which stay editable, and None puts back what a save does without one.
