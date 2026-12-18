@@ -209,7 +209,7 @@ impl Stage {
     }
 
     /// Run the stage from `src` into `dst`, or on `dst` in place without a `src`, either being
-    /// the part `frame` says of the photo.
+    /// the part `frame` says of the photo, the detail stages working in `planes`.
     fn run(
         self,
         params: &Params,
@@ -217,12 +217,13 @@ impl Stage {
         frame: &Frame,
         src: Option<&Rgba32F>,
         dst: &mut Rgba32F,
+        planes: &mut detail::Planes,
     ) {
         let short = frame.size.0.min(frame.size.1) as f32;
         let data = src.map(|s| s.data.as_slice());
-        // Retouching and the detail stages work in place, so they start from a copy of their input.
+        // Retouching works in place, so it starts from a copy of its input.
         if let Some(src) = src
-            && matches!(self, Stage::Retouch | Stage::Denoise | Stage::Sharpen)
+            && self == Stage::Retouch
         {
             dst.clone_from(src);
         }
@@ -232,12 +233,12 @@ impl Stage {
                 None => lens::apply(&params.lens, lens, frame, &std::mem::take(dst), dst),
             },
             Stage::Retouch => retouch::apply(&params.retouch, frame, dst),
-            Stage::Denoise => detail::denoise(&params.detail, short, dst),
+            Stage::Denoise => detail::denoise(&params.detail, short, src, dst, planes),
             Stage::Scene => map(data, &mut dst.data, scene::prepare(params)),
             Stage::Tone => map(data, &mut dst.data, tone::prepare(params.tone)),
             Stage::Color => color::run(&params.color, data, &mut dst.data),
             Stage::Curve => map(data, &mut dst.data, curve::prepare(&params.curves)),
-            Stage::Sharpen => detail::sharpen(&params.detail, short, dst),
+            Stage::Sharpen => detail::sharpen(&params.detail, short, src, dst, planes),
             Stage::Display => map(data, &mut dst.data, display::prepare(params.rolloff)),
             // A new size cannot be written in place, so the input is moved out first.
             Stage::Geometry => match src {
@@ -395,10 +396,15 @@ pub fn read_lens_database() {
 /// geometry gives `pixels` the size of its crop, and `lens` names the lens it was taken with.
 fn apply(pixels: &mut Rgba32F, params: &Params, lens: &LensInfo) {
     let profile = params.lens.enabled.then(|| lens::find(lens)).flatten();
+    let mut planes = detail::Planes::default();
     for stage in STAGES {
         let frame = Frame::of(pixels);
         if !stage.is_identity(params, profile.as_ref(), &frame) {
-            stage.run(params, profile.as_ref(), &frame, None, pixels);
+            stage.run(params, profile.as_ref(), &frame, None, pixels, &mut planes);
+        }
+        // Let go of the detail stages' planes before geometry holds the photo twice.
+        if stage == Stage::Sharpen {
+            planes = detail::Planes::default();
         }
     }
 }
@@ -418,6 +424,8 @@ pub struct Pipeline {
     params: Option<Params>,
     /// Each stage's output, `None` for a stage at its identity, which passes its input on.
     outputs: [Option<Rgba32F>; STAGES.len()],
+    /// The detail stages' planes, kept for the next render.
+    planes: detail::Planes,
     /// The stages each render ran, for the cache's test.
     #[cfg(test)]
     runs: Vec<Stage>,
@@ -434,6 +442,7 @@ impl Pipeline {
             profile: OnceLock::new(),
             params: None,
             outputs: Default::default(),
+            planes: detail::Planes::default(),
             #[cfg(test)]
             runs: Vec::new(),
         }
@@ -531,7 +540,14 @@ impl Pipeline {
                 data: vec![0.0; src.data.len()],
                 ..*src
             });
-            stage.run(params, profile, &self.frame, Some(src), dst);
+            stage.run(
+                params,
+                profile,
+                &self.frame,
+                Some(src),
+                dst,
+                &mut self.planes,
+            );
             #[cfg(test)]
             self.runs.push(*stage);
         }
@@ -739,6 +755,7 @@ mod tests {
                 &Frame::of(&input),
                 Some(&input),
                 &mut out,
+                &mut detail::Planes::default(),
             );
             for (o, i) in out.data.iter().zip(&input.data) {
                 assert!(
@@ -893,6 +910,28 @@ mod tests {
                 Stage::Geometry
             ]
         );
+    }
+
+    /// The detail stages' planes still hold the last run's values, which no run may read.
+    #[test]
+    fn a_pipeline_rendering_again_matches_a_fresh_one() {
+        let input = paint(120, 80, |x, y| {
+            [0.3 + 0.1 * noise(x, y, 1), 0.4, 0.2 + 0.1 * noise(x, y, 2)]
+        });
+        let mut pipeline = Pipeline::new(input.clone());
+        let mut params = busy();
+        let moves: [fn(&mut Params); 5] = [
+            |p| p.detail.sharpen_radius = 0.01,
+            |p| p.detail.luma_nr = 0.8,
+            |p| p.detail.chroma_nr = 0.0,
+            |p| p.detail.clarity = 0.0,
+            |p| p.detail.chroma_nr = 0.9,
+        ];
+        for change in moves {
+            change(&mut params);
+            let fresh = Pipeline::new(input.clone()).render(&params).clone();
+            assert_eq!(pipeline.render(&params), &fresh);
+        }
     }
 
     /// A preview shrunk with Lanczos3 holds negatives and values above 1 at hard edges.
@@ -1119,11 +1158,19 @@ mod tests {
         let profile = lens::find(&canon);
         let input = pipeline.input().clone();
         let (frame, mut out) = (Frame::of(&input), input.clone());
+        let mut planes = detail::Planes::default();
         let mut stage = |name: &str, stage: Stage, params: &Params| {
             let runs = (0..9)
                 .map(|_| {
                     let start = Instant::now();
-                    stage.run(params, profile.as_ref(), &frame, Some(&input), &mut out);
+                    stage.run(
+                        params,
+                        profile.as_ref(),
+                        &frame,
+                        Some(&input),
+                        &mut out,
+                        &mut planes,
+                    );
                     ms(start)
                 })
                 .collect();
@@ -1334,7 +1381,15 @@ mod tests {
             let frame = Frame::of(&input);
             for (name, stage, params) in &cases {
                 let mut out = input.clone();
-                stage.run(params, profile.as_ref(), &frame, Some(&input), &mut out);
+                let planes = &mut detail::Planes::default();
+                stage.run(
+                    params,
+                    profile.as_ref(),
+                    &frame,
+                    Some(&input),
+                    &mut out,
+                    planes,
+                );
                 hash(&format!("{width} stage {name}"), &out);
             }
             // A pipeline as sliders move, each render after a change of an earlier stage.
