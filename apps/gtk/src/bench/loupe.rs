@@ -3,7 +3,7 @@
 //! steps on zoomed, and `COLIBRI_BENCH_LOADING`, which times the spinners of decodes held back on
 //! purpose.
 
-use super::{NEVER, WALKED, fail, ms, until};
+use super::{NEVER, WALKED, fail, ms, quit, until};
 use crate::window::Window;
 use adw::prelude::*;
 use gtk::{gio, glib};
@@ -156,9 +156,7 @@ pub fn zoom(window: &Rc<Window>, shot: PathBuf) {
         if let Some(window) = weak.upgrade() {
             zoom_kept(&window, &shot).await;
         }
-        if let Some(app) = win.upgrade().and_then(|w| w.application()) {
-            app.quit();
-        }
+        quit(&win);
     });
 }
 
@@ -471,8 +469,6 @@ pub fn loading(window: &Rc<Window>, shot: PathBuf) {
             "bench loading survey spinner-at={spun:.0} painted={:.0}",
             ms(start)
         );
-        if let Some(app) = win.upgrade().and_then(|w| w.application()) {
-            app.quit();
-        }
+        quit(&win);
     });
 }

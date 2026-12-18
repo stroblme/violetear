@@ -2,7 +2,7 @@
 //! tools after, a save of an edited photo, and a batch saved with an export preset.
 
 use super::dialogs::poll;
-use super::{WALKED, after_paint, fail, only_in_tmp, shot};
+use super::{WALKED, after_paint, fail, ms, only_in_tmp, quit, shot};
 use crate::edit::save;
 use crate::loupe::{Loupe, Tool, turned};
 use crate::window::Window;
@@ -141,7 +141,7 @@ pub fn latency(window: &Rc<Window>, shot_at: PathBuf) {
                             "bench edit preview {}x{} first-render {ms:.1} first-wall {:.1}",
                             size.0,
                             size.1,
-                            at.elapsed().as_secs_f64() * 1e3
+                            super::ms(at)
                         );
                         *phase = start(window, &loupe, 0, 0);
                     }
@@ -158,9 +158,7 @@ pub fn latency(window: &Rc<Window>, shot_at: PathBuf) {
                 if shown < asked {
                     return false;
                 }
-                times
-                    .borrow_mut()
-                    .push((at.elapsed().as_secs_f64() * 1e3, ms));
+                times.borrow_mut().push((super::ms(at), ms));
                 if n + 1 < MOVES {
                     *phase = start(window, &loupe, which, n + 1);
                     return false;
@@ -186,7 +184,7 @@ pub fn latency(window: &Rc<Window>, shot_at: PathBuf) {
                 println!(
                     "bench edit burst {MOVES} moves {} renders last-frame {:.1}",
                     loupe.frames() - frames,
-                    at.elapsed().as_secs_f64() * 1e3
+                    ms(at)
                 );
                 tools(window, &loupe);
                 let Some(_) = &shot_at else {
@@ -239,7 +237,7 @@ pub fn latency(window: &Rc<Window>, shot_at: PathBuf) {
                     "bench edit part {w}x{h} view {:.0}x{:.0} render {ms:.0} wall {:.0}",
                     vw * scale,
                     vh * scale,
-                    at.elapsed().as_secs_f64() * 1e3
+                    super::ms(at)
                 );
                 // The part in view at 100 %, one of its pixels to one of the screen's.
                 let fits = |n: i32, room: f64| n > 0 && f64::from(n) <= room * scale + 1.0;
@@ -430,7 +428,7 @@ pub fn export(window: &Rc<Window>) {
             let _ = std::fs::create_dir_all(&folder);
             let opts = colibri_core::export::ExportOptions::default();
             let saved = save::save_to(&window, &item, params.clone(), dest.clone(), opts).await;
-            let ms = at.elapsed().as_secs_f64() * 1e3;
+            let ms = ms(at);
             let check = saved.and_then(|()| {
                 let src = colibri_core::decode::decode(&source).map_err(|e| e.to_string())?;
                 let out = colibri_core::decode::decode(&dest).map_err(|e| e.to_string())?;
@@ -455,7 +453,7 @@ pub fn export(window: &Rc<Window>) {
             save::overwrite_now(&window, &item)
                 .await
                 .unwrap_or_else(|why| fail("export", &why));
-            let over = at.elapsed().as_secs_f64() * 1e3;
+            let over = super::ms(at);
             glib::timeout_future(std::time::Duration::from_millis(1500)).await;
             let reloaded = reloads() - before;
             let read = colibri_core::decode::decode(&source).map_err(|e| e.to_string());
@@ -478,9 +476,7 @@ pub fn export(window: &Rc<Window>) {
                     "the index's news of the overwrite reloaded the photo",
                 );
             }
-            if let Some(app) = gtk::prelude::GtkWindowExt::application(&window.window) {
-                gtk::prelude::ApplicationExt::quit(&app);
-            }
+            quit(&window.window.downgrade());
         });
         false
     });

@@ -402,6 +402,56 @@ impl ConfigFile {
             config: merged.try_into().map_err(|e| unreadable(&self.path, e))?,
         }))
     }
+
+    /// The keys of the file as last read that this colibri does not keep, as a newer one may
+    /// have written, which a write drops: those missing from its config read and written back,
+    /// as colibri-cli finds a preset's. A preset is written back whole, since `lean` leaves out
+    /// the defaults it reads back all the same.
+    pub fn unknown(&self) -> Vec<String> {
+        let text = self.known.as_deref().unwrap_or_default();
+        let (Ok(given), Ok(config)) = (text.parse::<toml::Table>(), toml::from_str::<Config>(text))
+        else {
+            return Vec::new();
+        };
+        let Ok(toml::Value::Table(mut kept)) = toml::Value::try_from(&config) else {
+            return Vec::new();
+        };
+        let whole = (config.presets.iter())
+            .filter_map(|(name, params)| Some((name.clone(), toml::Value::try_from(params).ok()?)));
+        kept.insert("presets".to_string(), toml::Value::Table(whole.collect()));
+        missing(&toml::Value::Table(given), &toml::Value::Table(kept), "")
+    }
+}
+
+/// The keys of `given` that `kept` lacks, down through its tables and arrays, each by its path
+/// from `at`, quoted where it is no bare TOML key.
+fn missing(given: &toml::Value, kept: &toml::Value, at: &str) -> Vec<String> {
+    use toml::Value::{Array, Table};
+    let path = |key: &str| {
+        let bare = (key.chars()).all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-');
+        let key = if bare {
+            key.to_string()
+        } else {
+            format!("{key:?}")
+        };
+        if at.is_empty() {
+            key
+        } else {
+            format!("{at}.{key}")
+        }
+    };
+    match (given, kept) {
+        (Table(given), Table(kept)) => (given.iter())
+            .flat_map(|(key, value)| match kept.get(key) {
+                Some(kept) => missing(value, kept, &path(key)),
+                None => vec![path(key)],
+            })
+            .collect(),
+        (Array(given), Array(kept)) => (given.iter().zip(kept).enumerate())
+            .flat_map(|(i, (given, kept))| missing(given, kept, &path(&i.to_string())))
+            .collect(),
+        _ => Vec::new(),
+    }
 }
 
 /// `text` as a config, `path` only naming it in the error.
@@ -890,6 +940,34 @@ mod tests {
                 .any(|p| p == Path::new("/l5"))
         );
         assert_eq!(config.last_library, None);
+    }
+
+    /// A key this colibri does not read, as a newer one writes, is named at the top, in a table
+    /// and in a preset, a preset's default not among them, until a write drops it.
+    #[test]
+    fn a_newer_colibris_keys_are_named_until_a_write_drops_them() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut file = file_in(&dir);
+        std::fs::create_dir_all(file.path().parent().unwrap()).unwrap();
+        let text = "theme = \"dark\"\nzoom_wheel = true\nlast_library = \"/p\"\n\
+                    [quality]\nblur = 2.0\nnoise = 0.5\n\
+                    [presets.Warm]\nexposure = 0.3\ntone = { contrast = 0.0 }\nglow = 0.5\n\
+                    [libraries.\"/p\"]\nhidden = [\"a\"]\npinned = [\"b\"]\n\
+                    [[smart_album]]\nname = \"Picks\"\nquery = \"flag:pick\"\n";
+        std::fs::write(file.path(), text).unwrap();
+        let (mut config, _) = file.load();
+        assert_eq!(
+            file.unknown(),
+            [
+                "libraries.\"/p\".pinned",
+                "presets.Warm.glow",
+                "quality.noise",
+                "zoom_wheel"
+            ]
+        );
+        config.focus_mode = false;
+        assert!(file.save(&config).unwrap());
+        assert_eq!(file.unknown(), Vec::<String>::new());
     }
 
     /// A library's hidden folders are a table of its own, kept sorted and once each, written

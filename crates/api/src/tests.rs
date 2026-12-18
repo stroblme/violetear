@@ -14,7 +14,9 @@ fn a_library_is_read_rated_and_fetched_over_the_wire() {
     let scratch = tempfile::tempdir_in("/tmp").unwrap();
     let at = |rel: &str| scratch.path().join(rel);
     let root = at("library");
-    generate(&root);
+    if !generate(&root) {
+        return;
+    }
 
     // to_server: the client writes and the server reads, to_client the other way round.
     let (server_in, client_out) = std::io::pipe().unwrap();

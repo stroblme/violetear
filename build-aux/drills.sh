@@ -146,7 +146,7 @@ drill_import_close() {
 }
 
 drill_rename() {
-	expect 'bench rename put-back photos=1 home=true freed=true' "the renamed photos never came back or the loupe never showed its renamed photo or a refused undo lost its step or a stopped rename was never put back or the Folders pane waited for the watcher's news of them or the library opened again kept its earlier grid" \
+	expect 'bench rename put-back photos=1 home=true freed=true' "the renamed photos never came back or the loupe, compare or survey never showed its renamed photo or a refused undo lost its step or a stopped rename was never put back or the Folders pane waited for the watcher's news of them or the library opened again kept its earlier grid" \
 		on_copy COLIBRI_BENCH_RENAME=1
 }
 

@@ -170,9 +170,9 @@ run: gtk
 
 ## test: run the whole workspace test suite, desktop app and colibri-cli included
 #
-# The tests on a generated library copy the drills' one, which spares each a run of the generator
-# in a debug build, and the first of them a build of it for colibri-core alone, with features of
-# its own. A plain `cargo test` has them run the generator.
+# The tests on a generated library copy the drills' one, which a plain `cargo test` lacks, so
+# there they skip and say so, sparing it a build of the generator for colibri-core alone, with
+# features of its own, and a run of it in a debug build for each.
 test: $(LIBRARY)/.gen-library
 	COLIBRI_TEST_LIBRARY=$(abspath $(LIBRARY)) $(CARGO) test --workspace --locked
 

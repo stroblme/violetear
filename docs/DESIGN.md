@@ -339,7 +339,8 @@ It follows the [GNOME Human Interface Guidelines](https://developer.gnome.org/hi
   A file's misspelt key is refused as well, while a preset's unknown key is passed over with a warning, as the app passes it over, since a newer colibri may have written it.
 - `serve` is the server a remote library uploads to its host (Remote libraries).
 - `hold`, `attach`, `kill` and `held` are the holder of the app's shells (Terminal), and `attach` exits with the shell's status, with 0 when another terminal takes the shell over and with 254 when it fails on its own account.
-- Its tests run the binary on the generated library in a temp dir, with the XDG folders inside it, a copy of the drills' one under `make test` and otherwise written by the generator through `cargo run`.
+- Its tests run the binary on a copy of the drills' generated library in a temp dir, with the XDG folders inside it, and so do those of the remote and WebDAV crates.
+  Only `make test` names that library, so a plain `cargo test` skips them and says so, where running the generator from the tests took 43.5 s for colibri-cli's after a core change.
 
 ## Remote libraries
 
@@ -992,6 +993,8 @@ It follows the [GNOME Human Interface Guidelines](https://developer.gnome.org/hi
 - There is one config per process, so a change made anywhere takes effect in every window at once, and it is written a second after the last change, so a run of picks is one write.
 - `config.toml` is watched, so a hand edit is taken in as it lands and never written over, colibri's own changes not yet written staying on top key by key.
   colibri's own write changes only the keys it changed, through `toml_edit`, so the file's comments, order and formatting stay as the user wrote them.
+- A key colibri does not keep, as a newer build writes, goes with its next write, so a toast names it once, as the file is read at startup or a hand edit is taken in, after accent's warning.
+  Those keys are the file's that the config read and written back lacks, each preset written back whole, so a preset's unknown key is named too.
 - A file that does not parse is neither taken in nor written over, a toast says so once, and what changed meanwhile is written once the file parses again.
   Only a file that fails to parse at startup is moved aside to `config.toml.broken`, which a toast says too.
 

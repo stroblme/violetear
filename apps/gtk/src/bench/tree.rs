@@ -2,7 +2,7 @@
 //! few thousand photos to the library, opens the latter in the tree and picks photos through the
 //! tree's own code and by clicks on its rows.
 
-use super::{NEVER, WALKED, fail, only_in_tmp, soon, until};
+use super::{NEVER, WALKED, fail, ms, only_in_tmp, quit, soon, until};
 use crate::window::Window;
 use adw::prelude::*;
 use colibri_core::Query;
@@ -96,7 +96,7 @@ pub fn tree(window: &Rc<Window>, shot: PathBuf) {
         let ticker = glib::timeout_add_local(Duration::from_millis(2), {
             let (last, stall) = (last.clone(), stall.clone());
             move || {
-                let gap = last.replace(Instant::now()).elapsed().as_secs_f64() * 1000.0;
+                let gap = ms(last.replace(Instant::now()));
                 stall.set(stall.get().max(gap));
                 glib::ControlFlow::Continue
             }
@@ -109,7 +109,7 @@ pub fn tree(window: &Rc<Window>, shot: PathBuf) {
         let (rows, photos) = window.folders.rows();
         println!(
             "bench tree expanded rows={rows} photos={photos} {:.1} longest-stall {:.1}",
-            start.elapsed().as_secs_f64() * 1000.0,
+            ms(start),
             stall.get()
         );
         let natural: Vec<String> = (0..COUNT).map(|n| format!("{BURST}/IMG_{n}.JPG")).collect();
@@ -258,9 +258,7 @@ pub fn tree(window: &Rc<Window>, shot: PathBuf) {
             next_frame(&window).await;
             super::shot(&window.window, &shot.with_extension("dark.png"));
         }
-        if let Some(app) = win.upgrade().and_then(|w| w.application()) {
-            app.quit();
-        }
+        quit(&win);
     });
 }
 

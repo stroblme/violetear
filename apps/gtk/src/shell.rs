@@ -32,6 +32,8 @@ pub struct Shell {
     broken: Cell<bool>,
     /// Whether startup moved a file that did not parse aside, which the first window says.
     aside: Cell<bool>,
+    /// The keys of `config.toml` this colibri does not keep that a window has named.
+    named: RefCell<Vec<String>>,
     windows: RefCell<Vec<Rc<Window>>>,
 }
 
@@ -124,6 +126,7 @@ impl Shell {
         if self.aside.take() {
             window.toast("Cannot read config.toml. It is kept as config.toml.broken");
         }
+        self.name_unknown(&window);
         self.windows.borrow_mut().push(window.clone());
         // Only the first window drives a drill, as a drill may open others.
         #[cfg(feature = "bench")]
@@ -240,6 +243,10 @@ impl Shell {
                 self.config.replace(taken.config);
                 self.apply();
                 let windows = self.windows.borrow().clone();
+                let window = (windows.iter().find(|w| w.window.is_active())).or(windows.first());
+                if let Some(window) = window {
+                    self.name_unknown(window);
+                }
                 for window in windows {
                     window.refresh_prefs();
                 }
@@ -262,6 +269,22 @@ impl Shell {
                     window.toast("Cannot read config.toml. Fix the file to save your changes");
                 }
             }
+        }
+    }
+
+    /// Name in `window` the keys of `config.toml` this colibri does not keep and has not named
+    /// yet, as an older build reads a newer one's, before a write drops them.
+    fn name_unknown(&self, window: &Window) {
+        let mut named = self.named.borrow_mut();
+        let new: Vec<String> = (self.file.borrow().unknown().into_iter())
+            .filter(|key| !named.contains(key))
+            .collect();
+        if !new.is_empty() {
+            let keys = new.join(", ");
+            window.toast(&format!(
+                "Unknown keys in config.toml go with its next save: {keys}"
+            ));
+            named.extend(new);
         }
     }
 }
