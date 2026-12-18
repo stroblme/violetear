@@ -559,10 +559,11 @@ pub fn export_batch(
     results
 }
 
-/// The peak memory a batch's file takes for each of its pixels, measured as 768 MB for a 24 MP
-/// JPEG saved with lens correction, every detail stage and a straighten, the photo itself taking
-/// 16 bytes a pixel and the lens's or the warp's output another 16.
-const PEAK_PER_PIXEL: u64 = 32;
+/// The peak memory a batch's file takes for each of its pixels, the most measured being 838 MiB
+/// for a 24 MP photo with transparency saved as a PNG with every detail stage and a straighten,
+/// where the photo takes 16 bytes a pixel and the warp's output or noise reduction's planes as
+/// much again.
+const PEAK_PER_PIXEL: u64 = 37;
 
 /// How many files a batch saves at once: as many as `available` bytes hold at the peak a file of
 /// `pixels` takes, a 24 MP one where its size is unknown, one at least and one per core at most.
