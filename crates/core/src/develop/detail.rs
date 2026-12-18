@@ -191,7 +191,51 @@ pub(super) fn denoise(
     }
     let Denoised { lab, smooth, .. } = match planes.denoised.take() {
         Some(kept) => kept,
-        None => filter_noise(detail, short, width, &image.data, planes),
+        None => {
+            let n = image.data.len() / 4;
+            let mut lab = [(); 3].map(|()| planes.take(n));
+            let [l, a, b] = &mut lab;
+            oklab_planes(&image.data, l, a, b);
+            let smooth = match src {
+                Some(_) => {
+                    let mut work = [(); 4].map(|()| planes.take(n));
+                    let slices = work.each_mut().map(|plane| &mut plane[..]);
+                    let smooth = filter_noise(detail, short, width, &mut lab, slices, planes);
+                    planes.put(work);
+                    smooth
+                }
+                // In place the photo's values are not needed past their Oklab planes but for their
+                // alpha, so its buffer holds the four planes the filters work in, its alpha set
+                // aside unless it is opaque, and a save never holds two photos' worth here.
+                None => {
+                    let opaque = dst.data.par_chunks(4).all(|p| p[3] == 1.0);
+                    let alpha = (!opaque).then(|| {
+                        let mut alpha = planes.take(n);
+                        let pixels = dst.data.par_chunks(4);
+                        alpha
+                            .par_iter_mut()
+                            .zip(pixels)
+                            .for_each(|(a, p)| *a = p[3]);
+                        alpha
+                    });
+                    let mut work = dst.data.chunks_exact_mut(n);
+                    let slices = [(); 4].map(|()| work.next().expect("four planes"));
+                    let smooth = filter_noise(detail, short, width, &mut lab, slices, planes);
+                    let pixels = dst.data.par_chunks_mut(4);
+                    match &alpha {
+                        Some(alpha) => pixels.zip(alpha).for_each(|(p, a)| p[3] = *a),
+                        None => pixels.for_each(|p| p[3] = 1.0),
+                    }
+                    planes.put(alpha);
+                    smooth
+                }
+            };
+            Denoised {
+                luma_nr: detail.luma_nr,
+                lab,
+                smooth,
+            }
+        }
     };
     let (oklab, s) = (Oklab::new(), detail.chroma_nr.min(1.0));
     let [l, a, b] = [&lab[0], &lab[1], &lab[2]];
@@ -214,70 +258,64 @@ pub(super) fn denoise(
     }
 }
 
-/// The Oklab planes of the RGBA `pixels`, the lightness filtered and a and b smoothed as `detail`
-/// says, a and b kept apart from what they are smoothed to where `planes` keep it, else blended.
+/// The Oklab planes `lab` with the lightness filtered and a and b smoothed as `detail` says, in
+/// the planes `work`, and what a and b are smoothed to where `planes` keep it, else a and b
+/// blended towards it.
 fn filter_noise(
     detail: &Detail,
     short: f32,
     width: usize,
-    pixels: &[f32],
+    [l, a, b]: &mut [Vec<f32>; 3],
+    [mean, var, rows, fit]: [&mut [f32]; 4],
     planes: &mut Planes,
-) -> Denoised {
-    let n = pixels.len() / 4;
-    let [mut l, mut a, mut b, mut mean, mut var, mut rows] = [(); 6].map(|()| planes.take(n));
-    lab(pixels, &mut l, &mut a, &mut b);
+) -> Option<[Vec<f32>; 2]> {
     if detail.luma_nr > 0.0 {
         // ponytail: one guided filter over a small box smooths fine noise only. darktable's
         // denoise (profiled) takes noise apart at several scales with a wavelet soft threshold,
         // or by non-local means, which is the upgrade for heavy or coarse noise.
         let eps = (detail.luma_nr * LUMA_NOISE).powi(2);
         let r = radius(LUMA_RADIUS, short);
-        guide(&l, width, r, &mut mean, &mut var, &mut rows);
-        smooth(&mut l, width, r, eps, &mut mean, &mut var, &mut rows);
+        guide(l, width, r, mean, var, rows);
+        smooth(l, width, r, eps, mean, var, rows);
     }
+    if detail.chroma_nr == 0.0 {
+        return None;
+    }
+    let r = radius(CHROMA_RADIUS, short);
+    guide(l, width, r, mean, var, rows);
+    let s = detail.chroma_nr.min(1.0);
     let mut smoothed = Vec::new();
-    if detail.chroma_nr > 0.0 {
-        let r = radius(CHROMA_RADIUS, short);
-        guide(&l, width, r, &mut mean, &mut var, &mut rows);
-        let s = detail.chroma_nr.min(1.0);
-        for plane in [&mut a, &mut b] {
-            // In each box the plane is fitted as `fit·l + offset` by least squares, `fit` damped
-            // by `CHROMA_EPS`, the variance under which a box counts as flat, and each pixel
-            // takes the mean fit of the boxes over it.
-            let [mut fit, mut offset] = [(); 2].map(|()| planes.take(n));
-            box_mean(|i| l[i] * plane[i], width, r, &mut rows, &mut fit);
-            box_mean(|i| plane[i], width, r, &mut rows, &mut offset);
-            (fit.par_iter_mut().zip(&mut offset))
-                .zip(var.par_iter().zip(&mean))
-                .for_each(|((f, o), (v, m))| {
-                    *f -= m * *o;
-                    *f /= v + CHROMA_EPS;
-                    *o -= *f * m;
-                });
-            box_in_place(&mut fit, width, r, &mut rows);
-            box_in_place(&mut offset, width, r, &mut rows);
-            (offset.par_iter_mut().zip(&fit))
-                .zip(&l)
-                .for_each(|((o, f), l)| *o += f * l);
-            planes.put([fit]);
-            match planes.keep {
-                true => smoothed.push(offset),
-                false => {
-                    plane
-                        .par_iter_mut()
-                        .zip(&offset)
-                        .for_each(|(v, q)| *v += s * (q - *v));
-                    planes.put([offset]);
-                }
+    for plane in [a, b] {
+        // In each box the plane is fitted as `fit·l + offset` by least squares, `fit` damped by
+        // `CHROMA_EPS`, the variance under which a box counts as flat, and each pixel takes the
+        // mean fit of the boxes over it.
+        let mut offset = planes.take(l.len());
+        box_mean(|i| l[i] * plane[i], width, r, rows, fit);
+        box_mean(|i| plane[i], width, r, rows, &mut offset);
+        (fit.par_iter_mut().zip(&mut offset))
+            .zip(var.par_iter().zip(&*mean))
+            .for_each(|((f, o), (v, m))| {
+                *f -= m * *o;
+                *f /= v + CHROMA_EPS;
+                *o -= *f * m;
+            });
+        box_in_place(fit, width, r, rows);
+        box_in_place(&mut offset, width, r, rows);
+        (offset.par_iter_mut().zip(&*fit))
+            .zip(&*l)
+            .for_each(|((o, f), l)| *o += f * l);
+        match planes.keep {
+            true => smoothed.push(offset),
+            false => {
+                plane
+                    .par_iter_mut()
+                    .zip(&offset)
+                    .for_each(|(v, q)| *v += s * (q - *v));
+                planes.put([offset]);
             }
         }
     }
-    planes.put([mean, var, rows]);
-    Denoised {
-        luma_nr: detail.luma_nr,
-        lab: [l, a, b],
-        smooth: smoothed.try_into().ok(),
-    }
+    smoothed.try_into().ok()
 }
 
 /// The unsharp mask and clarity of `src` into `dst`, or of `dst` in place, part of a photo whose
@@ -308,15 +346,8 @@ pub(super) fn sharpen(
             base: None,
         }
     });
-    let sigma = detail.sharpen_radius * short;
-    if detail.sharpen_amount != 0.0 && kept.blur.as_ref().is_none_or(|b| b.0 != sigma) {
-        let [mut blur, mut rows] = [(); 2].map(|()| planes.take(n));
-        gaussian(&kept.l, width, sigma, &mut rows, &mut blur);
-        if let Some((_, old)) = kept.blur.replace((sigma, blur)) {
-            planes.put([old]);
-        }
-        planes.put([rows]);
-    }
+    // Clarity's base first, whose filter needs more planes than the blur, so a save holds four
+    // planes at most beside the photo.
     if detail.clarity != 0.0 && kept.base.is_none() {
         let r = radius(CLARITY_RADIUS, short);
         let [mut base, mut var, mut rows] = [(); 3].map(|()| planes.take(n));
@@ -329,6 +360,15 @@ pub(super) fn sharpen(
             .for_each(|((b, a), l)| *b += a * l);
         planes.put([var, rows]);
         kept.base = Some(base);
+    }
+    let sigma = detail.sharpen_radius * short;
+    if detail.sharpen_amount != 0.0 && kept.blur.as_ref().is_none_or(|b| b.0 != sigma) {
+        let [mut blur, mut rows] = [(); 2].map(|()| planes.take(n));
+        gaussian(&kept.l, width, sigma, &mut rows, &mut blur);
+        if let Some((_, old)) = kept.blur.replace((sigma, blur)) {
+            planes.put([old]);
+        }
+        planes.put([rows]);
     }
     let (amount, t) = (
         detail.sharpen_amount * SHARPEN,
@@ -387,7 +427,7 @@ pub(super) fn sharpen_reach(detail: &Detail, short: f32) -> i64 {
 const BAND: usize = 16 * 1024;
 
 /// The Oklab L, a and b of the RGBA `pixels` into three planes.
-fn lab(pixels: &[f32], l: &mut [f32], a: &mut [f32], b: &mut [f32]) {
+fn oklab_planes(pixels: &[f32], l: &mut [f32], a: &mut [f32], b: &mut [f32]) {
     (pixels.par_chunks(4 * BAND))
         .zip(
             l.par_chunks_mut(BAND)

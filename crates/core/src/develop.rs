@@ -240,10 +240,9 @@ impl Stage {
             Stage::Curve => map(data, &mut dst.data, curve::prepare(&params.curves)),
             Stage::Sharpen => detail::sharpen(&params.detail, short, src, dst, planes),
             Stage::Display => map(data, &mut dst.data, display::prepare(params.rolloff)),
-            // A new size cannot be written in place, so the input is moved out first.
             Stage::Geometry => match src {
                 Some(src) => geometry::apply(&params.geometry, frame, src, dst),
-                None => geometry::apply(&params.geometry, frame, &std::mem::take(dst), dst),
+                None => geometry::apply_in_place(&params.geometry, frame, dst),
             },
         }
     }

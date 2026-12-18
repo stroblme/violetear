@@ -659,9 +659,13 @@ fn encode(
             let rgba = color::to_srgb16(&pixels);
             drop(pixels);
             let samples: Vec<u16> = match opaque {
-                true => (rgba.as_chunks::<4>().0.iter())
-                    .flat_map(|p| [p[0], p[1], p[2]])
-                    .collect(),
+                true => {
+                    let rgb = (rgba.as_chunks::<4>().0.iter())
+                        .flat_map(|p| [p[0], p[1], p[2]])
+                        .collect();
+                    drop(rgba);
+                    rgb
+                }
                 false => rgba,
             };
             let size = (width, height);

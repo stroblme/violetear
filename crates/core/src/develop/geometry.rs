@@ -189,6 +189,36 @@ pub(super) fn apply(geometry: &Geometry, frame: &Frame, src: &Rgba32F, dst: &mut
     resample(src, &plan, geometry.warps(), frame.at, out, dst);
 }
 
+/// `geometry` applied to `image` in place, the part `frame` says of its photo. A crop alone moves
+/// the rows it keeps up in the photo's own buffer, so a save never holds the photo twice for it,
+/// while anything else renders from the photo moved out first, since a new size or place of each
+/// pixel cannot be written over the pixels still to be read.
+pub(super) fn apply_in_place(geometry: &Geometry, frame: &Frame, image: &mut Rgba32F) {
+    let plan = plan(frame.size.0, frame.size.1, geometry);
+    let [x0, y0] = [plan.to_source[0][2], plan.to_source[1][2]];
+    let crops = !geometry.warps()
+        && frame.at == (0, 0)
+        && frame.out.is_none()
+        && plan.to_source == translate(x0, y0)
+        && x0.fract() == 0.0
+        && y0.fract() == 0.0;
+    if !crops {
+        return apply(geometry, frame, &std::mem::take(image), image);
+    }
+    let (x0, y0, from_width) = (x0 as usize, y0 as usize, image.width as usize);
+    let (width, height) = (plan.size.0 as usize, plan.size.1 as usize);
+    // Each row lands at or before where it was read, below the rows still to be read.
+    for row in 0..height {
+        let from = ((y0 + row) * from_width + x0) * 4;
+        image
+            .data
+            .copy_within(from..from + width * 4, row * width * 4);
+    }
+    image.data.truncate(width * height * 4);
+    image.data.shrink_to_fit();
+    (image.width, image.height) = plan.size;
+}
+
 /// The part `[x0, y0, x1, y1]` of a photo of `size` that the output's part `out`, `[x, y, width,
 /// height]`, shows, as far as the bicubic's taps reach. A projective map takes the part's
 /// corners to the corners of what it shows.
@@ -624,6 +654,13 @@ mod tests {
             .flat_map(|y| (2..7).map(move |x| (y * 10 + x) as f32))
             .collect();
         assert_eq!(reds(&out), want);
+        // A save crops in place, to the same pixels.
+        let in_place = |g: &Geometry| {
+            let mut image = src.clone();
+            apply_in_place(g, &Frame::of(&src), &mut image);
+            image
+        };
+        assert_eq!(in_place(&g), out);
         // The crop's top left corner is the source's pixel (2, 2), whose top left is (0.2, 0.25).
         let back = to_source(10, 8, &g, [0.0, 0.0]);
         assert!((back[0] - 0.2).abs() < 1e-6 && (back[1] - 0.25).abs() < 1e-6);
@@ -646,6 +683,7 @@ mod tests {
             .flat_map(|y| (8..10).map(move |x| (y * 10 + x) as f32))
             .collect();
         assert_eq!(reds(&out), want);
+        assert_eq!(in_place(&past), out);
     }
 
     /// The warp path is skipped at a straighten and perspective of 0, so it is run here by force
