@@ -20,7 +20,7 @@ use std::sync::OnceLock;
 use rayon::prelude::*;
 use serde::{Deserialize, Serialize};
 
-use super::geometry::catmull_rom;
+use super::geometry::{bicubic, index};
 use super::{Frame, Rgba32F};
 use crate::photo::Exif;
 
@@ -321,11 +321,12 @@ impl Correction {
                     let cell = |i: usize, j: usize| grid[j * columns + i];
                     let top = mix(cell(i, j), cell(i + 1, j), tx);
                     let s = mix(top, mix(cell(i, j + 1), cell(i + 1, j + 1), tx), ty);
-                    let at = |c: usize| bicubic(data, w, h, [s[2 * c], s[2 * c + 1]]);
+                    let points = [0, 1, 2].map(|c| [s[2 * c], s[2 * c + 1]]);
                     let rgb = if self.tca {
-                        [at(0)[0], at(1)[1], at(2)[2]]
+                        let at = |c: usize| sample(data, (w, h), points[c])[c];
+                        [at(0), at(1), at(2)]
                     } else if warps {
-                        let [r, g, b, _] = at(1);
+                        let [r, g, b, _] = sample(data, (w, h), points[1]);
                         [r, g, b]
                     } else {
                         let i = index(w, h, x as isize, y as isize);
@@ -348,29 +349,11 @@ fn mix(a: [f32; 7], b: [f32; 7], t: f32) -> [f32; 7] {
     std::array::from_fn(|k| a[k] + t * (b[k] - a[k]))
 }
 
-/// Where pixel `(x, y)` of a `w` × `h` photo starts, the nearest pixel's for one outside it.
-fn index(w: isize, h: isize, x: isize, y: isize) -> usize {
-    (y.clamp(0, h - 1) * w + x.clamp(0, w - 1)) as usize * 4
-}
-
 /// `data`, a `w` × `h` photo, at the point `[u, v]`, by Catmull-Rom over the 4 × 4 pixels around
 /// it.
-fn bicubic(data: &[f32], w: isize, h: isize, [u, v]: [f32; 2]) -> [f32; 4] {
+fn sample(data: &[f32], size: (isize, isize), [u, v]: [f32; 2]) -> [f32; 4] {
     let (fx, fy) = (u.floor(), v.floor());
-    let (wx, wy) = (catmull_rom(u - fx), catmull_rom(v - fy));
-    let (x0, y0) = (fx as isize - 1, fy as isize - 1);
-    let xs: [usize; 4] = std::array::from_fn(|i| index(w, h, x0 + i as isize, 0));
-    let mut sum = [0.0; 4];
-    for (j, wy) in wy.iter().enumerate() {
-        let row = index(w, h, 0, y0 + j as isize);
-        for (x, wx) in xs.iter().zip(wx) {
-            let p = &data[row + x..row + x + 4];
-            for c in 0..4 {
-                sum[c] += wy * wx * p[c];
-            }
-        }
-    }
-    sum
+    bicubic(data, size, (fx as isize, fy as isize), [u - fx, v - fy])
 }
 
 #[cfg(test)]

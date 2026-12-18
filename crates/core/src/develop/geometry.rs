@@ -401,7 +401,7 @@ fn resample(
     dst.data.resize(width as usize * height as usize * 4, 0.0);
     let (sw, sh) = (src.width as isize, src.height as isize);
     let pixel = |x: isize, y: isize| -> [f32; 4] {
-        let i = (y.clamp(0, sh - 1) * sw + x.clamp(0, sw - 1)) as usize * 4;
+        let i = index(sw, sh, x, y);
         src.data[i..i + 4].try_into().expect("four values")
     };
     let m = &plan.to_source;
@@ -421,21 +421,59 @@ fn resample(
                 let (x0, y0) = (u.floor(), v.floor());
                 let (tx, ty) = ((u - x0) as f32, (v - y0) as f32);
                 let (x0, y0) = (x0 as isize, y0 as isize);
-                let (wx, wy) = (catmull_rom(tx), catmull_rom(ty));
-                let mut rgb = [0.0f32; 3];
-                for (j, wy) in wy.iter().enumerate() {
-                    for (i, wx) in wx.iter().enumerate() {
-                        let p = pixel(x0 + i as isize - 1, y0 + j as isize - 1);
-                        for c in 0..3 {
-                            rgb[c] += wy * wx * p[c];
-                        }
-                    }
-                }
+                let rgb = bicubic(&src.data, (sw, sh), (x0, y0), [tx, ty]);
                 let lerp = |a: f32, b: f32, t: f32| a + t * (b - a);
                 let alpha = |y: isize| lerp(pixel(x0, y)[3], pixel(x0 + 1, y)[3], tx);
                 *out = [rgb[0], rgb[1], rgb[2], lerp(alpha(y0), alpha(y0 + 1), ty)];
             }
         });
+}
+
+/// Where pixel `(x, y)` of a `w` × `h` photo starts, the nearest pixel's for one outside it.
+pub(super) fn index(w: isize, h: isize, x: isize, y: isize) -> usize {
+    (y.clamp(0, h - 1) * w + x.clamp(0, w - 1)) as usize * 4
+}
+
+/// Where the 4 × 4 pixels around pixel `(x, y)` of a `w` × `h` photo, from the one before it to
+/// the two after, start, column by column and row by row, the nearest pixel's for one outside it.
+pub(super) fn taps((w, h): (isize, isize), (x, y): (isize, isize)) -> ([usize; 4], [usize; 4]) {
+    let (x0, y0) = (x - 1, y - 1);
+    // Inside the photo the clamps change nothing and are skipped.
+    if x0 >= 0 && y0 >= 0 && x0 + 3 < w && y0 + 3 < h {
+        let (x0, y0, w) = (x0 as usize, y0 as usize, w as usize);
+        return (
+            std::array::from_fn(|i| (x0 + i) * 4),
+            std::array::from_fn(|j| (y0 + j) * w * 4),
+        );
+    }
+    (
+        std::array::from_fn(|i| index(w, h, x0 + i as isize, 0)),
+        std::array::from_fn(|j| index(w, h, 0, y0 + j as isize)),
+    )
+}
+
+/// `data`, a `w` × `h` photo, by Catmull-Rom over the 4 × 4 pixels around the point `t` of the way
+/// from pixel `(x, y)` to the next along each axis, which lens correction and the warp both
+/// sample with.
+#[inline]
+pub(super) fn bicubic(
+    data: &[f32],
+    size: (isize, isize),
+    at: (isize, isize),
+    t: [f32; 2],
+) -> [f32; 4] {
+    let (wx, wy) = (catmull_rom(t[0]), catmull_rom(t[1]));
+    let (xs, rows) = taps(size, at);
+    let mut sum = [0.0; 4];
+    for (row, wy) in rows.iter().zip(wy) {
+        for (x, wx) in xs.iter().zip(wx) {
+            let p = &data[row + x..row + x + 4];
+            for c in 0..4 {
+                sum[c] += wy * wx * p[c];
+            }
+        }
+    }
+    sum
 }
 
 /// The Catmull-Rom weights of the four samples around a point `t` past the second of them (Keys'
