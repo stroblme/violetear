@@ -1,7 +1,8 @@
 //! Saving an edit: Save As into a folder, Overwrite Original once confirmed, and a preset laid
 //! onto the grid's selection and saved into a folder, each run off the main thread. Save As and
 //! Overwrite Original hold the window's operation bar meanwhile, while the batch counts its photos
-//! on a bar in its dialog, which stays up until the batch has ended.
+//! on a bar in its dialog, which stays up until the batch has ended, and on the operation bar,
+//! whose Stop and the dialog's Cancel both stop it once the photos in flight are saved.
 //!
 //! The core's `export` does the work and carries the original's EXIF and sidecar along. Each
 //! dialog sits over a function that saves without asking, which the export drill calls, since a
@@ -20,7 +21,8 @@ use colibri_core::{Meta, sidecar};
 use gtk::glib;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
-use std::sync::Mutex;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex};
 
 /// The folder beside a photo that a save goes into until another is picked.
 const EDITED: &str = "edited";
@@ -336,11 +338,10 @@ pub fn batch(window: &Rc<Window>) -> Option<(Rc<Output>, gtk::Button)> {
                 row = child.next_sibling();
                 child.set_sensitive(false);
             }
-            cancel.set_label("_Close");
             progress_group.set_visible(true);
             progress_group.set_sensitive(true);
             progress.set_text(Some(&format!("0 of {n}")));
-            run_batch(
+            let stop = run_batch(
                 &window,
                 &dialog,
                 &progress,
@@ -349,14 +350,19 @@ pub fn batch(window: &Rc<Window>) -> Option<(Rc<Output>, gtk::Button)> {
                 folder,
                 form.options(),
             );
+            // Cancel goes on closing the dialog, and stops the batch once the photos in flight
+            // are saved, while Escape leaves it saving.
+            cancel.connect_clicked(move |_| stop.store(true, Ordering::Relaxed));
         }
     ));
     dialog.present(Some(&window.window));
     Some((output, save))
 }
 
-/// Save `sources` with `params` into `folder` on the pool, the dialog's bar and the window's
-/// operation bar counting them, then close `dialog` and say how it went.
+/// Save `sources` with `params` into `folder` off the main thread, the dialog's bar and the
+/// window's operation bar counting them, then close `dialog` and say how it went. The answer is
+/// the flag that stops the batch once the photos in flight are saved, which the operation bar's
+/// Stop sets too.
 fn run_batch(
     window: &Rc<Window>,
     dialog: &adw::Dialog,
@@ -365,11 +371,17 @@ fn run_batch(
     params: Params,
     folder: PathBuf,
     opts: ExportOptions,
-) {
+) -> Arc<AtomicBool> {
+    let stop = Arc::new(AtomicBool::new(false));
     let n = sources.len();
     let hid = hide_new(window, &folder);
     let (tx, mut rx) = futures_channel::mpsc::unbounded::<usize>();
     let (bar, busy) = (progress.downgrade(), Rc::new(window.busy.start()));
+    busy.stoppable(glib::clone!(
+        #[strong]
+        stop,
+        move || stop.store(true, Ordering::Relaxed)
+    ));
     let filled = Rc::downgrade(&busy);
     glib::spawn_future_local(async move {
         while let Ok(done) = rx.recv().await {
@@ -383,13 +395,13 @@ fn run_batch(
             }
         }
     });
-    let (weak, dialog) = (Rc::downgrade(window), dialog.downgrade());
+    let (weak, dialog, stopping) = (Rc::downgrade(window), dialog.downgrade(), stop.clone());
     glib::spawn_future_local(async move {
         let to = folder.clone();
         let results = off_thread("batch", move || {
             // A sender is not shared between threads, so the progress takes it in turn.
             let tx = Mutex::new(tx);
-            export::export_batch(&sources, &params, &to, &opts, |done| {
+            export::export_batch(&sources, &params, &to, &opts, &stopping, |done| {
                 if let Ok(tx) = tx.lock() {
                     let _ = tx.unbounded_send(done);
                 }
@@ -409,8 +421,12 @@ fn run_batch(
         let saved = results.iter().filter(|r| r.is_ok()).count();
         let place = name_of(&folder);
         let hidden = hidden_said(&window, hid, &folder);
-        let failed = results.iter().find_map(|r| r.as_ref().err());
+        let stopped = Err(colibri_core::Error::Cancelled);
+        let failed = (results.iter().filter(|r| **r != stopped)).find_map(|r| r.as_ref().err());
         let said = match (saved, failed) {
+            (saved, None) if results.contains(&stopped) => {
+                format!("Stopped after saving {saved} of {n} photos to {place}{hidden}")
+            }
             (1, None) => format!("Saved one photo to {place}{hidden}"),
             (_, None) => format!("Saved {saved} photos to {place}{hidden}"),
             (saved, Some(e)) => {
@@ -419,6 +435,7 @@ fn run_batch(
         };
         window.toast(&said);
     });
+    stop
 }
 
 /// A dialog titled `title` with Cancel and an `action` button in its header over a page, and

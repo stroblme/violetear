@@ -220,6 +220,7 @@ impl Window {
         toolbar.add_bottom_bar(status.widget());
         // The operation bar lies over the bottom of the column, so it reserves no height.
         let busy = Progress::new();
+        status.hold_stop(&busy);
         let main = gtk::Overlay::builder()
             .child(&column(&tabs, &tab_bar, &banner, &empty))
             .css_classes(["colibri-main"])

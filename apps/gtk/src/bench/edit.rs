@@ -641,3 +641,53 @@ async fn busy_steps(window: Rc<Window>, done: Rc<Cell<bool>>, shot: Option<PathB
     println!("bench busy {said}");
     done.set(true);
 }
+
+/// `COLIBRI_BENCH_STOP`: hold the window's operation bar with a work that can be stopped once the
+/// window has settled, and print whether Stop shows before the bar comes up and after, whether
+/// pressing it stopped the work and whether it shows once pressed, with a picture of the window
+/// at `shot` while Stop shows.
+pub fn stop(window: &Rc<Window>, shot: Option<PathBuf>) {
+    let done: Rc<Cell<bool>> = Rc::default();
+    let mut started = false;
+    poll(window, move |window| {
+        if !started && super::settled(window) {
+            started = true;
+            glib::spawn_future_local(stop_steps(window.clone(), done.clone(), shot.clone()));
+        }
+        done.get()
+    });
+}
+
+async fn stop_steps(window: Rc<Window>, done: Rc<Cell<bool>>, shot: Option<PathBuf>) {
+    let wait = |ms| glib::timeout_future(std::time::Duration::from_millis(ms));
+    let shown = |on: bool| if on { "shown" } else { "hidden" };
+    let work = window.busy.start();
+    let stopped: Rc<Cell<bool>> = Rc::default();
+    work.stoppable(glib::clone!(
+        #[strong]
+        stopped,
+        move || stopped.set(true)
+    ));
+    work.fill(0.4);
+    wait(80).await;
+    let before = shown(window.busy.stop_shown());
+    wait(240).await;
+    let offered = shown(window.busy.stop_shown());
+    if let Some(path) = shot {
+        while !super::shot(&window.window, &path) {
+            wait(20).await;
+        }
+    }
+    window.busy.press_stop();
+    let after = shown(window.busy.stop_shown());
+    drop(work);
+    let said = format!(
+        "before={before} offered={offered} stopped={} after={after}",
+        stopped.get()
+    );
+    if said != "before=hidden offered=shown stopped=true after=hidden" {
+        fail("stop", &said);
+    }
+    println!("bench stop {said}");
+    done.set(true);
+}

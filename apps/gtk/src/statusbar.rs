@@ -3,15 +3,16 @@
 //! for. The bar fades with the rest of the chrome in focus mode.
 //!
 //! Right above it lies the window's one operation bar ([`Progress`]), which any work holds while
-//! it runs, whatever started it.
+//! it runs, whatever started it, and a work that can be stopped puts accent's Stop at the bar's
+//! start beside it.
 
 use crate::actions::label_of;
 use crate::loading::OPENING;
 use crate::window::Window;
 use gtk::prelude::*;
 use gtk::{gio, glib};
-use std::cell::Cell;
-use std::rc::Rc;
+use std::cell::{Cell, RefCell};
+use std::rc::{Rc, Weak};
 use std::time::Duration;
 
 /// How often the operation bar pulses while its work counts nothing, accent's, as GTK has no
@@ -59,6 +60,11 @@ impl Bar {
         self.row.upcast_ref()
     }
 
+    /// Put the operation bar's Stop at the bar's start.
+    pub fn hold_stop(&self, progress: &Progress) {
+        self.row.prepend(&progress.stop);
+    }
+
     /// The zoom of the view in front, "Fit" or "120 %", or `None` to show nothing.
     pub fn set_zoom(&self, text: Option<&str>) {
         if let Some(text) = text {
@@ -98,6 +104,9 @@ pub struct Progress {
     held: Cell<usize>,
     /// The pulse's timer, shared with it, as it clears the slot when it stops itself.
     pulsing: Rc<Cell<Option<glib::SourceId>>>,
+    /// Stop, shown while the latest work that can be stopped holds the bar up.
+    stop: gtk::Button,
+    stoppable: RefCell<Weak<Hold>>,
 }
 
 /// A work's hold on the operation bar, from its start until this drops: the bar comes up once the
@@ -110,6 +119,8 @@ struct Hold {
     up: Cell<bool>,
     /// How far the work says it has got, `None` while it counts nothing.
     fraction: Cell<Option<f64>>,
+    /// What stops the work, which Stop calls once.
+    stop: RefCell<Option<Box<dyn Fn()>>>,
 }
 
 impl Progress {
@@ -123,11 +134,36 @@ impl Progress {
             .build();
         // Added, as the builder's `css-classes` would take away its `horizontal`, which sizes it.
         bar.add_css_class("colibri-operation");
-        Rc::new(Progress {
+        // accent's Stop, a caption beside the line, which a work that can be stopped offers.
+        let stop = gtk::Button::builder()
+            .child(
+                &gtk::Label::builder()
+                    .label("Stop")
+                    .css_classes(["caption", "dimmed"])
+                    .build(),
+            )
+            .tooltip_text("Stop, keeping only the photos already saved")
+            .focus_on_click(false)
+            .valign(gtk::Align::Center)
+            .visible(false)
+            .css_classes(["flat", "colibri-bar-button"])
+            .build();
+        let progress = Rc::new(Progress {
             bar,
             held: Cell::new(0),
             pulsing: Rc::default(),
-        })
+            stop,
+            stoppable: RefCell::default(),
+        });
+        let weak = Rc::downgrade(&progress);
+        progress.stop.connect_clicked(move |button| {
+            let hold = weak.upgrade().and_then(|p| p.stoppable.borrow().upgrade());
+            if let Some(stop) = hold.and_then(|hold| hold.stop.take()) {
+                stop();
+            }
+            button.set_visible(false);
+        });
+        progress
     }
 
     pub fn widget(&self) -> &gtk::Widget {
@@ -142,6 +178,7 @@ impl Progress {
             progress: self.clone(),
             up: Cell::new(false),
             fraction: Cell::new(None),
+            stop: RefCell::default(),
         });
         if self.held.get() > 0 {
             hold.raise();
@@ -206,6 +243,26 @@ impl Progress {
         }
     }
 
+    /// Show Stop while the latest work that can be stopped holds the bar up and has not been
+    /// stopped.
+    fn offer_stop(&self) {
+        let hold = self.stoppable.borrow().upgrade();
+        let offered = hold.is_some_and(|hold| hold.up.get() && hold.stop.borrow().is_some());
+        self.stop.set_visible(offered);
+    }
+
+    /// Whether Stop shows, for the drills.
+    #[cfg(feature = "bench")]
+    pub fn stop_shown(&self) -> bool {
+        self.stop.is_visible()
+    }
+
+    /// Press Stop, for the drills.
+    #[cfg(feature = "bench")]
+    pub fn press_stop(&self) {
+        self.stop.emit_clicked();
+    }
+
     /// What the bar shows, for the drills: `off` while it is faded out, `pulse`, or how far along
     /// it is.
     #[cfg(feature = "bench")]
@@ -227,10 +284,18 @@ impl Hold {
         self.up.set(true);
         self.progress.held.set(self.progress.held.get() + 1);
         self.progress.put(self.fraction.get());
+        self.progress.offer_stop();
     }
 }
 
 impl Operation {
+    /// Offer Stop beside the bar while the work holds it up, which calls `stop` once.
+    pub fn stoppable(&self, stop: impl Fn() + 'static) {
+        self.0.stop.replace(Some(Box::new(stop)));
+        self.0.progress.stoppable.replace(Rc::downgrade(&self.0));
+        self.0.progress.offer_stop();
+    }
+
     /// How far the work has got, from 0 to 1, which fills the bar in place of its pulse.
     pub fn fill(&self, fraction: f64) {
         self.0.fraction.set(Some(fraction));
@@ -245,6 +310,9 @@ impl Drop for Operation {
         if self.0.up.get() {
             self.0.progress.release();
         }
+        // A work that ended can no longer be stopped.
+        self.0.stop.take();
+        self.0.progress.offer_stop();
     }
 }
 
