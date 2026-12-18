@@ -947,6 +947,45 @@ mod tests {
         }
     }
 
+    /// A save renders in place, the photo's own buffer holding noise reduction's planes and a
+    /// crop alone moving its rows, to what a pipeline renders from each stage's input into its
+    /// output, opaque or not.
+    #[test]
+    fn a_save_in_place_renders_as_a_pipeline_does() {
+        let opaque = paint(240, 160, |x, y| {
+            [0.3 + 0.1 * noise(x, y, 1), x as f32 / 240.0, 0.4]
+        });
+        let mut clear = opaque.clone();
+        for (i, px) in clear.data.as_chunks_mut::<4>().0.iter_mut().enumerate() {
+            px[3] = (i % 7) as f32 / 6.0;
+        }
+        let canon = LensInfo {
+            make: "Canon".into(),
+            model: "Canon EOS R6".into(),
+            lens: "RF24-105mm F4 L IS USM".into(),
+            focal_mm: Some(24.0),
+            aperture: Some(4.0),
+        };
+        let mut every = busy();
+        every.lens.enabled = true;
+        let cropped = Params {
+            detail: every.detail,
+            geometry: Geometry {
+                crop: every.geometry.crop,
+                ..Geometry::default()
+            },
+            ..Params::default()
+        };
+        for input in [&opaque, &clear] {
+            for params in [&every, &cropped] {
+                let mut pixels = input.clone();
+                apply(&mut pixels, params, &canon);
+                let mut pipeline = Pipeline::new(input.clone()).with_lens(canon.clone());
+                assert_eq!(&pixels, pipeline.render(params));
+            }
+        }
+    }
+
     /// A preview shrunk with Lanczos3 holds negatives and values above 1 at hard edges.
     /// A part renders as the whole photo does, cut to it, with every stage on, a heal reaching in
     /// from beside it and the lens's distortion and TCA, in the middle of the output and at its
