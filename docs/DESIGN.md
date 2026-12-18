@@ -17,7 +17,7 @@ It follows the [GNOME Human Interface Guidelines](https://developer.gnome.org/hi
 - The **stack** is GTK4 + libadwaita in Rust on Linux, with one core crate under the app and the command line.
   Code comes over from accent by copying and adapting it, and no crate is shared between the two.
 - The **crates** are `crates/core` (`colibri-core`), which holds no UI types, `crates/api` (`colibri-api`), a library on a host over ssh, `crates/dav` (`colibri-dav`), a library on Nextcloud or another WebDAV server, `crates/camera` (`colibri-camera`), a Sony camera tethered over USB and its shots taken over the network, `apps/gtk` (`colibri`), the desktop app, and `apps/cli` (`colibri-cli`), the command line.
-  The core's modules are the library and its worker (`library`), the photo types (`photo`), sidecars (`sidecar`), embedded EXIF (`exif`), pixels (`decode`), colour conversion (`color`), the editing engine (`develop`), saves of an edit and export presets (`export`), geotagging from a GPX track (`geotag`), a photo rendered for a printed page (`print`), imports (`import`), batch renames and their name templates (`rename`), thumbnails (`thumb`), searches (`query`), the palette's fuzzy matching (`fuzzy`), stacks (`stack`), what deleting photos takes (`trash`), duplicates and similar photos (`similar`), the quality scan (`quality`), safe saves (`fs`), colibri's own directories (`paths`) and the config (`config`).
+  The core's modules are the library and its worker (`library`), the photo types (`photo`), sidecars (`sidecar`), embedded EXIF (`exif`), a RAW's embedded preview and the EXIF of one `exif` cannot read (`raw`), pixels (`decode`), colour conversion (`color`), the editing engine (`develop`), saves of an edit and export presets (`export`), geotagging from a GPX track (`geotag`), a photo rendered for a printed page (`print`), imports (`import`), batch renames and their name templates (`rename`), thumbnails (`thumb`), searches (`query`), the palette's fuzzy matching (`fuzzy`), stacks (`stack`), what deleting photos takes (`trash`), duplicates and similar photos (`similar`), the quality scan (`quality`), safe saves (`fs`), colibri's own directories (`paths`) and the config (`config`).
 - **Errors** are one enum in the core whose messages read as the end of "Cannot <what>: <why>", their context formatted where they are made.
   Callers match on the kind and never on a message.
 - **Plain files and sidecars are the truth.**
@@ -53,7 +53,7 @@ It follows the [GNOME Human Interface Guidelines](https://developer.gnome.org/hi
   Four threads of its own share the work, each holding one whole decoded photo, so its memory stays bounded and the window keeps the other cores and the global rayon pool.
   The row keeps the photo's pHash, its sharpness, its share of clipped highlights and of crushed shadows and its mean luma, beside the mtime of the file they were measured from.
   A photo whose mtime has moved on is measured again and its old measures are not read meanwhile, while a sidecar's change keeps them, and a file that does not decode, or whose decoder panics, is measured once and left empty.
-  Each batch reaches the window as `Event::Analysed` with its count, and RAW and video wait until they have decoders.
+  Each batch reaches the window as `Event::Analysed` with its count, and RAW and video wait until they have decoders, which a RAW's embedded preview is not.
   No event marks the pass's end, so `Library::unanalysed` counts the photos it has yet to measure.
 - **Reads run on the caller's thread** through the library's own connection, and so do `set_meta` and `edit_meta`, which writes what an edit changed alone.
   Each writes the sidecars and then the row with their new stamp, so the watcher's news of that write finds nothing to read.
@@ -115,10 +115,10 @@ It follows the [GNOME Human Interface Guidelines](https://developer.gnome.org/hi
   `Source` adds them for every listing but the Folders pane's own, from a copy of the config's tables the process keeps for the workers that list, and a hidden folder or one inside it lists its own photos.
   Restore Defaults keeps them.
 - **Stacks** (`stack`) are worked out from the photos a query returns each time it runs, so nothing about them is stored and a stack holds only what the query matched.
-  Partners stack first under their rendered file, the JPEG of a RAW+JPEG pair, and sit where it does, since a CR3 reads no capture time.
+  Partners stack first under their rendered file, the JPEG of a RAW+JPEG pair, and sit where it does, so a RAW without a capture time of its own sits beside its JPEG.
   A burst then chains the stacks of one folder and one camera whose tops were taken at most `burst_gap_s` apart, a second by default, its first shot on top.
 - **The timeline** counts the photos a query matches on each day of their capture time, the undated apart, and sums the days into months and years.
-  A file with no capture time of its own, as a CR3 reads none, counts on its partner's day, the earliest of the files of its folder that share its stem.
+  A file with no capture time of its own, as a RAW of a camera rawler does not know reads none, counts on its partner's day, the earliest of the files of its folder that share its stem.
   While the grid shows stacks the window counts the stacks of the whole library instead, each once on the day of its first photo with a capture time (user decision 2026-12-16), which reads every photo at each burst of news, about 270 ms for 50,000 photos against 47 ms for the index's own count, so the timeline counts one burst at a time.
   A library on a host over ssh counts every file all the same, since its stacks would fetch every photo's row at each burst.
 - **Duplicates** (`similar`) are files whose blake3 hashes match, and only files that share their size with another are read, an empty placeholder never.
@@ -154,7 +154,7 @@ It follows the [GNOME Human Interface Guidelines](https://developer.gnome.org/hi
   A library whose root is gone, as on a drive since unplugged, is refused before anything is copied, since the copies would make its folders afresh under the mount point.
 - **Name templates** are text with tokens in braces, `{name}`, `{ext}`, `{year}`, `{month}`, `{day}`, `{hour}`, `{minute}`, `{second}`, `{camera}` and `{seq}` or `{seq:N}`, as in `{year}/{year}-{month}-{day}/{camera}_{seq:4}`.
   A template names a file up to its extension, which every file keeps, so a RAW+JPEG pair stays a pair and its sidecars keep finding it.
-  The capture time comes from EXIF or else the mtime, read once for a group so a CR3 takes its JPEG's, and `{seq}` counts the batch in capture order, or a tethered session's shots from the first free number.
+  The capture time comes from EXIF or else the mtime, read once for a group, its rendered file's first, so a RAW takes its JPEG's, and `{seq}` counts the batch in capture order, or a tethered session's shots from the first free number.
   An unknown token is refused, and so is a name with an empty part or one starting with a dot, which covers an empty, absolute or `..` path.
 - **Batch rename** (`rename`) names the selected photos in their folders by a template without `/`, each with its partners and every sidecar, Lightroom's under the RAW's new stem.
   Its plan lists each conflict before anything moves, a stem photos of two stems would share or a name held by a file that stays, its sidecars' names included, a stem a photo that stays holds, which would stack the two, and a `<stem>.xmp` two RAWs would share.
@@ -275,12 +275,19 @@ It follows the [GNOME Human Interface Guidelines](https://developer.gnome.org/hi
   Each photo is turned upright by its EXIF orientation and converted by `moxcms` from its embedded ICC profile, or from sRGB without one, into linear Rec.2020 f32 that keeps values outside 0–1.
   The profile and the EXIF come back beside the pixels, the EXIF's orientation reset to upright, so a save can carry them along.
   A screen preview is shrunk in linear light after the conversion, and HEIF, AVIF, JPEG XL, RAW and video are refused until each has a decoder of its own.
+- **A RAW is shown by its largest embedded picture** (`raw`), the full-size one where it holds one, else its preview, else its thumbnail, turned by the RAW's own orientation and read through `rawler` (pure Rust, LGPL-2.1, user decision 2026-12-17), the decoder RAW development will read through too.
+  rawler reads the previews of ARW, CR2, CR3, DNG, NEF, PEF, RAF, RW2 and Hasselblad's 3FR and of no other format yet, an ORF among them, and gives a camera it does not know no decoder, so such a RAW keeps the broken-image sign.
+  Its capture time, camera, lens, exposure, place and orientation come through rawler too where `kamadak-exif` reads none, as of a CR3, RAF, ORF or RW2, with the camera named as rawler cleans it, `Sony` for `SONY` and `EOS R6` beside the make `Canon`.
+  rawler maps a file with `MAP_POPULATE`, which reads all of it, so colibri hands it the file's first 8 MiB and the whole file only where those fail, as a CR3's metadata does, part of which lies at its end, while a head padded with zeros would decode a preview cut short as if it were whole.
+  A RAW's picture never reaches the editor, a save or a print, since it is the camera's rendering and no development of the RAW.
 - **Display output** goes back from linear Rec.2020 to sRGB, in 8 bits through moxcms's fast tables for the screen and exactly in 8 or 16 bits for a save.
 - **Thumbnails** live in the freedesktop thumbnail cache (`~/.cache/thumbnails`) that GNOME Files and Loupe share, named by the MD5 of the photo's URI escaped as GLib escapes it.
   A thumbnail is valid while its `Thumb::URI` and `Thumb::MTime` match the photo, and its `Thumb::Size` too where it has one, so one another app made is used as it is.
   A new one is written to a temp file renamed into place, at the spec's smallest size that holds the requested edge, in sRGB through moxcms's fast 8-bit path.
-  A batch makes one file per core, and RAW files and videos get no thumbnail of colibri's own yet, so for them one another app made at any size stands in, the nearest larger first.
-  Making a video's thumbnail takes the system's thumbnailers, which GNOME runs sandboxed in bubblewrap, so that is left to GNOME Files and the grid shows what it made.
+  A batch makes one file per core on threads of its own, apart from the global pool the engine renders on, so a slider's render never waits behind a batch.
+  A RAW's is made from its embedded picture, and for a RAW or a video one another app made at any size stands in first, the nearest larger first.
+  A video's is its first frame, which the grid draws from a muted `GtkMediaFile` that is never shown, through GTK's own GStreamer, one video at a time, and hands to the core to write (`thumb::store`), since the core links no GStreamer and the system's thumbnailers would need bubblewrap.
+  A photo or video no thumbnail could be made of is noted in the cache's `fail/colibri-<version>/` as the spec has it, an empty PNG with its URI and mtime, so it is not tried again until it changes, while one whose file did not open is tried again.
 - **Terminal shells are held** by `colibri-cli hold`, accent's holder, one process a user and machine that owns each shell's pty and a `vt100` model of its screen, and a tab reaches its shell through `colibri-cli attach <id>` in its own pty, as dtach does.
   The holder starts on demand, leaves after its last shell, and keeps its socket and lock in `$TMPDIR/colibri-<uid>/`, so a run on a scratch `TMPDIR` never reaches the user's shells, and an app started with another `TMPDIR` reaches neither them nor their holder.
   An attach sends the shell's id, folder, owner and environment, and the holder starts the shell where it holds none of that id and otherwise replays its history, screen, title, the folder it last reported (OSC 7) and reporting modes, handing the shell to the newest terminal.
@@ -524,8 +531,8 @@ It follows the [GNOME Human Interface Guidelines](https://developer.gnome.org/hi
   Save Search as Smart Album… (`win.save-search`, its `+` button and the palette) asks for a name for the grid's search, a name an album holds taking the new query, and a rename refuses a name another album holds.
   A deleted album comes back from the toast's Undo, and every change goes through the shell into `config.toml`, so a hand edit of the file shows in the list too.
 - Timeline is a `GtkListView` over a `GtkTreeListModel` of years, their months and their days with each one's count, the undated last under No Date, which searches `taken:none`.
-  It counts the photos as the grid shows them, a stack once while stacks show and every file on its own while they do not, a CR3 on its JPEG's day, and counts again as the Stacks toggle moves (user decision 2026-12-16).
-  A search for a span still reads each file's own capture time, so with stacks off a CR3 counts in its JPEG's span but lists under No Date.
+  It counts the photos as the grid shows them, a stack once while stacks show and every file on its own while they do not, a RAW without a capture time of its own on its JPEG's day, and counts again as the Stacks toggle moves (user decision 2026-12-16).
+  A search for a span still reads each file's own capture time, so with stacks off such a RAW counts in its JPEG's span but lists under No Date.
   Each row's key is its span as `taken:` reads it, and each span's children are a store of their own, spliced as the counts change, so a row that stays keeps its expansion and only its count moves.
   The months and days are named in the user's language as GLib's `g_date_time_format` names them, a month in the form it takes alone (`%OB`).
   A click picks its row on its release and opens or closes a year or a month, as a folder's row in the Folders pane, and a double click leaves it as its first click did.
@@ -560,7 +567,8 @@ It follows the [GNOME Human Interface Guidelines](https://developer.gnome.org/hi
   Each cell's card, which a selection highlights, keeps 3 px from its neighbours, as GNOME's file chooser does, so selected neighbours stand apart.
 - Thumbnails come from the shared cache for the cells GTK keeps, about thirty rows around the view with the columns held to what fits the width, asked for in batches of a thread per core, or of 64 from a host over ssh, on a worker that makes their textures too, one batch at a time, so a fast scroll leaves what it passed behind.
   Each batch takes the cells nearest the middle of the view once GTK has laid them out, so a jump fills the view before the rows around it.
-  A cell is tinted until its thumbnail lands, and a photo without one (RAW, video or HEIC with no thumbnail GNOME made) shows the broken-image sign.
+  A photo of the batch on its way whose cell lets it go is dropped as its turn comes, before it is made, fetched over WebDAV or copied in a host's wave, and asked for again once a cell shows it.
+  A cell is tinted until its thumbnail lands, and a photo without one (a RAW with no embedded picture rawler reads, a video GTK's media shows no frame of, or a HEIC with no thumbnail GNOME made) shows the broken-image sign, a video's only until its frame lands.
 - While a walk over WebDAV reads the photos it has listed, a tinted cell after the photos holds the place of each one the folder will show, while nothing is searched, so the grid keeps its length as each lands and its last held place goes (user decision 2026-12-17).
   The places are a store of their own after the grid's under one selection, so no view steps onto one and a click neither selects nor opens it.
   A photo lands where its capture time puts it, unknown before its EXIF is read, and one that joins a stack takes no cell of its own, so only the cells already landed may move.
@@ -580,7 +588,8 @@ It follows the [GNOME Human Interface Guidelines](https://developer.gnome.org/hi
 
 - One photo fitted to the tab until zoomed, decoded on a worker at the monitor's size (`decode::decode_scaled`), converted for the screen (`color::to_srgb8`) and shown as a `GdkMemoryTexture` in a `GtkPicture`.
   The photos either side of it are decoded ahead, so a step lands at once.
-- A file the core cannot decode shows as GDK reads it, else as its thumbnail, else as an `AdwStatusPage` saying why it cannot be shown yet.
+- A RAW shows its largest embedded picture at the monitor's size, as its thumbnail is made, and a zoom counts that picture's pixels, so a zoom past them enlarges it and shows nothing sharper until RAW development exists, while the Edit pane and the tools leave it alone.
+- Another file the core cannot decode shows as GDK reads it, else as its thumbnail, else as an `AdwStatusPage` saying why it cannot be shown yet, while GDK never reads a RAW or a video, which it would read whole.
 - Zoom and pan follow accent's image tab, so `+` and `-` step a tenth, `Ctrl+0` fits and `Ctrl+1` is 100 %, Ctrl+scroll keeps what is under the pointer there, a pinch zooms between the fingers, and a drag moves a zoomed photo.
   A zoom counts the file's own pixels, 100 % being one of them to one of the display's, so a zoom past what the preview holds decodes the photo whole and swaps it in.
   It goes down to a tenth, or to the fit of a photo that fits only further out, where a zoom at or below that fit fits it, so zooming out always reaches the whole photo.

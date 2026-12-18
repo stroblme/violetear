@@ -91,7 +91,7 @@ pub struct Suspect {
 /// Measure the photo at `path`, an error for one that does not decode, as a RAW, a video or a
 /// HEIF does not yet.
 pub(crate) fn measure(path: &Path) -> Result<Measures> {
-    Ok(measures(&thumb::pixels(path, EDGE)?))
+    Ok(measures(&thumb::pixels(path, EDGE)?.0))
 }
 
 fn measures(rgba: &RgbaImage) -> Measures {

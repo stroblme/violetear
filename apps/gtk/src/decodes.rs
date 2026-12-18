@@ -1,7 +1,8 @@
 //! What the photo views hold of their photos: each decoded on a worker at the monitor's size
 //! (`decode::decode_scaled`), converted for the screen and kept as a `GdkMemoryTexture`, and
-//! decoded whole for a zoom past that preview. A file the core cannot decode is read as GDK reads
-//! it, else as its thumbnail, else held as the reason it cannot be shown.
+//! decoded whole for a zoom past that preview. A RAW is its largest embedded picture, as its
+//! thumbnail is made, and a file the core cannot decode is read as GDK reads it, else as its
+//! thumbnail, else held as the reason it cannot be shown.
 //!
 //! The loupe, compare and survey each hold their own, told of each decode as it lands, and the
 //! loupe's keeps each preview in linear light too, which the editor renders from. A photo of a
@@ -17,7 +18,7 @@ use crate::window::Window;
 use crate::work::off_thread;
 use colibri_core::decode::Rgba32F;
 use colibri_core::fs::Etag;
-use colibri_core::{Kind, color, decode};
+use colibri_core::{Kind, color, decode, thumb};
 use gtk::prelude::*;
 use gtk::{gdk, glib};
 use std::cell::{Cell, RefCell};
@@ -201,8 +202,8 @@ impl Decodes {
                     // Stat before the read, so a change during it still reads as one.
                     let stat = (source.local()).and_then(|l| Etag::of(&l.root().join(&asked)).ok());
                     let stamp = (stat.map_or(indexed, |e| (e.size, e.mtime_ns)), indexed);
-                    let loaded = load(&source, &asked, edge).map(|(texture, pixels)| {
-                        (texture, pixels.is_some(), pixels.filter(|_| keep))
+                    let loaded = load(&source, &asked, edge).map(|(texture, pixels, whole)| {
+                        (texture, pixels.is_some(), whole, pixels.filter(|_| keep))
                     });
                     (loaded, stamp)
                 })
@@ -224,17 +225,17 @@ impl Decodes {
                 None => (None, None),
             };
             let shown = match loaded {
-                Some(Ok((texture, core, pixels))) => {
+                Some(Ok((texture, core, whole, pixels))) => {
                     let own = (texture.width(), texture.height());
-                    let full = if core {
-                        full_size(own, edge, file)
-                    } else {
-                        own
+                    let full = match whole {
+                        Some(whole) => whole,
+                        None if core => full_size(own, edge, file),
+                        None => own,
                     };
                     Shown::Photo {
                         texture,
                         full,
-                        more: core && full.0 > own.0,
+                        more: full.0 > own.0,
                         pixels,
                     }
                 }
@@ -287,7 +288,12 @@ impl Decodes {
                     return None;
                 }
                 let path = source.file(&asked).ok()?;
-                decode::decode(&path).ok().map(|d| texture(&d.pixels))
+                match Kind::of(&path) {
+                    Some(Kind::Raw) => (thumb::pixels(&path, u32::MAX).ok()).map(|(rgba, _)| {
+                        srgb_texture(rgba.width(), rgba.height(), rgba.into_raw())
+                    }),
+                    _ => decode::decode(&path).ok().map(|d| texture(&d.pixels)),
+                }
             })
             .await;
             let Some(decodes) = weak.upgrade() else {
@@ -372,29 +378,41 @@ pub fn edge(widget: &impl IsA<gtk::Widget>) -> u32 {
     (side * widget.scale_factor().max(1)) as u32
 }
 
+/// A photo for the screen: its texture, its linear pixels where the core decoded it, and the
+/// upright size of a RAW's embedded picture whole.
+pub type Loaded = (gdk::Texture, Option<Arc<Rgba32F>>, Option<(i32, i32)>);
+
 /// The photo at `rel` for the screen at most `edge` pixels either way: through the core, else as
 /// GDK reads it, else its thumbnail. The core's decode comes with its linear pixels, which tell a
-/// zoom it can ask the core for every pixel. A video is only ever its thumbnail, as GDK would read
-/// the whole file before finding it is no image, and one elsewhere is never fetched whole.
-pub fn load(
-    source: &Source,
-    rel: &str,
-    edge: u32,
-) -> Result<(gdk::Texture, Option<Arc<Rgba32F>>), String> {
-    let video = Kind::of(Path::new(rel)) == Some(Kind::Video);
-    let path = match video && source.local().is_none() {
+/// zoom it can ask the core for every pixel and the editor it can edit the photo. A RAW comes as
+/// its largest embedded picture with that picture's whole upright size, which a zoom counts in
+/// until RAW development exists. A video or a RAW is never read by GDK, which would read the
+/// whole file, before finding a video is no image, and a video elsewhere is never fetched whole.
+pub fn load(source: &Source, rel: &str, edge: u32) -> Result<Loaded, String> {
+    let kind = Kind::of(Path::new(rel));
+    let path = match kind == Some(Kind::Video) && source.local().is_none() {
         true => None,
         false => Some(source.file(rel).map_err(|e| e.to_string())?),
     };
-    let e = match path
-        .as_deref()
-        .map(|path| decode::decode_scaled(path, edge))
-    {
-        Some(Ok(decoded)) => {
-            return Ok((texture(&decoded.pixels), Some(Arc::new(decoded.pixels))));
-        }
-        Some(Err(e)) => e.to_string(),
-        None => "A video of a library elsewhere shows as its thumbnail".to_string(),
+    let e = match (kind, path.as_deref()) {
+        (Some(Kind::Raw), Some(path)) => match thumb::pixels(path, edge) {
+            Ok((rgba, (w, h))) => {
+                let texture = srgb_texture(rgba.width(), rgba.height(), rgba.into_raw());
+                return Ok((texture, None, Some((w as i32, h as i32))));
+            }
+            Err(e) => e.to_string(),
+        },
+        (_, Some(path)) => match decode::decode_scaled(path, edge) {
+            Ok(decoded) => {
+                return Ok((
+                    texture(&decoded.pixels),
+                    Some(Arc::new(decoded.pixels)),
+                    None,
+                ));
+            }
+            Err(e) => e.to_string(),
+        },
+        (_, None) => "A video of a library elsewhere shows as its thumbnail".to_string(),
     };
     // Each size the spec has, largest first, as one GNOME made may be of any of them.
     let thumbnail = || {
@@ -403,12 +421,12 @@ pub fn load(
             gdk::Texture::from_filename(png).ok()
         })
     };
-    let read = || match (video, &path) {
-        (false, Some(path)) => gdk::Texture::from_filename(path).ok(),
+    let read = || match (kind, &path) {
+        (Some(Kind::Image), Some(path)) => gdk::Texture::from_filename(path).ok(),
         _ => None,
     };
     match read().or_else(thumbnail) {
-        Some(texture) => Ok((texture, None)),
+        Some(texture) => Ok((texture, None, None)),
         // The reason, without the path the error leads with.
         None => Err(e.rsplit(": ").next().unwrap_or_default().to_string()),
     }

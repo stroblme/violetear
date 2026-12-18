@@ -417,7 +417,7 @@ pub fn showing() -> Option<Rc<Slideshow>> {
 
 /// `slide` at most `edge` pixels either way, with its edits rendered as the loupe renders them.
 fn render(slide: &Slide, edge: u32) -> Result<gdk::Texture, String> {
-    let (texture, pixels) = decodes::load(&slide.library, &slide.rel, edge)?;
+    let (texture, pixels, _) = decodes::load(&slide.library, &slide.rel, edge)?;
     let Some(pixels) = pixels.filter(|_| slide.params != Params::default()) else {
         return Ok(texture);
     };

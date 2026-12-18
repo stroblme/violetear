@@ -16,7 +16,9 @@
 //!   late=<k>` once the cells on screen are painted, exiting 1 where a batch of thumbnails went
 //!   with a cell off screen while one on screen waited. Then it unselects every photo by
 //!   `Ctrl+Shift+A` and prints `bench grid unselected kept=true` once the next answer has landed
-//!   with none selected (`grid.rs`).
+//!   with none selected. Last, with each thumbnail held back 400 ms, it jumps to the last photo
+//!   and away again while that batch waits, and prints `bench grid dropped=<n> back=painted` once
+//!   the batch dropped the photos whose cells let them go and jumping back painted them (`grid.rs`).
 //! - `COLIBRI_BENCH_RESIZE=1` (or `<file.png>` for a picture after it) with a folder: once the
 //!   grid is painted, narrows the window to 1000 px and widens it to 1400 px through
 //!   `build-aux/xtest.py`, and prints `bench resize width=<w>-><w'> columns before=<n> after=<m>
@@ -395,6 +397,19 @@
 //!   none was read before the camera counted it, no frame was fetched behind the grid or after
 //!   the camera said a shot waits in it, ISO 400 showed as asked until the camera took it, and
 //!   each tab's close closed its session.
+//! - `COLIBRI_BENCH_RAW=1` (or a folder for pictures of the grid and the loupe) with a folder
+//!   inside `/tmp`: writes a DNG of `IMG_0106.JPG` beside it, shows the Alps folder with every
+//!   photo on its own and prints `bench raw cell thumbnail=<w>x<h> placeholder=missing` once the
+//!   DNG's cell shows its preview and the zero-byte `IMG_0102.CR3` the broken-image sign, then
+//!   `bench raw loupe shown=600x400 full=600x400 editable=false` once the loupe shows the DNG's
+//!   preview, exiting 1 where it shows another size or offers the RAW to the editor
+//!   (`previews.rs`).
+//! - `COLIBRI_BENCH_FRAME=1` (or a folder for a picture of the grid) with a folder inside `/tmp`
+//!   whose first video `make drills` made a real clip of: shows the Family folder and prints
+//!   `bench frame clip=<w>x<h> bars=true placeholder=missing cached=true` once the clip's cell
+//!   shows its first frame of colour bars, which the shared cache holds as its thumbnail, while
+//!   the empty placeholder keeps the broken-image sign and is noted in the cache's `fail/`
+//!   (`previews.rs`).
 
 mod camera;
 mod commands;
@@ -405,6 +420,7 @@ mod library;
 mod loupe;
 mod output;
 mod places;
+mod previews;
 mod reload;
 mod remote;
 mod shell;
@@ -580,6 +596,12 @@ pub fn install_bench_hooks(window: &Rc<Window>) {
     }
     if let Some(shot) = shot("COLIBRI_BENCH_CAMERA") {
         camera::camera(window, shot);
+    }
+    if let Some(shots) = std::env::var_os("COLIBRI_BENCH_RAW") {
+        previews::raw(window, PathBuf::from(shots));
+    }
+    if let Some(shots) = std::env::var_os("COLIBRI_BENCH_FRAME") {
+        previews::frame(window, PathBuf::from(shots));
     }
 }
 

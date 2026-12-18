@@ -140,9 +140,12 @@ fn a_library_is_read_rated_and_fetched_over_the_wire() {
     assert!(batch.len() >= 2);
     batch.push("2025/missing.jpg".to_string());
     let made = std::sync::Mutex::new(Vec::new());
-    library.thumbnails(&batch, 256, |rel, png| {
-        made.lock().unwrap().push((rel.to_string(), png))
-    });
+    library.thumbnails(
+        &batch,
+        256,
+        |_| true,
+        |rel, png| made.lock().unwrap().push((rel.to_string(), png)),
+    );
     let made = made.into_inner().unwrap();
     assert_eq!(made.len(), batch.len());
     for (rel, png) in &made {
@@ -153,12 +156,28 @@ fn a_library_is_read_rated_and_fetched_over_the_wire() {
     }
     let after = fetched();
     assert!(after > 3 && after < 3 + batch.len());
-    library.thumbnails(&batch, 256, |_, _| ());
+    library.thumbnails(&batch, 256, |_| true, |_, _| ());
     assert_eq!(fetched(), after);
     for copy in std::fs::read_dir(at("remote")).unwrap() {
         std::fs::remove_file(copy.unwrap().path()).unwrap();
     }
-    library.thumbnails(&batch, 256, |_, _| ());
+    // A batch no longer wanted copies nothing, each photo the host made coming back cancelled.
+    let cancelled = std::sync::atomic::AtomicUsize::new(0);
+    library.thumbnails(
+        &batch,
+        256,
+        |_| false,
+        |_, png| {
+            if let Err(crate::Error::Core(colibri_core::Error::Cancelled)) = png {
+                cancelled.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            }
+        },
+    );
+    assert_eq!(
+        (fetched(), cancelled.into_inner()),
+        (after, batch.len() - 1)
+    );
+    library.thumbnails(&batch, 256, |_| true, |_, _| ());
     assert_eq!(fetched(), after + 1);
 
     drop(library);

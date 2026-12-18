@@ -19,6 +19,7 @@
 //! the grid keeps its length as they land and no view ever steps onto one ([`Grid::hold_places`]).
 
 mod cell;
+mod frames;
 mod stacks;
 pub mod thumbs;
 
@@ -105,7 +106,7 @@ impl Grid {
                 grid.menu(item, cell, at);
             }
         };
-        let factory = cell::factory(&thumbs, open, menu);
+        let factory = cell::factory(&thumbs, &frames::Frames::new(window), open, menu);
         // A held place is no photo, so a click neither selects nor opens it.
         factory.connect_bind(|_, obj| {
             if let Some(list_item) = obj.downcast_ref::<gtk::ListItem>() {
@@ -670,6 +671,13 @@ impl Grid {
     #[cfg(feature = "bench")]
     pub fn late(&self) -> usize {
         self.thumbs.late.get()
+    }
+
+    /// How many photos the batch of thumbnails on its way holds, and how many photos batches
+    /// dropped as their cells let them go.
+    #[cfg(feature = "bench")]
+    pub fn dropping(&self) -> (usize, usize) {
+        self.thumbs.dropping()
     }
 
     /// Whether the cells on screen are painted with their thumbnails, and how many have one.
