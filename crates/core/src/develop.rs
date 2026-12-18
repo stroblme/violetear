@@ -424,7 +424,7 @@ pub struct Pipeline {
     params: Option<Params>,
     /// Each stage's output, `None` for a stage at its identity, which passes its input on.
     outputs: [Option<Rgba32F>; STAGES.len()],
-    /// The detail stages' planes, kept for the next render.
+    /// The detail stages' planes and what they kept of their last run, for the next render.
     planes: detail::Planes,
     /// The stages each render ran, for the cache's test.
     #[cfg(test)]
@@ -442,7 +442,7 @@ impl Pipeline {
             profile: OnceLock::new(),
             params: None,
             outputs: Default::default(),
-            planes: detail::Planes::default(),
+            planes: detail::Planes::keeping(),
             #[cfg(test)]
             runs: Vec::new(),
         }
@@ -530,7 +530,13 @@ impl Pipeline {
             None => 0,
         };
         for (i, stage) in STAGES.iter().enumerate().skip(first) {
-            if stage.is_identity(params, profile, &self.frame) {
+            let identity = stage.is_identity(params, profile, &self.frame);
+            // A stage's input changed where one before it ran again, and what the stage kept of
+            // its last run goes then, as it does while the stage does nothing.
+            if i > first || identity {
+                self.planes.forget(*stage);
+            }
+            if identity {
                 self.outputs[i] = None;
                 continue;
             }
@@ -920,12 +926,20 @@ mod tests {
         });
         let mut pipeline = Pipeline::new(input.clone());
         let mut params = busy();
-        let moves: [fn(&mut Params); 5] = [
+        let moves: [fn(&mut Params); 12] = [
             |p| p.detail.sharpen_radius = 0.01,
+            |p| p.detail.sharpen_amount = 0.8,
+            |p| p.detail.clarity = -0.5,
+            |p| p.detail.chroma_nr = 0.2,
             |p| p.detail.luma_nr = 0.8,
             |p| p.detail.chroma_nr = 0.0,
             |p| p.detail.clarity = 0.0,
             |p| p.detail.chroma_nr = 0.9,
+            // Before sharpening, and before noise reduction.
+            |p| p.exposure = 0.9,
+            |p| p.lens.manual_vignetting = 0.4,
+            |p| p.detail.clarity = 0.3,
+            |p| p.detail.luma_nr = 0.0,
         ];
         for change in moves {
             change(&mut params);

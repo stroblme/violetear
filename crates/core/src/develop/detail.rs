@@ -28,8 +28,8 @@
 use rayon::prelude::*;
 use serde::{Deserialize, Serialize};
 
-use super::Rgba32F;
 use super::color::Oklab;
+use super::{Rgba32F, Stage};
 
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
@@ -103,21 +103,70 @@ const THRESHOLD: f32 = 0.05;
 const CLARITY_RADIUS: f32 = 0.03;
 const CLARITY_EPS: f32 = 0.01;
 
-/// Planes of values the detail stages work in, which a pipeline keeps from one run to the next,
-/// since planes made afresh each run cost a 2048 px preview 25–35 ms of page faults.
+/// Planes of values the detail stages work in, which a pipeline keeps from one render to the next,
+/// since planes made afresh each run cost a 2048 px preview 25–35 ms of page faults. A pipeline's
+/// planes also hold what a drag of one of a stage's own sliders leaves as it was, for as long as
+/// the stage's input stays, so the drag redoes only what follows from that slider.
 #[derive(Default)]
-pub(super) struct Planes(Vec<Vec<f32>>);
+pub(super) struct Planes {
+    spare: Vec<Vec<f32>>,
+    /// Whether the stages keep what a drag reuses, as a pipeline's do and a save's do not.
+    keep: bool,
+    denoised: Option<Denoised>,
+    sharpened: Option<Sharpened>,
+}
+
+/// What noise reduction made of its input: the lightness filtered for `luma_nr`, and a and b with
+/// what the colour filter smooths each to, which colour noise reduction only blends them towards.
+struct Denoised {
+    luma_nr: f32,
+    lab: [Vec<f32>; 3],
+    smooth: Option<[Vec<f32>; 2]>,
+}
+
+/// What sharpening made of its input: its lightness, its blur of `sigma` pixels and the base that
+/// clarity lifts the detail off, each once worked out.
+struct Sharpened {
+    l: Vec<f32>,
+    blur: Option<(f32, Vec<f32>)>,
+    base: Option<Vec<f32>>,
+}
 
 impl Planes {
+    /// Planes that keep what a drag reuses.
+    pub(super) fn keeping() -> Planes {
+        Planes {
+            keep: true,
+            ..Planes::default()
+        }
+    }
+
     /// A plane of `n` values, holding whatever it held before.
     fn take(&mut self, n: usize) -> Vec<f32> {
-        let mut plane = self.0.pop().unwrap_or_default();
+        let mut plane = self.spare.pop().unwrap_or_default();
         plane.resize(n, 0.0);
         plane
     }
 
-    fn put<const N: usize>(&mut self, planes: [Vec<f32>; N]) {
-        self.0.extend(planes);
+    fn put(&mut self, planes: impl IntoIterator<Item = Vec<f32>>) {
+        self.spare.extend(planes);
+    }
+
+    /// Let go of what `stage` kept, since its input changed.
+    pub(super) fn forget(&mut self, stage: Stage) {
+        match stage {
+            Stage::Denoise => {
+                if let Some(Denoised { lab, smooth, .. }) = self.denoised.take() {
+                    self.put(lab.into_iter().chain(smooth.into_iter().flatten()));
+                }
+            }
+            Stage::Sharpen => {
+                if let Some(Sharpened { l, blur, base }) = self.sharpened.take() {
+                    self.put([l].into_iter().chain(blur.map(|b| b.1)).chain(base));
+                }
+            }
+            _ => {}
+        }
     }
 }
 
@@ -131,9 +180,52 @@ pub(super) fn denoise(
     planes: &mut Planes,
 ) {
     let image = src.unwrap_or(&*dst);
-    let (width, n) = (image.width as usize, image.data.len() / 4);
+    let width = image.width as usize;
+    // A drag of colour noise reduction reuses the last run, which a lightness filtered for
+    // another amount or a and b never smoothed cannot serve.
+    let stale = |d: &Denoised| {
+        d.luma_nr != detail.luma_nr || (detail.chroma_nr > 0.0 && d.smooth.is_none())
+    };
+    if planes.denoised.as_ref().is_some_and(stale) {
+        planes.forget(Stage::Denoise);
+    }
+    let Denoised { lab, smooth, .. } = match planes.denoised.take() {
+        Some(kept) => kept,
+        None => filter_noise(detail, short, width, &image.data, planes),
+    };
+    let (oklab, s) = (Oklab::new(), detail.chroma_nr.min(1.0));
+    let [l, a, b] = [&lab[0], &lab[1], &lab[2]];
+    match &smooth {
+        Some([sa, sb]) if s > 0.0 => {
+            let blend = |v: f32, q: f32| v + s * (q - v);
+            each(src, dst, move |i, _| {
+                oklab.rgb([l[i], blend(a[i], sa[i]), blend(b[i], sb[i])])
+            });
+        }
+        _ => each(src, dst, move |i, _| oklab.rgb([l[i], a[i], b[i]])),
+    }
+    planes.denoised = Some(Denoised {
+        luma_nr: detail.luma_nr,
+        lab,
+        smooth,
+    });
+    if !planes.keep {
+        planes.forget(Stage::Denoise);
+    }
+}
+
+/// The Oklab planes of the RGBA `pixels`, the lightness filtered and a and b smoothed as `detail`
+/// says, a and b kept apart from what they are smoothed to where `planes` keep it, else blended.
+fn filter_noise(
+    detail: &Detail,
+    short: f32,
+    width: usize,
+    pixels: &[f32],
+    planes: &mut Planes,
+) -> Denoised {
+    let n = pixels.len() / 4;
     let [mut l, mut a, mut b, mut mean, mut var, mut rows] = [(); 6].map(|()| planes.take(n));
-    lab(&image.data, &mut l, &mut a, &mut b);
+    lab(pixels, &mut l, &mut a, &mut b);
     if detail.luma_nr > 0.0 {
         // ponytail: one guided filter over a small box smooths fine noise only. darktable's
         // denoise (profiled) takes noise apart at several scales with a wavelet soft threshold,
@@ -143,15 +235,16 @@ pub(super) fn denoise(
         guide(&l, width, r, &mut mean, &mut var, &mut rows);
         smooth(&mut l, width, r, eps, &mut mean, &mut var, &mut rows);
     }
+    let mut smoothed = Vec::new();
     if detail.chroma_nr > 0.0 {
         let r = radius(CHROMA_RADIUS, short);
         guide(&l, width, r, &mut mean, &mut var, &mut rows);
         let s = detail.chroma_nr.min(1.0);
-        let [mut fit, mut offset] = [(); 2].map(|()| planes.take(n));
         for plane in [&mut a, &mut b] {
             // In each box the plane is fitted as `fit·l + offset` by least squares, `fit` damped
             // by `CHROMA_EPS`, the variance under which a box counts as flat, and each pixel
             // takes the mean fit of the boxes over it.
+            let [mut fit, mut offset] = [(); 2].map(|()| planes.take(n));
             box_mean(|i| l[i] * plane[i], width, r, &mut rows, &mut fit);
             box_mean(|i| plane[i], width, r, &mut rows, &mut offset);
             (fit.par_iter_mut().zip(&mut offset))
@@ -163,15 +256,28 @@ pub(super) fn denoise(
                 });
             box_in_place(&mut fit, width, r, &mut rows);
             box_in_place(&mut offset, width, r, &mut rows);
-            (plane.par_iter_mut().zip(&l))
-                .zip(fit.par_iter().zip(&offset))
-                .for_each(|((v, l), (f, o))| *v += s * (f * l + o - *v));
+            (offset.par_iter_mut().zip(&fit))
+                .zip(&l)
+                .for_each(|((o, f), l)| *o += f * l);
+            planes.put([fit]);
+            match planes.keep {
+                true => smoothed.push(offset),
+                false => {
+                    plane
+                        .par_iter_mut()
+                        .zip(&offset)
+                        .for_each(|(v, q)| *v += s * (q - *v));
+                    planes.put([offset]);
+                }
+            }
         }
-        planes.put([fit, offset]);
     }
-    let (oklab, lab) = (Oklab::new(), [&l, &a, &b]);
-    each(src, dst, move |i, _| oklab.rgb(lab.map(|plane| plane[i])));
-    planes.put([l, a, b, mean, var, rows]);
+    planes.put([mean, var, rows]);
+    Denoised {
+        luma_nr: detail.luma_nr,
+        lab: [l, a, b],
+        smooth: smoothed.try_into().ok(),
+    }
 }
 
 /// The unsharp mask and clarity of `src` into `dst`, or of `dst` in place, part of a photo whose
@@ -185,61 +291,75 @@ pub(super) fn sharpen(
 ) {
     let image = src.unwrap_or(&*dst);
     let (width, n) = (image.width as usize, image.data.len() / 4);
-    let [mut l, mut sharp, mut rows] = [(); 3].map(|()| planes.take(n));
-    let oklab = Oklab::new();
-    (l.par_chunks_mut(BAND))
-        .zip(image.data.par_chunks(4 * BAND))
-        .for_each(|(l, pixels)| {
-            let oklab = oklab.clone();
-            for (l, px) in l.iter_mut().zip(pixels.as_chunks::<4>().0) {
-                *l = oklab.lab([px[0], px[1], px[2]])[0];
-            }
-        });
-    (sharp.par_chunks_mut(BAND))
-        .zip(l.par_chunks(BAND))
-        .for_each(|(sharp, l)| sharp.copy_from_slice(l));
-    if detail.sharpen_amount != 0.0 {
-        let mut blur = planes.take(n);
-        gaussian(
-            &l,
-            width,
-            detail.sharpen_radius * short,
-            &mut rows,
-            &mut blur,
-        );
-        let (amount, t) = (
-            detail.sharpen_amount * SHARPEN,
-            detail.sharpen_threshold.max(0.0) * THRESHOLD,
-        );
-        sharp.par_iter_mut().zip(&blur).for_each(|(v, blur)| {
-            let d = *v - blur;
-            *v += amount * d.signum() * (d.abs() - t).max(0.0);
-        });
-        planes.put([blur]);
+    let mut kept = planes.sharpened.take().unwrap_or_else(|| {
+        let mut l = planes.take(n);
+        let oklab = Oklab::new();
+        (l.par_chunks_mut(BAND))
+            .zip(image.data.par_chunks(4 * BAND))
+            .for_each(|(l, pixels)| {
+                let oklab = oklab.clone();
+                for (l, px) in l.iter_mut().zip(pixels.as_chunks::<4>().0) {
+                    *l = oklab.lab([px[0], px[1], px[2]])[0];
+                }
+            });
+        Sharpened {
+            l,
+            blur: None,
+            base: None,
+        }
+    });
+    let sigma = detail.sharpen_radius * short;
+    if detail.sharpen_amount != 0.0 && kept.blur.as_ref().is_none_or(|b| b.0 != sigma) {
+        let [mut blur, mut rows] = [(); 2].map(|()| planes.take(n));
+        gaussian(&kept.l, width, sigma, &mut rows, &mut blur);
+        if let Some((_, old)) = kept.blur.replace((sigma, blur)) {
+            planes.put([old]);
+        }
+        planes.put([rows]);
     }
-    if detail.clarity != 0.0 {
+    if detail.clarity != 0.0 && kept.base.is_none() {
         let r = radius(CLARITY_RADIUS, short);
-        let [mut mean, mut var] = [(); 2].map(|()| planes.take(n));
-        guide(&l, width, r, &mut mean, &mut var, &mut rows);
-        // The base `var·l + mean` once smoothed, the detail being what lies above it.
-        smooth_fit(width, r, CLARITY_EPS, &mut mean, &mut var, &mut rows);
-        (sharp.par_iter_mut().zip(&l))
-            .zip(var.par_iter().zip(&mean))
-            .for_each(|((v, l), (a, b))| *v += detail.clarity * (l - (a * l + b)));
-        planes.put([mean, var]);
+        let [mut base, mut var, mut rows] = [(); 3].map(|()| planes.take(n));
+        guide(&kept.l, width, r, &mut base, &mut var, &mut rows);
+        smooth_fit(width, r, CLARITY_EPS, &mut base, &mut var, &mut rows);
+        // The guided filter's `a·l + b`, its `a` in `var` and its `b` in `base`, the detail
+        // being what lies above it.
+        (base.par_iter_mut().zip(&var))
+            .zip(&kept.l)
+            .for_each(|((b, a), l)| *b += a * l);
+        planes.put([var, rows]);
+        kept.base = Some(base);
     }
+    let (amount, t) = (
+        detail.sharpen_amount * SHARPEN,
+        detail.sharpen_threshold.max(0.0) * THRESHOLD,
+    );
+    let Sharpened { l, blur, base } = &kept;
+    let blur = blur.as_ref().map(|b| &b.1).filter(|_| amount != 0.0);
+    let base = base.as_ref().filter(|_| detail.clarity != 0.0);
     each(src, dst, |i, rgb| {
+        let l = l[i];
+        let mut v = l;
+        if let Some(blur) = blur {
+            let d = v - blur[i];
+            v += amount * d.signum() * (d.abs() - t).max(0.0);
+        }
+        if let Some(base) = base {
+            v += detail.clarity * (l - base[i]);
+        }
         // Oklab is a cube root of linear light, so a gain of the ratio cubed scales its
         // lightness by the ratio and its chroma along with it.
-        let l = l[i];
         if l > 0.0 {
-            let g = (sharp[i] / l).max(0.0).powi(3);
+            let g = (v / l).max(0.0).powi(3);
             rgb.map(|c| c * g)
         } else {
             rgb
         }
     });
-    planes.put([l, sharp, rows]);
+    planes.sharpened = Some(kept);
+    if !planes.keep {
+        planes.forget(Stage::Sharpen);
+    }
 }
 
 /// How far noise reduction reads around a pixel, on a photo whose short edge is `short` pixels: a
