@@ -655,9 +655,7 @@ fn encode(
     format: Format,
 ) -> Result<Vec<u8>, String> {
     let [exif, xmp, iptc] = embedded;
-    let icc = moxcms::ColorProfile::new_srgb()
-        .encode()
-        .map_err(|e| format!("encoding the sRGB profile: {e}"))?;
+    let icc = srgb_profile();
     let (width, height) = (pixels.width, pixels.height);
     let mut out = Vec::new();
     match format {
@@ -740,6 +738,29 @@ fn encode(
         }
     }
     Ok(out)
+}
+
+/// moxcms's sRGB profile as libpng accepts it, its PCS illuminant exactly the D50 libpng compares
+/// with and each tag starting on a multiple of four bytes, where moxcms writes its own D50 and
+/// lets a tag follow a description of odd length.
+fn srgb_profile() -> Vec<u8> {
+    let icc = (moxcms::ColorProfile::new_srgb().encode()).expect("moxcms encodes its own sRGB");
+    let be = |at: usize| u32::from_be_bytes(icc[at..at + 4].try_into().unwrap()) as usize;
+    let count = be(128);
+    let mut out = icc[..132 + 12 * count].to_vec();
+    for entry in (132..).step_by(12).take(count) {
+        let (at, len) = (be(entry + 4), be(entry + 8));
+        out.resize(out.len().next_multiple_of(4), 0);
+        let start = (out.len() as u32).to_be_bytes();
+        out[entry + 4..entry + 8].copy_from_slice(&start);
+        out.extend_from_slice(&icc[at..at + len]);
+    }
+    out.resize(out.len().next_multiple_of(4), 0);
+    let len = (out.len() as u32).to_be_bytes();
+    out[..4].copy_from_slice(&len);
+    // ICC.1's D50, 0.9642, 1 and 0.8249 in s15Fixed16.
+    out[68..80].copy_from_slice(&[0, 0, 0xF6, 0xD6, 0, 1, 0, 0, 0, 0, 0xD3, 0x2D]);
+    out
 }
 
 /// `samples`, sRGB in 16 bits and three a pixel where `opaque` or else four, as a PNG tagged with
@@ -886,7 +907,7 @@ mod tests {
         let (icc, size) = icc_and_size(&dest);
         assert_eq!(size, (400, 600));
         // The profile's header holds the time it was made at, in bytes 24 to 35.
-        let srgb = moxcms::ColorProfile::new_srgb().encode().unwrap();
+        let srgb = srgb_profile();
         let icc = icc.unwrap();
         assert_eq!((&icc[..24], &icc[36..]), (&srgb[..24], &srgb[36..]));
         let exif = crate::exif::read(&dest).unwrap();
@@ -898,6 +919,38 @@ mod tests {
         assert_eq!(
             std::fs::read_to_string(sidecar::path_for(&dest)).unwrap(),
             XMP
+        );
+    }
+
+    #[test]
+    fn a_saves_srgb_profile_is_one_libpng_accepts() {
+        let dir = tempfile::tempdir().unwrap();
+        let source = photo(dir.path());
+        let dest = dir.path().join("out.png");
+        let opts = ExportOptions {
+            format: Format::Png,
+            ..ExportOptions::default()
+        };
+        export(&source, &Params::default(), &dest, &opts).unwrap();
+
+        let icc = icc_and_size(&dest).0.unwrap();
+        let be = |at: usize| u32::from_be_bytes(icc[at..at + 4].try_into().unwrap()) as usize;
+        assert_eq!((be(0), icc.len() % 4), (icc.len(), 0));
+        // The PCS illuminant libpng compares with, D50 in s15Fixed16.
+        let d50 = [0, 0, 0xF6, 0xD6, 0, 1, 0, 0, 0, 0, 0xD3, 0x2D];
+        assert_eq!(icc[68..80], d50);
+        for entry in (132..).step_by(12).take(be(128)) {
+            assert_eq!(be(entry + 4) % 4, 0, "tag {:?}", &icc[entry..entry + 4]);
+        }
+        // What moxcms's own encoding reads as, moved and not changed.
+        let read = moxcms::ColorProfile::new_from_slice(&icc).unwrap();
+        let own = moxcms::ColorProfile::new_srgb().encode().unwrap();
+        let own = moxcms::ColorProfile::new_from_slice(&own).unwrap();
+        assert_eq!(read.red_trc, own.red_trc);
+        assert_eq!(read.green_colorant, own.green_colorant);
+        assert_eq!(
+            format!("{:?}", read.description),
+            format!("{:?}", own.description)
         );
     }
 
