@@ -735,6 +735,20 @@ pub fn open(window: &Rc<Window>) {
     window.bring_up(&compare.page, "view-dual-symbolic", "Compare");
 }
 
+/// How many photos compare steps through from the view in front, which `win.compare` needs two
+/// of: the active photo's group in the duplicates, the suspects compare takes in the quality tab
+/// and the grid's photos elsewhere, as [`open`] picks them.
+pub fn pool_len(window: &Window) -> usize {
+    match window.front() {
+        Front::Groups => {
+            let (groups, active) = (window.groups.borrow().clone(), window.current());
+            (groups.zip(active.first())).map_or(0, |(g, item)| g.group_of(item).len())
+        }
+        Front::Quality => (window.quality.borrow().as_ref()).map_or(0, |q| q.pool().len()),
+        _ => window.grid().map_or(0, |g| g.store.n_items() as usize),
+    }
+}
+
 /// The outline of the active side, drawn inside it, so picking a side moves nothing.
 pub fn css() -> &'static str {
     ".colibri-side { padding: 4px; border-radius: 10px; \
