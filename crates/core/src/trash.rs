@@ -41,11 +41,19 @@ pub fn files(root: &Path, rels: &[String]) -> Result<Vec<PathBuf>> {
 
 /// Delete the photos at `rels` under `root` for good, each with the files [`files`] names, as the
 /// server of a library on a host deletes, having no trash. Each file is answered with how its
-/// delete went, by its path from `root`, and a photo that stays keeps its sidecars.
+/// delete went, by its path from `root`, a photo whose files cannot be named failing alone, and a
+/// photo that stays keeps its sidecars.
 pub fn delete(root: &Path, rels: &[String]) -> Result<Vec<(String, Result<()>)>> {
     let mut done = Vec::new();
     for rel in rels {
-        for path in files(root, std::slice::from_ref(rel))? {
+        let files = match files(root, std::slice::from_ref(rel)) {
+            Ok(files) => files,
+            Err(e) => {
+                done.push((rel.clone(), Err(e)));
+                continue;
+            }
+        };
+        for path in files {
             let named = path.strip_prefix(root).unwrap_or(&path);
             let named = named.to_string_lossy().into_owned();
             let gone = std::fs::remove_file(&path).map_err(|e| Error::io(&named, e));

@@ -208,14 +208,26 @@ impl DavLibrary {
 
     /// Delete the photos at `rels` on the server, each with its own sidecar and a RAW's Lightroom
     /// sidecar where it is the RAW's, answering each file by its path from the root with how its
-    /// delete went. A photo that stays keeps its sidecars, and the worker walks at once, which
-    /// finds them gone and tells the window.
+    /// delete went. A path the index holds no photo at fails alone and sends nothing, as `""`
+    /// would name the library's root. A photo that stays keeps its sidecars, and the worker walks
+    /// at once, which finds them gone and tells the window.
     pub fn delete(&self, rels: &[String]) -> Result<Vec<(String, Result<()>)>> {
         let sidecars = Sidecars::new(&self.server, None);
         let mut done = Vec::new();
         for rel in rels {
+            let known = (self.index().photo_at(rel).map_err(Error::from)).and_then(|photo| {
+                photo.ok_or_else(|| colibri_core::Error::NotFound(rel.clone()).into())
+            });
             // Looked for before the photo goes, as it decides whose the sidecar is.
-            let lightroom = sidecar::lightroom_in(Path::new(rel), &sidecars)?;
+            let lightroom =
+                known.and_then(|_| Ok(sidecar::lightroom_in(Path::new(rel), &sidecars)?));
+            let lightroom = match lightroom {
+                Ok(lightroom) => lightroom,
+                Err(e) => {
+                    done.push((rel.clone(), Err(e)));
+                    continue;
+                }
+            };
             let gone = self.server.delete(rel);
             let stays = gone.is_err();
             done.push((rel.clone(), gone));

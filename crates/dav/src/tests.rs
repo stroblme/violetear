@@ -173,6 +173,13 @@ fn a_library_is_walked_rated_and_fetched_over_webdav() {
     // Nextcloud keeps what is deleted in its trash bin, and a RAW goes with its sidecar and the
     // Lightroom sidecar that names it, which the walk the delete asks for finds gone.
     assert!(library.keeps_deleted());
+    // A path the index holds no photo at, the root's own among them, sends nothing.
+    dav.forget();
+    let refused = library
+        .delete(&["".to_string(), "../x.jpg".to_string()])
+        .unwrap();
+    assert!(refused.iter().all(|(_, gone)| gone.is_err()) && refused.len() == 2);
+    assert!(dav.requests().iter().all(|r| r.method != "DELETE"));
     let raw = "2025/2025-08 Alps/IMG_0102.CR3";
     let lightroom = "2025/2025-08 Alps/IMG_0102.xmp";
     std::fs::copy(root.join(format!("{raw}.xmp")), root.join(lightroom)).unwrap();
