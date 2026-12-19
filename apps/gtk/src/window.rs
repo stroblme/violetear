@@ -70,6 +70,9 @@ pub struct Window {
     /// history.
     pub(crate) undo: gtk::Button,
     pub(crate) redo: gtk::Button,
+    /// Turns the loupe's split view on and off, `Y`, left of Undo and Redo while the photo in
+    /// front can be edited.
+    pub(crate) before_after: gtk::ToggleButton,
     /// Shows the grid's stacks as one cell each while active, `S`, left of the primary menu while
     /// the grid is in front.
     pub(crate) stacks: gtk::ToggleButton,
@@ -220,6 +223,16 @@ impl Window {
         );
         header.pack_end(&redo);
         header.pack_end(&undo);
+        // Shown while the Edit pane edits the loupe's photo (`Window::sync_front`), and off the
+        // keyboard's way, which `Y` covers.
+        let before_after = gtk::ToggleButton::builder()
+            .icon_name("view-dual-symbolic")
+            .tooltip_text("Before and After (Y)")
+            .focus_on_click(false)
+            .valign(gtk::Align::Center)
+            .visible(false)
+            .build();
+        header.pack_end(&before_after);
         // The two headers end at the same height, whatever the text size makes of the window
         // title. The widgets keep the group alive.
         let headers = gtk::SizeGroup::new(gtk::SizeGroupMode::Vertical);
@@ -305,6 +318,7 @@ impl Window {
             retry: Default::default(),
             undo,
             redo,
+            before_after,
             stacks,
             status,
             busy,
@@ -375,6 +389,13 @@ impl Window {
             let stacks = toggle.is_active();
             if window.shell.config.borrow().stacks != stacks {
                 window.shell.update(|c| c.stacks = stacks);
+            }
+        });
+        // On a click and not as it toggles, since the loupe's split view says whether it is on.
+        let weak = Rc::downgrade(&window);
+        window.before_after.connect_clicked(move |_| {
+            if let Some(loupe) = weak.upgrade().and_then(|w| w.loupe()) {
+                loupe.toggle_split();
             }
         });
         let weak = Rc::downgrade(&window);

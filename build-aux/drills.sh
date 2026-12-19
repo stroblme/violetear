@@ -336,7 +336,7 @@ drill_panes() {
 }
 
 drill_split() {
-	expect 'bench split backslash tap=on,off hold=on,off' "Y never showed the original left of the divider and the edit right of it, the divider did not follow a drag, or \\ did not toggle on a tap and show the original only while held" \
+	expect 'bench split header clicks=off,on grid=hidden' "Y never showed the original left of the divider and the edit right of it, the divider did not follow a drag, \\ did not toggle on a tap and show the original only while held, or the header's Before and After did not turn the split view off and on or stayed with the grid in front" \
 		on_copy COLIBRI_BENCH_SPLIT=1
 }
 

@@ -409,10 +409,12 @@
 //! - `COLIBRI_BENCH_SPLIT=1` (or `<file.png>` for a picture of the split view) with a folder:
 //!   opens `DSCF0401.JPG` in the loupe with the Edit pane in front, raises its exposure a stop and
 //!   presses `Y` through `build-aux/xtest.py`, and prints `bench split on left=<a>-><b>
-//!   right=<a>-><b> pane=true` once the left of the divider shows the original and the right the
-//!   edit, `bench split dragged at=0.75` once a drag moved the divider a quarter of the photo, and
+//!   right=<a>-><b> header=true` once the left of the divider shows the original and the right
+//!   the edit, `bench split dragged at=0.75` once a drag moved the divider a quarter of the photo,
 //!   `bench split backslash tap=on,off hold=on,off` once two taps of `\` turned the original on
-//!   and off and a hold showed it only while held (`split.rs`).
+//!   and off and a hold showed it only while held, and `bench split header clicks=off,on
+//!   grid=hidden` once two clicks on the header's Before and After turned the split view off and
+//!   on and the grid in front hid it (`split.rs`).
 //! - `COLIBRI_BENCH_RELOAD=1` (or `<file.png>` for a picture of the banner) with a folder inside
 //!   `/tmp`: opens `DSCF0401.JPG` in the loupe, raises its exposure a stop and writes another
 //!   photo over its file, and prints `bench reload asked` once the banner asks, `bench reload kept
