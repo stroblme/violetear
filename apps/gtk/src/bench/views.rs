@@ -157,6 +157,7 @@ pub fn compare(window: &Rc<Window>, shot: PathBuf) {
                     window.window.downgrade(),
                     candidate.rel(),
                 );
+                let weak = Rc::downgrade(window);
                 glib::spawn_future_local(async move {
                     writes.run(|| ()).await;
                     let rating = sidecar::read(&root.join(&rel)).unwrap_or_default().rating;
@@ -164,6 +165,9 @@ pub fn compare(window: &Rc<Window>, shot: PathBuf) {
                     if rating != Some(stars) {
                         eprintln!("bench compare: the sidecar holds no {stars} stars");
                         std::process::exit(1);
+                    }
+                    if let Some(window) = weak.upgrade() {
+                        follows(&window, &root).await;
                     }
                     quit(&win);
                 });
@@ -177,11 +181,47 @@ pub fn compare(window: &Rc<Window>, shot: PathBuf) {
     });
 }
 
+/// Compare opened on one photo of the grid steps through the grid's photos as it lists them again:
+/// a photo of the folder removed meanwhile leaves them. Prints `bench compare followed
+/// pool=<n>-><m>`, exiting 1 where it stayed.
+async fn follows(window: &Rc<Window>, root: &Path) {
+    let (Some(grid), Some(compare)) = (window.grid(), window.compare.borrow().clone()) else {
+        fail("compare", "no grid or compare");
+    };
+    let Some(item) = grid.items().find(|i| i.rel() == LANDSCAPE) else {
+        fail("compare", "the grid does not list the landscape photo");
+    };
+    window.grid_with(Some(&item));
+    crate::compare::open(window);
+    let before = compare.pool_rels();
+    let shown: Vec<String> = compare.shown().iter().map(Item::rel).collect();
+    let gone = before
+        .iter()
+        .rev()
+        .find(|rel| !shown.contains(rel) && rel.ends_with(".JPG"));
+    let Some(gone) = gone.cloned() else {
+        fail("compare", "compare steps through no third photo");
+    };
+    if std::fs::remove_file(root.join(&gone)).is_err() {
+        fail("compare", "cannot remove a photo");
+    }
+    let win = window.window.downgrade();
+    let why = "compare kept stepping through a photo the grid no longer listed";
+    let after = soon(&win, 10, "compare", why, || {
+        let pool = compare.pool_rels();
+        (!pool.contains(&gone)).then_some(pool.len())
+    })
+    .await;
+    println!("bench compare followed pool={}->{after}", before.len());
+}
+
 /// Survey the first six images, print the layout and the time to the first frame with every
-/// photo painted, then drop the active one and print how many are left.
+/// photo painted, then drop the active one and print how many are left, then drop three more and
+/// print the longest side of the photos decoded before and after, as the tiles grow.
 pub fn survey(window: &Rc<Window>) {
     let opened: Cell<Option<Instant>> = Cell::new(None);
     let dropped = Cell::new(false);
+    let sized: Cell<Option<u32>> = Cell::new(None);
     after_paint(window, move |window| {
         if ready(window, 6, "survey").is_none() {
             return false;
@@ -196,6 +236,16 @@ pub fn survey(window: &Rc<Window>) {
             return false;
         };
         let ((rows, columns, w, h), painted, tiles) = survey.laid();
+        if let Some(first) = sized.get() {
+            // Grown with two tiles left, each decoded again at its larger size.
+            let grown = survey.longest();
+            if grown <= first {
+                window.window.queue_draw();
+                return false;
+            }
+            println!("bench survey sized first={first} grown={grown}");
+            return true;
+        }
         if dropped.get() {
             let selected = grid.selected().len();
             println!("bench survey dropped count={tiles} selected={selected}");
@@ -203,7 +253,12 @@ pub fn survey(window: &Rc<Window>) {
                 eprintln!("bench survey: the dropped photo stayed");
                 std::process::exit(1);
             }
-            return true;
+            sized.set(Some(survey.longest()));
+            for _ in 0..3 {
+                survey.press(gdk::Key::slash);
+            }
+            window.window.queue_draw();
+            return false;
         }
         if painted < tiles {
             window.window.queue_draw();

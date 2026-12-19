@@ -645,6 +645,25 @@ pub fn quality(window: &Rc<Window>, shot: Option<PathBuf>) {
                         "a renamed suspect lost its name or its reasons in the tab",
                     );
                 }
+                // The grid down to one photo, which compare from the tab does not step through.
+                if let Some(grid) = window.grid() {
+                    grid.search.set_text("DSCF0401");
+                }
+            }
+            9 => {
+                if window.grid().is_none_or(|g| g.store.n_items() != 1) {
+                    return false;
+                }
+                window
+                    .tabs
+                    .set_selected_page(&window.tabs.page(&quality.page));
+                window.sync_front();
+                let compare = window.window.lookup_action("compare");
+                let offered = compare.is_some_and(|a| a.is_enabled());
+                println!("bench quality offered compare={offered} grid=1");
+                if !offered {
+                    fail("quality", "Compare was not offered by the tab's suspects");
+                }
                 return true;
             }
             _ => return false,

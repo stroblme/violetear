@@ -9,6 +9,11 @@
 //!   `<file.png>`, then `bench shot <file.png>`. A picture that cannot be written exits 1.
 //! - `COLIBRI_BENCH_PREFS=1`: `bench prefs open <ms>`, from asking for Preferences to the first
 //!   frame that shows it, asked once the window has built the dialog on idle.
+//! - `COLIBRI_BENCH_HIDDEN=1` (or `<file.png>` for a picture of the dialog) with a folder inside
+//!   `/tmp`: opens Preferences, finds Add Folders… under Hidden Folders, hides `2025/2025-08 Alps`
+//!   as picking it there does with a folder outside the library beside it, and prints `bench
+//!   hidden add=true hid=<rels> outside=refused rows=<n>`, exiting 1 unless only the library's
+//!   folder was hidden.
 //! - `COLIBRI_BENCH_GRID=1` with a folder: `bench grid painted <ms> <n>`, from `main` to the first
 //!   frame with a thumbnail, or the broken-image sign, in every cell on screen, `n` of them
 //!   thumbnails. With the 3000 more photos `make drills` links into the folder it shows every
@@ -84,13 +89,17 @@
 //!   landscape one at a zoom where the portrait overflows its view upright and the landscape fits
 //!   it, pans the portrait down and the landscape across, and prints `bench compare portrait kept
 //!   y=<y> of <down>`, exiting 1 where the landscape's pan put the portrait back in the middle. Last it rates
-//!   the candidate and prints `bench compare rated <rel> rating=<n>` as the sidecar reads back.
-//!   It writes, so it refuses a library outside `/tmp`.
+//!   the candidate and prints `bench compare rated <rel> rating=<n>` as the sidecar reads back,
+//!   then compares one photo of the grid, removes another photo it steps through and prints
+//!   `bench compare followed pool=<n>-><m>` once compare no longer steps through it, exiting 1
+//!   where it still does. It writes, so it refuses a library outside `/tmp`.
 //! - `COLIBRI_BENCH_SURVEY=1` with a folder inside `/tmp`: surveys the grid's first six images and
 //!   prints `bench survey layout <rows>x<columns> tile=<w>x<h> painted <ms>`, from asking for the
 //!   survey to the first frame with every photo painted. Then it drops the active photo and prints
-//!   `bench survey dropped count=<n> selected=<m>`, exiting 1 unless both are five. It refuses a
-//!   library outside `/tmp`, as the compare drill does.
+//!   `bench survey dropped count=<n> selected=<m>`, exiting 1 unless both are five. Last it drops
+//!   three more and prints `bench survey sized first=<px> grown=<px>`, the longest side of the
+//!   photos decoded before and once the two tiles left have grown. It refuses a library outside
+//!   `/tmp`, as the compare drill does.
 //! - `COLIBRI_BENCH_SURVEY_FOLLOW=1` (or `<file.png>` for pictures of two surveys) with a folder
 //!   inside `/tmp`: surveys the grid's first six images, drops one and changes the grid's
 //!   selection with survey in front and behind, printing `bench survey-follow <opened|dropped|
@@ -176,7 +185,9 @@
 //!   tab scan again, and `bench quality opened <rel>` once activating that copy, as Enter does,
 //!   shows it in the loupe. It exits 1 unless the copy is a suspect, compare takes the selected
 //!   suspects and goes back to the tab, the copy's sidecar holds the reject, the scan after it
-//!   keeps every suspect selected and the loupe opens on it.
+//!   keeps every suspect selected and the loupe opens on it. Last, with the grid searched down to
+//!   one photo and the tab in front, it prints `bench quality offered compare=true grid=1`,
+//!   exiting 1 where Compare went by the grid's photos instead of the tab's.
 //! - `COLIBRI_BENCH_VIDEO=1` with a folder inside `/tmp` whose first video `make drills` made a
 //!   real clip of: opens it in the loupe with Play Videos Automatically off and prints `bench
 //!   video still playing=false frame=640 at=0.0 s muted=true` as it waits muted on its first
@@ -205,8 +216,10 @@
 //!   'rating:>=4'` in a new terminal and prints `bench shell open <ms> prompt <ms> query <ms>
 //!   lit=<bool> f10=<shell|menu|nowhere>`, from asking for the terminal to its attach running and
 //!   to its first prompt, and from typing the query to its answer, whether the answer's photo lit
-//!   under the pointer and where F10 went with `cat -v` running, then moves the shell into `2025`
-//!   and closes the window. `back` prints `bench shell back listed <ms> attached=false replayed
+//!   under the pointer and where F10 went with `cat -v` running, prints `bench shell linked
+//!   opened=true` once a link to a photo copied in the moment before, which the index has yet to
+//!   list, opened it in the loupe, then moves the shell into `2025` and closes the window. `back`
+//!   prints `bench shell back listed <ms> attached=false replayed
 //!   <ms> folder=<bool>` once the shell is attached again with its screen and folder replayed, and
 //!   closes the window. With the holder ended before it, `lost` prints `bench shell lost
 //!   folder=<bool>` once the shell has started again in `2025`, then `bench shell asked=<label>
@@ -292,7 +305,10 @@
 //!   photo's sidecar reads back. Then it opens Go to Photo and prints `bench palette photos listed
 //!   <ms> rows=<n>`, to the first frame with the library's photos listed, types `dscf0401` and
 //!   prints the first rows, and picks the first, printing `bench palette opened <rel>` once the
-//!   loupe shows it. It writes, so it refuses a library outside `/tmp`.
+//!   loupe shows it. Last it rates that photo 2 in the loupe and prints `bench palette rated
+//!   kept=true` once the index has the rating, then copies the photo and prints `bench palette
+//!   added dropped=true` once the copy's news drops the list, exiting 1 where the rating's news
+//!   dropped it. It writes, so it refuses a library outside `/tmp`.
 //! - `COLIBRI_BENCH_UNDO=1` with a folder inside `/tmp`: rates the grid's photo through its culling
 //!   key, then undoes and redoes it through the window's history, printing `bench undo
 //!   <rated|undone|redone> <rel> rating=<n> undo=<on|greyed|hidden> redo=…` as the sidecar reads
@@ -318,19 +334,32 @@
 //!   size to 300 % off its middle, steps three photos on at once with each decode held back and
 //!   prints `bench zoom step zoom=<z> centre=<x>,<y> of <x>,<y>`, and steps once more fitted,
 //!   printing `bench zoom step fitted=true`, exiting 1 where a step lost the zoom or the centre or
-//!   zoomed a photo stepped to from a fitted one.
+//!   zoomed a photo stepped to from a fitted one. Then it steps three on from 300 % again and fits
+//!   the photo while it decodes, printing `bench zoom step ctrl0 fitted=true`, and steps from a
+//!   photo at 200 % across a video, printing `bench zoom step video kept=true`, exiting 1 where
+//!   the kept zoom overrode the fit or the video lost it.
 //! - `COLIBRI_BENCH_LOADING=1` (or `<file.png>` for pictures of the loupe's spinners) with a
 //!   folder: opens a small photo in the loupe and prints `bench loading quick landed=<ms>
 //!   spinner=false`, then with every decode held back 400 ms another photo as `bench loading slow
-//!   spinner-at=<ms> landed=<ms>`, the large photo zoomed to 100 % as `bench loading sharper
+//!   spinner-at=<ms> landed=<ms>` without its thumbnail, a photo with its thumbnail as `bench
+//!   loading stand-in shown=<ms> corner-at=<ms> landed=<ms> spinner=false blurred=false`, its
+//!   thumbnail blurred in its place from the first frame with the corner's spinner, the large
+//!   photo zoomed to 100 % as `bench loading sharper
 //!   spinner-at=<ms> landed=<ms>` for the corner's spinner, a run of up to 30 photos stepped
 //!   through at once as `bench loading stepped photos=<n> landed=<ms> dropped=<k>`, `k` counting
-//!   the decodes of photos stepped past let go of before they started, an edited photo with its
+//!   the decodes of photos stepped past let go of before they started, what the loupe holds after
+//!   a step on and one back as `bench loading ahead on=-1,0,1,2 back=-2,-1,0,1`, by place from the
+//!   photo shown, an edited photo with its
 //!   render held back too as `bench loading edited spinner-at=<ms> landed=<ms>`, and three photos
 //!   in survey as `bench loading survey spinner-at=<ms> painted=<ms>`. It exits 1 where the quick
 //!   photo showed a spinner or a slow one showed none, or showed it before 160 ms, where no decode
 //!   of a photo stepped past was let go, or where the edited photo went blank before its render
 //!   landed.
+//! - `COLIBRI_BENCH_SPEED=1` with a folder inside `/tmp`: writes a 33 MP JPEG and its hard links
+//!   into `Big/`, opens the first in the loupe once each has its thumbnail and the analysis pass
+//!   has measured it, and steps on every 400 ms, printing from each ask the first frame showing its photo and the first showing it
+//!   sharp as `bench speed open|step <n> first=<ms> sharp=<ms>` and `bench speed run shown=<n>/<m>
+//!   sharp=<k>/<m> blank=<ms>` (`speed.rs`).
 //! - `COLIBRI_BENCH_TREE=1` (or `<file.png>` for pictures of the tree) with a folder inside
 //!   `/tmp`: adds `Burst/` with 3000 photos, links to one, and once the watcher has brought them
 //!   in opens it in the Folders pane and prints `bench tree expanded rows=<n> photos=<m> <ms>
@@ -449,6 +478,7 @@ mod reload;
 mod remote;
 mod shell;
 mod sidebar;
+mod speed;
 mod split;
 mod survey;
 mod trash;
@@ -491,6 +521,9 @@ pub fn install_bench_hooks(window: &Rc<Window>) {
     }
     if std::env::var_os("COLIBRI_BENCH_PREFS").is_some() {
         prefs(window);
+    }
+    if let Some(shot) = std::env::var_os("COLIBRI_BENCH_HIDDEN") {
+        hidden(window, PathBuf::from(shot));
     }
     if std::env::var_os("COLIBRI_BENCH_GRID").is_some() {
         grid::grid(window);
@@ -609,6 +642,9 @@ pub fn install_bench_hooks(window: &Rc<Window>) {
     }
     if let Some(shot) = std::env::var_os("COLIBRI_BENCH_LOADING") {
         loupe::loading(window, PathBuf::from(shot));
+    }
+    if std::env::var_os("COLIBRI_BENCH_SPEED").is_some() {
+        speed::speed(window);
     }
     if let Some(shot) = std::env::var_os("COLIBRI_BENCH_TREE") {
         tree::tree(window, PathBuf::from(shot));
@@ -809,6 +845,84 @@ fn prefs(window: &Rc<Window>) {
         };
         println!("bench prefs open {:.1}", ms(asked));
         true
+    });
+}
+
+/// `COLIBRI_BENCH_HIDDEN`: Preferences on the library, whose Hidden Folders ends in Add Folders…,
+/// which hides `2025/2025-08 Alps` as its pick would and refuses a folder outside the library.
+fn hidden(window: &Rc<Window>, picture: PathBuf) {
+    let (weak, win) = (Rc::downgrade(window), window.window.downgrade());
+    glib::spawn_future_local(async move {
+        let root = until(&win, || ready(&*weak.upgrade()?, 1, "hidden")).await;
+        let Some(window) = weak.upgrade() else {
+            return;
+        };
+        let _ = WidgetExt::activate_action(&window.window, "win.preferences", None);
+        let prefs = window.prefs();
+        let rows = |title: &str| {
+            let dialog = prefs.dialog().clone().upcast::<gtk::Widget>();
+            let mut found = Vec::new();
+            let mut stack = vec![dialog];
+            while let Some(widget) = stack.pop() {
+                let titled = widget.downcast_ref::<adw::PreferencesRow>();
+                if titled.is_some_and(|r| r.title() == title && r.is_mapped()) {
+                    found.push(widget.clone());
+                }
+                stack.extend(std::iter::successors(widget.first_child(), |c| {
+                    c.next_sibling()
+                }));
+            }
+            found
+        };
+        let add = soon(
+            &win,
+            10,
+            "hidden",
+            "Hidden Folders shows no Add Folders…",
+            || rows("Add Folders…").into_iter().next(),
+        )
+        .await;
+        let alps = "2025/2025-08 Alps";
+        let outside = prefs.hide(&[root.join(alps), PathBuf::from("/tmp")]);
+        let hid = window.hidden();
+        let listed = soon(&win, 10, "hidden", "the hidden folder never listed", || {
+            rows(alps).into_iter().next().map(|_| rows(alps).len())
+        })
+        .await;
+        println!(
+            "bench hidden add=true hid={} outside={} rows={listed}",
+            hid.join(","),
+            if outside.is_some() {
+                "refused"
+            } else {
+                "taken"
+            },
+        );
+        if hid != [alps] || outside.is_none() {
+            fail(
+                "hidden",
+                "the pick was not hidden or a folder outside the library was",
+            );
+        }
+        if picture != Path::new("1") {
+            // Scrolled to the end, where Hidden Folders and its Add Folders… are, the row built
+            // again as the hidden folder was listed.
+            let add = rows("Add Folders…").into_iter().next().unwrap_or(add);
+            let scroller = add.ancestor(gtk::ScrolledWindow::static_type());
+            if let Some(scroller) = scroller.and_downcast::<gtk::ScrolledWindow>() {
+                let a = scroller.vadjustment();
+                a.set_value(a.upper() - a.page_size());
+            }
+            glib::timeout_future(Duration::from_millis(400)).await;
+            // Again after a frame until there is a picture of the window.
+            for _ in 0..40 {
+                if shot(&window.window, &picture) {
+                    break;
+                }
+                glib::timeout_future(Duration::from_millis(50)).await;
+            }
+        }
+        quit(&win);
     });
 }
 

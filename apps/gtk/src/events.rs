@@ -45,6 +45,7 @@ impl Window {
         if matches!(event, Event::Walked | Event::WorkerGone(_)) {
             self.loading.take();
         }
+        self.palette.heard(&event);
         match event {
             Event::Walked | Event::Changed(_) | Event::Removed(_) | Event::Folders => {
                 self.refresh_soon()

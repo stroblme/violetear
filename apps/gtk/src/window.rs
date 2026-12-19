@@ -400,6 +400,10 @@ impl Window {
         {
             grid.refresh();
         }
+        // The timeline counts each burst once while stacks show.
+        if old.burst_gap_s != new.burst_gap_s {
+            self.timeline.refresh(self);
+        }
         if old.remote_cache_gib != new.remote_cache_gib {
             colibri_api::transfer::set_limit_gib(new.remote_cache_gib);
         }
@@ -612,7 +616,7 @@ pub fn install_css() {
            .colibri-compact > flowboxchild > button {{ \
            min-width: 0; padding-left: 4px; padding-right: 4px; }} \
          .colibri-compact > flowboxchild {{ padding: 0; }} \
-         {} {} {} {} {} {} {} {} {} {}",
+         {} {} {} {} {} {} {} {} {} {} {}",
         fade::css(),
         grid::css(),
         crate::tile::css(),
@@ -622,7 +626,8 @@ pub fn install_css() {
         crate::slideshow::css(),
         crate::map::css(),
         crate::geotag::css(),
-        crate::statusbar::css()
+        crate::statusbar::css(),
+        crate::viewer::css()
     ));
     gtk::style_context_add_provider_for_display(
         &display,

@@ -425,7 +425,7 @@ struct Facts {
     /// The photos the commands act on.
     current: Vec<Item>,
     /// How many photos Survey takes (`Window::viewed`), the grid's selection outside the loupe and
-    /// compare, and how many the grid shows.
+    /// compare, and how many compare steps through (`compare::pool_len`).
     selected: usize,
     shown: usize,
     /// Whether the history of the view in front has a step to undo and one to redo.
@@ -450,7 +450,6 @@ enum Zoom {
 impl Facts {
     fn of(window: &Window) -> Facts {
         let front = window.front();
-        let grid = window.grid();
         let history = match front {
             Front::Loupe => window.edit.can(),
             Front::Terminal | Front::None => (false, false),
@@ -467,7 +466,7 @@ impl Facts {
             front,
             current: window.current(),
             selected: window.viewed().len(),
-            shown: grid.as_ref().map_or(0, |g| g.store.n_items() as usize),
+            shown: crate::compare::pool_len(window),
             history,
             copied: window.edit.copied(),
             editing: window.edit.item().is_some(),

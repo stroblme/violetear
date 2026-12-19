@@ -2,7 +2,7 @@
 //! `COLIBRI_BENCH_RECENT`, which drive the palette and the window's history through their own
 //! code. They write, so they refuse a library outside `/tmp`.
 
-use super::dialogs::poll;
+use super::dialogs::{heard_of, poll};
 use super::loupe::xtest;
 use super::{fail, ms, quit, ready, soon};
 use crate::palette::{self, Mode, Palette};
@@ -151,6 +151,60 @@ pub fn palette(window: &Rc<Window>) {
                     return false;
                 };
                 println!("bench palette opened {rel}");
+                if !window.palette.listed() {
+                    fail(
+                        "palette",
+                        "Go to Photo's list was dropped by its own rating's news",
+                    );
+                }
+                // Rated from the loupe, whose sidecar write's news keeps the list.
+                let Some(loupe) = window.loupe() else {
+                    return false;
+                };
+                loupe.press(gdk::Key::_2);
+                rated = Some((rel, 2));
+                since = Instant::now();
+            }
+            8 => {
+                let Some((rel, _)) = rated.clone() else {
+                    return false;
+                };
+                let query = Query::parse("rating:2");
+                let indexed = (window.library())
+                    .and_then(|l| l.photos_under("", &query).ok())
+                    .is_some_and(|p| p.iter().any(|p| p.rel == rel));
+                // Its news reaches the window as the index has it, a burst settling after.
+                if !indexed || since.elapsed() < std::time::Duration::from_millis(600) {
+                    return false;
+                }
+                let kept = window.palette.listed();
+                let copy = rel.replace("DSCF0401", "DSCF9401");
+                if std::fs::copy(root.join(&rel), root.join(&copy)).is_err() {
+                    fail("palette", "cannot copy the photo");
+                }
+                rated = Some((copy, 0));
+                println!("bench palette rated kept={kept}");
+                if !kept {
+                    fail(
+                        "palette",
+                        "Go to Photo's list was dropped by a sidecar's news",
+                    );
+                }
+            }
+            9 => {
+                let Some((copy, _)) = rated.clone() else {
+                    return false;
+                };
+                if window.palette.listed() {
+                    if heard_of(&copy) {
+                        fail(
+                            "palette",
+                            "the news of a photo added kept Go to Photo's list",
+                        );
+                    }
+                    return false;
+                }
+                println!("bench palette added dropped=true");
                 return true;
             }
             _ => return false,

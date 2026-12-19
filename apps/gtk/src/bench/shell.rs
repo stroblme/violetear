@@ -3,7 +3,8 @@
 //!
 //! `open` opens a terminal at the library root, runs `colibri-cli query 'rating:>=4'` in it
 //! through the pty, which proves the shell's `PATH` and `COLIBRI_LIBRARY`, checks that the photo's
-//! path in the answer lights under the pointer and that F10 reaches a program in the shell, then
+//! path in the answer lights under the pointer and that F10 reaches a program in the shell, opens
+//! a link to a photo copied in the moment before, which the index has yet to list, then
 //! moves the shell into `2025`, which it reports by OSC 7, prints the times and closes the
 //! window. `back` finds the shell attached again behind the grid, shows it, checks its screen and
 //! folder came back and closes the window. Between it and `lost` `build-aux/drills.sh` ends the
@@ -95,6 +96,11 @@ async fn open(window: &Rc<Window>, hold: bool) {
     }
     let lit = lights(window, &term, RATED).await;
     let f10 = f10(window, &term).await;
+    let linked = linked(window, &term).await;
+    println!("bench shell linked opened={linked}");
+    if !linked {
+        return fail(window, "a link to a photo not listed yet never opened it");
+    }
     term.view
         .feed_child(b"cd 2025 && printf '\\033]7;file://%s%s\\033\\\\' \"$HOSTNAME\" \"$PWD\"\n");
     if until(Duration::from_secs(10), || folder(&term))
@@ -167,6 +173,36 @@ async fn f10(window: &Window, term: &Term) -> &'static str {
         (_, true) => "menu",
         _ => "nowhere",
     }
+}
+
+/// Whether a link to a photo copied in the moment before, which the index has yet to list as the
+/// watcher brings it in, opens it in the loupe once listed.
+async fn linked(window: &Window, term: &Term) -> bool {
+    let Some(root) = window
+        .library()
+        .and_then(|l| Some(l.local()?.root().to_path_buf()))
+    else {
+        return false;
+    };
+    let (from, to) = (
+        "2025/2025-08 Alps/IMG_0105.JPG",
+        "2025/2025-08 Alps/IMG_9105.JPG",
+    );
+    if std::fs::copy(root.join(from), root.join(to)).is_err() {
+        return false;
+    }
+    if !term.open_text(&root.join(to).display().to_string()) {
+        return false;
+    }
+    let shown = || {
+        window
+            .loupe()
+            .and_then(|l| l.item())
+            .filter(|i| i.rel() == to)
+    };
+    until(Duration::from_secs(10), || shown().map(|_| ()))
+        .await
+        .is_some()
 }
 
 /// `Some` once the shell's folder, as it last reported it, is the library's `2025`.

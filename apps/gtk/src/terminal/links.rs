@@ -6,6 +6,8 @@
 //! and a path found there is handed to VTE as a pattern of its own ([`light`]).
 
 use super::Term;
+use crate::views::Front;
+use crate::window::Window;
 use crate::work::off_thread;
 use colibri_core::Kind;
 use gtk::glib::translate::{FromGlibPtrFull, ToGlibPtr};
@@ -14,6 +16,7 @@ use gtk::{gdk, gio, glib, graphene};
 use std::cell::{Cell, OnceCell, RefCell};
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
+use std::time::Duration;
 use vte4::TerminalExt;
 
 /// An `http`, `https` or `mailto` URL, stopping before the punctuation that ends a sentence.
@@ -358,8 +361,42 @@ fn open(term: &Term, found: &Found) {
     };
     match found.dir {
         true => window.show_folder(&found.rel),
-        false => window.pick_photo(&found.rel, true),
+        false => open_photo(&window, &found.rel),
     }
+}
+
+/// Open the photo at `rel` in the loupe as `pick_photo` does, and where the grid's answer does
+/// not list it yet, as a file the shell has just written before the watcher brings it in, once a
+/// later answer lists it, waiting up to 5 s.
+///
+/// ponytail: looks at the grid's answer every 100 ms, as an answer that only puts the photo in a
+/// closed stack leaves the grid's cells as they were and tells nothing.
+fn open_photo(window: &Rc<Window>, rel: &str) {
+    window.pick_photo(rel, true);
+    let (weak, wanted, looks) = (Rc::downgrade(window), rel.to_string(), Cell::new(0));
+    glib::timeout_add_local(Duration::from_millis(100), move || {
+        let Some(window) = weak.upgrade() else {
+            return glib::ControlFlow::Break;
+        };
+        looks.set(looks.get() + 1);
+        if shows(&window, &wanted) {
+            return glib::ControlFlow::Break;
+        }
+        if window.grid().and_then(|g| g.reveal(&wanted)).is_some() {
+            window.pick_photo(&wanted, true);
+            return glib::ControlFlow::Break;
+        }
+        match looks.get() < 50 {
+            true => glib::ControlFlow::Continue,
+            false => glib::ControlFlow::Break,
+        }
+    });
+}
+
+/// Whether the loupe is in front with the photo at `rel`.
+fn shows(window: &Window, rel: &str) -> bool {
+    let shown = window.loupe().and_then(|l| l.item());
+    window.front() == Front::Loupe && shown.is_some_and(|i| i.rel() == rel)
 }
 
 /// The pattern that matches `text` alone, every ASCII mark escaped.
@@ -376,6 +413,16 @@ fn literal(text: &str) -> String {
 
 #[cfg(feature = "bench")]
 impl Term {
+    /// Open the folder or photo `text` names as its link's Ctrl+click does, answering whether it
+    /// names one, for `COLIBRI_BENCH_SHELL`.
+    pub fn open_text(&self, text: &str) -> bool {
+        let found = found(self, text);
+        if let Some(found) = &found {
+            open(self, found);
+        }
+        found.is_some()
+    }
+
     /// Whether the path under `(x, y)` is lit, for `COLIBRI_BENCH_SHELL`.
     pub fn lit_at(&self, x: f64, y: f64) -> bool {
         let (text, tag) = self.view.check_match_at(x, y);

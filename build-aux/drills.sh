@@ -110,6 +110,11 @@ drill_prefs() {
 		env COLIBRI_BENCH_PREFS=1 timeout 60 "$colibri"
 }
 
+drill_hidden() {
+	expect 'bench hidden add=true hid=2025/2025-08 Alps outside=refused' "Preferences offered no Add Folders… under Hidden Folders or hid a folder outside the library" \
+		on_copy COLIBRI_BENCH_HIDDEN=1
+}
+
 drill_grid() {
 	expect 'bench grid unselected kept=true' "the grid never painted its thumbnails or let the cells on screen wait after a jump or selected a photo again after Ctrl+Shift+A" \
 		on_bulk COLIBRI_BENCH_GRID=1
@@ -198,6 +203,12 @@ drill_export() {
 drill_stacks() {
 	expect 'bench stacks stacked=[0-9]* opened=.* saved=true' "the grid's stacks never opened or folded their photos or the config never kept every photo on its own or a RAW+JPEG pair's partner lost its item as its stack closed" \
 		on_copy COLIBRI_BENCH_STACKS=1
+}
+
+drill_speed() {
+	expect 'bench speed run shown=' "the loupe never showed the 33 MP photos it stepped through" \
+		env COLIBRI_BENCH_SPEED=1 sh -c 'cp -r "$0" "$HEADLESS_DIR/copy" && exec timeout 120 "$1" "$HEADLESS_DIR/copy"' \
+		"$library" "$colibri"
 }
 
 drill_similar() {
