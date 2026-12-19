@@ -465,7 +465,7 @@ struct Facts {
     /// Whether a library is open, which a window with no library holding a file's folder is not.
     library: bool,
     /// Whether the window holds a file's folder and no library, whose photos it neither renames,
-    /// trashes nor places, as no worker hears of what that changes.
+    /// trashes nor places, which are offered in a library alone.
     loose: bool,
     /// Whether the library is a folder here, whose photos have paths and shells.
     local: bool,

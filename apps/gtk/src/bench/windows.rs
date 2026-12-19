@@ -155,14 +155,18 @@ fn spawn_with(path: &std::path::Path) {
 /// photo in the loupe of a window with no library, which offers no view of a whole library, steps
 /// on to the next photo of its folder and rates it into its sidecar, then a second launch on a
 /// photo of another folder, which opens in a window of its own, and one on a photo of the first
-/// folder, which the first window shows, and last a launch on two photos of a third folder and
-/// one of a fourth opens a window on the first photo of each.
+/// folder, which the first window shows. A launch on two photos of a third folder and one of a
+/// fourth opens a window on the first photo of each, and last a photo another tool adds to the
+/// first window's folder lands in its photos and one it writes over the photo in front reloads.
 pub fn single(window: &Rc<Window>) {
     let mut step = 0;
     let mut opened = String::new();
     // The polls the stepped photo has shown for, and where its edit is saved.
     let mut settled = 0;
     let mut saving: Option<std::path::PathBuf> = None;
+    // How often the loupe had reloaded before another tool wrote over the photo in front.
+    let mut reloads = 0;
+    let reloaded = || crate::loupe::RELOADS.load(std::sync::atomic::Ordering::Relaxed);
     poll(window, move |window| {
         keep_chrome(window);
         let Some(loupe) = window.loupe().filter(|_| window.loose.get()) else {
@@ -310,6 +314,46 @@ pub fn single(window: &Rc<Window>) {
                     windows.len(),
                     opened.join(",")
                 );
+                // Another tool adds a photo to the first window's folder and writes another over
+                // the photo in front there, each of a folder of its own, so neither joins a burst
+                // of the folder's photos and leaves the grid's store.
+                reloads = reloaded();
+                let library = folder.parent().and_then(|p| p.parent());
+                let first = |rel: &str| library.and_then(|l| first_photo(&l.join(rel)));
+                let (Some(family), Some(lisbon)) =
+                    (first("2026/2026-01 Family"), first("2025/2025-03 Lisbon"))
+                else {
+                    fail("single", "no photo in the Family or the Lisbon folder");
+                };
+                let landed = std::fs::copy(family, folder.join(LANDED));
+                if let Err(e) = landed.and_then(|_| std::fs::copy(lisbon, folder.join(item.rel())))
+                {
+                    fail("single", &format!("cannot write into the folder: {e}"));
+                }
+            }
+            6 => {
+                let listed = window
+                    .grid()
+                    .is_some_and(|g| g.items().any(|i| i.rel() == LANDED));
+                if !listed || reloaded() == reloads {
+                    return false;
+                }
+                println!("bench single landed={LANDED} reloaded=true");
+                if shots().is_none() {
+                    return true;
+                }
+                window.pick_photo(LANDED, true);
+                settled = 0;
+            }
+            // Once the landed photo shows, a picture of it.
+            7 => {
+                settled += u32::from(item.rel() == LANDED && loupe.zoom().is_some());
+                if settled < 25 {
+                    return false;
+                }
+                if let Some(dir) = shots() {
+                    super::shot(&window.window, &dir.join("single-file-landed.png"));
+                }
                 return true;
             }
             _ => return false,
@@ -318,6 +362,9 @@ pub fn single(window: &Rc<Window>) {
         false
     });
 }
+
+/// The photo the single drill has another tool add to the folder of its window with no library.
+const LANDED: &str = "IMG_0199.JPG";
 
 /// Where the drills of windows, panes, a single file and the map's fan put their pictures, from
 /// `COLIBRI_BENCH_SHOTS`, whose windows keep their chrome, as focus mode would fade it under the

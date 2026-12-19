@@ -326,7 +326,7 @@ drill_windows() {
 }
 
 drill_single() {
-	expect 'bench single several windows=4' "a photo named on the command line never showed in the loupe of a window with no library, never stepped through its folder or took a rating, a second launch never handed its photo to its own window or the first one, or photos of two folders named together never opened a window each" \
+	expect 'bench single landed=IMG_0199.JPG reloaded=true' "a photo named on the command line never showed in the loupe of a window with no library, never stepped through its folder or took a rating, a second launch never handed its photo to its own window or the first one, photos of two folders named together never opened a window each, or a photo another tool added to the folder or wrote over the one shown never reached the window" \
 		on_file "2025/2025-08 Alps/IMG_0105.JPG" COLIBRI_BENCH_SINGLE=1
 }
 

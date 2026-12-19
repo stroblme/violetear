@@ -456,12 +456,16 @@
 //!   colibri again on a photo of the Family folder and prints `bench single handed windows=2
 //!   opened=<rel>` once a window of its own shows it, then again on the first photo and prints
 //!   `bench single same-folder windows=2 shown=<rel>` once the first window shows it. Launched
-//!   last on two photos of the Lisbon folder and one of the Coast folder, it prints `bench single
-//!   several windows=4 opened=<rel>,<rel>` once a window of each shows its first photo. It exits 1
-//!   where the window offers a view of a whole library or a photo of its folder opens elsewhere.
+//!   on two photos of the Lisbon folder and one of the Coast folder, it prints `bench single
+//!   several windows=4 opened=<rel>,<rel>` once a window of each shows its first photo. Last it
+//!   copies a photo into the first window's folder as `IMG_0199.JPG` and over the photo shown
+//!   there, and prints `bench single landed=IMG_0199.JPG reloaded=true` once the window lists the
+//!   new photo and the loupe has reloaded the one written over. It exits 1 where the window offers
+//!   a view of a whole library or a photo of its folder opens elsewhere.
 //! - `COLIBRI_BENCH_SHOTS=<dir>` beside `COLIBRI_BENCH_WINDOWS`, `_PANES`, `_SINGLE` or `_MAP`
 //!   writes into `<dir>` a picture of each window once a folder opened in the second, of the two
-//!   loupes side by side, of the window with no library once it stepped, and of a fanned cluster.
+//!   loupes side by side, of the window with no library once it stepped and once it shows the
+//!   photo that landed, and of a fanned cluster.
 //! - `COLIBRI_BENCH_PANES=1` with a folder inside `/tmp`: opens the loupe, presses `Ctrl+\`, Right and `4` through
 //!   `build-aux/xtest.py` and prints `bench panes split panes=2 loupes=2 left=<rel> right=<rel>
 //!   current=<rel>` once the second loupe shows the next photo, then clicks into the first pane and

@@ -68,8 +68,9 @@ enum Msg {
 
 pub struct Library {
     root: PathBuf,
-    /// The caller's connection: the reads, and the rows [`Library::set_meta`] writes.
-    index: Mutex<Index>,
+    /// The caller's connection: the reads, and the rows [`Library::set_meta`] writes, shared with
+    /// the watch of a loose folder, whose index in memory no other connection reaches.
+    index: Arc<Mutex<Index>>,
     /// Held across a whole [`Library::set_meta`], so two writes of one photo never cross between
     /// its sidecar and its row, while the reads go on beside a slow disk's fsync.
     writing: Mutex<()>,
@@ -110,7 +111,7 @@ impl Library {
             .map_err(|e| Error::io("the library worker", e))?;
         let library = Library {
             root: root.to_path_buf(),
-            index: Mutex::new(index),
+            index: Arc::new(Mutex::new(index)),
             writing: Mutex::default(),
             inbox,
             stop,
@@ -133,7 +134,7 @@ impl Library {
         walk::walk(&mut index, root, "", &mut |_| {}, &stop)?;
         Ok(Library {
             root: root.to_path_buf(),
-            index: Mutex::new(index),
+            index: Arc::new(Mutex::new(index)),
             writing: Mutex::default(),
             // Nothing hears it, so the drop's `Stop` goes nowhere.
             inbox: mpsc::channel().0,
@@ -142,25 +143,50 @@ impl Library {
     }
 
     /// The photos directly in the folder `dir`, and none of its subfolders', read as a library of
-    /// their own into an index held in memory, with no worker to watch them, as a window with no
-    /// library shows a file and steps through its folder (user decision 2026-12-19). Nothing but
-    /// their sidecars is written, so the folder never becomes a library.
-    pub fn loose(dir: &Path) -> Result<Library> {
+    /// their own into an index held in memory, as a window with no library shows a file and steps
+    /// through its folder (user decision 2026-12-19). Nothing but their sidecars is written, so
+    /// the folder never becomes a library. A thread of its own watches the folder, not its
+    /// subfolders, and brings in what another tool changes there, whose events arrive on the
+    /// receiver after the listing's [`Event::Walked`].
+    pub fn loose(dir: &Path) -> Result<(Library, Receiver<Event>)> {
         // SQLite's name for a database held in memory, which no other connection shares.
-        let mut index = Index::open_at(Path::new(":memory:"))?;
-        let listed = std::fs::read_dir(dir).map_err(|e| Error::io(dir.display(), e))?;
-        let rels: Vec<String> = (listed.flatten())
-            .filter_map(|entry| entry.file_name().into_string().ok())
-            .filter(|name| !name.starts_with('.') && Kind::of(Path::new(name)).is_some())
-            .collect();
-        walk::sync(&mut index, dir, &rels, &AtomicBool::new(false))?;
-        Ok(Library {
+        let index = Arc::new(Mutex::new(Index::open_at(Path::new(":memory:"))?));
+        let (events, heard) = mpsc::channel();
+        let (inbox, asked) = mpsc::channel();
+        let news = inbox.clone();
+        // Watched before the listing, so a photo landing meanwhile is heard of.
+        let mut watcher = Watcher::new(move |n| {
+            let _ = news.send(Msg::News(n));
+        })?;
+        if watcher.watch(dir) {
+            let _ = events.send(Event::Unwatched);
+        }
+        let mut listed = index.lock().unwrap_or_else(PoisonError::into_inner);
+        walk::sync(&mut listed, dir, &own_photos(dir)?, &AtomicBool::new(false))?;
+        drop(listed);
+        let _ = events.send(Event::Walked);
+        let (root, shared) = (dir.to_path_buf(), index.clone());
+        std::thread::Builder::new()
+            .name("colibri-loose".to_string())
+            .spawn(move || {
+                let _watching = watcher;
+                // Until the library's `Stop`, as the watcher holds a sender too.
+                while let Ok(Msg::News(news)) = asked.recv() {
+                    match take_loose(&shared, &root, news) {
+                        Ok(walked) => report(&events, walked),
+                        Err(e) => tracing::warn!("indexing {}: {e}", root.display()),
+                    }
+                }
+            })
+            .map_err(|e| Error::io("the loose folder's watch", e))?;
+        let library = Library {
             root: dir.to_path_buf(),
-            index: Mutex::new(index),
+            index,
             writing: Mutex::default(),
-            inbox: mpsc::channel().0,
+            inbox,
             stop: Arc::default(),
-        })
+        };
+        Ok((library, heard))
     }
 
     pub fn root(&self) -> &Path {
@@ -489,7 +515,7 @@ impl Worker<'_> {
         if walked.folders && !dir.is_empty() {
             let _ = self.events.send(Event::Folders);
         }
-        self.report(walked);
+        report(self.events, walked);
         Ok(())
     }
 
@@ -514,7 +540,7 @@ impl Worker<'_> {
             }
         }
         let walked = walk::sync(&mut self.index, self.root, &photos, self.stop)?;
-        self.report(walked);
+        report(self.events, walked);
         Ok(())
     }
 
@@ -540,15 +566,55 @@ impl Worker<'_> {
         let _ = self.events.send(Event::Analysed(batch.len()));
         Ok(batch.len() == ANALYSE_BATCH)
     }
+}
 
-    /// Tell the window of every row a walk wrote or deleted, which the watcher's news of the same
-    /// change would no longer bring, the row being up to date by then.
-    fn report(&self, walked: Walked) {
-        let changed = walked.changed.into_iter().map(Event::Changed);
-        for event in changed.chain(walked.removed.into_iter().map(Event::Removed)) {
-            let _ = self.events.send(event);
-        }
+/// Tell the window on `events` of every row a walk wrote or deleted, which the watcher's news of
+/// the same change would no longer bring, the row being up to date by then.
+fn report(events: &Sender<Event>, walked: Walked) {
+    let changed = walked.changed.into_iter().map(Event::Changed);
+    for event in changed.chain(walked.removed.into_iter().map(Event::Removed)) {
+        let _ = events.send(event);
     }
+}
+
+/// The names of the photos directly in the folder `dir`, as a loose library lists them.
+fn own_photos(dir: &Path) -> Result<Vec<String>> {
+    let listed = std::fs::read_dir(dir).map_err(|e| Error::io(dir.display(), e))?;
+    Ok((listed.flatten())
+        .filter_map(|entry| entry.file_name().into_string().ok())
+        .filter(|name| !name.starts_with('.') && Kind::of(Path::new(name)).is_some())
+        .collect())
+}
+
+/// Bring the `index` of the loose folder `dir` up to what its watch heard: the photos it names
+/// directly in the folder, by themselves or by their sidecars, or every photo the folder or the
+/// index holds where the kernel dropped news.
+// ponytail: the index is held while the files read, so a read of the window's waits that long;
+// read them first and write after if a folder of large RAWs makes that felt.
+fn take_loose(index: &Mutex<Index>, dir: &Path, news: News) -> Result<Walked> {
+    let mut index = index.lock().unwrap_or_else(PoisonError::into_inner);
+    let rels: Vec<String> = match news {
+        News::Rescan => {
+            let held = index.photos("", true, &Query::default())?;
+            own_photos(dir)?
+                .into_iter()
+                .chain(held.into_iter().map(|p| p.rel))
+                .collect()
+        }
+        News::Paths(paths) => {
+            let mut listed = HashMap::new();
+            (paths.iter().filter_map(|path| rel_of(dir, path)))
+                .filter(|rel| !rel.contains('/'))
+                .flat_map(|rel| photos_of(dir, rel, &mut listed))
+                .collect()
+        }
+    };
+    let mut seen = HashSet::new();
+    let rels: Vec<String> = rels
+        .into_iter()
+        .filter(|r| seen.insert(r.clone()))
+        .collect();
+    walk::sync(&mut index, dir, &rels, &AtomicBool::new(false))
 }
 
 /// What `measure` made of the photo at `rel`, `None` where it failed or panicked, as a decoder may
@@ -642,7 +708,7 @@ mod tests {
     fn a_loose_folder_reads_its_own_photos_alone() {
         let root = library();
         let alps = root.path().join("2025/2025-08 Alps");
-        let loose = Library::loose(&alps).unwrap();
+        let (loose, _events) = Library::loose(&alps).unwrap();
         let rels: Vec<String> = (loose.photos_under("", &Query::default()).unwrap())
             .into_iter()
             .map(|p| p.rel)
@@ -659,6 +725,34 @@ mod tests {
         let photo = loose.photo_at("IMG_0101.JPG").unwrap().unwrap();
         assert_eq!(photo.meta.rating, Some(4));
         assert!(!root.path().join(":memory:").exists() && !Path::new(":memory:").exists());
+    }
+
+    /// A loose folder's watch brings in a photo another tool adds, changes and removes there, and
+    /// none of a subfolder's, and ends with the library.
+    #[test]
+    fn a_loose_folder_hears_its_own_photos_land_and_go() {
+        let root = library();
+        let alps = root.path().join("2025/2025-08 Alps");
+        let (loose, events) = Library::loose(&alps).unwrap();
+        assert_eq!(until(&events, &Event::Walked), [Event::Walked]);
+        let landed = alps.join("IMG_0199.JPG");
+        fs::copy(alps.join("IMG_0101.JPG"), &landed).unwrap();
+        until(&events, &Event::Changed("IMG_0199.JPG".to_string()));
+        assert!(loose.photo_at("IMG_0199.JPG").unwrap().is_some());
+        fs::create_dir(alps.join("edited")).unwrap();
+        fs::copy(&landed, alps.join("edited/IMG_0199.JPG")).unwrap();
+        fs::remove_file(&landed).unwrap();
+        let heard = until(&events, &Event::Removed("IMG_0199.JPG".to_string()));
+        assert!(
+            !heard
+                .iter()
+                .any(|e| matches!(e, Event::Changed(rel) if rel.contains('/'))),
+            "{heard:?}"
+        );
+        assert!(loose.photo_at("IMG_0199.JPG").unwrap().is_none());
+        drop(loose);
+        let ended = events.recv_timeout(Duration::from_secs(5));
+        assert_eq!(ended, Err(mpsc::RecvTimeoutError::Disconnected));
     }
 
     #[test]
