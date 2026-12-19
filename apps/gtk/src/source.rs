@@ -18,6 +18,7 @@ use colibri_api::{RemoteLibrary, Result};
 use colibri_core::config::LibraryConfig;
 use colibri_core::index::Timeline;
 use colibri_core::quality::{Suspect, Thresholds};
+use colibri_core::rename::{self, Plan, Report};
 use colibri_core::similar::Alike;
 use colibri_core::stack::{self, Stack};
 use colibri_core::{Library, Meta, Photo, Query, paths, thumb};
@@ -97,7 +98,7 @@ impl Source {
             "win.import" => Some(
                 "Import copies photos from this machine, which a library elsewhere cannot take in yet",
             ),
-            "win.rename" => Some("Renaming photos in a library elsewhere is not offered yet"),
+            "win.rename" if dav => Some("Renaming photos over WebDAV is not offered yet"),
             "win.find-duplicates" => Some(
                 "Finding duplicates reads every photo whole, which a library elsewhere does not offer yet",
             ),
@@ -203,6 +204,26 @@ impl Source {
         each!(self, l => l.edit_meta(rel, before, after))
     }
 
+    /// Plan renaming the photos at `rels` by `template` in their folders, on the host for a
+    /// library there, every conflict found before anything moves.
+    pub fn rename_plan(&self, rels: &[String], template: &str) -> Result<Plan> {
+        match self {
+            Source::Local(library) => Ok(rename::plan(library.root(), rels, template)?),
+            Source::Ssh { library, .. } => library.rename_plan(rels, template),
+            Source::Dav(_) => Err(unrenamed()),
+        }
+    }
+
+    /// Make `plan`'s renames, on the host for a library there, answering the report whose plan
+    /// runs them back.
+    pub fn rename(&self, plan: &Plan) -> Result<Report> {
+        match self {
+            Source::Local(_) => Ok(rename::run(plan)?),
+            Source::Ssh { library, .. } => library.rename(plan),
+            Source::Dav(_) => Err(unrenamed()),
+        }
+    }
+
     /// Delete the photos at `rels` with their sidecars for good, or into the trash bin of a
     /// Nextcloud that keeps one ([`Source::keeps_deleted`]), answering each file by its path from
     /// the root with how its delete went. A window moves a local library's photos to the Trash
@@ -306,6 +327,11 @@ impl Source {
             }
         });
     }
+}
+
+/// What a rename over WebDAV fails with, which the window does not offer ([`Source::unoffered`]).
+fn unrenamed() -> colibri_api::Error {
+    colibri_api::Error::Refused("renaming photos over WebDAV is not offered yet".to_string())
 }
 
 /// A library's name from its address, the last part of its path, or the host of a whole one.

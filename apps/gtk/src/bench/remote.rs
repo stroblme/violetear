@@ -272,13 +272,15 @@ pub fn nextcloud(window: &Rc<Window>) {
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Leg {
     Delete,
+    Rename,
 }
 
 /// The drills of writes on a library elsewhere, each the variable naming the library, whether it
 /// is served over WebDAV (else through `colibri-cli serve` on a pipe), and the write.
-const LEGS: [(&str, bool, Leg); 2] = [
+const LEGS: [(&str, bool, Leg); 3] = [
     ("COLIBRI_BENCH_REMOTE_DELETE", false, Leg::Delete),
     ("COLIBRI_BENCH_DAV_DELETE", true, Leg::Delete),
+    ("COLIBRI_BENCH_REMOTE_RENAME", false, Leg::Rename),
 ];
 
 /// The RAW+JPEG pair the delete legs delete as a closed stack.
@@ -335,6 +337,7 @@ pub fn legs(window: &Rc<Window>) {
             .await;
             match leg {
                 Leg::Delete => delete(&window, &drill, &root, dav).await,
+                Leg::Rename => rename(&window, &drill, &root).await,
             }
             quit(&win);
         });
@@ -411,4 +414,51 @@ async fn delete(window: &Rc<Window>, drill: &str, root: &Path, dav: bool) {
         files.len(),
         next.rel()
     );
+}
+
+/// The photo the rename leg renames, and the name `{name}-r` gives it.
+const RENAMED: (&str, &str) = (
+    "2025/2025-03 Lisbon/DSCF0004.JPG",
+    "2025/2025-03 Lisbon/DSCF0004-r.JPG",
+);
+
+/// Rename the first photo of [`RENAMED`] by `{name}-r` through the Rename dialog, planned and run
+/// on the host, and print `bench <drill> renamed <rel>` once the host holds it under the new name
+/// and the grid's item has taken it. Then walk the window's history back and print `bench <drill>
+/// undone <rel>` once the host holds it under its name again.
+async fn rename(window: &Rc<Window>, drill: &str, root: &Path) {
+    let win = window.window.downgrade();
+    let Some(grid) = window.grid() else {
+        fail(drill, "no grid");
+    };
+    let (from, to) = RENAMED;
+    let Some(item) = grid.items().find(|i| i.rel() == from) else {
+        fail(drill, &format!("the grid does not list {from}"));
+    };
+    grid.select_items(std::slice::from_ref(&item));
+    let offered = window.window.lookup_action("rename");
+    if !offered.is_some_and(|a| a.is_enabled()) {
+        fail(drill, "Rename… is not offered");
+    }
+    let _ = WidgetExt::activate_action(&window.window, "win.rename", None);
+    let why = "the Rename dialog never opened";
+    let dialog = soon(&win, 10, drill, why, || window.renaming.borrow().clone()).await;
+    dialog.set_template("{name}-r");
+    let why = "the plan never came from the host";
+    soon(&win, 10, drill, why, || dialog.ready().then_some(())).await;
+    dialog.confirm();
+    let at = |rel: &str| root.join(rel).exists();
+    let why = "the host never held the photo under its new name, or the grid's item never took it";
+    soon(&win, 10, drill, why, || {
+        (at(to) && !at(from) && item.rel() == to).then_some(())
+    })
+    .await;
+    println!("bench {drill} renamed {to}");
+    window.walk_history(true);
+    let why = "the window's Undo never gave the photo its name back on the host";
+    soon(&win, 10, drill, why, || {
+        (at(from) && !at(to) && item.rel() == from).then_some(())
+    })
+    .await;
+    println!("bench {drill} undone {from}");
 }

@@ -2,11 +2,13 @@
 //! previewed as the template is typed and undone from the toast that says it is done.
 //!
 //! The preview is planned on a worker once typing pauses, and the renames run on the window's
-//! writer, after the sidecar writes asked for before them. The views follow at once
-//! (`Grid::rename`), since the index hears of the new names only from the watcher.
+//! writer, after the sidecar writes asked for before them, both on the host for a library there.
+//! The views follow at once (`Grid::rename`), since the index hears of the new names only from
+//! the watcher.
 
 use crate::item::Item;
 use crate::moves::{self, Row};
+use crate::source::Source;
 use crate::window::Window;
 use crate::work::{Later, off_thread};
 use adw::prelude::*;
@@ -15,7 +17,7 @@ use colibri_core::rename::{self, Conflict, Plan, TOKENS};
 use gtk::{gio, glib};
 use std::cell::{Cell, RefCell};
 use std::collections::{HashMap, HashSet};
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::rc::{Rc, Weak};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
@@ -31,7 +33,7 @@ pub struct Rename {
     summary: gtk::Label,
     rows: gio::ListStore,
     button: gtk::Button,
-    root: PathBuf,
+    library: Arc<Source>,
     /// The photos to rename, relative to the library.
     rels: Vec<String>,
     /// The plan for the entry's text, `None` while it is being planned or cannot be.
@@ -45,14 +47,14 @@ pub struct Rename {
 /// Open the dialog on the window's current photos, unless another dialog is up.
 pub fn open(window: &Rc<Window>) {
     let items = window.current();
-    let library = window.library().filter(|_| !items.is_empty());
-    let Some(library) = library.as_ref().and_then(|l| l.local()) else {
+    let offered = |l: &Arc<Source>| !items.is_empty() && l.unoffered("win.rename").is_none();
+    let Some(library) = window.library().filter(offered) else {
         return;
     };
     if window.window.visible_dialog().is_some() {
         return;
     }
-    let rename = Rename::new(window, library.root(), &items);
+    let rename = Rename::new(window, library, &items);
     window.renaming.replace(Some(rename.clone()));
     let weak = Rc::downgrade(window);
     rename.dialog.connect_closed(move |_| {
@@ -66,7 +68,7 @@ pub fn open(window: &Rc<Window>) {
 }
 
 impl Rename {
-    fn new(window: &Rc<Window>, root: &Path, items: &[Item]) -> Rc<Rename> {
+    fn new(window: &Rc<Window>, library: Arc<Source>, items: &[Item]) -> Rc<Rename> {
         let cancel = gtk::Button::with_label("Cancel");
         let button = gtk::Button::builder()
             .label("Rename")
@@ -139,7 +141,7 @@ impl Rename {
             summary,
             rows,
             button,
-            root: root.to_path_buf(),
+            library,
             rels: items.iter().map(Item::rel).collect(),
             plan: RefCell::default(),
             ticket: Cell::new(0),
@@ -189,10 +191,11 @@ impl Rename {
     fn replan(self: &Rc<Self>) {
         let ticket = self.ticket.get() + 1;
         self.ticket.set(ticket);
-        let (root, rels, template) = (self.root.clone(), self.rels.clone(), self.entry.text());
+        let (library, rels) = (self.library.clone(), self.rels.clone());
+        let template = self.entry.text();
         let weak = Rc::downgrade(self);
         glib::spawn_future_local(async move {
-            let planned = off_thread("rename", move || rename::plan(&root, &rels, &template)).await;
+            let planned = off_thread("rename", move || library.rename_plan(&rels, &template)).await;
             if let Some(rename) = weak.upgrade().filter(|r| r.ticket.get() == ticket) {
                 match planned {
                     Some(Ok(plan)) => rename.show(plan),
@@ -408,6 +411,7 @@ async fn run(window: &Rc<Window>, plan: Plan, how: Run) -> Option<Plan> {
     let moves: Vec<(String, String)> = (plan.moves.iter())
         .map(|m| (m.from.clone(), m.to.clone()))
         .collect();
+    let library = window.library()?;
     let ledger = &window.renames;
     let n = ledger.asked.get() + 1;
     ledger.asked.set(n);
@@ -415,7 +419,7 @@ async fn run(window: &Rc<Window>, plan: Plan, how: Run) -> Option<Plan> {
     let ran = window
         .writes
         .run(move || {
-            let ran = rename::run(&plan);
+            let ran = library.rename(&plan);
             if ran.is_ok() {
                 made.lock()
                     .unwrap_or_else(PoisonError::into_inner)

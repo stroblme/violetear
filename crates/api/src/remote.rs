@@ -15,6 +15,7 @@ use std::time::{Duration, Instant};
 use colibri_core::fs::Etag;
 use colibri_core::index::Timeline;
 use colibri_core::quality::{Suspect, Thresholds};
+use colibri_core::rename::{Plan, Report};
 use colibri_core::similar::Alike;
 use colibri_core::{Event, Meta, Photo, Query};
 use serde_json::json;
@@ -218,6 +219,19 @@ impl RemoteLibrary {
     /// on the host, over what they read as there now, and into its index, answering what they hold.
     pub fn edit_meta(&self, rel: &str, before: &Meta, after: &Meta) -> Result<Meta> {
         self.client.call("edit_meta", json!([rel, before, after]))
+    }
+
+    /// Plan renaming the photos at `rels` by `template` on the host, as `rename::plan` plans it
+    /// there, every conflict found before anything moves.
+    pub fn rename_plan(&self, rels: &[String], template: &str) -> Result<Plan> {
+        self.client.call("rename_plan", json!([rels, template]))
+    }
+
+    /// Make `plan`'s renames on the host, with their journal in the library's root there, so a
+    /// run a lost link or a kill stops on its way is put back as the host's server next opens
+    /// the library. Answers the report whose plan runs them back.
+    pub fn rename(&self, plan: &Plan) -> Result<Report> {
+        self.client.call("rename_run", json!([plan.moves]))
     }
 
     /// Delete the photos at `rels` on the host for good, each with its sidecars, since the host's

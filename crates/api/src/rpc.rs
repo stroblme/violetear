@@ -20,7 +20,7 @@ use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
 use colibri_core::fs::Etag;
-use colibri_core::{Event, Library, paths, thumb, trash};
+use colibri_core::{Event, Library, paths, rename, thumb, trash};
 use serde::de::DeserializeOwned;
 use serde_json::{Value, json};
 
@@ -670,6 +670,28 @@ fn dispatch(
         "similar" => ok(library.similar(arg(p, 0)?, &arg(p, 1)?)),
         "set_meta" => ok(library.set_meta(&arg::<String>(p, 0)?, &arg(p, 1)?)),
         "edit_meta" => ok(library.edit_meta(&arg::<String>(p, 0)?, &arg(p, 1)?, &arg(p, 2)?)),
+        "rename_plan" => {
+            let rels: Vec<String> = arg(p, 0)?;
+            for rel in &rels {
+                host.inside(rel)?;
+            }
+            let template: String = arg(p, 1)?;
+            ok(busy(part, || rename::plan(&host.root, &rels, &template)))
+        }
+        // The moves alone cross, run under the host's own root.
+        "rename_run" => {
+            let moves: Vec<rename::Move> = arg(p, 0)?;
+            for m in &moves {
+                host.inside(&m.from)?;
+                host.inside(&m.to)?;
+            }
+            let plan = rename::Plan {
+                root: host.root.clone(),
+                moves,
+                conflicts: Vec::new(),
+            };
+            ok(busy(part, || rename::run(&plan)))
+        }
         "delete" => {
             let rels: Vec<String> = arg(p, 0)?;
             for rel in &rels {

@@ -335,6 +335,11 @@ drill_dav_delete() {
 		elsewhere COLIBRI_BENCH_DAV_DELETE
 }
 
+drill_remote_rename() {
+	expect 'bench remote-rename undone ' "a rename on a library over ssh was never planned or run on the host, or the grid's item never took the new name, or the window's Undo never gave the photo its name back" \
+		elsewhere COLIBRI_BENCH_REMOTE_RENAME
+}
+
 if [ -n "${HEADLESS_DIR-}" ]; then
 	# Inside the launch headless.sh set up for the one drill named.
 	"drill_$1"
