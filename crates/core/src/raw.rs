@@ -334,6 +334,15 @@ fn exif_of(meta: &RawMetadata, raw: &RawImage) -> Option<Vec<u8>> {
     Some(out.into_inner())
 }
 
+/// The photosites the RAW at `path` holds, across and down, read without its pixels.
+pub(crate) fn size(path: &Path) -> Result<(u32, u32)> {
+    let params = RawDecodeParams::default();
+    let raw = read(path, |file, decoder, _| {
+        decoder.raw_image(file, &params, true)
+    })?;
+    Ok(((raw.width / raw.cpp.max(1)) as u32, raw.height as u32))
+}
+
 /// What the RAW at `path` says of itself as rawler reads it.
 // ponytail: a walk reads a CR3 whole and a RAF, ORF or RW2's first 8 MiB, once a file. A head and
 // a tail of 1 MiB each, zeros between, read the six samples' metadata alike, but would read a

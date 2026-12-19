@@ -49,6 +49,8 @@ pub struct Pane {
     reverts: RefCell<Vec<(gtk::Revealer, Reset)>>,
     reset_all: gtk::Button,
     overwrite: gtk::Button,
+    /// Says in Overwrite's place that a RAW is saved with Save As alone.
+    raw_note: gtk::Label,
     /// The looks' toggles, in `develop::looks()`'s order.
     looks: RefCell<Vec<gtk::ToggleButton>>,
     /// The split view's toggle, before and after side by side in the loupe.
@@ -104,6 +106,13 @@ impl Pane {
             reverts: RefCell::default(),
             reset_all: gtk::Button::with_label("Reset All"),
             overwrite: gtk::Button::with_label("Overwrite…"),
+            raw_note: gtk::Label::builder()
+                .label("A RAW is never overwritten, so Save As keeps its edits in a new file")
+                .wrap(true)
+                .xalign(0.0)
+                .visible(false)
+                .css_classes(["caption", "dim-label"])
+                .build(),
             looks: RefCell::default(),
             split: gtk::ToggleButton::builder()
                 .label("Before and After")
@@ -482,6 +491,12 @@ impl Pane {
         (self.overwrite).set_tooltip_text(Some(why.unwrap_or("Overwrite the Original")));
     }
 
+    /// Say in Overwrite's place that a RAW is never overwritten, while the pane edits one.
+    pub fn show_raw(&self, raw: bool) {
+        self.overwrite.set_visible(!raw);
+        self.raw_note.set_visible(raw);
+    }
+
     /// Reset All and the saves, at the foot of the pane.
     fn actions(&self) {
         let save = gtk::Button::builder()
@@ -518,6 +533,7 @@ impl Pane {
             .build();
         foot.append(&save);
         foot.append(&more);
+        foot.append(&self.raw_note);
         self.column.append(&foot);
     }
 

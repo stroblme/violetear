@@ -75,7 +75,7 @@ impl Edit {
         let none = adw::StatusPage::builder()
             .icon_name("document-edit-symbolic")
             .title("No Photo to Edit")
-            .description("A photo opened in the loupe is edited here, RAW and video aside")
+            .description("A photo opened in the loupe is edited here, videos aside")
             .build();
         none.add_css_class("compact");
         let video = adw::StatusPage::builder()
@@ -84,9 +84,16 @@ impl Edit {
             .description("Videos are played beside the photos and never changed")
             .build();
         video.add_css_class("compact");
+        let developing = adw::StatusPage::builder()
+            .title("Developing the RAW")
+            .description("Its development is what the editor works on and a save renders")
+            .build();
+        developing.set_paintable(Some(&adw::SpinnerPaintable::new(Some(&developing))));
+        developing.add_css_class("compact");
         let root = gtk::Stack::new();
         root.add_named(&none, Some("none"));
         root.add_named(&video, Some("video"));
+        root.add_named(&developing, Some("developing"));
         root.add_named(&pane.root, Some("photo"));
         let edit = Rc::new(Edit {
             root,
@@ -204,8 +211,17 @@ impl Edit {
         }
     }
 
+    /// Say that the loupe's RAW is being developed in place of the pane, while it has no photo to
+    /// edit, or that it has none once that is done.
+    pub fn set_developing(&self, developing: bool) {
+        if self.item.borrow().is_none() {
+            self.root
+                .set_visible_child_name(if developing { "developing" } else { "none" });
+        }
+    }
+
     /// Offer Overwrite only while the pane edits a photo in a format colibri writes, as it acts
-    /// on that one. Save As follows the photos in front (`Window::sync_front`). Once a library is
+    /// on that one, and say in its place that a RAW is never overwritten. Save As follows the photos in front (`Window::sync_front`). Once a library is
     /// open, which syncs these, LensFun's database is read ahead too.
     pub fn sync_actions(&self) {
         let Some(window) = self.window() else {
@@ -220,6 +236,8 @@ impl Edit {
         let overwritable = unoffered.is_none()
             && (item.as_ref()).is_some_and(|i| save::format_of(i.rel().as_ref()).is_some());
         self.pane.set_overwritable(overwritable, unoffered);
+        let raw = (item.as_ref()).is_some_and(|i| i.photo().kind == colibri_core::Kind::Raw);
+        self.pane.show_raw(raw);
         let action = window.window.lookup_action("overwrite");
         if let Some(action) = action.and_downcast::<gio::SimpleAction>() {
             action.set_enabled(overwritable);
@@ -411,7 +429,7 @@ impl Edit {
         let Some(settings) = self.clipboard.borrow().clone() else {
             return;
         };
-        // RAW, video and HEIF wait for decoders of their own.
+        // Video and HEIF wait for decoders of their own.
         let items: Vec<Item> = (items.iter())
             .filter(|i| colibri_core::decode::decodes(i.rel().as_ref()))
             .cloned()

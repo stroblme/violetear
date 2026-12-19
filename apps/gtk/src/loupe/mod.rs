@@ -242,9 +242,10 @@ impl Loupe {
     }
 
     /// The preview of the photo shown in linear light, which the engine renders from and the
-    /// automatic fixes read.
+    /// automatic fixes read, a RAW's development once it landed (`preview.rs`).
     pub fn pixels(&self) -> Option<Arc<Rgba32F>> {
         match self.decodes.get(&self.item()?.rel())? {
+            Shown::Photo { pixels: None, .. } => self.developed(),
             Shown::Photo { pixels, .. } => pixels,
             Shown::Failed(_) => None,
         }
