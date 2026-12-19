@@ -485,14 +485,14 @@ It follows the [GNOME Human Interface Guidelines](https://developer.gnome.org/hi
 ### Window shell
 
 - `AdwApplicationWindow` > `GtkPaned`, with one `AdwToolbarView` per side, each with its own `AdwHeaderBar`.
-- Each window is a `Window` holding its panes, its tabs, its toasts and the library it is open on, while the process's one `Shell` holds the config every window applies.
+- Each window is a `Window` holding its panes, its tabs, its toasts and the library it is open on, or a photo's folder in a window with no library (Opening a single file), while the process's one `Shell` holds the config every window applies.
 - The library is a `Source` (`source.rs`), a folder here, a library on a host over ssh or one over WebDAV, an enum and not a trait, since the three are fixed, their roots are of different types, and what only a folder here offers is reached through `Source::local`.
   Every view asks the window for it at each read, so a reconnect puts a new link in place under the views as they stand.
   `Source::file` and `Source::thumbnail` answer a local path, the file itself here and a copy in the cache for a library elsewhere, so the core decodes either alike, and only a worker calls them, as they wait on the network.
   A library elsewhere drops on a thread of its own wherever its last handle goes, since reaping ssh takes up to a second and a WebDAV walk runs to its end.
-  A sidebar pane is a page of `Window::panes` and a photo view a page of `Window::tabs`, and both hear of the library's changes in `Window::on_event`.
+  A sidebar pane is a page of `Window::panes` and a photo view a tab of one of the main column's split panes (Tabs), and both hear of the library's changes in `Window::on_event`.
 - The views share each photo as one `Item`, a GObject in the grid's `gio::ListStore`, so a change made through one view shows in every other at once (`item.rs`, `views.rs`).
-  The loupe steps through that store, and `Window::current` names the photos the Info pane shows and the culling keys act on, the photo of the loupe or of the active side of compare or survey while that view is in front, the active photo of the duplicates or the selected suspects of the quality view while that tab is, and the grid's selection otherwise.
+  The loupe steps through that store, and `Window::current` names the photos the Info pane shows and the culling keys act on, the photo of the loupe or of the active side of compare or survey while that view is in front of the pane in front, the active photo of the duplicates or the selected suspects of the quality view while that tab is, and the grid's selection otherwise.
   The duplicate and quality views take the grid's item of each photo it holds and make one for the rest, which the grid takes in turn as it lists the photo, so a window holds one item a photo and a cull in a tab never writes what an edit in the grid has replaced.
 - A burst of the library's news is gathered for 200 ms, and the grid, the folders, the timeline and the open duplicates and quality tabs are then asked again on a worker, so a walk's thousands of changes cost a query every so often and never one each.
 
@@ -563,11 +563,21 @@ It follows the [GNOME Human Interface Guidelines](https://developer.gnome.org/hi
 
 ### Tabs
 
-- One `AdwTabView` + `AdwTabBar` fill the main column, the bar styled `.inline` and hidden while it holds a single tab.
-- The grid's tab is pinned, an icon at the start of the bar with no close button, since a library always has its grid.
-- The loupe, Compare, Survey, the map, the duplicates or similar photos, the quality suspects and the camera are one tab each, opened right after the grid's and reused by every photo opened or search run, as accent reuses its preview tab, and closing one lets go of what it decoded or listed.
-- Terminals are tabs of their own, as many as are opened, at the end of the bar.
-- Close Tab (`Ctrl+W`, `win.close-tab`) closes the tab in front, any but the grid's.
+- The main column splits into panes as accent's does (`panes.rs`), each an `AdwTabView` + `AdwTabBar` nesting in `GtkPaned`s, the bar styled `.inline` and hidden only while the window has one pane holding a single tab.
+- The pane in front is the one the keyboard was last in, by a click into it, a press on its bar or a tab moved there, and its tab in front is what `Window::current`, the Info pane, the culling keys, the photo menu and the commands follow, while every other pane's tab in front is drawn as an outline, as accent's.
+- The grid's tab is pinned, an icon at the start of the bar with no close button, since a library always has its grid, and a window keeps one, as accent's model holds one view of a vault's files.
+- The loupe, Compare, Survey, the map, the duplicates or similar photos, the quality suspects and the camera are one tab each, opened in the pane in front, right after the grid's where that pane holds it, and reused by every photo opened or search run, as accent reuses its preview tab, and closing one lets go of what it decoded or listed.
+- The loupe alone may be open once in each pane, as accent's preview tab is, so two loupes show two photos side by side.
+  Split Right or its siblings on a loupe opens its photo in a second loupe in the new pane, where the arrows step on from it, and a photo opened from the grid shows in the loupe of the pane in front, else in the loupe last in front.
+  Every other view stays one tab of the window, so the map stands beside the grid by moving its tab.
+- Split Right (`Ctrl+\`), Split Left, Split Up and Split Down move the tab in front, or the one whose menu is open, into a new pane on that side, refused for a pane's only tab, and Move Tab Left and Right (`Shift+Alt+Left`, `Shift+Alt+Right`), Up and Down move it into the pane that way, splitting one off where there is none, the keyboard going along, after accent's keys.
+  `F6` and `Shift+F6` give the next or previous pane the keyboard, as `GtkPaned` has them, and Close Tabs in Pane closes every tab of the pane in front but the grid's.
+  A tab's menu holds Split and Move Tab, each to four sides, and Move to New Window.
+- A tab dragged onto another pane's bar moves there, one let go on a pane's middle moves to the end of its bar and one let go on an edge splits the pane there, after accent's drop zones, and a pane whose last tab closes or leaves closes with it, the window keeping one.
+- A loupe's tab let go outside every window, or Move to New Window on it, opens its photo in a window with no library (Opening a single file) and closes, as accent moves a tab into a window with no vault.
+  Any other tab, a loupe of a library elsewhere or one whose photo has edits not saved stays where it is with a toast, and a tab dropped into another window goes back to its own, since one library never has two windows.
+- Terminals are tabs of their own, as many as are opened, at the end of the pane in front.
+- Close Tab (`Ctrl+W`, `win.close-tab`) closes the tab in front of the pane in front, any but the grid's.
 
 ### Status bar
 
@@ -700,14 +710,19 @@ It follows the [GNOME Human Interface Guidelines](https://developer.gnome.org/hi
 - Only the clusters on screen or within half a screen of it get a marker, and a marker whose photos did not change is kept, so a large library costs a few dozen widgets and a pan adds only the markers it brings in.
 - A marker stands on the copy of the world nearest the view, so a cluster across the antimeridian shows on whichever side of it the view is, and the test for being on screen reckons the short way round.
   libshumate clamps a marker's longitude to ±180 and places it by that alone, so a marker past the antimeridian stands on it while its own layout draws its frame the rest of the way at the view's zoom (`map/pin.rs`), as the Geotag preview's dots do too.
-- A click on a marker, or Space on the one with the keyboard, selects its photos in the grid, where the Info pane and the culling keys act on them, and a double-click or Enter opens the loupe on its top photo, or on the first one the grid shows where a closed stack hides the top.
+- A click on a photo's own marker, or Space on the one with the keyboard, selects it in the grid, where the Info pane and the culling keys act on it, and a double-click or Enter opens the loupe on it, or on the first photo the grid shows where a closed stack hides it.
+- A click on a cluster of several photos, or Space or Enter on it, selects them and fans them out on the map, each a marker of its own in a small grid centred on the cluster's point, which reads as a contact sheet and stays compact where rings would grow wide (user decision 2026-12-19).
+  A fan shows 16 markers at most, the last a "+N" one where the cluster holds more, which selects the photos the fan leaves out.
+  The cluster's marker hides under its fan, which folds back as the map moves or zooms, as Escape is pressed or as another cluster fans out, and stays up while a cull or the library's news lays the markers out again.
+  Space or Enter gives the fan's first marker the keyboard, and the arrows walk its markers row by row.
   A right click selects them and opens their menu (Photo menu).
   A marker whose photos are all selected is outlined in the accent colour.
-- The map fits every place into view whenever the folder or the search changes, or places come where there were none, and then the arrows pan, `+` and `-` zoom, Tab reaches the markers and Escape goes back to the grid.
+- The map fits every place into view whenever the folder or the search changes, or places come where there were none, and then the arrows pan, `+` and `-` zoom, Tab reaches the markers and Escape folds a fan or goes back to the grid.
   A fit leaves out the widest gap between the places round the world, so places either side of the antimeridian are framed the short way across it.
   It has no zoom buttons, and `+` and `-` step to the next whole level, as a fit and the clusters reckon in whole levels where libshumate's own step is a fifth of one.
   A press while a step's animation runs goes on from the level it is headed to, the step taken as running for as long as its animation takes, since libshumate declares `animation-completed` with a marshaller for an argument it never passes.
   A fit and Show on Map go no closer than zoom 12, where the world still draws a coast or a name, while the map zooms on to 18 so photos close together still part (user decision 2026-12-15).
+  It never zooms out past where the world fills the view's height, by keys, the wheel, a pinch or a fit, and a taller window zooms it in to there, so the world never shows smaller than the view.
 - A folder without places says so in an `AdwStatusPage` that offers Geotag from GPX….
 
 ### Duplicates and similar photos
@@ -765,7 +780,7 @@ It follows the [GNOME Human Interface Guidelines](https://developer.gnome.org/hi
 - A closed stack's cell takes every photo of its stack while Delete Whole Stacks is on (Preferences, `trash_stacks` in the config, on by default) and only its top while it is off, and with every photo shown on its own Delete takes the selected photos alone.
   The duplicates and quality views show photos and not cells, so there a photo goes alone.
 - A file GIO cannot trash, as one on a system mount such as `/tmp` or in a sandbox without a trash portal, comes up in one "Delete Permanently?" question that says it cannot be undone, as accent's Delete does (user decision 2026-12-16), so such a photo is asked about twice.
-- The tab view hears Delete once the view in front has let it by, in the grid, the loupe, compare, survey and the duplicates and quality views, so a text being typed into, a loupe tool and the Edit pane keep it for their own, removing a disc or a curve point and resetting a slider.
+- The main column hears Delete once the view in front has let it by, in the grid, the loupe, compare, survey and the duplicates and quality views, so a text being typed into, a loupe tool and the Edit pane keep it for their own, removing a disc or a curve point and resetting a slider.
 - The loupe then shows the next photo, or the one before it at the end, and the grid selects the photo after the last one gone, as the watcher's news removes their rows.
   Compare steps its candidate on, or makes the candidate the select where the select went, and survey drops their tiles.
 - A library elsewhere has no Trash of the desktop's, so there Delete asks one question, as accent's remote vault does.
@@ -972,7 +987,7 @@ It follows the [GNOME Human Interface Guidelines](https://developer.gnome.org/hi
 ### Primary menu
 
 - It holds what the window does whichever photo is in front, after accent's `primary_actions`.
-  Its sections hold Open Folder…, Open Remote Library…, Add Nextcloud Account… and Open Recent…, then Import…, then Map, Find Duplicates…, Find Similar Photos… and Find Blurred or Badly Exposed…, then New Terminal, then Preferences, Keyboard Shortcuts, About Colibri and Quit, and `F10` opens it.
+  Its sections hold Open Folder…, Open File…, Open Remote Library…, Add Nextcloud Account… and Open Recent…, then Import…, then Map, Find Duplicates…, Find Similar Photos… and Find Blurred or Badly Exposed…, then New Terminal, then Preferences, Keyboard Shortcuts, About Colibri and Quit, and `F10` opens it.
 - A photo's commands are its menu's and the palette's, and Save Search as Smart Album… is its `+` button's beside Smart Albums and the palette's.
 - Labels come from the action table, so the menus, the palette and Keyboard Shortcuts cannot disagree.
 - Keyboard Shortcuts lists the action table's chords and the keys the views handle themselves in the groups of the keyboard table below, and a test keeps every chord of the table in it.
@@ -982,7 +997,7 @@ It follows the [GNOME Human Interface Guidelines](https://developer.gnome.org/hi
 
 - A `GtkPopoverMenu` of the action table's commands on the current photos, after accent's file menus, opened by a right click on a grid cell, the loupe's photo, a side of compare, a survey, duplicate or quality tile or a map marker.
   The Menu key or Shift+F10 opens it on the photo with the keyboard in the grid and the quality view, on the loupe's photo, on the active photo of compare, survey and the duplicates, and on the marker with the keyboard.
-  The tab view hears them once the view in front has let them by, so one handler serves every view, while a marker hears them itself, as it selects its photos first.
+  The main column hears them once the view in front has let them by, so one handler serves every view, while a marker hears them itself, as it selects its photos first.
 - A right click on a photo of the selection opens the menu of the whole selection, and one on another photo selects it alone first, as a click would, so every command acts on what the menu was opened for through `Window::current`.
   In compare, survey and the duplicates it makes the photo the active one, and on the map it selects the marker's photos.
 - Its sections hold Open, Compare, Survey, Edit and Slideshow, then Rating, Flag and Label as submenus of the culling keys' choices, then Rename… and Geotag from GPX…, then Show on Map, Show in Files, which shows the photo selected in the file manager through `GtkFileLauncher`, Copy Path and Open in Terminal, which opens a shell in the photo's folder, then Save As…, Apply a Preset to the Selection… and Print…, then Move to Trash… (Deleting).
@@ -1000,16 +1015,19 @@ It follows the [GNOME Human Interface Guidelines](https://developer.gnome.org/hi
 ### Opening a library
 
 - A window is open on one library at a time, and opening another drops the one before it along with its worker.
-- A library picked from the recent libraries, in Open Recent or in the empty state's list, opens in a window of its own, as accent's opening does, so the window it was picked in keeps its library and its edits not saved (user decision 2026-12-17).
-  A library open in a window already raises that window instead, after accent's "one vault never has two windows", and a window with no library open takes the library itself, as accent's start screen gives way to the vault's window.
+- A library opened from a window that has another, picked in Open Recent or the empty state's list, by Open Folder…, Open Remote Library… or Add Nextcloud Account…, or named by a second launch, opens in a window of its own, the start screen's where one is up, as accent's opening does, so the window it was asked from keeps its library and its edits not saved (user decision 2026-12-17).
+  A library open in a window already raises that window instead, whichever way it is opened, after accent's "one vault never has two windows", and a window with no library open takes the library itself, as accent's start screen gives way to the vault's window.
   Where another window has it open, that window comes up and the empty one goes, unless it holds a tab such as a terminal's.
   A folder found gone is said in the window it was picked in.
-  Open Folder…, Open Remote Library… and Add Nextcloud Account… open in the window they were asked from, and a second launch's library opens in the first window, even where another window has it open.
+  A library elsewhere connects from the window it was asked from and gets its window once it has opened, so a connection that fails or is cancelled leaves none, and one that lands after another window has opened the library is let go and that window raised.
+- Shift+Return in Open Recent opens the library picked in place of the window's own, once edits not saved there are given up, as accent's does.
+- New Window (`app.new-window`) opens the start screen, as accent's does, from the palette, from the launcher's menu through the desktop file's `new-window` action and from `colibri --new-window`, and a second New Window presents the one start screen there is.
 - Open Folder… (`Ctrl+O`, `win.open-folder`) asks for a folder in `GtkFileDialog`, and the main column's empty state offers it as a pill button over Open Remote Library… and Add Nextcloud Account… and the recent libraries.
 - Opening titles the window with the library's name over where it is, a folder from home, `host:/path` over ssh or a Nextcloud folder on its server, and makes it the newest recent library and the one reopened at startup.
 - The recent list keeps ten libraries, newest first, each removable, a folder by its path beside a folder's icon and a library elsewhere by its address, `ssh://host/path` or a Nextcloud folder's WebDAV address, beside a server's.
   A folder found gone shows dimmed until it is removed, while a library elsewhere is never looked for, since drawing the list would then reach the network.
-- `colibri <folder>` opens that folder, or `colibri ssh://host/path` that library, and since colibri is a single-instance GApplication a second launch hands it to the running window.
+- `colibri <folder>` opens that folder, or `colibri ssh://host/path` that library, and since colibri is a single-instance GApplication a second launch hands it to the running instance, which opens it as above.
+  `colibri <photo>` opens the photo with no library (Opening a single file).
   Launched without one, colibri reopens the last library if it is still there, or connects to it again where it is elsewhere.
 - The library's events reach the main loop through a channel it awaits, never a polling timer, and those of a dropped library still on their way never reach the next one.
 
@@ -1040,6 +1058,14 @@ It follows the [GNOME Human Interface Guidelines](https://developer.gnome.org/hi
 - The window's sidecar writes are awaited before it lets go of a library for another, so a write crossing a slow link is never cut off and the main loop never waits on it.
 - Over a link of 340 ms round trip, a first connection to a host took 72 s to its grid's 62 thumbnails, 30 s of it the server's upload, and a later one 34 s, most of it the thumbnails fetched four at a time at about a second each, while a rating was in the host's sidecar about 0.2 s after its key by the two machines' clocks (2026-12-14).
   The generated library on Nextcloud 35 in a local container, beside the sample photos a new account gets, took 14 s from Open to its grid's 70 thumbnails, the first walk included.
+
+### Opening a single file
+
+- `colibri photo.jpg`, a second launch's photo and Open File… (`win.open-file`), in the primary menu and on the start screen, open a photo in a window with no library, after accent's window without a vault, which shows it in the loupe while the arrows step through the other photos of its folder (user decision 2026-12-19).
+- The folder's own photos, and none of its subfolders', are read from the folder into an index held in memory (`Library::loose`), so nothing but their sidecars is written to disk and the folder never becomes a library, a recent one or the one reopened at startup, and no worker watches it.
+- The culling keys write sidecars as anywhere, and Edit and Save As work, while the views over a whole library are not offered, the grid with its search, the Folders and Library panes with the timeline, the map, Go to Photo, the duplicates and the quality scan, and neither are Import, Rename, Move to Trash, Geotag and the slideshow, as no worker would hear what they change.
+  Escape in the loupe has no grid to go back to, closing its last tab closes the window, and the window is titled after the photo shown over its folder.
+- A photo of a library a window has open opens in that window's loupe instead, and one of the folder a window with no library shows opens there, while a photo of another folder gets a window of its own, the start screen's where one is up.
 
 ### Preferences
 
@@ -1149,11 +1175,11 @@ It follows the [GNOME Human Interface Guidelines](https://developer.gnome.org/hi
 | Action | Keys |
 | --- | --- |
 | Map | `M` |
-| Select a Cluster's Photos | `Space`, click |
-| Open a Cluster's Top Photo in the Loupe | `Enter`, double-click |
-| Pan the Map | arrows |
+| Select a Photo or Fan a Cluster Out | `Space`, click |
+| Open a Photo in the Loupe | `Enter`, double-click |
+| Pan the Map, Walk a Fan's Markers | arrows |
 | Zoom In or Out a Level | `+`, `-` |
-| Back to the Grid | `Escape` |
+| Fold a Fan, Back to the Grid | `Escape` |
 
 ### Compare and survey
 
@@ -1166,6 +1192,16 @@ It follows the [GNOME Human Interface Guidelines](https://developer.gnome.org/hi
 | Link or Unlink Zoom in Compare | `L` |
 | Move in Survey | arrows |
 | Drop From Survey | `/` |
+
+### Tabs and panes
+
+| Action | Keys |
+| --- | --- |
+| Split Right | `Ctrl+\` |
+| Move Tab Left, Right | `Shift+Alt+Left`, `Shift+Alt+Right` |
+| Next or Previous Pane | `F6`, `Shift+F6` |
+
+Split Left, Up and Down, Move Tab Up and Down, Move to New Window, Close Tabs in Pane and New Window have no chord, and run from a tab's menu or the palette, as accent's do.
 
 ### Culling
 
