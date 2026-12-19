@@ -137,7 +137,11 @@ pub(crate) fn read(path: &Path) -> Result<Source> {
     if format == Some(ImageFormat::Png) {
         icc = color::png_profile(&png_info(path)?, icc);
     }
-    let exif = decoder.exif_metadata().map_err(failed)?;
+    let mut exif = decoder.exif_metadata().map_err(failed)?;
+    if format == Some(ImageFormat::Tiff) && exif.is_none() {
+        // `image` hands out none of a TIFF's, which lies in its own directories.
+        exif = crate::exif::of_tiff(path);
+    }
     // Only a save reads these, so one that does not read costs only itself. A PNG's decoder hands
     // out its IPTC as ImageMagick's text profile, which is left out.
     let xmp = decoder.xmp_metadata().ok().flatten();
@@ -664,6 +668,30 @@ mod tests {
 
         let source = read(&path).unwrap();
         assert_eq!((source.image.width(), source.image.height()), (w, h));
+    }
+
+    #[test]
+    fn a_tiffs_exif_comes_from_its_own_directories() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("canon.tif");
+        let mut out = std::io::Cursor::new(Vec::new());
+        let mut tiff = tiff::encoder::TiffEncoder::new(&mut out).unwrap();
+        let mut image = tiff
+            .new_image::<tiff::encoder::colortype::RGB8>(2, 2)
+            .unwrap();
+        (image.encoder())
+            .write_tag(tiff::tags::Tag::Make, "Canon")
+            .unwrap();
+        image.write_data(&[128; 12]).unwrap();
+        std::fs::write(&path, out.into_inner()).unwrap();
+
+        let exif = decode(&path).unwrap().exif.expect("the TIFF's EXIF");
+        let exif = ::exif::Reader::new().read_raw(exif).unwrap();
+        let make = exif.get_field(::exif::Tag::Make, ::exif::In::PRIMARY);
+        assert_eq!(
+            make.map(|f| f.display_value().to_string()),
+            Some("\"Canon\"".into())
+        );
     }
 
     /// A preview of a 24 MP JPEG at 2048 px and its peak memory, on the P-cores of a release build:

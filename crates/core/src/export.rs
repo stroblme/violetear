@@ -290,7 +290,7 @@ pub fn export(source: &Path, params: &Params, dest: &Path, opts: &ExportOptions)
     if let Some(mark) = &opts.watermark {
         watermark(&mut pixels, mark);
     }
-    let exif = (decoded.exif).or_else(|| crate::exif::of_tiff(source));
+    let exif = decoded.exif;
     let exif = match opts.metadata {
         Metadata::All => exif,
         Metadata::NoGps => exif
