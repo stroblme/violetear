@@ -323,7 +323,10 @@
 //!   size to 300 % off its middle, steps three photos on at once with each decode held back and
 //!   prints `bench zoom step zoom=<z> centre=<x>,<y> of <x>,<y>`, and steps once more fitted,
 //!   printing `bench zoom step fitted=true`, exiting 1 where a step lost the zoom or the centre or
-//!   zoomed a photo stepped to from a fitted one.
+//!   zoomed a photo stepped to from a fitted one. Then it steps three on from 300 % again and fits
+//!   the photo while it decodes, printing `bench zoom step ctrl0 fitted=true`, and steps from a
+//!   photo at 200 % across a video, printing `bench zoom step video kept=true`, exiting 1 where
+//!   the kept zoom overrode the fit or the video lost it.
 //! - `COLIBRI_BENCH_LOADING=1` (or `<file.png>` for pictures of the loupe's spinners) with a
 //!   folder: opens a small photo in the loupe and prints `bench loading quick landed=<ms>
 //!   spinner=false`, then with every decode held back 400 ms another photo as `bench loading slow

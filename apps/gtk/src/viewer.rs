@@ -403,11 +403,13 @@ impl Viewer {
         });
     }
 
-    /// Hold `item` as the one shown without decoding it, as the loupe plays a video in its place.
-    pub fn hold(&self, item: &Item) {
+    /// Hold `item` as the one shown without decoding it, as the loupe plays a video in its place,
+    /// keeping `view` for the photo shown after it, as a step across a video keeps the zoom.
+    pub fn hold(&self, item: &Item, (zoom, centre): View) {
         self.item.replace(Some(item.clone()));
         self.zoom.set(None);
-        self.next.set(None);
+        self.next
+            .set(zoom.map(|zoom| (zoom, centre.map(|c| c.unwrap_or(0.5)))));
         self.wait.done();
         self.sharpened();
         self.stand_in.take();
@@ -547,6 +549,16 @@ impl Viewer {
     /// The zoom a step in, or out with `out`, goes to from the one the photo is drawn at.
     pub fn stepped(&self, out: bool) -> Option<f64> {
         self.zoom_now().map(|zoom| stepped_zoom(zoom, out))
+    }
+
+    /// Draw the photo at `zoom`, or fitted with `None`, as a key or a command asks, which a photo
+    /// still decoding takes as it lands in place of the zoom a step kept for it.
+    pub fn ask_zoom(&self, zoom: Option<f64>) {
+        if !matches!(self.shown(), Some(Shown::Photo { .. })) {
+            let centre = self.next.get().map_or([0.5; 2], |(_, centre)| centre);
+            self.next.set(zoom.map(|zoom| (zoom, centre)));
+        }
+        self.set_zoom(zoom, None);
     }
 
     /// Draw the photo at `zoom`, or fitted with `None`, keeping what is under `at`, or the middle

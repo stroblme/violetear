@@ -226,6 +226,76 @@ async fn zoom_kept(window: &Rc<Window>, shot: &Path) {
     if fitted.is_some() {
         fail("zoom", "a step from a fitted photo zoomed the next");
     }
+    // Fitted with Ctrl+0 while the photo stepped to still decodes, which takes it as it lands.
+    window.open_loupe(first as u32);
+    until(&win, || viewer.zoom()).await;
+    viewer.set_zoom(Some(3.0), None);
+    crate::decodes::DELAY_MS.store(300, Ordering::Relaxed);
+    for _ in 0..3 {
+        loupe.step(1);
+    }
+    loupe.set_zoom(None);
+    let landed = until(&win, || {
+        (viewer.item().as_ref() == Some(&third))
+            .then(|| viewer.zoom())
+            .flatten()
+    })
+    .await;
+    crate::decodes::DELAY_MS.store(0, Ordering::Relaxed);
+    println!("bench zoom step ctrl0 fitted={}", landed.is_none());
+    if landed.is_some() {
+        fail(
+            "zoom",
+            "the kept zoom overrode Ctrl+0 pressed while the photo decoded",
+        );
+    }
+    // A step across a video keeps the zoom for the photo after it: an undated copy of a scan
+    // named between the two undated videos lies between them, followed by the scan itself.
+    let Some(root) = window
+        .library()
+        .and_then(|l| Some(l.local()?.root().to_path_buf()))
+    else {
+        fail("zoom", "no library here");
+    };
+    super::only_in_tmp("zoom", &root);
+    let between = "2026/2026-01 Family/PXL_20260101_150400000.png";
+    if std::fs::copy(root.join("Scans/postcard-1.png"), root.join(between)).is_err() {
+        fail("zoom", "cannot copy the scan");
+    }
+    let image = |items: &[crate::item::Item], at: usize| {
+        items
+            .get(at)
+            .is_some_and(|i| i.photo().kind == colibri_core::Kind::Image)
+    };
+    let (items, video) = until(&win, || {
+        let items: Vec<_> = grid.items().collect();
+        let video = (1..items.len()).find(|&at| {
+            items[at].photo().kind == colibri_core::Kind::Video
+                && image(&items, at - 1)
+                && image(&items, at + 1)
+        })?;
+        Some((items, video))
+    })
+    .await;
+    window.open_loupe(video as u32 - 1);
+    until(&win, || viewer.zoom()).await;
+    viewer.set_zoom(Some(2.0), None);
+    loupe.step(1);
+    loupe.step(1);
+    let after = items[video + 1].clone();
+    let kept = until(&win, || {
+        (viewer.item().as_ref() == Some(&after))
+            .then(|| viewer.zoom())
+            .flatten()
+    })
+    .await;
+    println!(
+        "bench zoom step video kept={}",
+        kept.is_some_and(|z| (z - 2.0).abs() < 1e-6)
+    );
+    if kept.is_none() {
+        fail("zoom", "a step across a video lost the zoom");
+    }
 }
 
 /// The loupe stepped through up to 30 photos at once, no video among them, each decode held back:

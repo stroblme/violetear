@@ -267,7 +267,7 @@ impl Loupe {
             Some(library.root().join(item.rel()))
         });
         if let Some(path) = local.filter(|_| item.photo().kind == Kind::Video) {
-            self.viewer.hold(item);
+            self.viewer.hold(item, view);
             self.video.show(&path);
             self.viewer.page.set_visible_child_name("video");
         } else {
@@ -332,8 +332,8 @@ impl Loupe {
             Key::y | Key::Y if !ctrl => self.toggle_split(),
             Key::plus | Key::equal | Key::KP_Add => self.step_zoom(false),
             Key::minus | Key::KP_Subtract => self.step_zoom(true),
-            Key::_0 | Key::KP_0 if ctrl => self.viewer.set_zoom(None, None),
-            Key::_1 | Key::KP_1 if ctrl => self.viewer.set_zoom(Some(1.0), None),
+            Key::_0 | Key::KP_0 if ctrl => self.viewer.ask_zoom(None),
+            Key::_1 | Key::KP_1 if ctrl => self.viewer.ask_zoom(Some(1.0)),
             _ if window.view_key(key, state) => {}
             _ => {
                 let items: Vec<Item> = self.item().into_iter().collect();
@@ -398,7 +398,7 @@ impl Loupe {
 
     /// Draw the photo at `zoom`, or fitted with `None`, as `Ctrl+1` and `Ctrl+0` do.
     pub fn set_zoom(&self, zoom: Option<f64>) {
-        self.viewer.set_zoom(zoom, None);
+        self.viewer.ask_zoom(zoom);
         self.redraw_tools();
     }
 
