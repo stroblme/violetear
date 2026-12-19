@@ -209,9 +209,7 @@ pub fn video(window: &Rc<Window>, hold: bool) {
                     fail("video", &said.borrow());
                 }
                 window.shell.config.borrow_mut().autoplay_videos = false;
-                window
-                    .tabs
-                    .set_selected_page(&window.tabs.page(&loupe.page));
+                window.bring_child(&loupe.page);
                 phase.set(Video::Resume(Instant::now(), left_at, left - 0.1, None));
             }
             Video::Resume(at, left_at, left, since) => {

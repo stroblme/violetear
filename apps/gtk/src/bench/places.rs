@@ -81,6 +81,7 @@ pub fn map(window: &Rc<Window>) {
     // The photos shown from west of the antimeridian.
     let mut west = 0;
     poll(window, move |window| {
+        super::windows::keep_chrome(window);
         let Some(library) = window.library().filter(|_| WALKED.get()) else {
             return false;
         };
@@ -288,6 +289,11 @@ pub fn map(window: &Rc<Window>) {
                     eprintln!("bench map: a click on a cluster never fanned it out");
                     std::process::exit(1);
                 };
+                if let Some(dir) = super::windows::shots()
+                    && !super::shot(&window.window, &dir.join("fanned-cluster.png"))
+                {
+                    return false;
+                }
                 println!("bench map fan clicked markers={fanned} photos={of}");
                 if fanned != of.min(16) {
                     eprintln!("bench map: the fan shows {fanned} markers for {of} photos");

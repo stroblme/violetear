@@ -442,6 +442,22 @@
 //!   opened=<rel>` once a window of its own shows it, then again on the first photo and prints
 //!   `bench single same-folder windows=2 shown=<rel>` once the first window shows it. It exits 1
 //!   where the window offers a view of a whole library or a photo of its folder opens elsewhere.
+//! - `COLIBRI_BENCH_SHOTS=<dir>` beside `COLIBRI_BENCH_WINDOWS`, `_PANES`, `_SINGLE` or `_MAP`
+//!   writes into `<dir>` a picture of each window once a folder opened in the second, of the two
+//!   loupes side by side, of the window with no library once it stepped, and of a fanned cluster.
+//! - `COLIBRI_BENCH_PANES=1` with a folder inside `/tmp`: opens the loupe, presses `Ctrl+\`, Right and `4` through
+//!   `build-aux/xtest.py` and prints `bench panes split panes=2 loupes=2 left=<rel> right=<rel>
+//!   current=<rel>` once the second loupe shows the next photo, then clicks into the first pane and
+//!   prints `bench panes front=first current=<rel>`, presses `F6` and prints `bench panes f6
+//!   current=<rel>` once the second is in front, presses `Shift+Alt+Right` on the grid and
+//!   prints `bench panes moved grid=true panes=2`, closes the first pane's tabs and prints `bench
+//!   panes closed panes=1 loupes=1`, moves the map into a pane below, drags the loupe's tab onto
+//!   its middle, printing `bench panes dragged into=middle panes=2 second=2`, and back onto the
+//!   end of the first pane's bar, printing `bench panes dragged into=bar panes=2 second=1`, then
+//!   moves it to a new window, printing `bench panes apart windows=2 loose=true`. It exits 1 where a split, a move, a close
+//!   or a drag leaves the panes otherwise, the culling keys miss the photo of the pane in front or
+//!   the loupe moved to a new window opens no window of its own. A tab let go outside every window
+//!   is not dragged, as Xvfb's bare root window never ends such a drag.
 //! - `COLIBRI_BENCH_RECENT=1` (or `<file.png>` for a picture of Open Recent) with a folder inside
 //!   `/tmp`: adds the launch's empty library and a missing folder to the recent libraries, opens
 //!   Open Recent and presses Down and Delete through `build-aux/xtest.py`, printing `bench recent
@@ -700,6 +716,9 @@ pub fn install_bench_hooks(window: &Rc<Window>) {
     }
     if std::env::var_os("COLIBRI_BENCH_SINGLE").is_some() {
         windows::single(window);
+    }
+    if std::env::var_os("COLIBRI_BENCH_PANES").is_some() {
+        windows::panes(window);
     }
     if std::env::var_os("COLIBRI_BENCH_RECENT").is_some() {
         commands::recent(window);

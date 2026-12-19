@@ -194,8 +194,9 @@ impl Survey {
             let handler = selection.connect_selection_changed(move |_, _, _| follow());
             followed.push((selection.upcast(), handler));
         }
-        let handler = window.tabs.connect_selected_page_notify(move |_| follow());
-        followed.push((window.tabs.clone().upcast(), handler));
+        let tabs = window.tabs();
+        let handler = tabs.connect_selected_page_notify(move |_| follow());
+        followed.push((tabs.upcast(), handler));
     }
 
     fn unfollow(&self) {
@@ -453,7 +454,7 @@ impl Survey {
         let left = self.tiles.borrow().len();
         if left == 0 {
             if self.page.parent().is_some() {
-                window.tabs.close_page(&window.tabs.page(&self.page));
+                window.close_tab(&self.page);
             }
             window.grid_with(None);
         } else {

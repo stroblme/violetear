@@ -73,7 +73,7 @@ impl Shell {
     /// Present a window on the start screen, the one there is already, as there is only ever one.
     fn start_screen(self: &Rc<Self>, app: &adw::Application) {
         let empty = (self.windows.borrow().iter())
-            .find(|w| w.library().is_none() && w.tabs.n_pages() == 0)
+            .find(|w| w.library().is_none() && w.tabs().n_pages() == 0)
             .cloned();
         empty
             .unwrap_or_else(|| self.new_window(app))
@@ -156,11 +156,39 @@ impl Shell {
             return window.pick_photo(&rel, true);
         }
         let empty = (windows.iter())
-            .find(|w| w.library().is_none() && w.tabs.n_pages() == 0)
+            .find(|w| w.library().is_none() && w.tabs().n_pages() == 0)
             .cloned();
         let window = empty.unwrap_or_else(|| self.new_window(app));
         window.window.present();
         window.show_file(&path);
+    }
+
+    /// The window whose view or shell `child` is the page of.
+    pub(crate) fn owner_of(&self, child: &gtk::Widget) -> Option<Rc<Window>> {
+        (self.windows.borrow().iter())
+            .find(|w| w.owns(child))
+            .cloned()
+    }
+
+    /// Whether the pointer is over one of the windows, where a tab let go on nothing that takes
+    /// it goes back rather than into a window of its own, after accent's. Asked of each window's
+    /// surface, as the surface under the pointer on X11 is the drag's icon.
+    pub(crate) fn pointer_inside(&self) -> bool {
+        let pointer = (gtk::gdk::Display::default())
+            .and_then(|display| display.default_seat())
+            .and_then(|seat| seat.pointer());
+        let Some(pointer) = pointer else {
+            return false;
+        };
+        let windows = self.windows.borrow();
+        (windows.iter())
+            .filter_map(|w| w.window.surface())
+            .any(|surface| {
+                surface.device_position(&pointer).is_some_and(|(x, y, _)| {
+                    (0.0..f64::from(surface.width())).contains(&x)
+                        && (0.0..f64::from(surface.height())).contains(&y)
+                })
+            })
     }
 
     /// The window that has the library at `address` open.
@@ -175,7 +203,7 @@ impl Shell {
     pub(crate) fn window_beside(self: &Rc<Self>, from: &Window) -> Option<Rc<Window>> {
         let empty = (self.windows.borrow().iter())
             .find(|w| !std::ptr::eq(w.as_ref(), from) && w.library().is_none())
-            .filter(|w| w.tabs.n_pages() == 0)
+            .filter(|w| w.tabs().n_pages() == 0)
             .cloned();
         let app = from
             .window

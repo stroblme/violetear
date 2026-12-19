@@ -330,6 +330,11 @@ drill_single() {
 		on_file "2025/2025-08 Alps/IMG_0105.JPG" COLIBRI_BENCH_SINGLE=1
 }
 
+drill_panes() {
+	expect 'bench panes apart windows=2 loose=true' "the loupe never split into a second one by Ctrl+\\, the culling keys missed the pane in front, Shift+Alt+Right, Close Tabs in Pane or a tab's drag never moved the panes' tabs, or the loupe moved to a new window opened no window of its own" \
+		on_copy COLIBRI_BENCH_PANES=1
+}
+
 drill_split() {
 	expect 'bench split backslash tap=on,off hold=on,off' "Y never showed the original left of the divider and the edit right of it, the divider did not follow a drag, or \\ did not toggle on a tap and show the original only while held" \
 		on_copy COLIBRI_BENCH_SPLIT=1

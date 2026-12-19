@@ -57,7 +57,7 @@ impl Window {
         {
             self.replace.set(false);
             open.window.present();
-            if self.library().is_none() && self.tabs.n_pages() == 0 {
+            if self.library().is_none() && self.tabs().n_pages() == 0 {
                 self.window.close();
             }
             return;

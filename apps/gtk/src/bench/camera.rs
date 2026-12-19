@@ -69,7 +69,7 @@ async fn connect(window: &Rc<Window>, fake: &Fake) -> Rc<Camera> {
 
 /// Close the Camera tab and wait for its session to close on `fake`.
 async fn close(window: &Rc<Window>, camera: &Camera, fake: &Fake) {
-    window.tabs.close_page(&window.tabs.page(&camera.page));
+    window.close_tab(&camera.page);
     let closed = || {
         let close = [0x03, 0x10];
         (fake.sent().iter())
@@ -439,15 +439,13 @@ async fn live(window: &Rc<Window>, camera: &Rc<Camera>, fake: &Fake) {
     let Some(grid) = window.grid() else {
         fail("camera", "the library has no grid");
     };
-    window.tabs.set_selected_page(&window.tabs.page(&grid.page));
+    window.bring_child(&grid.page);
     // A frame on its way when the tab left may still land.
     glib::timeout_future(Duration::from_millis(200)).await;
     let paused = fake.frames();
     glib::timeout_future(Duration::from_millis(500)).await;
     let fetched = fake.frames() - paused;
-    window
-        .tabs
-        .set_selected_page(&window.tabs.page(&camera.page));
+    window.bring_child(&camera.page);
     let never = "the live view never came back with the tab";
     soon(&win, 10, "camera", never, || {
         (fake.frames() > paused + 1).then_some(())

@@ -49,7 +49,7 @@ fn busy(window: &Window) -> bool {
 /// Whether the keyboard is on the photos: in the main column's tabs, and neither in a popover
 /// there nor in a text being typed into, such as the grid's search or a terminal.
 fn on_photos(window: &Window, widget: &gtk::Widget) -> bool {
-    widget.is_ancestor(&window.tabs)
+    widget.is_ancestor(&window.root)
         && widget.ancestor(gtk::Popover::static_type()).is_none()
         && !widget.is::<gtk::Editable>()
         && !widget.is::<vte4::Terminal>()

@@ -33,7 +33,7 @@ impl Window {
         if let Some(root) = &library {
             holder::record(&term.id, root, &cwd);
         }
-        self.tabs.set_selected_page(&term.page);
+        self.bring_page(&term.page);
         // From an idle, as the page selected just now is not on screen to take the keyboard yet.
         let view = term.view.downgrade();
         glib::idle_add_local_once(move || {
@@ -76,7 +76,7 @@ fn wire(
             // ponytail: an attach another window took the shell over from ends with 0 too, which
             // forgets a live shell until it next reports a folder.
             holder::forget(&term.id);
-            window.tabs.close_page(&term.page);
+            window.close_tab(&term.page.child());
         }
     });
     if let Some(root) = term.library.clone() {
@@ -103,29 +103,6 @@ pub fn install(window: &Rc<Window>) {
         }
     });
     window.window.add_action(&here);
-
-    // Close Tab ends the tab's shell, the × and Ctrl+W alike, asking first where a program runs
-    // in it, while a tab let go is listed no longer and ends nothing.
-    let weak = Rc::downgrade(window);
-    window.tabs.connect_close_page(move |_, page| {
-        let Some(window) = weak.upgrade() else {
-            return glib::Propagation::Proceed;
-        };
-        let term = (window.terminals.open.borrow().iter())
-            .find(|t| &t.page == page)
-            .cloned();
-        match term {
-            Some(term) if !term.ended.get() && holder::cli().is_some() => {
-                ask_close(&window, term);
-                glib::Propagation::Stop
-            }
-            Some(term) => {
-                end(&window, &term);
-                glib::Propagation::Proceed
-            }
-            None => glib::Propagation::Proceed,
-        }
-    });
 
     // A focused shell keeps the keyboard, so the application's chords are taken away as it gets
     // it and given back as it leaves, and the primary menu's F10 with them, which a program such
@@ -204,8 +181,30 @@ fn ask_close(window: &Rc<Window>, term: Rc<Term>) {
         if close && listed {
             end(&window, &term);
         }
-        window.tabs.close_page_finish(&term.page, close);
+        if let Some(tabs) = window.view_of(&term.page) {
+            tabs.close_page_finish(&term.page, close);
+        }
     });
+}
+
+/// Close Tab ends the tab's shell, the × and Ctrl+W alike, asking first where a program runs in
+/// it, while a tab let go is listed no longer and ends nothing. Each pane asks it of a tab of its
+/// own closing (`panes.rs`).
+pub fn close_page(window: &Rc<Window>, page: &adw::TabPage) -> glib::Propagation {
+    let term = (window.terminals.open.borrow().iter())
+        .find(|t| &t.page == page)
+        .cloned();
+    match term {
+        Some(term) if !term.ended.get() && holder::cli().is_some() => {
+            ask_close(window, term);
+            glib::Propagation::Stop
+        }
+        Some(term) => {
+            end(window, &term);
+            glib::Propagation::Proceed
+        }
+        None => glib::Propagation::Proceed,
+    }
 }
 
 /// Let go of the shells of every library but the one at `root`, which `window` is about to show,
@@ -222,7 +221,7 @@ pub fn let_go(window: &Window, root: Option<&Path>) {
         if term.library.is_none() && !term.ended.get() {
             holder::kill(&term.id, false);
         }
-        window.tabs.close_page(&term.page);
+        window.close_tab(&term.page.child());
     }
 }
 

@@ -1,8 +1,9 @@
 //! The window: a sidebar column and a main column, each with a header bar of its own, and the
 //! library the window is open on.
 //!
-//! A sidebar pane is a page of [`Window::panes`] and a photo view (the grid, the loupe) a page of
-//! [`Window::tabs`], and both hear of the library's changes in [`Window::on_event`]
+//! A sidebar pane is a page of [`Window::panes`] and a photo view (the grid, the loupe) a tab of
+//! one of the main column's split panes (`panes.rs`), and both hear of the library's changes in
+//! [`Window::on_event`]
 //! (`events.rs`). The grid's store is the list every view works from, and [`Window::current`]
 //! says which of its photos the Info pane and the culling keys act on (`views.rs`).
 
@@ -13,6 +14,7 @@ use crate::grid::Grid;
 use crate::history::History;
 use crate::info::Info;
 use crate::loupe::Loupe;
+use crate::panes::Pane;
 use crate::settings::Preferences;
 use crate::shell::Shell;
 use crate::source::Source;
@@ -39,12 +41,22 @@ pub struct Window {
     pub(crate) shell: Rc<Shell>,
     /// The sidebar's panes, one page each.
     pub panes: adw::ViewStack,
-    /// The main column's tabs, one page per photo view.
-    pub tabs: adw::TabView,
+    /// The main column's split panes under their bin, the pane in front and the panes in the
+    /// order they were made, each holding tabs, one per photo view (`panes.rs`).
+    pub(crate) root: adw::Bin,
+    pub(crate) active: RefCell<Rc<Pane>>,
+    pub(crate) splits: RefCell<Vec<Rc<Pane>>>,
+    /// The panes, or the empty state while no pane holds a tab.
+    pub(crate) column: gtk::Stack,
+    /// Where a tab dragged onto a pane was let go, and whether one was let go outside every
+    /// window, which its arrival finishes (`panes.rs`).
+    pub(crate) landing: RefCell<Option<(Rc<Pane>, crate::panes::Zone)>>,
+    pub(crate) apart: Cell<bool>,
+    /// The tab whose menu is open, which its items act on.
+    pub(crate) menu_page: RefCell<Option<adw::TabPage>>,
     /// The bars and the panes focus mode fades (`fade.rs`).
     sidebar_header: adw::HeaderBar,
     header: adw::HeaderBar,
-    tab_bar: adw::TabBar,
     pub(crate) title: adw::WindowTitle,
     /// Shows and hides the sidebar, `F9`.
     toggle: gtk::ToggleButton,
@@ -94,8 +106,10 @@ pub struct Window {
     pub(crate) edit: Rc<Edit>,
     /// The library's photos, one grid a window.
     pub(crate) grid: RefCell<Option<Rc<Grid>>>,
-    /// The one loupe, made at its first opening and reused.
+    /// The loupe last in front, which the photos open in and the Edit pane renders through, of
+    /// `loupes`, one or one a pane (`panes.rs`).
     pub(crate) loupe: RefCell<Option<Rc<Loupe>>>,
+    pub(crate) loupes: RefCell<Vec<Rc<Loupe>>>,
     /// Compare and survey, each made with the grid and reused (`compare.rs`, `survey.rs`).
     pub(crate) compare: RefCell<Option<Rc<crate::compare::Compare>>>,
     pub(crate) survey: RefCell<Option<Rc<crate::survey::Survey>>>,
@@ -212,14 +226,8 @@ impl Window {
         headers.add_widget(&sidebar_header);
         headers.add_widget(&header);
 
-        let tabs = adw::TabView::builder().vexpand(true).build();
-        // Hidden while it holds a single tab, the pinned grid's too, which `autohide` would show.
-        let tab_bar = adw::TabBar::builder()
-            .view(&tabs)
-            .autohide(false)
-            .visible(false)
-            .build();
-        tab_bar.add_css_class("inline");
+        let root = adw::Bin::builder().vexpand(true).build();
+        let first = Window::first_pane(&root);
         let (empty, recent) = start::page();
         let banner = crate::reconnect::banner();
         let toolbar = adw::ToolbarView::new();
@@ -229,8 +237,9 @@ impl Window {
         // The operation bar lies over the bottom of the column, so it reserves no height.
         let busy = Progress::new();
         status.hold_stop(&busy);
+        let content = column(&root, &banner, &empty);
         let main = gtk::Overlay::builder()
-            .child(&column(&tabs, &tab_bar, &banner, &empty))
+            .child(&content)
             .css_classes(["colibri-main"])
             .build();
         main.add_overlay(busy.widget());
@@ -280,10 +289,15 @@ impl Window {
             window,
             shell: shell.clone(),
             panes,
-            tabs,
+            root,
+            active: RefCell::new(first.clone()),
+            splits: RefCell::new(vec![first.clone()]),
+            column: content,
+            landing: RefCell::default(),
+            apart: Cell::new(false),
+            menu_page: RefCell::default(),
             sidebar_header,
             header,
-            tab_bar,
             title,
             toggle,
             menu,
@@ -309,6 +323,7 @@ impl Window {
             edit,
             grid: RefCell::default(),
             loupe: RefCell::default(),
+            loupes: RefCell::default(),
             compare: RefCell::default(),
             survey: RefCell::default(),
             groups: RefCell::default(),
@@ -345,6 +360,7 @@ impl Window {
             });
             glib::Propagation::Stop
         });
+        window.wire_pane(&first);
         window.connect_tabs();
         // The toggle outlives each library's grid, so it asks whichever grid is open, and its
         // choice is the config's, which every window follows.
@@ -483,16 +499,17 @@ impl Window {
         self.toasts.add(Toast::new(title));
     }
 
-    /// What focus mode fades: both header bars, the tab bar, the sidebar's panes and the status
-    /// bar.
-    pub(crate) fn chrome(&self) -> [gtk::Widget; 5] {
-        [
+    /// What focus mode fades: both header bars, the panes' tab bars, the sidebar's panes and the
+    /// status bar.
+    pub(crate) fn chrome(&self) -> Vec<gtk::Widget> {
+        let mut chrome: Vec<gtk::Widget> = vec![
             self.sidebar_header.clone().upcast(),
             self.header.clone().upcast(),
-            self.tab_bar.clone().upcast(),
             self.panes.clone().upcast(),
             self.status.widget().clone(),
-        ]
+        ];
+        chrome.extend(self.bars());
+        chrome
     }
 }
 
@@ -512,35 +529,16 @@ pub(crate) fn name_of(path: &Path) -> String {
     )
 }
 
-/// The main column: the tab view under its bar, shown while it holds more than one tab, and the
-/// banner of a lost link, and `empty` while no tab is open.
-fn column(
-    tabs: &adw::TabView,
-    bar: &adw::TabBar,
-    banner: &adw::Banner,
-    empty: &adw::StatusPage,
-) -> gtk::Stack {
+/// The main column: the banner of a lost link over the panes, and `empty` while no pane holds a
+/// tab (`Window::sync_bars`).
+fn column(root: &adw::Bin, banner: &adw::Banner, empty: &adw::StatusPage) -> gtk::Stack {
     let column = gtk::Box::new(gtk::Orientation::Vertical, 0);
-    column.append(bar);
     column.append(banner);
-    column.append(tabs);
+    column.append(root);
     let content = gtk::Stack::new();
     content.add_named(&column, Some("tabs"));
     content.add_named(empty, Some("empty"));
     content.set_visible_child_name("empty");
-    tabs.connect_n_pages_notify(glib::clone!(
-        #[weak]
-        bar,
-        #[weak]
-        content,
-        move |tabs| {
-            bar.set_visible(tabs.n_pages() > 1);
-            content.set_visible_child_name(match tabs.n_pages() {
-                0 => "empty",
-                _ => "tabs",
-            });
-        }
-    ));
     content
 }
 
@@ -627,7 +625,7 @@ pub fn install_css() {
            .colibri-compact > flowboxchild > button {{ \
            min-width: 0; padding-left: 4px; padding-right: 4px; }} \
          .colibri-compact > flowboxchild {{ padding: 0; }} \
-         {} {} {} {} {} {} {} {} {} {} {}",
+         {} {} {} {} {} {} {} {} {} {} {} {}",
         fade::css(),
         grid::css(),
         crate::tile::css(),
@@ -638,7 +636,8 @@ pub fn install_css() {
         crate::map::css(),
         crate::geotag::css(),
         crate::statusbar::css(),
-        crate::viewer::css()
+        crate::viewer::css(),
+        crate::panes::css()
     ));
     gtk::style_context_add_provider_for_display(
         &display,

@@ -1,6 +1,7 @@
 //! The action table and what the primary menu, Keyboard Shortcuts and About make of it.
 
 use crate::item::Item;
+use crate::panes::Side;
 use crate::views::Front;
 use crate::window::Window;
 use crate::{cull, edit, palette};
@@ -91,6 +92,22 @@ pub const ACTIONS: &[(&str, &str, &[&str])] = &[
     ("win.zoom-actual", "Zoom to 100 %", &[]),
     ("win.terminal", "New Terminal", &["<Primary>j"]),
     ("win.close-tab", "Close Tab", &["<Primary>w"]),
+    // accent's splits: Split Right on VS Code's chord, the other three in the tab menu and the
+    // palette, and Move Tab Left and Right on `Shift+Alt`, Up and Down unbound (`panes.rs`).
+    ("win.split-right", "Split Right", &["<Primary>backslash"]),
+    ("win.split-left", "Split Left", &[]),
+    ("win.split-up", "Split Up", &[]),
+    ("win.split-down", "Split Down", &[]),
+    ("win.move-tab-left", "Move Tab Left", &["<Shift><Alt>Left"]),
+    (
+        "win.move-tab-right",
+        "Move Tab Right",
+        &["<Shift><Alt>Right"],
+    ),
+    ("win.move-tab-up", "Move Tab Up", &[]),
+    ("win.move-tab-down", "Move Tab Down", &[]),
+    ("win.move-to-new-window", "Move to New Window", &[]),
+    ("win.close-pane-tabs", "Close Tabs in Pane", &[]),
     ("win.sidebar", "Toggle Sidebar", &["F9"]),
     ("win.preferences", "Preferences", &["<Primary>comma"]),
     // GNOME's chord for it, `Ctrl+?`.
@@ -157,11 +174,14 @@ pub fn sync_accels(app: &gtk::Application, in_terminal: bool) {
     }
 }
 
-/// Whether a focused terminal keeps `accel` for `action`: New Terminal, Close Tab and the chords
-/// with Control and Shift, which a shell does not use, as accent's terminal keeps them.
+/// Whether a focused terminal keeps `accel` for `action`: New Terminal, Close Tab, Move Tab and
+/// the chords with Control and Shift, which a shell does not use, as accent's terminal keeps them,
+/// while `Ctrl+\` stays the shell's quit.
 fn kept_in_terminal(action: &str, accel: &str) -> bool {
-    matches!(action, "win.terminal" | "win.close-tab")
-        || (accel.contains("<Primary>") && accel.contains("<Shift>"))
+    matches!(
+        action,
+        "win.terminal" | "win.close-tab" | "win.move-tab-left" | "win.move-tab-right"
+    ) || (accel.contains("<Primary>") && accel.contains("<Shift>"))
 }
 
 /// The `win.` actions of `window`, one for each name of [`ACTIONS`] and one for all the choices
@@ -300,10 +320,25 @@ fn run(window: &Rc<Window>, name: &str, target: Option<&glib::Variant>) {
         "zoom-actual" => window.zoom_front(Some(1.0)),
         "terminal" => window.open_terminal(None),
         "close-tab" => {
-            if let Some(page) = window.tabs.selected_page() {
-                window.tabs.close_page(&page);
+            let tabs = window.tabs();
+            if let Some(page) = tabs.selected_page() {
+                tabs.close_page(&page);
             }
         }
+        "split-right" => window.split_tab(Side::Right),
+        "split-left" => window.split_tab(Side::Left),
+        "split-up" => window.split_tab(Side::Up),
+        "split-down" => window.split_tab(Side::Down),
+        "move-tab-left" => window.move_tab(Side::Left),
+        "move-tab-right" => window.move_tab(Side::Right),
+        "move-tab-up" => window.move_tab(Side::Up),
+        "move-tab-down" => window.move_tab(Side::Down),
+        "move-to-new-window" => {
+            if let Some(page) = window.tab_asked() {
+                window.move_apart(&page);
+            }
+        }
+        "close-pane-tabs" => window.close_pane_tabs(),
         "sidebar" => window.toggle_sidebar(),
         "preferences" => window.prefs().present(&window.window),
         "shortcuts" => shortcuts(&window.window),
@@ -501,6 +536,17 @@ impl Facts {
             "win.undo" => self.history.0,
             "win.redo" => self.history.1,
             "win.close-tab" => !matches!(self.front, Front::Grid | Front::None),
+            "win.split-right"
+            | "win.split-left"
+            | "win.split-up"
+            | "win.split-down"
+            | "win.move-tab-left"
+            | "win.move-tab-right"
+            | "win.move-tab-up"
+            | "win.move-tab-down"
+            | "win.close-pane-tabs" => self.front != Front::None,
+            // A loupe's photo of a library here, which opens in a window with no library.
+            "win.move-to-new-window" => self.local && !self.loose,
             // A focused terminal copies and pastes its text with them.
             "win.copy-edits" => self.front == Front::Terminal || images().next().is_some(),
             "win.paste-edits" => {
@@ -775,6 +821,15 @@ const SHORTCUTS: &[(&str, &[Shortcut])] = &[
             Key("Open in Terminal on a Folder's Row", "Menu <Shift>F10"),
         ],
     ),
+    (
+        "Tabs and Panes",
+        &[
+            Action("win.split-right"),
+            Action("win.move-tab-left"),
+            Action("win.move-tab-right"),
+            Key("Focus the Next or Previous Pane", "F6 <Shift>F6"),
+        ],
+    ),
     ("Camera", &[Action("win.shoot"), Action("win.focus")]),
     (
         "Application",
@@ -913,6 +968,7 @@ mod tests {
     fn a_terminal_keeps_only_its_own_chords() {
         assert!(kept_in_terminal("win.terminal", "<Primary>j"));
         assert!(kept_in_terminal("win.close-tab", "<Primary>w"));
+        assert!(kept_in_terminal("win.move-tab-left", "<Shift><Alt>Left"));
         assert!(kept_in_terminal("win.copy-edits", "<Primary><Shift>c"));
         assert!(kept_in_terminal("win.commands", "<Primary><Shift>p"));
         for (action, accel) in [
@@ -920,6 +976,7 @@ mod tests {
             ("win.commands", "<Primary>p"),
             ("app.quit", "<Primary>q"),
             ("win.rename", "F2"),
+            ("win.split-right", "<Primary>backslash"),
         ] {
             assert!(!kept_in_terminal(action, accel), "{action}");
         }

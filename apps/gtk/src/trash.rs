@@ -42,7 +42,7 @@ pub fn connect(window: &Rc<Window>) {
             None => glib::Propagation::Proceed,
         }
     });
-    window.tabs.add_controller(keys);
+    window.root.add_controller(keys);
 }
 
 /// Ask whether to move the current photos to the Trash, and move them once the user says so. A
