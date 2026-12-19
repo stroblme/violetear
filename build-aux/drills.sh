@@ -326,7 +326,7 @@ drill_windows() {
 }
 
 drill_single() {
-	expect 'bench single same-folder windows=2' "a photo named on the command line never showed in the loupe of a window with no library, never stepped through its folder or took a rating, or a second launch never handed its photo to its own window or the first one" \
+	expect 'bench single several windows=4' "a photo named on the command line never showed in the loupe of a window with no library, never stepped through its folder or took a rating, a second launch never handed its photo to its own window or the first one, or photos of two folders named together never opened a window each" \
 		on_file "2025/2025-08 Alps/IMG_0105.JPG" COLIBRI_BENCH_SINGLE=1
 }
 

@@ -455,7 +455,9 @@
 //!   once it is in `edited` beside it, launches
 //!   colibri again on a photo of the Family folder and prints `bench single handed windows=2
 //!   opened=<rel>` once a window of its own shows it, then again on the first photo and prints
-//!   `bench single same-folder windows=2 shown=<rel>` once the first window shows it. It exits 1
+//!   `bench single same-folder windows=2 shown=<rel>` once the first window shows it. Launched
+//!   last on two photos of the Lisbon folder and one of the Coast folder, it prints `bench single
+//!   several windows=4 opened=<rel>,<rel>` once a window of each shows its first photo. It exits 1
 //!   where the window offers a view of a whole library or a photo of its folder opens elsewhere.
 //! - `COLIBRI_BENCH_SHOTS=<dir>` beside `COLIBRI_BENCH_WINDOWS`, `_PANES`, `_SINGLE` or `_MAP`
 //!   writes into `<dir>` a picture of each window once a folder opened in the second, of the two
