@@ -11,7 +11,7 @@ use image::metadata::Orientation;
 use image::{DynamicImage, ImageDecoder, ImageFormat, ImageReader, Rgba32FImage};
 
 use crate::photo::Kind;
-use crate::{Error, Result, color};
+use crate::{Error, Result, color, raw};
 
 /// Linear Rec.2020 RGBA in f32, four values a pixel, row by row from the top left.
 #[derive(Debug, Clone, PartialEq, Default)]
@@ -26,6 +26,8 @@ pub struct Rgba32F {
 pub struct Decoded {
     /// Upright, straight alpha, values below 0 and above 1 kept.
     pub pixels: Rgba32F,
+    /// The photo's upright size whole, which a decode shrunk for the screen is smaller than.
+    pub size: (u32, u32),
     /// The profile the file's pixels are in, its embedded ICC profile, one made of a PNG's cICP or
     /// gAMA, or Rec.2020's for CMYK ink converted into it, `None` for a file read as sRGB.
     pub icc: Option<Vec<u8>>,
@@ -37,7 +39,7 @@ pub struct Decoded {
     pub iptc: Option<Vec<u8>>,
 }
 
-/// The formats decoded so far. HEIF, AVIF and JPEG XL come next, RAW development after them.
+/// The rendered formats decoded so far, HEIF, AVIF and JPEG XL to come. A RAW is developed.
 const FORMATS: [ImageFormat; 5] = [
     ImageFormat::Jpeg,
     ImageFormat::Png,
@@ -61,8 +63,17 @@ pub fn decode(path: &Path) -> Result<Decoded> {
 ///
 /// It is shrunk in the file's own colours before they are converted, as a thumbnail is and as
 /// darktable's mipmaps are, which spares a large photo the conversion of every pixel and its
-/// linear copy, at the cost of fine contrast averaging a little darker than in light.
+/// linear copy, at the cost of fine contrast averaging a little darker than in light. A RAW is
+/// developed at half its size, a third for X-Trans, for anything less than whole, and shrunk from
+/// there in linear light.
 pub fn decode_scaled(path: &Path, max_edge: u32) -> Result<Decoded> {
+    if Kind::of(path) == Some(Kind::Raw) {
+        let mut decoded = raw::develop(path, max_edge != u32::MAX)?;
+        let pixels = std::mem::take(&mut decoded.pixels);
+        let (width, height) = fit(pixels.width, pixels.height, max_edge);
+        decoded.pixels = resized(pixels, width, height, false)?;
+        return Ok(decoded);
+    }
     let Source {
         image,
         mut icc,
@@ -72,6 +83,7 @@ pub fn decode_scaled(path: &Path, max_edge: u32) -> Result<Decoded> {
         orientation,
     } = read(path)?;
     let alpha = image.color().has_alpha();
+    let size = upright((image.width(), image.height()), orientation);
     let mut image = shrink(image, max_edge, alpha)?;
     image.apply_orientation(orientation);
     if let Some(exif) = &mut exif {
@@ -85,6 +97,7 @@ pub fn decode_scaled(path: &Path, max_edge: u32) -> Result<Decoded> {
     };
     Ok(Decoded {
         pixels,
+        size,
         icc,
         exif,
         xmp,
@@ -92,11 +105,14 @@ pub fn decode_scaled(path: &Path, max_edge: u32) -> Result<Decoded> {
     })
 }
 
-/// Whether [`decode`] reads a file of `path`'s name, a rendered format it has a decoder for,
-/// told by the extension alone so a list of photos is sorted without opening any.
+/// Whether [`decode`] reads a file of `path`'s name, a rendered format it has a decoder for or a
+/// RAW, told by the extension alone so a list of photos is sorted without opening any.
 pub fn decodes(path: &Path) -> bool {
-    Kind::of(path) == Some(Kind::Image)
-        && ImageFormat::from_path(path).is_ok_and(|f| FORMATS.contains(&f))
+    match Kind::of(path) {
+        Some(Kind::Raw) => true,
+        Some(Kind::Image) => ImageFormat::from_path(path).is_ok_and(|f| FORMATS.contains(&f)),
+        _ => false,
+    }
 }
 
 /// A photo as its file holds it, before it is turned or converted.
@@ -262,6 +278,17 @@ fn iptc(mut resources: &[u8]) -> Option<Vec<u8>> {
     None
 }
 
+/// `size` as it stands once turned by `orientation`.
+pub(crate) fn upright(size: (u32, u32), orientation: Orientation) -> (u32, u32) {
+    match orientation {
+        Orientation::Rotate90
+        | Orientation::Rotate270
+        | Orientation::Rotate90FlipH
+        | Orientation::Rotate270FlipH => (size.1, size.0),
+        _ => size,
+    }
+}
+
 /// `width` × `height` shrunk to fit `edge` × `edge`, never grown.
 pub(crate) fn fit(width: u32, height: u32, edge: u32) -> (u32, u32) {
     let long = width.max(height);
@@ -321,7 +348,7 @@ mod tests {
             ("a.webp", true),
             ("a.heic", false),
             ("a.avif", false),
-            ("a.CR3", false),
+            ("a.CR3", true),
             ("a.mp4", false),
         ] {
             assert_eq!(decodes(Path::new(name)), decoded, "{name}");

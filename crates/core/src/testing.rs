@@ -52,17 +52,36 @@ pub fn wait(events: &Receiver<Event>, wanted: impl Fn(&Event) -> bool) -> Event 
 }
 
 /// A minimal DNG of `preview`, a baseline JPEG, which it holds as its preview the way Adobe's
-/// converter writes one, in a sub-directory beside an 8 × 8 linear raw, with `orientation` and the
-/// generator's Canon EOS R6 at `taken` (`YYYY:MM:DD HH:MM:SS`) as its EXIF. A real RAW is tens of
-/// megabytes, too large to commit or generate.
+/// converter writes one, in a sub-directory beside its raw, with `orientation` and the generator's
+/// Canon EOS R6 at `taken` (`YYYY:MM:DD HH:MM:SS`) as its EXIF. A real RAW is tens of megabytes,
+/// too large to commit or generate.
+///
+/// The raw is the preview's own colours as an RGGB sensor of the preview's size would record them,
+/// 14 bits over a black level of 512, under a light whose white balance [`DNG_NEUTRAL`] gives and
+/// through sRGB's primaries as its colour matrix, so it develops into the preview's colours.
 pub fn dng(preview: &[u8], orientation: u16, taken: &str) -> Vec<u8> {
-    let (width, height) = image::ImageReader::new(std::io::Cursor::new(preview))
-        .with_guessed_format()
-        .and_then(|r| r.into_dimensions().map_err(std::io::Error::other))
-        .expect("a JPEG");
+    let rgb = image::load_from_memory(preview)
+        .expect("a JPEG")
+        .into_rgb8();
+    let (width, height) = rgb.dimensions();
     let mut out = b"II*\0\0\0\0\0".to_vec();
     let raw = out.len() as u32;
-    out.extend([0; 8 * 8 * 3 * 2]);
+    let encode = |v: u8| {
+        let v = f32::from(v) / 255.0;
+        if v <= 0.04045 {
+            v / 12.92
+        } else {
+            ((v + 0.055) / 1.055).powf(2.4)
+        }
+    };
+    for (x, y, px) in rgb.enumerate_pixels() {
+        // RGGB: red on even rows and columns, blue on odd ones, green between.
+        let c = (y as usize & 1) + (x as usize & 1);
+        let seen = encode(px[c]) * DNG_NEUTRAL[c];
+        let level = 512.0 + seen * f32::from(DNG_WHITE - 512);
+        out.extend((level.round() as u16).to_le_bytes());
+    }
+    let bytes = out.len() as u32 - raw;
     let jpeg = out.len() as u32;
     out.extend_from_slice(preview);
     let exif = ifd(
@@ -92,32 +111,53 @@ pub fn dng(preview: &[u8], orientation: u16, taken: &str) -> Vec<u8> {
             long(0x0117, preview.len() as u32),
         ],
     );
+    // XYZ to linear sRGB under D65, IEC 61966-2-1's, as the camera's colour matrix.
+    let xyz_to_srgb = [32406, -15372, -4986, -9689, 18758, 415, 557, -2040, 10570];
     let main = ifd(
         &mut out,
         vec![
             long(0x00FE, 0),
-            long(0x0100, 8),
-            long(0x0101, 8),
-            short(0x0102, &[16, 16, 16]),
+            long(0x0100, width),
+            long(0x0101, height),
+            short(0x0102, &[16]),
             short(0x0103, &[1]),
-            // LinearRaw, which needs no colour filter pattern.
-            short(0x0106, &[34892]),
+            // A colour filter array.
+            short(0x0106, &[32803]),
             ascii(0x010F, "Canon"),
             ascii(0x0110, "Canon EOS R6"),
             long(0x0111, raw),
             short(0x0112, &[orientation]),
-            short(0x0115, &[3]),
-            long(0x0116, 8),
-            long(0x0117, 8 * 8 * 3 * 2),
+            short(0x0115, &[1]),
+            long(0x0116, height),
+            long(0x0117, bytes),
             long(0x014A, shown),
             long(0x8769, exif),
+            short(0x828D, &[2, 2]),
+            (0x828E, 1, 4, vec![0, 1, 1, 2]),
             // DNGVersion 1.4.
             (0xC612, 1, 4, vec![1, 4, 0, 0]),
+            short(0xC61A, &[512]),
+            short(0xC61D, &[DNG_WHITE]),
+            srationals(0xC621, &xyz_to_srgb, 10000),
+            rationals(
+                0xC628,
+                &DNG_NEUTRAL.map(|v| (v * 10000.0).round() as u32),
+                10000,
+            ),
+            // D65, which the colour matrix is for.
+            short(0xC65A, &[21]),
         ],
     );
     out[4..8].copy_from_slice(&main.to_le_bytes());
     out
 }
+
+/// The white balance [`dng`]'s light asks for, the share of red, green and blue each photosite
+/// records of a grey, as its DNG's `AsShotNeutral`.
+pub const DNG_NEUTRAL: [f32; 3] = [0.5, 1.0, 0.7];
+
+/// The white level of [`dng`]'s raw, 14 bits.
+const DNG_WHITE: u16 = 16383;
 
 /// A TIFF field: its tag, type and count, and its value's bytes, little-endian.
 type Field = (u16, u16, u32, Vec<u8>);
@@ -133,6 +173,20 @@ fn long(tag: u16, value: u32) -> Field {
 
 fn rational(tag: u16, n: u32, d: u32) -> Field {
     (tag, 5, 1, [n.to_le_bytes(), d.to_le_bytes()].concat())
+}
+
+fn rationals(tag: u16, values: &[u32], d: u32) -> Field {
+    let bytes = (values.iter())
+        .flat_map(|n| [n.to_le_bytes(), d.to_le_bytes()].concat())
+        .collect();
+    (tag, 5, values.len() as u32, bytes)
+}
+
+fn srationals(tag: u16, values: &[i32], d: i32) -> Field {
+    let bytes = (values.iter())
+        .flat_map(|n| [n.to_le_bytes(), d.to_le_bytes()].concat())
+        .collect();
+    (tag, 10, values.len() as u32, bytes)
 }
 
 fn ascii(tag: u16, text: &str) -> Field {

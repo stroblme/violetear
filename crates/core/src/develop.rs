@@ -50,6 +50,7 @@ pub use histogram::Histogram;
 pub use lens::{Lens, LensInfo};
 pub use looks::{Look, looks};
 pub use retouch::{Disc, Retouch, Spot, SpotKind};
+pub(crate) use scene::REC2020_TO_XYZ;
 
 /// A photo's adjustments, the identity by default. Sliders run from −1 to 1 unless said otherwise.
 #[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
@@ -599,13 +600,13 @@ impl Lut {
 }
 
 /// A 3×3 matrix, row by row, built in f64 and applied in f32.
-type Mat = [[f64; 3]; 3];
+pub(crate) type Mat = [[f64; 3]; 3];
 
-fn mul(a: &Mat, b: &Mat) -> Mat {
+pub(crate) fn mul(a: &Mat, b: &Mat) -> Mat {
     std::array::from_fn(|r| std::array::from_fn(|c| (0..3).map(|k| a[r][k] * b[k][c]).sum()))
 }
 
-fn inverse(m: &Mat) -> Mat {
+pub(crate) fn inverse(m: &Mat) -> Mat {
     let cofactor = |r: usize, c: usize| {
         let (r0, r1, c0, c1) = ((r + 1) % 3, (r + 2) % 3, (c + 1) % 3, (c + 2) % 3);
         m[r0][c0] * m[r1][c1] - m[r0][c1] * m[r1][c0]
@@ -615,11 +616,11 @@ fn inverse(m: &Mat) -> Mat {
     std::array::from_fn(|r| std::array::from_fn(|c| cofactor(c, r) / det))
 }
 
-fn to_f32(m: &Mat) -> [[f32; 3]; 3] {
+pub(crate) fn to_f32(m: &Mat) -> [[f32; 3]; 3] {
     m.map(|row| row.map(|v| v as f32))
 }
 
-fn times(m: &[[f32; 3]; 3], v: [f32; 3]) -> [f32; 3] {
+pub(crate) fn times(m: &[[f32; 3]; 3], v: [f32; 3]) -> [f32; 3] {
     m.map(|row| row[0] * v[0] + row[1] * v[1] + row[2] * v[2])
 }
 

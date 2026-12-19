@@ -10,7 +10,7 @@
 use super::{Mat, Params, WhiteBalance, inverse, mul, times, to_f32};
 
 /// Rec.2020 RGB to CIE XYZ under D65 (ITU-R BT.2020's primaries).
-pub(super) const REC2020_TO_XYZ: Mat = [
+pub(crate) const REC2020_TO_XYZ: Mat = [
     [0.636_958_048, 0.144_616_904, 0.168_880_975],
     [0.262_700_212, 0.677_998_072, 0.059_301_717],
     [0.0, 0.028_072_693, 1.060_985_058],
