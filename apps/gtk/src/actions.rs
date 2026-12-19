@@ -465,7 +465,7 @@ struct Facts {
     /// Whether a library is open, which a window with no library holding a file's folder is not.
     library: bool,
     /// Whether the window holds a file's folder and no library, whose photos it neither renames,
-    /// trashes nor places, as no worker hears of what that changes.
+    /// trashes nor places, which are offered in a library alone.
     loose: bool,
     /// Whether the library is a folder here, whose photos have paths and shells.
     local: bool,
@@ -599,7 +599,8 @@ impl Window {
     /// would do nothing, so a menu hides it, the palette leaves it out and its chord goes on to
     /// the widget with the keyboard, as accent's `sync_applicable` does. Undo and Redo show as a
     /// pair while the view in front has a history, the empty one greyed so neither moves under
-    /// the pointer, and the status bar shows the view's zoom.
+    /// the pointer, Before and After while a photo is edited, and the status bar shows the view's
+    /// zoom.
     pub(crate) fn sync_front(&self) {
         let facts = Facts::of(self);
         let library = self.library();
@@ -633,12 +634,19 @@ impl Window {
         }
         // Only the grid shows stacks, so the toggle goes with its tab.
         self.stacks.set_visible(facts.front == Front::Grid);
+        // The split view is the loupe's whose photo the Edit pane edits.
+        let edited =
+            (self.loupe()).filter(|_| facts.front == Front::Loupe && self.edit.item().is_some());
+        self.before_after.set_visible(edited.is_some());
+        self.before_after
+            .set_active(edited.is_some_and(|l| l.split_on()));
         let zoom = match facts.zoom {
             Zoom::Photo => self.front_zoom().map(crate::statusbar::zoom_text),
             Zoom::Map => (self.map.borrow().as_ref()).map(|m| format!("Zoom {}", m.zoom().round())),
             Zoom::None => None,
         };
         self.status.set_zoom(zoom.as_deref());
+        self.status.set_grid(facts.front == Front::Grid);
     }
 
     /// Whether the palette lists `action`: the window's own while enabled, the application's
@@ -736,6 +744,10 @@ const SHORTCUTS: &[(&str, &[Shortcut])] = &[
             Key("Show Stacks or Every Photo", "s"),
             Key("Open or Close the Selected Stacks", "<Shift>s"),
             Key("Zoom In, Zoom Out", "plus minus"),
+            Key(
+                "Larger or Smaller Thumbnails",
+                "<Primary>plus <Primary>minus",
+            ),
             Key("Fit, 100 %", "<Primary>0 <Primary>1"),
         ],
     ),

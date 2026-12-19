@@ -26,7 +26,8 @@ use std::sync::atomic::{AtomicBool, Ordering};
 /// the photo's thumbnail.
 type Dropped = Arc<AtomicBool>;
 
-/// Thumbnails kept for photos no cell shows: about 45 MB at the large size.
+/// Thumbnails kept for photos no cell shows: about 45 MB at the large size, and as many fewer as
+/// a larger size's take more.
 const KEEP: usize = 256;
 
 pub struct Thumbs {
@@ -93,14 +94,16 @@ impl Thumbs {
         }
         let mut kept = self.kept.borrow_mut();
         kept.push_back(item.clone());
-        while kept.len() > KEEP {
+        let size = colibri_core::thumb::size_for(self.edge.get()).max(256) as usize;
+        while kept.len() > KEEP * 256 * 256 / (size * size) {
             if let Some(old) = kept.pop_front().filter(|old| !old.is_shown()) {
                 old.forget_thumbnail();
             }
         }
     }
 
-    /// Ask for `item`'s thumbnail while a cell shows it, unless it has one or has been asked for.
+    /// Ask for `item`'s thumbnail while a cell shows it, unless it has one or has been asked for
+    /// at a size of the cache that holds the cells'.
     pub fn want(self: &Rc<Self>, item: &Item) {
         if item.is_shown() {
             self.ask(item, None);
@@ -108,7 +111,7 @@ impl Thumbs {
     }
 
     fn ask(self: &Rc<Self>, item: &Item, cell: Option<&gtk::Widget>) {
-        if item.ask(true) {
+        if item.ask_at(self.edge.get()) {
             return;
         }
         self.queue

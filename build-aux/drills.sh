@@ -130,7 +130,7 @@ drill_grid() {
 }
 
 drill_resize() {
-	expect 'bench resize width=' "the grid never took the columns that fit as the window grew" \
+	expect 'bench resize zoom slider=96,384' "the grid never took the columns that fit as the window grew, or Ctrl+plus, Ctrl+minus or the status bar's slider never sized its cells, or a zoom left a cell at another size or its thumbnail soft" \
 		on_copy COLIBRI_BENCH_RESIZE=1
 }
 
@@ -326,7 +326,7 @@ drill_windows() {
 }
 
 drill_single() {
-	expect 'bench single same-folder windows=2' "a photo named on the command line never showed in the loupe of a window with no library, never stepped through its folder or took a rating, or a second launch never handed its photo to its own window or the first one" \
+	expect 'bench single landed=IMG_0199.JPG reloaded=true' "a photo named on the command line never showed in the loupe of a window with no library, never stepped through its folder or took a rating, a second launch never handed its photo to its own window or the first one, photos of two folders named together never opened a window each, or a photo another tool added to the folder or wrote over the one shown never reached the window" \
 		on_file "2025/2025-08 Alps/IMG_0105.JPG" COLIBRI_BENCH_SINGLE=1
 }
 
@@ -336,7 +336,7 @@ drill_panes() {
 }
 
 drill_split() {
-	expect 'bench split backslash tap=on,off hold=on,off' "Y never showed the original left of the divider and the edit right of it, the divider did not follow a drag, or \\ did not toggle on a tap and show the original only while held" \
+	expect 'bench split header clicks=off,on grid=hidden' "Y never showed the original left of the divider and the edit right of it, the divider did not follow a drag, \\ did not toggle on a tap and show the original only while held, or the header's Before and After did not turn the split view off and on or stayed with the grid in front" \
 		on_copy COLIBRI_BENCH_SPLIT=1
 }
 

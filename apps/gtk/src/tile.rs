@@ -55,6 +55,17 @@ impl Square {
         }
     }
 
+    /// Show the square `edge` logical pixels across, the thumbnail it holds fitted in at once.
+    pub fn set_edge(&self, edge: i32) {
+        self.picture.set_pixel_size(edge);
+        self.frame.set_size_request(edge, edge);
+    }
+
+    /// How many logical pixels the square is across.
+    pub fn edge(&self) -> i32 {
+        self.picture.pixel_size()
+    }
+
     /// Show `item`'s thumbnail, the tint while it is on its way, or the broken-image sign, and
     /// answer the thumbnail.
     pub fn show(&self, item: &Item) -> Option<gdk::Texture> {

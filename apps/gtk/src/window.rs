@@ -70,6 +70,9 @@ pub struct Window {
     /// history.
     pub(crate) undo: gtk::Button,
     pub(crate) redo: gtk::Button,
+    /// Turns the loupe's split view on and off, `Y`, left of Undo and Redo while the photo in
+    /// front can be edited.
+    pub(crate) before_after: gtk::ToggleButton,
     /// Shows the grid's stacks as one cell each while active, `S`, left of the primary menu while
     /// the grid is in front.
     pub(crate) stacks: gtk::ToggleButton,
@@ -220,6 +223,16 @@ impl Window {
         );
         header.pack_end(&redo);
         header.pack_end(&undo);
+        // Shown while the Edit pane edits the loupe's photo (`Window::sync_front`), and off the
+        // keyboard's way, which `Y` covers.
+        let before_after = gtk::ToggleButton::builder()
+            .icon_name("view-dual-symbolic")
+            .tooltip_text("Before and After (Y)")
+            .focus_on_click(false)
+            .valign(gtk::Align::Center)
+            .visible(false)
+            .build();
+        header.pack_end(&before_after);
         // The two headers end at the same height, whatever the text size makes of the window
         // title. The widgets keep the group alive.
         let headers = gtk::SizeGroup::new(gtk::SizeGroupMode::Vertical);
@@ -305,6 +318,7 @@ impl Window {
             retry: Default::default(),
             undo,
             redo,
+            before_after,
             stacks,
             status,
             busy,
@@ -377,6 +391,13 @@ impl Window {
                 window.shell.update(|c| c.stacks = stacks);
             }
         });
+        // On a click and not as it toggles, since the loupe's split view says whether it is on.
+        let weak = Rc::downgrade(&window);
+        window.before_after.connect_clicked(move |_| {
+            if let Some(loupe) = weak.upgrade().and_then(|w| w.loupe()) {
+                loupe.toggle_split();
+            }
+        });
         let weak = Rc::downgrade(&window);
         window.banner.connect_button_clicked(move |_| {
             if let Some(window) = weak.upgrade() {
@@ -422,6 +443,13 @@ impl Window {
         if old.stacks != new.stacks {
             self.stacks.set_active(new.stacks);
         }
+        if old.grid_size != new.grid_size {
+            let at = grid::nearest(f64::from(new.grid_size));
+            if let Some(grid) = self.grid() {
+                grid.set_size(grid::SIZES[at] as i32);
+            }
+            self.status.show_size(at);
+        }
         if old.burst_gap_s != new.burst_gap_s
             && let Some(grid) = self.grid()
         {
@@ -438,6 +466,21 @@ impl Window {
             crate::source::set_hidden(&new.libraries);
             self.folders.set_hidden(&self.hidden());
             self.refresh_soon();
+        }
+    }
+
+    /// Step the grid's cells `by` sizes larger, or smaller where it is negative, as `Ctrl+plus` and
+    /// Ctrl+scroll do.
+    pub(crate) fn zoom_grid(self: &Rc<Self>, by: i32) {
+        let size = self.shell.config.borrow().grid_size;
+        self.size_grid(grid::stepped(size, by));
+    }
+
+    /// Show the grid's cells `size` logical pixels across, a choice the config keeps, so every
+    /// window follows it.
+    pub(crate) fn size_grid(self: &Rc<Self>, size: u32) {
+        if self.shell.config.borrow().grid_size != size {
+            self.shell.update(|c| c.grid_size = size);
         }
     }
 

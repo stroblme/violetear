@@ -1,6 +1,6 @@
 //! Before and after in one photo: the original left of a vertical divider and the edit right of
-//! it, sharing the zoom and the pan, as Lightroom's split view shows them. `Y` or the Edit pane's
-//! toggle turns it on and off, and the divider stays where it was dragged while it is on.
+//! it, sharing the zoom and the pan, as Lightroom's split view shows them. `Y` or the header's
+//! Before and After turns it on and off, and the divider stays where it was dragged while it is on.
 //!
 //! The render thread lays the two together in each render (`preview.rs`, `part.rs`), the
 //! original through the edit's geometry alone, so both halves line up with the same crop and
@@ -75,12 +75,11 @@ pub(super) fn splice(after: &mut [u8], before: &[u8], width: u32, x: f64) {
 }
 
 impl Loupe {
-    /// Turn the split view on or off, as `Y` and the Edit pane's toggle do.
+    /// Turn the split view on or off, as `Y` and the header's Before and After do.
     pub fn toggle_split(self: &Rc<Self>) {
-        let on = !self.split.on.get();
-        self.split.on.set(on);
+        self.split.on.set(!self.split.on.get());
         if let Some(window) = self.window.upgrade() {
-            window.edit.split_changed(on);
+            window.sync_front();
         }
         self.overlay.area.queue_draw();
         self.changed();

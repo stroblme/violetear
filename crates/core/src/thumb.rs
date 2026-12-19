@@ -30,6 +30,20 @@ const SIZES: [(&str, u32); 4] = [
     ("xx-large", 1024),
 ];
 
+/// Which of the spec's [`SIZES`] a thumbnail asked for at `edge_px` is made at: the smallest that
+/// holds it, the largest at most.
+fn at(edge_px: u32) -> usize {
+    (SIZES.iter())
+        .position(|&(_, edge)| edge_px <= edge)
+        .unwrap_or(SIZES.len() - 1)
+}
+
+/// The edge of the spec's size a thumbnail asked for at `edge_px` is made at, so a view that grows
+/// past it knows a larger one is there to ask for.
+pub fn size_for(edge_px: u32) -> u32 {
+    SIZES[at(edge_px)].1
+}
+
 /// The thumbnail of `path` in the cache at `root` (`paths::thumbnails_dir()` for the user's),
 /// made first unless a valid one is there, by colibri or another app.
 ///
@@ -141,9 +155,7 @@ impl Entry {
     fn of(path: &Path, edge_px: u32) -> Result<Entry> {
         let path = std::path::absolute(path).map_err(|e| Error::io(path.display(), e))?;
         let meta = std::fs::metadata(&path).map_err(|e| Error::io(path.display(), e))?;
-        let at = (SIZES.iter())
-            .position(|&(_, edge)| edge_px <= edge)
-            .unwrap_or(SIZES.len() - 1);
+        let at = at(edge_px);
         let uri = uri(&path);
         let name = format!("{:x}.png", md5::compute(&uri));
         let keys = [
@@ -336,6 +348,12 @@ mod tests {
             uri(Path::new("/tmp/a b!$&'()*+,;=:@~[]#%?<>{}|^`\"é")),
             "file:///tmp/a%20b!$&'()*+,%3B=:@~%5B%5D%23%25%3F%3C%3E%7B%7D%7C%5E%60%22%C3%A9"
         );
+    }
+
+    #[test]
+    fn a_size_holds_every_edge_up_to_it() {
+        let sizes: Vec<u32> = [96, 128, 168, 296, 384, 768, 2048].map(size_for).into();
+        assert_eq!(sizes, [128, 128, 256, 512, 512, 1024, 1024]);
     }
 
     #[test]

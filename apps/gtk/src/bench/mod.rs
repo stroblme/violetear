@@ -28,7 +28,14 @@
 //!   grid is painted, narrows the window to 1000 px and widens it to 1400 px through
 //!   `build-aux/xtest.py`, and prints `bench resize width=<w>-><w'> columns before=<n> after=<m>
 //!   fits=<k>`. It exits 1 unless the grid lays out the columns that fit the wider window by
-//!   itself (`grid.rs`).
+//!   itself. Then it zooms the grid by `Ctrl+plus` and `Ctrl+minus`, `bench resize zoom
+//!   keys=168->224->168`, steps it up from its smallest size to its largest, printing `bench
+//!   resize zoom step=<from>-><to> cell=<px> columns=<n> frame=<ms> sharp=<ms> images=<n>` for
+//!   each, from the step to its first frame and to the frame with every image's thumbnail sharp,
+//!   with pictures of the smallest and the largest size at `<file>.smallest.png` and
+//!   `<file>.largest.png`, and clicks the status bar's slider at its ends, `bench resize zoom
+//!   slider=96,384`. It exits 1 where a key or the slider does not step the cells, a cell is drawn
+//!   at another size or a thumbnail stays soft (`grid.rs`).
 //! - `COLIBRI_BENCH_SEARCH=1` (or `<file.png>` for pictures of the search bar shown and hidden)
 //!   with a folder: shows the grid's search bar by `Ctrl+F`, types a query, keeps it with Enter
 //!   and hides it with Escape through `build-aux/xtest.py`, and from the loupe brings it back
@@ -409,10 +416,12 @@
 //! - `COLIBRI_BENCH_SPLIT=1` (or `<file.png>` for a picture of the split view) with a folder:
 //!   opens `DSCF0401.JPG` in the loupe with the Edit pane in front, raises its exposure a stop and
 //!   presses `Y` through `build-aux/xtest.py`, and prints `bench split on left=<a>-><b>
-//!   right=<a>-><b> pane=true` once the left of the divider shows the original and the right the
-//!   edit, `bench split dragged at=0.75` once a drag moved the divider a quarter of the photo, and
+//!   right=<a>-><b> header=true` once the left of the divider shows the original and the right
+//!   the edit, `bench split dragged at=0.75` once a drag moved the divider a quarter of the photo,
 //!   `bench split backslash tap=on,off hold=on,off` once two taps of `\` turned the original on
-//!   and off and a hold showed it only while held (`split.rs`).
+//!   and off and a hold showed it only while held, and `bench split header clicks=off,on
+//!   grid=hidden` once two clicks on the header's Before and After turned the split view off and
+//!   on and the grid in front hid it (`split.rs`).
 //! - `COLIBRI_BENCH_RELOAD=1` (or `<file.png>` for a picture of the banner) with a folder inside
 //!   `/tmp`: opens `DSCF0401.JPG` in the loupe, raises its exposure a stop and writes another
 //!   photo over its file, and prints `bench reload asked` once the banner asks, `bench reload kept
@@ -446,11 +455,17 @@
 //!   once it is in `edited` beside it, launches
 //!   colibri again on a photo of the Family folder and prints `bench single handed windows=2
 //!   opened=<rel>` once a window of its own shows it, then again on the first photo and prints
-//!   `bench single same-folder windows=2 shown=<rel>` once the first window shows it. It exits 1
-//!   where the window offers a view of a whole library or a photo of its folder opens elsewhere.
+//!   `bench single same-folder windows=2 shown=<rel>` once the first window shows it. Launched
+//!   on two photos of the Lisbon folder and one of the Coast folder, it prints `bench single
+//!   several windows=4 opened=<rel>,<rel>` once a window of each shows its first photo. Last it
+//!   copies a photo into the first window's folder as `IMG_0199.JPG` and over the photo shown
+//!   there, and prints `bench single landed=IMG_0199.JPG reloaded=true` once the window lists the
+//!   new photo and the loupe has reloaded the one written over. It exits 1 where the window offers
+//!   a view of a whole library or a photo of its folder opens elsewhere.
 //! - `COLIBRI_BENCH_SHOTS=<dir>` beside `COLIBRI_BENCH_WINDOWS`, `_PANES`, `_SINGLE` or `_MAP`
 //!   writes into `<dir>` a picture of each window once a folder opened in the second, of the two
-//!   loupes side by side, of the window with no library once it stepped, and of a fanned cluster.
+//!   loupes side by side, of the window with no library once it stepped and once it shows the
+//!   photo that landed, and of a fanned cluster.
 //! - `COLIBRI_BENCH_PANES=1` with a folder inside `/tmp`: opens the loupe, presses `Ctrl+\`, Right and `4` through
 //!   `build-aux/xtest.py` and prints `bench panes split panes=2 loupes=2 left=<rel> right=<rel>
 //!   current=<rel>` once the second loupe shows the next photo, then clicks into the first pane and

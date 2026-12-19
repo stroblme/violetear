@@ -16,11 +16,13 @@ use std::time::Duration;
 
 /// `COLIBRI_BENCH_SPLIT`: opens the large photo with the Edit pane in front, raises its exposure
 /// a stop and presses `Y`, then prints `bench split on left=<before>-><after> right=<before>-><after>
-/// pane=<toggle>`, each side's mean level at a quarter and three quarters across, once the left
+/// header=<toggle>`, each side's mean level at a quarter and three quarters across, once the left
 /// shows the original, darker, and the right the edit as it was. It drags the divider a quarter
 /// of the photo to the right, `bench split dragged at=<fraction>`, with a picture at `shot`
-/// unless it is `1`, and last taps `\` twice and holds it, `bench split backslash tap=on,off
-/// hold=on,off`, what each showed during and after. It exits 1 otherwise.
+/// unless it is `1`, taps `\` twice and holds it, `bench split backslash tap=on,off
+/// hold=on,off`, what each showed during and after, and last clicks the header's Before and
+/// After twice and goes back to the grid, `bench split header clicks=off,on grid=hidden`. It
+/// exits 1 otherwise.
 pub fn split(window: &Rc<Window>, shot: Option<PathBuf>) {
     let (weak, win) = (Rc::downgrade(window), window.window.downgrade());
     glib::spawn_future_local(async move {
@@ -39,12 +41,12 @@ pub fn split(window: &Rc<Window>, shot: Option<PathBuf>) {
         let why = "Y never turned the split view on";
         soon(&win, 10, "split", why, || loupe.split_on().then_some(())).await;
         let split = rendered(&win, &loupe).await;
-        let pane = window.edit.split_shown();
+        let header = window.before_after.is_visible() && window.before_after.is_active();
         println!(
-            "bench split on left={:.0}->{:.0} right={:.0}->{:.0} pane={pane}",
+            "bench split on left={:.0}->{:.0} right={:.0}->{:.0} header={header}",
             edit[0], split[0], edit[1], split[1]
         );
-        if split[0] > edit[0] - 10.0 || (split[1] - edit[1]).abs() > 2.0 || !pane {
+        if split[0] > edit[0] - 10.0 || (split[1] - edit[1]).abs() > 2.0 || !header {
             fail(
                 "split",
                 "the left did not show the original or the right not the edit",
@@ -91,8 +93,49 @@ pub fn split(window: &Rc<Window>, shot: Option<PathBuf>) {
         if said != "tap=on,off hold=on,off" {
             fail("split", &said);
         }
+        header_clicks(&window, &loupe).await;
         quit(&win);
     });
+}
+
+/// Click the header's Before and After twice, which turns the split view off and on again as it
+/// shows, and go back to the grid, which hides it.
+async fn header_clicks(window: &Rc<Window>, loupe: &Rc<Loupe>) {
+    let toggle = &window.before_after;
+    let Some(at) = toggle.compute_bounds(&window.window).map(|b| b.center()) else {
+        fail("split", "the header shows no Before and After");
+    };
+    let mut seen = Vec::new();
+    for _ in 0..2 {
+        xtest(&format!(
+            "move {:.0} {:.0}; down; up; sleep 0.3",
+            at.x(),
+            at.y()
+        ))
+        .await;
+        let on = loupe.split_on();
+        seen.push(match on == toggle.is_active() {
+            true => {
+                if on {
+                    "on"
+                } else {
+                    "off"
+                }
+            }
+            false => "apart",
+        });
+    }
+    loupe.page.grab_focus();
+    xtest("move 700 400; key Escape; sleep 0.3").await;
+    let grid = match toggle.is_visible() {
+        true => "shown",
+        false => "hidden",
+    };
+    let said = format!("clicks={} grid={grid}", seen.join(","));
+    println!("bench split header {said}");
+    if said != "clicks=off,on grid=hidden" {
+        fail("split", &said);
+    }
 }
 
 /// Each side's mean level, at a quarter and three quarters across the photo, once the render

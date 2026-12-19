@@ -135,9 +135,9 @@ impl Window {
     }
 
     /// Show the photo at `path` in the loupe of this window, which has no library, stepping
-    /// through the photos of its folder, read from the folder with no index on disk
-    /// (`Library::loose`), as accent's window without a vault shows a file (user decision
-    /// 2026-12-19). The views over a whole library are not offered (`actions::Facts`).
+    /// through the photos of its folder, read from the folder with no index on disk and watched
+    /// for what another tool changes there (`Library::loose`), as accent's window without a vault
+    /// shows a file (user decision 2026-12-19). The views over a whole library are not offered (`actions::Facts`).
     pub(crate) fn show_file(self: &Rc<Self>, path: &Path) {
         let name = name_of(path);
         let (Some(folder), Some(rel)) = (path.parent(), path.file_name().and_then(|n| n.to_str()))
@@ -147,13 +147,10 @@ impl Window {
         if colibri_core::Kind::of(path).is_none() || !path.is_file() {
             return self.toast(&format!("Cannot open {name}: it is not a photo or a video"));
         }
-        let library = match Library::loose(folder) {
-            Ok(library) => library,
+        let (library, events) = match Library::loose(folder) {
+            Ok(opened) => opened,
             Err(e) => return self.toast(&format!("Cannot open {name}: {e}")),
         };
-        // Its one listing is all the window hears of it, as no worker watches it.
-        let (said, events) = std::sync::mpsc::channel();
-        let _ = said.send(colibri_core::Event::Walked);
         self.loose.set(true);
         self.put_library(Source::Local(library), events);
         self.title

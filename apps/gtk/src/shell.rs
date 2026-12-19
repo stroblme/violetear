@@ -101,8 +101,20 @@ impl Shell {
                 Some(arg.to_string_lossy().into_owned())
             }
             Some(arg) => match resolve(command_line, arg) {
+                // Files hands over every photo picked at once.
                 Some(file) if file.is_file() => {
-                    self.open_file_in(app, &file);
+                    let rest = args[2..]
+                        .iter()
+                        .filter_map(|arg| resolve(command_line, arg));
+                    let named: Vec<PathBuf> = std::iter::once(file).chain(rest).collect();
+                    let photos = firsts(&named);
+                    // A file that is no photo opens to say so.
+                    if photos.is_empty() {
+                        self.open_file_in(app, &named[0]);
+                    }
+                    for photo in photos {
+                        self.open_file_in(app, photo);
+                    }
                     return glib::ExitCode::SUCCESS;
                 }
                 Some(folder) => Some(folder.display().to_string()),
@@ -396,6 +408,16 @@ pub fn elsewhere(address: &str) -> bool {
         || address.starts_with("http://")
 }
 
+/// The first photo of each folder among `paths`, in the order named, which a window with no
+/// library opens on each, as it steps through the rest of its folder.
+fn firsts(paths: &[PathBuf]) -> Vec<&Path> {
+    let mut folders = std::collections::HashSet::new();
+    (paths.iter())
+        .filter(|path| colibri_core::Kind::of(path).is_some() && folders.insert(path.parent()))
+        .map(PathBuf::as_path)
+        .collect()
+}
+
 /// Where `path` lies in the library at `root`, with `/` between folders, or in the folder of a
 /// window with no library where `loose`, which holds its own photos alone.
 fn rel_in(root: &Path, path: &Path, loose: bool) -> Option<String> {
@@ -443,5 +465,22 @@ mod tests {
             Some("a.jpg")
         );
         assert_eq!(rel_in(root, Path::new("/elsewhere/a.jpg"), false), None);
+    }
+
+    #[test]
+    fn photos_named_together_open_a_window_a_folder_on_the_first() {
+        let named = [
+            "/a/2.jpg",
+            "/b/1.CR3",
+            "/a/1.jpg",
+            "/a/notes.txt",
+            "/c/clip.mp4",
+        ];
+        let named = named.map(PathBuf::from);
+        let firsts: Vec<&Path> = firsts(&named);
+        assert_eq!(
+            firsts,
+            ["/a/2.jpg", "/b/1.CR3", "/c/clip.mp4"].map(Path::new)
+        );
     }
 }

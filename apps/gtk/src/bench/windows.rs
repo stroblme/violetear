@@ -155,13 +155,18 @@ fn spawn_with(path: &std::path::Path) {
 /// photo in the loupe of a window with no library, which offers no view of a whole library, steps
 /// on to the next photo of its folder and rates it into its sidecar, then a second launch on a
 /// photo of another folder, which opens in a window of its own, and one on a photo of the first
-/// folder, which the first window shows.
+/// folder, which the first window shows. A launch on two photos of a third folder and one of a
+/// fourth opens a window on the first photo of each, and last a photo another tool adds to the
+/// first window's folder lands in its photos and one it writes over the photo in front reloads.
 pub fn single(window: &Rc<Window>) {
     let mut step = 0;
     let mut opened = String::new();
     // The polls the stepped photo has shown for, and where its edit is saved.
     let mut settled = 0;
     let mut saving: Option<std::path::PathBuf> = None;
+    // How often the loupe had reloaded before another tool wrote over the photo in front.
+    let mut reloads = 0;
+    let reloaded = || crate::loupe::RELOADS.load(std::sync::atomic::Ordering::Relaxed);
     poll(window, move |window| {
         keep_chrome(window);
         let Some(loupe) = window.loupe().filter(|_| window.loose.get()) else {
@@ -253,7 +258,7 @@ pub fn single(window: &Rc<Window>) {
                 let Some(other) = other else {
                     fail("single", "no photo in the Family folder");
                 };
-                launch(&other);
+                launch(&[&other]);
             }
             3 => {
                 let Some(new) = windows.get(1) else {
@@ -267,7 +272,7 @@ pub fn single(window: &Rc<Window>) {
                     "bench single handed windows={} opened={shown}",
                     windows.len()
                 );
-                launch(&folder.join(&opened));
+                launch(&[&folder.join(&opened)]);
             }
             4 => {
                 if item.rel() != opened {
@@ -283,6 +288,72 @@ pub fn single(window: &Rc<Window>) {
                         "a photo of the first window's folder opened another window",
                     );
                 }
+                // Two photos of one folder and one of another, as Files hands over those picked.
+                let library = folder.parent().and_then(|p| p.parent());
+                let photos = |rel: &str| library.map(|l| photos_in(&l.join(rel)));
+                let (lisbon, coast) = (photos("2025/2025-03 Lisbon"), photos("2026/2026-05 Coast"));
+                let (Some([first, second, ..]), Some([third, ..])) =
+                    (lisbon.as_deref(), coast.as_deref())
+                else {
+                    fail("single", "too few photos in the Lisbon and Coast folders");
+                };
+                launch(&[first.as_path(), second.as_path(), third.as_path()]);
+            }
+            5 => {
+                let shown = |w: &Rc<Window>| (w.loupe()?.item()).map(|i| i.rel());
+                let opened: Option<Vec<String>> = windows.get(2..).map(|new| {
+                    (new.iter().filter(|w| w.loose.get()))
+                        .filter_map(shown)
+                        .collect()
+                });
+                let Some(opened) = opened.filter(|o| o.len() == 2 && windows.len() == 4) else {
+                    return false;
+                };
+                println!(
+                    "bench single several windows={} opened={}",
+                    windows.len(),
+                    opened.join(",")
+                );
+                // Another tool adds a photo to the first window's folder and writes another over
+                // the photo in front there, each of a folder of its own, so neither joins a burst
+                // of the folder's photos and leaves the grid's store.
+                reloads = reloaded();
+                let library = folder.parent().and_then(|p| p.parent());
+                let first = |rel: &str| library.and_then(|l| first_photo(&l.join(rel)));
+                let (Some(family), Some(lisbon)) =
+                    (first("2026/2026-01 Family"), first("2025/2025-03 Lisbon"))
+                else {
+                    fail("single", "no photo in the Family or the Lisbon folder");
+                };
+                let landed = std::fs::copy(family, folder.join(LANDED));
+                if let Err(e) = landed.and_then(|_| std::fs::copy(lisbon, folder.join(item.rel())))
+                {
+                    fail("single", &format!("cannot write into the folder: {e}"));
+                }
+            }
+            6 => {
+                let listed = window
+                    .grid()
+                    .is_some_and(|g| g.items().any(|i| i.rel() == LANDED));
+                if !listed || reloaded() == reloads {
+                    return false;
+                }
+                println!("bench single landed={LANDED} reloaded=true");
+                if shots().is_none() {
+                    return true;
+                }
+                window.pick_photo(LANDED, true);
+                settled = 0;
+            }
+            // Once the landed photo shows, a picture of it.
+            7 => {
+                settled += u32::from(item.rel() == LANDED && loupe.zoom().is_some());
+                if settled < 25 {
+                    return false;
+                }
+                if let Some(dir) = shots() {
+                    super::shot(&window.window, &dir.join("single-file-landed.png"));
+                }
                 return true;
             }
             _ => return false,
@@ -291,6 +362,9 @@ pub fn single(window: &Rc<Window>) {
         false
     });
 }
+
+/// The photo the single drill has another tool add to the folder of its window with no library.
+const LANDED: &str = "IMG_0199.JPG";
 
 /// Where the drills of windows, panes, a single file and the map's fan put their pictures, from
 /// `COLIBRI_BENCH_SHOTS`, whose windows keep their chrome, as focus mode would fade it under the
@@ -352,18 +426,23 @@ fn drag((x, y): (f32, f32), (tx, ty): (f32, f32)) -> String {
 
 /// The first photo by name directly in `folder`.
 fn first_photo(folder: &std::path::Path) -> Option<std::path::PathBuf> {
-    let mut photos: Vec<std::path::PathBuf> = (std::fs::read_dir(folder).ok()?.flatten())
-        .map(|e| e.path())
+    photos_in(folder).into_iter().next()
+}
+
+/// The images in `folder` by name.
+fn photos_in(folder: &std::path::Path) -> Vec<std::path::PathBuf> {
+    let listed = std::fs::read_dir(folder).into_iter().flatten().flatten();
+    let mut photos: Vec<std::path::PathBuf> = (listed.map(|e| e.path()))
         .filter(|p| colibri_core::Kind::of(p) == Some(colibri_core::Kind::Image))
         .collect();
     photos.sort();
-    photos.into_iter().next()
+    photos
 }
 
-/// Launch colibri again on `path`, which hands it to this instance.
-fn launch(path: &std::path::Path) {
+/// Launch colibri again on `paths`, which hands them to this instance.
+fn launch(paths: &[&std::path::Path]) {
     let exe = std::env::current_exe().unwrap_or_default();
-    if let Err(e) = std::process::Command::new(exe).arg(path).spawn() {
+    if let Err(e) = std::process::Command::new(exe).args(paths).spawn() {
         fail("single", &format!("cannot launch colibri again: {e}"));
     }
 }

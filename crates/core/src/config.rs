@@ -14,6 +14,7 @@
 //! cull_partners = true
 //! autoplay_videos = false
 //! stacks = true
+//! grid_size = 168
 //! import_template = "{year}/{year}-{month}-{day}/{name}"
 //! import_move = false
 //! burst_gap_s = 1.0
@@ -106,6 +107,9 @@ pub struct Config {
     pub autoplay_videos: bool,
     /// Show a stack as one cell in the grid, as the header's Stacks toggle says. On by default.
     pub stacks: bool,
+    /// How wide a grid cell's thumbnail is in logical pixels, one of the steps the grid's zoom
+    /// takes. 168 by default.
+    pub grid_size: u32,
     /// The name template the last import filed its photos by (`rename::Template`).
     pub import_template: String,
     /// Whether the last import moved its photos, deleting each source once it was copied.
@@ -206,6 +210,7 @@ impl Default for Config {
             cull_partners: true,
             autoplay_videos: true,
             stacks: true,
+            grid_size: 168,
             import_template: "{year}/{year}-{month}-{day}/{name}".to_string(),
             import_move: false,
             burst_gap_s: 1.0,

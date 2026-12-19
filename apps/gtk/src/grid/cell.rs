@@ -16,25 +16,74 @@ use colibri_core::{Flag, Kind};
 use gtk::glib;
 use gtk::prelude::*;
 use std::cell::RefCell;
-use std::rc::Rc;
+use std::rc::{Rc, Weak};
 
-/// The thumbnail's square, in logical pixels.
+/// The thumbnail's square at the grid's default size, in logical pixels.
 pub const THUMB: i32 = 168;
 
+/// The cells the factory made and the size they show their thumbnails at, which a zoom changes
+/// for every cell at once.
+pub struct Cells {
+    size: std::cell::Cell<i32>,
+    made: RefCell<Vec<Weak<Cell>>>,
+}
+
+impl Cells {
+    pub fn new(size: i32) -> Rc<Cells> {
+        Rc::new(Cells {
+            size: std::cell::Cell::new(size),
+            made: RefCell::default(),
+        })
+    }
+
+    /// How many logical pixels across a cell's thumbnail is.
+    pub fn size(&self) -> i32 {
+        self.size.get()
+    }
+
+    /// Show every cell's thumbnail `size` logical pixels across, scaling the one it holds, and
+    /// answer the photos the cells show.
+    pub fn resize(&self, size: i32) -> Vec<Item> {
+        self.size.set(size);
+        let mut made = self.made.borrow_mut();
+        made.retain(|cell| cell.strong_count() > 0);
+        (made.iter().filter_map(Weak::upgrade))
+            .filter_map(|cell| {
+                cell.square.set_edge(size);
+                let item = cell.item()?;
+                cell.show_thumbnail(&item);
+                Some(item)
+            })
+            .collect()
+    }
+
+    /// How wide a cell that shows a photo draws its thumbnail's square, for the resize drill.
+    #[cfg(feature = "bench")]
+    pub fn drawn(&self) -> Option<i32> {
+        let made = self.made.borrow();
+        (made.iter().filter_map(Weak::upgrade))
+            .find(|cell| cell.item().is_some() && cell.root.is_mapped())
+            .map(|cell| cell.square.frame.width())
+    }
+}
+
 /// The cells' factory, `open` opening or closing the stack a cell's count button belongs to and
-/// `menu` opening a photo's menu on a right click at a point of its cell. Binding a photo puts
-/// the cell's handlers on it and unbinding takes them off again, which GTK does before it frees a
-/// cell, as it may not tell the list item so. A video the cache holds no thumbnail of asks
-/// `frames` for one of its frames.
+/// `menu` opening a photo's menu on a right click at a point of its cell, each cell made at the
+/// size `cells` says. Binding a photo puts the cell's handlers on it and unbinding takes them off
+/// again, which GTK does before it frees a cell, as it may not tell the list item so. A video the
+/// cache holds no thumbnail of asks `frames` for one of its frames.
 pub fn factory(
     thumbs: &Rc<Thumbs>,
     frames: &Rc<Frames>,
+    cells: &Rc<Cells>,
     open: impl Fn(&Item) + 'static,
     menu: impl Fn(&Item, &gtk::Widget, (f64, f64)) + 'static,
 ) -> gtk::SignalListItemFactory {
     let (open, menu) = (Rc::new(open), Rc::new(menu));
+    let made = cells.clone();
     let setup = move |list_item: &gtk::ListItem| {
-        let cell = Rc::new(Cell::new());
+        let cell = Rc::new(Cell::new(made.size()));
+        made.made.borrow_mut().push(Rc::downgrade(&cell));
         let (weak, open) = (Rc::downgrade(&cell), open.clone());
         cell.stack.connect_clicked(move |_| {
             if let Some(item) = weak.upgrade().and_then(|cell| cell.item()) {
@@ -57,7 +106,7 @@ pub fn factory(
         };
         cell.show(&item);
         cell.show_thumbnail(&item);
-        frames.ask(&item, edge(cell.root.scale_factor()));
+        frames.ask(&item, cell.edge());
         let weak = Rc::downgrade(cell);
         let redraw = move |item: &Item| {
             if let Some(cell) = weak.upgrade() {
@@ -68,7 +117,7 @@ pub fn factory(
         let repaint = move |item: &Item| {
             if let Some(cell) = weak.upgrade() {
                 cell.show_thumbnail(item);
-                frames.ask(item, edge(cell.root.scale_factor()));
+                frames.ask(item, cell.edge());
             }
         };
         let handlers = vec![
@@ -112,7 +161,8 @@ struct Cell {
 }
 
 impl Cell {
-    fn new() -> Cell {
+    /// A cell whose thumbnail is `size` logical pixels across.
+    fn new(size: i32) -> Cell {
         let badge = gtk::Label::builder()
             .halign(gtk::Align::Start)
             .valign(gtk::Align::Start)
@@ -146,7 +196,7 @@ impl Cell {
             .visible(false)
             .css_classes(["osd", "colibri-stack", "caption-heading"])
             .build();
-        let square = Square::new(THUMB);
+        let square = Square::new(size);
         square.frame.add_overlay(&badge);
         square.frame.add_overlay(&edited);
         square.frame.add_overlay(&stack);
@@ -181,6 +231,11 @@ impl Cell {
             count,
             shown: RefCell::default(),
         }
+    }
+
+    /// What the cell reads its thumbnail at: its square at the display's scale.
+    fn edge(&self) -> u32 {
+        edge_of(self.square.edge(), self.root.scale_factor())
     }
 
     /// The photo the cell shows, for the count's button and the menu.
@@ -222,9 +277,9 @@ impl Cell {
     /// badges on the photo's corners.
     fn show_thumbnail(&self, item: &Item) {
         let texture = self.square.show(item);
-        let (x, y) = texture
-            .as_ref()
-            .map_or((0, 0), |t| letterbox(t.width(), t.height()));
+        let (x, y) = (texture.as_ref()).map_or((0, 0), |t| {
+            letterbox(t.width(), t.height(), self.square.edge())
+        });
         self.badge.set_margin_start(6 + x);
         self.badge.set_margin_top(6 + y);
         self.edited.set_margin_end(6 + x);
@@ -250,20 +305,26 @@ pub fn css() -> &'static str {
      .colibri-rejected { opacity: 0.4; }"
 }
 
-/// How far a photo of `width` by `height` pixels lies in from the square's sides and from its
-/// top and bottom, as the `GtkImage` fits it in and centres it.
-fn letterbox(width: i32, height: i32) -> (i32, i32) {
-    let inset = |short: i32, long: i32| (THUMB - THUMB * short / long.max(1)) / 2;
+/// How far a photo of `width` by `height` pixels lies in from the sides of a square `edge` across
+/// and from its top and bottom, as the `GtkImage` fits it in and centres it.
+fn letterbox(width: i32, height: i32, edge: i32) -> (i32, i32) {
+    let inset = |short: i32, long: i32| (edge - edge * short / long.max(1)) / 2;
     match width >= height {
         true => (0, inset(height, width)),
         false => (inset(width, height), 0),
     }
 }
 
-/// What a cell's thumbnail is read at: its square at the display's scale, which the views that
-/// show thumbnails read theirs at too, so they share its cache.
+/// What a square `size` logical pixels across reads its thumbnail at: its size at the display's
+/// scale.
+pub fn edge_of(size: i32, scale: i32) -> u32 {
+    (size * scale.max(1)) as u32
+}
+
+/// What the views that show thumbnails read theirs at, a cell's at the grid's default size, so
+/// they share its cache.
 pub fn edge(scale: i32) -> u32 {
-    (THUMB * scale.max(1)) as u32
+    edge_of(THUMB, scale)
 }
 
 #[cfg(test)]
@@ -273,11 +334,16 @@ mod tests {
     #[test]
     fn the_badges_sit_on_the_photos_corners() {
         assert_eq!(
-            letterbox(300, 200),
+            letterbox(300, 200, THUMB),
             (0, 28),
             "a landscape lies in from top and bottom"
         );
-        assert_eq!(letterbox(200, 300), (28, 0), "a portrait from the sides");
-        assert_eq!(letterbox(64, 64), (0, 0));
+        assert_eq!(
+            letterbox(200, 300, THUMB),
+            (28, 0),
+            "a portrait from the sides"
+        );
+        assert_eq!(letterbox(64, 64, THUMB), (0, 0));
+        assert_eq!(letterbox(300, 200, 96), (0, 16), "at any size");
     }
 }
