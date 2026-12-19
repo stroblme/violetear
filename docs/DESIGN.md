@@ -106,6 +106,7 @@ It follows the [GNOME Human Interface Guidelines](https://developer.gnome.org/hi
 - **Smart albums** are `[[smart_album]]` tables in `config.toml`, each a `name` and a `query` run over the whole library.
   The config writes them as a whole, so a comment inside one of them is lost once an album changes, while the rest of the file stays as the user wrote it.
 - **Export presets** are `[[export_preset]]` tables in `config.toml`, each a name, a format, a size, a name template, a watermark and what metadata goes along, written as a whole as smart albums are.
+  A watermark's colour is its sRGB red, green and blue, as `color = [255, 255, 255]`, white where a preset names none.
   Their format and size are flat keys, as `format = "jpeg"` beside `quality = 85` and `size = "long_edge"` beside `pixels = 2048`, and a preset without a size keeps what its crop leaves.
   A size misspelt or left without its pixels makes the file one that does not parse, as a misspelt format does, so it never quietly means the full size.
   Restore Defaults keeps them, since they are the user's and no setting with a default.
@@ -220,12 +221,15 @@ It follows the [GNOME Human Interface Guidelines](https://developer.gnome.org/hi
   Applying one therefore keeps the photo's lens correction, retouching, detail and geometry, and a second look sets its fields over the first's.
 - **A save** (`export`) decodes the whole photo again, reads its lens from the EXIF when lens correction is on, renders it at the size its crop leaves and writes it through the safe save as an 8-bit 4:2:0 JPEG, a 16-bit PNG or a 16-bit TIFF.
   A TIFF is compressed by Deflate after a horizontal predictor, Photoshop's ZIP with prediction, which loses nothing and which every TIFF reader decodes.
+  Its image directory lies before its strips, where the `tiff` crate writes it after them, so a library over WebDAV, which reads 1 MiB of a file, finds the EXIF of a TIFF larger than that.
   On the timing test's synthetic 24 MP photo Deflate's fastest level added about 0.2 s to a save for a tenth of the size, while its default added 1.7 s for another fifth off.
   A JPEG holds no alpha, so a transparent source lies over white in it, as on a page, blended in linear light.
   A size then shrinks it in linear light to a long edge, a short edge or a box, never enlarging it, with Lanczos3, the sharpest of the usual windowed sincs and darktable's default for an export, whose faint ring beside a hard edge is the price.
-  A watermark is one line of white text in a corner, its height and margin a share of the short edge, set in the bundled DejaVu Sans Bold through `ab_glyph` and blended in linear light, which adds about 0.9 MB to the binary.
-  Its pixels are sRGB, converted exactly through moxcms and tagged with moxcms's sRGB profile, and the original's EXIF and XMP go along, and a JPEG's IPTC, wherever the format has a place for them, which a PNG has for no IPTC.
-  A TIFF's EXIF is read from its own directories, as `image` hands out none of it.
+  A watermark is one line of text in a corner, its height and margin a share of the short edge, set in the bundled DejaVu Sans Bold through `ab_glyph` and blended in linear light, which adds 0.85 MB to a release binary, 0.71 MB of it the font.
+  It takes the colour its preset names over a soft shadow, black under a light colour and white under a dark one, so it reads on light and dark photos alike.
+  A character DejaVu Sans has no glyph for, as a CJK one or an emoji, is left out where it would show as a box.
+  Its pixels are sRGB, converted exactly through moxcms, and the original's EXIF and XMP go along, and a JPEG's or a TIFF's IPTC, wherever the format has a place for them, which a PNG has for no IPTC.
+  They are tagged with moxcms's sRGB profile as libpng accepts it, its PCS illuminant exactly D50 and each tag on a multiple of four bytes, and dated 2026-12-19 where moxcms stamps the time of the save, so two saves of one edit are equal byte for byte.
   The EXIF says what the file holds, its `ImageWidth`, `ImageLength`, `PixelXDimension`, `PixelYDimension` and `ColorSpace` set where it has them.
   Its IFD1 thumbnail goes, its bytes zeroed, since it shows the photo before its edits, crop and watermark.
   A JPEG or a PNG takes that EXIF changed in place, so a maker note keeps the offsets it holds.
@@ -275,8 +279,14 @@ It follows the [GNOME Human Interface Guidelines](https://developer.gnome.org/hi
   The drills draw the same world, and the map drill fails unless the fitted view's tiles are asked of the bundled source, which answers at once, so libshumate 1.7's `map-loaded` may come before the drill could hear it.
 - **Decoding** reads JPEG, PNG, TIFF, WebP and the first frame of a GIF through `image` in the core, with no system C library, so the remote `colibri-cli` decodes the same way.
   Each photo is turned upright by its EXIF orientation and converted by `moxcms` from its embedded ICC profile, or from sRGB without one, into linear Rec.2020 f32 that keeps values outside 0–1.
-  The profile and the EXIF come back beside the pixels, the EXIF's orientation reset to upright, so a save can carry them along.
-  A screen preview is shrunk in linear light after the conversion, and HEIF, AVIF, JPEG XL, RAW and video are refused until each has a decoder of its own.
+  A PNG's colour space comes from its cICP, iCCP, sRGB or gAMA with cHRM, in the order the PNG specification ranks them, while a cICP of a transfer moxcms has no curve for, as PQ's or HLG's, is passed over.
+  A grey photo converts through its grey profile, and a CMYK JPEG or TIFF through its CMYK profile into 16-bit Rec.2020, its ink read past `image`, which turns CMYK into RGB by a formula of its own.
+  An sRGB profile whose curve is stored as samples, as older embedded ones are, converts as moxcms's parametric sRGB, since moxcms would take samples through tables over 1 % off in the shadows.
+  A decoder may allocate up to 4 GiB, a 16-bit RGBA photo of 536 MP, where `image`'s default 512 MiB refused a 16-bit RGB TIFF from 90 MP up.
+  The profile, the EXIF and the IPTC come back beside the pixels, the EXIF's orientation reset to upright, so a save can carry them along, and a TIFF's EXIF and IPTC are read from its own directories, as `image` hands out neither.
+  A screen preview is shrunk in the file's own colours before the conversion, as a thumbnail is, so a 24 MP JPEG's preview at 2048 px took 0.6 s and 113 MB at its peak where shrinking after the conversion took 1.2 s and 560 MB, on AMCOMP at a load of 11 (2026-12-19).
+  The JPEG decoder took 0.54 s of it, and zune-jpeg offers no decode scaled in the DCT.
+  HEIF, AVIF, JPEG XL, RAW and video are refused until each has a decoder of its own.
 - **A RAW is shown by its largest embedded picture** (`raw`), the full-size one where it holds one, else its preview, else its thumbnail, turned by the RAW's own orientation and read through `rawler` (pure Rust, LGPL-2.1, user decision 2026-12-17), the decoder RAW development will read through too.
   rawler reads the previews of ARW, CR2, CR3, DNG, NEF, PEF, RAF, RW2 and Hasselblad's 3FR and of no other format yet, an ORF among them, and gives a camera it does not know no decoder, so such a RAW keeps the broken-image sign.
   Its capture time, camera, lens, exposure, place and orientation come through rawler too where `kamadak-exif` reads none, as of a CR3, RAF, ORF or RW2, with the camera named as rawler cleans it, `Sony` for `SONY` and `EOS R6` beside the make `Canon`.
@@ -792,7 +802,7 @@ It follows the [GNOME Human Interface Guidelines](https://developer.gnome.org/hi
 - A preset holds the same, saved by name from the Edit pane into the config's `presets`, and Apply a Preset to the Selection… lays one, or none, onto the grid's selection and saves the photos into a folder, a bar counting the photos and a toast saying how it went.
   Its Cancel stays as the batch starts and stops the batch once the photos in flight are saved, while Escape closes the dialog and leaves the batch saving with the window's operation bar counting the photos, whose Stop stops it the same way.
   The toast then says how many photos were saved before it stopped.
-- Save As and the batch dialog share their rows (`edit/export.rs`), an export preset to start from, the format and a JPEG's quality, the size, what metadata goes along and a watermark's text, corner and opacity.
+- Save As and the batch dialog share their rows (`edit/export.rs`), an export preset to start from, the format and a JPEG's quality, the size, what metadata goes along and a watermark's text, corner, opacity and colour.
   The size is the original's, a long or a short edge in pixels or a box to fit inside.
 - Picking an export preset fills the rows, which stay editable, and None puts back what a save does without one.
   Save as Preset… keeps the rows in the config's `export_preset` tables in place of one of the same name, and Delete asks first, since a toast's Undo would lie out of reach behind the dialog.
