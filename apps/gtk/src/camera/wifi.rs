@@ -554,6 +554,57 @@ fn stand_in() -> Option<u16> {
     Some(STAND_IN.load(std::sync::atomic::Ordering::Relaxed)).filter(|&port| port != 0)
 }
 
+#[cfg(feature = "bench")]
+impl Dialog {
+    /// Have the PTP/IP responder at `port` stand in for every camera, its key the made-up one.
+    pub(crate) fn stand_in(port: u16) {
+        STAND_IN.store(port, std::sync::atomic::Ordering::Relaxed);
+    }
+
+    /// Fill the rows as typing does, and set Remember.
+    pub(crate) fn fill(&self, address: &str, user: &str, password: &str, remember: bool) {
+        self.address.set_text(address);
+        self.user.set_text(user);
+        self.password.set_text(password);
+        self.remember.set_active(remember);
+    }
+
+    /// Press what the page shown offers, Trust and Connect on the key's page and Connect on the
+    /// form, answering whether it was offered.
+    pub(crate) fn press(&self) -> bool {
+        if self.on_key() {
+            let offered = self.trust.is_visible();
+            if offered {
+                self.trust.emit_clicked();
+            }
+            return offered;
+        }
+        let offered = self.connect.is_sensitive();
+        if offered {
+            self.connect.emit_by_name::<()>("activated", &[]);
+        }
+        offered
+    }
+
+    /// Go back from the key's page to the form, as its back button does.
+    pub(crate) fn back(&self) {
+        self.nav.pop();
+    }
+
+    /// The fingerprint the key's page shows while it waits for Trust and Connect or stopped at a
+    /// key that changed, whether it changed, and what the form says.
+    pub(crate) fn state(&self) -> (Option<String>, bool, String) {
+        let changed = self.refused.borrow().is_some();
+        let waits = self.on_key() && (changed || self.shown.borrow().is_some());
+        let shown = waits.then(|| self.print.label().to_string());
+        (shown, changed, self.said.label().to_string())
+    }
+
+    fn on_key(&self) -> bool {
+        self.nav.visible_page().is_some_and(|p| p == self.key)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

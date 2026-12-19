@@ -450,6 +450,19 @@
 //!   none was read before the camera counted it, no frame was fetched behind the grid or after
 //!   the camera said a shot waits in it, ISO 400 showed as asked until the camera took it, and
 //!   each tab's close closed its session.
+//! - `COLIBRI_BENCH_CAMERA_WIFI=1` (or `<file.png>` for a picture of the Camera tab connected over
+//!   Wi-Fi, and `<file>.empty.png`, `<file>.changed.png` and `<file>.fingerprint.png` of the
+//!   dialog) with a folder inside `/tmp`: has the camera crate's fake PTP/IP responder stand in for
+//!   every camera's SSH forward, with a made-up key, and writes another key for `changed.invalid`
+//!   into colibri's known_hosts. Connect over Wi-Fi… to `changed.invalid` prints `bench
+//!   camera-wifi changed fingerprint=<fingerprint>` once the dialog stopped at the changed key, and
+//!   to `camera.invalid` with Remember off `bench camera-wifi compare fingerprint=<fingerprint>`
+//!   once it shows the key's fingerprint to compare. Trust and Connect prints `bench camera-wifi
+//!   connected <ms>` once the Camera tab's session is up over PTP/IP, and Shoot `bench camera-wifi
+//!   shot <rel>`, then `bench camera-wifi kept cameras=0 key=false` and `bench camera-wifi closed
+//!   session=closed` once closing the tab closed the session. It exits 1 where Connect was offered
+//!   at the changed key, the fingerprint is not the made-up key's, the shot did not take
+//!   `2025/2025-08-03/DSC00001.JPG` or the config or known_hosts kept the camera.
 //! - `COLIBRI_BENCH_RAW=1` (or a folder for pictures of the grid and the loupe) with a folder
 //!   inside `/tmp`: writes a DNG of `IMG_0106.JPG` beside it, shows the Alps folder with every
 //!   photo on its own and prints `bench raw cell thumbnail=<w>x<h> placeholder=missing` once the
@@ -660,6 +673,9 @@ pub fn install_bench_hooks(window: &Rc<Window>) {
     }
     if let Some(shot) = shot("COLIBRI_BENCH_CAMERA") {
         camera::camera(window, shot);
+    }
+    if let Some(shot) = shot("COLIBRI_BENCH_CAMERA_WIFI") {
+        camera::wifi(window, shot);
     }
     if let Some(shots) = std::env::var_os("COLIBRI_BENCH_RAW") {
         previews::raw(window, PathBuf::from(shots));

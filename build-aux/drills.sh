@@ -326,6 +326,11 @@ drill_camera() {
 		on_copy COLIBRI_BENCH_CAMERA=1
 }
 
+drill_camera_wifi() {
+	expect 'bench camera-wifi closed session=closed' "Connect over Wi-Fi… never stopped at a changed key, showed the fingerprint to compare, connected the fake camera over PTP/IP with Remember off and shot once, kept something of a camera not remembered, or closing the tab never ended the session" \
+		on_copy COLIBRI_BENCH_CAMERA_WIFI=1
+}
+
 drill_raw() {
 	expect 'bench raw loupe .* editable=false' "a RAW's cell never showed its embedded preview beside a placeholder's broken-image sign, or the loupe showed it as other than its preview" \
 		on_copy COLIBRI_BENCH_RAW=1

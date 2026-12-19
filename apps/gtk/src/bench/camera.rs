@@ -1,8 +1,11 @@
-//! The Camera tab's drill, `COLIBRI_BENCH_CAMERA`, on the camera crate's fake camera, which
-//! reaches the app only through `camera::open_with` and never as a USB device.
+//! The Camera tab's drills on the camera crate's fake camera, `COLIBRI_BENCH_CAMERA`, which reaches
+//! the app only through `camera::open_with` and never as a USB device, and
+//! `COLIBRI_BENCH_CAMERA_WIFI`, which reaches it through Connect over Wi-Fi… and the fake PTP/IP
+//! responder standing in for the camera's SSH forward.
 
 use super::{after_paint, fail, ms, quit, ready, shot, soon, until};
 use crate::camera::Camera;
+use crate::camera::wifi::{Dialog, STAND_IN_KEY};
 use crate::window::Window;
 use colibri_camera::{EXPOSURE_BIAS, F_NUMBER, Fake, ISO, SHUTTER_SPEED};
 use gtk::glib;
@@ -216,6 +219,127 @@ async fn drill(weak: std::rc::Weak<Window>, root: PathBuf, picture: Option<PathB
     })
     .await;
     println!("bench camera closed session=closed ftp=closed");
+    quit(&win);
+}
+
+/// A key trusted before for the address the Wi-Fi drill finds changed, made up for it.
+const OTHER_KEY: &str =
+    "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIA/fjEgkp6yM1eaLSa5vsFBwyIT5DJLgiM9fAqrJziY4";
+
+/// `COLIBRI_BENCH_CAMERA_WIFI`: Connect over Wi-Fi… to an address whose key was trusted before as
+/// another, which stops at the changed key, then to another, which shows the fingerprint to
+/// compare, and Trust and Connect with Remember off, which connects the fake camera over PTP/IP
+/// in the Camera tab and shoots once, keeping nothing of the camera, and close the tab.
+pub fn wifi(window: &Rc<Window>, picture: Option<PathBuf>) {
+    let started = Cell::new(false);
+    after_paint(window, move |window| {
+        let Some(root) = ready(window, 1, "camera-wifi") else {
+            return false;
+        };
+        if !started.replace(true) {
+            glib::spawn_future_local(wifi_drill(Rc::downgrade(window), root, picture.clone()));
+        }
+        false
+    });
+}
+
+async fn wifi_drill(weak: std::rc::Weak<Window>, root: PathBuf, picture: Option<PathBuf>) {
+    let Some(window) = weak.upgrade() else {
+        return;
+    };
+    let win = window.window.downgrade();
+    let failed = |why: &str| -> ! { fail("camera-wifi", why) };
+    let photo = std::fs::read(root.join(PHOTO)).unwrap_or_else(|e| failed(&e.to_string()));
+    let fake = Fake::new(photo);
+    let addr = colibri_camera::serve_ptpip(fake.clone()).unwrap_or_else(|e| failed(&e.to_string()));
+    Dialog::stand_in(addr.port());
+    let state = colibri_core::paths::state_dir();
+    let known = state.join("camera_known_hosts");
+    std::fs::create_dir_all(&state).unwrap_or_else(|e| failed(&e.to_string()));
+    std::fs::write(&known, format!("changed.invalid {OTHER_KEY}\n"))
+        .unwrap_or_else(|e| failed(&e.to_string()));
+    // Each picture once the dialog's animation has settled.
+    let picture_of = async |name: &str| {
+        let Some(path) = picture
+            .as_ref()
+            .map(|p| p.with_extension(format!("{name}.png")))
+        else {
+            return;
+        };
+        glib::timeout_future(Duration::from_millis(600)).await;
+        until(&win, || shot(&window.window, &path).then_some(())).await;
+    };
+    let dialog = crate::camera::wifi::ask(&window);
+    picture_of("empty").await;
+
+    dialog.fill("changed.invalid", "drill", "drill password", false);
+    if !dialog.press() {
+        failed("Connect was not offered");
+    }
+    let never = "the changed key never stopped the connection";
+    let print = soon(&win, 10, "camera-wifi", never, || match dialog.state() {
+        (Some(print), true, _) => Some(print),
+        _ => None,
+    })
+    .await;
+    println!("bench camera-wifi changed fingerprint={print}");
+    if dialog.press() {
+        failed("Trust and Connect was offered at a changed key");
+    }
+    picture_of("changed").await;
+    dialog.back();
+    if dialog.press() {
+        failed("Connect was offered again at a changed key");
+    }
+
+    dialog.fill("camera.invalid", "drill", "drill password", false);
+    if !dialog.press() {
+        failed("Connect was not offered for another address");
+    }
+    let never = "the fingerprint to compare never showed";
+    let print = soon(&win, 10, "camera-wifi", never, || match dialog.state() {
+        (Some(print), false, _) => Some(print),
+        _ => None,
+    })
+    .await;
+    println!("bench camera-wifi compare fingerprint={print}");
+    if Some(print) != colibri_camera::ssh::fingerprint(STAND_IN_KEY) {
+        failed("the dialog showed another fingerprint than the camera's key has");
+    }
+    picture_of("fingerprint").await;
+
+    let asked = Instant::now();
+    if !dialog.press() {
+        failed("Trust and Connect was not offered");
+    }
+    let never = "the fake camera never connected over Wi-Fi";
+    let camera = soon(&win, 10, "camera-wifi", never, || {
+        (window.camera.borrow().clone()).filter(|c| c.ready())
+    })
+    .await;
+    println!("bench camera-wifi connected {:.0}", ms(asked));
+    WidgetExt::activate_action(&window.window, "win.shoot", None)
+        .unwrap_or_else(|_| failed("Shoot was not offered"));
+    let landed = || camera.paths.borrow().first().cloned();
+    let shot_paths = soon(&win, 10, "camera-wifi", "the shot never landed", landed).await;
+    let rel = shot_paths[0].strip_prefix(&root).unwrap_or(&shot_paths[0]);
+    println!("bench camera-wifi shot {}", rel.display());
+    if rel != std::path::Path::new(DATED) {
+        failed("the shot over Wi-Fi was filed elsewhere than by the import's template");
+    }
+    // Remember off keeps nothing of the camera.
+    let cameras = window.shell.config.borrow().cameras.len();
+    let key = std::fs::read_to_string(&known).is_ok_and(|k| k.contains("camera.invalid"));
+    println!("bench camera-wifi kept cameras={cameras} key={key}");
+    if cameras > 0 || key {
+        failed("Remember off kept the camera");
+    }
+    if let Some(picture) = &picture {
+        until(&win, || camera.shown().then_some(())).await;
+        until(&win, || shot(&window.window, picture).then_some(())).await;
+    }
+    close(&window, &camera, &fake).await;
+    println!("bench camera-wifi closed session=closed");
     quit(&win);
 }
 
