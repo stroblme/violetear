@@ -51,6 +51,11 @@
 //! login = "me@example.org"
 //! user = "me"
 //! folders = ["Photos"]
+//!
+//! [[camera]]
+//! address = "192.168.1.20"
+//! user = "Ab12Cd34"
+//! fingerprint = "SHA256:Ny5qNrDmZtx3ppDoC3wxqN9oHpaOd2/R1zk9bbFIXJA"
 //! ```
 //!
 //! A recent library is a folder's path, or the address of a library elsewhere, as
@@ -136,6 +141,9 @@ pub struct Config {
     /// The Nextcloud accounts signed in, whose app passwords the keyring keeps.
     #[serde(rename = "nextcloud", skip_serializing_if = "Vec::is_empty")]
     pub nextcloud: Vec<NextcloudAccount>,
+    /// The cameras remembered for Wi-Fi, whose passwords the keyring keeps.
+    #[serde(rename = "camera", skip_serializing_if = "Vec::is_empty")]
+    pub cameras: Vec<WifiCamera>,
     /// What colibri keeps for each library, by its path or address as the recent libraries name
     /// it, after accent's per-vault tables.
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
@@ -166,6 +174,18 @@ pub struct NextcloudAccount {
     /// The folders opened as libraries, from the account's files, `""` being all of them.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub folders: Vec<String>,
+}
+
+/// A camera reached over Wi-Fi, a `[[camera]]` table, whose password lives in the keyring and
+/// never here, and whose key colibri's own known_hosts keeps beside this fingerprint of it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct WifiCamera {
+    /// Its address on the network, as typed.
+    pub address: String,
+    /// The user its Access Authen. Info shows.
+    pub user: String,
+    /// The fingerprint of its SSH key, as the camera shows it.
+    pub fingerprint: String,
 }
 
 /// A saved search, a `[[smart_album]]` table, whose query runs over the whole library.
@@ -200,6 +220,7 @@ impl Default for Config {
             smart_albums: Vec::new(),
             export_presets: Vec::new(),
             nextcloud: Vec::new(),
+            cameras: Vec::new(),
             libraries: BTreeMap::new(),
         }
     }
@@ -896,6 +917,11 @@ mod tests {
             login: "me@example.org".to_string(),
             user: "me".to_string(),
             folders: vec!["Photos".to_string()],
+        });
+        config.cameras.push(WifiCamera {
+            address: "192.168.1.20".to_string(),
+            user: "Ab12Cd34".to_string(),
+            fingerprint: "SHA256:Ny5qNrDmZtx3ppDoC3wxqN9oHpaOd2/R1zk9bbFIXJA".to_string(),
         });
         let photos = "https://cloud.example/remote.php/dav/files/me/Photos";
         for library in ["/home/me/Pictures", "ssh://box:2222/srv/photos", photos] {
