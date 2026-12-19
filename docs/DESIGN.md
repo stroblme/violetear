@@ -512,11 +512,12 @@ It follows the [GNOME Human Interface Guidelines](https://developer.gnome.org/hi
 
 - There are two, so the sidebar reaches the top of the window and the tab bar spans only the main column.
 - The sidebar header holds the start window controls and the pane switcher.
-- The main header holds the sidebar toggle, an `AdwWindowTitle`, Undo and Redo, the Stacks toggle while the grid is in front, as accent's Drawing toggle shows while a PDF is, the primary menu and the end window controls.
+- The main header holds the sidebar toggle, an `AdwWindowTitle`, Before and After while a photo is edited, Undo and Redo, the Stacks toggle while the grid is in front, as accent's Drawing toggle shows while a PDF is, the primary menu and the end window controls.
   The toggle is always visible, so a hidden sidebar comes back without the keyboard, and the main header takes the start window controls while the sidebar is hidden.
 - Undo and Redo sit left of the Stacks toggle, or of the primary menu while it is hidden, as a pair of buttons while the view in front has a history, the empty one greyed so neither moves under the pointer, as accent's do.
   In the loupe they walk the photo's edits (Undo and saving), and in every other view the window's history of culling and metadata writes (Culling), while a terminal in front has none.
   A click leaves the keyboard on the photos, where `Ctrl+Z` and `Ctrl+Shift+Z` do the same.
+- Before and After sits left of Undo and Redo as an icon toggle while the Edit pane edits the photo in front, and shows and turns the split view of that loupe on and off as `Y` does, its tooltip naming it and its key (user decision 2026-12-19).
 - Both headers share one height, whatever the text size makes of the title.
 
 ### Sidebar
@@ -594,7 +595,7 @@ It follows the [GNOME Human Interface Guidelines](https://developer.gnome.org/hi
 ### Status bar
 
 - A row under the main column, the main column's `AdwToolbarView` bottom bar as accent's, its text `.caption` and `.dimmed` with 6 px of padding.
-- At its end it holds the zoom of the view in front, the loupe's or compare's active side's as "Fit" or "120 %" in tabular digits, so it never jitters, and the map's zoom level, while the grid and every other view show nothing.
+- At its end it holds the zoom of the view in front, the loupe's or compare's active side's as "Fit" or "120 %" in tabular digits, so it never jitters, and the map's zoom level, while the grid shows a small slider of its cells' size in its place (Grid) and every other view shows nothing.
 - The readout is the control that fits, so a click is Zoom to Fit, `Ctrl+0`'s, and a right click opens Zoom to Fit and Zoom to 100 % upward over a photo, the press taken whatever the view so it never reaches the window under the bar.
   On the map a click fits every place into view.
 - A readout with nothing to say keeps its room, so the bar is one height in every view and the photo above it never moves as a video or the grid comes to the front.
@@ -608,7 +609,7 @@ It follows the [GNOME Human Interface Guidelines](https://developer.gnome.org/hi
   Its text is a search (`Query::parse`) over the folder, asked again as it is typed, and a key pressed as the bar slides in reaches it, a BackSpace or an arrow too.
   Enter keeps the search and hands the keyboard to the photos, and Escape there or in the bar, or its close button, hides the bar and shows the whole folder again, the query kept for when it shows again, as accent's find bar keeps its own.
 - A query runs on a worker, and its answer is merged into the store by path, keeping each photo that stays as the same item, so a change, a removal or a walk's end changes only the rows it touches and never moves the scroll, the selection or the thumbnails.
-- A cell is the thumbnail in a 168 px square over a strip with the stars, the colour label's dot in GNOME's palette and a pick's check or a reject's cross, and a rejected photo is dimmed.
+- A cell is the thumbnail in a square, 168 px by default, over a strip with the stars, the colour label's dot in GNOME's palette and a pick's check or a reject's cross, and a rejected photo is dimmed.
   The strip sits under the photo, so it reads in the theme's own colours over any photo, and only a RAW or Video badge and an edited photo's pencil lie over it, on Adwaita's `.osd` pill.
   The badges and a stack's count sit on the corners of the photo as it is fitted into the square, so a landscape or a portrait carries them on itself and not on the empty band beside it.
   Each cell's card, which a selection highlights, keeps 3 px from its neighbours, as GNOME's file chooser does, so selected neighbours stand apart.
@@ -620,7 +621,10 @@ It follows the [GNOME Human Interface Guidelines](https://developer.gnome.org/hi
   The places are a store of their own after the grid's under one selection, so no view steps onto one and a click neither selects nor opens it.
   A photo lands where its capture time puts it, unknown before its EXIF is read, and one that joins a stack takes no cell of its own, so only the cells already landed may move.
   GTK keeps the cell at the top of the view in place as cells land above it, so a grid scrolled to its top stays there while places are held, where it would otherwise follow a held place down.
-  The last 256 photos scrolled away keep theirs, so scrolling back is instant while the memory stays bounded.
+  The last 256 photos scrolled away keep theirs, a quarter as many at the x-large size, so scrolling back is instant while the memory stays bounded.
+- Ctrl+scroll, a pinch, `Ctrl+plus` and `Ctrl+minus` over the grid and the status bar's slider step the square through 96, 128, 168, 224, 296 and 384 px, a choice the config keeps as `grid_size`, so every window follows it (user decision 2026-12-19).
+  A step scales the thumbnails the cells hold in its first frame, and where a cell outgrows the cache's size it holds, normal 128, large 256 or x-large 512 px at the display's scale, it asks for the next one, while a RAW or a video keeps the size the cache holds of it (Architecture).
+  On AMCOMP at a load of 7 to 9 (2026-12-19) a step drew its first frame in 10 to 30 ms on the generated library, and the step to 296 px, the first past the large size, showed its sharp thumbnails 165 to 246 ms after the step, each made anew in a cold cache.
 - The column limit follows the width from an idle, as GTK drops a relayout asked for while it lays the grid out, which left a widened grid on its old columns until a photo was selected.
 - Selection is multiple, with rubber-band, Shift and Ctrl, and the first photo is selected whenever an answer leaves none selected, so the culling keys always have one, while a selection `Ctrl+Shift+A` emptied stays empty as long as the grid shows any of the same photos.
   Enter or a double-click opens the loupe.
@@ -659,7 +663,7 @@ It follows the [GNOME Human Interface Guidelines](https://developer.gnome.org/hi
   Each render comes back as a `GdkMemoryTexture` with the histogram of its bytes, and an edited photo waits for its first render as a slow photo waits for its decode (Loading), so it never flashes as it was.
 - `\` shows the original in place of the edit, a tap until it is tapped again, as in Lightroom, and a long press only while it is held, past GTK's long-press time (`gtk-long-press-time`, 500 ms by default) as a long-press gesture waits (user decision 2026-12-17).
   The original shows whole over the split view too, and a step to another photo shows that photo's edit.
-- `Y`, or Before and After in the Edit pane, shows the original left of a vertical divider and the edit right of it in one photo, sharing the zoom and the pan, as Lightroom's split view does, with Before and After in the bottom corners (`split.rs`, user decision 2026-12-17).
+- `Y`, or Before and After in the header, shows the original left of a vertical divider and the edit right of it in one photo, sharing the zoom and the pan, as Lightroom's split view does, with Before and After in the bottom corners (`split.rs`, user decision 2026-12-17).
   The render thread lays the two together in each render, the original through the edit's geometry alone, so both halves keep the same crop and rotation, and a drag near the divider moves it, where it stays while the split view is on.
 - A zoom past the preview's pixels renders the part of an edited photo in view at full resolution through the same pipeline (Architecture), at the zoom's scale and never past one of the photo's pixels to one of the screen's, from the photo decoded whole on a worker.
   The render thread holds one pipeline for that part, which a slider's move keeps and a pan or a zoom makes anew, and the preview shows enlarged under the last part rendered meanwhile, and a zoom back to the preview lets go of the part and the whole decode, so their memory is held only while they are in view.
@@ -818,7 +822,7 @@ It follows the [GNOME Human Interface Guidelines](https://developer.gnome.org/hi
 - The Edit pane edits the loupe's photo while the loupe is in front with its preview decoded, and says so in a compact status page otherwise, while a RAW's says it is being developed and a video's that videos are never edited.
   For a RAW it says in Overwrite's place that a RAW is never overwritten, so Save As keeps its edits in a new file.
   `D` in the loupe brings it to the front with the keyboard on its first control, and Escape there hands the keyboard back to the photo.
-- The histogram of the latest render heads it over Auto Exposure and Auto White Balance, Before and After, which turns the loupe's split view on and off, and a strip of the built-in looks.
+- The histogram of the latest render heads it over Auto Exposure and Auto White Balance and a strip of the built-in looks, while Before and After, which turns the loupe's split view on and off, sits in the header (Header bars).
   What red, green and blue all reach is drawn in the text colour and each channel's rise above it added over the others, so a grey photo's histogram reads grey as Lightroom's and darktable's do.
   Collapsible groups after Lightroom's Develop panel follow, White Balance, Light with clarity, Color with the HSL mixer, Curve, Detail, Lens Correction, Geometry and Retouch, and the presets, Save As…, Reset All and Overwrite… end the pane.
 - Each group starts shut, and its header holds a Revert that shows only while the group differs from the photo's baseline, as Reset All shows only while anything does.
@@ -1046,7 +1050,7 @@ It follows the [GNOME Human Interface Guidelines](https://developer.gnome.org/hi
 - The recent list keeps ten libraries, newest first, each removable, a folder by its path beside a folder's icon and a library elsewhere by its address, `ssh://host/path` or a Nextcloud folder's WebDAV address, beside a server's.
   A folder found gone shows dimmed until it is removed, while a library elsewhere is never looked for, since drawing the list would then reach the network.
 - `colibri <folder>` opens that folder, or `colibri ssh://host/path` that library, and since colibri is a single-instance GApplication a second launch hands it to the running instance, which opens it as above.
-  `colibri <photo>` opens the photo with no library (Opening a single file).
+  `colibri <photo>…` opens the photos with no library (Opening a single file).
   Launched without one, colibri reopens the last library if it is still there, or connects to it again where it is elsewhere.
 - The library's events reach the main loop through a channel it awaits, never a polling timer, and those of a dropped library still on their way never reach the next one.
 
@@ -1081,8 +1085,10 @@ It follows the [GNOME Human Interface Guidelines](https://developer.gnome.org/hi
 ### Opening a single file
 
 - `colibri photo.jpg`, a second launch's photo and Open File… (`win.open-file`), in the primary menu and on the start screen, open a photo in a window with no library, after accent's window without a vault, which shows it in the loupe while the arrows step through the other photos of its folder (user decision 2026-12-19).
-- The folder's own photos, and none of its subfolders', are read from the folder into an index held in memory (`Library::loose`), so nothing but their sidecars is written to disk and the folder never becomes a library, a recent one or the one reopened at startup, and no worker watches it.
-- The culling keys write sidecars as anywhere, and Edit and Save As work, while the views over a whole library are not offered, the grid with its search, the Folders and Library panes with the timeline, the map, Go to Photo, the duplicates and the quality scan, and neither are Import, Rename, Move to Trash, Geotag and the slideshow, as no worker would hear what they change.
+- Every photo named on the command line opens, as GNOME Files hands over the photos picked at once, those of one folder in one window on the first of them and those of each other folder in a window of their own, and the desktop file lists the image, RAW and video types colibri opens, so Files offers it for a photo (user decision 2026-12-19).
+- The folder's own photos, and none of its subfolders', are read from the folder into an index held in memory (`Library::loose`), so nothing but their sidecars is written to disk and the folder never becomes a library, a recent one or the one reopened at startup.
+  A watch of the folder alone, as the library's watcher watches each folder, brings in the photos another tool adds, removes or changes there as they land, and the photo in front reloads as it changes (user decision 2026-12-19).
+- The culling keys write sidecars as anywhere, and Edit and Save As work, while the views over a whole library are not offered, the grid with its search, the Folders and Library panes with the timeline, the map, Go to Photo, the duplicates and the quality scan, and neither are Import, Rename, Move to Trash, Geotag and the slideshow, which are offered in a library alone.
   Escape in the loupe has no grid to go back to, closing its last tab closes the window, and the window is titled after the photo shown over its folder.
 - A photo of a library a window has open opens in that window's loupe instead, and one of the folder a window with no library shows opens there, while a photo of another folder gets a window of its own, the start screen's where one is up.
 
@@ -1188,6 +1194,7 @@ It follows the [GNOME Human Interface Guidelines](https://developer.gnome.org/hi
 | Open or Close the Selected Stacks | `Shift+S` |
 | Zoom In, Zoom Out | `+`, `-`, Ctrl+scroll |
 | Fit, 100 % | `Ctrl+0`, `Ctrl+1` |
+| Larger or Smaller Thumbnails in the Grid | `Ctrl+plus`, `Ctrl+minus`, Ctrl+scroll |
 
 ### Map
 
