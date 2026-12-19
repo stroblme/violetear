@@ -432,6 +432,16 @@
 //!   open and on the first one, printing `bench windows launched raised=2 new=3` once that opened
 //!   in a window of its own. It exits 1 where a window too many opens or the first loses its
 //!   library before Shift+Return.
+//! - `COLIBRI_BENCH_SINGLE=1` with a photo inside `/tmp`: prints `bench single opened=<rel>
+//!   grid=false map=false duplicates=false search=false rate=true` once the window with no library
+//!   shows it in the loupe, presses Right, `3` and Escape there and prints `bench single
+//!   stepped=<rel> rated=3 title=<rel>` once the next photo's sidecar holds the rating, raises its
+//!   exposure in the Edit pane and saves it as Save As does, printing `bench single saved=<name>`
+//!   once it is in `edited` beside it, launches
+//!   colibri again on a photo of the Family folder and prints `bench single handed windows=2
+//!   opened=<rel>` once a window of its own shows it, then again on the first photo and prints
+//!   `bench single same-folder windows=2 shown=<rel>` once the first window shows it. It exits 1
+//!   where the window offers a view of a whole library or a photo of its folder opens elsewhere.
 //! - `COLIBRI_BENCH_RECENT=1` (or `<file.png>` for a picture of Open Recent) with a folder inside
 //!   `/tmp`: adds the launch's empty library and a missing folder to the recent libraries, opens
 //!   Open Recent and presses Down and Delete through `build-aux/xtest.py`, printing `bench recent
@@ -687,6 +697,9 @@ pub fn install_bench_hooks(window: &Rc<Window>) {
     }
     if std::env::var_os("COLIBRI_BENCH_WINDOWS").is_some() {
         windows::windows(window);
+    }
+    if std::env::var_os("COLIBRI_BENCH_SINGLE").is_some() {
+        windows::single(window);
     }
     if std::env::var_os("COLIBRI_BENCH_RECENT").is_some() {
         commands::recent(window);

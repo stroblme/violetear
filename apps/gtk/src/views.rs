@@ -131,8 +131,12 @@ impl Window {
         let Some(library) = self.library() else {
             return;
         };
-        let root = library.local().map(|l| l.root().to_path_buf());
-        crate::terminal::let_go(self, root.as_deref());
+        // A window with no library keeps its shells, as its folder holds none.
+        let loose = self.loose.get();
+        let root = (library.local().map(|l| l.root().to_path_buf())).filter(|_| !loose);
+        if !loose {
+            crate::terminal::let_go(self, root.as_deref());
+        }
         let grid = self.grid.take().map(|g| g.page.clone().upcast());
         let loupe = self.loupe.take().map(|l| l.page.clone().upcast());
         let compare = self.compare.take().map(|c| c.page.clone().upcast());
@@ -152,10 +156,21 @@ impl Window {
         }
         self.history.clear();
         let grid = Grid::new(self);
-        // Pinned, an icon at the start of the bar with no close button: a library always has it.
-        let page = self.tabs.append(&grid.page);
-        page.set_icon(Some(&gio::ThemedIcon::new("view-grid-symbolic")));
-        self.tabs.set_page_pinned(&page, true);
+        // Pinned, an icon at the start of the bar with no close button: a library always has it,
+        // while a window with no library steps through its folder in the loupe alone.
+        if !loose {
+            let page = self.tabs.append(&grid.page);
+            page.set_icon(Some(&gio::ThemedIcon::new("view-grid-symbolic")));
+            self.tabs.set_page_pinned(&page, true);
+        }
+        for pane in ["folders", "library"] {
+            if let Some(child) = self.panes.child_by_name(pane) {
+                self.panes.page(&child).set_visible(!loose);
+            }
+        }
+        if loose {
+            self.panes.set_visible_child_name("info");
+        }
         self.grid.replace(Some(grid.clone()));
         self.loupe.replace(Some(Loupe::new(self)));
         self.compare.replace(Some(Compare::new(self)));
@@ -184,6 +199,10 @@ impl Window {
         grid.set_folder(folder);
         if let Some(map) = self.map.borrow().clone() {
             map.refresh();
+        }
+        // A window with no library shows no grid.
+        if grid.page.parent().is_none() {
+            return;
         }
         let page = self.tabs.page(&grid.page);
         let title = match folder.rsplit_once('/') {
@@ -402,12 +421,13 @@ impl Window {
     /// The tab of `page`, opened right after the grid's where it is not open yet.
     fn tab_after_grid(&self, page: &impl IsA<gtk::Widget>) -> Option<adw::TabPage> {
         let grid = self.grid()?;
-        Some(match page.parent() {
-            Some(_) => self.tabs.page(page),
-            None => self.tabs.insert(
+        Some(match (page.parent(), grid.page.parent()) {
+            (Some(_), _) => self.tabs.page(page),
+            (None, Some(_)) => self.tabs.insert(
                 page,
                 self.tabs.page_position(&self.tabs.page(&grid.page)) + 1,
             ),
+            (None, None) => self.tabs.append(page),
         })
     }
 
@@ -434,6 +454,11 @@ impl Window {
             let rel = item.rel();
             let page = self.tabs.page(&loupe.page);
             page.set_title(rel.rsplit('/').next().unwrap_or(&rel));
+            // A window with no library is titled after its photo.
+            if self.loose.get() {
+                self.title.set_title(&rel);
+                self.window.set_title(Some(&rel));
+            }
             page.set_tooltip(&rel);
             let icon = crate::badges::kind_icon(Some(item.photo().kind));
             page.set_icon(Some(&gio::ThemedIcon::new(icon)));
@@ -492,7 +517,7 @@ impl Window {
         } else if let Some(loupe) = self.front_loupe() {
             loupe.show(&item);
             self.loupe_moved();
-        } else {
+        } else if grid.page.parent().is_some() {
             self.tabs.set_selected_page(&self.tabs.page(&grid.page));
             grid.pick(&item);
             self.folders.follow(rel);
@@ -508,7 +533,7 @@ impl Window {
     /// Bring the grid back to the front with `item` selected alone in it, or its selection as it
     /// is with `None`.
     pub(crate) fn grid_with(&self, item: Option<&Item>) {
-        let Some(grid) = self.grid() else {
+        let Some(grid) = self.grid().filter(|g| g.page.parent().is_some()) else {
             return;
         };
         self.tabs.set_selected_page(&self.tabs.page(&grid.page));
@@ -575,7 +600,7 @@ impl Window {
 
     /// Show the grid's search bar with the keyboard in it, the grid brought to the front.
     pub(crate) fn find(&self) {
-        if let Some(grid) = self.grid() {
+        if let Some(grid) = self.grid().filter(|g| g.page.parent().is_some()) {
             self.tabs.set_selected_page(&self.tabs.page(&grid.page));
             grid.find();
         }

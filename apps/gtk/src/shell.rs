@@ -101,6 +101,10 @@ impl Shell {
                 Some(arg.to_string_lossy().into_owned())
             }
             Some(arg) => match resolve(command_line, arg) {
+                Some(file) if file.is_file() => {
+                    self.open_file_in(app, &file);
+                    return glib::ExitCode::SUCCESS;
+                }
                 Some(folder) => Some(folder.display().to_string()),
                 None => return glib::ExitCode::FAILURE,
             },
@@ -128,6 +132,35 @@ impl Shell {
         from.here.set(here);
         from.open_address(address);
         from.here.set(false);
+    }
+
+    /// Open the photo at `path`, picked in `from` by Open File…, as [`Self::open_file_in`] does.
+    pub(crate) fn open_file(self: &Rc<Self>, from: &Window, path: &Path) {
+        if let Some(app) = from.window.application().and_downcast::<adw::Application>() {
+            self.open_file_in(&app, path);
+        }
+    }
+
+    /// Open the photo at `path` in the loupe of the window whose library holds it, a window with
+    /// no library of its folder's among them, else in a window with no library of its own, the
+    /// start screen where one is up (`Window::show_file`).
+    fn open_file_in(self: &Rc<Self>, app: &adw::Application, path: &Path) {
+        let path = path.canonicalize().unwrap_or_else(|_| path.to_path_buf());
+        let windows = self.windows.borrow().clone();
+        let holding = windows.iter().find_map(|w| {
+            let root = w.library()?.local()?.root().to_path_buf();
+            Some((w, rel_in(&root, &path, w.loose.get())?))
+        });
+        if let Some((window, rel)) = holding {
+            window.window.present();
+            return window.pick_photo(&rel, true);
+        }
+        let empty = (windows.iter())
+            .find(|w| w.library().is_none() && w.tabs.n_pages() == 0)
+            .cloned();
+        let window = empty.unwrap_or_else(|| self.new_window(app));
+        window.window.present();
+        window.show_file(&path);
     }
 
     /// The window that has the library at `address` open.
@@ -335,22 +368,52 @@ pub fn elsewhere(address: &str) -> bool {
         || address.starts_with("http://")
 }
 
-/// The folder `arg` names, resolved against the launching process's directory, or `None`, said
-/// on stderr, for anything else.
+/// Where `path` lies in the library at `root`, with `/` between folders, or in the folder of a
+/// window with no library where `loose`, which holds its own photos alone.
+fn rel_in(root: &Path, path: &Path, loose: bool) -> Option<String> {
+    let rel = path.strip_prefix(root).ok()?.to_str()?;
+    (!rel.is_empty() && !(loose && rel.contains('/'))).then(|| rel.to_string())
+}
+
+/// The folder or the file `arg` names, resolved against the launching process's directory, or
+/// `None`, said on stderr, for anything else.
 fn resolve(command_line: &gio::ApplicationCommandLine, arg: &std::ffi::OsStr) -> Option<PathBuf> {
     let Some(path) = command_line.create_file_for_arg(arg).path() else {
         eprintln!("Cannot resolve {}", arg.to_string_lossy());
         return None;
     };
     match path.canonicalize() {
-        Ok(folder) if folder.is_dir() => Some(folder),
+        Ok(found) if found.is_dir() || found.is_file() => Some(found),
         Ok(_) => {
-            eprintln!("Cannot open {}: it is not a folder", path.display());
+            eprintln!(
+                "Cannot open {}: it is not a folder or a file",
+                path.display()
+            );
             None
         }
         Err(e) => {
             eprintln!("Cannot open {}: {e}", path.display());
             None
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A photo of a library opens in its window, and one of a window with no library only where it
+    /// lies in that window's folder itself.
+    #[test]
+    fn a_file_opens_where_its_library_or_its_folder_is() {
+        let root = Path::new("/photos");
+        let deep = Path::new("/photos/2025/a.jpg");
+        assert_eq!(rel_in(root, deep, false).as_deref(), Some("2025/a.jpg"));
+        assert_eq!(rel_in(root, deep, true), None);
+        assert_eq!(
+            rel_in(root, Path::new("/photos/a.jpg"), true).as_deref(),
+            Some("a.jpg")
+        );
+        assert_eq!(rel_in(root, Path::new("/elsewhere/a.jpg"), false), None);
     }
 }

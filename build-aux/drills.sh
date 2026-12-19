@@ -33,6 +33,15 @@ on_copy() {
 		"$library" "$colibri"
 }
 
+# on_file <rel> [VAR=value…]: a launch on the photo at <rel> of a scratch copy, which opens it in
+# a window with no library.
+on_file() {
+	rel=$1
+	shift
+	env "$@" sh -c 'cp -r "$0" "$HEADLESS_DIR/copy" && exec timeout 60 "$1" "$HEADLESS_DIR/copy/$2"' \
+		"$library" "$colibri" "$rel"
+}
+
 # on_bulk [VAR=value…]: a launch on a scratch copy holding 3000 more photos, hard links of one JPEG
 # in a folder of their own, which the grid drill jumps into the middle of and the palette drill
 # finds a photo among.
@@ -314,6 +323,11 @@ drill_recent() {
 drill_windows() {
 	expect 'bench windows launched raised=2 new=3' "New Window never showed one start screen, a folder opened from a window with a library never took the start screen's window or opened twice, Shift+Return in Open Recent never opened a library in the window it was picked in, or a second launch opened a library twice or not in a window of its own" \
 		on_copy COLIBRI_BENCH_WINDOWS=1
+}
+
+drill_single() {
+	expect 'bench single same-folder windows=2' "a photo named on the command line never showed in the loupe of a window with no library, never stepped through its folder or took a rating, or a second launch never handed its photo to its own window or the first one" \
+		on_file "2025/2025-08 Alps/IMG_0105.JPG" COLIBRI_BENCH_SINGLE=1
 }
 
 drill_split() {

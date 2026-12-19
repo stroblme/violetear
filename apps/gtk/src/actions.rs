@@ -23,6 +23,8 @@ pub const ACTIONS: &[(&str, &str, &[&str])] = &[
     ("win.open-recent", "Open Recent…", &["<Primary>r"]),
     // The start screen in a window of its own, from the palette and the launcher's menu.
     ("app.new-window", "New Window", &[]),
+    // A photo in a window with no library, stepping through its folder.
+    ("win.open-file", "Open File…", &[]),
     ("win.go-to-photo", "Go to Photo…", &["<Primary>e"]),
     (
         "win.commands",
@@ -213,6 +215,7 @@ fn run(window: &Rc<Window>, name: &str, target: Option<&glib::Variant>) {
     let current = || window.current();
     match name {
         "open-folder" => window.choose_folder(),
+        "open-file" => window.choose_file(),
         "open-remote" => crate::connect::ask(window, None, false),
         "nextcloud" => crate::nextcloud::ask(window, None, None),
         "open-recent" => drop(palette::open(window, palette::Mode::Libraries)),
@@ -368,6 +371,7 @@ pub fn menu_button() -> gtk::MenuButton {
     let sections: [&[&str]; 5] = [
         &[
             "win.open-folder",
+            "win.open-file",
             "win.open-remote",
             "win.nextcloud",
             "win.open-recent",
@@ -423,7 +427,11 @@ fn walk(window: &Rc<Window>, back: bool) {
 
 /// What decides which commands apply, read afresh as the view in front or its photos change.
 struct Facts {
+    /// Whether a library is open, which a window with no library holding a file's folder is not.
     library: bool,
+    /// Whether the window holds a file's folder and no library, whose photos it neither renames,
+    /// trashes nor places, as no worker hears of what that changes.
+    loose: bool,
     /// Whether the library is a folder here, whose photos have paths and shells.
     local: bool,
     front: Front,
@@ -466,7 +474,8 @@ impl Facts {
             _ => Zoom::None,
         };
         Facts {
-            library: window.library().is_some(),
+            library: window.library().is_some() && !window.loose.get(),
+            loose: window.loose.get(),
             local: window.library().is_some_and(|l| l.local().is_some()),
             front,
             current: window.current(),
@@ -507,16 +516,19 @@ impl Facts {
             "win.batch" => grid && !one && self.selected > 0,
             "win.geotag" => grid && !one && self.library,
             "win.slideshow" => grid && self.library,
-            "win.show-on-map" => (self.current.iter()).any(|i| i.photo().exif.gps.is_some()),
+            "win.show-on-map" => {
+                self.library && (self.current.iter()).any(|i| i.photo().exif.gps.is_some())
+            }
             // A library elsewhere offers no tethering, as its shots land in a folder here.
-            "win.camera" => self.local,
-            "win.camera-wifi" => self.local,
+            "win.camera" => self.local && self.library,
+            "win.camera-wifi" => self.local && self.library,
             "win.shoot" => self.shooting && self.front == Front::Camera,
             "win.focus" => self.shooting && self.front == Front::Camera,
             "win.zoom-fit" => self.zoom != Zoom::None,
             "win.zoom-actual" => self.zoom == Zoom::Photo,
             "win.copy-path" | "win.open-in-terminal" | "win.show-in-files" => self.local && any,
-            "win.rename" | "win.rate" | "win.flag" | "win.label" | "win.trash" => any,
+            "win.rename" | "win.trash" => any && !self.loose,
+            "win.rate" | "win.flag" | "win.label" => any,
             "win.find" => self.library && self.front == Front::Grid,
             "win.go-to-photo"
             | "win.search"
@@ -846,6 +858,7 @@ mod tests {
     fn facts(local: bool, current: Vec<Item>) -> Facts {
         Facts {
             library: true,
+            loose: false,
             local,
             front: Front::Grid,
             selected: current.len(),

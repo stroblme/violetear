@@ -22,6 +22,18 @@ pub fn page() -> (adw::StatusPage, gtk::ListBox) {
     // Added, as the builder's `css-classes` would replace the button's own.
     open.add_css_class("pill");
     open.add_css_class("suggested-action");
+    let file = gtk::Button::builder()
+        .label(label_of("win.open-file"))
+        .action_name("win.open-file")
+        .build();
+    file.add_css_class("pill");
+    let here = gtk::Box::builder()
+        .spacing(12)
+        .halign(gtk::Align::Center)
+        .homogeneous(true)
+        .build();
+    here.append(&open);
+    here.append(&file);
     let elsewhere = gtk::Box::builder()
         .spacing(12)
         .halign(gtk::Align::Center)
@@ -36,7 +48,7 @@ pub fn page() -> (adw::StatusPage, gtk::ListBox) {
         elsewhere.append(&button);
     }
     let buttons = gtk::Box::new(gtk::Orientation::Vertical, 12);
-    buttons.append(&open);
+    buttons.append(&here);
     buttons.append(&elsewhere);
     let list = gtk::ListBox::builder()
         .selection_mode(gtk::SelectionMode::None)
@@ -57,7 +69,7 @@ pub fn page() -> (adw::StatusPage, gtk::ListBox) {
     let page = adw::StatusPage::builder()
         .icon_name("folder-pictures-symbolic")
         .title("No Library Open")
-        .description("Open a folder, a library on a host or a Nextcloud folder to see its photos")
+        .description("Open a folder, a library on a host or a Nextcloud folder to see its photos, or a single photo")
         .child(
             &adw::Clamp::builder()
                 .maximum_size(COLUMN_WIDTH)

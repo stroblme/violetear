@@ -139,7 +139,7 @@ pub fn open(window: &Rc<Window>) {
 
 /// [`open`], handing the map back to Show on Map and the drills.
 pub(crate) fn open_with(window: &Rc<Window>) -> Option<Rc<Map>> {
-    window.library()?;
+    window.library().filter(|_| !window.loose.get())?;
     let map = window.map.borrow().clone();
     let map = map.unwrap_or_else(|| {
         let map = Map::new(window);

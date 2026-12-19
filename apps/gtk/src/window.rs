@@ -82,6 +82,9 @@ pub struct Window {
     /// own, and whether the library landing next does, as that ask decided (`opening.rs`).
     pub(crate) here: Cell<bool>,
     pub(crate) replace: Cell<bool>,
+    /// Whether the window holds no library but a file's folder, read with no index on disk
+    /// (`Window::show_file`).
+    pub(crate) loose: Cell<bool>,
     pub(crate) folders: Folders,
     /// The Library pane's smart albums and timeline.
     pub(crate) albums: Rc<Albums>,
@@ -298,6 +301,7 @@ impl Window {
             opened: Cell::new(0),
             here: Cell::new(false),
             replace: Cell::new(false),
+            loose: Cell::new(false),
             folders,
             albums,
             timeline,
