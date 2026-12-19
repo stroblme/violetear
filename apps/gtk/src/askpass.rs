@@ -5,6 +5,10 @@
 //! prompt as its first argument, and reads the answer from its stdout, a non-zero exit cancelling.
 //! `SSH_ASKPASS_PROMPT=confirm` asks yes or no, for a host key ssh does not know yet, and anything
 //! else asks for a secret, a passphrase or a password.
+//!
+//! A camera's login over Wi-Fi names a socket of its forward's instead, which hands over the
+//! password the Camera tab holds, so that prompt is answered with no window
+//! (`colibri_camera::ssh::answer`).
 
 use adw::prelude::*;
 use gtk::{gio, glib};
@@ -23,6 +27,12 @@ const CONFIRM: &str = "confirm";
 /// anything else, since stdout is ssh's pipe for the answer.
 pub fn maybe_run() -> Option<glib::ExitCode> {
     std::env::var_os(ASKPASS)?;
+    if let Some(answered) = colibri_camera::ssh::answer() {
+        return Some(match answered {
+            true => glib::ExitCode::SUCCESS,
+            false => glib::ExitCode::FAILURE,
+        });
+    }
     let prompt = (std::env::args().nth(1)).unwrap_or_else(|| "Password:".to_string());
     let confirm = std::env::var("SSH_ASKPASS_PROMPT").is_ok_and(|kind| kind == "confirm");
     Some(ask(&prompt, confirm))

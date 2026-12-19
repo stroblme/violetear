@@ -1,6 +1,7 @@
 //! The Camera tab: a Sony Alpha in PC Remote mode tethered over USB (user decisions 2026-12-17),
-//! with its live view over a strip of its settings, the folder its shots land in, Shoot (`F12`),
-//! Focus (`Shift+F12`) and the session's shots as they land.
+//! or over Wi-Fi through the SSH forward Connect over Wi-Fi… opens (`wifi.rs`, user decisions
+//! 2026-12-19), with its live view over a strip of its settings, the folder its shots land in,
+//! Shoot (`F12`), Focus (`Shift+F12`) and the session's shots as they land.
 //!
 //! A thread of the tab's own holds the session (`colibri_camera::Camera`) and polls it for shots,
 //! fired from here or on the camera's own shutter, and lands each in the folder named by the
@@ -10,6 +11,7 @@
 //! the newest to the tab, and each poll reads the camera's settings for the strip.
 
 mod ftp;
+pub mod wifi;
 
 use crate::window::Window;
 use crate::work::off_thread;
@@ -150,6 +152,11 @@ pub struct Camera {
     stage: gtk::Stack,
     status: adw::StatusPage,
     retry: gtk::Button,
+    /// Connect over Wi-Fi… beside Try Again.
+    wifi_button: gtk::Button,
+    /// What the last session over Wi-Fi logged in with, which Reconnect logs in with again, none
+    /// for a session on USB.
+    wifi: RefCell<Option<wifi::Login>>,
     /// The last shot, which the stage shows once one landed where no live view comes.
     last: gtk::Picture,
     /// The live view, which the stage shows once its first frame came.
@@ -202,8 +209,22 @@ pub fn open(window: &Rc<Window>) {
     };
     window.bring_up(&camera.page, "camera-photo-symbolic", "Camera");
     if camera.commands.borrow().is_none() && !camera.looking.get() {
+        // The palette and a camera's toast look on USB.
+        camera.wifi.take();
         camera.connect();
     }
+}
+
+/// Start a session over Wi-Fi through `forward`, which `login` opened, in the Camera tab brought
+/// to the front, in place of the session there was.
+pub fn open_wifi(window: &Rc<Window>, forward: colibri_camera::Forward, login: wifi::Login) {
+    let Some(camera) = made(window) else {
+        return;
+    };
+    window.bring_up(&camera.page, "camera-photo-symbolic", "Camera");
+    camera.looking.set(false);
+    camera.wifi.replace(Some(login));
+    camera.start_wifi(Some(forward));
 }
 
 /// Shoot, as the button and `F12` do.
@@ -250,9 +271,20 @@ impl Camera {
             .halign(gtk::Align::Center)
             .css_classes(["pill"])
             .build();
+        let wifi_button = gtk::Button::builder()
+            .label(crate::actions::label_of("win.camera-wifi"))
+            .action_name("win.camera-wifi")
+            .css_classes(["pill"])
+            .build();
+        let choices = gtk::Box::builder()
+            .spacing(12)
+            .halign(gtk::Align::Center)
+            .build();
+        choices.append(&retry);
+        choices.append(&wifi_button);
         let status = adw::StatusPage::builder()
             .vexpand(true)
-            .child(&retry)
+            .child(&choices)
             .build();
         let last = gtk::Picture::builder()
             .content_fit(gtk::ContentFit::Contain)
@@ -370,6 +402,8 @@ impl Camera {
             stage,
             status,
             retry,
+            wifi_button,
+            wifi: RefCell::default(),
             last,
             live,
             slot: RefCell::default(),
@@ -512,13 +546,22 @@ impl Camera {
         }
         self.status.set_title(title);
         self.status.set_description(Some(description));
-        self.retry
-            .set_visible(!busy && self.ready.borrow().is_none());
+        let idle = !busy && self.ready.borrow().is_none();
+        self.retry.set_visible(idle);
+        self.wifi_button.set_visible(idle);
+        self.retry.set_label(match self.wifi.borrow().is_some() {
+            true => "_Reconnect",
+            false => "_Try Again",
+        });
         self.stage.set_visible_child_name("status");
     }
 
-    /// Look for the camera, let go of gvfs's mount of it and start a session on it.
+    /// Look for the camera, let go of gvfs's mount of it and start a session on it, or log in
+    /// again as the last session over Wi-Fi did.
     fn connect(self: &Rc<Self>) {
+        if self.wifi.borrow().is_some() {
+            return self.start_wifi(None);
+        }
         self.say("Looking for a Camera", "", true);
         self.looking.set(true);
         let weak = Rc::downgrade(self);
@@ -548,6 +591,23 @@ impl Camera {
                     Ok(Box::new(found.open()?))
                 });
             }
+        });
+    }
+
+    /// Start a session over Wi-Fi through `forward`, or through one logged in again as the last
+    /// session over Wi-Fi was.
+    fn start_wifi(self: &Rc<Self>, forward: Option<colibri_camera::Forward>) {
+        let Some(login) = self.wifi.borrow().clone() else {
+            return;
+        };
+        self.start(move || {
+            let forward = match forward {
+                Some(forward) => forward,
+                None => login.open()?,
+            };
+            Ok(Box::new(colibri_camera::PtpIp::through(
+                forward, "colibri",
+            )?))
         });
     }
 
@@ -593,7 +653,9 @@ impl Camera {
         for dial in &self.dials {
             dial.asked.take();
         }
-        self.say("Connecting", "", true);
+        let over = (self.wifi.borrow().as_ref())
+            .map(|login| format!("Over Wi-Fi to the camera at {}", login.address));
+        self.say("Connecting", over.as_deref().unwrap_or_default(), true);
         let (weak, nth) = (Rc::downgrade(self), self.session.get() + 1);
         self.session.set(nth);
         glib::spawn_future_local(async move {
@@ -642,7 +704,7 @@ impl Camera {
                 self.no_focus.set(self.no_focus.get() + 1);
             }
             News::Connected(name) => {
-                self.said.set_label(&format!("{name} is connected"));
+                self.said.set_label(&self.connected(&name));
                 self.ready.replace(Some(name.clone()));
                 if self.live.paintable().is_some() {
                     self.stage.set_visible_child_name("live");
@@ -681,7 +743,7 @@ impl Camera {
             n => format!("{n} shots"),
         };
         let from = match self.ready.borrow().as_ref() {
-            Some(name) => format!("{name} is connected"),
+            Some(name) => self.connected(name),
             None => "Taking shots over FTP".to_string(),
         };
         self.said
@@ -751,15 +813,33 @@ impl Camera {
         self.paths.borrow_mut().push(paths);
     }
 
-    /// Show the session ended, saying `why` where it failed, with Try Again.
+    /// What the bar says of the camera `name` while its session is up.
+    fn connected(&self, name: &str) -> String {
+        match self.wifi.borrow().is_some() {
+            true => format!("{name} is connected over Wi-Fi"),
+            false => format!("{name} is connected"),
+        }
+    }
+
+    /// Show the session ended, saying `why` where it failed, with Try Again, or Reconnect for a
+    /// link over Wi-Fi.
     fn ended(&self, why: Option<String>) {
         self.looking.set(false);
         self.commands.take();
-        self.ready.take();
+        let was_up = self.ready.take().is_some();
         self.said.set_label("");
         self.settings.set_visible(false);
-        self.why
-            .replace(why.unwrap_or_else(|| NO_CAMERA.to_string()));
+        let why = why.unwrap_or_else(|| NO_CAMERA.to_string());
+        let why = match self.wifi.borrow().as_ref() {
+            Some(login) if was_up => {
+                format!(
+                    "The Wi-Fi link to the camera at {} dropped: {why}",
+                    login.address
+                )
+            }
+            _ => why,
+        };
+        self.why.replace(why);
         self.idle();
         if let Some(window) = self.window.upgrade() {
             window.sync_front();
@@ -913,6 +993,7 @@ impl Camera {
     /// over the session's news from now on.
     pub fn clear(&self) {
         self.looking.set(false);
+        self.wifi.take();
         self.commands.take();
         self.ready.take();
         self.session.set(self.session.get() + 1);
