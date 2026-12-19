@@ -46,6 +46,11 @@ const FORMATS: [ImageFormat; 5] = [
     ImageFormat::Gif,
 ];
 
+/// The most a decoder may allocate, 4 GiB, which a 16-bit RGBA photo of 536 MP takes, more than
+/// any camera's 400 MP pixel-shift composite. `image`'s own 512 MiB refuses a 16-bit RGB TIFF from
+/// 90 MP up, and a TIFF decoder takes as much of it as the photo's pixels need.
+const MAX_ALLOC: u64 = 4 << 30;
+
 /// Decode `path`, upright as its orientation says, into linear light.
 pub fn decode(path: &Path) -> Result<Decoded> {
     decode_scaled(path, u32::MAX)
@@ -107,10 +112,13 @@ pub(crate) struct Source {
 /// Decode `path` as it is stored, the first frame of an animation.
 pub(crate) fn read(path: &Path) -> Result<Source> {
     let opened = |e| Error::io(path.display(), e);
-    let reader = ImageReader::open(path)
+    let mut reader = ImageReader::open(path)
         .map_err(opened)?
         .with_guessed_format()
         .map_err(opened)?;
+    let mut limits = image::Limits::default();
+    limits.max_alloc = Some(MAX_ALLOC);
+    reader.limits(limits);
     // A TIFF-based RAW reads as a TIFF, its small preview standing in for the photo.
     if Kind::of(path) != Some(Kind::Image) || !reader.format().is_some_and(|f| FORMATS.contains(&f))
     {
@@ -177,8 +185,11 @@ fn ink(path: &Path, jpeg: bool) -> Result<(u32, u32, Vec<u16>)> {
     let wide = |v: u8| u16::from(v) * 257;
     if !jpeg {
         let file = std::fs::File::open(path).map_err(|e| Error::io(path.display(), e))?;
-        let mut tiff =
-            tiff::decoder::Decoder::new(std::io::BufReader::new(file)).map_err(|e| failed(&e))?;
+        let mut limits = tiff::decoder::Limits::default();
+        limits.decoding_buffer_size = MAX_ALLOC as usize;
+        let mut tiff = (tiff::decoder::Decoder::new(std::io::BufReader::new(file)))
+            .map_err(|e| failed(&e))?
+            .with_limits(limits);
         let (width, height) = tiff.dimensions().map_err(|e| failed(&e))?;
         let ink = match tiff.read_image().map_err(|e| failed(&e))? {
             tiff::decoder::DecodingResult::U8(v) => v.into_iter().map(wide).collect(),
@@ -619,6 +630,40 @@ mod tests {
             middle.iter().all(|v| (v - want).abs() < 0.02),
             "{middle:?} for {want}"
         );
+    }
+
+    #[test]
+    fn a_tiff_larger_than_images_default_allowance_decodes() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("large.tif");
+        // An uncompressed grey TIFF of 537.6 MB in one strip, a hole in the file, over the
+        // 512 MiB `image` allows by default.
+        let (w, h) = (24_000u32, 22_400u32);
+        let entries: [(u16, u16, u32); 9] = [
+            (256, 4, w),
+            (257, 4, h),
+            (258, 3, 8),
+            (259, 3, 1),
+            (262, 3, 1),
+            (273, 4, 128),
+            (277, 3, 1),
+            (278, 4, h),
+            (279, 4, w * h),
+        ];
+        let mut tiff = b"II*\0\x08\0\0\0\x09\0".to_vec();
+        for (tag, ty, value) in entries {
+            tiff.extend(tag.to_le_bytes());
+            tiff.extend(ty.to_le_bytes());
+            tiff.extend(1u32.to_le_bytes());
+            tiff.extend(value.to_le_bytes());
+        }
+        tiff.resize(128, 0);
+        std::fs::write(&path, tiff).unwrap();
+        let file = std::fs::OpenOptions::new().write(true).open(&path).unwrap();
+        file.set_len(128 + u64::from(w * h)).unwrap();
+
+        let source = read(&path).unwrap();
+        assert_eq!((source.image.width(), source.image.height()), (w, h));
     }
 
     /// A preview of a 24 MP JPEG at 2048 px and its peak memory, on the P-cores of a release build:
