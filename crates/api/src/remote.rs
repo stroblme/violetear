@@ -121,7 +121,7 @@ impl RemoteLibrary {
             return Err(Error::Remote("the server has no pipes".to_string()));
         };
         log(stderr);
-        let cache = Cache::open(cache, transfer::LIMIT)?;
+        let cache = Cache::open(cache, transfer::limit())?;
         RemoteLibrary::over(
             Box::new(stdin),
             Box::new(stdout),

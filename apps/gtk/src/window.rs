@@ -254,6 +254,7 @@ impl Window {
             .build();
         install_collapse(&window, &split, &sidebar_column);
         crate::source::set_hidden(&shell.config.borrow().libraries);
+        colibri_api::transfer::set_limit_gib(shell.config.borrow().remote_cache_gib);
         let writes = Serial::new("colibri-writes");
         // The edits just made reach their sidecars before the window goes.
         let flushed = writes.clone();
@@ -398,6 +399,9 @@ impl Window {
             && let Some(grid) = self.grid()
         {
             grid.refresh();
+        }
+        if old.remote_cache_gib != new.remote_cache_gib {
+            colibri_api::transfer::set_limit_gib(new.remote_cache_gib);
         }
         if old.libraries != new.libraries {
             crate::source::set_hidden(&new.libraries);

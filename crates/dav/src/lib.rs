@@ -93,7 +93,7 @@ impl DavLibrary {
         let db = cache.join("index").join(format!("{key}.db"));
         let index = Index::open_at(&db)?;
         (index.connection().execute_batch(walk::TABLES)).map_err(colibri_core::Error::from)?;
-        let copies = Cache::open(cache.join("dav").join(&key), transfer::LIMIT)?;
+        let copies = Cache::open(cache.join("dav").join(&key), transfer::limit())?;
         let (events, heard) = mpsc::channel();
         let (stop, stopped) = mpsc::channel();
         let coming = Arc::new(Mutex::new(Coming::default()));
