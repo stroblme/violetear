@@ -254,6 +254,16 @@ pub(crate) fn to_srgb8_fast(data: &mut [u8], icc: &mut Option<Vec<u8>>) {
     transform.transform(&src, data).expect("whole pixels");
 }
 
+/// The sRGB colour `rgb` in the engine's linear Rec.2020, converted exactly.
+pub(crate) fn srgb8_to_linear(rgb: [u8; 3]) -> [f32; 3] {
+    let transform = (ColorProfile::new_srgb())
+        .create_transform_f32(Layout::Rgb, &linear_rec2020(), Layout::Rgb, options(true))
+        .expect("a transform between moxcms's own profiles");
+    let mut out = [0.0; 3];
+    (transform.transform(&rgb.map(|v| f32::from(v) / 255.0), &mut out)).expect("one pixel");
+    out
+}
+
 /// `pixels` for an sRGB display, straight RGBA8, colours outside sRGB clipped.
 pub fn to_srgb8(pixels: &Rgba32F) -> Vec<u8> {
     to_srgb(pixels, false, |v| (v * 255.0).round() as u8)

@@ -93,7 +93,7 @@ impl Size {
     }
 }
 
-/// Text set in white in a corner of a save.
+/// Text set in a colour in a corner of a save, over a soft shadow.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Watermark {
@@ -106,6 +106,8 @@ pub struct Watermark {
     pub corner: Corner,
     /// The gap between the text and the photo's edges, as a share of its short edge.
     pub margin: f32,
+    /// The text's colour, sRGB red, green and blue, white unless a preset names one.
+    pub color: [u8; 3],
 }
 
 impl Default for Watermark {
@@ -116,6 +118,7 @@ impl Default for Watermark {
             opacity: 0.6,
             corner: Corner::BottomRight,
             margin: 0.02,
+            color: [255; 3],
         }
     }
 }
@@ -160,6 +163,7 @@ pub enum Metadata {
 /// opacity = 0.6
 /// corner = "bottom_right"
 /// margin = 0.02
+/// color = [255, 255, 255]
 /// ```
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct ExportPreset {
@@ -428,17 +432,23 @@ fn resized(pixels: Rgba32F, size: Size) -> Result<Rgba32F> {
     decode::resized(pixels, width, height, alpha)
 }
 
-/// Set `mark`'s text into `pixels` in white at its opacity, blended in linear light.
+/// Set `mark`'s text into `pixels` in its colour at its opacity over a soft shadow, black under a
+/// light colour and white under a dark one, so it reads on light and dark photos alike, all
+/// blended in linear light.
 fn watermark(pixels: &mut Rgba32F, mark: &Watermark) {
     use ab_glyph::{Font, FontRef, OutlinedGlyph, PxScale, ScaleFont, point};
+    use image::{ImageBuffer, Luma};
     let font = FontRef::try_from_slice(FONT).expect("the bundled font reads");
     let short = pixels.width.min(pixels.height) as f32;
     let scaled = font.as_scaled(PxScale::from(mark.size * short));
     // One line along a baseline at 0, each glyph after the last one's advance and kerning.
     let (mut x, mut last) = (0.0, None);
     let glyphs: Vec<OutlinedGlyph> = (mark.text.chars())
-        .filter_map(|c| {
-            let id = scaled.glyph_id(c);
+        .map(|c| scaled.glyph_id(c))
+        // ponytail: a character DejaVu Sans has no glyph for, as a CJK one or an emoji, is left
+        // out where it would show as a box, until a fallback font comes from the system's fonts.
+        .filter(|id| id.0 != 0)
+        .filter_map(|id| {
             x += last.map_or(0.0, |last| scaled.kern(last, id));
             let glyph = id.with_scale_and_position(scaled.scale(), point(x, 0.0));
             (x, last) = (x + scaled.h_advance(id), Some(id));
@@ -464,30 +474,65 @@ fn watermark(pixels: &mut Rgba32F, mark: &Watermark) {
         Corner::TopLeft | Corner::TopRight => margin,
         Corner::BottomLeft | Corner::BottomRight => height - margin - (max.y - min.y),
     };
-    let (dx, dy) = ((left - min.x).round() as i64, (top - min.y).round() as i64);
+    // The text's coverage on a canvas around it, with room on each side for the shadow, which is
+    // that coverage blurred and moved down and right by its blur's sigma.
+    let sigma = (SHADOW_SIGMA * mark.size * short).max(1.0);
+    let room = (3.0 * sigma).ceil() as i64;
+    let origin = (
+        (left - min.x).round() as i64 + min.x as i64 - room,
+        (top - min.y).round() as i64 + min.y as i64 - room,
+    );
+    let size = |lo: f32, hi: f32| (hi - lo) as u32 + 2 * room as u32;
+    let mut coverage =
+        ImageBuffer::<Luma<f32>, Vec<f32>>::new(size(min.x, max.x), size(min.y, max.y));
     for glyph in &glyphs {
         let at = glyph.px_bounds().min;
-        glyph.draw(|gx, gy, coverage| {
-            let x = u32::try_from(dx + at.x as i64 + i64::from(gx));
-            let y = u32::try_from(dy + at.y as i64 + i64::from(gy));
-            let a = coverage * mark.opacity.clamp(0.0, 1.0);
-            let (Ok(x), Ok(y)) = (x, y) else {
-                return;
-            };
-            if a <= 0.0 || x >= pixels.width || y >= pixels.height {
-                return;
+        glyph.draw(|gx, gy, c| {
+            let x = (at.x - min.x) as u32 + gx + room as u32;
+            let y = (at.y - min.y) as u32 + gy + room as u32;
+            if let Some(p) = coverage.get_pixel_mut_checked(x, y) {
+                p[0] = (p[0] + c).min(1.0);
             }
-            let i = (y as usize * pixels.width as usize + x as usize) * 4;
-            let px = &mut pixels.data[i..i + 4];
-            // White over the pixel, its straight alpha kept.
-            let under = px[3] * (1.0 - a);
-            let alpha = a + under;
-            for c in &mut px[..3] {
-                *c = (a + *c * under) / alpha;
-            }
-            px[3] = alpha;
         });
     }
+    let shadow = image::imageops::fast_blur(&coverage, sigma);
+    let color = color::srgb8_to_linear(mark.color);
+    // BT.2020's luminance against middle grey.
+    let light = 0.2627 * color[0] + 0.678 * color[1] + 0.0593 * color[2] > 0.18;
+    let under = [if light { 0.0 } else { 1.0 }; 3];
+    let opacity = mark.opacity.clamp(0.0, 1.0);
+    let step = sigma.round() as u32;
+    for (cx, cy, c) in coverage.enumerate_pixels() {
+        let (x, y) = (origin.0 + i64::from(cx), origin.1 + i64::from(cy));
+        let (Ok(x), Ok(y)) = (u32::try_from(x), u32::try_from(y)) else {
+            continue;
+        };
+        if x >= pixels.width || y >= pixels.height {
+            continue;
+        }
+        let s = (cx.checked_sub(step).zip(cy.checked_sub(step)))
+            .map_or(0.0, |(sx, sy)| shadow.get_pixel(sx, sy)[0]);
+        let i = (y as usize * pixels.width as usize + x as usize) * 4;
+        let px = &mut pixels.data[i..i + 4];
+        over(px, under, s * opacity);
+        over(px, color, c[0] * opacity);
+    }
+}
+
+/// The sigma of a watermark's shadow's blur, as a share of the text's height.
+const SHADOW_SIGMA: f32 = 0.06;
+
+/// `color` at `alpha` over the straight RGBA pixel `px`, whose alpha stays straight.
+fn over(px: &mut [f32], color: [f32; 3], alpha: f32) {
+    if alpha <= 0.0 {
+        return;
+    }
+    let under = px[3] * (1.0 - alpha);
+    let total = alpha + under;
+    for (c, v) in px[..3].iter_mut().zip(color) {
+        *c = (v * alpha + *c * under) / total;
+    }
+    px[3] = total;
 }
 
 /// [`export`] for each of `sources` into `dest_dir`, as many at once as the memory holds
@@ -1793,6 +1838,7 @@ mod tests {
                 opacity: 1.0,
                 corner: Corner::BottomRight,
                 margin: 0.05,
+                ..Watermark::default()
             }),
             ..ExportOptions::default()
         };
@@ -1817,6 +1863,36 @@ mod tests {
 
     /// The place goes from the EXIF's bytes and from the sidecar, and copyright alone keeps
     /// nothing of a photo and sidecar that name no copyright.
+    #[test]
+    fn a_watermark_takes_its_colour_over_a_shadow_and_leaves_out_what_its_font_lacks() {
+        let marked = |text: &str, color: [u8; 3], under: f32| {
+            let (width, height) = (400, 300);
+            let mut pixels = Rgba32F {
+                width,
+                height,
+                data: [under, under, under, 1.0].repeat((width * height) as usize),
+            };
+            let mark = Watermark {
+                text: text.into(),
+                size: 0.1,
+                opacity: 1.0,
+                color,
+                ..Watermark::default()
+            };
+            watermark(&mut pixels, &mark);
+            pixels.data
+        };
+        let red = marked("colibri", [255, 0, 0], 0.2);
+        assert!(red.chunks(4).any(|p| p[0] > 0.5 && p[1] < 0.1), "red text");
+        // White on white reads by its dark shadow, and black on black by its light one.
+        let white = marked("colibri", [255; 3], 1.0);
+        assert!(white.chunks(4).any(|p| p[1] < 0.6), "a dark shadow");
+        let black = marked("colibri", [0; 3], 0.0);
+        assert!(black.chunks(4).any(|p| p[1] > 0.4), "a light shadow");
+        // No box stands in for a glyph DejaVu has none of.
+        assert!(marked("co山libri", [255; 3], 0.2) == marked("colibri", [255; 3], 0.2));
+    }
+
     #[test]
     fn stripping_takes_the_place_from_the_exif_and_the_sidecar() {
         let dir = tempfile::tempdir().unwrap();
