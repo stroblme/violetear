@@ -27,10 +27,10 @@ const NO_CLIP: &str = "PXL_20260101_154500000.mp4";
 /// `COLIBRI_BENCH_RAW`: write a DNG of `IMG_0106.JPG` beside it, show the Alps folder with every
 /// photo on its own and print `bench raw cell thumbnail=<w>x<h> placeholder=missing` once the
 /// DNG's cell shows its preview and the zero-byte CR3's the broken-image sign. Then open the DNG
-/// in the loupe and print `bench raw loupe shown=<w>x<h> full=<w>x<h> editable=false`, exiting 1
-/// where the loupe shows another size than the preview's or develops it before it is edited.
-/// Then edit it ([`edit_raw`]). A folder in place of `1` takes pictures of the grid, the loupe and
-/// the development into it.
+/// in the loupe and print `bench raw loupe developed=<w>x<h> full=<w>x<h> colours=true` once it
+/// shows the development at half size, the RAW's whole size counted, in the colours of the JPEG
+/// it recorded one EV up. Then edit it ([`edit_raw`]). A folder in place of `1` takes pictures of
+/// the grid, the loupe and the Edit pane into it.
 pub fn raw(window: &Rc<Window>, shots: PathBuf) {
     let window = window.clone();
     glib::spawn_future_local(async move {
@@ -68,22 +68,48 @@ pub fn raw(window: &Rc<Window>, shots: PathBuf) {
 
         let at = (window.grid()).and_then(|grid| grid.items().position(|i| i.rel().ends_with(DNG)));
         window.open_loupe(at.unwrap_or_else(|| fail("raw", "the grid lost the DNG")) as u32);
-        let why = "the DNG never showed in the loupe";
-        let (shown, full, editable) = soon(&win, 20, "raw", why, || {
+        let why = "the loupe never showed the DNG's development";
+        let (texture, full, pixels) = soon(&win, 30, "raw", why, || {
             let loupe = window.loupe()?;
+            let pixels = loupe.pixels()?;
             let Some(Shown::Photo { texture, full, .. }) = loupe.viewer().shown() else {
                 return None;
             };
-            let shown = (texture.width(), texture.height());
-            Some((shown, full, loupe.pixels().is_some()))
+            let developed = (texture.width(), texture.height()) == (300, 200);
+            developed.then_some((texture, full, pixels))
         })
         .await;
+        // The development's linear mean, one EV over the JPEG's.
+        let linear = |data: &[f32]| {
+            let n = (data.len() / 4) as f64;
+            [0, 1, 2].map(|c| {
+                data.iter()
+                    .skip(c)
+                    .step_by(4)
+                    .map(|&v| f64::from(v))
+                    .sum::<f64>()
+                    / n
+            })
+        };
+        let jpeg = colibri_core::decode::decode(&root.join(ALPS).join(JPEG))
+            .unwrap_or_else(|e| fail("raw", &e.to_string()));
+        let (got, want) = (linear(&pixels.data), linear(&jpeg.pixels.data));
+        let colours = got
+            .iter()
+            .zip(want)
+            .all(|(g, w)| (g - 2.0 * w).abs() < 0.02);
         println!(
-            "bench raw loupe shown={}x{} full={}x{} editable={editable}",
-            shown.0, shown.1, full.0, full.1
+            "bench raw loupe developed={}x{} full={}x{} colours={colours}",
+            texture.width(),
+            texture.height(),
+            full.0,
+            full.1
         );
-        if shown != (600, 400) || full != shown || editable {
-            fail("raw", "the loupe showed the DNG as other than its preview");
+        if full != (600, 400) || !colours {
+            fail(
+                "raw",
+                "the loupe did not show the development at the RAW's size and colours",
+            );
         }
         picture(&window, &shots, "raw-loupe.png").await;
         edit_raw(&window, &root, &shots).await;
@@ -91,54 +117,42 @@ pub fn raw(window: &Rc<Window>, shots: PathBuf) {
     });
 }
 
-/// Bring the Edit pane to the front, which develops the loupe's DNG at half size for it, and
-/// print `bench raw developed=<w>x<h> full=<w>x<h> colours=true overwrite=false` once the loupe
-/// shows the development at the RAW's whole size, in the colours of the JPEG it recorded, with
-/// Overwrite not offered. Then brighten it by an EV, zoom to 100 %, which renders the part in view
-/// from the RAW developed whole, and save it through Save As's own save, printing `bench raw
-/// brighter=true part=<w>x<h> saved=<w>x<h> camera=<camera> ok` once the file holds the whole
-/// photo with the RAW's camera and the photo nothing unsaved.
+/// Bring the Edit pane to the front, which takes the developed DNG, and print `bench raw edit
+/// contrast=0.25 unsaved=false overwrite=false` where its adjustments start at a RAW's baseline,
+/// which holds nothing unsaved, and Overwrite is not offered. Then brighten it by an EV, zoom to
+/// 100 %, which renders the part in view from the RAW developed whole, and save it through Save
+/// As's own save, printing `bench raw brighter=true part=<w>x<h> saved=<w>x<h> camera=<camera>`
+/// once the file holds the whole photo with the RAW's camera and the photo nothing unsaved. Last,
+/// paste its edits onto the JPEG, which takes the EV without the RAW's contrast, and reset the
+/// RAW, which goes back to its baseline, printing `bench raw paste exposure=1.00 contrast=0.00
+/// reset=0.25 ok`.
 async fn edit_raw(window: &Rc<Window>, root: &Path, shots: &Path) {
     let win = window.window.downgrade();
-    let jpeg = thumb_pixels(&root.join(ALPS).join(JPEG));
     window.edit.present();
     let why = "the Edit pane never took the DNG's development";
-    let developed = soon(&win, 30, "raw", why, || {
-        let pixels = window.loupe()?.pixels()?;
-        let item = window.edit.item().filter(|i| i.rel().ends_with(DNG))?;
-        Some((item, pixels.width, pixels.height))
+    let item = soon(&win, 30, "raw", why, || {
+        window.edit.item().filter(|i| i.rel().ends_with(DNG))
     })
     .await;
-    let (item, w, h) = developed;
-    let why = "the loupe never showed the DNG's development";
-    let (texture, full) = soon(&win, 30, "raw", why, || {
-        let loupe = window.loupe()?;
-        let Some(Shown::Photo { texture, full, .. }) = loupe.viewer().shown() else {
-            return None;
-        };
-        ((texture.width(), texture.height()) == (w as i32, h as i32)).then_some((texture, full))
-    })
-    .await;
-    let colours = mean(&texture)
-        .iter()
-        .zip(mean_rgba(&jpeg))
-        .all(|(a, b)| (a - b).abs() < 6.0);
+    let rel = item.rel();
+    let contrast = window.edit.params(&rel).tone.contrast;
+    let unsaved = window.edit.unsaved(&rel) || window.edit.is_edited(&rel);
     let overwrite = (window.window.lookup_action("overwrite"))
         .and_downcast::<gtk::gio::SimpleAction>()
         .is_some_and(|a| a.is_enabled());
-    println!(
-        "bench raw developed={w}x{h} full={}x{} colours={colours} overwrite={overwrite}",
-        full.0, full.1
-    );
-    if full != (600, 400) || !colours || overwrite {
+    println!("bench raw edit contrast={contrast:.2} unsaved={unsaved} overwrite={overwrite}");
+    if (contrast - 0.25).abs() > 1e-6 || unsaved || overwrite {
         fail(
             "raw",
-            "the development was not the RAW's colours at its size, or Overwrite was offered",
+            "the RAW did not start at its baseline, or Overwrite was offered",
         );
     }
     picture(window, shots, "raw-developed.png").await;
-
-    let before = mean(&texture);
+    let shown = || match window.loupe()?.viewer().shown() {
+        Some(Shown::Photo { texture, .. }) => Some(texture),
+        _ => None,
+    };
+    let before = mean(&shown().unwrap_or_else(|| fail("raw", "the loupe shows nothing")));
     window.edit.slide("exposure", 1.0);
     let why = "the brightened DNG never rendered";
     soon(&win, 30, "raw", why, || {
@@ -177,7 +191,7 @@ async fn edit_raw(window: &Rc<Window>, root: &Path, shots: &Path) {
         .unwrap_or_default();
     let size = saved.size;
     println!(
-        "bench raw brighter=true part={}x{} saved={}x{} camera={camera} ok",
+        "bench raw brighter=true part={}x{} saved={}x{} camera={camera}",
         part.0, part.1, size.0, size.1
     );
     if size != (600, 400) || camera != "Canon EOS R6" || window.edit.unsaved(&item.rel()) {
@@ -186,13 +200,26 @@ async fn edit_raw(window: &Rc<Window>, root: &Path, shots: &Path) {
             "the saved RAW was not the whole photo with its camera, or still reads as unsaved",
         );
     }
-}
-
-/// The JPEG at `path` in sRGB as a thumbnail reads it, whole.
-fn thumb_pixels(path: &Path) -> image::RgbaImage {
-    colibri_core::thumb::pixels(path, u32::MAX)
-        .unwrap_or_else(|e| fail("raw", &e.to_string()))
-        .0
+    // What differs from the RAW's baseline reaches the JPEG, and Reset All puts the RAW back.
+    let jpeg = (window.grid())
+        .and_then(|grid| grid.items().find(|i| i.rel().ends_with(JPEG)))
+        .unwrap_or_else(|| fail("raw", "the grid lost the JPEG"));
+    window.edit.copy(&item);
+    window.edit.paste(std::slice::from_ref(&jpeg));
+    let pasted = window.edit.params(&jpeg.rel());
+    window.edit.reset_all();
+    let reset = window.edit.params(&rel).tone.contrast;
+    println!(
+        "bench raw paste exposure={:.2} contrast={:.2} reset={reset:.2} ok",
+        pasted.exposure, pasted.tone.contrast
+    );
+    let edited = window.edit.is_edited(&rel);
+    if pasted.exposure != 1.0 || pasted.tone.contrast != 0.0 || reset != 0.25 || edited {
+        fail(
+            "raw",
+            "a paste carried the RAW's baseline, or Reset All left its baseline",
+        );
+    }
 }
 
 /// The mean red, green and blue of `texture`, read back as RGBA, where a plain download gives

@@ -34,15 +34,16 @@ mod retouch;
 mod scene;
 mod tone;
 
+use std::borrow::Cow;
 use std::path::Path;
 use std::sync::OnceLock;
 
 use rayon::prelude::*;
 use serde::{Deserialize, Serialize};
 
-use crate::Result;
 pub use crate::decode::Rgba32F;
 use crate::decode::{self, Decoded};
+use crate::{Kind, Result};
 pub use auto::{auto_exposure, auto_white_balance};
 pub use detail::Detail;
 pub use geometry::Geometry;
@@ -70,6 +71,9 @@ pub struct Params {
     pub geometry: Geometry,
 }
 
+/// The contrast a RAW's adjustments start at, its baseline (user decision 2026-12-19).
+const RAW_CONTRAST: f32 = 0.25;
+
 impl Params {
     /// What a preset or a paste carries: everything but the spots and the geometry, which belong
     /// to the photo they were placed on.
@@ -78,6 +82,40 @@ impl Params {
             retouch: Retouch::default(),
             geometry: Geometry::default(),
             ..self.clone()
+        }
+    }
+
+    /// What the adjustments of a photo of `kind` start at, its baseline: the identity for a
+    /// rendered photo, and for a RAW some contrast, which its scene-referred development wants
+    /// beside the EV and the roll-off its development and display stage add outside them (user
+    /// decision 2026-12-19).
+    pub fn baseline(kind: Kind) -> Params {
+        let mut params = Params::default();
+        if kind == Kind::Raw {
+            params.tone.contrast = RAW_CONTRAST;
+        }
+        params
+    }
+
+    /// `self`, made over the baseline of a photo of `from`'s kind, as the same edit over one of
+    /// `to`'s: what the two baselines set apart, the contrast alone, moves by their difference.
+    pub fn rebased(&self, from: Kind, to: Kind) -> Params {
+        let shift = Params::baseline(to).tone.contrast - Params::baseline(from).tone.contrast;
+        let mut params = self.clone();
+        params.tone.contrast = (params.tone.contrast + shift).clamp(-1.0, 1.0);
+        params
+    }
+
+    /// The adjustments as the stages take them for a RAW's development where `raw` says, its
+    /// display roll-off a full depth deeper than its slider says, since its highlights pass white
+    /// (user decision 2026-12-19).
+    fn rendered(&self, raw: bool) -> Cow<'_, Params> {
+        match raw {
+            true => Cow::Owned(Params {
+                rolloff: self.rolloff + 1.0,
+                ..self.clone()
+            }),
+            false => Cow::Borrowed(self),
         }
     }
 }
@@ -373,16 +411,17 @@ fn map(src: Option<&[f32]>, dst: &mut [f32], pixel: impl Fn([f32; 3]) -> [f32; 3
     }
 }
 
-/// The photo at `source` decoded whole and rendered with `params` by [`apply`], as a save or a
-/// print does, with what its file carries beside the pixels. Lens correction looks its profile up
-/// by the camera and lens the source's EXIF names.
+/// The photo at `source` decoded whole, or a RAW developed, and rendered with `params` by
+/// [`apply`], as a save or a print does, with what its file carries beside the pixels. Lens
+/// correction looks its profile up by the camera and lens the source's EXIF names.
 pub(crate) fn render(source: &Path, params: &Params) -> Result<Decoded> {
     let mut decoded = decode::decode(source)?;
     let lens = match params.lens.enabled {
         true => LensInfo::from(&crate::exif::read(source)?),
         false => LensInfo::default(),
     };
-    apply(&mut decoded.pixels, params, &lens);
+    let raw = Kind::of(source) == Some(Kind::Raw);
+    apply(&mut decoded.pixels, &params.rendered(raw), &lens);
     Ok(decoded)
 }
 
@@ -417,6 +456,8 @@ pub struct Pipeline {
     frame: Frame,
     /// The scale of a part's photo, which a part with another needs anew.
     scale: f32,
+    /// Whether `input` is a RAW's development, whose display roll-off starts a full depth down.
+    raw: bool,
     lens: LensInfo,
     /// `lens`'s profile, looked up the first time lens correction is on.
     profile: OnceLock<Option<lens::Profile>>,
@@ -438,6 +479,7 @@ impl Pipeline {
             frame: Frame::of(&input),
             scale: 1.0,
             input,
+            raw: false,
             lens: LensInfo::default(),
             profile: OnceLock::new(),
             params: None,
@@ -445,6 +487,16 @@ impl Pipeline {
             planes: detail::Planes::keeping(),
             #[cfg(test)]
             runs: Vec::new(),
+        }
+    }
+
+    /// The pipeline over a RAW's development where `raw` says, whose display roll-off starts a
+    /// full depth down.
+    pub fn with_raw(self, raw: bool) -> Pipeline {
+        Pipeline {
+            raw,
+            params: None,
+            ..self
         }
     }
 
@@ -517,6 +569,7 @@ impl Pipeline {
     /// The photo with `params` applied, re-running only the stages from the first one whose
     /// adjustments changed since the last render.
     pub fn render(&mut self, params: &Params) -> &Rgba32F {
+        let params = &*params.rendered(self.raw);
         // Looked up once lens correction is on, and known from then on.
         let profile = match params.lens.enabled {
             true => self.profile.get_or_init(|| lens::find(&self.lens)).as_ref(),
@@ -737,6 +790,37 @@ mod tests {
             },
             src: [x + 0.3, 0.4],
         }
+    }
+
+    /// A RAW's baseline is no edit: taken over to a rendered photo it leaves the identity, and a
+    /// rendered photo's edit taken over to a RAW keeps the RAW's contrast. Its pipeline rolls off
+    /// what passes white, where a rendered photo's passes it on to the display unchanged.
+    #[test]
+    fn a_raw_starts_at_its_baseline() {
+        let raw = Params::baseline(Kind::Raw);
+        assert_eq!(raw.rebased(Kind::Raw, Kind::Image), Params::default());
+        let edit = Params {
+            exposure: 0.5,
+            ..Params::default()
+        };
+        let want = Params {
+            exposure: 0.5,
+            ..raw.clone()
+        };
+        assert_eq!(edit.rebased(Kind::Image, Kind::Raw), want);
+        let bright = Rgba32F {
+            width: 1,
+            height: 1,
+            data: vec![2.0, 2.0, 2.0, 1.0],
+        };
+        let rendered = Pipeline::new(bright.clone())
+            .render(&Params::default())
+            .data[0];
+        let rolled = (Pipeline::new(bright).with_raw(true))
+            .render(&Params::default())
+            .data[0];
+        assert_eq!(rendered, 2.0);
+        assert!((rolled - 0.875).abs() < 1e-6, "{rolled}");
     }
 
     #[test]

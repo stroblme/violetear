@@ -9,18 +9,16 @@
 //! the histogram of its bytes, and is shown if nothing newer has been shown. The same thread
 //! renders the part in view of a zoom past the preview (`part.rs`), from a slot of its own.
 //!
-//! A RAW, which the loupe shows by its embedded picture, is developed on a worker at half size
-//! for the screen once the Edit pane is in front or the RAW is edited, and that development is
-//! the pipeline's input from then on, so a slider never develops it again. It shows in place of
-//! the embedded picture while the Edit pane is in front, since that is what a save renders.
+//! A RAW always shows as the engine renders its development, which the loupe's store develops
+//! once the RAW's embedded picture has landed (`decodes.rs`), the embedded picture standing in
+//! meanwhile, since even an untouched RAW is rendered: its baseline holds some contrast, and its
+//! pipeline rolls its highlights off a full depth down (user decision 2026-12-19).
 
 use super::{Loupe, part, split};
 use crate::decodes::{Shown, srgb_texture};
 use crate::item::Item;
-use crate::window::Window;
-use crate::work::off_thread;
 use colibri_core::develop::{Geometry, Histogram, LensInfo, Params, Pipeline, Rgba32F, geometry};
-use colibri_core::{Kind, color, decode};
+use colibri_core::{Kind, color};
 use futures_channel::mpsc::{UnboundedReceiver, UnboundedSender};
 use gtk::prelude::*;
 use gtk::{gdk, glib};
@@ -36,6 +34,9 @@ struct Job {
     input: Arc<Rgba32F>,
     /// The camera and lens its EXIF names, which lens correction looks up.
     lens: LensInfo,
+    /// The photo's kind, whose pipeline rolls a RAW's highlights off and whose original is its
+    /// baseline.
+    kind: Kind,
     params: Params,
     /// Where a split view's divider stands, as a fraction of the output's width.
     split: Option<f64>,
@@ -213,7 +214,10 @@ fn render(held: &mut Held, job: Box<Job>) -> Frame {
     if !same {
         // The old one goes first, so two photos' stages are never held at once.
         *held = None;
-        let edit = Pipeline::new((*job.input).clone()).with_lens(job.lens);
+        let raw = job.kind == Kind::Raw;
+        let edit = Pipeline::new((*job.input).clone())
+            .with_lens(job.lens)
+            .with_raw(raw);
         let profile = edit.lens_profile().map(String::from);
         *held = Some(Pipelines {
             input: Arc::downgrade(&job.input),
@@ -232,9 +236,10 @@ fn render(held: &mut Held, job: Box<Job>) -> Frame {
     let histogram = Histogram::from_srgb8(&bytes);
     match job.split {
         Some(at) => {
-            let original =
-                (pipelines.original).get_or_insert_with(|| Pipeline::new((*job.input).clone()));
-            let before = color::to_srgb8(original.render(&split::original(&job.params)));
+            let raw = job.kind == Kind::Raw;
+            let original = (pipelines.original)
+                .get_or_insert_with(|| Pipeline::new((*job.input).clone()).with_raw(raw));
+            let before = color::to_srgb8(original.render(&split::original(&job.params, job.kind)));
             split::splice(&mut bytes, &before, width, (at * f64::from(width)).round());
         }
         None => pipelines.original = None,
@@ -258,22 +263,6 @@ pub(super) struct Rendered {
     geometry: Geometry,
 }
 
-/// A RAW developed, its path in the library, its pixels and its upright size whole, which a zoom
-/// counts in.
-type Developed = (String, Arc<Rgba32F>, (i32, i32));
-
-/// A RAW's development at the screen's size, the engine's input in place of a decode, which the
-/// loupe's store holds for no RAW.
-#[derive(Default)]
-struct Development {
-    /// The RAW developed, once it landed.
-    // ponytail: one RAW's, so a step back develops it again, and a file changed while another
-    // photo is shown is read anew only once the loupe reloads it.
-    held: RefCell<Option<Developed>>,
-    /// The RAW whose development is on its way, or failed with `true`, which is not tried again.
-    asked: RefCell<Option<(String, bool)>>,
-}
-
 /// The loupe's side of the renders.
 pub(super) struct Preview {
     renderer: Renderer,
@@ -288,8 +277,6 @@ pub(super) struct Preview {
     pub(super) before: Cell<bool>,
     /// The part in view of a zoom past the preview.
     pub(super) part: part::State,
-    /// A RAW's development for the screen.
-    development: Development,
     /// What the engine took for the render shown, and how many renders came back, for the
     /// editing drill.
     #[cfg(feature = "bench")]
@@ -309,7 +296,6 @@ impl Preview {
             rendered: RefCell::default(),
             before: Cell::new(false),
             part: part::State::default(),
-            development: Development::default(),
             #[cfg(feature = "bench")]
             ms: Cell::new(0.0),
             #[cfg(feature = "bench")]
@@ -325,22 +311,14 @@ impl Preview {
         {
             rendered.rel.clone_from(to);
         }
-        if let Some((rel, ..)) = self.development.held.borrow_mut().as_mut()
-            && let Some((_, to)) = moves.iter().find(|(from, _)| from == rel)
-        {
-            rel.clone_from(to);
-        }
-        self.development.asked.take();
         self.last.take();
         self.part.renamed(moves);
     }
 
-    /// Let go of the render, the pipelines and a RAW's development.
+    /// Let go of the render and the pipelines.
     pub(super) fn clear(&self) {
         self.rendered.take();
         self.last.take();
-        self.development.held.take();
-        self.development.asked.take();
         self.renderer.0.put(Ask::Drop);
     }
 
@@ -378,36 +356,41 @@ impl Loupe {
         Some((rel, params))
     }
 
-    /// Ask for the photo shown to be rendered with its adjustments, once it is edited or while
-    /// the edit pane shows its histogram, and once its preview is decoded, or a RAW developed,
-    /// and for the part in view where a zoom has gone past the preview. A RAW's original is its
-    /// development as it is, rendered as its edit is.
+    /// Ask for the photo shown to be rendered with its adjustments, once it is edited, while the
+    /// edit pane shows its histogram, or always for a RAW, and once its preview is decoded or
+    /// developed, and for the part in view where a zoom has gone past the preview. A RAW's
+    /// original is its baseline, and while its development is on its way the Edit pane and the
+    /// corner's spinner say so.
     pub fn render(&self) {
         self.want_part();
-        let Some(window) = self.window.upgrade() else {
+        let (Some(window), Some(item)) = (self.window.upgrade(), self.item()) else {
             return;
         };
         let Some((rel, mut params)) = self.adjustments() else {
             return;
         };
-        let raw = self.raw();
-        let editing = window.edit.is_open() || (raw && edit_in_front(&window));
-        if params == Params::default() && !editing {
+        let kind = item.photo().kind;
+        let shown = self.decodes.get(&rel);
+        let developing = kind == Kind::Raw
+            && matches!(shown, Some(Shown::Photo { pixels: None, .. }))
+            && self.decodes.on_its_way(&item);
+        window.edit.set_developing(developing);
+        if developing {
+            self.viewer.sharpen();
+        }
+        let edited = params != Params::baseline(kind);
+        if kind != Kind::Raw && !edited && !window.edit.is_open() {
             return;
         }
-        let input = match self.decodes.get(&rel) {
-            Some(Shown::Photo {
-                pixels: Some(input),
-                ..
-            }) => input,
-            Some(Shown::Photo { pixels: None, .. }) if raw => match self.development(&rel) {
-                Some((input, _)) => input,
-                None => return self.develop(&rel),
-            },
-            _ => return,
+        let Some(Shown::Photo {
+            pixels: Some(input),
+            ..
+        }) = shown
+        else {
+            return;
         };
-        if raw && self.preview.before.get() {
-            params = Params::default();
+        if kind == Kind::Raw && self.preview.before.get() {
+            params = Params::baseline(kind);
         }
         let split = self.split();
         let asked = Some((rel.clone(), params.clone(), split));
@@ -423,6 +406,7 @@ impl Loupe {
             rel,
             input,
             lens,
+            kind,
             params,
             split,
             seq,
@@ -430,118 +414,34 @@ impl Loupe {
     }
 
     /// Render the photo again even with the adjustments of the last render, for a histogram
-    /// shown afresh, and show a RAW as the Edit pane in front or not has it shown.
+    /// shown afresh.
     pub fn rerender(&self) {
         self.preview.last.take();
         self.render();
-        self.paint();
     }
 
-    /// Whether the photo shown is a RAW, which the engine renders from its development.
-    fn raw(&self) -> bool {
-        self.item()
-            .is_some_and(|item| item.photo().kind == Kind::Raw)
-    }
-
-    /// The development of the RAW at `rel` and its upright size whole, once it landed.
-    fn development(&self, rel: &str) -> Option<(Arc<Rgba32F>, (i32, i32))> {
-        let held = self.preview.development.held.borrow();
-        let (_, pixels, full) = held.as_ref().filter(|(r, ..)| r == rel)?;
-        Some((pixels.clone(), *full))
-    }
-
-    /// The development of the RAW shown, which the engine renders from and the automatic fixes
-    /// read, once it landed.
-    pub(super) fn developed(&self) -> Option<Arc<Rgba32F>> {
-        let rel = self.item().filter(|_| self.raw())?.rel();
-        self.development(&rel).map(|(pixels, _)| pixels)
-    }
-
-    /// Develop the RAW at `rel` for the screen on a worker, unless that is on its way or failed,
-    /// and render it once it lands, the Edit pane taking it up.
-    fn develop(&self, rel: &str) {
-        let development = &self.preview.development;
-        if development
-            .asked
-            .borrow()
-            .as_ref()
-            .is_some_and(|(r, _)| r == rel)
-        {
-            return;
-        }
-        let Some(source) = self.window.upgrade().and_then(|w| w.library()) else {
-            return;
-        };
-        development.asked.replace(Some((rel.to_string(), false)));
+    /// A photo whole, or a RAW's development, landed: render from it, and let the Edit pane take
+    /// up a RAW it can now edit.
+    pub(super) fn landed_more(&self) {
+        self.render();
         if let Some(window) = self.window.upgrade() {
-            window.edit.set_developing(true);
+            window.sync_edit();
         }
-        let (window, asked, edge) = (self.window.clone(), rel.to_string(), self.viewer.edge());
-        glib::spawn_future_local(async move {
-            let path = asked.clone();
-            let developed = off_thread("develop", move || {
-                let file = source.file(&path).map_err(|e| e.to_string())?;
-                decode::decode_scaled(&file, edge).map_err(|e| e.to_string())
-            })
-            .await
-            .unwrap_or_else(|| Err("its decoder stopped".to_string()));
-            let Some((window, loupe)) =
-                window.upgrade().and_then(|w| Some((w.clone(), w.loupe()?)))
-            else {
-                return;
-            };
-            let development = &loupe.preview.development;
-            // Let go of meanwhile, while another may be on its way.
-            if development.asked.borrow().as_ref() != Some(&(asked.clone(), false)) {
-                let on = development
-                    .asked
-                    .borrow()
-                    .as_ref()
-                    .is_some_and(|(_, failed)| !failed);
-                return window.edit.set_developing(on);
-            }
-            window.edit.set_developing(false);
-            match developed {
-                Ok(decoded) => {
-                    development.asked.take();
-                    let full = (decoded.size.0 as i32, decoded.size.1 as i32);
-                    development
-                        .held
-                        .replace(Some((asked, Arc::new(decoded.pixels), full)));
-                    window.sync_edit();
-                    loupe.render();
-                }
-                Err(why) => {
-                    tracing::warn!("Cannot develop {asked}: {why}");
-                    development.asked.replace(Some((asked, true)));
-                    let why = why.rsplit(": ").next().unwrap_or_default().to_string();
-                    window.toast(&format!("Cannot develop the RAW: {why}"));
-                }
-            }
-            loupe.paint();
-        });
-    }
-
-    /// Whether the RAW at `rel` failed to develop, so it shows its embedded picture.
-    fn undeveloped(&self, rel: &str) -> bool {
-        let asked = self.preview.development.asked.borrow();
-        asked
-            .as_ref()
-            .is_some_and(|(r, failed)| r == rel && *failed)
     }
 
     /// Whether the view shows the engine's render of `item` with `params` in place of its decode:
-    /// an edited photo while `\` does not hold its original, and a RAW also unedited while the
-    /// Edit pane is in front, unless it does not develop.
+    /// an edited photo while `\` does not hold its original, and a RAW always once developed.
     pub(super) fn shows_render(&self, item: &Item, params: &Params) -> bool {
-        let edited = *params != Params::default();
-        match item.photo().kind == Kind::Raw {
-            true => {
-                let window = self.window.upgrade();
-                let editing = window.as_ref().is_some_and(|w| edit_in_front(w));
-                (edited || editing) && !self.undeveloped(&item.rel())
-            }
-            false => edited && !self.preview.before.get(),
+        let kind = item.photo().kind;
+        match kind {
+            Kind::Raw => matches!(
+                self.decodes.get(&item.rel()),
+                Some(Shown::Photo {
+                    pixels: Some(_),
+                    ..
+                })
+            ),
+            _ => *params != Params::baseline(kind) && !self.preview.before.get(),
         }
     }
 
@@ -578,28 +478,29 @@ impl Loupe {
 
     /// What the viewer shows of `item`'s `decoded` photo: its render where [`Self::shows_render`]
     /// says, with the size in the file's pixels its geometry leaves, which a zoom counts in, and
-    /// no more to decode, and the decode itself otherwise. A RAW's size is its development's.
+    /// no more to decode, and the decode itself otherwise.
     pub(super) fn show_as(&self, item: &Item, decoded: Shown) -> Option<Shown> {
         let rel = item.rel();
+        let kind = item.photo().kind;
         let Shown::Photo { full, pixels, .. } = &decoded else {
             return Some(decoded);
         };
         let params = self.adjustments().map(|(_, p)| p).unwrap_or_default();
-        let raw = item.photo().kind == Kind::Raw && pixels.is_none();
-        // A photo the engine cannot read shows as it is, whatever it holds.
-        if (pixels.is_none() && !raw) || !self.shows_render(item, &params) {
+        let edited = params != Params::baseline(kind);
+        // A photo the engine cannot read shows as it is, whatever it holds, while a RAW's embedded
+        // picture stands in for its development on its way, unless it is edited.
+        if pixels.is_none() {
+            let waits = kind == Kind::Raw && edited && self.decodes.on_its_way(item);
+            return (!waits).then_some(decoded);
+        }
+        if !self.shows_render(item, &params) {
             return Some(decoded);
         }
-        let full = match raw {
-            true => self.development(&rel).map(|(_, full)| full),
-            false => Some(*full),
-        };
         // An edited photo waits for its render as for a decode (`Viewer::settle`), so it never
-        // flashes as it was, while an unedited RAW shows its embedded picture meanwhile.
+        // flashes as it was, where an untouched RAW shows its embedded picture meanwhile.
         let rendered = self.preview.rendered.borrow();
-        let (Some(rendered), Some(full)) = (rendered.as_ref().filter(|r| r.rel == rel), full)
-        else {
-            return (params == Params::default()).then_some(decoded);
+        let Some(rendered) = rendered.as_ref().filter(|r| r.rel == rel) else {
+            return (!edited).then_some(decoded);
         };
         let (w, h) = geometry::frame_size(full.0 as u32, full.1 as u32, &rendered.geometry);
         Some(Shown::Photo {
@@ -673,6 +574,16 @@ impl Loupe {
         self.left_file();
     }
 
+    /// Whether the view shows the render of the RAW at `rel` developed, for
+    /// `COLIBRI_BENCH_RAW_STEP`.
+    #[cfg(feature = "bench")]
+    pub fn shows_development(&self, rel: &str) -> bool {
+        let rendered = self.preview.rendered.borrow();
+        self.item().is_some_and(|item| item.rel() == rel)
+            && self.pixels().is_some()
+            && rendered.as_ref().is_some_and(|r| r.rel == rel)
+    }
+
     /// How many renders came back, for the editing drill.
     #[cfg(feature = "bench")]
     pub fn frames(&self) -> u64 {
@@ -683,8 +594,13 @@ impl Loupe {
     /// rendered from and what the engine took for the render shown, for the editing drill.
     #[cfg(feature = "bench")]
     pub fn renders(&self) -> (u64, u64, (u32, u32), f64) {
-        let size = (self.pixels())
-            .map(|p| (p.width, p.height))
+        let size = (self.item())
+            .and_then(|item| match self.decodes.get(&item.rel()) {
+                Some(Shown::Photo {
+                    pixels: Some(p), ..
+                }) => Some((p.width, p.height)),
+                _ => None,
+            })
             .unwrap_or_default();
         (
             self.preview.asked.get(),
@@ -693,10 +609,4 @@ impl Loupe {
             self.preview.ms.get(),
         )
     }
-}
-
-/// Whether the Edit pane is in front in the sidebar, where a RAW shown is developed for it to
-/// take up.
-fn edit_in_front(window: &Window) -> bool {
-    window.panes.visible_child_name().as_deref() == Some("edit")
 }

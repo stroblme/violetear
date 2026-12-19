@@ -17,7 +17,7 @@ use crate::work::off_thread;
 use adw::prelude::*;
 use colibri_core::develop::Params;
 use colibri_core::export::{self, ExportOptions, Format, Metadata};
-use colibri_core::{Meta, sidecar};
+use colibri_core::{Kind, Meta, sidecar};
 use gtk::glib;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
@@ -326,9 +326,9 @@ pub fn batch(window: &Rc<Window>) -> Option<(Rc<Output>, gtk::Button)> {
                     let Some(params) = params.map(Params::portable) else {
                         return;
                     };
-                    params
+                    Some(params)
                 }
-                None => Params::default(),
+                None => None,
             };
             let folder = form.folder.borrow().clone();
             save.set_sensitive(false);
@@ -359,7 +359,7 @@ pub fn batch(window: &Rc<Window>) -> Option<(Rc<Output>, gtk::Button)> {
     Some((output, save))
 }
 
-/// Save `sources` with `params` into `folder` off the main thread, the dialog's bar and the
+/// Save `sources` with `params`, or each at its baseline without, into `folder` off the main thread, the dialog's bar and the
 /// window's operation bar counting them, then close `dialog` and say how it went. The answer is
 /// the flag that stops the batch once the photos in flight are saved, which the operation bar's
 /// Stop sets too.
@@ -368,7 +368,7 @@ fn run_batch(
     dialog: &adw::Dialog,
     progress: &gtk::ProgressBar,
     sources: Vec<PathBuf>,
-    params: Params,
+    params: Option<Params>,
     folder: PathBuf,
     opts: ExportOptions,
 ) -> Arc<AtomicBool> {
@@ -401,7 +401,12 @@ fn run_batch(
         let results = off_thread("batch", move || {
             // A sender is not shared between threads, so the progress takes it in turn.
             let tx = Mutex::new(tx);
-            export::export_batch(&sources, &params, &to, &opts, &stopping, |done| {
+            // Without a preset each photo saves as it starts, a RAW at its baseline.
+            let params = |file: &Path| match &params {
+                Some(params) => params.clone(),
+                None => Params::baseline(Kind::of(file).unwrap_or(Kind::Image)),
+            };
+            export::export_batch(&sources, params, &to, &opts, &stopping, |done| {
                 if let Ok(tx) = tx.lock() {
                     let _ = tx.unbounded_send(done);
                 }

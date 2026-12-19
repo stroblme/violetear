@@ -78,6 +78,11 @@ pub(crate) fn preview(path: &Path) -> Result<Source> {
     })
 }
 
+/// How much brighter a development is than the sensor's scale, one EV, since a camera meters
+/// middle grey about three stops under its white and its JPEG lifts it so (user decision
+/// 2026-12-19).
+const LIFT: f64 = 2.0;
+
 /// The RAW at `path` developed into linear Rec.2020 for the engine, upright, at half its size, a
 /// third for X-Trans, where `half` asks, as a screen's preview is, with its whole upright size and
 /// its EXIF for a save to carry.
@@ -86,8 +91,8 @@ pub(crate) fn preview(path: &Path) -> Result<Source> {
 /// white balance, each clipped to white where it passed the sensor's, before a demosaic fills in
 /// the colours each one lacks, RCD whole and a 2 × 2 superpixel at half size, or for X-Trans
 /// Markesteijn's whole and a 3 × 3 superpixel at a third. The camera's colour matrix then takes
-/// them through XYZ into Rec.2020. Nothing else is clipped or toned, so the pipeline gets the
-/// scene's light as the sensor saw it.
+/// them through XYZ into Rec.2020, one EV up ([`LIFT`]). Nothing else is clipped or toned, so the
+/// pipeline gets the scene's light as the sensor saw it.
 pub(crate) fn develop(path: &Path, half: bool) -> Result<Decoded> {
     let failed = |why: String| Error::Decode(format!("{}: {why}", path.display()));
     let io = |e| Error::io(path.display(), e);
@@ -137,7 +142,8 @@ fn developed(mut raw: RawImage, half: bool) -> std::result::Result<(Rgba32F, (u3
     if raw.fuji_rotation_width.is_some() {
         return Err("its sensor is turned by 45°, which is not developed yet".to_string());
     }
-    let m = develop::to_f32(&camera_to_rec2020(&raw)?);
+    let lifted = camera_to_rec2020(&raw)?.map(|row| row.map(|v| v * LIFT));
+    let m = develop::to_f32(&lifted);
     let wb = white_balance(raw.wb_coeffs);
     raw.apply_scaling().map_err(|e| e.to_string())?;
     let (width, height) = (raw.width, raw.height);
@@ -505,8 +511,8 @@ mod tests {
 
     /// The generator's DNG holds its preview's colours as an RGGB sensor records them, so the
     /// development, whole and at half size, gives each quadrant's middle the colour the JPEG
-    /// decodes to, its white balance, black and white levels and colour matrix undone, turned
-    /// upright by its orientation.
+    /// decodes to one EV up, its white balance, black and white levels and colour matrix undone,
+    /// turned upright by its orientation.
     #[test]
     fn a_dng_develops_into_the_colours_it_recorded() {
         let dir = tempfile::tempdir().unwrap();
@@ -527,9 +533,10 @@ mod tests {
                 };
                 let (got, want) = (at(&got.pixels, x / scale, y / scale), at(&want, x, y));
                 for c in 0..3 {
+                    let want = want[c] * LIFT as f32;
                     assert!(
-                        (got[c] - want[c]).abs() < 2e-3,
-                        "{half} {x},{y}: {got:?} for {want:?}"
+                        (got[c] - want).abs() < 4e-3,
+                        "{half} {x},{y}: {got:?} for {want}"
                     );
                 }
                 assert_eq!(got[3], 1.0);

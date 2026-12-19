@@ -332,7 +332,7 @@ drill_camera_wifi() {
 }
 
 drill_raw() {
-	expect 'bench raw brighter=true .* ok' "a RAW's cell never showed its embedded preview beside a placeholder's broken-image sign, the loupe showed it as other than its preview, or the Edit pane never edited its development, rendered its part at 100 % or saved it whole with its camera" \
+	expect 'bench raw paste .* ok' "a RAW's cell never showed its embedded preview beside a placeholder's broken-image sign, the loupe never showed its development, its edits did not start at its baseline, render its part at 100 % or save it whole with its camera, or a paste or Reset All mistook its baseline for an edit" \
 		on_copy COLIBRI_BENCH_RAW=1
 }
 

@@ -355,6 +355,12 @@
 //!   photo showed a spinner or a slow one showed none, or showed it before 160 ms, where no decode
 //!   of a photo stepped past was let go, or where the edited photo went blank before its render
 //!   landed.
+//! - `COLIBRI_BENCH_RAW_STEP=<RAW>` with a folder inside `/tmp`: copies the RAW into `Raws/` six
+//!   times, opens the first in the loupe once each has its thumbnail and steps on every 400 ms,
+//!   printing from each ask the first frame showing the RAW and the first showing its development
+//!   as `bench raw-step step <n> shown=<ms> developed=<ms>` and `bench raw-step run
+//!   developed=<k>/<m> cpu=<s> wall=<s>` (`rawstep.rs`), which `make drills` leaves out, as no RAW
+//!   of a camera's size is committed.
 //! - `COLIBRI_BENCH_SPEED=1` with a folder inside `/tmp`: writes a 33 MP JPEG and its hard links
 //!   into `Big/`, opens the first in the loupe once each has its thumbnail and the analysis pass
 //!   has measured it, and steps on every 400 ms, printing from each ask the first frame showing its photo and the first showing it
@@ -487,6 +493,7 @@ mod loupe;
 mod output;
 mod places;
 mod previews;
+mod rawstep;
 mod reload;
 mod remote;
 mod shell;
@@ -655,6 +662,9 @@ pub fn install_bench_hooks(window: &Rc<Window>) {
     }
     if let Some(shot) = std::env::var_os("COLIBRI_BENCH_LOADING") {
         loupe::loading(window, PathBuf::from(shot));
+    }
+    if let Some(raw) = std::env::var_os("COLIBRI_BENCH_RAW_STEP") {
+        rawstep::raw_step(window, raw.into());
     }
     if std::env::var_os("COLIBRI_BENCH_SPEED").is_some() {
         speed::speed(window);

@@ -12,7 +12,7 @@ use super::{Loupe, split};
 use crate::decodes::{Shown, srgb_texture};
 use crate::work::off_thread;
 use colibri_core::develop::{LensInfo, Params, Pipeline, Rgba32F, geometry, scaled_size};
-use colibri_core::{color, decode};
+use colibri_core::{Kind, color, decode};
 use gtk::prelude::*;
 use gtk::{gdk, glib};
 use std::cell::{Cell, RefCell};
@@ -25,6 +25,8 @@ pub(super) struct Job {
     rel: String,
     whole: Arc<Rgba32F>,
     lens: LensInfo,
+    /// The photo's kind, whose pipeline rolls a RAW's highlights off.
+    kind: Kind,
     params: Params,
     scale: f32,
     /// `[x, y, width, height]` of the output at `scale`.
@@ -60,7 +62,7 @@ pub(super) type Held = Option<(Weak<Rgba32F>, Pipeline, Option<Pipeline>)>;
 /// a new one, the old let go of first so two parts are never held at once.
 pub(super) fn render(held: &mut Held, job: Box<Job>) -> Option<Frame> {
     let start = Instant::now();
-    let original = job.split.map(|_| split::original(&job.params));
+    let original = job.split.map(|_| split::original(&job.params, job.kind));
     let covers = (held.as_ref()).is_some_and(|(whole, edit, before)| {
         let before = match (before, &original) {
             (Some(before), Some(params)) => before.covers(job.scale, params, job.out),
@@ -77,6 +79,7 @@ pub(super) fn render(held: &mut Held, job: Box<Job>) -> Option<Frame> {
             Pipeline::part(&job.whole, job.scale, lens, params, job.out)
                 .inspect_err(|e| tracing::warn!("Cannot render the part in view: {e}"))
                 .ok()
+                .map(|part| part.with_raw(job.kind == Kind::Raw))
         };
         let before = match &original {
             Some(params) => Some(part(LensInfo::default(), params)?),
@@ -214,11 +217,13 @@ impl Loupe {
         state.asked.set(seq);
         let lens =
             (self.item()).map_or_else(LensInfo::default, |i| LensInfo::from(&i.photo().exif));
+        let kind = self.item().map_or(Kind::Image, |i| i.photo().kind);
         let part = [x0 / fw, y0 / fh, x1 / fw, y1 / fh];
         self.preview.put_part(Ask::Render(Box::new(Job {
             rel,
             whole,
             lens,
+            kind,
             params,
             scale,
             out,

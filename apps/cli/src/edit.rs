@@ -9,6 +9,7 @@ use std::sync::atomic::AtomicBool;
 use anyhow::{Context, Result, anyhow, bail};
 use clap::ValueEnum;
 use clap::builder::PossibleValuesParser;
+use colibri_core::Kind;
 use colibri_core::config::{Config, ConfigFile};
 use colibri_core::develop::{Params, looks};
 use colibri_core::export::{self, ExportOptions, Format};
@@ -83,7 +84,12 @@ struct Saved {
 /// Save each of `args.files` with the adjustments the flags name, and say what was saved. A
 /// photo that fails says why on stderr after the others are saved, and the exit code is 1.
 pub fn run(args: &Args, json: bool) -> Result<ExitCode> {
-    let params = params(args)?;
+    // A RAW's start at its baseline, as in the Edit pane.
+    let (rendered, raw) = (params(args, Kind::Image)?, params(args, Kind::Raw)?);
+    let params = |file: &Path| match Kind::of(file) {
+        Some(Kind::Raw) => raw.clone(),
+        _ => rendered.clone(),
+    };
     let jpeg = Format::Jpeg {
         quality: args.quality,
     };
@@ -103,7 +109,7 @@ pub fn run(args: &Args, json: bool) -> Result<ExitCode> {
             std::fs::create_dir_all(out)
                 .with_context(|| format!("cannot make the folder {}", out.display()))?;
             let go = AtomicBool::new(false);
-            export::export_batch(&args.files, &params, out, &opts(format), &go, |_| {})
+            export::export_batch(&args.files, params, out, &opts(format), &go, |_| {})
         }
         None => (args.files.iter())
             .map(|file| {
@@ -114,7 +120,7 @@ pub fn run(args: &Args, json: bool) -> Result<ExitCode> {
                         ext.to_ascii_lowercase()
                     ))
                 })?;
-                export::export(file, &params, file, &opts(format)).map(|()| file.clone())
+                export::export(file, &params(file), file, &opts(format)).map(|()| file.clone())
             })
             .collect(),
     };
@@ -173,15 +179,15 @@ fn refuse_clashes(files: &[PathBuf], out: &Path, opts: &ExportOptions) -> Result
     Ok(())
 }
 
-/// The adjustments the flags name, the preset's, then the file's over them, then the look, then
-/// each `--set`.
-fn params(args: &Args) -> Result<Params> {
-    let mut params = Params::default();
+/// The adjustments the flags name for a photo of `kind`, from its baseline, the preset's in its
+/// place, then the file's over them, then the look, then each `--set`.
+fn params(args: &Args, kind: Kind) -> Result<Params> {
+    let mut params = Params::baseline(kind);
     if let Some(name) = &args.preset {
         let preset = (presets()?.remove(name)).ok_or_else(|| {
             anyhow!("cannot apply the preset {name}: the config has no such preset")
         })?;
-        // As the Edit pane lays a preset onto a photo, here onto the defaults.
+        // As the Edit pane lays a preset onto a photo, in place of its baseline.
         params = preset.portable();
     }
     if let Some(path) = &args.params {

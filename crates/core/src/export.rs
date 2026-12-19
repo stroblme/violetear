@@ -539,9 +539,9 @@ fn over(px: &mut [f32], color: [f32; 3], alpha: f32) {
     px[3] = total;
 }
 
-/// [`export`] for each of `sources` into `dest_dir`, as many at once as the memory holds
-/// ([`files_at_once`]), each named by `opts.template` with the format's extension, `{name}` by
-/// default, in the folders the template's `/` makes.
+/// [`export`] for each of `sources` into `dest_dir` with the adjustments `params` gives it, as
+/// many at once as the memory holds ([`files_at_once`]), each named by `opts.template` with the
+/// format's extension, `{name}` by default, in the folders the template's `/` makes.
 ///
 /// The results come in the order of `sources`, and a name two sources share goes to the first of
 /// them, the others refused as [`Error::Exists`]. `progress` hears how many are done after each.
@@ -549,7 +549,7 @@ fn over(px: &mut [f32], color: [f32; 3], alpha: f32) {
 /// as [`Error::Cancelled`].
 pub fn export_batch(
     sources: &[PathBuf],
-    params: &Params,
+    params: impl Fn(&Path) -> Params + Sync,
     dest_dir: &Path,
     opts: &ExportOptions,
     cancel: &AtomicBool,
@@ -564,7 +564,7 @@ pub fn export_batch(
             Ok(dest) => {
                 let dir = dest.parent().unwrap_or(dest_dir);
                 (std::fs::create_dir_all(dir).map_err(|e| Error::io(dir.display(), e)))
-                    .and_then(|()| export(&sources[i], params, dest, opts))
+                    .and_then(|()| export(&sources[i], &params(&sources[i]), dest, opts))
                     .map(|()| dest.clone())
             }
         }
@@ -1166,7 +1166,13 @@ mod tests {
             format: Format::Png,
             ..ExportOptions::default()
         };
-        export(&source, &Params::default(), &dest, &opts).unwrap();
+        // Two EV down, one undoing the development's lift, puts the middle under the roll-off's
+        // knee, at half the JPEG's light.
+        let params = Params {
+            exposure: -2.0,
+            ..Params::default()
+        };
+        export(&source, &params, &dest, &opts).unwrap();
         let (saved, want) = (
             decode::decode(&dest).unwrap(),
             decode::decode(&photo(dir.path())).unwrap(),
@@ -1175,7 +1181,10 @@ mod tests {
         let (w, h) = (want.pixels.width as usize, want.pixels.height as usize);
         let middle = 4 * (h / 2 * w + w / 2);
         for c in 0..3 {
-            let (got, want) = (saved.pixels.data[middle + c], want.pixels.data[middle + c]);
+            let (got, want) = (
+                saved.pixels.data[middle + c],
+                want.pixels.data[middle + c] / 2.0,
+            );
             assert!((got - want).abs() < 0.02, "{c}: {got} for {want}");
         }
         assert_eq!(crate::exif::read(&dest).unwrap().camera(), "Canon EOS R6");
@@ -1557,7 +1566,7 @@ mod tests {
         let go = AtomicBool::new(false);
         let out = dir.path().join("out");
         let opts = ExportOptions::default();
-        for saved in export_batch(&sources, &Params::default(), &out, &opts, &go, |_| {}) {
+        for saved in export_batch(&sources, |_| Params::default(), &out, &opts, &go, |_| {}) {
             assert_eq!(decode::decode(&saved.unwrap()).unwrap().size, (400, 600));
         }
     }
@@ -1578,9 +1587,16 @@ mod tests {
         let gone = dir.path().join("gone.jpg");
         let sources = [first, second, gone.clone()];
         let go = AtomicBool::new(false);
-        let results = export_batch(&sources, &Params::default(), &out, &opts, &go, |_| {
-            calls.fetch_add(1, Ordering::Relaxed);
-        });
+        let results = export_batch(
+            &sources,
+            |_| Params::default(),
+            &out,
+            &opts,
+            &go,
+            |_| {
+                calls.fetch_add(1, Ordering::Relaxed);
+            },
+        );
         let named = out.join("IMG_0104-edit.jpg");
         assert_eq!(results[0], Ok(named.clone()));
         assert_eq!(results[1], Err(Error::Exists(named.display().to_string())));
@@ -1604,7 +1620,14 @@ mod tests {
         let sources = [source.clone()];
         assert_eq!(destinations(&sources, dir.path(), &opts)[0], refused);
         let go = AtomicBool::new(false);
-        let results = export_batch(&sources, &Params::default(), dir.path(), &opts, &go, |_| {});
+        let results = export_batch(
+            &sources,
+            |_| Params::default(),
+            dir.path(),
+            &opts,
+            &go,
+            |_| {},
+        );
         assert_eq!(results, [refused]);
         assert_eq!(Etag::of(&source).unwrap(), before);
     }
@@ -1617,7 +1640,7 @@ mod tests {
         let out = dir.path().join("out");
         let stop = AtomicBool::new(true);
         let opts = ExportOptions::default();
-        let results = export_batch(&sources, &Params::default(), &out, &opts, &stop, |_| {});
+        let results = export_batch(&sources, |_| Params::default(), &out, &opts, &stop, |_| {});
         assert_eq!(results, [Err(Error::Cancelled)]);
         assert!(!out.exists());
     }
@@ -2075,7 +2098,7 @@ mod tests {
         };
         let go = AtomicBool::new(false);
         let sources = [second, first];
-        let results = export_batch(&sources, &Params::default(), &out, &opts, &go, |_| {});
+        let results = export_batch(&sources, |_| Params::default(), &out, &opts, &go, |_| {});
         // The scan's capture time is its mtime, today, after the photo's 2025.
         let year = chrono::Local::now().format("%Y").to_string();
         assert_eq!(results[1], Ok(out.join("2025/trip_01.jpg")));
