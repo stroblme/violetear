@@ -4,8 +4,9 @@
 //!
 //! The camera's key is read before anything is sent and trusted only once the user compared its
 //! fingerprint with the one the camera shows, and ssh then logs in trusting that key alone
-//! (`colibri_camera::ssh`). The dialog stays until the forward is up or says why it is not, and
-//! hands the forward to the Camera tab's session.
+//! (`colibri_camera::ssh`), the fingerprint and a key that changed shown on a page of their own.
+//! The dialog stays until the forward is up or says why it is not, and hands the forward to the
+//! Camera tab's session.
 //!
 //! A camera logged in to with Remember on is kept app-wide (user decision 2026-12-19): its
 //! password in the keyring as Nextcloud's app passwords are, its address, user and fingerprint in
@@ -28,10 +29,9 @@ use std::rc::{Rc, Weak};
 /// What the camera needs set, which the dialog says above its rows.
 const NEEDS: &str = "Turn on PC Remote in the camera’s Network menu with Access Authen. on, and take out its USB cable, as the camera answers over Wi-Fi only then. Access Authen. Info shows its user and password.";
 
-/// What the key's group says above a fingerprint to compare, or titles one that changed.
+/// What the key's page says of a fingerprint to compare.
 const COMPARE: &str =
     "Connect only where it matches the fingerprint under Access Authen. Info on the camera";
-const CHANGED: &str = "The Camera’s Key Changed";
 
 /// What a session over Wi-Fi logs in with, which the Camera tab keeps to connect again.
 #[derive(Clone)]
@@ -61,14 +61,17 @@ impl Login {
 pub struct Dialog {
     window: Weak<Window>,
     dialog: adw::Dialog,
+    nav: adw::NavigationView,
     form: adw::PreferencesGroup,
     address: adw::EntryRow,
     user: adw::EntryRow,
     password: adw::PasswordEntryRow,
     remember: adw::SwitchRow,
-    /// The fingerprint to compare, or the one that stopped the connection.
-    key: adw::PreferencesGroup,
+    /// The page of the fingerprint to compare, or of the one that stopped the connection.
+    key: adw::NavigationPage,
+    key_status: adw::StatusPage,
     print: gtk::Label,
+    trust: gtk::Button,
     connect: adw::ButtonRow,
     spinner: adw::Spinner,
     said: gtk::Label,
@@ -101,14 +104,23 @@ pub fn ask(window: &Rc<Window>) -> Rc<Dialog> {
     form.add(&password);
     form.add(&remember);
     let print = gtk::Label::builder()
-        .xalign(0.0)
         .wrap(true)
         .wrap_mode(gtk::pango::WrapMode::Char)
         .selectable(true)
+        .justify(gtk::Justification::Center)
         .css_classes(["monospace", "title-4"])
         .build();
-    let key = adw::PreferencesGroup::builder().visible(false).build();
-    key.add(&print);
+    let trust = gtk::Button::builder()
+        .label("_Trust and Connect")
+        .use_underline(true)
+        .halign(gtk::Align::Center)
+        .css_classes(["pill", "suggested-action"])
+        .build();
+    let key_box = gtk::Box::new(gtk::Orientation::Vertical, 24);
+    key_box.append(&print);
+    key_box.append(&trust);
+    let key_status = adw::StatusPage::builder().child(&key_box).build();
+    let key = self::page("The Camera’s Key", "key", &key_status);
     let connect = adw::ButtonRow::builder()
         .title("_Connect")
         .use_underline(true)
@@ -135,25 +147,28 @@ pub fn ask(window: &Rc<Window>) -> Rc<Dialog> {
         .build();
     page.add(&remembered);
     page.add(&form);
-    page.add(&key);
     page.add(&go);
-    let toolbar = adw::ToolbarView::builder().content(&page).build();
-    toolbar.add_top_bar(&adw::HeaderBar::new());
+    let nav = adw::NavigationView::new();
+    nav.add(&self::page("Connect over Wi-Fi", "form", &page));
     let dialog = adw::Dialog::builder()
         .title("Connect over Wi-Fi")
-        .content_width(460)
-        .child(&toolbar)
+        .content_width(480)
+        .content_height(560)
+        .child(&nav)
         .build();
     let this = Rc::new(Dialog {
         window: Rc::downgrade(window),
         dialog,
+        nav,
         form,
         address,
         user,
         password,
         remember,
         key,
+        key_status,
         print,
+        trust,
         connect,
         spinner,
         said,
@@ -202,6 +217,19 @@ pub fn ask(window: &Rc<Window>) -> Rc<Dialog> {
             this.go();
         }
     });
+    let weak = Rc::downgrade(&this);
+    this.trust.connect_clicked(move |_| {
+        if let Some(this) = weak.upgrade() {
+            this.go();
+        }
+    });
+    // Back from the key's page trusts nothing.
+    let weak = Rc::downgrade(&this);
+    this.nav.connect_popped(move |_, _| {
+        if let Some(this) = weak.upgrade() {
+            this.shown.take();
+        }
+    });
     // The dialog holds its state until it closes, and an answer that comes later is dropped, a
     // forward opened meanwhile ending with it.
     let kept = RefCell::new(Some(this.clone()));
@@ -219,17 +247,11 @@ impl Dialog {
         let other = |kept: &RefCell<Option<(String, String)>>| {
             (kept.borrow().as_ref()).is_some_and(|(a, _)| *a != address)
         };
-        if other(&self.shown) {
-            self.shown.take();
-            self.key.set_visible(false);
-            self.connect.set_title("_Connect");
-        }
         if other(&self.trusted) {
             self.trusted.take();
         }
         if (self.refused.borrow().as_ref()).is_some_and(|a| *a != address) {
             self.refused.take();
-            self.key.set_visible(false);
         }
         self.say("", false);
         self.sync();
@@ -342,42 +364,51 @@ impl Dialog {
         });
     }
 
-    /// Show the fingerprint of `key` to compare with the camera's, Connect then trusting it.
+    /// Show the fingerprint of `key` to compare with the camera's on the key's page, whose Trust
+    /// and Connect then trusts it.
     fn compare(&self, address: String, key: String) {
         self.working(None);
         self.print
             .set_label(&ssh::fingerprint(&key).unwrap_or_default());
-        self.key.set_title("Compare the Fingerprint");
-        self.key.set_description(Some(COMPARE));
-        self.key.remove_css_class("error");
-        self.key.set_visible(true);
-        self.connect.set_title("_Trust and Connect");
+        self.key_status
+            .set_icon_name(Some("security-medium-symbolic"));
+        self.key_status.set_title("Compare the Fingerprint");
+        self.key_status.set_description(Some(COMPARE));
+        self.trust.set_visible(true);
+        self.show_key();
         self.shown.replace(Some((address, key)));
     }
 
     /// Stop at `key`, which is not the key trusted before for `address`, of the fingerprint
     /// `before`, and say how to trust it.
     fn refuse(&self, address: String, key: &str, before: &str) {
-        self.working(None);
+        self.failed("Not connected, as the camera’s key changed");
         self.print
             .set_label(&ssh::fingerprint(key).unwrap_or_default());
-        self.key.set_title(CHANGED);
-        self.key.set_description(Some(&format!(
-            "The camera at {address} shows another key than the one trusted before, {before}, \
-             so colibri does not connect. Someone on the network may pose as the camera, or the \
+        self.key_status
+            .set_icon_name(Some("dialog-warning-symbolic"));
+        self.key_status.set_title("The Camera’s Key Changed");
+        self.key_status.set_description(Some(&format!(
+            "The camera at {address} shows another key than the one trusted before, {before}, so \
+             colibri does not connect. Someone on the network may pose as the camera, or the \
              camera was reset. Where the fingerprint below matches the one under Access Authen. \
              Info, remove the camera in Preferences and connect again."
         )));
-        self.key.add_css_class("error");
-        self.key.set_visible(true);
+        self.trust.set_visible(false);
+        self.show_key();
         self.refused.replace(Some(address));
         self.sync();
     }
 
+    /// Bring the key's page up over the form, as the one page over it.
+    fn show_key(&self) {
+        self.nav.pop_to_tag("form");
+        self.nav.push(&self.key);
+    }
+
     /// Log in as `login` says and hand the forward to the Camera tab, or say why it failed.
     fn log_in(self: &Rc<Self>, login: Login) {
-        self.key.set_visible(false);
-        self.connect.set_title("_Connect");
+        self.nav.pop_to_tag("form");
         self.working(Some("Logging in…"));
         let weak = Rc::downgrade(self);
         glib::spawn_future_local(async move {
@@ -404,6 +435,17 @@ impl Dialog {
             }
         });
     }
+}
+
+/// A page of the dialog titled `title` and tagged `tag`, with a header bar over `content`.
+fn page(title: &str, tag: &str, content: &impl IsA<gtk::Widget>) -> adw::NavigationPage {
+    let toolbar = adw::ToolbarView::builder().content(content).build();
+    toolbar.add_top_bar(&adw::HeaderBar::new());
+    adw::NavigationPage::builder()
+        .title(title)
+        .tag(tag)
+        .child(&toolbar)
+        .build()
 }
 
 /// Remember the camera `login` logged in to: its address, user and fingerprint in the config, its
