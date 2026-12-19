@@ -743,6 +743,10 @@ fn encode(
 /// moxcms's sRGB profile as libpng accepts it, its PCS illuminant exactly the D50 libpng compares
 /// with and each tag starting on a multiple of four bytes, where moxcms writes its own D50 and
 /// lets a tag follow a description of odd length.
+///
+/// Its creation date is the day colibri first wrote it, 2026-12-19, where moxcms stamps the time
+/// of the save, which the profile never meant, so two saves of one edit compare equal byte for
+/// byte.
 fn srgb_profile() -> Vec<u8> {
     let icc = (moxcms::ColorProfile::new_srgb().encode()).expect("moxcms encodes its own sRGB");
     let be = |at: usize| u32::from_be_bytes(icc[at..at + 4].try_into().unwrap()) as usize;
@@ -758,6 +762,8 @@ fn srgb_profile() -> Vec<u8> {
     out.resize(out.len().next_multiple_of(4), 0);
     let len = (out.len() as u32).to_be_bytes();
     out[..4].copy_from_slice(&len);
+    // Year, month, day, hours, minutes and seconds, each a big-endian u16.
+    out[24..36].copy_from_slice(&[0x07, 0xEA, 0, 12, 0, 19, 0, 0, 0, 0, 0, 0]);
     // ICC.1's D50, 0.9642, 1 and 0.8249 in s15Fixed16.
     out[68..80].copy_from_slice(&[0, 0, 0xF6, 0xD6, 0, 1, 0, 0, 0, 0, 0xD3, 0x2D]);
     out
@@ -906,10 +912,7 @@ mod tests {
         // Turned upright as decoding turned it, so the EXIF says upright too.
         let (icc, size) = icc_and_size(&dest);
         assert_eq!(size, (400, 600));
-        // The profile's header holds the time it was made at, in bytes 24 to 35.
-        let srgb = srgb_profile();
-        let icc = icc.unwrap();
-        assert_eq!((&icc[..24], &icc[36..]), (&srgb[..24], &srgb[36..]));
+        assert_eq!(icc, Some(srgb_profile()));
         let exif = crate::exif::read(&dest).unwrap();
         assert_eq!(
             (exif.make.as_str(), exif.model.as_str()),
@@ -952,6 +955,38 @@ mod tests {
             format!("{:?}", read.description),
             format!("{:?}", own.description)
         );
+    }
+
+    #[test]
+    fn two_saves_of_one_edit_are_equal_byte_for_byte() {
+        let dir = tempfile::tempdir().unwrap();
+        let source = photo(dir.path());
+        let params = Params {
+            exposure: 0.5,
+            ..Params::default()
+        };
+        for format in [Format::Jpeg { quality: 90 }, Format::Png, Format::Tiff] {
+            let ext = format.extensions()[0];
+            let saves = ["a", "b"].map(|name| {
+                let dest = dir.path().join(format!("{name}.{ext}"));
+                let opts = ExportOptions {
+                    format,
+                    ..ExportOptions::default()
+                };
+                export(&source, &params, &dest, &opts).unwrap();
+                std::fs::read(dest).unwrap()
+            });
+            assert!(saves[0] == saves[1], "{ext}");
+            // The profile's creation date, which moxcms would stamp with the time of the save.
+            let icc = icc_and_size(&dir.path().join(format!("a.{ext}")))
+                .0
+                .unwrap();
+            assert_eq!(
+                icc[24..36],
+                [0x07, 0xEA, 0, 12, 0, 19, 0, 0, 0, 0, 0, 0],
+                "{ext}"
+            );
+        }
     }
 
     #[test]
