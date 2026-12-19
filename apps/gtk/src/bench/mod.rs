@@ -226,6 +226,11 @@
 //!   within 160 ms, then for a longer one before 160 ms, after it, filled halfway and once ended,
 //!   each `off`, `pulse` or the fraction. It exits 1 unless they are `off`, `off`, `pulse`, `0.50`
 //!   and `off`. A value that is no `1` names a picture of the window while the bar pulses.
+//! - `COLIBRI_BENCH_STOP=1`: holds the window's operation bar with a work that can be stopped and
+//!   prints `bench stop before=<s> offered=<s> stopped=<b> after=<s>`, whether the bar's Stop
+//!   shows before 160 ms and after it, whether pressing it stopped the work and whether it shows
+//!   once pressed. It exits 1 unless they are `hidden`, `shown`, `true` and `hidden`. A value that
+//!   is no `1` names a picture of the window while Stop shows.
 //! - `COLIBRI_BENCH_MAP=1` with a folder inside `/tmp`: places four photos of the Family folder in
 //!   Zürich through the core, opens the map on the whole library, and prints `bench map fitted
 //!   zoom=<z> markers=<n> clusters=<m> photos=<p> located=<l> tiles=drawn` once it has fitted every
@@ -548,6 +553,9 @@ pub fn install_bench_hooks(window: &Rc<Window>) {
     }
     if let Some(shot) = shot("COLIBRI_BENCH_BUSY") {
         edit::busy(window, shot);
+    }
+    if let Some(shot) = shot("COLIBRI_BENCH_STOP") {
+        edit::stop(window, shot);
     }
     if let Some(what) = std::env::var_os("COLIBRI_BENCH_OPEN") {
         match what.to_str() {

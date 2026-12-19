@@ -209,7 +209,7 @@ impl Stage {
     }
 
     /// Run the stage from `src` into `dst`, or on `dst` in place without a `src`, either being
-    /// the part `frame` says of the photo.
+    /// the part `frame` says of the photo, the detail stages working in `planes`.
     fn run(
         self,
         params: &Params,
@@ -217,12 +217,13 @@ impl Stage {
         frame: &Frame,
         src: Option<&Rgba32F>,
         dst: &mut Rgba32F,
+        planes: &mut detail::Planes,
     ) {
         let short = frame.size.0.min(frame.size.1) as f32;
         let data = src.map(|s| s.data.as_slice());
-        // Retouching and the detail stages work in place, so they start from a copy of their input.
+        // Retouching works in place, so it starts from a copy of its input.
         if let Some(src) = src
-            && matches!(self, Stage::Retouch | Stage::Denoise | Stage::Sharpen)
+            && self == Stage::Retouch
         {
             dst.clone_from(src);
         }
@@ -232,17 +233,16 @@ impl Stage {
                 None => lens::apply(&params.lens, lens, frame, &std::mem::take(dst), dst),
             },
             Stage::Retouch => retouch::apply(&params.retouch, frame, dst),
-            Stage::Denoise => detail::denoise(&params.detail, short, dst),
+            Stage::Denoise => detail::denoise(&params.detail, short, src, dst, planes),
             Stage::Scene => map(data, &mut dst.data, scene::prepare(params)),
             Stage::Tone => map(data, &mut dst.data, tone::prepare(params.tone)),
             Stage::Color => color::run(&params.color, data, &mut dst.data),
             Stage::Curve => map(data, &mut dst.data, curve::prepare(&params.curves)),
-            Stage::Sharpen => detail::sharpen(&params.detail, short, dst),
+            Stage::Sharpen => detail::sharpen(&params.detail, short, src, dst, planes),
             Stage::Display => map(data, &mut dst.data, display::prepare(params.rolloff)),
-            // A new size cannot be written in place, so the input is moved out first.
             Stage::Geometry => match src {
                 Some(src) => geometry::apply(&params.geometry, frame, src, dst),
-                None => geometry::apply(&params.geometry, frame, &std::mem::take(dst), dst),
+                None => geometry::apply_in_place(&params.geometry, frame, dst),
             },
         }
     }
@@ -395,10 +395,15 @@ pub fn read_lens_database() {
 /// geometry gives `pixels` the size of its crop, and `lens` names the lens it was taken with.
 fn apply(pixels: &mut Rgba32F, params: &Params, lens: &LensInfo) {
     let profile = params.lens.enabled.then(|| lens::find(lens)).flatten();
+    let mut planes = detail::Planes::default();
     for stage in STAGES {
         let frame = Frame::of(pixels);
         if !stage.is_identity(params, profile.as_ref(), &frame) {
-            stage.run(params, profile.as_ref(), &frame, None, pixels);
+            stage.run(params, profile.as_ref(), &frame, None, pixels, &mut planes);
+        }
+        // Let go of the detail stages' planes before geometry holds the photo twice.
+        if stage == Stage::Sharpen {
+            planes = detail::Planes::default();
         }
     }
 }
@@ -418,6 +423,8 @@ pub struct Pipeline {
     params: Option<Params>,
     /// Each stage's output, `None` for a stage at its identity, which passes its input on.
     outputs: [Option<Rgba32F>; STAGES.len()],
+    /// The detail stages' planes and what they kept of their last run, for the next render.
+    planes: detail::Planes,
     /// The stages each render ran, for the cache's test.
     #[cfg(test)]
     runs: Vec<Stage>,
@@ -434,6 +441,7 @@ impl Pipeline {
             profile: OnceLock::new(),
             params: None,
             outputs: Default::default(),
+            planes: detail::Planes::keeping(),
             #[cfg(test)]
             runs: Vec::new(),
         }
@@ -521,7 +529,13 @@ impl Pipeline {
             None => 0,
         };
         for (i, stage) in STAGES.iter().enumerate().skip(first) {
-            if stage.is_identity(params, profile, &self.frame) {
+            let identity = stage.is_identity(params, profile, &self.frame);
+            // A stage's input changed where one before it ran again, and what the stage kept of
+            // its last run goes then, as it does while the stage does nothing.
+            if i > first || identity {
+                self.planes.forget(*stage);
+            }
+            if identity {
                 self.outputs[i] = None;
                 continue;
             }
@@ -531,7 +545,14 @@ impl Pipeline {
                 data: vec![0.0; src.data.len()],
                 ..*src
             });
-            stage.run(params, profile, &self.frame, Some(src), dst);
+            stage.run(
+                params,
+                profile,
+                &self.frame,
+                Some(src),
+                dst,
+                &mut self.planes,
+            );
             #[cfg(test)]
             self.runs.push(*stage);
         }
@@ -739,6 +760,7 @@ mod tests {
                 &Frame::of(&input),
                 Some(&input),
                 &mut out,
+                &mut detail::Planes::default(),
             );
             for (o, i) in out.data.iter().zip(&input.data) {
                 assert!(
@@ -893,6 +915,75 @@ mod tests {
                 Stage::Geometry
             ]
         );
+    }
+
+    /// The detail stages' planes still hold the last run's values, which no run may read.
+    #[test]
+    fn a_pipeline_rendering_again_matches_a_fresh_one() {
+        let input = paint(120, 80, |x, y| {
+            [0.3 + 0.1 * noise(x, y, 1), 0.4, 0.2 + 0.1 * noise(x, y, 2)]
+        });
+        let mut pipeline = Pipeline::new(input.clone());
+        let mut params = busy();
+        let moves: [fn(&mut Params); 12] = [
+            |p| p.detail.sharpen_radius = 0.01,
+            |p| p.detail.sharpen_amount = 0.8,
+            |p| p.detail.clarity = -0.5,
+            |p| p.detail.chroma_nr = 0.2,
+            |p| p.detail.luma_nr = 0.8,
+            |p| p.detail.chroma_nr = 0.0,
+            |p| p.detail.clarity = 0.0,
+            |p| p.detail.chroma_nr = 0.9,
+            // Before sharpening, and before noise reduction.
+            |p| p.exposure = 0.9,
+            |p| p.lens.manual_vignetting = 0.4,
+            |p| p.detail.clarity = 0.3,
+            |p| p.detail.luma_nr = 0.0,
+        ];
+        for change in moves {
+            change(&mut params);
+            let fresh = Pipeline::new(input.clone()).render(&params).clone();
+            assert_eq!(pipeline.render(&params), &fresh);
+        }
+    }
+
+    /// A save renders in place, the photo's own buffer holding noise reduction's planes and a
+    /// crop alone moving its rows, to what a pipeline renders from each stage's input into its
+    /// output, opaque or not.
+    #[test]
+    fn a_save_in_place_renders_as_a_pipeline_does() {
+        let opaque = paint(240, 160, |x, y| {
+            [0.3 + 0.1 * noise(x, y, 1), x as f32 / 240.0, 0.4]
+        });
+        let mut clear = opaque.clone();
+        for (i, px) in clear.data.as_chunks_mut::<4>().0.iter_mut().enumerate() {
+            px[3] = (i % 7) as f32 / 6.0;
+        }
+        let canon = LensInfo {
+            make: "Canon".into(),
+            model: "Canon EOS R6".into(),
+            lens: "RF24-105mm F4 L IS USM".into(),
+            focal_mm: Some(24.0),
+            aperture: Some(4.0),
+        };
+        let mut every = busy();
+        every.lens.enabled = true;
+        let cropped = Params {
+            detail: every.detail,
+            geometry: Geometry {
+                crop: every.geometry.crop,
+                ..Geometry::default()
+            },
+            ..Params::default()
+        };
+        for input in [&opaque, &clear] {
+            for params in [&every, &cropped] {
+                let mut pixels = input.clone();
+                apply(&mut pixels, params, &canon);
+                let mut pipeline = Pipeline::new(input.clone()).with_lens(canon.clone());
+                assert_eq!(&pixels, pipeline.render(params));
+            }
+        }
     }
 
     /// A preview shrunk with Lanczos3 holds negatives and values above 1 at hard edges.
@@ -1119,11 +1210,19 @@ mod tests {
         let profile = lens::find(&canon);
         let input = pipeline.input().clone();
         let (frame, mut out) = (Frame::of(&input), input.clone());
+        let mut planes = detail::Planes::default();
         let mut stage = |name: &str, stage: Stage, params: &Params| {
             let runs = (0..9)
                 .map(|_| {
                     let start = Instant::now();
-                    stage.run(params, profile.as_ref(), &frame, Some(&input), &mut out);
+                    stage.run(
+                        params,
+                        profile.as_ref(),
+                        &frame,
+                        Some(&input),
+                        &mut out,
+                        &mut planes,
+                    );
                     ms(start)
                 })
                 .collect();
@@ -1225,5 +1324,189 @@ mod tests {
                 median(runs)
             );
         }
+    }
+
+    /// A hash of every stage's output alone, of a pipeline's renders as its sliders move, of a
+    /// part and of a save's in-place render, for telling whether a change to the engine keeps its
+    /// output to the bit: run it on two builds and compare the lines,
+    /// `cargo test --release -p colibri-core -- --ignored --nocapture hashes`.
+    #[test]
+    #[ignore = "compares two builds, run by hand"]
+    fn hashes() {
+        let hash = |name: &str, image: &Rgba32F| {
+            let bytes: Vec<u8> = image.data.iter().flat_map(|v| v.to_le_bytes()).collect();
+            let hex = blake3::hash(&bytes).to_hex();
+            println!(
+                "hash {name} {}x{} {}",
+                image.width,
+                image.height,
+                &hex[..16]
+            );
+        };
+        let canon = LensInfo {
+            make: "Canon".into(),
+            model: "Canon EOS R6".into(),
+            lens: "RF24-105mm F4 L IS USM".into(),
+            focal_mm: Some(24.0),
+            aperture: Some(4.0),
+        };
+        let profile = lens::find(&canon);
+        let mut all = busy();
+        all.lens.enabled = true;
+        let detail = |luma_nr, chroma_nr, sharpen_amount, clarity| Params {
+            detail: Detail {
+                luma_nr,
+                chroma_nr,
+                sharpen_amount,
+                sharpen_threshold: 0.1,
+                clarity,
+                ..Detail::default()
+            },
+            ..Params::default()
+        };
+        let lens = |tca, distortion, manual_vignetting| Params {
+            lens: Lens {
+                enabled: true,
+                tca,
+                distortion,
+                manual_vignetting,
+                ..Lens::default()
+            },
+            ..Params::default()
+        };
+        let geometry = |geometry| Params {
+            geometry,
+            ..Params::default()
+        };
+        let cases = [
+            ("lens", Stage::Lens, lens(true, true, -0.3)),
+            ("lens-no-tca", Stage::Lens, lens(false, true, 0.0)),
+            ("lens-tca-only", Stage::Lens, lens(true, false, 0.0)),
+            ("lens-vignetting", Stage::Lens, lens(false, false, 0.4)),
+            ("retouch", Stage::Retouch, all.clone()),
+            ("luma-nr", Stage::Denoise, detail(0.4, 0.0, 0.0, 0.0)),
+            ("chroma-nr", Stage::Denoise, detail(0.0, 0.6, 0.0, 0.0)),
+            ("denoise", Stage::Denoise, detail(0.3, 0.5, 0.0, 0.0)),
+            ("sharpen", Stage::Sharpen, detail(0.0, 0.0, 0.5, 0.0)),
+            ("clarity", Stage::Sharpen, detail(0.0, 0.0, 0.0, -0.4)),
+            (
+                "sharpen-clarity",
+                Stage::Sharpen,
+                detail(0.0, 0.0, 0.4, 0.3),
+            ),
+            ("scene", Stage::Scene, all.clone()),
+            ("tone", Stage::Tone, all.clone()),
+            ("color", Stage::Color, all.clone()),
+            ("curve", Stage::Curve, all.clone()),
+            ("display", Stage::Display, all.clone()),
+            ("geometry", Stage::Geometry, all.clone()),
+            (
+                "straighten",
+                Stage::Geometry,
+                geometry(Geometry {
+                    straighten: -3.0,
+                    ..Geometry::default()
+                }),
+            ),
+            (
+                "turn-crop",
+                Stage::Geometry,
+                geometry(Geometry {
+                    rotate: 3,
+                    flip_v: true,
+                    crop: all.geometry.crop,
+                    ..Geometry::default()
+                }),
+            ),
+        ];
+        // An odd size, and the timing test's preview, whose clarity box is wider than a band of
+        // rows.
+        for (width, height) in [(777, 519), (2048, 1365)] {
+            let input = paint(width, height, |x, y| {
+                let n = noise(x, y, 5);
+                [
+                    0.3 + 0.1 * n + x as f32 / (2 * width) as f32,
+                    0.2 + 0.05 * noise(x, y, 6) + y as f32 / (2 * height) as f32,
+                    0.4 + 0.08 * noise(x, y, 7),
+                ]
+            });
+            let frame = Frame::of(&input);
+            for (name, stage, params) in &cases {
+                let mut out = input.clone();
+                let planes = &mut detail::Planes::default();
+                stage.run(
+                    params,
+                    profile.as_ref(),
+                    &frame,
+                    Some(&input),
+                    &mut out,
+                    planes,
+                );
+                hash(&format!("{width} stage {name}"), &out);
+            }
+            // A pipeline as sliders move, each render after a change of an earlier stage.
+            let mut pipeline = Pipeline::new(input.clone()).with_lens(canon.clone());
+            let mut params = all.clone();
+            type Move = (&'static str, fn(&mut Params));
+            let moves: [Move; 7] = [
+                ("busy", |_| {}),
+                ("luma-nr", |p| p.detail.luma_nr = 0.6),
+                ("chroma-nr", |p| p.detail.chroma_nr = 0.2),
+                ("sharpen", |p| p.detail.sharpen_amount = 0.7),
+                ("clarity", |p| p.detail.clarity = -0.3),
+                ("lens", |p| p.lens.manual_vignetting = 0.2),
+                ("exposure", |p| p.exposure = -0.4),
+            ];
+            for (name, change) in moves {
+                change(&mut params);
+                hash(&format!("{width} render {name}"), pipeline.render(&params));
+            }
+            let mut pixels = input.clone();
+            apply(&mut pixels, &all, &canon);
+            hash(&format!("{width} apply"), &pixels);
+            let out = [width / 5, height / 4, width / 2, height / 3];
+            let mut part = Pipeline::part(&input, 1.0, canon.clone(), &all, out).unwrap();
+            hash(&format!("{width} part"), part.render(&all));
+            part.render(&params);
+            hash(&format!("{width} part moved"), part.render(&params));
+        }
+    }
+
+    /// A save's render of a 24 MP photo with lens correction and every detail stage on, for its
+    /// peak memory: `/usr/bin/time -v <test binary> --ignored --exact develop::tests::memory`.
+    #[test]
+    #[ignore = "memory, run by hand"]
+    fn memory() {
+        let peak = || {
+            let status = std::fs::read_to_string("/proc/self/status").unwrap();
+            let line = status.lines().find(|l| l.starts_with("VmHWM:")).unwrap();
+            line.split_whitespace()
+                .nth(1)
+                .unwrap()
+                .parse::<u64>()
+                .unwrap()
+                / 1024
+        };
+        let mut pixels = paint(6000, 4000, |x, y| {
+            [0.3 + 0.1 * noise(x, y, 1), y as f32 / 8000.0, 0.5]
+        });
+        let canon = LensInfo {
+            make: "Canon".into(),
+            model: "Canon EOS R6".into(),
+            lens: "RF24-105mm F4 L IS USM".into(),
+            focal_mm: Some(24.0),
+            aperture: Some(4.0),
+        };
+        lens::database();
+        let before = peak();
+        let mut params = busy();
+        params.lens.enabled = true;
+        let start = std::time::Instant::now();
+        apply(&mut pixels, &params, &canon);
+        let ms = start.elapsed().as_secs_f64() * 1e3;
+        println!(
+            "bench memory-24mp apply {ms:.0} ms peak {} MB over the photo's {before} MB",
+            peak() - before
+        );
     }
 }

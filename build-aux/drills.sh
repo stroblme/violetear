@@ -235,6 +235,11 @@ drill_busy() {
 		env COLIBRI_BENCH_BUSY=1 timeout 60 "$colibri"
 }
 
+drill_stop() {
+	expect 'bench stop before=hidden offered=shown stopped=true after=hidden' "the operation bar's Stop showed before the bar came up, never showed for a work that can be stopped, did not stop it or stayed once pressed" \
+		env COLIBRI_BENCH_STOP=1 timeout 60 "$colibri"
+}
+
 drill_map() {
 	expect 'bench map zoom=13 markers=' "the map never clustered the located photos" \
 		on_copy COLIBRI_BENCH_MAP=1

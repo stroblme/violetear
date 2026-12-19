@@ -189,6 +189,36 @@ pub(super) fn apply(geometry: &Geometry, frame: &Frame, src: &Rgba32F, dst: &mut
     resample(src, &plan, geometry.warps(), frame.at, out, dst);
 }
 
+/// `geometry` applied to `image` in place, the part `frame` says of its photo. A crop alone moves
+/// the rows it keeps up in the photo's own buffer, so a save never holds the photo twice for it,
+/// while anything else renders from the photo moved out first, since a new size or place of each
+/// pixel cannot be written over the pixels still to be read.
+pub(super) fn apply_in_place(geometry: &Geometry, frame: &Frame, image: &mut Rgba32F) {
+    let plan = plan(frame.size.0, frame.size.1, geometry);
+    let [x0, y0] = [plan.to_source[0][2], plan.to_source[1][2]];
+    let crops = !geometry.warps()
+        && frame.at == (0, 0)
+        && frame.out.is_none()
+        && plan.to_source == translate(x0, y0)
+        && x0.fract() == 0.0
+        && y0.fract() == 0.0;
+    if !crops {
+        return apply(geometry, frame, &std::mem::take(image), image);
+    }
+    let (x0, y0, from_width) = (x0 as usize, y0 as usize, image.width as usize);
+    let (width, height) = (plan.size.0 as usize, plan.size.1 as usize);
+    // Each row lands at or before where it was read, below the rows still to be read.
+    for row in 0..height {
+        let from = ((y0 + row) * from_width + x0) * 4;
+        image
+            .data
+            .copy_within(from..from + width * 4, row * width * 4);
+    }
+    image.data.truncate(width * height * 4);
+    image.data.shrink_to_fit();
+    (image.width, image.height) = plan.size;
+}
+
 /// The part `[x0, y0, x1, y1]` of a photo of `size` that the output's part `out`, `[x, y, width,
 /// height]`, shows, as far as the bicubic's taps reach. A projective map takes the part's
 /// corners to the corners of what it shows.
@@ -401,7 +431,7 @@ fn resample(
     dst.data.resize(width as usize * height as usize * 4, 0.0);
     let (sw, sh) = (src.width as isize, src.height as isize);
     let pixel = |x: isize, y: isize| -> [f32; 4] {
-        let i = (y.clamp(0, sh - 1) * sw + x.clamp(0, sw - 1)) as usize * 4;
+        let i = index(sw, sh, x, y);
         src.data[i..i + 4].try_into().expect("four values")
     };
     let m = &plan.to_source;
@@ -421,21 +451,59 @@ fn resample(
                 let (x0, y0) = (u.floor(), v.floor());
                 let (tx, ty) = ((u - x0) as f32, (v - y0) as f32);
                 let (x0, y0) = (x0 as isize, y0 as isize);
-                let (wx, wy) = (catmull_rom(tx), catmull_rom(ty));
-                let mut rgb = [0.0f32; 3];
-                for (j, wy) in wy.iter().enumerate() {
-                    for (i, wx) in wx.iter().enumerate() {
-                        let p = pixel(x0 + i as isize - 1, y0 + j as isize - 1);
-                        for c in 0..3 {
-                            rgb[c] += wy * wx * p[c];
-                        }
-                    }
-                }
+                let rgb = bicubic(&src.data, (sw, sh), (x0, y0), [tx, ty]);
                 let lerp = |a: f32, b: f32, t: f32| a + t * (b - a);
                 let alpha = |y: isize| lerp(pixel(x0, y)[3], pixel(x0 + 1, y)[3], tx);
                 *out = [rgb[0], rgb[1], rgb[2], lerp(alpha(y0), alpha(y0 + 1), ty)];
             }
         });
+}
+
+/// Where pixel `(x, y)` of a `w` × `h` photo starts, the nearest pixel's for one outside it.
+pub(super) fn index(w: isize, h: isize, x: isize, y: isize) -> usize {
+    (y.clamp(0, h - 1) * w + x.clamp(0, w - 1)) as usize * 4
+}
+
+/// Where the 4 × 4 pixels around pixel `(x, y)` of a `w` × `h` photo, from the one before it to
+/// the two after, start, column by column and row by row, the nearest pixel's for one outside it.
+pub(super) fn taps((w, h): (isize, isize), (x, y): (isize, isize)) -> ([usize; 4], [usize; 4]) {
+    let (x0, y0) = (x - 1, y - 1);
+    // Inside the photo the clamps change nothing and are skipped.
+    if x0 >= 0 && y0 >= 0 && x0 + 3 < w && y0 + 3 < h {
+        let (x0, y0, w) = (x0 as usize, y0 as usize, w as usize);
+        return (
+            std::array::from_fn(|i| (x0 + i) * 4),
+            std::array::from_fn(|j| (y0 + j) * w * 4),
+        );
+    }
+    (
+        std::array::from_fn(|i| index(w, h, x0 + i as isize, 0)),
+        std::array::from_fn(|j| index(w, h, 0, y0 + j as isize)),
+    )
+}
+
+/// `data`, a `w` × `h` photo, by Catmull-Rom over the 4 × 4 pixels around the point `t` of the way
+/// from pixel `(x, y)` to the next along each axis, which lens correction and the warp both
+/// sample with.
+#[inline]
+pub(super) fn bicubic(
+    data: &[f32],
+    size: (isize, isize),
+    at: (isize, isize),
+    t: [f32; 2],
+) -> [f32; 4] {
+    let (wx, wy) = (catmull_rom(t[0]), catmull_rom(t[1]));
+    let (xs, rows) = taps(size, at);
+    let mut sum = [0.0; 4];
+    for (row, wy) in rows.iter().zip(wy) {
+        for (x, wx) in xs.iter().zip(wx) {
+            let p = &data[row + x..row + x + 4];
+            for c in 0..4 {
+                sum[c] += wy * wx * p[c];
+            }
+        }
+    }
+    sum
 }
 
 /// The Catmull-Rom weights of the four samples around a point `t` past the second of them (Keys'
@@ -586,6 +654,13 @@ mod tests {
             .flat_map(|y| (2..7).map(move |x| (y * 10 + x) as f32))
             .collect();
         assert_eq!(reds(&out), want);
+        // A save crops in place, to the same pixels.
+        let in_place = |g: &Geometry| {
+            let mut image = src.clone();
+            apply_in_place(g, &Frame::of(&src), &mut image);
+            image
+        };
+        assert_eq!(in_place(&g), out);
         // The crop's top left corner is the source's pixel (2, 2), whose top left is (0.2, 0.25).
         let back = to_source(10, 8, &g, [0.0, 0.0]);
         assert!((back[0] - 0.2).abs() < 1e-6 && (back[1] - 0.25).abs() < 1e-6);
@@ -608,6 +683,7 @@ mod tests {
             .flat_map(|y| (8..10).map(move |x| (y * 10 + x) as f32))
             .collect();
         assert_eq!(reds(&out), want);
+        assert_eq!(in_place(&past), out);
     }
 
     /// The warp path is skipped at a straighten and perspective of 0, so it is run here by force

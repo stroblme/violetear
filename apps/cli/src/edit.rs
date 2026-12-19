@@ -4,6 +4,7 @@
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
+use std::sync::atomic::AtomicBool;
 
 use anyhow::{Context, Result, anyhow, bail};
 use clap::ValueEnum;
@@ -101,7 +102,8 @@ pub fn run(args: &Args, json: bool) -> Result<ExitCode> {
             refuse_clashes(&args.files, out, &opts(format))?;
             std::fs::create_dir_all(out)
                 .with_context(|| format!("cannot make the folder {}", out.display()))?;
-            export::export_batch(&args.files, &params, out, &opts(format), |_| {})
+            let go = AtomicBool::new(false);
+            export::export_batch(&args.files, &params, out, &opts(format), &go, |_| {})
         }
         None => (args.files.iter())
             .map(|file| {

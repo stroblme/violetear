@@ -12,9 +12,8 @@ use std::collections::HashMap;
 use std::io::{Cursor, Seek, Write};
 use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
-use rayon::prelude::*;
 use serde::{Deserialize, Serialize};
 use tiff::encoder::colortype::{ColorType, RGB16, RGBA16};
 use tiff::encoder::{DirectoryEncoder, TiffKind};
@@ -490,41 +489,102 @@ fn watermark(pixels: &mut Rgba32F, mark: &Watermark) {
     }
 }
 
-/// [`export`] for each of `sources` into `dest_dir`, one file per core, each named by
-/// `opts.template` with the format's extension, `{name}` by default, in the folders the template's
-/// `/` makes.
+/// [`export`] for each of `sources` into `dest_dir`, as many at once as the memory holds
+/// ([`files_at_once`]), each named by `opts.template` with the format's extension, `{name}` by
+/// default, in the folders the template's `/` makes.
 ///
 /// The results come in the order of `sources`, and a name two sources share goes to the first of
 /// them, the others refused as [`Error::Exists`]. `progress` hears how many are done after each.
+/// Once `cancel` is set the batch starts no further file, and those it never started are refused
+/// as [`Error::Cancelled`].
 pub fn export_batch(
     sources: &[PathBuf],
     params: &Params,
     dest_dir: &Path,
     opts: &ExportOptions,
+    cancel: &AtomicBool,
     progress: impl Fn(usize) + Sync,
 ) -> Vec<Result<PathBuf>> {
     let dests = destinations(sources, dest_dir, opts);
-    let done = AtomicUsize::new(0);
-    sources
-        .par_iter()
-        .zip(dests.par_iter())
-        .enumerate()
-        .map(|(i, (source, dest))| {
-            let taken = |dest| dests[..i].iter().any(|d| d.as_ref().ok() == Some(dest));
-            let result = match dest {
-                Err(e) => Err(e.clone()),
-                Ok(dest) if taken(dest) => Err(Error::Exists(dest.display().to_string())),
-                Ok(dest) => {
-                    let dir = dest.parent().unwrap_or(dest_dir);
-                    (std::fs::create_dir_all(dir).map_err(|e| Error::io(dir.display(), e)))
-                        .and_then(|()| export(source, params, dest, opts))
-                        .map(|()| dest.clone())
-                }
-            };
-            progress(done.fetch_add(1, Ordering::Relaxed) + 1);
-            result
-        })
-        .collect()
+    let save = |i: usize| {
+        let taken = |dest| dests[..i].iter().any(|d| d.as_ref().ok() == Some(dest));
+        match &dests[i] {
+            Err(e) => Err(e.clone()),
+            Ok(dest) if taken(dest) => Err(Error::Exists(dest.display().to_string())),
+            Ok(dest) => {
+                let dir = dest.parent().unwrap_or(dest_dir);
+                (std::fs::create_dir_all(dir).map_err(|e| Error::io(dir.display(), e)))
+                    .and_then(|()| export(&sources[i], params, dest, opts))
+                    .map(|()| dest.clone())
+            }
+        }
+    };
+    // From the EXIF or the file's header, as `image`'s reader would read a whole JPEG for it.
+    let pixels = (sources.first())
+        .and_then(|s| crate::exif::read(s).ok())
+        .map(|exif| u64::from(exif.width) * u64::from(exif.height))
+        .filter(|&pixels| pixels > 0);
+    let cores = std::thread::available_parallelism().map_or(1, |n| n.get());
+    let threads = files_at_once(available_memory(), pixels, cores);
+    // Threads of their own, each taking the next file, so the stages inside each file keep the
+    // whole of rayon's pool.
+    let (next, done) = (AtomicUsize::new(0), AtomicUsize::new(0));
+    let mut results = vec![Err(Error::Cancelled); sources.len()];
+    std::thread::scope(|scope| {
+        let workers: Vec<_> = (0..threads.min(sources.len()))
+            .map(|_| {
+                scope.spawn(|| {
+                    let mut saved = Vec::new();
+                    while !cancel.load(Ordering::Relaxed) {
+                        let i = next.fetch_add(1, Ordering::Relaxed);
+                        if i >= sources.len() {
+                            break;
+                        }
+                        saved.push((i, save(i)));
+                        progress(done.fetch_add(1, Ordering::Relaxed) + 1);
+                    }
+                    saved
+                })
+            })
+            .collect();
+        for worker in workers {
+            let saved = worker
+                .join()
+                .unwrap_or_else(|e| std::panic::resume_unwind(e));
+            for (i, result) in saved {
+                results[i] = result;
+            }
+        }
+    });
+    results
+}
+
+/// The peak memory a batch's file takes for each of its pixels, the most measured being 838 MiB
+/// for a 24 MP photo with transparency saved as a PNG with every detail stage and a straighten,
+/// where the photo takes 16 bytes a pixel and the warp's output or noise reduction's planes as
+/// much again.
+const PEAK_PER_PIXEL: u64 = 37;
+
+/// How many files a batch saves at once: as many as `available` bytes hold at the peak a file of
+/// `pixels` takes, a 24 MP one where its size is unknown, one at least and one per core at most.
+///
+/// ponytail: the first photo's size stands for the batch's, as one camera's photos share it, so
+/// a batch of larger photos after a small one can peak above the memory; reserving each file's
+/// peak as it starts would hold that.
+fn files_at_once(available: Option<u64>, pixels: Option<u64>, cores: usize) -> usize {
+    let peak = pixels.unwrap_or(24_000_000).max(1) * PEAK_PER_PIXEL;
+    match available {
+        Some(bytes) => usize::try_from(bytes / peak).map_or(cores, |n| n.clamp(1, cores)),
+        None => cores,
+    }
+}
+
+/// The memory the kernel holds available for new work without swapping, `MemAvailable`.
+fn available_memory() -> Option<u64> {
+    let info = std::fs::read_to_string("/proc/meminfo").ok()?;
+    let kb = info.lines().find_map(|l| l.strip_prefix("MemAvailable:"))?;
+    let kb: u64 = kb.trim().strip_suffix("kB")?.trim().parse().ok()?;
+    Some(kb * 1024)
 }
 
 /// Where each of `sources` goes in `dest_dir`, named as [`export_batch`] says. Partners, files of
@@ -659,9 +719,13 @@ fn encode(
             let rgba = color::to_srgb16(&pixels);
             drop(pixels);
             let samples: Vec<u16> = match opaque {
-                true => (rgba.as_chunks::<4>().0.iter())
-                    .flat_map(|p| [p[0], p[1], p[2]])
-                    .collect(),
+                true => {
+                    let rgb = (rgba.as_chunks::<4>().0.iter())
+                        .flat_map(|p| [p[0], p[1], p[2]])
+                        .collect();
+                    drop(rgba);
+                    rgb
+                }
                 false => rgba,
             };
             let size = (width, height);
@@ -1212,7 +1276,8 @@ mod tests {
         let calls = AtomicUsize::new(0);
         let gone = dir.path().join("gone.jpg");
         let sources = [first, second, gone.clone()];
-        let results = export_batch(&sources, &Params::default(), &out, &opts, |_| {
+        let go = AtomicBool::new(false);
+        let results = export_batch(&sources, &Params::default(), &out, &opts, &go, |_| {
             calls.fetch_add(1, Ordering::Relaxed);
         });
         let named = out.join("IMG_0104-edit.jpg");
@@ -1237,9 +1302,38 @@ mod tests {
         let refused = Err(Error::Itself(source.display().to_string()));
         let sources = [source.clone()];
         assert_eq!(destinations(&sources, dir.path(), &opts)[0], refused);
-        let results = export_batch(&sources, &Params::default(), dir.path(), &opts, |_| {});
+        let go = AtomicBool::new(false);
+        let results = export_batch(&sources, &Params::default(), dir.path(), &opts, &go, |_| {});
         assert_eq!(results, [refused]);
         assert_eq!(Etag::of(&source).unwrap(), before);
+    }
+
+    /// A batch cancelled before it starts saves nothing and says so of each file.
+    #[test]
+    fn a_cancelled_batch_starts_no_file() {
+        let dir = tempfile::tempdir().unwrap();
+        let sources = [photo(dir.path())];
+        let out = dir.path().join("out");
+        let stop = AtomicBool::new(true);
+        let opts = ExportOptions::default();
+        let results = export_batch(&sources, &Params::default(), &out, &opts, &stop, |_| {});
+        assert_eq!(results, [Err(Error::Cancelled)]);
+        assert!(!out.exists());
+    }
+
+    /// A batch saves as many files at once as the memory holds, one at least and one per core at
+    /// most.
+    #[test]
+    fn a_batch_takes_as_many_files_as_the_memory_holds() {
+        let file = 24_000_000 * PEAK_PER_PIXEL;
+        assert_eq!(
+            files_at_once(Some(4 * file + file / 2), Some(24_000_000), 8),
+            4
+        );
+        assert_eq!(files_at_once(Some(4 * file), Some(48_000_000), 8), 2);
+        assert_eq!(files_at_once(Some(file / 2), Some(24_000_000), 8), 1);
+        assert_eq!(files_at_once(Some(64 * file), None, 8), 8);
+        assert_eq!(files_at_once(None, Some(24_000_000), 6), 6);
     }
 
     /// A save is taken where its file or only its sidecar is there, as `export` refuses both.
@@ -1637,7 +1731,9 @@ mod tests {
             template: "{year}/trip_{seq:2}".into(),
             ..ExportOptions::default()
         };
-        let results = export_batch(&[second, first], &Params::default(), &out, &opts, |_| {});
+        let go = AtomicBool::new(false);
+        let sources = [second, first];
+        let results = export_batch(&sources, &Params::default(), &out, &opts, &go, |_| {});
         // The scan's capture time is its mtime, today, after the photo's 2025.
         let year = chrono::Local::now().format("%Y").to_string();
         assert_eq!(results[1], Ok(out.join("2025/trip_01.jpg")));
