@@ -4,7 +4,8 @@
 //! The host indexes the library, watches it and makes its thumbnails, and its sidecars and files
 //! stay the truth there. A thumbnail or a photo's bytes come by `cat` over the master into the
 //! local cache (`transfer`), keyed by the etag the host answered, so the second time costs one
-//! round trip. Import, rename, duplicates, export and geotagging are not offered yet.
+//! round trip. Import, which copies photos onto this machine, and export, which writes them here,
+//! are not offered.
 
 use std::io::{BufRead, BufReader, Read, Write};
 use std::path::{Path, PathBuf};
@@ -15,6 +16,7 @@ use std::time::{Duration, Instant};
 use colibri_core::fs::Etag;
 use colibri_core::index::Timeline;
 use colibri_core::quality::{Suspect, Thresholds};
+use colibri_core::rename::{Plan, Report};
 use colibri_core::similar::Alike;
 use colibri_core::{Event, Meta, Photo, Query};
 use serde_json::json;
@@ -121,7 +123,7 @@ impl RemoteLibrary {
             return Err(Error::Remote("the server has no pipes".to_string()));
         };
         log(stderr);
-        let cache = Cache::open(cache, transfer::LIMIT)?;
+        let cache = Cache::open(cache, transfer::limit())?;
         RemoteLibrary::over(
             Box::new(stdin),
             Box::new(stdout),
@@ -209,6 +211,12 @@ impl RemoteLibrary {
         self.client.call("similar", json!([max_distance, q]))
     }
 
+    /// The groups of files in the library that hold the same bytes, newest first, read and hashed
+    /// on the host, whose index keeps each hash for the next find.
+    pub fn duplicates(&self) -> Result<Vec<Vec<String>>> {
+        self.client.call("duplicates", json!([]))
+    }
+
     /// Write `meta` into the sidecars of the photo at `rel` on the host and into its index.
     pub fn set_meta(&self, rel: &str, meta: &Meta) -> Result<()> {
         self.client.call("set_meta", json!([rel, meta]))
@@ -218,6 +226,26 @@ impl RemoteLibrary {
     /// on the host, over what they read as there now, and into its index, answering what they hold.
     pub fn edit_meta(&self, rel: &str, before: &Meta, after: &Meta) -> Result<Meta> {
         self.client.call("edit_meta", json!([rel, before, after]))
+    }
+
+    /// Plan renaming the photos at `rels` by `template` on the host, as `rename::plan` plans it
+    /// there, every conflict found before anything moves.
+    pub fn rename_plan(&self, rels: &[String], template: &str) -> Result<Plan> {
+        self.client.call("rename_plan", json!([rels, template]))
+    }
+
+    /// Make `plan`'s renames on the host, with their journal in the library's root there, so a
+    /// run a lost link or a kill stops on its way is put back as the host's server next opens
+    /// the library. Answers the report whose plan runs them back.
+    pub fn rename(&self, plan: &Plan) -> Result<Report> {
+        self.client.call("rename_run", json!([plan.moves]))
+    }
+
+    /// Delete the photos at `rels` on the host for good, each with its sidecars, since the host's
+    /// server has no trash, answering each file by its path from the root with how its delete
+    /// went. The host's watcher then tells the window they are gone.
+    pub fn delete(&self, rels: &[String]) -> Result<Vec<(String, Result<()>)>> {
+        self.client.call("delete", json!([rels]))
     }
 
     /// A local copy of the thumbnail of the photo at `rel`, the spec's smallest size that holds

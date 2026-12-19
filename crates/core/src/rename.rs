@@ -18,7 +18,7 @@ use crate::photo::Kind;
 use crate::{Error, Result, sidecar};
 
 /// The renames of one batch, which [`run`] makes.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct Plan {
     pub root: PathBuf,
     /// Each file's rename, relative to `root` with `/` between folders, a photo's sidecars right
@@ -29,19 +29,19 @@ pub struct Plan {
 }
 
 /// What a run did.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct Report {
     /// The plan that puts every file back, which an Undo runs.
     pub undo: Plan,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct Move {
     pub from: String,
     pub to: String,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum Conflict {
     /// Photos of several stems would take the new stem `to`, which stacks them as partners, or
     /// the Lightroom sidecars of several RAWs would be named `to`.

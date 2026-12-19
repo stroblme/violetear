@@ -2,10 +2,13 @@
 //! photos to the Trash through GIO, each with its sidecars, and a closed stack's top with the rest
 //! of its stack where Delete Whole Stacks is on (`colibri_core::trash`). A file GIO cannot trash,
 //! as on a system mount or in a sandbox without a trash portal, is deleted for good after a second
-//! question. The view in front then steps on from the photos gone, before the watcher's news
-//! removes their rows. Only a library here deletes for now.
+//! question. A library elsewhere has no Trash of the desktop's, so there one question asks to
+//! delete them for good on a host, or into the trash bin of a Nextcloud that keeps one, as
+//! accent's remote vault asks. The view in front then steps on from the photos gone, before the
+//! watcher's news removes their rows.
 
 use crate::item::Item;
+use crate::source::Source;
 use crate::views::Front;
 use crate::window::{Window, photos};
 use crate::work::off_thread;
@@ -17,7 +20,7 @@ use std::rc::Rc;
 
 /// Move to Trash… on Delete, pressed alone in a view that names the current photos and lets the
 /// key by, as a text being typed into and a loupe tool with the keyboard do not. The action is
-/// off where it does not apply, a library elsewhere among them.
+/// off where it does not apply.
 pub fn connect(window: &Rc<Window>) {
     let keys = gtk::EventControllerKey::new();
     let weak = Rc::downgrade(window);
@@ -58,6 +61,9 @@ pub fn ask(window: &Rc<Window>) {
         many => format!("Move {} Photos to the Trash?", many.len()),
     };
     let unsaved = rels.iter().filter(|rel| window.edit.unsaved(rel)).count();
+    if let Some(library) = window.library().filter(|l| l.local().is_none()) {
+        return ask_elsewhere(window, &library, &chosen, rels, unsaved);
+    }
     let dialog = adw::AlertDialog::builder()
         .heading(heading)
         .body(body(rels.len(), unsaved))
@@ -82,13 +88,130 @@ fn body(n: usize, unsaved: usize) -> String {
         1 => "Its ratings and tags go with it, and it can be restored from the Trash.",
         _ => "Their ratings and tags go with them, and they can be restored from the Trash.",
     };
-    let lost = match (n, unsaved) {
+    format!("{kept}{}", lost(n, unsaved))
+}
+
+/// What a question adds of `n` photos, `unsaved` of them with edits not saved.
+fn lost(n: usize, unsaved: usize) -> String {
+    match (n, unsaved) {
         (_, 0) => String::new(),
         (1, _) => " Its edits are not saved and will be lost.".to_string(),
         (_, 1) => " One of them has edits that are not saved, which will be lost.".to_string(),
         (_, u) => format!(" {u} of them have edits that are not saved, which will be lost."),
+    }
+}
+
+/// Ask whether to delete the photos at `rels` from `library`, a library elsewhere, `chosen` being
+/// those picked and the rest of their stacks the others, and delete them once the user says so.
+/// A host or a plain WebDAV server keeps no trash, so they go for good, while a Nextcloud that
+/// keeps one takes them into it.
+fn ask_elsewhere(
+    window: &Rc<Window>,
+    library: &Source,
+    chosen: &[String],
+    rels: Vec<String>,
+    unsaved: usize,
+) {
+    let keeps = library.keeps_deleted();
+    let place = match library {
+        Source::Ssh { url, .. } => url.host.clone(),
+        _ => crate::source::host_of(&library.address()).to_string(),
     };
-    format!("{kept}{lost}")
+    let (heading, button) = match (keeps, &rels[..]) {
+        (false, _) => ("Delete Permanently?".to_string(), "_Delete"),
+        (true, [one]) => (
+            format!("Move {} to Nextcloud's Trash?", name(one)),
+            "_Move to Trash",
+        ),
+        (true, many) => (
+            format!("Move {} Photos to Nextcloud's Trash?", many.len()),
+            "_Move to Trash",
+        ),
+    };
+    let body = elsewhere(chosen, rels.len(), &place, keeps);
+    let dialog = adw::AlertDialog::builder()
+        .heading(heading)
+        .body(format!("{body}{}", lost(rels.len(), unsaved)))
+        .close_response("cancel")
+        .default_response("cancel")
+        .build();
+    dialog.add_responses(&[("cancel", "_Cancel"), ("delete", button)]);
+    dialog.set_response_appearance("delete", adw::ResponseAppearance::Destructive);
+    let weak = Rc::downgrade(window);
+    dialog.connect_response(None, move |_, response| {
+        if let Some(window) = weak.upgrade().filter(|_| response == "delete") {
+            delete_elsewhere(&window, rels.clone(), keeps);
+        }
+    });
+    dialog.present(Some(&window.window));
+}
+
+/// What the question of a library elsewhere says of deleting the photos `chosen`, `all` with the
+/// rest of their stacks, at `place`, which `keeps` them in its trash bin or deletes them for good.
+fn elsewhere(chosen: &[String], all: usize, place: &str, keeps: bool) -> String {
+    let stacked = all.saturating_sub(chosen.len());
+    let what = match (chosen, stacked) {
+        ([one], 0) => format!("{} and its sidecars", name(one)),
+        ([one], 1) => format!(
+            "{}, the other photo of its stack and their sidecars",
+            name(one)
+        ),
+        ([one], k) => format!(
+            "{}, the {k} other photos of its stack and their sidecars",
+            name(one)
+        ),
+        (many, 0) => format!("{} photos and their sidecars", many.len()),
+        (many, 1) => format!(
+            "{} photos, the other photo of their stacks and their sidecars",
+            many.len()
+        ),
+        (many, k) => format!(
+            "{} photos, the {k} other photos of their stacks and their sidecars",
+            many.len()
+        ),
+    };
+    match keeps {
+        true => format!(
+            "{what} will go to the trash on {place}, where they can be restored from Deleted files."
+        ),
+        false => {
+            format!("{what} will be deleted on {place}, which has no trash. This cannot be undone.")
+        }
+    }
+}
+
+/// Delete the photos at `rels` from the library elsewhere on a worker, with one toast for all of
+/// them that says whether they went into the trash bin it `keeps`, and one for each file that
+/// failed.
+fn delete_elsewhere(window: &Rc<Window>, rels: Vec<String>, keeps: bool) {
+    let Some(library) = window.library() else {
+        return;
+    };
+    let next = next(window, &rels);
+    let window = window.clone();
+    glib::spawn_future_local(async move {
+        let asked = rels.clone();
+        let done = match off_thread("delete", move || library.delete(&asked)).await {
+            Some(Ok(done)) => done,
+            Some(Err(e)) => return window.toast(&format!("Cannot delete the photos: {e}")),
+            None => return,
+        };
+        let mut deleted = HashSet::new();
+        for (rel, gone) in done {
+            match gone {
+                Ok(()) => drop(deleted.insert(rel)),
+                Err(e) => window.toast(&format!("Cannot delete {}: {e}", name(&rel))),
+            }
+        }
+        let gone: Vec<String> = rels.into_iter().filter(|r| deleted.contains(r)).collect();
+        if !gone.is_empty() {
+            window.toast(&match keeps {
+                true => format!("Moved {} to Nextcloud's trash", said(&gone)),
+                false => format!("Deleted {}", said(&gone)),
+            });
+            step(&window, &gone, next);
+        }
+    });
 }
 
 /// Move the photos at `rels` to the Trash with their sidecars, with one toast for all of them,
@@ -306,6 +429,25 @@ mod tests {
         assert_eq!(gone(&["d", "e"]), Some(2), "the one before at the end");
         assert_eq!(gone(&["a", "b", "c", "d", "e"]), None);
         assert_eq!(gone(&["x"]), None, "a partner a closed stack hid");
+    }
+
+    #[test]
+    fn a_library_elsewhere_names_the_stacks_and_where_they_go() {
+        let one = ["a/IMG_1.JPG".to_string()];
+        assert_eq!(
+            elsewhere(&one, 1, "box", false),
+            "IMG_1.JPG and its sidecars will be deleted on box, which has no trash. This cannot be undone."
+        );
+        assert_eq!(
+            elsewhere(&one, 3, "cloud.example", true),
+            "IMG_1.JPG, the 2 other photos of its stack and their sidecars will go to the trash on \
+             cloud.example, where they can be restored from Deleted files."
+        );
+        let two = ["a".to_string(), "b".to_string()];
+        assert!(
+            elsewhere(&two, 3, "box", false)
+                .starts_with("2 photos, the other photo of their stacks")
+        );
     }
 
     #[test]

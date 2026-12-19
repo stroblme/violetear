@@ -19,6 +19,7 @@
 //! burst_gap_s = 1.0
 //! similar_distance = 10
 //! slideshow_interval_s = 4.0
+//! remote_cache_gib = 2
 //! recent_libraries = ["/home/me/Pictures", "/home/me/Scans"]
 //! last_library = "/home/me/Pictures"
 //!
@@ -111,6 +112,9 @@ pub struct Config {
     pub similar_distance: u32,
     /// How long the slideshow shows each photo, in seconds.
     pub slideshow_interval_s: f64,
+    /// How many GiB the copies fetched from each host or WebDAV server take at most, those used
+    /// least recently going first.
+    pub remote_cache_gib: u32,
     /// The libraries opened before, newest first and at most [`RECENT`] of them.
     pub recent_libraries: Vec<PathBuf>,
     /// The library reopened at startup.
@@ -188,6 +192,7 @@ impl Default for Config {
             // The generated library's unrelated photos lie 16 bits apart or more.
             similar_distance: 10,
             slideshow_interval_s: 4.0,
+            remote_cache_gib: 2,
             recent_libraries: Vec::new(),
             last_library: None,
             quality: Thresholds::default(),

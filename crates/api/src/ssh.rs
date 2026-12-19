@@ -462,6 +462,7 @@ pub fn prepare(
     quiet: bool,
 ) -> Result<String> {
     say(&format!("Connecting to {}", url.host), None);
+    let _turn = turn(ctl)?;
     // A live master skips the handshake, and a stale socket fails the check.
     let adopted = run_to_end(&control(url, ctl, "check")).is_ok();
     if !adopted {
@@ -485,12 +486,22 @@ pub fn prepare(
     Ok(server.hash)
 }
 
+/// The host's turn to be made ready behind `ctl`, held until the guard drops. Two windows opening
+/// one host take turns, so the second adopts the first's master and finds its upload, where both
+/// would otherwise dial and upload at once. A lock on a file, so two processes take turns too.
+fn turn(ctl: &Path) -> Result<std::fs::File> {
+    let lock = ctl.with_extension("lock");
+    let failed = |e: std::io::Error| Error::Remote(format!("{}: {e}", lock.display()));
+    if let Some(dir) = ctl.parent() {
+        std::fs::create_dir_all(dir).map_err(failed)?;
+    }
+    let file = std::fs::File::create(&lock).map_err(failed)?;
+    file.lock().map_err(failed)?;
+    Ok(file)
+}
+
 /// Start the background master behind `ctl`, which is where a prompt can come up, unless `quiet`.
 fn dial(url: &Url, ctl: &Path, quiet: bool) -> Result<()> {
-    if let Some(dir) = ctl.parent() {
-        std::fs::create_dir_all(dir)
-            .map_err(|e| Error::Remote(format!("{}: {e}", dir.display())))?;
-    }
     run_to_end(&master(url, ctl, quiet || ASKPASS.get().is_none())).map_err(|e| match e {
         Error::Remote(why) if why.is_empty() => {
             Error::Remote(format!("cannot connect to {}", url.host))
@@ -636,6 +647,24 @@ mod tests {
             &argv[argv.len() - 3..],
             ["--", "me@a-rather-long-host-name.example.org", "uname -sm"]
         );
+    }
+
+    /// Two windows of one process opening one host take turns, as two opens of the lock file do.
+    #[test]
+    fn a_second_window_waits_for_its_turn_at_the_host() {
+        let dir = tempfile::tempdir().unwrap();
+        let ctl = dir.path().join("colibri").join("0123456789abcdef");
+        let first = turn(&ctl).unwrap();
+        let (tx, rx) = std::sync::mpsc::channel();
+        let second = ctl.clone();
+        std::thread::spawn(move || {
+            let _turn = turn(&second).unwrap();
+            tx.send(()).unwrap();
+        });
+        let wait = std::time::Duration::from_millis(300);
+        assert!(rx.recv_timeout(wait).is_err(), "the second went first");
+        drop(first);
+        rx.recv_timeout(std::time::Duration::from_secs(5)).unwrap();
     }
 
     #[test]

@@ -325,6 +325,36 @@ drill_frame() {
 		on_clip COLIBRI_BENCH_FRAME=1
 }
 
+drill_remote_delete() {
+	expect 'bench remote-delete deleted photos=2' "Move to Trash… on a library over ssh never asked Delete Permanently? once, or never deleted the closed stack's photos and sidecars on the host, or the grid did not step on to the photo after it" \
+		elsewhere COLIBRI_BENCH_REMOTE_DELETE
+}
+
+drill_dav_delete() {
+	expect 'bench dav-delete deleted photos=2' "Move to Trash… on a library on Nextcloud never asked to move the photos to its trash, or never deleted the closed stack's photos and sidecars on the server, or the grid did not step on to the photo after it" \
+		elsewhere COLIBRI_BENCH_DAV_DELETE
+}
+
+drill_remote_rename() {
+	expect 'bench remote-rename undone ' "a rename on a library over ssh was never planned or run on the host, or the grid's item never took the new name, or the window's Undo never gave the photo its name back" \
+		elsewhere COLIBRI_BENCH_REMOTE_RENAME
+}
+
+drill_remote_geotag() {
+	expect 'bench remote-geotag undone .* place=none' "Geotag from GPX on a library over ssh never wrote the places into the host's sidecars, or its Undo never took them back" \
+		elsewhere COLIBRI_BENCH_REMOTE_GEOTAG
+}
+
+drill_dav_geotag() {
+	expect 'bench dav-geotag undone .* place=none' "Geotag from GPX on a library over WebDAV never wrote the places into the server's sidecars, or its Undo never took them back" \
+		elsewhere COLIBRI_BENCH_DAV_GEOTAG
+}
+
+drill_remote_duplicates() {
+	expect 'bench remote-duplicates groups=' "Find Duplicates on a library over ssh never listed a copy made on the host with its photo" \
+		elsewhere COLIBRI_BENCH_REMOTE_DUPLICATES
+}
+
 if [ -n "${HEADLESS_DIR-}" ]; then
 	# Inside the launch headless.sh set up for the one drill named.
 	"drill_$1"

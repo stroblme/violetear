@@ -9,7 +9,7 @@
 //! with the rating in a sidecar beside it, as Save As does.
 
 use super::dialogs::poll;
-use super::{WALKED, only_in_tmp, quit};
+use super::{WALKED, fail, only_in_tmp, quit, soon};
 use crate::edit::save;
 use crate::item::Item;
 use crate::source::{Detached, Source};
@@ -18,7 +18,7 @@ use crate::work::off_thread;
 use adw::prelude::*;
 use colibri_api::{RemoteLibrary, ssh};
 use colibri_core::export::ExportOptions;
-use colibri_core::{Event, paths};
+use colibri_core::{Event, paths, sidecar};
 use colibri_dav::DavLibrary;
 use colibri_dav::test_server::Dav;
 use gtk::{gdk, glib};
@@ -266,4 +266,291 @@ pub fn nextcloud(window: &Rc<Window>) {
         asked = true;
         false
     });
+}
+
+/// A write a library elsewhere offers, which a drill of [`LEGS`] makes once its grid is up.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Leg {
+    Delete,
+    Rename,
+    Geotag,
+    Duplicates,
+}
+
+/// The drills of writes on a library elsewhere, each the variable naming the library, whether it
+/// is served over WebDAV (else through `colibri-cli serve` on a pipe), and the write.
+const LEGS: [(&str, bool, Leg); 6] = [
+    ("COLIBRI_BENCH_REMOTE_DELETE", false, Leg::Delete),
+    ("COLIBRI_BENCH_DAV_DELETE", true, Leg::Delete),
+    ("COLIBRI_BENCH_REMOTE_RENAME", false, Leg::Rename),
+    ("COLIBRI_BENCH_REMOTE_GEOTAG", false, Leg::Geotag),
+    ("COLIBRI_BENCH_DAV_GEOTAG", true, Leg::Geotag),
+    ("COLIBRI_BENCH_REMOTE_DUPLICATES", false, Leg::Duplicates),
+];
+
+/// The RAW+JPEG pair the delete legs delete as a closed stack.
+const PAIR: &str = "2025/2025-08 Alps/IMG_0102.JPG";
+
+/// Run the drill of [`LEGS`] whose variable names a library, opened as [`ssh`] or [`dav`] opens
+/// it, then quit.
+pub fn legs(window: &Rc<Window>) {
+    for (var, dav, leg) in LEGS {
+        let Some(root) = std::env::var_os(var).map(PathBuf::from) else {
+            continue;
+        };
+        let drill = (var.trim_start_matches("COLIBRI_BENCH_"))
+            .to_lowercase()
+            .replace('_', "-");
+        only_in_tmp(&drill, &root);
+        let window = window.clone();
+        glib::spawn_future_local(async move {
+            let (source, events) = match dav {
+                true => {
+                    let served = Dav::start(&root, true);
+                    let url = served.url.clone();
+                    SERVER.set(Some(served));
+                    let opened =
+                        off_thread("dav", move || DavLibrary::open(&url, "test", "secret"));
+                    let (library, events) = landed(&drill, opened.await);
+                    (Source::Dav(Detached::new(library)), events)
+                }
+                false => {
+                    let exe = std::env::current_exe().ok();
+                    let server = exe.map(|exe| exe.with_file_name("colibri-cli"));
+                    let Some(server) = server.filter(|s| s.is_file()) else {
+                        fail(&drill, "it needs the colibri-cli beside the app");
+                    };
+                    let Ok(url) = ssh::parse(&format!("ssh://localhost{}", root.display())) else {
+                        fail(&drill, "the library has no address");
+                    };
+                    let (cache, served) = (paths::cache_dir().join("remote"), root.clone());
+                    let opened = off_thread("remote", move || {
+                        RemoteLibrary::on_pipe(&server, &served, cache)
+                    });
+                    let (library, events) = landed(&drill, opened.await);
+                    let library = Detached::new(library);
+                    (Source::Ssh { library, url }, events)
+                }
+            };
+            window.show_source(source, events);
+            let win = window.window.downgrade();
+            let why = "the grid never showed the library's photos";
+            soon(&win, 30, &drill, why, || {
+                let grid = window.grid()?;
+                (WALKED.get() && grid.store.n_items() > 0 && grid.settled()).then_some(())
+            })
+            .await;
+            match leg {
+                Leg::Delete => delete(&window, &drill, &root, dav).await,
+                Leg::Rename => rename(&window, &drill, &root).await,
+                Leg::Geotag => geotag(&window, &drill, &root).await,
+                Leg::Duplicates => duplicates(&window, &drill, &root).await,
+            }
+            quit(&win);
+        });
+    }
+}
+
+/// Delete the closed stack of [`PAIR`] by Move to Trash…, answering its one question as a click
+/// would, since an `AdwAlertDialog` takes none under Xvfb, and print it as `bench <drill> asked
+/// "<heading>" "<body>"`, which over WebDAV is the test server's Nextcloud trash and else Delete
+/// Permanently?, pictured into `COLIBRI_BENCH_ELSEWHERE_SHOT` where it names a file. It
+/// prints `bench <drill> deleted photos=<n> files=<m> next=<rel>` once the stack's photos and
+/// sidecars are gone from the library and the grid selects the photo after it.
+async fn delete(window: &Rc<Window>, drill: &str, root: &Path, dav: bool) {
+    let win = window.window.downgrade();
+    let Some(grid) = window.grid() else {
+        fail(drill, "no grid");
+    };
+    let why = "the grid shows no closed stack of IMG_0102";
+    let stack = soon(&win, 10, drill, why, || {
+        grid.closed().into_iter().find(|s| s.top().rel == PAIR)
+    })
+    .await;
+    let mut files = Vec::new();
+    for photo in &stack.photos {
+        let path = root.join(&photo.rel);
+        files.extend(Some(sidecar::path_for(&path)).filter(|s| s.is_file()));
+        files.push(path);
+    }
+    let items: Vec<Item> = grid.items().collect();
+    let at = items.iter().position(|i| i.rel() == PAIR);
+    let Some((top, next)) = at.and_then(|at| Some((items[at].clone(), items.get(at + 1)?.clone())))
+    else {
+        fail(drill, "the grid lists no photo after IMG_0102");
+    };
+    grid.select_items(std::slice::from_ref(&top));
+    let trash = window.window.lookup_action("trash");
+    if !trash.is_some_and(|a| a.is_enabled()) {
+        fail(drill, "Move to Trash… is not offered");
+    }
+    let _ = WidgetExt::activate_action(&window.window, "win.trash", None);
+    let why = "the question never came";
+    let dialog = soon(&win, 10, drill, why, || {
+        let asked = (window.window.visible_dialog()).and_downcast::<adw::AlertDialog>();
+        asked.filter(|d| d.has_response("delete"))
+    })
+    .await;
+    let heading = dialog.heading().unwrap_or_default();
+    println!("bench {drill} asked \"{heading}\" \"{}\"", dialog.body());
+    // The test server keeps a trash bin as Nextcloud does, where a host has none.
+    let wanted = match dav {
+        true => "Move 2 Photos to Nextcloud's Trash?",
+        false => "Delete Permanently?",
+    };
+    if heading != wanted {
+        fail(drill, &format!("the question is not {wanted}"));
+    }
+    if let Some(shot) = std::env::var_os("COLIBRI_BENCH_ELSEWHERE_SHOT") {
+        glib::timeout_future(Duration::from_millis(500)).await;
+        super::tree::next_frame(window).await;
+        super::shot(&window.window, Path::new(&shot));
+    }
+    dialog.emit_by_name::<()>("response", &[&"delete"]);
+    dialog.close();
+    let why = "the files never went, or the grid never let go of the stack or selected the photo after it";
+    soon(&win, 10, drill, why, || {
+        let gone = files.iter().all(|f| !f.exists());
+        let listed = grid.items().any(|i| i.rel() == PAIR);
+        (gone && !listed && grid.settled() && grid.selected() == [next.clone()]).then_some(())
+    })
+    .await;
+    println!(
+        "bench {drill} deleted photos={} files={} next={}",
+        stack.photos.len(),
+        files.len(),
+        next.rel()
+    );
+}
+
+/// The photo the rename leg renames, and the name `{name}-r` gives it.
+const RENAMED: (&str, &str) = (
+    "2025/2025-03 Lisbon/DSCF0004.JPG",
+    "2025/2025-03 Lisbon/DSCF0004-r.JPG",
+);
+
+/// Rename the first photo of [`RENAMED`] by `{name}-r` through the Rename dialog, planned and run
+/// on the host, and print `bench <drill> renamed <rel>` once the host holds it under the new name
+/// and the grid's item has taken it. Then walk the window's history back and print `bench <drill>
+/// undone <rel>` once the host holds it under its name again.
+async fn rename(window: &Rc<Window>, drill: &str, root: &Path) {
+    let win = window.window.downgrade();
+    let Some(grid) = window.grid() else {
+        fail(drill, "no grid");
+    };
+    let (from, to) = RENAMED;
+    let Some(item) = grid.items().find(|i| i.rel() == from) else {
+        fail(drill, &format!("the grid does not list {from}"));
+    };
+    grid.select_items(std::slice::from_ref(&item));
+    let offered = window.window.lookup_action("rename");
+    if !offered.is_some_and(|a| a.is_enabled()) {
+        fail(drill, "Rename… is not offered");
+    }
+    let _ = WidgetExt::activate_action(&window.window, "win.rename", None);
+    let why = "the Rename dialog never opened";
+    let dialog = soon(&win, 10, drill, why, || window.renaming.borrow().clone()).await;
+    dialog.set_template("{name}-r");
+    let why = "the plan never came from the host";
+    soon(&win, 10, drill, why, || dialog.ready().then_some(())).await;
+    dialog.confirm();
+    let at = |rel: &str| root.join(rel).exists();
+    let why = "the host never held the photo under its new name, or the grid's item never took it";
+    soon(&win, 10, drill, why, || {
+        (at(to) && !at(from) && item.rel() == to).then_some(())
+    })
+    .await;
+    println!("bench {drill} renamed {to}");
+    window.walk_history(true);
+    let why = "the window's Undo never gave the photo its name back on the host";
+    soon(&win, 10, drill, why, || {
+        (at(from) && !at(to) && item.rel() == from).then_some(())
+    })
+    .await;
+    println!("bench {drill} undone {from}");
+}
+
+/// Geotag the Family folder's photos from a GPX written beside the library, which covers the first
+/// half of them, through the Geotag dialog, written through `edit_meta` photo by photo, and print
+/// `bench <drill> placed=<n> <rel> lat=<..> lon=<..>` once the first photo's sidecar holds its
+/// place. Then run the toast's Undo and print `bench <drill> undone <rel> place=none` once the
+/// place is gone from it again.
+async fn geotag(window: &Rc<Window>, drill: &str, root: &Path) {
+    use super::places::{FAMILY, last_geotagged, shown_in, track};
+    let win = window.window.downgrade();
+    window.show_folder(FAMILY);
+    let why = "the grid never showed the Family folder";
+    let items = soon(&win, 10, drill, why, || shown_in(window, FAMILY)).await;
+    let gpx = root.with_file_name("track.gpx");
+    if let Err(e) = std::fs::write(&gpx, track(&items, false)) {
+        fail(drill, &format!("cannot write {}: {e}", gpx.display()));
+    }
+    let offered = window.window.lookup_action("geotag");
+    if !offered.is_some_and(|a| a.is_enabled()) {
+        fail(drill, "Geotag from GPX… is not offered");
+    }
+    let Some(dialog) = crate::geotag::open_with(window) else {
+        fail(drill, "the Geotag dialog did not open");
+    };
+    dialog.load(gpx);
+    let why = "the dialog never planned the track";
+    let (placed, _) = soon(&win, 10, drill, why, || dialog.counts()).await;
+    dialog.confirm();
+    let why = "the places were never written";
+    let (written, before, failed) = soon(&win, 20, drill, why, last_geotagged).await;
+    let Some(rel) = written.first().cloned() else {
+        fail(drill, "nothing was written");
+    };
+    if failed != 0 || written.len() != placed || before.len() != placed {
+        fail(
+            drill,
+            &format!(
+                "{} of {placed} were written, {failed} failed",
+                written.len()
+            ),
+        );
+    }
+    let place = || sidecar::read(&root.join(&rel)).ok().and_then(|m| m.gps);
+    let Some(gps) = place() else {
+        fail(drill, &format!("{rel}'s sidecar holds no place"));
+    };
+    println!(
+        "bench {drill} placed={placed} {rel} lat={:.6} lon={:.6}",
+        gps.lat, gps.lon
+    );
+    crate::geotag::undo(window, &before);
+    let why = "the Undo never took the place back";
+    soon(&win, 20, drill, why, || place().is_none().then_some(())).await;
+    println!("bench {drill} undone {rel} place=none");
+}
+
+/// The photo the duplicates leg copies, and its copy.
+const COPIED: (&str, &str) = (
+    "2025/2025-08 Alps/IMG_0105.JPG",
+    "2025/2025-08 Alps/IMG_0105-copy.JPG",
+);
+
+/// Copy the first photo of [`COPIED`] on the host, open Find Duplicates…, whose hashes are read
+/// on the host, and print `bench <drill> groups=<n> <paths>` once a group holds the photo and its
+/// copy.
+async fn duplicates(window: &Rc<Window>, drill: &str, root: &Path) {
+    let win = window.window.downgrade();
+    let (photo, copy) = COPIED;
+    if let Err(e) = std::fs::copy(root.join(photo), root.join(copy)) {
+        fail(drill, &format!("cannot copy {photo}: {e}"));
+    }
+    let offered = window.window.lookup_action("find-duplicates");
+    if !offered.is_some_and(|a| a.is_enabled()) {
+        fail(drill, "Find Duplicates… is not offered");
+    }
+    window.find_groups(crate::groups::Find::Duplicates);
+    let why = "the duplicates never listed the copy with its photo";
+    let (groups, group) = soon(&win, 20, drill, why, || {
+        let groups = window.groups.borrow().as_ref()?.listed()?;
+        let both = |g: &&Vec<String>| g.iter().any(|r| r == photo) && g.iter().any(|r| r == copy);
+        let group = groups.iter().find(both)?.clone();
+        Some((groups.len(), group))
+    })
+    .await;
+    println!("bench {drill} groups={groups} {}", group.join(","));
 }

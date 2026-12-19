@@ -13,6 +13,7 @@ use std::collections::HashMap;
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Condvar, Mutex, PoisonError};
 use std::time::SystemTime;
 
@@ -22,8 +23,24 @@ use colibri_core::paths;
 use crate::ssh::{self, Url};
 use crate::{Error, Result, locked};
 
-/// What a host's cache holds at most, about 200 photos of a 24 MP camera or 60,000 thumbnails.
+/// What a host's cache holds at most by default, about 200 photos of a 24 MP camera or 60,000
+/// thumbnails.
 pub const LIMIT: u64 = 2 << 30;
+
+/// What a cache opened from now on holds at most, [`LIMIT`] until the window sets the config's.
+static LIMIT_NOW: AtomicU64 = AtomicU64::new(LIMIT);
+
+/// Hold the caches opened from now on to `gib` GiB, as the config's `remote_cache_gib` says, and
+/// to one at least, since a smaller one could sweep away a photo fetched for the loupe before it
+/// is decoded.
+pub fn set_limit_gib(gib: u32) {
+    LIMIT_NOW.store(u64::from(gib.max(1)) << 30, Ordering::Relaxed);
+}
+
+/// What a cache opened now holds at most ([`set_limit_gib`]).
+pub fn limit() -> u64 {
+    LIMIT_NOW.load(Ordering::Relaxed)
+}
 
 /// The fetches that run at once, the `cat`s well under the 10 sessions sshd's `MaxSessions` lets
 /// one master have, of which the server holds one.

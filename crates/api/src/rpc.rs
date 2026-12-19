@@ -20,7 +20,7 @@ use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
 use colibri_core::fs::Etag;
-use colibri_core::{Event, Library, paths, thumb};
+use colibri_core::{Event, Library, paths, rename, thumb, trash};
 use serde::de::DeserializeOwned;
 use serde_json::{Value, json};
 
@@ -375,7 +375,8 @@ impl Host {
 /// Serve the library at `root` over `input` and `output` until `input` ends
 /// (`colibri-cli serve`), with its index in colibri's cache and its thumbnails in the freedesktop
 /// cache, as a library opened on the host itself keeps them. It writes nothing into the library
-/// but the sidecars `set_meta` asks for, and logs to stderr only.
+/// but the sidecars `set_meta` and `edit_meta` ask for, the photos `delete` deletes with their
+/// sidecars and the names a rename gives them, and logs to stderr only.
 pub fn serve(
     root: &Path,
     input: impl Read + Send + 'static,
@@ -626,6 +627,23 @@ fn thumbnails(
     refused
 }
 
+/// `work`'s answer, with an empty part of it sent every [`PING`] meanwhile, so a call that works
+/// longer than the client's [`DEADLINE`], as a first find of duplicates reading every file that
+/// shares its size, keeps the link talking and is not taken for a lost one.
+fn busy<T>(part: &(dyn Fn(Vec<Value>) + Sync), work: impl FnOnce() -> T) -> T {
+    let (done, finished) = channel::<()>();
+    std::thread::scope(|scope| {
+        scope.spawn(move || {
+            while let Err(RecvTimeoutError::Timeout) = finished.recv_timeout(PING) {
+                part(Vec::new());
+            }
+        });
+        let answer = work();
+        drop(done);
+        answer
+    })
+}
+
 /// The methods a remote library offers, each named after the `Library` method it answers with.
 /// `part` takes the parts of an answer a method sends as it works, as `thumbnails` does.
 fn dispatch(
@@ -650,8 +668,42 @@ fn dispatch(
         }
         "unanalysed" => ok(library.unanalysed()),
         "similar" => ok(library.similar(arg(p, 0)?, &arg(p, 1)?)),
+        "duplicates" => ok(busy(part, || library.duplicates())),
         "set_meta" => ok(library.set_meta(&arg::<String>(p, 0)?, &arg(p, 1)?)),
         "edit_meta" => ok(library.edit_meta(&arg::<String>(p, 0)?, &arg(p, 1)?, &arg(p, 2)?)),
+        "rename_plan" => {
+            let rels: Vec<String> = arg(p, 0)?;
+            for rel in &rels {
+                host.inside(rel)?;
+            }
+            let template: String = arg(p, 1)?;
+            ok(busy(part, || rename::plan(&host.root, &rels, &template)))
+        }
+        // The moves alone cross, run under the host's own root.
+        "rename_run" => {
+            let moves: Vec<rename::Move> = arg(p, 0)?;
+            for m in &moves {
+                host.inside(&m.from)?;
+                host.inside(&m.to)?;
+            }
+            let plan = rename::Plan {
+                root: host.root.clone(),
+                moves,
+                conflicts: Vec::new(),
+            };
+            ok(busy(part, || rename::run(&plan)))
+        }
+        "delete" => {
+            let rels: Vec<String> = arg(p, 0)?;
+            for rel in &rels {
+                host.inside(rel)?;
+            }
+            let done = busy(part, || trash::delete(&host.root, &rels))?;
+            let done: Vec<(String, Result<()>)> = (done.into_iter())
+                .map(|(rel, gone)| (rel, gone.map_err(Error::from)))
+                .collect();
+            ok(Ok(done))
+        }
         "read" => {
             let path = host.inside(&arg::<String>(p, 0)?)?;
             ok(Etag::of(&path).map(|etag| Bytes { path, etag }))

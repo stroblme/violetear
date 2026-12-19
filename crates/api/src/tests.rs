@@ -180,6 +180,70 @@ fn a_library_is_read_rated_and_fetched_over_the_wire() {
     library.thumbnails(&batch, 256, |_| true, |_, _| ());
     assert_eq!(fetched(), after + 1);
 
+    // The duplicates are found on the host, the copy beside its photo among them.
+    let groups = library.duplicates().unwrap();
+    assert!(
+        groups
+            .iter()
+            .any(|g| g.contains(&rel.to_string()) && g.contains(&other.to_string()))
+    );
+
+    // A rename is planned and run on the host, and the plan its report gives runs it back, while
+    // a path out of the library is refused.
+    let photo = "2025/2025-03 Lisbon/DSCF0004.JPG";
+    let plan = library
+        .rename_plan(&[photo.to_string()], "{name}-r")
+        .unwrap();
+    assert!(plan.conflicts.is_empty());
+    let report = library.rename(&plan).unwrap();
+    let renamed = "2025/2025-03 Lisbon/DSCF0004-r.JPG";
+    assert!(root.join(renamed).exists() && !root.join(photo).exists());
+    library.rename(&report.undo).unwrap();
+    assert!(root.join(photo).exists() && !root.join(renamed).exists());
+    let outside = ["../outside.jpg".to_string()];
+    assert!(library.rename_plan(&outside, "{name}").is_err());
+
+    // A delete takes the photo and its sidecar on the host for good, and the host's watcher tells
+    // the window, while a path out of the library is refused whole.
+    let gone = "2025/2025-03 Lisbon/DSCF0002.JPG";
+    let done = library.delete(&[gone.to_string()]).unwrap();
+    let said: Vec<(&str, bool)> = (done.iter())
+        .map(|(rel, deleted)| (rel.as_str(), deleted.is_ok()))
+        .collect();
+    assert_eq!(said, [(gone, true), (&*format!("{gone}.xmp"), true)]);
+    assert!(!root.join(gone).exists());
+    wait(&events, |e| *e == Event::Removed(gone.to_string()));
+    assert!(library.delete(&["../outside".to_string()]).is_err());
+
+    drop(library);
+    server.join().unwrap().unwrap();
+}
+
+/// A rename a kill stopped on its way on the host is put back as the server next opens the
+/// library, and the window hears how many photos went back.
+#[test]
+fn a_rename_stopped_on_the_host_is_put_back_as_its_server_opens() {
+    let scratch = tempfile::tempdir_in("/tmp").unwrap();
+    let root = scratch.path().join("library");
+    std::fs::create_dir(&root).unwrap();
+    // Parked by a run whose process has gone, a pid above the kernel's largest, whose journal
+    // names no machine, as one from before the machine was kept.
+    std::fs::write(root.join(".colibri-rename-7-0-0"), "a").unwrap();
+    let journal = "4194304\x000\x000\x000\x000\x00a.jpg\x00b.jpg";
+    std::fs::write(root.join(".colibri-rename-7-0.journal"), journal).unwrap();
+    let (server_in, client_out) = std::io::pipe().unwrap();
+    let (client_in, server_out) = std::io::pipe().unwrap();
+    let (served, cache) = (root.clone(), scratch.path().join("cache"));
+    let server = std::thread::spawn(move || {
+        rpc::serve_with(&served, &cache, &cache, server_in, server_out, rpc::SILENCE)
+    });
+    let copies = Cache::open(scratch.path().join("remote"), transfer::LIMIT).unwrap();
+    let shell = ["sh", "-c"].map(String::from).to_vec();
+    let (client, input) = (Box::new(client_out), Box::new(client_in));
+    let (library, events) =
+        RemoteLibrary::over(client, input, None, shell, copies, "lost".to_string()).unwrap();
+    wait(&events, |e| *e == Event::PutBack(1));
+    assert_eq!(std::fs::read_to_string(root.join("a.jpg")).unwrap(), "a");
     drop(library);
     server.join().unwrap().unwrap();
 }

@@ -1,5 +1,5 @@
 //! A WebDAV server over HTTP/1.1, through ureq and rustls: listings (`PROPFIND`), ranged and whole
-//! `GET`s, `PUT`s gated on the server's etags, and Nextcloud's previews.
+//! `GET`s, `PUT`s gated on the server's etags, `DELETE`s, and Nextcloud's previews.
 //!
 //! The login goes as HTTP Basic authentication on every request, so an `http://` address is
 //! refused unless it names this machine. TLS trusts the system's root certificates, as GNOME's own
@@ -244,6 +244,37 @@ impl Server {
         };
         let response = self.send(rel, request.body(bytes))?;
         Ok(etag_of(&response, "etag").or_else(|| etag_of(&response, "oc-etag")))
+    }
+
+    /// Delete the file at `rel`, into the trash bin where the server keeps one
+    /// ([`keeps_deleted`](Self::keeps_deleted)).
+    pub fn delete(&self, rel: &str) -> Result<()> {
+        self.send(rel, self.request("DELETE", &self.url(rel)).body(()))?;
+        Ok(())
+    }
+
+    /// Whether a delete goes into a trash bin it can be restored from, as Nextcloud's does while
+    /// its files_trashbin app is on, which its capabilities say as `files.undelete`. A plain
+    /// WebDAV server, or one whose answer does not say so, deletes for good.
+    pub fn keeps_deleted(&self) -> bool {
+        let origin = (self.previews.as_deref())
+            .and_then(|previews| previews.strip_suffix("/index.php/core/preview"));
+        let Some(origin) = origin else {
+            return false;
+        };
+        let url = format!("{origin}/ocs/v2.php/cloud/capabilities?format=json");
+        let request = (self.request("GET", &url))
+            .header("OCS-APIRequest", "true")
+            .body(());
+        let body = (self.send("the server's capabilities", request))
+            .and_then(|mut response| (response.body_mut().read_to_vec()).map_err(|e| self.lost(e)));
+        let said = body.ok().and_then(|body| {
+            let capabilities: serde_json::Value = serde_json::from_slice(&body).ok()?;
+            capabilities
+                .pointer("/ocs/data/capabilities/files/undelete")?
+                .as_bool()
+        });
+        said.unwrap_or(false)
     }
 
     /// Write Nextcloud's preview of the file `fileid`, `edge` pixels at most either way, into

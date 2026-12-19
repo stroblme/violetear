@@ -1,9 +1,10 @@
 //! What deleting photos takes from the library: each photo with its own sidecar and a RAW's
 //! Lightroom sidecar, and with a closed stack's top the rest of its stack where whole stacks go.
-//! Moving them to the Trash is the desktop's (`gio`), so this only names them.
+//! Moving them to the Trash is the desktop's (`gio`), so this names them, and deletes them for
+//! good only on a host, whose server has no trash.
 
 use crate::stack::Stack;
-use crate::{Result, sidecar};
+use crate::{Error, Result, sidecar};
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 
@@ -36,6 +37,34 @@ pub fn files(root: &Path, rels: &[String]) -> Result<Vec<PathBuf>> {
         files.extend(lightroom);
     }
     Ok(files)
+}
+
+/// Delete the photos at `rels` under `root` for good, each with the files [`files`] names, as the
+/// server of a library on a host deletes, having no trash. Each file is answered with how its
+/// delete went, by its path from `root`, a photo whose files cannot be named failing alone, and a
+/// photo that stays keeps its sidecars.
+pub fn delete(root: &Path, rels: &[String]) -> Result<Vec<(String, Result<()>)>> {
+    let mut done = Vec::new();
+    for rel in rels {
+        let files = match files(root, std::slice::from_ref(rel)) {
+            Ok(files) => files,
+            Err(e) => {
+                done.push((rel.clone(), Err(e)));
+                continue;
+            }
+        };
+        for path in files {
+            let named = path.strip_prefix(root).unwrap_or(&path);
+            let named = named.to_string_lossy().into_owned();
+            let gone = std::fs::remove_file(&path).map_err(|e| Error::io(&named, e));
+            let stays = gone.is_err();
+            done.push((named, gone));
+            if stays {
+                break;
+            }
+        }
+    }
+    Ok(done)
 }
 
 #[cfg(test)]
@@ -115,5 +144,30 @@ mod tests {
             taken(&["a/IMG_1.CR3"]),
             ["a/IMG_1.CR3", "a/IMG_1.CR3.xmp", "a/IMG_1.xmp"]
         );
+    }
+
+    #[test]
+    fn a_delete_for_good_takes_the_sidecars_of_the_photos_that_go() {
+        let root = tempfile::tempdir().unwrap();
+        let xmp = r#"<x:xmpmeta xmlns:x="adobe:ns:meta/"><rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#"><rdf:Description rdf:about=""/></rdf:RDF></x:xmpmeta>"#;
+        for name in ["IMG_1.CR3", "IMG_1.CR3.xmp", "IMG_1.xmp", "IMG_2.JPG"] {
+            std::fs::write(root.path().join(name), xmp).unwrap();
+        }
+        let done = delete(root.path(), &rels(&["IMG_1.CR3", "IMG_3.JPG", "IMG_2.JPG"])).unwrap();
+        let said: Vec<(&str, bool)> = (done.iter())
+            .map(|(rel, gone)| (rel.as_str(), gone.is_ok()))
+            .collect();
+        assert_eq!(
+            said,
+            [
+                ("IMG_1.CR3", true),
+                ("IMG_1.CR3.xmp", true),
+                ("IMG_1.xmp", true),
+                ("IMG_3.JPG", false),
+                ("IMG_2.JPG", true)
+            ],
+            "a photo already gone fails alone"
+        );
+        assert_eq!(std::fs::read_dir(root.path()).unwrap().count(), 0);
     }
 }

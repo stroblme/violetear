@@ -3,9 +3,8 @@
 //! (`colibri_dav::DavLibrary`), behind one type every view asks alike.
 //!
 //! It is an enum and not a trait, since the three are known and fixed, their roots are of
-//! different types, and what only a folder here offers, import, rename, duplicates and
-//! geotagging, is reached through [`Source::local`], so a view asks for it once and never meets
-//! a refusal late. [`Source::file`] and [`Source::thumbnail`] answer a local path, the file itself
+//! different types, and what only a folder here offers, as import, is reached through
+//! [`Source::local`], so a view asks for it once and never meets a refusal late. [`Source::file`] and [`Source::thumbnail`] answer a local path, the file itself
 //! here and a copy in the cache for a library elsewhere, which the core decodes as it decodes any
 //! file. They wait on the network, so only a worker calls them.
 //!
@@ -18,9 +17,10 @@ use colibri_api::{RemoteLibrary, Result};
 use colibri_core::config::LibraryConfig;
 use colibri_core::index::Timeline;
 use colibri_core::quality::{Suspect, Thresholds};
+use colibri_core::rename::{self, Plan, Report};
 use colibri_core::similar::Alike;
 use colibri_core::stack::{self, Stack};
-use colibri_core::{Library, Meta, Photo, Query, paths, thumb};
+use colibri_core::{Gps, Library, Meta, Photo, Query, paths, thumb};
 use colibri_dav::{Coming, DavLibrary};
 use std::collections::BTreeMap;
 use std::ops::Deref;
@@ -95,21 +95,20 @@ impl Source {
         match action {
             _ if self.local().is_some() => None,
             "win.import" => Some(
-                "Import copies photos from this machine, which a library elsewhere cannot take in yet",
+                "Import copies photos into a library on this machine, so it is offered there only",
             ),
-            "win.rename" => Some("Renaming photos in a library elsewhere is not offered yet"),
-            "win.find-duplicates" => Some(
-                "Finding duplicates reads every photo whole, which a library elsewhere does not offer yet",
+            "win.rename" if dav => Some("Renaming photos over WebDAV is not offered yet"),
+            "win.find-duplicates" if dav => Some(
+                "Finding duplicates reads every photo whole, which over WebDAV would download each one",
             ),
             "win.find-similar" | "win.find-suspects" if dav => {
                 Some("The analysis pass does not run over WebDAV, as it would download every photo")
             }
-            "win.geotag" => Some("Geotagging a library elsewhere is not offered yet"),
             "win.overwrite" => Some(
                 "Saving over a photo elsewhere is not offered yet, so Save As keeps the edit on this machine",
             ),
             "win.batch" => Some(
-                "Saving a preset into a folder fetches each photo, which a library elsewhere does not offer yet",
+                "Applying a preset saves the photos into a folder on this machine, so it is offered for a library there only",
             ),
             _ => None,
         }
@@ -185,6 +184,16 @@ impl Source {
         }
     }
 
+    /// The groups of files that hold the same bytes, newest first, read on the host for a library
+    /// there and none over WebDAV, whose photos it would download whole.
+    pub fn duplicates(&self) -> Result<Vec<Vec<String>>> {
+        match self {
+            Source::Local(l) => Ok(l.duplicates()?),
+            Source::Ssh { library, .. } => library.duplicates(),
+            Source::Dav(_) => Ok(Vec::new()),
+        }
+    }
+
     /// `q` leaving out the folders hidden from this library's grid below `folder`.
     fn hiding(&self, q: &Query, folder: &str) -> Query {
         let hidden = HIDDEN.read().unwrap_or_else(PoisonError::into_inner);
@@ -201,6 +210,83 @@ impl Source {
 
     pub fn edit_meta(&self, rel: &str, before: &Meta, after: &Meta) -> Result<Meta> {
         each!(self, l => l.edit_meta(rel, before, after))
+    }
+
+    /// Write the places `planned` gives its photos, `held` being those photos in the same order as
+    /// the window holds them, leaving a photo that has a place already unless `replace`, and going
+    /// on past a photo it cannot write. Answers what it wrote and what failed, written through
+    /// `Library::geotag` here and photo by photo through [`edit_meta`](Self::edit_meta) elsewhere.
+    pub fn geotag(
+        &self,
+        planned: &[(String, Option<Gps>)],
+        held: &[Photo],
+        replace: bool,
+    ) -> (Vec<String>, Vec<(String, colibri_api::Error)>) {
+        if let Source::Local(library) = self {
+            let (written, failed) = library.geotag(planned, replace);
+            let failed = failed.into_iter().map(|(rel, e)| (rel, e.into()));
+            return (written, failed.collect());
+        }
+        let (mut written, mut failed) = (Vec::new(), Vec::new());
+        // ponytail: a round trip a photo, where a `geotag` method on the server would take one.
+        for ((rel, gps), photo) in planned.iter().zip(held) {
+            let Some(gps) = gps.filter(|_| replace || photo.exif.gps.is_none()) else {
+                continue;
+            };
+            let placed = Meta {
+                gps: Some(gps),
+                ..photo.meta.clone()
+            };
+            match self.edit_meta(rel, &photo.meta, &placed) {
+                Ok(_) => written.push(rel.clone()),
+                Err(e) => failed.push((rel.clone(), e)),
+            }
+        }
+        (written, failed)
+    }
+
+    /// Plan renaming the photos at `rels` by `template` in their folders, on the host for a
+    /// library there, every conflict found before anything moves.
+    pub fn rename_plan(&self, rels: &[String], template: &str) -> Result<Plan> {
+        match self {
+            Source::Local(library) => Ok(rename::plan(library.root(), rels, template)?),
+            Source::Ssh { library, .. } => library.rename_plan(rels, template),
+            Source::Dav(_) => Err(unrenamed()),
+        }
+    }
+
+    /// Make `plan`'s renames, on the host for a library there, answering the report whose plan
+    /// runs them back.
+    pub fn rename(&self, plan: &Plan) -> Result<Report> {
+        match self {
+            Source::Local(_) => Ok(rename::run(plan)?),
+            Source::Ssh { library, .. } => library.rename(plan),
+            Source::Dav(_) => Err(unrenamed()),
+        }
+    }
+
+    /// Delete the photos at `rels` with their sidecars for good, or into the trash bin of a
+    /// Nextcloud that keeps one ([`Source::keeps_deleted`]), answering each file by its path from
+    /// the root with how its delete went. A window moves a local library's photos to the Trash
+    /// through GIO, so it calls this for a library elsewhere, which has no Trash of the desktop's.
+    pub fn delete(&self, rels: &[String]) -> Result<Vec<(String, Result<()>)>> {
+        match self {
+            Source::Local(library) => Ok((colibri_core::trash::delete(library.root(), rels)?)
+                .into_iter()
+                .map(|(rel, gone)| (rel, gone.map_err(Into::into)))
+                .collect()),
+            Source::Ssh { library, .. } => library.delete(rels),
+            Source::Dav(library) => library.delete(rels),
+        }
+    }
+
+    /// Whether [`delete`](Self::delete) keeps the photos in a trash bin they can be restored
+    /// from, as a Nextcloud does, where a host and a plain WebDAV server delete for good.
+    pub fn keeps_deleted(&self) -> bool {
+        match self {
+            Source::Dav(library) => library.keeps_deleted(),
+            _ => false,
+        }
     }
 
     /// The photo at `rel` as a file here: itself in a local library, else a copy fetched into
@@ -282,6 +368,11 @@ impl Source {
             }
         });
     }
+}
+
+/// What a rename over WebDAV fails with, which the window does not offer ([`Source::unoffered`]).
+fn unrenamed() -> colibri_api::Error {
+    colibri_api::Error::Refused("renaming photos over WebDAV is not offered yet".to_string())
 }
 
 /// A library's name from its address, the last part of its path, or the host of a whole one.

@@ -17,7 +17,7 @@ It follows the [GNOME Human Interface Guidelines](https://developer.gnome.org/hi
 - The **stack** is GTK4 + libadwaita in Rust on Linux, with one core crate under the app and the command line.
   Code comes over from accent by copying and adapting it, and no crate is shared between the two.
 - The **crates** are `crates/core` (`colibri-core`), which holds no UI types, `crates/api` (`colibri-api`), a library on a host over ssh, `crates/dav` (`colibri-dav`), a library on Nextcloud or another WebDAV server, `crates/camera` (`colibri-camera`), a Sony camera tethered over USB and its shots taken over the network, `apps/gtk` (`colibri`), the desktop app, and `apps/cli` (`colibri-cli`), the command line.
-  The core's modules are the library and its worker (`library`), the photo types (`photo`), sidecars (`sidecar`), embedded EXIF (`exif`), a RAW's embedded preview and the EXIF of one `exif` cannot read (`raw`), pixels (`decode`), colour conversion (`color`), the editing engine (`develop`), saves of an edit and export presets (`export`), geotagging from a GPX track (`geotag`), a photo rendered for a printed page (`print`), imports (`import`), batch renames and their name templates (`rename`), thumbnails (`thumb`), searches (`query`), the palette's fuzzy matching (`fuzzy`), stacks (`stack`), what deleting photos takes (`trash`), duplicates and similar photos (`similar`), the quality scan (`quality`), safe saves (`fs`), colibri's own directories (`paths`) and the config (`config`).
+  The core's modules are the library and its worker (`library`), the photo types (`photo`), sidecars (`sidecar`), embedded EXIF (`exif`), a RAW's embedded preview and the EXIF of one `exif` cannot read (`raw`), pixels (`decode`), colour conversion (`color`), the editing engine (`develop`), saves of an edit and export presets (`export`), geotagging from a GPX track (`geotag`), a photo rendered for a printed page (`print`), imports (`import`), batch renames and their name templates (`rename`), thumbnails (`thumb`), searches (`query`), the palette's fuzzy matching (`fuzzy`), stacks (`stack`), what deleting photos takes and a delete for good on a host (`trash`), duplicates and similar photos (`similar`), the quality scan (`quality`), safe saves (`fs`), colibri's own directories (`paths`) and the config (`config`).
 - **Errors** are one enum in the core whose messages read as the end of "Cannot <what>: <why>", their context formatted where they are made.
   Callers match on the kind and never on a message.
 - **Plain files and sidecars are the truth.**
@@ -367,10 +367,11 @@ It follows the [GNOME Human Interface Guidelines](https://developer.gnome.org/hi
   The system `ssh` holds one ControlMaster per host (`ControlMaster=auto`, `ControlPersist=60`), so `~/.ssh/config`, ProxyJump and the agent stay ssh's job and two libraries on one host share one login.
   A library on an sshfs mount needs none of this, since it is read as a local one.
 - The host runs `colibri-cli serve <library>`, which opens the library with `Library::open` as the app does, so its index lives in the host's `~/.cache/colibri/` and its thumbnails in the host's `~/.cache/thumbnails`.
-  The host's files and sidecars stay the truth, and the server writes nothing into the library but the sidecars `set_meta` and `edit_meta` ask for.
+  The host's files and sidecars stay the truth, and the server writes nothing into the library but the sidecars `set_meta` and `edit_meta` ask for, the names a batch rename gives and the deletes Delete asks for.
 - **The server is uploaded** by a connection, the static musl `colibri-cli` built for the machine `uname -sm` names, to `~/.cache/colibri/server/colibri-cli-<hash>` on the host.
   The hash is the blake3 of every build's hash, so the host's copy is named before the host says what it runs, a rebuild is uploaded once, and an upload removes the older builds no process runs.
   It lands in a temp file of its own that is renamed into place only once its length checks out, so a cut upload never runs, and a host other than Linux on x86_64 or aarch64 is refused with what it runs.
+  Two windows opening one host take turns at making it ready, through a lock on a file beside the master's socket, so the second adopts the first's master and finds its upload, where both would otherwise dial and upload at once.
   A host with `xz` is sent the XZ archive `make server` packs beside the binary and unpacks it into that temp file, while a host without it gets the binary itself, as accent sends its servers.
   The archive goes out only where the sums beside it name both it and the binary by their SHA-256 and the binary's length, since a rebuild can leave an older archive behind that would otherwise go out under the new hash.
   Piped through a link slowed to 0.7 MB/s, about what a VPN gave, into the host's `xz -dc`, the x86_64 server took 6.3 s as its 4.2 MB archive where its 14.0 MB took 20.3 s (2026-12-17).
@@ -390,12 +391,15 @@ It follows the [GNOME Human Interface Guidelines](https://developer.gnome.org/hi
   The library's events come as `event` notifications, and a link lost unasked reaches the window as `Event::WorkerGone`, whose Reopen connects again.
   The window pings every 10 s, and a host that has been pinged ends after 90 s without a line, so a link that died without closing leaves no server behind.
   A call waits 30 s from the last byte either side read, so a long answer crossing a slow link is a busy link and not a lost one, and four threads answer on the host, so a thumbnail being made never holds up a query.
-- **The methods** are `hello`, `folders`, `photos`, `photos_under`, `timeline`, `located`, `quality_suspects`, `unanalysed`, `similar`, `set_meta`, `edit_meta`, `thumbnail`, `thumbnails` and `read`, each answered by the `Library` method or the core function of its name.
+- **The methods** are `hello`, `folders`, `photos`, `photos_under`, `timeline`, `located`, `quality_suspects`, `unanalysed`, `similar`, `duplicates`, `set_meta`, `edit_meta`, `rename_plan`, `rename_run`, `delete`, `thumbnail`, `thumbnails` and `read`, each answered by the `Library` method or the core function of its name, `rename::plan`, `rename::run` and `trash::delete` among them.
+  A method that may work longer than a call's deadline, as a first find of duplicates reading every file that shares its size, sends an empty part every 10 s meanwhile, so the window takes the link for a busy one.
   `RemoteLibrary` offers them as `Library` does, so the window can hold either behind one type, which works out the stacks from the answer of `photos_under` alike for both.
   Its `thumbnail` and `read` answer the path of a local copy, as `thumb::thumbnail` does, since the core decodes from a path.
-- **Not offered yet** are import, which copies from a card on this machine and needs an upload, and batch rename, whose plan and undo need methods of their own.
-  Export and the editor's saves need the photo here and the result sent back, and geotagging reads a GPX track here and would write through `set_meta` photo by photo.
-  Duplicates read every file that shares its size on the host, which can outlast a call's deadline without saying how far it got.
+- **Import and export stay on a library here**, since an import copies photos onto this machine and an export writes them here, and Overwrite Original needs the photo here and the result sent back.
+- **A batch rename** is planned and run on the host through `rename_plan` and `rename_run`, which send the moves alone and run them under the host's root, so its journal lies in the library's root there.
+  A run a lost link or a kill stopped on its way is put back as the host's server next opens the library, by the rule of the host's machine, boot and pid namespace, and the window hears it as `Event::PutBack`.
+- **Delete** deletes for good through `delete`, since the host's server has no trash, each photo with the files `trash::files` names, a photo that stays keeping its sidecars, and the host's watcher then tells the window they are gone.
+- **Duplicates** are read and hashed on the host through `duplicates`, whose index keeps each hash for the next find, and geotagging reads the GPX track here and writes each place through `edit_meta`, a call a photo.
   The quality scan and similar photos are reads of the host's index, so they work as on a local library.
 - **The drills** open a library through `RemoteLibrary::on_pipe` (the `test-server` feature), the `colibri-cli serve` beside the app on a local pipe with a local `sh` fetching the bytes, since neither development machine logs into itself over ssh without a prompt.
   Only ssh itself is left out of what they run.
@@ -409,7 +413,8 @@ It follows the [GNOME Human Interface Guidelines](https://developer.gnome.org/hi
   A batch takes up to 64 photos, as many as a view holds, and a wave takes one of the four sessions.
   Over a pipe slowed to 200 ms a round trip, with each session costing two, the drills' grid of 62 thumbnails took 1.5 s where a call and a `cat` each took 10.7 s (2026-12-17).
   A host on four cores making 64 thumbnails of 24 MP photos had the first here after 0.85 s and all after 12.2 s, against 11.8 s for the first when the batch was answered whole (2026-12-17).
-  The cache holds 2 GiB at most, and past that it removes the copies used least recently, by an mtime each hit sets to now, until three quarters are left.
+  The cache holds `remote_cache_gib` GiB at most, 2 by default and 1 at least, as the config said when the library opened, and past that it removes the copies used least recently, by an mtime each hit sets to now, until three quarters are left.
+  A library over WebDAV holds its copies to the same limit.
 
 ## Nextcloud
 
@@ -422,7 +427,7 @@ It follows the [GNOME Human Interface Guidelines](https://developer.gnome.org/hi
   A login name may be an email address while the files lie under the user's id, so the id comes from the OCS API with the new password before the library's address is made.
 - **`list_folders`** lists the folders directly in a folder, one level a request, as the window's folder chooser walks an account a level at a time.
   It offers the reads and writes of `Library` and `RemoteLibrary` with colibri-api's errors, so a window holds any of the three behind one type.
-  The server's files and sidecars stay the truth, and nothing but the sidecars `set_meta` and `edit_meta` write is ever written there.
+  The server's files and sidecars stay the truth, and nothing but the sidecars `set_meta` and `edit_meta` write is ever written there, while Delete deletes photos with their sidecars.
 - **HTTP** is ureq 3, blocking and with no async runtime, over rustls with aws-lc-rs, the provider rustls maintains since it deprecated ring's for lacking post-quantum key exchange.
   TLS trusts the system's root certificates through `rustls-native-certs`, as GNOME's own apps do, so a server signed by the user's own CA works once the system trusts it.
   The stack adds 18 crates and about 4.1 MB to a stripped binary, where ring would have added 2.0 MB (2026-12-14).
@@ -451,7 +456,7 @@ It follows the [GNOME Human Interface Guidelines](https://developer.gnome.org/hi
   A TIFF counts as cut short under 1 MiB, the core's own first read of one, since its directories may lie anywhere in it, and a TIFF whose EXIF lies past that reads none over WebDAV.
   A JPEG, PNG or WebP without EXIF costs the grown read too, as the EXIF crate looks for it up to the file's end, while a format the crate does not parse, as a CR3, never does.
   Sidecars are fetched whole, and a video or an empty placeholder is not read, as the core reads nothing from either.
-- **Watching** has no inotify to go by, so the worker walks again every 30 s (`POLL`), as often as the Nextcloud desktop client asks, and finds the root's etag unmoved at the cost of one request.
+- **Watching** has no inotify to go by, so the worker walks again every 30 s (`POLL`), as often as the Nextcloud desktop client asks, and at once after a delete, and finds the root's etag unmoved at the cost of one request.
   A walk that listed anything reports each row it wrote as `Event::Changed` or `Event::Removed` as it writes it, and then `Event::Walked`, while one that found the root's etag unmoved says nothing.
   A walk whose link broke off is tried again at the next poll, since a link that drops for a while comes back, while a login the server refuses ends the worker with `Event::WorkerGone`.
 - **Sidecars** are read and written by the core's own code through a store of the server's (`sidecar::Store`), so a RAW's `<stem>.xmp` is kept in step exactly as on disk.
@@ -464,9 +469,12 @@ It follows the [GNOME Human Interface Guidelines](https://developer.gnome.org/hi
   A copy is named by a hash of its path and of the etag the last walk read, a preview by the size asked for too, so a hit costs no request.
   A preview's copy takes the extension of the kind of image the server sent, JPEG, PNG, WebP or GIF, since the core's decoder goes by it, and is found again under each.
   A copy is fetched with `If-Match`, so its bytes are those its etag names, and a file changed on the server since the last walk is refused until the next poll has seen it.
+- **Deleting** sends a `DELETE` for each photo, its own sidecar and a RAW's Lightroom sidecar where it names the RAW.
+  Nextcloud moves what is deleted under the user's files into their trash bin while its files_trashbin app is on, as that app wraps every delete of the files' storage, so there the question offers to move the photos to Nextcloud's trash and the toast says they went there.
+  The library reads `files.undelete` from the server's capabilities (`/ocs/v2.php/cloud/capabilities`) as it opens, and a plain WebDAV server, or one whose answer does not say so, deletes for good after a "Delete Permanently?" question.
 - **The analysis pass** does not run, since it would download every photo whole, so `unanalysed` answers 0 and the quality scan and similar photos find nothing.
   Running it from the previews is left for later, as their resampling and compression would move the sharpness measure by an amount not measured yet.
-- **Not offered yet**, as for the ssh remote, are import, batch rename, duplicates, whose blake3 hashes need whole files, export and the editor's saves into the library, and geotagging.
+- **Not offered yet** are import and export, as for the ssh remote, the editor's saves into the library, duplicates, whose blake3 hashes need whole files, and batch rename, whose plan lists folders on the disk and whose journal goes by this machine's `/proc`.
 
 ## Layout map
 
@@ -696,6 +704,7 @@ It follows the [GNOME Human Interface Guidelines](https://developer.gnome.org/hi
 - Find Duplicates… and Find Similar Photos… in the primary menu look through the whole library on a worker and list the groups in one tab, newest first, each a row of its photos with their names, their folders on a line of their own and their sizes, and for similar ones how many bits each lies from the group's first.
   A `GtkListView` holds the groups, so only the rows on screen hold tiles, and a row shows its first 24 photos over a Show 24 More button, which shows the next 24 of the group, so a timelapse of thousands of alike frames stays one row (user decision 2026-12-16).
   A group keeps the photos Show More brought in while a find lists any of them again.
+  In a library over ssh the host reads and hashes the duplicates, while over WebDAV Find Duplicates… is not offered, as it would download every photo.
 - The arrows, Home and End move the active photo, outlined in the accent colour, over every photo a row shows, Left and Right through a group and on into the next, Up and Down to the group before or after, and the culling keys act on it.
   Enter or a double-click opens the active photo itself in the loupe, as the Folders pane opens a photo, its folder shown in the grid where the grid does not list it.
   A right click on a photo makes it the active one and opens its menu (Photo menu).
@@ -748,7 +757,9 @@ It follows the [GNOME Human Interface Guidelines](https://developer.gnome.org/hi
 - The tab view hears Delete once the view in front has let it by, in the grid, the loupe, compare, survey and the duplicates and quality views, so a text being typed into, a loupe tool and the Edit pane keep it for their own, removing a disc or a curve point and resetting a slider.
 - The loupe then shows the next photo, or the one before it at the end, and the grid selects the photo after the last one gone, as the watcher's news removes their rows.
   Compare steps its candidate on, or makes the candidate the select where the select went, and survey drops their tiles.
-- A library elsewhere deletes nothing yet, so the key does nothing there and the photo menu hides Move to Trash….
+- A library elsewhere has no Trash of the desktop's, so there Delete asks one question, as accent's remote vault does.
+  On a host or a plain WebDAV server, which keep no trash, it is "Delete Permanently?", while on a Nextcloud that keeps one it is "Move 3 Photos to Nextcloud's Trash?" (Nextcloud).
+  It names the photos, with Delete Whole Stacks on the other photos of their stacks, and says their sidecars go with them, and its toast says "Deleted 3 photos" or "Moved 3 photos to Nextcloud's trash".
 
 ### Info
 
@@ -854,6 +865,7 @@ It follows the [GNOME Human Interface Guidelines](https://developer.gnome.org/hi
 - Each pause in typing plans the template on a worker after 200 ms, and the preview lists each photo with its new name, then the partners that go along, each conflict in the error colour under its photo.
 - Rename waits while a conflict is listed, while no name changes and while the plan is on its way, and Enter in the entry presses it.
 - The renames run on the window's writer after the sidecar writes asked for before them, and a toast says "Renamed 3 photos" with Undo, which runs the plan back.
+  In a library over ssh the plan and the renames run on the host (Remote libraries), and over WebDAV Rename… is not offered.
 - The window's Undo or Redo of a rename that fails puts its step back where it was, so the next one tries it again.
 - An open that put back a rename stopped on its way says so in a toast, "Gave 3 photos of a stopped rename their names back".
 - The grid's items take their new names the moment the renames land, the partners its closed stacks hide and the duplicates' and quality tabs' photos included, so the selection, the loupe, the tabs and the Info pane follow at once, and the loupe keeps what it decoded.
@@ -874,7 +886,7 @@ It follows the [GNOME Human Interface Guidelines](https://developer.gnome.org/hi
   The largest gap starts at the track's own as a track is read (Architecture).
   A scroll over the dialog's spin buttons scrolls the dialog and leaves their values as they are (user decision 2026-12-17).
 - The preview draws the track on a small map with the photos it places as dots, counts the photos placed and lists each photo left with why, whether it has a place already, was taken outside the track or in a gap of it, or has no capture time.
-- Apply writes the places on the window's writer through `Library::geotag` and gives the grid's items their places at once, as Undo writes what changed from what an item holds.
+- Apply writes the places on the window's writer through `Library::geotag`, or in a library elsewhere through `edit_meta` photo by photo, and gives the grid's items their places at once, as Undo writes what changed from what an item holds.
   A toast says how many photos it placed, and how many could not be with why the first could not, and its Undo writes back the place each photo written held before.
 
 ### Slideshow
@@ -952,7 +964,7 @@ It follows the [GNOME Human Interface Guidelines](https://developer.gnome.org/hi
 - A right click on a photo of the selection opens the menu of the whole selection, and one on another photo selects it alone first, as a click would, so every command acts on what the menu was opened for through `Window::current`.
   In compare, survey and the duplicates it makes the photo the active one, and on the map it selects the marker's photos.
 - Its sections hold Open, Compare, Survey, Edit and Slideshow, then Rating, Flag and Label as submenus of the culling keys' choices, then Rename… and Geotag from GPX…, then Show on Map, Show in Files, which shows the photo selected in the file manager through `GtkFileLauncher`, Copy Path and Open in Terminal, which opens a shell in the photo's folder, then Save As…, Apply a Preset to the Selection… and Print…, then Move to Trash… (Deleting).
-- A command that does not apply to the photos is hidden, as Edit for a RAW, a video or several photos, Survey for one photo, Show on Map for a photo with no place, Show in Files, Copy Path, Open in Terminal and Move to Trash… in a library elsewhere, and Open in the loupe, Compare in compare and Survey in survey, which would only start them over.
+- A command that does not apply to the photos is hidden, as Edit for a RAW, a video or several photos, Survey for one photo, Show on Map for a photo with no place, Show in Files, Copy Path and Open in Terminal in a library elsewhere, and Open in the loupe, Compare in compare and Survey in survey, which would only start them over.
   The duplicates and quality views hide the commands on the grid's selection, which they do not show, Survey, Slideshow, Geotag from GPX… and Apply a Preset to the Selection….
   Compare (user decision 2026-12-15) and the loupe hide the last two, since their menu is about the one photo shown.
   Their Survey and Slideshow take the photos the view shows and not the grid's selection, so the loupe's menu hides Survey and starts the slideshow from its photo, while compare's surveys and shows its two photos, and `N` still surveys the grid's selection.
@@ -997,7 +1009,7 @@ It follows the [GNOME Human Interface Guidelines](https://developer.gnome.org/hi
   The keyring is asked only as a Nextcloud folder opens or an account signs in, the last library reopened at startup among them, and the drills pass their test password in directly, as no Secret Service answers on their private bus.
 - **What a library elsewhere does not offer** is turned off as it opens, so nothing fails late, and each item of the primary menu says why in its tooltip, set on the menu's own button for the item as a `GMenu` item holds none.
   A photo's menu hides it and the palette leaves it out, as any command that does not apply (Palette).
-  Those are Import, Batch Rename, Find Duplicates, Geotag from GPX, Overwrite Original and Apply a Preset to the Selection, and over WebDAV Find Similar Photos and Find Blurred or Badly Exposed, whose analysis pass does not run there.
+  Those are Import, Overwrite Original and Apply a Preset to the Selection, which work on this machine, and over WebDAV Batch Rename, Find Duplicates, which would download every photo, and Find Similar Photos and Find Blurred or Badly Exposed, whose analysis pass does not run there.
 - Save As saves a photo elsewhere from the copy the editor decoded into a folder here, the Pictures folder until another is picked, and writes the metadata the window holds into a sidecar of its own beside the file, since the copy has none beside it.
   That sidecar holds colibri's own fields alone, so what another tool wrote into the original stays behind.
 - A video elsewhere shows as its thumbnail in the loupe, since playing it would fetch it whole into the cache.

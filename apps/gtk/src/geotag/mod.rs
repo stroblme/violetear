@@ -14,6 +14,7 @@ pub(crate) use plan::offset_at;
 use plan::{Miss, Planned, offset_then, planned, zones};
 
 use crate::item::Item;
+use crate::source::Source;
 use crate::window::{Window, photos};
 use crate::work::{Later, off_thread};
 use adw::prelude::*;
@@ -73,7 +74,8 @@ pub fn open(window: &Rc<Window>) {
 
 /// [`open`], handing the dialog back to a drill.
 pub(crate) fn open_with(window: &Rc<Window>) -> Option<Rc<Geotag>> {
-    let grid = (window.grid()).filter(|_| window.library().is_some_and(|l| l.local().is_some()))?;
+    let offered = |l: &Source| l.unoffered("win.geotag").is_none();
+    let grid = (window.grid()).filter(|_| window.library().is_some_and(|l| offered(&l)))?;
     if window.window.visible_dialog().is_some() {
         return None;
     }
@@ -562,6 +564,13 @@ impl Geotag {
         }
         let replace = self.replace.is_active();
         let plan = planned.plan.clone();
+        // As the window holds them, so a library elsewhere writes what changed from that.
+        let held: Vec<Photo> = (self.items.iter())
+            .map(|item| Photo {
+                meta: item.meta(),
+                ..item.photo().clone()
+            })
+            .collect();
         // A query asked before the places land would give the photos back without them, as a
         // culling write keeps its photos from it.
         for item in &self.items {
@@ -571,10 +580,7 @@ impl Geotag {
         glib::spawn_future_local(async move {
             let written = window
                 .writes
-                .run(move || match library.local() {
-                    Some(library) => library.geotag(&plan, replace),
-                    None => Default::default(),
-                })
+                .run(move || library.geotag(&plan, &held, replace))
                 .await;
             let ticket = window.grid().map_or(0, |g| g.ticket());
             for item in &items {
@@ -603,7 +609,7 @@ impl Geotag {
         window: &Rc<Window>,
         plan: &[(String, Option<Gps>)],
         written: &[String],
-        failed: &[(String, colibri_core::Error)],
+        failed: &[(String, colibri_api::Error)],
     ) {
         let wrote: HashSet<&str> = written.iter().map(String::as_str).collect();
         let (mut before, mut after) = (Vec::new(), Vec::new());
