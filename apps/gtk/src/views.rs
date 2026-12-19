@@ -217,7 +217,6 @@ impl Window {
         let id = glib::timeout_add_local_once(SETTLE, move || {
             if let Some(window) = weak.upgrade() {
                 window.soon.take();
-                window.palette.stale();
                 window.refresh_folders();
                 window.refresh_timeline();
                 if let Some(grid) = window.grid() {

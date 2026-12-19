@@ -7,7 +7,7 @@
 //!
 //! Go to Photo opens on the photos opened lately, which each library keeps in the state
 //! directory, and on the rest of the library's photos once a worker has listed them, a list kept
-//! until the library's news. Commands lists the action table's commands that apply to the window
+//! until news that may change their names, so a write to a photo's sidecar keeps it. Commands lists the action table's commands that apply to the window
 //! as it stands (`Window::sync_front`), those picked lately first.
 
 use crate::actions::{ACTIONS, accels_of, label_of};
@@ -16,7 +16,7 @@ use crate::window::Window;
 use crate::work::{Later, off_thread};
 use adw::prelude::*;
 use colibri_core::fuzzy::{self, Corpus};
-use colibri_core::{Kind, Query};
+use colibri_core::{Event, Kind, Query};
 use gtk::{gdk, gio, glib, pango};
 use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
@@ -171,6 +171,9 @@ struct Memory {
     picked: RefCell<Vec<&'static str>>,
     /// The library's photos as a worker last listed them, until its news.
     photos: RefCell<Option<Rc<Vec<String>>>>,
+    /// The folders hidden from the grid as they were when the photos were listed, which a list
+    /// leaves out.
+    hidden: RefCell<Vec<String>>,
 }
 
 impl State {
@@ -201,9 +204,25 @@ impl State {
         }
     }
 
-    /// Forget the library's photos as listed, as its news may have changed them.
-    pub fn stale(&self) {
-        self.0.photos.take();
+    /// Forget the library's photos as listed where `event` may have changed their names
+    /// ([`keeps`]).
+    pub fn heard(&self, event: &Event) {
+        let photos = self.0.photos.borrow().clone();
+        if !photos.is_some_and(|photos| keeps(&photos, event)) {
+            self.0.photos.take();
+        }
+    }
+
+    /// Whether the library's photos are listed, for `COLIBRI_BENCH_PALETTE`.
+    #[cfg(feature = "bench")]
+    pub fn listed(&self) -> bool {
+        self.0.photos.borrow().is_some()
+    }
+
+    /// The library's photos as last listed, where the folders hidden then are `hidden` still.
+    fn photos(&self, hidden: &[String]) -> Option<Rc<Vec<String>>> {
+        let listed = *self.0.hidden.borrow() == hidden;
+        self.0.photos.borrow().clone().filter(|_| listed)
     }
 
     /// Keep the photos `moves` renames, each `(from, to)`, among those opened lately under their
@@ -339,7 +358,7 @@ pub fn open(window: &Rc<Window>, mode: Mode) -> Rc<Palette> {
         stack,
         commands,
         libraries: RefCell::new(libraries),
-        photos: RefCell::new(state.photos.borrow().clone()),
+        photos: RefCell::new(window.palette.photos(&window.hidden())),
         recent: state.recent.borrow().clone(),
         picked: state.picked.borrow().clone(),
         drawn: RefCell::default(),
@@ -578,7 +597,7 @@ impl Palette {
         let Some(library) = window.library() else {
             return;
         };
-        let weak = Rc::downgrade(self);
+        let (weak, hidden) = (Rc::downgrade(self), window.hidden());
         glib::spawn_future_local(async move {
             let found = off_thread("palette", move || {
                 library.photos_under("", &Query::default())
@@ -593,6 +612,7 @@ impl Palette {
             };
             if let Some(window) = palette.window.upgrade() {
                 window.palette.0.photos.replace(Some(photos.clone()));
+                window.palette.0.hidden.replace(hidden);
             }
             palette.photos.replace(Some(photos));
             let raw = palette.entry.text();
@@ -827,9 +847,33 @@ fn delete_is_free(text: &str, caret: i32, selected: bool) -> bool {
     !selected && caret as usize >= text.chars().count()
 }
 
+/// Whether the library's photos `listed` are still all its photos by name after `event`: news
+/// of a photo they hold, as a write to its sidecar brings, keeps them, while a photo removed or
+/// one they do not hold changes them. A folder made or moved, a walk's end and the rest keep them,
+/// as each photo they move comes with news of its own.
+// ponytail: looks the photo up a name at a time, 50,000 comparisons for each photo's news in a
+// library of 50,000; a set beside the list if a large cull feels it.
+fn keeps(listed: &[String], event: &Event) -> bool {
+    match event {
+        Event::Changed(rel) => listed.contains(rel),
+        Event::Removed(_) => false,
+        _ => true,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A burst of sidecar writes keeps Go to Photo's list, a photo come or gone does not.
+    #[test]
+    fn only_news_of_a_listed_photo_keeps_the_list() {
+        let listed = ["a/IMG_1.JPG".to_string()];
+        assert!(keeps(&listed, &Event::Changed("a/IMG_1.JPG".to_string())));
+        assert!(!keeps(&listed, &Event::Changed("a/IMG_2.JPG".to_string())));
+        assert!(!keeps(&listed, &Event::Removed("a/IMG_1.JPG".to_string())));
+        assert!(keeps(&listed, &Event::Analysed(16)));
+    }
 
     #[test]
     fn delete_forgets_a_library_only_with_nothing_after_the_caret() {

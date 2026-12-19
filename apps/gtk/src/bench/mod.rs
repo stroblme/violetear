@@ -297,7 +297,10 @@
 //!   photo's sidecar reads back. Then it opens Go to Photo and prints `bench palette photos listed
 //!   <ms> rows=<n>`, to the first frame with the library's photos listed, types `dscf0401` and
 //!   prints the first rows, and picks the first, printing `bench palette opened <rel>` once the
-//!   loupe shows it. It writes, so it refuses a library outside `/tmp`.
+//!   loupe shows it. Last it rates that photo 2 in the loupe and prints `bench palette rated
+//!   kept=true` once the index has the rating, then copies the photo and prints `bench palette
+//!   added dropped=true` once the copy's news drops the list, exiting 1 where the rating's news
+//!   dropped it. It writes, so it refuses a library outside `/tmp`.
 //! - `COLIBRI_BENCH_UNDO=1` with a folder inside `/tmp`: rates the grid's photo through its culling
 //!   key, then undoes and redoes it through the window's history, printing `bench undo
 //!   <rated|undone|redone> <rel> rating=<n> undo=<on|greyed|hidden> redo=…` as the sidecar reads
