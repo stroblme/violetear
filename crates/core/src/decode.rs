@@ -51,11 +51,15 @@ pub fn decode(path: &Path) -> Result<Decoded> {
     decode_scaled(path, u32::MAX)
 }
 
-/// [`decode`], then shrunk in linear light to fit `max_edge` × `max_edge`, so the engine works at
-/// screen size. A photo that fits comes back whole.
+/// [`decode`] shrunk to fit `max_edge` × `max_edge`, so the engine works at screen size. A photo
+/// that fits comes back whole.
+///
+/// It is shrunk in the file's own colours before they are converted, as a thumbnail is and as
+/// darktable's mipmaps are, which spares a large photo the conversion of every pixel and its
+/// linear copy, at the cost of fine contrast averaging a little darker than in light.
 pub fn decode_scaled(path: &Path, max_edge: u32) -> Result<Decoded> {
     let Source {
-        mut image,
+        image,
         mut icc,
         mut exif,
         xmp,
@@ -63,22 +67,17 @@ pub fn decode_scaled(path: &Path, max_edge: u32) -> Result<Decoded> {
         orientation,
     } = read(path)?;
     let alpha = image.color().has_alpha();
+    let mut image = shrink(image, max_edge, alpha)?;
     image.apply_orientation(orientation);
     if let Some(exif) = &mut exif {
         // A save carries this along, and the pixels must not be turned twice.
         let _ = Orientation::remove_from_exif_chunk(exif);
     }
-    // ponytail: the whole photo is converted before it is shrunk, in linear light, which costs a
-    // 24 MP JPEG about 100 ms and 100 MB more than the full decode. Shrinking first in the file's
-    // own space, as darktable's mipmaps do, would make a preview far cheaper.
-    let linear = Rgba32F {
+    let pixels = Rgba32F {
         width: image.width(),
         height: image.height(),
         data: color::to_linear(&image, &mut icc),
     };
-    drop(image);
-    let (width, height) = fit(linear.width, linear.height, max_edge);
-    let pixels = resized(linear, width, height, alpha)?;
     Ok(Decoded {
         pixels,
         icc,
@@ -596,6 +595,72 @@ mod tests {
         std::fs::write(&path, out.into_inner()).unwrap();
         let rgb = first(&path);
         assert!((rgb[1] - 0.5).abs() < 0.02, "cmyk.tif: {rgb:?}");
+    }
+
+    #[test]
+    fn a_preview_is_shrunk_in_the_files_own_colours_before_they_are_converted() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("checks.png");
+        // Black and white checks, which average to 128 in sRGB's values and to 0.5 in light.
+        let rgb: Vec<u8> = (0..64 * 64)
+            .flat_map(|i| [if (i % 64 + i / 64) % 2 == 0 { 0 } else { 255 }; 3])
+            .collect();
+        let mut out = Vec::new();
+        PngEncoder::new(&mut out)
+            .write_image(&rgb, 64, 64, ExtendedColorType::Rgb8)
+            .unwrap();
+        std::fs::write(&path, out).unwrap();
+
+        let decoded = decode_scaled(&path, 16).unwrap();
+        assert_eq!((decoded.pixels.width, decoded.pixels.height), (16, 16));
+        let middle = &decoded.pixels.data[(8 * 16 + 8) * 4..][..3];
+        let want = srgb_eotf(128) as f32;
+        assert!(
+            middle.iter().all(|v| (v - want).abs() < 0.02),
+            "{middle:?} for {want}"
+        );
+    }
+
+    /// A preview of a 24 MP JPEG at 2048 px and its peak memory, on the P-cores of a release build:
+    /// `taskset -c 0-7 cargo test --release -p colibri-core -- --ignored --nocapture decode::`.
+    #[test]
+    #[ignore = "timing, run by hand"]
+    fn timings() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("big.jpg");
+        let (w, h) = (6000u32, 4000u32);
+        let rgb: Vec<u8> = (0..w * h)
+            .flat_map(|i| {
+                let (x, y) = (i % w, i / w);
+                let n = (i.wrapping_mul(2_654_435_761) >> 29) as u8;
+                [(x / 24) as u8 ^ n, (y / 16) as u8, ((x + y) / 40) as u8 ^ n]
+            })
+            .collect();
+        jpeg(&path, (w, h), &rgb, None);
+        drop(rgb);
+        let peak = || {
+            let status = std::fs::read_to_string("/proc/self/status").unwrap();
+            let line = status.lines().find(|l| l.starts_with("VmHWM:")).unwrap();
+            let kb: u64 = line.split_whitespace().nth(1).unwrap().parse().unwrap();
+            kb / 1024
+        };
+        for _ in 0..3 {
+            // Resets the peak to what the process holds now.
+            std::fs::write("/proc/self/clear_refs", "5").unwrap();
+            let start = std::time::Instant::now();
+            let decoded = decode_scaled(&path, 2048).unwrap();
+            let ms = start.elapsed().as_secs_f64() * 1e3;
+            let size = (decoded.pixels.width, decoded.pixels.height);
+            println!(
+                "bench decode-24mp-preview {size:?} {ms:.0} ms peak {} MB",
+                peak()
+            );
+        }
+        // What the decoder itself takes, which zune-jpeg has no scaled decode to cut.
+        let start = std::time::Instant::now();
+        read(&path).unwrap();
+        let ms = start.elapsed().as_secs_f64() * 1e3;
+        println!("bench decode-24mp-read {ms:.0} ms");
     }
 
     #[test]
