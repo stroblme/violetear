@@ -180,6 +180,14 @@ fn a_library_is_read_rated_and_fetched_over_the_wire() {
     library.thumbnails(&batch, 256, |_| true, |_, _| ());
     assert_eq!(fetched(), after + 1);
 
+    // The duplicates are found on the host, the copy beside its photo among them.
+    let groups = library.duplicates().unwrap();
+    assert!(
+        groups
+            .iter()
+            .any(|g| g.contains(&rel.to_string()) && g.contains(&other.to_string()))
+    );
+
     // A rename is planned and run on the host, and the plan its report gives runs it back, while
     // a path out of the library is refused.
     let photo = "2025/2025-03 Lisbon/DSCF0004.JPG";

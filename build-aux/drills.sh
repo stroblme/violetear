@@ -340,6 +340,21 @@ drill_remote_rename() {
 		elsewhere COLIBRI_BENCH_REMOTE_RENAME
 }
 
+drill_remote_geotag() {
+	expect 'bench remote-geotag undone .* place=none' "Geotag from GPX on a library over ssh never wrote the places into the host's sidecars, or its Undo never took them back" \
+		elsewhere COLIBRI_BENCH_REMOTE_GEOTAG
+}
+
+drill_dav_geotag() {
+	expect 'bench dav-geotag undone .* place=none' "Geotag from GPX on a library over WebDAV never wrote the places into the server's sidecars, or its Undo never took them back" \
+		elsewhere COLIBRI_BENCH_DAV_GEOTAG
+}
+
+drill_remote_duplicates() {
+	expect 'bench remote-duplicates groups=' "Find Duplicates on a library over ssh never listed a copy made on the host with its photo" \
+		elsewhere COLIBRI_BENCH_REMOTE_DUPLICATES
+}
+
 if [ -n "${HEADLESS_DIR-}" ]; then
 	# Inside the launch headless.sh set up for the one drill named.
 	"drill_$1"

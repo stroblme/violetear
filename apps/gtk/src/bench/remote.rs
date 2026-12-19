@@ -273,14 +273,19 @@ pub fn nextcloud(window: &Rc<Window>) {
 enum Leg {
     Delete,
     Rename,
+    Geotag,
+    Duplicates,
 }
 
 /// The drills of writes on a library elsewhere, each the variable naming the library, whether it
 /// is served over WebDAV (else through `colibri-cli serve` on a pipe), and the write.
-const LEGS: [(&str, bool, Leg); 3] = [
+const LEGS: [(&str, bool, Leg); 6] = [
     ("COLIBRI_BENCH_REMOTE_DELETE", false, Leg::Delete),
     ("COLIBRI_BENCH_DAV_DELETE", true, Leg::Delete),
     ("COLIBRI_BENCH_REMOTE_RENAME", false, Leg::Rename),
+    ("COLIBRI_BENCH_REMOTE_GEOTAG", false, Leg::Geotag),
+    ("COLIBRI_BENCH_DAV_GEOTAG", true, Leg::Geotag),
+    ("COLIBRI_BENCH_REMOTE_DUPLICATES", false, Leg::Duplicates),
 ];
 
 /// The RAW+JPEG pair the delete legs delete as a closed stack.
@@ -338,6 +343,8 @@ pub fn legs(window: &Rc<Window>) {
             match leg {
                 Leg::Delete => delete(&window, &drill, &root, dav).await,
                 Leg::Rename => rename(&window, &drill, &root).await,
+                Leg::Geotag => geotag(&window, &drill, &root).await,
+                Leg::Duplicates => duplicates(&window, &drill, &root).await,
             }
             quit(&win);
         });
@@ -461,4 +468,89 @@ async fn rename(window: &Rc<Window>, drill: &str, root: &Path) {
     })
     .await;
     println!("bench {drill} undone {from}");
+}
+
+/// Geotag the Family folder's photos from a GPX written beside the library, which covers the first
+/// half of them, through the Geotag dialog, written through `edit_meta` photo by photo, and print
+/// `bench <drill> placed=<n> <rel> lat=<..> lon=<..>` once the first photo's sidecar holds its
+/// place. Then run the toast's Undo and print `bench <drill> undone <rel> place=none` once the
+/// place is gone from it again.
+async fn geotag(window: &Rc<Window>, drill: &str, root: &Path) {
+    use super::places::{FAMILY, last_geotagged, shown_in, track};
+    let win = window.window.downgrade();
+    window.show_folder(FAMILY);
+    let why = "the grid never showed the Family folder";
+    let items = soon(&win, 10, drill, why, || shown_in(window, FAMILY)).await;
+    let gpx = root.with_file_name("track.gpx");
+    if let Err(e) = std::fs::write(&gpx, track(&items, false)) {
+        fail(drill, &format!("cannot write {}: {e}", gpx.display()));
+    }
+    let offered = window.window.lookup_action("geotag");
+    if !offered.is_some_and(|a| a.is_enabled()) {
+        fail(drill, "Geotag from GPX… is not offered");
+    }
+    let Some(dialog) = crate::geotag::open_with(window) else {
+        fail(drill, "the Geotag dialog did not open");
+    };
+    dialog.load(gpx);
+    let why = "the dialog never planned the track";
+    let (placed, _) = soon(&win, 10, drill, why, || dialog.counts()).await;
+    dialog.confirm();
+    let why = "the places were never written";
+    let (written, before, failed) = soon(&win, 20, drill, why, last_geotagged).await;
+    let Some(rel) = written.first().cloned() else {
+        fail(drill, "nothing was written");
+    };
+    if failed != 0 || written.len() != placed || before.len() != placed {
+        fail(
+            drill,
+            &format!(
+                "{} of {placed} were written, {failed} failed",
+                written.len()
+            ),
+        );
+    }
+    let place = || sidecar::read(&root.join(&rel)).ok().and_then(|m| m.gps);
+    let Some(gps) = place() else {
+        fail(drill, &format!("{rel}'s sidecar holds no place"));
+    };
+    println!(
+        "bench {drill} placed={placed} {rel} lat={:.6} lon={:.6}",
+        gps.lat, gps.lon
+    );
+    crate::geotag::undo(window, &before);
+    let why = "the Undo never took the place back";
+    soon(&win, 20, drill, why, || place().is_none().then_some(())).await;
+    println!("bench {drill} undone {rel} place=none");
+}
+
+/// The photo the duplicates leg copies, and its copy.
+const COPIED: (&str, &str) = (
+    "2025/2025-08 Alps/IMG_0105.JPG",
+    "2025/2025-08 Alps/IMG_0105-copy.JPG",
+);
+
+/// Copy the first photo of [`COPIED`] on the host, open Find Duplicates…, whose hashes are read
+/// on the host, and print `bench <drill> groups=<n> <paths>` once a group holds the photo and its
+/// copy.
+async fn duplicates(window: &Rc<Window>, drill: &str, root: &Path) {
+    let win = window.window.downgrade();
+    let (photo, copy) = COPIED;
+    if let Err(e) = std::fs::copy(root.join(photo), root.join(copy)) {
+        fail(drill, &format!("cannot copy {photo}: {e}"));
+    }
+    let offered = window.window.lookup_action("find-duplicates");
+    if !offered.is_some_and(|a| a.is_enabled()) {
+        fail(drill, "Find Duplicates… is not offered");
+    }
+    window.find_groups(crate::groups::Find::Duplicates);
+    let why = "the duplicates never listed the copy with its photo";
+    let (groups, group) = soon(&win, 20, drill, why, || {
+        let groups = window.groups.borrow().as_ref()?.listed()?;
+        let both = |g: &&Vec<String>| g.iter().any(|r| r == photo) && g.iter().any(|r| r == copy);
+        let group = groups.iter().find(both)?.clone();
+        Some((groups.len(), group))
+    })
+    .await;
+    println!("bench {drill} groups={groups} {}", group.join(","));
 }

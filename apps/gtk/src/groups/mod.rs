@@ -318,10 +318,7 @@ impl Groups {
                 let groups = match last {
                     Some((was, groups)) if was == read => groups,
                     _ => Arc::new(match find {
-                        Find::Duplicates => (library.local().map(|l| l.duplicates()))
-                            .transpose()?
-                            .unwrap_or_default()
-                            .into_iter()
+                        Find::Duplicates => (library.duplicates()?.into_iter())
                             .map(|g| g.into_iter().map(|rel| (rel, None)).collect())
                             .collect(),
                         Find::Similar => (library.similar(distance)?.into_iter())

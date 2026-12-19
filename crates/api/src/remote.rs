@@ -4,7 +4,8 @@
 //! The host indexes the library, watches it and makes its thumbnails, and its sidecars and files
 //! stay the truth there. A thumbnail or a photo's bytes come by `cat` over the master into the
 //! local cache (`transfer`), keyed by the etag the host answered, so the second time costs one
-//! round trip. Import, rename, duplicates, export and geotagging are not offered yet.
+//! round trip. Import, which copies photos onto this machine, and export, which writes them here,
+//! are not offered.
 
 use std::io::{BufRead, BufReader, Read, Write};
 use std::path::{Path, PathBuf};
@@ -208,6 +209,12 @@ impl RemoteLibrary {
     /// worked out on the host, whose index holds them.
     pub fn similar(&self, max_distance: u32, q: &Query) -> Result<Vec<Vec<Alike>>> {
         self.client.call("similar", json!([max_distance, q]))
+    }
+
+    /// The groups of files in the library that hold the same bytes, newest first, read and hashed
+    /// on the host, whose index keeps each hash for the next find.
+    pub fn duplicates(&self) -> Result<Vec<Vec<String>>> {
+        self.client.call("duplicates", json!([]))
     }
 
     /// Write `meta` into the sidecars of the photo at `rel` on the host and into its index.

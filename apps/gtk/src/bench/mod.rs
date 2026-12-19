@@ -277,6 +277,14 @@
 //!   planned and run on the host, and prints `bench remote-rename renamed <rel>` once the host
 //!   holds it under the new name and the grid's item took it, then walks the window's history back
 //!   and prints `bench remote-rename undone <rel>` once the host holds it under its name again.
+//! - `COLIBRI_BENCH_REMOTE_GEOTAG=<library>` and `COLIBRI_BENCH_DAV_GEOTAG=<library>` with a
+//!   library inside `/tmp`: open it as `COLIBRI_BENCH_REMOTE` and `COLIBRI_BENCH_DAV` do, geotag
+//!   the Family folder from a GPX beside it through the Geotag dialog and print `bench <drill>
+//!   placed=<n> <rel> lat=<..> lon=<..>` once the first photo's sidecar holds its place, then run
+//!   the toast's Undo and print `bench <drill> undone <rel> place=none` once it is gone again.
+//! - `COLIBRI_BENCH_REMOTE_DUPLICATES=<library>` with a library inside `/tmp`: opens it as
+//!   `COLIBRI_BENCH_REMOTE` does, copies `IMG_0105.JPG` on the host, opens Find Duplicates…, read
+//!   on the host, and prints `bench remote-duplicates groups=<n> <paths>` once a group holds both.
 //! - `COLIBRI_BENCH_PALETTE=1` with a folder inside `/tmp`: prints the library's photo count,
 //!   opens the palette on the commands and prints `bench palette commands first-rows <ms>
 //!   rows=<n>`, from asking for it to the first frame with rows, types `3 st` and prints the first

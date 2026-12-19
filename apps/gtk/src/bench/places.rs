@@ -14,7 +14,7 @@ use std::rc::Rc;
 use std::time::Duration;
 
 /// The generated library's folder without places, which the drills place.
-const FAMILY: &str = "2026/2026-01 Family";
+pub(super) const FAMILY: &str = "2026/2026-01 Family";
 /// Where the drills place it, in Zürich.
 const ZURICH: (f64, f64) = (47.3769, 8.5417);
 /// The Alps folder's place in the generated library, which the map drill zooms into.
@@ -35,13 +35,18 @@ thread_local! {
     static GEOTAGGED: RefCell<Option<Geotagged>> = const { RefCell::new(None) };
 }
 
+/// What the geotag dialog last wrote, for the drills of a library elsewhere.
+pub(super) fn last_geotagged() -> Option<Geotagged> {
+    GEOTAGGED.with_borrow(Clone::clone)
+}
+
 /// What the geotag dialog just wrote, as it reports it.
 pub fn geotagged(written: &[String], before: &[(Item, Meta)], failed: usize) {
     GEOTAGGED.replace(Some((written.to_vec(), before.to_vec(), failed)));
 }
 
 /// The photos of the grid once its answer holds only `folder`'s, in its order.
-fn shown_in(window: &Window, folder: &str) -> Option<Vec<Item>> {
+pub(super) fn shown_in(window: &Window, folder: &str) -> Option<Vec<Item>> {
     let grid = window.grid().filter(|_| WALKED.get())?;
     let items: Vec<Item> = grid.items().collect();
     let prefix = format!("{folder}/");
@@ -405,7 +410,7 @@ async fn scroll_over(window: &Window, spins: &[gtk::SpinButton]) -> Vec<Scrolled
 /// A GPX track heading east from Zürich a minute a point, or with `sparse` across the
 /// antimeridian from Fiji ten minutes a point, from a point's spacing before the first of `items`
 /// was taken to one after the middle one, in the zone the dialog starts on.
-fn track(items: &[Item], sparse: bool) -> String {
+pub(super) fn track(items: &[Item], sparse: bool) -> String {
     let ((lat, from), east, every) = match sparse {
         true => ((-16.8, 179.8), 0.05, 10),
         false => (ZURICH, 0.001, 1),

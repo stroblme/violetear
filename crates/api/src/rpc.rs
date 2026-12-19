@@ -668,6 +668,7 @@ fn dispatch(
         }
         "unanalysed" => ok(library.unanalysed()),
         "similar" => ok(library.similar(arg(p, 0)?, &arg(p, 1)?)),
+        "duplicates" => ok(busy(part, || library.duplicates())),
         "set_meta" => ok(library.set_meta(&arg::<String>(p, 0)?, &arg(p, 1)?)),
         "edit_meta" => ok(library.edit_meta(&arg::<String>(p, 0)?, &arg(p, 1)?, &arg(p, 2)?)),
         "rename_plan" => {
