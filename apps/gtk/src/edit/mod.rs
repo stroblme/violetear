@@ -21,12 +21,13 @@ use crate::loupe::Tool;
 use crate::window::Window;
 use crate::work::Later;
 use adw::prelude::*;
+use colibri_core::Kind;
 use colibri_core::develop::{self, Histogram, Params};
 use gtk::{gio, glib};
 use history::History;
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::rc::{Rc, Weak};
 
 /// How long after a press ends its step stays open, so a double-click that resets a slider
@@ -52,6 +53,11 @@ fn read_lens_database_ahead() {
     });
 }
 
+/// What the adjustments of the photo at `rel` start at, its baseline, by its kind.
+fn baseline(rel: &str) -> Params {
+    Params::baseline(Kind::of(Path::new(rel)).unwrap_or(Kind::Image))
+}
+
 pub struct Edit {
     /// The pane: the controls, or a status page while the loupe is not in front.
     pub root: gtk::Stack,
@@ -60,8 +66,10 @@ pub struct Edit {
     edits: RefCell<HashMap<String, History>>,
     /// The loupe's photo, which the pane edits.
     item: RefCell<Option<Item>>,
-    /// What Copy Edits took, for Paste Edits.
-    clipboard: RefCell<Option<Params>>,
+    /// Whether the loupe's RAW is being developed, which the pane says while it has no photo.
+    developing: Cell<bool>,
+    /// What Copy Edits took, for Paste Edits, and the kind of photo it was taken from.
+    clipboard: RefCell<Option<(Params, Kind)>>,
     /// The step's end waiting out a double-click (`end_step_soon`).
     ending: Later,
     /// The folder last picked and saved to, which the save dialogs offer before `edited`.
@@ -75,7 +83,7 @@ impl Edit {
         let none = adw::StatusPage::builder()
             .icon_name("document-edit-symbolic")
             .title("No Photo to Edit")
-            .description("A photo opened in the loupe is edited here, RAW and video aside")
+            .description("A photo opened in the loupe is edited here, videos aside")
             .build();
         none.add_css_class("compact");
         let video = adw::StatusPage::builder()
@@ -84,15 +92,23 @@ impl Edit {
             .description("Videos are played beside the photos and never changed")
             .build();
         video.add_css_class("compact");
+        let developing = adw::StatusPage::builder()
+            .title("Developing the RAW")
+            .description("Its development is what the editor works on and a save renders")
+            .build();
+        developing.set_paintable(Some(&adw::SpinnerPaintable::new(Some(&developing))));
+        developing.add_css_class("compact");
         let root = gtk::Stack::new();
         root.add_named(&none, Some("none"));
         root.add_named(&video, Some("video"));
+        root.add_named(&developing, Some("developing"));
         root.add_named(&pane.root, Some("photo"));
         let edit = Rc::new(Edit {
             root,
             pane,
             edits: RefCell::default(),
             item: RefCell::default(),
+            developing: Cell::new(false),
             clipboard: RefCell::default(),
             ending: Later::default(),
             folder: RefCell::default(),
@@ -130,13 +146,23 @@ impl Edit {
         self.item.borrow().clone()
     }
 
-    /// The adjustments of the photo at `rel`, the identity for one not edited.
+    /// The adjustments of the photo at `rel`, its baseline for one not edited.
     pub fn params(&self, rel: &str) -> Params {
         let edits = self.edits.borrow();
         edits
             .get(rel)
             .map(|h| h.params().clone())
-            .unwrap_or_default()
+            .unwrap_or_else(|| baseline(rel))
+    }
+
+    /// Whether the photo at `rel` holds edits, adjustments other than its baseline.
+    pub fn is_edited(&self, rel: &str) -> bool {
+        self.params(rel) != baseline(rel)
+    }
+
+    /// The kind of the photo the pane edits, whose baseline its resets put back.
+    pub fn kind(&self) -> Kind {
+        self.item().map_or(Kind::Image, |item| item.photo().kind)
     }
 
     /// The adjustments of the photo the pane edits, the identity without one.
@@ -183,8 +209,13 @@ impl Edit {
             return;
         }
         self.end_step();
+        let idle = if self.developing.get() {
+            "developing"
+        } else {
+            "none"
+        };
         self.root
-            .set_visible_child_name(if item.is_some() { "photo" } else { "none" });
+            .set_visible_child_name(if item.is_some() { "photo" } else { idle });
         self.item.replace(item);
         self.sync_actions();
         self.pane.set_histogram(None);
@@ -199,13 +230,28 @@ impl Edit {
     /// photo to edit.
     pub fn set_video(&self, video: bool) {
         if self.item.borrow().is_none() {
+            let idle = if self.developing.get() {
+                "developing"
+            } else {
+                "none"
+            };
             self.root
-                .set_visible_child_name(if video { "video" } else { "none" });
+                .set_visible_child_name(if video { "video" } else { idle });
+        }
+    }
+
+    /// Say that the loupe's RAW is being developed in place of the pane, while it has no photo to
+    /// edit, or that it has none once that is done.
+    pub fn set_developing(&self, developing: bool) {
+        self.developing.set(developing);
+        if self.item.borrow().is_none() {
+            self.root
+                .set_visible_child_name(if developing { "developing" } else { "none" });
         }
     }
 
     /// Offer Overwrite only while the pane edits a photo in a format colibri writes, as it acts
-    /// on that one. Save As follows the photos in front (`Window::sync_front`). Once a library is
+    /// on that one, and say in its place that a RAW is never overwritten. Save As follows the photos in front (`Window::sync_front`). Once a library is
     /// open, which syncs these, LensFun's database is read ahead too.
     pub fn sync_actions(&self) {
         let Some(window) = self.window() else {
@@ -220,6 +266,8 @@ impl Edit {
         let overwritable = unoffered.is_none()
             && (item.as_ref()).is_some_and(|i| save::format_of(i.rel().as_ref()).is_some());
         self.pane.set_overwritable(overwritable, unoffered);
+        let raw = (item.as_ref()).is_some_and(|i| i.photo().kind == Kind::Raw);
+        self.pane.show_raw(raw);
         let action = window.window.lookup_action("overwrite");
         if let Some(action) = action.and_downcast::<gio::SimpleAction>() {
             action.set_enabled(overwritable);
@@ -298,7 +346,9 @@ impl Edit {
     fn change_item(&self, item: &Item, step: &'static str, change: impl FnOnce(&mut Params)) {
         let changed = {
             let mut edits = self.edits.borrow_mut();
-            edits.entry(item.rel()).or_default().change(step, change)
+            let history = (edits.entry(item.rel()))
+                .or_insert_with(|| History::starting(baseline(&item.rel())));
+            history.change(step, change)
         };
         if changed {
             self.edited(item);
@@ -364,9 +414,10 @@ impl Edit {
         }
     }
 
-    /// Put every adjustment of the photo back to the identity, as one step.
+    /// Put every adjustment of the photo back to its baseline, as one step.
     pub fn reset_all(&self) {
-        self.change("reset", |p| *p = Params::default());
+        let base = Params::baseline(self.kind());
+        self.change("reset", |p| *p = base);
         self.end_step();
     }
 
@@ -392,8 +443,8 @@ impl Edit {
 
     /// Copy `item`'s adjustments, leaving its spots and geometry, for Paste Edits.
     pub fn copy(&self, item: &Item) {
-        self.clipboard
-            .replace(Some(self.params(&item.rel()).portable()));
+        let kind = item.photo().kind;
+        (self.clipboard).replace(Some((self.params(&item.rel()).portable(), kind)));
         if let Some(window) = self.window() {
             window.toast("Copied the edits");
             window.sync_front();
@@ -406,27 +457,33 @@ impl Edit {
     }
 
     /// Lay the copied adjustments onto `items`, each keeping its own spots and geometry, as a
-    /// step of each.
+    /// step of each. What differs from the baseline of the photo they were copied from is what
+    /// lands over each photo's own, so an untouched RAW's contrast neither reaches a JPEG nor
+    /// leaves a RAW that a JPEG's edits are pasted onto.
     pub fn paste(&self, items: &[Item]) {
-        let Some(settings) = self.clipboard.borrow().clone() else {
+        let Some((settings, from)) = self.clipboard.borrow().clone() else {
             return;
         };
-        // RAW, video and HEIF wait for decoders of their own.
+        // Video and HEIF wait for decoders of their own.
         let items: Vec<Item> = (items.iter())
             .filter(|i| colibri_core::decode::decodes(i.rel().as_ref()))
             .cloned()
             .collect();
-        self.apply(&items, &settings, "paste");
+        self.apply(
+            &items,
+            |item| settings.rebased(from, item.photo().kind),
+            "paste",
+        );
         if let (Some(window), n @ 2..) = (self.window(), items.len()) {
             window.toast(&format!("Pasted the edits onto {n} photos"));
         }
     }
 
-    /// Lay `settings` onto each of `items` as a step of its own.
-    fn apply(&self, items: &[Item], settings: &Params, step: &'static str) {
+    /// Lay what `settings` gives each of `items` onto it as a step of its own.
+    fn apply(&self, items: &[Item], settings: impl Fn(&Item) -> Params, step: &'static str) {
         for item in items {
             let own = self.params(&item.rel());
-            self.change_item(item, step, |p| *p = history::onto(settings, &own));
+            self.change_item(item, step, |p| *p = history::onto(&settings(item), &own));
             if let Some(history) = self.edits.borrow_mut().get_mut(&item.rel()) {
                 history.end_step();
             }
@@ -533,7 +590,7 @@ impl Edit {
         self.edits
             .borrow_mut()
             .entry(item.rel())
-            .or_default()
+            .or_insert_with(|| History::starting(baseline(&item.rel())))
             .look(index);
         self.edited(&item);
         self.refresh();
@@ -549,7 +606,7 @@ impl Edit {
         let preset =
             (self.window()).and_then(|w| w.shell.config.borrow().presets.get(name).cloned());
         if let (Some(preset), Some(item)) = (preset, self.item()) {
-            self.apply(&[item], &preset, "preset");
+            self.apply(&[item], |_| preset.clone(), "preset");
         }
     }
 

@@ -17,7 +17,7 @@ It follows the [GNOME Human Interface Guidelines](https://developer.gnome.org/hi
 - The **stack** is GTK4 + libadwaita in Rust on Linux, with one core crate under the app and the command line.
   Code comes over from accent by copying and adapting it, and no crate is shared between the two.
 - The **crates** are `crates/core` (`colibri-core`), which holds no UI types, `crates/api` (`colibri-api`), a library on a host over ssh, `crates/dav` (`colibri-dav`), a library on Nextcloud or another WebDAV server, `crates/camera` (`colibri-camera`), a Sony camera tethered over USB or Wi-Fi and its shots taken over FTP, `apps/gtk` (`colibri`), the desktop app, and `apps/cli` (`colibri-cli`), the command line.
-  The core's modules are the library and its worker (`library`), the photo types (`photo`), sidecars (`sidecar`), embedded EXIF (`exif`), a RAW's embedded preview and the EXIF of one `exif` cannot read (`raw`), pixels (`decode`), colour conversion (`color`), the editing engine (`develop`), saves of an edit and export presets (`export`), geotagging from a GPX track (`geotag`), a photo rendered for a printed page (`print`), imports (`import`), batch renames and their name templates (`rename`), thumbnails (`thumb`), searches (`query`), the palette's fuzzy matching (`fuzzy`), stacks (`stack`), what deleting photos takes and a delete for good on a host (`trash`), duplicates and similar photos (`similar`), the quality scan (`quality`), safe saves (`fs`), colibri's own directories (`paths`) and the config (`config`).
+  The core's modules are the library and its worker (`library`), the photo types (`photo`), sidecars (`sidecar`), embedded EXIF (`exif`), a RAW's development, its embedded preview and the EXIF of one `exif` cannot read (`raw`), pixels (`decode`), colour conversion (`color`), the editing engine (`develop`), saves of an edit and export presets (`export`), geotagging from a GPX track (`geotag`), a photo rendered for a printed page (`print`), imports (`import`), batch renames and their name templates (`rename`), thumbnails (`thumb`), searches (`query`), the palette's fuzzy matching (`fuzzy`), stacks (`stack`), what deleting photos takes and a delete for good on a host (`trash`), duplicates and similar photos (`similar`), the quality scan (`quality`), safe saves (`fs`), colibri's own directories (`paths`) and the config (`config`).
 - **Errors** are one enum in the core whose messages read as the end of "Cannot <what>: <why>", their context formatted where they are made.
   Callers match on the kind and never on a message.
 - **Plain files and sidecars are the truth.**
@@ -53,14 +53,14 @@ It follows the [GNOME Human Interface Guidelines](https://developer.gnome.org/hi
   Four threads of its own share the work, each holding one whole decoded photo, so its memory stays bounded and the window keeps the other cores and the global rayon pool.
   The row keeps the photo's pHash, its sharpness, its share of clipped highlights and of crushed shadows and its mean luma, beside the mtime of the file they were measured from.
   A photo whose mtime has moved on is measured again and its old measures are not read meanwhile, while a sidecar's change keeps them, and a file that does not decode, or whose decoder panics, is measured once and left empty.
-  Each batch reaches the window as `Event::Analysed` with its count, and RAW and video wait until they have decoders, which a RAW's embedded preview is not.
+  Each batch reaches the window as `Event::Analysed` with its count, and a video waits until it has a decoder, while a RAW stays out, so a RAW+JPEG pair is measured through its JPEG (user decision 2026-12-19).
   No event marks the pass's end, so `Library::unanalysed` counts the photos it has yet to measure.
 - **Reads run on the caller's thread** through the library's own connection, and so do `set_meta` and `edit_meta`, which writes what an edit changed alone.
   Each writes the sidecars and then the row with their new stamp, so the watcher's news of that write finds nothing to read.
   The connection is let go while the sidecars are written, so a read never waits for their fsync, and a lock of their own keeps two writes of one photo from crossing.
   Where Lightroom's sidecar fails after a RAW's own landed, the row waits for that news instead.
 - **Library and culling come first.**
-  Editing works on rendered formats (JPEG, PNG, HEIF, AVIF, TIFF, JPEG XL, WebP), and RAW development comes later as a decode stage in front of the same pipeline.
+  Editing works on rendered formats (JPEG, PNG, HEIF, AVIF, TIFF, JPEG XL, WebP), and a RAW is developed by a decode stage in front of the same pipeline, so it is edited, saved and exported like any photo (user decision 2026-12-17).
   A file's kind is told by its extension, any case, and a `.xmp` is never a photo.
 - **Metadata lives in XMP sidecars.**
   Ratings, flags, colour labels, tags, captions and places go into `<name>.<ext>.xmp` beside each file, RAW and video included, which digiKam and darktable read under the same name.
@@ -205,6 +205,10 @@ It follows the [GNOME Human Interface Guidelines](https://developer.gnome.org/hi
   The warped photo is cut to the largest centred rectangle inside it, as darktable's rotate and perspective module crops, and an explicit crop is cut at the frame's edges and shrinks about its centre until it fits inside the warped photo.
 - **Every stage is the identity at its defaults** and is skipped there, so a photo looks exactly as it did the moment the editor opens.
   The roll-off's knee therefore sits at white by default, since a rendered photo already fits the display, and lens correction starts off.
+- **A RAW starts at a baseline of its own** instead, since its development is scene-referred and its highlights pass white (user decision 2026-12-19).
+  Its adjustments start at contrast 0.25 (`Params::baseline`), its development lies one EV over the sensor's scale and its display stage rolls its highlights off a full depth down, half under white, with the Roll-Off slider deepening the knee from there towards black.
+  The EV and the roll-off lie outside the adjustments, so a RAW's baseline differs from a JPEG's identity in its contrast alone, and that baseline is no edit.
+  `Params::rebased` carries an edit from one baseline to the other, the contrast moving by their difference.
 - **Each stage's output is cached** by `Pipeline`, so a change re-runs only the stages from the first one whose adjustments changed.
   A save keeps no stage's output and runs the stages in place on the whole photo.
 - **A part of the photo** renders through the same stages, as darktable's full-resolution preview does (`Pipeline::part`), each stage told where its pixels lie in the whole photo, so the lens's centre, the spots and the detail stages' radii are the whole photo's.
@@ -219,7 +223,7 @@ It follows the [GNOME Human Interface Guidelines](https://developer.gnome.org/hi
   The automatic fixes are pure functions of the pipeline's input, auto exposure taking the median luminance to middle grey and auto white balance turning the average colour grey.
 - **Looks** are six built-in presets, Black & White, Warm, Cool, Vivid, Matte and Vintage, each a function that sets only its own colour and tone fields.
   Applying one therefore keeps the photo's lens correction, retouching, detail and geometry, and a second look sets its fields over the first's.
-- **A save** (`export`) decodes the whole photo again, reads its lens from the EXIF when lens correction is on, renders it at the size its crop leaves and writes it through the safe save as an 8-bit 4:2:0 JPEG, a 16-bit PNG or a 16-bit TIFF.
+- **A save** (`export`) decodes the whole photo again, or develops a RAW whole, reads its lens from the EXIF when lens correction is on, renders it at the size its crop leaves and writes it through the safe save as an 8-bit 4:2:0 JPEG, a 16-bit PNG or a 16-bit TIFF.
   A TIFF is compressed by Deflate after a horizontal predictor, Photoshop's ZIP with prediction, which loses nothing and which every TIFF reader decodes.
   Its image directory lies before its strips, where the `tiff` crate writes it after them, so a library over WebDAV, which reads 1 MiB of a file, finds the EXIF of a TIFF larger than that.
   On the timing test's synthetic 24 MP photo Deflate's fastest level added about 0.2 s to a save for a tenth of the size, while its default added 1.7 s for another fifth off.
@@ -253,7 +257,7 @@ It follows the [GNOME Human Interface Guidelines](https://developer.gnome.org/hi
   A new file or sidecar never lands on one made during the render either.
   The photo and its sidecar are both written and synced, and the sidecar checked, before the photo lands (`fs::Staged`), so a sidecar another tool changed during the render, or one a full disk refuses, stops the save with both files as they were.
   Only a change between the two renames is left, and a new photo whose sidecar cannot follow then is taken away again.
-  A batch saves as many files at once as the available memory holds at the peak one takes, 37 bytes a pixel of its first photo, the most a 24 MP save took as measured, one with transparency, every detail stage and a straighten, and one per core at most.
+  A batch saves as many files at once as the available memory holds at the peak one takes, 37 bytes a pixel of its first photo, of a RAW its photosites, since its EXIF often names its thumbnail's size and its save peaked at 32 bytes a pixel of them, the most a 24 MP save took as measured, one with transparency, every detail stage and a straighten, and one per core at most.
   Stopping it lets the files in flight finish, and the ones it never started say so.
   Each is named by a name template with the format's extension, `{name}` by default, and a name two sources share goes to the first.
   The template's tokens are import's, so `{seq}` counts the batch in capture order and its `/` makes folders under the destination.
@@ -286,12 +290,19 @@ It follows the [GNOME Human Interface Guidelines](https://developer.gnome.org/hi
   The profile, the EXIF and the IPTC come back beside the pixels, the EXIF's orientation reset to upright, so a save can carry them along, and a TIFF's EXIF and IPTC are read from its own directories, as `image` hands out neither.
   A screen preview is shrunk in the file's own colours before the conversion, as a thumbnail is, so a 24 MP JPEG's preview at 2048 px took 0.6 s and 113 MB at its peak where shrinking after the conversion took 1.2 s and 560 MB, on AMCOMP at a load of 11 (2026-12-19).
   The JPEG decoder took 0.54 s of it, and zune-jpeg offers no decode scaled in the DCT.
-  HEIF, AVIF, JPEG XL, RAW and video are refused until each has a decoder of its own.
-- **A RAW is shown by its largest embedded picture** (`raw`), the full-size one where it holds one, else its preview, else its thumbnail, turned by the RAW's own orientation and read through `rawler` (pure Rust, LGPL-2.1, user decision 2026-12-17), the decoder RAW development will read through too.
+  HEIF, AVIF, JPEG XL and video are refused until each has a decoder of its own, while a RAW is developed.
+- **A RAW's embedded picture** (`raw`) is its thumbnail and stands in for its development in the loupe, the full-size one where it holds one, else its preview, else its thumbnail, turned by the RAW's own orientation and read through `rawler` (pure Rust, LGPL-2.1, user decision 2026-12-17), which develops it too.
   rawler reads the previews of ARW, CR2, CR3, DNG, NEF, PEF, RAF, RW2 and Hasselblad's 3FR and of no other format yet, an ORF among them, and gives a camera it does not know no decoder, so such a RAW keeps the broken-image sign.
   Its capture time, camera, lens, exposure, place and orientation come through rawler too where `kamadak-exif` reads none, as of a CR3, RAF, ORF or RW2, with the camera named as rawler cleans it, `Sony` for `SONY` and `EOS R6` beside the make `Canon`.
   rawler maps a file with `MAP_POPULATE`, which reads all of it, so colibri hands it the file's first 8 MiB and the whole file only where those fail, as a CR3's metadata does, part of which lies at its end, while a head padded with zeros would decode a preview cut short as if it were whole.
-  A RAW's picture never reaches the editor, a save or a print, since it is the camera's rendering and no development of the RAW.
+- **A RAW is developed** (`raw::develop`) through rawler into linear Rec.2020, at half its size for a screen's preview and whole for a part at 100 %, a save, an export and a print.
+  Its photosites are scaled from the black to the white level and multiplied by the camera's white balance as shot, the gains divided by the least so the sensor's white stays at one, and each is clipped there, so a highlight past the sensor's white comes out white and not magenta.
+  A demosaic then fills in the colours each photosite lacks, RCD ported from darktable whole, where rawler's PPG left false colour along fine branches, and the mean of each colour of a 2 × 2 block at half size.
+  An X-Trans sensor takes rawler's Markesteijn whole and the mean of a 3 × 3 block at a third, which took a 40 MP preview from 6.8 s to 1.4 s.
+  The camera's D65 colour matrix, or another illuminant's adapted to D65 by Bradford, takes the colours through XYZ into Rec.2020 as dcraw builds it, so white stays white, and the development lies one EV up (user decision 2026-12-19) with nothing else clipped or toned.
+  The white balance sliders therefore start at the camera's, and a save carries the RAW's EXIF, written anew by rawler with the photo upright, and its sidecar, Lightroom's where it has none of its own.
+  A linear DNG, a 4-colour or a monochrome sensor and Fuji's 45° SuperCCD are not developed and keep their embedded picture.
+  On AMCOMP at a load of 35 (2026-12-19) the first edit preview of a 24 MP ARW took 0.6 s and of a 33 MP a7C II's 0.7 s, a part at 100 % 1.1 and 1.3 s and a JPEG save 2.1 and 2.6 s, where the embedded picture had shown in 0.2 s at 1616 pixels and nothing sharper.
 - **Display output** goes back from linear Rec.2020 to sRGB, in 8 bits through moxcms's fast tables for the screen and exactly in 8 or 16 bits for a save.
 - **Thumbnails** live in the freedesktop thumbnail cache (`~/.cache/thumbnails`) that GNOME Files and Loupe share, named by the MD5 of the photo's URI escaped as GLib escapes it.
   A thumbnail is valid while its `Thumb::URI` and `Thumb::MTime` match the photo, and its `Thumb::Size` too where it has one, so one another app made is used as it is.
@@ -353,6 +364,7 @@ It follows the [GNOME Human Interface Guidelines](https://developer.gnome.org/hi
   No worker watches the library or runs the analysis pass meanwhile, so a command quits once it has answered and leaves the measuring to the app and to `serve`.
 - `meta set` writes through `Library::edit_meta`, so a sidecar takes exactly what the app writes, and stars lift a reject while a reject takes the stars, as the culling keys have it.
 - `edit` renders photos and saves them through `export` with their EXIF and sidecars, into `--out`, each named after its source, or over the originals with `--overwrite --yes`.
+  A RAW's adjustments start at its baseline, as in the Edit pane.
   A file already in `--out` is written over only with `--replace`, and two photos saved under one name, or a photo saved over itself, are refused before anything is saved, where the app's batch gives the name to the first.
   The app keeps its edits in memory, so this is how an agent edits a photo.
 - Its adjustments are a preset from the config, then a TOML file of `Params` laid over it key by key, then a built-in look, then each `--set` by a dotted path such as `color.mixer.0.hue=0.1`, in that order, and `params` prints every key there is.
@@ -626,7 +638,10 @@ It follows the [GNOME Human Interface Guidelines](https://developer.gnome.org/hi
   The loupe holds those four previews at most, each about 87 MB at 2560 pixels with the linear copy the editor renders from beside its texture.
 - A photo still decoding shows the thumbnail the grid holds of it blurred where the photo will be drawn, at the zoom a step kept or fitted, with the corner's spinner of a zoom past the preview (Loading), and the blur fades away as the photo lands, so the loupe never sits blank on a large photo (user decision 2026-12-19).
   A photo whose thumbnail the grid does not hold, and an edited one, which never shows as it was, wait blank and then with the spinner as before.
-- A RAW shows its largest embedded picture at the monitor's size, as its thumbnail is made, and a zoom counts that picture's pixels, so a zoom past them enlarges it and shows nothing sharper until RAW development exists, while the Edit pane and the tools leave it alone.
+- A RAW shows its development as the engine renders it, since even an untouched RAW is rendered from its baseline, and its embedded picture stands in sharp after the thumbnail's blur, with the corner's spinner until the development lands (user decision 2026-12-19).
+  The loupe's store develops each RAW once its embedded picture has landed, a decode queued as any other, so the RAWs decoded ahead are developed too.
+  Stepping through 33 MP a7C II ARWs every 400 ms showed each development 93 to 242 ms after its step, keeping about three cores busy, on AMCOMP at a load of 22 (2026-12-19).
+  A zoom counts the RAW's own pixels, and compare and survey show its embedded picture.
 - Another file the core cannot decode shows as GDK reads it, else as its thumbnail, else as an `AdwStatusPage` saying why it cannot be shown yet, while GDK never reads a RAW or a video, which it would read whole.
 - Zoom and pan follow accent's image tab, so `+` and `-` step a tenth, `Ctrl+0` fits and `Ctrl+1` is 100 %, Ctrl+scroll keeps what is under the pointer there, a pinch zooms between the fingers, and a drag moves a zoomed photo.
   A zoom counts the file's own pixels, 100 % being one of them to one of the display's, so a zoom past what the preview holds decodes the photo whole and swaps it in.
@@ -800,18 +815,19 @@ It follows the [GNOME Human Interface Guidelines](https://developer.gnome.org/hi
 
 ### Edit
 
-- The Edit pane edits the loupe's photo while the loupe is in front with its preview decoded, and says so in a compact status page otherwise, as for a RAW, while a video's says that videos are never edited.
+- The Edit pane edits the loupe's photo while the loupe is in front with its preview decoded, and says so in a compact status page otherwise, while a RAW's says it is being developed and a video's that videos are never edited.
+  For a RAW it says in Overwrite's place that a RAW is never overwritten, so Save As keeps its edits in a new file.
   `D` in the loupe brings it to the front with the keyboard on its first control, and Escape there hands the keyboard back to the photo.
 - The histogram of the latest render heads it over Auto Exposure and Auto White Balance, Before and After, which turns the loupe's split view on and off, and a strip of the built-in looks.
   What red, green and blue all reach is drawn in the text colour and each channel's rise above it added over the others, so a grey photo's histogram reads grey as Lightroom's and darktable's do.
   Collapsible groups after Lightroom's Develop panel follow, White Balance, Light with clarity, Color with the HSL mixer, Curve, Detail, Lens Correction, Geometry and Retouch, and the presets, Save As…, Reset All and Overwrite… end the pane.
-- Each group starts shut, and its header holds a Revert that shows only while the group differs from its defaults, as Reset All shows only while anything does.
+- Each group starts shut, and its header holds a Revert that shows only while the group differs from the photo's baseline, as Reset All shows only while anything does.
   The Revert fades in where its room is kept, so a slider's first drag never moves the slider under the pointer.
   A shut group still counts towards the pane's width, so opening one never widens the sidebar.
 - The looks are toggles, each on while the photo holds every value it sets, so several can show at once, and core's `develop::looks` both lays a look and tells whether a photo holds it.
   A look is laid on as one step in place of the looks on, so looks tried in turn never pile up.
-  A second click takes it off again as a step of its own, putting back only its values as they were before it was laid, or their defaults where it came on by hand, and keeping every edit made since.
-- A slider shows its value beside its name and resets on a double-click of either, or on Backspace or Delete while it has the keyboard.
+  A second click takes it off again as a step of its own, putting back only its values as they were before it was laid, or the photo's baseline where it came on by hand, and keeping every edit made since.
+- A slider shows its value beside its name and resets to the photo's baseline on a double-click of either, or on Backspace or Delete while it has the keyboard.
   One table holds every slider's step, name, range, unit and the adjustment it reads and writes, so a new adjustment is one entry.
 - The curve editor draws the engine's own spline over its channel's histogram.
   A press on a point drags it and a press elsewhere adds one, while a double-click or a drag off the editor removes one, and Page Up, Page Down, the arrows and Delete do the same from the keyboard.
@@ -823,6 +839,7 @@ It follows the [GNOME Human Interface Guidelines](https://developer.gnome.org/hi
 ### Undo and saving
 
 - Each photo's edits live in memory with undo and redo, which `Ctrl+Z`, `Ctrl+Shift+Z` and the header's pair walk while the loupe is in front, and survive a step to another photo and back, while a photo with edits not saved shows a pencil over its grid cell.
+  A RAW's baseline is no edit, so an untouched RAW shows no pencil and holds nothing unsaved, and Reset All puts a photo back to its baseline (user decision 2026-12-19).
 - A slider's drag is one step, as the pane holds the step open while a press is down and ends it a double-click's time after, so a reset by double-click joins the press before it.
   A drag on the loupe's tools is one step too, a disc placed by a press included with the drag of its source that follows.
   A text being typed into keeps `Ctrl+Z` for its own typing.
@@ -834,9 +851,11 @@ It follows the [GNOME Human Interface Guidelines](https://developer.gnome.org/hi
   Save As refuses a name and a folder that are the photo itself and says that Overwrite Original saves over it, while a batch plan names such a photo in the error colour and never writes it.
 - A save that makes its folder inside the library hides it from the grid as it starts, so the default `edited` never doubles the grid, and its toast says so (user decision 2026-12-16).
   One into a folder that is there already leaves it as it is.
-- Overwrite Original… asks first and drops the photo's edits once the file holds them, and it is offered only for the formats colibri writes.
+- Overwrite Original… asks first and drops the photo's edits once the file holds them, and it is offered only for the formats colibri writes, so never for a RAW.
 - Copy Edits and Paste Edits (`Ctrl+Shift+C`, `Ctrl+Shift+V`) carry the adjustments from one photo onto the loupe's photo or the grid's selection, leaving out the spots and the geometry, which belong to the photo they were placed on.
+  What lands is what differs from the baseline of the photo they were copied from, laid over each photo's own, so an untouched RAW's contrast neither reaches a JPEG nor leaves a RAW (user decision 2026-12-19).
 - A preset holds the same, saved by name from the Edit pane into the config's `presets`, and Apply a Preset to the Selection… lays one, or none, onto the grid's selection and saves the photos into a folder, a bar counting the photos and a toast saying how it went.
+  A preset applies as on any photo, its values as they stand, while none saves each photo at its baseline.
   Its Cancel stays as the batch starts and stops the batch once the photos in flight are saved, while Escape closes the dialog and leaves the batch saving with the window's operation bar counting the photos, whose Stop stops it the same way.
   The toast then says how many photos were saved before it stopped.
 - Save As and the batch dialog share their rows (`edit/export.rs`), an export preset to start from, the format and a JPEG's quality, the size, what metadata goes along and a watermark's text, corner, opacity and colour.
@@ -937,7 +956,7 @@ It follows the [GNOME Human Interface Guidelines](https://developer.gnome.org/hi
 
 ### Printing
 
-- Print… (`win.print`, a photo's menu and the palette) prints the current photos through `GtkPrintOperation`, one photo a page, and leaves out RAW, HEIF and video files until they decode.
+- Print… (`win.print`, a photo's menu and the palette) prints the current photos through `GtkPrintOperation`, one photo a page, and leaves out HEIF and video files until they decode, while a RAW prints from its development.
 - Each page is turned to its photo's shape as its edits leave it, and the photo is fitted to the printable area and centred in it, or fills it and loses its edges with Fill the Page in the dialog's Layout tab.
 - A page is drawn once the dialog has named the printer and the paper, as `draw-page` defers its drawing while the core renders the photo whole with its unsaved edits on a worker.
   The render is shrunk to the printable area at the printer's resolution but never under 300 dpi, since an export to a PDF reports its 72 points to the inch, and it is drawn with cairo as it lands.
@@ -1001,7 +1020,7 @@ It follows the [GNOME Human Interface Guidelines](https://developer.gnome.org/hi
 - A right click on a photo of the selection opens the menu of the whole selection, and one on another photo selects it alone first, as a click would, so every command acts on what the menu was opened for through `Window::current`.
   In compare, survey and the duplicates it makes the photo the active one, and on the map it selects the marker's photos.
 - Its sections hold Open, Compare, Survey, Edit and Slideshow, then Rating, Flag and Label as submenus of the culling keys' choices, then Rename… and Geotag from GPX…, then Show on Map, Show in Files, which shows the photo selected in the file manager through `GtkFileLauncher`, Copy Path and Open in Terminal, which opens a shell in the photo's folder, then Save As…, Apply a Preset to the Selection… and Print…, then Move to Trash… (Deleting).
-- A command that does not apply to the photos is hidden, as Edit for a RAW, a video or several photos, Survey for one photo, Show on Map for a photo with no place, Show in Files, Copy Path and Open in Terminal in a library elsewhere, and Open in the loupe, Compare in compare and Survey in survey, which would only start them over.
+- A command that does not apply to the photos is hidden, as Edit for a video or several photos, Survey for one photo, Show on Map for a photo with no place, Show in Files, Copy Path and Open in Terminal in a library elsewhere, and Open in the loupe, Compare in compare and Survey in survey, which would only start them over.
   The duplicates and quality views hide the commands on the grid's selection, which they do not show, Survey, Slideshow, Geotag from GPX… and Apply a Preset to the Selection….
   Compare (user decision 2026-12-15) and the loupe hide the last two, since their menu is about the one photo shown.
   Their Survey and Slideshow take the photos the view shows and not the grid's selection, so the loupe's menu hides Survey and starts the slideshow from its photo, while compare's surveys and shows its two photos, and `N` still surveys the grid's selection.

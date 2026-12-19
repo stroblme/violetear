@@ -17,9 +17,20 @@ pub struct History {
     /// The adjustments as they were before each look was last laid, by the look's index in
     /// `develop::looks()`, which taking that look off puts its values back from.
     befores: HashMap<usize, Params>,
+    /// What the photo's adjustments start at, a RAW's baseline or the identity, which is no edit.
+    baseline: Params,
 }
 
 impl History {
+    /// The history of a photo whose adjustments start at `baseline`.
+    pub fn starting(baseline: Params) -> History {
+        History {
+            params: baseline.clone(),
+            baseline,
+            ..History::default()
+        }
+    }
+
     pub fn params(&self) -> &Params {
         &self.params
     }
@@ -79,7 +90,7 @@ impl History {
         for (i, look) in looks.iter().enumerate() {
             if look.holds(&self.params) && (i == index || !on) {
                 let before = self.befores.get(&i);
-                look.take_off(&mut next, before.unwrap_or(&Params::default()));
+                look.take_off(&mut next, before.unwrap_or(&self.baseline));
             }
         }
         if !on {
@@ -98,7 +109,7 @@ impl History {
 
     /// Whether the photo is edited and not saved as it now stands.
     pub fn unsaved(&self) -> bool {
-        self.params != Params::default() && self.saved.as_ref() != Some(&self.params)
+        self.params != self.baseline && self.saved.as_ref() != Some(&self.params)
     }
 }
 

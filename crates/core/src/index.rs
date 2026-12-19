@@ -25,8 +25,8 @@ pub use crate::walk::{File, Stat};
 
 /// Bump on any change to [`SCHEMA`], or to what a walk reads into a row, since a row whose stat
 /// stays is never read again: an index of another version is deleted and built anew. 6 read the
-/// EXIF of the RAWs kamadak-exif cannot read through rawler.
-const SCHEMA_VERSION: i64 = 6;
+/// EXIF of the RAWs kamadak-exif cannot read through rawler, and 7 came with RAW development.
+const SCHEMA_VERSION: i64 = 7;
 
 const SCHEMA: &str = r#"
 -- Every folder the walk kept, the root being ''.

@@ -8,6 +8,10 @@
 //! loupe's keeps each preview in linear light too, which the editor renders from. A photo of a
 //! library elsewhere is decoded from the copy [`Source::file`] fetches, on the same worker.
 //!
+//! The loupe's store also develops each RAW once its embedded picture has landed, a decode queued
+//! as any other, and holds the development as the RAW's preview in linear light, with the
+//! embedded picture standing in for it until the engine renders it (`loupe/preview.rs`).
+//!
 //! A decode the view no longer wants, as of a photo stepped past, is let go: one still waiting
 //! for a worker never starts, and one already running is dropped as it lands, so a view stepped
 //! through fast never waits behind the photos it has left. A view runs [`RUNNING`] decodes at
@@ -67,9 +71,10 @@ pub struct Decodes {
     held: RefCell<Vec<(String, Shown)>>,
     /// The photos whose decode is on its way, each with the flag that lets it go.
     asked: RefCell<HashMap<Item, Dropped>>,
-    /// How many decodes run, and those asked for meanwhile, in the order asked, at their edges.
+    /// How many decodes run, and those asked for meanwhile, in the order asked, at their edges,
+    /// each a RAW's development where its flag says.
     running: Cell<usize>,
-    queued: RefCell<VecDeque<(Item, u32, Dropped)>>,
+    queued: RefCell<VecDeque<(Item, u32, Dropped, bool)>>,
     landed: RefCell<Option<Landed>>,
     /// Whether each preview's linear pixels are kept beside its texture.
     pixels: Cell<bool>,
@@ -202,12 +207,23 @@ impl Decodes {
         if self.holds(&item.rel(), edge) {
             return;
         }
+        self.queue(item, edge, false);
+    }
+
+    /// Whether a decode of `item` is on its way, as a RAW's development is once its embedded
+    /// picture has landed, which the loupe shows meanwhile.
+    pub fn on_its_way(&self, item: &Item) -> bool {
+        self.asked.borrow().contains_key(item)
+    }
+
+    /// Decode `item`, or develop it where `develop` says, unless one is on its way already.
+    fn queue(self: &Rc<Self>, item: &Item, edge: u32, develop: bool) {
         let Some(dropped) = self.ask(item) else {
             return;
         };
         match self.running.get() < RUNNING {
-            true => self.start(item, edge, dropped),
-            false => (self.queued.borrow_mut()).push_back((item.clone(), edge, dropped)),
+            true => self.start(item, edge, dropped, develop),
+            false => (self.queued.borrow_mut()).push_back((item.clone(), edge, dropped, develop)),
         }
     }
 
@@ -226,20 +242,24 @@ impl Decodes {
     /// Start the decodes queued while [`RUNNING`] ran, as far as there is room.
     fn next(self: &Rc<Self>) {
         while self.running.get() < RUNNING {
-            let Some((item, edge, dropped)) = self.queued.borrow_mut().pop_front() else {
+            let Some((item, edge, dropped, develop)) = self.queued.borrow_mut().pop_front() else {
                 return;
             };
-            self.start(&item, edge, dropped);
+            self.start(&item, edge, dropped, develop);
         }
     }
 
-    /// Run the decode of `item` asked with `dropped` on a worker.
-    fn start(self: &Rc<Self>, item: &Item, edge: u32, dropped: Dropped) {
+    /// Run the decode of `item` asked with `dropped` on a worker, or its development where
+    /// `develop` says.
+    fn start(self: &Rc<Self>, item: &Item, edge: u32, dropped: Dropped, develop: bool) {
         let rel = item.rel();
         let Some(source) = self.source() else {
             self.answered(item, &dropped);
             return;
         };
+        if develop {
+            return self.develop(item, edge, dropped, source);
+        }
         self.running.set(self.running.get() + 1);
         let file = upright(&item.photo().exif);
         let keep = self.pixels.get();
@@ -294,11 +314,62 @@ impl Decodes {
                 Some(Err(why)) => Shown::Failed(why),
                 None => Shown::Failed("Its decoder stopped".to_string()),
             };
+            let embedded = matches!(shown, Shown::Photo { pixels: None, .. });
             decodes.keep(&rel, shown);
             if let Some(stamp) = stamp {
                 decodes.stamps.borrow_mut().insert(rel.clone(), stamp);
             }
             decodes.tell(&rel, false);
+            if keep && embedded && item.photo().kind == Kind::Raw {
+                decodes.queue(&item, edge, true);
+            }
+        });
+    }
+
+    /// Develop the RAW `item`, whose embedded picture is held, at most `edge` pixels either way on
+    /// a worker, and hold the development as its preview where it lands, the embedded picture
+    /// kept as what it shows until the engine has rendered the development. One that fails
+    /// leaves the embedded picture, and is not tried again.
+    fn develop(self: &Rc<Self>, item: &Item, edge: u32, dropped: Dropped, source: Arc<Source>) {
+        self.running.set(self.running.get() + 1);
+        let (weak, rel, item) = (Rc::downgrade(self), item.rel(), item.clone());
+        let (asked, gone) = (rel.clone(), dropped.clone());
+        glib::spawn_future_local(async move {
+            let developed = off_thread("develop", move || {
+                runs(&gone).then(|| {
+                    let file = source.file(&asked).map_err(|e| e.to_string())?;
+                    decode::decode_scaled(&file, edge).map_err(|e| e.to_string())
+                })
+            })
+            .await
+            .flatten();
+            let Some(decodes) = weak.upgrade() else {
+                return;
+            };
+            decodes.running.set(decodes.running.get() - 1);
+            decodes.next();
+            if !decodes.answered(&item, &dropped) {
+                return;
+            }
+            if item.rel() != rel {
+                return decodes.queue(&item, edge, true);
+            }
+            match (developed, decodes.get(&rel)) {
+                (Some(Ok(developed)), Some(Shown::Photo { texture, .. })) => {
+                    let full = (developed.size.0 as i32, developed.size.1 as i32);
+                    let pixels = Some(Arc::new(developed.pixels));
+                    let shown = Shown::Photo {
+                        texture,
+                        full,
+                        more: false,
+                        pixels,
+                    };
+                    decodes.keep(&rel, shown);
+                }
+                (Some(Err(why)), _) => tracing::warn!("Cannot develop {rel}: {why}"),
+                _ => {}
+            }
+            decodes.tell(&rel, true);
         });
     }
 

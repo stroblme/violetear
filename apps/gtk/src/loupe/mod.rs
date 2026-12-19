@@ -34,7 +34,6 @@ use crate::{cull, fade, menu};
 use adw::prelude::*;
 use colibri_core::Kind;
 use colibri_core::decode::Rgba32F;
-use colibri_core::develop::Params;
 use gtk::{gdk, glib};
 use std::cell::Cell;
 use std::collections::HashSet;
@@ -178,10 +177,14 @@ impl Loupe {
                 loupe.redraw_tools();
             }
         });
-        let weak = Rc::downgrade(&self.viewer);
+        // A photo whole, or a RAW's development, is rendered from as it lands.
+        let weak = Rc::downgrade(self);
         self.decodes.on_landed(move |rel, whole| {
-            if let Some(viewer) = weak.upgrade() {
-                viewer.landed(rel, whole);
+            if let Some(loupe) = weak.upgrade() {
+                loupe.viewer.landed(rel, whole);
+                if whole {
+                    loupe.landed_more();
+                }
             }
         });
         // An edited photo shows its render, and the Edit pane takes the photo once its preview
@@ -195,7 +198,7 @@ impl Loupe {
         // An edited photo waits for its render instead, so it never shows as it was.
         let window = self.window.clone();
         self.viewer.on_stand_in(move |item| {
-            (window.upgrade()).is_some_and(|w| w.edit.params(&item.rel()) == Params::default())
+            (window.upgrade()).is_some_and(|w| !w.edit.is_edited(&item.rel()))
         });
         let weak = Rc::downgrade(self);
         self.viewer.on_shown(move || {
@@ -242,7 +245,7 @@ impl Loupe {
     }
 
     /// The preview of the photo shown in linear light, which the engine renders from and the
-    /// automatic fixes read.
+    /// automatic fixes read, a RAW's development once it landed.
     pub fn pixels(&self) -> Option<Arc<Rgba32F>> {
         match self.decodes.get(&self.item()?.rel())? {
             Shown::Photo { pixels, .. } => pixels,

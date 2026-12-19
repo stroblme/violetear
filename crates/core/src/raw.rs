@@ -1,10 +1,13 @@
-//! A RAW's embedded preview, and the EXIF of a RAW that `kamadak-exif` cannot read, through
-//! `rawler` (user decision 2026-12-17), the decoder RAW development will read through too.
+//! A RAW developed for the engine, its embedded preview, and the EXIF of a RAW that
+//! `kamadak-exif` cannot read, all through `rawler` (user decisions 2026-12-17).
 //!
-//! rawler maps a file with `MAP_POPULATE`, which reads all of it, so a read takes the file's
-//! first [`HEAD`] bytes and the whole file only where those are not enough, as for a CR3's
-//! metadata, part of which lies at its end. A head that ends inside what is read fails, since
-//! rawler checks every offset against the bytes it has, and never reads as zeros.
+//! rawler maps a file with `MAP_POPULATE`, which reads all of it, so a read of the preview or the
+//! EXIF takes the file's first [`HEAD`] bytes and the whole file only where those are not enough,
+//! as for a CR3's metadata, part of which lies at its end. A head that ends inside what is read
+//! fails, since rawler checks every offset against the bytes it has, and never reads as zeros.
+//! A development reads the whole file, as its photosites fill most of it.
+
+mod rcd;
 
 use std::fs::File;
 use std::io::Read as _;
@@ -14,13 +17,21 @@ use std::sync::Arc;
 
 use chrono::{FixedOffset, NaiveDateTime};
 use image::metadata::Orientation;
+use image::{DynamicImage, Rgba32FImage};
 use rawler::decoders::{Decoder, RawDecodeParams, RawMetadata};
 use rawler::formats::tiff::Rational;
+use rawler::imgop::sensor::xtrans::markesteijn::XTransMarkesteijnDemosaic;
+use rawler::imgop::sensor::{Demosaic, SensorType};
+use rawler::imgop::{Dim2, Point, Rect};
+use rawler::pixarray::PixF32;
+use rawler::rawimage::RawPhotometricInterpretation;
 use rawler::rawsource::RawSource;
+use rawler::{RawImage, RawImageData};
+use rayon::prelude::*;
 
-use crate::decode::Source;
+use crate::decode::{Decoded, Rgba32F, Source};
 use crate::photo::Exif;
-use crate::{Error, Result};
+use crate::{Error, Result, develop};
 
 /// What a read takes of a RAW first: the metadata and the largest preview of the ARW, CR3, NEF,
 /// RAF, ORF and RW2 samples tried lie in it, all but the CR3's metadata, which takes the whole
@@ -65,6 +76,277 @@ pub(crate) fn preview(path: &Path) -> Result<Source> {
         iptc: None,
         orientation,
     })
+}
+
+/// How much brighter a development is than the sensor's scale, one EV, since a camera meters
+/// middle grey about three stops under its white and its JPEG lifts it so (user decision
+/// 2026-12-19).
+const LIFT: f64 = 2.0;
+
+/// The RAW at `path` developed into linear Rec.2020 for the engine, upright, at half its size, a
+/// third for X-Trans, where `half` asks, as a screen's preview is, with its whole upright size and
+/// its EXIF for a save to carry.
+///
+/// Its photosites are scaled from the black to the white level and multiplied by the camera's
+/// white balance, each clipped to white where it passed the sensor's, before a demosaic fills in
+/// the colours each one lacks, RCD whole and a 2 × 2 superpixel at half size, or for X-Trans
+/// Markesteijn's whole and a 3 × 3 superpixel at a third. The camera's colour matrix then takes
+/// them through XYZ into Rec.2020, one EV up ([`LIFT`]). Nothing else is clipped or toned, so the
+/// pipeline gets the scene's light as the sensor saw it.
+pub(crate) fn develop(path: &Path, half: bool) -> Result<Decoded> {
+    let failed = |why: String| Error::Decode(format!("{}: {why}", path.display()));
+    let io = |e| Error::io(path.display(), e);
+    // A placeholder, which rawler would log an error for at each of its decoders.
+    if std::fs::metadata(path).map_err(io)?.len() == 0 {
+        return Err(failed("it is empty".to_string()));
+    }
+    let file = RawSource::new(path).map_err(io)?;
+    let developed = catch_unwind(AssertUnwindSafe(|| {
+        let decoder = rawler::get_decoder(&file).map_err(|e| e.to_string())?;
+        let params = RawDecodeParams::default();
+        let raw = (decoder.raw_image(&file, &params, false)).map_err(|e| e.to_string())?;
+        let meta = decoder.raw_metadata(&file, &params).ok();
+        // The metadata's, as the embedded preview is turned by.
+        let orientation = (meta.as_ref())
+            .and_then(|m| m.exif.orientation)
+            .unwrap_or_else(|| raw.orientation.to_u16());
+        let exif = meta.as_ref().and_then(|m| exif_of(m, &raw));
+        Ok::<_, String>((developed(raw, half)?, orientation, exif))
+    }));
+    let ((pixels, size), orientation, exif) = match developed {
+        Ok(developed) => developed.map_err(failed)?,
+        Err(_) => return Err(failed("its decoder panicked".to_string())),
+    };
+    let orientation = (u8::try_from(orientation).ok())
+        .and_then(Orientation::from_exif)
+        .unwrap_or(Orientation::NoTransforms);
+    let image = Rgba32FImage::from_raw(pixels.width, pixels.height, pixels.data);
+    let mut image = DynamicImage::ImageRgba32F(image.expect("four values a pixel"));
+    image.apply_orientation(orientation);
+    Ok(Decoded {
+        pixels: Rgba32F {
+            width: image.width(),
+            height: image.height(),
+            data: image.into_rgba32f().into_raw(),
+        },
+        size: crate::decode::upright(size, orientation),
+        icc: None,
+        exif,
+        xmp: None,
+        iptc: None,
+    })
+}
+
+/// `raw` developed as [`develop`] says, as it lies on the sensor, with its whole size.
+fn developed(mut raw: RawImage, half: bool) -> std::result::Result<(Rgba32F, (u32, u32)), String> {
+    if raw.fuji_rotation_width.is_some() {
+        return Err("its sensor is turned by 45°, which is not developed yet".to_string());
+    }
+    let lifted = camera_to_rec2020(&raw)?.map(|row| row.map(|v| v * LIFT));
+    let m = develop::to_f32(&lifted);
+    let wb = white_balance(raw.wb_coeffs);
+    raw.apply_scaling().map_err(|e| e.to_string())?;
+    let (width, height) = (raw.width, raw.height);
+    let mut data = match std::mem::replace(&mut raw.data, RawImageData::Float(Vec::new())) {
+        RawImageData::Float(data) => data,
+        RawImageData::Integer(data) => data.into_iter().map(f32::from).collect(),
+    };
+    let whole = Rect::new(Point::zero(), Dim2::new(width, height));
+    let active = raw.active_area.unwrap_or(whole);
+    // The camera's crop, within its active area.
+    let crop = match raw.crop_area {
+        Some(crop) if raw.active_area.is_some() => crop.adapt(&active),
+        Some(crop) => crop,
+        None => Rect::new(Point::zero(), active.d),
+    };
+    let size = (crop.d.w as u32, crop.d.h as u32);
+    // The colours, `stride` pixels a row, and the part of them that is the photo.
+    let (rgb, stride, crop) = match &raw.photometric {
+        RawPhotometricInterpretation::Cfa(config) if config.cfa.is_rgb() => {
+            let cfa = &config.cfa;
+            let pattern =
+                [0, 1].map(|r| [0, 1].map(|c| cfa.color_at(active.p.y + r, active.p.x + c)));
+            match (config.sensor, half) {
+                (sensor, true) => {
+                    // A Bayer block of 2 × 2 and an X-Trans block of 3 × 3 each hold all three.
+                    let n = if sensor == SensorType::Bayer { 2 } else { 3 };
+                    let mut small = crop;
+                    small.scale(1.0 / n as f32);
+                    let color = |row, col| cfa.color_at(row, col);
+                    let rgb = superpixel(&data, width, (active.p, n), small, color, wb);
+                    (rgb, small.d.w, Rect::new(Point::zero(), small.d))
+                }
+                (SensorType::Bayer, false) => {
+                    balance(&mut data, width, wb, |row, col| cfa.color_at(row, col));
+                    let cut = match active == whole {
+                        true => data,
+                        false => PixF32::new_with(data, width, height).crop(active).data,
+                    };
+                    (
+                        rcd::demosaic(&cut, active.d.w, active.d.h, pattern),
+                        active.d.w,
+                        crop,
+                    )
+                }
+                (SensorType::Xtrans, false) => {
+                    balance(&mut data, width, wb, |row, col| cfa.color_at(row, col));
+                    let pixels = PixF32::new_with(data, width, height);
+                    let rgb = (XTransMarkesteijnDemosaic::new_pass_1()).demosaic(
+                        &pixels,
+                        cfa,
+                        &config.colors,
+                        active,
+                    );
+                    (rgb.data, active.d.w, crop)
+                }
+            }
+        }
+        // ponytail: a linear DNG, a 4-colour or a monochrome sensor keeps its embedded preview.
+        _ => return Err("its sensor's colours are not developed yet".to_string()),
+    };
+    Ok((rgba(&rgb, stride, crop, &m), size))
+}
+
+/// The photosites `cfa`, `width` a row, shrunk by `n` over `crop`, which counts blocks of `n` × `n`
+/// from `origin`, each block one pixel of the mean of each colour in it, which `color` tells by
+/// row and column, multiplied by `wb` and clipped to white as [`balance`] does.
+fn superpixel(
+    cfa: &[f32],
+    width: usize,
+    (origin, n): (Point, usize),
+    crop: Rect,
+    color: impl Fn(usize, usize) -> usize + Sync,
+    wb: [f32; 3],
+) -> Vec<[f32; 3]> {
+    let mut out = vec![[0.0; 3]; crop.d.w * crop.d.h];
+    out.par_chunks_mut(crop.d.w)
+        .enumerate()
+        .for_each(|(y, line)| {
+            let row = origin.y + n * (crop.p.y + y);
+            for (x, px) in line.iter_mut().enumerate() {
+                let col = origin.x + n * (crop.p.x + x);
+                let (mut sum, mut count) = ([0.0f32; 3], [0u8; 3]);
+                for (dy, dx) in (0..n).flat_map(|dy| (0..n).map(move |dx| (dy, dx))) {
+                    let c = color(row + dy, col + dx);
+                    sum[c] += (cfa[(row + dy) * width + col + dx] * wb[c]).min(1.0);
+                    count[c] += 1;
+                }
+                *px = [0, 1, 2].map(|c| sum[c] / f32::from(count[c].max(1)));
+            }
+        });
+    out
+}
+
+/// The `crop` of `rgb`, `stride` pixels a row, through the matrix `m` as RGBA, opaque.
+fn rgba(rgb: &[[f32; 3]], stride: usize, crop: Rect, m: &[[f32; 3]; 3]) -> Rgba32F {
+    let (width, height) = (crop.d.w, crop.d.h);
+    let mut data = vec![0.0; width * height * 4];
+    data.par_chunks_mut(width * 4)
+        .enumerate()
+        .for_each(|(y, line)| {
+            let from = &rgb[(crop.p.y + y) * stride + crop.p.x..][..width];
+            for (out, &px) in line.as_chunks_mut::<4>().0.iter_mut().zip(from) {
+                let [r, g, b] = develop::times(m, px);
+                *out = [r, g, b, 1.0];
+            }
+        });
+    Rgba32F {
+        width: width as u32,
+        height: height as u32,
+        data,
+    }
+}
+
+/// The camera's white balance as shot from rawler's `coeffs`, red, green, blue and a fourth
+/// colour, as a gain each of red, green and blue, the least of them 1 so the sensor's white stays
+/// at 1, and none where the file names none.
+fn white_balance(coeffs: [f32; 4]) -> [f32; 3] {
+    let [r, g, b, _] = coeffs;
+    let least = r.min(g).min(b);
+    match [r, g, b].iter().all(|v| v.is_finite()) && least > 0.0 {
+        true => [r, g, b].map(|v| v / least),
+        false => [1.0; 3],
+    }
+}
+
+/// Multiply each photosite of `cfa`, `width` a row, by the gain of its colour, which `color`
+/// tells by row and column, and clip it to white at 1, where the least amplified colour
+/// saturates, so a highlight past the sensor's white comes out white and not magenta.
+// ponytail: clipped, darktable's highlight reconstruction (inpaint opposed) is the upgrade.
+fn balance(
+    cfa: &mut [f32],
+    width: usize,
+    wb: [f32; 3],
+    color: impl Fn(usize, usize) -> usize + Sync,
+) {
+    cfa.par_chunks_mut(width)
+        .enumerate()
+        .for_each(|(row, line)| {
+            for (col, v) in line.iter_mut().enumerate() {
+                *v = (*v * wb[color(row, col)]).min(1.0);
+            }
+        });
+}
+
+/// The matrix from the camera's white-balanced colours to linear Rec.2020, from its D65 colour
+/// matrix, or another illuminant's adapted to D65 by Bradford, as rawler and dcraw build it: XYZ
+/// to camera times Rec.2020 to XYZ, each row scaled to sum to one so white stays white, inverted.
+fn camera_to_rec2020(raw: &RawImage) -> std::result::Result<develop::Mat, String> {
+    use rawler::imgop::xyz::Illuminant;
+    let (illuminant, matrix) = (raw.color_matrix_find_first([
+        Illuminant::D65,
+        Illuminant::A,
+        Illuminant::B,
+        Illuminant::C,
+        Illuminant::D50,
+        Illuminant::D55,
+        Illuminant::D75,
+        Illuminant::Daylight,
+        Illuminant::Flash,
+    ]))
+    .ok_or("its camera's colours are not known")?;
+    let mut xyz_to_cam =
+        rawler::imgop::matrix::transform_1d::<3, 3>(&matrix[..9.min(matrix.len())])
+            .ok_or("its colour matrix is not 3 × 3")?;
+    if illuminant != Illuminant::D65 {
+        xyz_to_cam = rawler::imgop::chromatic_adaption::adapt_bradford(
+            &illuminant,
+            &Illuminant::D65,
+            &xyz_to_cam,
+        );
+    }
+    let xyz_to_cam = xyz_to_cam.map(|row| row.map(f64::from));
+    let rgb_to_cam = develop::mul(&xyz_to_cam, &develop::REC2020_TO_XYZ)
+        .map(|row| row.map(|v| v / row.iter().sum::<f64>()));
+    Ok(develop::inverse(&rgb_to_cam))
+}
+
+/// The EXIF of the RAW `meta` describes, as a TIFF structure a save carries along, upright as the
+/// developed pixels are, with the camera's make and model as its file names them.
+fn exif_of(meta: &RawMetadata, raw: &RawImage) -> Option<Vec<u8>> {
+    use rawler::formats::tiff::{DirectoryWriter, TiffWriter};
+    use rawler::tags::TiffCommonTag;
+    let mut meta = meta.clone();
+    meta.exif.orientation = Some(1);
+    let mut out = std::io::Cursor::new(Vec::new());
+    let mut tiff = TiffWriter::new(&mut out).ok()?;
+    let (mut root, mut exif) = (DirectoryWriter::new(), DirectoryWriter::new());
+    meta.write_exif_tags(&mut tiff, &mut root, &mut exif).ok()?;
+    root.add_tag(TiffCommonTag::Make, raw.make.as_str());
+    root.add_tag(TiffCommonTag::Model, raw.model.as_str());
+    let at = exif.build(&mut tiff).ok()?;
+    root.add_tag(TiffCommonTag::ExifIFDPointer, at);
+    tiff.build(root).ok()?;
+    Some(out.into_inner())
+}
+
+/// The photosites the RAW at `path` holds, across and down, read without its pixels.
+pub(crate) fn size(path: &Path) -> Result<(u32, u32)> {
+    let params = RawDecodeParams::default();
+    let raw = read(path, |file, decoder, _| {
+        decoder.raw_image(file, &params, true)
+    })?;
+    Ok(((raw.width / raw.cpp.max(1)) as u32, raw.height as u32))
 }
 
 /// What the RAW at `path` says of itself as rawler reads it.
@@ -213,6 +495,89 @@ mod tests {
         let mut empty = meta;
         empty.exif.gps = Some(ExifGPS::default());
         assert_eq!(fill(&empty).gps, None);
+    }
+
+    /// A JPEG of four flat quadrants, `w` × `h`, at quality 100.
+    fn quadrants(w: u32, h: u32) -> Vec<u8> {
+        let colours = [[200, 60, 30], [40, 160, 90], [70, 90, 220], [128, 128, 128]];
+        let image = image::RgbImage::from_fn(w, h, |x, y| {
+            image::Rgb(colours[usize::from(x >= w / 2) + 2 * usize::from(y >= h / 2)])
+        });
+        let mut out = Vec::new();
+        let encoder = image::codecs::jpeg::JpegEncoder::new_with_quality(&mut out, 100);
+        image.write_with_encoder(encoder).unwrap();
+        out
+    }
+
+    /// The generator's DNG holds its preview's colours as an RGGB sensor records them, so the
+    /// development, whole and at half size, gives each quadrant's middle the colour the JPEG
+    /// decodes to one EV up, its white balance, black and white levels and colour matrix undone,
+    /// turned upright by its orientation.
+    #[test]
+    fn a_dng_develops_into_the_colours_it_recorded() {
+        let dir = tempfile::tempdir().unwrap();
+        let (jpeg, dng) = (dir.path().join("q.jpg"), dir.path().join("q.dng"));
+        let bytes = quadrants(64, 48);
+        std::fs::write(&jpeg, &bytes).unwrap();
+        let want = crate::decode::decode(&jpeg).unwrap().pixels;
+        std::fs::write(&dng, crate::testing::dng(&bytes, 1, "2025:08:03 06:43:56")).unwrap();
+        for (half, scale) in [(false, 1), (true, 2)] {
+            let got = develop(&dng, half).unwrap();
+            assert_eq!(got.size, (64, 48));
+            let (w, h) = (got.pixels.width, got.pixels.height);
+            assert_eq!((w * scale, h * scale), (64, 48));
+            for (x, y) in [(16, 12), (48, 12), (16, 36), (48, 36)] {
+                let at = |p: &Rgba32F, x: u32, y: u32| {
+                    let i = 4 * (y * p.width + x) as usize;
+                    p.data[i..i + 4].to_vec()
+                };
+                let (got, want) = (at(&got.pixels, x / scale, y / scale), at(&want, x, y));
+                for c in 0..3 {
+                    let want = want[c] * LIFT as f32;
+                    assert!(
+                        (got[c] - want).abs() < 4e-3,
+                        "{half} {x},{y}: {got:?} for {want}"
+                    );
+                }
+                assert_eq!(got[3], 1.0);
+            }
+        }
+        std::fs::write(&dng, crate::testing::dng(&bytes, 6, "2025:08:03 06:43:56")).unwrap();
+        let turned = develop(&dng, false).unwrap();
+        assert_eq!(
+            (turned.pixels.width, turned.pixels.height, turned.size),
+            (48, 64, (48, 64))
+        );
+        let exif = turned.exif.expect("the RAW's EXIF");
+        let read = ::exif::Reader::new().read_raw(exif).unwrap();
+        let model = read
+            .get_field(::exif::Tag::Model, ::exif::In::PRIMARY)
+            .unwrap();
+        assert_eq!(model.display_value().to_string(), "\"Canon EOS R6\"");
+        let upright = read
+            .get_field(::exif::Tag::Orientation, ::exif::In::PRIMARY)
+            .unwrap();
+        assert_eq!(upright.value.get_uint(0), Some(1));
+    }
+
+    /// A photosite past the sensor's white, as red and blue are once their gains have lifted
+    /// them over green's clip, stops at white, so a blown highlight comes out white, also where
+    /// a gain is below green's.
+    #[test]
+    fn highlights_past_white_clip_to_white() {
+        let mut cfa = [0.25, 1.0, 1.0, 0.9];
+        balance(
+            &mut cfa,
+            2,
+            white_balance([2.0, 1.0, 1.5, f32::NAN]),
+            |r, c| r + c,
+        );
+        assert_eq!(cfa, [0.5, 1.0, 1.0, 1.0]);
+        let wb = white_balance([1.6, 2.0, 2.4, f32::NAN]);
+        assert_eq!(wb, [1.0, 1.25, 1.5]);
+        let mut blown = [1.0; 4];
+        balance(&mut blown, 2, wb, |r, c| r + c);
+        assert_eq!(blown, [1.0; 4]);
     }
 
     /// rawler names the generator's camera by its clean model, where kamadak-exif reads the

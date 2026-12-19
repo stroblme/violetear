@@ -8,6 +8,7 @@
 
 use super::Loupe;
 use super::stage::stroke;
+use colibri_core::Kind;
 use colibri_core::develop::Params;
 use gtk::prelude::*;
 use gtk::{cairo, graphene};
@@ -55,12 +56,12 @@ impl Split {
     }
 }
 
-/// What the original side shows of a photo edited with `params`: none of the adjustments but
-/// its geometry.
-pub(super) fn original(params: &Params) -> Params {
+/// What the original side shows of a photo of `kind` edited with `params`: its baseline with its
+/// geometry.
+pub(super) fn original(params: &Params, kind: Kind) -> Params {
     Params {
         geometry: params.geometry,
-        ..Params::default()
+        ..Params::baseline(kind)
     }
 }
 
@@ -94,8 +95,9 @@ impl Loupe {
     /// on, with the photo edited and its edit shown.
     pub(super) fn split(&self) -> Option<f64> {
         let (_, params) = self.adjustments()?;
+        let kind = self.item()?.photo().kind;
         let shows = self.split.on.get() && !self.preview.before.get();
-        (shows && params != Params::default()).then(|| self.split.at.get())
+        (shows && params != Params::baseline(kind)).then(|| self.split.at.get())
     }
 
     /// Show the labels while the split view shows.

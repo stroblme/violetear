@@ -15,6 +15,7 @@ use super::sliders::{BANDS, COLOR, DETAIL, LIGHT, Slider, Unit, WHITE_BALANCE, o
 use super::{Edit, histogram, presets, save};
 use crate::loupe::Tool;
 use adw::prelude::*;
+use colibri_core::Kind;
 use colibri_core::develop::{self, Detail, Histogram, Params};
 use gtk::{gdk, glib};
 use std::cell::{Cell, RefCell};
@@ -49,6 +50,8 @@ pub struct Pane {
     reverts: RefCell<Vec<(gtk::Revealer, Reset)>>,
     reset_all: gtk::Button,
     overwrite: gtk::Button,
+    /// Says in Overwrite's place that a RAW is saved with Save As alone.
+    raw_note: gtk::Label,
     /// The looks' toggles, in `develop::looks()`'s order.
     looks: RefCell<Vec<gtk::ToggleButton>>,
     /// The split view's toggle, before and after side by side in the loupe.
@@ -104,6 +107,13 @@ impl Pane {
             reverts: RefCell::default(),
             reset_all: gtk::Button::with_label("Reset All"),
             overwrite: gtk::Button::with_label("Overwrite…"),
+            raw_note: gtk::Label::builder()
+                .label("A RAW is never overwritten, so Save As keeps its edits in a new file")
+                .wrap(true)
+                .xalign(0.0)
+                .visible(false)
+                .css_classes(["caption", "dim-label"])
+                .build(),
             looks: RefCell::default(),
             split: gtk::ToggleButton::builder()
                 .label("Before and After")
@@ -273,7 +283,8 @@ impl Pane {
         let weak = self.edit.borrow().clone();
         button.connect_clicked(move |_| {
             if let Some(edit) = weak.upgrade() {
-                edit.change("reset-group", reset);
+                let kind = edit.kind();
+                edit.change("reset-group", |p| *p = reverted(p, reset, kind));
                 edit.end_step();
             }
         });
@@ -367,10 +378,14 @@ impl Pane {
                 edit.change_from_pane(step, move |p| set(p, v as f32));
             }
         });
-        let default = f64::from(get(&Params::default()));
+        // To the photo's baseline, which a RAW's contrast is not at the identity.
         let reset = {
-            let adjustment = adjustment.clone();
-            move || adjustment.set_value(default)
+            let (adjustment, weak, get) =
+                (adjustment.clone(), self.edit.borrow().clone(), get.clone());
+            move || {
+                let kind = weak.upgrade().map_or(Kind::Image, |e| e.kind());
+                adjustment.set_value(f64::from(get(&Params::baseline(kind))));
+            }
         };
         on_double_click(&line, reset.clone());
         on_double_click(&scale, reset.clone());
@@ -482,6 +497,12 @@ impl Pane {
         (self.overwrite).set_tooltip_text(Some(why.unwrap_or("Overwrite the Original")));
     }
 
+    /// Say in Overwrite's place that a RAW is never overwritten, while the pane edits one.
+    pub fn show_raw(&self, raw: bool) {
+        self.overwrite.set_visible(!raw);
+        self.raw_note.set_visible(raw);
+    }
+
     /// Reset All and the saves, at the foot of the pane.
     fn actions(&self) {
         let save = gtk::Button::builder()
@@ -518,6 +539,7 @@ impl Pane {
             .build();
         foot.append(&save);
         foot.append(&more);
+        foot.append(&self.raw_note);
         self.column.append(&foot);
     }
 
@@ -587,8 +609,9 @@ impl Pane {
     /// Show each look as on while `params` hold it, and each Revert and Reset All only where it
     /// would change `params`.
     pub fn show_changes(&self, params: &Params) {
+        let kind = (self.edit.borrow().upgrade()).map_or(Kind::Image, |e| e.kind());
         for (revert, reset) in self.reverts.borrow().iter() {
-            let shown = resets(params, *reset);
+            let shown = resets(params, *reset, kind);
             // The keyboard goes to the group's header as the Revert it is on fades out.
             if !shown
                 && revert.focus_child().is_some()
@@ -599,7 +622,7 @@ impl Pane {
             revert.set_reveal_child(shown);
         }
         // Overwrite… takes Reset All's place, and the keyboard with it.
-        let changed = *params != Params::default();
+        let changed = *params != Params::baseline(kind);
         if !changed && self.reset_all.is_focus() {
             self.overwrite.grab_focus();
         }
@@ -631,10 +654,21 @@ impl Pane {
 }
 
 /// Whether `reset` would change `params`, so its Revert has something to put back.
-fn resets(params: &Params, reset: Reset) -> bool {
-    let mut reset_params = params.clone();
-    reset(&mut reset_params);
-    reset_params != *params
+fn resets(params: &Params, reset: Reset, kind: Kind) -> bool {
+    reverted(params, reset, kind) != *params
+}
+
+/// `params` with the group `reset` puts back at the baseline of a photo of `kind`, which for a
+/// RAW holds some contrast where the identity holds none.
+fn reverted(params: &Params, reset: Reset, kind: Kind) -> Params {
+    let (base, mut out) = (Params::baseline(kind), params.clone());
+    reset(&mut out);
+    let mut cleared = base.clone();
+    reset(&mut cleared);
+    match cleared == base {
+        true => out,
+        false => out.rebased(Kind::Image, kind),
+    }
 }
 
 /// A list of a group's rows, on the pane's own background.
@@ -696,11 +730,19 @@ mod tests {
     #[test]
     fn a_revert_shows_only_where_it_would_change_the_photo() {
         let reset: Reset = |p| p.exposure = 0.0;
-        assert!(!resets(&Params::default(), reset));
+        assert!(!resets(&Params::default(), reset, Kind::Image));
         let mut params = Params::default();
         params.tone.contrast = 0.3;
-        assert!(!resets(&params, reset), "another group's change");
+        assert!(
+            !resets(&params, reset, Kind::Image),
+            "another group's change"
+        );
         params.exposure = 0.5;
-        assert!(resets(&params, reset));
+        assert!(resets(&params, reset, Kind::Image));
+        // A RAW's contrast at its baseline is none of the photo's edits.
+        let light: Reset = |p| p.tone = Default::default();
+        let raw = Params::baseline(Kind::Raw);
+        assert!(!resets(&raw, light, Kind::Raw));
+        assert_eq!(reverted(&params, light, Kind::Raw).tone, raw.tone);
     }
 }

@@ -23,7 +23,7 @@ use crate::decode::{self, Rgba32F};
 use crate::develop::{self, Params};
 use crate::fs::Etag;
 use crate::rename::{self, Template};
-use crate::{Error, Result, color, sidecar};
+use crate::{Error, Kind, Result, color, sidecar};
 
 /// The watermark's typeface, DejaVu Sans Bold 2.37, under the Bitstream Vera licence.
 const FONT: &[u8] = include_bytes!("../fonts/DejaVuSans-Bold.ttf");
@@ -358,10 +358,14 @@ fn write_both(
 
 /// What becomes of the sidecar beside the destination, `None` for none or, writing over the source
 /// (`same`), for its own as it is. A copy gets what [`carried_xmp`] keeps of `source`'s sidecar,
-/// and the source keeps its own as [`sidecar::for_overwrite`] leaves it, and without the place
-/// unless `metadata` keeps all.
+/// Lightroom's for a RAW without one of its own, and the source keeps its own as
+/// [`sidecar::for_overwrite`] leaves it, and without the place unless `metadata` keeps all.
 fn sidecar_beside(source: &Path, metadata: Metadata, same: bool) -> Result<Option<Vec<u8>>> {
-    let path = sidecar::path_for(source);
+    let own = sidecar::path_for(source);
+    let path = match own.exists() || same {
+        true => own,
+        false => sidecar::lightroom_for(source)?.unwrap_or(own),
+    };
     let xmp = match crate::fs::read(&path) {
         Ok((xmp, _)) => xmp,
         Err(Error::NotFound(_)) => return Ok(None),
@@ -535,9 +539,9 @@ fn over(px: &mut [f32], color: [f32; 3], alpha: f32) {
     px[3] = total;
 }
 
-/// [`export`] for each of `sources` into `dest_dir`, as many at once as the memory holds
-/// ([`files_at_once`]), each named by `opts.template` with the format's extension, `{name}` by
-/// default, in the folders the template's `/` makes.
+/// [`export`] for each of `sources` into `dest_dir` with the adjustments `params` gives it, as
+/// many at once as the memory holds ([`files_at_once`]), each named by `opts.template` with the
+/// format's extension, `{name}` by default, in the folders the template's `/` makes.
 ///
 /// The results come in the order of `sources`, and a name two sources share goes to the first of
 /// them, the others refused as [`Error::Exists`]. `progress` hears how many are done after each.
@@ -545,7 +549,7 @@ fn over(px: &mut [f32], color: [f32; 3], alpha: f32) {
 /// as [`Error::Cancelled`].
 pub fn export_batch(
     sources: &[PathBuf],
-    params: &Params,
+    params: impl Fn(&Path) -> Params + Sync,
     dest_dir: &Path,
     opts: &ExportOptions,
     cancel: &AtomicBool,
@@ -560,15 +564,23 @@ pub fn export_batch(
             Ok(dest) => {
                 let dir = dest.parent().unwrap_or(dest_dir);
                 (std::fs::create_dir_all(dir).map_err(|e| Error::io(dir.display(), e)))
-                    .and_then(|()| export(&sources[i], params, dest, opts))
+                    .and_then(|()| export(&sources[i], &params(&sources[i]), dest, opts))
                     .map(|()| dest.clone())
             }
         }
     };
-    // From the EXIF or the file's header, as `image`'s reader would read a whole JPEG for it.
+    // From the EXIF or the file's header, as `image`'s reader would read a whole JPEG for it, and
+    // a RAW's from its photosites, where its EXIF's is often its thumbnail's. A RAW's save peaked
+    // at 32 bytes a pixel of them.
+    let size = |s: &PathBuf| match Kind::of(s) {
+        Some(Kind::Raw) => crate::raw::size(s).ok(),
+        _ => crate::exif::read(s)
+            .ok()
+            .map(|exif| (exif.width, exif.height)),
+    };
     let pixels = (sources.first())
-        .and_then(|s| crate::exif::read(s).ok())
-        .map(|exif| u64::from(exif.width) * u64::from(exif.height))
+        .and_then(size)
+        .map(|(width, height)| u64::from(width) * u64::from(height))
         .filter(|&pixels| pixels > 0);
     let cores = std::thread::available_parallelism().map_or(1, |n| n.get());
     let threads = files_at_once(available_memory(), pixels, cores);
@@ -1135,6 +1147,50 @@ mod tests {
         assert_eq!(decode::decode(&dest).unwrap().pixels.width, 400);
     }
 
+    /// A RAW saves from its development whole, in the colours its generated DNG recorded, with
+    /// its camera in the EXIF and Lightroom's sidecar copied where it has none of its own.
+    #[test]
+    fn a_raw_saves_from_its_development() {
+        let dir = tempfile::tempdir().unwrap();
+        let jpeg = std::fs::read(photo(dir.path())).unwrap();
+        let source = dir.path().join("IMG_1.DNG");
+        // Turned as the fixture's EXIF turns it.
+        std::fs::write(
+            &source,
+            crate::testing::dng(&jpeg, 6, "2025:08:03 06:43:56"),
+        )
+        .unwrap();
+        std::fs::write(dir.path().join("IMG_1.xmp"), XMP).unwrap();
+        let dest = dir.path().join("out.png");
+        let opts = ExportOptions {
+            format: Format::Png,
+            ..ExportOptions::default()
+        };
+        // Two EV down, one undoing the development's lift, puts the middle under the roll-off's
+        // knee, at half the JPEG's light.
+        let params = Params {
+            exposure: -2.0,
+            ..Params::default()
+        };
+        export(&source, &params, &dest, &opts).unwrap();
+        let (saved, want) = (
+            decode::decode(&dest).unwrap(),
+            decode::decode(&photo(dir.path())).unwrap(),
+        );
+        assert_eq!(saved.size, want.size);
+        let (w, h) = (want.pixels.width as usize, want.pixels.height as usize);
+        let middle = 4 * (h / 2 * w + w / 2);
+        for c in 0..3 {
+            let (got, want) = (
+                saved.pixels.data[middle + c],
+                want.pixels.data[middle + c] / 2.0,
+            );
+            assert!((got - want).abs() < 0.02, "{c}: {got} for {want}");
+        }
+        assert_eq!(crate::exif::read(&dest).unwrap().camera(), "Canon EOS R6");
+        assert_eq!(sidecar::read(&dest).unwrap().rating, Some(4));
+    }
+
     #[test]
     fn an_export_takes_the_size_of_its_crop() {
         let dir = tempfile::tempdir().unwrap();
@@ -1495,6 +1551,26 @@ mod tests {
         assert_eq!(sidecar::read(&source).unwrap().rating, Some(1));
     }
 
+    /// A batch of RAWs saves each from its development whole, its memory reckoned from its
+    /// photosites.
+    #[test]
+    fn a_batch_saves_raws_from_their_development() {
+        let dir = tempfile::tempdir().unwrap();
+        let jpeg = std::fs::read(photo(dir.path())).unwrap();
+        let sources = ["a.DNG", "b.DNG"].map(|name| {
+            let path = dir.path().join(name);
+            std::fs::write(&path, crate::testing::dng(&jpeg, 6, "2025:08:03 06:43:56")).unwrap();
+            path
+        });
+        assert_eq!(crate::raw::size(&sources[0]).unwrap(), (600, 400));
+        let go = AtomicBool::new(false);
+        let out = dir.path().join("out");
+        let opts = ExportOptions::default();
+        for saved in export_batch(&sources, |_| Params::default(), &out, &opts, &go, |_| {}) {
+            assert_eq!(decode::decode(&saved.unwrap()).unwrap().size, (400, 600));
+        }
+    }
+
     #[test]
     fn a_batch_names_by_the_source_and_gives_a_shared_name_to_the_first() {
         let dir = tempfile::tempdir().unwrap();
@@ -1511,9 +1587,16 @@ mod tests {
         let gone = dir.path().join("gone.jpg");
         let sources = [first, second, gone.clone()];
         let go = AtomicBool::new(false);
-        let results = export_batch(&sources, &Params::default(), &out, &opts, &go, |_| {
-            calls.fetch_add(1, Ordering::Relaxed);
-        });
+        let results = export_batch(
+            &sources,
+            |_| Params::default(),
+            &out,
+            &opts,
+            &go,
+            |_| {
+                calls.fetch_add(1, Ordering::Relaxed);
+            },
+        );
         let named = out.join("IMG_0104-edit.jpg");
         assert_eq!(results[0], Ok(named.clone()));
         assert_eq!(results[1], Err(Error::Exists(named.display().to_string())));
@@ -1537,7 +1620,14 @@ mod tests {
         let sources = [source.clone()];
         assert_eq!(destinations(&sources, dir.path(), &opts)[0], refused);
         let go = AtomicBool::new(false);
-        let results = export_batch(&sources, &Params::default(), dir.path(), &opts, &go, |_| {});
+        let results = export_batch(
+            &sources,
+            |_| Params::default(),
+            dir.path(),
+            &opts,
+            &go,
+            |_| {},
+        );
         assert_eq!(results, [refused]);
         assert_eq!(Etag::of(&source).unwrap(), before);
     }
@@ -1550,7 +1640,7 @@ mod tests {
         let out = dir.path().join("out");
         let stop = AtomicBool::new(true);
         let opts = ExportOptions::default();
-        let results = export_batch(&sources, &Params::default(), &out, &opts, &stop, |_| {});
+        let results = export_batch(&sources, |_| Params::default(), &out, &opts, &stop, |_| {});
         assert_eq!(results, [Err(Error::Cancelled)]);
         assert!(!out.exists());
     }
@@ -2008,7 +2098,7 @@ mod tests {
         };
         let go = AtomicBool::new(false);
         let sources = [second, first];
-        let results = export_batch(&sources, &Params::default(), &out, &opts, &go, |_| {});
+        let results = export_batch(&sources, |_| Params::default(), &out, &opts, &go, |_| {});
         // The scan's capture time is its mtime, today, after the photo's 2025.
         let year = chrono::Local::now().format("%Y").to_string();
         assert_eq!(results[1], Ok(out.join("2025/trip_01.jpg")));
