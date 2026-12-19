@@ -110,6 +110,11 @@ drill_prefs() {
 		env COLIBRI_BENCH_PREFS=1 timeout 60 "$colibri"
 }
 
+drill_hidden() {
+	expect 'bench hidden add=true hid=2025/2025-08 Alps outside=refused' "Preferences offered no Add Folders… under Hidden Folders or hid a folder outside the library" \
+		on_copy COLIBRI_BENCH_HIDDEN=1
+}
+
 drill_grid() {
 	expect 'bench grid unselected kept=true' "the grid never painted its thumbnails or let the cells on screen wait after a jump or selected a photo again after Ctrl+Shift+A" \
 		on_bulk COLIBRI_BENCH_GRID=1

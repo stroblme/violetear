@@ -9,6 +9,11 @@
 //!   `<file.png>`, then `bench shot <file.png>`. A picture that cannot be written exits 1.
 //! - `COLIBRI_BENCH_PREFS=1`: `bench prefs open <ms>`, from asking for Preferences to the first
 //!   frame that shows it, asked once the window has built the dialog on idle.
+//! - `COLIBRI_BENCH_HIDDEN=1` (or `<file.png>` for a picture of the dialog) with a folder inside
+//!   `/tmp`: opens Preferences, finds Add Folders… under Hidden Folders, hides `2025/2025-08 Alps`
+//!   as picking it there does with a folder outside the library beside it, and prints `bench
+//!   hidden add=true hid=<rels> outside=refused rows=<n>`, exiting 1 unless only the library's
+//!   folder was hidden.
 //! - `COLIBRI_BENCH_GRID=1` with a folder: `bench grid painted <ms> <n>`, from `main` to the first
 //!   frame with a thumbnail, or the broken-image sign, in every cell on screen, `n` of them
 //!   thumbnails. With the 3000 more photos `make drills` links into the folder it shows every
@@ -503,6 +508,9 @@ pub fn install_bench_hooks(window: &Rc<Window>) {
     if std::env::var_os("COLIBRI_BENCH_PREFS").is_some() {
         prefs(window);
     }
+    if let Some(shot) = std::env::var_os("COLIBRI_BENCH_HIDDEN") {
+        hidden(window, PathBuf::from(shot));
+    }
     if std::env::var_os("COLIBRI_BENCH_GRID").is_some() {
         grid::grid(window);
     }
@@ -823,6 +831,84 @@ fn prefs(window: &Rc<Window>) {
         };
         println!("bench prefs open {:.1}", ms(asked));
         true
+    });
+}
+
+/// `COLIBRI_BENCH_HIDDEN`: Preferences on the library, whose Hidden Folders ends in Add Folders…,
+/// which hides `2025/2025-08 Alps` as its pick would and refuses a folder outside the library.
+fn hidden(window: &Rc<Window>, picture: PathBuf) {
+    let (weak, win) = (Rc::downgrade(window), window.window.downgrade());
+    glib::spawn_future_local(async move {
+        let root = until(&win, || ready(&*weak.upgrade()?, 1, "hidden")).await;
+        let Some(window) = weak.upgrade() else {
+            return;
+        };
+        let _ = WidgetExt::activate_action(&window.window, "win.preferences", None);
+        let prefs = window.prefs();
+        let rows = |title: &str| {
+            let dialog = prefs.dialog().clone().upcast::<gtk::Widget>();
+            let mut found = Vec::new();
+            let mut stack = vec![dialog];
+            while let Some(widget) = stack.pop() {
+                let titled = widget.downcast_ref::<adw::PreferencesRow>();
+                if titled.is_some_and(|r| r.title() == title && r.is_mapped()) {
+                    found.push(widget.clone());
+                }
+                stack.extend(std::iter::successors(widget.first_child(), |c| {
+                    c.next_sibling()
+                }));
+            }
+            found
+        };
+        let add = soon(
+            &win,
+            10,
+            "hidden",
+            "Hidden Folders shows no Add Folders…",
+            || rows("Add Folders…").into_iter().next(),
+        )
+        .await;
+        let alps = "2025/2025-08 Alps";
+        let outside = prefs.hide(&[root.join(alps), PathBuf::from("/tmp")]);
+        let hid = window.hidden();
+        let listed = soon(&win, 10, "hidden", "the hidden folder never listed", || {
+            rows(alps).into_iter().next().map(|_| rows(alps).len())
+        })
+        .await;
+        println!(
+            "bench hidden add=true hid={} outside={} rows={listed}",
+            hid.join(","),
+            if outside.is_some() {
+                "refused"
+            } else {
+                "taken"
+            },
+        );
+        if hid != [alps] || outside.is_none() {
+            fail(
+                "hidden",
+                "the pick was not hidden or a folder outside the library was",
+            );
+        }
+        if picture != Path::new("1") {
+            // Scrolled to the end, where Hidden Folders and its Add Folders… are, the row built
+            // again as the hidden folder was listed.
+            let add = rows("Add Folders…").into_iter().next().unwrap_or(add);
+            let scroller = add.ancestor(gtk::ScrolledWindow::static_type());
+            if let Some(scroller) = scroller.and_downcast::<gtk::ScrolledWindow>() {
+                let a = scroller.vadjustment();
+                a.set_value(a.upper() - a.page_size());
+            }
+            glib::timeout_future(Duration::from_millis(400)).await;
+            // Again after a frame until there is a picture of the window.
+            for _ in 0..40 {
+                if shot(&window.window, &picture) {
+                    break;
+                }
+                glib::timeout_future(Duration::from_millis(50)).await;
+            }
+        }
+        quit(&win);
     });
 }
 

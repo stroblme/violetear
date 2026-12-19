@@ -4,8 +4,9 @@
 use crate::shell::Shell;
 use adw::prelude::*;
 use colibri_core::config::{Config, Theme};
-use gtk::glib;
+use gtk::{gio, glib};
 use std::cell::{Cell, RefCell};
+use std::path::Path;
 use std::rc::Rc;
 
 /// The theme choices, in the order the combo row lists them.
@@ -67,6 +68,20 @@ impl Preferences {
     /// Set the rows to a config taken in from the file, writing nothing back.
     pub fn refresh(&self) {
         self.rows.refresh();
+    }
+
+    /// Hide the folders at `paths` as picking them with Add Folders… does, which
+    /// `COLIBRI_BENCH_PREFS` cannot under Xvfb, answering one that is not a folder of the library.
+    #[cfg(feature = "bench")]
+    pub fn hide(&self, paths: &[std::path::PathBuf]) -> Option<std::path::PathBuf> {
+        let root = self.library.borrow().clone()?;
+        hide_picked(&self.rows, &root, paths)
+    }
+
+    /// The dialog, for `COLIBRI_BENCH_PREFS`.
+    #[cfg(feature = "bench")]
+    pub fn dialog(&self) -> &adw::PreferencesDialog {
+        &self.dialog
     }
 }
 
@@ -226,7 +241,8 @@ fn slideshow_group(rows: &Rc<Rows>) -> adw::PreferencesGroup {
 }
 
 /// The library's folders hidden from the grid, a row each with a button showing it in the grid
-/// again, after accent's agent folders, and nothing while no library is open.
+/// again, after accent's agent folders, then Add Folders… for a library here, and nothing while no
+/// library is open.
 fn hidden_group(rows: &Rc<Rows>, library: &Rc<RefCell<Option<String>>>) -> adw::PreferencesGroup {
     let group = adw::PreferencesGroup::builder()
         .title("Hidden Folders")
@@ -235,7 +251,7 @@ fn hidden_group(rows: &Rc<Rows>, library: &Rc<RefCell<Option<String>>>) -> adw::
         )
         .visible(false)
         .build();
-    let shown: RefCell<Vec<adw::ActionRow>> = RefCell::default();
+    let shown: RefCell<Vec<gtk::Widget>> = RefCell::default();
     let (weak, library) = (Rc::downgrade(rows), library.clone());
     rows.follow(&group, move |group, config| {
         for row in shown.take() {
@@ -266,10 +282,91 @@ fn hidden_group(rows: &Rc<Rows>, library: &Rc<RefCell<Option<String>>>) -> adw::
             });
             row.add_suffix(&show);
             group.add(&row);
-            shown.borrow_mut().push(row);
+            shown.borrow_mut().push(row.upcast());
+        }
+        // A library elsewhere has no folders this machine's chooser can browse.
+        if Path::new(&address).is_absolute() {
+            let add = adw::ButtonRow::builder()
+                .title("Add Folders…")
+                .start_icon_name("list-add-symbolic")
+                .build();
+            let (weak, address) = (weak.clone(), address.clone());
+            add.connect_activated(move |add| {
+                if let Some(rows) = weak.upgrade() {
+                    pick_hidden(add, &rows, &address);
+                }
+            });
+            group.add(&add);
+            shown.borrow_mut().push(add.upcast());
         }
     });
     group
+}
+
+/// Hide the folders picked in the folder chooser, opened at the library root, as a folder's menu
+/// in the Folders pane hides one, and say so of a pick outside the library, as accent's
+/// Preferences adds an agent's folders.
+fn pick_hidden(add: &adw::ButtonRow, rows: &Rc<Rows>, root: &str) {
+    let chooser = gtk::FileDialog::builder()
+        .title("Hide Folders")
+        .initial_folder(&gio::File::for_path(root))
+        .build();
+    let window = add.root().and_downcast::<gtk::Window>();
+    let dialog = add.ancestor(adw::PreferencesDialog::static_type());
+    let dialog = dialog.and_downcast::<adw::PreferencesDialog>();
+    let (rows, root, dialog) = (
+        Rc::downgrade(rows),
+        root.to_string(),
+        dialog.map(|d| d.downgrade()),
+    );
+    chooser.select_multiple_folders(window.as_ref(), gio::Cancellable::NONE, move |picked| {
+        let (Ok(picked), Some(rows)) = (picked, rows.upgrade()) else {
+            return;
+        };
+        let paths: Vec<_> = (picked.iter::<gio::File>().flatten())
+            .filter_map(|f| f.path())
+            .collect();
+        let outside = hide_picked(&rows, &root, &paths);
+        if let (Some(dialog), Some(path)) = (dialog.and_then(|d| d.upgrade()), outside) {
+            let says = format!("{} is not a folder inside this library", path.display());
+            dialog.add_toast(adw::Toast::new(&says));
+        }
+    });
+}
+
+/// Hide the folders at `paths` of the library at `root`, answering one that is not a folder of
+/// it.
+fn hide_picked(
+    rows: &Rows,
+    root: &str,
+    paths: &[std::path::PathBuf],
+) -> Option<std::path::PathBuf> {
+    let mut outside = None;
+    for path in paths {
+        match library_folder(Path::new(root), path) {
+            Some(rel) => rows.set(|c| c.set_hidden(root, &rel, true)),
+            None => outside = Some(path.clone()),
+        }
+    }
+    rows.refresh();
+    outside
+}
+
+/// `picked` as a folder of the library at `root`, relative to it as the Folders pane names it,
+/// `None` for the root itself or a place outside it. A pick through a link to the root, as the
+/// chooser may give, is taken relative to where the link leads.
+fn library_folder(root: &Path, picked: &Path) -> Option<String> {
+    let rel = match picked.strip_prefix(root) {
+        Ok(rel) => rel.to_path_buf(),
+        Err(_) => {
+            let real = picked.canonicalize().ok()?;
+            real.strip_prefix(root.canonicalize().ok()?)
+                .ok()?
+                .to_path_buf()
+        }
+    };
+    let rel = rel.to_str()?;
+    (!rel.is_empty() && picked.is_dir()).then(|| rel.to_string())
 }
 
 /// Where `theme` sits in [`THEMES`].
@@ -334,4 +431,34 @@ pub(crate) fn close_on_outside_press(dialog: &adw::Dialog) {
         dialog.close();
     });
     dialog.add_controller(gesture);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::library_folder;
+
+    /// A pick names a folder of the library as the Folders pane does, never the root or a place
+    /// outside it.
+    #[test]
+    fn a_pick_is_a_folder_of_the_library() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().join("library");
+        std::fs::create_dir_all(root.join("2025/Alps")).unwrap();
+        std::fs::create_dir_all(dir.path().join("elsewhere")).unwrap();
+        let folder = |picked: &std::path::Path| library_folder(&root, picked);
+        assert_eq!(
+            folder(&root.join("2025/Alps")).as_deref(),
+            Some("2025/Alps")
+        );
+        assert_eq!(folder(&root), None, "the root");
+        assert_eq!(folder(&dir.path().join("elsewhere")), None);
+        assert_eq!(folder(&root.join("2025/none")), None, "no folder there");
+        let link = dir.path().join("link");
+        std::os::unix::fs::symlink(&root, &link).unwrap();
+        assert_eq!(
+            folder(&link.join("2025")).as_deref(),
+            Some("2025"),
+            "through a link to the root"
+        );
+    }
 }
