@@ -551,7 +551,7 @@ It follows the [GNOME Human Interface Guidelines](https://developer.gnome.org/hi
   Save Search as Smart Album… (`win.save-search`, its `+` button and the palette) asks for a name for the grid's search, a name an album holds taking the new query, and a rename refuses a name another album holds.
   A deleted album comes back from the toast's Undo, and every change goes through the shell into `config.toml`, so a hand edit of the file shows in the list too.
 - Timeline is a `GtkListView` over a `GtkTreeListModel` of years, their months and their days with each one's count, the undated last under No Date, which searches `taken:none`.
-  It counts the photos as the grid shows them, a stack once while stacks show and every file on its own while they do not, a RAW without a capture time of its own on its JPEG's day, and counts again as the Stacks toggle moves (user decision 2026-12-16).
+  It counts the photos as the grid shows them, a stack once while stacks show and every file on its own while they do not, a RAW without a capture time of its own on its JPEG's day, and counts again as the Stacks toggle moves (user decision 2026-12-16) or the burst gap changes.
   A search for a span still reads each file's own capture time, so with stacks off such a RAW counts in its JPEG's span but lists under No Date.
   Each row's key is its span as `taken:` reads it, and each span's children are a store of their own, spliced as the counts change, so a row that stays keeps its expansion and only its count moves.
   The months and days are named in the user's language as GLib's `g_date_time_format` names them, a month in the form it takes alone (`%OB`).
@@ -608,7 +608,10 @@ It follows the [GNOME Human Interface Guidelines](https://developer.gnome.org/hi
 ### Loupe
 
 - One photo fitted to the tab until zoomed, decoded on a worker at the monitor's size (`decode::decode_scaled`), converted for the screen (`color::to_srgb8`) and shown as a `GdkMemoryTexture` in a `GtkPicture`.
-  The photos either side of it are decoded ahead, so a step lands at once.
+  The two photos after it in the direction of the last step and the one behind it are decoded ahead, so a step lands at once, while a turn back lets go of what lay the other way (user decision 2026-12-19).
+  The loupe holds those four previews at most, each about 87 MB at 2560 pixels with the linear copy the editor renders from beside its texture.
+- A photo still decoding shows the thumbnail the grid holds of it blurred where the photo will be drawn, at the zoom a step kept or fitted, with the corner's spinner of a zoom past the preview (Loading), and the blur fades away as the photo lands, so the loupe never sits blank on a large photo (user decision 2026-12-19).
+  A photo whose thumbnail the grid does not hold, and an edited one, which never shows as it was, wait blank and then with the spinner as before.
 - A RAW shows its largest embedded picture at the monitor's size, as its thumbnail is made, and a zoom counts that picture's pixels, so a zoom past them enlarges it and shows nothing sharper until RAW development exists, while the Edit pane and the tools leave it alone.
 - Another file the core cannot decode shows as GDK reads it, else as its thumbnail, else as an `AdwStatusPage` saying why it cannot be shown yet, while GDK never reads a RAW or a video, which it would read whole.
 - Zoom and pan follow accent's image tab, so `+` and `-` step a tenth, `Ctrl+0` fits and `Ctrl+1` is 100 %, Ctrl+scroll keeps what is under the pointer there, a pinch zooms between the fingers, and a drag moves a zoomed photo.
@@ -619,6 +622,7 @@ It follows the [GNOME Human Interface Guidelines](https://developer.gnome.org/hi
   A side of the photo shorter than the view is centred in it, so its point stays put only once the photo fills that side, and a zoom keeps the point from where the centring had put it.
 - Left and Right step through the grid's photos in its order, and Escape goes back to the grid with the photo selected there.
   A step keeps the zoom and the place, as Lightroom does, so the next photo shows the same point at the same zoom, counted in fractions of each photo's width and height as compare's linked zoom counts it, and a photo at fit stays at fit (user decision 2026-12-17).
+  A step across a video keeps the zoom for the photo after it, and `Ctrl+0` or `Ctrl+1` pressed while the photo stepped to still decodes is the zoom it lands at.
   A photo opened from the grid or elsewhere starts fitted.
 - A right click on the photo, or the Menu key or Shift+F10, opens its menu (Photo menu), while the primary button stays the pan's and the tools'.
 - An edited photo shows in the loupe's photo view in place of its decode, as the engine renders the preview the loupe's store keeps in linear light, on one thread holding one `Pipeline`, so each stage's output is kept from one render to the next.
@@ -639,6 +643,7 @@ It follows the [GNOME Human Interface Guidelines](https://developer.gnome.org/hi
   Heal (`Q`), clone and red-eye place a disc by click, a spot's source beside it, a drag moves the disc or its source, `[` and `]` size it and Delete removes the one picked.
 - The loupe and each side of compare are one photo view (`viewer.rs`), and the loupe, compare and survey each decode through a store of their own (`decodes.rs`), told of each decode as it lands.
   A store lets go of the decodes of the photos its view has left, so one that has not started never starts and one running is dropped as it lands, and stepping fast never waits behind photos stepped past.
+  It runs three decodes at once and queues the rest in the order asked, as each holds its photo's whole pixels while it reads them, about 100 MB for a 33 MP JPEG.
 - A video plays in place of the photo view in a `GtkVideo` with its controls, through GTK's own GStreamer backend, and starts muted as it is shown, whether a step, a cull with Auto Advance or the grid brought it there (user decision 2026-12-17).
   Unmuting one, by its volume button or `V`, holds for the rest of the session with the volume it was left at, and Play Videos Automatically (Preferences, `autoplay_videos` in the config, on by default) turned off leaves each video paused on its first frame for Space.
   The video never takes the keyboard, so the arrows still step and the culling keys and the Info pane work on it as on a photo, while the loupe hands it the keys of its own, Space playing and pausing it, `,` and `.` seeking five seconds back and forward, Up and Down turning its volume a tenth and `V` muting and unmuting it.
@@ -652,7 +657,9 @@ It follows the [GNOME Human Interface Guidelines](https://developer.gnome.org/hi
 - `C` in the grid or the loupe shows two photos side by side, as Lightroom's Compare view does, the select on the left and the candidate on the right, each over its name, stars, label and flag.
   With two or more photos selected the candidate steps through the rest of the selection, and with one it steps through the folder from the photo after it.
 - `C` in the duplicates or similar photos tab compares in place, the active photo with the rest of its group, and in the quality tab the selected suspects, or the one selected with the rest of the suspects as the grid takes its folder (user decision 2026-12-16).
-  Compare then steps through a list of its own, which follows the tab as it lists its photos again, taking in the group's new photos or dropping those the tab no longer lists, while a list from the grid stays as it opened.
+  Compare then steps through a list of its own, which follows the tab as it lists its photos again, taking in the group's new photos or dropping those the tab no longer lists.
+  Opened from the grid or the loupe it follows the grid's photos as it lists them again, or the selection's photos it still lists where it opened on a selection, and stays as it is where they hold neither side, as after a side's Open showed another folder.
+  Compare in the menus and the palette is offered by the photos compare would step through, the active photo's group in the duplicates and the suspects in the quality tab.
 - Zoom and pan are linked between the sides, so `+`, `-`, `Ctrl+0`, `Ctrl+1`, Ctrl+scroll, a pinch or a drag on one side brings the other to the same zoom and the same point, counted in fractions of each photo's width and height.
   Along an axis where one side's photo fits, the other's stays where it was, so a portrait beside a landscape keeps each panned along its own.
   Each side holds the zoom asked for to its own floor, so zooming out fits a large photo beside one held at a tenth.
@@ -667,7 +674,7 @@ It follows the [GNOME Human Interface Guidelines](https://developer.gnome.org/hi
 ### Survey
 
 - `N` with two or more photos selected lays them out to fill the tab, as Lightroom's Survey view does, in the rows and columns that show them largest for their average shape, with the last row centred (`survey::layout`).
-  Each photo sits over its name and badges, decoded at half the monitor's size, and a reject is dimmed.
+  Each photo sits over its name and badges, decoded at the size its tile draws it, in whole steps of 256 pixels, and again as its tile grows past a step, and a reject is dimmed.
 - The arrows and a click move the active photo, which the culling keys act on and the Info pane shows, its photo outlined in the accent colour as it is drawn, or where it will be drawn while it is on its way.
 - `/` or the close button in each photo's corner drops it from the survey and from the grid's selection, and dropping the last one closes the tab.
 - Survey follows the grid's selection as it changes, while survey is in front or as it comes to the front again, keeping the active photo where it is still selected, so a survey of compare's photos stays until the selection changes, while an empty selection leaves it as it is.
@@ -928,6 +935,7 @@ It follows the [GNOME Human Interface Guidelines](https://developer.gnome.org/hi
 - A path to a folder or a photo of the library is a link too, absolute, from home, from the shell's folder or from the library root, as `colibri-cli` prints its paths.
   A cell of a table, a run of text between two blanks, is tried whole first, so a path with spaces in it is found, and a path without spaces after it.
   It lights up only once it is found, since VTE lights every match of a pattern it holds, and Ctrl+click shows the folder in the grid or opens the photo in the loupe.
+  A photo the index has yet to list, as one the shell has just written, opens once the grid lists it, within 5 s.
   It is looked up off the main loop, so a slow disk such as sshfs never holds the window up, and lights from the next motion after the answer.
 - A secondary click offers Copy and Paste, New Terminal and Close Tab, and over a link Open Link, Show Folder or Open Photo with Copy Link Address.
 - The title the shell sets names its tab.
@@ -940,7 +948,7 @@ It follows the [GNOME Human Interface Guidelines](https://developer.gnome.org/hi
 - Run a Command (`Ctrl+P`, `Ctrl+Shift+P`) lists the action table's commands that apply to the window as it stands, each with its label and chord, the ones picked in it lately first.
   A command that would do nothing is disabled (`Window::sync_front`), so the palette leaves it out, a photo's menu hides it and its chord goes on to the widget with the keyboard, as accent's `sync_applicable` does.
 - Go to Photo (`Ctrl+E`) lists the library's photos by name over their folders, the ones opened lately in the loupe or compare first while nothing is typed, and the rest in the library's order once a worker has listed them.
-  The list is kept until the library's news, so a second opening is instant, and the photos opened lately are kept for each library in the state directory, a photo gone from the library leaving them and a renamed one staying under its new name.
+  The list is kept until news that may change the photos' names, a photo removed or one it does not hold, or until the hidden folders change, so a write to a photo's sidecar keeps it and a second opening is instant, and the photos opened lately are kept for each library in the state directory, a photo gone from the library leaving them and a renamed one staying under its new name.
   Picking one opens it in the loupe, showing its folder in the grid first where the grid does not list it.
 - Open Recent (`Ctrl+R`) lists the recent libraries but the one open, here or elsewhere, ending with Open Folder…, Open Remote Library… and Add Nextcloud Account…, one of which leads where the query names it.
   A library picked there opens in a window of its own (Opening a library), and each has a cross that forgets it, as Delete does on the row highlighted while the entry has nothing after its caret to delete, after accent's, the highlight staying where it was.
@@ -1020,6 +1028,7 @@ It follows the [GNOME Human Interface Guidelines](https://developer.gnome.org/hi
 ### Preferences
 
 - An `AdwPreferencesDialog` holds an Appearance group, with Theme as an `AdwComboRow` (System, Light, Dark, Solarized) and Focus Mode as an `AdwSwitchRow`, on by default and subtitled with what it fades, a Culling group with Auto Advance, off by default, Delete Whole Stacks, on by default, Edit RAW+JPEG Partners Together, on by default (user decision 2026-12-16), and Play Videos Automatically, on by default (user decision 2026-12-17), a Slideshow group with the Interval in seconds, 4 by default, and the library's Hidden Folders, each with a button that shows it in the grid again, after accent's agent folders.
+  Add Folders… ends Hidden Folders for a library here, the folder chooser opened at the library root with several folders picked at once, and hides them as a folder's menu in the Folders pane does, while a pick outside the library is refused in a toast, as accent's Preferences adds an agent's folders (user decision 2026-12-19).
 - A destructive Restore Defaults `AdwButtonRow` ends it and keeps the recent libraries, the one reopened at startup, the smart albums, the presets, the export presets, the last import's template and mode, the Nextcloud accounts and each library's hidden folders, since they are the user's and not settings with a default.
   It asks nothing first, as what it resets is two picks away from coming back.
 - A click outside it closes it.
@@ -1042,6 +1051,7 @@ It follows the [GNOME Human Interface Guidelines](https://developer.gnome.org/hi
 ### Loading
 
 - A photo's view is up at once and blank, and once its decode has taken 160 ms it shows a centred 32 px `AdwSpinner` and nothing else until the photo lands or says why it cannot be shown, as accent's Loading has it (`loading.rs`).
+  The loupe shows a photo's thumbnail blurred in its place instead where the grid holds one, with the corner's spinner below, as the blurred thumbnail is already the photo, only softer (Loupe).
   It crossfades from the spinner to the photo, so a photo decoded ahead, or within 160 ms, never shows one.
 - The loupe, each side of compare and each tile of survey wait so, each photo with a wait of its own, which a step to another photo ends.
 - A zoom past the preview keeps the preview up while the photo is decoded whole, and once that has taken 160 ms a 16 px spinner on a badge's pill in the view's top right corner says a sharper photo is coming.
