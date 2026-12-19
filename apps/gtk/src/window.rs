@@ -400,6 +400,10 @@ impl Window {
         {
             grid.refresh();
         }
+        // The timeline counts each burst once while stacks show.
+        if old.burst_gap_s != new.burst_gap_s {
+            self.timeline.refresh(self);
+        }
         if old.remote_cache_gib != new.remote_cache_gib {
             colibri_api::transfer::set_limit_gib(new.remote_cache_gib);
         }

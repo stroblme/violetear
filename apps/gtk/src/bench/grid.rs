@@ -203,8 +203,9 @@ pub fn resize(window: &Rc<Window>, shot: PathBuf) {
 /// a year of the timeline opens and picks it, a second closes it and a double click leaves it
 /// open, `bench search timeline clicks open=[true, false, true]`, and the year and No Date count
 /// fewer with stacks than with every photo on its own, `bench search timeline stacked 2025=<n>
-/// none=<m> flat 2025=<n> none=<m>` (pictures at `<shot>.stacked.png` and `<shot>.flat.png`).
-/// Once
+/// none=<m> flat 2025=<n> none=<m>` (pictures at `<shot>.stacked.png` and `<shot>.flat.png`),
+/// and fewer stacks again as soon as the burst gap is a year, `bench search timeline gap
+/// 2025=<n>-><m>`. Once
 /// Escape has hidden it, `Ctrl+F` and BackSpace pressed at once empty it, `bench search backspace
 /// photos=<all>`. It exits 1 where any of it does not hold. A `shot` that is no `1` gets pictures
 /// of the window with the bar shown as `<shot>` and hidden as `<shot>.hidden.png`.
@@ -417,6 +418,23 @@ pub fn search(window: &Rc<Window>, shot: PathBuf) {
             Some(counts()).filter(|c| *c == stacked)
         })
         .await;
+        // A burst gap of a year joins each camera's shots, which the timeline counts at once.
+        let gap = window.shell.config.borrow().burst_gap_s;
+        window.shell.update(|c| c.burst_gap_s = 365.0 * 86_400.0);
+        let why = "the timeline never counted the stacks of a longer burst gap";
+        let joined = soon(&win, 5, "search", why, || {
+            Some(counts()).filter(|c| c[0] < stacked[0])
+        })
+        .await;
+        window.shell.update(|c| c.burst_gap_s = gap);
+        soon(&win, 5, "search", why, || {
+            Some(counts()).filter(|c| *c == stacked)
+        })
+        .await;
+        println!(
+            "bench search timeline gap 2025={}->{}",
+            stacked[0], joined[0]
+        );
         window.panes.set_visible_child_name("folders");
         // Back to the whole library, which the BackSpace step counts against.
         window.pick_folder("");
