@@ -825,7 +825,7 @@ fn encode_tiff<C: ColorType<Inner = u16>>(
         longs.resize(iim.len().next_multiple_of(4), 0);
         (0, 33723, 4, longs)
     }));
-    let mut tiff = TiffEncoder::new(Cursor::new(out))?
+    let mut tiff = TiffEncoder::new(Cursor::new(&mut *out))?
         .with_compression(Compression::Deflate(DeflateLevel::Fast))
         .with_predictor(Predictor::Horizontal);
     // The Exif and GPS directories come first, as the image's own then points at them.
@@ -848,7 +848,81 @@ fn encode_tiff<C: ColorType<Inner = u16>>(
     for (pointer, offset) in pointers {
         dir.write_tag(Tag::from_u16_exhaustive(pointer), offset)?;
     }
-    image.write_data(samples)
+    image.write_data(samples)?;
+    directory_first(out);
+    Ok(())
+}
+
+/// `tiff` with the image's directory in front of the strips, where the `tiff` crate writes it after
+/// them with the strips' offsets and counts, so that a reader of the file's head, as a library over
+/// WebDAV reads its first 1 MiB, finds the directory and the EXIF it points at. Everything after
+/// the strips moves in front of them, and the offsets into what moved are changed to match.
+///
+/// The crate writes in this machine's byte order, little-endian wherever colibri builds.
+fn directory_first(tiff: &mut Vec<u8>) {
+    let u16_at = |t: &[u8], at: usize| usize::from(u16::from_le_bytes([t[at], t[at + 1]]));
+    let u32_at =
+        |t: &[u8], at: usize| u32::from_le_bytes(t[at..at + 4].try_into().unwrap()) as usize;
+    let set = |t: &mut [u8], at: usize, v: usize| {
+        t[at..at + 4].copy_from_slice(&(v as u32).to_le_bytes())
+    };
+    let ifd = u32_at(tiff, 4);
+    let entries: Vec<usize> = (0..u16_at(tiff, ifd)).map(|i| ifd + 2 + 12 * i).collect();
+    let field = |tag| {
+        *entries
+            .iter()
+            .find(|&&e| u16_at(tiff, e) == tag)
+            .expect("strip fields")
+    };
+    let (offsets, counts) = (field(0x0111), field(0x0117));
+    let n = u32_at(tiff, offsets + 4);
+    // A LONG each, in the entry itself for one strip.
+    let at = |t: &[u8], entry: usize, i: usize| match n {
+        1 => entry + 8,
+        _ => u32_at(t, entry + 8) + 4 * i,
+    };
+    let strip = |i| {
+        (
+            u32_at(tiff, at(tiff, offsets, i)),
+            u32_at(tiff, at(tiff, counts, i)),
+        )
+    };
+    let start = (0..n).map(|i| strip(i).0).min().expect("a strip");
+    let tail = (0..n)
+        .map(|i| strip(i).0 + strip(i).1)
+        .max()
+        .expect("a strip");
+    // A directory begins on a word boundary.
+    let pad = (start + ifd - tail) % 2;
+    let moved = |old: usize| match old {
+        _ if old < start => old,
+        _ if old < tail => old + pad + tiff.len() - tail,
+        _ => old - tail + start + pad,
+    };
+    let mut out = Vec::with_capacity(tiff.len() + pad);
+    out.extend_from_slice(&tiff[..start]);
+    out.resize(start + pad, 0);
+    out.extend_from_slice(&tiff[tail..]);
+    out.extend_from_slice(&tiff[start..tail]);
+    set(&mut out, 4, moved(ifd));
+    for entry in entries.iter().map(|&e| moved(e)) {
+        let size = match u16_at(&out, entry + 2) {
+            1 | 2 | 6 | 7 => 1,
+            3 | 8 => 2,
+            4 | 9 | 11 | 13 => 4,
+            _ => 8,
+        };
+        if size * u32_at(&out, entry + 4) > 4 {
+            let value = moved(u32_at(&out, entry + 8));
+            set(&mut out, entry + 8, value);
+        }
+    }
+    for i in 0..n {
+        let at = at(&out, moved(offsets), i);
+        let offset = moved(u32_at(&out, at));
+        set(&mut out, at, offset);
+    }
+    *tiff = out;
 }
 
 /// Write the `fields` of the directory `pointer` names, as [`crate::exif::tiff_fields`] gives
@@ -987,6 +1061,32 @@ mod tests {
                 "{ext}"
             );
         }
+    }
+
+    #[test]
+    fn a_tiffs_directory_and_exif_lie_before_its_strips() {
+        let dir = tempfile::tempdir().unwrap();
+        let source = photo(dir.path());
+        let dest = dir.path().join("out.tif");
+        let opts = ExportOptions {
+            format: Format::Tiff,
+            ..ExportOptions::default()
+        };
+        export(&source, &Params::default(), &dest, &opts).unwrap();
+
+        let bytes = std::fs::read(&dest).unwrap();
+        let mut tiff = tiff::decoder::Decoder::new(Cursor::new(&bytes)).unwrap();
+        let strips = tiff.get_tag_u32_vec(Tag::StripOffsets).unwrap();
+        let first = *strips.iter().min().unwrap() as usize;
+        let ifd = u32::from_le_bytes(bytes[4..8].try_into().unwrap()) as usize;
+        assert!(
+            ifd < first,
+            "the directory at {ifd}, the strips from {first}"
+        );
+        // What a library over WebDAV reads of a file larger than its head.
+        let (exif, _) = crate::exif::read_head(&bytes[..first]);
+        assert_eq!((exif.make.as_str(), exif.width), ("Canon", 400));
+        assert_eq!(decode::decode(&dest).unwrap().pixels.width, 400);
     }
 
     #[test]
