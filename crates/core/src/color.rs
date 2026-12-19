@@ -26,6 +26,59 @@ fn linear_rec2020() -> ColorProfile {
     })
 }
 
+/// The profile a PNG's pixels are in, as the PNG specification ranks the chunks that say so: its
+/// cICP where moxcms makes a profile of it, else its iCCP (`icc`), else sRGB where its sRGB chunk
+/// says so or nothing does, else the curve of its gAMA with the primaries of its cHRM, or sRGB's
+/// without one. `None` stands for sRGB, as for a file without a profile.
+pub(crate) fn png_profile(info: &png::Info, icc: Option<Vec<u8>>) -> Option<Vec<u8>> {
+    let cicp = (info.coding_independent_code_points)
+        .filter(|c| c.matrix_coefficients == 0 && c.is_video_full_range_image)
+        .and_then(|c| {
+            Some(ColorProfile::new_from_cicp(CicpProfile {
+                color_primaries: c.color_primaries.try_into().ok()?,
+                transfer_characteristics: c.transfer_function.try_into().ok()?,
+                matrix_coefficients: MatrixCoefficients::Identity,
+                full_range: true,
+            }))
+        })
+        // One of a transfer moxcms has no curve for, as PQ's or HLG's, is passed over.
+        .filter(ColorProfile::is_matrix_shaper);
+    if let Some(cicp) = cicp {
+        return cicp.encode().ok().or(icc);
+    }
+    if icc.is_some() || info.srgb.is_some() {
+        return icc;
+    }
+    let gamma = info
+        .gama_chunk
+        .map(|g| g.into_value())
+        .filter(|&g| g > 0.0)?;
+    let mut profile = ColorProfile::new_srgb();
+    if let Some(c) = &info.chrm_chunk {
+        let xy = |(x, y): (png::ScaledFloat, png::ScaledFloat)| {
+            moxcms::Chromaticity::new(x.into_value(), y.into_value())
+        };
+        let primaries = moxcms::ColorPrimaries {
+            red: xy(c.red),
+            green: xy(c.green),
+            blue: xy(c.blue),
+        };
+        profile.update_rgb_colorimetry(xy(c.white).to_xyyb(), primaries);
+    }
+    // gAMA holds the exponent that encoded the samples, so the curve that decodes them is its
+    // inverse, and the sRGB code points must not stand in for it.
+    profile.cicp = None;
+    let curve = ToneReprCurve::Parametric(vec![1.0 / gamma]);
+    for trc in [
+        &mut profile.red_trc,
+        &mut profile.green_trc,
+        &mut profile.blue_trc,
+    ] {
+        *trc = Some(curve.clone());
+    }
+    profile.encode().ok()
+}
+
 /// What `create` makes from the profile in `icc`, or from sRGB for a file without one. A profile
 /// that does not parse or convert, or is grey or CMYK while `image` hands out RGB, is read as sRGB
 /// too and taken out of `icc`, so that a save does not tag the pixels with it.

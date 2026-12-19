@@ -26,7 +26,8 @@ pub struct Rgba32F {
 pub struct Decoded {
     /// Upright, straight alpha, values below 0 and above 1 kept.
     pub pixels: Rgba32F,
-    /// The file's embedded ICC profile, `None` for a file read as sRGB.
+    /// The profile the file's pixels are in, its embedded ICC profile or one made of a PNG's cICP
+    /// or gAMA, `None` for a file read as sRGB.
     pub icc: Option<Vec<u8>>,
     /// The file's raw EXIF, a TIFF structure, its Orientation reset to upright as the pixels are.
     pub exif: Option<Vec<u8>>,
@@ -122,9 +123,13 @@ pub(crate) fn read(path: &Path) -> Result<Source> {
         )));
     }
     let failed = |e: image::ImageError| Error::Decode(format!("{}: {e}", path.display()));
-    let jpeg = reader.format() == Some(ImageFormat::Jpeg);
+    let format = reader.format();
+    let jpeg = format == Some(ImageFormat::Jpeg);
     let mut decoder = reader.into_decoder().map_err(failed)?;
-    let icc = decoder.icc_profile().map_err(failed)?;
+    let mut icc = decoder.icc_profile().map_err(failed)?;
+    if format == Some(ImageFormat::Png) {
+        icc = color::png_profile(&png_info(path)?, icc);
+    }
     let exif = decoder.exif_metadata().map_err(failed)?;
     // Only a save reads these, so one that does not read costs only itself. A PNG's decoder hands
     // out its IPTC as ImageMagick's text profile, which is left out.
@@ -143,6 +148,16 @@ pub(crate) fn read(path: &Path) -> Result<Source> {
         iptc,
         orientation,
     })
+}
+
+/// A PNG's chunks up to its pixels, which say what colour space they are in and which `image`
+/// hands out only the iCCP of.
+fn png_info(path: &Path) -> Result<png::Info<'static>> {
+    let file = std::fs::File::open(path).map_err(|e| Error::io(path.display(), e))?;
+    let reader = png::Decoder::new(std::io::BufReader::new(file))
+        .read_info()
+        .map_err(|e| Error::Decode(format!("{}: {e}", path.display())))?;
+    Ok(reader.info().clone())
 }
 
 /// The IPTC-IIM datasets among Photoshop's image `resources`, each `8BIM`, its id, its name as a
@@ -366,6 +381,63 @@ mod tests {
 
         let err = shadow_error(&decode(&path).unwrap(), &rgb);
         assert!(err < 1e-3, "{:.2} % off", err * 100.0);
+    }
+
+    /// The first pixel's linear values, its alpha left out.
+    fn first(path: &Path) -> [f32; 3] {
+        let data = decode(path).unwrap().pixels.data;
+        [data[0], data[1], data[2]]
+    }
+
+    /// Whether `rgb` is grey at `want` to within 1 %.
+    fn grey_at(rgb: [f32; 3], want: f32) -> bool {
+        rgb.iter().all(|v| (v - want).abs() < 0.01 * want)
+    }
+
+    /// Grey 128, which a linear curve keeps at 0.502 and sRGB's takes to 0.216.
+    const LINEAR_128: f32 = 128.0 / 255.0;
+    const SRGB_128: f32 = 0.2158;
+
+    #[test]
+    fn a_pngs_cicp_iccp_srgb_and_gama_are_honoured_in_the_specs_order() {
+        let dir = tempfile::tempdir().unwrap();
+        // BT.709's primaries with a linear transfer, full range.
+        let linear = [1, 8, 0, 1];
+        // Each with a cICP, an iCCP of sRGB, an sRGB chunk and a gAMA of 1 or not.
+        let cases = [
+            ("gama.png", None, false, false, true, LINEAR_128),
+            ("srgb.png", None, false, true, true, SRGB_128),
+            ("iccp.png", None, true, false, true, SRGB_128),
+            ("cicp.png", Some(linear), true, true, true, LINEAR_128),
+            ("none.png", None, false, false, false, SRGB_128),
+        ];
+        for (name, cicp, iccp, srgb, gama, want) in cases {
+            let path = dir.path().join(name);
+            let mut info = png::Info::with_size(1, 1);
+            let icc = iccp.then(|| moxcms::ColorProfile::new_srgb().encode().unwrap());
+            info.icc_profile = icc.map(Into::into);
+            let mut out = Vec::new();
+            let mut encoder = png::Encoder::with_info(&mut out, info).unwrap();
+            encoder.set_color(png::ColorType::Rgb);
+            if srgb {
+                encoder.set_source_srgb(png::SrgbRenderingIntent::Perceptual);
+            }
+            if gama {
+                // An encoding gamma of 1, which the sRGB chunk would otherwise replace.
+                encoder.set_source_gamma(png::ScaledFloat::new(1.0));
+            }
+            let mut writer = encoder.write_header().unwrap();
+            if let Some(cicp) = cicp {
+                writer
+                    .write_chunk(png::chunk::ChunkType(*b"cICP"), &cicp)
+                    .unwrap();
+            }
+            writer.write_image_data(&[128; 3]).unwrap();
+            writer.finish().unwrap();
+            std::fs::write(&path, out).unwrap();
+            let rgb = first(&path);
+            assert!(grey_at(rgb, want), "{name}: {rgb:?} for {want}");
+        }
     }
 
     #[test]
