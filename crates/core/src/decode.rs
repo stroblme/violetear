@@ -33,7 +33,7 @@ pub struct Decoded {
     pub exif: Option<Vec<u8>>,
     /// The file's XMP packet.
     pub xmp: Option<Vec<u8>>,
-    /// A JPEG's IPTC-IIM datasets, from its Photoshop resources.
+    /// A JPEG's IPTC-IIM datasets, from its Photoshop resources, or a TIFF's.
     pub iptc: Option<Vec<u8>>,
 }
 
@@ -138,16 +138,16 @@ pub(crate) fn read(path: &Path) -> Result<Source> {
         icc = color::png_profile(&png_info(path)?, icc);
     }
     let mut exif = decoder.exif_metadata().map_err(failed)?;
-    if format == Some(ImageFormat::Tiff) && exif.is_none() {
-        // `image` hands out none of a TIFF's, which lies in its own directories.
-        exif = crate::exif::of_tiff(path);
-    }
     // Only a save reads these, so one that does not read costs only itself. A PNG's decoder hands
     // out its IPTC as ImageMagick's text profile, which is left out.
     let xmp = decoder.xmp_metadata().ok().flatten();
-    let iptc = (jpeg.then(|| decoder.iptc_metadata().ok().flatten()))
+    let mut iptc = (jpeg.then(|| decoder.iptc_metadata().ok().flatten()))
         .flatten()
         .and_then(|resources| iptc(&resources));
+    if format == Some(ImageFormat::Tiff) {
+        // `image` hands out neither of a TIFF's, which lie in its own directories.
+        (exif, iptc) = crate::exif::of_tiff(path);
+    }
     // From the EXIF just read, or a TIFF's own tag.
     let orientation = decoder.orientation().map_err(failed)?;
     let cmyk = (icc.as_deref())

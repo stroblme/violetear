@@ -256,22 +256,36 @@ pub(crate) fn tiff_fields(tiff: &[u8]) -> Vec<(u16, u16, u16, Vec<u8>)> {
 }
 
 /// Raw EXIF of what a TIFF at `path` holds of [`tiff_fields`]' fields, as a JPEG holds it, since
-/// `image` hands out none of a TIFF's, without its Orientation, as the pixels are turned upright.
-/// `None` where it holds none.
-pub(crate) fn of_tiff(path: &Path) -> Option<Vec<u8>> {
-    let exif = parse(&mut BufReader::new(File::open(path).ok()?)).ok()?;
+/// `image` hands out none of a TIFF's, without its Orientation, as the pixels are turned upright,
+/// beside the IPTC-IIM datasets of its tag 33723 as the file holds them, which Photoshop writes
+/// as LONGs padded with zeros. Each is `None` where it holds none.
+pub(crate) fn of_tiff(path: &Path) -> (Option<Vec<u8>>, Option<Vec<u8>>) {
+    let Some(exif) = (File::open(path).ok()).and_then(|f| parse(&mut BufReader::new(f)).ok())
+    else {
+        return (None, None);
+    };
+    let iptc = (exif.fields())
+        .find(|f| f.ifd_num == In::PRIMARY && f.tag.number() == 33723)
+        .and_then(|f| match &f.value {
+            Value::Byte(bytes) | Value::Undefined(bytes, _) => Some(bytes.clone()),
+            Value::Long(longs) => Some(match exif.little_endian() {
+                true => longs.iter().flat_map(|l| l.to_le_bytes()).collect(),
+                false => longs.iter().flat_map(|l| l.to_be_bytes()).collect(),
+            }),
+            _ => None,
+        });
     let fields: Vec<_> = (exif.fields())
         .filter(|f| directory(f).is_some() && f.tag != Tag::Orientation)
         .filter(|f| !matches!(f.value, Value::Unknown(..)))
         .collect();
     if fields.is_empty() {
-        return None;
+        return (None, iptc);
     }
     let mut writer = ::exif::experimental::Writer::new();
     fields.into_iter().for_each(|f| writer.push_field(f));
     let mut out = Cursor::new(Vec::new());
-    writer.write(&mut out, false).ok()?;
-    Some(out.into_inner())
+    let exif = writer.write(&mut out, false).ok().map(|_| out.into_inner());
+    (exif, iptc)
 }
 
 /// The pointer tag of the directory of a TIFF's own that `field` goes into, the Exif's or the

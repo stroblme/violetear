@@ -389,7 +389,8 @@ fn carried_xmp(path: &Path, xmp: &[u8], metadata: Metadata) -> Result<Option<Vec
 /// its length: all but the place's under [`Metadata::NoGps`], its content location, city,
 /// sublocation, state and country, and the copyright notice alone under
 /// [`Metadata::CopyrightOnly`], with the record version and the character set it is read in.
-/// `None` where none of the application record's is left or they do not read.
+/// `None` where none of the application record's is left or they do not read, while the zeros a
+/// TIFF pads them with to whole LONGs are left behind.
 fn carried_iptc(mut iim: &[u8], metadata: Metadata) -> Option<Vec<u8>> {
     let keep = |set| match metadata {
         Metadata::All => true,
@@ -414,7 +415,7 @@ fn carried_iptc(mut iim: &[u8], metadata: Metadata) -> Option<Vec<u8>> {
         }
         iim = &iim[set.len()..];
     }
-    (iim.is_empty() && any).then_some(out)
+    (iim.iter().all(|&b| b == 0) && any).then_some(out)
 }
 
 /// `pixels` at the size `size` gives them, in linear light by [`decode::resized`].
@@ -1689,6 +1690,16 @@ mod tests {
         assert!(
             bytes.windows(city.len()).any(|w| w == city),
             "the TIFF's IPTC"
+        );
+        // A TIFF's own IPTC goes along too, as the one just saved holds it.
+        let again = dir.path().join("again.jpg");
+        let tiff = dir.path().join("all.tif");
+        export(&tiff, &Params::default(), &again, &ExportOptions::default()).unwrap();
+        let iptc = decode::read(&again).unwrap().iptc.unwrap_or_default();
+        let iptc = String::from_utf8_lossy(&iptc);
+        assert!(
+            iptc.contains("Alps") && iptc.contains("Grindelwald"),
+            "{iptc:?}"
         );
     }
 
