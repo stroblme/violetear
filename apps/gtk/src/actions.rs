@@ -21,6 +21,8 @@ pub const ACTIONS: &[(&str, &str, &[&str])] = &[
     ),
     ("win.nextcloud", "Add Nextcloud Account…", &[]),
     ("win.open-recent", "Open Recent…", &["<Primary>r"]),
+    // The start screen in a window of its own, from the palette and the launcher's menu.
+    ("app.new-window", "New Window", &[]),
     ("win.go-to-photo", "Go to Photo…", &["<Primary>e"]),
     (
         "win.commands",

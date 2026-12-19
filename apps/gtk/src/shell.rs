@@ -53,14 +53,48 @@ impl Shell {
         }
     }
 
+    /// New Window, the `app.new-window` action the launcher's menu and the palette run, after
+    /// accent's: the start screen, as a library with a window of its own would only raise it.
+    pub fn install_app_actions(self: &Rc<Self>, app: &adw::Application) {
+        let action = gio::SimpleAction::new("new-window", None);
+        let shell = Rc::downgrade(self);
+        action.connect_activate(glib::clone!(
+            #[weak]
+            app,
+            move |_, _| {
+                if let Some(shell) = shell.upgrade() {
+                    shell.start_screen(&app);
+                }
+            }
+        ));
+        app.add_action(&action);
+    }
+
+    /// Present a window on the start screen, the one there is already, as there is only ever one.
+    fn start_screen(self: &Rc<Self>, app: &adw::Application) {
+        let empty = (self.windows.borrow().iter())
+            .find(|w| w.library().is_none() && w.tabs.n_pages() == 0)
+            .cloned();
+        empty
+            .unwrap_or_else(|| self.new_window(app))
+            .window
+            .present();
+    }
+
     /// Open what the command line names in the window, built if there is none yet: the folder
-    /// given, else the library it was last on, if that is still there.
+    /// given, else the library it was last on, if that is still there. `--new-window` presents
+    /// the start screen. A folder another window has open raises it, and one the window has no
+    /// room for opens in a window of its own (`Window::leave_for`).
     pub fn command_line(
         self: &Rc<Self>,
         app: &adw::Application,
         command_line: &gio::ApplicationCommandLine,
     ) -> glib::ExitCode {
         let args = command_line.arguments();
+        if args.iter().any(|arg| arg == "--new-window") {
+            self.start_screen(app);
+            return glib::ExitCode::SUCCESS;
+        }
         let folder = match args.get(1) {
             // A library elsewhere is its address, as typed.
             Some(arg) if elsewhere(&arg.to_string_lossy()) => {
@@ -78,40 +112,45 @@ impl Shell {
         let last = (self.config.borrow().last_library.clone())
             .map(|last| last.display().to_string())
             .filter(|last| open.is_none() && (elsewhere(last) || Path::new(last).is_dir()));
+        // Before the opening, which raises the window that takes the library.
+        window.window.present();
         if let Some(address) = folder.or(last) {
             window.open_address(&address);
         }
-        window.window.present();
         glib::ExitCode::SUCCESS
     }
 
-    /// Open the recent library at `address` picked in `from`, as accent's opening does: the
-    /// window that has it open comes to the front, and otherwise it opens in a window of its own,
-    /// so `from` keeps its library and its edits (user decision 2026-12-17). A window with no
-    /// library open takes it itself, as accent's start screen gives way to the vault's window,
-    /// and goes where another window has it, unless it holds a tab, such as a terminal's. A
-    /// folder found gone is said in `from`, as no window of its own would show it.
-    pub fn open_recent(self: &Rc<Self>, from: &Rc<Window>, address: &str) {
-        let open = (self.windows.borrow().iter())
+    /// Open the recent library at `address` picked in `from`, in a window of its own as any
+    /// library opened from a window that has one (`Window::leave_for`), so `from` keeps its
+    /// library and its edits (user decision 2026-12-17), or in `from` itself where `here`, as
+    /// accent's Shift+Return opens a vault in place of the window's own.
+    pub fn open_recent(self: &Rc<Self>, from: &Rc<Window>, address: &str, here: bool) {
+        from.here.set(here);
+        from.open_address(address);
+        from.here.set(false);
+    }
+
+    /// The window that has the library at `address` open.
+    pub(crate) fn window_of(&self, address: &str) -> Option<Rc<Window>> {
+        (self.windows.borrow().iter())
             .find(|w| w.is_open(address))
+            .cloned()
+    }
+
+    /// A window for a library or a file opened from `from`: the start screen where one is up,
+    /// which gives way to it as accent's does, else a new one.
+    pub(crate) fn window_beside(self: &Rc<Self>, from: &Window) -> Option<Rc<Window>> {
+        let empty = (self.windows.borrow().iter())
+            .find(|w| !std::ptr::eq(w.as_ref(), from) && w.library().is_none())
+            .filter(|w| w.tabs.n_pages() == 0)
             .cloned();
-        let gone = !elsewhere(address) && !Path::new(address).is_dir();
-        let here = from.library().is_none() || gone;
-        match open {
-            Some(window) => {
-                window.window.present();
-                if from.library().is_none() && from.tabs.n_pages() == 0 {
-                    from.window.close();
-                }
-            }
-            None if here => from.open_address(address),
-            None => {
-                let app = from.window.application().and_downcast::<adw::Application>();
-                if let Some(app) = app {
-                    self.new_window(&app).open_address(address);
-                }
-            }
-        }
+        let app = from
+            .window
+            .application()
+            .and_downcast::<adw::Application>()?;
+        let window = empty.unwrap_or_else(|| self.new_window(&app));
+        window.window.present();
+        Some(window)
     }
 
     fn new_window(self: &Rc<Self>, app: &adw::Application) -> Rc<Window> {

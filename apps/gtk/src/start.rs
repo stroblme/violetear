@@ -101,7 +101,7 @@ fn row(path: &Path, window: &Weak<Window>) -> adw::ActionRow {
         let window = window.clone();
         row.connect_activated(move |_| {
             if let Some(window) = window.upgrade() {
-                window.shell.open_recent(&window, &address);
+                window.shell.open_recent(&window, &address, false);
             }
         });
     } else {

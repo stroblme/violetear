@@ -77,6 +77,11 @@ pub struct Window {
     /// How many libraries the window has opened, which tells the open one's events from those of
     /// one dropped before it (`events::start`).
     pub(crate) opened: Cell<u64>,
+    /// Whether the library asked for takes the place of the one open, as Shift+Return in Open
+    /// Recent asks for the length of its own call, where otherwise it opens in a window of its
+    /// own, and whether the library landing next does, as that ask decided (`opening.rs`).
+    pub(crate) here: Cell<bool>,
+    pub(crate) replace: Cell<bool>,
     pub(crate) folders: Folders,
     /// The Library pane's smart albums and timeline.
     pub(crate) albums: Rc<Albums>,
@@ -291,6 +296,8 @@ impl Window {
             toasts,
             library: RefCell::default(),
             opened: Cell::new(0),
+            here: Cell::new(false),
+            replace: Cell::new(false),
             folders,
             albums,
             timeline,

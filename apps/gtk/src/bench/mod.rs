@@ -422,6 +422,16 @@
 //!   with the operation bar up, and `bench dav-loading landed photos=<m> rows=0 bar=off
 //!   said-empty=<bool>` once the walk has landed, whether the grid said it was empty meanwhile.
 //!   `COLIBRI_BENCH_DAV_SHOTS=<folder>` takes a picture at the last two.
+//! - `COLIBRI_BENCH_WINDOWS=1` with a folder inside `/tmp`: runs New Window twice and prints
+//!   `bench windows new windows=2 start=true`, opens the launch's empty library from the first
+//!   window as Open Folder… does and prints `bench windows folder windows=2 here=<name>
+//!   there=<name>` once the start screen took it, opens it again and prints `bench windows raised
+//!   windows=2`, then picks a third library in Open Recent with Shift+Return through
+//!   `build-aux/xtest.py` and prints `bench windows here windows=2 here=third` once it took the
+//!   first window's place. Then it launches colibri again on the library the second window has
+//!   open and on the first one, printing `bench windows launched raised=2 new=3` once that opened
+//!   in a window of its own. It exits 1 where a window too many opens or the first loses its
+//!   library before Shift+Return.
 //! - `COLIBRI_BENCH_RECENT=1` (or `<file.png>` for a picture of Open Recent) with a folder inside
 //!   `/tmp`: adds the launch's empty library and a missing folder to the recent libraries, opens
 //!   Open Recent and presses Down and Delete through `build-aux/xtest.py`, printing `bench recent
@@ -503,6 +513,7 @@ mod survey;
 mod trash;
 mod tree;
 mod views;
+mod windows;
 
 pub use dialogs::{imported, renamed};
 pub use edit::exported;
@@ -673,6 +684,9 @@ pub fn install_bench_hooks(window: &Rc<Window>) {
     }
     if let Some(root) = std::env::var_os("COLIBRI_BENCH_DAV_LOADING") {
         remote::dav_loading(window, PathBuf::from(root));
+    }
+    if std::env::var_os("COLIBRI_BENCH_WINDOWS").is_some() {
+        windows::windows(window);
     }
     if std::env::var_os("COLIBRI_BENCH_RECENT").is_some() {
         commands::recent(window);

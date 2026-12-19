@@ -311,6 +311,11 @@ drill_recent() {
 		on_copy COLIBRI_BENCH_RECENT=1
 }
 
+drill_windows() {
+	expect 'bench windows launched raised=2 new=3' "New Window never showed one start screen, a folder opened from a window with a library never took the start screen's window or opened twice, Shift+Return in Open Recent never opened a library in the window it was picked in, or a second launch opened a library twice or not in a window of its own" \
+		on_copy COLIBRI_BENCH_WINDOWS=1
+}
+
 drill_split() {
 	expect 'bench split backslash tap=on,off hold=on,off' "Y never showed the original left of the divider and the edit right of it, the divider did not follow a drag, or \\ did not toggle on a tap and show the original only while held" \
 		on_copy COLIBRI_BENCH_SPLIT=1
