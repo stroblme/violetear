@@ -7,7 +7,7 @@
 //! photo whose decode takes a moment shows a spinner in its place (`loading.rs`).
 //!
 //! Survey follows the grid's selection while it is in front and as it comes to the front, and
-//! decodes only the photos it shows.
+//! decodes only the photos it shows, each at the size its tile draws it.
 
 use crate::badges::Badges;
 use crate::decodes::{self, Decodes, Shown};
@@ -31,6 +31,11 @@ const GAP: i32 = 12;
 const CAPTION: f64 = 40.0;
 /// The shape assumed of a photo whose file gives no size, width over height.
 const ASPECT: f64 = 1.5;
+/// What a tile's padding takes of its width, either side together.
+const PADDING: i32 = 12;
+/// The step a tile's decode grows by, in the display's pixels, so a tile that grows decodes its
+/// photo again only past each step, as each decode reads the whole file.
+const STEP: u32 = 256;
 
 /// One photo of the survey: the photo with its close button over its caption, outlined while it
 /// is the active one.
@@ -96,6 +101,17 @@ impl Survey {
             }
         });
         survey.page.add_controller(click);
+        // Each tile's photo decoded at its size once the tiles are laid out, and again as they
+        // grow, from an idle, as nothing may change while GTK allocates.
+        let weak = Rc::downgrade(&survey);
+        survey.page.imp().on_laid.replace(Some(Box::new(move || {
+            let weak = weak.clone();
+            glib::idle_add_local_once(move || {
+                if let Some(survey) = weak.upgrade() {
+                    survey.decode_tiles();
+                }
+            });
+        })));
         let weak = Rc::downgrade(&survey);
         survey.decodes.on_landed(move |rel, _| {
             if let Some(survey) = weak.upgrade() {
@@ -122,7 +138,6 @@ impl Survey {
     /// what is decoded of them, and let go of the rest and their decodes.
     fn lay(self: &Rc<Self>, items: &[Item]) {
         let mut old = self.tiles.take();
-        let edge = decodes::edge(&self.page) / 2;
         let tiles: Vec<Tile> = (items.iter())
             .map(|item| {
                 let tile = match old.iter().position(|t| t.item == *item) {
@@ -130,7 +145,6 @@ impl Survey {
                     None => {
                         let tile = self.tile(item);
                         self.redraw(&tile);
-                        self.decodes.decode(item, edge);
                         tile
                     }
                 };
@@ -344,6 +358,18 @@ impl Survey {
         tile.broken.set_tooltip_text(why.as_deref());
     }
 
+    /// Decode each tile's photo at the size its tile draws it, unless it is held that large.
+    fn decode_tiles(self: &Rc<Self>) {
+        let (_, _, w, h) = self.page.imp().laid.get();
+        let scale = self.page.scale_factor();
+        for tile in self.tiles.borrow().iter() {
+            let photo = tile.item.photo();
+            let aspect = decodes::upright(&photo.exif).map(|(w, h)| f64::from(w) / f64::from(h));
+            let edge = tile_edge((w, h), aspect.unwrap_or(ASPECT), scale);
+            self.decodes.decode(&tile.item, edge);
+        }
+    }
+
     /// Lay the tiles out for the shape of the photos they hold.
     fn reshape(&self) {
         let tiles = self.tiles.borrow();
@@ -528,6 +554,15 @@ impl Survey {
         (self.page.imp().laid.get(), painted.count(), tiles.len())
     }
 
+    /// The longest side of the photos the tiles show, for `COLIBRI_BENCH_SURVEY`.
+    #[cfg(feature = "bench")]
+    pub fn longest(&self) -> u32 {
+        let tiles = self.tiles.borrow();
+        let sides = tiles.iter().filter_map(|t| t.picture.paintable());
+        let sides = sides.map(|p| p.intrinsic_width().max(p.intrinsic_height()) as u32);
+        sides.max().unwrap_or(0)
+    }
+
     /// The tiles, the active one, how many photos are held decoded, and of the tiles painted how
     /// many have the outline's frame as large as the photo is drawn, for
     /// `COLIBRI_BENCH_SURVEY_FOLLOW`.
@@ -600,6 +635,21 @@ pub fn layout(n: usize, width: i32, height: i32, aspect: f64) -> (usize, usize, 
         .unwrap_or((1, 1, width, height))
 }
 
+/// The longest side a photo of shape `aspect` takes in a tile `w` × `h`, within its padding and
+/// over its caption, in the display's pixels at `scale`, rounded up to a whole [`STEP`].
+fn tile_edge((w, h): (i32, i32), aspect: f64, scale: i32) -> u32 {
+    let (room_w, room_h) = (
+        f64::from(w - PADDING).max(1.0),
+        (f64::from(h) - CAPTION).max(1.0),
+    );
+    let long = match room_w / room_h > aspect {
+        true => (room_h * aspect).max(room_h),
+        false => room_w.max(room_w / aspect),
+    };
+    let pixels = (long * f64::from(scale.max(1))).ceil() as u32;
+    pixels.div_ceil(STEP).max(1) * STEP
+}
+
 /// Where tile `i` of `n` goes in rows of `columns` tiles of `size`, in a view `width` wide, the
 /// last row centred.
 fn place(i: usize, n: usize, columns: usize, (w, h): (i32, i32), width: i32) -> (i32, i32) {
@@ -620,6 +670,8 @@ mod imp {
         pub aspect: Cell<f64>,
         /// The rows and columns and a tile's size, as last laid out.
         pub laid: Cell<(usize, usize, i32, i32)>,
+        /// Told after each layout, so the tiles' photos are decoded at their size.
+        pub on_laid: RefCell<Option<Box<dyn Fn()>>>,
     }
 
     #[glib::object_subclass]
@@ -661,6 +713,9 @@ mod imp {
                     -1,
                 );
             }
+            if let Some(laid) = self.on_laid.borrow().as_ref() {
+                laid();
+            }
         }
     }
 }
@@ -696,6 +751,15 @@ mod tests {
         assert_eq!(layout(2, 400, 1200, 1.5).0, 2, "a tall view stacks them");
         assert_eq!(layout(1, 1200, 800, 1.5), (1, 1, 1200, 800));
         assert_eq!(layout(0, 1200, 800, 1.5), (1, 1, 1200, 800), "none left");
+    }
+
+    #[test]
+    fn a_tile_decodes_its_photo_at_the_size_it_draws_it() {
+        // A landscape across the width of a wide tile, a portrait up its height.
+        assert_eq!(tile_edge((612, 440), 1.5, 1), 768);
+        assert_eq!(tile_edge((612, 440), 2.0 / 3.0, 1), 512);
+        assert_eq!(tile_edge((612, 440), 1.5, 2), 1280, "twice the pixels");
+        assert_eq!(tile_edge((60, 60), 1.5, 1), 256, "never below a step");
     }
 
     #[test]

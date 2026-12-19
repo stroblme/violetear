@@ -216,10 +216,12 @@ async fn follows(window: &Rc<Window>, root: &Path) {
 }
 
 /// Survey the first six images, print the layout and the time to the first frame with every
-/// photo painted, then drop the active one and print how many are left.
+/// photo painted, then drop the active one and print how many are left, then drop three more and
+/// print the longest side of the photos decoded before and after, as the tiles grow.
 pub fn survey(window: &Rc<Window>) {
     let opened: Cell<Option<Instant>> = Cell::new(None);
     let dropped = Cell::new(false);
+    let sized: Cell<Option<u32>> = Cell::new(None);
     after_paint(window, move |window| {
         if ready(window, 6, "survey").is_none() {
             return false;
@@ -234,6 +236,16 @@ pub fn survey(window: &Rc<Window>) {
             return false;
         };
         let ((rows, columns, w, h), painted, tiles) = survey.laid();
+        if let Some(first) = sized.get() {
+            // Grown with two tiles left, each decoded again at its larger size.
+            let grown = survey.longest();
+            if grown <= first {
+                window.window.queue_draw();
+                return false;
+            }
+            println!("bench survey sized first={first} grown={grown}");
+            return true;
+        }
         if dropped.get() {
             let selected = grid.selected().len();
             println!("bench survey dropped count={tiles} selected={selected}");
@@ -241,7 +253,12 @@ pub fn survey(window: &Rc<Window>) {
                 eprintln!("bench survey: the dropped photo stayed");
                 std::process::exit(1);
             }
-            return true;
+            sized.set(Some(survey.longest()));
+            for _ in 0..3 {
+                survey.press(gdk::Key::slash);
+            }
+            window.window.queue_draw();
+            return false;
         }
         if painted < tiles {
             window.window.queue_draw();

@@ -96,8 +96,10 @@
 //! - `COLIBRI_BENCH_SURVEY=1` with a folder inside `/tmp`: surveys the grid's first six images and
 //!   prints `bench survey layout <rows>x<columns> tile=<w>x<h> painted <ms>`, from asking for the
 //!   survey to the first frame with every photo painted. Then it drops the active photo and prints
-//!   `bench survey dropped count=<n> selected=<m>`, exiting 1 unless both are five. It refuses a
-//!   library outside `/tmp`, as the compare drill does.
+//!   `bench survey dropped count=<n> selected=<m>`, exiting 1 unless both are five. Last it drops
+//!   three more and prints `bench survey sized first=<px> grown=<px>`, the longest side of the
+//!   photos decoded before and once the two tiles left have grown. It refuses a library outside
+//!   `/tmp`, as the compare drill does.
 //! - `COLIBRI_BENCH_SURVEY_FOLLOW=1` (or `<file.png>` for pictures of two surveys) with a folder
 //!   inside `/tmp`: surveys the grid's first six images, drops one and changes the grid's
 //!   selection with survey in front and behind, printing `bench survey-follow <opened|dropped|
