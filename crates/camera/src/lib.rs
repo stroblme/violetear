@@ -24,7 +24,7 @@ pub mod ftp;
 mod ptp;
 mod ptpip;
 mod settings;
-mod ssh;
+pub mod ssh;
 mod usb;
 
 #[cfg(any(test, feature = "fake"))]

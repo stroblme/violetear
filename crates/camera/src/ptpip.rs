@@ -8,18 +8,18 @@
 // version", and LGPL-2.1 §3 lets this copy be under the GPL-3.0-or-later colibri is under.
 
 //! PTP over TCP (PTP/IP, CIPA DC-005), which a Sony body speaks over the network for its PC Remote
-//! (the go or no-go spike of user decision 2026-12-17): a command connection carrying operations
-//! and their data, and an event connection, both to port 15740, reached through the camera's SSH
-//! forward (`ssh.rs`).
+//! (user decisions 2026-12-17 and 2026-12-19): a command connection carrying operations and their
+//! data, and an event connection, both to port 15740, reached through the camera's SSH forward
+//! (`ssh.rs`).
 //!
 //! [`crate::Camera`] frames its operations as USB containers, so this transport translates them:
 //! a command waits until the next call says whether data goes out with it, which the operation
 //! request has to say, and the camera's answers are framed as the containers USB would carry.
 
 use crate::ptp::{self, Container};
-use crate::{Error, Result, Transport};
+use crate::{Error, Forward, Result, Transport};
 use std::io::{Read, Write};
-use std::net::{SocketAddr, TcpStream};
+use std::net::{Ipv4Addr, SocketAddr, TcpStream};
 use std::time::{Duration, Instant};
 
 /// The port a camera's PTP/IP listens on.
@@ -64,6 +64,8 @@ pub struct PtpIp {
     at: usize,
     /// What the event connection sent past its last whole packet.
     heard: Vec<u8>,
+    /// The forward the connections go through, held so it ends after them.
+    _forward: Option<Forward>,
 }
 
 impl PtpIp {
@@ -113,6 +115,16 @@ impl PtpIp {
             answer: Vec::new(),
             at: 0,
             heard: Vec::new(),
+            _forward: None,
+        })
+    }
+
+    /// Connect to the camera's PTP/IP through `forward`, which ends as the connection is dropped.
+    pub fn through(forward: Forward, name: &str) -> Result<PtpIp> {
+        let addr = SocketAddr::from((Ipv4Addr::LOCALHOST, forward.port));
+        Ok(PtpIp {
+            _forward: Some(forward),
+            ..PtpIp::connect(addr, name)?
         })
     }
 

@@ -16,7 +16,7 @@ It follows the [GNOME Human Interface Guidelines](https://developer.gnome.org/hi
 
 - The **stack** is GTK4 + libadwaita in Rust on Linux, with one core crate under the app and the command line.
   Code comes over from accent by copying and adapting it, and no crate is shared between the two.
-- The **crates** are `crates/core` (`colibri-core`), which holds no UI types, `crates/api` (`colibri-api`), a library on a host over ssh, `crates/dav` (`colibri-dav`), a library on Nextcloud or another WebDAV server, `crates/camera` (`colibri-camera`), a Sony camera tethered over USB and its shots taken over the network, `apps/gtk` (`colibri`), the desktop app, and `apps/cli` (`colibri-cli`), the command line.
+- The **crates** are `crates/core` (`colibri-core`), which holds no UI types, `crates/api` (`colibri-api`), a library on a host over ssh, `crates/dav` (`colibri-dav`), a library on Nextcloud or another WebDAV server, `crates/camera` (`colibri-camera`), a Sony camera tethered over USB or Wi-Fi and its shots taken over FTP, `apps/gtk` (`colibri`), the desktop app, and `apps/cli` (`colibri-cli`), the command line.
   The core's modules are the library and its worker (`library`), the photo types (`photo`), sidecars (`sidecar`), embedded EXIF (`exif`), a RAW's embedded preview and the EXIF of one `exif` cannot read (`raw`), pixels (`decode`), colour conversion (`color`), the editing engine (`develop`), saves of an edit and export presets (`export`), geotagging from a GPX track (`geotag`), a photo rendered for a printed page (`print`), imports (`import`), batch renames and their name templates (`rename`), thumbnails (`thumb`), searches (`query`), the palette's fuzzy matching (`fuzzy`), stacks (`stack`), what deleting photos takes and a delete for good on a host (`trash`), duplicates and similar photos (`similar`), the quality scan (`quality`), safe saves (`fs`), colibri's own directories (`paths`) and the config (`config`).
 - **Errors** are one enum in the core whose messages read as the end of "Cannot <what>: <why>", their context formatted where they are made.
   Callers match on the kind and never on a message.
@@ -329,8 +329,12 @@ It follows the [GNOME Human Interface Guidelines](https://developer.gnome.org/hi
   A file waits a second for its partner as a USB shot's does, and for as long as a file of its stem is still on its way, since a RAW over Wi-Fi takes seconds.
   FTPES waits for a certificate the camera trusts.
 - **PTP/IP** (`camera::ptpip`) carries the session USB carries, its transport framing each operation as PTP/IP packets and each answer back as a USB container, so the session never knows which link it runs on.
-  With Access Authen. on the camera runs an SSH server that takes the user and password it shows by keyboard-interactive login, and the system `ssh` forwards a local port to the camera's PTP/IP as a master in the background (`camera::ssh`), asking on the terminal or through colibri's askpass.
-  It is a spike whose go or no-go is the camera crate's `wifi` example on the camera, so the Camera tab offers no control over Wi-Fi yet, and its tests drive it through a responder on localhost in front of the fake camera.
+  With Access Authen. on the camera runs an SSH server that takes the user and password it shows by keyboard-interactive login, and the system `ssh` forwards a local port to the camera's PTP/IP as a master in the background (`camera::ssh`), which the link holds, so the forward ends with the session.
+  The camera crate's `wifi` example said go on the a7C II on 2026-12-19, with OpenSSH 7.9, an ECDSA key, keyboard-interactive login and aes128-ctr, the forward up in 1.3 s, PTP/IP in 121 ms, its 391 settings read in 30 ms and a live-view frame in 117 ms.
+  The camera's key is read first through `ssh-keyscan`, so its fingerprint can be compared before anything is sent, and ssh then trusts that key alone from a known_hosts file of the forward's own with `StrictHostKeyChecking=yes`, so a key that changed after the scan still stops the login (user decision 2026-12-19).
+  The password reaches colibri's askpass through a unix socket in a folder of the forward's that only the user may enter, so it never stands in a file or an environment variable, and a wrong one is not tried again (`NumberOfPasswordPrompts=1`).
+  Against a stand-in SSH server with the system ssh 10.2, a wrong password was refused after its one prompt, a key that changed stopped ssh before it asked, and a login took 0.1 s (2026-12-19).
+  Its tests drive it through a responder on localhost in front of the fake camera, behind a forward that stands in for ssh's.
 - **A tethered shot lands** (`import::land_shot`) in a folder of a library here, named by the import's template under it as an import names photos under the library, so the default template files it into a dated folder below.
   `{seq}` counts the session's shots from the first number that frees every file's name, its sidecars' and its stem, and a RAW+JPEG pair keeps one name (user decision 2026-12-17).
   Each file lands as an import's copy does, a synced temp file renamed in that never replaces, and the watcher brings it into the grid as any new photo.
@@ -864,7 +868,17 @@ It follows the [GNOME Human Interface Guidelines](https://developer.gnome.org/hi
   The password is made the first time the switch goes on and kept while the window lives, so the camera's setting holds across turning it off and on.
   Its shots land in the folder and by the template a USB session's do, `{seq}` counting from the first free number since the switch went on, and while no camera is on USB the stage says that shots come over FTP.
   A port another program holds turns the switch back off with a toast.
-- Closing the tab, or opening another library, ends the session and the FTP receiver on their threads, which land what the camera handed over and close the session on the camera, and a window that closes waits up to five seconds for that.
+- Connect over Wi-Fi…, in the palette and beside Try Again, opens a dialog for a camera on the network (user decisions 2026-12-19), which says to turn PC Remote on with Access Authen. on and to take the USB cable out, as the camera answers over Wi-Fi only then.
+  It asks for the camera's Address and the User and Password its Access Authen. Info shows, the password in a row that masks it, with Remember on by default, and never reads them from a file or the environment.
+  The address is typed or picked among the cameras logged in to before, which logs in with the password the keyring keeps or asks for it where it keeps none, and nothing looks for cameras on the network.
+- Connect reads the camera's key, and on a first connection shows its SHA256 fingerprint on a page of its own to compare with the one under Access Authen. Info, going on only once Trust and Connect confirms it.
+  A key other than the one trusted for that address stops there with a warning that names the fingerprint trusted before, and since a camera that was reset shows a new key, removing it in Preferences lets the user trust that one.
+  The dialog stays until ssh has logged in or says why it has not, as a wrong password, and then hands the forward to the tab, which runs the session over PTP/IP as over USB and says in its bar that the camera is connected over Wi-Fi.
+  A link that drops ends the session with what dropped and Reconnect, which logs in again with what the dialog was given, while Camera in the palette looks on USB again.
+- A camera logged in to is kept app-wide, so every window and library sees it.
+  Its address, user and fingerprint go into the config's `[[camera]]` tables and its key into a known_hosts file of colibri's own in the state directory, never `~/.ssh/known_hosts`, and Remember keeps its password in the keyring as Nextcloud's app passwords are kept, filed under colibri's id, its address and its user.
+  A keyring that refuses the password says so once and the session goes on, and with Remember off the keyring is not asked.
+- Closing the tab, or opening another library, ends the session, its forward over Wi-Fi and the FTP receiver on their threads, which land what the camera handed over and close the session on the camera, and a window that closes waits up to five seconds for that.
 
 ### Batch rename
 
@@ -1005,6 +1019,7 @@ It follows the [GNOME Human Interface Guidelines](https://developer.gnome.org/hi
   Connect shows each step under the address, the master dialled, the server checked or uploaded with how much of it went, and the library opened, while `RemoteLibrary::connect` works on a worker, and the dialog stays until the library is open or says why it is not.
   A recent library over ssh opens the same dialog and connects at once.
 - A passphrase or an unknown host key comes up in a dialog of its own (`askpass.rs`), the app run again by ssh with `COLIBRI_ASKPASS` set, which answers on stdout before anything else runs.
+  A camera's login over Wi-Fi is answered there with no window, from the socket its forward names (Camera).
 - A link lost unasked shows a banner over the photos that counts down to the next attempt, after 1, 2, 4, 8 and 16 seconds and then every 30 seconds for ten minutes, with Reconnect Now, after accent's `reconnect.rs`.
   Those attempts ask nothing, so a passphrase the master needs again waits for Reconnect Now, a host that refuses the library stops them, and the views stay as they are across a reconnect.
 - Add Nextcloud Account… (`win.nextcloud`) opens an `AdwNavigationView`, whose first page lists the accounts signed in, each opening its folders and removable, over a server address to sign in at.
@@ -1015,6 +1030,7 @@ It follows the [GNOME Human Interface Guidelines](https://developer.gnome.org/hi
   Each item is filed under colibri's id, the server and the login, so removing an account removes its own password, its config table and its folders from the recent libraries.
   The config's `[[nextcloud]]` tables keep the server, the login, the user's id and the folders opened, and never a password, and a keyring that does not take the password says so once the folder opens, so the next opening signs in again.
   The keyring is asked only as a Nextcloud folder opens or an account signs in, the last library reopened at startup among them, and the drills pass their test password in directly, as no Secret Service answers on their private bus.
+  A camera logged in to over Wi-Fi with Remember on keeps its password the same way, its address in place of the server and its user in place of the login, asked as it is picked in Connect over Wi-Fi… or logged in to (Camera).
 - **What a library elsewhere does not offer** is turned off as it opens, so nothing fails late, and each item of the primary menu says why in its tooltip, set on the menu's own button for the item as a `GMenu` item holds none.
   A photo's menu hides it and the palette leaves it out, as any command that does not apply (Palette).
   Those are Import, Overwrite Original and Apply a Preset to the Selection, which work on this machine, and over WebDAV Batch Rename, Find Duplicates, which would download every photo, and Find Similar Photos and Find Blurred or Badly Exposed, whose analysis pass does not run there.
@@ -1027,9 +1043,9 @@ It follows the [GNOME Human Interface Guidelines](https://developer.gnome.org/hi
 
 ### Preferences
 
-- An `AdwPreferencesDialog` holds an Appearance group, with Theme as an `AdwComboRow` (System, Light, Dark, Solarized) and Focus Mode as an `AdwSwitchRow`, on by default and subtitled with what it fades, a Culling group with Auto Advance, off by default, Delete Whole Stacks, on by default, Edit RAW+JPEG Partners Together, on by default (user decision 2026-12-16), and Play Videos Automatically, on by default (user decision 2026-12-17), a Slideshow group with the Interval in seconds, 4 by default, and the library's Hidden Folders, each with a button that shows it in the grid again, after accent's agent folders.
+- An `AdwPreferencesDialog` holds an Appearance group, with Theme as an `AdwComboRow` (System, Light, Dark, Solarized) and Focus Mode as an `AdwSwitchRow`, on by default and subtitled with what it fades, a Culling group with Auto Advance, off by default, Delete Whole Stacks, on by default, Edit RAW+JPEG Partners Together, on by default (user decision 2026-12-16), and Play Videos Automatically, on by default (user decision 2026-12-17), a Slideshow group with the Interval in seconds, 4 by default, the library's Hidden Folders, each with a button that shows it in the grid again, after accent's agent folders, and the Cameras logged in to over Wi-Fi, each with a button that removes it with its key and its password in the keyring, as removing a Nextcloud account does (user decision 2026-12-19).
   Add Folders… ends Hidden Folders for a library here, the folder chooser opened at the library root with several folders picked at once, and hides them as a folder's menu in the Folders pane does, while a pick outside the library is refused in a toast, as accent's Preferences adds an agent's folders (user decision 2026-12-19).
-- A destructive Restore Defaults `AdwButtonRow` ends it and keeps the recent libraries, the one reopened at startup, the smart albums, the presets, the export presets, the last import's template and mode, the Nextcloud accounts and each library's hidden folders, since they are the user's and not settings with a default.
+- A destructive Restore Defaults `AdwButtonRow` ends it and keeps the recent libraries, the one reopened at startup, the smart albums, the presets, the export presets, the last import's template and mode, the Nextcloud accounts, the cameras logged in to over Wi-Fi and each library's hidden folders, since they are the user's and not settings with a default.
   It asks nothing first, as what it resets is two picks away from coming back.
 - A click outside it closes it.
 - Each window builds its dialog once, on idle after it opens, and presents that one again, since accent found that building it on the first opening held the main thread before its animation could run.

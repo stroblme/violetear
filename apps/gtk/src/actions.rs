@@ -69,6 +69,8 @@ pub const ACTIONS: &[(&str, &str, &[&str])] = &[
     // The Camera tab, opened from the palette and from the toast of a camera in PC Remote mode,
     // and its shutter on `F12`, Lightroom's key for it, which no text takes.
     ("win.camera", "Camera", &[]),
+    // A camera's PC Remote over the network, logged in to from a dialog.
+    ("win.camera-wifi", "Connect over Wi-Fi…", &[]),
     ("win.shoot", "Shoot", &["F12"]),
     // The shutter's half press, which focuses, beside Shoot.
     ("win.focus", "Focus", &["<Shift>F12"]),
@@ -271,6 +273,7 @@ fn run(window: &Rc<Window>, name: &str, target: Option<&glib::Variant>) {
         }
         "geotag" => crate::geotag::open(window),
         "camera" => crate::camera::open(window),
+        "camera-wifi" => drop(crate::camera::wifi::ask(window)),
         "shoot" => crate::camera::shoot(window),
         "focus" => crate::camera::focus(window),
         "slideshow" => crate::slideshow::start(window),
@@ -505,6 +508,7 @@ impl Facts {
             "win.show-on-map" => (self.current.iter()).any(|i| i.photo().exif.gps.is_some()),
             // A library elsewhere offers no tethering, as its shots land in a folder here.
             "win.camera" => self.local,
+            "win.camera-wifi" => self.local,
             "win.shoot" => self.shooting && self.front == Front::Camera,
             "win.focus" => self.shooting && self.front == Front::Camera,
             "win.zoom-fit" => self.zoom != Zoom::None,

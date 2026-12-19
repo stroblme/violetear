@@ -5,6 +5,10 @@
 //! account removes exactly its own. It is asked only as a Nextcloud folder opens or an account
 //! signs in, and a call with no Secret Service to answer fails with why, as under the drills'
 //! private bus.
+//!
+//! A camera remembered for Wi-Fi keeps its password the same way (user decision 2026-12-19), its
+//! address standing for the server and its user for the login, asked as the camera is picked in
+//! Connect over Wi-Fi… or remembered, and removed with it in Preferences.
 
 /// What each item is filed under beside the account, so colibri finds only its own.
 const APPLICATION: &str = "io.github.stroblme.Colibri";

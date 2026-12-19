@@ -42,6 +42,7 @@ impl Preferences {
         page.add(&slideshow_group(&rows));
         let library = Rc::default();
         page.add(&hidden_group(&rows, &library));
+        page.add(&cameras_group(&rows));
         page.add(&reset_group(&rows));
         dialog.add(&page);
         close_on_outside_press(dialog.upcast_ref());
@@ -369,6 +370,60 @@ fn library_folder(root: &Path, picked: &Path) -> Option<String> {
     (!rel.is_empty() && picked.is_dir()).then(|| rel.to_string())
 }
 
+/// The cameras logged in to over Wi-Fi, a row each with a button that removes it, forgetting its
+/// key and its password in the keyring too, as removing a Nextcloud account forgets its app
+/// password, and nothing while none is remembered.
+fn cameras_group(rows: &Rc<Rows>) -> adw::PreferencesGroup {
+    let group = adw::PreferencesGroup::builder()
+        .title("Cameras")
+        .description(
+            "Logged in to by Connect over Wi-Fi…, their keys trusted and, where Remember was on, their passwords in the keyring",
+        )
+        .visible(false)
+        .build();
+    let shown: RefCell<Vec<adw::ActionRow>> = RefCell::default();
+    let weak = Rc::downgrade(rows);
+    rows.follow(&group, move |group, config| {
+        for row in shown.take() {
+            group.remove(&row);
+        }
+        group.set_visible(!config.cameras.is_empty());
+        for camera in &config.cameras {
+            let row = adw::ActionRow::builder()
+                .title(&camera.address)
+                .subtitle(format!("{} · {}", camera.user, camera.fingerprint))
+                .use_markup(false)
+                .build();
+            let remove = gtk::Button::builder()
+                .icon_name("user-trash-symbolic")
+                .tooltip_text("Remove")
+                .valign(gtk::Align::Center)
+                .css_classes(["flat"])
+                .build();
+            let (weak, camera) = (weak.clone(), camera.clone());
+            remove.connect_clicked(move |remove| {
+                let Some(rows) = weak.upgrade() else {
+                    return;
+                };
+                let dialog = remove.ancestor(adw::PreferencesDialog::static_type());
+                let forgetting = crate::camera::wifi::forget(&rows.shell, &camera);
+                rows.refresh();
+                glib::spawn_future_local(async move {
+                    let dialog = dialog.and_downcast::<adw::PreferencesDialog>();
+                    if let (Err(e), Some(dialog)) = (forgetting.await, dialog) {
+                        let said = format!("Cannot forget the camera: {e}");
+                        dialog.add_toast(adw::Toast::new(&said));
+                    }
+                });
+            });
+            row.add_suffix(&remove);
+            group.add(&row);
+            shown.borrow_mut().push(row);
+        }
+    });
+    group
+}
+
 /// Where `theme` sits in [`THEMES`].
 fn theme_index(theme: Theme) -> u32 {
     THEMES.iter().position(|(t, _)| *t == theme).unwrap_or(0) as u32
@@ -376,7 +431,8 @@ fn theme_index(theme: Theme) -> u32 {
 
 /// Restore Defaults, which keeps the recent libraries, the one reopened at startup, the smart
 /// albums, the presets, the export presets, the last import's template and mode, the Nextcloud
-/// accounts and each library's hidden folders: they are the user's, not settings with a default.
+/// accounts, the cameras remembered and each library's hidden folders: they are the user's, not
+/// settings with a default.
 fn reset_group(rows: &Rc<Rows>) -> adw::PreferencesGroup {
     let group = adw::PreferencesGroup::new();
     let row = adw::ButtonRow::builder().title("Restore Defaults").build();
@@ -394,6 +450,7 @@ fn reset_group(rows: &Rc<Rows>) -> adw::PreferencesGroup {
                 import_template: std::mem::take(&mut c.import_template),
                 import_move: c.import_move,
                 nextcloud: std::mem::take(&mut c.nextcloud),
+                cameras: std::mem::take(&mut c.cameras),
                 libraries: std::mem::take(&mut c.libraries),
                 ..Config::default()
             }
