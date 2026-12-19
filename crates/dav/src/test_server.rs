@@ -1,8 +1,8 @@
 //! A WebDAV server on a thread, over a folder, for the protocol's paths: `PROPFIND` with
 //! Nextcloud's fileids and folder etags that move with anything below them, ranged and conditional
-//! `GET`s, conditional `PUT`s, Nextcloud's preview endpoint and its Login Flow v2, one request a
-//! connection. The tests and the window's drills (the `test-server` feature) run it, so neither
-//! reaches the network.
+//! `GET`s, conditional `PUT`s, `DELETE`s, Nextcloud's preview endpoint, its capabilities as a
+//! server with a trash bin and its Login Flow v2, one request a connection. The tests and the
+//! window's drills (the `test-server` feature) run it, so neither reaches the network.
 //!
 //! A plain one sends no fileids, makes no previews, offers no login flow and gives a folder an
 //! etag that moves with its own entries alone, as Apache's mod_dav does.
@@ -192,6 +192,10 @@ fn respond(shared: &Shared, request: &Request, body: &[u8]) -> Answer {
     if path == "/index.php/core/preview" && shared.nextcloud {
         return preview(shared, query);
     }
+    if path == "/ocs/v2.php/cloud/capabilities" && shared.nextcloud {
+        let said = r#"{"ocs":{"meta":{"status":"ok"},"data":{"capabilities":{"files":{"undelete":true}}}}}"#;
+        return (200, vec![json()], said.as_bytes().to_vec());
+    }
     if path == "/ocs/v2.php/cloud/user" && shared.nextcloud {
         let user = r#"{"ocs":{"meta":{"status":"ok"},"data":{"id":"test","display-name":"Test"}}}"#;
         return (200, vec![json()], user.as_bytes().to_vec());
@@ -205,6 +209,11 @@ fn respond(shared: &Shared, request: &Request, body: &[u8]) -> Answer {
         "PROPFIND" => propfind(shared, rel, request.header("depth") == Some("1")),
         "GET" => get(shared, rel, &file, request),
         "PUT" => put(&file, request, body),
+        "DELETE" if file.is_file() => {
+            std::fs::remove_file(&file).unwrap();
+            (204, Vec::new(), Vec::new())
+        }
+        "DELETE" => (404, Vec::new(), Vec::new()),
         _ => (405, Vec::new(), Vec::new()),
     }
 }

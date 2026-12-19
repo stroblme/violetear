@@ -180,6 +180,18 @@ fn a_library_is_read_rated_and_fetched_over_the_wire() {
     library.thumbnails(&batch, 256, |_| true, |_, _| ());
     assert_eq!(fetched(), after + 1);
 
+    // A delete takes the photo and its sidecar on the host for good, and the host's watcher tells
+    // the window, while a path out of the library is refused whole.
+    let gone = "2025/2025-03 Lisbon/DSCF0002.JPG";
+    let done = library.delete(&[gone.to_string()]).unwrap();
+    let said: Vec<(&str, bool)> = (done.iter())
+        .map(|(rel, deleted)| (rel.as_str(), deleted.is_ok()))
+        .collect();
+    assert_eq!(said, [(gone, true), (&*format!("{gone}.xmp"), true)]);
+    assert!(!root.join(gone).exists());
+    wait(&events, |e| *e == Event::Removed(gone.to_string()));
+    assert!(library.delete(&["../outside".to_string()]).is_err());
+
     drop(library);
     server.join().unwrap().unwrap();
 }

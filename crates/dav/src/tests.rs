@@ -169,6 +169,27 @@ fn a_library_is_walked_rated_and_fetched_over_webdav() {
     assert_eq!(library.read(scan).unwrap(), (copy, etag));
     assert_eq!(dav.requests().len(), 0);
     assert!(library.read("../outside.jpg").is_err());
+
+    // Nextcloud keeps what is deleted in its trash bin, and a RAW goes with its sidecar and the
+    // Lightroom sidecar that names it, which the walk the delete asks for finds gone.
+    assert!(library.keeps_deleted());
+    let raw = "2025/2025-08 Alps/IMG_0102.CR3";
+    let lightroom = "2025/2025-08 Alps/IMG_0102.xmp";
+    std::fs::copy(root.join(format!("{raw}.xmp")), root.join(lightroom)).unwrap();
+    let done = library.delete(&[raw.to_string()]).unwrap();
+    let said: Vec<(&str, bool)> = (done.iter())
+        .map(|(rel, gone)| (rel.as_str(), gone.is_ok()))
+        .collect();
+    let own = format!("{raw}.xmp");
+    assert_eq!(said, [(raw, true), (own.as_str(), true), (lightroom, true)]);
+    wait(&events, |e| *e == Event::Removed(raw.to_string()));
+    assert!(
+        library
+            .photos_under("", &all)
+            .unwrap()
+            .iter()
+            .all(|p| p.rel != raw)
+    );
 }
 
 /// The width and height of the PNG at `path`, from its header.
@@ -270,6 +291,7 @@ fn a_plain_server_is_listed_whole_and_thumbnailed_here() {
         .filter(|r| r.method == "PROPFIND")
         .count();
     assert_eq!(listings, folders.len());
+    assert!(!library.keeps_deleted(), "a plain server deletes for good");
 
     // A root whose address holds a space is escaped on the wire.
     let alps = "2025/2025-08 Alps";

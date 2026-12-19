@@ -266,6 +266,12 @@
 //! - `COLIBRI_BENCH_DAV=<library>` with a library inside `/tmp`: the same through colibri-dav's
 //!   test server on a local port, with the password passed in directly, as `bench dav …` lines.
 //!   `COLIBRI_BENCH_HOLD=1` stops either at the grid and stays, for a picture.
+//! - `COLIBRI_BENCH_REMOTE_DELETE=<library>` and `COLIBRI_BENCH_DAV_DELETE=<library>` with a
+//!   library inside `/tmp`: open it as `COLIBRI_BENCH_REMOTE` and `COLIBRI_BENCH_DAV` do and delete
+//!   the closed stack of `IMG_0102.JPG` by Move to Trash…, answering its one question, printed as
+//!   `bench <drill> asked "<heading>" "<body>"` and pictured into `COLIBRI_BENCH_ELSEWHERE_SHOT`
+//!   where it names a file, then print `bench <drill> deleted photos=2 files=<m> next=<rel>` once
+//!   the stack's photos and sidecars are gone and the grid selects the photo after it.
 //! - `COLIBRI_BENCH_PALETTE=1` with a folder inside `/tmp`: prints the library's photo count,
 //!   opens the palette on the commands and prints `bench palette commands first-rows <ms>
 //!   rows=<n>`, from asking for it to the first frame with rows, types `3 st` and prints the first
@@ -578,6 +584,7 @@ pub fn install_bench_hooks(window: &Rc<Window>) {
     if let Some(root) = std::env::var_os("COLIBRI_BENCH_DAV") {
         remote::dav(window, PathBuf::from(root));
     }
+    remote::legs(window);
     if std::env::var_os("COLIBRI_BENCH_PALETTE").is_some() {
         commands::palette(window);
     }

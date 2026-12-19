@@ -220,6 +220,13 @@ impl RemoteLibrary {
         self.client.call("edit_meta", json!([rel, before, after]))
     }
 
+    /// Delete the photos at `rels` on the host for good, each with its sidecars, since the host's
+    /// server has no trash, answering each file by its path from the root with how its delete
+    /// went. The host's watcher then tells the window they are gone.
+    pub fn delete(&self, rels: &[String]) -> Result<Vec<(String, Result<()>)>> {
+        self.client.call("delete", json!([rels]))
+    }
+
     /// A local copy of the thumbnail of the photo at `rel`, the spec's smallest size that holds
     /// `edge_px`, made on the host in its freedesktop cache where it has none.
     pub fn thumbnail(&self, rel: &str, edge_px: u32) -> Result<PathBuf> {

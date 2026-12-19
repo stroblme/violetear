@@ -232,6 +232,11 @@ pub(crate) fn lightroom_for(photo: &Path) -> Result<Option<PathBuf>> {
     Ok(lightroom(photo, &Disk)?.and_then(|(path, found)| found.map(|_| path)))
 }
 
+/// [`lightroom_for`] through `store`, as a delete over WebDAV finds the sidecar a RAW takes along.
+pub fn lightroom_in<S: Store>(photo: &Path, store: &S) -> Result<Option<PathBuf>> {
+    Ok(lightroom(photo, store)?.and_then(|(path, found)| found.map(|_| path)))
+}
+
 /// The metadata `photo`'s sidecar holds, Lightroom's where a RAW has none of its own, and the
 /// default where it has neither.
 pub fn read(photo: &Path) -> Result<Meta> {

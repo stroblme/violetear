@@ -2,7 +2,8 @@
 //!
 //! [`DavLibrary`] offers the reads and writes of `colibri_core::Library` and of colibri-api's
 //! `RemoteLibrary`, so a window can hold any of them behind one type. The server's files and
-//! sidecars stay the truth, and nothing but the sidecars `set_meta` writes is ever written there.
+//! sidecars stay the truth, and nothing but the sidecars `set_meta` writes is ever written there,
+//! while `delete` deletes photos with their sidecars.
 //! The index is the core's own SQLite file in `~/.cache/colibri/index/`, one per address, written
 //! through the core's rows by a worker that walks the server (`walk`) and asks it again every
 //! [`POLL`]. A photo's or a thumbnail's bytes go into colibri-api's etag cache, so the loupe and
@@ -52,7 +53,9 @@ pub struct DavLibrary {
     /// The caller's connection: the reads, and the rows `set_meta` writes.
     index: Mutex<Index>,
     cache: Cache,
-    /// Dropped to stop the worker.
+    /// Whether a delete goes into the server's trash bin (`Server::keeps_deleted`).
+    trash: bool,
+    /// Dropped to stop the worker, and sent on to have it walk at once.
     stop: Option<Sender<()>>,
     worker: Option<JoinHandle<()>>,
 }
@@ -94,6 +97,7 @@ impl DavLibrary {
         let index = Index::open_at(&db)?;
         (index.connection().execute_batch(walk::TABLES)).map_err(colibri_core::Error::from)?;
         let copies = Cache::open(cache.join("dav").join(&key), transfer::limit())?;
+        let trash = server.keeps_deleted();
         let (events, heard) = mpsc::channel();
         let (stop, stopped) = mpsc::channel();
         let coming = Arc::new(Mutex::new(Coming::default()));
@@ -113,6 +117,7 @@ impl DavLibrary {
             coming,
             index: Mutex::new(index),
             cache: copies,
+            trash,
             stop: Some(stop),
             worker: Some(worker),
         };
@@ -193,6 +198,48 @@ impl DavLibrary {
         index.set_meta(rel, &meta, stamp)?;
         walk::set_stamp(&index, rel, stamp)?;
         Ok(meta)
+    }
+
+    /// Whether [`delete`](Self::delete) puts the photos into the server's trash bin, from which
+    /// they can be restored, as Nextcloud's does, where a plain WebDAV server deletes for good.
+    pub fn keeps_deleted(&self) -> bool {
+        self.trash
+    }
+
+    /// Delete the photos at `rels` on the server, each with its own sidecar and a RAW's Lightroom
+    /// sidecar where it is the RAW's, answering each file by its path from the root with how its
+    /// delete went. A photo that stays keeps its sidecars, and the worker walks at once, which
+    /// finds them gone and tells the window.
+    pub fn delete(&self, rels: &[String]) -> Result<Vec<(String, Result<()>)>> {
+        let sidecars = Sidecars::new(&self.server, None);
+        let mut done = Vec::new();
+        for rel in rels {
+            // Looked for before the photo goes, as it decides whose the sidecar is.
+            let lightroom = sidecar::lightroom_in(Path::new(rel), &sidecars)?;
+            let gone = self.server.delete(rel);
+            let stays = gone.is_err();
+            done.push((rel.clone(), gone));
+            if stays {
+                continue;
+            }
+            let own = sidecar::path_for(Path::new(rel))
+                .to_string_lossy()
+                .into_owned();
+            match self.server.delete(&own) {
+                // A photo without a sidecar of its own.
+                Err(Error::Core(colibri_core::Error::NotFound(_))) => {}
+                gone => done.push((own, gone)),
+            }
+            if let Some(lightroom) = lightroom {
+                let lightroom = lightroom.to_string_lossy().into_owned();
+                let gone = self.server.delete(&lightroom);
+                done.push((lightroom, gone));
+            }
+        }
+        if let Some(stop) = &self.stop {
+            let _ = stop.send(());
+        }
+        Ok(done)
     }
 
     /// A local copy of a thumbnail of the photo at `rel`, `edge_px` pixels at most either way:
@@ -308,9 +355,10 @@ impl Drop for DavLibrary {
     }
 }
 
-/// The worker's life: a walk, then another every `poll` until the library is dropped. A walk that
-/// fails is tried again at the next poll, as a link that drops for a while comes back, while a
-/// login the server refuses ends the worker. A walk tells of the rows it writes as it writes them.
+/// The worker's life: a walk, then another every `poll`, or at once where `stop` says so, until
+/// the library is dropped. A walk that fails is tried again at the next poll, as a link that drops
+/// for a while comes back, while a login the server refuses ends the worker. A walk tells of the
+/// rows it writes as it writes them.
 fn work(
     server: &Server,
     db: &Path,
@@ -340,8 +388,8 @@ fn work(
             Err(e) => tracing::warn!("walking {}: {e}", server.base),
         }
         match stop.recv_timeout(poll) {
-            Err(RecvTimeoutError::Timeout) => {}
-            _ => return Ok(()),
+            Ok(()) | Err(RecvTimeoutError::Timeout) => {}
+            Err(RecvTimeoutError::Disconnected) => return Ok(()),
         }
     }
 }

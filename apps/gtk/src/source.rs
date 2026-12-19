@@ -203,6 +203,30 @@ impl Source {
         each!(self, l => l.edit_meta(rel, before, after))
     }
 
+    /// Delete the photos at `rels` with their sidecars for good, or into the trash bin of a
+    /// Nextcloud that keeps one ([`Source::keeps_deleted`]), answering each file by its path from
+    /// the root with how its delete went. A window moves a local library's photos to the Trash
+    /// through GIO, so it calls this for a library elsewhere, which has no Trash of the desktop's.
+    pub fn delete(&self, rels: &[String]) -> Result<Vec<(String, Result<()>)>> {
+        match self {
+            Source::Local(library) => Ok((colibri_core::trash::delete(library.root(), rels)?)
+                .into_iter()
+                .map(|(rel, gone)| (rel, gone.map_err(Into::into)))
+                .collect()),
+            Source::Ssh { library, .. } => library.delete(rels),
+            Source::Dav(library) => library.delete(rels),
+        }
+    }
+
+    /// Whether [`delete`](Self::delete) keeps the photos in a trash bin they can be restored
+    /// from, as a Nextcloud does, where a host and a plain WebDAV server delete for good.
+    pub fn keeps_deleted(&self) -> bool {
+        match self {
+            Source::Dav(library) => library.keeps_deleted(),
+            _ => false,
+        }
+    }
+
     /// The photo at `rel` as a file here: itself in a local library, else a copy fetched into
     /// the cache.
     pub fn file(&self, rel: &str) -> Result<PathBuf> {

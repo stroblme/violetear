@@ -9,7 +9,7 @@
 //! with the rating in a sidecar beside it, as Save As does.
 
 use super::dialogs::poll;
-use super::{WALKED, only_in_tmp, quit};
+use super::{WALKED, fail, only_in_tmp, quit, soon};
 use crate::edit::save;
 use crate::item::Item;
 use crate::source::{Detached, Source};
@@ -18,7 +18,7 @@ use crate::work::off_thread;
 use adw::prelude::*;
 use colibri_api::{RemoteLibrary, ssh};
 use colibri_core::export::ExportOptions;
-use colibri_core::{Event, paths};
+use colibri_core::{Event, paths, sidecar};
 use colibri_dav::DavLibrary;
 use colibri_dav::test_server::Dav;
 use gtk::{gdk, glib};
@@ -266,4 +266,149 @@ pub fn nextcloud(window: &Rc<Window>) {
         asked = true;
         false
     });
+}
+
+/// A write a library elsewhere offers, which a drill of [`LEGS`] makes once its grid is up.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Leg {
+    Delete,
+}
+
+/// The drills of writes on a library elsewhere, each the variable naming the library, whether it
+/// is served over WebDAV (else through `colibri-cli serve` on a pipe), and the write.
+const LEGS: [(&str, bool, Leg); 2] = [
+    ("COLIBRI_BENCH_REMOTE_DELETE", false, Leg::Delete),
+    ("COLIBRI_BENCH_DAV_DELETE", true, Leg::Delete),
+];
+
+/// The RAW+JPEG pair the delete legs delete as a closed stack.
+const PAIR: &str = "2025/2025-08 Alps/IMG_0102.JPG";
+
+/// Run the drill of [`LEGS`] whose variable names a library, opened as [`ssh`] or [`dav`] opens
+/// it, then quit.
+pub fn legs(window: &Rc<Window>) {
+    for (var, dav, leg) in LEGS {
+        let Some(root) = std::env::var_os(var).map(PathBuf::from) else {
+            continue;
+        };
+        let drill = (var.trim_start_matches("COLIBRI_BENCH_"))
+            .to_lowercase()
+            .replace('_', "-");
+        only_in_tmp(&drill, &root);
+        let window = window.clone();
+        glib::spawn_future_local(async move {
+            let (source, events) = match dav {
+                true => {
+                    let served = Dav::start(&root, true);
+                    let url = served.url.clone();
+                    SERVER.set(Some(served));
+                    let opened =
+                        off_thread("dav", move || DavLibrary::open(&url, "test", "secret"));
+                    let (library, events) = landed(&drill, opened.await);
+                    (Source::Dav(Detached::new(library)), events)
+                }
+                false => {
+                    let exe = std::env::current_exe().ok();
+                    let server = exe.map(|exe| exe.with_file_name("colibri-cli"));
+                    let Some(server) = server.filter(|s| s.is_file()) else {
+                        fail(&drill, "it needs the colibri-cli beside the app");
+                    };
+                    let Ok(url) = ssh::parse(&format!("ssh://localhost{}", root.display())) else {
+                        fail(&drill, "the library has no address");
+                    };
+                    let (cache, served) = (paths::cache_dir().join("remote"), root.clone());
+                    let opened = off_thread("remote", move || {
+                        RemoteLibrary::on_pipe(&server, &served, cache)
+                    });
+                    let (library, events) = landed(&drill, opened.await);
+                    let library = Detached::new(library);
+                    (Source::Ssh { library, url }, events)
+                }
+            };
+            window.show_source(source, events);
+            let win = window.window.downgrade();
+            let why = "the grid never showed the library's photos";
+            soon(&win, 30, &drill, why, || {
+                let grid = window.grid()?;
+                (WALKED.get() && grid.store.n_items() > 0 && grid.settled()).then_some(())
+            })
+            .await;
+            match leg {
+                Leg::Delete => delete(&window, &drill, &root, dav).await,
+            }
+            quit(&win);
+        });
+    }
+}
+
+/// Delete the closed stack of [`PAIR`] by Move to Trash…, answering its one question as a click
+/// would, since an `AdwAlertDialog` takes none under Xvfb, and print it as `bench <drill> asked
+/// "<heading>" "<body>"`, which over WebDAV is the test server's Nextcloud trash and else Delete
+/// Permanently?, pictured into `COLIBRI_BENCH_ELSEWHERE_SHOT` where it names a file. It
+/// prints `bench <drill> deleted photos=<n> files=<m> next=<rel>` once the stack's photos and
+/// sidecars are gone from the library and the grid selects the photo after it.
+async fn delete(window: &Rc<Window>, drill: &str, root: &Path, dav: bool) {
+    let win = window.window.downgrade();
+    let Some(grid) = window.grid() else {
+        fail(drill, "no grid");
+    };
+    let why = "the grid shows no closed stack of IMG_0102";
+    let stack = soon(&win, 10, drill, why, || {
+        grid.closed().into_iter().find(|s| s.top().rel == PAIR)
+    })
+    .await;
+    let mut files = Vec::new();
+    for photo in &stack.photos {
+        let path = root.join(&photo.rel);
+        files.extend(Some(sidecar::path_for(&path)).filter(|s| s.is_file()));
+        files.push(path);
+    }
+    let items: Vec<Item> = grid.items().collect();
+    let at = items.iter().position(|i| i.rel() == PAIR);
+    let Some((top, next)) = at.and_then(|at| Some((items[at].clone(), items.get(at + 1)?.clone())))
+    else {
+        fail(drill, "the grid lists no photo after IMG_0102");
+    };
+    grid.select_items(std::slice::from_ref(&top));
+    let trash = window.window.lookup_action("trash");
+    if !trash.is_some_and(|a| a.is_enabled()) {
+        fail(drill, "Move to Trash… is not offered");
+    }
+    let _ = WidgetExt::activate_action(&window.window, "win.trash", None);
+    let why = "the question never came";
+    let dialog = soon(&win, 10, drill, why, || {
+        let asked = (window.window.visible_dialog()).and_downcast::<adw::AlertDialog>();
+        asked.filter(|d| d.has_response("delete"))
+    })
+    .await;
+    let heading = dialog.heading().unwrap_or_default();
+    println!("bench {drill} asked \"{heading}\" \"{}\"", dialog.body());
+    // The test server keeps a trash bin as Nextcloud does, where a host has none.
+    let wanted = match dav {
+        true => "Move 2 Photos to Nextcloud's Trash?",
+        false => "Delete Permanently?",
+    };
+    if heading != wanted {
+        fail(drill, &format!("the question is not {wanted}"));
+    }
+    if let Some(shot) = std::env::var_os("COLIBRI_BENCH_ELSEWHERE_SHOT") {
+        glib::timeout_future(Duration::from_millis(500)).await;
+        super::tree::next_frame(window).await;
+        super::shot(&window.window, Path::new(&shot));
+    }
+    dialog.emit_by_name::<()>("response", &[&"delete"]);
+    dialog.close();
+    let why = "the files never went, or the grid never let go of the stack or selected the photo after it";
+    soon(&win, 10, drill, why, || {
+        let gone = files.iter().all(|f| !f.exists());
+        let listed = grid.items().any(|i| i.rel() == PAIR);
+        (gone && !listed && grid.settled() && grid.selected() == [next.clone()]).then_some(())
+    })
+    .await;
+    println!(
+        "bench {drill} deleted photos={} files={} next={}",
+        stack.photos.len(),
+        files.len(),
+        next.rel()
+    );
 }

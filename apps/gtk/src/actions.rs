@@ -510,10 +510,8 @@ impl Facts {
             "win.focus" => self.shooting && self.front == Front::Camera,
             "win.zoom-fit" => self.zoom != Zoom::None,
             "win.zoom-actual" => self.zoom == Zoom::Photo,
-            "win.copy-path" | "win.open-in-terminal" | "win.show-in-files" | "win.trash" => {
-                self.local && any
-            }
-            "win.rename" | "win.rate" | "win.flag" | "win.label" => any,
+            "win.copy-path" | "win.open-in-terminal" | "win.show-in-files" => self.local && any,
+            "win.rename" | "win.rate" | "win.flag" | "win.label" | "win.trash" => any,
             "win.find" => self.library && self.front == Front::Grid,
             "win.go-to-photo"
             | "win.search"
@@ -873,9 +871,10 @@ mod tests {
         assert!(!facts(true, Vec::new()).applies("win.show-in-files"));
     }
 
-    /// Move to Trash… is offered on photos of a library here, never on one elsewhere.
+    /// Move to Trash… is offered on photos of a library here and elsewhere, where Copy Path, which
+    /// names a file here, is not.
     #[test]
-    fn move_to_trash_is_offered_here_only() {
+    fn move_to_trash_is_offered_here_and_elsewhere() {
         let photo = Item::new(colibri_core::Photo {
             rel: "2025/a.jpg".to_string(),
             kind: colibri_core::Kind::Image,
@@ -885,7 +884,8 @@ mod tests {
             meta: Default::default(),
         });
         assert!(facts(true, vec![photo.clone()]).applies("win.trash"));
-        assert!(!facts(false, vec![photo]).applies("win.trash"));
+        assert!(facts(false, vec![photo.clone()]).applies("win.trash"));
+        assert!(!facts(false, vec![photo]).applies("win.copy-path"));
         assert!(!facts(true, Vec::new()).applies("win.trash"));
     }
 

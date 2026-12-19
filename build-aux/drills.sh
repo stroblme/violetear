@@ -325,6 +325,16 @@ drill_frame() {
 		on_clip COLIBRI_BENCH_FRAME=1
 }
 
+drill_remote_delete() {
+	expect 'bench remote-delete deleted photos=2' "Move to Trash… on a library over ssh never asked Delete Permanently? once, or never deleted the closed stack's photos and sidecars on the host, or the grid did not step on to the photo after it" \
+		elsewhere COLIBRI_BENCH_REMOTE_DELETE
+}
+
+drill_dav_delete() {
+	expect 'bench dav-delete deleted photos=2' "Move to Trash… on a library on Nextcloud never asked to move the photos to its trash, or never deleted the closed stack's photos and sidecars on the server, or the grid did not step on to the photo after it" \
+		elsewhere COLIBRI_BENCH_DAV_DELETE
+}
+
 if [ -n "${HEADLESS_DIR-}" ]; then
 	# Inside the launch headless.sh set up for the one drill named.
 	"drill_$1"
