@@ -89,8 +89,10 @@
 //!   landscape one at a zoom where the portrait overflows its view upright and the landscape fits
 //!   it, pans the portrait down and the landscape across, and prints `bench compare portrait kept
 //!   y=<y> of <down>`, exiting 1 where the landscape's pan put the portrait back in the middle. Last it rates
-//!   the candidate and prints `bench compare rated <rel> rating=<n>` as the sidecar reads back.
-//!   It writes, so it refuses a library outside `/tmp`.
+//!   the candidate and prints `bench compare rated <rel> rating=<n>` as the sidecar reads back,
+//!   then compares one photo of the grid, removes another photo it steps through and prints
+//!   `bench compare followed pool=<n>-><m>` once compare no longer steps through it, exiting 1
+//!   where it still does. It writes, so it refuses a library outside `/tmp`.
 //! - `COLIBRI_BENCH_SURVEY=1` with a folder inside `/tmp`: surveys the grid's first six images and
 //!   prints `bench survey layout <rows>x<columns> tile=<w>x<h> painted <ms>`, from asking for the
 //!   survey to the first frame with every photo painted. Then it drops the active photo and prints

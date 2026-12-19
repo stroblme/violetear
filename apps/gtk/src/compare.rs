@@ -1,8 +1,8 @@
 //! Compare: two photos side by side, as Lightroom's Compare view has them, the select kept on the
 //! left and a candidate on the right that steps through the rest of the selection, or of the
-//! folder when one photo was selected. Opened from the duplicates or quality tab it steps through
-//! the active photo's group or the selected suspects instead, follows the tab as it lists them
-//! again and goes back to it.
+//! folder when one photo was selected, following the grid as it lists them again. Opened from the
+//! duplicates or quality tab it steps through the active photo's group or the selected suspects
+//! instead, follows the tab as it lists them again and goes back to it.
 //!
 //! Zoom and pan are linked between the sides until unlinked, so each side shows the same part of
 //! its photo, as fractions of the photo's width and height, at the same zoom in file pixels. The
@@ -11,6 +11,7 @@
 
 use crate::badges::Badges;
 use crate::decodes::Decodes;
+use crate::grid::Grid;
 use crate::item::Item;
 use crate::tile::set_class;
 use crate::viewer::Viewer;
@@ -18,7 +19,7 @@ use crate::views::Front;
 use crate::window::Window;
 use crate::{cull, fade, menu};
 use adw::prelude::*;
-use gtk::{gdk, glib};
+use gtk::{gdk, gio, glib};
 use std::cell::{Cell, RefCell};
 use std::collections::HashSet;
 use std::rc::{Rc, Weak};
@@ -47,6 +48,11 @@ pub struct Compare {
     /// The tab compare was opened from, which Escape goes back to: the duplicates or the quality
     /// tab, or the grid for the grid, the loupe and the rest.
     from: Cell<Front>,
+    /// The grid's photos, heard while compare is open from the grid, and whether the pool is the
+    /// grid's selection, which keeps only what the grid still lists, where it is the grid's
+    /// photos.
+    grid: RefCell<Option<(gio::ListStore, glib::SignalHandlerId)>>,
+    selection: Cell<bool>,
     active: Cell<usize>,
     /// Set while one side follows the other, so the follower's moves are not followed back.
     syncing: Cell<bool>,
@@ -110,6 +116,8 @@ impl Compare {
             link,
             pool: RefCell::default(),
             from: Cell::new(Front::Grid),
+            grid: RefCell::default(),
+            selection: Cell::new(false),
             active: Cell::new(CANDIDATE),
             syncing: Cell::new(false),
             window: Rc::downgrade(window),
@@ -203,6 +211,7 @@ impl Compare {
     /// Compare `select` with `candidate`, the candidate stepping through `pool`, with the
     /// candidate the active side, opened from the tab `from`.
     pub fn open(self: &Rc<Self>, pool: Vec<Item>, select: &Item, candidate: &Item, from: Front) {
+        self.unfollow_grid();
         self.pool.replace(pool);
         self.from.set(from);
         // Fitted, whatever the last comparison was zoomed to.
@@ -521,8 +530,58 @@ impl Compare {
         }
     }
 
+    /// Step through the photos of `grid` as it lists them again, or with `selection` through
+    /// those of the pool it still lists.
+    fn follow_grid(self: &Rc<Self>, grid: &Grid, selection: bool) {
+        self.selection.set(selection);
+        let (weak, due) = (Rc::downgrade(self), Rc::new(Cell::new(false)));
+        let id = grid.store.connect_items_changed(move |_, _, _, _| {
+            // Once the answer's changes are all in, as it lands in several.
+            if due.replace(true) {
+                return;
+            }
+            let (weak, due) = (weak.clone(), due.clone());
+            glib::idle_add_local_once(move || {
+                due.set(false);
+                if let Some(compare) = weak.upgrade() {
+                    compare.grid_changed();
+                }
+            });
+        });
+        self.grid.replace(Some((grid.store.clone(), id)));
+    }
+
+    fn unfollow_grid(&self) {
+        if let Some((store, id)) = self.grid.take() {
+            store.disconnect(id);
+        }
+    }
+
+    /// Step through the grid's photos as it lists them now, unless they hold neither side, as
+    /// after a side's Open showed another folder, which leaves compare as it is.
+    fn grid_changed(self: &Rc<Self>) {
+        let grid = self.window.upgrade().and_then(|w| w.grid());
+        let Some(grid) = grid.filter(|_| self.page.parent().is_some()) else {
+            return;
+        };
+        let listed: Vec<Item> = grid.items().collect();
+        let pool = match self.selection.get() {
+            true => {
+                let listed: HashSet<&Item> = listed.iter().collect();
+                (self.pool().into_iter())
+                    .filter(|i| listed.contains(i))
+                    .collect()
+            }
+            false => listed,
+        };
+        if self.shown().iter().any(|i| pool.contains(i)) {
+            self.step_through(pool);
+        }
+    }
+
     /// Let go of the photos and what is decoded of them, as the tab closes.
     pub fn clear(&self) {
+        self.unfollow_grid();
         self.decodes.clear();
         for side in &self.sides {
             side.viewer.clear();
@@ -650,16 +709,17 @@ pub fn open(window: &Rc<Window>) {
         .borrow()
         .clone()
         .filter(|_| from == Front::Quality);
-    let (pool, from) = match (groups, quality) {
-        (Some(groups), _) => (groups.group_of(&select), Front::Groups),
-        (_, Some(quality)) => (quality.pool(), Front::Quality),
+    let (pool, from, selection) = match (groups, quality) {
+        (Some(groups), _) => (groups.group_of(&select), Front::Groups, false),
+        (_, Some(quality)) => (quality.pool(), Front::Quality, false),
         _ => {
             let selected = grid.selected();
-            let pool = match selected.len() > 1 && selected.contains(&select) {
+            let selection = selected.len() > 1 && selected.contains(&select);
+            let pool = match selection {
                 true => selected,
                 false => grid.items().collect(),
             };
-            (pool, Front::Grid)
+            (pool, Front::Grid, selection)
         }
     };
     let candidate =
@@ -669,6 +729,9 @@ pub fn open(window: &Rc<Window>) {
     };
     window.note_opened(&select.rel());
     compare.open(pool, &select, &candidate, from);
+    if from == Front::Grid {
+        compare.follow_grid(&grid, selection);
+    }
     window.bring_up(&compare.page, "view-dual-symbolic", "Compare");
 }
 
