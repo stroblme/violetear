@@ -210,8 +210,10 @@
 //!   'rating:>=4'` in a new terminal and prints `bench shell open <ms> prompt <ms> query <ms>
 //!   lit=<bool> f10=<shell|menu|nowhere>`, from asking for the terminal to its attach running and
 //!   to its first prompt, and from typing the query to its answer, whether the answer's photo lit
-//!   under the pointer and where F10 went with `cat -v` running, then moves the shell into `2025`
-//!   and closes the window. `back` prints `bench shell back listed <ms> attached=false replayed
+//!   under the pointer and where F10 went with `cat -v` running, prints `bench shell linked
+//!   opened=true` once a link to a photo copied in the moment before, which the index has yet to
+//!   list, opened it in the loupe, then moves the shell into `2025` and closes the window. `back`
+//!   prints `bench shell back listed <ms> attached=false replayed
 //!   <ms> folder=<bool>` once the shell is attached again with its screen and folder replayed, and
 //!   closes the window. With the holder ended before it, `lost` prints `bench shell lost
 //!   folder=<bool>` once the shell has started again in `2025`, then `bench shell asked=<label>
