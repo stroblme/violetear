@@ -41,6 +41,32 @@ use thumbs::Thumbs;
 pub use cell::{css, edge as thumb_edge};
 use stacks::{Row, burst_gap};
 
+/// The sizes of a cell's thumbnail in logical pixels that the grid's zoom steps through, a third
+/// apart, 168 by default.
+pub const SIZES: [u32; 6] = [96, 128, 168, 224, 296, 384];
+
+/// Which of [`SIZES`] lies nearest `size`, as a pinch or a hand edit of the config may name any.
+pub fn nearest(size: f64) -> usize {
+    (0..SIZES.len())
+        .min_by(|&a, &b| {
+            let off = |i: usize| (f64::from(SIZES[i]) - size).abs();
+            off(a).total_cmp(&off(b))
+        })
+        .unwrap_or(2)
+}
+
+/// The size `by` steps of [`SIZES`] from the one nearest `size`, held to the smallest and the
+/// largest.
+pub fn stepped(size: u32, by: i32) -> u32 {
+    let at = nearest(f64::from(size)) as i32 + by;
+    SIZES[at.clamp(0, SIZES.len() as i32 - 1) as usize]
+}
+
+/// How many columns of cells `size` logical pixels across a grid `width` wide may hold at most.
+fn columns(width: f64, size: i32) -> u32 {
+    (width / f64::from(size)).ceil().max(1.0) as u32
+}
+
 /// What waits for an answer of the grid's ([`Grid::once_answered`]).
 type Then = Box<dyn FnOnce()>;
 
@@ -63,6 +89,8 @@ pub struct Grid {
     stack: gtk::Stack,
     empty: adw::StatusPage,
     thumbs: Rc<Thumbs>,
+    /// The cells, which a zoom resizes at once.
+    cells: Rc<cell::Cells>,
     /// The folder shown, `""` for the whole library.
     folder: RefCell<String>,
     /// Counts the queries asked, so only the newest answer lands.
@@ -93,7 +121,9 @@ impl Grid {
         both.append(&store);
         both.append(&waiting);
         let selection = gtk::MultiSelection::new(Some(gtk::FlattenListModel::new(Some(both))));
-        let thumbs = Thumbs::new(window, cell::edge(window.window.scale_factor()));
+        let size = SIZES[nearest(f64::from(window.shell.config.borrow().grid_size))] as i32;
+        let cells = cell::Cells::new(size);
+        let thumbs = Thumbs::new(window, cell::edge_of(size, window.window.scale_factor()));
         let weak = Rc::downgrade(window);
         let open = move |item: &Item| {
             if let Some(grid) = weak.upgrade().and_then(|w| w.grid()) {
@@ -106,7 +136,8 @@ impl Grid {
                 grid.menu(item, cell, at);
             }
         };
-        let factory = cell::factory(&thumbs, &frames::Frames::new(window), open, menu);
+        let frames = frames::Frames::new(window);
+        let factory = cell::factory(&thumbs, &frames, &cells, open, menu);
         // A held place is no photo, so a click neither selects nor opens it.
         factory.connect_bind(|_, obj| {
             if let Some(list_item) = obj.downcast_ref::<gtk::ListItem>() {
@@ -132,15 +163,15 @@ impl Grid {
         // for meanwhile, so the maximum is set from an idle and the grid laid out again then.
         // Held weakly, as the view holds the adjustment, which would keep the grid of every
         // library opened before alive.
-        let fitted = view.downgrade();
+        let (fitted, sized) = (view.downgrade(), cells.clone());
         scroller
             .hadjustment()
             .connect_page_size_notify(move |width| {
-                let columns = (width.page_size() / f64::from(cell::THUMB)).ceil();
+                let columns = columns(width.page_size(), sized.size());
                 let fitted = fitted.clone();
                 glib::idle_add_local_once(move || {
                     if let Some(fitted) = fitted.upgrade() {
-                        fitted.set_max_columns(columns.max(1.0) as u32);
+                        fitted.set_max_columns(columns);
                     }
                 });
             });
@@ -182,6 +213,7 @@ impl Grid {
             stack,
             empty,
             thumbs,
+            cells,
             folder: RefCell::default(),
             ticket: Cell::new(0),
             answer: RefCell::default(),
@@ -193,11 +225,54 @@ impl Grid {
             then: RefCell::default(),
             window: Rc::downgrade(window),
         });
-        grid.connect(window);
+        grid.connect(window, &scroller);
         grid
     }
 
-    fn connect(self: &Rc<Self>, window: &Rc<Window>) {
+    /// Show the cells' thumbnails `size` logical pixels across, at once with the thumbnails they
+    /// hold, asking the cache for its next size where a cell outgrows the one it holds, and lay
+    /// the columns out for it.
+    pub fn set_size(&self, size: i32) {
+        if size == self.cells.size() {
+            return;
+        }
+        let shown = self.cells.resize(size);
+        let edge = cell::edge_of(size, self.view.scale_factor());
+        self.thumbs.set_edge(edge);
+        for item in &shown {
+            self.thumbs.want(item);
+        }
+        if let Some(width) = self.view.hadjustment().map(|a| a.page_size()) {
+            self.view.set_max_columns(columns(width, size));
+        }
+    }
+
+    /// How many logical pixels across a cell's thumbnail is, and how wide a cell draws it, for the
+    /// resize drill.
+    #[cfg(feature = "bench")]
+    pub fn size(&self) -> (i32, Option<i32>) {
+        (self.cells.size(), self.cells.drawn())
+    }
+
+    /// How many of the cells GTK keeps bound hold an image's thumbnail, and how many of those hold
+    /// one as large as the cell's edge, or as the image, as the resize drill watches a zoom
+    /// sharpen them.
+    #[cfg(feature = "bench")]
+    pub fn sharp(&self) -> (usize, usize) {
+        let edge = cell::edge_of(self.cells.size(), self.view.scale_factor());
+        let images = (self.items()).filter(|i| i.is_shown() && i.photo().kind == Kind::Image);
+        let held: Vec<bool> = images
+            .filter_map(|item| {
+                let texture = item.thumbnail()?;
+                let own = (item.photo().exif).width.max(item.photo().exif.height);
+                let long = texture.width().max(texture.height()) as u32;
+                Some(long >= if own == 0 { edge } else { edge.min(own) })
+            })
+            .collect();
+        (held.len(), held.iter().filter(|&&sharp| sharp).count())
+    }
+
+    fn connect(self: &Rc<Self>, window: &Rc<Window>, scroller: &gtk::ScrolledWindow) {
         let weak = Rc::downgrade(window);
         self.view.connect_activate(move |_, position| {
             if let Some(window) = weak.upgrade() {
@@ -225,6 +300,10 @@ impl Grid {
             }
             let stacked = window.grid().is_some_and(|g| g.stack_key(key, state));
             if stacked || window.view_key(key, state) {
+                return glib::Propagation::Stop;
+            }
+            if let Some(by) = zoom_key(key, state) {
+                window.zoom_grid(by);
                 return glib::Propagation::Stop;
             }
             let selected = window.grid().map(|g| g.selected()).unwrap_or_default();
@@ -278,10 +357,27 @@ impl Grid {
                 grid.view.grab_focus();
             }
         });
-        let thumbs = self.thumbs.clone();
+        let (thumbs, cells) = (self.thumbs.clone(), self.cells.clone());
         self.view.connect_scale_factor_notify(move |view| {
-            thumbs.set_edge(cell::edge(view.scale_factor()));
+            thumbs.set_edge(cell::edge_of(cells.size(), view.scale_factor()));
         });
+        // Ctrl+scroll and a pinch step the cells' size, as `Ctrl+plus` and `Ctrl+minus` do.
+        let weak = Rc::downgrade(window);
+        crate::zoom::zoom_on_wheel(scroller, move |out| {
+            if let Some(window) = weak.upgrade() {
+                window.zoom_grid(if out { -1 } else { 1 });
+            }
+        });
+        let (weak, cells) = (Rc::downgrade(window), self.cells.clone());
+        crate::zoom::zoom_on_pinch(
+            scroller,
+            move || f64::from(cells.size()),
+            move |size, _| {
+                if let Some(window) = weak.upgrade() {
+                    window.size_grid(SIZES[nearest(size)]);
+                }
+            },
+        );
     }
 
     /// Show the search bar with the query it kept, all of it selected and holding the keyboard, as
@@ -1000,10 +1096,36 @@ pub fn list_factory<W: 'static>(
     factory
 }
 
+/// How many steps `Ctrl+plus` or `Ctrl+minus` zooms the cells by, `None` for any other key.
+fn zoom_key(key: gdk::Key, state: gdk::ModifierType) -> Option<i32> {
+    if !state.contains(gdk::ModifierType::CONTROL_MASK) {
+        return None;
+    }
+    match key {
+        gdk::Key::plus | gdk::Key::equal | gdk::Key::KP_Add => Some(1),
+        gdk::Key::minus | gdk::Key::KP_Subtract => Some(-1),
+        _ => None,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use colibri_core::Kind;
+
+    #[test]
+    fn a_zoom_steps_through_the_sizes_and_stops_at_their_ends() {
+        assert_eq!(stepped(168, 1), 224);
+        assert_eq!(stepped(168, -1), 128);
+        assert_eq!(stepped(384, 1), 384);
+        assert_eq!(stepped(96, -1), 96);
+        assert_eq!(
+            stepped(180, 1),
+            224,
+            "a hand edit steps from the size nearest it"
+        );
+        assert_eq!(SIZES[nearest(252.0)], 224, "as a pinch lands between two");
+    }
 
     #[test]
     fn a_swap_waits_under_the_old_names_until_the_files_there_change() {

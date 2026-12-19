@@ -646,6 +646,7 @@ impl Window {
             Zoom::None => None,
         };
         self.status.set_zoom(zoom.as_deref());
+        self.status.set_grid(facts.front == Front::Grid);
     }
 
     /// Whether the palette lists `action`: the window's own while enabled, the application's
@@ -743,6 +744,10 @@ const SHORTCUTS: &[(&str, &[Shortcut])] = &[
             Key("Show Stacks or Every Photo", "s"),
             Key("Open or Close the Selected Stacks", "<Shift>s"),
             Key("Zoom In, Zoom Out", "plus minus"),
+            Key(
+                "Larger or Smaller Thumbnails",
+                "<Primary>plus <Primary>minus",
+            ),
             Key("Fit, 100 %", "<Primary>0 <Primary>1"),
         ],
     ),

@@ -443,6 +443,13 @@ impl Window {
         if old.stacks != new.stacks {
             self.stacks.set_active(new.stacks);
         }
+        if old.grid_size != new.grid_size {
+            let at = grid::nearest(f64::from(new.grid_size));
+            if let Some(grid) = self.grid() {
+                grid.set_size(grid::SIZES[at] as i32);
+            }
+            self.status.show_size(at);
+        }
         if old.burst_gap_s != new.burst_gap_s
             && let Some(grid) = self.grid()
         {
@@ -459,6 +466,21 @@ impl Window {
             crate::source::set_hidden(&new.libraries);
             self.folders.set_hidden(&self.hidden());
             self.refresh_soon();
+        }
+    }
+
+    /// Step the grid's cells `by` sizes larger, or smaller where it is negative, as `Ctrl+plus` and
+    /// Ctrl+scroll do.
+    pub(crate) fn zoom_grid(self: &Rc<Self>, by: i32) {
+        let size = self.shell.config.borrow().grid_size;
+        self.size_grid(grid::stepped(size, by));
+    }
+
+    /// Show the grid's cells `size` logical pixels across, a choice the config keeps, so every
+    /// window follows it.
+    pub(crate) fn size_grid(self: &Rc<Self>, size: u32) {
+        if self.shell.config.borrow().grid_size != size {
+            self.shell.update(|c| c.grid_size = size);
         }
     }
 

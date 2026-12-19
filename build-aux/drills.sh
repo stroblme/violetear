@@ -130,7 +130,7 @@ drill_grid() {
 }
 
 drill_resize() {
-	expect 'bench resize width=' "the grid never took the columns that fit as the window grew" \
+	expect 'bench resize zoom slider=96,384' "the grid never took the columns that fit as the window grew, or Ctrl+plus, Ctrl+minus or the status bar's slider never sized its cells, or a zoom left a cell at another size or its thumbnail soft" \
 		on_copy COLIBRI_BENCH_RESIZE=1
 }
 

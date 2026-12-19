@@ -28,7 +28,14 @@
 //!   grid is painted, narrows the window to 1000 px and widens it to 1400 px through
 //!   `build-aux/xtest.py`, and prints `bench resize width=<w>-><w'> columns before=<n> after=<m>
 //!   fits=<k>`. It exits 1 unless the grid lays out the columns that fit the wider window by
-//!   itself (`grid.rs`).
+//!   itself. Then it zooms the grid by `Ctrl+plus` and `Ctrl+minus`, `bench resize zoom
+//!   keys=168->224->168`, steps it up from its smallest size to its largest, printing `bench
+//!   resize zoom step=<from>-><to> cell=<px> columns=<n> frame=<ms> sharp=<ms> images=<n>` for
+//!   each, from the step to its first frame and to the frame with every image's thumbnail sharp,
+//!   with pictures of the smallest and the largest size at `<file>.smallest.png` and
+//!   `<file>.largest.png`, and clicks the status bar's slider at its ends, `bench resize zoom
+//!   slider=96,384`. It exits 1 where a key or the slider does not step the cells, a cell is drawn
+//!   at another size or a thumbnail stays soft (`grid.rs`).
 //! - `COLIBRI_BENCH_SEARCH=1` (or `<file.png>` for pictures of the search bar shown and hidden)
 //!   with a folder: shows the grid's search bar by `Ctrl+F`, types a query, keeps it with Enter
 //!   and hides it with Escape through `build-aux/xtest.py`, and from the loupe brings it back

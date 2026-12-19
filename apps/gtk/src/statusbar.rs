@@ -1,6 +1,7 @@
-//! The status bar under the main column, after accent's: for now only the zoom of the view in
-//! front at its end, which a click fits and a right-click offers Zoom to Fit and Zoom to 100 %
-//! for. The bar fades with the rest of the chrome in focus mode.
+//! The status bar under the main column, after accent's: the zoom of the view in front at its end,
+//! which a click fits and a right-click offers Zoom to Fit and Zoom to 100 % for, or the size of
+//! the grid's cells as a slider while the grid is in front. The bar fades with the rest of the
+//! chrome in focus mode.
 //!
 //! Right above it lies the window's one operation bar ([`Progress`]), which any work holds while
 //! it runs, whatever started it, and a work that can be stopped puts accent's Stop at the bar's
@@ -21,9 +22,13 @@ const PULSE: Duration = Duration::from_millis(80);
 
 pub struct Bar {
     row: gtk::Box,
+    /// The zoom readout or, while the grid is in front, its size slider, in one place.
+    end: gtk::Stack,
     /// The zoom readout, which is the control that fits it.
     zoom: gtk::Button,
     zoom_label: gtk::Label,
+    /// The grid's cell size, as which of `grid::SIZES` it is.
+    size: gtk::Scale,
 }
 
 impl Bar {
@@ -40,7 +45,6 @@ impl Bar {
             .action_name("win.zoom-fit")
             .tooltip_text(label_of("win.zoom-fit"))
             .focus_on_click(false)
-            .hexpand(true)
             .halign(gtk::Align::End)
             .valign(gtk::Align::Center)
             .css_classes(["flat", "colibri-bar-button"])
@@ -48,11 +52,31 @@ impl Bar {
         // Kept in the layout while it says nothing, so the bar is one height in every view and
         // the photo above it never moves as a video or the grid comes to the front.
         zoom.set_child_visible(false);
-        row.append(&zoom);
+        let last = (crate::grid::SIZES.len() - 1) as f64;
+        let size = gtk::Scale::builder()
+            .adjustment(&gtk::Adjustment::new(0.0, 0.0, last, 1.0, 1.0, 0.0))
+            .round_digits(0)
+            .width_request(96)
+            .tooltip_text("Thumbnail Size")
+            .focus_on_click(false)
+            .valign(gtk::Align::Center)
+            .css_classes(["colibri-size"])
+            .build();
+        size.update_property(&[gtk::accessible::Property::Label("Thumbnail Size")]);
+        let end = gtk::Stack::builder()
+            .hhomogeneous(false)
+            .hexpand(true)
+            .halign(gtk::Align::End)
+            .build();
+        end.add_child(&zoom);
+        end.add_child(&size);
+        row.append(&end);
         Bar {
             row,
+            end,
             zoom,
             zoom_label,
+            size,
         }
     }
 
@@ -73,9 +97,38 @@ impl Bar {
         self.zoom.set_child_visible(text.is_some());
     }
 
+    /// Show the grid's size slider in the readout's place while the grid is in front.
+    pub fn set_grid(&self, grid: bool) {
+        match grid {
+            true => self.end.set_visible_child(&self.size),
+            false => self.end.set_visible_child(&self.zoom),
+        }
+    }
+
+    /// The grid's size slider, for the resize drill.
+    #[cfg(feature = "bench")]
+    pub fn size_slider(&self) -> &gtk::Scale {
+        &self.size
+    }
+
+    /// Show the grid's cells at the size `at` of `grid::SIZES`.
+    pub fn show_size(&self, at: usize) {
+        self.size.set_value(at as f64);
+    }
+
     /// Open Zoom to Fit and Zoom to 100 % upward from the readout on a right-click, for a photo,
-    /// the press taken whatever the view, so it never reaches the window under the bar.
+    /// the press taken whatever the view, so it never reaches the window under the bar, and size
+    /// the grid's cells from the slider, which starts at the config's size.
     pub fn connect(&self, window: &Rc<Window>) {
+        self.show_size(crate::grid::nearest(f64::from(
+            window.shell.config.borrow().grid_size,
+        )));
+        let weak = Rc::downgrade(window);
+        self.size.connect_value_changed(move |size| {
+            if let Some(window) = weak.upgrade() {
+                window.size_grid(crate::grid::SIZES[size.value().round() as usize]);
+            }
+        });
         let weak = Rc::downgrade(window);
         crate::menu::on_right_click(&self.zoom, move |button, _| {
             let Some(window) = weak.upgrade() else {
@@ -324,13 +377,15 @@ pub fn zoom_text(zoom: Option<f64>) -> String {
     }
 }
 
-/// The bar's own CSS: accent's padding, a button held to the caption's line, where Adwaita's
-/// button minimum would make the bar 46 px tall in place of 29, and the operation bar fading in
-/// but going at once. A scroller of the main column draws no line where it meets the bar, which
+/// The bar's own CSS: accent's padding, a button and a slider held to the caption's line, where
+/// Adwaita's button minimum would make the bar 46 px tall in place of 29, and the operation bar
+/// fading in but going at once. A scroller of the main column draws no line where it meets the bar, which
 /// Adwaita's undershoot draws while there is more below.
 pub fn css() -> &'static str {
     ".colibri-statusbar { padding: 6px 12px; } \
      .colibri-bar-button { min-height: 0; padding: 0 6px; border-radius: 6px; } \
+     .colibri-size { min-height: 0; padding: 0 6px; } \
+     .colibri-size > trough > slider { min-width: 14px; min-height: 14px; margin: -5px; } \
      .colibri-operation { opacity: 0; } \
      .colibri-operation.up { opacity: 1; transition: opacity 250ms ease; } \
      .colibri-main scrolledwindow > undershoot.bottom { box-shadow: none; background: none; }"

@@ -185,11 +185,96 @@ pub fn resize(window: &Rc<Window>, shot: PathBuf) {
                 "the grid never took the columns that fit the wider window",
             );
         }
+        let shot = asked(shot);
         if let Some(window) = weak.upgrade() {
-            picture(&window, asked(shot)).await;
+            zoom(&window, &grid, shot.as_deref()).await;
+            picture(&window, shot).await;
         }
         quit(&win);
     });
+}
+
+/// The grid's zoom: `Ctrl+plus` and `Ctrl+minus` over the photos, `bench resize zoom
+/// keys=168->224->168`, each step up from the smallest size to the largest timed from the step
+/// to its first frame and to the frame its images' thumbnails are sharp in, `bench resize zoom
+/// step=<from>-><to> cell=<px> columns=<n> frame=<ms> sharp=<ms> images=<n>`, and clicks on the
+/// status bar's slider at its ends, `bench resize zoom slider=96,384`, then back to the default
+/// size. It exits 1 where a key or the slider does not step the cells, a cell is drawn at
+/// another size or a thumbnail stays soft, and with a `shot` writes the smallest size as
+/// `<shot>.smallest.png` and the largest as `<shot>.largest.png`.
+async fn zoom(window: &Rc<Window>, grid: &Rc<Grid>, shot: Option<&Path>) {
+    let win = window.window.downgrade();
+    let size = || grid.size().0;
+    grid.view.grab_focus();
+    xtest("move 700 400; focus; key ctrl+plus; sleep 0.3").await;
+    let up = size();
+    xtest("key ctrl+minus; sleep 0.3").await;
+    let down = size();
+    println!("bench resize zoom keys=168->{up}->{down}");
+    if (up, down) != (224, 168) {
+        fail("resize", "Ctrl+plus and Ctrl+minus never stepped the cells");
+    }
+    // Down to the smallest size, whose cells scale the thumbnails they hold.
+    window.size_grid(crate::grid::SIZES[0]);
+    zoomed_shot(window, grid, shot.map(|s| s.with_extension("smallest.png"))).await;
+    while size() < 384 {
+        let from = size();
+        let start = std::time::Instant::now();
+        window.zoom_grid(1);
+        next_frame(window).await;
+        let frame = start.elapsed().as_secs_f64() * 1000.0;
+        let why = "a zoom left a thumbnail soft";
+        let images = soon(&win, 20, "resize", why, || {
+            let (images, sharp) = grid.sharp();
+            (images > 0 && sharp == images).then_some(images)
+        })
+        .await;
+        let sharp = start.elapsed().as_secs_f64() * 1000.0;
+        let (to, drawn) = grid.size();
+        let columns = grid.columns().0;
+        println!(
+            "bench resize zoom step={from}->{to} cell={} columns={columns} frame={frame:.0} sharp={sharp:.0} images={images}",
+            drawn.unwrap_or(0)
+        );
+        if drawn != Some(to) {
+            fail("resize", "a cell is drawn at another size than the zoom's");
+        }
+    }
+    zoomed_shot(window, grid, shot.map(|s| s.with_extension("largest.png"))).await;
+    let Some(slider) = window.status.size_slider().compute_bounds(&window.window) else {
+        fail(
+            "resize",
+            "the status bar shows no size slider over the grid",
+        );
+    };
+    // On the trough, a few pixels tall, inside the slider's padding of 6 px, where the window's
+    // frame lies between the window and its surface.
+    let (dx, dy) = window.window.surface_transform();
+    let y = f64::from(slider.center().y()) + dy;
+    let mut ends = Vec::new();
+    for x in [slider.x() + 8.0, slider.x() + slider.width() - 8.0] {
+        let x = f64::from(x) + dx;
+        xtest(&format!("move {x:.0} {y:.0}; down; up; sleep 0.3")).await;
+        ends.push(size().to_string());
+    }
+    let ends = ends.join(",");
+    println!("bench resize zoom slider={ends}");
+    if ends != "96,384" {
+        fail("resize", "the slider's ends never sized the cells");
+    }
+    window.size_grid(crate::grid::SIZES[2]);
+}
+
+/// Write the window to `shot`, where there is one, once the cells on screen are painted.
+async fn zoomed_shot(window: &Rc<Window>, grid: &Grid, shot: Option<PathBuf>) {
+    let win = window.window.downgrade();
+    let why = "the cells never painted";
+    let painted = || (grid.settled() && grid.painted().is_some()).then_some(());
+    soon(&win, 20, "resize", why, painted).await;
+    if let Some(shot) = shot {
+        next_frame(window).await;
+        super::shot(&window.window, &shot);
+    }
 }
 
 /// `COLIBRI_BENCH_SEARCH`: with the grid painted, its search bar hidden and the Stacks toggle

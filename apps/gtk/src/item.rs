@@ -50,8 +50,10 @@ mod imp {
         /// Whether it lies in a stack the grid shows open, its top included.
         #[property(get, set)]
         pub open: Cell<bool>,
-        /// Whether its thumbnail has been asked for since it last lost one.
+        /// Whether its thumbnail has been asked for since it last lost one, and the largest
+        /// edge in pixels it was asked for at.
         pub asked: Cell<bool>,
+        pub edge: Cell<u32>,
         /// How many cells show it.
         pub bound: Cell<u32>,
         /// Sidecar writes on their way, during which a query's answer leaves it alone.
@@ -155,6 +157,19 @@ impl Item {
     /// Mark its thumbnail asked for, or with `false` not, answering whether it was.
     pub fn ask(&self, on: bool) -> bool {
         self.imp().asked.replace(on)
+    }
+
+    /// Mark its thumbnail asked for at `edge` pixels, answering whether it was asked for already
+    /// at a size of the cache that holds `edge`, so a cell that grows past the size it holds asks
+    /// for the next one.
+    pub fn ask_at(&self, edge: u32) -> bool {
+        let imp = self.imp();
+        let size = colibri_core::thumb::size_for;
+        let held = imp.asked.replace(true) && size(imp.edge.get()) >= size(edge);
+        if !held {
+            imp.edge.set(edge);
+        }
+        held
     }
 
     pub fn is_asked(&self) -> bool {
