@@ -322,15 +322,25 @@
 //! - `COLIBRI_BENCH_LOADING=1` (or `<file.png>` for pictures of the loupe's spinners) with a
 //!   folder: opens a small photo in the loupe and prints `bench loading quick landed=<ms>
 //!   spinner=false`, then with every decode held back 400 ms another photo as `bench loading slow
-//!   spinner-at=<ms> landed=<ms>`, the large photo zoomed to 100 % as `bench loading sharper
+//!   spinner-at=<ms> landed=<ms>` without its thumbnail, a photo with its thumbnail as `bench
+//!   loading stand-in shown=<ms> corner-at=<ms> landed=<ms> spinner=false blurred=false`, its
+//!   thumbnail blurred in its place from the first frame with the corner's spinner, the large
+//!   photo zoomed to 100 % as `bench loading sharper
 //!   spinner-at=<ms> landed=<ms>` for the corner's spinner, a run of up to 30 photos stepped
 //!   through at once as `bench loading stepped photos=<n> landed=<ms> dropped=<k>`, `k` counting
-//!   the decodes of photos stepped past let go of before they started, an edited photo with its
+//!   the decodes of photos stepped past let go of before they started, what the loupe holds after
+//!   a step on and one back as `bench loading ahead on=-1,0,1,2 back=-2,-1,0,1`, by place from the
+//!   photo shown, an edited photo with its
 //!   render held back too as `bench loading edited spinner-at=<ms> landed=<ms>`, and three photos
 //!   in survey as `bench loading survey spinner-at=<ms> painted=<ms>`. It exits 1 where the quick
 //!   photo showed a spinner or a slow one showed none, or showed it before 160 ms, where no decode
 //!   of a photo stepped past was let go, or where the edited photo went blank before its render
 //!   landed.
+//! - `COLIBRI_BENCH_SPEED=1` with a folder inside `/tmp`: writes a 33 MP JPEG and its hard links
+//!   into `Big/`, opens the first in the loupe once each has its thumbnail and the analysis pass
+//!   has measured it, and steps on every 400 ms, printing from each ask the first frame showing its photo and the first showing it
+//!   sharp as `bench speed open|step <n> first=<ms> sharp=<ms>` and `bench speed run shown=<n>/<m>
+//!   sharp=<k>/<m> blank=<ms>` (`speed.rs`).
 //! - `COLIBRI_BENCH_TREE=1` (or `<file.png>` for pictures of the tree) with a folder inside
 //!   `/tmp`: adds `Burst/` with 3000 photos, links to one, and once the watcher has brought them
 //!   in opens it in the Folders pane and prints `bench tree expanded rows=<n> photos=<m> <ms>
@@ -449,6 +459,7 @@ mod reload;
 mod remote;
 mod shell;
 mod sidebar;
+mod speed;
 mod split;
 mod survey;
 mod trash;
@@ -609,6 +620,9 @@ pub fn install_bench_hooks(window: &Rc<Window>) {
     }
     if let Some(shot) = std::env::var_os("COLIBRI_BENCH_LOADING") {
         loupe::loading(window, PathBuf::from(shot));
+    }
+    if std::env::var_os("COLIBRI_BENCH_SPEED").is_some() {
+        speed::speed(window);
     }
     if let Some(shot) = std::env::var_os("COLIBRI_BENCH_TREE") {
         tree::tree(window, PathBuf::from(shot));

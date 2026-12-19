@@ -8,11 +8,14 @@
 //! place of the decode (`on_show_as`), as the loupe shows an edit.
 //!
 //! A decode that takes a moment shows a spinner in the photo's place (`loading.rs`), and a whole
-//! decode for a zoom a small one in the corner over the preview it sharpens.
+//! decode for a zoom a small one in the corner over the preview it sharpens. Where the owner wants
+//! it, as the loupe does, a photo still decoding shows its thumbnail blurred in its place instead,
+//! with the corner's spinner, and the blur fades away as the decode lands.
 
 use crate::decodes::{self, Decodes, Shown};
 use crate::item::Item;
 use crate::loading::{self, Wait};
+use crate::tile::set_class;
 use crate::zoom::{self, stepped_zoom};
 use adw::prelude::*;
 use gtk::gdk;
@@ -29,8 +32,14 @@ pub type Centre = [Option<f64>; 2];
 /// The page that shows the spinner while the photo's decode takes a moment.
 const LOADING: &str = "loading";
 
+/// The class of the picture while it draws a stand-in, blurred (`css`).
+const BLURRED: &str = "colibri-blurred";
+
 /// What a view shows of a photo's decode, `None` for nothing yet.
 type ShowAs = Box<dyn Fn(&Item, Shown) -> Option<Shown>>;
+
+/// Whether a photo may show a stand-in while it decodes.
+type StandIns = Box<dyn Fn(&Item) -> bool>;
 
 pub struct Viewer {
     /// The photo in its scroller, a spinner while its decode takes a moment, or a status page
@@ -64,6 +73,11 @@ pub struct Viewer {
     /// Told each time the photo is drawn at a zoom, fitted included, for the status bar.
     on_zoomed: RefCell<Option<Box<dyn Fn()>>>,
     show_as: RefCell<Option<ShowAs>>,
+    /// Which photos may show a stand-in while they decode, none unless the owner says.
+    stand_ins: RefCell<Option<StandIns>>,
+    /// What stands in for the photo until its decode lands: its thumbnail and its upright size
+    /// in its file.
+    stand_in: RefCell<Option<(gdk::Texture, (i32, i32))>>,
     /// The widgets drawn over parts of the photo, each with its part as fractions of the photo's
     /// width and height, `[left, top, right, bottom]`, shown only while it has one and the photo
     /// is zoomed.
@@ -77,6 +91,7 @@ impl Viewer {
         let picture = gtk::Picture::builder()
             .content_fit(gtk::ContentFit::ScaleDown)
             .can_shrink(true)
+            .css_classes(["colibri-picture"])
             .build();
         let sizer = gtk::Overlay::builder().hexpand(true).vexpand(true).build();
         sizer.add_overlay(&picture);
@@ -129,6 +144,8 @@ impl Viewer {
             on_shown: RefCell::default(),
             on_zoomed: RefCell::default(),
             show_as: RefCell::default(),
+            stand_ins: RefCell::default(),
+            stand_in: RefCell::default(),
             on_photo: RefCell::default(),
             drawn: Cell::new(None),
         });
@@ -226,6 +243,11 @@ impl Viewer {
         self.show_as.replace(Some(Box::new(show_as)));
     }
 
+    /// Show a photo still decoding as its thumbnail, blurred, where `wanted` says it may.
+    pub fn on_stand_in(&self, wanted: impl Fn(&Item) -> bool + 'static) {
+        self.stand_ins.replace(Some(Box::new(wanted)));
+    }
+
     pub fn picture(&self) -> &gtk::Picture {
         &self.picture
     }
@@ -289,8 +311,8 @@ impl Viewer {
         self.item.borrow().clone()
     }
 
-    /// Show `item`, fitted, from what is decoded already or once its decode lands, blank until
-    /// then and a spinner once the decode has taken a moment.
+    /// Show `item`, fitted, from what is decoded already or once its decode lands, blank or its
+    /// stand-in until then and a spinner once the decode has taken a moment.
     pub fn show(&self, item: &Item) {
         self.show_at(item, (None, [None; 2]));
     }
@@ -304,6 +326,7 @@ impl Viewer {
         self.next
             .set(zoom.map(|zoom| (zoom, centre.map(|c| c.unwrap_or(0.5)))));
         self.sharpened();
+        self.stand_in.take();
         // Ended at once where the photo is decoded already, unless the owner has nothing to show
         // for it yet.
         self.start_wait();
@@ -312,7 +335,62 @@ impl Viewer {
         }
         self.picture.set_paintable(None::<&gdk::Paintable>);
         self.page.set_visible_child_name("photo");
+        self.stand_in.replace(self.stand_in_of(item));
+        if self.stand_in.borrow().is_some() {
+            // The stand-in is the photo, only softer, so the corner says a sharper one is coming.
+            self.wait.done();
+            self.sharpen();
+            self.draw_stand_in();
+        }
         self.decodes.decode(item, self.edge());
+    }
+
+    /// What stands in for `item` while it decodes, where the owner wants one: the thumbnail the
+    /// grid holds of it, with the size its file gives.
+    fn stand_in_of(&self, item: &Item) -> Option<(gdk::Texture, (i32, i32))> {
+        let wanted = self.stand_ins.borrow();
+        let wanted = wanted.as_ref().is_some_and(|wanted| wanted(item));
+        let full = decodes::upright(&item.photo().exif).filter(|_| wanted)?;
+        Some((item.thumbnail()?, full))
+    }
+
+    /// Draw the stand-in blurred where the photo will be drawn: at the zoom a step kept, around
+    /// its point, else as large as its preview will be fitted, or filling the view while that is
+    /// not laid out yet.
+    ///
+    /// ponytail: drawn for the view as it is, so a view resized while the decode runs keeps the
+    /// stand-in at its old size until the photo lands.
+    fn draw_stand_in(&self) {
+        let Some((texture, full)) = self.stand_in.borrow().clone() else {
+            return;
+        };
+        set_class(&self.picture, BLURRED, true);
+        self.picture.set_paintable(Some(&texture));
+        let next = self.next.get();
+        let long = f64::from(full.0.max(full.1).max(1));
+        let shrunk = (f64::from(self.edge()) / long).min(1.0);
+        let preview = (f64::from(full.0) * shrunk, f64::from(full.1) * shrunk);
+        let zoom = match next {
+            Some((zoom, _)) => Some(zoom),
+            None => self.fit_of(preview, full),
+        };
+        let Some(zoom) = zoom.filter(|z| *z > 0.0) else {
+            self.picture.set_content_fit(gtk::ContentFit::Contain);
+            self.sizer.set_halign(gtk::Align::Fill);
+            self.sizer.set_valign(gtk::Align::Fill);
+            self.sizer.set_size_request(-1, -1);
+            return;
+        };
+        let size = self.lay_zoomed(full, zoom);
+        let length = (f64::from(size.0), f64::from(size.1));
+        let middle = (
+            f64::from(self.scroller.width()) / 2.0,
+            f64::from(self.scroller.height()) / 2.0,
+        );
+        zoom::keep_under(&self.scroller, length, size, middle);
+        if let Some((_, centre)) = next {
+            self.set_centre(centre.map(Some));
+        }
     }
 
     /// Put the spinner up in the photo's place once the wait has taken a moment.
@@ -332,6 +410,8 @@ impl Viewer {
         self.next.set(None);
         self.wait.done();
         self.sharpened();
+        self.stand_in.take();
+        set_class(&self.picture, BLURRED, false);
         self.picture.set_paintable(None::<&gdk::Paintable>);
     }
 
@@ -374,8 +454,12 @@ impl Viewer {
     }
 
     /// Show what is decoded for the photo, fitted, and tell the owner, who may have nothing to
-    /// show for it until later.
+    /// show for it until later. A stand-in's blur fades away from the photo as it is drawn.
     fn display(&self) {
+        if self.stand_in.take().is_some() {
+            self.sharpened();
+        }
+        set_class(&self.picture, BLURRED, false);
         match self.decoded() {
             Some(Shown::Photo { .. }) => self.set_zoom(None, None),
             Some(Shown::Failed(why)) => self.failed.set_description(Some(&why)),
@@ -444,7 +528,13 @@ impl Viewer {
         let Some(Shown::Photo { texture, full, .. }) = self.shown() else {
             return None;
         };
-        let (tw, th) = (f64::from(texture.width()), f64::from(texture.height()));
+        let size = (f64::from(texture.width()), f64::from(texture.height()));
+        self.fit_of(size, full)
+    }
+
+    /// The zoom that fits a photo of `full` pixels in its file, whose preview is `(tw, th)`, as
+    /// [`Self::fit`] reckons it.
+    fn fit_of(&self, (tw, th): (f64, f64), full: (i32, i32)) -> Option<f64> {
         let p = &self.picture;
         let (rw, rh) = (
             f64::from(self.scroller.width() - p.margin_start() - p.margin_end()),
@@ -476,9 +566,12 @@ impl Viewer {
             ..
         }) = self.shown()
         else {
-            self.picture.set_paintable(None::<&gdk::Paintable>);
             self.drawn.set(None);
             self.lay_on_photo();
+            match self.stand_in.borrow().is_some() {
+                true => self.draw_stand_in(),
+                false => self.picture.set_paintable(None::<&gdk::Paintable>),
+            }
             return;
         };
         // The zoom drawn at before, which a zoom keeps the point under `at` from, none before the
@@ -500,21 +593,12 @@ impl Viewer {
             self.lay_on_photo();
             return;
         };
+        let size = self.lay_zoomed(full, zoom);
         let scale = f64::from(self.picture.scale_factor());
         let side = |n: i32, zoom: f64| (f64::from(n) * zoom / scale).round();
-        let size = (side(full.0, zoom) as i32, side(full.1, zoom) as i32);
         let was = was.map_or((f64::from(size.0), f64::from(size.1)), |was| {
             (side(full.0, was), side(full.1, was))
         });
-        self.picture.set_content_fit(gtk::ContentFit::Fill);
-        self.sizer.set_halign(gtk::Align::Center);
-        self.sizer.set_valign(gtk::Align::Center);
-        // The room the loupe leaves around the photo for its tools lies outside the zoom's size.
-        let p = &self.picture;
-        self.sizer.set_size_request(
-            size.0 + p.margin_start() + p.margin_end(),
-            size.1 + p.margin_top() + p.margin_bottom(),
-        );
         self.drawn.set(Some(size));
         self.lay_on_photo();
         let middle = (
@@ -532,6 +616,24 @@ impl Viewer {
         {
             self.sharpen();
         }
+    }
+
+    /// Lay the picture out at `zoom` of a photo `full` pixels large in its file, answering the
+    /// size it is drawn at.
+    fn lay_zoomed(&self, full: (i32, i32), zoom: f64) -> (i32, i32) {
+        let scale = f64::from(self.picture.scale_factor());
+        let side = |n: i32| (f64::from(n) * zoom / scale).round() as i32;
+        let size = (side(full.0), side(full.1));
+        self.picture.set_content_fit(gtk::ContentFit::Fill);
+        self.sizer.set_halign(gtk::Align::Center);
+        self.sizer.set_valign(gtk::Align::Center);
+        // The room the loupe leaves around the photo for its tools lies outside the zoom's size.
+        let p = &self.picture;
+        self.sizer.set_size_request(
+            size.0 + p.margin_start() + p.margin_end(),
+            size.1 + p.margin_top() + p.margin_bottom(),
+        );
+        size
     }
 
     /// The point of the photo in the middle of the view.
@@ -571,6 +673,8 @@ impl Viewer {
     /// Let go of the photo, and of its zoom, as the view's tab closes.
     pub fn clear(&self) {
         self.picture.set_paintable(None::<&gdk::Paintable>);
+        self.stand_in.take();
+        set_class(&self.picture, BLURRED, false);
         self.item.take();
         self.zoom.set(None);
         self.drawn.set(None);
@@ -658,4 +762,13 @@ impl Viewer {
         h.set_value(h.value() + dx);
         v.set_value(v.value() + dy);
     }
+}
+
+/// A stand-in's blur, set at once, and the fade from it as the photo lands, after accent's crossfade.
+pub fn css() -> String {
+    format!(
+        ".colibri-picture {{ transition: filter {}ms ease-out; }} \
+         .colibri-picture.{BLURRED} {{ filter: blur(24px); transition-duration: 0ms; }}",
+        loading::FADE_MS
+    )
 }

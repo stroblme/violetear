@@ -200,6 +200,12 @@ drill_stacks() {
 		on_copy COLIBRI_BENCH_STACKS=1
 }
 
+drill_speed() {
+	expect 'bench speed run shown=' "the loupe never showed the 33 MP photos it stepped through" \
+		env COLIBRI_BENCH_SPEED=1 sh -c 'cp -r "$0" "$HEADLESS_DIR/copy" && exec timeout 120 "$1" "$HEADLESS_DIR/copy"' \
+		"$library" "$colibri"
+}
+
 drill_similar() {
 	expect 'bench similar duplicates=1' "the copies of a photo were never grouped with it or the grid made items of its own for the tab's photos or the tab never listed a copy added later or lost its active photo looking again or Enter never opened it in the loupe" \
 		on_copy COLIBRI_BENCH_SIMILAR=1

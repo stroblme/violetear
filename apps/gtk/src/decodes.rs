@@ -10,7 +10,9 @@
 //!
 //! A decode the view no longer wants, as of a photo stepped past, is let go: one still waiting
 //! for a worker never starts, and one already running is dropped as it lands, so a view stepped
-//! through fast never waits behind the photos it has left.
+//! through fast never waits behind the photos it has left. A view runs [`RUNNING`] decodes at
+//! once and queues the rest in the order asked, as each holds its photo's whole pixels while it
+//! reads them.
 
 use crate::item::Item;
 use crate::source::Source;
@@ -22,7 +24,7 @@ use colibri_core::{Kind, color, decode, thumb};
 use gtk::prelude::*;
 use gtk::{gdk, glib};
 use std::cell::{Cell, RefCell};
-use std::collections::{HashMap, HashSet};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::path::Path;
 use std::rc::{Rc, Weak};
 use std::sync::Arc;
@@ -53,6 +55,10 @@ type Dropped = Arc<AtomicBool>;
 /// A file's size and mtime in nanoseconds, as the index keeps them for a photo.
 type Stamp = (u64, i64);
 
+/// How many decodes a view runs at once, each holding its photo's whole pixels as it reads them,
+/// about 100 MB for a 33 MP JPEG, so a run of steps through such photos holds no more meanwhile.
+const RUNNING: usize = 3;
+
 /// The decoded photos of a view, by path, and the decodes on their way.
 pub struct Decodes {
     /// Whose library the photos are fetched from, asked at each decode, so a reconnect's new
@@ -61,6 +67,9 @@ pub struct Decodes {
     held: RefCell<Vec<(String, Shown)>>,
     /// The photos whose decode is on its way, each with the flag that lets it go.
     asked: RefCell<HashMap<Item, Dropped>>,
+    /// How many decodes run, and those asked for meanwhile, in the order asked, at their edges.
+    running: Cell<usize>,
+    queued: RefCell<VecDeque<(Item, u32, Dropped)>>,
     landed: RefCell<Option<Landed>>,
     /// Whether each preview's linear pixels are kept beside its texture.
     pixels: Cell<bool>,
@@ -76,6 +85,8 @@ impl Decodes {
             window: Rc::downgrade(window),
             held: RefCell::default(),
             asked: RefCell::default(),
+            running: Cell::new(0),
+            queued: RefCell::default(),
             landed: RefCell::default(),
             pixels: Cell::new(false),
             stamps: RefCell::default(),
@@ -127,6 +138,13 @@ impl Decodes {
     pub fn keep_only(&self, rels: &HashSet<String>) {
         self.held.borrow_mut().retain(|(rel, _)| rels.contains(rel));
         self.stamps.borrow_mut().retain(|rel, _| rels.contains(rel));
+        self.queued.borrow_mut().retain(|(item, ..)| {
+            let keep = rels.contains(&item.rel());
+            if !keep {
+                let_go();
+            }
+            keep
+        });
         self.asked.borrow_mut().retain(|item, dropped| {
             let keep = rels.contains(&item.rel());
             if !keep {
@@ -178,19 +196,51 @@ impl Decodes {
         !dropped.load(Ordering::Relaxed)
     }
 
-    /// Decode `item` on a worker at most `edge` pixels either way, unless it is held or on its
-    /// way already.
+    /// Decode `item` on a worker at most `edge` pixels either way, unless what is held of it will
+    /// do there or its decode is on its way already, queued while [`RUNNING`] decodes run.
     pub fn decode(self: &Rc<Self>, item: &Item, edge: u32) {
-        let rel = item.rel();
-        let Some(source) = self.source() else {
-            return;
-        };
-        if self.get(&rel).is_some() {
+        if self.holds(&item.rel(), edge) {
             return;
         }
         let Some(dropped) = self.ask(item) else {
             return;
         };
+        match self.running.get() < RUNNING {
+            true => self.start(item, edge, dropped),
+            false => (self.queued.borrow_mut()).push_back((item.clone(), edge, dropped)),
+        }
+    }
+
+    /// Whether what is held for `rel` will do at `edge` pixels: it cannot be shown, holds every
+    /// pixel there is, or is that large already.
+    fn holds(&self, rel: &str, edge: u32) -> bool {
+        match self.get(rel) {
+            Some(Shown::Photo { texture, more, .. }) => {
+                !more || texture.width().max(texture.height()) as u32 >= edge
+            }
+            Some(Shown::Failed(_)) => true,
+            None => false,
+        }
+    }
+
+    /// Start the decodes queued while [`RUNNING`] ran, as far as there is room.
+    fn next(self: &Rc<Self>) {
+        while self.running.get() < RUNNING {
+            let Some((item, edge, dropped)) = self.queued.borrow_mut().pop_front() else {
+                return;
+            };
+            self.start(&item, edge, dropped);
+        }
+    }
+
+    /// Run the decode of `item` asked with `dropped` on a worker.
+    fn start(self: &Rc<Self>, item: &Item, edge: u32, dropped: Dropped) {
+        let rel = item.rel();
+        let Some(source) = self.source() else {
+            self.answered(item, &dropped);
+            return;
+        };
+        self.running.set(self.running.get() + 1);
         let file = upright(&item.photo().exif);
         let keep = self.pixels.get();
         let indexed = (item.photo().size, item.photo().mtime_ns);
@@ -212,6 +262,8 @@ impl Decodes {
             let Some(decodes) = weak.upgrade() else {
                 return;
             };
+            decodes.running.set(decodes.running.get() - 1);
+            decodes.next();
             if !decodes.answered(&item, &dropped) {
                 return;
             }
@@ -330,6 +382,19 @@ impl Decodes {
         self.held.borrow().len()
     }
 
+    /// The paths of the photos held and how many decodes are on their way, for
+    /// `COLIBRI_BENCH_LOADING`.
+    #[cfg(feature = "bench")]
+    pub fn wanted(&self) -> (Vec<String>, usize) {
+        let held = self
+            .held
+            .borrow()
+            .iter()
+            .map(|(rel, _)| rel.clone())
+            .collect();
+        (held, self.asked.borrow().len())
+    }
+
     fn source(&self) -> Option<Arc<Source>> {
         self.window.upgrade()?.library()
     }
@@ -345,13 +410,18 @@ impl Decodes {
 /// bench build holds one that runs back by `DELAY_MS` first.
 fn runs(dropped: &Dropped) -> bool {
     if dropped.load(Ordering::Relaxed) {
-        #[cfg(feature = "bench")]
-        DROPPED.fetch_add(1, Ordering::Relaxed);
+        let_go();
         return false;
     }
     #[cfg(feature = "bench")]
     bench_delay();
     true
+}
+
+/// Note a decode let go of before it started, which a bench build counts.
+fn let_go() {
+    #[cfg(feature = "bench")]
+    DROPPED.fetch_add(1, Ordering::Relaxed);
 }
 
 /// How long each decode, and each render of an edit, waits before it starts, in milliseconds,

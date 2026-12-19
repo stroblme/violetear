@@ -612,7 +612,7 @@ pub fn install_css() {
            .colibri-compact > flowboxchild > button {{ \
            min-width: 0; padding-left: 4px; padding-right: 4px; }} \
          .colibri-compact > flowboxchild {{ padding: 0; }} \
-         {} {} {} {} {} {} {} {} {} {}",
+         {} {} {} {} {} {} {} {} {} {} {}",
         fade::css(),
         grid::css(),
         crate::tile::css(),
@@ -622,7 +622,8 @@ pub fn install_css() {
         crate::slideshow::css(),
         crate::map::css(),
         crate::geotag::css(),
-        crate::statusbar::css()
+        crate::statusbar::css(),
+        crate::viewer::css()
     ));
     gtk::style_context_add_provider_for_display(
         &display,

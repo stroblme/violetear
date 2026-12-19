@@ -1,8 +1,9 @@
 //! The loupe: one photo at a time in a tab of its own, fitted to the window until zoomed, as
 //! accent's image tab shows an image, and stepped through the grid's photos with the arrows.
 //!
-//! The photo is shown by a [`Viewer`] from the loupe's [`Decodes`], its neighbours decoded ahead
-//! so a step lands at once. An edited photo shows as the engine renders its preview
+//! The photo is shown by a [`Viewer`] from the loupe's [`Decodes`], its thumbnail blurred in its
+//! place until its decode lands, and the photos ahead in the direction it steps decoded ahead so a
+//! step lands at once. An edited photo shows as the engine renders its preview
 //! (`preview.rs`), and the part in view at full resolution once zoomed past the preview
 //! (`part.rs`), with the crop and retouching tools drawn over it (`overlay.rs`, placed by
 //! `stage.rs`). `\` shows the original, and `Y` the original and the edit side by side in one
@@ -33,12 +34,19 @@ use crate::{cull, fade, menu};
 use adw::prelude::*;
 use colibri_core::Kind;
 use colibri_core::decode::Rgba32F;
+use colibri_core::develop::Params;
 use gtk::{gdk, glib};
 use std::cell::Cell;
 use std::collections::HashSet;
 use std::rc::{Rc, Weak};
 use std::sync::Arc;
 use std::time::Instant;
+
+/// How many photos are decoded ahead in the direction the loupe last stepped, and behind it, so
+/// it holds four previews at most, each about 87 MB at 2560 pixels with the linear copy the
+/// editor renders from beside its texture.
+const AHEAD: u32 = 2;
+const BEHIND: u32 = 1;
 
 pub struct Loupe {
     /// The tab's page, which holds the keyboard while the loupe is in front, a plain box around
@@ -63,6 +71,8 @@ pub struct Loupe {
     /// Where the photo shown last stood in the grid's list, which a step goes on from once a
     /// search or a removal has taken it out.
     at: Cell<u32>,
+    /// Whether the last step went on through the grid's list rather than back.
+    forward: Cell<bool>,
     window: Weak<Window>,
 }
 
@@ -110,6 +120,7 @@ impl Loupe {
             backslash_key: Cell::new(0),
             video,
             at: Cell::new(0),
+            forward: Cell::new(true),
             window: Rc::downgrade(window),
         });
         loupe.connect();
@@ -181,6 +192,11 @@ impl Loupe {
                 Some(loupe) => loupe.show_as(item, decoded),
                 None => Some(decoded),
             });
+        // An edited photo waits for its render instead, so it never shows as it was.
+        let window = self.window.clone();
+        self.viewer.on_stand_in(move |item| {
+            (window.upgrade()).is_some_and(|w| w.edit.params(&item.rel()) == Params::default())
+        });
         let weak = Rc::downgrade(self);
         self.viewer.on_shown(move || {
             let Some(loupe) = weak.upgrade() else {
@@ -235,8 +251,9 @@ impl Loupe {
     }
 
     /// Show `item`, fitted, from what is decoded already or once its decode lands, or play it if
-    /// it is a video, and decode its neighbours in the grid ahead.
+    /// it is a video, and decode the photos after it in the grid ahead.
     pub fn show(self: &Rc<Self>, item: &Item) {
+        self.forward.set(true);
         self.show_at(item, (None, [None; 2]));
     }
 
@@ -279,12 +296,13 @@ impl Loupe {
         let Some(grid) = window.grid() else {
             return;
         };
-        let (before, after) = self.neighbours(&grid, &item);
+        let (before, after) = self.neighbours(&grid, &item, 1, 1);
         let next = match by < 0 {
-            true => before,
-            false => after,
+            true => before.into_iter().next(),
+            false => after.into_iter().next(),
         };
         if let Some(next) = next {
+            self.forward.set(by > 0);
             fade::hide(&window);
             self.show_at(&next, self.viewer.view());
             window.loupe_moved();
@@ -343,6 +361,12 @@ impl Loupe {
         &self.viewer
     }
 
+    /// What is decoded, for `COLIBRI_BENCH_LOADING`.
+    #[cfg(feature = "bench")]
+    pub fn decodes(&self) -> &Rc<Decodes> {
+        &self.decodes
+    }
+
     /// The video's stream as `video::Video::state` gives it, for `COLIBRI_BENCH_VIDEO`.
     #[cfg(feature = "bench")]
     pub fn video_state(&self) -> Option<(bool, i64, i64, bool)> {
@@ -378,7 +402,8 @@ impl Loupe {
         self.redraw_tools();
     }
 
-    /// Decode the photos either side of the one shown, and let go of the rest.
+    /// Decode the [`AHEAD`] photos after the one shown in the direction of the last step, then the
+    /// one behind it, and let go of the rest, so a turn back drops what lay the other way.
     fn ahead(self: &Rc<Self>) {
         let (Some(window), Some(item)) = (self.window.upgrade(), self.item()) else {
             return;
@@ -386,11 +411,17 @@ impl Loupe {
         let Some(grid) = window.grid() else {
             return;
         };
-        let (before, after) = self.neighbours(&grid, &item);
+        let forward = self.forward.get();
+        let (before, after) = match forward {
+            true => self.neighbours(&grid, &item, BEHIND, AHEAD),
+            false => self.neighbours(&grid, &item, AHEAD, BEHIND),
+        };
+        let (ahead, behind) = match forward {
+            true => (after, before),
+            false => (before, after),
+        };
         // A video is played, never decoded.
-        let near: Vec<Item> = [before, after]
-            .into_iter()
-            .flatten()
+        let near: Vec<Item> = (ahead.into_iter().chain(behind))
             .filter(|i| i.photo().kind != Kind::Video)
             .collect();
         let mut keep: HashSet<String> = near.iter().map(Item::rel).collect();
@@ -401,18 +432,30 @@ impl Loupe {
         }
     }
 
-    /// The photos before and after `item` in the grid's list, from where it stands, or from where
-    /// it stood once the grid has let go of it.
-    fn neighbours(&self, grid: &Grid, item: &Item) -> (Option<Item>, Option<Item>) {
-        let (before, after) = match grid.store.find(item) {
+    /// Up to `before` photos before `item` in the grid's list and `after` after it, nearest
+    /// first, from where it stands, or from where it stood once the grid has let go of it.
+    fn neighbours(
+        &self,
+        grid: &Grid,
+        item: &Item,
+        before: u32,
+        after: u32,
+    ) -> (Vec<Item>, Vec<Item>) {
+        let (back, on) = match grid.store.find(item) {
             Some(at) => {
                 self.at.set(at);
-                (at.checked_sub(1), at + 1)
+                (at, at + 1)
             }
-            None => (self.at.get().checked_sub(1), self.at.get()),
+            None => (self.at.get(), self.at.get()),
         };
         let item = |at: u32| grid.store.item(at).and_downcast::<Item>();
-        (before.and_then(item), item(after))
+        (
+            (1..=before)
+                .filter_map(|k| back.checked_sub(k))
+                .filter_map(item)
+                .collect(),
+            (on..on + after).filter_map(item).collect(),
+        )
     }
 
     /// Keep what is decoded for the photos `moves` renames, each `(from, to)`, under their new

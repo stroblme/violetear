@@ -341,6 +341,144 @@ async fn edited(window: &Rc<Window>, shot: &Path) {
     }
 }
 
+/// A photo with its thumbnail, whose decode is held back 400 ms, after `after` and far enough from
+/// it that the loupe has not decoded it ahead: its thumbnail blurred in its place from the first
+/// frame and the corner's spinner from 160 ms on, never the centred one, until the photo lands and
+/// its blur fades. Prints `bench loading stand-in shown=<ms> corner-at=<ms> landed=<ms>
+/// spinner=false blurred=false`, with pictures at `<shot>.stand-in.png` and, with the fade slowed,
+/// `<shot>.fading.png` unless `shot` is `1`, and exits 1 where the stand-in did not show or the
+/// centred spinner did.
+async fn stand_in(window: &Rc<Window>, images: &[(u32, String)], after: u32, shot: &Path) {
+    let (Some(grid), Some(loupe)) = (window.grid(), window.loupe()) else {
+        fail("loading", "no grid or loupe");
+    };
+    let Some(&(at, _)) = (images.iter()).find(|(at, rel)| *at > after + 2 && !rel.ends_with(LARGE))
+    else {
+        fail("loading", "the library holds too few images");
+    };
+    let Some(item) = grid.store.item(at).and_downcast::<crate::item::Item>() else {
+        fail("loading", "no item");
+    };
+    // The grid in front until its cell holds the thumbnail, which it may not have made yet.
+    window.grid_with(None);
+    let thumbnail = soon(|| item.thumbnail()).await;
+    // Past the crossfade the photo before landed with.
+    glib::timeout_future(Duration::from_millis(
+        2 * u64::from(crate::loading::FADE_MS),
+    ))
+    .await;
+    let viewer = loupe.viewer().clone();
+    let picture = viewer.picture().clone();
+    let slowed = gtk::CssProvider::new();
+    if shot != Path::new("1") {
+        slowed.load_from_string(".colibri-picture { transition-duration: 3s; }");
+        gtk::style_context_add_provider_for_display(
+            &picture.display(),
+            &slowed,
+            gtk::STYLE_PROVIDER_PRIORITY_USER,
+        );
+    }
+    let start = Instant::now();
+    window.open_loupe(at);
+    let standing = picture.paintable().as_ref() == Some(thumbnail.upcast_ref())
+        && picture.has_css_class("colibri-blurred")
+        && viewer.page.visible_child_name().as_deref() == Some("photo");
+    if !standing {
+        fail(
+            "loading",
+            "the photo's thumbnail did not stand in for it blurred",
+        );
+    }
+    let shown = ms(start);
+    let (mut corner, mut spun, mut pictured) = (None, false, false);
+    loop {
+        let (centred, cornered) = viewer.spinners();
+        spun |= centred;
+        if cornered && corner.is_none() {
+            corner = Some(ms(start));
+        }
+        // Again after a frame until there is a picture, while the photo still decodes.
+        if corner.is_some() && !pictured && shot != Path::new("1") {
+            pictured = super::shot(&window.window, &shot.with_extension("stand-in.png"));
+        }
+        if viewer.item().as_ref() == Some(&item) && viewer.zoom_now().is_some() {
+            break;
+        }
+        if start.elapsed() > Duration::from_secs(10) {
+            fail("loading", NEVER);
+        }
+        glib::timeout_future(Duration::from_millis(10)).await;
+    }
+    let landed = ms(start);
+    let blurred = picture.has_css_class("colibri-blurred");
+    if shot != Path::new("1") {
+        glib::timeout_future(Duration::from_millis(1200)).await;
+        super::shot(&window.window, &shot.with_extension("fading.png"));
+        gtk::style_context_remove_provider_for_display(&picture.display(), &slowed);
+    }
+    println!(
+        "bench loading stand-in shown={shown:.0} corner-at={:.0} landed={landed:.0} spinner={spun} blurred={blurred}",
+        corner.unwrap_or(-1.0)
+    );
+    if spun || blurred || corner.is_none() {
+        fail(
+            "loading",
+            "the stand-in showed the centred spinner, no corner spinner or kept its blur",
+        );
+    }
+}
+
+/// The photos decoded ahead: stepped on and then back in a run of images, the loupe holds the
+/// two after the photo shown in the direction of the step and the one behind it, and lets go of
+/// the rest. Prints `bench loading ahead on=<offsets> back=<offsets>`, what it holds once its
+/// decodes have landed by their places from the photo shown, and exits 1 unless they are
+/// `-1,0,1,2` and `-2,-1,0,1`.
+async fn ahead(window: &Rc<Window>) {
+    let (Some(grid), Some(loupe)) = (window.grid(), window.loupe()) else {
+        fail("loading", "no grid or loupe");
+    };
+    crate::decodes::DELAY_MS.store(0, Ordering::Relaxed);
+    let items: Vec<_> = grid.items().collect();
+    let image =
+        |at: usize| (items.get(at)).is_some_and(|i| i.photo().kind == colibri_core::Kind::Image);
+    let Some(first) = (2..items.len()).find(|&at| (at - 2..at + 4).all(image)) else {
+        fail("loading", "the library holds no run of six images");
+    };
+    let viewer = loupe.viewer().clone();
+    let decodes = loupe.decodes().clone();
+    let mut said = Vec::new();
+    window.open_loupe(first as u32);
+    for (by, shown) in [(1, first + 1), (-1, first)] {
+        soon(|| viewer.zoom_now().map(|_| ())).await;
+        loupe.step(by);
+        let at = soon(|| {
+            let (held, asked) = decodes.wanted();
+            let on = viewer.item().as_ref() == Some(&items[shown]) && viewer.zoom_now().is_some();
+            (on && asked == 0).then_some(held)
+        })
+        .await;
+        let mut offsets: Vec<i64> = (at.iter())
+            .filter_map(|rel| items.iter().position(|i| i.rel() == *rel))
+            .map(|i| i as i64 - shown as i64)
+            .collect();
+        offsets.sort();
+        said.push(
+            offsets
+                .iter()
+                .map(i64::to_string)
+                .collect::<Vec<_>>()
+                .join(","),
+        );
+    }
+    println!("bench loading ahead on={} back={}", said[0], said[1]);
+    if said != ["-1,0,1,2", "-2,-1,0,1"] {
+        fail(
+            "loading",
+            "the loupe did not decode ahead in the direction of its step",
+        );
+    }
+}
+
 /// How many spinners have come up so far.
 fn shown() -> u32 {
     crate::loading::SHOWN.load(Ordering::Relaxed)
@@ -414,6 +552,17 @@ pub fn loading(window: &Rc<Window>, shot: PathBuf) {
         else {
             fail("loading", "the library holds too few images");
         };
+        // Without its thumbnail, so it waits blank and then with the spinner.
+        let item = |at: u32| {
+            window
+                .grid()?
+                .store
+                .item(at)
+                .and_downcast::<crate::item::Item>()
+        };
+        if let Some(item) = item(slow) {
+            item.forget_thumbnail();
+        }
         let start = Instant::now();
         window.open_loupe(slow);
         soon(|| viewer.spinners().0.then_some(())).await;
@@ -430,6 +579,7 @@ pub fn loading(window: &Rc<Window>, shot: PathBuf) {
         if spun < crate::loading::OPENING.as_secs_f64() * 1000.0 - 1.0 {
             fail("loading", "the spinner came up before its wait was over");
         }
+        stand_in(&window, &images, slow, &shot).await;
         // The large photo past its preview: the corner's spinner while it is decoded whole.
         let Some(&(large, _)) = images.iter().find(|(_, rel)| rel.ends_with(LARGE)) else {
             fail("loading", "the library holds no large photo");
@@ -450,6 +600,7 @@ pub fn loading(window: &Rc<Window>, shot: PathBuf) {
             ms(start)
         );
         stepped_fast(&window).await;
+        ahead(&window).await;
         edited(&window, &shot).await;
         // Three photos in survey, which decodes its own.
         let (Some(grid), Some(survey)) = (window.grid(), window.survey.borrow().clone()) else {
