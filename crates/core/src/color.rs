@@ -6,7 +6,7 @@ use std::sync::Arc;
 use image::DynamicImage;
 use moxcms::{
     CicpColorPrimaries, CicpProfile, CmsError, ColorProfile, DataColorSpace, Layout,
-    MatrixCoefficients, TransferCharacteristics, TransformOptions,
+    MatrixCoefficients, ToneReprCurve, TransferCharacteristics, TransformOptions,
 };
 use rayon::prelude::*;
 
@@ -36,7 +36,8 @@ fn from_file<T: ?Sized>(
     let parsed = icc
         .as_deref()
         .and_then(|icc| ColorProfile::new_from_slice(icc).ok())
-        .filter(|p| p.color_space == DataColorSpace::Rgb);
+        .filter(|p| p.color_space == DataColorSpace::Rgb)
+        .map(parametric);
     if let Some(transform) = parsed.and_then(|p| create(&p).ok()) {
         return transform;
     }
@@ -44,6 +45,45 @@ fn from_file<T: ?Sized>(
         tracing::debug!("reading a colour profile moxcms cannot convert from as sRGB");
     }
     create(&ColorProfile::new_srgb()).expect("a transform between moxcms's own profiles")
+}
+
+/// moxcms's own sRGB for `profile` where it is sRGB with its curves stored as samples, as older
+/// embedded profiles are (HP's of 1998 among them), which moxcms would convert through tables
+/// about 1.5 % off in deep shadows, and `profile` itself otherwise. Its colorants match sRGB's to
+/// within the rounding of other adaptations to D50, and its samples the sRGB curve to within 0.1 %
+/// of white, far closer than a gamma of 2.2 comes.
+fn parametric(profile: ColorProfile) -> ColorProfile {
+    let srgb = ColorProfile::new_srgb();
+    let near = |a: moxcms::Xyzd, b: moxcms::Xyzd| {
+        [a.x - b.x, a.y - b.y, a.z - b.z]
+            .iter()
+            .all(|d| d.abs() < 3e-3)
+    };
+    let curve = |x: f64| match x <= 0.04045 {
+        true => x / 12.92,
+        false => ((x + 0.055) / 1.055).powf(2.4),
+    };
+    let sampled = |trc: &Option<ToneReprCurve>| match trc {
+        Some(ToneReprCurve::Lut(lut)) if lut.len() > 1 => {
+            (lut.iter().enumerate()).all(|(i, &v)| {
+                let x = i as f64 / (lut.len() - 1) as f64;
+                (f64::from(v) / 65535.0 - curve(x)).abs() < 1e-3
+            })
+        }
+        _ => false,
+    };
+    let colorants = [
+        (profile.red_colorant, srgb.red_colorant),
+        (profile.green_colorant, srgb.green_colorant),
+        (profile.blue_colorant, srgb.blue_colorant),
+    ];
+    let srgb_like = colorants.iter().all(|&(a, b)| near(a, b))
+        && [&profile.red_trc, &profile.green_trc, &profile.blue_trc]
+            .into_iter()
+            .all(sampled)
+        && profile.lut_a_to_b_perceptual.is_none()
+        && profile.lut_a_to_b_colorimetric.is_none();
+    if srgb_like { srgb } else { profile }
 }
 
 /// Exact float conversion when `precise`, keeping values below 0 and above 1. Otherwise moxcms
@@ -57,9 +97,9 @@ fn options(precise: bool) -> TransformOptions {
 
 /// `image` converted from `icc`'s profile into straight linear Rec.2020 RGBA.
 ///
-/// The conversion is exact wherever moxcms recognises a profile's curve as a formula. A curve
-/// stored as samples, as older embedded sRGB profiles do, goes through tables instead, about
-/// 1.5 % off in deep shadows.
+/// The conversion is exact wherever moxcms recognises a profile's curve as a formula, which an
+/// sRGB profile whose curve is stored as samples gets by [`parametric`]. Any other sampled curve
+/// goes through tables, about 1.5 % off in deep shadows.
 pub(crate) fn to_linear(image: &DynamicImage, icc: &mut Option<Vec<u8>>) -> Vec<f32> {
     let unit8 = |v: u8| f32::from(v) / 255.0;
     let unit16 = |v: u16| f32::from(v) / 65535.0;

@@ -229,7 +229,10 @@ mod tests {
 
     /// The sRGB transfer curve, decoded.
     fn srgb_eotf(v: u8) -> f64 {
-        let v = f64::from(v) / 255.0;
+        srgb_eotf_unit(f64::from(v) / 255.0)
+    }
+
+    fn srgb_eotf_unit(v: f64) -> f64 {
         if v <= 0.04045 {
             v / 12.92
         } else {
@@ -316,6 +319,53 @@ mod tests {
         // sRGB's red is BT.2087's first column, and P3's lies further out.
         assert!((srgb[0] - 0.6274).abs() < 1e-3, "{srgb:?}");
         assert!(p3[0] - srgb[0] > 0.1, "{p3:?} against {srgb:?}");
+    }
+
+    /// A PNG of `rgb`, one pixel a triple, in a row, tagged with `icc`.
+    fn png(path: &Path, rgb: &[u8], icc: Option<Vec<u8>>) {
+        let mut out = Vec::new();
+        let mut encoder = PngEncoder::new(&mut out);
+        if let Some(icc) = icc {
+            encoder.set_icc_profile(icc).unwrap();
+        }
+        let w = (rgb.len() / 3) as u32;
+        encoder
+            .write_image(rgb, w, 1, ExtendedColorType::Rgb8)
+            .unwrap();
+        std::fs::write(path, out).unwrap();
+    }
+
+    /// Each pixel's green, which sRGB's green row of BT.2087 makes mostly its own, against the
+    /// exact sRGB curve, as a share of it.
+    fn shadow_error(decoded: &Decoded, src: &[u8]) -> f64 {
+        (decoded.pixels.data.chunks(4).zip(src.chunks(3)))
+            .map(|(got, src)| {
+                let linear = [0, 1, 2].map(|c| srgb_eotf(src[c]));
+                let row = BT709_TO_BT2020[1];
+                let want: f64 = row.iter().zip(linear).map(|(m, v)| m * v).sum();
+                (f64::from(got[1]) - want).abs() / want
+            })
+            .fold(0.0, f64::max)
+    }
+
+    #[test]
+    fn an_old_srgb_profile_with_a_sampled_curve_decodes_exactly() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("old.png");
+        // sRGB as HP's profile of 1998 holds it, its curve 1024 samples.
+        let mut old = moxcms::ColorProfile::new_srgb();
+        let lut: Vec<u16> = (0..1024)
+            .map(|i| (srgb_eotf_unit(f64::from(i) / 1023.0) * 65535.0).round() as u16)
+            .collect();
+        for trc in [&mut old.red_trc, &mut old.green_trc, &mut old.blue_trc] {
+            *trc = Some(moxcms::ToneReprCurve::Lut(lut.clone()));
+        }
+        old.cicp = None;
+        let rgb: Vec<u8> = (1..=24u8).flat_map(|v| [v, v, v]).collect();
+        png(&path, &rgb, Some(old.encode().unwrap()));
+
+        let err = shadow_error(&decode(&path).unwrap(), &rgb);
+        assert!(err < 1e-3, "{:.2} % off", err * 100.0);
     }
 
     #[test]
