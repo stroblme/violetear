@@ -8,10 +8,10 @@
 //! The dialog stays until the forward is up or says why it is not, and hands the forward to the
 //! Camera tab's session.
 //!
-//! A camera logged in to with Remember on is kept app-wide (user decision 2026-12-19): its
-//! password in the keyring as Nextcloud's app passwords are, its address, user and fingerprint in
-//! the config's `[[camera]]` tables, and its key in a known_hosts file of colibri's own, against
-//! which a later key is checked. With Remember off nothing of it outlasts the session.
+//! A camera logged in to is kept app-wide (user decision 2026-12-19), its address, user and
+//! fingerprint in the config's `[[camera]]` tables and its key in a known_hosts file of colibri's
+//! own, against which a later key is checked, and with Remember on its password in the keyring as
+//! Nextcloud's app passwords are.
 
 use crate::keyring;
 use crate::shell::Shell;
@@ -23,7 +23,7 @@ use colibri_camera::ssh::{self, Trust};
 use colibri_core::config::{Config, WifiCamera};
 use gtk::glib;
 use std::cell::{Cell, RefCell};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::rc::{Rc, Weak};
 
 /// What the camera needs set, which the dialog says above its rows.
@@ -219,7 +219,7 @@ pub fn ask(window: &Rc<Window>) -> Rc<Dialog> {
     });
     let weak = Rc::downgrade(&this);
     this.trust.connect_clicked(move |_| {
-        if let Some(this) = weak.upgrade() {
+        if let Some(this) = weak.upgrade().filter(|t| !t.busy.get()) {
             this.go();
         }
     });
@@ -356,7 +356,7 @@ impl Dialog {
                 }
                 None => return this.failed("Cannot read the camera’s key: its worker stopped"),
             };
-            match ssh::trust(&known(), &login.address, &key) {
+            match ssh::trust(&known(&known_hosts()), &login.address, &key) {
                 Trust::Known => this.log_in(Login { key, ..login }),
                 Trust::New => this.compare(login.address, key),
                 Trust::Changed(before) => this.refuse(login.address, &key, &before),
@@ -425,9 +425,7 @@ impl Dialog {
                     let Some(window) = this.window.upgrade() else {
                         return;
                     };
-                    if this.remember.is_active() {
-                        remember(&window, &login);
-                    }
+                    remember(&window, &login, this.remember.is_active());
                     super::open_wifi(&window, forward, login);
                 }
                 Some(Err(e)) => this.failed(&format!("Cannot log in to the camera at {at}: {e}")),
@@ -449,9 +447,9 @@ fn page(title: &str, tag: &str, content: &impl IsA<gtk::Widget>) -> adw::Navigat
 }
 
 /// Remember the camera `login` logged in to: its address, user and fingerprint in the config, its
-/// key in colibri's known_hosts and its password in the keyring, a keyring that refuses it saying
-/// so once while the session goes on.
-fn remember(window: &Rc<Window>, login: &Login) {
+/// key in colibri's known_hosts and, with `password` set as Remember is, its password in the
+/// keyring, a keyring that refuses it saying so once while the session goes on.
+fn remember(window: &Rc<Window>, login: &Login, password: bool) {
     let camera = WifiCamera {
         address: login.address.clone(),
         user: login.user.clone(),
@@ -459,8 +457,14 @@ fn remember(window: &Rc<Window>, login: &Login) {
     };
     let mut before = None;
     window.shell.update(|c| before = remembered(c, camera));
-    if let Err(e) = rewrite(|known| ssh::keep(known, &login.address, &login.key)) {
+    let kept = rewrite(&known_hosts(), |known| {
+        ssh::keep(known, &login.address, &login.key)
+    });
+    if let Err(e) = kept {
         window.toast(&format!("Cannot keep the camera’s key: {e}"));
+    }
+    if !password {
+        return;
     }
     let (weak, login) = (Rc::downgrade(window), login.clone());
     glib::spawn_future_local(async move {
@@ -500,7 +504,7 @@ pub fn forget(
     camera: &WifiCamera,
 ) -> impl std::future::Future<Output = Result<(), String>> + use<> {
     shell.update(|c| c.cameras.retain(|k| k.address != camera.address));
-    let unkept = rewrite(|known| ssh::forget(known, &camera.address));
+    let unkept = rewrite(&known_hosts(), |known| ssh::forget(known, &camera.address));
     let (address, user) = (camera.address.clone(), camera.user.clone());
     async move {
         unkept.map_err(|e| format!("its key stays in colibri’s known_hosts: {e}"))?;
@@ -509,25 +513,24 @@ pub fn forget(
     }
 }
 
-/// colibri's own known_hosts, the keys of the cameras remembered, in its state directory and never
+/// colibri's own known_hosts, the keys of the cameras logged in to, in its state directory and never
 /// ssh's own.
 fn known_hosts() -> PathBuf {
     colibri_core::paths::state_dir().join("camera_known_hosts")
 }
 
-/// What colibri's known_hosts holds, nothing where it is not there yet.
-fn known() -> String {
-    std::fs::read_to_string(known_hosts()).unwrap_or_default()
+/// What the known_hosts at `path` holds, nothing where it is not there yet.
+fn known(path: &Path) -> String {
+    std::fs::read_to_string(path).unwrap_or_default()
 }
 
-/// Write colibri's known_hosts as `change` makes it of what it holds.
-fn rewrite(change: impl FnOnce(&str) -> String) -> Result<(), String> {
-    let path = known_hosts();
-    let text = change(&known());
+/// Write the known_hosts at `path` as `change` makes it of what it holds.
+fn rewrite(path: &Path, change: impl FnOnce(&str) -> String) -> Result<(), String> {
+    let text = change(&known(path));
     if let Some(dir) = path.parent() {
         std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
     }
-    (colibri_core::fs::write(&path, text.as_bytes(), None)).map_err(|e| e.to_string())?;
+    (colibri_core::fs::write(path, text.as_bytes(), None)).map_err(|e| e.to_string())?;
     Ok(())
 }
 
@@ -609,6 +612,9 @@ impl Dialog {
 mod tests {
     use super::*;
 
+    /// A key made up for the tests, as the drill's is.
+    const KEY: &str = "ecdsa-sha2-nistp256 AAAAE2VjZHNhLXNoYTItbmlzdHAyNTYAAAAIbmlzdHAyNTYAAABBBEElpoDN5Ce138+ds5SOxqD/C3LYIkzib7XkTYf/M8CmEOGKb4RJHsYZYZz7O4gEr1mEORWHbCXHEOuO8znqLfI=";
+
     /// A camera is remembered by its address, a reset one showing another user in place of the
     /// first, as a Nextcloud account is kept once.
     #[test]
@@ -622,5 +628,26 @@ mod tests {
         assert_eq!(remembered(&mut config, camera("a")), None);
         assert_eq!(remembered(&mut config, camera("b")), Some(camera("a")));
         assert_eq!(config.cameras, [camera("b")]);
+    }
+
+    /// The key confirmed at first use is kept in a known_hosts file made for it, the same key is
+    /// known after, another one stops as changed, and a camera removed is new again.
+    #[test]
+    fn a_kept_key_is_known_then_a_changed_one_stops() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("state/colibri/camera_known_hosts");
+        let (host, key) = ("192.168.1.20", KEY);
+        let other =
+            "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIA/fjEgkp6yM1eaLSa5vsFBwyIT5DJLgiM9fAqrJziY4";
+        assert_eq!(ssh::trust(&known(&path), host, key), Trust::New);
+        rewrite(&path, |known| ssh::keep(known, host, key)).unwrap();
+        assert_eq!(ssh::trust(&known(&path), host, key), Trust::Known);
+        let before = ssh::fingerprint(key).unwrap();
+        assert_eq!(
+            ssh::trust(&known(&path), host, other),
+            Trust::Changed(before)
+        );
+        rewrite(&path, |known| ssh::forget(known, host)).unwrap();
+        assert_eq!(ssh::trust(&known(&path), host, key), Trust::New);
     }
 }

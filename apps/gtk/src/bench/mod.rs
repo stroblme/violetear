@@ -459,10 +459,10 @@
 //!   to `camera.invalid` with Remember off `bench camera-wifi compare fingerprint=<fingerprint>`
 //!   once it shows the key's fingerprint to compare. Trust and Connect prints `bench camera-wifi
 //!   connected <ms>` once the Camera tab's session is up over PTP/IP, and Shoot `bench camera-wifi
-//!   shot <rel>`, then `bench camera-wifi kept cameras=0 key=false` and `bench camera-wifi closed
-//!   session=closed` once closing the tab closed the session. It exits 1 where Connect was offered
-//!   at the changed key, the fingerprint is not the made-up key's, the shot did not take
-//!   `2025/2025-08-03/DSC00001.JPG` or the config or known_hosts kept the camera.
+//!   shot <rel>`, then `bench camera-wifi kept cameras=camera.invalid key=true` and `bench
+//!   camera-wifi closed session=closed` once closing the tab closed the session. It exits 1 where
+//!   Connect was offered at the changed key, the fingerprint is not the made-up key's, the shot did
+//!   not take `2025/2025-08-03/DSC00001.JPG` or the config or known_hosts did not keep the camera.
 //! - `COLIBRI_BENCH_RAW=1` (or a folder for pictures of the grid and the loupe) with a folder
 //!   inside `/tmp`: writes a DNG of `IMG_0106.JPG` beside it, shows the Alps folder with every
 //!   photo on its own and prints `bench raw cell thumbnail=<w>x<h> placeholder=missing` once the

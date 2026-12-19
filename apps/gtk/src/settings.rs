@@ -370,13 +370,15 @@ fn library_folder(root: &Path, picked: &Path) -> Option<String> {
     (!rel.is_empty() && picked.is_dir()).then(|| rel.to_string())
 }
 
-/// The cameras remembered for Wi-Fi, a row each with a button that removes it, forgetting its key
-/// and its password in the keyring too, as removing a Nextcloud account forgets its app password,
-/// and nothing while none is remembered.
+/// The cameras logged in to over Wi-Fi, a row each with a button that removes it, forgetting its
+/// key and its password in the keyring too, as removing a Nextcloud account forgets its app
+/// password, and nothing while none is remembered.
 fn cameras_group(rows: &Rc<Rows>) -> adw::PreferencesGroup {
     let group = adw::PreferencesGroup::builder()
         .title("Cameras")
-        .description("Remembered by Connect over Wi-Fi…, their passwords in the keyring")
+        .description(
+            "Logged in to by Connect over Wi-Fi…, their keys trusted and, where Remember was on, their passwords in the keyring",
+        )
         .visible(false)
         .build();
     let shown: RefCell<Vec<adw::ActionRow>> = RefCell::default();

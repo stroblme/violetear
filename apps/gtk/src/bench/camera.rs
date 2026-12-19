@@ -229,7 +229,8 @@ const OTHER_KEY: &str =
 /// `COLIBRI_BENCH_CAMERA_WIFI`: Connect over Wi-Fi… to an address whose key was trusted before as
 /// another, which stops at the changed key, then to another, which shows the fingerprint to
 /// compare, and Trust and Connect with Remember off, which connects the fake camera over PTP/IP
-/// in the Camera tab and shoots once, keeping nothing of the camera, and close the tab.
+/// in the Camera tab and shoots once, keeping the camera and its key but no password, and close
+/// the tab.
 pub fn wifi(window: &Rc<Window>, picture: Option<PathBuf>) {
     let started = Cell::new(false);
     after_paint(window, move |window| {
@@ -327,12 +328,18 @@ async fn wifi_drill(weak: std::rc::Weak<Window>, root: PathBuf, picture: Option<
     if rel != std::path::Path::new(DATED) {
         failed("the shot over Wi-Fi was filed elsewhere than by the import's template");
     }
-    // Remember off keeps nothing of the camera.
-    let cameras = window.shell.config.borrow().cameras.len();
-    let key = std::fs::read_to_string(&known).is_ok_and(|k| k.contains("camera.invalid"));
-    println!("bench camera-wifi kept cameras={cameras} key={key}");
-    if cameras > 0 || key {
-        failed("Remember off kept the camera");
+    // The camera and its key are kept whatever Remember says, which keeps only the password.
+    let cameras: Vec<String> = (window.shell.config.borrow().cameras.iter())
+        .map(|c| c.address.clone())
+        .collect();
+    let key = std::fs::read_to_string(&known)
+        .is_ok_and(|k| k.contains(&format!("camera.invalid {STAND_IN_KEY}")));
+    println!(
+        "bench camera-wifi kept cameras={} key={key}",
+        cameras.join(",")
+    );
+    if cameras != ["camera.invalid"] || !key {
+        failed("the camera or its key was not kept");
     }
     if let Some(picture) = &picture {
         until(&win, || camera.shown().then_some(())).await;
