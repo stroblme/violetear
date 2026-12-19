@@ -1,21 +1,26 @@
-//! Try PC Remote over Wi-Fi without the app, the go or no-go of controlling the camera over the
-//! network: log in to the SSH server the camera runs with Access Authen. on, forward a local port
-//! to its PTP/IP, connect, say who it is and the protocol it speaks, read its settings and fetch
-//! one live-view frame.
+//! Try PC Remote over Wi-Fi as the Camera tab connects it, without the app: read the camera's key
+//! and show its fingerprint, log in to the SSH server the camera runs with Access Authen. on,
+//! forward a local port to its PTP/IP, connect, say who it is and the protocol it speaks, read its
+//! settings and fetch one live-view frame.
 //!
-//! `cargo run -p colibri-camera --example wifi -- <camera address> <user> [--askpass <program>]
-//! [-v] [-- <ssh options>…]`, with the address, user and password the camera's Access Authen.
-//! Info shows, ssh asking for the password and whether to trust the camera's key on the terminal
-//! unless an askpass program (the colibri binary) is named. `wifi --direct <host:port>` connects
-//! to a PTP/IP port forwarded by hand instead. `-v` dumps each container on stderr.
+//! `cargo run -p colibri-camera --example wifi -- <camera address> <user> [-v] [-- <ssh
+//! options>…]`, with the address and user the camera's Access Authen. Info shows. It asks on the
+//! terminal whether the fingerprint matches the camera's and for the password, and answers ssh's
+//! prompt itself as colibri's askpass does. `wifi --direct <host:port>` connects to a PTP/IP port
+//! forwarded by hand instead. `-v` dumps each container on stderr.
 
-use colibri_camera::{Camera, Forward, PtpIp, SETTINGS, label};
-use std::net::{SocketAddr, ToSocketAddrs};
-use std::path::PathBuf;
+use colibri_camera::{Camera, Forward, PtpIp, SETTINGS, label, ssh};
+use std::io::Write;
+use std::net::ToSocketAddrs;
+use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
-    let usage = "usage: wifi <camera address> <user> [--askpass <program>] [-v] [-- <ssh options>…]\n       wifi --direct <host:port> [-v]";
+    // ssh runs this example again as its askpass, which the forward hands the password.
+    if let Some(answered) = ssh::answer() {
+        std::process::exit(if answered { 0 } else { 1 });
+    }
+    let usage = "usage: wifi <camera address> <user> [-v] [-- <ssh options>…]\n       wifi --direct <host:port> [-v]";
     let mut args: Vec<String> = std::env::args().skip(1).collect();
     let options = match args.iter().position(|a| a == "--") {
         Some(at) => args.split_off(at).split_off(1),
@@ -28,38 +33,39 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             .with_writer(std::io::stderr)
             .init();
     }
-    let askpass = match args.iter().position(|a| a == "--askpass") {
-        Some(at) if at + 1 < args.len() => Some(PathBuf::from(
-            args.drain(at..at + 2).nth(1).unwrap_or_default(),
-        )),
-        Some(_) => return Err(usage.into()),
-        None => None,
-    };
-    // Held until the end, as dropping it ends the forward.
-    let mut forward = None;
-    let addr: SocketAddr = match &args[..] {
+    let asked;
+    let link = match &args[..] {
         [direct, to] if direct == "--direct" => {
-            to.to_socket_addrs()?.next().ok_or("no such address")?
+            let addr = to.to_socket_addrs()?.next().ok_or("no such address")?;
+            asked = Instant::now();
+            PtpIp::connect(addr, "colibri")?
         }
         [host, user] => {
-            println!(
-                "logging in to {host} as {user}: compare the key's fingerprint ssh shows with the one under Access Authen. Info on the camera"
-            );
+            let key = ssh::scan(host)?;
+            let fingerprint = ssh::fingerprint(&key).unwrap_or_default();
+            println!("the camera's key has the fingerprint {fingerprint}");
+            let trusted = typed(
+                "type yes where it matches the one under Access Authen. Info on the camera: ",
+                false,
+            )?;
+            if trusted != "yes" {
+                return Err("the camera's key was not trusted".into());
+            }
+            let password = typed("password: ", true)?;
             let opened = Instant::now();
-            let up = Forward::open(host, user, askpass.as_deref(), &options)?;
+            let askpass = std::env::current_exe()?;
+            let up = Forward::open(host, user, &key, &password, &askpass, &options)?;
             println!(
                 "forwarded 127.0.0.1:{} to the camera's PTP/IP in {:.1} s",
                 up.port,
                 opened.elapsed().as_secs_f64()
             );
-            let addr = SocketAddr::from(([127, 0, 0, 1], up.port));
-            forward = Some(up);
-            addr
+            asked = Instant::now();
+            // The forward ends with the link.
+            PtpIp::through(up, "colibri")?
         }
         _ => return Err(usage.into()),
     };
-    let asked = Instant::now();
-    let link = PtpIp::connect(addr, "colibri")?;
     println!(
         "PTP/IP up in {:.0} ms",
         asked.elapsed().as_secs_f64() * 1000.0
@@ -100,6 +106,28 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         std::thread::sleep(Duration::from_millis(20));
     }
     camera.close()?;
-    drop(forward);
     Ok(())
+}
+
+/// A line typed on the terminal after `prompt`, not echoed where `secret`.
+fn typed(prompt: &str, secret: bool) -> std::io::Result<String> {
+    print!("{prompt}");
+    std::io::stdout().flush()?;
+    let stty = |arg: &str| {
+        Command::new("stty")
+            .arg(arg)
+            .stdin(Stdio::inherit())
+            .status()
+    };
+    if secret {
+        stty("-echo")?;
+    }
+    let mut line = String::new();
+    let read = std::io::stdin().read_line(&mut line);
+    if secret {
+        stty("echo")?;
+        println!();
+    }
+    read?;
+    Ok(line.trim_end_matches(['\r', '\n']).to_string())
 }

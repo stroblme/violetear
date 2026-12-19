@@ -584,7 +584,10 @@ dependencies = [
 name = "colibri-camera"
 version = "0.1.0"
 dependencies = [
+ "base64",
  "nusb",
+ "sha2",
+ "tempfile",
  "thiserror",
  "tracing",
  "tracing-subscriber",
