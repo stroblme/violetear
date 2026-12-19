@@ -58,9 +58,20 @@ pub(super) fn shown_in(window: &Window, folder: &str) -> Option<Vec<Item>> {
 /// are asked for, then zoomed into the Alps, where no two markers overlap, then close up over
 /// Zürich, where their marker steps off the city's name. Then it moves the four photos across the
 /// antimeridian ([`SEAM`]) and shows the Family folder, whose fit frames them the short way with
-/// every one shown, and the cluster on the antimeridian shows from either side of it.
+/// every one shown, and the cluster on the antimeridian shows from either side of it. Last it
+/// zooms the whole library's map out by keys and the wheel, which stop where the world fits the
+/// view's height.
 pub fn map(window: &Rc<Window>) {
     let mut step = 0;
+    let pressed: Rc<std::cell::Cell<bool>> = Rc::default();
+    let press = |steps: String, pressed: &Rc<std::cell::Cell<bool>>| {
+        let pressed = pressed.clone();
+        pressed.set(false);
+        glib::spawn_future_local(async move {
+            super::loupe::xtest(&steps).await;
+            pressed.set(true);
+        });
+    };
     // The polls since the fit.
     let mut waited = 0;
     let mut zurich: Vec<String> = Vec::new();
@@ -224,6 +235,35 @@ pub fn map(window: &Rc<Window>) {
                     eprintln!(
                         "bench map: the cluster on the antimeridian shows on one side of it only"
                     );
+                    std::process::exit(1);
+                }
+                window.show_folder("");
+                crate::map::open_with(window);
+                (step, waited) = (6, 0);
+            }
+            // The whole library fitted, then zoomed out past the world by keys and the wheel.
+            6 => {
+                let Some(map) = window.map.borrow().clone() else {
+                    return false;
+                };
+                if map.located().is_none_or(|located| located <= SEAM.len()) {
+                    return false;
+                }
+                map.go(0.0, 0.0, 0.0);
+                press(
+                    "move 700 400; focus; key minus; key minus; scroll -6; sleep 0.6".into(),
+                    &pressed,
+                );
+                step = 7;
+            }
+            7 if pressed.get() => {
+                let Some(map) = window.map.borrow().clone() else {
+                    return false;
+                };
+                let (zoom, floor) = (map.zoom(), map.floor());
+                println!("bench map floor zoom={zoom:.2} floor={floor:.2}");
+                if zoom < floor - 0.01 || floor <= 0.0 {
+                    eprintln!("bench map: the map zoomed out past the world's height");
                     std::process::exit(1);
                 }
                 return true;

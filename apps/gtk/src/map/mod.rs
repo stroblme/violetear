@@ -183,8 +183,12 @@ impl Map {
             .description("Photos in this folder that have a place show here")
             .child(&geotag)
             .build();
+        // The area tells of the map's size, which moves the zoom it may go out to.
+        let size = gtk::DrawingArea::builder().can_target(false).build();
+        let sized = gtk::Overlay::builder().child(&map).build();
+        sized.add_overlay(&size);
         let page = gtk::Stack::new();
-        page.add_named(&map, Some("map"));
+        page.add_named(&sized, Some("map"));
         page.add_named(&empty, Some("empty"));
         let map = Rc::new(Map {
             page,
@@ -204,7 +208,29 @@ impl Map {
             window: Rc::downgrade(window),
         });
         map.connect(window, &viewport);
+        let weak = Rc::downgrade(&map);
+        size.connect_resize(move |_, _, _| {
+            if let Some(map) = weak.upgrade() {
+                map.hold_floor();
+            }
+        });
         map
+    }
+
+    /// The zoom at which the world fills the map's height, which it never zooms out past.
+    pub(crate) fn floor(&self) -> f64 {
+        cluster::floor(f64::from(self.map.height()))
+    }
+
+    /// Zoom in to [`Self::floor`] where a wheel, a pinch or a taller map has gone out past it.
+    fn hold_floor(&self) {
+        if let Some(viewport) = self
+            .map
+            .viewport()
+            .filter(|v| v.zoom_level() < self.floor())
+        {
+            viewport.set_zoom_level(self.floor());
+        }
     }
 
     fn connect(self: &Rc<Self>, window: &Rc<Window>, viewport: &shumate::Viewport) {
@@ -216,7 +242,11 @@ impl Map {
         };
         let (zoomed, panned) = (moved.clone(), moved.clone());
         let weak = Rc::downgrade(window);
+        let held = Rc::downgrade(self);
         viewport.connect_zoom_level_notify(move |_| {
+            if let Some(map) = held.upgrade() {
+                map.hold_floor();
+            }
             zoomed();
             if let Some(window) = weak.upgrade() {
                 window.sync_front();
@@ -282,8 +312,8 @@ impl Map {
             Some((to, set_off)) if set_off.elapsed() < Duration::from_millis(STEP_MS.into()) => to,
             _ => viewport.zoom_level(),
         };
-        let (min, max) = (viewport.min_zoom_level(), viewport.max_zoom_level());
-        let to = cluster::stepped(from, out).clamp(f64::from(min), f64::from(max));
+        let min = f64::from(viewport.min_zoom_level()).max(self.floor());
+        let to = cluster::stepped(from, out).clamp(min, f64::from(viewport.max_zoom_level()));
         inner.go_to_full_with_duration(viewport.latitude(), viewport.longitude(), to, STEP_MS);
         self.aim.set(Some((to, Instant::now())));
     }
@@ -363,9 +393,10 @@ impl Map {
         }
     }
 
-    /// Centre the map on `lat` and `lon` at `zoom` at once.
+    /// Centre the map on `lat` and `lon` at `zoom` at once, or at [`Self::floor`] where `zoom`
+    /// is further out.
     fn go_to(&self, lat: f64, lon: f64, zoom: f64) {
-        jump(&self.map, lat, lon, zoom);
+        jump(&self.map, lat, lon, zoom.max(self.floor()));
         self.relayout();
     }
 

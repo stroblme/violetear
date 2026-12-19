@@ -122,6 +122,12 @@ pub fn fit(
     Some((lat, lon, z.clamp(1.0, max_zoom)))
 }
 
+/// The zoom at which the world's height fills a view `height` pixels tall, which the map never
+/// zooms out past, so the world is never shown smaller than the view.
+pub fn floor(height: f64) -> f64 {
+    (height / TILE).log2().max(0.0)
+}
+
 /// The whole zoom level a step in, or out with `out`, goes to from `zoom`, a level a hair off a
 /// whole one counting as that one, so the step still moves a whole level.
 pub fn stepped(zoom: f64, out: bool) -> f64 {
@@ -207,6 +213,14 @@ mod tests {
         assert_eq!(stepped(4.3, true), 4.0);
         assert_eq!(stepped(4.999_999_9, false), 6.0);
         assert_eq!(stepped(3.000_000_1, true), 2.0);
+    }
+
+    #[test]
+    fn the_floor_fits_the_world_to_the_views_height() {
+        assert_eq!(floor(256.0), 0.0);
+        assert_eq!(floor(1024.0), 2.0);
+        assert_eq!(floor(100.0), 0.0);
+        assert!((floor(700.0) - 1.4512).abs() < 1e-3);
     }
 
     #[test]

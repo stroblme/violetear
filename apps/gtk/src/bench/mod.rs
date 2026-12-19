@@ -257,7 +257,9 @@
 //!   shows every located photo, its tiles are drawn within five seconds, the Alps part into
 //!   markers none of which overlap, a marker over Zürich steps off the city's name, the fit across
 //!   the antimeridian goes past zoom 5 with every photo drawn and the cluster on it shows both its
-//!   photos from either side.
+//!   photos from either side. Then it shows the whole library at zoom 0, presses `-` twice and
+//!   scrolls the wheel out over the map, printing `bench map floor zoom=<z> floor=<f>`, and exits 1
+//!   unless the zoom stays at the world's height.
 //! - `COLIBRI_BENCH_GEOTAG=1` with a folder inside `/tmp`: writes a GPX beside it that covers the
 //!   first half of the Family folder's photos, opens the Geotag dialog on that folder with it, and
 //!   prints `bench geotag matched=<n> unmatched=<m>` from its plan. It scrolls a wheel's notch
