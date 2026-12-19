@@ -683,9 +683,10 @@ const SHORTCUTS: &[(&str, &[Shortcut])] = &[
         "Map",
         &[
             Key("Map", "m"),
-            Key("Select a Cluster’s Photos", "space"),
-            Key("Open a Cluster’s Top Photo in the Loupe", "Return"),
-            Key("Pan the Map", "Left Right Up Down"),
+            Key("Select a Photo or Fan a Cluster Out", "space"),
+            Key("Open a Photo in the Loupe", "Return"),
+            Key("Pan the Map, Walk a Fan’s Markers", "Left Right Up Down"),
+            Key("Fold a Fan, Back to the Grid", "Escape"),
         ],
     ),
     (

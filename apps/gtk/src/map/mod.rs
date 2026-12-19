@@ -2,13 +2,15 @@
 //! (`Library::located`), on the bundled world map, gathered into clusters that show how many
 //! photos each holds and the best one's thumbnail.
 //!
-//! A click on a cluster selects its photos in the grid and a double-click opens the loupe on its
-//! top photo, as Space and Enter do on the one that has the keyboard. The clusters are worked out
+//! A click on a photo's marker selects it in the grid and a double-click opens the loupe on it,
+//! as Space and Enter do on the one that has the keyboard, while a cluster of several fans its
+//! photos out around its point (`fan.rs`). The clusters are worked out
 //! once for each whole zoom level (`cluster.rs`), and only those on screen or within half a screen
 //! of it get a marker (`pin.rs`), so a large library costs a few dozen widgets. A marker steps
 //! off the cities' names it would cover (`names.rs`), and the world comes from `tiles.rs`.
 
 mod cluster;
+mod fan;
 mod names;
 mod pin;
 mod tiles;
@@ -108,6 +110,8 @@ pub struct Map {
     clusters: RefCell<Option<(u32, Vec<cluster::Cluster>)>>,
     /// The markers shown, by the grid square of their cluster.
     pins: RefCell<HashMap<(i64, i64), Pin>>,
+    /// The cluster fanned out, while one is.
+    fan: RefCell<Option<fan::Fan>>,
     /// The cities' names, which a marker steps off.
     names: names::Names,
     /// Each photo's thumbnail once read, `None` while it is on its way or has none.
@@ -197,6 +201,7 @@ impl Map {
             spots: RefCell::default(),
             clusters: RefCell::default(),
             pins: RefCell::default(),
+            fan: RefCell::default(),
             names: names::Names::default(),
             textures: RefCell::default(),
             scope: RefCell::default(),
@@ -235,8 +240,10 @@ impl Map {
 
     fn connect(self: &Rc<Self>, window: &Rc<Window>, viewport: &shumate::Viewport) {
         let weak = Rc::downgrade(self);
+        // A fan folds as the map moves or zooms under it.
         let moved = move || {
             if let Some(map) = weak.upgrade() {
+                map.fold(false);
                 map.relayout_soon();
             }
         };
@@ -276,8 +283,9 @@ impl Map {
                 });
             }
         }
-        // Escape goes back to the grid, `+` and `-` zoom and the culling keys act on the grid's
-        // selection, which a cluster's click makes. The arrows are the map's own.
+        // Escape folds a fan or goes back to the grid, `+` and `-` zoom and the culling keys act
+        // on the grid's selection, which a marker's click makes. The arrows are the map's own,
+        // or a fan's.
         let keys = gtk::EventControllerKey::new();
         let weak = Rc::downgrade(window);
         let map = Rc::downgrade(self);
@@ -286,7 +294,11 @@ impl Map {
                 return glib::Propagation::Proceed;
             };
             match key {
-                gdk::Key::Escape => window.grid_with(None),
+                gdk::Key::Escape => {
+                    if !map.fold(true) {
+                        window.grid_with(None);
+                    }
+                }
                 gdk::Key::plus | gdk::Key::equal | gdk::Key::KP_Add => map.step(false),
                 gdk::Key::minus | gdk::Key::KP_Subtract => map.step(true),
                 _ if cull::key(&window, &window.current(), key, state) => {}
@@ -511,6 +523,7 @@ impl Map {
         *pins = kept;
         drop(pins);
         drop(spots);
+        self.keep_fan();
         self.mark_selected();
         self.read_thumbnails(wanted);
     }
@@ -526,7 +539,9 @@ impl Map {
             true => HashSet::new(),
             false => grid.items().map(|i| i.rel()).collect(),
         };
-        for pin in self.pins.borrow().values() {
+        let (pins, fan) = (self.pins.borrow(), self.fan.borrow());
+        let fanned = fan.iter().flat_map(|f| f.pins.iter());
+        for pin in pins.values().chain(fanned) {
             let mut members = pin.members.iter().filter(|rel| shown.contains(*rel));
             let first = members.next();
             let all = first.is_some_and(|rel| selected.contains(rel))
@@ -567,7 +582,9 @@ impl Map {
                 map.textures
                     .borrow_mut()
                     .insert(rel.clone(), texture.clone());
-                for pin in map.pins.borrow().values().filter(|p| p.top == rel) {
+                let (pins, fan) = (map.pins.borrow(), map.fan.borrow());
+                let fanned = fan.iter().flat_map(|f| f.pins.iter());
+                for pin in pins.values().chain(fanned).filter(|p| p.top == rel) {
                     pin.picture.set_paintable(texture.as_ref());
                 }
             }
@@ -576,6 +593,7 @@ impl Map {
 
     /// Let go of the markers and thumbnails, as the tab closes.
     pub fn clear(&self) {
+        self.fan.take();
         self.markers.remove_all();
         self.pins.borrow_mut().clear();
         self.textures.borrow_mut().clear();
@@ -659,6 +677,37 @@ impl Map {
         };
         let pins = self.pins.borrow();
         pins.values().filter(on).map(|p| p.members.len()).sum()
+    }
+
+    /// How many markers the fan shows and which of them has the keyboard, `None` while no
+    /// cluster is fanned out, for the map drill.
+    #[cfg(feature = "bench")]
+    pub fn fanned(&self) -> Option<(usize, Option<usize>)> {
+        let fan = self.fan.borrow();
+        let pins = &fan.as_ref()?.pins;
+        Some((pins.len(), pins.iter().position(|p| p.marker.has_focus())))
+    }
+
+    /// Where on `window` the marker of a cluster of more than `n` photos stands, the one of most
+    /// photos, and how many it holds, for the map drill's click.
+    #[cfg(feature = "bench")]
+    pub fn cluster_on(&self, window: &gtk::Widget, n: usize) -> Option<((f32, f32), usize)> {
+        let pins = self.pins.borrow();
+        let pin = pins
+            .values()
+            .filter(|p| p.members.len() > n)
+            .max_by_key(|p| p.members.len())?;
+        let middle = pin.frame.compute_bounds(window)?.center();
+        Some(((middle.x(), middle.y()), pin.members.len()))
+    }
+
+    /// Give the keyboard to the marker of the cluster of most photos, for the map drill.
+    #[cfg(feature = "bench")]
+    pub fn focus_cluster(&self) {
+        let pins = self.pins.borrow();
+        if let Some(pin) = pins.values().max_by_key(|p| p.members.len()) {
+            pin.marker.grab_focus();
+        }
     }
 
     /// Centre the map on `lat` and `lon` at `zoom` at once, as the map drill does.

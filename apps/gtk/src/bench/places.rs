@@ -60,9 +60,12 @@ pub(super) fn shown_in(window: &Window, folder: &str) -> Option<Vec<Item>> {
 /// antimeridian ([`SEAM`]) and shows the Family folder, whose fit frames them the short way with
 /// every one shown, and the cluster on the antimeridian shows from either side of it. Last it
 /// zooms the whole library's map out by keys and the wheel, which stop where the world fits the
-/// view's height.
+/// view's height, and fans out its largest cluster by a click and by Space, whose markers the
+/// arrows walk and which a zoom or Escape folds.
 pub fn map(window: &Rc<Window>) {
     let mut step = 0;
+    // The fanned marker with the keyboard once Space fanned a cluster out.
+    let mut first = None;
     let pressed: Rc<std::cell::Cell<bool>> = Rc::default();
     let press = |steps: String, pressed: &Rc<std::cell::Cell<bool>>| {
         let pressed = pressed.clone();
@@ -264,6 +267,79 @@ pub fn map(window: &Rc<Window>) {
                 println!("bench map floor zoom={zoom:.2} floor={floor:.2}");
                 if zoom < floor - 0.01 || floor <= 0.0 {
                     eprintln!("bench map: the map zoomed out past the world's height");
+                    std::process::exit(1);
+                }
+                let Some(((x, y), _)) = map.cluster_on(window.window.upcast_ref(), 1) else {
+                    eprintln!("bench map: no cluster at the world's zoom");
+                    std::process::exit(1);
+                };
+                press(format!("move {x} {y}; down; up; sleep 0.4"), &pressed);
+                step = 8;
+            }
+            // A click fanned the largest cluster out, which Escape folds.
+            8 if pressed.get() => {
+                let Some(map) = window.map.borrow().clone() else {
+                    return false;
+                };
+                let Some(((_, _), of)) = map.cluster_on(window.window.upcast_ref(), 0) else {
+                    return false;
+                };
+                let Some((fanned, _)) = map.fanned() else {
+                    eprintln!("bench map: a click on a cluster never fanned it out");
+                    std::process::exit(1);
+                };
+                println!("bench map fan clicked markers={fanned} photos={of}");
+                if fanned != of.min(16) {
+                    eprintln!("bench map: the fan shows {fanned} markers for {of} photos");
+                    std::process::exit(1);
+                }
+                press("key Escape; sleep 0.3".into(), &pressed);
+                step = 9;
+            }
+            // Escape folded it, Space fans it out with the keyboard on its first marker, the
+            // arrows walk them and a zoom folds it.
+            9 if pressed.get() => {
+                let Some(map) = window.map.borrow().clone() else {
+                    return false;
+                };
+                if map.fanned().is_some() {
+                    eprintln!("bench map: Escape never folded the fan");
+                    std::process::exit(1);
+                }
+                map.focus_cluster();
+                press("key space; sleep 0.4".into(), &pressed);
+                step = 10;
+            }
+            10 if pressed.get() => {
+                let Some(map) = window.map.borrow().clone() else {
+                    return false;
+                };
+                first = map.fanned().and_then(|(_, at)| at);
+                press("key Right; sleep 0.3".into(), &pressed);
+                step = 11;
+            }
+            11 if pressed.get() => {
+                let Some(map) = window.map.borrow().clone() else {
+                    return false;
+                };
+                let right = map.fanned().and_then(|(_, at)| at);
+                let at = |at: Option<usize>| at.map_or("none".to_string(), |at| at.to_string());
+                println!("bench map fan keys first={} right={}", at(first), at(right));
+                if (first, right) != (Some(0), Some(1)) {
+                    eprintln!("bench map: Space or the arrows never reached the fan's markers");
+                    std::process::exit(1);
+                }
+                press("key plus; sleep 0.5".into(), &pressed);
+                step = 12;
+            }
+            12 if pressed.get() => {
+                let Some(map) = window.map.borrow().clone() else {
+                    return false;
+                };
+                let folded = map.fanned().is_none();
+                println!("bench map fan zoomed folded={folded}");
+                if !folded {
+                    eprintln!("bench map: a zoom never folded the fan");
                     std::process::exit(1);
                 }
                 return true;
