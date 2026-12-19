@@ -15,7 +15,7 @@ use colibri_core::Error;
 use colibri_core::export::{
     self, Corner, ExportOptions, ExportPreset, Format, Metadata, Size, Watermark,
 };
-use gtk::{gio, glib};
+use gtk::{gdk, gio, glib};
 use std::cell::{Cell, RefCell};
 use std::path::PathBuf;
 use std::rc::{Rc, Weak};
@@ -67,6 +67,9 @@ pub struct Output {
     mark: adw::EntryRow,
     corner: adw::ComboRow,
     opacity: adw::SpinRow,
+    /// The watermark's colour, a button on its row.
+    color_row: adw::ActionRow,
+    color: gtk::ColorDialogButton,
     target: Target,
     /// Save As's name or the batch's name template, and under it the name the batch gives its
     /// first photo, or why a save gives none.
@@ -142,6 +145,19 @@ impl Output {
         let corner = combo("Corner", &CORNERS.map(|(name, _)| name));
         let opacity = spin("Opacity", 60.0, 5.0, 100.0, 5.0);
         opacity.set_subtitle("Percent");
+        let color = gtk::ColorDialogButton::builder()
+            .dialog(
+                &gtk::ColorDialog::builder()
+                    .title("Watermark Color")
+                    .with_alpha(false)
+                    .build(),
+            )
+            .rgba(&gdk::RGBA::WHITE)
+            .valign(gtk::Align::Center)
+            .build();
+        let color_row = adw::ActionRow::builder().title("Color").build();
+        color_row.add_suffix(&color);
+        color_row.set_activatable_widget(Some(&color));
         let (title, text) = match &target {
             Target::One(name, _) => ("Name", name.clone()),
             Target::Batch(_) => ("Name Template", ExportOptions::default().template),
@@ -170,7 +186,11 @@ impl Output {
                 .sync_create()
                 .build();
         }
-        for row in [corner.upcast_ref::<gtk::Widget>(), opacity.upcast_ref()] {
+        for row in [
+            corner.upcast_ref::<gtk::Widget>(),
+            opacity.upcast_ref(),
+            color_row.upcast_ref(),
+        ] {
             mark.bind_property("text", row, "sensitive")
                 .transform_to(|_, text: String| Some(!text.trim().is_empty()))
                 .sync_create()
@@ -192,6 +212,8 @@ impl Output {
             mark,
             corner,
             opacity,
+            color_row,
+            color,
             target,
             name,
             example,
@@ -306,6 +328,7 @@ impl Output {
         mark.add(&self.mark);
         mark.add(&self.corner);
         mark.add(&self.opacity);
+        mark.add(&self.color_row);
         for group in [preset, template, file, format, mark] {
             page.add(&group);
         }
@@ -339,12 +362,14 @@ impl Output {
         };
         let text = self.mark.text().trim().to_string();
         let (mark_size, margin) = self.mark_shape.get();
+        let rgba = self.color.rgba();
         let watermark = (!text.is_empty()).then(|| Watermark {
             text,
             size: mark_size,
             opacity: (self.opacity.value() / 100.0) as f32,
             corner: CORNERS[(self.corner.selected() as usize).min(3)].1,
             margin,
+            color: [rgba.red(), rgba.green(), rgba.blue()].map(|v| (v * 255.0).round() as u8),
         });
         let template = match &self.target {
             Target::Batch(_) => self.name.text().trim().to_string(),
@@ -468,6 +493,8 @@ impl Output {
         self.corner.set_selected(at.unwrap_or(0) as u32);
         self.opacity
             .set_value((f64::from(mark.opacity) * 100.0).round());
+        let [r, g, b] = mark.color.map(|v| f32::from(v) / 255.0);
+        self.color.set_rgba(&gdk::RGBA::new(r, g, b, 1.0));
         self.mark_shape.set((mark.size, mark.margin));
         if let Target::Batch(_) = self.target {
             self.name.set_text(&preset.template);

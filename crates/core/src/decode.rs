@@ -26,13 +26,14 @@ pub struct Rgba32F {
 pub struct Decoded {
     /// Upright, straight alpha, values below 0 and above 1 kept.
     pub pixels: Rgba32F,
-    /// The file's embedded ICC profile, `None` for a file read as sRGB.
+    /// The profile the file's pixels are in, its embedded ICC profile, one made of a PNG's cICP or
+    /// gAMA, or Rec.2020's for CMYK ink converted into it, `None` for a file read as sRGB.
     pub icc: Option<Vec<u8>>,
     /// The file's raw EXIF, a TIFF structure, its Orientation reset to upright as the pixels are.
     pub exif: Option<Vec<u8>>,
     /// The file's XMP packet.
     pub xmp: Option<Vec<u8>>,
-    /// A JPEG's IPTC-IIM datasets, from its Photoshop resources.
+    /// A JPEG's IPTC-IIM datasets, from its Photoshop resources, or a TIFF's.
     pub iptc: Option<Vec<u8>>,
 }
 
@@ -45,16 +46,25 @@ const FORMATS: [ImageFormat; 5] = [
     ImageFormat::Gif,
 ];
 
+/// The most a decoder may allocate, 4 GiB, which a 16-bit RGBA photo of 536 MP takes, more than
+/// any camera's 400 MP pixel-shift composite. `image`'s own 512 MiB refuses a 16-bit RGB TIFF from
+/// 90 MP up, and a TIFF decoder takes as much of it as the photo's pixels need.
+const MAX_ALLOC: u64 = 4 << 30;
+
 /// Decode `path`, upright as its orientation says, into linear light.
 pub fn decode(path: &Path) -> Result<Decoded> {
     decode_scaled(path, u32::MAX)
 }
 
-/// [`decode`], then shrunk in linear light to fit `max_edge` × `max_edge`, so the engine works at
-/// screen size. A photo that fits comes back whole.
+/// [`decode`] shrunk to fit `max_edge` × `max_edge`, so the engine works at screen size. A photo
+/// that fits comes back whole.
+///
+/// It is shrunk in the file's own colours before they are converted, as a thumbnail is and as
+/// darktable's mipmaps are, which spares a large photo the conversion of every pixel and its
+/// linear copy, at the cost of fine contrast averaging a little darker than in light.
 pub fn decode_scaled(path: &Path, max_edge: u32) -> Result<Decoded> {
     let Source {
-        mut image,
+        image,
         mut icc,
         mut exif,
         xmp,
@@ -62,22 +72,17 @@ pub fn decode_scaled(path: &Path, max_edge: u32) -> Result<Decoded> {
         orientation,
     } = read(path)?;
     let alpha = image.color().has_alpha();
+    let mut image = shrink(image, max_edge, alpha)?;
     image.apply_orientation(orientation);
     if let Some(exif) = &mut exif {
         // A save carries this along, and the pixels must not be turned twice.
         let _ = Orientation::remove_from_exif_chunk(exif);
     }
-    // ponytail: the whole photo is converted before it is shrunk, in linear light, which costs a
-    // 24 MP JPEG about 100 ms and 100 MB more than the full decode. Shrinking first in the file's
-    // own space, as darktable's mipmaps do, would make a preview far cheaper.
-    let linear = Rgba32F {
+    let pixels = Rgba32F {
         width: image.width(),
         height: image.height(),
         data: color::to_linear(&image, &mut icc),
     };
-    drop(image);
-    let (width, height) = fit(linear.width, linear.height, max_edge);
-    let pixels = resized(linear, width, height, alpha)?;
     Ok(Decoded {
         pixels,
         icc,
@@ -107,10 +112,13 @@ pub(crate) struct Source {
 /// Decode `path` as it is stored, the first frame of an animation.
 pub(crate) fn read(path: &Path) -> Result<Source> {
     let opened = |e| Error::io(path.display(), e);
-    let reader = ImageReader::open(path)
+    let mut reader = ImageReader::open(path)
         .map_err(opened)?
         .with_guessed_format()
         .map_err(opened)?;
+    let mut limits = image::Limits::default();
+    limits.max_alloc = Some(MAX_ALLOC);
+    reader.limits(limits);
     // A TIFF-based RAW reads as a TIFF, its small preview standing in for the photo.
     if Kind::of(path) != Some(Kind::Image) || !reader.format().is_some_and(|f| FORMATS.contains(&f))
     {
@@ -122,19 +130,38 @@ pub(crate) fn read(path: &Path) -> Result<Source> {
         )));
     }
     let failed = |e: image::ImageError| Error::Decode(format!("{}: {e}", path.display()));
-    let jpeg = reader.format() == Some(ImageFormat::Jpeg);
+    let format = reader.format();
+    let jpeg = format == Some(ImageFormat::Jpeg);
     let mut decoder = reader.into_decoder().map_err(failed)?;
-    let icc = decoder.icc_profile().map_err(failed)?;
-    let exif = decoder.exif_metadata().map_err(failed)?;
+    let mut icc = decoder.icc_profile().map_err(failed)?;
+    if format == Some(ImageFormat::Png) {
+        icc = color::png_profile(&png_info(path)?, icc);
+    }
+    let mut exif = decoder.exif_metadata().map_err(failed)?;
     // Only a save reads these, so one that does not read costs only itself. A PNG's decoder hands
     // out its IPTC as ImageMagick's text profile, which is left out.
     let xmp = decoder.xmp_metadata().ok().flatten();
-    let iptc = (jpeg.then(|| decoder.iptc_metadata().ok().flatten()))
+    let mut iptc = (jpeg.then(|| decoder.iptc_metadata().ok().flatten()))
         .flatten()
         .and_then(|resources| iptc(&resources));
+    if format == Some(ImageFormat::Tiff) {
+        // `image` hands out neither of a TIFF's, which lie in its own directories.
+        (exif, iptc) = crate::exif::of_tiff(path);
+    }
     // From the EXIF just read, or a TIFF's own tag.
     let orientation = decoder.orientation().map_err(failed)?;
-    let image = DynamicImage::from_decoder(decoder).map_err(failed)?;
+    let cmyk = (icc.as_deref())
+        .filter(|icc| color::is_cmyk(icc))
+        .map(|profile| Ok::<_, Error>(color::from_cmyk(ink(path, jpeg)?, profile)))
+        .transpose()?
+        .flatten();
+    let image = match cmyk {
+        Some((image, rgb)) => {
+            icc = Some(rgb);
+            image
+        }
+        None => DynamicImage::from_decoder(decoder).map_err(failed)?,
+    };
     Ok(Source {
         image,
         icc,
@@ -143,6 +170,80 @@ pub(crate) fn read(path: &Path) -> Result<Source> {
         iptc,
         orientation,
     })
+}
+
+/// A PNG's chunks up to its pixels, which say what colour space they are in and which `image`
+/// hands out only the iCCP of.
+fn png_info(path: &Path) -> Result<png::Info<'static>> {
+    let file = std::fs::File::open(path).map_err(|e| Error::io(path.display(), e))?;
+    let reader = png::Decoder::new(std::io::BufReader::new(file))
+        .read_info()
+        .map_err(|e| Error::Decode(format!("{}: {e}", path.display())))?;
+    Ok(reader.info().clone())
+}
+
+/// A CMYK JPEG's or TIFF's ink, four 16-bit values a pixel from none to full, read past `image`,
+/// which turns CMYK into RGB by a formula of its own.
+fn ink(path: &Path, jpeg: bool) -> Result<(u32, u32, Vec<u16>)> {
+    let failed = |e: &dyn std::fmt::Display| Error::Decode(format!("{}: {e}", path.display()));
+    let wide = |v: u8| u16::from(v) * 257;
+    if !jpeg {
+        let file = std::fs::File::open(path).map_err(|e| Error::io(path.display(), e))?;
+        let mut limits = tiff::decoder::Limits::default();
+        limits.decoding_buffer_size = MAX_ALLOC as usize;
+        let mut tiff = (tiff::decoder::Decoder::new(std::io::BufReader::new(file)))
+            .map_err(|e| failed(&e))?
+            .with_limits(limits);
+        let (width, height) = tiff.dimensions().map_err(|e| failed(&e))?;
+        let ink = match tiff.read_image().map_err(|e| failed(&e))? {
+            tiff::decoder::DecodingResult::U8(v) => v.into_iter().map(wide).collect(),
+            tiff::decoder::DecodingResult::U16(v) => v,
+            _ => return Err(failed(&"CMYK of neither 8 nor 16 bits")),
+        };
+        return Ok((width, height, ink));
+    }
+    use zune_core::{bytestream::ZCursor, colorspace::ColorSpace, options::DecoderOptions};
+    let bytes = std::fs::read(path).map_err(|e| Error::io(path.display(), e))?;
+    let mut decoder = zune_jpeg::JpegDecoder::new(ZCursor::new(&bytes[..]));
+    decoder.decode_headers().map_err(|e| failed(&e))?;
+    // zune-jpeg hands YCCK out only as it is stored, its cyan, magenta and yellow turned into
+    // YCbCr as the RGB of a photo is.
+    let ycck = decoder.input_colorspace() == Some(ColorSpace::YCCK);
+    let options = (DecoderOptions::default())
+        .set_strict_mode(false)
+        .set_max_width(usize::MAX)
+        .set_max_height(usize::MAX)
+        .jpeg_set_out_colorspace(if ycck {
+            ColorSpace::YCCK
+        } else {
+            ColorSpace::CMYK
+        });
+    decoder.set_options(options);
+    let samples = decoder.decode().map_err(|e| failed(&e))?;
+    let (width, height) = decoder.dimensions().expect("the headers are read");
+    // ponytail: inverted as Adobe stores CMYK, which Photoshop and the IJG's library write every
+    // CMYK JPEG as, beside a marker saying so, and one without the marker shows as its negative.
+    let ink = (samples.as_chunks::<4>().0.iter())
+        .flat_map(|&[a, b, c, k]| {
+            let [c, m, y] = match ycck {
+                true => ycc_to_rgb(a, b, c),
+                false => [255 - a, 255 - b, 255 - c],
+            };
+            [c, m, y, 255 - k].map(wide)
+        })
+        .collect();
+    Ok((width as u32, height as u32, ink))
+}
+
+/// JFIF's YCbCr as RGB.
+fn ycc_to_rgb(y: u8, cb: u8, cr: u8) -> [u8; 3] {
+    let (y, cb, cr) = (f32::from(y), f32::from(cb) - 128.0, f32::from(cr) - 128.0);
+    let rgb = [
+        y + 1.402 * cr,
+        y - 0.344_136 * cb - 0.714_136 * cr,
+        y + 1.772 * cb,
+    ];
+    rgb.map(|v| v.round().clamp(0.0, 255.0) as u8)
 }
 
 /// The IPTC-IIM datasets among Photoshop's image `resources`, each `8BIM`, its id, its name as a
@@ -229,7 +330,10 @@ mod tests {
 
     /// The sRGB transfer curve, decoded.
     fn srgb_eotf(v: u8) -> f64 {
-        let v = f64::from(v) / 255.0;
+        srgb_eotf_unit(f64::from(v) / 255.0)
+    }
+
+    fn srgb_eotf_unit(v: f64) -> f64 {
         if v <= 0.04045 {
             v / 12.92
         } else {
@@ -316,6 +420,320 @@ mod tests {
         // sRGB's red is BT.2087's first column, and P3's lies further out.
         assert!((srgb[0] - 0.6274).abs() < 1e-3, "{srgb:?}");
         assert!(p3[0] - srgb[0] > 0.1, "{p3:?} against {srgb:?}");
+    }
+
+    /// A PNG of `rgb`, one pixel a triple, in a row, tagged with `icc`.
+    fn png(path: &Path, rgb: &[u8], icc: Option<Vec<u8>>) {
+        let mut out = Vec::new();
+        let mut encoder = PngEncoder::new(&mut out);
+        if let Some(icc) = icc {
+            encoder.set_icc_profile(icc).unwrap();
+        }
+        let w = (rgb.len() / 3) as u32;
+        encoder
+            .write_image(rgb, w, 1, ExtendedColorType::Rgb8)
+            .unwrap();
+        std::fs::write(path, out).unwrap();
+    }
+
+    /// Each pixel's green, which sRGB's green row of BT.2087 makes mostly its own, against the
+    /// exact sRGB curve, as a share of it.
+    fn shadow_error(decoded: &Decoded, src: &[u8]) -> f64 {
+        (decoded.pixels.data.chunks(4).zip(src.chunks(3)))
+            .map(|(got, src)| {
+                let linear = [0, 1, 2].map(|c| srgb_eotf(src[c]));
+                let row = BT709_TO_BT2020[1];
+                let want: f64 = row.iter().zip(linear).map(|(m, v)| m * v).sum();
+                (f64::from(got[1]) - want).abs() / want
+            })
+            .fold(0.0, f64::max)
+    }
+
+    #[test]
+    fn an_old_srgb_profile_with_a_sampled_curve_decodes_exactly() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("old.png");
+        // sRGB as HP's profile of 1998 holds it, its curve 1024 samples.
+        let mut old = moxcms::ColorProfile::new_srgb();
+        let lut: Vec<u16> = (0..1024)
+            .map(|i| (srgb_eotf_unit(f64::from(i) / 1023.0) * 65535.0).round() as u16)
+            .collect();
+        for trc in [&mut old.red_trc, &mut old.green_trc, &mut old.blue_trc] {
+            *trc = Some(moxcms::ToneReprCurve::Lut(lut.clone()));
+        }
+        old.cicp = None;
+        let rgb: Vec<u8> = (1..=24u8).flat_map(|v| [v, v, v]).collect();
+        png(&path, &rgb, Some(old.encode().unwrap()));
+
+        let err = shadow_error(&decode(&path).unwrap(), &rgb);
+        assert!(err < 1e-3, "{:.2} % off", err * 100.0);
+    }
+
+    /// The first pixel's linear values, its alpha left out.
+    fn first(path: &Path) -> [f32; 3] {
+        let data = decode(path).unwrap().pixels.data;
+        [data[0], data[1], data[2]]
+    }
+
+    /// Whether `rgb` is grey at `want` to within 1 %.
+    fn grey_at(rgb: [f32; 3], want: f32) -> bool {
+        rgb.iter().all(|v| (v - want).abs() < 0.01 * want)
+    }
+
+    /// Grey 128, which a linear curve keeps at 0.502 and sRGB's takes to 0.216.
+    const LINEAR_128: f32 = 128.0 / 255.0;
+    const SRGB_128: f32 = 0.2158;
+
+    #[test]
+    fn a_pngs_cicp_iccp_srgb_and_gama_are_honoured_in_the_specs_order() {
+        let dir = tempfile::tempdir().unwrap();
+        // BT.709's primaries with a linear transfer, full range.
+        let linear = [1, 8, 0, 1];
+        // Each with a cICP, an iCCP of sRGB, an sRGB chunk and a gAMA of 1 or not.
+        let cases = [
+            ("gama.png", None, false, false, true, LINEAR_128),
+            ("srgb.png", None, false, true, true, SRGB_128),
+            ("iccp.png", None, true, false, true, SRGB_128),
+            ("cicp.png", Some(linear), true, true, true, LINEAR_128),
+            ("none.png", None, false, false, false, SRGB_128),
+        ];
+        for (name, cicp, iccp, srgb, gama, want) in cases {
+            let path = dir.path().join(name);
+            let mut info = png::Info::with_size(1, 1);
+            let icc = iccp.then(|| moxcms::ColorProfile::new_srgb().encode().unwrap());
+            info.icc_profile = icc.map(Into::into);
+            let mut out = Vec::new();
+            let mut encoder = png::Encoder::with_info(&mut out, info).unwrap();
+            encoder.set_color(png::ColorType::Rgb);
+            if srgb {
+                encoder.set_source_srgb(png::SrgbRenderingIntent::Perceptual);
+            }
+            if gama {
+                // An encoding gamma of 1, which the sRGB chunk would otherwise replace.
+                encoder.set_source_gamma(png::ScaledFloat::new(1.0));
+            }
+            let mut writer = encoder.write_header().unwrap();
+            if let Some(cicp) = cicp {
+                writer
+                    .write_chunk(png::chunk::ChunkType(*b"cICP"), &cicp)
+                    .unwrap();
+            }
+            writer.write_image_data(&[128; 3]).unwrap();
+            writer.finish().unwrap();
+            std::fs::write(&path, out).unwrap();
+            let rgb = first(&path);
+            assert!(grey_at(rgb, want), "{name}: {rgb:?} for {want}");
+        }
+    }
+
+    #[test]
+    fn a_grey_profile_is_converted_as_grey() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("grey.png");
+        let mut out = Vec::new();
+        let mut encoder = PngEncoder::new(&mut out);
+        let linear = moxcms::ColorProfile::new_gray_with_gamma(1.0);
+        encoder.set_icc_profile(linear.encode().unwrap()).unwrap();
+        encoder
+            .write_image(&[128], 1, 1, ExtendedColorType::L8)
+            .unwrap();
+        std::fs::write(&path, out).unwrap();
+        let rgb = first(&path);
+        assert!(grey_at(rgb, LINEAR_128), "{rgb:?}");
+    }
+
+    /// A CMYK profile whose paper is white and whose every ink is black, so that black ink alone
+    /// mixes linearly between the two, to D50's XYZ halved at half of it.
+    fn cmyk_profile() -> Vec<u8> {
+        use moxcms::{LutDataType, LutStore, LutType, LutWarehouse};
+        // XYZ in 16 bits, 1.0 at 0x8000, the first input the slowest of the grid's corners.
+        let white = [31595u16, 32768, 27030];
+        let clut = (0..16).flat_map(|i| if i == 0 { white } else { [0; 3] });
+        let lut = LutWarehouse::Lut(LutDataType {
+            num_input_channels: 4,
+            num_output_channels: 3,
+            num_clut_grid_points: 2,
+            matrix: moxcms::Matrix3d::IDENTITY,
+            num_input_table_entries: 2,
+            num_output_table_entries: 2,
+            input_table: LutStore::Store16([0, 65535].repeat(4)),
+            clut_table: LutStore::Store16(clut.collect()),
+            output_table: LutStore::Store16([0, 65535].repeat(3)),
+            lut_type: LutType::Lut16,
+        });
+        let d50 = moxcms::Xyzd {
+            x: 0.9642,
+            y: 1.0,
+            z: 0.8249,
+        };
+        let mut cmyk = moxcms::ColorProfile::default();
+        cmyk.color_space = moxcms::DataColorSpace::Cmyk;
+        cmyk.pcs = moxcms::DataColorSpace::Xyz;
+        cmyk.profile_class = moxcms::ProfileClass::OutputDevice;
+        cmyk.white_point = d50;
+        cmyk.media_white_point = Some(d50);
+        cmyk.lut_a_to_b_perceptual = Some(lut.clone());
+        cmyk.lut_a_to_b_colorimetric = Some(lut);
+        cmyk.encode().unwrap()
+    }
+
+    #[test]
+    fn a_cmyk_profile_is_converted_as_cmyk() {
+        let dir = tempfile::tempdir().unwrap();
+        let icc = cmyk_profile();
+        // Half black ink, which `image`'s own formula would read as RGB 128 in sRGB.
+        let ink = [0, 0, 0, 128u8];
+        for (name, color) in [
+            ("cmyk.jpg", jpeg_encoder::ColorType::Cmyk),
+            ("ycck.jpg", jpeg_encoder::ColorType::CmykAsYcck),
+        ] {
+            let path = dir.path().join(name);
+            let mut out = Vec::new();
+            let mut encoder = jpeg_encoder::Encoder::new(&mut out, 100);
+            encoder.add_icc_profile(&icc).unwrap();
+            encoder.encode(&ink.repeat(64), 8, 8, color).unwrap();
+            std::fs::write(&path, out).unwrap();
+            let rgb = first(&path);
+            assert!((rgb[1] - 0.5).abs() < 0.02, "{name}: {rgb:?}");
+        }
+        let path = dir.path().join("cmyk.tif");
+        let mut out = std::io::Cursor::new(Vec::new());
+        let mut tiff = tiff::encoder::TiffEncoder::new(&mut out).unwrap();
+        // Large enough for `image` to read its profile (ISSUES.md).
+        let mut image = tiff
+            .new_image::<tiff::encoder::colortype::CMYK8>(128, 128)
+            .unwrap();
+        (image.encoder())
+            .write_tag(tiff::tags::Tag::IccProfile, &icc[..])
+            .unwrap();
+        image.write_data(&ink.repeat(128 * 128)).unwrap();
+        std::fs::write(&path, out.into_inner()).unwrap();
+        let rgb = first(&path);
+        assert!((rgb[1] - 0.5).abs() < 0.02, "cmyk.tif: {rgb:?}");
+    }
+
+    #[test]
+    fn a_preview_is_shrunk_in_the_files_own_colours_before_they_are_converted() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("checks.png");
+        // Black and white checks, which average to 128 in sRGB's values and to 0.5 in light.
+        let rgb: Vec<u8> = (0..64 * 64)
+            .flat_map(|i| [if (i % 64 + i / 64) % 2 == 0 { 0 } else { 255 }; 3])
+            .collect();
+        let mut out = Vec::new();
+        PngEncoder::new(&mut out)
+            .write_image(&rgb, 64, 64, ExtendedColorType::Rgb8)
+            .unwrap();
+        std::fs::write(&path, out).unwrap();
+
+        let decoded = decode_scaled(&path, 16).unwrap();
+        assert_eq!((decoded.pixels.width, decoded.pixels.height), (16, 16));
+        let middle = &decoded.pixels.data[(8 * 16 + 8) * 4..][..3];
+        let want = srgb_eotf(128) as f32;
+        assert!(
+            middle.iter().all(|v| (v - want).abs() < 0.02),
+            "{middle:?} for {want}"
+        );
+    }
+
+    #[test]
+    fn a_tiff_larger_than_images_default_allowance_decodes() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("large.tif");
+        // An uncompressed grey TIFF of 537.6 MB in one strip, a hole in the file, over the
+        // 512 MiB `image` allows by default.
+        let (w, h) = (24_000u32, 22_400u32);
+        let entries: [(u16, u16, u32); 9] = [
+            (256, 4, w),
+            (257, 4, h),
+            (258, 3, 8),
+            (259, 3, 1),
+            (262, 3, 1),
+            (273, 4, 128),
+            (277, 3, 1),
+            (278, 4, h),
+            (279, 4, w * h),
+        ];
+        let mut tiff = b"II*\0\x08\0\0\0\x09\0".to_vec();
+        for (tag, ty, value) in entries {
+            tiff.extend(tag.to_le_bytes());
+            tiff.extend(ty.to_le_bytes());
+            tiff.extend(1u32.to_le_bytes());
+            tiff.extend(value.to_le_bytes());
+        }
+        tiff.resize(128, 0);
+        std::fs::write(&path, tiff).unwrap();
+        let file = std::fs::OpenOptions::new().write(true).open(&path).unwrap();
+        file.set_len(128 + u64::from(w * h)).unwrap();
+
+        let source = read(&path).unwrap();
+        assert_eq!((source.image.width(), source.image.height()), (w, h));
+    }
+
+    #[test]
+    fn a_tiffs_exif_comes_from_its_own_directories() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("canon.tif");
+        let mut out = std::io::Cursor::new(Vec::new());
+        let mut tiff = tiff::encoder::TiffEncoder::new(&mut out).unwrap();
+        let mut image = tiff
+            .new_image::<tiff::encoder::colortype::RGB8>(2, 2)
+            .unwrap();
+        (image.encoder())
+            .write_tag(tiff::tags::Tag::Make, "Canon")
+            .unwrap();
+        image.write_data(&[128; 12]).unwrap();
+        std::fs::write(&path, out.into_inner()).unwrap();
+
+        let exif = decode(&path).unwrap().exif.expect("the TIFF's EXIF");
+        let exif = ::exif::Reader::new().read_raw(exif).unwrap();
+        let make = exif.get_field(::exif::Tag::Make, ::exif::In::PRIMARY);
+        assert_eq!(
+            make.map(|f| f.display_value().to_string()),
+            Some("\"Canon\"".into())
+        );
+    }
+
+    /// A preview of a 24 MP JPEG at 2048 px and its peak memory, on the P-cores of a release build:
+    /// `taskset -c 0-7 cargo test --release -p colibri-core -- --ignored --nocapture decode::`.
+    #[test]
+    #[ignore = "timing, run by hand"]
+    fn timings() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("big.jpg");
+        let (w, h) = (6000u32, 4000u32);
+        let rgb: Vec<u8> = (0..w * h)
+            .flat_map(|i| {
+                let (x, y) = (i % w, i / w);
+                let n = (i.wrapping_mul(2_654_435_761) >> 29) as u8;
+                [(x / 24) as u8 ^ n, (y / 16) as u8, ((x + y) / 40) as u8 ^ n]
+            })
+            .collect();
+        jpeg(&path, (w, h), &rgb, None);
+        drop(rgb);
+        let peak = || {
+            let status = std::fs::read_to_string("/proc/self/status").unwrap();
+            let line = status.lines().find(|l| l.starts_with("VmHWM:")).unwrap();
+            let kb: u64 = line.split_whitespace().nth(1).unwrap().parse().unwrap();
+            kb / 1024
+        };
+        for _ in 0..3 {
+            // Resets the peak to what the process holds now.
+            std::fs::write("/proc/self/clear_refs", "5").unwrap();
+            let start = std::time::Instant::now();
+            let decoded = decode_scaled(&path, 2048).unwrap();
+            let ms = start.elapsed().as_secs_f64() * 1e3;
+            let size = (decoded.pixels.width, decoded.pixels.height);
+            println!(
+                "bench decode-24mp-preview {size:?} {ms:.0} ms peak {} MB",
+                peak()
+            );
+        }
+        // What the decoder itself takes, which zune-jpeg has no scaled decode to cut.
+        let start = std::time::Instant::now();
+        read(&path).unwrap();
+        let ms = start.elapsed().as_secs_f64() * 1e3;
+        println!("bench decode-24mp-read {ms:.0} ms");
     }
 
     #[test]

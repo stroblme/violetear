@@ -93,7 +93,7 @@ impl Size {
     }
 }
 
-/// Text set in white in a corner of a save.
+/// Text set in a colour in a corner of a save, over a soft shadow.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Watermark {
@@ -106,6 +106,8 @@ pub struct Watermark {
     pub corner: Corner,
     /// The gap between the text and the photo's edges, as a share of its short edge.
     pub margin: f32,
+    /// The text's colour, sRGB red, green and blue, white unless a preset names one.
+    pub color: [u8; 3],
 }
 
 impl Default for Watermark {
@@ -116,6 +118,7 @@ impl Default for Watermark {
             opacity: 0.6,
             corner: Corner::BottomRight,
             margin: 0.02,
+            color: [255; 3],
         }
     }
 }
@@ -160,6 +163,7 @@ pub enum Metadata {
 /// opacity = 0.6
 /// corner = "bottom_right"
 /// margin = 0.02
+/// color = [255, 255, 255]
 /// ```
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct ExportPreset {
@@ -290,7 +294,7 @@ pub fn export(source: &Path, params: &Params, dest: &Path, opts: &ExportOptions)
     if let Some(mark) = &opts.watermark {
         watermark(&mut pixels, mark);
     }
-    let exif = (decoded.exif).or_else(|| crate::exif::of_tiff(source));
+    let exif = decoded.exif;
     let exif = match opts.metadata {
         Metadata::All => exif,
         Metadata::NoGps => exif
@@ -389,7 +393,8 @@ fn carried_xmp(path: &Path, xmp: &[u8], metadata: Metadata) -> Result<Option<Vec
 /// its length: all but the place's under [`Metadata::NoGps`], its content location, city,
 /// sublocation, state and country, and the copyright notice alone under
 /// [`Metadata::CopyrightOnly`], with the record version and the character set it is read in.
-/// `None` where none of the application record's is left or they do not read.
+/// `None` where none of the application record's is left or they do not read, while the zeros a
+/// TIFF pads them with to whole LONGs are left behind.
 fn carried_iptc(mut iim: &[u8], metadata: Metadata) -> Option<Vec<u8>> {
     let keep = |set| match metadata {
         Metadata::All => true,
@@ -414,7 +419,7 @@ fn carried_iptc(mut iim: &[u8], metadata: Metadata) -> Option<Vec<u8>> {
         }
         iim = &iim[set.len()..];
     }
-    (iim.is_empty() && any).then_some(out)
+    (iim.iter().all(|&b| b == 0) && any).then_some(out)
 }
 
 /// `pixels` at the size `size` gives them, in linear light by [`decode::resized`].
@@ -427,17 +432,23 @@ fn resized(pixels: Rgba32F, size: Size) -> Result<Rgba32F> {
     decode::resized(pixels, width, height, alpha)
 }
 
-/// Set `mark`'s text into `pixels` in white at its opacity, blended in linear light.
+/// Set `mark`'s text into `pixels` in its colour at its opacity over a soft shadow, black under a
+/// light colour and white under a dark one, so it reads on light and dark photos alike, all
+/// blended in linear light.
 fn watermark(pixels: &mut Rgba32F, mark: &Watermark) {
     use ab_glyph::{Font, FontRef, OutlinedGlyph, PxScale, ScaleFont, point};
+    use image::{ImageBuffer, Luma};
     let font = FontRef::try_from_slice(FONT).expect("the bundled font reads");
     let short = pixels.width.min(pixels.height) as f32;
     let scaled = font.as_scaled(PxScale::from(mark.size * short));
     // One line along a baseline at 0, each glyph after the last one's advance and kerning.
     let (mut x, mut last) = (0.0, None);
     let glyphs: Vec<OutlinedGlyph> = (mark.text.chars())
-        .filter_map(|c| {
-            let id = scaled.glyph_id(c);
+        .map(|c| scaled.glyph_id(c))
+        // ponytail: a character DejaVu Sans has no glyph for, as a CJK one or an emoji, is left
+        // out where it would show as a box, until a fallback font comes from the system's fonts.
+        .filter(|id| id.0 != 0)
+        .filter_map(|id| {
             x += last.map_or(0.0, |last| scaled.kern(last, id));
             let glyph = id.with_scale_and_position(scaled.scale(), point(x, 0.0));
             (x, last) = (x + scaled.h_advance(id), Some(id));
@@ -463,30 +474,65 @@ fn watermark(pixels: &mut Rgba32F, mark: &Watermark) {
         Corner::TopLeft | Corner::TopRight => margin,
         Corner::BottomLeft | Corner::BottomRight => height - margin - (max.y - min.y),
     };
-    let (dx, dy) = ((left - min.x).round() as i64, (top - min.y).round() as i64);
+    // The text's coverage on a canvas around it, with room on each side for the shadow, which is
+    // that coverage blurred and moved down and right by its blur's sigma.
+    let sigma = (SHADOW_SIGMA * mark.size * short).max(1.0);
+    let room = (3.0 * sigma).ceil() as i64;
+    let origin = (
+        (left - min.x).round() as i64 + min.x as i64 - room,
+        (top - min.y).round() as i64 + min.y as i64 - room,
+    );
+    let size = |lo: f32, hi: f32| (hi - lo) as u32 + 2 * room as u32;
+    let mut coverage =
+        ImageBuffer::<Luma<f32>, Vec<f32>>::new(size(min.x, max.x), size(min.y, max.y));
     for glyph in &glyphs {
         let at = glyph.px_bounds().min;
-        glyph.draw(|gx, gy, coverage| {
-            let x = u32::try_from(dx + at.x as i64 + i64::from(gx));
-            let y = u32::try_from(dy + at.y as i64 + i64::from(gy));
-            let a = coverage * mark.opacity.clamp(0.0, 1.0);
-            let (Ok(x), Ok(y)) = (x, y) else {
-                return;
-            };
-            if a <= 0.0 || x >= pixels.width || y >= pixels.height {
-                return;
+        glyph.draw(|gx, gy, c| {
+            let x = (at.x - min.x) as u32 + gx + room as u32;
+            let y = (at.y - min.y) as u32 + gy + room as u32;
+            if let Some(p) = coverage.get_pixel_mut_checked(x, y) {
+                p[0] = (p[0] + c).min(1.0);
             }
-            let i = (y as usize * pixels.width as usize + x as usize) * 4;
-            let px = &mut pixels.data[i..i + 4];
-            // White over the pixel, its straight alpha kept.
-            let under = px[3] * (1.0 - a);
-            let alpha = a + under;
-            for c in &mut px[..3] {
-                *c = (a + *c * under) / alpha;
-            }
-            px[3] = alpha;
         });
     }
+    let shadow = image::imageops::fast_blur(&coverage, sigma);
+    let color = color::srgb8_to_linear(mark.color);
+    // BT.2020's luminance against middle grey.
+    let light = 0.2627 * color[0] + 0.678 * color[1] + 0.0593 * color[2] > 0.18;
+    let under = [if light { 0.0 } else { 1.0 }; 3];
+    let opacity = mark.opacity.clamp(0.0, 1.0);
+    let step = sigma.round() as u32;
+    for (cx, cy, c) in coverage.enumerate_pixels() {
+        let (x, y) = (origin.0 + i64::from(cx), origin.1 + i64::from(cy));
+        let (Ok(x), Ok(y)) = (u32::try_from(x), u32::try_from(y)) else {
+            continue;
+        };
+        if x >= pixels.width || y >= pixels.height {
+            continue;
+        }
+        let s = (cx.checked_sub(step).zip(cy.checked_sub(step)))
+            .map_or(0.0, |(sx, sy)| shadow.get_pixel(sx, sy)[0]);
+        let i = (y as usize * pixels.width as usize + x as usize) * 4;
+        let px = &mut pixels.data[i..i + 4];
+        over(px, under, s * opacity);
+        over(px, color, c[0] * opacity);
+    }
+}
+
+/// The sigma of a watermark's shadow's blur, as a share of the text's height.
+const SHADOW_SIGMA: f32 = 0.06;
+
+/// `color` at `alpha` over the straight RGBA pixel `px`, whose alpha stays straight.
+fn over(px: &mut [f32], color: [f32; 3], alpha: f32) {
+    if alpha <= 0.0 {
+        return;
+    }
+    let under = px[3] * (1.0 - alpha);
+    let total = alpha + under;
+    for (c, v) in px[..3].iter_mut().zip(color) {
+        *c = (v * alpha + *c * under) / total;
+    }
+    px[3] = total;
 }
 
 /// [`export`] for each of `sources` into `dest_dir`, as many at once as the memory holds
@@ -655,9 +701,7 @@ fn encode(
     format: Format,
 ) -> Result<Vec<u8>, String> {
     let [exif, xmp, iptc] = embedded;
-    let icc = moxcms::ColorProfile::new_srgb()
-        .encode()
-        .map_err(|e| format!("encoding the sRGB profile: {e}"))?;
+    let icc = srgb_profile();
     let (width, height) = (pixels.width, pixels.height);
     let mut out = Vec::new();
     match format {
@@ -742,6 +786,35 @@ fn encode(
     Ok(out)
 }
 
+/// moxcms's sRGB profile as libpng accepts it, its PCS illuminant exactly the D50 libpng compares
+/// with and each tag starting on a multiple of four bytes, where moxcms writes its own D50 and
+/// lets a tag follow a description of odd length.
+///
+/// Its creation date is the day colibri first wrote it, 2026-12-19, where moxcms stamps the time
+/// of the save, which the profile never meant, so two saves of one edit compare equal byte for
+/// byte.
+fn srgb_profile() -> Vec<u8> {
+    let icc = (moxcms::ColorProfile::new_srgb().encode()).expect("moxcms encodes its own sRGB");
+    let be = |at: usize| u32::from_be_bytes(icc[at..at + 4].try_into().unwrap()) as usize;
+    let count = be(128);
+    let mut out = icc[..132 + 12 * count].to_vec();
+    for entry in (132..).step_by(12).take(count) {
+        let (at, len) = (be(entry + 4), be(entry + 8));
+        out.resize(out.len().next_multiple_of(4), 0);
+        let start = (out.len() as u32).to_be_bytes();
+        out[entry + 4..entry + 8].copy_from_slice(&start);
+        out.extend_from_slice(&icc[at..at + len]);
+    }
+    out.resize(out.len().next_multiple_of(4), 0);
+    let len = (out.len() as u32).to_be_bytes();
+    out[..4].copy_from_slice(&len);
+    // Year, month, day, hours, minutes and seconds, each a big-endian u16.
+    out[24..36].copy_from_slice(&[0x07, 0xEA, 0, 12, 0, 19, 0, 0, 0, 0, 0, 0]);
+    // ICC.1's D50, 0.9642, 1 and 0.8249 in s15Fixed16.
+    out[68..80].copy_from_slice(&[0, 0, 0xF6, 0xD6, 0, 1, 0, 0, 0, 0, 0xD3, 0x2D]);
+    out
+}
+
 /// `samples`, sRGB in 16 bits and three a pixel where `opaque` or else four, as a PNG tagged with
 /// `icc` and carrying `exif` and `xmp`, the latter uncompressed under XMP's own key as its
 /// specification asks. A PNG has no standard place for IPTC-IIM.
@@ -798,7 +871,7 @@ fn encode_tiff<C: ColorType<Inner = u16>>(
         longs.resize(iim.len().next_multiple_of(4), 0);
         (0, 33723, 4, longs)
     }));
-    let mut tiff = TiffEncoder::new(Cursor::new(out))?
+    let mut tiff = TiffEncoder::new(Cursor::new(&mut *out))?
         .with_compression(Compression::Deflate(DeflateLevel::Fast))
         .with_predictor(Predictor::Horizontal);
     // The Exif and GPS directories come first, as the image's own then points at them.
@@ -821,7 +894,81 @@ fn encode_tiff<C: ColorType<Inner = u16>>(
     for (pointer, offset) in pointers {
         dir.write_tag(Tag::from_u16_exhaustive(pointer), offset)?;
     }
-    image.write_data(samples)
+    image.write_data(samples)?;
+    directory_first(out);
+    Ok(())
+}
+
+/// `tiff` with the image's directory in front of the strips, where the `tiff` crate writes it after
+/// them with the strips' offsets and counts, so that a reader of the file's head, as a library over
+/// WebDAV reads its first 1 MiB, finds the directory and the EXIF it points at. Everything after
+/// the strips moves in front of them, and the offsets into what moved are changed to match.
+///
+/// The crate writes in this machine's byte order, little-endian wherever colibri builds.
+fn directory_first(tiff: &mut Vec<u8>) {
+    let u16_at = |t: &[u8], at: usize| usize::from(u16::from_le_bytes([t[at], t[at + 1]]));
+    let u32_at =
+        |t: &[u8], at: usize| u32::from_le_bytes(t[at..at + 4].try_into().unwrap()) as usize;
+    let set = |t: &mut [u8], at: usize, v: usize| {
+        t[at..at + 4].copy_from_slice(&(v as u32).to_le_bytes())
+    };
+    let ifd = u32_at(tiff, 4);
+    let entries: Vec<usize> = (0..u16_at(tiff, ifd)).map(|i| ifd + 2 + 12 * i).collect();
+    let field = |tag| {
+        *entries
+            .iter()
+            .find(|&&e| u16_at(tiff, e) == tag)
+            .expect("strip fields")
+    };
+    let (offsets, counts) = (field(0x0111), field(0x0117));
+    let n = u32_at(tiff, offsets + 4);
+    // A LONG each, in the entry itself for one strip.
+    let at = |t: &[u8], entry: usize, i: usize| match n {
+        1 => entry + 8,
+        _ => u32_at(t, entry + 8) + 4 * i,
+    };
+    let strip = |i| {
+        (
+            u32_at(tiff, at(tiff, offsets, i)),
+            u32_at(tiff, at(tiff, counts, i)),
+        )
+    };
+    let start = (0..n).map(|i| strip(i).0).min().expect("a strip");
+    let tail = (0..n)
+        .map(|i| strip(i).0 + strip(i).1)
+        .max()
+        .expect("a strip");
+    // A directory begins on a word boundary.
+    let pad = (start + ifd - tail) % 2;
+    let moved = |old: usize| match old {
+        _ if old < start => old,
+        _ if old < tail => old + pad + tiff.len() - tail,
+        _ => old - tail + start + pad,
+    };
+    let mut out = Vec::with_capacity(tiff.len() + pad);
+    out.extend_from_slice(&tiff[..start]);
+    out.resize(start + pad, 0);
+    out.extend_from_slice(&tiff[tail..]);
+    out.extend_from_slice(&tiff[start..tail]);
+    set(&mut out, 4, moved(ifd));
+    for entry in entries.iter().map(|&e| moved(e)) {
+        let size = match u16_at(&out, entry + 2) {
+            1 | 2 | 6 | 7 => 1,
+            3 | 8 => 2,
+            4 | 9 | 11 | 13 => 4,
+            _ => 8,
+        };
+        if size * u32_at(&out, entry + 4) > 4 {
+            let value = moved(u32_at(&out, entry + 8));
+            set(&mut out, entry + 8, value);
+        }
+    }
+    for i in 0..n {
+        let at = at(&out, moved(offsets), i);
+        let offset = moved(u32_at(&out, at));
+        set(&mut out, at, offset);
+    }
+    *tiff = out;
 }
 
 /// Write the `fields` of the directory `pointer` names, as [`crate::exif::tiff_fields`] gives
@@ -885,10 +1032,7 @@ mod tests {
         // Turned upright as decoding turned it, so the EXIF says upright too.
         let (icc, size) = icc_and_size(&dest);
         assert_eq!(size, (400, 600));
-        // The profile's header holds the time it was made at, in bytes 24 to 35.
-        let srgb = moxcms::ColorProfile::new_srgb().encode().unwrap();
-        let icc = icc.unwrap();
-        assert_eq!((&icc[..24], &icc[36..]), (&srgb[..24], &srgb[36..]));
+        assert_eq!(icc, Some(srgb_profile()));
         let exif = crate::exif::read(&dest).unwrap();
         assert_eq!(
             (exif.make.as_str(), exif.model.as_str()),
@@ -899,6 +1043,96 @@ mod tests {
             std::fs::read_to_string(sidecar::path_for(&dest)).unwrap(),
             XMP
         );
+    }
+
+    #[test]
+    fn a_saves_srgb_profile_is_one_libpng_accepts() {
+        let dir = tempfile::tempdir().unwrap();
+        let source = photo(dir.path());
+        let dest = dir.path().join("out.png");
+        let opts = ExportOptions {
+            format: Format::Png,
+            ..ExportOptions::default()
+        };
+        export(&source, &Params::default(), &dest, &opts).unwrap();
+
+        let icc = icc_and_size(&dest).0.unwrap();
+        let be = |at: usize| u32::from_be_bytes(icc[at..at + 4].try_into().unwrap()) as usize;
+        assert_eq!((be(0), icc.len() % 4), (icc.len(), 0));
+        // The PCS illuminant libpng compares with, D50 in s15Fixed16.
+        let d50 = [0, 0, 0xF6, 0xD6, 0, 1, 0, 0, 0, 0, 0xD3, 0x2D];
+        assert_eq!(icc[68..80], d50);
+        for entry in (132..).step_by(12).take(be(128)) {
+            assert_eq!(be(entry + 4) % 4, 0, "tag {:?}", &icc[entry..entry + 4]);
+        }
+        // What moxcms's own encoding reads as, moved and not changed.
+        let read = moxcms::ColorProfile::new_from_slice(&icc).unwrap();
+        let own = moxcms::ColorProfile::new_srgb().encode().unwrap();
+        let own = moxcms::ColorProfile::new_from_slice(&own).unwrap();
+        assert_eq!(read.red_trc, own.red_trc);
+        assert_eq!(read.green_colorant, own.green_colorant);
+        assert_eq!(
+            format!("{:?}", read.description),
+            format!("{:?}", own.description)
+        );
+    }
+
+    #[test]
+    fn two_saves_of_one_edit_are_equal_byte_for_byte() {
+        let dir = tempfile::tempdir().unwrap();
+        let source = photo(dir.path());
+        let params = Params {
+            exposure: 0.5,
+            ..Params::default()
+        };
+        for format in [Format::Jpeg { quality: 90 }, Format::Png, Format::Tiff] {
+            let ext = format.extensions()[0];
+            let saves = ["a", "b"].map(|name| {
+                let dest = dir.path().join(format!("{name}.{ext}"));
+                let opts = ExportOptions {
+                    format,
+                    ..ExportOptions::default()
+                };
+                export(&source, &params, &dest, &opts).unwrap();
+                std::fs::read(dest).unwrap()
+            });
+            assert!(saves[0] == saves[1], "{ext}");
+            // The profile's creation date, which moxcms would stamp with the time of the save.
+            let icc = icc_and_size(&dir.path().join(format!("a.{ext}")))
+                .0
+                .unwrap();
+            assert_eq!(
+                icc[24..36],
+                [0x07, 0xEA, 0, 12, 0, 19, 0, 0, 0, 0, 0, 0],
+                "{ext}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_tiffs_directory_and_exif_lie_before_its_strips() {
+        let dir = tempfile::tempdir().unwrap();
+        let source = photo(dir.path());
+        let dest = dir.path().join("out.tif");
+        let opts = ExportOptions {
+            format: Format::Tiff,
+            ..ExportOptions::default()
+        };
+        export(&source, &Params::default(), &dest, &opts).unwrap();
+
+        let bytes = std::fs::read(&dest).unwrap();
+        let mut tiff = tiff::decoder::Decoder::new(Cursor::new(&bytes)).unwrap();
+        let strips = tiff.get_tag_u32_vec(Tag::StripOffsets).unwrap();
+        let first = *strips.iter().min().unwrap() as usize;
+        let ifd = u32::from_le_bytes(bytes[4..8].try_into().unwrap()) as usize;
+        assert!(
+            ifd < first,
+            "the directory at {ifd}, the strips from {first}"
+        );
+        // What a library over WebDAV reads of a file larger than its head.
+        let (exif, _) = crate::exif::read_head(&bytes[..first]);
+        assert_eq!((exif.make.as_str(), exif.width), ("Canon", 400));
+        assert_eq!(decode::decode(&dest).unwrap().pixels.width, 400);
     }
 
     #[test]
@@ -1502,6 +1736,16 @@ mod tests {
             bytes.windows(city.len()).any(|w| w == city),
             "the TIFF's IPTC"
         );
+        // A TIFF's own IPTC goes along too, as the one just saved holds it.
+        let again = dir.path().join("again.jpg");
+        let tiff = dir.path().join("all.tif");
+        export(&tiff, &Params::default(), &again, &ExportOptions::default()).unwrap();
+        let iptc = decode::read(&again).unwrap().iptc.unwrap_or_default();
+        let iptc = String::from_utf8_lossy(&iptc);
+        assert!(
+            iptc.contains("Alps") && iptc.contains("Grindelwald"),
+            "{iptc:?}"
+        );
     }
 
     /// A JPEG holds no alpha, so a transparent black source comes out white, as on a white page.
@@ -1594,6 +1838,7 @@ mod tests {
                 opacity: 1.0,
                 corner: Corner::BottomRight,
                 margin: 0.05,
+                ..Watermark::default()
             }),
             ..ExportOptions::default()
         };
@@ -1618,6 +1863,36 @@ mod tests {
 
     /// The place goes from the EXIF's bytes and from the sidecar, and copyright alone keeps
     /// nothing of a photo and sidecar that name no copyright.
+    #[test]
+    fn a_watermark_takes_its_colour_over_a_shadow_and_leaves_out_what_its_font_lacks() {
+        let marked = |text: &str, color: [u8; 3], under: f32| {
+            let (width, height) = (400, 300);
+            let mut pixels = Rgba32F {
+                width,
+                height,
+                data: [under, under, under, 1.0].repeat((width * height) as usize),
+            };
+            let mark = Watermark {
+                text: text.into(),
+                size: 0.1,
+                opacity: 1.0,
+                color,
+                ..Watermark::default()
+            };
+            watermark(&mut pixels, &mark);
+            pixels.data
+        };
+        let red = marked("colibri", [255, 0, 0], 0.2);
+        assert!(red.chunks(4).any(|p| p[0] > 0.5 && p[1] < 0.1), "red text");
+        // White on white reads by its dark shadow, and black on black by its light one.
+        let white = marked("colibri", [255; 3], 1.0);
+        assert!(white.chunks(4).any(|p| p[1] < 0.6), "a dark shadow");
+        let black = marked("colibri", [0; 3], 0.0);
+        assert!(black.chunks(4).any(|p| p[1] > 0.4), "a light shadow");
+        // No box stands in for a glyph DejaVu has none of.
+        assert!(marked("co山libri", [255; 3], 0.2) == marked("colibri", [255; 3], 0.2));
+    }
+
     #[test]
     fn stripping_takes_the_place_from_the_exif_and_the_sidecar() {
         let dir = tempfile::tempdir().unwrap();
