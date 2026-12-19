@@ -544,7 +544,7 @@ checksum = "0c9ea0ac24bc397ab3c98583a3c9ba74fa56b09a4449bbe172b9b1ddb016027a"
 
 [[package]]
 name = "colibri"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "chrono",
  "colibri-api",
@@ -567,7 +567,7 @@ dependencies = [
 
 [[package]]
 name = "colibri-api"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "blake3",
  "colibri-core",
@@ -582,7 +582,7 @@ dependencies = [
 
 [[package]]
 name = "colibri-camera"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "base64",
  "nusb",
@@ -595,7 +595,7 @@ dependencies = [
 
 [[package]]
 name = "colibri-cli"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "anyhow",
  "clap",
@@ -612,7 +612,7 @@ dependencies = [
 
 [[package]]
 name = "colibri-core"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "ab_glyph",
  "anyhow",
@@ -648,7 +648,7 @@ dependencies = [
 
 [[package]]
 name = "colibri-dav"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "base64",
  "blake3",
