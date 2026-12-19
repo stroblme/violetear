@@ -78,9 +78,7 @@ pub fn follow(window: &Rc<Window>, shot: PathBuf) {
         window.grid_with(None);
         grid.select_images(4);
         let was = survey.state().0.len();
-        window
-            .tabs
-            .set_selected_page(&window.tabs.page(&survey.page));
+        window.bring_child(&survey.page);
         let (_, held) = laid(4, "survey brought back did not follow the selection").await;
         says(&format!("came-back tiles=4 was={was} held={held}"), 4, held);
         advanced(&window, &survey);
@@ -120,9 +118,7 @@ pub fn follow(window: &Rc<Window>, shot: PathBuf) {
         for item in grid.items().filter(|i| !pair.contains(&i.rel().as_str())) {
             grid.deselect(&item);
         }
-        window
-            .tabs
-            .set_selected_page(&window.tabs.page(&survey.page));
+        window.bring_child(&survey.page);
         let (items, held) = laid(2, "the portrait and the landscape never painted").await;
         let rels: Vec<String> = items.iter().map(Item::rel).collect();
         if rels.len() != 2 || !pair.iter().all(|p| rels.iter().any(|r| r == p)) {

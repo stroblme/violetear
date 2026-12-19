@@ -257,7 +257,13 @@
 //!   shows every located photo, its tiles are drawn within five seconds, the Alps part into
 //!   markers none of which overlap, a marker over Zürich steps off the city's name, the fit across
 //!   the antimeridian goes past zoom 5 with every photo drawn and the cluster on it shows both its
-//!   photos from either side.
+//!   photos from either side. Then it shows the whole library at zoom 0, presses `-` twice and
+//!   scrolls the wheel out over the map, printing `bench map floor zoom=<z> floor=<f>`, clicks the
+//!   largest cluster, printing `bench map fan clicked markers=<n> photos=<p>`, presses Escape,
+//!   Space on the cluster and Right, printing `bench map fan keys first=0 right=1`, and `+`,
+//!   printing `bench map fan zoomed folded=true`. It exits 1 unless the zoom stays at the world's
+//!   height, the fan shows each photo up to 16 markers, the last a "+N" one, Escape and the zoom
+//!   fold it and Space and the arrows give its markers the keyboard.
 //! - `COLIBRI_BENCH_GEOTAG=1` with a folder inside `/tmp`: writes a GPX beside it that covers the
 //!   first half of the Family folder's photos, opens the Geotag dialog on that folder with it, and
 //!   prints `bench geotag matched=<n> unmatched=<m>` from its plan. It scrolls a wheel's notch
@@ -416,6 +422,42 @@
 //!   with the operation bar up, and `bench dav-loading landed photos=<m> rows=0 bar=off
 //!   said-empty=<bool>` once the walk has landed, whether the grid said it was empty meanwhile.
 //!   `COLIBRI_BENCH_DAV_SHOTS=<folder>` takes a picture at the last two.
+//! - `COLIBRI_BENCH_WINDOWS=1` with a folder inside `/tmp`: runs New Window twice and prints
+//!   `bench windows new windows=2 start=true`, opens the launch's empty library from the first
+//!   window as Open Folder… does and prints `bench windows folder windows=2 here=<name>
+//!   there=<name>` once the start screen took it, opens it again and prints `bench windows raised
+//!   windows=2`, then picks a third library in Open Recent with Shift+Return through
+//!   `build-aux/xtest.py` and prints `bench windows here windows=2 here=third` once it took the
+//!   first window's place. Then it launches colibri again on the library the second window has
+//!   open and on the first one, printing `bench windows launched raised=2 new=3` once that opened
+//!   in a window of its own. It exits 1 where a window too many opens or the first loses its
+//!   library before Shift+Return.
+//! - `COLIBRI_BENCH_SINGLE=1` with a photo inside `/tmp`: prints `bench single opened=<rel>
+//!   grid=false map=false duplicates=false search=false rate=true` once the window with no library
+//!   shows it in the loupe, presses Right, `3` and Escape there and prints `bench single
+//!   stepped=<rel> rated=3 title=<rel>` once the next photo's sidecar holds the rating, raises its
+//!   exposure in the Edit pane and saves it as Save As does, printing `bench single saved=<name>`
+//!   once it is in `edited` beside it, launches
+//!   colibri again on a photo of the Family folder and prints `bench single handed windows=2
+//!   opened=<rel>` once a window of its own shows it, then again on the first photo and prints
+//!   `bench single same-folder windows=2 shown=<rel>` once the first window shows it. It exits 1
+//!   where the window offers a view of a whole library or a photo of its folder opens elsewhere.
+//! - `COLIBRI_BENCH_SHOTS=<dir>` beside `COLIBRI_BENCH_WINDOWS`, `_PANES`, `_SINGLE` or `_MAP`
+//!   writes into `<dir>` a picture of each window once a folder opened in the second, of the two
+//!   loupes side by side, of the window with no library once it stepped, and of a fanned cluster.
+//! - `COLIBRI_BENCH_PANES=1` with a folder inside `/tmp`: opens the loupe, presses `Ctrl+\`, Right and `4` through
+//!   `build-aux/xtest.py` and prints `bench panes split panes=2 loupes=2 left=<rel> right=<rel>
+//!   current=<rel>` once the second loupe shows the next photo, then clicks into the first pane and
+//!   prints `bench panes front=first current=<rel>`, presses `F6` and prints `bench panes f6
+//!   current=<rel>` once the second is in front, presses `Shift+Alt+Right` on the grid and
+//!   prints `bench panes moved grid=true panes=2`, closes the first pane's tabs and prints `bench
+//!   panes closed panes=1 loupes=1`, moves the map into a pane below, drags the loupe's tab onto
+//!   its middle, printing `bench panes dragged into=middle panes=2 second=2`, and back onto the
+//!   end of the first pane's bar, printing `bench panes dragged into=bar panes=2 second=1`, then
+//!   moves it to a new window, printing `bench panes apart windows=2 loose=true`. It exits 1 where a split, a move, a close
+//!   or a drag leaves the panes otherwise, the culling keys miss the photo of the pane in front or
+//!   the loupe moved to a new window opens no window of its own. A tab let go outside every window
+//!   is not dragged, as Xvfb's bare root window never ends such a drag.
 //! - `COLIBRI_BENCH_RECENT=1` (or `<file.png>` for a picture of Open Recent) with a folder inside
 //!   `/tmp`: adds the launch's empty library and a missing folder to the recent libraries, opens
 //!   Open Recent and presses Down and Delete through `build-aux/xtest.py`, printing `bench recent
@@ -497,6 +539,7 @@ mod survey;
 mod trash;
 mod tree;
 mod views;
+mod windows;
 
 pub use dialogs::{imported, renamed};
 pub use edit::exported;
@@ -667,6 +710,15 @@ pub fn install_bench_hooks(window: &Rc<Window>) {
     }
     if let Some(root) = std::env::var_os("COLIBRI_BENCH_DAV_LOADING") {
         remote::dav_loading(window, PathBuf::from(root));
+    }
+    if std::env::var_os("COLIBRI_BENCH_WINDOWS").is_some() {
+        windows::windows(window);
+    }
+    if std::env::var_os("COLIBRI_BENCH_SINGLE").is_some() {
+        windows::single(window);
+    }
+    if std::env::var_os("COLIBRI_BENCH_PANES").is_some() {
+        windows::panes(window);
     }
     if std::env::var_os("COLIBRI_BENCH_RECENT").is_some() {
         commands::recent(window);

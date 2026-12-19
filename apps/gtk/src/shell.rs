@@ -53,20 +53,58 @@ impl Shell {
         }
     }
 
+    /// New Window, the `app.new-window` action the launcher's menu and the palette run, after
+    /// accent's: the start screen, as a library with a window of its own would only raise it.
+    pub fn install_app_actions(self: &Rc<Self>, app: &adw::Application) {
+        let action = gio::SimpleAction::new("new-window", None);
+        let shell = Rc::downgrade(self);
+        action.connect_activate(glib::clone!(
+            #[weak]
+            app,
+            move |_, _| {
+                if let Some(shell) = shell.upgrade() {
+                    shell.start_screen(&app);
+                }
+            }
+        ));
+        app.add_action(&action);
+    }
+
+    /// Present a window on the start screen, the one there is already, as there is only ever one.
+    fn start_screen(self: &Rc<Self>, app: &adw::Application) {
+        let empty = (self.windows.borrow().iter())
+            .find(|w| w.library().is_none() && w.tabs().n_pages() == 0)
+            .cloned();
+        empty
+            .unwrap_or_else(|| self.new_window(app))
+            .window
+            .present();
+    }
+
     /// Open what the command line names in the window, built if there is none yet: the folder
-    /// given, else the library it was last on, if that is still there.
+    /// given, else the library it was last on, if that is still there. `--new-window` presents
+    /// the start screen. A folder another window has open raises it, and one the window has no
+    /// room for opens in a window of its own (`Window::leave_for`).
     pub fn command_line(
         self: &Rc<Self>,
         app: &adw::Application,
         command_line: &gio::ApplicationCommandLine,
     ) -> glib::ExitCode {
         let args = command_line.arguments();
+        if args.iter().any(|arg| arg == "--new-window") {
+            self.start_screen(app);
+            return glib::ExitCode::SUCCESS;
+        }
         let folder = match args.get(1) {
             // A library elsewhere is its address, as typed.
             Some(arg) if elsewhere(&arg.to_string_lossy()) => {
                 Some(arg.to_string_lossy().into_owned())
             }
             Some(arg) => match resolve(command_line, arg) {
+                Some(file) if file.is_file() => {
+                    self.open_file_in(app, &file);
+                    return glib::ExitCode::SUCCESS;
+                }
                 Some(folder) => Some(folder.display().to_string()),
                 None => return glib::ExitCode::FAILURE,
             },
@@ -78,40 +116,102 @@ impl Shell {
         let last = (self.config.borrow().last_library.clone())
             .map(|last| last.display().to_string())
             .filter(|last| open.is_none() && (elsewhere(last) || Path::new(last).is_dir()));
+        // Before the opening, which raises the window that takes the library.
+        window.window.present();
         if let Some(address) = folder.or(last) {
             window.open_address(&address);
         }
-        window.window.present();
         glib::ExitCode::SUCCESS
     }
 
-    /// Open the recent library at `address` picked in `from`, as accent's opening does: the
-    /// window that has it open comes to the front, and otherwise it opens in a window of its own,
-    /// so `from` keeps its library and its edits (user decision 2026-12-17). A window with no
-    /// library open takes it itself, as accent's start screen gives way to the vault's window,
-    /// and goes where another window has it, unless it holds a tab, such as a terminal's. A
-    /// folder found gone is said in `from`, as no window of its own would show it.
-    pub fn open_recent(self: &Rc<Self>, from: &Rc<Window>, address: &str) {
-        let open = (self.windows.borrow().iter())
-            .find(|w| w.is_open(address))
-            .cloned();
-        let gone = !elsewhere(address) && !Path::new(address).is_dir();
-        let here = from.library().is_none() || gone;
-        match open {
-            Some(window) => {
-                window.window.present();
-                if from.library().is_none() && from.tabs.n_pages() == 0 {
-                    from.window.close();
-                }
-            }
-            None if here => from.open_address(address),
-            None => {
-                let app = from.window.application().and_downcast::<adw::Application>();
-                if let Some(app) = app {
-                    self.new_window(&app).open_address(address);
-                }
-            }
+    /// Open the recent library at `address` picked in `from`, in a window of its own as any
+    /// library opened from a window that has one (`Window::leave_for`), so `from` keeps its
+    /// library and its edits (user decision 2026-12-17), or in `from` itself where `here`, as
+    /// accent's Shift+Return opens a vault in place of the window's own.
+    pub fn open_recent(self: &Rc<Self>, from: &Rc<Window>, address: &str, here: bool) {
+        from.here.set(here);
+        from.open_address(address);
+        from.here.set(false);
+    }
+
+    /// Open the photo at `path`, picked in `from` by Open File…, as [`Self::open_file_in`] does.
+    pub(crate) fn open_file(self: &Rc<Self>, from: &Window, path: &Path) {
+        if let Some(app) = from.window.application().and_downcast::<adw::Application>() {
+            self.open_file_in(&app, path);
         }
+    }
+
+    /// Open the photo at `path` in the loupe of the window whose library holds it, a window with
+    /// no library of its folder's among them, else in a window with no library of its own, the
+    /// start screen where one is up (`Window::show_file`).
+    fn open_file_in(self: &Rc<Self>, app: &adw::Application, path: &Path) {
+        let path = path.canonicalize().unwrap_or_else(|_| path.to_path_buf());
+        let windows = self.windows.borrow().clone();
+        let holding = windows.iter().find_map(|w| {
+            let root = w.library()?.local()?.root().to_path_buf();
+            Some((w, rel_in(&root, &path, w.loose.get())?))
+        });
+        if let Some((window, rel)) = holding {
+            window.window.present();
+            return window.pick_photo(&rel, true);
+        }
+        let empty = (windows.iter())
+            .find(|w| w.library().is_none() && w.tabs().n_pages() == 0)
+            .cloned();
+        let window = empty.unwrap_or_else(|| self.new_window(app));
+        window.window.present();
+        window.show_file(&path);
+    }
+
+    /// The window whose view or shell `child` is the page of.
+    pub(crate) fn owner_of(&self, child: &gtk::Widget) -> Option<Rc<Window>> {
+        (self.windows.borrow().iter())
+            .find(|w| w.owns(child))
+            .cloned()
+    }
+
+    /// Whether the pointer is over one of the windows, where a tab let go on nothing that takes
+    /// it goes back rather than into a window of its own, after accent's. Asked of each window's
+    /// surface, as the surface under the pointer on X11 is the drag's icon.
+    pub(crate) fn pointer_inside(&self) -> bool {
+        let pointer = (gtk::gdk::Display::default())
+            .and_then(|display| display.default_seat())
+            .and_then(|seat| seat.pointer());
+        let Some(pointer) = pointer else {
+            return false;
+        };
+        let windows = self.windows.borrow();
+        (windows.iter())
+            .filter_map(|w| w.window.surface())
+            .any(|surface| {
+                surface.device_position(&pointer).is_some_and(|(x, y, _)| {
+                    (0.0..f64::from(surface.width())).contains(&x)
+                        && (0.0..f64::from(surface.height())).contains(&y)
+                })
+            })
+    }
+
+    /// The window that has the library at `address` open.
+    pub(crate) fn window_of(&self, address: &str) -> Option<Rc<Window>> {
+        (self.windows.borrow().iter())
+            .find(|w| w.is_open(address))
+            .cloned()
+    }
+
+    /// A window for a library or a file opened from `from`: the start screen where one is up,
+    /// which gives way to it as accent's does, else a new one.
+    pub(crate) fn window_beside(self: &Rc<Self>, from: &Window) -> Option<Rc<Window>> {
+        let empty = (self.windows.borrow().iter())
+            .find(|w| !std::ptr::eq(w.as_ref(), from) && w.library().is_none())
+            .filter(|w| w.tabs().n_pages() == 0)
+            .cloned();
+        let app = from
+            .window
+            .application()
+            .and_downcast::<adw::Application>()?;
+        let window = empty.unwrap_or_else(|| self.new_window(&app));
+        window.window.present();
+        Some(window)
     }
 
     fn new_window(self: &Rc<Self>, app: &adw::Application) -> Rc<Window> {
@@ -296,22 +396,52 @@ pub fn elsewhere(address: &str) -> bool {
         || address.starts_with("http://")
 }
 
-/// The folder `arg` names, resolved against the launching process's directory, or `None`, said
-/// on stderr, for anything else.
+/// Where `path` lies in the library at `root`, with `/` between folders, or in the folder of a
+/// window with no library where `loose`, which holds its own photos alone.
+fn rel_in(root: &Path, path: &Path, loose: bool) -> Option<String> {
+    let rel = path.strip_prefix(root).ok()?.to_str()?;
+    (!rel.is_empty() && !(loose && rel.contains('/'))).then(|| rel.to_string())
+}
+
+/// The folder or the file `arg` names, resolved against the launching process's directory, or
+/// `None`, said on stderr, for anything else.
 fn resolve(command_line: &gio::ApplicationCommandLine, arg: &std::ffi::OsStr) -> Option<PathBuf> {
     let Some(path) = command_line.create_file_for_arg(arg).path() else {
         eprintln!("Cannot resolve {}", arg.to_string_lossy());
         return None;
     };
     match path.canonicalize() {
-        Ok(folder) if folder.is_dir() => Some(folder),
+        Ok(found) if found.is_dir() || found.is_file() => Some(found),
         Ok(_) => {
-            eprintln!("Cannot open {}: it is not a folder", path.display());
+            eprintln!(
+                "Cannot open {}: it is not a folder or a file",
+                path.display()
+            );
             None
         }
         Err(e) => {
             eprintln!("Cannot open {}: {e}", path.display());
             None
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A photo of a library opens in its window, and one of a window with no library only where it
+    /// lies in that window's folder itself.
+    #[test]
+    fn a_file_opens_where_its_library_or_its_folder_is() {
+        let root = Path::new("/photos");
+        let deep = Path::new("/photos/2025/a.jpg");
+        assert_eq!(rel_in(root, deep, false).as_deref(), Some("2025/a.jpg"));
+        assert_eq!(rel_in(root, deep, true), None);
+        assert_eq!(
+            rel_in(root, Path::new("/photos/a.jpg"), true).as_deref(),
+            Some("a.jpg")
+        );
+        assert_eq!(rel_in(root, Path::new("/elsewhere/a.jpg"), false), None);
     }
 }

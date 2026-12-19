@@ -122,6 +122,31 @@ pub fn fit(
     Some((lat, lon, z.clamp(1.0, max_zoom)))
 }
 
+/// The zoom at which the world's height fills a view `height` pixels tall, which the map never
+/// zooms out past, so the world is never shown smaller than the view.
+pub fn floor(height: f64) -> f64 {
+    (height / TILE).log2().max(0.0)
+}
+
+/// Where each of `n` markers of a fanned cluster stands from its point, in pixels: a grid of rows
+/// `pitch` apart, as square as `n` allows and centred on the point, filled row by row.
+pub fn fan(n: usize, pitch: f64) -> Vec<(f64, f64)> {
+    let columns = (n as f64).sqrt().ceil().max(1.0) as usize;
+    let rows = n.div_ceil(columns);
+    let middle = |count: usize, i: usize| (i as f64 - (count as f64 - 1.0) / 2.0) * pitch;
+    (0..n)
+        .map(|i| {
+            let (row, column) = (i / columns, i % columns);
+            // A last row cut short is centred too.
+            let across = match row + 1 == rows {
+                true => n - row * columns,
+                false => columns,
+            };
+            (middle(across, column), middle(rows, row))
+        })
+        .collect()
+}
+
 /// The whole zoom level a step in, or out with `out`, goes to from `zoom`, a level a hair off a
 /// whole one counting as that one, so the step still moves a whole level.
 pub fn stepped(zoom: f64, out: bool) -> f64 {
@@ -207,6 +232,27 @@ mod tests {
         assert_eq!(stepped(4.3, true), 4.0);
         assert_eq!(stepped(4.999_999_9, false), 6.0);
         assert_eq!(stepped(3.000_000_1, true), 2.0);
+    }
+
+    #[test]
+    fn a_fan_is_a_grid_centred_on_its_cluster() {
+        assert_eq!(fan(1, 10.0), [(0.0, 0.0)]);
+        assert_eq!(
+            fan(4, 10.0),
+            [(-5.0, -5.0), (5.0, -5.0), (-5.0, 5.0), (5.0, 5.0)]
+        );
+        // Three columns, the last row's two centred under them.
+        let five = fan(5, 10.0);
+        assert_eq!(five[3..], [(-5.0, 5.0), (5.0, 5.0)]);
+        assert_eq!(fan(16, 10.0).len(), 16);
+    }
+
+    #[test]
+    fn the_floor_fits_the_world_to_the_views_height() {
+        assert_eq!(floor(256.0), 0.0);
+        assert_eq!(floor(1024.0), 2.0);
+        assert_eq!(floor(100.0), 0.0);
+        assert!((floor(700.0) - 1.4512).abs() < 1e-3);
     }
 
     #[test]

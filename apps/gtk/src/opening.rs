@@ -41,12 +41,31 @@ impl Window {
         }
     }
 
-    /// Run `go` once the library open may go for the one at `address`: at once for the same
-    /// library, which keeps its edits, and where none is open, as at startup, so the first frame
-    /// already shows the library, else once edits not saved are given up and the sidecar writes
-    /// on their way have landed, awaited for a library elsewhere, whose writes cross a link.
+    /// Run `go` to open the library at `address`, unless another window has it open, which comes
+    /// up instead as one library never has two windows, this one going where it holds nothing
+    /// (accent's "one vault never has two windows"). A library opened from a window that has
+    /// another lands in a window of its own (`show_source`), so `go` runs at once, and so it does
+    /// for the same library, which keeps its edits, and where none is open, as at startup, so the
+    /// first frame already shows the library. Where [`Window::here`] asks for it in place of the
+    /// library open, `go` waits until edits not saved are given up and the sidecar writes on
+    /// their way have landed, awaited for a library elsewhere, whose writes cross a link.
     pub(crate) fn leave_for(self: &Rc<Self>, address: &str, go: impl Fn(&Rc<Self>) + 'static) {
-        if self.library.borrow().is_none() || self.is_open(address) {
+        if let Some(open) = self
+            .shell
+            .window_of(address)
+            .filter(|w| !Rc::ptr_eq(w, self))
+        {
+            self.replace.set(false);
+            open.window.present();
+            if self.library().is_none() && self.tabs().n_pages() == 0 {
+                self.window.close();
+            }
+            return;
+        }
+        let replace = self.here.get() && self.library().is_some() && !self.is_open(address);
+        if !replace {
+            // Whatever an ask before decided for a library that never landed.
+            self.replace.set(false);
             return go(self);
         }
         let go = Rc::new(go);
@@ -59,6 +78,7 @@ impl Window {
             let writes = window.writes.clone();
             glib::spawn_future_local(async move {
                 writes.run(|| ()).await;
+                window.replace.set(true);
                 go(&window);
             });
         });
@@ -94,9 +114,11 @@ impl Window {
         self.writes.flush();
         match Library::open(root) {
             Ok((library, events)) => {
-                // Stopped here, as a long query such as the duplicates scan may hold it, and the
-                // same library's new worker waits for its old one.
-                if let Some(old) = self.library.borrow().as_deref().and_then(Source::local) {
+                // Stopped here where it goes, as a long query such as the duplicates scan may
+                // hold it, and the same library's new worker waits for its old one.
+                let goes = self.replace.get() || self.is_open(&root.display().to_string());
+                let open = self.library.borrow().clone();
+                if let Some(old) = open.as_deref().and_then(Source::local).filter(|_| goes) {
                     old.stop();
                 }
                 self.show_source(Source::Local(library), events)
@@ -105,19 +127,68 @@ impl Window {
         }
     }
 
-    /// Whether the library open is the one at `address`.
+    /// Whether the library open is the one at `address`, which a window with no library never
+    /// has, as the folder of its file is no library.
     pub(crate) fn is_open(&self, address: &str) -> bool {
-        (self.library.borrow().as_ref()).is_some_and(|open| open.address() == address)
+        let open = self.library.borrow();
+        !self.loose.get() && open.as_ref().is_some_and(|open| open.address() == address)
     }
 
-    /// Show `source`, opened with its `events`, in place of the library before it, and make it
-    /// the newest recent library and the one reopened at startup.
+    /// Show the photo at `path` in the loupe of this window, which has no library, stepping
+    /// through the photos of its folder, read from the folder with no index on disk
+    /// (`Library::loose`), as accent's window without a vault shows a file (user decision
+    /// 2026-12-19). The views over a whole library are not offered (`actions::Facts`).
+    pub(crate) fn show_file(self: &Rc<Self>, path: &Path) {
+        let name = name_of(path);
+        let (Some(folder), Some(rel)) = (path.parent(), path.file_name().and_then(|n| n.to_str()))
+        else {
+            return self.toast(&format!("Cannot open {name}"));
+        };
+        if colibri_core::Kind::of(path).is_none() || !path.is_file() {
+            return self.toast(&format!("Cannot open {name}: it is not a photo or a video"));
+        }
+        let library = match Library::loose(folder) {
+            Ok(library) => library,
+            Err(e) => return self.toast(&format!("Cannot open {name}: {e}")),
+        };
+        // Its one listing is all the window hears of it, as no worker watches it.
+        let (said, events) = std::sync::mpsc::channel();
+        let _ = said.send(colibri_core::Event::Walked);
+        self.loose.set(true);
+        self.put_library(Source::Local(library), events);
+        self.title
+            .set_subtitle(&crate::source::place_of(&folder.display().to_string()));
+        self.show_library();
+        self.pick_photo(rel, true);
+    }
+
+    /// Show `source`, opened with its `events`, in place of the library before it where
+    /// [`Window::replace`] asks for that or none is open, else in a window of its own, and make
+    /// it the newest recent library and the one reopened at startup. A connection that lands
+    /// once another window has opened the library, as a second pick made while it connects, is
+    /// let go and that window raised.
     pub(crate) fn show_source(
         self: &Rc<Self>,
         source: Source,
         events: std::sync::mpsc::Receiver<colibri_core::Event>,
     ) {
         let (name, address) = (source.name(), source.address());
+        if let Some(open) = self
+            .shell
+            .window_of(&address)
+            .filter(|w| !Rc::ptr_eq(w, self))
+        {
+            open.window.present();
+            return;
+        }
+        let replace = self.replace.take();
+        if self.library().is_some() && !self.is_open(&address) && !replace {
+            if let Some(window) = self.shell.window_beside(self) {
+                window.show_source(source, events);
+            }
+            return;
+        }
+        self.loose.set(false);
         // Until its first walk has landed, which a library elsewhere takes a while for.
         let elsewhere = source.local().is_none();
         self.loading.replace(elsewhere.then(|| self.busy.start()));
@@ -134,6 +205,23 @@ impl Window {
     /// Take `root` out of the recent libraries.
     pub(crate) fn forget(&self, root: &Path) {
         self.shell.update(|c| c.forget_library(root));
+    }
+
+    /// Ask for a photo and open it without a library (`Shell::open_file`).
+    pub(crate) fn choose_file(self: &Rc<Self>) {
+        let weak = Rc::downgrade(self);
+        gtk::FileDialog::builder().title("Open File").build().open(
+            Some(&self.window),
+            gio::Cancellable::NONE,
+            move |result| match result {
+                Ok(file) => {
+                    if let (Some(window), Some(path)) = (weak.upgrade(), file.path()) {
+                        window.shell.open_file(&window, &path);
+                    }
+                }
+                Err(e) => tracing::debug!("open file: {e}"),
+            },
+        );
     }
 
     /// Ask for a folder and open it.

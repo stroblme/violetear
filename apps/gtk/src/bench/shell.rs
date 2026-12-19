@@ -226,7 +226,7 @@ async fn back(window: &Rc<Window>) {
     if attached {
         return fail(window, "the window before never let go of its shell");
     }
-    window.tabs.set_selected_page(&term.page);
+    window.bring_page(&term.page);
     let shown = Instant::now();
     let replayed = until(Duration::from_secs(10), || {
         term.text().contains(RATED).then_some(())
@@ -256,7 +256,7 @@ async fn lost(window: &Rc<Window>, lock: &Path) {
     else {
         return fail(window, "the lost shell was not started again");
     };
-    window.tabs.set_selected_page(&term.page);
+    window.bring_page(&term.page);
     let prompt = until(Duration::from_secs(10), || {
         (!term.text().trim().is_empty()).then_some(())
     });

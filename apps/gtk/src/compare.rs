@@ -450,14 +450,10 @@ impl Compare {
         let groups = groups.filter(|g| from == Front::Groups && open(g.page.upcast_ref()));
         let quality = quality.filter(|q| from == Front::Quality && open(q.page.upcast_ref()));
         if let Some(groups) = groups {
-            window
-                .tabs
-                .set_selected_page(&window.tabs.page(&groups.page));
+            window.bring_child(&groups.page);
             groups.back(select);
         } else if let Some(quality) = quality {
-            window
-                .tabs
-                .set_selected_page(&window.tabs.page(&quality.page));
+            window.bring_child(&quality.page);
             quality.focus();
         } else {
             window.grid_with(select);
@@ -522,7 +518,7 @@ impl Compare {
                 // Read first, as closing the tab clears it.
                 let from = self.from.get();
                 if self.page.parent().is_some() {
-                    window.tabs.close_page(&window.tabs.page(&self.page));
+                    window.close_tab(&self.page);
                 }
                 self.back(&window, from, None);
             }

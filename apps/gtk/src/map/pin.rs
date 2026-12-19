@@ -1,6 +1,7 @@
 //! A cluster's marker: its top photo's thumbnail in a rounded frame with how many photos it
-//! holds, selecting them in the grid on a click or Space and opening the loupe on its top photo on
-//! a double-click or Enter.
+//! holds. A photo's own marker selects it in the grid on a click or Space and opens the loupe on
+//! it on a double-click or Enter, while one of several photos selects them and fans them out on
+//! the map (`Map::fan_out`), whose "+N" marker selects those the fan leaves out.
 //!
 //! A marker stands on the copy of the world nearest the view, which may lie past the
 //! antimeridian. libshumate clamps a marker's longitude to ±180 and places it by that alone, so
@@ -79,7 +80,8 @@ impl Pin {
             .tooltip_text(tooltip)
             .build();
         picture.set_paintable(texture.as_ref());
-        connect(&marker, &members, &top, window);
+        let fans = (n > 1).then_some(cluster.cell);
+        connect(&marker, &members, &top, window, fans);
         Pin {
             marker,
             frame,
@@ -88,6 +90,41 @@ impl Pin {
             top,
             #[cfg(feature = "bench")]
             at: std::cell::Cell::new(cluster::world(cluster.lat, cluster.lon)),
+        }
+    }
+
+    /// The "+N" marker of a fan, at `at`, which selects the photos at `rest` the fan leaves out.
+    pub fn more(at: &Cluster, rest: Vec<String>, window: &Weak<Window>) -> Pin {
+        let square = gtk::Box::builder()
+            .width_request(PIN)
+            .height_request(PIN)
+            .build();
+        let frame = gtk::Overlay::builder()
+            .child(&square)
+            .css_classes(["colibri-pin"])
+            .build();
+        let label = gtk::Label::builder()
+            .label(format!("+{}", rest.len()))
+            .css_classes(["title-4"])
+            .build();
+        frame.add_overlay(&label);
+        let marker = shumate::Marker::builder()
+            .child(&frame)
+            .latitude(at.lat)
+            .longitude(at.lon)
+            .focusable(true)
+            .tooltip_text(format!("{} more photos", rest.len()))
+            .build();
+        let top = rest.first().cloned().unwrap_or_default();
+        connect(&marker, &rest, &top, window, None);
+        Pin {
+            marker,
+            frame,
+            picture: gtk::Picture::new(),
+            members: rest,
+            top,
+            #[cfg(feature = "bench")]
+            at: std::cell::Cell::new(cluster::world(at.lat, at.lon)),
         }
     }
 
@@ -167,9 +204,17 @@ glib::wrapper! {
     pub struct Past(ObjectSubclass<imp::Past>) @extends gtk::LayoutManager;
 }
 
-/// A click or Space selects the marker's photos in the grid, a double-click or Enter opens the
-/// loupe on its top photo, and a right click, Menu or Shift+F10 selects them and opens their menu.
-fn connect(marker: &shumate::Marker, members: &[String], top: &str, window: &Weak<Window>) {
+/// A click or Space selects the marker's photos in the grid, and fans them out where `fans` names
+/// the grid square of a cluster of several, a double-click or Enter opens the loupe on its top
+/// photo otherwise, and a right click, Menu or Shift+F10 selects them and opens their menu. The
+/// arrows walk a fan's markers.
+fn connect(
+    marker: &shumate::Marker,
+    members: &[String],
+    top: &str,
+    window: &Weak<Window>,
+    fans: Option<(i64, i64)>,
+) {
     let (weak, rels) = (window.clone(), members.to_vec());
     crate::menu::on_right_click(marker, move |marker, at| {
         if let Some(window) = weak.upgrade() {
@@ -182,7 +227,10 @@ fn connect(marker: &shumate::Marker, members: &[String], top: &str, window: &Wea
     click.connect_pressed(move |click, n, _, _| {
         click.set_state(gtk::EventSequenceState::Claimed);
         if let Some(window) = weak.upgrade() {
-            select(&window, &rels, (n == 2).then_some(first.as_str()));
+            match fans {
+                Some(cell) => fan_out(&window, &rels, cell, false),
+                None => select(&window, &rels, (n == 2).then_some(first.as_str())),
+            }
         }
     });
     marker.add_controller(click);
@@ -198,17 +246,38 @@ fn connect(marker: &shumate::Marker, members: &[String], top: &str, window: &Wea
             crate::menu::popup(&marker, &crate::menu::photo_menu(), None);
             return glib::Propagation::Stop;
         }
+        let Some(window) = weak.upgrade() else {
+            return glib::Propagation::Proceed;
+        };
         let open = match key {
             gdk::Key::Return | gdk::Key::KP_Enter => true,
             gdk::Key::space | gdk::Key::KP_Space => false,
-            _ => return glib::Propagation::Proceed,
+            _ => {
+                let walked = (keys.widget().and_downcast::<shumate::Marker>())
+                    .zip(window.map.borrow().clone())
+                    .is_some_and(|(marker, map)| map.walk_fan(&marker, key));
+                return match walked {
+                    true => glib::Propagation::Stop,
+                    false => glib::Propagation::Proceed,
+                };
+            }
         };
-        if let Some(window) = weak.upgrade() {
-            select(&window, &rels, open.then_some(first.as_str()));
+        match fans {
+            Some(cell) => fan_out(&window, &rels, cell, true),
+            None => select(&window, &rels, open.then_some(first.as_str())),
         }
         glib::Propagation::Stop
     });
     marker.add_controller(keys);
+}
+
+/// Select the photos at `rels` of the cluster in the grid square `cell` and fan them out, the
+/// keyboard going to the first of them where `focus`.
+fn fan_out(window: &Rc<Window>, rels: &[String], cell: (i64, i64), focus: bool) {
+    select(window, rels, None);
+    if let Some(map) = window.map.borrow().clone() {
+        map.fan_out(cell, focus);
+    }
 }
 
 /// Select the photos at `rels` alone in the grid, and open the loupe on `open` if it is given.

@@ -18,7 +18,7 @@ use adw::prelude::*;
 use colibri_core::fuzzy::{self, Corpus};
 use colibri_core::{Event, Kind, Query};
 use gtk::{gdk, gio, glib, pango};
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::rc::{Rc, Weak};
@@ -286,6 +286,9 @@ pub struct Palette {
     debounce: Later,
     /// The row picked, run once the dialog has closed and given the keyboard back.
     picked_row: RefCell<Option<Rc<Row>>>,
+    /// Whether the row was picked with Shift+Return, which opens a recent library in the window
+    /// it was picked in, as accent's does.
+    here: Cell<bool>,
 }
 
 /// Open the palette over `window` in `mode` with an empty entry.
@@ -365,6 +368,7 @@ pub fn open(window: &Rc<Window>, mode: Mode) -> Rc<Palette> {
         shown: RefCell::default(),
         debounce: Later::default(),
         picked_row: RefCell::default(),
+        here: Cell::new(false),
     });
     palette.list.set_factory(Some(&palette.factory()));
     palette.connect();
@@ -419,11 +423,18 @@ impl Palette {
         let keys = gtk::EventControllerKey::new();
         keys.set_propagation_phase(gtk::PropagationPhase::Capture);
         let weak = Rc::downgrade(self);
-        keys.connect_key_pressed(move |_, key, _, _| {
+        keys.connect_key_pressed(move |_, key, _, state| {
             let Some(palette) = weak.upgrade() else {
                 return glib::Propagation::Proceed;
             };
             match key {
+                gdk::Key::Return | gdk::Key::KP_Enter
+                    if state.contains(gdk::ModifierType::SHIFT_MASK) =>
+                {
+                    palette.here.set(true);
+                    palette.pick();
+                    glib::Propagation::Stop
+                }
                 gdk::Key::Escape => {
                     palette.dialog.close();
                     glib::Propagation::Stop
@@ -694,7 +705,7 @@ impl Palette {
                     let _ = WidgetExt::activate_action(&window.window, &name, target.as_ref());
                 }
             }
-            Row::Library(address) => window.shell.open_recent(&window, address),
+            Row::Library(address) => window.shell.open_recent(&window, address, self.here.get()),
         }
     }
 

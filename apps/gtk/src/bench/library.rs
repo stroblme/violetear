@@ -226,9 +226,7 @@ pub fn similar(window: &Rc<Window>, shot: Option<PathBuf>) {
                     return false;
                 };
                 // Back to the tab in front, which the grid took, without asking it again.
-                window
-                    .tabs
-                    .set_selected_page(&window.tabs.page(&groups.page));
+                window.bring_child(&groups.page);
                 groups.activate(&last);
                 groups.press(gdk::Key::_3);
                 if let Err(e) = std::fs::copy(root.join(SOURCE), root.join(LATER)) {
@@ -396,9 +394,7 @@ pub fn similar(window: &Rc<Window>, shot: Option<PathBuf>) {
                 if !shown || !listed(window).is_some_and(|g| together(&g, &[PAIRED, TWIN])) {
                     return false;
                 }
-                window
-                    .tabs
-                    .set_selected_page(&window.tabs.page(&groups.page));
+                window.bring_child(&groups.page);
                 groups.activate(PAIRED);
                 groups.press(gdk::Key::_2);
                 window.shell.update(|c| c.cull_partners = false);
@@ -654,9 +650,7 @@ pub fn quality(window: &Rc<Window>, shot: Option<PathBuf>) {
                 if window.grid().is_none_or(|g| g.store.n_items() != 1) {
                     return false;
                 }
-                window
-                    .tabs
-                    .set_selected_page(&window.tabs.page(&quality.page));
+                window.bring_child(&quality.page);
                 window.sync_front();
                 let compare = window.window.lookup_action("compare");
                 let offered = compare.is_some_and(|a| a.is_enabled());

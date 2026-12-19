@@ -72,8 +72,10 @@ impl Window {
         self.grid.borrow().clone()
     }
 
+    /// The loupe in front of the pane in front, else the loupe last in front.
     pub(crate) fn loupe(&self) -> Option<Rc<Loupe>> {
-        self.loupe.borrow().clone()
+        self.front_loupe_page()
+            .or_else(|| self.loupe.borrow().clone())
     }
 
     /// The loupe, while it is the tab in front.
@@ -83,7 +85,7 @@ impl Window {
 
     /// What the tab in front is.
     pub(crate) fn front(&self) -> Front {
-        let Some(front) = self.tabs.selected_page().map(|page| page.child()) else {
+        let Some(front) = self.tabs().selected_page().map(|page| page.child()) else {
             return Front::None;
         };
         let is = |page: Option<gtk::Widget>| page.as_ref() == Some(&front);
@@ -131,10 +133,15 @@ impl Window {
         let Some(library) = self.library() else {
             return;
         };
-        let root = library.local().map(|l| l.root().to_path_buf());
-        crate::terminal::let_go(self, root.as_deref());
+        // A window with no library keeps its shells, as its folder holds none.
+        let loose = self.loose.get();
+        let root = (library.local().map(|l| l.root().to_path_buf())).filter(|_| !loose);
+        if !loose {
+            crate::terminal::let_go(self, root.as_deref());
+        }
         let grid = self.grid.take().map(|g| g.page.clone().upcast());
-        let loupe = self.loupe.take().map(|l| l.page.clone().upcast());
+        self.loupe.take();
+        let loupes = self.loupes.take().into_iter();
         let compare = self.compare.take().map(|c| c.page.clone().upcast());
         let survey = self.survey.take().map(|s| s.page.clone().upcast());
         let groups = self.groups.take().map(|g| g.page.clone().upcast());
@@ -142,22 +149,38 @@ impl Window {
         let map = self.map.take().map(|m| m.page.clone().upcast());
         // Its session ends with it, as the shots belong to the library let go of.
         let camera = self.camera.take().map(|c| c.page.clone().upcast());
-        for page in [grid, loupe, compare, survey, groups, quality, map, camera]
-            .into_iter()
-            .flatten()
-            .filter_map(|child: gtk::Widget| child.parent().map(|_| self.tabs.page(&child)))
-        {
-            self.tabs.set_page_pinned(&page, false);
-            self.tabs.close_page(&page);
+        let views = [grid, compare, survey, groups, quality, map, camera].into_iter();
+        let pages = (views.flatten())
+            .chain(loupes.map(|l| l.page.clone().upcast()))
+            .filter_map(|child: gtk::Widget| self.page_of(&child));
+        for page in pages {
+            if let Some(tabs) = self.view_of(&page) {
+                tabs.set_page_pinned(&page, false);
+                tabs.close_page(&page);
+            }
         }
         self.history.clear();
         let grid = Grid::new(self);
-        // Pinned, an icon at the start of the bar with no close button: a library always has it.
-        let page = self.tabs.append(&grid.page);
-        page.set_icon(Some(&gio::ThemedIcon::new("view-grid-symbolic")));
-        self.tabs.set_page_pinned(&page, true);
+        // Pinned, an icon at the start of the bar with no close button: a library always has it,
+        // while a window with no library steps through its folder in the loupe alone.
+        if !loose {
+            let tabs = self.tabs();
+            let page = tabs.append(&grid.page);
+            page.set_icon(Some(&gio::ThemedIcon::new("view-grid-symbolic")));
+            tabs.set_page_pinned(&page, true);
+        }
+        for pane in ["folders", "library"] {
+            if let Some(child) = self.panes.child_by_name(pane) {
+                self.panes.page(&child).set_visible(!loose);
+            }
+        }
+        if loose {
+            self.panes.set_visible_child_name("info");
+        }
         self.grid.replace(Some(grid.clone()));
-        self.loupe.replace(Some(Loupe::new(self)));
+        let loupe = Loupe::new(self);
+        self.loupes.replace(vec![loupe.clone()]);
+        self.loupe.replace(Some(loupe));
         self.compare.replace(Some(Compare::new(self)));
         self.survey.replace(Some(Survey::new(self)));
         self.groups.replace(Some(Groups::new(self)));
@@ -185,14 +208,17 @@ impl Window {
         if let Some(map) = self.map.borrow().clone() {
             map.refresh();
         }
-        let page = self.tabs.page(&grid.page);
+        // A window with no library shows no grid.
+        let Some(page) = self.page_of(&grid.page) else {
+            return;
+        };
         let title = match folder.rsplit_once('/') {
             _ if folder.is_empty() => self.library().map(|l| l.name()).unwrap_or_default(),
             Some((_, name)) => name.to_string(),
             None => folder.to_string(),
         };
         page.set_title(&title);
-        self.tabs.set_selected_page(&page);
+        self.bring_page(&page);
     }
 
     /// Show `folder` as picking its row does, letting go of the search of a smart album or a
@@ -387,7 +413,7 @@ impl Window {
 
     /// Open the loupe on `item`, one of the grid's photos, as [`Self::open_loupe`] does.
     fn open_loupe_on(self: &Rc<Self>, item: &Item) {
-        let Some(loupe) = self.loupe() else {
+        let Some(loupe) = self.loupe_for() else {
             return;
         };
         let Some(tab) = self.tab_after_grid(&loupe.page) else {
@@ -399,21 +425,30 @@ impl Window {
         self.loupe_moved();
     }
 
-    /// The tab of `page`, opened right after the grid's where it is not open yet.
+    /// The tab of `page`, wherever it is, or opened in the pane in front where it is not open
+    /// yet, right after the grid's where that pane holds the grid.
     fn tab_after_grid(&self, page: &impl IsA<gtk::Widget>) -> Option<adw::TabPage> {
         let grid = self.grid()?;
-        Some(match page.parent() {
-            Some(_) => self.tabs.page(page),
-            None => self.tabs.insert(
-                page,
-                self.tabs.page_position(&self.tabs.page(&grid.page)) + 1,
-            ),
+        if let Some(tab) = self.page_of(page) {
+            return Some(tab);
+        }
+        // A closed tab's page stays in the bin libadwaita held it in until the tab's page object
+        // goes, which may outlive the close, as after a drag.
+        let held = page.parent().and_downcast::<adw::Bin>();
+        if let Some(bin) = held.filter(|b| b.parent().is_none()) {
+            bin.set_child(gtk::Widget::NONE);
+        }
+        let tabs = self.tabs();
+        let beside = (self.page_of(&grid.page)).filter(|g| self.view_of(g).as_ref() == Some(&tabs));
+        Some(match beside {
+            Some(grid) => tabs.insert(page, tabs.page_position(&grid) + 1),
+            None => tabs.append(page),
         })
     }
 
     /// Bring `tab` to the front and give its page the keyboard.
     fn select_tab(&self, tab: &adw::TabPage) {
-        self.tabs.set_selected_page(tab);
+        self.bring_page(tab);
         // On idle, as a double-click's cell or a click on the key's way may take the keyboard
         // back after it.
         let page = tab.child().downgrade();
@@ -430,10 +465,14 @@ impl Window {
         let Some((loupe, item)) = self.loupe().and_then(|l| Some((l.clone(), l.item()?))) else {
             return;
         };
-        if loupe.page.parent().is_some() {
+        if let Some(page) = self.page_of(&loupe.page) {
             let rel = item.rel();
-            let page = self.tabs.page(&loupe.page);
             page.set_title(rel.rsplit('/').next().unwrap_or(&rel));
+            // A window with no library is titled after its photo.
+            if self.loose.get() {
+                self.title.set_title(&rel);
+                self.window.set_title(Some(&rel));
+            }
             page.set_tooltip(&rel);
             let icon = crate::badges::kind_icon(Some(item.photo().kind));
             page.set_icon(Some(&gio::ThemedIcon::new(icon)));
@@ -492,8 +531,8 @@ impl Window {
         } else if let Some(loupe) = self.front_loupe() {
             loupe.show(&item);
             self.loupe_moved();
-        } else {
-            self.tabs.set_selected_page(&self.tabs.page(&grid.page));
+        } else if let Some(page) = self.page_of(&grid.page) {
+            self.bring_page(&page);
             grid.pick(&item);
             self.folders.follow(rel);
         }
@@ -511,7 +550,10 @@ impl Window {
         let Some(grid) = self.grid() else {
             return;
         };
-        self.tabs.set_selected_page(&self.tabs.page(&grid.page));
+        let Some(page) = self.page_of(&grid.page) else {
+            return;
+        };
+        self.bring_page(&page);
         if let Some(item) = item {
             grid.select(item);
         }
@@ -575,8 +617,9 @@ impl Window {
 
     /// Show the grid's search bar with the keyboard in it, the grid brought to the front.
     pub(crate) fn find(&self) {
-        if let Some(grid) = self.grid() {
-            self.tabs.set_selected_page(&self.tabs.page(&grid.page));
+        let grid = self.grid();
+        if let Some((grid, page)) = grid.and_then(|g| Some((g.clone(), self.page_of(&g.page)?))) {
+            self.bring_page(&page);
             grid.find();
         }
     }
@@ -597,9 +640,9 @@ impl Window {
         }
     }
 
-    /// The Info pane follows the tab in front, a closed loupe, compare or survey lets go of what
-    /// it decoded, the Edit pane brought to the front has the loupe render for its histogram, and
-    /// Menu or Shift+F10 the view in front lets by opens the photo menu.
+    /// The Edit pane brought to the front has the loupe render for its histogram, and Menu or
+    /// Shift+F10 the view in front lets by opens the photo menu, in whichever pane. The panes
+    /// themselves have the views follow their tab in front and let go of a closed one (`panes.rs`).
     pub(crate) fn connect_tabs(self: &Rc<Self>) {
         let keys = gtk::EventControllerKey::new();
         let weak = Rc::downgrade(self);
@@ -613,7 +656,7 @@ impl Window {
                 None => glib::Propagation::Proceed,
             }
         });
-        self.tabs.add_controller(keys);
+        self.root.add_controller(keys);
         crate::trash::connect(self);
         let weak = Rc::downgrade(self);
         self.panes.connect_visible_child_name_notify(move |_| {
@@ -621,57 +664,11 @@ impl Window {
                 loupe.rerender();
             }
         });
-        let weak = Rc::downgrade(self);
-        self.tabs.connect_selected_page_notify(move |_| {
-            if let Some(window) = weak.upgrade() {
-                window.sync_info();
-                window.sync_tree();
-            }
-        });
-        let weak = Rc::downgrade(self);
-        self.tabs.connect_page_detached(move |_, page, _| {
-            let Some(window) = weak.upgrade() else {
-                return;
-            };
-            if let Some(loupe) = window
-                .loupe()
-                .filter(|l| page.child() == *l.page.upcast_ref::<gtk::Widget>())
-            {
-                loupe.clear();
-            }
-            let child = page.child();
-            let compare = window.compare.borrow().clone();
-            if let Some(compare) = compare.filter(|c| child == *c.page.upcast_ref::<gtk::Widget>())
-            {
-                compare.clear();
-            }
-            let survey = window.survey.borrow().clone();
-            if let Some(survey) = survey.filter(|s| child == *s.page.upcast_ref::<gtk::Widget>()) {
-                survey.clear();
-            }
-            let groups = window.groups.borrow().clone();
-            if let Some(groups) = groups.filter(|g| child == *g.page.upcast_ref::<gtk::Widget>()) {
-                groups.clear();
-            }
-            let quality = window.quality.borrow().clone();
-            if let Some(quality) = quality.filter(|q| child == *q.page.upcast_ref::<gtk::Widget>())
-            {
-                quality.clear();
-            }
-            let map = window.map.borrow().clone();
-            if let Some(map) = map.filter(|m| child == *m.page.upcast_ref::<gtk::Widget>()) {
-                map.clear();
-            }
-            let camera = window.camera.borrow().clone();
-            if let Some(camera) = camera.filter(|c| child == *c.page.upcast_ref::<gtk::Widget>()) {
-                camera.clear();
-            }
-        });
     }
 }
 
 /// The page of the view `view` holds, if it holds one.
-fn page_of<T, P: IsA<gtk::Widget>>(
+pub(crate) fn page_of<T, P: IsA<gtk::Widget>>(
     view: &std::cell::RefCell<Option<Rc<T>>>,
     page: impl Fn(&T) -> &P,
 ) -> Option<gtk::Widget> {

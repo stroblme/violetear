@@ -1,6 +1,7 @@
 //! The action table and what the primary menu, Keyboard Shortcuts and About make of it.
 
 use crate::item::Item;
+use crate::panes::Side;
 use crate::views::Front;
 use crate::window::Window;
 use crate::{cull, edit, palette};
@@ -21,6 +22,10 @@ pub const ACTIONS: &[(&str, &str, &[&str])] = &[
     ),
     ("win.nextcloud", "Add Nextcloud Account…", &[]),
     ("win.open-recent", "Open Recent…", &["<Primary>r"]),
+    // The start screen in a window of its own, from the palette and the launcher's menu.
+    ("app.new-window", "New Window", &[]),
+    // A photo in a window with no library, stepping through its folder.
+    ("win.open-file", "Open File…", &[]),
     ("win.go-to-photo", "Go to Photo…", &["<Primary>e"]),
     (
         "win.commands",
@@ -87,6 +92,22 @@ pub const ACTIONS: &[(&str, &str, &[&str])] = &[
     ("win.zoom-actual", "Zoom to 100 %", &[]),
     ("win.terminal", "New Terminal", &["<Primary>j"]),
     ("win.close-tab", "Close Tab", &["<Primary>w"]),
+    // accent's splits: Split Right on VS Code's chord, the other three in the tab menu and the
+    // palette, and Move Tab Left and Right on `Shift+Alt`, Up and Down unbound (`panes.rs`).
+    ("win.split-right", "Split Right", &["<Primary>backslash"]),
+    ("win.split-left", "Split Left", &[]),
+    ("win.split-up", "Split Up", &[]),
+    ("win.split-down", "Split Down", &[]),
+    ("win.move-tab-left", "Move Tab Left", &["<Shift><Alt>Left"]),
+    (
+        "win.move-tab-right",
+        "Move Tab Right",
+        &["<Shift><Alt>Right"],
+    ),
+    ("win.move-tab-up", "Move Tab Up", &[]),
+    ("win.move-tab-down", "Move Tab Down", &[]),
+    ("win.move-to-new-window", "Move to New Window", &[]),
+    ("win.close-pane-tabs", "Close Tabs in Pane", &[]),
     ("win.sidebar", "Toggle Sidebar", &["F9"]),
     ("win.preferences", "Preferences", &["<Primary>comma"]),
     // GNOME's chord for it, `Ctrl+?`.
@@ -153,11 +174,14 @@ pub fn sync_accels(app: &gtk::Application, in_terminal: bool) {
     }
 }
 
-/// Whether a focused terminal keeps `accel` for `action`: New Terminal, Close Tab and the chords
-/// with Control and Shift, which a shell does not use, as accent's terminal keeps them.
+/// Whether a focused terminal keeps `accel` for `action`: New Terminal, Close Tab, Move Tab and
+/// the chords with Control and Shift, which a shell does not use, as accent's terminal keeps them,
+/// while `Ctrl+\` stays the shell's quit.
 fn kept_in_terminal(action: &str, accel: &str) -> bool {
-    matches!(action, "win.terminal" | "win.close-tab")
-        || (accel.contains("<Primary>") && accel.contains("<Shift>"))
+    matches!(
+        action,
+        "win.terminal" | "win.close-tab" | "win.move-tab-left" | "win.move-tab-right"
+    ) || (accel.contains("<Primary>") && accel.contains("<Shift>"))
 }
 
 /// The `win.` actions of `window`, one for each name of [`ACTIONS`] and one for all the choices
@@ -211,6 +235,7 @@ fn run(window: &Rc<Window>, name: &str, target: Option<&glib::Variant>) {
     let current = || window.current();
     match name {
         "open-folder" => window.choose_folder(),
+        "open-file" => window.choose_file(),
         "open-remote" => crate::connect::ask(window, None, false),
         "nextcloud" => crate::nextcloud::ask(window, None, None),
         "open-recent" => drop(palette::open(window, palette::Mode::Libraries)),
@@ -295,10 +320,25 @@ fn run(window: &Rc<Window>, name: &str, target: Option<&glib::Variant>) {
         "zoom-actual" => window.zoom_front(Some(1.0)),
         "terminal" => window.open_terminal(None),
         "close-tab" => {
-            if let Some(page) = window.tabs.selected_page() {
-                window.tabs.close_page(&page);
+            let tabs = window.tabs();
+            if let Some(page) = tabs.selected_page() {
+                tabs.close_page(&page);
             }
         }
+        "split-right" => window.split_tab(Side::Right),
+        "split-left" => window.split_tab(Side::Left),
+        "split-up" => window.split_tab(Side::Up),
+        "split-down" => window.split_tab(Side::Down),
+        "move-tab-left" => window.move_tab(Side::Left),
+        "move-tab-right" => window.move_tab(Side::Right),
+        "move-tab-up" => window.move_tab(Side::Up),
+        "move-tab-down" => window.move_tab(Side::Down),
+        "move-to-new-window" => {
+            if let Some(page) = window.tab_asked() {
+                window.move_apart(&page);
+            }
+        }
+        "close-pane-tabs" => window.close_pane_tabs(),
         "sidebar" => window.toggle_sidebar(),
         "preferences" => window.prefs().present(&window.window),
         "shortcuts" => shortcuts(&window.window),
@@ -366,6 +406,7 @@ pub fn menu_button() -> gtk::MenuButton {
     let sections: [&[&str]; 5] = [
         &[
             "win.open-folder",
+            "win.open-file",
             "win.open-remote",
             "win.nextcloud",
             "win.open-recent",
@@ -421,7 +462,11 @@ fn walk(window: &Rc<Window>, back: bool) {
 
 /// What decides which commands apply, read afresh as the view in front or its photos change.
 struct Facts {
+    /// Whether a library is open, which a window with no library holding a file's folder is not.
     library: bool,
+    /// Whether the window holds a file's folder and no library, whose photos it neither renames,
+    /// trashes nor places, as no worker hears of what that changes.
+    loose: bool,
     /// Whether the library is a folder here, whose photos have paths and shells.
     local: bool,
     front: Front,
@@ -464,7 +509,8 @@ impl Facts {
             _ => Zoom::None,
         };
         Facts {
-            library: window.library().is_some(),
+            library: window.library().is_some() && !window.loose.get(),
+            loose: window.loose.get(),
             local: window.library().is_some_and(|l| l.local().is_some()),
             front,
             current: window.current(),
@@ -490,6 +536,17 @@ impl Facts {
             "win.undo" => self.history.0,
             "win.redo" => self.history.1,
             "win.close-tab" => !matches!(self.front, Front::Grid | Front::None),
+            "win.split-right"
+            | "win.split-left"
+            | "win.split-up"
+            | "win.split-down"
+            | "win.move-tab-left"
+            | "win.move-tab-right"
+            | "win.move-tab-up"
+            | "win.move-tab-down"
+            | "win.close-pane-tabs" => self.front != Front::None,
+            // A loupe's photo of a library here, which opens in a window with no library.
+            "win.move-to-new-window" => self.local && !self.loose,
             // A focused terminal copies and pastes its text with them.
             "win.copy-edits" => self.front == Front::Terminal || images().next().is_some(),
             "win.paste-edits" => {
@@ -505,16 +562,19 @@ impl Facts {
             "win.batch" => grid && !one && self.selected > 0,
             "win.geotag" => grid && !one && self.library,
             "win.slideshow" => grid && self.library,
-            "win.show-on-map" => (self.current.iter()).any(|i| i.photo().exif.gps.is_some()),
+            "win.show-on-map" => {
+                self.library && (self.current.iter()).any(|i| i.photo().exif.gps.is_some())
+            }
             // A library elsewhere offers no tethering, as its shots land in a folder here.
-            "win.camera" => self.local,
-            "win.camera-wifi" => self.local,
+            "win.camera" => self.local && self.library,
+            "win.camera-wifi" => self.local && self.library,
             "win.shoot" => self.shooting && self.front == Front::Camera,
             "win.focus" => self.shooting && self.front == Front::Camera,
             "win.zoom-fit" => self.zoom != Zoom::None,
             "win.zoom-actual" => self.zoom == Zoom::Photo,
             "win.copy-path" | "win.open-in-terminal" | "win.show-in-files" => self.local && any,
-            "win.rename" | "win.rate" | "win.flag" | "win.label" | "win.trash" => any,
+            "win.rename" | "win.trash" => any && !self.loose,
+            "win.rate" | "win.flag" | "win.label" => any,
             "win.find" => self.library && self.front == Front::Grid,
             "win.go-to-photo"
             | "win.search"
@@ -683,9 +743,10 @@ const SHORTCUTS: &[(&str, &[Shortcut])] = &[
         "Map",
         &[
             Key("Map", "m"),
-            Key("Select a Cluster’s Photos", "space"),
-            Key("Open a Cluster’s Top Photo in the Loupe", "Return"),
-            Key("Pan the Map", "Left Right Up Down"),
+            Key("Select a Photo or Fan a Cluster Out", "space"),
+            Key("Open a Photo in the Loupe", "Return"),
+            Key("Pan the Map, Walk a Fan’s Markers", "Left Right Up Down"),
+            Key("Fold a Fan, Back to the Grid", "Escape"),
         ],
     ),
     (
@@ -758,6 +819,15 @@ const SHORTCUTS: &[(&str, &[Shortcut])] = &[
                 "<Primary>Page_Up <Primary>Page_Down",
             ),
             Key("Open in Terminal on a Folder's Row", "Menu <Shift>F10"),
+        ],
+    ),
+    (
+        "Tabs and Panes",
+        &[
+            Action("win.split-right"),
+            Action("win.move-tab-left"),
+            Action("win.move-tab-right"),
+            Key("Focus the Next or Previous Pane", "F6 <Shift>F6"),
         ],
     ),
     ("Camera", &[Action("win.shoot"), Action("win.focus")]),
@@ -843,6 +913,7 @@ mod tests {
     fn facts(local: bool, current: Vec<Item>) -> Facts {
         Facts {
             library: true,
+            loose: false,
             local,
             front: Front::Grid,
             selected: current.len(),
@@ -897,6 +968,7 @@ mod tests {
     fn a_terminal_keeps_only_its_own_chords() {
         assert!(kept_in_terminal("win.terminal", "<Primary>j"));
         assert!(kept_in_terminal("win.close-tab", "<Primary>w"));
+        assert!(kept_in_terminal("win.move-tab-left", "<Shift><Alt>Left"));
         assert!(kept_in_terminal("win.copy-edits", "<Primary><Shift>c"));
         assert!(kept_in_terminal("win.commands", "<Primary><Shift>p"));
         for (action, accel) in [
@@ -904,6 +976,7 @@ mod tests {
             ("win.commands", "<Primary>p"),
             ("app.quit", "<Primary>q"),
             ("win.rename", "F2"),
+            ("win.split-right", "<Primary>backslash"),
         ] {
             assert!(!kept_in_terminal(action, accel), "{action}");
         }

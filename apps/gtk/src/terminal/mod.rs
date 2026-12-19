@@ -13,7 +13,7 @@ mod holder;
 mod links;
 mod tabs;
 
-pub use tabs::{focused, install, let_go, reattach, repaint, sweep};
+pub use tabs::{close_page, focused, install, let_go, reattach, repaint, sweep};
 
 use crate::window::Window;
 use adw::prelude::*;
@@ -118,7 +118,7 @@ fn open(
     // Before the append, which maps a view on screen at once, so the first frame has the theme's
     // colours and never VTE's own.
     view.connect_map(paint);
-    let page = window.tabs.append(&scroller);
+    let page = window.tabs().append(&scroller);
     page.set_title(title.unwrap_or("Terminal"));
     page.set_icon(Some(&gio::ThemedIcon::new("utilities-terminal-symbolic")));
     view.connect_window_title_changed(glib::clone!(
@@ -158,8 +158,8 @@ fn install_keys(term: &Rc<Term>) {
         gtk::CallbackAction::new(move |_, _| {
             if let Some(window) = window.upgrade() {
                 match next {
-                    true => window.tabs.select_next_page(),
-                    false => window.tabs.select_previous_page(),
+                    true => window.tabs().select_next_page(),
+                    false => window.tabs().select_previous_page(),
                 };
             }
             glib::Propagation::Stop
@@ -306,4 +306,11 @@ pub struct Terminals {
     open: RefCell<Vec<Rc<Term>>>,
     /// Whether the window has said that its shells are not held, which it says once.
     told_unheld: Cell<bool>,
+}
+
+impl Terminals {
+    /// Whether `child` is the page of one of the shells, which stay in their window.
+    pub fn shows(&self, child: &gtk::Widget) -> bool {
+        self.open.borrow().iter().any(|t| t.page.child() == *child)
+    }
 }

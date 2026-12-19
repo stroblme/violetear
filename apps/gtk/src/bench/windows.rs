@@ -1,0 +1,590 @@
+//! The drills of several windows, `COLIBRI_BENCH_WINDOWS`, which open libraries beside the one a
+//! launch opened. They write into the recent libraries, so they refuse a library outside `/tmp`.
+
+use super::dialogs::poll;
+use super::loupe::xtest;
+use super::{fail, ready};
+use crate::palette::{self, Mode};
+use crate::views::Front;
+use crate::window::Window;
+use adw::prelude::*;
+use gtk::glib;
+use std::cell::Cell;
+use std::rc::Rc;
+
+/// `COLIBRI_BENCH_WINDOWS`: New Window twice, which presents one start screen, a folder opened
+/// from the window with a library, which the start screen takes, the same folder again, which
+/// raises its window, and a third library picked in Open Recent with Shift+Return, which takes the
+/// place of the library of the window it was picked in.
+pub fn windows(window: &Rc<Window>) {
+    let mut step = 0;
+    let pressed: Rc<Cell<bool>> = Rc::default();
+    let (mut root, mut other, mut third) = Default::default();
+    poll(window, move |window| {
+        keep_chrome(window);
+        if step == 0 {
+            let Some(walked) = ready(window, 1, "windows") else {
+                return false;
+            };
+            root = walked;
+        }
+        let windows = window.shell.windows();
+        let name = |w: &Window| w.library().map(|l| l.name()).unwrap_or_default();
+        match step {
+            0 => {
+                (other, third) = (root.with_file_name("library"), root.with_file_name("third"));
+                if let Err(e) = std::fs::create_dir_all(&third) {
+                    fail("windows", &format!("cannot make the third library: {e}"));
+                }
+                let _ = WidgetExt::activate_action(&window.window, "app.new-window", None);
+                let _ = WidgetExt::activate_action(&window.window, "app.new-window", None);
+            }
+            1 => {
+                let start = windows.get(1).is_some_and(|w| w.library().is_none());
+                println!("bench windows new windows={} start={start}", windows.len());
+                if windows.len() != 2 || !start {
+                    fail("windows", "New Window never showed one start screen");
+                }
+                // What Open Folder…'s chooser does with the folder picked.
+                window.open(&other);
+            }
+            2 => {
+                let Some(new) = windows.get(1).filter(|w| w.library().is_some()) else {
+                    return false;
+                };
+                if let Some(dir) = shots() {
+                    let first = super::shot(&window.window, &dir.join("two-windows-first.png"));
+                    if !first || !super::shot(&new.window, &dir.join("two-windows-second.png")) {
+                        return false;
+                    }
+                }
+                println!(
+                    "bench windows folder windows={} here={} there={}",
+                    windows.len(),
+                    name(window),
+                    name(new)
+                );
+                if windows.len() != 2 || !window.is_open(&root.display().to_string()) {
+                    fail(
+                        "windows",
+                        "the folder never opened in the start screen's window",
+                    );
+                }
+                window.open(&other);
+            }
+            3 => {
+                println!("bench windows raised windows={}", windows.len());
+                if windows.len() != 2 || !window.is_open(&root.display().to_string()) {
+                    fail(
+                        "windows",
+                        "opening the folder again opened it a second time",
+                    );
+                }
+                window.shell.update(|c| c.touch_library(&third));
+                // Over the second window, which X stacks above it at the same place.
+                window.window.present();
+                let recent = palette::open(window, Mode::Libraries);
+                recent.type_query("third");
+                let pressed = pressed.clone();
+                glib::timeout_add_local_once(std::time::Duration::from_millis(800), move || {
+                    glib::spawn_future_local(async move {
+                        xtest("move 550 192; focus; key shift+Return; sleep 0.3").await;
+                        pressed.set(true);
+                    });
+                });
+            }
+            4 if pressed.get() => {
+                if !window.is_open(&third.display().to_string()) {
+                    return false;
+                }
+                println!(
+                    "bench windows here windows={} here={}",
+                    windows.len(),
+                    name(window)
+                );
+                if windows.len() != 2 {
+                    fail(
+                        "windows",
+                        "Shift+Return opened the library in another window",
+                    );
+                }
+                // A second launch on the library the second window has open.
+                spawn_with(&other);
+                let pressed = pressed.clone();
+                pressed.set(false);
+                glib::timeout_add_local_once(std::time::Duration::from_millis(1500), move || {
+                    pressed.set(true)
+                });
+            }
+            5 if pressed.get() => {
+                if windows.len() != 2 {
+                    fail(
+                        "windows",
+                        "a second launch opened a library a window has open",
+                    );
+                }
+                // Then on the first library, which no window has open now.
+                spawn_with(&root);
+            }
+            6 => {
+                let Some(new) = windows.get(2) else {
+                    return false;
+                };
+                if !new.is_open(&root.display().to_string()) {
+                    return false;
+                }
+                println!("bench windows launched raised=2 new={}", windows.len());
+                return true;
+            }
+            _ => return false,
+        }
+        step += 1;
+        false
+    });
+}
+
+/// Launch colibri again on `path`, which hands it to this instance.
+fn spawn_with(path: &std::path::Path) {
+    let exe = std::env::current_exe().unwrap_or_default();
+    if let Err(e) = std::process::Command::new(exe).arg(path).spawn() {
+        fail("windows", &format!("cannot launch colibri again: {e}"));
+    }
+}
+
+/// `COLIBRI_BENCH_SINGLE`, on a launch that named a photo of the generated library's copy: the
+/// photo in the loupe of a window with no library, which offers no view of a whole library, steps
+/// on to the next photo of its folder and rates it into its sidecar, then a second launch on a
+/// photo of another folder, which opens in a window of its own, and one on a photo of the first
+/// folder, which the first window shows.
+pub fn single(window: &Rc<Window>) {
+    let mut step = 0;
+    let mut opened = String::new();
+    // The polls the stepped photo has shown for, and where its edit is saved.
+    let mut settled = 0;
+    let mut saving: Option<std::path::PathBuf> = None;
+    poll(window, move |window| {
+        keep_chrome(window);
+        let Some(loupe) = window.loupe().filter(|_| window.loose.get()) else {
+            return false;
+        };
+        let Some(item) = loupe.item() else {
+            return false;
+        };
+        let Some(folder) = super::root_of(window) else {
+            return false;
+        };
+        super::only_in_tmp("single", &folder);
+        let windows = window.shell.windows();
+        let offered = |action: &str| window.listed(action);
+        match step {
+            0 => {
+                opened = item.rel();
+                let grid = window.grid().is_some_and(|g| g.page.parent().is_some());
+                println!(
+                    "bench single opened={opened} grid={grid} map={} duplicates={} search={} rate={}",
+                    offered("win.map"),
+                    offered("win.find-duplicates"),
+                    offered("win.search"),
+                    offered("win.rate"),
+                );
+                if grid || offered("win.map") || offered("win.find-duplicates") {
+                    fail(
+                        "single",
+                        "the window with no library offers a view of a whole library",
+                    );
+                }
+                loupe.press(gtk::gdk::Key::Right);
+                loupe.press(gtk::gdk::Key::_3);
+                // Escape has no grid to go back to.
+                loupe.press(gtk::gdk::Key::Escape);
+            }
+            1 => {
+                let stepped = item.rel();
+                let path = folder.join(&stepped);
+                let rated = colibri_core::sidecar::read(&path)
+                    .ok()
+                    .and_then(|m| m.rating);
+                if stepped == opened || rated != Some(3) {
+                    return false;
+                }
+                // Once the Edit pane holds it, and the picture once the photo shows and the
+                // sidebar has turned to Info.
+                let Some(edited) = window.edit.item() else {
+                    return false;
+                };
+                settled += u32::from(loupe.zoom().is_some());
+                if shots().is_some() && settled < 25 {
+                    return false;
+                }
+                if let Some(dir) = shots()
+                    && !super::shot(&window.window, &dir.join("single-file-window.png"))
+                {
+                    return false;
+                }
+                println!(
+                    "bench single stepped={stepped} rated=3 title={}",
+                    window.title.title()
+                );
+                // Edited, and saved as Save As saves it, into `edited` beside it.
+                window.edit.change("exposure", |p| p.exposure = 0.5);
+                let params = window.edit.params(&edited.rel());
+                let dest = folder.join("edited").join(&stepped);
+                let (window, saved) = (window.clone(), dest.clone());
+                glib::spawn_future_local(async move {
+                    let opts = colibri_core::export::ExportOptions::default();
+                    let done = crate::edit::save::save_to(&window, &edited, params, saved, opts);
+                    if let Err(e) = done.await {
+                        fail("single", &format!("cannot save the edit: {e}"));
+                    }
+                });
+                saving = Some(dest);
+            }
+            2 => {
+                let Some(dest) = saving.as_ref().filter(|d| d.is_file()) else {
+                    return false;
+                };
+                let name = dest.file_name().unwrap_or_default().to_string_lossy();
+                println!("bench single saved={name}");
+                let other = folder
+                    .parent()
+                    .and_then(|p| p.parent())
+                    .map(|library| library.join("2026/2026-01 Family"));
+                let other = other.and_then(|f| first_photo(&f));
+                let Some(other) = other else {
+                    fail("single", "no photo in the Family folder");
+                };
+                launch(&other);
+            }
+            3 => {
+                let Some(new) = windows.get(1) else {
+                    return false;
+                };
+                let shown = new.loupe().and_then(|l| l.item()).map(|i| i.rel());
+                let Some(shown) = shown.filter(|_| new.loose.get()) else {
+                    return false;
+                };
+                println!(
+                    "bench single handed windows={} opened={shown}",
+                    windows.len()
+                );
+                launch(&folder.join(&opened));
+            }
+            4 => {
+                if item.rel() != opened {
+                    return false;
+                }
+                println!(
+                    "bench single same-folder windows={} shown={opened}",
+                    windows.len()
+                );
+                if windows.len() != 2 {
+                    fail(
+                        "single",
+                        "a photo of the first window's folder opened another window",
+                    );
+                }
+                return true;
+            }
+            _ => return false,
+        }
+        step += 1;
+        false
+    });
+}
+
+/// Where the drills of windows, panes, a single file and the map's fan put their pictures, from
+/// `COLIBRI_BENCH_SHOTS`, whose windows keep their chrome, as focus mode would fade it under the
+/// drill's keys.
+pub(super) fn shots() -> Option<std::path::PathBuf> {
+    std::env::var_os("COLIBRI_BENCH_SHOTS").map(std::path::PathBuf::from)
+}
+
+/// Turn focus mode off where the drill takes pictures ([`shots`]).
+pub(super) fn keep_chrome(window: &Window) {
+    if shots().is_some() && window.shell.config.borrow().focus_mode {
+        window.shell.update(|c| c.focus_mode = false);
+    }
+}
+
+/// Where on `window` the middle of the last tab of its `pane`th pane's bar stands. libadwaita's
+/// tabs are private widgets, found by their CSS name.
+fn last_tab(window: &Window, pane: usize) -> Option<(f32, f32)> {
+    let bar = window.splits.borrow().get(pane)?.bar.clone();
+    let mut tabs = Vec::new();
+    let mut widgets: Vec<gtk::Widget> = vec![bar.upcast()];
+    while let Some(widget) = widgets.pop() {
+        if widget.css_name() == "tab" && widget.is_drawable() {
+            tabs.extend(widget.compute_bounds(&window.window).map(|b| b.center()));
+        }
+        let mut child = widget.first_child();
+        while let Some(widget) = child {
+            child = widget.next_sibling();
+            widgets.push(widget);
+        }
+    }
+    let last = tabs.into_iter().max_by(|a, b| a.x().total_cmp(&b.x()))?;
+    Some((last.x(), last.y()))
+}
+
+/// The XTEST steps of a drag from `from` to `to`, out past the drag threshold first and then in
+/// ten steps, slow enough for GTK to begin the drag, after accent's drills. The pointer comes from
+/// the sidebar, as a bar a drop just landed on begins no drag before the pointer has left it.
+fn drag((x, y): (f32, f32), (tx, ty): (f32, f32)) -> String {
+    let out = x + 30.0;
+    let steps: String = (1..=10)
+        .map(|i| {
+            let f = i as f32 / 10.0;
+            format!(
+                "move {} {}; sleep 0.03; ",
+                out + (tx - out) * f,
+                y + (ty - y) * f
+            )
+        })
+        .collect();
+    format!(
+        "move 150 700; sleep 0.3; move {x} {y}; sleep 0.3; down; sleep 0.1; move {} {y}; \
+         sleep 0.05; move {} {y}; \
+         sleep 0.05; move {out} {y}; sleep 0.1; {steps}sleep 0.3; up; sleep 0.8",
+        x + 10.0,
+        x + 20.0
+    )
+}
+
+/// The first photo by name directly in `folder`.
+fn first_photo(folder: &std::path::Path) -> Option<std::path::PathBuf> {
+    let mut photos: Vec<std::path::PathBuf> = (std::fs::read_dir(folder).ok()?.flatten())
+        .map(|e| e.path())
+        .filter(|p| colibri_core::Kind::of(p) == Some(colibri_core::Kind::Image))
+        .collect();
+    photos.sort();
+    photos.into_iter().next()
+}
+
+/// Launch colibri again on `path`, which hands it to this instance.
+fn launch(path: &std::path::Path) {
+    let exe = std::env::current_exe().unwrap_or_default();
+    if let Err(e) = std::process::Command::new(exe).arg(path).spawn() {
+        fail("single", &format!("cannot launch colibri again: {e}"));
+    }
+}
+
+/// `COLIBRI_BENCH_PANES`: the loupe split right by `Ctrl+\`, which opens its photo in a second
+/// loupe, stepped there with Right and rated with `4`, which the photo of the pane in front takes,
+/// then a click into the first pane and `F6` back into the second, the grid moved into the second
+/// by `Shift+Alt+Right`, the first pane closed with its tabs, the map moved into a pane below, the
+/// loupe's tab dragged onto its middle and back onto the first pane's bar, and moved to a new
+/// window.
+pub fn panes(window: &Rc<Window>) {
+    let mut step = 0;
+    let pressed: Rc<Cell<bool>> = Rc::default();
+    let press = |steps: String, pressed: &Rc<Cell<bool>>| {
+        let pressed = pressed.clone();
+        pressed.set(false);
+        glib::spawn_future_local(async move {
+            xtest(&steps).await;
+            pressed.set(true);
+        });
+    };
+    let shots = shots();
+    let mut left = String::new();
+    poll(window, move |window| {
+        keep_chrome(window);
+        if step == 0 && ready(window, 2, "panes").is_none() {
+            return false;
+        }
+        let panes = window.splits.borrow().len();
+        let loupes = window.loupes.borrow().clone();
+        let shown = |i: usize| (loupes.get(i)).and_then(|l| l.item()).map(|i| i.rel());
+        let current = || {
+            window
+                .current()
+                .first()
+                .map(|i| i.rel())
+                .unwrap_or_default()
+        };
+        // Where on the window the middle of the `i`th pane's bar and of its tabs stand.
+        let pane_at = |i: usize| {
+            let panes = window.splits.borrow();
+            let pane = panes.get(i)?;
+            let bar = pane.bar.compute_bounds(&window.window)?;
+            let all = pane.widget().compute_bounds(&window.window)?;
+            Some((
+                (bar.x() + 40.0, bar.y() + bar.height() / 2.0),
+                (all.x() + all.width() / 2.0, all.y() + all.height() / 2.0),
+            ))
+        };
+        match step {
+            // A JPEG, which the loupe decodes where a video's placeholder would not play.
+            0 => {
+                let grid = window.grid();
+                let jpeg = grid.and_then(|g| g.items().position(|i| i.rel().ends_with(".JPG")));
+                window.open_loupe(jpeg.unwrap_or_default() as u32);
+            }
+            1 => {
+                if window.front() != Front::Loupe {
+                    return false;
+                }
+                press(
+                    "move 700 400; focus; key ctrl+backslash; sleep 0.3".into(),
+                    &pressed,
+                );
+            }
+            // Once the second loupe has the keyboard.
+            2 if pressed.get() => {
+                let focus = gtk::prelude::GtkWindowExt::focus(&window.window);
+                let second = loupes
+                    .get(1)
+                    .map(|l| l.page.clone().upcast::<gtk::Widget>());
+                let held = focus
+                    .zip(second)
+                    .is_some_and(|(f, s)| f == s || f.is_ancestor(&s));
+                if !held {
+                    return false;
+                }
+                press("key Right; sleep 0.3; key 4; sleep 0.3".into(), &pressed);
+            }
+            3 if pressed.get() => {
+                let right = shown(1).unwrap_or_default();
+                left = shown(0).unwrap_or_default();
+                let root = super::root_of(window).unwrap_or_default();
+                let rated = colibri_core::sidecar::read(&root.join(&right)).ok();
+                if rated.and_then(|m| m.rating) != Some(4) && left != right {
+                    return false;
+                }
+                if let Some(dir) = &shots
+                    && !super::shot(&window.window, &dir.join("split-two-loupes.png"))
+                {
+                    return false;
+                }
+                println!(
+                    "bench panes split panes={panes} loupes={} left={left} right={right} current={}",
+                    loupes.len(),
+                    current()
+                );
+                if panes != 2 || loupes.len() != 2 || left == right || current() != right {
+                    fail(
+                        "panes",
+                        "Ctrl+\\ never split the loupe into a second one beside it",
+                    );
+                }
+                let Some((_, (x, y))) = pane_at(0) else {
+                    fail("panes", "the first pane has no place");
+                };
+                press(format!("move {x} {y}; down; up; sleep 0.4"), &pressed);
+            }
+            4 if pressed.get() => {
+                println!("bench panes front=first current={}", current());
+                if current() != left {
+                    fail(
+                        "panes",
+                        "a click into the first pane never brought it to the front",
+                    );
+                }
+                press("key F6; sleep 0.4".into(), &pressed);
+            }
+            // F6, GtkPaned's own key, took the keyboard into the second pane.
+            5 if pressed.get() => {
+                println!("bench panes f6 current={}", current());
+                if current() == left {
+                    fail("panes", "F6 never brought the second pane to the front");
+                }
+                window.grid_with(None);
+                press("key shift+alt+Right; sleep 0.5".into(), &pressed);
+            }
+            6 if pressed.get() => {
+                let second = window.splits.borrow().get(1).cloned();
+                let moved = second.is_some_and(|p| {
+                    let grid = window
+                        .grid()
+                        .map(|g| g.page.clone().upcast::<gtk::Widget>());
+                    (p.pages().iter()).any(|t| grid.as_ref() == Some(&t.child()))
+                });
+                println!("bench panes moved grid={moved} panes={panes}");
+                if !moved || panes != 2 {
+                    fail(
+                        "panes",
+                        "Shift+Alt+Right never moved the grid into the pane beside",
+                    );
+                }
+                let first = window.splits.borrow().first().cloned();
+                if let Some(first) = first {
+                    window.set_active(&first);
+                }
+                let _ = WidgetExt::activate_action(&window.window, "win.close-pane-tabs", None);
+            }
+            7 => {
+                if panes != 1 {
+                    return false;
+                }
+                println!("bench panes closed panes={panes} loupes={}", loupes.len());
+                crate::map::open(window);
+                let _ = WidgetExt::activate_action(&window.window, "win.move-tab-down", None);
+                // Until the new pane is laid out, as its drop sheet takes no drag before.
+                press("sleep 0.6".into(), &pressed);
+            }
+            // The loupe's tab, the last of the first pane's, dragged onto the middle of the
+            // second, which holds the map, then back onto the first's bar.
+            8 if pressed.get() => {
+                let Some((_, (x1, y1))) = pane_at(1).filter(|_| panes == 2) else {
+                    return false;
+                };
+                let Some((x0, y0)) = last_tab(window, 0) else {
+                    return false;
+                };
+                press(drag((x0, y0), (x1, y1)), &pressed);
+            }
+            9 if pressed.get() => {
+                let second = window.splits.borrow().get(1).map_or(0, |p| p.pages().len());
+                println!("bench panes dragged into=middle panes={panes} second={second}");
+                if panes != 2 || second != 2 {
+                    fail(
+                        "panes",
+                        "the loupe's tab dragged onto the second pane's middle never moved there",
+                    );
+                }
+                // Back onto the empty end of the first pane's bar, past its pinned grid, which
+                // takes no other tab.
+                let bar = window.splits.borrow().first().map(|p| p.bar.clone());
+                let end = bar.and_then(|b| b.compute_bounds(&window.window));
+                let end = end.map(|b| (b.x() + b.width() - 30.0, b.y() + b.height() / 2.0));
+                let (Some((x0, y0)), Some((x1, y1))) = (last_tab(window, 1), end) else {
+                    fail("panes", "the panes show no tabs");
+                };
+                press(drag((x0, y0), (x1, y1)), &pressed);
+            }
+            10 if pressed.get() => {
+                let second = window.splits.borrow().get(1).map_or(0, |p| p.pages().len());
+                println!("bench panes dragged into=bar panes={panes} second={second}");
+                if panes != 2 || second != 1 {
+                    fail(
+                        "panes",
+                        "the loupe's tab dragged onto the first pane's bar never moved there",
+                    );
+                }
+                // Move to New Window on it, which a tab let go outside every window runs too, as
+                // a drag let go over Xvfb's bare root window never ends.
+                let page = (loupes.iter()).find_map(|l| window.page_of(&l.page));
+                if let Some(page) = page {
+                    window.bring_page(&page);
+                }
+                let _ = WidgetExt::activate_action(&window.window, "win.move-to-new-window", None);
+                press("sleep 1".into(), &pressed);
+            }
+            11 if pressed.get() => {
+                let windows = window.shell.windows();
+                let apart = windows.get(1).is_some_and(|w| w.loose.get());
+                println!("bench panes apart windows={} loose={apart}", windows.len());
+                if !apart {
+                    fail(
+                        "panes",
+                        "the loupe moved to a new window never opened in one of its own",
+                    );
+                }
+                return true;
+            }
+            _ => return false,
+        }
+        step += 1;
+        false
+    });
+}

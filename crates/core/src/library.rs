@@ -141,6 +141,28 @@ impl Library {
         })
     }
 
+    /// The photos directly in the folder `dir`, and none of its subfolders', read as a library of
+    /// their own into an index held in memory, with no worker to watch them, as a window with no
+    /// library shows a file and steps through its folder (user decision 2026-12-19). Nothing but
+    /// their sidecars is written, so the folder never becomes a library.
+    pub fn loose(dir: &Path) -> Result<Library> {
+        // SQLite's name for a database held in memory, which no other connection shares.
+        let mut index = Index::open_at(Path::new(":memory:"))?;
+        let listed = std::fs::read_dir(dir).map_err(|e| Error::io(dir.display(), e))?;
+        let rels: Vec<String> = (listed.flatten())
+            .filter_map(|entry| entry.file_name().into_string().ok())
+            .filter(|name| !name.starts_with('.') && Kind::of(Path::new(name)).is_some())
+            .collect();
+        walk::sync(&mut index, dir, &rels, &AtomicBool::new(false))?;
+        Ok(Library {
+            root: dir.to_path_buf(),
+            index: Mutex::new(index),
+            writing: Mutex::default(),
+            inbox: mpsc::channel().0,
+            stop: Arc::default(),
+        })
+    }
+
     pub fn root(&self) -> &Path {
         &self.root
     }
@@ -612,6 +634,31 @@ mod tests {
             }
         }
         seen
+    }
+
+    /// A loose folder lists its own photos and not its subfolders', writes a sidecar on a cull
+    /// and leaves no index behind.
+    #[test]
+    fn a_loose_folder_reads_its_own_photos_alone() {
+        let root = library();
+        let alps = root.path().join("2025/2025-08 Alps");
+        let loose = Library::loose(&alps).unwrap();
+        let rels: Vec<String> = (loose.photos_under("", &Query::default()).unwrap())
+            .into_iter()
+            .map(|p| p.rel)
+            .collect();
+        assert_eq!(rels.len(), 3, "{rels:?}");
+        assert!(rels.iter().all(|rel| !rel.contains('/')), "{rels:?}");
+        let before = Meta::default();
+        let after = Meta {
+            rating: Some(4),
+            ..Meta::default()
+        };
+        loose.edit_meta("IMG_0101.JPG", &before, &after).unwrap();
+        assert!(alps.join("IMG_0101.JPG.xmp").is_file());
+        let photo = loose.photo_at("IMG_0101.JPG").unwrap().unwrap();
+        assert_eq!(photo.meta.rating, Some(4));
+        assert!(!root.path().join(":memory:").exists() && !Path::new(":memory:").exists());
     }
 
     #[test]

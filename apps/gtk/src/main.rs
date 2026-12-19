@@ -46,6 +46,7 @@ mod moves;
 mod nextcloud;
 mod opening;
 mod palette;
+mod panes;
 mod place;
 mod print;
 mod quality;
@@ -113,6 +114,7 @@ fn main() -> glib::ExitCode {
         let shell = shell.clone();
         move |app| {
             shell.start();
+            shell.install_app_actions(app);
             let shell = shell.clone();
             adw::StyleManager::default().connect_dark_notify(move |_| {
                 theme::refresh();
