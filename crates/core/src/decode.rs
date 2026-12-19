@@ -26,8 +26,8 @@ pub struct Rgba32F {
 pub struct Decoded {
     /// Upright, straight alpha, values below 0 and above 1 kept.
     pub pixels: Rgba32F,
-    /// The profile the file's pixels are in, its embedded ICC profile or one made of a PNG's cICP
-    /// or gAMA, `None` for a file read as sRGB.
+    /// The profile the file's pixels are in, its embedded ICC profile, one made of a PNG's cICP or
+    /// gAMA, or Rec.2020's for CMYK ink converted into it, `None` for a file read as sRGB.
     pub icc: Option<Vec<u8>>,
     /// The file's raw EXIF, a TIFF structure, its Orientation reset to upright as the pixels are.
     pub exif: Option<Vec<u8>>,
@@ -139,7 +139,18 @@ pub(crate) fn read(path: &Path) -> Result<Source> {
         .and_then(|resources| iptc(&resources));
     // From the EXIF just read, or a TIFF's own tag.
     let orientation = decoder.orientation().map_err(failed)?;
-    let image = DynamicImage::from_decoder(decoder).map_err(failed)?;
+    let cmyk = (icc.as_deref())
+        .filter(|icc| color::is_cmyk(icc))
+        .map(|profile| Ok::<_, Error>(color::from_cmyk(ink(path, jpeg)?, profile)))
+        .transpose()?
+        .flatten();
+    let image = match cmyk {
+        Some((image, rgb)) => {
+            icc = Some(rgb);
+            image
+        }
+        None => DynamicImage::from_decoder(decoder).map_err(failed)?,
+    };
     Ok(Source {
         image,
         icc,
@@ -158,6 +169,67 @@ fn png_info(path: &Path) -> Result<png::Info<'static>> {
         .read_info()
         .map_err(|e| Error::Decode(format!("{}: {e}", path.display())))?;
     Ok(reader.info().clone())
+}
+
+/// A CMYK JPEG's or TIFF's ink, four 16-bit values a pixel from none to full, read past `image`,
+/// which turns CMYK into RGB by a formula of its own.
+fn ink(path: &Path, jpeg: bool) -> Result<(u32, u32, Vec<u16>)> {
+    let failed = |e: &dyn std::fmt::Display| Error::Decode(format!("{}: {e}", path.display()));
+    let wide = |v: u8| u16::from(v) * 257;
+    if !jpeg {
+        let file = std::fs::File::open(path).map_err(|e| Error::io(path.display(), e))?;
+        let mut tiff =
+            tiff::decoder::Decoder::new(std::io::BufReader::new(file)).map_err(|e| failed(&e))?;
+        let (width, height) = tiff.dimensions().map_err(|e| failed(&e))?;
+        let ink = match tiff.read_image().map_err(|e| failed(&e))? {
+            tiff::decoder::DecodingResult::U8(v) => v.into_iter().map(wide).collect(),
+            tiff::decoder::DecodingResult::U16(v) => v,
+            _ => return Err(failed(&"CMYK of neither 8 nor 16 bits")),
+        };
+        return Ok((width, height, ink));
+    }
+    use zune_core::{bytestream::ZCursor, colorspace::ColorSpace, options::DecoderOptions};
+    let bytes = std::fs::read(path).map_err(|e| Error::io(path.display(), e))?;
+    let mut decoder = zune_jpeg::JpegDecoder::new(ZCursor::new(&bytes[..]));
+    decoder.decode_headers().map_err(|e| failed(&e))?;
+    // zune-jpeg hands YCCK out only as it is stored, its cyan, magenta and yellow turned into
+    // YCbCr as the RGB of a photo is.
+    let ycck = decoder.input_colorspace() == Some(ColorSpace::YCCK);
+    let options = (DecoderOptions::default())
+        .set_strict_mode(false)
+        .set_max_width(usize::MAX)
+        .set_max_height(usize::MAX)
+        .jpeg_set_out_colorspace(if ycck {
+            ColorSpace::YCCK
+        } else {
+            ColorSpace::CMYK
+        });
+    decoder.set_options(options);
+    let samples = decoder.decode().map_err(|e| failed(&e))?;
+    let (width, height) = decoder.dimensions().expect("the headers are read");
+    // ponytail: inverted as Adobe stores CMYK, which Photoshop and the IJG's library write every
+    // CMYK JPEG as, beside a marker saying so, and one without the marker shows as its negative.
+    let ink = (samples.as_chunks::<4>().0.iter())
+        .flat_map(|&[a, b, c, k]| {
+            let [c, m, y] = match ycck {
+                true => ycc_to_rgb(a, b, c),
+                false => [255 - a, 255 - b, 255 - c],
+            };
+            [c, m, y, 255 - k].map(wide)
+        })
+        .collect();
+    Ok((width as u32, height as u32, ink))
+}
+
+/// JFIF's YCbCr as RGB.
+fn ycc_to_rgb(y: u8, cb: u8, cr: u8) -> [u8; 3] {
+    let (y, cb, cr) = (f32::from(y), f32::from(cb) - 128.0, f32::from(cr) - 128.0);
+    let rgb = [
+        y + 1.402 * cr,
+        y - 0.344_136 * cb - 0.714_136 * cr,
+        y + 1.772 * cb,
+    ];
+    rgb.map(|v| v.round().clamp(0.0, 255.0) as u8)
 }
 
 /// The IPTC-IIM datasets among Photoshop's image `resources`, each `8BIM`, its id, its name as a
@@ -438,6 +510,92 @@ mod tests {
             let rgb = first(&path);
             assert!(grey_at(rgb, want), "{name}: {rgb:?} for {want}");
         }
+    }
+
+    #[test]
+    fn a_grey_profile_is_converted_as_grey() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("grey.png");
+        let mut out = Vec::new();
+        let mut encoder = PngEncoder::new(&mut out);
+        let linear = moxcms::ColorProfile::new_gray_with_gamma(1.0);
+        encoder.set_icc_profile(linear.encode().unwrap()).unwrap();
+        encoder
+            .write_image(&[128], 1, 1, ExtendedColorType::L8)
+            .unwrap();
+        std::fs::write(&path, out).unwrap();
+        let rgb = first(&path);
+        assert!(grey_at(rgb, LINEAR_128), "{rgb:?}");
+    }
+
+    /// A CMYK profile whose paper is white and whose every ink is black, so that black ink alone
+    /// mixes linearly between the two, to D50's XYZ halved at half of it.
+    fn cmyk_profile() -> Vec<u8> {
+        use moxcms::{LutDataType, LutStore, LutType, LutWarehouse};
+        // XYZ in 16 bits, 1.0 at 0x8000, the first input the slowest of the grid's corners.
+        let white = [31595u16, 32768, 27030];
+        let clut = (0..16).flat_map(|i| if i == 0 { white } else { [0; 3] });
+        let lut = LutWarehouse::Lut(LutDataType {
+            num_input_channels: 4,
+            num_output_channels: 3,
+            num_clut_grid_points: 2,
+            matrix: moxcms::Matrix3d::IDENTITY,
+            num_input_table_entries: 2,
+            num_output_table_entries: 2,
+            input_table: LutStore::Store16([0, 65535].repeat(4)),
+            clut_table: LutStore::Store16(clut.collect()),
+            output_table: LutStore::Store16([0, 65535].repeat(3)),
+            lut_type: LutType::Lut16,
+        });
+        let d50 = moxcms::Xyzd {
+            x: 0.9642,
+            y: 1.0,
+            z: 0.8249,
+        };
+        let mut cmyk = moxcms::ColorProfile::default();
+        cmyk.color_space = moxcms::DataColorSpace::Cmyk;
+        cmyk.pcs = moxcms::DataColorSpace::Xyz;
+        cmyk.profile_class = moxcms::ProfileClass::OutputDevice;
+        cmyk.white_point = d50;
+        cmyk.media_white_point = Some(d50);
+        cmyk.lut_a_to_b_perceptual = Some(lut.clone());
+        cmyk.lut_a_to_b_colorimetric = Some(lut);
+        cmyk.encode().unwrap()
+    }
+
+    #[test]
+    fn a_cmyk_profile_is_converted_as_cmyk() {
+        let dir = tempfile::tempdir().unwrap();
+        let icc = cmyk_profile();
+        // Half black ink, which `image`'s own formula would read as RGB 128 in sRGB.
+        let ink = [0, 0, 0, 128u8];
+        for (name, color) in [
+            ("cmyk.jpg", jpeg_encoder::ColorType::Cmyk),
+            ("ycck.jpg", jpeg_encoder::ColorType::CmykAsYcck),
+        ] {
+            let path = dir.path().join(name);
+            let mut out = Vec::new();
+            let mut encoder = jpeg_encoder::Encoder::new(&mut out, 100);
+            encoder.add_icc_profile(&icc).unwrap();
+            encoder.encode(&ink.repeat(64), 8, 8, color).unwrap();
+            std::fs::write(&path, out).unwrap();
+            let rgb = first(&path);
+            assert!((rgb[1] - 0.5).abs() < 0.02, "{name}: {rgb:?}");
+        }
+        let path = dir.path().join("cmyk.tif");
+        let mut out = std::io::Cursor::new(Vec::new());
+        let mut tiff = tiff::encoder::TiffEncoder::new(&mut out).unwrap();
+        // Large enough for `image` to read its profile (ISSUES.md).
+        let mut image = tiff
+            .new_image::<tiff::encoder::colortype::CMYK8>(128, 128)
+            .unwrap();
+        (image.encoder())
+            .write_tag(tiff::tags::Tag::IccProfile, &icc[..])
+            .unwrap();
+        image.write_data(&ink.repeat(128 * 128)).unwrap();
+        std::fs::write(&path, out.into_inner()).unwrap();
+        let rgb = first(&path);
+        assert!((rgb[1] - 0.5).abs() < 0.02, "cmyk.tif: {rgb:?}");
     }
 
     #[test]

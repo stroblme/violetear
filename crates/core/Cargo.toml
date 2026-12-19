@@ -39,6 +39,10 @@ toml = "1"
 toml_edit = { version = "0.25", default-features = false, features = ["parse", "display"] }
 # Decodes JPEG, PNG, TIFF, WebP and GIF with their ICC profiles and EXIF (`decode`).
 image = { version = "0.25", default-features = false, features = ["jpeg", "png", "tiff", "webp", "gif"] }
+# A CMYK JPEG's ink as it is stored, which `image` turns into RGB by a formula of its own
+# (`decode`). The copies `image` pulls in.
+zune-jpeg = "0.5"
+zune-core = "0.5"
 # Colour conversion, exact in f32 with `extended_range` (`color`). 0.8 shares the copy `image` pulls in.
 moxcms = { version = "0.8", features = ["extended_range"] }
 # Previews and thumbnails shrunk on several threads, straight from a `DynamicImage`.

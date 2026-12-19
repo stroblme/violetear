@@ -79,9 +79,10 @@ pub(crate) fn png_profile(info: &png::Info, icc: Option<Vec<u8>>) -> Option<Vec<
     profile.encode().ok()
 }
 
-/// What `create` makes from the profile in `icc`, or from sRGB for a file without one. A profile
-/// that does not parse or convert, or is grey or CMYK while `image` hands out RGB, is read as sRGB
-/// too and taken out of `icc`, so that a save does not tag the pixels with it.
+/// What `create` makes from the profile in `icc`, or from sRGB for a file without one. A grey
+/// profile counts as [`grey_as_rgb`] makes it. A profile that does not parse or convert, or is
+/// CMYK while the pixels are RGB, is read as sRGB too and taken out of `icc`, so that a save does
+/// not tag the pixels with it.
 fn from_file<T: ?Sized>(
     icc: &mut Option<Vec<u8>>,
     create: impl Fn(&ColorProfile) -> Result<Arc<T>, CmsError>,
@@ -89,6 +90,7 @@ fn from_file<T: ?Sized>(
     let parsed = icc
         .as_deref()
         .and_then(|icc| ColorProfile::new_from_slice(icc).ok())
+        .map(grey_as_rgb)
         .filter(|p| p.color_space == DataColorSpace::Rgb)
         .map(parametric);
     if let Some(transform) = parsed.and_then(|p| create(&p).ok()) {
@@ -98,6 +100,52 @@ fn from_file<T: ?Sized>(
         tracing::debug!("reading a colour profile moxcms cannot convert from as sRGB");
     }
     create(&ColorProfile::new_srgb()).expect("a transform between moxcms's own profiles")
+}
+
+/// An RGB profile that takes the greys of a grey `profile`, red, green and blue equal, to the
+/// neutrals it takes them to, through its curve on sRGB's primaries, since a grey photo's pixels
+/// reach moxcms here as RGB. Any other profile comes back as it is.
+fn grey_as_rgb(profile: ColorProfile) -> ColorProfile {
+    let Some(curve) = profile
+        .gray_trc
+        .as_ref()
+        .filter(|_| profile.color_space == DataColorSpace::Gray)
+    else {
+        return profile;
+    };
+    let mut rgb = ColorProfile::new_srgb();
+    rgb.cicp = None;
+    for trc in [&mut rgb.red_trc, &mut rgb.green_trc, &mut rgb.blue_trc] {
+        *trc = Some(curve.clone());
+    }
+    rgb
+}
+
+/// Whether `icc` is a CMYK profile, by the colour space its header names.
+pub(crate) fn is_cmyk(icc: &[u8]) -> bool {
+    icc.get(16..20) == Some(b"CMYK")
+}
+
+/// CMYK `ink`, four values a pixel from none to full, converted from the CMYK profile in `icc`
+/// into 16-bit RGB on Rec.2020's primaries with BT.709's curve, wide enough for any ink and fine
+/// enough in the shadows, beside that space's profile, which then stands for the file's. `None`
+/// for a profile moxcms cannot convert from.
+pub(crate) fn from_cmyk(
+    (width, height, ink): (u32, u32, Vec<u16>),
+    icc: &[u8],
+) -> Option<(DynamicImage, Vec<u8>)> {
+    let rgb = ColorProfile::new_bt2020();
+    // moxcms takes four channels of ink as it takes RGBA.
+    let transform = ColorProfile::new_from_slice(icc)
+        .ok()?
+        .create_transform_16bit(Layout::Rgba, &rgb, Layout::Rgb, TransformOptions::default())
+        .ok()?;
+    let mut out = vec![0; ink.len() / 4 * 3];
+    out.par_chunks_mut(BAND / 4 * 3)
+        .zip(ink.par_chunks(BAND))
+        .for_each(|(out, ink)| transform.transform(ink, out).expect("whole pixels"));
+    let image = image::ImageBuffer::from_raw(width, height, out)?;
+    Some((DynamicImage::ImageRgb16(image), rgb.encode().ok()?))
 }
 
 /// moxcms's own sRGB for `profile` where it is sRGB with its curves stored as samples, as older
