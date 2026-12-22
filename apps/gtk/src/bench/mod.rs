@@ -409,10 +409,12 @@
 //!   in the loupe with the Edit pane in front and every section open, lays Black & White by its
 //!   toggle and Warm's values through their sliders, and prints `bench sidebar looks on=<names>`,
 //!   then the sidebar's and each pane's minimum width as `bench sidebar min=<w> <pane>=<w> …`, the
-//!   labels the narrowest sidebar cuts as `bench sidebar narrowest cut=<labels>`, and last `bench
-//!   sidebar width=<w> narrowest=<n> cut=<labels>`, those cut at 280 px. It exits 1 unless both
-//!   looks show as on, the sidebar opens at 280 px and drags down to 200 px, and neither pane cuts
-//!   a label at 280 px.
+//!   Auto buttons' sizes at the narrowest beside a look's height as `bench sidebar
+//!   autos=<w>x<h>,<w>x<h> look-height=<h>`, the labels the narrowest sidebar cuts as `bench
+//!   sidebar narrowest cut=<labels>`, and last `bench sidebar width=<w> narrowest=<n>
+//!   cut=<labels>`, those cut at 280 px. It exits 1 unless both looks show as on, the Auto buttons
+//!   are of one size and a look's height, the sidebar opens at 280 px and drags down to 200 px,
+//!   and neither pane cuts a label at 280 px.
 //! - `COLIBRI_BENCH_DELETE=1` (or `<file.png>` for pictures of its two questions) with a folder
 //!   inside `/tmp`: deletes the closed stack of `IMG_0102.JPG` in the grid and then `DSCF0405.JPG`
 //!   in the loupe by Delete, answering Move to Trash and the Delete Permanently that follows where

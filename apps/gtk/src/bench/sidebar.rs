@@ -31,10 +31,11 @@ const VIEWS: [(bool, bool, &str); 8] = [
 
 /// `COLIBRI_BENCH_SIDEBAR`: lays Black & White by its toggle and Warm's values through their
 /// sliders with every Edit section open, then prints `bench sidebar looks on=<names>`, `bench
-/// sidebar min=<w> <pane>=<w> …`, `bench sidebar narrowest cut=<labels>` and `bench sidebar
-/// width=<w> narrowest=<n> cut=<labels>`. It exits 1 unless both looks show as on, the sidebar
-/// opens at 280 px and drags down to 200 px, and neither pane cuts a label at 280 px. With a
-/// folder for `shots` it pictures each view there.
+/// sidebar min=<w> <pane>=<w> …`, `bench sidebar autos=<w>x<h>,<w>x<h> look-height=<h>` at the
+/// narrowest, `bench sidebar narrowest cut=<labels>` and `bench sidebar width=<w> narrowest=<n>
+/// cut=<labels>`. It exits 1 unless both looks show as on, the Auto buttons are of one size and
+/// a look's height, the sidebar opens at 280 px and drags down to 200 px, and neither pane cuts a
+/// label at 280 px. With a folder for `shots` it pictures each view there.
 pub fn sidebar(window: &Rc<Window>, shots: PathBuf) {
     let shots = (shots != Path::new("1")).then_some(shots);
     let (mut step, mut wait, mut tries) = (0, 0, 0);
@@ -147,6 +148,9 @@ pub fn sidebar(window: &Rc<Window>, shots: PathBuf) {
                     if narrow {
                         narrowest = narrowest.min(sidebar.width());
                     }
+                    if narrow && !dark && pane == "edit" {
+                        autos(window, &shown);
+                    }
                     if let Some(dir) = &shots {
                         let scheme = if dark { "dark" } else { "light" };
                         let at = if narrow { "-narrowest" } else { "" };
@@ -161,6 +165,24 @@ pub fn sidebar(window: &Rc<Window>, shots: PathBuf) {
         step += 1;
         false
     });
+}
+
+/// Print the Auto buttons' sizes beside a look's height, as `bench sidebar autos=<w>x<h>,<w>x<h>
+/// look-height=<h>`, and exit 1 unless they are of one size and as tall as the look.
+fn autos(window: &Window, pane: &gtk::Widget) {
+    let autos: Vec<(i32, i32)> = (descendants(pane).iter())
+        .filter(|w| (w.tooltip_text()).is_some_and(|t| t.starts_with("Auto ")))
+        .map(|w| (w.width(), w.height()))
+        .collect();
+    let look = looks(window)[0].height();
+    let sizes: Vec<String> = autos.iter().map(|(w, h)| format!("{w}x{h}")).collect();
+    println!("bench sidebar autos={} look-height={look}", sizes.join(","));
+    if autos.len() != 2 || autos[0] != autos[1] || autos[0].1 != look {
+        fail(
+            "sidebar",
+            "the Auto buttons differ in size or from a look's height",
+        );
+    }
 }
 
 /// `labels` comma-separated, or `none`.

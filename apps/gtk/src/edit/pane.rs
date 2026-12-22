@@ -126,17 +126,22 @@ impl Pane {
     pub fn attach(self: &Rc<Self>, edit: &Rc<Edit>) {
         self.edit.replace(Rc::downgrade(edit));
         self.hear_presses();
-        let autos = crate::sidebar::wrapping_row();
-        for (label, white_balance) in [("Auto Exposure", false), ("Auto White Balance", true)] {
+        // Side by side at one width and on one line, as the looks' toggles are, so their short
+        // names fit a sidebar at its narrowest and the full ones are their tooltips.
+        let autos = gtk::Box::builder()
+            .spacing(6)
+            .homogeneous(true)
+            .css_classes(["colibri-compact"])
+            .build();
+        for (short, name, white_balance) in [
+            ("Auto Exp.", "Auto Exposure", false),
+            ("Auto WB", "Auto White Balance", true),
+        ] {
             let button = gtk::Button::builder()
-                .child(
-                    &gtk::Label::builder()
-                        .label(label)
-                        .wrap(true)
-                        .justify(gtk::Justification::Center)
-                        .build(),
-                )
+                .label(short)
+                .tooltip_text(name)
                 .build();
+            button.update_property(&[gtk::accessible::Property::Label(name)]);
             let weak = Rc::downgrade(edit);
             button.connect_clicked(move |_| {
                 if let Some(edit) = weak.upgrade() {
