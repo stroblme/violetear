@@ -1,10 +1,11 @@
 [workspace]
 resolver = "3"
-members = ["crates/core", "crates/api", "crates/dav", "crates/camera", "apps/gtk", "apps/cli"]
+members = ["crates/core", "crates/api", "crates/dav", "crates/camera", "apps/gtk", "apps/cli", "android/ffi"]
 # apps/gtk needs gtk4/libadwaita/vte-2.91-gtk4 dev headers; build it explicitly with `cargo build -p colibri`.
 # apps/cli, crates/api and crates/dav stay out as well, so a plain `cargo test` remains the core's
 # own quick suite; build them with `cargo build -p colibri-cli -p colibri-api -p colibri-dav`, and
-# `make test` tests the whole workspace.
+# `make test` tests the whole workspace. android/ffi, the library the Android app loads, is built by
+# `make android` and `make android-check`.
 default-members = ["crates/core"]
 
 [workspace.package]

@@ -1,0 +1,34 @@
+[package]
+name = "colibri-android"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+# Not published, and not built by a desktop `cargo build`, as it is in `members` and never in
+# `default-members`.
+publish = false
+
+# The shared library the APK loads, the core behind UniFFI. A cdylib alone, since cargo silently
+# skips LTO for a crate that is an rlib too, and a crate of its own, since only Android needs it.
+[lib]
+name = "colibri_android"
+crate-type = ["cdylib"]
+
+# The binding generator, run on the host. `cli` is off by default, so the Android build never
+# compiles clap into the library.
+[[bin]]
+name = "uniffi-bindgen"
+path = "src/bin/uniffi-bindgen.rs"
+required-features = ["cli"]
+
+[features]
+cli = ["uniffi/cli"]
+
+[dependencies]
+colibri-core.workspace = true
+thiserror.workspace = true
+uniffi = "0.32"
+
+[dev-dependencies]
+colibri-core = { workspace = true, features = ["test-support"] }
+tempfile.workspace = true
