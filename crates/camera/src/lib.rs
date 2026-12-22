@@ -25,6 +25,8 @@ mod ptp;
 mod ptpip;
 mod settings;
 pub mod ssh;
+// The phone reaches the camera over Wi-Fi alone, and nusb lists no devices on Android.
+#[cfg(not(target_os = "android"))]
 mod usb;
 
 #[cfg(any(test, feature = "fake"))]
@@ -38,6 +40,7 @@ pub use ptpip::PtpIp;
 pub use ptpip::serve as serve_ptpip;
 pub use settings::{EXPOSURE_BIAS, F_NUMBER, FOCUS_MODE, ISO, SETTINGS, SHUTTER_SPEED, label};
 pub use ssh::Forward;
+#[cfg(not(target_os = "android"))]
 pub use usb::{Found, Usb, find};
 
 use std::time::{Duration, Instant};

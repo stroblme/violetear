@@ -71,3 +71,16 @@ opt-level = "s"
 opt-level = "s"
 [profile.server.package.winnow]
 opt-level = "s"
+
+# The Android library (`make android`), built for speed as the desktop is, since a library's first
+# index is the one slow thing the phone does, as accent found for its vaults. It strips the symbol
+# table, which is where uniffi keeps its metadata, so `make bindings` reads a host build instead.
+[profile.android]
+inherits = "release"
+opt-level = 3
+strip = "symbols"
+# The same for the release APKs (`make apk-release`), on dist's full LTO.
+[profile.android-dist]
+inherits = "dist"
+opt-level = 3
+strip = "symbols"
