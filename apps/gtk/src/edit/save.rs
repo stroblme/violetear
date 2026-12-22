@@ -150,6 +150,7 @@ pub fn save_as(window: &Rc<Window>) {
                 return;
             };
             let (folder, opts) = (output.folder.borrow().clone(), output.options());
+            output.remember();
             dialog.close();
             let (item, params) = (item.clone(), window.edit.params(&item.rel()));
             let here = here.clone();
@@ -331,6 +332,7 @@ pub fn batch(window: &Rc<Window>) -> Option<(Rc<Output>, gtk::Button)> {
                 None => None,
             };
             let folder = form.folder.borrow().clone();
+            form.remember();
             save.set_sensitive(false);
             // The progress stays readable while every row waits.
             let mut row = page.first_child();

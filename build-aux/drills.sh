@@ -251,8 +251,9 @@ drill_print() {
 }
 
 drill_preset_export() {
-	expect 'bench preset-export ok' "the batch never saved its files at the export preset's size without their place" \
-		on_copy COLIBRI_BENCH_PRESET_EXPORT=1
+	expect 'bench preset-export remembered=Web 800 deleted=None' "the batch never saved its files at the export preset's size without their place, or the library opened again did not offer that preset" \
+		env COLIBRI_BENCH_PRESET_EXPORT=1 sh -c 'cp -r "$0" "$HEADLESS_DIR/copy" && timeout 60 "$1" "$HEADLESS_DIR/copy" && \
+			COLIBRI_BENCH_PRESET_EXPORT=again exec timeout 60 "$1" "$HEADLESS_DIR/copy"' "$library" "$colibri"
 }
 
 drill_busy() {

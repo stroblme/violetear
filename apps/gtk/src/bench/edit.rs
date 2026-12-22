@@ -508,8 +508,13 @@ pub fn keep_web_preset(window: &Window) {
 /// `COLIBRI_BENCH_PRESET_EXPORT`, with a library inside `/tmp`: give the large photo and the one
 /// after it a place in their sidecars, keep an export preset of a JPEG at a long edge of 800 with a
 /// watermark and no place, pick it in the batch dialog for the two and save them beside the
-/// library, then print each file's size and whether a place went along.
+/// library, then print each file's size and whether a place went along. With `again`, as the
+/// library opens a second time, print the preset the batch dialog starts at and the one it starts
+/// at once that preset is deleted.
 pub fn preset_export(window: &Rc<Window>) {
+    if std::env::var_os("COLIBRI_BENCH_PRESET_EXPORT").is_some_and(|v| v == "again") {
+        return preset_remembered(window);
+    }
     let mut asked = false;
     poll(window, move |window| {
         let Some(root) = super::root_of(window).filter(|_| WALKED.get()) else {
@@ -591,6 +596,44 @@ pub fn preset_export(window: &Rc<Window>) {
             );
         }
         println!("bench preset-export ok");
+        true
+    });
+}
+
+/// Print the preset the batch dialog starts at in the library opened again, and the one it starts
+/// at once that preset is deleted, as `bench preset-export remembered=<name> deleted=<name>`, and
+/// exit 1 unless they are [`WEB`] and None.
+fn preset_remembered(window: &Rc<Window>) {
+    poll(window, move |window| {
+        let Some(grid) = window.grid().filter(|_| WALKED.get()) else {
+            return false;
+        };
+        let Some(first) = grid.items().next() else {
+            return false;
+        };
+        grid.select_items(&[first]);
+        let starts = |window: &Rc<Window>| {
+            let Some((output, button)) = save::batch(window) else {
+                fail("preset-export", "the batch dialog did not open");
+            };
+            let dialog = button.ancestor(adw::Dialog::static_type());
+            if let Some(dialog) = dialog.and_downcast::<adw::Dialog>() {
+                adw::prelude::AdwDialogExt::force_close(&dialog);
+            }
+            output.picked().unwrap_or_else(|| "None".to_string())
+        };
+        let remembered = starts(window);
+        window
+            .shell
+            .update(|c| c.export_presets.retain(|p| p.name != WEB));
+        let said = format!("remembered={remembered} deleted={}", starts(window));
+        println!("bench preset-export {said}");
+        if said != format!("remembered={WEB} deleted=None") {
+            fail(
+                "preset-export",
+                "the batch dialog did not start at the preset saved with last",
+            );
+        }
         true
     });
 }
