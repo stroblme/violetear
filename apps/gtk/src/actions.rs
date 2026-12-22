@@ -599,8 +599,8 @@ impl Window {
     /// would do nothing, so a menu hides it, the palette leaves it out and its chord goes on to
     /// the widget with the keyboard, as accent's `sync_applicable` does. Undo and Redo show as a
     /// pair while the view in front has a history, the empty one greyed so neither moves under
-    /// the pointer, Before and After while a photo is edited, and the status bar shows the view's
-    /// zoom.
+    /// the pointer, Before and After while a photo is edited and differs from its baseline, and the
+    /// status bar shows the view's zoom.
     pub(crate) fn sync_front(&self) {
         let facts = Facts::of(self);
         let library = self.library();
@@ -638,6 +638,10 @@ impl Window {
         let edited =
             (self.loupe()).filter(|_| facts.front == Front::Loupe && self.edit.item().is_some());
         self.before_after.set_visible(edited.is_some());
+        // Drawn only while the photo differs from its baseline or the split view is on to turn
+        // off, in room kept meanwhile, so the header never shifts under a slider's first drag.
+        let compares = (edited.as_ref()).is_some_and(|l| l.split_on() || l.differs());
+        self.before_after.set_child_visible(compares);
         self.before_after
             .set_active(edited.is_some_and(|l| l.split_on()));
         let zoom = match facts.zoom {

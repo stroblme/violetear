@@ -423,8 +423,11 @@
 //!   which go with it, and `bench delete compare candidate=<rel>` once compare's candidate
 //!   has stepped on (`trash.rs`).
 //! - `COLIBRI_BENCH_SPLIT=1` (or `<file.png>` for a picture of the split view) with a folder:
-//!   opens `DSCF0401.JPG` in the loupe with the Edit pane in front, raises its exposure a stop and
-//!   presses `Y` through `build-aux/xtest.py`, and prints `bench split on left=<a>-><b>
+//!   opens `DSCF0401.JPG` in the loupe with the Edit pane in front and presses `Y` through
+//!   `build-aux/xtest.py`, and prints `bench split unedited toggle=hidden y=off edited=true
+//!   room-kept=true` once raising its exposure a stop has drawn the header's Before and After in
+//!   the room it kept, while `Y` before it turned nothing on. Then it presses `Y` again and prints
+//!   `bench split on left=<a>-><b>
 //!   right=<a>-><b> header=true` once the left of the divider shows the original and the right
 //!   the edit, `bench split dragged at=0.75` once a drag moved the divider a quarter of the photo,
 //!   `bench split backslash tap=on,off hold=on,off` once two taps of `\` turned the original on
