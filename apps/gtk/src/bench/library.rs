@@ -1,7 +1,8 @@
 //! The drills of the views over the whole library, `COLIBRI_BENCH_STACKS`, `COLIBRI_BENCH_SIMILAR`
 //! and `COLIBRI_BENCH_QUALITY`, which drive the grid's stacks, the similar photos tab and the
 //! quality tab through their own code. The last two add photos to the library first, made from
-//! its own with the `image` crate, and wait for the analysis pass to measure them.
+//! its own with the `image` crate, and wait for the analysis pass to measure them, whose progress
+//! in the operation bar `COLIBRI_BENCH_ANALYSIS` watches.
 
 use super::dialogs::{heard_of, poll};
 use super::{fail, ready};
@@ -17,6 +18,31 @@ use std::rc::Rc;
 /// The photo the drills make their copies of, a sharp one of the generated library that its EXIF
 /// does not turn, as the copies the `image` crate writes keep no orientation.
 const SOURCE: &str = "2025/2025-08 Alps/IMG_0105.JPG";
+
+/// Wait for the operation bar to show the analysis pass filled part of the way, and then further,
+/// print both and quit, with a picture of the window at `shot` meanwhile.
+pub fn analysis(window: &Rc<Window>, shot: Option<PathBuf>) {
+    let (weak, win) = (Rc::downgrade(window), window.window.downgrade());
+    glib::spawn_future_local(async move {
+        let fraction = || {
+            let shown = weak.upgrade()?.busy.shown().parse::<f64>().ok();
+            shown.filter(|f| (0.0..1.0).contains(f) && *f > 0.0)
+        };
+        let why = "the operation bar never filled as the analysis pass ran";
+        let first = super::soon(&win, 30, "analysis", why, fraction).await;
+        let second = super::soon(&win, 30, "analysis", why, || {
+            fraction().filter(|f| *f > first)
+        })
+        .await;
+        if let (Some(path), Some(window)) = (&shot, weak.upgrade()) {
+            while !super::shot(&window.window, path) {
+                glib::timeout_future(std::time::Duration::from_millis(20)).await;
+            }
+        }
+        println!("bench analysis filling {first:.2}->{second:.2}");
+        super::quit(&win);
+    });
+}
 
 /// Count the grid's cells with stacks, with the first stack opened and with every photo on its
 /// own, and print them with whether the config took the last, after opening and closing a

@@ -639,6 +639,29 @@ async fn busy_steps(window: Rc<Window>, done: Rc<Cell<bool>>, shot: Option<PathB
         fail("busy", &said);
     }
     println!("bench busy {said}");
+    // A work in the background gives way to the user's while it runs, and comes back after it.
+    let behind = window.busy.start_behind();
+    behind.fill(0.25);
+    wait(240).await;
+    let shown = window.busy.shown();
+    let work = window.busy.start();
+    wait(80).await;
+    let quick = window.busy.shown();
+    wait(160).await;
+    let over = window.busy.shown();
+    behind.fill(0.5);
+    let filled = window.busy.shown();
+    drop(work);
+    let back = window.busy.shown();
+    drop(behind);
+    let said = format!(
+        "shown={shown} quick={quick} over={over} filled={filled} back={back} after={}",
+        window.busy.shown()
+    );
+    if said != "shown=0.25 quick=0.25 over=pulse filled=pulse back=0.50 after=off" {
+        fail("busy", &said);
+    }
+    println!("bench busy behind {said}");
     done.set(true);
 }
 

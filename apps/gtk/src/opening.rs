@@ -103,6 +103,8 @@ impl Window {
         events: std::sync::mpsc::Receiver<colibri_core::Event>,
     ) {
         self.opened.set(self.opened.get() + 1);
+        // The pass of the library before never says it ended, as its events no longer land.
+        self.analysing.take();
         self.library.replace(Some(Arc::new(source)));
         events::start(self, events, self.opened.get());
     }
@@ -186,9 +188,8 @@ impl Window {
             return;
         }
         self.loose.set(false);
-        // Until its first walk has landed, which a library elsewhere takes a while for.
-        let elsewhere = source.local().is_none();
-        self.loading.replace(elsewhere.then(|| self.busy.start()));
+        // Until its first walk has landed, which a large library or one elsewhere takes a while for.
+        self.loading.replace(Some(self.busy.start()));
         self.connection_up();
         self.palette.open(Path::new(&address));
         self.put_library(source, events);

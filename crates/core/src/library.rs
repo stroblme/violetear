@@ -39,9 +39,13 @@ pub enum Event {
     /// inotify refused to watch a folder for want of budget (`fs.inotify.max_user_watches`), so
     /// such a folder's changes are heard of only at the next walk. Said once a worker.
     Unwatched,
-    /// The analysis pass measured this many photos, so their hashes and quality scores are in
-    /// the index and the duplicate, similar and quality views can be asked again.
-    Analysed(usize),
+    /// The analysis pass measured `measured` photos, so their hashes and quality scores are in
+    /// the index and the duplicate, similar and quality views can be asked again, and has `left`
+    /// more to measure, none once it is done.
+    Analysed {
+        measured: usize,
+        left: usize,
+    },
     /// The worker ended by an error or a panic, and why: nothing indexes or watches the library
     /// until it is opened again.
     WorkerGone(String),
@@ -563,7 +567,11 @@ impl Worker<'_> {
             index::put_measures(&tx, *id, *mtime_ns, measures.as_ref())?;
         }
         tx.commit()?;
-        let _ = self.events.send(Event::Analysed(batch.len()));
+        let left = self.index.unanalysed_count()?;
+        let _ = self.events.send(Event::Analysed {
+            measured: batch.len(),
+            left,
+        });
         Ok(batch.len() == ANALYSE_BATCH)
     }
 }
@@ -946,16 +954,18 @@ mod tests {
         assert!(!root.path().join("Scans/postcard-1.png.xmp").exists());
     }
 
-    /// Wait until the analysis pass has measured `photos` photos, those it cannot decode too.
-    fn analysed(events: &Receiver<Event>, photos: usize) {
-        let mut seen = 0;
+    /// Wait until the analysis pass has measured `photos` photos, those it cannot decode too, and
+    /// answer how many its last batch said were left.
+    fn analysed(events: &Receiver<Event>, photos: usize) -> usize {
+        let (mut seen, mut left) = (0, usize::MAX);
         while seen < photos {
             match events.recv_timeout(Duration::from_secs(20)) {
-                Ok(Event::Analysed(n)) => seen += n,
+                Ok(Event::Analysed { measured, left: l }) => (seen, left) = (seen + measured, l),
                 Ok(_) => {}
                 Err(e) => panic!("{seen} of {photos} photos analysed ({e})"),
             }
         }
+        left
     }
 
     /// A gradient across or down with a dark disc in it.
@@ -1011,7 +1021,11 @@ mod tests {
             .unwrap();
         let cache = tempfile::tempdir().unwrap();
         let (library, events) = Library::open_at(root.path(), cache.path()).unwrap();
-        analysed(&events, 3);
+        assert_eq!(
+            analysed(&events, 3),
+            0,
+            "the last batch says the pass is done"
+        );
         assert_eq!(library.unanalysed().unwrap(), 0);
 
         let suspects =

@@ -1,9 +1,12 @@
-//! The analysis pass's progress as the similar photos and quality views show it.
+//! The analysis pass's progress, in the window's operation bar and as the similar photos and
+//! quality views show it.
 //!
-//! No event marks the pass's end, so each burst of `Event::Analysed` has the library count the
-//! photos it has yet to measure, on a worker, and the views open say how many are left in a
-//! banner and look again once none is and a batch landed since they last looked. The counts are
-//! numbered as they are asked, so one that lands after a newer one is dropped.
+//! Each batch says how many photos are left, which fills the operation bar by the photos measured
+//! since the pass started, behind any work the user started, until none is. Each burst of
+//! `Event::Analysed` also has the library count the photos it has yet to measure, on a worker,
+//! and the views open say how many are left in a banner and look again once none is and a batch
+//! landed since they last looked. The counts are numbered as they are asked, so one that lands
+//! after a newer one is dropped.
 
 use crate::window::Window;
 use gtk::glib;
@@ -50,8 +53,10 @@ pub fn newer(counted: &Cell<u64>, nth: u64) -> bool {
 }
 
 impl Window {
-    /// Count the photos left to measure once a burst of the pass's batches has gathered.
-    pub(crate) fn analysed(self: &Rc<Self>) {
+    /// Fill the operation bar by the `measured` photos of a batch with `left` more to measure,
+    /// and count the photos left once a burst of the pass's batches has gathered.
+    pub(crate) fn analysed(self: &Rc<Self>, measured: usize, left: usize) {
+        self.fill_analysis(measured, left);
         self.batches.set(self.batches.get() + 1);
         if self.counting.borrow().is_some() {
             return;
@@ -64,6 +69,20 @@ impl Window {
             }
         });
         self.counting.replace(Some(id));
+    }
+
+    /// Hold the operation bar behind the user's works while the pass has photos `left`, filled by
+    /// the photos measured since it started, `measured` of them in the batch just landed, and let
+    /// it go as the pass ends. A pass of one batch never holds it.
+    fn fill_analysis(&self, measured: usize, left: usize) {
+        let mut analysing = self.analysing.borrow_mut();
+        if left == 0 {
+            analysing.take();
+            return;
+        }
+        let (hold, done) = analysing.get_or_insert_with(|| (self.busy.start_behind(), 0));
+        *done += measured;
+        hold.fill(*done as f64 / (*done + left) as f64);
     }
 
     /// Count the photos the analysis pass has yet to measure on a worker, and tell the views.

@@ -159,6 +159,10 @@
 //!   stack opened and with every photo on its own, and whether the config took the last, and
 //!   exits 1 unless each holds more than the one before, the config took it and, opened and
 //!   closed again first, a RAW+JPEG pair's stack kept its partner's item.
+//! - `COLIBRI_BENCH_ANALYSIS=1` (or `<file.png>` for a picture of the window) with a library of a
+//!   few thousand photos to measure: waits for the operation bar to fill as the analysis pass
+//!   runs, then to fill further, and prints `bench analysis filling <a>-><b>`, exiting 1 unless
+//!   it did within 30 s each.
 //! - `COLIBRI_BENCH_SIMILAR=1` (or `<file.png>` for pictures of the similar photos and the
 //!   duplicates) with a folder inside `/tmp`: adds an exact and a smaller copy of
 //!   one photo, waits for the analysis pass to measure them, lists the similar photos while the
@@ -245,7 +249,12 @@
 //!   busy quick=<s> before=<s> pulsing=<s> filled=<s> after=<s>`, what it shows for a work ended
 //!   within 160 ms, then for a longer one before 160 ms, after it, filled halfway and once ended,
 //!   each `off`, `pulse` or the fraction. It exits 1 unless they are `off`, `off`, `pulse`, `0.50`
-//!   and `off`. A value that is no `1` names a picture of the window while the bar pulses.
+//!   and `off`. A value that is no `1` names a picture of the window while the bar pulses. Then a
+//!   work in the background filled a quarter holds it, and it prints `bench busy behind
+//!   shown=<s> quick=<s> over=<s> filled=<s> back=<s> after=<s>`, what it shows once that is up,
+//!   80 ms and 240 ms into a work of the user's, once the background's fills halfway meanwhile,
+//!   and as each ends, exiting 1 unless they are `0.25`, `0.25`, `pulse`, `pulse`, `0.50` and
+//!   `off`.
 //! - `COLIBRI_BENCH_STOP=1`: holds the window's operation bar with a work that can be stopped and
 //!   prints `bench stop before=<s> offered=<s> stopped=<b> after=<s>`, whether the bar's Stop
 //!   shows before 160 ms and after it, whether pressing it stopped the work and whether it shows
@@ -658,6 +667,9 @@ pub fn install_bench_hooks(window: &Rc<Window>) {
     }
     if let Some(shot) = shot("COLIBRI_BENCH_QUALITY") {
         library::quality(window, shot);
+    }
+    if let Some(shot) = shot("COLIBRI_BENCH_ANALYSIS") {
+        library::analysis(window, shot);
     }
     if let Some(shot) = shot("COLIBRI_BENCH_DELETE") {
         trash::delete(window, shot);

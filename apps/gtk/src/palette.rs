@@ -883,7 +883,13 @@ mod tests {
         assert!(keeps(&listed, &Event::Changed("a/IMG_1.JPG".to_string())));
         assert!(!keeps(&listed, &Event::Changed("a/IMG_2.JPG".to_string())));
         assert!(!keeps(&listed, &Event::Removed("a/IMG_1.JPG".to_string())));
-        assert!(keeps(&listed, &Event::Analysed(16)));
+        assert!(keeps(
+            &listed,
+            &Event::Analysed {
+                measured: 16,
+                left: 0
+            }
+        ));
     }
 
     #[test]

@@ -81,9 +81,12 @@ pub struct Window {
     /// The window's one operation bar, right above the status bar, which any work holds while it
     /// runs (`statusbar.rs`).
     pub(crate) busy: Rc<Progress>,
-    /// The operation bar's hold from opening a library elsewhere until its first walk has landed,
+    /// The operation bar's hold from opening a library until its first walk has landed,
     /// meanwhile the grid never says it is empty.
     pub(crate) loading: RefCell<Option<Operation>>,
+    /// The operation bar's hold behind the user's works while the analysis pass runs, with the
+    /// photos it has measured since it started (`analysis.rs`).
+    pub(crate) analysing: RefCell<Option<(Operation, usize)>>,
     /// The empty state's list of recent folders.
     recent: gtk::ListBox,
     pub(crate) toasts: Rc<Toasts>,
@@ -323,6 +326,7 @@ impl Window {
             status,
             busy,
             loading: RefCell::default(),
+            analysing: RefCell::default(),
             recent,
             toasts,
             library: RefCell::default(),

@@ -45,13 +45,17 @@ impl Window {
         if matches!(event, Event::Walked | Event::WorkerGone(_)) {
             self.loading.take();
         }
+        // Nor does the analysis pass go on after its worker.
+        if matches!(event, Event::WorkerGone(_)) {
+            self.analysing.take();
+        }
         self.palette.heard(&event);
         match event {
             Event::Walked | Event::Changed(_) | Event::Removed(_) | Event::Folders => {
                 self.refresh_soon()
             }
             // Hashes and quality scores, which the similar photos and quality views wait for.
-            Event::Analysed(_) => self.analysed(),
+            Event::Analysed { measured, left } => self.analysed(measured, left),
             Event::PutBack(1) => self.toast("Gave 1 photo of a stopped rename its name back"),
             Event::PutBack(n) => {
                 self.toast(&format!("Gave {n} photos of a stopped rename their names back"))

@@ -220,6 +220,11 @@ drill_speed() {
 		"$library" "$colibri"
 }
 
+drill_analysis() {
+	expect 'bench analysis filling 0' "the operation bar never filled as the analysis pass measured the photos" \
+		on_bulk COLIBRI_BENCH_ANALYSIS=1
+}
+
 drill_similar() {
 	expect 'bench similar duplicates=1' "the copies of a photo were never grouped with it or the grid made items of its own for the tab's photos or the tab never listed a copy added later or lost its active photo looking again or Enter never opened it in the loupe" \
 		on_copy COLIBRI_BENCH_SIMILAR=1
