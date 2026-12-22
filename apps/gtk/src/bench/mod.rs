@@ -425,8 +425,10 @@
 //!   which go with it, and `bench delete compare candidate=<rel>` once compare's candidate
 //!   has stepped on (`trash.rs`).
 //! - `COLIBRI_BENCH_SPLIT=1` (or `<file.png>` for a picture of the split view) with a folder:
-//!   opens `DSCF0401.JPG` in the loupe with the Edit pane in front and presses `Y` through
-//!   `build-aux/xtest.py`, and prints `bench split unedited toggle=hidden y=off edited=true
+//!   opens `DSCF0401.JPG` in the loupe with the Edit pane in front, turns the wheel over a slider
+//!   and over the crop's aspect with every section open and prints `bench sidebar scroll
+//!   slider=kept pane=moved aspect=kept controllers=0` once the pane alone scrolled, presses `Y`
+//!   through `build-aux/xtest.py`, and prints `bench split unedited toggle=hidden y=off edited=true
 //!   room-kept=true` once raising its exposure a stop has drawn the header's Before and After in
 //!   the room it kept, while `Y` before it turned nothing on. Then it presses `Y` again and prints
 //!   `bench split on left=<a>-><b>

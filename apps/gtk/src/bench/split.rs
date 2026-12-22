@@ -14,11 +14,12 @@ use std::path::PathBuf;
 use std::rc::Rc;
 use std::time::Duration;
 
-/// `COLIBRI_BENCH_SPLIT`: opens the large photo with the Edit pane in front and presses `Y`, then
-/// prints `bench split unedited toggle=hidden y=off edited=true room-kept=true` once raising its
-/// exposure a stop has drawn the header's Before and After where its room was kept, with a picture
-/// of the header without it at `<shot>.unedited.png` unless `shot` is `1`, and presses `Y` again,
-/// then prints `bench split on left=<before>-><after> right=<before>-><after>
+/// `COLIBRI_BENCH_SPLIT`: opens the large photo with the Edit pane in front, scrolls over its
+/// controls (`sidebar::scroll`) and presses `Y`, then prints `bench split unedited toggle=hidden
+/// y=off edited=true room-kept=true` once raising its exposure a stop has drawn the header's
+/// Before and After where its room was kept, with a picture of the header without it at
+/// `<shot>.unedited.png` unless `shot` is `1`, and presses `Y` again, then prints `bench split on
+/// left=<before>-><after> right=<before>-><after>
 /// header=<toggle>`, each side's mean level at a quarter and three quarters across, once the left
 /// shows the original, darker, and the right the edit as it was. It drags the divider a quarter
 /// of the photo to the right, `bench split dragged at=<fraction>`, with a picture at `shot`
@@ -36,6 +37,7 @@ pub fn split(window: &Rc<Window>, shot: Option<PathBuf>) {
             (window.edit.item().is_some() && loupe.page.is_mapped()).then_some(loupe)
         })
         .await;
+        super::sidebar::scroll(&window).await;
         // Nothing to compare yet: the header draws no Before and After, keeping its room for the
         // first edit, and `Y` does nothing.
         loupe.page.grab_focus();

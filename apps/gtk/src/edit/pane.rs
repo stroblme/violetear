@@ -672,6 +672,8 @@ fn slider_column(
         .hexpand(true)
         .build();
     scale.update_property(&[gtk::accessible::Property::Label(&name.label())]);
+    // A scroll over the pane scrolls it, never moving a slider that passes under the pointer.
+    crate::sidebar::pass_scroll(&scale);
     let value = gtk::Label::builder()
         .label(value)
         .css_classes(["numeric", "dimmed"])

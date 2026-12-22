@@ -48,6 +48,24 @@ pub fn build(
     (switcher, stack)
 }
 
+/// Let a scroll over `control`, a slider or a spin button, reach the pane or the page it lies in
+/// in place of changing its value, with a wheel and a touchpad alike, by taking off its own scroll
+/// controller, as GTK offers no switch (user decisions 2026-12-17 and 2026-12-22).
+pub fn pass_scroll(control: &impl IsA<gtk::Widget>) {
+    let controllers = control.observe_controllers();
+    let scrolls: Vec<gtk::EventController> = (0..controllers.n_items())
+        .filter_map(|i| {
+            controllers
+                .item(i)
+                .and_downcast::<gtk::EventControllerScroll>()
+        })
+        .map(Cast::upcast)
+        .collect();
+    for scroll in scrolls {
+        control.remove_controller(&scroll);
+    }
+}
+
 /// A row of buttons side by side that wraps onto another line where the sidebar is too narrow
 /// for them, each line filled, so a narrow sidebar never cuts a button's text. Their padding is
 /// `.colibri-compact`'s (`window.rs`), so they wrap only where they must.
