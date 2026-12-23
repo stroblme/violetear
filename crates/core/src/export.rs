@@ -399,7 +399,7 @@ fn carried_xmp(path: &Path, xmp: &[u8], metadata: Metadata) -> Result<Option<Vec
 /// [`Metadata::CopyrightOnly`], with the record version and the character set it is read in.
 /// `None` where none of the application record's is left or they do not read, while the zeros a
 /// TIFF pads them with to whole LONGs are left behind.
-fn carried_iptc(mut iim: &[u8], metadata: Metadata) -> Option<Vec<u8>> {
+pub(crate) fn carried_iptc(mut iim: &[u8], metadata: Metadata) -> Option<Vec<u8>> {
     let keep = |set| match metadata {
         Metadata::All => true,
         Metadata::NoGps => !matches!(set, (2, 26 | 27 | 90 | 92 | 95 | 100 | 101)),
@@ -424,6 +424,12 @@ fn carried_iptc(mut iim: &[u8], metadata: Metadata) -> Option<Vec<u8>> {
         iim = &iim[set.len()..];
     }
     (iim.iter().all(|&b| b == 0) && any).then_some(out)
+}
+
+/// A JPEG's Photoshop segment holding the IPTC-IIM datasets `iim` as its one resource.
+pub(crate) fn photoshop(iim: &[u8]) -> Vec<u8> {
+    let (len, pad) = ((iim.len() as u32).to_be_bytes(), &[0][..iim.len() % 2]);
+    [&b"Photoshop 3.0\08BIM\x04\x04\0\0"[..], &len, iim, pad].concat()
 }
 
 /// `pixels` at the size `size` gives them, in linear light by [`decode::resized`].
@@ -729,7 +735,7 @@ fn encode(
             encoder.set_sampling_factor(jpeg_encoder::SamplingFactor::R_4_2_0);
             encoder.add_icc_profile(&icc).map_err(failed)?;
             // Each is one segment of under 64 KiB, which a PNG's or TIFF's can outgrow, and the
-            // photo is then saved without it. The IPTC is Photoshop's one resource of it.
+            // photo is then saved without it.
             let segments = [
                 (
                     "EXIF",
@@ -741,14 +747,7 @@ fn encode(
                     1,
                     xmp.map(|xmp| [&b"http://ns.adobe.com/xap/1.0/\0"[..], xmp].concat()),
                 ),
-                (
-                    "IPTC",
-                    13,
-                    iptc.map(|iim| {
-                        let (len, pad) = ((iim.len() as u32).to_be_bytes(), &[0][..iim.len() % 2]);
-                        [&b"Photoshop 3.0\08BIM\x04\x04\0\0"[..], &len, iim, pad].concat()
-                    }),
-                ),
+                ("IPTC", 13, iptc.map(photoshop)),
             ];
             for (what, number, data) in segments {
                 if let Some(Err(e)) = data.map(|data| encoder.add_app_segment(number, data)) {

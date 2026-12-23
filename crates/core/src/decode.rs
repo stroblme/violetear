@@ -265,7 +265,7 @@ fn ycc_to_rgb(y: u8, cb: u8, cr: u8) -> [u8; 3] {
 /// The IPTC-IIM datasets among Photoshop's image `resources`, each `8BIM`, its id, its name as a
 /// Pascal string and its length, both padded to an even length, and its data, the IPTC's id being
 /// 0x0404. The others, a thumbnail among them, stay behind.
-fn iptc(mut resources: &[u8]) -> Option<Vec<u8>> {
+pub(crate) fn iptc(mut resources: &[u8]) -> Option<Vec<u8>> {
     while let [b'8', b'B', b'I', b'M', a, b, name, ..] = *resources {
         let at = 6 + (1 + usize::from(name)).next_multiple_of(2);
         let len = u32::from_be_bytes(resources.get(at..at + 4)?.try_into().ok()?) as usize;
