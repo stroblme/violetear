@@ -61,6 +61,8 @@ struct State {
     half: bool,
     focus: u8,
     pressed: bool,
+    /// Whether it refuses to describe its settings.
+    mute: bool,
     shots: u32,
     /// Files asked for before the camera counted them.
     early: u32,
@@ -95,6 +97,7 @@ impl Fake {
             half: false,
             focus: 2,
             pressed: false,
+            mute: false,
             shots: 0,
             early: 0,
             props: PROPS.to_vec(),
@@ -120,6 +123,11 @@ impl Fake {
     /// as one does in AF-S with its focus put before the release.
     pub fn focus(&self, indication: u8) {
         self.state().focus = indication;
+    }
+
+    /// Refuse to describe the settings from now on.
+    pub fn mute(&self) {
+        self.state().mute = true;
     }
 
     /// Fire the camera's own shutter, which leaves a shot in its memory as one from the computer.
@@ -292,6 +300,7 @@ impl State {
                 }
                 (None, ptp::OK)
             }
+            ptp::SDIO_GET_ALL_EXT_DEVICE_PROP_INFO if self.mute => (None, GENERAL_ERROR),
             ptp::SDIO_GET_ALL_EXT_DEVICE_PROP_INFO => (Some(self.read_props()), ptp::OK),
             ptp::GET_OBJECT_INFO | ptp::GET_OBJECT if params.first() == Some(&ptp::LIVE_VIEW) => {
                 if self.reported != 0 {

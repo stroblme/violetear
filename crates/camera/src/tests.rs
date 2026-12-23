@@ -34,6 +34,22 @@ fn next_shot(camera: &mut Camera) -> Shot {
     panic!("no shot came");
 }
 
+/// What the camera's buttons and controls were sent among `sent`, but for their transactions.
+fn controls(sent: &[Vec<u8>]) -> Vec<Vec<u8>> {
+    (sent.iter())
+        .filter(|c| c[6..8] == [0x07, 0x92])
+        .map(|c| [&c[..8], &c[12..]].concat())
+        .collect()
+}
+
+/// A press of `button` as libgphoto2 sent it, `value` 02 pressing and 01 letting go.
+fn pressed(button: &str, value: &str) -> [Vec<u8>; 2] {
+    [
+        bytes(&format!("10 00 00 00 01 00 07 92 {button} 00 00")),
+        bytes(&format!("0e 00 00 00 02 00 07 92 {value} 00")),
+    ]
+}
+
 #[test]
 fn a_session_connects_as_libgphoto2_connected_to_the_a7c_ii() {
     let fake = Fake::new(PHOTO.to_vec());
@@ -83,24 +99,13 @@ fn a_shot_from_the_computer_lands_once_the_camera_counts_it() {
     let mut camera = Camera::connect(Box::new(fake.clone())).unwrap();
     let before = fake.sent().len();
     camera.shoot().unwrap();
-    // The presses as libgphoto2 sent them, but for their transactions.
-    let presses: Vec<Vec<u8>> = (fake.sent()[before..].iter())
-        .filter(|c| c[6..8] == [0x07, 0x92])
-        .map(|c| [&c[..8], &c[12..]].concat())
-        .collect();
-    let pressed = |button: &str, value: &str| {
-        [
-            bytes(&format!("10 00 00 00 01 00 07 92 {button} 00 00")),
-            bytes(&format!("0e 00 00 00 02 00 07 92 {value} 00")),
-        ]
-    };
     let expected = [
         pressed("c1 d2", "02"),
         pressed("c2 d2", "02"),
         pressed("c2 d2", "01"),
         pressed("c1 d2", "01"),
     ];
-    assert_eq!(presses, expected.concat());
+    assert_eq!(controls(&fake.sent()[before..]), expected.concat());
     let shot = next_shot(&mut camera);
     assert_eq!(
         shot,
@@ -258,18 +263,24 @@ fn a_half_press_focuses_without_a_shot() {
     let mut camera = Camera::connect(Box::new(fake.clone())).unwrap();
     let before = fake.sent().len();
     camera.focus().unwrap();
-    let presses: Vec<Vec<u8>> = (fake.sent()[before..].iter())
-        .filter(|c| c[6..8] == [0x07, 0x92])
-        .map(|c| [&c[..8], &c[12..]].concat())
-        .collect();
-    let expected = [
-        "10 00 00 00 01 00 07 92 c1 d2 00 00",
-        "0e 00 00 00 02 00 07 92 02 00",
-        "10 00 00 00 01 00 07 92 c1 d2 00 00",
-        "0e 00 00 00 02 00 07 92 01 00",
-    ];
-    assert_eq!(presses, expected.map(bytes));
+    let expected = [pressed("c1 d2", "02"), pressed("c1 d2", "01")];
+    assert_eq!(controls(&fake.sent()[before..]), expected.concat());
     assert!(camera.poll(Duration::ZERO).unwrap().is_empty());
+}
+
+#[test]
+fn a_press_whose_focus_cannot_be_read_still_lets_go() {
+    let fake = Fake::new(PHOTO.to_vec());
+    let mut camera = Camera::connect(Box::new(fake.clone())).unwrap();
+    fake.mute();
+    let before = fake.sent().len();
+    assert!(camera.shoot().is_err());
+    let let_go = [pressed("c2 d2", "01"), pressed("c1 d2", "01")].concat();
+    assert_eq!(controls(&fake.sent()[before..])[4..], let_go);
+    let before = fake.sent().len();
+    assert!(camera.focus().is_err());
+    let let_go = pressed("c1 d2", "01");
+    assert_eq!(controls(&fake.sent()[before..])[2..], let_go);
 }
 
 #[test]

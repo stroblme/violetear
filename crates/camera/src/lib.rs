@@ -182,21 +182,26 @@ impl Camera {
     /// whether it had focus, since a camera that needs focus to fire fires nothing without. The
     /// shot comes from [`Camera::poll`], as one fired on the camera's own shutter does.
     pub fn shoot(&mut self) -> Result<bool> {
-        self.control(ptp::HALF_PRESS, 2)?;
-        self.control(ptp::FULL_PRESS, 2)?;
-        let focused = self.hold_for_focus()?;
-        self.control(ptp::FULL_PRESS, 1)?;
-        self.control(ptp::HALF_PRESS, 1)?;
-        Ok(focused)
+        self.press(&[ptp::HALF_PRESS, ptp::FULL_PRESS])
     }
 
     /// Press the shutter halfway, hold it as [`Camera::shoot`] does and let go, which focuses
     /// without a shot, answering whether it had focus.
     pub fn focus(&mut self) -> Result<bool> {
-        self.control(ptp::HALF_PRESS, 2)?;
-        let focused = self.hold_for_focus()?;
-        self.control(ptp::HALF_PRESS, 1)?;
-        Ok(focused)
+        self.press(&[ptp::HALF_PRESS])
+    }
+
+    /// Press `buttons` in turn, hold them for focus and let go of each, the last first, before any
+    /// error is passed on, since the camera would hold its shutter pressed otherwise.
+    fn press(&mut self, buttons: &[u16]) -> Result<bool> {
+        let mut focused = (buttons.iter())
+            .try_for_each(|&button| self.control(button, 2))
+            .and_then(|()| self.hold_for_focus());
+        for &button in buttons.iter().rev() {
+            let let_go = self.control(button, 1);
+            focused = focused.and_then(|focused| let_go.map(|()| focused));
+        }
+        focused
     }
 
     /// Wait until the camera's focus indication says it has focus or found none, or [`FOCUS`] has
