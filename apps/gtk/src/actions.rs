@@ -670,15 +670,51 @@ impl Window {
         }
     }
 
-    /// Open the folder `rel` in the file manager, for a library here.
+    /// Open the folder `rel` in the file manager, for a library here. The file manager itself is
+    /// asked on the session bus (`org.freedesktop.FileManager1`), as the default app for a folder
+    /// may be colibri, which offers to open folders as libraries, and that default only where
+    /// nothing answers to the name.
     fn open_in_files(self: &Rc<Self>, rel: &str) {
         let Some(root) = (self.library()).and_then(|l| Some(l.local()?.root().to_path_buf()))
         else {
             return;
         };
         let folder = gio::File::for_path(root.join(rel));
+        let Some(bus) = (self.window.application()).and_then(|app| app.dbus_connection()) else {
+            return self.launch_folder(&folder);
+        };
         let weak = Rc::downgrade(self);
-        gtk::FileLauncher::new(Some(&folder)).launch(
+        let uris = vec![folder.uri().to_string()];
+        bus.call(
+            Some("org.freedesktop.FileManager1"),
+            "/org/freedesktop/FileManager1",
+            "org.freedesktop.FileManager1",
+            "ShowFolders",
+            Some(&(uris, "").to_variant()),
+            None,
+            gio::DBusCallFlags::NONE,
+            -1,
+            gio::Cancellable::NONE,
+            move |shown| {
+                let (Err(e), Some(window)) = (shown, weak.upgrade()) else {
+                    return;
+                };
+                let unowned = e.matches(gio::DBusError::ServiceUnknown)
+                    || e.matches(gio::DBusError::NameHasNoOwner);
+                match unowned {
+                    true => window.launch_folder(&folder),
+                    false => {
+                        window.toast(&format!("Cannot open the folder in Files: {}", e.message()))
+                    }
+                }
+            },
+        );
+    }
+
+    /// Open `folder` with the default app for a folder, where no file manager answers on the bus.
+    fn launch_folder(self: &Rc<Self>, folder: &gio::File) {
+        let weak = Rc::downgrade(self);
+        gtk::FileLauncher::new(Some(folder)).launch(
             Some(&self.window),
             gio::Cancellable::NONE,
             move |done| {
