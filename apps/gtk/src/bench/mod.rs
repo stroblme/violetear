@@ -549,7 +549,7 @@
 //!   past the first pick's timer, the shutter speed's list showed the speed selected, and each
 //!   tab's close closed its session.
 //! - `COLIBRI_BENCH_CAMERA_WIFI=1` (or `<file.png>` for a picture of the Camera tab connected over
-//!   Wi-Fi, and `<file>.empty.png`, `<file>.changed.png`, `<file>.mac.png` and
+//!   Wi-Fi, and `<file>.empty.png`, `<file>.changed.png`, `<file>.mac.png`, `<file>.forget.png` and
 //!   `<file>.fingerprint.png` of the dialog) with a folder inside `/tmp`: has the camera crate's
 //!   fake PTP/IP responder stand in for every camera's SSH forward, with a made-up key, and writes
 //!   another key for `changed.invalid` into colibri's known_hosts. Connect over Wi-Fi… to
@@ -559,9 +559,13 @@
 //!   Connect prints `bench camera-wifi connected <ms>` once the Camera tab's session is up over
 //!   PTP/IP, and Shoot `bench camera-wifi shot <rel>`, then `bench camera-wifi kept
 //!   cameras=ac:89:95:12:34:56 key=true` and `bench camera-wifi closed session=closed` once closing
-//!   the tab closed the session. It exits 1 where Connect was offered at the changed key, the
-//!   fingerprint is not the made-up key's, the shot did not take `2025/2025-08-03/DSC00001.JPG` or
-//!   the config or known_hosts did not keep the camera.
+//!   the tab closed the session. The dialog opened again stops at another key kept for that camera,
+//!   and a click on the trash button of its row prints `bench camera-wifi forgot cameras=0
+//!   key=false listed=false`, after which Connect shows the fingerprint to compare again. It exits
+//!   1 where Connect was offered at the changed key, the fingerprint is not the made-up key's, the
+//!   shot did not take `2025/2025-08-03/DSC00001.JPG`, the config or known_hosts did not keep the
+//!   camera or kept it once forgotten, or the dialog did not say that its password stays in the
+//!   keyring, which the private bus lacks.
 //! - `COLIBRI_BENCH_RAW=1` (or a folder for pictures of the grid and the loupe) with a folder
 //!   inside `/tmp`: writes a DNG of `IMG_0106.JPG` beside it, shows the Alps folder with every
 //!   photo on its own and prints `bench raw cell thumbnail=<w>x<h> placeholder=missing` once the

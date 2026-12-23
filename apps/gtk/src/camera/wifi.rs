@@ -66,6 +66,8 @@ pub struct Dialog {
     window: Weak<Window>,
     dialog: adw::Dialog,
     nav: adw::NavigationView,
+    /// The cameras logged in to before, hidden while there is none.
+    remembered: adw::PreferencesGroup,
     form: adw::PreferencesGroup,
     address: adw::EntryRow,
     user: adw::EntryRow,
@@ -164,6 +166,7 @@ pub fn ask(window: &Rc<Window>) -> Rc<Dialog> {
         window: Rc::downgrade(window),
         dialog,
         nav,
+        remembered,
         form,
         address,
         user,
@@ -188,6 +191,19 @@ pub fn ask(window: &Rc<Window>) -> Rc<Dialog> {
             .use_markup(false)
             .activatable(true)
             .build();
+        let remove = gtk::Button::builder()
+            .icon_name("user-trash-symbolic")
+            .tooltip_text("Remove")
+            .valign(gtk::Align::Center)
+            .css_classes(["flat"])
+            .build();
+        let (weak, gone, named) = (Rc::downgrade(&this), row.downgrade(), camera.clone());
+        remove.connect_clicked(move |_| {
+            if let (Some(this), Some(row)) = (weak.upgrade(), gone.upgrade()) {
+                this.forget(&row, &named);
+            }
+        });
+        row.add_suffix(&remove);
         row.add_suffix(&gtk::Image::from_icon_name("go-next-symbolic"));
         let weak = Rc::downgrade(&this);
         row.connect_activated(move |_| {
@@ -195,7 +211,7 @@ pub fn ask(window: &Rc<Window>) -> Rc<Dialog> {
                 this.reuse(camera.clone());
             }
         });
-        remembered.add(&row);
+        this.remembered.add(&row);
     }
     for row in [
         this.address.upcast_ref::<adw::EntryRow>(),
@@ -278,6 +294,7 @@ impl Dialog {
         let ready = ready && self.refused.borrow().is_none();
         self.connect.set_sensitive(ready);
         self.form.set_sensitive(!self.busy.get());
+        self.remembered.set_sensitive(!self.busy.get());
     }
 
     /// Say `what`, an error where `failed`, or nothing for an empty text.
@@ -325,6 +342,31 @@ impl Dialog {
                     this.password.grab_focus();
                 }
                 Err(e) => this.failed(&format!("Cannot read the password from the keyring: {e}")),
+            }
+        });
+    }
+
+    /// Forget `camera`, taking its `row` off (user decision 2026-12-23), and what this dialog holds
+    /// of its key, so that Connect shows the fingerprint to compare again, even where it changed.
+    fn forget(self: &Rc<Self>, row: &adw::ActionRow, camera: &WifiCamera) {
+        let Some(window) = self.window.upgrade() else {
+            return;
+        };
+        let forgetting = forget(&window.shell, camera);
+        self.remembered.remove(row);
+        self.remembered
+            .set_visible(self.remembered.row(0).is_some());
+        for kept in [&self.shown, &self.trusted] {
+            kept.borrow_mut().take_if(|(a, _)| *a == camera.address);
+        }
+        (self.refused.borrow_mut()).take_if(|a| *a == camera.address);
+        self.say("", false);
+        self.sync();
+        let weak = Rc::downgrade(self);
+        glib::spawn_future_local(async move {
+            // Only said, as Connect may be under way again by now.
+            if let (Err(e), Some(this)) = (forgetting.await, weak.upgrade()) {
+                this.say(&format!("Cannot forget the camera: {e}"), true);
             }
         });
     }
@@ -402,7 +444,7 @@ impl Dialog {
             "The camera at {address} shows another key than the one trusted before, {before}, so \
              colibri does not connect. Someone on the network may pose as the camera, or the \
              camera was reset. Where the fingerprint below matches the one under Access Authen. \
-             Info, remove the camera in Preferences and connect again."
+             Info, remove the camera under Remembered Cameras or in Preferences and connect again."
         )));
         self.trust.set_visible(false);
         self.show_key();
@@ -602,6 +644,11 @@ impl Dialog {
     /// Go back from the key's page to the form, as its back button does.
     pub(crate) fn back(&self) {
         self.nav.pop();
+    }
+
+    /// The group of the cameras remembered.
+    pub(crate) fn remembered(&self) -> &adw::PreferencesGroup {
+        &self.remembered
     }
 
     /// The fingerprint the key's page shows while it waits for Trust and Connect or stopped at a

@@ -4,6 +4,7 @@
 //! responder standing in for the camera's SSH forward.
 
 use super::loupe::xtest;
+use super::sidebar::descendants;
 use super::{after_paint, fail, ms, quit, ready, shot, soon, until};
 use crate::camera::wifi::{Dialog, STAND_IN_KEY};
 use crate::camera::{Camera, PENDING};
@@ -235,7 +236,8 @@ const OTHER_KEY: &str =
 /// another, which stops at the changed key, then to a MAC address typed with dashes in upper case,
 /// which shows the fingerprint to compare, and Trust and Connect with Remember off, which connects
 /// the fake camera over PTP/IP in the Camera tab and shoots once, keeping the camera and its key
-/// but no password, and close the tab.
+/// but no password, and close the tab. The dialog opened again then stops at another key kept for
+/// that camera until a click on its row's button forgets it, and shows the fingerprint to compare.
 pub fn wifi(window: &Rc<Window>, picture: Option<PathBuf>) {
     let started = Cell::new(false);
     after_paint(window, move |window| {
@@ -354,6 +356,48 @@ async fn wifi_drill(weak: std::rc::Weak<Window>, root: PathBuf, picture: Option<
     }
     close(&window, &camera, &fake).await;
     println!("bench camera-wifi closed session=closed");
+
+    std::fs::write(&known, format!("{MAC} {OTHER_KEY}\n"))
+        .unwrap_or_else(|e| failed(&e.to_string()));
+    let dialog = crate::camera::wifi::ask(&window);
+    picture_of("forget").await;
+    dialog.fill(MAC, "drill", "drill password", false);
+    dialog.press();
+    let never = "the remembered camera's changed key never stopped the connection";
+    let changed = || dialog.state().1.then_some(());
+    soon(&win, 10, "camera-wifi", never, changed).await;
+    dialog.back();
+    // Once the form has slid back in.
+    glib::timeout_future(Duration::from_millis(600)).await;
+    let remove = (descendants(dialog.remembered().upcast_ref()).into_iter())
+        .find(|w| w.tooltip_text().as_deref() == Some("Remove"))
+        .and_then(|w| w.compute_bounds(&window.window));
+    let Some(at) = remove.map(|b| b.center()) else {
+        failed("the remembered camera has no button that forgets it");
+    };
+    // The window's frame lies between the window and its surface.
+    let (dx, dy) = window.window.surface_transform();
+    let (x, y) = (f64::from(at.x()) + dx, f64::from(at.y()) + dy);
+    xtest(&format!("move {x:.0} {y:.0}; down; up")).await;
+    // The private bus has no keyring, while the row, were it activated, would say it cannot read
+    // the password.
+    let never = "the dialog never said that the forgotten camera's password stays in the keyring";
+    let said = "Cannot forget the camera: its password stays in the keyring";
+    let unkept = || dialog.state().2.starts_with(said).then_some(());
+    soon(&win, 10, "camera-wifi", never, unkept).await;
+    let cameras = window.shell.config.borrow().cameras.len();
+    let key = std::fs::read_to_string(&known).is_ok_and(|k| k.contains(MAC));
+    let listed = dialog.remembered().is_visible();
+    println!("bench camera-wifi forgot cameras={cameras} key={key} listed={listed}");
+    if cameras != 0 || key || listed {
+        failed("the camera forgotten, its key or its row was kept");
+    }
+    if !dialog.press() {
+        failed("Connect was not offered once the camera was forgotten");
+    }
+    let never = "the forgotten camera's fingerprint to compare never showed";
+    let compare = || matches!(dialog.state(), (Some(_), false, _)).then_some(());
+    soon(&win, 10, "camera-wifi", never, compare).await;
     quit(&win);
 }
 
