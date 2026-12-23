@@ -188,7 +188,8 @@ impl Window {
             return;
         }
         self.loose.set(false);
-        // Until its first walk has landed, which a large library or one elsewhere takes a while for.
+        // Until its first walk has landed, which a large library or one elsewhere takes a while
+        // for.
         self.loading.replace(Some(self.busy.start()));
         self.connection_up();
         self.palette.open(Path::new(&address));

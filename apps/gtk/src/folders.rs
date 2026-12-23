@@ -13,8 +13,9 @@
 //! selection follows the photo of the loupe and the folder of the grid while either is in front.
 //! A row's menu, by a right click, the Menu key or Shift+F10, opens a terminal or the file manager
 //! in a folder or hides it from the grid, a hidden folder's row dimmed, and is the photo menu on a
-//! photo, which it picks first. A photo a walk over WebDAV has listed and not yet read has its row already, dimmed until
-//! its photo lands, so its folder's rows keep their places as the walk goes on.
+//! photo, which it picks first. A photo a walk over WebDAV has listed and not yet read has its row
+//! already, dimmed until its photo lands, so its folder's rows keep their places as the walk goes
+//! on.
 
 use crate::grid::changed_span;
 use crate::source::Source;

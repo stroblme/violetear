@@ -17,11 +17,11 @@ pub const FADE_MS: u32 = 250;
 #[cfg(feature = "bench")]
 pub static SHOWN: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
 
-/// A spinner `size` pixels square, centred where it is put.
-pub fn spinner(size: i32) -> adw::Spinner {
+/// A spinner 32 px square, centred where it is put.
+pub fn spinner() -> adw::Spinner {
     adw::Spinner::builder()
-        .width_request(size)
-        .height_request(size)
+        .width_request(32)
+        .height_request(32)
         .halign(gtk::Align::Center)
         .valign(gtk::Align::Center)
         .build()

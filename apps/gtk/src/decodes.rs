@@ -440,9 +440,8 @@ impl Decodes {
                         pixels,
                     },
                 );
+                decodes.tell(&rel, true);
             }
-            // Told of one that failed too, so its view draws what it holds again.
-            decodes.tell(&rel, true);
         });
     }
 

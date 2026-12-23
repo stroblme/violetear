@@ -106,7 +106,7 @@ impl Viewer {
             .build();
         page.add_named(&stage, Some("photo"));
         page.add_named(&failed, Some("failed"));
-        page.add_named(&loading::spinner(32), Some(LOADING));
+        page.add_named(&loading::spinner(), Some(LOADING));
         let viewer = Rc::new(Viewer {
             page,
             stage,

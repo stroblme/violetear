@@ -404,8 +404,9 @@
 //!   a photo of another folder and prints `bench tree picked <rel> folder=<folder>` once the grid
 //!   has it selected, and `bench tree menu sections=<n>` once the Menu key has opened the photo
 //!   menu on its row, then `bench tree folder menu folder=<labels> root=<labels>` for the menus
-//!   of the Alps folder and the root, exiting 1 unless both offer Open in Files. It prints `bench tree stack closed <rel>` once the next photo picked
-//!   outside the stack a pick opened has closed it, then clicks the rows by XTEST and prints
+//!   of the Alps folder and the root, exiting 1 unless both offer Open in Files. It prints `bench
+//!   tree stack closed <rel>` once the next photo picked outside the stack a pick opened has
+//!   closed it, then clicks the rows by XTEST and prints
 //!   `bench tree clicked again <rel>` once a click on the photo's row picked already has picked
 //!   it again, `bench tree clicked folder=<rel>` once a click has opened a folder, one on its
 //!   arrow closed it and a double click opened it alone, and `bench tree clicked root open=true`
@@ -435,12 +436,12 @@
 //!   opens `DSCF0401.JPG` in the loupe with the Edit pane in front, turns the wheel over a slider
 //!   and over the crop's aspect with every section open and prints `bench sidebar scroll
 //!   slider=kept pane=moved aspect=kept controllers=0` once the pane alone scrolled, presses `Y`
-//!   through `build-aux/xtest.py`, and prints `bench split unedited toggle=hidden y=off edited=true`
-//!   once raising its exposure a stop has shown the header's Before and After, while `Y` before it
-//!   turned nothing on. Then it presses `Y` again and prints
-//!   `bench split on left=<a>-><b>
-//!   right=<a>-><b> header=true` once the left of the divider shows the original and the right
-//!   the edit, `bench split dragged at=0.75` once a drag moved the divider a quarter of the photo,
+//!   through `build-aux/xtest.py`, and prints `bench split unedited toggle=hidden y=off
+//!   edited=true` once raising its exposure a stop has shown the header's Before and After, while
+//!   `Y` before it turned nothing on. Then it presses `Y` again and prints `bench split on
+//!   left=<a>-><b> right=<a>-><b> header=true` once the left of the divider shows the original
+//!   and the right the edit, `bench split dragged at=0.75` once a drag moved the divider a quarter
+//!   of the photo,
 //!   `bench split backslash tap=on,off hold=on,off` once two taps of `\` turned the original on
 //!   and off and a hold showed it only while held, and `bench split header clicks=off,on
 //!   grid=hidden` once two clicks on the header's Before and After turned the split view off and

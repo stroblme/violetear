@@ -25,7 +25,7 @@ pub(super) struct Split {
     at: Cell<f64>,
     /// Where a drag of the divider began, as `at`.
     from: Cell<Option<f64>>,
-    /// "Before" and "After" in the bottom corners, out of the way of the photo.
+    /// "Before" and "After" in the view's bottom corners.
     pub(super) labels: [gtk::Label; 2],
 }
 

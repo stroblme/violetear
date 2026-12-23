@@ -248,7 +248,7 @@ impl Survey {
             .visible(false)
             .css_classes(["dimmed"])
             .build();
-        let spinner = loading::spinner(32);
+        let spinner = loading::spinner();
         spinner.set_visible(false);
         let photo = gtk::Overlay::builder().child(&picture).build();
         photo.add_overlay(&close);
