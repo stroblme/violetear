@@ -25,7 +25,7 @@ pub(super) struct Split {
     at: Cell<f64>,
     /// Where a drag of the divider began, as `at`.
     from: Cell<Option<f64>>,
-    /// "Before" and "After" in the bottom corners, out of the way of the corner's spinner.
+    /// "Before" and "After" in the view's bottom corners.
     pub(super) labels: [gtk::Label; 2],
 }
 
@@ -75,8 +75,12 @@ pub(super) fn splice(after: &mut [u8], before: &[u8], width: u32, x: f64) {
 }
 
 impl Loupe {
-    /// Turn the split view on or off, as `Y` and the header's Before and After do.
+    /// Turn the split view on or off, as `Y` and the header's Before and After do, on only while
+    /// the photo differs from its baseline, as there is nothing to compare otherwise.
     pub fn toggle_split(self: &Rc<Self>) {
+        if !self.split.on.get() && !self.differs() {
+            return;
+        }
         self.split.on.set(!self.split.on.get());
         if let Some(window) = self.window.upgrade() {
             window.sync_front();
@@ -88,6 +92,14 @@ impl Loupe {
     /// Whether the split view is on.
     pub fn split_on(&self) -> bool {
         self.split.on.get()
+    }
+
+    /// Whether the photo's edits differ from its baseline, so it has a before and an after.
+    pub fn differs(&self) -> bool {
+        let (Some(window), Some(item)) = (self.window.upgrade(), self.item()) else {
+            return false;
+        };
+        window.edit.params(&item.rel()) != Params::baseline(item.photo().kind)
     }
 
     /// Where the divider stands, as a fraction of the photo's width, while the split view shows:

@@ -326,10 +326,10 @@ impl Geotag {
         for spin in [&geotag.hours, &geotag.minutes, &geotag.seconds] {
             let replan = replan.clone();
             spin.connect_value_changed(move |_| replan());
-            pass_scroll(spin);
+            crate::sidebar::pass_scroll(spin);
         }
         if let Some(spin) = spin_in(geotag.gap.upcast_ref()) {
-            pass_scroll(&spin);
+            crate::sidebar::pass_scroll(&spin);
         }
         let again = replan.clone();
         geotag.gap.connect_value_notify(move |_| again());
@@ -681,23 +681,6 @@ pub fn undo(window: &Rc<Window>, places: &[(Item, Meta)]) {
         (item.clone(), meta)
     });
     crate::cull::store(window, metas.collect());
-}
-
-/// Let a scroll over `spin` reach the dialog's page in place of changing its value (user decision
-/// 2026-12-17), by taking off the spin button's own scroll controller, as GTK offers no switch.
-fn pass_scroll(spin: &gtk::SpinButton) {
-    let controllers = spin.observe_controllers();
-    let scrolls: Vec<gtk::EventController> = (0..controllers.n_items())
-        .filter_map(|i| {
-            controllers
-                .item(i)
-                .and_downcast::<gtk::EventControllerScroll>()
-        })
-        .map(Cast::upcast)
-        .collect();
-    for scroll in scrolls {
-        spin.remove_controller(&scroll);
-    }
 }
 
 /// The first spin button in `widget`, itself included, as an `AdwSpinRow` keeps its own inside.

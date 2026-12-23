@@ -378,11 +378,11 @@ async fn edited(window: &Rc<Window>, shot: &Path) {
     crate::decodes::DELAY_MS.store(400, Ordering::Relaxed);
     let start = Instant::now();
     window.open_loupe(first as u32);
-    soon(|| viewer.spinners().0.then_some(())).await;
+    soon(|| viewer.spinning().then_some(())).await;
     let spun = ms(start);
     let mut pictured = shot == Path::new("1");
     loop {
-        let spinning = viewer.spinners().0;
+        let spinning = viewer.spinning();
         if !spinning && viewer.zoom().is_some() {
             break;
         }
@@ -413,11 +413,10 @@ async fn edited(window: &Rc<Window>, shot: &Path) {
 
 /// A photo with its thumbnail, whose decode is held back 400 ms, after `after` and far enough from
 /// it that the loupe has not decoded it ahead: its thumbnail blurred in its place from the first
-/// frame and the corner's spinner from 160 ms on, never the centred one, until the photo lands and
-/// its blur fades. Prints `bench loading stand-in shown=<ms> corner-at=<ms> landed=<ms>
-/// spinner=false blurred=false`, with pictures at `<shot>.stand-in.png` and, with the fade slowed,
-/// `<shot>.fading.png` unless `shot` is `1`, and exits 1 where the stand-in did not show or the
-/// centred spinner did.
+/// frame and no spinner, until the photo lands and its blur fades. Prints `bench loading stand-in
+/// shown=<ms> landed=<ms> spinner=false blurred=false`, with pictures at `<shot>.stand-in.png`
+/// past 160 ms and, with the fade slowed, `<shot>.fading.png` unless `shot` is `1`, and exits 1
+/// where the stand-in did not show or the spinner did.
 async fn stand_in(window: &Rc<Window>, images: &[(u32, String)], after: u32, shot: &Path) {
     let (Some(grid), Some(loupe)) = (window.grid(), window.loupe()) else {
         fail("loading", "no grid or loupe");
@@ -460,15 +459,12 @@ async fn stand_in(window: &Rc<Window>, images: &[(u32, String)], after: u32, sho
         );
     }
     let shown = ms(start);
-    let (mut corner, mut spun, mut pictured) = (None, false, false);
+    let (mut spun, mut pictured) = (false, false);
     loop {
-        let (centred, cornered) = viewer.spinners();
-        spun |= centred;
-        if cornered && corner.is_none() {
-            corner = Some(ms(start));
-        }
-        // Again after a frame until there is a picture, while the photo still decodes.
-        if corner.is_some() && !pictured && shot != Path::new("1") {
+        spun |= viewer.spinning();
+        // Past the spinner's wait, again after a frame until there is a picture, while the photo
+        // still decodes.
+        if start.elapsed() > crate::loading::OPENING && !pictured && shot != Path::new("1") {
             pictured = super::shot(&window.window, &shot.with_extension("stand-in.png"));
         }
         if viewer.item().as_ref() == Some(&item) && viewer.zoom_now().is_some() {
@@ -487,13 +483,12 @@ async fn stand_in(window: &Rc<Window>, images: &[(u32, String)], after: u32, sho
         gtk::style_context_remove_provider_for_display(&picture.display(), &slowed);
     }
     println!(
-        "bench loading stand-in shown={shown:.0} corner-at={:.0} landed={landed:.0} spinner={spun} blurred={blurred}",
-        corner.unwrap_or(-1.0)
+        "bench loading stand-in shown={shown:.0} landed={landed:.0} spinner={spun} blurred={blurred}"
     );
-    if spun || blurred || corner.is_none() {
+    if spun || blurred {
         fail(
             "loading",
-            "the stand-in showed the centred spinner, no corner spinner or kept its blur",
+            "the stand-in showed the spinner or kept its blur",
         );
     }
 }
@@ -572,9 +567,10 @@ async fn soon<T>(ready: impl Fn() -> Option<T>) -> T {
 /// `COLIBRI_BENCH_LOADING`: a small photo in the loupe with no spinner, then with each decode
 /// held back 400 ms another photo, the large one zoomed past its preview, a run of photos stepped
 /// through at once, an edited photo with its render held back too and three photos in survey,
-/// each with its spinner, timed from the ask. A `shot` that is no `1` gets the window while the
-/// loupe's spinner is up, as `<shot>.sharper.png` while the corner's is and as
-/// `<shot>.edited.png` while an edit waits for its render.
+/// each with its spinner, timed from the ask, while the large photo keeps its preview up with no
+/// spinner. A `shot` that is no `1` gets the window while the loupe's spinner is up, as
+/// `<shot>.sharper.png` while the large photo is decoded whole and as `<shot>.edited.png` while
+/// an edit waits for its render.
 pub fn loading(window: &Rc<Window>, shot: PathBuf) {
     let (weak, win) = (Rc::downgrade(window), window.window.downgrade());
     glib::spawn_future_local(async move {
@@ -635,13 +631,13 @@ pub fn loading(window: &Rc<Window>, shot: PathBuf) {
         }
         let start = Instant::now();
         window.open_loupe(slow);
-        soon(|| viewer.spinners().0.then_some(())).await;
+        soon(|| viewer.spinning().then_some(())).await;
         let spun = ms(start);
         if shot != Path::new("1") {
             glib::timeout_future(Duration::from_millis(60)).await;
             super::shot(&window.window, &shot);
         }
-        soon(|| (!viewer.spinners().0 && viewer.zoom_now().is_some()).then_some(())).await;
+        soon(|| (!viewer.spinning() && viewer.zoom_now().is_some()).then_some(())).await;
         println!(
             "bench loading slow spinner-at={spun:.0} landed={:.0}",
             ms(start)
@@ -650,25 +646,41 @@ pub fn loading(window: &Rc<Window>, shot: PathBuf) {
             fail("loading", "the spinner came up before its wait was over");
         }
         stand_in(&window, &images, slow, &shot).await;
-        // The large photo past its preview: the corner's spinner while it is decoded whole.
+        // The large photo past its preview: the preview stays up, with no spinner over it, while
+        // it is decoded whole.
         let Some(&(large, _)) = images.iter().find(|(_, rel)| rel.ends_with(LARGE)) else {
             fail("loading", "the library holds no large photo");
         };
         window.open_loupe(large);
-        soon(|| (!viewer.spinners().0 && viewer.zoom_now().is_some()).then_some(())).await;
+        soon(|| (!viewer.spinning() && viewer.zoom_now().is_some()).then_some(())).await;
+        let preview = viewer
+            .picture()
+            .paintable()
+            .map_or(0, |p| p.intrinsic_width());
         let start = Instant::now();
         viewer.set_zoom(Some(1.0), None);
-        soon(|| viewer.spinners().1.then_some(())).await;
-        let spun = ms(start);
         if shot != Path::new("1") {
-            glib::timeout_future(Duration::from_millis(60)).await;
+            glib::timeout_future(crate::loading::OPENING).await;
             super::shot(&window.window, &shot.with_extension("sharper.png"));
         }
-        soon(|| (!viewer.spinners().1).then_some(())).await;
+        let spun = std::cell::Cell::new(false);
+        soon(|| {
+            spun.set(spun.get() || viewer.spinning());
+            let width = viewer
+                .picture()
+                .paintable()
+                .map_or(0, |p| p.intrinsic_width());
+            (width > preview).then_some(())
+        })
+        .await;
         println!(
-            "bench loading sharper spinner-at={spun:.0} landed={:.0}",
-            ms(start)
+            "bench loading sharper landed={:.0} spinner={}",
+            ms(start),
+            spun.get()
         );
+        if spun.get() {
+            fail("loading", "a zoom past the preview put a spinner over it");
+        }
         stepped_fast(&window).await;
         ahead(&window).await;
         edited(&window, &shot).await;

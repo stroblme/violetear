@@ -3,14 +3,17 @@
 //! two looks on.
 
 use super::dialogs::poll;
+use super::loupe::xtest;
 use super::{WALKED, fail, shot};
 use crate::window::Window;
 use adw::prelude::*;
 use colibri_core::config::Theme;
 use colibri_core::develop;
+use gtk::glib;
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
+use std::time::Duration;
 
 /// The photo the panes show, the generated one at a camera's size.
 const LARGE: &str = "DSCF0401.JPG";
@@ -31,10 +34,11 @@ const VIEWS: [(bool, bool, &str); 8] = [
 
 /// `COLIBRI_BENCH_SIDEBAR`: lays Black & White by its toggle and Warm's values through their
 /// sliders with every Edit section open, then prints `bench sidebar looks on=<names>`, `bench
-/// sidebar min=<w> <pane>=<w> …`, `bench sidebar narrowest cut=<labels>` and `bench sidebar
-/// width=<w> narrowest=<n> cut=<labels>`. It exits 1 unless both looks show as on, the sidebar
-/// opens at 280 px and drags down to 200 px, and neither pane cuts a label at 280 px. With a
-/// folder for `shots` it pictures each view there.
+/// sidebar min=<w> <pane>=<w> …`, `bench sidebar autos=<w>x<h>,<w>x<h> look-height=<h>` at the
+/// narrowest, `bench sidebar narrowest cut=<labels>` and `bench sidebar width=<w> narrowest=<n>
+/// cut=<labels>`. It exits 1 unless both looks show as on, the Auto buttons are of one size and
+/// a look's height, the sidebar opens at 280 px and drags down to 200 px, and neither pane cuts a
+/// label at 280 px. With a folder for `shots` it pictures each view there.
 pub fn sidebar(window: &Rc<Window>, shots: PathBuf) {
     let shots = (shots != Path::new("1")).then_some(shots);
     let (mut step, mut wait, mut tries) = (0, 0, 0);
@@ -147,6 +151,9 @@ pub fn sidebar(window: &Rc<Window>, shots: PathBuf) {
                     if narrow {
                         narrowest = narrowest.min(sidebar.width());
                     }
+                    if narrow && !dark && pane == "edit" {
+                        autos(window, &shown);
+                    }
                     if let Some(dir) = &shots {
                         let scheme = if dark { "dark" } else { "light" };
                         let at = if narrow { "-narrowest" } else { "" };
@@ -161,6 +168,111 @@ pub fn sidebar(window: &Rc<Window>, shots: PathBuf) {
         step += 1;
         false
     });
+}
+
+/// Print the Auto buttons' sizes beside a look's height, as `bench sidebar autos=<w>x<h>,<w>x<h>
+/// look-height=<h>`, and exit 1 unless they are of one size and as tall as the look.
+fn autos(window: &Window, pane: &gtk::Widget) {
+    let autos: Vec<(i32, i32)> = (descendants(pane).iter())
+        .filter(|w| (w.tooltip_text()).is_some_and(|t| t.starts_with("Auto ")))
+        .map(|w| (w.width(), w.height()))
+        .collect();
+    let look = looks(window)[0].height();
+    let sizes: Vec<String> = autos.iter().map(|(w, h)| format!("{w}x{h}")).collect();
+    println!("bench sidebar autos={} look-height={look}", sizes.join(","));
+    if autos.len() != 2 || autos[0] != autos[1] || autos[0].1 != look {
+        fail(
+            "sidebar",
+            "the Auto buttons differ in size or from a look's height",
+        );
+    }
+}
+
+/// With every Edit section open, scroll the wheel down over a slider in view and then over the
+/// crop's aspect drop-down, through `build-aux/xtest.py`, and print `bench sidebar scroll
+/// slider=<moved|kept> pane=<moved|kept> aspect=<moved|kept> controllers=<n>`, whether the
+/// slider's value, the pane's scroll and the aspect picked moved, and how many scroll controllers
+/// the sliders keep. It exits 1 unless the pane alone moved and no slider keeps one.
+pub(super) async fn scroll(window: &Rc<Window>) {
+    let all = descendants(window.edit.root.upcast_ref());
+    for fold in &all {
+        if let Some(fold) = fold.downcast_ref::<gtk::Expander>() {
+            fold.set_expanded(true);
+        }
+    }
+    glib::timeout_future(Duration::from_millis(600)).await;
+    let scales: Vec<gtk::Scale> = all
+        .iter()
+        .filter_map(|w| w.clone().downcast().ok())
+        .collect();
+    let controllers: usize = (scales.iter())
+        .map(|s| {
+            let all = s.observe_controllers();
+            (0..all.n_items())
+                .filter(|&i| {
+                    all.item(i)
+                        .and_downcast::<gtk::EventControllerScroll>()
+                        .is_some()
+                })
+                .count()
+        })
+        .sum();
+    let scroller = (scales.first())
+        .and_then(|s| s.ancestor(gtk::ScrolledWindow::static_type()))
+        .and_downcast::<gtk::ScrolledWindow>()
+        .unwrap_or_else(|| fail("sidebar", "the Edit pane has no slider in a scroller"));
+    let pane = scroller.vadjustment();
+    // A slider whose middle lies in the pane's view, under the pointer as the wheel turns.
+    let in_view = |widget: &gtk::Widget| {
+        let middle = widget.compute_bounds(&scroller)?.center();
+        let inside = middle.y() > 40.0 && middle.y() < scroller.height() as f32 - 40.0;
+        inside.then(|| widget.compute_bounds(&window.window).map(|b| b.center()))?
+    };
+    let Some((scale, at)) = scales
+        .iter()
+        .find_map(|s| Some((s, in_view(s.upcast_ref())?)))
+    else {
+        fail("sidebar", "no slider lies in the Edit pane's view");
+    };
+    let (value, top) = (scale.value(), pane.value());
+    xtest(&format!(
+        "move {:.0} {:.0}; scroll -3; sleep 0.3",
+        at.x(),
+        at.y()
+    ))
+    .await;
+    let said = |moved: bool| if moved { "moved" } else { "kept" };
+    let slider = said(scale.value() != value);
+    let scrolled = said(pane.value() != top);
+    // The aspect's drop-down brought into view, and the wheel turned over it.
+    let aspect = (all.iter())
+        .find_map(|w| w.clone().downcast::<gtk::DropDown>().ok())
+        .unwrap_or_else(|| fail("sidebar", "the Edit pane has no aspect drop-down"));
+    if let Some(bounds) = aspect.compute_bounds(&scroller) {
+        pane.set_value(pane.value() + f64::from(bounds.y()) - f64::from(scroller.height() / 2));
+    }
+    glib::timeout_future(Duration::from_millis(300)).await;
+    let picked = aspect.selected();
+    let Some(at) = in_view(aspect.upcast_ref()) else {
+        fail("sidebar", "the aspect drop-down never came into view");
+    };
+    xtest(&format!(
+        "move {:.0} {:.0}; scroll -3; sleep 0.3",
+        at.x(),
+        at.y()
+    ))
+    .await;
+    let said = format!(
+        "slider={slider} pane={scrolled} aspect={} controllers={controllers}",
+        said(aspect.selected() != picked)
+    );
+    println!("bench sidebar scroll {said}");
+    if said != "slider=kept pane=moved aspect=kept controllers=0" {
+        fail(
+            "sidebar",
+            "a scroll over the Edit pane moved a control under the pointer",
+        );
+    }
 }
 
 /// `labels` comma-separated, or `none`.

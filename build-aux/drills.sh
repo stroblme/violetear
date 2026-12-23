@@ -220,6 +220,11 @@ drill_speed() {
 		"$library" "$colibri"
 }
 
+drill_analysis() {
+	expect 'bench analysis filling 0' "the operation bar never filled as the analysis pass measured the photos" \
+		on_bulk COLIBRI_BENCH_ANALYSIS=1
+}
+
 drill_similar() {
 	expect 'bench similar duplicates=1' "the copies of a photo were never grouped with it or the grid made items of its own for the tab's photos or the tab never listed a copy added later or lost its active photo looking again or Enter never opened it in the loupe" \
 		on_copy COLIBRI_BENCH_SIMILAR=1
@@ -246,8 +251,9 @@ drill_print() {
 }
 
 drill_preset_export() {
-	expect 'bench preset-export ok' "the batch never saved its files at the export preset's size without their place" \
-		on_copy COLIBRI_BENCH_PRESET_EXPORT=1
+	expect 'bench preset-export remembered=Web 800 deleted=None' "the batch never saved its files at the export preset's size without their place, or the library opened again did not offer that preset" \
+		env COLIBRI_BENCH_PRESET_EXPORT=1 sh -c 'cp -r "$0" "$HEADLESS_DIR/copy" && timeout 60 "$1" "$HEADLESS_DIR/copy" && \
+			COLIBRI_BENCH_PRESET_EXPORT=again exec timeout 60 "$1" "$HEADLESS_DIR/copy"' "$library" "$colibri"
 }
 
 drill_busy() {

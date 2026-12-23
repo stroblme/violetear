@@ -28,24 +28,25 @@ const LISBON: &str = "2025/2025-03 Lisbon";
 const EMPTY: &str = "Empty";
 
 /// `COLIBRI_BENCH_TREE`: makes the empty `Empty/` and prints `bench tree empty listed` once the
-/// tree shows it, then adds `Burst/` with 3000 photos, links to one, waits for the watcher to
-/// bring them into the index and the folder into the tree, then opens it and prints `bench tree
-/// expanded rows=<n> photos=<m> <ms> longest-stall <ms>`, from opening it to the first frame with
-/// its rows, and the longest the main loop went without a turn meanwhile, and fails unless they
-/// are in their natural order, `IMG_2.JPG` before `IMG_10.JPG`. Then it opens the loupe on one of
-/// its photos through the tree and prints `bench tree followed <rel>` once the tree's selection
-/// has followed the loupe a step. With the grid in front on `Burst/` it picks a photo of the Alps
-/// folder and prints `bench tree picked <rel> folder=<folder>` once the grid shows that folder
-/// with the photo selected, and then `bench tree menu sections=<n>` once the Menu key has opened
-/// the photo menu on its row. It picks a RAW a closed stack hides and then a photo outside the
-/// stack and prints `bench tree stack closed <rel>` once the stack has closed again. By clicks
-/// it picks the photo's row picked already and prints `bench tree clicked again <rel>` once the
-/// grid has it selected again, opens it in the loupe by a double click, and prints `bench tree
-/// clicked folder=<rel>` once a click has opened a folder, one on its arrow closed it and no
-/// more, and a double click opened it alone, and then `bench tree clicked root open=true` once a
-/// click on the root row has shown the whole library and neither it nor `-`, `/` or Shift+Left
-/// has closed the root. A `shot` that is no `1` gets pictures of the tree with the Alps folder
-/// open, in light as `<shot>` and in dark as `<shot>.dark.png`.
+/// tree shows it, then adds `Burst/` with 3000 photos, links to one, waits for the watcher to bring
+/// them into the index and the folder into the tree, then opens it and prints `bench tree expanded
+/// rows=<n> photos=<m> <ms> longest-stall <ms>`, from opening it to the first frame with its rows,
+/// and the longest the main loop went without a turn meanwhile, and fails unless they are in their
+/// natural order, `IMG_2.JPG` before `IMG_10.JPG`. Then it opens the loupe on one of its photos
+/// through the tree and prints `bench tree followed <rel>` once the tree's selection has followed
+/// the loupe a step. With the grid in front on `Burst/` it picks a photo of the Alps folder and
+/// prints `bench tree picked <rel> folder=<folder>` once the grid shows that folder with the photo
+/// selected, and then `bench tree menu sections=<n>` once the Menu key has opened the photo menu on
+/// its row, and `bench tree folder menu folder=<labels> root=<labels>` once the Menu key has opened
+/// the Alps folder's menu and the root's. It picks a RAW a closed stack hides and then a photo
+/// outside the stack and prints `bench tree stack closed <rel>` once the stack has closed again. By
+/// clicks it picks the photo's row picked already and prints `bench tree clicked again <rel>` once
+/// the grid has it selected again, opens it in the loupe by a double click, and prints `bench tree
+/// clicked folder=<rel>` once a click has opened a folder, one on its arrow closed it and no more,
+/// and a double click opened it alone, and then `bench tree clicked root open=true` once a click on
+/// the root row has shown the whole library and neither it nor `-`, `/` or Shift+Left has closed
+/// the root. A `shot` that is no `1` gets pictures of the tree with the Alps folder open, in light
+/// as `<shot>` and in dark as `<shot>.dark.png`.
 pub fn tree(window: &Rc<Window>, shot: PathBuf) {
     let (weak, win) = (Rc::downgrade(window), window.window.downgrade());
     glib::spawn_future_local(async move {
@@ -159,6 +160,25 @@ pub fn tree(window: &Rc<Window>, shot: PathBuf) {
         };
         println!("bench tree menu sections={items}");
         super::loupe::xtest("key Escape; sleep 0.2").await;
+        // A folder's menu and the root's, by the Menu key on their rows, picked as a click picks
+        // them.
+        let mut menus = Vec::new();
+        for (folder, name) in [(ALPS[1], "folder"), ("", "root")] {
+            window.pick_folder(folder);
+            window.folders.follow(folder);
+            window.folders.focus();
+            super::loupe::xtest("key Menu; sleep 0.4").await;
+            let labels = window.folders.menu_labels();
+            menus.push(format!("{name}={}", labels.join(",")));
+            super::loupe::xtest("key Escape; sleep 0.2").await;
+        }
+        let said = menus.join(" ");
+        println!("bench tree folder menu {said}");
+        if said
+            != "folder=Open in Terminal,Open in Files,Hide from Grid root=Open in Terminal,Open in Files"
+        {
+            fail("tree", "a folder's menu offers no Open in Files");
+        }
         // A pick of a photo a closed stack hides opens the stack, and the next photo picked
         // outside it closes it.
         window.pick_photo(HIDDEN, false);

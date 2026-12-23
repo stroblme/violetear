@@ -14,8 +14,11 @@ use std::path::PathBuf;
 use std::rc::Rc;
 use std::time::Duration;
 
-/// `COLIBRI_BENCH_SPLIT`: opens the large photo with the Edit pane in front, raises its exposure
-/// a stop and presses `Y`, then prints `bench split on left=<before>-><after> right=<before>-><after>
+/// `COLIBRI_BENCH_SPLIT`: opens the large photo with the Edit pane in front, scrolls over its
+/// controls (`sidebar::scroll`) and presses `Y`, then prints `bench split unedited toggle=hidden
+/// y=off edited=true` once raising its exposure a stop has shown the header's Before and After,
+/// with a picture of the header without it at `<shot>.unedited.png` unless `shot` is `1`, and
+/// presses `Y` again, then prints `bench split on left=<before>-><after> right=<before>-><after>
 /// header=<toggle>`, each side's mean level at a quarter and three quarters across, once the left
 /// shows the original, darker, and the right the edit as it was. It drags the divider a quarter
 /// of the photo to the right, `bench split dragged at=<fraction>`, with a picture at `shot`
@@ -33,15 +36,42 @@ pub fn split(window: &Rc<Window>, shot: Option<PathBuf>) {
             (window.edit.item().is_some() && loupe.page.is_mapped()).then_some(loupe)
         })
         .await;
+        super::sidebar::scroll(&window).await;
+        // Nothing to compare yet: the header shows no Before and After, and `Y` does nothing.
+        loupe.page.grab_focus();
+        xtest("move 700 400; focus; key y; sleep 0.3").await;
+        let toggle = &window.before_after;
+        let unedited = format!(
+            "toggle={} y={}",
+            if toggle.is_visible() {
+                "shown"
+            } else {
+                "hidden"
+            },
+            if loupe.split_on() { "on" } else { "off" }
+        );
+        if let Some(path) = &shot {
+            next_frame(&window).await;
+            super::shot(&window.window, &path.with_extension("unedited.png"));
+        }
         window.edit.change("exposure", |p| p.exposure = 1.0);
         window.edit.end_step();
         let edit = rendered(&win, &loupe).await;
-        loupe.page.grab_focus();
-        xtest("move 700 400; focus; key y").await;
+        println!(
+            "bench split unedited {unedited} edited={}",
+            toggle.is_visible()
+        );
+        if unedited != "toggle=hidden y=off" || !toggle.is_visible() {
+            fail(
+                "split",
+                "Before and After showed with nothing to compare, Y turned it on or an edit did not show it",
+            );
+        }
+        xtest("key y").await;
         let why = "Y never turned the split view on";
         soon(&win, 10, "split", why, || loupe.split_on().then_some(())).await;
         let split = rendered(&win, &loupe).await;
-        let header = window.before_after.is_visible() && window.before_after.is_active();
+        let header = toggle.is_visible() && toggle.is_active();
         println!(
             "bench split on left={:.0}->{:.0} right={:.0}->{:.0} header={header}",
             edit[0], split[0], edit[1], split[1]

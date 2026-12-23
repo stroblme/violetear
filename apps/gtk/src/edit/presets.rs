@@ -12,12 +12,21 @@ pub fn save(edit: &Rc<Edit>) {
         return;
     };
     let params = edit.params(&item.rel()).portable();
+    let taken = window
+        .shell
+        .config
+        .borrow()
+        .presets
+        .keys()
+        .cloned()
+        .collect();
     let weak = Rc::downgrade(&window);
     let dialog = crate::albums::ask_name(
         "Save Preset",
         "The photo’s adjustments, without its crop, turns and spots",
         "",
         "_Save",
+        taken,
         |name| !name.is_empty(),
         move |name| {
             if let Some(window) = weak.upgrade() {

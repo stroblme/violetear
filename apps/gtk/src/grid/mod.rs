@@ -598,7 +598,7 @@ impl Grid {
     }
 
     /// The status page in place of the photos while there are none, saying why, but while a
-    /// library elsewhere is opening, whose photos are still on their way.
+    /// library is opening, whose photos are still on their way.
     fn show_empty(&self, empty: bool) {
         let opening = (self.window.upgrade()).is_some_and(|w| w.loading.borrow().is_some());
         let empty = empty && !opening;

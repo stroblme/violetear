@@ -243,6 +243,7 @@ pub fn save(window: &Rc<Window>) {
         &body,
         "",
         "_Save",
+        Vec::new(),
         // A name an album holds takes the new query.
         |name| !name.is_empty(),
         move |name| {
@@ -272,6 +273,7 @@ fn rename(window: &Rc<Window>, name: &str) {
         &album.query,
         name,
         "_Rename",
+        Vec::new(),
         move |to| !to.is_empty() && !taken.iter().any(|t| t == to),
         move |to| {
             if let Some(window) = weak.upgrade() {
@@ -312,12 +314,15 @@ fn delete_album(window: &Rc<Window>, name: &str) {
 
 /// An `AdwAlertDialog` titled `heading` over `body` that asks for a name, `text` to start with,
 /// and hands it to `done`. Its `label` response, `save`, is enabled while `ok` holds for the name
-/// typed, trimmed, as the smart albums, the presets and the export presets ask for one.
+/// typed, trimmed, as the smart albums, the presets and the export presets ask for one. Where the
+/// name saves over one of `taken`, as a preset's does, the response reads Overwrite, and the names
+/// taken that hold what is typed are offered under it, to pick by Down and Enter or by a click.
 pub fn ask_name(
     heading: &str,
     body: &str,
     text: &str,
     label: &str,
+    taken: Vec<String>,
     ok: impl Fn(&str) -> bool + 'static,
     done: impl Fn(String) + 'static,
 ) -> adw::AlertDialog {
@@ -326,20 +331,92 @@ pub fn ask_name(
         .text(text)
         .activates_default(true)
         .build();
+    let offered = gtk::ListBox::builder()
+        .selection_mode(gtk::SelectionMode::None)
+        .visible(false)
+        .css_classes(["boxed-list"])
+        .build();
+    let column = gtk::Box::builder()
+        .orientation(gtk::Orientation::Vertical)
+        .spacing(12)
+        .build();
+    column.append(&entry);
+    column.append(&offered);
     let dialog = adw::AlertDialog::builder()
         .heading(heading)
         .body(body)
-        .extra_child(&entry)
+        .extra_child(&column)
         .close_response("cancel")
         .default_response("save")
         .build();
     dialog.add_responses(&[("cancel", "_Cancel"), ("save", label)]);
     dialog.set_response_appearance("save", adw::ResponseAppearance::Suggested);
-    dialog.set_response_enabled("save", ok(text.trim()));
-    entry.connect_changed(glib::clone!(
+    let label = label.to_string();
+    let typed = glib::clone!(
         #[weak]
         dialog,
-        move |entry| dialog.set_response_enabled("save", ok(entry.text().trim()))
+        #[weak]
+        offered,
+        move |text: &str| {
+            dialog.set_response_enabled("save", ok(text));
+            let over = taken.iter().any(|name| name == text);
+            dialog.set_response_label("save", if over { "_Overwrite" } else { &label });
+            offered.remove_all();
+            for name in offers(&taken, text) {
+                let name = gtk::Label::builder()
+                    .label(name)
+                    .xalign(0.0)
+                    .margin_top(9)
+                    .margin_bottom(9)
+                    .margin_start(12)
+                    .margin_end(12)
+                    .build();
+                offered.append(&name);
+            }
+            offered.set_visible(offered.row_at_index(0).is_some());
+        }
+    );
+    typed(text.trim());
+    entry.connect_changed(move |entry| typed(entry.text().trim()));
+    offered.connect_row_activated(glib::clone!(
+        #[weak]
+        entry,
+        move |_, row| {
+            if let Some(name) = row.child().and_downcast::<gtk::Label>() {
+                entry.set_text(&name.label());
+                entry.grab_focus_without_selecting();
+                entry.set_position(-1);
+            }
+        }
+    ));
+    // Down from the name goes into the names offered, and Up from the first of them back.
+    let keys = gtk::EventControllerKey::new();
+    keys.connect_key_pressed(glib::clone!(
+        #[weak]
+        offered,
+        #[upgrade_or]
+        glib::Propagation::Proceed,
+        move |_, key, _, _| match offered.row_at_index(0) {
+            Some(row) if key == gdk::Key::Down && offered.is_visible() => {
+                row.grab_focus();
+                glib::Propagation::Stop
+            }
+            _ => glib::Propagation::Proceed,
+        }
+    ));
+    entry.add_controller(keys);
+    offered.connect_keynav_failed(glib::clone!(
+        #[weak]
+        entry,
+        #[upgrade_or]
+        glib::Propagation::Proceed,
+        move |_, direction| match direction {
+            gtk::DirectionType::Up => {
+                entry.grab_focus_without_selecting();
+                glib::Propagation::Stop
+            }
+            _ => glib::Propagation::Proceed,
+        }
     ));
     dialog.connect_response(None, move |_, response| {
         let name = entry.text().trim().to_string();
@@ -348,6 +425,17 @@ pub fn ask_name(
         }
     });
     dialog
+}
+
+/// The names of `taken` offered as `typed` is typed: up to five that hold it whatever their case,
+/// but the one typed whole.
+fn offers<'a>(taken: &'a [String], typed: &str) -> impl Iterator<Item = &'a String> {
+    let wanted = typed.to_lowercase();
+    (taken.iter())
+        .filter(move |name| {
+            !wanted.is_empty() && name.as_str() != typed && name.to_lowercase().contains(&wanted)
+        })
+        .take(5)
 }
 
 /// `albums` with `query` saved as `name`, in place of the album of that name or after the rest.
@@ -374,6 +462,15 @@ fn renamed(albums: &mut [SmartAlbum], from: &str, to: &str) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_names_taken_that_hold_what_is_typed_are_offered() {
+        let taken = ["Web 800", "web large", "Print"].map(String::from);
+        let offered = |typed| offers(&taken, typed).cloned().collect::<Vec<_>>();
+        assert_eq!(offered("WEB"), ["Web 800", "web large"]);
+        assert!(offered("Web 800").is_empty(), "the one typed whole");
+        assert!(offered("").is_empty(), "nothing typed");
+    }
 
     #[test]
     fn saving_a_name_again_replaces_its_query_and_a_rename_keeps_names_apart() {

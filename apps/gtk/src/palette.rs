@@ -240,12 +240,18 @@ impl State {
 /// Where the recent photos of the library at `root` are kept: a file named by a hash of its path
 /// in the state directory, so nothing is written into the library.
 fn recent_file(root: &Path) -> PathBuf {
+    state_file(root, "recent")
+}
+
+/// Where what the session keeps of the library at `root` under `kind` goes: a file in the state
+/// directory's folder `kind`, named by a hash of the library's path.
+pub(crate) fn state_file(root: &Path, kind: &str) -> PathBuf {
     let path = root.display().to_string();
     let hash = glib::compute_checksum_for_data(glib::ChecksumType::Sha256, path.as_bytes())
         .map(|h| h[..16].to_string())
         .unwrap_or_default();
     colibri_core::paths::state_dir()
-        .join("recent")
+        .join(kind)
         .join(format!("{hash}.txt"))
 }
 
@@ -883,7 +889,13 @@ mod tests {
         assert!(keeps(&listed, &Event::Changed("a/IMG_1.JPG".to_string())));
         assert!(!keeps(&listed, &Event::Changed("a/IMG_2.JPG".to_string())));
         assert!(!keeps(&listed, &Event::Removed("a/IMG_1.JPG".to_string())));
-        assert!(keeps(&listed, &Event::Analysed(16)));
+        assert!(keeps(
+            &listed,
+            &Event::Analysed {
+                measured: 16,
+                left: 0
+            }
+        ));
     }
 
     #[test]

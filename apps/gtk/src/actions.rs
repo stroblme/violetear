@@ -228,6 +228,15 @@ pub fn install(window: &Rc<Window>) {
         }
     });
     window.window.add_action(&hide);
+    // Open in Files on a folder's row names its folder.
+    let files = gio::SimpleAction::new("files-here", Some(glib::VariantTy::STRING));
+    let weak = Rc::downgrade(window);
+    files.connect_activate(move |_, rel| {
+        if let (Some(window), Some(rel)) = (weak.upgrade(), rel.and_then(|v| v.str())) {
+            window.open_in_files(rel);
+        }
+    });
+    window.window.add_action(&files);
 }
 
 /// Run the `win.` action `name`, with `target` for one with a parameter.
@@ -599,8 +608,8 @@ impl Window {
     /// would do nothing, so a menu hides it, the palette leaves it out and its chord goes on to
     /// the widget with the keyboard, as accent's `sync_applicable` does. Undo and Redo show as a
     /// pair while the view in front has a history, the empty one greyed so neither moves under
-    /// the pointer, Before and After while a photo is edited, and the status bar shows the view's
-    /// zoom.
+    /// the pointer, Before and After while a photo is edited and differs from its baseline, and the
+    /// status bar shows the view's zoom.
     pub(crate) fn sync_front(&self) {
         let facts = Facts::of(self);
         let library = self.library();
@@ -637,7 +646,10 @@ impl Window {
         // The split view is the loupe's whose photo the Edit pane edits.
         let edited =
             (self.loupe()).filter(|_| facts.front == Front::Loupe && self.edit.item().is_some());
-        self.before_after.set_visible(edited.is_some());
+        // Shown while the photo differs from its baseline, or while the split view is on to turn
+        // off.
+        let compares = (edited.as_ref()).is_some_and(|l| l.split_on() || l.differs());
+        self.before_after.set_visible(compares);
         self.before_after
             .set_active(edited.is_some_and(|l| l.split_on()));
         let zoom = match facts.zoom {
@@ -656,6 +668,64 @@ impl Window {
             Some(name) => (self.window.lookup_action(name)).is_some_and(|a| a.is_enabled()),
             None => true,
         }
+    }
+
+    /// Open the folder `rel` in the file manager, for a library here. The file manager itself is
+    /// asked on the session bus (`org.freedesktop.FileManager1`), as the default app for a folder
+    /// may be colibri, which offers to open folders as libraries, and that default only where
+    /// nothing answers to the name.
+    fn open_in_files(self: &Rc<Self>, rel: &str) {
+        let Some(root) = (self.library()).and_then(|l| Some(l.local()?.root().to_path_buf()))
+        else {
+            return;
+        };
+        let folder = gio::File::for_path(root.join(rel));
+        let Some(bus) = (self.window.application()).and_then(|app| app.dbus_connection()) else {
+            return self.launch_folder(&folder);
+        };
+        let weak = Rc::downgrade(self);
+        let uris = vec![folder.uri().to_string()];
+        bus.call(
+            Some("org.freedesktop.FileManager1"),
+            "/org/freedesktop/FileManager1",
+            "org.freedesktop.FileManager1",
+            "ShowFolders",
+            Some(&(uris, "").to_variant()),
+            None,
+            gio::DBusCallFlags::NONE,
+            -1,
+            gio::Cancellable::NONE,
+            move |shown| {
+                let (Err(e), Some(window)) = (shown, weak.upgrade()) else {
+                    return;
+                };
+                let unowned = e.matches(gio::DBusError::ServiceUnknown)
+                    || e.matches(gio::DBusError::NameHasNoOwner);
+                match unowned {
+                    true => window.launch_folder(&folder),
+                    false => {
+                        window.toast(&format!("Cannot open the folder in Files: {}", e.message()))
+                    }
+                }
+            },
+        );
+    }
+
+    /// Open `folder` with the default app for a folder, where no file manager answers on the bus.
+    fn launch_folder(self: &Rc<Self>, folder: &gio::File) {
+        let weak = Rc::downgrade(self);
+        gtk::FileLauncher::new(Some(folder)).launch(
+            Some(&self.window),
+            gio::Cancellable::NONE,
+            move |done| {
+                let failed = done
+                    .err()
+                    .filter(|e| !e.matches(gtk::DialogError::Dismissed));
+                if let (Some(e), Some(window)) = (failed, weak.upgrade()) {
+                    window.toast(&format!("Cannot open the folder in Files: {}", e.message()));
+                }
+            },
+        );
     }
 
     /// Show `item` selected in the file manager, for a library here.

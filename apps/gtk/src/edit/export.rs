@@ -3,9 +3,10 @@
 //! watermark, with Save as Preset… and Delete beside the preset.
 //!
 //! Picking a preset fills the rows, which stay editable, and None puts back what a save does
-//! without one. The batch dialog adds the preset's name template, with the name it gives the
-//! first photo planned on a worker as it is typed. Each save is planned so, and the dialog's
-//! button reads Overwrite where it would write over a file, which only that plan lets it do.
+//! without one, while the dialog starts at the preset the library's last save picked. The batch
+//! dialog adds the preset's name template, with the name it gives the first photo planned on a
+//! worker as it is typed. Each save is planned so, and the dialog's button reads Overwrite where
+//! it would write over a file, which only that plan lets it do.
 
 use crate::start::abbreviate;
 use crate::window::Window;
@@ -37,6 +38,22 @@ const CORNERS: [(&str, Corner); 4] = [
 ];
 /// How long typing in the template pauses before its example is planned again.
 const SETTLE: Duration = Duration::from_millis(200);
+
+/// Where the export preset last saved with in `window`'s library is kept, with the session's other
+/// state of that library and not in the config, `None` for a window with no library.
+fn preset_file(window: &Window) -> Option<PathBuf> {
+    let library = window.library().filter(|_| !window.loose.get())?;
+    Some(crate::palette::state_file(
+        std::path::Path::new(&library.address()),
+        "export-preset",
+    ))
+}
+
+/// The export preset last saved with in `window`'s library, which may have been deleted since.
+fn remembered(window: &Window) -> Option<String> {
+    let name = std::fs::read_to_string(preset_file(window)?).ok()?;
+    Some(name.trim().to_string()).filter(|name| !name.is_empty())
+}
 
 /// What a save writes.
 pub enum Target {
@@ -224,7 +241,7 @@ impl Output {
             soon: Later::default(),
             window: Rc::downgrade(window),
         });
-        output.fill_presets(None);
+        output.fill_presets(remembered(window).as_deref());
         output.connect(window, &keep);
         output.plan();
         output
@@ -509,6 +526,7 @@ impl Output {
             "The format, size, metadata, watermark and name template, kept in the config",
             &self.chosen().map(|p| p.name).unwrap_or_default(),
             "_Save",
+            self.names.borrow().clone(),
             |name| !name.is_empty(),
             move |name| {
                 if let Some(output) = weak.upgrade() {
@@ -639,6 +657,26 @@ impl Output {
             }
             output.save.set_sensitive(!(one && error));
         });
+    }
+
+    /// Keep the preset picked, or None, for the next save in the library, as the save starts. A
+    /// name that cannot be kept is only said in the log, as it is a convenience.
+    pub fn remember(&self) {
+        let Some(file) = self.window.upgrade().as_deref().and_then(preset_file) else {
+            return;
+        };
+        let name = self.chosen().map(|p| p.name).unwrap_or_default();
+        let written = (file.parent().map_or(Ok(()), std::fs::create_dir_all))
+            .and_then(|()| std::fs::write(&file, name));
+        if let Err(e) = written {
+            tracing::warn!("Cannot keep the export preset in {}: {e}", file.display());
+        }
+    }
+
+    /// The preset picked, or `None` for None, for the preset export drill.
+    #[cfg(feature = "bench")]
+    pub fn picked(&self) -> Option<String> {
+        self.chosen().map(|p| p.name)
     }
 
     /// Pick the preset `name`, as the preset export drill does.

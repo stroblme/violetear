@@ -159,6 +159,10 @@
 //!   stack opened and with every photo on its own, and whether the config took the last, and
 //!   exits 1 unless each holds more than the one before, the config took it and, opened and
 //!   closed again first, a RAW+JPEG pair's stack kept its partner's item.
+//! - `COLIBRI_BENCH_ANALYSIS=1` (or `<file.png>` for a picture of the window) with a library of a
+//!   few thousand photos to measure: waits for the operation bar to fill as the analysis pass
+//!   runs, then to fill further, and prints `bench analysis filling <a>-><b>`, exiting 1 unless
+//!   it did within 30 s each.
 //! - `COLIBRI_BENCH_SIMILAR=1` (or `<file.png>` for pictures of the similar photos and the
 //!   duplicates) with a folder inside `/tmp`: adds an exact and a smaller copy of
 //!   one photo, waits for the analysis pass to measure them, lists the similar photos while the
@@ -240,12 +244,23 @@
 //!   800 with a watermark and no place, saves the two with it through the batch dialog into
 //!   `preset-export/` beside the library, and prints `bench preset-export <file> <w>x<h>
 //!   gps=<stripped|kept>` for each, then `bench preset-export ok`. It exits 1 unless both lost
-//!   their place and the large photo came out at 800.
+//!   their place and the large photo came out at 800. With `again` (or `<file.png>` for a picture
+//!   of a preset's name being typed), in a second launch on the same library, it opens Save as
+//!   Preset… over the batch dialog and prints `bench preset-export named=<label> typed=<label>
+//!   offered=<names>`, its button with the preset picked as the name and with `We` typed, and the
+//!   names offered for that, then `bench preset-export remembered=<name> deleted=<name>`, the
+//!   preset the batch dialog starts at and the one it starts at once that preset is deleted,
+//!   exiting 1 unless they are `_Overwrite`, `_Save`, `Web 800`, `Web 800` and `None`.
 //! - `COLIBRI_BENCH_BUSY=1`: holds the window's operation bar as a work does and prints `bench
 //!   busy quick=<s> before=<s> pulsing=<s> filled=<s> after=<s>`, what it shows for a work ended
 //!   within 160 ms, then for a longer one before 160 ms, after it, filled halfway and once ended,
 //!   each `off`, `pulse` or the fraction. It exits 1 unless they are `off`, `off`, `pulse`, `0.50`
-//!   and `off`. A value that is no `1` names a picture of the window while the bar pulses.
+//!   and `off`. A value that is no `1` names a picture of the window while the bar pulses. Then a
+//!   work in the background filled a quarter holds it, and it prints `bench busy behind
+//!   shown=<s> quick=<s> over=<s> filled=<s> back=<s> after=<s>`, what it shows once that is up,
+//!   80 ms and 240 ms into a work of the user's, once the background's fills halfway meanwhile,
+//!   and as each ends, exiting 1 unless they are `0.25`, `0.25`, `pulse`, `pulse`, `0.50` and
+//!   `off`.
 //! - `COLIBRI_BENCH_STOP=1`: holds the window's operation bar with a work that can be stopped and
 //!   prints `bench stop before=<s> offered=<s> stopped=<b> after=<s>`, whether the bar's Stop
 //!   shows before 160 ms and after it, whether pressing it stopped the work and whether it shows
@@ -355,19 +370,19 @@
 //!   folder: opens a small photo in the loupe and prints `bench loading quick landed=<ms>
 //!   spinner=false`, then with every decode held back 400 ms another photo as `bench loading slow
 //!   spinner-at=<ms> landed=<ms>` without its thumbnail, a photo with its thumbnail as `bench
-//!   loading stand-in shown=<ms> corner-at=<ms> landed=<ms> spinner=false blurred=false`, its
-//!   thumbnail blurred in its place from the first frame with the corner's spinner, the large
-//!   photo zoomed to 100 % as `bench loading sharper
-//!   spinner-at=<ms> landed=<ms>` for the corner's spinner, a run of up to 30 photos stepped
+//!   loading stand-in shown=<ms> landed=<ms> spinner=false blurred=false`, its thumbnail blurred
+//!   in its place from the first frame and no spinner, the large photo zoomed to 100 % as `bench
+//!   loading sharper landed=<ms> spinner=false` once it is decoded whole, its preview up with no
+//!   spinner meanwhile, a run of up to 30 photos stepped
 //!   through at once as `bench loading stepped photos=<n> landed=<ms> dropped=<k>`, `k` counting
 //!   the decodes of photos stepped past let go of before they started, what the loupe holds after
 //!   a step on and one back as `bench loading ahead on=-1,0,1,2 back=-2,-1,0,1`, by place from the
 //!   photo shown, an edited photo with its
 //!   render held back too as `bench loading edited spinner-at=<ms> landed=<ms>`, and three photos
 //!   in survey as `bench loading survey spinner-at=<ms> painted=<ms>`. It exits 1 where the quick
-//!   photo showed a spinner or a slow one showed none, or showed it before 160 ms, where no decode
-//!   of a photo stepped past was let go, or where the edited photo went blank before its render
-//!   landed.
+//!   photo showed a spinner or a slow one showed none, or showed it before 160 ms, where the
+//!   stand-in or the zoom past the preview showed one, where no decode of a photo stepped past was
+//!   let go, or where the edited photo went blank before its render landed.
 //! - `COLIBRI_BENCH_RAW_STEP=<RAW>` with a folder inside `/tmp`: copies the RAW into `Raws/` six
 //!   times, opens the first in the loupe once each has its thumbnail and steps on every 400 ms,
 //!   printing from each ask the first frame showing the RAW and the first showing its development
@@ -388,8 +403,10 @@
 //!   tree followed <rel>` once the tree's selection has followed, and with the grid in front picks
 //!   a photo of another folder and prints `bench tree picked <rel> folder=<folder>` once the grid
 //!   has it selected, and `bench tree menu sections=<n>` once the Menu key has opened the photo
-//!   menu on its row. It prints `bench tree stack closed <rel>` once the next photo picked
-//!   outside the stack a pick opened has closed it, then clicks the rows by XTEST and prints
+//!   menu on its row, then `bench tree folder menu folder=<labels> root=<labels>` for the menus
+//!   of the Alps folder and the root, exiting 1 unless both offer Open in Files. It prints `bench
+//!   tree stack closed <rel>` once the next photo picked outside the stack a pick opened has
+//!   closed it, then clicks the rows by XTEST and prints
 //!   `bench tree clicked again <rel>` once a click on the photo's row picked already has picked
 //!   it again, `bench tree clicked folder=<rel>` once a click has opened a folder, one on its
 //!   arrow closed it and a double click opened it alone, and `bench tree clicked root open=true`
@@ -400,10 +417,12 @@
 //!   in the loupe with the Edit pane in front and every section open, lays Black & White by its
 //!   toggle and Warm's values through their sliders, and prints `bench sidebar looks on=<names>`,
 //!   then the sidebar's and each pane's minimum width as `bench sidebar min=<w> <pane>=<w> …`, the
-//!   labels the narrowest sidebar cuts as `bench sidebar narrowest cut=<labels>`, and last `bench
-//!   sidebar width=<w> narrowest=<n> cut=<labels>`, those cut at 280 px. It exits 1 unless both
-//!   looks show as on, the sidebar opens at 280 px and drags down to 200 px, and neither pane cuts
-//!   a label at 280 px.
+//!   Auto buttons' sizes at the narrowest beside a look's height as `bench sidebar
+//!   autos=<w>x<h>,<w>x<h> look-height=<h>`, the labels the narrowest sidebar cuts as `bench
+//!   sidebar narrowest cut=<labels>`, and last `bench sidebar width=<w> narrowest=<n>
+//!   cut=<labels>`, those cut at 280 px. It exits 1 unless both looks show as on, the Auto buttons
+//!   are of one size and a look's height, the sidebar opens at 280 px and drags down to 200 px,
+//!   and neither pane cuts a label at 280 px.
 //! - `COLIBRI_BENCH_DELETE=1` (or `<file.png>` for pictures of its two questions) with a folder
 //!   inside `/tmp`: deletes the closed stack of `IMG_0102.JPG` in the grid and then `DSCF0405.JPG`
 //!   in the loupe by Delete, answering Move to Trash and the Delete Permanently that follows where
@@ -414,10 +433,15 @@
 //!   which go with it, and `bench delete compare candidate=<rel>` once compare's candidate
 //!   has stepped on (`trash.rs`).
 //! - `COLIBRI_BENCH_SPLIT=1` (or `<file.png>` for a picture of the split view) with a folder:
-//!   opens `DSCF0401.JPG` in the loupe with the Edit pane in front, raises its exposure a stop and
-//!   presses `Y` through `build-aux/xtest.py`, and prints `bench split on left=<a>-><b>
-//!   right=<a>-><b> header=true` once the left of the divider shows the original and the right
-//!   the edit, `bench split dragged at=0.75` once a drag moved the divider a quarter of the photo,
+//!   opens `DSCF0401.JPG` in the loupe with the Edit pane in front, turns the wheel over a slider
+//!   and over the crop's aspect with every section open and prints `bench sidebar scroll
+//!   slider=kept pane=moved aspect=kept controllers=0` once the pane alone scrolled, presses `Y`
+//!   through `build-aux/xtest.py`, and prints `bench split unedited toggle=hidden y=off
+//!   edited=true` once raising its exposure a stop has shown the header's Before and After, while
+//!   `Y` before it turned nothing on. Then it presses `Y` again and prints `bench split on
+//!   left=<a>-><b> right=<a>-><b> header=true` once the left of the divider shows the original
+//!   and the right the edit, `bench split dragged at=0.75` once a drag moved the divider a quarter
+//!   of the photo,
 //!   `bench split backslash tap=on,off hold=on,off` once two taps of `\` turned the original on
 //!   and off and a hold showed it only while held, and `bench split header clicks=off,on
 //!   grid=hidden` once two clicks on the header's Before and After turned the split view off and
@@ -658,6 +682,9 @@ pub fn install_bench_hooks(window: &Rc<Window>) {
     }
     if let Some(shot) = shot("COLIBRI_BENCH_QUALITY") {
         library::quality(window, shot);
+    }
+    if let Some(shot) = shot("COLIBRI_BENCH_ANALYSIS") {
+        library::analysis(window, shot);
     }
     if let Some(shot) = shot("COLIBRI_BENCH_DELETE") {
         trash::delete(window, shot);

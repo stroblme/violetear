@@ -359,8 +359,7 @@ impl Loupe {
     /// Ask for the photo shown to be rendered with its adjustments, once it is edited, while the
     /// edit pane shows its histogram, or always for a RAW, and once its preview is decoded or
     /// developed, and for the part in view where a zoom has gone past the preview. A RAW's
-    /// original is its baseline, and while its development is on its way the Edit pane and the
-    /// corner's spinner say so.
+    /// original is its baseline, and while its development is on its way the Edit pane says so.
     pub fn render(&self) {
         self.want_part();
         let (Some(window), Some(item)) = (self.window.upgrade(), self.item()) else {
@@ -375,9 +374,6 @@ impl Loupe {
             && matches!(shown, Some(Shown::Photo { pixels: None, .. }))
             && self.decodes.on_its_way(&item);
         window.edit.set_developing(developing);
-        if developing {
-            self.viewer.sharpen();
-        }
         let edited = params != Params::baseline(kind);
         if kind != Kind::Raw && !edited && !window.edit.is_open() {
             return;

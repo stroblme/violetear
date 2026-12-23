@@ -5,8 +5,8 @@
 //! pipeline over the part a view needs at the zoom's scale, never more than one of the photo's
 //! pixels to one of the screen's ([`Pipeline::part`]). A slider's move keeps that pipeline's
 //! stages while the view stays, and a pan or a zoom makes the part anew. Meanwhile the preview
-//! shows enlarged under the last part rendered, with the corner's small spinner, and a zoom back
-//! to the preview lets go of the part's pipeline and of the whole decode.
+//! shows enlarged under the last part rendered, and a zoom back to the preview lets go of the
+//! part's pipeline and of the whole decode.
 
 use super::{Loupe, split};
 use crate::decodes::{Shown, srgb_texture};
@@ -231,7 +231,6 @@ impl Loupe {
             split,
             seq,
         })));
-        self.viewer.sharpen();
     }
 
     /// The photo shown, its adjustments and the scale a part of it renders at, where the photo
@@ -265,7 +264,6 @@ impl Loupe {
             return;
         };
         state.decoding.replace(Some(rel.to_string()));
-        self.viewer.sharpen();
         let (window, asked) = (self.window.clone(), rel.to_string());
         glib::spawn_future_local(async move {
             let path = asked.clone();
@@ -284,7 +282,7 @@ impl Loupe {
                 return;
             }
             let Some(whole) = whole else {
-                return loupe.viewer.sharpened();
+                return;
             };
             state.decoding.take();
             state.whole.replace(Some((asked, whole)));
@@ -293,8 +291,7 @@ impl Loupe {
     }
 
     /// Show `frame` over the preview, if it is of the photo shown, newer than the part shown
-    /// and still wanted, so a drag shows each part as it lands, each at its own place, and the
-    /// corner's spinner goes with the newest.
+    /// and still wanted, so a drag shows each part as it lands, each at its own place.
     pub(super) fn part_landed(&self, frame: Frame) {
         let state = &self.preview.part;
         let current = self.item().is_some_and(|i| i.rel() == frame.rel);
@@ -311,9 +308,6 @@ impl Loupe {
         }
         state.picture.set_paintable(Some(&frame.texture));
         self.viewer.place_on_photo(&state.picture, Some(frame.part));
-        if frame.seq == state.asked.get() {
-            self.viewer.sharpened();
-        }
     }
 
     /// Let go of the part, its pipeline and the whole decode, where anything is held.
@@ -325,7 +319,6 @@ impl Loupe {
         self.viewer.place_on_photo(&state.picture, None);
         state.picture.set_paintable(None::<&gdk::Paintable>);
         self.preview.put_part(Ask::Drop);
-        self.viewer.sharpened();
     }
 
     /// The size of the part shown and what the engine took for it, for the editing drill.
