@@ -170,7 +170,7 @@ pub fn ask(window: &Rc<Window>) -> Rc<Dialog> {
     let dialog = adw::Dialog::builder()
         .title("Connect over Wi-Fi")
         .content_width(480)
-        .content_height(560)
+        .content_height(660)
         .child(&nav)
         .build();
     let this = Rc::new(Dialog {
