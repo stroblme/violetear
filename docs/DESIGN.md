@@ -898,6 +898,8 @@ It follows the [GNOME Human Interface Guidelines](https://developer.gnome.org/hi
   The live view pauses while the tab is behind another or a shot is fetched, and a camera that gives none shows each shot on the stage as it lands.
 - The strip offers ISO, shutter speed, aperture, exposure compensation and focus mode, each a dropdown of the choices the camera lists, which it follows as they change with the lens and the mode, and a setting the camera alone may change is greyed out.
   A value picked shows beside a spinner until the camera reports it, since a setting can take seconds, and after five seconds the strip goes back to what the camera says with a toast.
+  Only a setting's newest pick waits those five seconds, so a later pick or the camera taking the value ends an earlier one's wait, and the toast names both values, as "The camera kept Aperture at f/5.6 instead of f/5".
+  A dropdown pops its list up with the choice selected in view and the keyboard on it (user decision 2026-12-23), where GTK would leave the list at its top, so the strip scrolls the popup's own list there once the list has its size.
 - Under it the session's shots stand in a row as they land, the newest last and scrolled into view, and a click opens one in the loupe, while a new session starts a row of its own.
 - A bar at the bottom names the camera connected and says whether over Wi-Fi, shows the folder shots land in, the grid's when the tab first opens or another of the library chosen through its button, and holds Shoot (`F12`, Lightroom's key for it), which works while the camera is connected.
   It neither counts the shots nor names the last one's path (user decision 2026-12-23), since each tile of the row gives its path as a tooltip.
