@@ -1,0 +1,16 @@
+<?xml version="1.0" encoding="utf-8"?>
+<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+
+    <!--
+      A library is a folder anywhere on shared storage, reached by its real path, since the
+      Storage Access Framework is 25 to 50 times slower and cannot see a folder that exists
+      already (docs/MOBILE_DESIGN.md), as accent reaches a vault.
+    -->
+    <uses-permission android:name="android.permission.MANAGE_EXTERNAL_STORAGE" />
+
+    <application
+        android:label="@string/app_name"
+        android:icon="@mipmap/ic_launcher"
+        android:supportsRtl="true"
+        android:theme="@style/Theme.Colibri" />
+</manifest>
