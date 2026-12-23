@@ -6,11 +6,11 @@ use super::{WALKED, after_paint, fail, ms, only_in_tmp, quit, shot};
 use crate::edit::save;
 use crate::loupe::{Loupe, Tool, turned};
 use crate::window::Window;
+use adw::prelude::*;
 use colibri_core::develop::{Curve, Params, geometry};
 use colibri_core::export::{Corner, ExportPreset, Format, Metadata, Size, Watermark};
 use colibri_core::{Gps, Meta};
 use gtk::glib;
-use gtk::prelude::*;
 use std::cell::{Cell, RefCell};
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
@@ -508,12 +508,15 @@ pub fn keep_web_preset(window: &Window) {
 /// `COLIBRI_BENCH_PRESET_EXPORT`, with a library inside `/tmp`: give the large photo and the one
 /// after it a place in their sidecars, keep an export preset of a JPEG at a long edge of 800 with a
 /// watermark and no place, pick it in the batch dialog for the two and save them beside the
-/// library, then print each file's size and whether a place went along. With `again`, as the
-/// library opens a second time, print the preset the batch dialog starts at and the one it starts
-/// at once that preset is deleted.
+/// library, then print each file's size and whether a place went along. With `again`, or a picture
+/// to take, as the library opens a second time, save the preset again under its name and under one
+/// partly typed, then print the preset the batch dialog starts at and the one it starts at once
+/// that preset is deleted.
 pub fn preset_export(window: &Rc<Window>) {
-    if std::env::var_os("COLIBRI_BENCH_PRESET_EXPORT").is_some_and(|v| v == "again") {
-        return preset_remembered(window);
+    match std::env::var_os("COLIBRI_BENCH_PRESET_EXPORT") {
+        Some(v) if v == "again" => return preset_remembered(window, None),
+        Some(v) if v != "1" => return preset_remembered(window, Some(PathBuf::from(v))),
+        _ => {}
     }
     let mut asked = false;
     poll(window, move |window| {
@@ -600,10 +603,14 @@ pub fn preset_export(window: &Rc<Window>) {
     });
 }
 
-/// Print the preset the batch dialog starts at in the library opened again, and the one it starts
-/// at once that preset is deleted, as `bench preset-export remembered=<name> deleted=<name>`, and
-/// exit 1 unless they are [`WEB`] and None.
-fn preset_remembered(window: &Rc<Window>) {
+/// Print what Save as Preset… offers in the batch dialog of the library opened again, with a
+/// picture at `shot` of a name partly typed, as `bench preset-export named=<label>
+/// typed=<label> offered=<names>`, its button with the preset's name and with `We` typed and the
+/// names offered for that, then the preset the dialog starts at, and the one it starts at once
+/// that preset is deleted, as `bench preset-export remembered=<name> deleted=<name>`. It exits 1
+/// unless they are `_Overwrite`, `_Save`, [`WEB`], [`WEB`] and None.
+fn preset_remembered(window: &Rc<Window>, shot: Option<PathBuf>) {
+    let mut asked = false;
     poll(window, move |window| {
         let Some(grid) = window.grid().filter(|_| WALKED.get()) else {
             return false;
@@ -612,13 +619,20 @@ fn preset_remembered(window: &Rc<Window>) {
             return false;
         };
         grid.select_items(&[first]);
+        if !asked {
+            asked = true;
+            save_again(window, shot.as_deref());
+        }
+        if !SAVED_AGAIN.get() {
+            return false;
+        }
         let starts = |window: &Rc<Window>| {
             let Some((output, button)) = save::batch(window) else {
                 fail("preset-export", "the batch dialog did not open");
             };
             let dialog = button.ancestor(adw::Dialog::static_type());
             if let Some(dialog) = dialog.and_downcast::<adw::Dialog>() {
-                adw::prelude::AdwDialogExt::force_close(&dialog);
+                dialog.force_close();
             }
             output.picked().unwrap_or_else(|| "None".to_string())
         };
@@ -636,6 +650,80 @@ fn preset_remembered(window: &Rc<Window>) {
         }
         true
     });
+}
+
+/// Open Save as Preset… over the batch dialog, which starts at the preset saved with last, and
+/// print its button with that name and with a part of it typed, and the names offered for it.
+fn save_again(window: &Rc<Window>, shot: Option<&Path>) {
+    let Some((_, button)) = save::batch(window) else {
+        fail("preset-export", "the batch dialog did not open");
+    };
+    let batch = button.ancestor(adw::Dialog::static_type());
+    let batch = batch.and_downcast::<adw::Dialog>();
+    let all = batch
+        .as_ref()
+        .map(|d| super::sidebar::descendants(d.upcast_ref()));
+    let keep = (all.unwrap_or_default().into_iter())
+        .find(|w| w.tooltip_text().as_deref() == Some("Save as Preset…"))
+        .and_downcast::<gtk::Button>()
+        .unwrap_or_else(|| fail("preset-export", "the batch dialog has no Save as Preset…"));
+    keep.emit_clicked();
+    let Some(asked) = window
+        .window
+        .visible_dialog()
+        .and_downcast::<adw::AlertDialog>()
+    else {
+        fail("preset-export", "Save as Preset… asked for no name");
+    };
+    let entry = (super::sidebar::descendants(asked.upcast_ref()).into_iter())
+        .find_map(|w| w.downcast::<gtk::Entry>().ok())
+        .unwrap_or_else(|| fail("preset-export", "the name has no entry"));
+    let named = asked.response_label("save");
+    entry.set_text("We");
+    let offered: Vec<String> = super::sidebar::descendants(asked.upcast_ref())
+        .into_iter()
+        .filter_map(|w| w.downcast::<gtk::ListBoxRow>().ok())
+        .filter_map(|row| {
+            Some(
+                row.child()?
+                    .downcast::<gtk::Label>()
+                    .ok()?
+                    .label()
+                    .to_string(),
+            )
+        })
+        .collect();
+    let said = format!(
+        "named={named} typed={} offered={}",
+        asked.response_label("save"),
+        offered.join(",")
+    );
+    println!("bench preset-export {said}");
+    if said != format!("named=_Overwrite typed=_Save offered={WEB}") {
+        fail(
+            "preset-export",
+            "Save as Preset… did not say Overwrite for the preset's name or offer it",
+        );
+    }
+    let (window, shot) = (window.clone(), shot.map(Path::to_path_buf));
+    glib::spawn_future_local(async move {
+        if let Some(path) = shot {
+            glib::timeout_future(std::time::Duration::from_millis(500)).await;
+            while !super::shot(&window.window, &path) {
+                glib::timeout_future(std::time::Duration::from_millis(20)).await;
+            }
+        }
+        asked.force_close();
+        if let Some(batch) = batch {
+            batch.force_close();
+        }
+        SAVED_AGAIN.set(true);
+    });
+}
+
+thread_local! {
+    /// Whether Save as Preset… of the preset export drill's second launch has closed again.
+    static SAVED_AGAIN: Cell<bool> = const { Cell::new(false) };
 }
 
 /// `COLIBRI_BENCH_BUSY`: hold the window's operation bar as a work does once the window has

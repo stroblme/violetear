@@ -526,6 +526,7 @@ impl Output {
             "The format, size, metadata, watermark and name template, kept in the config",
             &self.chosen().map(|p| p.name).unwrap_or_default(),
             "_Save",
+            self.names.borrow().clone(),
             |name| !name.is_empty(),
             move |name| {
                 if let Some(output) = weak.upgrade() {

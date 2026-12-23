@@ -244,10 +244,13 @@
 //!   800 with a watermark and no place, saves the two with it through the batch dialog into
 //!   `preset-export/` beside the library, and prints `bench preset-export <file> <w>x<h>
 //!   gps=<stripped|kept>` for each, then `bench preset-export ok`. It exits 1 unless both lost
-//!   their place and the large photo came out at 800. With `again`, in a second launch on the
-//!   same library, it prints `bench preset-export remembered=<name> deleted=<name>`, the preset
-//!   the batch dialog starts at and the one it starts at once that preset is deleted, exiting 1
-//!   unless they are `Web 800` and `None`.
+//!   their place and the large photo came out at 800. With `again` (or `<file.png>` for a picture
+//!   of a preset's name being typed), in a second launch on the same library, it opens Save as
+//!   Preset… over the batch dialog and prints `bench preset-export named=<label> typed=<label>
+//!   offered=<names>`, its button with the preset picked as the name and with `We` typed, and the
+//!   names offered for that, then `bench preset-export remembered=<name> deleted=<name>`, the
+//!   preset the batch dialog starts at and the one it starts at once that preset is deleted,
+//!   exiting 1 unless they are `_Overwrite`, `_Save`, `Web 800`, `Web 800` and `None`.
 //! - `COLIBRI_BENCH_BUSY=1`: holds the window's operation bar as a work does and prints `bench
 //!   busy quick=<s> before=<s> pulsing=<s> filled=<s> after=<s>`, what it shows for a work ended
 //!   within 160 ms, then for a longer one before 160 ms, after it, filled halfway and once ended,
