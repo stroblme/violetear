@@ -37,6 +37,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -59,14 +60,15 @@ fun LibraryScreen(model: LibraryModel) {
     val state by model.state.collectAsState()
     val snackbar = remember { SnackbarHostState() }
     // The whole library keeps its place while a folder, a tag or a search is shown from its top.
-    val whole = remember(state.root) { LazyGridState() }
+    val whole = rememberSaveable(state.root, saver = LazyGridState.Saver) { LazyGridState() }
     val part = remember(state.root, state.narrowed) { LazyGridState() }
     val grid = if (state.narrowed == null) whole else part
-    var open by remember(state.root) { mutableStateOf<String?>(null) }
+    // What is open is so again after Android ended the app in the background.
+    var open by rememberSaveable(state.root) { mutableStateOf<String?>(null) }
+    var browsing by rememberSaveable { mutableStateOf(false) }
+    var switching by rememberSaveable { mutableStateOf(false) }
+    var settings by rememberSaveable { mutableStateOf(false) }
     var selected by remember(state.root) { mutableStateOf(emptySet<String>()) }
-    var browsing by remember { mutableStateOf(false) }
-    var switching by remember { mutableStateOf(false) }
-    var settings by remember { mutableStateOf(false) }
 
     // What is undone first is what was done last, and with nothing left Back closes the library for
     // the Libraries screen, where Back leaves the app.
@@ -97,7 +99,7 @@ fun LibraryScreen(model: LibraryModel) {
         Box(Modifier.fillMaxSize().padding(padding)) {
             val shown = open
             if (shown != null && state.photos.isNotEmpty()) {
-                PhotoScreen(model, state, shown, onClose = { rel ->
+                PhotoScreen(model, state, shown, onShow = { open = it }, onClose = { rel ->
                     open = null
                     grid.show(state, rel)
                 })

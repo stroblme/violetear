@@ -77,25 +77,26 @@ import java.util.Locale
 import kotlin.math.roundToInt
 
 /**
- * The photo at [open] full screen, swiped sideways through the list the grid shows. It lies on
- * black in both themes, since a white page around a photo makes it look darker than it is.
+ * The photo at [open] full screen, swiped sideways through the list the grid shows, each reported
+ * to [onShow]. It lies on black in both themes, since a white page around a photo makes it look
+ * darker than it is.
  */
 @Composable
-fun PhotoScreen(model: LibraryModel, state: LibraryState, open: String, onClose: (String) -> Unit) {
+fun PhotoScreen(model: LibraryModel, state: LibraryState, open: String, onShow: (String) -> Unit, onClose: (String) -> Unit) {
     val photos = state.photos
-    var at by remember { mutableStateOf(open) }
     val pager = rememberPagerState(photos.indexOfFirst { it.rel == open }.coerceAtLeast(0)) { photos.size }
-    // The list may change around the photo in view, which stays in view.
-    val before = remember { arrayOf(photos) }
+    // The list may change around the photo in view, which stays in view. The first list counts as a
+    // change, since Android restores the pager by a page's number after it ended the app.
+    val before = remember { arrayOf(emptyList<PhotoRow>()) }
     if (before[0] !== photos) {
         before[0] = photos
         Snapshot.withoutReadObservation {
-            val now = photos.indexOfFirst { it.rel == at }
+            val now = photos.indexOfFirst { it.rel == open }
             if (now >= 0 && now != pager.currentPage) pager.requestScrollToPage(now)
         }
     }
     val photo = photos[pager.currentPage.coerceAtMost(photos.lastIndex)]
-    LaunchedEffect(photo.rel) { at = photo.rel }
+    LaunchedEffect(photo.rel) { onShow(photo.rel) }
     var bars by remember { mutableStateOf(true) }
     var zoomed by remember { mutableStateOf(false) }
     var details by remember { mutableStateOf(false) }
