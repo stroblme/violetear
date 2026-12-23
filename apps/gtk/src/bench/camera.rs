@@ -3,6 +3,7 @@
 //! `COLIBRI_BENCH_CAMERA_WIFI`, which reaches it through Connect over Wi-Fi… and the fake PTP/IP
 //! responder standing in for the camera's SSH forward.
 
+use super::loupe::xtest;
 use super::{after_paint, fail, ms, quit, ready, shot, soon, until};
 use crate::camera::Camera;
 use crate::camera::wifi::{Dialog, STAND_IN_KEY};
@@ -12,7 +13,7 @@ use gtk::glib;
 use gtk::prelude::*;
 use std::cell::Cell;
 use std::net::{Ipv4Addr, SocketAddr, TcpStream};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::time::{Duration, Instant};
 
@@ -39,8 +40,8 @@ const COUNTED: Duration = Duration::from_secs(2);
 const APERTURES: [i128; 5] = [400, 560, 800, 1000, 1600];
 
 /// `COLIBRI_BENCH_CAMERA`: shoot once from the Camera tab under the import's default template and
-/// close it, then under a counting one watch the live view and the settings, shoot from the tab,
-/// fire the camera's own shutter and shoot a RAW+JPEG pair, printing where each landed, and wait
+/// close it, then under a counting one watch the live view, focus at clicks on it, watch the
+/// settings, shoot from the tab, fire the camera's own shutter and shoot a RAW+JPEG pair, printing where each landed, and wait
 /// for the grid to list them before closing the tab again, which ends each session.
 pub fn camera(window: &Rc<Window>, picture: Option<PathBuf>) {
     let started = Cell::new(false);
@@ -120,6 +121,7 @@ async fn drill(weak: std::rc::Weak<Window>, root: PathBuf, picture: Option<PathB
     let fake = Fake::new(photo.clone());
     connect(&window, &fake).await;
     live(&window, &camera, &fake).await;
+    point(&window, &camera, &fake, picture.as_deref()).await;
     settings(&window, &camera, &fake).await;
     // A camera that finds no focus fires nothing, which the tab says at once, and the names below
     // count no shot for it.
@@ -458,6 +460,96 @@ async fn live(window: &Rc<Window>, camera: &Rc<Camera>, fake: &Fake) {
             "the live view went on with the tab behind the grid",
         );
     }
+}
+
+/// Half the width of the AF frame the a7C II drew with its focus area Center and at a touch, as
+/// fractions of the image.
+const AF_CENTER: f64 = 100_352.0 / 655_360.0 / 2.0;
+const AF_TOUCH: f64 = 69_632.0 / 655_360.0 / 2.0;
+
+/// Click on the live view by real input: at a point, which reaches the fake camera on its grid and
+/// shows its AF frame there in green with the button to cancel it, on the bar beside the image,
+/// which does nothing, three times while the camera seeks focus, of which the last counts, and on
+/// the button, which gives the camera its own focus area back.
+async fn point(window: &Rc<Window>, camera: &Rc<Camera>, fake: &Fake, picture: Option<&Path>) {
+    let win = window.window.downgrade();
+    let failed = |why: &str| -> ! { fail("camera", why) };
+    let picture_of = async |name: &str| {
+        if let Some(path) = picture.map(|p| p.with_extension(format!("{name}.png"))) {
+            // Once the stage has faded over to the live view.
+            glib::timeout_future(Duration::from_millis(400)).await;
+            until(&win, || shot(&window.window, &path).then_some(())).await;
+        }
+    };
+    let click = async |at: Option<(f64, f64)>| {
+        let (x, y) = at.unwrap_or_else(|| fail("camera", "nothing to click was on the live view"));
+        // The window's frame lies between the window and its surface.
+        let (dx, dy) = window.window.surface_transform();
+        xtest(&format!("move {:.0} {:.0}; down; up", x + dx, y + dy)).await;
+    };
+    // The left edge of the AF frame around a point of the grid, or around the centre.
+    let green = |(x, y): (u16, u16)| {
+        let at = (f64::from(x) / 640.0 - AF_TOUCH, f64::from(y) / 480.0);
+        (camera.colour(at.0, at.1)).is_some_and(|[r, g, b]| g > 180 && r < 100 && b < 140)
+    };
+    let white = || {
+        (camera.colour(0.5 - AF_CENTER, 0.5))
+            .is_some_and(|colour| colour == [255; 3])
+            .then_some(())
+    };
+    let never = "the camera's AF frame never showed over the live view";
+    soon(&win, 10, "camera", never, white).await;
+    if camera.cancel_at().is_some() {
+        failed("the button to cancel a point showed with none");
+    }
+    picture_of("idle").await;
+
+    let asked = Instant::now();
+    click(camera.place(0.25, 0.3)).await;
+    let focused = || {
+        let at = *fake.touches().last()?;
+        (green(at) && camera.cancel_at().is_some()).then_some(at)
+    };
+    let never = "a click on the live view never focused there in green with a button to cancel it";
+    let (x, y) = soon(&win, 10, "camera", never, focused).await;
+    println!("bench camera point at={x},{y} focused {:.0}", ms(asked));
+    // The pointer stands on whole pixels, so a grid point off at most.
+    if x.abs_diff(160) > 1 || y.abs_diff(144) > 1 {
+        failed("a click on the live view reached the camera at another point");
+    }
+    picture_of("focused").await;
+
+    click(camera.bar()).await;
+    glib::timeout_future(Duration::from_millis(300)).await;
+    if fake.touches().len() > 1 {
+        failed("a click beside the live view's image reached the camera");
+    }
+
+    // Three clicks, the last two while the camera seeks focus for the first.
+    fake.focus(5);
+    click(camera.place(0.5, 0.5)).await;
+    let taken = |n: usize| move || (fake.touches().len() >= n).then_some(());
+    let never = "a second click on the live view never reached the camera";
+    soon(&win, 10, "camera", never, taken(2)).await;
+    click(camera.place(0.6, 0.6)).await;
+    click(camera.place(0.75, 0.25)).await;
+    fake.focus(2);
+    let never = "the last of three clicks never focused";
+    let last = || focused().filter(|(x, _)| x.abs_diff(480) <= 1);
+    let (x, y) = soon(&win, 10, "camera", never, last).await;
+    let touches = fake.touches().len();
+    println!("bench camera point newest={x},{y} touches={touches}");
+    if touches != 3 {
+        failed("a click the camera had no time for was queued");
+    }
+
+    click(camera.cancel_at()).await;
+    let never = "the button never gave the camera its own focus area back";
+    soon(&win, 10, "camera", never, || {
+        white().filter(|()| camera.cancel_at().is_none())
+    })
+    .await;
+    println!("bench camera point cancelled");
 }
 
 /// Pick ISO 400, which shows as asked until the fake camera reports it a few reads later, then

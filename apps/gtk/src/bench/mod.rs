@@ -488,14 +488,19 @@
 //!   open in a second window while the first keeps its own, then picks it there again and prints
 //!   `bench recent raised windows=2` once its window was raised and no third one opened. It exits
 //!   1 where Delete forgot the wrong library or none, or the first window lost its library.
-//! - `COLIBRI_BENCH_CAMERA=1` (or `<file.png>` for a picture of the Camera tab after its FTP upload)
-//!   with a folder inside `/tmp`: connects the camera crate's fake camera in the Camera tab, which
+//! - `COLIBRI_BENCH_CAMERA=1` (or `<file.png>` for a picture of the Camera tab after its FTP upload,
+//!   and `<file>.idle.png` and `<file>.focused.png` of its live view before and after a click
+//!   focused) with a folder inside `/tmp`: connects the camera crate's fake camera in the Camera tab, which
 //!   reaches the app only through `camera::open_with`, printing `bench camera connected <ms>`, and
 //!   shoots once under the import's default template, printing `bench camera dated <rel>`, then
 //!   closes the tab. Then it puts `tether_001.JPG` in the root, names shots by `tether_{seq:3}` and
 //!   connects again. It counts the live view's frames for two seconds, printing `bench camera live
 //!   fps=<shown> camera-fps=<handed over> longest-stall <ms>`, brings the grid to the front and
-//!   the Camera tab back, printing `bench camera paused fetched=0 resumed=true`, picks ISO 400 in
+//!   the Camera tab back, printing `bench camera paused fetched=0 resumed=true`. A real click on
+//!   the live view prints `bench camera point at=160,144 focused <ms>` once the camera's AF frame
+//!   stands there in green with the button that cancels it, three more `bench camera point
+//!   newest=480,120 touches=3` once the last focused, and the button `bench camera point cancelled`
+//!   once the camera's own AF frame is back. Then it picks ISO 400 in
 //!   the strip, printing `bench camera set ISO=400 pending=true applied <ms>` once the fake camera
 //!   reports it, and turns the camera's shutter dial and gives it a lens of other apertures,
 //!   printing `bench camera followed shutter=1/250 aperture=<label> apertures=5
@@ -511,7 +516,8 @@
 //!   `tether_004.JPG` with `tether_004.ARW` and over FTP `tether_005.JPG` with `tether_005.ARW`,
 //!   the shot without focus took no name, they hold what the camera sent,
 //!   none was read before the camera counted it, no frame was fetched behind the grid or after
-//!   the camera said a shot waits in it, ISO 400 showed as asked until the camera took it, and
+//!   the camera said a shot waits in it, a click beside the live view's image or one the camera had
+//!   no time for reached no camera, ISO 400 showed as asked until the camera took it, and
 //!   each tab's close closed its session.
 //! - `COLIBRI_BENCH_CAMERA_WIFI=1` (or `<file.png>` for a picture of the Camera tab connected over
 //!   Wi-Fi, and `<file>.empty.png`, `<file>.changed.png` and `<file>.fingerprint.png` of the

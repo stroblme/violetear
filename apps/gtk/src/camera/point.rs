@@ -147,6 +147,55 @@ impl Camera {
     }
 }
 
+/// What the drill clicks and looks at.
+#[cfg(feature = "bench")]
+impl Camera {
+    fn in_window(&self, x: f64, y: f64) -> Option<(f64, f64)> {
+        let at = graphene::Point::new(x as f32, y as f32);
+        let at = (self.live).compute_point(&self.window.upgrade()?.window, &at)?;
+        Some((at.x().into(), at.y().into()))
+    }
+
+    /// Where the point `x`, `y` of the live view's image stands in the window.
+    pub(crate) fn place(&self, x: f64, y: f64) -> Option<(f64, f64)> {
+        let [left, top, width, height] = self.image()?;
+        self.in_window(left + x * width, top + y * height)
+    }
+
+    /// The middle of the bar the live view's image leaves beside it, in the window.
+    pub(crate) fn bar(&self) -> Option<(f64, f64)> {
+        let [left, top, width, height] = self.image()?;
+        match left > top {
+            true => self.in_window(left / 2.0, height / 2.0),
+            false => self.in_window(width / 2.0, top / 2.0),
+        }
+    }
+
+    /// The middle of the button that cancels the point, in the window, while it shows.
+    pub(crate) fn cancel_at(&self) -> Option<(f64, f64)> {
+        let button = Some(&self.cancel).filter(|b| b.is_visible())?;
+        let middle = (button.compute_bounds(&self.window.upgrade()?.window)?).center();
+        Some((middle.x().into(), middle.y().into()))
+    }
+
+    /// The colour the live view shows at the point `x`, `y` of its image, its red, green and blue.
+    pub(crate) fn colour(&self, x: f64, y: f64) -> Option<[u8; 3]> {
+        let image = self.live.paintable()?;
+        let (w, h) = (image.intrinsic_width(), image.intrinsic_height());
+        let snapshot = gtk::Snapshot::new();
+        image.snapshot(&snapshot, f64::from(w), f64::from(h));
+        let renderer = self.window.upgrade()?.window.renderer()?;
+        let shown = renderer.render_texture(snapshot.to_node()?, None);
+        let row = shown.width() as usize * 4;
+        let mut bytes = vec![0; row * shown.height() as usize];
+        shown.download(&mut bytes, row);
+        // Blue first, as `download` lays a pixel out on a little-endian machine.
+        let at = (y * f64::from(h)) as usize * row + (x * f64::from(w)) as usize * 4;
+        let [b, g, r] = bytes.get(at..at + 3)?.try_into().ok()?;
+        Some([r, g, b])
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::fitted;
