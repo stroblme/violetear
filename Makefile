@@ -61,8 +61,8 @@ ANDROID_NDK_HOME ?= $(firstword $(wildcard $(HOME)/Android/Sdk/ndk/*))
 READELF ?= $(ANDROID_NDK_HOME)/toolchains/llvm/prebuilt/linux-x86_64/bin/llvm-readelf
 
 .DEFAULT_GOAL := all
-.PHONY: all core gtk gtk-bench cli dist server install uninstall icons world run test fmt fmt-check clippy check xvfb \
-        smoke drills shot library help android-tools android bindings apk apk-release android-test android-check
+.PHONY: all core gtk gtk-bench cli dist server requirements install-requirements install uninstall icons world \
+        run test fmt fmt-check clippy check xvfb smoke drills shot library help android-tools android bindings apk apk-release android-test android-check
 
 ## all: build everything, core plus the desktop app and colibri-cli
 all: core gtk cli
@@ -113,6 +113,54 @@ server:
 		echo "Server binary: $$bin, $$(wc -c < "$$bin.xz") bytes packed"; \
 	done
 
+## requirements: check what building and running the desktop app needs (installs nothing)
+#
+# One line per missing item; `install-requirements` installs them per distro. The library floors
+# are what the binding features in apps/gtk/Cargo.toml ask pkg-config for (`v4_18` is
+# gtk4 >= 4.18). An optional item only warns, since everything but what it names works without it.
+RUST_MIN := $(shell sed -n 's/^rust-version = "\(.*\)"/\1/p' Cargo.toml)
+GTK_LIBS := gtk4:4.18 libadwaita-1:1.8 shumate-1.0:1.5 libsoup-3.0:3.0 vte-2.91-gtk4:0.76
+requirements:
+	@missing=0; \
+	for tool in cargo cc pkg-config; do \
+		command -v $$tool >/dev/null || { echo "missing: $$tool"; missing=1; }; \
+	done; \
+	rust=$$(rustc --version 2>/dev/null | cut -d' ' -f2); \
+	printf '%s\n' $(RUST_MIN) "$$rust" | sort -VC || \
+		{ echo "missing: Rust >= $(RUST_MIN), found $${rust:-none}"; missing=1; }; \
+	for lib in $(GTK_LIBS); do \
+		name=$${lib%:*} min=$${lib#*:}; \
+		pkg-config --atleast-version=$$min $$name 2>/dev/null || { missing=1; \
+			echo "missing: $$name >= $$min, found $$(pkg-config --modversion $$name 2>/dev/null || echo none)"; }; \
+	done; \
+	command -v ssh >/dev/null || echo "optional: ssh, for a library on a host and a camera over Wi-Fi"; \
+	{ command -v cargo-zigbuild && command -v zig; } >/dev/null || \
+		echo "optional: cargo-zigbuild and zig, for make server, which a library on a host needs"; \
+	if test $$missing = 0; then echo "All requirements met."; \
+	else echo "make install-requirements installs all but Rust on openSUSE, Fedora, Debian, Ubuntu and Arch."; exit 1; fi
+
+# What `requirements` checks for, as each distribution packages it, plus git. The one list README.md
+# and CI rely on. Rust comes from rustup, as a distribution's may be older than RUST_MIN.
+PKGS_suse   := gcc make pkgconf-pkg-config gtk4-devel libadwaita-devel libshumate-devel libsoup-devel \
+               vte-devel git-core openssh-clients
+PKGS_fedora := gcc make pkgconf-pkg-config gtk4-devel libadwaita-devel libshumate-devel libsoup3-devel \
+               vte291-gtk4-devel git openssh-clients
+PKGS_debian := build-essential pkgconf libgtk-4-dev libadwaita-1-dev libshumate-dev libsoup-3.0-dev \
+               libvte-2.91-gtk4-dev git openssh-client
+PKGS_arch   := base-devel gtk4 libadwaita libshumate libsoup3 vte4 git openssh
+# Root (a CI container) installs directly; anyone else through sudo.
+SUDO := $(if $(filter 0,$(shell id -u)),,sudo)
+
+## install-requirements: install the desktop requirements but Rust with the distribution's package manager
+install-requirements:
+	@. /etc/os-release; case " $$ID $$ID_LIKE " in \
+	*suse*) $(SUDO) zypper --non-interactive install $(PKGS_suse) ;; \
+	*" fedora "*) $(SUDO) dnf install -y $(PKGS_fedora) ;; \
+	*" debian "* | *" ubuntu "*) $(SUDO) apt-get update && $(SUDO) apt-get install -y $(PKGS_debian) ;; \
+	*" arch "*) $(SUDO) pacman -S --needed --noconfirm $(PKGS_arch) ;; \
+	*) echo "No package list for $$ID: make requirements names what is missing."; exit 1 ;; \
+	esac
+
 # An installed binary's symbols, in a file named by its build id under $(LIBDIR)/debug, where gdb
 # and coredumpctl look for them under /usr and what a debuginfo package ships.
 DEBUG_FILE = $(DESTDIR)$(LIBDIR)/debug/.build-id/$$(readelf -n $(1) | sed -n 's|.*Build ID: \(..\)|\1/|p').debug
@@ -132,6 +180,9 @@ install: dist
 		$(DESTDIR)$(DATADIR)/icons/hicolor/scalable/apps/$(APP_ID).svg
 	install -Dm644 data/icons/hicolor/symbolic/apps/$(APP_ID)-symbolic.svg \
 		$(DESTDIR)$(DATADIR)/icons/hicolor/symbolic/apps/$(APP_ID)-symbolic.svg
+	@# colibri's licence, and that of the font its binaries carry, whose notice goes with every copy.
+	install -Dm644 LICENSE $(DESTDIR)$(DATADIR)/licenses/colibri/LICENSE
+	install -Dm644 crates/core/fonts/LICENSE $(DESTDIR)$(DATADIR)/licenses/colibri/LICENSE.DejaVu
 	@# Best effort: `make server` needs a musl toolchain, and everything but a library on another
 	@# machine works without it. $(LIBDIR)/colibri is `../lib/colibri` seen from the binary in
 	@# $(BINDIR), one of the places `ssh::server_places` looks, and each server's archive and sums
@@ -162,8 +213,10 @@ uninstall:
 		$(DESTDIR)$(DATADIR)/metainfo/$(APP_ID).metainfo.xml \
 		$(DESTDIR)$(DATADIR)/icons/hicolor/scalable/apps/$(APP_ID).svg \
 		$(DESTDIR)$(DATADIR)/icons/hicolor/symbolic/apps/$(APP_ID)-symbolic.svg \
+		$(DESTDIR)$(DATADIR)/licenses/colibri/LICENSE \
+		$(DESTDIR)$(DATADIR)/licenses/colibri/LICENSE.DejaVu \
 		$(DESTDIR)$(LIBDIR)/colibri/colibri-cli-*
-	@rmdir $(DESTDIR)$(LIBDIR)/colibri 2>/dev/null || true
+	@rmdir $(DESTDIR)$(LIBDIR)/colibri $(DESTDIR)$(DATADIR)/licenses/colibri 2>/dev/null || true
 	@# Only where install refreshed it, never a DESTDIR's.
 ifndef DESTDIR
 	-@update-desktop-database $(DATADIR)/applications 2>/dev/null

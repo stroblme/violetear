@@ -959,17 +959,85 @@ fn about(window: &adw::ApplicationWindow) {
         .website("https://github.com/stroblme/colibri")
         .comments("Photo manager and light editor.")
         .build();
-    // Natural Earth's own credit line, which its public domain data does not ask for.
+    for (title, copyright, license, text) in LEGAL {
+        about.add_legal_section(title, *copyright, *license, *text);
+    }
     about.add_legal_section(
+        "DejaVu Sans",
+        None,
+        gtk::License::Custom,
+        Some(&glib::markup_escape_text(include_str!(
+            "../../../crates/core/fonts/LICENSE"
+        ))),
+    );
+    about.present(Some(window));
+}
+
+/// What About credits beside the app: the code ported into it and the data it carries, each with
+/// its copyright, its licence and, where GTK knows no such licence, what to say in markup.
+type Legal = (
+    &'static str,
+    Option<&'static str>,
+    gtk::License,
+    Option<&'static str>,
+);
+const LEGAL: &[Legal] = &[
+    (
+        "RCD Demosaicing",
+        Some("© Luis Sanz Rodríguez, © 2010–2026 darktable developers"),
+        gtk::License::Gpl30,
+        None,
+    ),
+    (
+        "rawler",
+        Some("© Pedro Côrte-Real, Daniel Vogelbacher and the dnglab contributors"),
+        gtk::License::Lgpl21Only,
+        None,
+    ),
+    (
+        "libgphoto2",
+        Some(
+            "© 2001–2005 Mariusz Woloszyn, © 2003–2026 Marcus Meissner, © 2005 Hubert Figuiere, © 2006–2008 Linus Walleij, © 2007 Tero Saarni, © 2009–2024 Axel Waggershauser",
+        ),
+        gtk::License::Lgpl21,
+        None,
+    ),
+    (
+        "alpha2go",
+        Some("© 2026 The alpha2go Authors"),
+        gtk::License::Apache20,
+        None,
+    ),
+    (
+        "LensFun",
+        Some("© 2007–2024 Andrew Zabolotny and contributors, © 2026 David Veszelovszki"),
+        gtk::License::Lgpl30,
+        None,
+    ),
+    (
+        "LensFun Lens Database",
+        Some("© the LensFun contributors"),
+        gtk::License::Custom,
+        Some(
+            "Unchanged from <a href=\"https://lensfun.github.io/\">LensFun</a>, under the <a href=\"https://creativecommons.org/licenses/by-sa/3.0/\">Creative Commons Attribution-ShareAlike 3.0 Unported</a> license.",
+        ),
+    ),
+    (
+        "jpeg-encoder",
+        None,
+        gtk::License::Custom,
+        Some("This software is based in part on the work of the Independent JPEG Group."),
+    ),
+    // Natural Earth's own credit line, which its public domain data does not ask for.
+    (
         "Map",
         None,
         gtk::License::Custom,
         Some(
             "Made with <a href=\"https://www.naturalearthdata.com/\">Natural Earth</a>, whose map data is in the public domain.",
         ),
-    );
-    about.present(Some(window));
-}
+    ),
+];
 
 #[cfg(test)]
 mod tests {
