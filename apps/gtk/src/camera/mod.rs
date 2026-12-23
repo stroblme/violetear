@@ -1129,9 +1129,9 @@ fn session(
             continue;
         }
         match camera.frame() {
-            Ok(Some(jpeg)) => {
+            Ok(Some(frame)) => {
                 waiting = false;
-                match gdk::Texture::from_bytes(&glib::Bytes::from_owned(jpeg)) {
+                match gdk::Texture::from_bytes(&glib::Bytes::from_owned(frame.jpeg)) {
                     Ok(frame) => {
                         let mut newest = slot.lock().unwrap_or_else(PoisonError::into_inner);
                         // The tab hears of a frame only where it took the last one.

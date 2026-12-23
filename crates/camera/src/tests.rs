@@ -86,10 +86,8 @@ fn a_session_over_ptpip_runs_as_one_over_usb() {
     assert_eq!(names, ["DSC00001.ARW", "DSC00001.JPG"]);
     assert!(shot[1].bytes == photo);
     std::thread::sleep(Duration::from_millis(40));
-    assert_eq!(
-        camera.frame().unwrap().as_deref(),
-        Some(fake::LIVE_VIEW_JPEG)
-    );
+    let frame = camera.frame().unwrap().unwrap();
+    assert_eq!(frame.jpeg, fake::LIVE_VIEW_JPEG);
     camera.close().unwrap();
 }
 
@@ -186,10 +184,8 @@ fn a_live_view_frame_is_the_jpeg_behind_its_header_asked_for_as_libgphoto2_asked
     let fake = Fake::new(PHOTO.to_vec());
     let mut camera = Camera::connect(Box::new(fake.clone())).unwrap();
     let before = fake.sent().len();
-    assert_eq!(
-        camera.frame().unwrap().as_deref(),
-        Some(fake::LIVE_VIEW_JPEG)
-    );
+    let frame = camera.frame().unwrap().unwrap();
+    assert_eq!(frame.jpeg, fake::LIVE_VIEW_JPEG);
     // As gphoto2 --capture-preview asked the a7C II, but for their transactions.
     let asked: Vec<Vec<u8>> = (fake.sent()[before..].iter())
         .map(|c| [&c[..8], &c[12..]].concat())
@@ -266,6 +262,67 @@ fn a_half_press_focuses_without_a_shot() {
     let expected = [pressed("c1 d2", "02"), pressed("c1 d2", "01")];
     assert_eq!(controls(&fake.sent()[before..]), expected.concat());
     assert!(camera.poll(Duration::ZERO).unwrap().is_empty());
+}
+
+#[test]
+fn a_point_of_the_live_view_is_focused_at_and_holds_until_it_is_cancelled() {
+    let fake = Fake::new(PHOTO.to_vec());
+    let mut camera = Camera::connect(Box::new(fake.clone())).unwrap();
+    let af = |camera: &mut Camera| {
+        std::thread::sleep(Duration::from_millis(40));
+        let frame = camera.frame().unwrap().unwrap();
+        (frame.af[0].x, frame.af[0].y)
+    };
+    let before = fake.sent().len();
+    assert!(!camera.point_holds());
+    // The camera takes no touch for its first reads, which this waits out.
+    assert!(camera.focus_at(0.25, 0.75).unwrap());
+    // 160 and 360 of the 640 by 480 grid, x in the high half, then a half press.
+    let touch = [
+        bytes("10 00 00 00 01 00 07 92 e4 d2 00 00"),
+        bytes("10 00 00 00 02 00 07 92 68 01 a0 00"),
+    ];
+    let half = [pressed("c1 d2", "02"), pressed("c1 d2", "01")].concat();
+    let expected = [&touch[..], &half].concat();
+    assert_eq!(controls(&fake.sent()[before..]), expected);
+    assert_eq!(af(&mut camera), (0.25, 0.75));
+    // It holds on, though the camera says no for a moment after the press.
+    camera.poll(Duration::ZERO).unwrap();
+    assert!(camera.point_holds() && camera.focused());
+    // Another one takes its place, the image's far corner being the grid's last, and outlasts a
+    // press held for as long as one is.
+    fake.focus(5);
+    assert!(!camera.focus_at(1.0, 1.0).unwrap());
+    assert!(camera.point_holds() && !camera.focused());
+    assert_eq!(fake.touches(), [(160, 360), (639, 479)]);
+    let before = fake.sent().len();
+    camera.cancel_point().unwrap();
+    let expected = [pressed("e5 d2", "02"), pressed("e5 d2", "01")].concat();
+    assert_eq!(controls(&fake.sent()[before..]), expected);
+    assert!(!camera.point_holds());
+    assert_eq!(af(&mut camera), (0.5, 0.5));
+    // With none left there is nothing to cancel.
+    let before = fake.sent().len();
+    camera.cancel_point().unwrap();
+    assert!(controls(&fake.sent()[before..]).is_empty());
+}
+
+#[test]
+fn a_camera_that_takes_no_point_or_focuses_by_hand_is_sent_none() {
+    let fake = Fake::new(PHOTO.to_vec());
+    let mut camera = Camera::connect(Box::new(fake.clone())).unwrap();
+    let before = fake.sent().len();
+    fake.touchable(false);
+    let start = Instant::now();
+    assert!(matches!(camera.focus_at(0.5, 0.5), Err(Error::NoPoint)));
+    assert!(start.elapsed() >= MOMENT);
+    fake.touchable(true);
+    fake.change(FOCUS_MODE, 1);
+    let start = Instant::now();
+    let answer = camera.focus_at(0.5, 0.5);
+    assert!(matches!(answer, Err(Error::ManualFocus)));
+    assert!(start.elapsed() < MOMENT);
+    assert!(controls(&fake.sent()[before..]).is_empty());
 }
 
 #[test]

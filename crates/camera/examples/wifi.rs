@@ -9,7 +9,7 @@
 //! prompt itself as colibri's askpass does. `wifi --direct <host:port>` connects to a PTP/IP port
 //! forwarded by hand instead. `-v` dumps each container on stderr.
 
-use colibri_camera::{Camera, Forward, PtpIp, SETTINGS, label, ssh};
+use colibri_camera::{Camera, Forward, Frame, PtpIp, SETTINGS, label, ssh};
 use std::io::Write;
 use std::net::ToSocketAddrs;
 use std::process::{Command, Stdio};
@@ -95,7 +95,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     }
     let asked = Instant::now();
     while asked.elapsed() < Duration::from_secs(3) {
-        if let Some(jpeg) = camera.frame()? {
+        if let Some(Frame { jpeg, .. }) = camera.frame()? {
             println!(
                 "a live-view frame of {} bytes in {:.0} ms",
                 jpeg.len(),

@@ -3,12 +3,15 @@
 //! settings replayed from that recording with a made-up serial, and each of its shots the photo
 //! it was handed, with a zero-byte RAW beside it in RAW+JPEG mode, as the generated library's RAWs
 //! are. Its live view is a landscape ImageMagick drew at the recorded frame's 1024×680, behind the
-//! header the a7C II sent with its frame.
+//! header the a7C II sent with its frame and the metadata it sent on 2026-12-23, its AF frame at the
+//! centre or where it was touched.
 //!
 //! It keeps the recording's hazards: a shot is counted in `ObjectInMemory` as 1 before 0x8001,
 //! reading a file before it counts is refused and noted, and `ObjectAdded` comes after the file
 //! was read. A setting written shows only a few reads of the settings later, as a real body takes
-//! up to seconds, and a live-view frame asked for too soon is refused, as libgphoto2 found.
+//! up to seconds, and a live-view frame asked for too soon is refused, as libgphoto2 found. It
+//! says neither that it takes a touch nor that it holds one while the shutter is pressed halfway,
+//! for a few reads after and for its first ones, as the a7C II did for a moment.
 
 use crate::ptp::{self, Container, ObjectInfo, Reader};
 use crate::{Error, Prop, Result, Transport, Value};
@@ -22,11 +25,19 @@ const PROPS: &[u8] = include_bytes!("../tests/fixtures/sony-ilce-7cm2-props.bin"
 /// What came before the JPEG in the a7C II's live-view frame, its offset and length first.
 const LIVE_VIEW_HEADER: &[u8] =
     include_bytes!("../tests/fixtures/sony-ilce-7cm2-liveview-header.bin");
+/// Where that header places the metadata, which has room for more than the a7C II sent since.
+const META: usize = 500;
+/// That metadata with the focus area Center, and with a touch, whose AF frame's centre stands at
+/// [`AF_CENTRE`] in 1024ths of the touch's grid.
+const META_AREA: &[u8] = include_bytes!("../tests/fixtures/sony-ilce-7cm2-liveview-af.bin");
+const META_TOUCH: &[u8] = include_bytes!("../tests/fixtures/sony-ilce-7cm2-liveview-touch.bin");
+const AF_CENTRE: usize = 0x50;
 pub(crate) const LIVE_VIEW_JPEG: &[u8] = include_bytes!("../tests/fixtures/liveview.jpg");
 /// How often a new live-view frame is ready, 30 a second. That is a guess, as Phase 0 recorded a
 /// single frame.
 const FRAME: Duration = Duration::from_millis(33);
-/// How many reads of the settings pass before a setting written shows.
+/// How many reads of the settings pass before a setting written shows, and before a touch is taken
+/// or said to hold after a half press.
 const SETTING_READS: u32 = 3;
 /// The a7C II's bulk packet.
 const PACKET: usize = 512;
@@ -63,6 +74,12 @@ struct State {
     pressed: bool,
     /// Whether it refuses to describe its settings.
     mute: bool,
+    /// Whether it takes a touch, the one it holds, on its grid, and all it took.
+    touchable: bool,
+    touch: Option<(u16, u16)>,
+    touches: Vec<(u16, u16)>,
+    /// Reads of the settings left before it says how it stands with touches.
+    unsettled: u32,
     shots: u32,
     /// Files asked for before the camera counted them.
     early: u32,
@@ -98,6 +115,10 @@ impl Fake {
             focus: 2,
             pressed: false,
             mute: false,
+            touchable: true,
+            touch: None,
+            touches: Vec::new(),
+            unsettled: SETTING_READS,
             shots: 0,
             early: 0,
             props: PROPS.to_vec(),
@@ -123,6 +144,16 @@ impl Fake {
     /// as one does in AF-S with its focus put before the release.
     pub fn focus(&self, indication: u8) {
         self.state().focus = indication;
+    }
+
+    /// Take a touch at a point of the live view from now on, or not.
+    pub fn touchable(&self, touchable: bool) {
+        self.state().touchable = touchable;
+    }
+
+    /// Every point touched so far, in order, on the camera's grid of 640 by 480.
+    pub fn touches(&self) -> Vec<(u16, u16)> {
+        self.state().touches.clone()
     }
 
     /// Refuse to describe the settings from now on.
@@ -249,16 +280,34 @@ impl State {
         self.put_value(ptp::OBJECT_IN_MEMORY, self.reported.into());
         let indication = if self.half { self.focus } else { 1 };
         self.put_value(ptp::FOCUS_FOUND, indication.into());
+        let settled = self.settled();
+        self.put_value(ptp::TOUCH_TAKEN, (self.touchable && settled).into());
+        self.put_value(ptp::TOUCH_HELD, (self.touch.is_some() && settled).into());
+        self.unsettled = self.unsettled.saturating_sub(1);
         self.counting = self.counting.saturating_sub(1);
         self.props.clone()
     }
 
-    /// The live view's next frame: the recorded header, its JPEG's length put right, and the JPEG.
+    /// Whether it says how it stands with touches, which it does not around a half press.
+    fn settled(&self) -> bool {
+        !self.half && self.unsettled == 0
+    }
+
+    /// The live view's next frame: the recorded header, its JPEG's length put right, with the
+    /// metadata as the camera stands, and the JPEG.
     fn frame(&mut self) -> Vec<u8> {
         self.frames += 1;
         self.frame_at = Some(Instant::now());
         let mut frame = LIVE_VIEW_HEADER.to_vec();
         frame[4..8].copy_from_slice(&(LIVE_VIEW_JPEG.len() as u32).to_le_bytes());
+        frame[12..16].copy_from_slice(&(META_TOUCH.len() as u32).to_le_bytes());
+        let meta = &mut frame[META..META + META_TOUCH.len()];
+        meta.copy_from_slice(META_AREA);
+        if let Some((x, y)) = self.touch {
+            meta.copy_from_slice(META_TOUCH);
+            let centre = [x, y].map(|at| (u32::from(at) * 1024).to_le_bytes());
+            meta[AF_CENTRE..AF_CENTRE + 8].copy_from_slice(&centre.concat());
+        }
         frame.extend(LIVE_VIEW_JPEG);
         frame
     }
@@ -275,6 +324,7 @@ impl State {
     /// Answer `command`, whose data phase was `data`.
     fn answer(&mut self, command: &Container, data: &[u8]) {
         let params = command.params();
+        let control = params.first().map(|&b| b as u16);
         let (reply, code): (Option<Vec<u8>>, u16) = match command.code {
             ptp::OPEN_SESSION | ptp::CLOSE_SESSION => (None, ptp::OK),
             ptp::SDIO_SET_EXT_DEVICE_PROP_VALUE => {
@@ -286,10 +336,24 @@ impl State {
             ptp::GET_DEVICE_INFO => (Some(DEVICE_INFO.to_vec()), ptp::OK),
             ptp::SDIO_CONNECT => (Some(vec![0; 8]), ptp::OK),
             ptp::SDIO_GET_EXT_DEVICE_INFO => (Some(EXTENSION.to_vec()), ptp::OK),
+            ptp::SDIO_CONTROL_DEVICE
+                if matches!(control, Some(ptp::TOUCH | ptp::CANCEL_TOUCH)) && !self.settled() =>
+            {
+                (None, GENERAL_ERROR)
+            }
             ptp::SDIO_CONTROL_DEVICE => {
                 let pressed = data.first() == Some(&2);
-                match params.first().map(|&b| b as u16) {
-                    Some(ptp::HALF_PRESS) => self.half = pressed,
+                match control {
+                    Some(ptp::HALF_PRESS) => {
+                        self.half = pressed;
+                        self.unsettled = SETTING_READS;
+                    }
+                    Some(ptp::TOUCH) => {
+                        let mut r = Reader::new(data);
+                        self.touch = r.u16().zip(r.u16()).map(|(y, x)| (x, y));
+                        self.touches.extend(self.touch);
+                    }
+                    Some(ptp::CANCEL_TOUCH) => self.touch = None,
                     Some(ptp::FULL_PRESS) if pressed => self.pressed = true,
                     Some(ptp::FULL_PRESS)
                         if std::mem::take(&mut self.pressed) && matches!(self.focus, 2 | 6) =>
