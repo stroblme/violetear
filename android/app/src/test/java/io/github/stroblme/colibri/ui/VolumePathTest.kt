@@ -13,4 +13,15 @@ class VolumePathTest {
         assertEquals("/storage/1A2B-3C4D/DCIM", volumePath("1A2B-3C4D:DCIM", primary))
         assertEquals(primary, volumePath("primary:", primary))
     }
+
+    /** Downloads names a path in a `raw:` id alone, and another provider never, so those are refused. */
+    @Test
+    fun `only shared storage and a raw id of downloads name a path`() {
+        val storage = "com.android.externalstorage.documents"
+        val downloads = "com.android.providers.downloads.documents"
+        assertEquals("$primary/DCIM", treePath(storage, "primary:DCIM", primary))
+        assertEquals("$primary/Download/Trip", treePath(downloads, "raw:$primary/Download/Trip", primary))
+        assertEquals(null, treePath(downloads, "msf:42", primary))
+        assertEquals(null, treePath("com.google.android.apps.docs.storage", "acc=1;doc=2", primary))
+    }
 }

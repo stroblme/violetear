@@ -7,6 +7,7 @@ import android.provider.DocumentsContract
 import android.provider.Settings
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Spacer
@@ -18,6 +19,7 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.material3.Button
 import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.ListItem
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Scaffold
@@ -29,9 +31,11 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.style.TextOverflow
@@ -41,6 +45,8 @@ import io.github.stroblme.colibri.LibraryModel
 import io.github.stroblme.colibri.R
 import io.github.stroblme.colibri.hasAllFiles
 import java.io.File
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 
 /**
  * Ask for access to all files where it is missing, then name a library's folder in the system
@@ -50,10 +56,20 @@ import java.io.File
 fun LibrariesScreen(model: LibraryModel) {
     val context = LocalContext.current
     var granted by remember { mutableStateOf(hasAllFiles()) }
-    val libraries = remember { model.recents.list() }
+    var libraries by remember { mutableStateOf(model.recents.list()) }
+    // Each return looks again, as another app may have moved a folder meanwhile.
+    var returns by remember { mutableStateOf(0) }
+    // Those whose folder is gone, looked for off the main thread, and only where access lets the
+    // app see a folder at all.
+    val gone by produceState(emptySet<String>(), libraries, granted, returns) {
+        value = if (!granted) emptySet() else withContext(Dispatchers.IO) {
+            libraries.filterNot { File(it).isDirectory }.toSet()
+        }
+    }
 
     val pick = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocumentTree()) { uri ->
-        uri?.let { model.open(pathOf(it)) }
+        uri ?: return@rememberLauncherForActivityResult
+        pathOf(uri)?.let(model::open) ?: model.said("Cannot open this folder: pick it from this phone's own storage")
     }
 
     // A folder that could not be opened comes back here, and this is where it says why.
@@ -106,20 +122,35 @@ fun LibrariesScreen(model: LibraryModel) {
                 Caption("Libraries")
                 LazyColumn(Modifier.weight(1f, fill = false)) {
                     items(libraries, key = { it }) { root ->
+                        // A library whose folder is gone shows dimmed until it is removed, as on
+                        // the desktop, and a tap says why it does not open.
+                        val missing = root in gone
+                        val dim = Modifier.alpha(if (missing) DIMMED else 1f)
                         ListItem(
-                            headlineContent = { Text(File(root).name) },
+                            headlineContent = { Text(File(root).name, dim) },
                             supportingContent = {
-                                Text(root, maxLines = 1, overflow = TextOverflow.MiddleEllipsis)
+                                Text(root, dim, maxLines = 1, overflow = TextOverflow.MiddleEllipsis)
                             },
                             leadingContent = {
                                 Icon(
                                     painterResource(R.drawable.ic_folder),
                                     contentDescription = "Library",
+                                    modifier = dim,
                                     tint = MaterialTheme.colorScheme.onSurfaceVariant,
                                 )
                             },
+                            trailingContent = if (missing) {
+                                {
+                                    IconButton(onClick = {
+                                        model.recents.drop(root)
+                                        libraries = model.recents.list()
+                                    }) { Icon(painterResource(R.drawable.ic_close), contentDescription = "Remove") }
+                                }
+                            } else {
+                                null
+                            },
                             colors = flatRow(),
-                            modifier = Modifier.row { model.open(root) },
+                            modifier = Modifier.clickable { model.open(root) },
                         )
                     }
                 }
@@ -129,15 +160,31 @@ fun LibrariesScreen(model: LibraryModel) {
     // Answered in Settings, another activity, so this screen only learns of it on the way back.
     LifecycleResumeEffect(Unit) {
         granted = hasAllFiles()
+        returns++
         onPauseOrDispose {}
     }
 }
 
-/** The real path of a folder the picker named, on shared storage or a removable volume. */
-private fun pathOf(uri: Uri): String = volumePath(
+/** Material's opacity for content that is there but cannot be used. */
+private const val DIMMED = 0.38f
+
+/** The real path of a folder the picker named ([treePath]). */
+private fun pathOf(uri: Uri): String? = treePath(
+    uri.authority,
     DocumentsContract.getTreeDocumentId(uri),
     Environment.getExternalStorageDirectory().absolutePath,
 )
+
+/**
+ * The path the tree [id] of the provider at [authority] names, on shared storage or a removable
+ * volume, or a `raw:` one of Downloads, as accent reads them, and `null` for any other, whose id
+ * names no path.
+ */
+internal fun treePath(authority: String?, id: String, primary: String): String? = when (authority) {
+    "com.android.externalstorage.documents" -> volumePath(id, primary)
+    "com.android.providers.downloads.documents" -> id.removePrefix("raw:").takeIf { it != id }
+    else -> null
+}
 
 /** The path a `volume:path` document id names, `primary` being shared storage at [primary]. */
 internal fun volumePath(id: String, primary: String): String {

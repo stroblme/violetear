@@ -11,6 +11,9 @@ class Recents(context: Context) {
     /** Move [root] to the front, keeping the list to [CAP], as the desktop's recent list is kept. */
     fun touch(root: String) = prefs.edit().putString(KEY, fronted(list(), root, CAP).joinToString("\n")).apply()
 
+    /** Take [root] off the list, as when its folder is gone. */
+    fun drop(root: String) = prefs.edit().putString(KEY, (list() - root).joinToString("\n")).apply()
+
     private companion object {
         const val KEY = "libraries"
         const val CAP = 10
