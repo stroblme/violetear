@@ -173,8 +173,8 @@ impl Entry {
     }
 }
 
-/// [`thumbnail`] for each of `paths`, one file per core, handing each result to `done` as it is
-/// ready. It returns once all are, so a window calls it off its main thread.
+/// [`thumbnail`] for each of `paths`, one file per core where memory allows, handing each result to
+/// `done` as it is ready. It returns once all are, so a window calls it off its main thread.
 pub fn thumbnails(
     root: &Path,
     paths: &[PathBuf],
@@ -187,7 +187,8 @@ pub fn thumbnails(
 /// [`thumbnails`] on threads of their own, one a core, apart from the global pool the editing
 /// engine renders on, so a render never waits behind a batch. Each photo `wanted` no longer wants
 /// as its turn comes is left out and told [`Error::Cancelled`], so a grid that moves on drops
-/// the photos it no longer shows.
+/// the photos it no longer shows. Where memory is short fewer photos than cores are made at once
+/// ([`at_once`]).
 pub fn thumbnails_while(
     root: &Path,
     paths: &[PathBuf],
@@ -195,12 +196,22 @@ pub fn thumbnails_while(
     wanted: impl Fn(&Path) -> bool + Sync,
     done: impl Fn(&Path, Result<PathBuf>) + Sync,
 ) {
+    let cores = std::thread::available_parallelism().map_or(1, |n| n.get());
+    let most = at_once(crate::export::available_memory(), cores);
+    capped(paths, most, |path| match wanted(path) {
+        true => done(path, thumbnail(root, path, edge_px)),
+        false => done(path, Err(Error::Cancelled)),
+    });
+}
+
+/// Run `make` for each of `paths` on the thumbnails' own threads, at most `most` at once.
+fn capped(paths: &[PathBuf], most: usize, make: impl Fn(&Path) + Sync) {
     static POOL: OnceLock<Option<rayon::ThreadPool>> = OnceLock::new();
+    // Not fewer threads, since a thread waiting for its photo's resize takes up another photo
+    // meanwhile and would hold both whole.
+    // ponytail: each part waits for its slowest photo; threads that take the next one would not.
     let batch = || {
-        paths.par_iter().for_each(|path| match wanted(path) {
-            true => done(path, thumbnail(root, path, edge_px)),
-            false => done(path, Err(Error::Cancelled)),
-        })
+        (paths.chunks(most)).for_each(|part| part.par_iter().for_each(|path| make(path)));
     };
     let pool = POOL.get_or_init(|| {
         let threads = rayon::ThreadPoolBuilder::new().thread_name(|i| format!("colibri-thumb-{i}"));
@@ -214,6 +225,16 @@ pub fn thumbnails_while(
         Some(pool) => pool.install(batch),
         None => batch(),
     }
+}
+
+/// What a photo decoded whole takes, a 33 MP JPEG's.
+const WHOLE: u64 = 100 << 20;
+
+/// How many photos a batch of thumbnails decodes at once, each held whole until it is shrunk: as
+/// many as a quarter of the `available` bytes holds, and no cap once that is one for each core.
+fn at_once(available: Option<u64>, cores: usize) -> usize {
+    let most = available.and_then(|bytes| usize::try_from(bytes / 4 / WHOLE).ok());
+    most.filter(|&n| n < cores).map_or(usize::MAX, |n| n.max(1))
 }
 
 /// A PNG of `path` in sRGB no longer than `edge` either way, as a thumbnail is made, for a cache of
@@ -354,6 +375,32 @@ mod tests {
     fn a_size_holds_every_edge_up_to_it() {
         let sizes: Vec<u32> = [96, 128, 168, 296, 384, 768, 2048].map(size_for).into();
         assert_eq!(sizes, [128, 128, 256, 512, 512, 1024, 1024]);
+    }
+
+    #[test]
+    fn a_batch_decodes_no_more_photos_at_once_than_the_memory_holds() {
+        use std::sync::atomic::{AtomicUsize, Ordering::SeqCst};
+        assert_eq!(at_once(Some(16 << 30), 8), usize::MAX, "none on a desktop");
+        assert_eq!(at_once(Some(1 << 30), 8), 2);
+        assert_eq!(at_once(Some(100 << 20), 8), 1);
+        assert_eq!(at_once(None, 8), usize::MAX);
+
+        // Work on the pool inside each photo, as its resize is, lets a waiting thread take up more.
+        let (now, most, made) = (
+            AtomicUsize::new(0),
+            AtomicUsize::new(0),
+            AtomicUsize::new(0),
+        );
+        capped(&vec![PathBuf::new(); 32], 3, |_| {
+            most.fetch_max(now.fetch_add(1, SeqCst) + 1, SeqCst);
+            (0..64)
+                .into_par_iter()
+                .for_each(|_| std::thread::sleep(Duration::from_micros(50)));
+            now.fetch_sub(1, SeqCst);
+            made.fetch_add(1, SeqCst);
+        });
+        assert_eq!(made.into_inner(), 32);
+        assert!(most.into_inner() <= 3);
     }
 
     #[test]

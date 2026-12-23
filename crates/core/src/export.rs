@@ -638,7 +638,7 @@ fn files_at_once(available: Option<u64>, pixels: Option<u64>, cores: usize) -> u
 }
 
 /// The memory the kernel holds available for new work without swapping, `MemAvailable`.
-fn available_memory() -> Option<u64> {
+pub(crate) fn available_memory() -> Option<u64> {
     let info = std::fs::read_to_string("/proc/meminfo").ok()?;
     let kb = info.lines().find_map(|l| l.strip_prefix("MemAvailable:"))?;
     let kb: u64 = kb.trim().strip_suffix("kB")?.trim().parse().ok()?;
