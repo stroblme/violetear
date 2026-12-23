@@ -53,8 +53,8 @@ It follows the [GNOME Human Interface Guidelines](https://developer.gnome.org/hi
   Four threads of its own share the work, each holding one whole decoded photo, so its memory stays bounded and the window keeps the other cores and the global rayon pool.
   The row keeps the photo's pHash, its sharpness, its share of clipped highlights and of crushed shadows and its mean luma, beside the mtime of the file they were measured from.
   A photo whose mtime has moved on is measured again and its old measures are not read meanwhile, while a sidecar's change keeps them, and a file that does not decode, or whose decoder panics, is measured once and left empty.
-  Each batch reaches the window as `Event::Analysed` with its count, and a video waits until it has a decoder, while a RAW stays out, so a RAW+JPEG pair is measured through its JPEG (user decision 2026-12-19).
-  No event marks the pass's end, so `Library::unanalysed` counts the photos it has yet to measure.
+  Each batch reaches the window as `Event::Analysed` with its count and the photos left after it, and a video waits until it has a decoder, while a RAW stays out, so a RAW+JPEG pair is measured through its JPEG (user decision 2026-12-19).
+  The batch that leaves none marks the pass's end, and `Library::unanalysed` counts the photos it has yet to measure for a view opened meanwhile.
 - **Reads run on the caller's thread** through the library's own connection, and so do `set_meta` and `edit_meta`, which writes what an edit changed alone.
   Each writes the sidecars and then the row with their new stamp, so the watcher's news of that write finds nothing to read.
   The connection is let go while the sidecars are written, so a read never waits for their fsync, and a lock of their own keeps two writes of one photo from crossing.
@@ -518,6 +518,7 @@ It follows the [GNOME Human Interface Guidelines](https://developer.gnome.org/hi
   In the loupe they walk the photo's edits (Undo and saving), and in every other view the window's history of culling and metadata writes (Culling), while a terminal in front has none.
   A click leaves the keyboard on the photos, where `Ctrl+Z` and `Ctrl+Shift+Z` do the same.
 - Before and After sits left of Undo and Redo as an icon toggle while the Edit pane edits the photo in front, and shows and turns the split view of that loupe on and off as `Y` does, its tooltip naming it and its key (user decision 2026-12-19).
+  It is drawn only while the photo differs from its baseline, or while the split view is on so it can be turned off, in room it keeps all the while the Edit pane edits the photo, so the header never shifts under a slider's first drag, and `Y` with nothing to compare does nothing (user decision 2026-12-22).
 - Both headers share one height, whatever the text size makes of the title.
 
 ### Sidebar
@@ -526,7 +527,9 @@ It follows the [GNOME Human Interface Guidelines](https://developer.gnome.org/hi
   Each toggle has its pane's title as its tooltip, so the icons stay discoverable.
 - Its width is dragged on the `GtkPaned` handle, from 280 px by default down to 200 px.
   Every pane fits 200 px, as a row of buttons wraps onto another line and a toggle's padding narrows where the sidebar is too narrow for them, and nothing is cut at 280 px.
-  At 200 px only the looks' names and the mixer's Saturation and Luminance are shortened, each with its name as a tooltip.
+  At 200 px only the looks' names and the mixer's Saturation and Luminance are shortened, each with its name as a tooltip, while Auto Exposure and Auto White Balance read Auto Exp. and Auto WB at every width (Edit).
+- A scroll over a slider in a pane scrolls the pane and never moves the slider, with a wheel and a touchpad alike, since one that passes under the pointer would change a photo unasked (user decision 2026-12-22).
+  GTK offers no switch for it, so each slider has its own scroll controller taken off, as the geotag dialog's spin buttons have, while a drop-down takes no scroll in GTK 4 and the status bar's thumbnail slider, in no scroller, still steps the size by the wheel.
 - Below 760 sp an `AdwBreakpoint` hides the sidebar, which is the default sidebar beside a 480 px column.
   Above it the sidebar comes back as it was, at its dragged width, and `F9` still shows it in a narrow window.
 
@@ -554,7 +557,8 @@ It follows the [GNOME Human Interface Guidelines](https://developer.gnome.org/hi
 - A photo a walk over WebDAV has listed and not yet read has its row already, by its name among the others and dimmed until its photo lands, so a folder's rows keep their places as the walk goes on (user decision 2026-12-17).
   Such a row picks nothing and opens no menu, as the index does not hold its photo yet.
 - The folders are read again with the grid, after a burst of the library's news.
-- A row's menu, by a right click, the Menu key or Shift+F10, holds Open in Terminal on a folder, which opens a shell in it, and Hide from Grid, or Show in Grid on a hidden one, on every folder but the root, and is the photo menu on a photo, which it picks first, as the photo menu acts on the photos in front.
+- A row's menu, by a right click, the Menu key or Shift+F10, holds Open in Terminal on a folder, which opens a shell in it, Open in Files in a library here, which opens the folder in the file manager through `GtkFileLauncher` (user decision 2026-12-22), and Hide from Grid, or Show in Grid on a hidden one, on every folder but the root, and is the photo menu on a photo, which it picks first, as the photo menu acts on the photos in front.
+  The photo menu's Show in Files shows a photo selected in its folder, which is another act, so a folder's says Open.
 - A folder hidden from the grid stays in the tree with its row dimmed, and picking it or a folder inside it shows its photos as any folder's (user decision 2026-12-16).
   Every listing of a folder above it leaves its photos out, the grid of a parent and of the whole library, the timeline, the map, the duplicates, the similar photos, the quality scan and Go to Photo.
 
@@ -640,9 +644,9 @@ It follows the [GNOME Human Interface Guidelines](https://developer.gnome.org/hi
 - One photo fitted to the tab until zoomed, decoded on a worker at the monitor's size (`decode::decode_scaled`), converted for the screen (`color::to_srgb8`) and shown as a `GdkMemoryTexture` in a `GtkPicture`.
   The two photos after it in the direction of the last step and the one behind it are decoded ahead, so a step lands at once, while a turn back lets go of what lay the other way (user decision 2026-12-19).
   The loupe holds those four previews at most, each about 87 MB at 2560 pixels with the linear copy the editor renders from beside its texture.
-- A photo still decoding shows the thumbnail the grid holds of it blurred where the photo will be drawn, at the zoom a step kept or fitted, with the corner's spinner of a zoom past the preview (Loading), and the blur fades away as the photo lands, so the loupe never sits blank on a large photo (user decision 2026-12-19).
+- A photo still decoding shows the thumbnail the grid holds of it blurred where the photo will be drawn, at the zoom a step kept or fitted, and the blur fades away as the photo lands, so the loupe never sits blank on a large photo (user decision 2026-12-19).
   A photo whose thumbnail the grid does not hold, and an edited one, which never shows as it was, wait blank and then with the spinner as before.
-- A RAW shows its development as the engine renders it, since even an untouched RAW is rendered from its baseline, and its embedded picture stands in sharp after the thumbnail's blur, with the corner's spinner until the development lands (user decision 2026-12-19).
+- A RAW shows its development as the engine renders it, since even an untouched RAW is rendered from its baseline, and its embedded picture stands in sharp after the thumbnail's blur until the development lands (user decision 2026-12-19).
   The loupe's store develops each RAW once its embedded picture has landed, a decode queued as any other, so the RAWs decoded ahead are developed too.
   Stepping through 33 MP a7C II ARWs every 400 ms showed each development 93 to 242 ms after its step, keeping about three cores busy, on AMCOMP at a load of 22 (2026-12-19).
   A zoom counts the RAW's own pixels, and compare and survey show its embedded picture.
@@ -823,6 +827,7 @@ It follows the [GNOME Human Interface Guidelines](https://developer.gnome.org/hi
   For a RAW it says in Overwrite's place that a RAW is never overwritten, so Save As keeps its edits in a new file.
   `D` in the loupe brings it to the front with the keyboard on its first control, and Escape there hands the keyboard back to the photo.
 - The histogram of the latest render heads it over Auto Exposure and Auto White Balance and a strip of the built-in looks, while Before and After, which turns the loupe's split view on and off, sits in the header (Header bars).
+  Auto Exposure and Auto White Balance sit side by side at one width as Auto Exp. and Auto WB, one line tall as the looks' toggles, their full names their tooltips and what a screen reader says (user decision 2026-12-22).
   What red, green and blue all reach is drawn in the text colour and each channel's rise above it added over the others, so a grey photo's histogram reads grey as Lightroom's and darktable's do.
   Collapsible groups after Lightroom's Develop panel follow, White Balance, Light with clarity, Color with the HSL mixer, Curve, Detail, Lens Correction, Geometry and Retouch, and the presets, Save As…, Reset All and Overwrite… end the pane.
 - Each group starts shut, and its header holds a Revert that shows only while the group differs from the photo's baseline, as Reset All shows only while anything does.
@@ -859,12 +864,14 @@ It follows the [GNOME Human Interface Guidelines](https://developer.gnome.org/hi
 - Copy Edits and Paste Edits (`Ctrl+Shift+C`, `Ctrl+Shift+V`) carry the adjustments from one photo onto the loupe's photo or the grid's selection, leaving out the spots and the geometry, which belong to the photo they were placed on.
   What lands is what differs from the baseline of the photo they were copied from, laid over each photo's own, so an untouched RAW's contrast neither reaches a JPEG nor leaves a RAW (user decision 2026-12-19).
 - A preset holds the same, saved by name from the Edit pane into the config's `presets`, and Apply a Preset to the Selection… lays one, or none, onto the grid's selection and saves the photos into a folder, a bar counting the photos and a toast saying how it went.
+  Where a preset is saved, an edit preset from the Edit pane or an export preset from a save's dialog, the button reads Overwrite while the name typed is taken, as Save As's does, and up to five presets whose names hold what is typed are offered under it, to pick by Down and Enter or by a click (user decision 2026-12-22).
   A preset applies as on any photo, its values as they stand, while none saves each photo at its baseline.
   Its Cancel stays as the batch starts and stops the batch once the photos in flight are saved, while Escape closes the dialog and leaves the batch saving with the window's operation bar counting the photos, whose Stop stops it the same way.
   The toast then says how many photos were saved before it stopped.
 - Save As and the batch dialog share their rows (`edit/export.rs`), an export preset to start from, the format and a JPEG's quality, the size, what metadata goes along and a watermark's text, corner, opacity and colour.
   The size is the original's, a long or a short edge in pixels or a box to fit inside.
 - Picking an export preset fills the rows, which stay editable, and None puts back what a save does without one.
+  Each dialog starts at the export preset the library's last save picked, kept for that library in the state directory beside its recent photos and not in the config, or at None where that preset has been deleted since (user decision 2026-12-22).
   Save as Preset… keeps the rows in the config's `export_preset` tables in place of one of the same name, and Delete asks first, since a toast's Undo would lie out of reach behind the dialog.
 - The batch dialog adds the preset's name template, `{name}` without one, and under it the name the template gives the first photo, planned on a worker as it is typed, or in the error colour why it gives none.
 
@@ -1118,19 +1125,20 @@ It follows the [GNOME Human Interface Guidelines](https://developer.gnome.org/hi
 ### Loading
 
 - A photo's view is up at once and blank, and once its decode has taken 160 ms it shows a centred 32 px `AdwSpinner` and nothing else until the photo lands or says why it cannot be shown, as accent's Loading has it (`loading.rs`).
-  The loupe shows a photo's thumbnail blurred in its place instead where the grid holds one, with the corner's spinner below, as the blurred thumbnail is already the photo, only softer (Loupe).
+  The loupe shows a photo's thumbnail blurred in its place instead where the grid holds one, with no spinner, as the blurred thumbnail is already the photo, only softer (Loupe).
   It crossfades from the spinner to the photo, so a photo decoded ahead, or within 160 ms, never shows one.
 - The loupe, each side of compare and each tile of survey wait so, each photo with a wait of its own, which a step to another photo ends.
-- A zoom past the preview keeps the preview up while the photo is decoded whole, and once that has taken 160 ms a 16 px spinner on a badge's pill in the view's top right corner says a sharper photo is coming.
-  A centred spinner would hide the very part being zoomed into, while the preview enlarged is already the photo, only softer.
+- A zoom past the preview keeps the preview up while the photo is decoded whole, with no spinner over it, since a centred one would hide the very part being zoomed into, while the preview enlarged is already the photo, only softer, and the small one the top right corner had drew the eye to no purpose (user decision 2026-12-22).
   An edited photo's part in view waits so while it renders at full resolution, after each pan and zoom too.
 - An edited photo waits for its first render the same way, blank and then a centred spinner once it has taken 160 ms, crossfading to the render, so it never shows as it was (user decision 2026-12-17).
 - The window has one operation bar for all other work, as in accent, a `GtkProgressBar` right above the status bar whatever started the work (`statusbar::Progress`).
   It lies over the bottom of the main column so it reserves no height, inset as the status bar's text is and lifted 4 px off it.
   It fades in once the work has taken 160 ms, fills where the work counts and pulses otherwise, and goes at once before the work's toast, each work holding it through an `Operation` that it drops as it ends.
   Save As and Overwrite Original pulse it, and a batch fills it by photos once its dialog is closed while it runs.
+  The analysis pass fills it by the photos measured of those it had to, as accent's indexing counts its files, from the end of its first batch to its last, behind any work the user started, which shows over it while it runs (user decision 2026-12-22).
+  A work of the user's that ends within 160 ms never takes the bar from the pass.
   A work that starts while the bar is up for another comes up at once, so a work that takes over from another never has it go out between them.
-- A library elsewhere holds the bar until its first walk has landed or its worker has gone, a Nextcloud folder from its connection and a library over ssh from once its dialog has connected it, and meanwhile neither the grid nor the Folders pane says it is empty (user decision 2026-12-17).
+- A library holds the bar until its first walk has landed or its worker has gone, a Nextcloud folder from its connection, a library over ssh from once its dialog has connected it and a folder here from its opening, and meanwhile neither the grid nor the Folders pane says it is empty (user decisions 2026-12-17 and 2026-12-22).
   The bar pulses until a walk over WebDAV has listed what it reads, and then fills by the photos read, while a library over ssh, whose host's walk tells nothing before its end, pulses throughout.
   A first walk whose link broke off leaves the bar up until the next poll's walk lands.
 
