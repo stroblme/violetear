@@ -51,13 +51,23 @@ import kotlinx.coroutines.launch
 fun LibraryScreen(model: LibraryModel) {
     val state by model.state.collectAsState()
     val snackbar = remember { SnackbarHostState() }
-    val grid = remember(state.root) { LazyGridState() }
+    // The whole library keeps its place while a folder, a tag or a search is shown from its top.
+    val whole = remember(state.root) { LazyGridState() }
+    val part = remember(state.root, state.narrowed) { LazyGridState() }
+    val grid = if (state.narrowed == null) whole else part
     var open by remember(state.root) { mutableStateOf<String?>(null) }
     var selected by remember(state.root) { mutableStateOf(emptySet<String>()) }
+    var browsing by remember { mutableStateOf(false) }
 
     // What is undone first is what was done last, and with nothing left Back closes the library for
     // the Libraries screen, where Back leaves the app.
-    BackHandler { if (selected.isNotEmpty()) selected = emptySet() else model.close() }
+    BackHandler {
+        when {
+            selected.isNotEmpty() -> selected = emptySet()
+            state.narrowed != null -> model.narrow(null)
+            else -> model.close()
+        }
+    }
 
     state.message?.let { message ->
         LaunchedEffect(message) {
@@ -80,7 +90,9 @@ fun LibraryScreen(model: LibraryModel) {
                 return@Box
             }
             Column(Modifier.fillMaxSize().statusBarsPadding()) {
-                ScreenBar(File(state.root.orEmpty()).name)
+                state.narrowed?.let { narrowed ->
+                    ScreenBar(narrowed.title) { Action(R.drawable.ic_close, "Show the whole library") { model.narrow(null) } }
+                } ?: ScreenBar(File(state.root.orEmpty()).name)
                 // The room is kept when the bar goes, so the grid does not move as a walk ends.
                 Box(Modifier.fillMaxWidth().height(4.dp)) {
                     if (state.opening || state.walking) LinearProgressIndicator(Modifier.fillMaxWidth())
@@ -99,14 +111,25 @@ fun LibraryScreen(model: LibraryModel) {
                 }
             }
             val chosen = remember(state.photos, selected) { state.photos.filter { it.rel in selected } }
-            if (chosen.isNotEmpty()) {
-                Box(Modifier.align(Alignment.BottomCenter)) { SelectionBar(model, chosen, onDone = { selected = emptySet() }) }
+            Box(Modifier.align(Alignment.BottomCenter)) {
+                when {
+                    chosen.isNotEmpty() -> SelectionBar(model, chosen, onDone = { selected = emptySet() })
+                    !state.opening -> Pill("Browse", Modifier.navigationBarsPadding().padding(bottom = 24.dp)) { browsing = true }
+                }
             }
+        }
+    }
+
+    if (browsing) {
+        BrowsePanel(model, state.narrowed, onClose = { browsing = false }) {
+            browsing = false
+            selected = emptySet()
+            model.narrow(it)
         }
     }
 }
 
-/** The room the bars take at most at the foot of the screen, over the system's own. */
+/** The room the bars and the pill take at most at the foot of the screen, over the system's own. */
 val BarRoom = 112.dp
 
 /** What stands where no photo is, a failure's reason and never that there are none. */
@@ -115,6 +138,7 @@ private fun Nothing(state: LibraryState) = Box(Modifier.fillMaxSize().padding(Gu
     Text(
         state.problem ?: when {
             state.opening -> "Opening library…"
+            state.narrowed != null -> "No photos found"
             state.walking -> "Looking for photos…"
             else -> "No photos in this folder"
         },
@@ -123,7 +147,7 @@ private fun Nothing(state: LibraryState) = Box(Modifier.fillMaxSize().padding(Gu
     )
 }
 
-/** What a selection offers, at the foot of the screen. */
+/** What a selection offers, at the foot of the screen in place of the pill. */
 @Composable
 private fun SelectionBar(model: LibraryModel, chosen: List<PhotoRow>, onDone: () -> Unit) {
     var rating by remember { mutableStateOf(false) }

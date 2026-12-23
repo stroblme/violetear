@@ -10,6 +10,7 @@ import io.github.stroblme.colibri.ffi.Event
 import io.github.stroblme.colibri.ffi.Flag
 import io.github.stroblme.colibri.ffi.PhotoLibrary
 import io.github.stroblme.colibri.ffi.PhotoRow
+import io.github.stroblme.colibri.ffi.Tag
 import java.io.File
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -56,6 +57,9 @@ class LibraryModel(app: Application) : AndroidViewModel(app) {
      * already, so another walk follows it. Read and written on the main thread.
      */
     private var again = false
+
+    /** What Browse asks for, which the state says once its photos are listed. Main thread. */
+    private var asked: Narrowed? = null
 
     /**
      * What the user changed and the core has not written yet, laid over each listing meanwhile, so
@@ -166,14 +170,16 @@ class LibraryModel(app: Application) : AndroidViewModel(app) {
     private suspend fun relist(l: PhotoLibrary) = work.withLock {
         // ponytail: the whole library crosses the FFI at each batch of a walk. Page it, or list
         // only the days on screen, once a library is far larger than 5,000 photos.
-        val rows = runCatching { withContext(Dispatchers.IO) { l.photos("") } }.getOrElse {
+        val narrowed = withContext(Dispatchers.Main.immediate) { asked }
+        val rows = runCatching { withContext(Dispatchers.IO) { l.photos(narrowed?.query.orEmpty()) } }.getOrElse {
             val why = logged("Cannot list the photos", it)
             publishFor(l) { s -> if (s.photos.isEmpty()) s.copy(problem = why) else s }
             return@withLock
         }
         val cells = withContext(Dispatchers.Default) { cells(rows) }
         publishFor(l) {
-            edited(it.copy(photos = rows, cells = cells, problem = if (it.gone) it.problem else null))
+            // Another choice was made meanwhile, whose own listing waits for this one.
+            if (asked != narrowed) it else edited(it.copy(narrowed = narrowed, photos = rows, cells = cells, problem = if (it.gone) it.problem else null))
         }
     }
 
@@ -226,6 +232,13 @@ class LibraryModel(app: Application) : AndroidViewModel(app) {
             publishFor(l) { s -> s.copy(walking = false) }
             if (library === l) fail("Cannot refresh the library", it)
         }
+    }
+
+    /** Show the photos [to] finds alone, or the whole library for `null`. */
+    fun narrow(to: Narrowed?) {
+        val l = library ?: return
+        asked = to
+        viewModelScope.launch { relist(l) }
     }
 
     /** Give [photos] [stars], 0 taking them away, in their sidecars and those of their partners. */
@@ -303,6 +316,12 @@ class LibraryModel(app: Application) : AndroidViewModel(app) {
     /** What Details says of the photo at [rel], or `null` having said why not. */
     suspend fun details(rel: String): Details? = read("Cannot read the details") { it.details(rel) }
 
+    /** The library's folders, for Browse. */
+    suspend fun folders(): List<String> = read("Cannot list the folders") { it.folders() }.orEmpty()
+
+    /** The library's tags with how many photos carry each, for Browse. */
+    suspend fun tags(): List<Tag> = read("Cannot list the tags") { it.tags() }.orEmpty()
+
     /** What [ask] answers of the library open, `null` having said why not. */
     private suspend fun <T> read(what: String, ask: (PhotoLibrary) -> T): T? {
         val l = library ?: return null
@@ -320,6 +339,7 @@ class LibraryModel(app: Application) : AndroidViewModel(app) {
     /** Let go of what was asked of the library open until now, whose writes still land. */
     private fun forget() {
         again = false
+        asked = null
         pending.clear()
     }
 

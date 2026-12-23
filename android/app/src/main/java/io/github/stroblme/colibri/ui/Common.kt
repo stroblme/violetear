@@ -1,19 +1,28 @@
 package io.github.stroblme.colibri.ui
 
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.text.input.TextFieldLineLimits
+import androidx.compose.foundation.text.input.TextFieldState
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.ListItemDefaults
 import androidx.compose.material3.LocalContentColor
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
@@ -27,15 +36,23 @@ fun flatRow() = ListItemDefaults.colors(containerColor = MaterialTheme.colorSche
 /** The gutter every screen keeps at its sides. */
 val Gutter: Dp = 16.dp
 
-/** A screen's name, at the top of it. */
+/** A screen's name, at the top of it, with what [end] puts beside it. */
 @Composable
-fun ScreenBar(title: String) = Text(
-    title,
-    style = MaterialTheme.typography.headlineSmall,
-    maxLines = 1,
-    overflow = TextOverflow.Ellipsis,
-    modifier = Modifier.fillMaxWidth().padding(start = Gutter, end = Gutter, top = 16.dp, bottom = 8.dp),
-)
+fun ScreenBar(title: String, end: @Composable () -> Unit = {}) {
+    Row(
+        Modifier.fillMaxWidth().padding(4.dp).heightIn(min = 48.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Text(
+            title,
+            style = MaterialTheme.typography.headlineSmall,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+            modifier = Modifier.weight(1f).padding(horizontal = Gutter - 4.dp),
+        )
+        end()
+    }
+}
 
 /** The muted caption over a list or a part of one. */
 @Composable
@@ -47,6 +64,39 @@ fun Caption(text: String, modifier: Modifier = Modifier, maxLines: Int = Int.MAX
     style = MaterialTheme.typography.labelMedium,
     color = MaterialTheme.colorScheme.onSurfaceVariant,
 )
+
+/** Floating action in the system accent, as the app's other primary actions are (`Button`). */
+@Composable
+fun Pill(label: String, modifier: Modifier = Modifier, onClick: () -> Unit) {
+    Surface(
+        modifier = modifier,
+        shape = MaterialTheme.shapes.extraLarge,
+        color = MaterialTheme.colorScheme.primary,
+        contentColor = MaterialTheme.colorScheme.onPrimary,
+        shadowElevation = 6.dp,
+    ) {
+        Text(
+            label,
+            style = MaterialTheme.typography.labelLarge,
+            modifier = Modifier.clickable(onClick = onClick).padding(horizontal = 32.dp, vertical = 18.dp),
+        )
+    }
+}
+
+/** The query field below a panel's list, near the thumb and above the keyboard, [onGo] taking what was typed. */
+@Composable
+fun Field(state: TextFieldState, placeholder: String, onGo: (String) -> Unit) {
+    OutlinedTextField(
+        state = state,
+        placeholder = { Text(placeholder) },
+        lineLimits = TextFieldLineLimits.SingleLine,
+        shape = MaterialTheme.shapes.large,
+        // A query is no prose, so the keyboard corrects nothing in it.
+        keyboardOptions = KeyboardOptions(autoCorrectEnabled = false, imeAction = ImeAction.Search),
+        onKeyboardAction = { onGo(state.text.toString()) },
+        modifier = Modifier.fillMaxWidth().padding(Gutter),
+    )
+}
 
 /** An icon that acts, [label] saying what it does to who cannot see it, 48 dp each way. */
 @Composable

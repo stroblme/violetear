@@ -13,6 +13,8 @@ data class LibraryState(
     val walking: Boolean = false,
     /** The worker ended, so nothing reads the library until it opens again. */
     val gone: Boolean = false,
+    /** What Browse narrowed the photos to, `null` for the whole library. */
+    val narrowed: Narrowed? = null,
     /** The photos, newest first, the undated last. */
     val photos: List<PhotoRow> = emptyList(),
     /** [photos] as the grid lays them out. */
@@ -22,6 +24,9 @@ data class LibraryState(
     /** What the `Snackbar` says next. */
     val message: String? = null,
 )
+
+/** A folder, a tag or a search the grid shows alone, [title] naming it and [query] finding it. */
+data class Narrowed(val title: String, val query: String)
 
 /** What the grid shows in one place, a capture day's header or a photo. */
 sealed interface Cell {
