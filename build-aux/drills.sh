@@ -357,7 +357,7 @@ drill_camera() {
 }
 
 drill_camera_wifi() {
-	expect 'bench camera-wifi closed session=closed' "Connect over Wi-Fi… never stopped at a changed key, showed the fingerprint to compare, connected the fake camera over PTP/IP with Remember off and shot once, did not keep the camera and its key, or closing the tab never ended the session" \
+	expect 'bench camera-wifi forgot cameras=0 key=false listed=false' "Connect over Wi-Fi… never stopped at a changed key, showed the fingerprint to compare, connected the fake camera over PTP/IP with Remember off and shot once, did not keep the camera and its key, closing the tab never ended the session, what the dialog said was out of view with a camera listed, or the button on the camera's row never forgot it and its changed key" \
 		on_copy COLIBRI_BENCH_CAMERA_WIFI=1
 }
 
