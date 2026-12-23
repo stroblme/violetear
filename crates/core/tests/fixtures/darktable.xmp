@@ -48,11 +48,6 @@
       darktable:blendop_params="00000000"/>
     </rdf:Seq>
    </darktable:history>
-   <dc:creator>
-    <rdf:Seq>
-     <rdf:li>Creator</rdf:li>
-    </rdf:Seq>
-   </dc:creator>
    <dc:title>
     <rdf:Alt>
      <rdf:li xml:lang="x-default">t</rdf:li>
@@ -63,11 +58,6 @@
      <rdf:li xml:lang="x-default">binary comment</rdf:li>
     </rdf:Alt>
    </dc:description>
-   <dc:rights>
-    <rdf:Alt>
-     <rdf:li xml:lang="x-default">Paternité</rdf:li>
-    </rdf:Alt>
-   </dc:rights>
    <dc:subject>
     <rdf:Bag>
      <rdf:li>Folk</rdf:li>

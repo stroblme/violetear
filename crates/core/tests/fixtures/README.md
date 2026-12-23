@@ -1,7 +1,7 @@
 # Fixtures
 
 Most sidecars here were written for colibri after what each tool's code or files show, with made-up values, and are under colibri's own licence.
-`darktable.xmp`, `darktable-gps.xmp`, `digikam-gps.xmp`, `digikam-labels.xmp`, `exiftool.xmp` and `lightroom-cr3.xmp` are such files, and `IMG_0104.JPG` comes from the library generator in `crates/core/examples/gen-library`.
+`darktable.xmp`, `darktable-gps.xmp`, `digikam-gps.xmp`, `digikam-labels.xmp`, `exiftool.xmp` and `lightroom-cr3.xmp` are such files, where `darktable.xmp` keeps the title, caption, tags and file name of an earlier sample from darktable's tests, as ours read them, and `IMG_0104.JPG` comes from the library generator in `crates/core/examples/gen-library`.
 
 Three were collected from other projects.
 
