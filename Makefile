@@ -278,13 +278,15 @@ android-check: $(LIBRARY)/.gen-library
 	$(CARGO) fmt --all --check
 	$(CARGO) clippy -p colibri-android --all-targets --locked -- -D warnings
 	COLIBRI_TEST_LIBRARY=$(abspath $(LIBRARY)) $(CARGO) test -p colibri-android --locked
+	@# The camera crate as Android builds it, its USB left out, and the FFI crate's Android-only code.
+	$(CARGO) ndk $(foreach abi,$(ANDROID_ABIS),-t $(abi)) clippy -p colibri-camera -p colibri-android --locked -- -D warnings
 	$(MAKE) android
 	@# Android 15 runs some devices with 16 KB pages, where a library laid out for 4 KB does not
 	@# load at all, so every LOAD segment must be aligned to 0x4000. A library with no segment
 	@# fails too, since sh has no pipefail and a missing readelf would pass every one.
 	@for abi in $(ANDROID_ABIS); do \
 		for so in $(JNI_LIBS)/$$abi/*.so; do \
-			test -f "$$so" || continue; \
+			test -f "$$so" || { echo "$(JNI_LIBS)/$$abi holds no library"; exit 1; }; \
 			$(READELF) -lW "$$so" | awk -v f="$$so" -v r="$(READELF)" '/LOAD/ { n++; if ($$NF != "0x4000") { print f " is not 16 KB aligned: " $$NF; bad=1 } } END { if (!n) print f ": no LOAD segment from " r; exit bad || !n }' \
 				|| exit 1; \
 			echo "$$so: 16 KB aligned"; \
