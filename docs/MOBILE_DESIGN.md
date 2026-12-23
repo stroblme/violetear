@@ -88,7 +88,7 @@ Around that sit a gallery over a library folder, a remote control for the camera
   A write that fails is said and the photo listed as it is, and a listing read before the write never puts the old rating back, since the change stays laid over it until it is written.
 - **Share** asks for each share whether the photo goes as it is or without its place, since the index does not know of a place in an embedded XMP packet.
   A copy without its place is a JPEG whose picture is the original's byte for byte and whose EXIF, XMP and IPTC are what an export without GPS leaves.
-  The maker note, the segments only a maker reads and whatever follows the picture go too, a motion photo's video among them, since any of them may hold a place.
+  The maker note, the segments only a maker reads, a comment and whatever follows the picture go too, a motion photo's video among them, since any of them may hold a place.
   Another format is refused with a sentence, and the copies lie in the cache folder for a day.
 - **Delete** asks once and moves the photos to Android's own trash, which keeps them for 30 days.
   Android 17 and its updates to older versions name `MediaStore.trashFile` for an app with access to all files, and below that the app marks the file's MediaStore entry as trashed, so the app's own question is the only one.
