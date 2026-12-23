@@ -369,6 +369,15 @@ async fn wifi_drill(weak: std::rc::Weak<Window>, root: PathBuf, picture: Option<
     dialog.back();
     // Once the form has slid back in.
     glib::timeout_future(Duration::from_millis(600)).await;
+    picture_of("said").await;
+    let in_view = dialog.said_in_view();
+    println!(
+        "bench camera-wifi said {:?} in-view={in_view}",
+        dialog.state().2
+    );
+    if !in_view {
+        failed("why the dialog stopped was out of view with a camera remembered");
+    }
     let remove = (descendants(dialog.remembered().upcast_ref()).into_iter())
         .find(|w| w.tooltip_text().as_deref() == Some("Remove"))
         .and_then(|w| w.compute_bounds(&window.window));

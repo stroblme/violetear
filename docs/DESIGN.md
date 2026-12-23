@@ -931,6 +931,7 @@ It follows the [GNOME Human Interface Guidelines](https://developer.gnome.org/hi
   It asks for the camera's IP or MAC Address and the User and Password its Access Authen. Info shows, the password in a row that masks it, with Remember on by default, and never reads them from a file or the environment.
   The address is typed or picked among the cameras logged in to before, which logs in with the password the keyring keeps or asks for it where it keeps none.
   The trash button on such a camera's row forgets it at once with its key and its password (user decision 2026-12-23), as the one in Preferences does.
+  What the dialog says, as Logging in… or why a login failed, stays in view below the rows however many cameras are listed.
 - A MAC address, which Access Authen. Info shows, reads with colons or dashes in either case and names the camera in one form, lower case with colons (user decision 2026-12-23), so that the config, colibri's known_hosts and the keyring find it again.
   It is found at an IP address anew each time the key is read or ssh logs in (`colibri_camera::mac`), so Reconnect finds a camera that came back at another address.
   The kernel's neighbour table (`/proc/net/arp`) names the address of a device this machine talked to lately, and where it names none that answers, one empty UDP datagram to each address of the networks this machine is on over Ethernet or Wi-Fi, a /24 around its own address at most, has the kernel ask each by ARP while the table is read again for two seconds.

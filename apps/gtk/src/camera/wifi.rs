@@ -79,6 +79,8 @@ pub struct Dialog {
     print: gtk::Label,
     trust: gtk::Button,
     connect: adw::ButtonRow,
+    /// What the dialog says under the scrolled rows, hidden while that is nothing.
+    status: gtk::Box,
     spinner: adw::Spinner,
     said: gtk::Label,
     /// The address and key shown to compare, and those trusted, which a later attempt in this
@@ -139,12 +141,18 @@ pub fn ask(window: &Rc<Window>) -> Rc<Dialog> {
         .wrap(true)
         .hexpand(true)
         .build();
-    let status = gtk::Box::builder().spacing(6).margin_top(12).build();
+    let status = gtk::Box::builder()
+        .spacing(6)
+        .margin_top(12)
+        .margin_bottom(12)
+        .margin_start(12)
+        .margin_end(12)
+        .visible(false)
+        .build();
     status.append(&spinner);
     status.append(&said);
     let go = adw::PreferencesGroup::new();
     go.add(&connect);
-    go.add(&status);
     let page = adw::PreferencesPage::new();
     let cameras = window.shell.config.borrow().cameras.clone();
     let remembered = adw::PreferencesGroup::builder()
@@ -155,7 +163,10 @@ pub fn ask(window: &Rc<Window>) -> Rc<Dialog> {
     page.add(&form);
     page.add(&go);
     let nav = adw::NavigationView::new();
-    nav.add(&self::page("Connect over Wi-Fi", "form", &page));
+    // Under the scrolled page, so that it stays in view, and clamped as the page clamps its rows.
+    let body = adw::ToolbarView::builder().content(&page).build();
+    body.add_bottom_bar(&adw::Clamp::builder().child(&status).build());
+    nav.add(&self::page("Connect over Wi-Fi", "form", &body));
     let dialog = adw::Dialog::builder()
         .title("Connect over Wi-Fi")
         .content_width(480)
@@ -177,6 +188,7 @@ pub fn ask(window: &Rc<Window>) -> Rc<Dialog> {
         print,
         trust,
         connect,
+        status,
         spinner,
         said,
         shown: RefCell::default(),
@@ -299,6 +311,7 @@ impl Dialog {
 
     /// Say `what`, an error where `failed`, or nothing for an empty text.
     fn say(&self, what: &str, failed: bool) {
+        self.status.set_visible(!what.is_empty());
         self.said.set_label(what);
         self.said
             .set_css_classes(if failed { &["error"] } else { &["dimmed"] });
@@ -658,6 +671,16 @@ impl Dialog {
         let waits = self.on_key() && (changed || self.shown.borrow().is_some());
         let shown = waits.then(|| self.print.label().to_string());
         (shown, changed, self.said.label().to_string())
+    }
+
+    /// Whether what the form says stands in full inside the dialog, which cuts off what scrolls.
+    pub(crate) fn said_in_view(&self) -> bool {
+        let said = self.said.compute_bounds(&self.nav);
+        let shown = self.nav.compute_bounds(&self.nav);
+        self.said.is_mapped()
+            && shown
+                .zip(said)
+                .is_some_and(|(all, s)| all.contains_rect(&s))
     }
 
     fn on_key(&self) -> bool {
