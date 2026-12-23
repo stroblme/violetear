@@ -222,15 +222,18 @@ async fn drill(weak: std::rc::Weak<Window>, root: PathBuf, picture: Option<PathB
     quit(&win);
 }
 
+/// The MAC address the Wi-Fi drill connects to, in the form it is kept in.
+const MAC: &str = "ac:89:95:12:34:56";
+
 /// A key trusted before for the address the Wi-Fi drill finds changed, made up for it.
 const OTHER_KEY: &str =
     "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIA/fjEgkp6yM1eaLSa5vsFBwyIT5DJLgiM9fAqrJziY4";
 
 /// `COLIBRI_BENCH_CAMERA_WIFI`: Connect over Wi-Fi… to an address whose key was trusted before as
-/// another, which stops at the changed key, then to another, which shows the fingerprint to
-/// compare, and Trust and Connect with Remember off, which connects the fake camera over PTP/IP
-/// in the Camera tab and shoots once, keeping the camera and its key but no password, and close
-/// the tab.
+/// another, which stops at the changed key, then to a MAC address typed with dashes in upper case,
+/// which shows the fingerprint to compare, and Trust and Connect with Remember off, which connects
+/// the fake camera over PTP/IP in the Camera tab and shoots once, keeping the camera and its key
+/// but no password, and close the tab.
 pub fn wifi(window: &Rc<Window>, picture: Option<PathBuf>) {
     let started = Cell::new(false);
     after_paint(window, move |window| {
@@ -293,7 +296,8 @@ async fn wifi_drill(weak: std::rc::Weak<Window>, root: PathBuf, picture: Option<
         failed("Connect was offered again at a changed key");
     }
 
-    dialog.fill("camera.invalid", "drill", "drill password", false);
+    dialog.fill("AC-89-95-12-34-56", "drill", "drill password", false);
+    picture_of("mac").await;
     if !dialog.press() {
         failed("Connect was not offered for another address");
     }
@@ -328,17 +332,18 @@ async fn wifi_drill(weak: std::rc::Weak<Window>, root: PathBuf, picture: Option<
     if rel != std::path::Path::new(DATED) {
         failed("the shot over Wi-Fi was filed elsewhere than by the import's template");
     }
-    // The camera and its key are kept whatever Remember says, which keeps only the password.
+    // The camera and its key are kept whatever Remember says, which keeps only the password, under
+    // the MAC address in the one form it is kept in.
     let cameras: Vec<String> = (window.shell.config.borrow().cameras.iter())
         .map(|c| c.address.clone())
         .collect();
-    let key = std::fs::read_to_string(&known)
-        .is_ok_and(|k| k.contains(&format!("camera.invalid {STAND_IN_KEY}")));
+    let key =
+        std::fs::read_to_string(&known).is_ok_and(|k| k.contains(&format!("{MAC} {STAND_IN_KEY}")));
     println!(
         "bench camera-wifi kept cameras={} key={key}",
         cameras.join(",")
     );
-    if cameras != ["camera.invalid"] || !key {
+    if cameras != [MAC] || !key {
         failed("the camera or its key was not kept");
     }
     if let Some(picture) = &picture {

@@ -21,6 +21,7 @@
 //! the tests and drills (`fake.rs`). Everything here blocks, so a window runs it on a thread.
 
 pub mod ftp;
+pub mod mac;
 mod ptp;
 mod ptpip;
 mod settings;
