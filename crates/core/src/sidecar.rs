@@ -810,9 +810,7 @@ mod tests {
         tags.iter().map(|t| t.to_string()).collect()
     }
 
-    /// The fixtures, written by each tool or after its code: darktable's from its test repo,
-    /// digiKam's and Lightroom's from the metadata-extractor and imagemeta test images, Photoshop
-    /// CS2's from ExifTool's tests, ExifTool's element form and digiKam's labels after their code.
+    /// The fixtures, written by each tool or after its code, as their README says of each.
     #[test]
     fn each_tools_sidecar_reads_as_it_was_written() {
         for (name, expected) in [
