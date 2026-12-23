@@ -37,7 +37,7 @@ const RETRY: Duration = Duration::from_millis(10);
 const STALLED: Duration = Duration::from_secs(1);
 /// How long a setting asked of the camera shows as asked before the strip goes back to what the
 /// camera says, since a setting can take seconds.
-const PENDING: Duration = Duration::from_secs(5);
+pub(crate) const PENDING: Duration = Duration::from_secs(5);
 /// A shot's thumbnail in the strip, and the last shot on the stage, the spec's xx-large.
 const THUMB: u32 = 128;
 const STAGE: u32 = 1024;
@@ -113,6 +113,8 @@ struct Dial {
     current: RefCell<Value>,
     /// The value picked, until the camera reports it.
     asked: RefCell<Option<Value>>,
+    /// Counts the picks, so only the newest one's timer gives up on it.
+    picks: Cell<u32>,
     /// Set while the dropdown is changed to show the camera, which then asks nothing of it.
     syncing: Cell<bool>,
 }
@@ -354,6 +356,7 @@ impl Camera {
                     values: RefCell::default(),
                     current: RefCell::new(Value::Int(0)),
                     asked: RefCell::default(),
+                    picks: Cell::new(0),
                     syncing: Cell::new(false),
                 })
             })
@@ -459,6 +462,7 @@ impl Camera {
                     camera.picked(dial, dropdown.selected());
                 }
             });
+            scroll_to_selected(&dial.dropdown);
         }
         // The live view runs while the tab is in front.
         let weak = Rc::downgrade(&camera);
@@ -514,16 +518,23 @@ impl Camera {
         dial.asked.replace(Some(value.clone()));
         dial.sync();
         self.ask(Command::Set(dial.code, value.clone()));
+        let nth = dial.picks.get() + 1;
+        dial.picks.set(nth);
         let (weak, dial) = (self.window.clone(), dial.clone());
         glib::timeout_add_local_once(PENDING, move || {
-            if *dial.asked.borrow() != Some(value) {
+            // A later pick, or the camera taking this one, ended it.
+            if dial.picks.get() != nth || dial.asked.borrow().is_none() {
                 return;
             }
             dial.asked.take();
             dial.sync();
             if let Some(window) = weak.upgrade() {
                 let kept = colibri_camera::label(dial.code, &dial.current.borrow());
-                window.toast(&format!("The camera kept {} at {kept}", dial.name));
+                let asked = colibri_camera::label(dial.code, &value);
+                let name = dial.name;
+                window.toast(&format!(
+                    "The camera kept {name} at {kept} instead of {asked}"
+                ));
             }
         });
     }
@@ -752,16 +763,6 @@ impl Camera {
             .to_string_lossy()
             .into_owned();
         self.landed.set(self.landed.get() + 1);
-        let shots = match self.landed.get() {
-            1 => "1 shot".to_string(),
-            n => format!("{n} shots"),
-        };
-        let from = match self.ready.borrow().as_ref() {
-            Some(name) => self.connected(name),
-            None => "Taking shots over FTP".to_string(),
-        };
-        self.said
-            .set_label(&format!("{from}, {shots}, the last as {rel}"));
         let picture = gtk::Picture::builder()
             .content_fit(gtk::ContentFit::Cover)
             .width_request(96)
@@ -990,6 +991,15 @@ impl Camera {
             .is_some()
     }
 
+    /// Open setting `code`'s dropdown as a click does, for the drill, answering the list it pops
+    /// up.
+    #[cfg(feature = "bench")]
+    pub(crate) fn open(&self, code: u16) -> Option<gtk::ListView> {
+        let dial = self.dials.iter().find(|d| d.code == code)?;
+        dial.dropdown.activate();
+        descendant(dial.dropdown.upcast_ref())
+    }
+
     /// End the session and the FTP receiver and wait for both, [`FINISH`] at most, as the window
     /// closes.
     fn finish(&self) {
@@ -1013,6 +1023,44 @@ impl Camera {
         self.session.set(self.session.get() + 1);
         self.ftp.switch.set_active(false);
     }
+}
+
+/// Bring the choice selected into view each time `dropdown` pops its list up, which GTK leaves
+/// where it was, at the top at first (user decision 2026-12-23), the keyboard going on from there.
+fn scroll_to_selected(dropdown: &gtk::DropDown) {
+    let Some(list) = descendant::<gtk::ListView>(dropdown.upcast_ref()) else {
+        return;
+    };
+    let dropdown = dropdown.downgrade();
+    list.connect_map(move |list| {
+        let dropdown = dropdown.clone();
+        // Once the list has its size, as before that it has no rows to scroll to.
+        // ponytail: so its first popup shows a frame at its top; scrolling in the frame clock's
+        // layout phase would spare that frame.
+        list.add_tick_callback(move |list, _| {
+            if list.vadjustment().is_none_or(|a| a.page_size() <= 0.0) {
+                return glib::ControlFlow::Continue;
+            }
+            let at = dropdown.upgrade().map(|d| d.selected());
+            if let Some(at) = at.filter(|&at| at != gtk::INVALID_LIST_POSITION) {
+                list.scroll_to(at, gtk::ListScrollFlags::FOCUS, None);
+            }
+            glib::ControlFlow::Break
+        });
+    });
+}
+
+/// The first widget of type `T` under `widget`, depth first.
+fn descendant<T: IsA<gtk::Widget>>(widget: &gtk::Widget) -> Option<T> {
+    let mut child = widget.first_child();
+    while let Some(widget) = child {
+        let found = widget.downcast_ref::<T>().cloned();
+        if let Some(found) = found.or_else(|| descendant(&widget)) {
+            return Some(found);
+        }
+        child = widget.next_sibling();
+    }
+    None
 }
 
 /// Let go of the mount gvfs made of the camera at `device`, so its interface is free.

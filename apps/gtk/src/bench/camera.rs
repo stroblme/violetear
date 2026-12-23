@@ -5,8 +5,8 @@
 
 use super::loupe::xtest;
 use super::{after_paint, fail, ms, quit, ready, shot, soon, until};
-use crate::camera::Camera;
 use crate::camera::wifi::{Dialog, STAND_IN_KEY};
+use crate::camera::{Camera, PENDING};
 use crate::window::Window;
 use colibri_camera::{EXPOSURE_BIAS, F_NUMBER, Fake, ISO, SHUTTER_SPEED};
 use gtk::glib;
@@ -122,7 +122,7 @@ async fn drill(weak: std::rc::Weak<Window>, root: PathBuf, picture: Option<PathB
     connect(&window, &fake).await;
     live(&window, &camera, &fake).await;
     point(&window, &camera, &fake, picture.as_deref()).await;
-    settings(&window, &camera, &fake).await;
+    settings(&window, &camera, &fake, picture.as_deref()).await;
     // A camera that finds no focus fires nothing, which the tab says at once, and the names below
     // count no shot for it.
     fake.focus(3);
@@ -224,15 +224,18 @@ async fn drill(weak: std::rc::Weak<Window>, root: PathBuf, picture: Option<PathB
     quit(&win);
 }
 
+/// The MAC address the Wi-Fi drill connects to, in the form it is kept in.
+const MAC: &str = "ac:89:95:12:34:56";
+
 /// A key trusted before for the address the Wi-Fi drill finds changed, made up for it.
 const OTHER_KEY: &str =
     "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIA/fjEgkp6yM1eaLSa5vsFBwyIT5DJLgiM9fAqrJziY4";
 
 /// `COLIBRI_BENCH_CAMERA_WIFI`: Connect over Wi-Fi… to an address whose key was trusted before as
-/// another, which stops at the changed key, then to another, which shows the fingerprint to
-/// compare, and Trust and Connect with Remember off, which connects the fake camera over PTP/IP
-/// in the Camera tab and shoots once, keeping the camera and its key but no password, and close
-/// the tab.
+/// another, which stops at the changed key, then to a MAC address typed with dashes in upper case,
+/// which shows the fingerprint to compare, and Trust and Connect with Remember off, which connects
+/// the fake camera over PTP/IP in the Camera tab and shoots once, keeping the camera and its key
+/// but no password, and close the tab.
 pub fn wifi(window: &Rc<Window>, picture: Option<PathBuf>) {
     let started = Cell::new(false);
     after_paint(window, move |window| {
@@ -295,7 +298,8 @@ async fn wifi_drill(weak: std::rc::Weak<Window>, root: PathBuf, picture: Option<
         failed("Connect was offered again at a changed key");
     }
 
-    dialog.fill("camera.invalid", "drill", "drill password", false);
+    dialog.fill("AC-89-95-12-34-56", "drill", "drill password", false);
+    picture_of("mac").await;
     if !dialog.press() {
         failed("Connect was not offered for another address");
     }
@@ -330,17 +334,18 @@ async fn wifi_drill(weak: std::rc::Weak<Window>, root: PathBuf, picture: Option<
     if rel != std::path::Path::new(DATED) {
         failed("the shot over Wi-Fi was filed elsewhere than by the import's template");
     }
-    // The camera and its key are kept whatever Remember says, which keeps only the password.
+    // The camera and its key are kept whatever Remember says, which keeps only the password, under
+    // the MAC address in the one form it is kept in.
     let cameras: Vec<String> = (window.shell.config.borrow().cameras.iter())
         .map(|c| c.address.clone())
         .collect();
-    let key = std::fs::read_to_string(&known)
-        .is_ok_and(|k| k.contains(&format!("camera.invalid {STAND_IN_KEY}")));
+    let key =
+        std::fs::read_to_string(&known).is_ok_and(|k| k.contains(&format!("{MAC} {STAND_IN_KEY}")));
     println!(
         "bench camera-wifi kept cameras={} key={key}",
         cameras.join(",")
     );
-    if cameras != ["camera.invalid"] || !key {
+    if cameras != [MAC] || !key {
         failed("the camera or its key was not kept");
     }
     if let Some(picture) = &picture {
@@ -552,9 +557,11 @@ async fn point(window: &Rc<Window>, camera: &Rc<Camera>, fake: &Fake, picture: O
     println!("bench camera point cancelled");
 }
 
-/// Pick ISO 400, which shows as asked until the fake camera reports it a few reads later, then
-/// turn its shutter dial and give it a lens of other apertures, which the strip follows.
-async fn settings(window: &Rc<Window>, camera: &Rc<Camera>, fake: &Fake) {
+/// Pick ISO 400, which shows as asked until the fake camera reports it a few reads later, then ISO
+/// 800 and ISO 400 again while the camera holds it, which stays asked past the first pick's
+/// timer until its own gives up on it, then turn its shutter dial and give it a lens of other
+/// apertures, which the strip follows.
+async fn settings(window: &Rc<Window>, camera: &Rc<Camera>, fake: &Fake, picture: Option<&Path>) {
     let win = window.window.downgrade();
     let never = "the strip never showed the camera's settings";
     soon(&win, 10, "camera", never, || camera.dial(ISO)).await;
@@ -577,6 +584,7 @@ async fn settings(window: &Rc<Window>, camera: &Rc<Camera>, fake: &Fake) {
             "ISO 400 did not show as asked until the camera took it",
         );
     }
+    repick(&win, camera, fake, asked).await;
     fake.change(SHUTTER_SPEED, 0x1_00fa);
     fake.choices(F_NUMBER, &APERTURES);
     let followed = || {
@@ -586,6 +594,20 @@ async fn settings(window: &Rc<Window>, camera: &Rc<Camera>, fake: &Fake) {
     };
     let never = "the strip never followed the camera's dial and lens";
     let (shutter, aperture, listed) = soon(&win, 10, "camera", never, followed).await;
+    // The shutter speeds, more than the list shows at once, pop up with the one selected in view.
+    let list = (camera.open(SHUTTER_SPEED))
+        .unwrap_or_else(|| fail("camera", "the shutter speed's dropdown popped up no list"));
+    let never = "the shutter speed's list never showed the speed selected";
+    let (row, rows) = soon(&win, 10, "camera", never, || selected_in_view(&list)).await;
+    println!("bench camera opened shutter row={row} rows={rows} in-view=true");
+    let popover = (list.ancestor(gtk::Popover::static_type())).and_downcast::<gtk::Popover>();
+    if let (Some(picture), Some(popover)) = (picture, &popover) {
+        let path = picture.with_extension("dropdown.png");
+        until(&win, || shot(popover, &path).then_some(())).await;
+    }
+    if let Some(popover) = popover {
+        popover.popdown();
+    }
     // The recording's mode lets the camera alone set its exposure compensation.
     let exposure = camera
         .dial(EXPOSURE_BIAS)
@@ -598,6 +620,79 @@ async fn settings(window: &Rc<Window>, camera: &Rc<Camera>, fake: &Fake) {
         fail(
             "camera",
             "the camera's own exposure compensation could be set from the strip",
+        );
+    }
+}
+
+/// The selected row of `list` and how many rows it holds, once that row shows whole while the
+/// rows do not all fit.
+fn selected_in_view(list: &gtk::ListView) -> Option<(u32, u32)> {
+    let selection = list.model().and_downcast::<gtk::SingleSelection>()?;
+    let adjustment = list.vadjustment()?;
+    if adjustment.upper() <= adjustment.page_size() {
+        return None;
+    }
+    let mut child = list.first_child();
+    while let Some(row) = child {
+        if row.state_flags().contains(gtk::StateFlags::SELECTED) {
+            let bounds = row.compute_bounds(list)?;
+            let whole = bounds.y() >= 0.0 && bounds.y() + bounds.height() <= list.height() as f32;
+            return whole.then(|| (selection.selected(), selection.n_items()));
+        }
+        child = row.next_sibling();
+    }
+    None
+}
+
+/// Pick ISO 800, then ISO 400 again while the camera holds it, before the timer of the pick of ISO
+/// 400 made at `first` ends, and see the second pick of ISO 400 stay asked past that timer, as
+/// only its own timer judges it.
+async fn repick(
+    win: &glib::WeakRef<adw::ApplicationWindow>,
+    camera: &Camera,
+    fake: &Fake,
+    first: Instant,
+) {
+    let iso = |want: &'static str| {
+        move || {
+            camera
+                .dial(ISO)
+                .filter(|(label, pending, ..)| label == want && !pending)
+        }
+    };
+    if !camera.pick(ISO, 800) {
+        fail("camera", "ISO 800 is not among the strip's choices");
+    }
+    soon(win, 10, "camera", "ISO 800 never applied", iso("800")).await;
+    fake.hold(true);
+    let wait =
+        |until: Instant| glib::timeout_future(until.saturating_duration_since(Instant::now()));
+    // Its own timer ends a while after the first one's.
+    wait(first + PENDING / 2).await;
+    camera.pick(ISO, 400);
+    wait(first + PENDING + Duration::from_secs(1)).await;
+    let held = camera
+        .dial(ISO)
+        .is_some_and(|(label, pending, ..)| label == "400" && pending);
+    let never = "the second pick of ISO 400 never gave up";
+    let (kept, ..) = soon(win, 10, "camera", never, || {
+        camera.dial(ISO).filter(|(_, pending, ..)| !pending)
+    })
+    .await;
+    fake.hold(false);
+    soon(
+        win,
+        10,
+        "camera",
+        "the held ISO 400 never applied",
+        iso("400"),
+    )
+    .await;
+    println!("bench camera repicked ISO=400 held={held} kept={kept}");
+    if !held || kept != "800" {
+        fail(
+            "camera",
+            "the timer of an earlier pick judged ISO 400 picked again",
         );
     }
 }

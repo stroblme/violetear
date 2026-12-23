@@ -1,6 +1,8 @@
 //! Connect over Wi-Fi…: a Sony Alpha's PC Remote reached over the network (user decisions
 //! 2026-12-19), logged in to with the user and password its Access Authen. Info shows, which are
-//! typed into the dialog and never read from a file or the environment.
+//! typed into the dialog and never read from a file or the environment. The camera is named by
+//! its address or by the MAC address Access Authen. Info shows, which is found at an IP address
+//! anew each time the camera is reached (`colibri_camera::mac`, user decision 2026-12-23).
 //!
 //! The camera's key is read before anything is sent and trusted only once the user compared its
 //! fingerprint with the one the camera shows, and ssh then logs in trusting that key alone
@@ -36,6 +38,8 @@ const COMPARE: &str =
 /// What a session over Wi-Fi logs in with, which the Camera tab keeps to connect again.
 #[derive(Clone)]
 pub struct Login {
+    /// The camera's address, or its MAC address in the one form [`colibri_camera::mac::parse`]
+    /// gives, which names it in the config, colibri's known_hosts and the keyring.
     pub address: String,
     pub user: String,
     pub password: String,
@@ -52,8 +56,8 @@ impl Login {
         }
         let askpass = std::env::current_exe()
             .map_err(|e| colibri_camera::Error::Link(format!("cannot find colibri itself: {e}")))?;
-        let (address, user) = (&self.address, &self.user);
-        Forward::open(address, user, &self.key, &self.password, &askpass, &[])
+        let (address, user) = (colibri_camera::mac::reach(&self.address)?, &self.user);
+        Forward::open(&address, user, &self.key, &self.password, &askpass, &[])
     }
 }
 
@@ -87,7 +91,7 @@ pub struct Dialog {
 
 /// Connect over Wi-Fi…, the dialog over `window`.
 pub fn ask(window: &Rc<Window>) -> Rc<Dialog> {
-    let address = adw::EntryRow::builder().title("Address").build();
+    let address = adw::EntryRow::builder().title("IP or MAC Address").build();
     let user = adw::EntryRow::builder().title("User").build();
     let password = adw::PasswordEntryRow::builder().title("Password").build();
     let remember = adw::SwitchRow::builder()
@@ -242,8 +246,7 @@ impl Dialog {
     /// Take an edit: another address has its key read again, and Connect is offered once the
     /// rows read.
     fn edited(&self) {
-        let address = self.address.text();
-        let address = address.trim();
+        let address = self.address();
         let other = |kept: &RefCell<Option<(String, String)>>| {
             (kept.borrow().as_ref()).is_some_and(|(a, _)| *a != address)
         };
@@ -255,6 +258,13 @@ impl Dialog {
         }
         self.say("", false);
         self.sync();
+    }
+
+    /// The address the row names, a MAC address in the one form it is kept in.
+    fn address(&self) -> String {
+        let text = self.address.text();
+        let text = text.trim();
+        colibri_camera::mac::parse(text).unwrap_or_else(|| text.to_string())
     }
 
     /// Offer Connect where the rows read and nothing is under way.
@@ -323,7 +333,7 @@ impl Dialog {
     /// and read the key first otherwise.
     fn go(self: &Rc<Self>) {
         let login = Login {
-            address: self.address.text().trim().to_string(),
+            address: self.address(),
             user: self.user.text().trim().to_string(),
             password: self.password.text().to_string(),
             key: String::new(),
@@ -540,7 +550,7 @@ fn scan(address: &str) -> colibri_camera::Result<String> {
     if stand_in().is_some() {
         return Ok(STAND_IN_KEY.to_string());
     }
-    colibri_camera::ssh::scan(address)
+    colibri_camera::ssh::scan(&colibri_camera::mac::reach(address)?)
 }
 
 /// The port of the drill's fake PTP/IP responder, which stands in for every camera's forward

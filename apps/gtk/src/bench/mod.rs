@@ -512,50 +512,56 @@
 //!   open in a second window while the first keeps its own, then picks it there again and prints
 //!   `bench recent raised windows=2` once its window was raised and no third one opened. It exits
 //!   1 where Delete forgot the wrong library or none, or the first window lost its library.
-//! - `COLIBRI_BENCH_CAMERA=1` (or `<file.png>` for a picture of the Camera tab after its FTP upload,
-//!   and `<file>.idle.png` and `<file>.focused.png` of its live view before and after a click
-//!   focused) with a folder inside `/tmp`: connects the camera crate's fake camera in the Camera tab, which
-//!   reaches the app only through `camera::open_with`, printing `bench camera connected <ms>`, and
-//!   shoots once under the import's default template, printing `bench camera dated <rel>`, then
-//!   closes the tab. Then it puts `tether_001.JPG` in the root, names shots by `tether_{seq:3}` and
-//!   connects again. It counts the live view's frames for two seconds, printing `bench camera live
-//!   fps=<shown> camera-fps=<handed over> longest-stall <ms>`, brings the grid to the front and
-//!   the Camera tab back, printing `bench camera paused fetched=0 resumed=true`. A real click on
-//!   the live view prints `bench camera point at=160,144 focused <ms>` once the camera's AF frame
-//!   stands there in green with the button that cancels it, three more `bench camera point
-//!   newest=480,120 touches=3` once the last focused, and the button `bench camera point cancelled`
-//!   once the camera's own AF frame is back. Then it picks ISO 400 in
-//!   the strip, printing `bench camera set ISO=400 pending=true applied <ms>` once the fake camera
-//!   reports it, and turns the camera's shutter dial and gives it a lens of other apertures,
-//!   printing `bench camera followed shutter=1/250 aperture=<label> apertures=5
-//!   exposure-shown-only=true` once the strip follows. Then the fake camera finds no focus, and
-//!   Shoot prints `bench camera no-focus said <ms>` once the tab said so. Then it shoots from the
-//!   tab, fires the camera's own shutter and shoots a RAW+JPEG pair, printing `bench camera
-//!   shot|fired|pair <names>` as each lands, turns the FTP receiver on at any free port and
+//! - `COLIBRI_BENCH_CAMERA=1` (or `<file.png>` for a picture of the Camera tab after its FTP
+//!   upload, `<file>.idle.png` and `<file>.focused.png` of its live view before and after a click
+//!   focused, and `<file>.dropdown.png` of the shutter speed's list popped up) with a folder inside
+//!   `/tmp`: connects the camera crate's fake camera in the Camera tab, which reaches the app only
+//!   through `camera::open_with`, printing `bench camera connected <ms>`, and shoots once under the
+//!   import's default template, printing `bench camera dated <rel>`, then closes the tab. Then it
+//!   puts `tether_001.JPG` in the root, names shots by `tether_{seq:3}` and connects again. It
+//!   counts the live view's frames for two seconds, printing `bench camera live fps=<shown>
+//!   camera-fps=<handed over> longest-stall <ms>`, brings the grid to the front and the Camera tab
+//!   back, printing `bench camera paused fetched=0 resumed=true`. A real click on the live view
+//!   prints `bench camera point at=160,144 focused <ms>` once the camera's AF frame stands there in
+//!   green with the button that cancels it, three more `bench camera point newest=480,120
+//!   touches=3` once the last focused, and the button `bench camera point cancelled` once the
+//!   camera's own AF frame is back. Then it picks ISO 400 in the strip, printing `bench camera set
+//!   ISO=400 pending=true applied <ms>` once the fake camera reports it, then ISO 800 and ISO 400
+//!   again while the camera holds it, printing `bench camera repicked ISO=400 held=true kept=800`
+//!   once that pick's own timer gave up on it, and turns the camera's shutter dial and gives it a
+//!   lens of other apertures, then opens the shutter speed's dropdown, printing `bench camera
+//!   opened shutter row=<selected> rows=<listed> in-view=true` once its list, longer than it shows,
+//!   shows the speed selected, and `bench camera followed shutter=1/250 aperture=<label>
+//!   apertures=5 exposure-shown-only=true` once the strip follows. Then the fake camera finds no
+//!   focus, and Shoot prints `bench camera no-focus said <ms>` once the tab said so. Then it shoots
+//!   from the tab, fires the camera's own shutter and shoots a RAW+JPEG pair, printing `bench
+//!   camera shot|fired|pair <names>` as each lands, turns the FTP receiver on at any free port and
 //!   uploads a RAW+JPEG pair to it as a camera's FTP Transfer does, printing `bench camera ftp
 //!   <names> replies=226,226 landed <ms>`, then `bench camera listed files=7` once the grid lists
 //!   them, each on its own, and `bench camera closed session=closed ftp=closed` once closing the
 //!   tab closed the session and freed the receiver's port. It exits 1 unless the first takes
 //!   `2025/2025-08-03/DSC00001.JPG` and the rest `tether_002.JPG`, `tether_003.JPG`,
 //!   `tether_004.JPG` with `tether_004.ARW` and over FTP `tether_005.JPG` with `tether_005.ARW`,
-//!   the shot without focus took no name, they hold what the camera sent,
-//!   none was read before the camera counted it, no frame was fetched behind the grid or after
-//!   the camera said a shot waits in it, a click beside the live view's image or one the camera had
-//!   no time for reached no camera, ISO 400 showed as asked until the camera took it, and
-//!   each tab's close closed its session.
+//!   the shot without focus took no name, they hold what the camera sent, none was read before the
+//!   camera counted it, no frame was fetched behind the grid or after the camera said a shot waits
+//!   in it, a click beside the live view's image or one the camera had no time for reached no
+//!   camera, ISO 400 showed as asked until the camera took it, ISO 400 picked again stayed asked
+//!   past the first pick's timer, the shutter speed's list showed the speed selected, and each
+//!   tab's close closed its session.
 //! - `COLIBRI_BENCH_CAMERA_WIFI=1` (or `<file.png>` for a picture of the Camera tab connected over
-//!   Wi-Fi, and `<file>.empty.png`, `<file>.changed.png` and `<file>.fingerprint.png` of the
-//!   dialog) with a folder inside `/tmp`: has the camera crate's fake PTP/IP responder stand in for
-//!   every camera's SSH forward, with a made-up key, and writes another key for `changed.invalid`
-//!   into colibri's known_hosts. Connect over Wi-Fi… to `changed.invalid` prints `bench
-//!   camera-wifi changed fingerprint=<fingerprint>` once the dialog stopped at the changed key, and
-//!   to `camera.invalid` with Remember off `bench camera-wifi compare fingerprint=<fingerprint>`
-//!   once it shows the key's fingerprint to compare. Trust and Connect prints `bench camera-wifi
-//!   connected <ms>` once the Camera tab's session is up over PTP/IP, and Shoot `bench camera-wifi
-//!   shot <rel>`, then `bench camera-wifi kept cameras=camera.invalid key=true` and `bench
-//!   camera-wifi closed session=closed` once closing the tab closed the session. It exits 1 where
-//!   Connect was offered at the changed key, the fingerprint is not the made-up key's, the shot did
-//!   not take `2025/2025-08-03/DSC00001.JPG` or the config or known_hosts did not keep the camera.
+//!   Wi-Fi, and `<file>.empty.png`, `<file>.changed.png`, `<file>.mac.png` and
+//!   `<file>.fingerprint.png` of the dialog) with a folder inside `/tmp`: has the camera crate's
+//!   fake PTP/IP responder stand in for every camera's SSH forward, with a made-up key, and writes
+//!   another key for `changed.invalid` into colibri's known_hosts. Connect over Wi-Fi… to
+//!   `changed.invalid` prints `bench camera-wifi changed fingerprint=<fingerprint>` once the dialog
+//!   stopped at the changed key, and to `AC-89-95-12-34-56` with Remember off `bench camera-wifi
+//!   compare fingerprint=<fingerprint>` once it shows the key's fingerprint to compare. Trust and
+//!   Connect prints `bench camera-wifi connected <ms>` once the Camera tab's session is up over
+//!   PTP/IP, and Shoot `bench camera-wifi shot <rel>`, then `bench camera-wifi kept
+//!   cameras=ac:89:95:12:34:56 key=true` and `bench camera-wifi closed session=closed` once closing
+//!   the tab closed the session. It exits 1 where Connect was offered at the changed key, the
+//!   fingerprint is not the made-up key's, the shot did not take `2025/2025-08-03/DSC00001.JPG` or
+//!   the config or known_hosts did not keep the camera.
 //! - `COLIBRI_BENCH_RAW=1` (or a folder for pictures of the grid and the loupe) with a folder
 //!   inside `/tmp`: writes a DNG of `IMG_0106.JPG` beside it, shows the Alps folder with every
 //!   photo on its own and prints `bench raw cell thumbnail=<w>x<h> placeholder=missing` once the
@@ -1054,7 +1060,7 @@ fn hidden(window: &Rc<Window>, picture: PathBuf) {
 
 /// Write the window as last painted to `path`, or ask for another frame while there is no
 /// picture of it yet.
-pub(super) fn shot(window: &adw::ApplicationWindow, path: &Path) -> bool {
+pub(super) fn shot(window: &(impl IsA<gtk::Widget> + IsA<gtk::Native>), path: &Path) -> bool {
     let paintable = gtk::WidgetPaintable::new(Some(window));
     let (w, h) = (paintable.intrinsic_width(), paintable.intrinsic_height());
     let snapshot = gtk::Snapshot::new();
