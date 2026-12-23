@@ -184,11 +184,20 @@ impl Library {
             .name("colibri-loose".to_string())
             .spawn(move || {
                 let _watching = watcher;
-                // Until the library's `Stop`, as the watcher holds a sender too.
-                while let Ok(Msg::News(news)) = asked.recv() {
+                // Until the library's `Stop`, as the watcher holds a sender too. A rescan lists the
+                // folder again as dropped news does, and ends as a library's walk does.
+                while let Ok(msg) = asked.recv() {
+                    let (news, asked_for) = match msg {
+                        Msg::News(news) => (news, false),
+                        Msg::Rescan => (News::Rescan, true),
+                        Msg::Stop => break,
+                    };
                     match take_loose(&shared, &root, news) {
                         Ok(walked) => report(&events, walked),
                         Err(e) => tracing::warn!("indexing {}: {e}", root.display()),
+                    }
+                    if asked_for {
+                        let _ = events.send(Event::Walked);
                     }
                 }
             })
@@ -372,9 +381,9 @@ impl Library {
         Ok(true)
     }
 
-    /// Walk the whole library again, which reports through the same events and ends in
-    /// [`Event::Walked`] even where the walk fails, since an unwatched library's window waits for
-    /// it, and the rows wait for a root that is gone to come back.
+    /// Walk the whole library again, a loose folder's own photos alone, which reports through the
+    /// same events and ends in [`Event::Walked`] even where the walk fails, since an unwatched
+    /// library's window waits for it, and the rows wait for a root that is gone to come back.
     pub fn rescan(&self) -> Result<()> {
         (self.inbox.send(Msg::Rescan))
             .map_err(|_| Error::Library("its worker has ended".to_string()))
@@ -458,10 +467,14 @@ fn work(
             })
             .transpose()?,
         events,
-        analysers: rayon::ThreadPoolBuilder::new()
-            .num_threads(ANALYSE_THREADS)
-            .thread_name(|i| format!("colibri-analyse-{i}"))
-            .build()
+        analysers: watched
+            .then(|| {
+                rayon::ThreadPoolBuilder::new()
+                    .num_threads(ANALYSE_THREADS)
+                    .thread_name(|i| format!("colibri-analyse-{i}"))
+                    .build()
+            })
+            .transpose()
             .map_err(|e| Error::Library(format!("the analysis threads: {e}")))?,
         stop,
     };
@@ -473,7 +486,7 @@ fn work(
     worker.walk("")?;
     let _ = events.send(Event::Walked);
     // Whether photos may wait for the analysis pass: any news may have brought some.
-    let mut unanalysed = watched;
+    let mut unanalysed = true;
     // The news before a `Stop` in the inbox is not worked through.
     while !stop.load(Ordering::Relaxed) {
         let msg = match asked.try_recv() {
@@ -505,7 +518,7 @@ fn work(
             }
             Msg::News(News::Paths(paths)) => worker.take(&paths),
         };
-        unanalysed = watched;
+        unanalysed = true;
         match done {
             Ok(()) | Err(Error::Cancelled) => {}
             Err(e) => tracing::warn!("indexing {}: {e}", root.display()),
@@ -520,8 +533,9 @@ struct Worker<'a> {
     /// `None` for an unwatched library.
     watcher: Option<Watcher>,
     events: &'a Sender<Event>,
-    /// The analysis pass's own threads, apart from the global pool the window's work runs on.
-    analysers: rayon::ThreadPool,
+    /// The analysis pass's own threads, apart from the global pool the window's work runs on, and
+    /// `None` for an unwatched library, which has no pass.
+    analysers: Option<rayon::ThreadPool>,
     stop: &'a AtomicBool,
 }
 
@@ -586,12 +600,15 @@ impl Worker<'_> {
     /// what it found. Whether more may wait.
     fn analyse(&mut self) -> Result<bool> {
         use rayon::prelude::*;
+        let Some(analysers) = &self.analysers else {
+            return Ok(false);
+        };
         let batch = self.index.unanalysed(ANALYSE_BATCH)?;
         if batch.is_empty() {
             return Ok(false);
         }
         let root = self.root;
-        let measured: Vec<_> = self.analysers.install(|| {
+        let measured: Vec<_> = analysers.install(|| {
             (batch.par_iter())
                 .map(|(_, rel, _)| caught(rel, || quality::measure(&root.join(rel))))
                 .collect()
@@ -777,6 +794,9 @@ mod tests {
         fs::copy(alps.join("IMG_0101.JPG"), &landed).unwrap();
         until(&events, &Event::Changed("IMG_0199.JPG".to_string()));
         assert!(loose.photo_at("IMG_0199.JPG").unwrap().is_some());
+        // A rescan lists the folder again and leaves its watch on.
+        loose.rescan().unwrap();
+        until(&events, &Event::Walked);
         fs::create_dir(alps.join("edited")).unwrap();
         fs::copy(&landed, alps.join("edited/IMG_0199.JPG")).unwrap();
         fs::remove_file(&landed).unwrap();
