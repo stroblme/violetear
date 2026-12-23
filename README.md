@@ -15,57 +15,98 @@ Enjoy...
 
 - culling from the keyboard in the grid or a loupe, with stars, pick and reject flags and colour labels.
 - comparing two photos with linked zoom and pan, or surveying several at once, just like in Lightroom.
-- editing white balance, light, HSL, curves, detail and lens correction, cropping, straightening and fixing perspective, and healing, cloning and removing red-eye.
-- importing from a card or a camera with a rename template, skipping duplicates, and renaming photos in batches along with their RAW partners.
-- organising your folders as albums, with tags, smart albums, a timeline by capture date and stacks of RAW+JPEG pairs and bursts.
+- developing RAWs and editing photos, from white balance, curves and HSL to cropping, lens correction, healing and red-eye.
+- importing from a card or a camera and renaming photos in batches, while duplicates are skipped and RAW+JPEG pairs stay together.
+- shooting tethered with a Sony Alpha over USB or Wi-Fi, with its live view and settings beside your photos.
+- organising your folders as albums, with tags, smart albums, a timeline and stacks of RAW+JPEG pairs and bursts.
 - finding duplicates, similar photos and blurred or badly exposed shots, and rejecting them in one go.
 - seeing your photos on a map and geotagging them from a GPX track.
 
 Some other cool features include
-- Ratings, tags and captions live in XMP sidecars beside each photo that digiKam and darktable read too, a RAW's kept in step with Lightroom's, and the photos themselves are never written for metadata.
-- Edits stay in memory with undo until you save them as a new file or over the original, and presets or Copy and Paste carry them over to other photos.
-- A command palette and Go to Photo as in Accent, a menu on every photo, and Undo and Redo for every rating, flag, label, tag and rename.
-- Built-in looks and Auto Exposure and Auto White Balance for a quick start.
-- Export presets with format, size, metadata, a watermark and a name template, for one photo or a whole batch.
-- Videos are listed and played beside the photos, though never edited.
-- A slideshow and printing.
-- Automatic light and dark theme with a Solarized option for both.
-- A terminal beside the photos whose shells outlive the window, a la `tmux`, for your scripts and agents.
+- Ratings, tags and captions live in XMP sidecars beside each photo, which digiKam and darktable read too, and a RAW's are kept in step with Lightroom's.
+- Edits stay in memory with undo until you save them as a new file or over the original.
+- Built-in looks, your own presets and Copy and Paste carry edits over to other photos, one at a time or as a whole batch.
+- Export presets with format, size, metadata, a watermark and a name template.
+- Libraries on a remote host over SSH or on Nextcloud open beside your local folders.
+- Persistent terminal sessions a la `tmux` right beside your photos, for your scripts and agents.
 - `colibri-cli` searches, rates, tags and edits a library without the window, so an agent can work on your photos too.
-- Libraries elsewhere open beside your folders, one on a host over ssh and one on Nextcloud, whose sign-in leaves only an app password in your keyring.
+- A command palette, split panes and Undo for every rating, flag, label, tag and rename.
+- Automatic light and dark theme with a Solarized option for both.
+- A slideshow, printing and video playback.
 
-RAW development, AI tagging and person detection are on the way.
-Colibri is young and growing fast, so let me know if you find a bug or have a new idea.
+Support for HEIF, AVIF and JPEG XL is on the way, and AI tagging and person detection will follow later.
+Colibri is young and growing fast, so keep a backup of your photos and let me know if you find a bug or have a new idea.
 
 Colibri is open source under GPL-3.0-or-later.
+See the [format support](#format-support) for what it can open, edit and save.
 
 ## Get started
 
 Curious?
 Just try it out!
 There is no release yet, so for now you build Colibri from source.
-It needs Rust 1.95 or newer and the development packages of GTK 4.18, libadwaita 1.8, libshumate 1.5, libsoup 3 and VTE 0.76 (`vte-2.91-gtk4`).
+
+### Desktop
+
+Colibri runs on Linux and needs the libraries of GNOME 49 or newer.
+To build it, install Rust 1.95 or newer, a C compiler and the development packages of GTK 4.18, libadwaita 1.8, libshumate 1.5, libsoup 3 and VTE 0.76 (`vte-2.91-gtk4`).
 
 ```sh
 make all        # build the app and colibri-cli
-make library    # optional, a generated photo library to try it on
 make run        # start the app
 make install    # install the app and colibri-cli into ~/.local
 make uninstall  # remove them again
 ```
 
-`make install` builds with full LTO and needs no sudo, `PREFIX=/usr/local` installs for every user and `DESTDIR` stages the files for a package, and `make uninstall` given the same values removes them again.
-`make server` builds the static `colibri-cli` that a remote library uploads to its host, and `make install` puts it beside the app once it is built.
-`make check` is the gate (formatting, clippy, tests and the headless drills), and `make help` lists every target.
+`make install` needs no sudo, while `PREFIX=/usr/local` installs for every user and `DESTDIR` stages the files for a package.
+If you want to open libraries on a remote host, run `make server` before `make install`, which builds the small server Colibri uploads there.
 
-`colibri <folder>` opens a library, and launched without one Colibri reopens the last.
-`colibri-cli --help` lists the commands for scripts and agents.
+`colibri <folder>` opens a library, and without a folder Colibri reopens the last one.
+If you would like to look around before you open your own photos, `make library` generates a small one to try it on.
+
+The command line works on the same library, for example to list your best shots of a year.
+
+```sh
+colibri-cli query ~/Pictures "rating:>=4 taken:2025"
+```
+
+`colibri-cli --help` shows the other commands, and `--json` makes their output easy to read for scripts and agents.
+
+### Android
 
 An Android app is on its way, and for now it opens a library folder on the phone and lists its photos.
-`make apk` builds its APKs, one for phones and one for the emulator, with the Android SDK and NDK, a JDK 21 and cargo-ndk, and `make android-tools` adds cargo-ndk and the Rust targets.
-[docs/MOBILE_DESIGN.md](docs/MOBILE_DESIGN.md) describes its design.
+To build it from source, install a JDK 21 and the Android SDK and NDK, then build a debug APK.
+
+```sh
+make android-tools
+make apk
+```
+
+## Format support
+
+| Format                                      | View and cull | Edit | Save |
+| ------------------------------------------- | ------------- | ---- | ---- |
+| JPEG, PNG, TIFF                             | Yes           | Yes  | Yes  |
+| WebP, GIF                                   | Yes           | Yes  | No   |
+| RAW (ARW, CR2, CR3, DNG, NEF, RAF, RW2, …)  | Yes           | Yes  | No   |
+| HEIF, AVIF, JPEG XL                         | Listed only   | No   | No   |
+| Video (MP4, MOV, MKV, WebM, …)              | Yes           | No   | No   |
+
+An edited RAW, WebP or GIF is saved as a JPEG, PNG or TIFF.
+Some RAWs are not fully supported yet, so an Olympus ORF shows no picture, while a linear DNG or a monochrome sensor's RAW shows only its embedded preview.
+Tethering is tested with a Sony a7C II, and other Alphas with a PC Remote mode may work as well.
+
+## Development
+
+`make check` runs formatting, clippy, the tests and the headless UI checks, and `make help` lists every target.
+The design rules and architecture decisions are written down in [docs/DESIGN.md](docs/DESIGN.md), and [docs/MOBILE_DESIGN.md](docs/MOBILE_DESIGN.md) covers what differs on the phone.
 
 ## Credits
 
-Colibri is inspired by [digiKam](https://www.digikam.org/), Lightroom and LightCraft, and its engine follows [darktable](https://www.darktable.org/)'s scene-referred model and several of its modules.
-Lens profiles come from [LensFun](https://lensfun.github.io/), and the map is made with [Natural Earth](https://www.naturalearthdata.com/), whose data is in the public domain.
+Colibri is inspired by awesome software projects like [digiKam](https://www.digikam.org/), [darktable](https://www.darktable.org/), [LightCraft](https://github.com/storytold/lightcraft) and Lightroom.
+Its engine follows darktable's scene-referred model, and the demosaicing of most RAWs is ported from darktable's version of [RCD](https://github.com/LuisSR/RCD-Demosaicing) by Luis Sanz Rodríguez.
+RAWs are read with rawler from [dnglab](https://github.com/dnglab/dnglab) (LGPL-2.1).
+Tethering is ported from [libgphoto2](https://github.com/gphoto/libgphoto2) (LGPL-2.1-or-later), and focusing at a point follows [alpha2go](https://github.com/Knallli/alpha2go) (Apache-2.0).
+Lens profiles come from the [LensFun](https://lensfun.github.io/) database by its contributors ([CC BY-SA 3.0](https://creativecommons.org/licenses/by-sa/3.0/)).
+The map is made with [Natural Earth](https://www.naturalearthdata.com/), whose data is in the public domain, and watermarks are set in [DejaVu Sans](https://dejavu-fonts.github.io/).
+This software is based in part on the work of the [Independent JPEG Group](https://ijg.org/).
