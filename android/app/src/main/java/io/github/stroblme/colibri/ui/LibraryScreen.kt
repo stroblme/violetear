@@ -62,8 +62,9 @@ fun LibraryScreen(model: LibraryModel) {
             }
             if (state.days.isEmpty()) {
                 Box(Modifier.fillMaxSize().padding(Gutter), contentAlignment = Alignment.Center) {
+                    // A failure says why where the rows would be, never that there are none.
                     Text(
-                        when {
+                        state.problem ?: when {
                             state.opening -> "Opening library…"
                             state.walking -> "Looking for photos…"
                             else -> "No photos in this folder"

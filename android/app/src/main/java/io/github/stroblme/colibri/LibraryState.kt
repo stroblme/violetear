@@ -14,6 +14,8 @@ data class LibraryState(
     val gone: Boolean = false,
     /** The photos, newest first under their capture days. */
     val days: List<Day> = emptyList(),
+    /** What went wrong, which the screen says where no photo is listed. */
+    val problem: String? = null,
     /** What the `Snackbar` says next. */
     val message: String? = null,
 )

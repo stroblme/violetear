@@ -42,6 +42,12 @@ class LibraryModel(app: Application) : AndroidViewModel(app) {
     private var started = false
 
     /**
+     * A return came while a walk ran, which may have listed the folder a new photo landed in
+     * already, so another walk follows it. Read and written on the main thread.
+     */
+    private var again = false
+
+    /**
      * Open the library used last in place of the Libraries screen, once a process, unless access
      * to all files is missing, which only that screen asks for.
      */
@@ -56,6 +62,10 @@ class LibraryModel(app: Application) : AndroidViewModel(app) {
     fun open(root: String) {
         // Without access a walk finds the folder empty, which would say something false about it.
         if (!hasAllFiles()) return said("Cannot open this folder: access to all files is not allowed")
+        // The library open until now goes at once, a dead one too, so no return walks it meanwhile.
+        release(library)
+        library = null
+        again = false
         _state.value = LibraryState(root = root, opening = true)
         viewModelScope.launch {
             val opened = withContext(Dispatchers.IO) { runCatching { PhotoLibrary.open(root, cache) } }
@@ -66,7 +76,6 @@ class LibraryModel(app: Application) : AndroidViewModel(app) {
             }
             opened
                 .onSuccess {
-                    release(library)
                     library = it
                     recents.touch(root)
                     _state.value = LibraryState(root = root, walking = true)
@@ -102,20 +111,27 @@ class LibraryModel(app: Application) : AndroidViewModel(app) {
     /** Take in [batch], read for [l], and list the library again where it changed. */
     private suspend fun apply(l: PhotoLibrary, batch: List<Event>) {
         var changed = false
+        var ended: String? = null
         for (event in batch) when (event) {
             Event.Walked -> {
                 changed = true
-                publishFor(l) { it.copy(walking = false) }
+                walked(l)
             }
             Event.Changed -> changed = true
             is Event.WorkerGone -> {
+                changed = true
+                ended = event.why.replaceFirstChar(Char::uppercase)
                 Log.w(Native.TAG, event.why)
-                publishFor(l) {
-                    it.copy(walking = false, gone = true, message = event.why.replaceFirstChar(Char::uppercase))
-                }
             }
         }
         if (changed) relist(l)
+        // The batches the walk wrote before the worker ended are listed by now, so the reason
+        // stands where no photo is, or else in the `Snackbar`.
+        ended?.let { why ->
+            publishFor(l) {
+                it.copy(walking = false, gone = true, problem = why, message = if (it.days.isEmpty()) it.message else why)
+            }
+        }
     }
 
     /** Read the photos of [l] again, keeping what was listed where they cannot be read, as a refresh nobody asked for does. */
@@ -123,28 +139,47 @@ class LibraryModel(app: Application) : AndroidViewModel(app) {
         // ponytail: the whole library crosses the FFI at each batch of a walk. Page it, or list
         // only the days on screen, once the grid's 5,000 photos stall.
         val rows = runCatching { l.photos("") }.getOrElse {
-            logged("Cannot list the photos", it)
+            val why = logged("Cannot list the photos", it)
+            publishFor(l) { s -> if (s.days.isEmpty()) s.copy(problem = why) else s }
             return
         }
         val listed = days(rows)
-        publishFor(l) { it.copy(days = listed) }
+        publishFor(l) { it.copy(days = listed, problem = if (it.gone) it.problem else null) }
+    }
+
+    /** A walk of [l] ended, so the bar goes, unless a return asked for another meanwhile. */
+    private suspend fun walked(l: PhotoLibrary) = withContext(Dispatchers.Main.immediate) {
+        if (library !== l) return@withContext
+        if (again) {
+            again = false
+            ask(l)
+        } else {
+            _state.update { it.copy(walking = false) }
+        }
     }
 
     /**
-     * Walk the library again, which is what the app does in place of watching it, unless a walk
-     * is running, which reads it already. A library whose worker ended is opened again instead.
+     * Walk the library again, which is what the app does in place of watching it, once a walk
+     * running ends, so returns during one ask for one more walk and not for one each. A library
+     * whose worker ended is opened again instead.
      */
     fun rescan() {
         val l = library ?: return
         val now = _state.value
         if (now.gone) return open(now.root ?: return)
-        if (now.walking) return
+        if (now.walking) {
+            again = true
+            return
+        }
         _state.update { it.copy(walking = true) }
-        viewModelScope.launch(Dispatchers.IO) {
-            runCatching { l.rescan() }.onFailure {
-                publishFor(l) { s -> s.copy(walking = false) }
-                if (library === l) fail("Cannot refresh the library", it)
-            }
+        ask(l)
+    }
+
+    /** Ask the core to walk [l] again, which ends in [Event.Walked]. */
+    private fun ask(l: PhotoLibrary) = viewModelScope.launch(Dispatchers.IO) {
+        runCatching { l.rescan() }.onFailure {
+            publishFor(l) { s -> s.copy(walking = false) }
+            if (library === l) fail("Cannot refresh the library", it)
         }
     }
 
