@@ -8,9 +8,11 @@
 //! import's template (`import::land_shot`), so the watcher brings it into the grid as any new
 //! photo. GNOME's gvfs mounts a camera it sees and so holds it, so that mount is let go first.
 //! While the tab is in front the thread also fetches live-view frames and decodes them, handing
-//! the newest to the tab, and each poll reads the camera's settings for the strip.
+//! the newest to the tab, and each poll reads the camera's settings for the strip. A click on the
+//! live view focuses there (`point.rs`).
 
 mod ftp;
+mod point;
 pub mod wifi;
 
 use crate::window::Window;
@@ -18,10 +20,11 @@ use crate::work::off_thread;
 use adw::prelude::*;
 use colibri_camera::{Form, Prop, SETTINGS, Transport, Value};
 use gtk::{gdk, gio, glib};
+use point::{Live, Point};
 use std::cell::{Cell, RefCell};
 use std::path::{Path, PathBuf};
 use std::rc::{Rc, Weak};
-use std::sync::{Arc, Mutex, PoisonError, mpsc};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError, mpsc};
 use std::time::{Duration, Instant};
 
 /// How long a poll waits for the camera's news, which a press of Shoot waits behind at most.
@@ -49,6 +52,8 @@ enum Command {
     Shoot,
     /// Press the shutter halfway, which focuses.
     Focus,
+    /// Do what the session's slot says of the point to focus at.
+    Point,
     /// Land the shots in this folder from now on.
     Folder(PathBuf),
     /// Fetch the live view, while the tab is in front, or stop.
@@ -71,6 +76,8 @@ enum News {
     /// Shoot or Focus let go of the shutter as the camera found no focus, so a camera that needs
     /// focus fired nothing.
     NoFocus,
+    /// Whether the camera holds a point to focus at.
+    Point(bool),
     /// A shot landed, its rendered file first.
     Landed(Vec<PathBuf>),
     /// A shot that did not land, with why.
@@ -79,9 +86,18 @@ enum News {
     Ended(Option<String>),
 }
 
-/// Where the session leaves the newest live-view frame, decoded, for the tab to take. A frame the
-/// tab has not taken yet is replaced, so a busy main loop skips frames and never queues them.
-type Slot = Arc<Mutex<Option<gdk::Texture>>>;
+/// Where the session leaves the newest live-view frame for the tab to take, and the tab what it
+/// asks of the point to focus at. What the other has not taken yet is replaced, so a busy main loop
+/// skips frames, a busy session clicks, and neither queues them.
+#[derive(Default)]
+struct Slot {
+    frame: Mutex<Option<Live>>,
+    point: Mutex<Option<Point>>,
+}
+
+fn lock<T>(slot: &Mutex<T>) -> MutexGuard<'_, T> {
+    slot.lock().unwrap_or_else(PoisonError::into_inner)
+}
 
 /// One setting of the strip: a dropdown of the camera's choices.
 struct Dial {
@@ -161,8 +177,10 @@ pub struct Camera {
     last: gtk::Picture,
     /// The live view, which the stage shows once its first frame came.
     live: gtk::Picture,
-    /// The session's newest frame.
-    slot: RefCell<Slot>,
+    /// Over the live view while the camera holds a point to focus at, which it cancels.
+    cancel: gtk::Button,
+    /// What the session and the tab leave each other.
+    slot: RefCell<Arc<Slot>>,
     /// The strip of settings under the stage, and its settings.
     settings: gtk::Box,
     dials: Vec<Rc<Dial>>,
@@ -300,14 +318,11 @@ impl Camera {
             .build();
         let live = gtk::Picture::builder()
             .content_fit(gtk::ContentFit::Contain)
-            .margin_top(12)
-            .margin_bottom(12)
-            .margin_start(12)
-            .margin_end(12)
             .build();
+        let (live_view, cancel) = point::view(&live);
         stage.add_named(&status, Some("status"));
         stage.add_named(&last, Some("last"));
-        stage.add_named(&live, Some("live"));
+        stage.add_named(&live_view, Some("live"));
         let settings = gtk::Box::builder()
             .spacing(18)
             .halign(gtk::Align::Center)
@@ -406,6 +421,7 @@ impl Camera {
             wifi: RefCell::default(),
             last,
             live,
+            cancel,
             slot: RefCell::default(),
             settings,
             dials,
@@ -432,6 +448,7 @@ impl Camera {
             window: Rc::downgrade(window),
         });
         camera.show_folder();
+        camera.connect_point();
         for dial in &camera.dials {
             let (weak, code) = (Rc::downgrade(&camera), dial.code);
             dial.dropdown.connect_selected_notify(move |dropdown| {
@@ -513,16 +530,11 @@ impl Camera {
 
     /// Show the session's newest frame in the stage.
     fn show_frame(&self) {
-        let frame = self
-            .slot
-            .borrow()
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .take();
+        let frame = lock(&self.slot.borrow().frame).take();
         let Some(frame) = frame else {
             return;
         };
-        self.live.set_paintable(Some(&frame));
+        self.live.set_paintable(Some(&self.framed(&frame)));
         // Unless the session is ending meanwhile.
         if self.ready() {
             self.stage.set_visible_child_name("live");
@@ -625,7 +637,7 @@ impl Camera {
         let template = window.shell.config.borrow().import_template.clone();
         self.template.replace(template.clone());
         let (finished, done) = mpsc::channel::<()>();
-        let slot = Slot::default();
+        let slot = Arc::<Slot>::default();
         self.slot.replace(slot.clone());
         let started = std::thread::Builder::new()
             .name("camera".into())
@@ -649,6 +661,7 @@ impl Camera {
         self.landed.set(0);
         self.last.set_paintable(None::<&gtk::gdk::Paintable>);
         self.live.set_paintable(None::<&gtk::gdk::Paintable>);
+        self.cancel.set_visible(false);
         self.settings.set_visible(false);
         for dial in &self.dials {
             dial.asked.take();
@@ -691,6 +704,7 @@ impl Camera {
                 }
                 return self.settings.set_visible(!props.is_empty());
             }
+            News::Point(holds) => return self.cancel.set_visible(holds),
             News::Refused(code, why) => {
                 if let Some(dial) = self.dials.iter().find(|d| d.code == code) {
                     dial.asked.take();
@@ -1049,10 +1063,10 @@ fn land(
     }
 }
 
-/// The session on the camera `link` opens: shoot, focus and change settings when asked, poll for
-/// shots and land each in `folder` named by `template`, tell the settings of the strip as they
-/// change and, while the tab is in front, leave each live-view frame decoded in `slot`, until the
-/// tab lets go of its end of `asked` or the camera goes.
+/// The session on the camera `link` opens: shoot, focus, at the point `slot` holds too, and change
+/// settings when asked, poll for shots and land each in `folder` named by `template`, tell the
+/// settings of the strip as they change and, while the tab is in front, leave each live-view frame
+/// decoded in `slot`, until the tab lets go of its end of `asked` or the camera goes.
 fn session(
     link: impl FnOnce() -> colibri_camera::Result<Box<dyn Transport>>,
     mut folder: PathBuf,
@@ -1078,6 +1092,8 @@ fn session(
     // failed a frame and whether that was told, and whether no frame was ready when last asked.
     let (mut live, mut resume, mut told_stall, mut waiting) = (false, Instant::now(), false, false);
     let mut told: Vec<Prop> = Vec::new();
+    // Whether the tab was told that the camera holds a point.
+    let mut held = false;
     let failed = loop {
         match asked.try_recv() {
             Ok(Command::Shoot) => match camera.shoot() {
@@ -1090,6 +1106,28 @@ fn session(
                 Ok(false) => say(News::NoFocus),
                 Err(e) => break Some(format!("Cannot focus: {e}")),
             },
+            Ok(Command::Point) => {
+                use colibri_camera::Error::{ManualFocus, NoPoint};
+                let point = lock(&slot.point).take();
+                match point {
+                    Some(Point::At(x, y)) => match camera.focus_at(x, y) {
+                        Ok(true) => {}
+                        Ok(false) => say(News::NoFocus),
+                        Err(e @ (ManualFocus | NoPoint)) => {
+                            say(News::Lost(format!("Cannot focus there: {e}")));
+                        }
+                        Err(e) => break Some(format!("Cannot focus: {e}")),
+                    },
+                    // A camera gone fails the poll right after.
+                    Some(Point::Cancel) => {
+                        if let Err(e) = camera.cancel_point() {
+                            let why = format!("Cannot let the camera choose the focus: {e}");
+                            say(News::Lost(why));
+                        }
+                    }
+                    None => {}
+                }
+            }
             Ok(Command::Folder(to)) => (folder, next) = (to, 1),
             Ok(Command::Live(on)) => live = on,
             // A camera gone fails the poll right after.
@@ -1125,6 +1163,10 @@ fn session(
             told = settings.clone();
             say(News::Settings(settings));
         }
+        let holds = camera.point_holds();
+        if std::mem::replace(&mut held, holds) != holds {
+            say(News::Point(holds));
+        }
         if !viewing {
             continue;
         }
@@ -1132,10 +1174,14 @@ fn session(
             Ok(Some(frame)) => {
                 waiting = false;
                 match gdk::Texture::from_bytes(&glib::Bytes::from_owned(frame.jpeg)) {
-                    Ok(frame) => {
-                        let mut newest = slot.lock().unwrap_or_else(PoisonError::into_inner);
+                    Ok(texture) => {
+                        let live = Live {
+                            texture,
+                            af: frame.af,
+                            focused: camera.focused(),
+                        };
                         // The tab hears of a frame only where it took the last one.
-                        if newest.replace(frame).is_none() {
+                        if lock(&slot.frame).replace(live).is_none() {
                             say(News::Frame);
                         }
                     }
