@@ -1,0 +1,322 @@
+package io.github.stroblme.colibri.ui
+
+import android.app.Activity
+import android.graphics.Bitmap
+import androidx.activity.compose.BackHandler
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.foundation.background
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
+import androidx.compose.foundation.gestures.calculateCentroid
+import androidx.compose.foundation.gestures.calculatePan
+import androidx.compose.foundation.gestures.calculateZoom
+import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.pager.HorizontalPager
+import androidx.compose.foundation.pager.rememberPagerState
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.ModalBottomSheet
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
+import androidx.compose.material3.rememberModalBottomSheetState
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.produceState
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshots.Snapshot
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.input.pointer.PointerInputScope
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalView
+import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.unit.dp
+import androidx.core.view.WindowCompat
+import androidx.core.view.WindowInsetsCompat
+import io.github.stroblme.colibri.LibraryModel
+import io.github.stroblme.colibri.LibraryState
+import io.github.stroblme.colibri.R
+import io.github.stroblme.colibri.ffi.Details
+import io.github.stroblme.colibri.ffi.Mark
+import io.github.stroblme.colibri.ffi.PhotoRow
+import io.github.stroblme.colibri.play
+import java.io.File
+import java.time.LocalDateTime
+import java.time.format.DateTimeFormatter
+import java.time.format.FormatStyle
+import java.util.Locale
+import kotlin.math.roundToInt
+
+/**
+ * The photo at [open] full screen, swiped sideways through the list the grid shows, each reported
+ * to [onShow]. It lies on black in both themes, since a white page around a photo makes it look
+ * darker than it is.
+ */
+@Composable
+fun PhotoScreen(model: LibraryModel, state: LibraryState, open: String, onShow: (String) -> Unit, onClose: (String) -> Unit) {
+    val photos = state.photos
+    val pager = rememberPagerState(photos.indexOfFirst { it.rel == open }.coerceAtLeast(0)) { photos.size }
+    // The list may change around the photo in view, which stays in view. The first list counts as a
+    // change, since Android restores the pager by a page's number after it ended the app.
+    val before = remember { arrayOf(emptyList<PhotoRow>()) }
+    if (before[0] !== photos) {
+        before[0] = photos
+        Snapshot.withoutReadObservation {
+            val now = photos.indexOfFirst { it.rel == open }
+            if (now >= 0 && now != pager.currentPage) pager.requestScrollToPage(now)
+        }
+    }
+    val photo = photos[pager.currentPage.coerceAtMost(photos.lastIndex)]
+    LaunchedEffect(photo.rel) { onShow(photo.rel) }
+    var bars by remember { mutableStateOf(true) }
+    var zoomed by remember { mutableStateOf(false) }
+    var details by remember { mutableStateOf(false) }
+    BackHandler { onClose(photo.rel) }
+    BlackScreen(bars)
+
+    Box(Modifier.fillMaxSize().background(Color.Black)) {
+        HorizontalPager(
+            state = pager,
+            key = { photos.getOrNull(it)?.rel ?: it },
+            beyondViewportPageCount = 1,
+            pageSpacing = 16.dp,
+            userScrollEnabled = !zoomed,
+        ) { page ->
+            photos.getOrNull(page)?.let {
+                Page(model, it, File(state.root.orEmpty(), it.rel), page == pager.settledPage, { zoomed = it }) { bars = !bars }
+            }
+        }
+        AnimatedVisibility(bars, enter = fadeIn(), exit = fadeOut()) {
+            Column(Modifier.fillMaxWidth().background(Shade).statusBarsPadding().padding(horizontal = Gutter, vertical = 8.dp)) {
+                Text(photo.rel.substringAfterLast('/'), color = Color.White, style = MaterialTheme.typography.titleMedium, maxLines = 1)
+                Text(title(photo.day), color = Muted, style = MaterialTheme.typography.labelMedium)
+            }
+        }
+        AnimatedVisibility(bars, Modifier.align(Alignment.BottomCenter), enter = fadeIn(), exit = fadeOut()) {
+            Surface(color = Shade, contentColor = Color.White, modifier = Modifier.fillMaxWidth()) {
+                Row(Modifier.navigationBarsPadding().padding(horizontal = 4.dp, vertical = 4.dp)) {
+                    Column(Modifier.fillMaxWidth()) {
+                        Rating(
+                            photo.stars.toInt(),
+                            photo.flag,
+                            onStars = { model.rate(listOf(photo), it) },
+                            onFlag = { model.flag(listOf(photo), it) },
+                            modifier = Modifier.align(Alignment.CenterHorizontally),
+                        )
+                        Row(Modifier.fillMaxWidth()) {
+                            ShareButton(model, listOf(photo))
+                            Spacer(Modifier.weight(1f))
+                            Action(R.drawable.ic_info, "Details") { details = true }
+                        }
+                    }
+                }
+            }
+        }
+    }
+    if (details) DetailsPanel(model, photo.rel, onClose = { details = false })
+}
+
+/** What the bars over a photo are drawn on. */
+private val Shade = Color.Black.copy(alpha = 0.6f)
+private val Muted = Color.White.copy(alpha = 0.7f)
+
+/** The system's bars in white over the black, hidden with the photo's own, and as they were once it closes. */
+@Composable
+private fun BlackScreen(bars: Boolean) {
+    val view = LocalView.current
+    val window = (view.context as Activity).window
+    val insets = remember { WindowCompat.getInsetsController(window, view) }
+    DisposableEffect(Unit) {
+        val (status, navigation) = insets.isAppearanceLightStatusBars to insets.isAppearanceLightNavigationBars
+        insets.isAppearanceLightStatusBars = false
+        insets.isAppearanceLightNavigationBars = false
+        onDispose {
+            insets.isAppearanceLightStatusBars = status
+            insets.isAppearanceLightNavigationBars = navigation
+            insets.show(WindowInsetsCompat.Type.systemBars())
+        }
+    }
+    LaunchedEffect(bars) {
+        WindowInsetsCompat.Type.systemBars().let { if (bars) insets.show(it) else insets.hide(it) }
+    }
+}
+
+/** One photo of the pager, fitted to the screen until a pinch or a double tap zooms it. */
+@Composable
+private fun Page(
+    model: LibraryModel,
+    photo: PhotoRow,
+    file: File,
+    current: Boolean,
+    onZoomed: (Boolean) -> Unit,
+    onTap: () -> Unit,
+) = BoxWithConstraints(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+    val context = LocalContext.current
+    val screen = Size(constraints.maxWidth.toFloat(), constraints.maxHeight.toFloat())
+    val key = "${photo.rel} ${photo.stamp}"
+    // The grid's tile stands in until the photo is decoded.
+    val fitted by produceState(model.pictures.kept(key) to false, key, screen) {
+        model.pictures.fitted(file, constraints.maxWidth, constraints.maxHeight).let { value = (it ?: value.first) to true }
+    }
+    var zoom by remember(key) { mutableStateOf(Zoom()) }
+    // A photo swiped away is fitted again.
+    LaunchedEffect(current) { if (!current) zoom = Zoom() }
+    LaunchedEffect(current, zoom.scale > 1f) { if (current) onZoomed(zoom.scale > 1f) }
+    val sharp by produceState<Bitmap?>(null, key, current && zoom.scale > SHARP_FROM) {
+        value = if (current && zoom.scale > SHARP_FROM) model.pictures.sharp(file) else null
+    }
+    val (bitmap, decoded) = fitted
+    val shown = bitmap?.let { Size(it.width.toFloat(), it.height.toFloat()).fitting(screen) } ?: screen
+    Box(
+        Modifier.fillMaxSize()
+            .semantics { contentDescription = photo.rel.substringAfterLast('/') }
+            .pointerInput(key, shown) {
+                detectTapGestures(
+                    onDoubleTap = { zoom = if (zoom.scale > 1f) Zoom() else zoom.by(DOUBLE_TAP, it, Offset.Zero, shown, screen) },
+                    onTap = { onTap() },
+                )
+            }
+            .pointerInput(key, shown) { zoomed({ zoom.scale > 1f }) { by, at, pan -> zoom = zoom.by(by, at, pan, shown, screen) } },
+        contentAlignment = Alignment.Center,
+    ) {
+        if (bitmap == null) {
+            if (decoded) Text("This phone cannot show this file", color = Muted, style = MaterialTheme.typography.bodyMedium)
+        } else {
+            Picture(
+                sharp ?: bitmap,
+                ContentScale.Fit,
+                Modifier.fillMaxSize().graphicsLayer {
+                    scaleX = zoom.scale
+                    scaleY = zoom.scale
+                    translationX = zoom.offset.x
+                    translationY = zoom.offset.y
+                },
+            )
+        }
+        if (photo.mark == Mark.VIDEO) {
+            IconButton(
+                onClick = { runCatching { play(context, file) }.onFailure { model.fail("Cannot play this video", it) } },
+                modifier = Modifier.background(Shade, MaterialTheme.shapes.extraLarge),
+            ) { Icon(painterResource(R.drawable.ic_play), "Play", Modifier.size(32.dp), tint = Color.White) }
+        }
+    }
+}
+
+/** How far a double tap zooms in, how far a pinch may, and from where the photo is decoded larger for it. */
+private const val DOUBLE_TAP = 2.5f
+private const val MOST = 8f
+private const val SHARP_FROM = 1.2f
+
+/** This size shrunk or grown to fit [screen]. */
+private fun Size.fitting(screen: Size): Size = this * minOf(screen.width / width, screen.height / height)
+
+/** How a photo is zoomed, [offset] moving its middle from the screen's. */
+internal data class Zoom(val scale: Float = 1f, val offset: Offset = Offset.Zero) {
+    /**
+     * Zoomed [by] as much again about [at], which stays under the fingers, and moved by [pan], a
+     * photo that takes [shown] of the [screen] unzoomed never leaving a gap it could fill.
+     */
+    fun by(by: Float, at: Offset, pan: Offset, shown: Size, screen: Size): Zoom {
+        val to = (scale * by).coerceIn(1f, MOST)
+        val middle = Offset(screen.width / 2, screen.height / 2)
+        val moved = at - middle - (at - middle - offset) * (to / scale) + pan
+        val room = { of: Float, on: Float -> ((of * to - on) / 2).coerceAtLeast(0f) }
+        val (x, y) = room(shown.width, screen.width) to room(shown.height, screen.height)
+        return Zoom(to, Offset(moved.x.coerceIn(-x, x), moved.y.coerceIn(-y, y)))
+    }
+}
+
+/** Report a pinch, and a drag of one finger while [free] says the photo is zoomed, else left to the pager. */
+private suspend fun PointerInputScope.zoomed(free: () -> Boolean, onZoom: (by: Float, at: Offset, pan: Offset) -> Unit) =
+    awaitEachGesture {
+        awaitFirstDown(requireUnconsumed = false)
+        var moving = false
+        do {
+            val event = awaitPointerEvent()
+            val pan = event.calculatePan()
+            if (event.changes.size > 1) moving = true
+            if (!moving && free() && pan.getDistance() > 0f) moving = true
+            if (moving && (event.changes.size > 1 || free())) {
+                val at = event.calculateCentroid(useCurrent = false)
+                if (at != Offset.Unspecified) onZoom(event.calculateZoom(), at, pan)
+                event.changes.forEach { it.consume() }
+            }
+        } while (event.changes.any { it.pressed })
+    }
+
+/** What the photo at [rel] says of itself, over the photo from the foot of the screen. */
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun DetailsPanel(model: LibraryModel, rel: String, onClose: () -> Unit) {
+    val details by produceState<Details?>(null, rel) {
+        value = model.details(rel)
+        // The reason is in the `Snackbar`, and a panel of nothing says less.
+        if (value == null) onClose()
+    }
+    ModalBottomSheet(onDismissRequest = onClose, sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)) {
+        Column(Modifier.verticalScroll(rememberScrollState()).padding(start = Gutter, end = Gutter, bottom = 24.dp)) {
+            details?.let { for ((what, said) in lines(rel, it)) Line(what, said) }
+        }
+    }
+}
+
+@Composable
+private fun Line(what: String, said: String) = Column(Modifier.padding(vertical = 8.dp)) {
+    Caption(what)
+    Text(said, style = MaterialTheme.typography.bodyLarge)
+}
+
+/** What Details lists of the photo at [rel], only what is known. */
+internal fun lines(rel: String, details: Details): List<Pair<String, String>> = buildList {
+    add("Name" to rel.substringAfterLast('/'))
+    details.taken?.let {
+        val taken = LocalDateTime.parse(it).format(DateTimeFormatter.ofLocalizedDateTime(FormatStyle.FULL, FormatStyle.MEDIUM))
+        add("Taken" to taken)
+    }
+    listOf(details.camera, details.lens).filter { it.isNotEmpty() }.takeIf { it.isNotEmpty() }?.let { add("Camera" to it.joinToString("\n")) }
+    listOfNotNull(
+        details.exposureS?.let { if (it >= 0.3f) "${number(it)} s" else "1/${(1 / it).roundToInt()} s" },
+        details.aperture?.let { "f/${number(it)}" },
+        details.iso?.let { "ISO $it" },
+        details.focalMm?.let { "${number(it)} mm" },
+    ).takeIf { it.isNotEmpty() }?.let { add("Exposure" to it.joinToString("  ")) }
+    val (width, height) = details.width.toInt() to details.height.toInt()
+    val pixels = if (width > 0) "$width × $height  %.1f MP  ".format(Locale.getDefault(), width / 1e6 * height) else ""
+    val bytes = details.size.toLong()
+    add("Size" to pixels + if (bytes < 1_000_000) "${(bytes + 999) / 1000} kB" else "%.1f MB".format(Locale.getDefault(), bytes / 1e6))
+    add("Folder" to rel.substringBeforeLast('/', "The library's own"))
+    details.place?.let { add("Place" to "%.5f, %.5f".format(Locale.ROOT, it.lat, it.lon)) }
+}
+
+/** [value] with a decimal only where it has one, as cameras write it. */
+private fun number(value: Float): String =
+    if (value == value.roundToInt().toFloat()) "${value.roundToInt()}" else "%.1f".format(Locale.getDefault(), value)

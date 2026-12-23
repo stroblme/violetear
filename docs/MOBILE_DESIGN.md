@@ -32,21 +32,69 @@ Around that sit a gallery over a library folder, a remote control for the camera
 
 ### Library
 
-- For now it is a plain list of the library's photos under their capture days, newest first, each row its file name over its folder, or the library's name for a photo at its root.
+- The photos show as square tiles cropped to fill, three in a row and 2 dp apart from edge to edge, under their capture days in the muted caption, newest first.
   Photos without a capture time come last under "No capture date".
-- While a walk runs, the first or a rescan's, an indeterminate bar runs under the title without words, and its room stays when it goes, so the list never moves.
-- The photos the worker read before it ended are listed, and where nothing is listed, because the worker ended or the listing failed, the reason stands in place of the rows, while with photos listed the worker's end is said in the `Snackbar`.
-- Back closes the library for the Libraries screen, and Back there leaves the app.
-- There are no thumbnails yet, as the next phase measures whether the core or Android's own decoder makes them.
+- A pinch goes from two to five tiles in a row, and the choice is kept.
+- A RAW+JPEG pair is one tile, its JPEG, as the desktop's closed stack is, so its rating and its flag reach both sidecars, a share sends the JPEG and Delete takes both files.
+  The shots of a burst stay apart, since the phone has nothing yet to open a burst with.
+- Stars, a flag and a RAW or video mark show on a tile only where they are set, in white on a veil of black that reads over any photo, and a rejected photo is dimmed too.
+- A thumb at the right edge shows while the grid scrolls and for a moment after, and a drag takes it through the whole library with the day it is at beside it (user request 2026-12-23).
+  It is found on 48 dp, and the back gesture leaves that much of the edge to it while it shows and no other part.
+  Its place comes from the height of every row, worked out from the list alone (`tops`), so a drag is even over long and short days.
+- The first photo in view keeps its place while photos land around it, and a grid at its very top stays there, so what is newest shows as it lands.
+- While a walk runs, the first or a rescan's, an indeterminate bar runs under the title without words, and its room stays when it goes, so the grid never moves.
+- The photos the worker read before it ended are listed, and where nothing is listed, because the worker ended or the listing failed, the reason stands in place of the grid, while with photos listed the worker's end is said in the `Snackbar`.
+- Back undoes what was done last, a selection and then what Browse narrowed, and with neither it closes the library for the Libraries screen, where Back leaves the app.
+- An open photo, an open panel and the grid's place come back after Android ended the app in the background, while a selection does not.
+
+### Libraries and settings
+
+- The library's name carries a small chevron and opens a panel from the foot of the screen, since nothing else on the grid said that there are other libraries or settings (user request 2026-12-23).
+- The panel lists the libraries used before in the Libraries screen's own rows, the open one marked, over "Choose folder…" and Settings.
+  A tap on another library switches to it at once, and one whose folder is gone can only be removed there, so the library open stays open.
+- Settings is a plain page with the theme, which follows the system or is always light or dark, and the app's version and licence at its foot.
+  Android keeps the theme for the app (`UiModeManager.setApplicationNightMode`) and draws the start's splash in it, so nothing flashes, and the app's preferences keep it for the page to show.
+- A setting comes with what it sets, so the camera and the position add theirs later.
+
+### Selection
+
+- A long press selects a photo, further taps add or take away, and a selected tile lies inset on the accent.
+- The bar at the foot says how many are selected and offers Share, Rate and Delete, and Rate opens the stars and the flags above it, lit where every photo selected has them.
+
+### Photo
+
+- A tap opens a photo full screen on black in both themes, since a white page around a photo makes it look darker than it is.
+- A swipe sideways steps through the list the grid showed, a pinch or a double tap zooms, one tap hides and shows the bars with the system's, and Back returns to the grid at that photo.
+- The stars, the flags, Share and Details sit at the foot, and a tap on the last star given or on the flag set takes it away.
+- Details lists the capture time, the camera and lens, the exposure, the size, the folder and the place, only what is known.
+- A video shows its first frame, and Play hands it to the app the phone plays videos with.
+
+### Browse
+
+- A pill over the grid opens a panel from the foot of the screen with the folders, the tags and a search in the desktop's query language, no taller than its list so that a short one lies near the thumb.
+- A choice narrows the grid from its top and stands in the bar in place of the library's name, and the button beside it or Back undoes it in one step, back at the place the whole library was left.
+- A folder shows the photos of the folders below it too, as the query does on the desktop.
 
 ### Planned
 
-- **Grid** shows the library's photos by capture day with a pill at the foot for Browse and Camera, and a long press selects photos to share, rate or delete.
-- **Browse** is a panel from the foot of the screen with Folders, Tags, Command and the search field in the desktop's query language.
-- **Photo** shows one photo, swiped sideways and pinched to zoom, with Share, Edit, the stars, the flags and Details.
+- **Command** joins Browse once it has something to hold that is nowhere else.
 - **Edit** puts the photo above one tool at a time, Auto, Looks, Crop and Straighten first (user decision 2026-12-23), and saves a copy or over the original.
-- **Camera** shows live view, the shutter and the settings beside the photos on the card, reached through the phone's own hotspot and JPEG only for now (user decision 2026-12-23).
+- **Camera** shows live view, the shutter and the settings beside the photos on the card, reached through the phone's own hotspot and JPEG only for now (user decision 2026-12-23), from a second pill beside Browse.
 - The phone sends its position to the camera while the two are linked, and the link starts by itself as the camera turns on (user decision 2026-12-23).
+
+## Ratings, sharing and deleting
+
+- **A rating or a flag** goes into the XMP sidecar through the core as on the desktop, and shows at once.
+  A write that fails is said and the photo listed as it is, and a listing read before the write never puts the old rating back, since the change stays laid over it until it is written.
+- **Share** asks for each share whether the photo goes as it is or without its place, since the index does not know of a place in an embedded XMP packet.
+  A copy without its place is a JPEG whose picture is the original's byte for byte and whose EXIF, XMP and IPTC are what an export without GPS leaves.
+  The maker note, the segments only a maker reads and whatever follows the picture go too, a motion photo's video among them, since any of them may hold a place.
+  Another format is refused with a sentence, and the copies lie in the cache folder for a day.
+- **Delete** asks once and moves the photos to Android's own trash, which keeps them for 30 days.
+  Android 17 and its updates to older versions name `MediaStore.trashFile` for an app with access to all files, and below that the app marks the file's MediaStore entry as trashed, so the app's own question is the only one.
+  Both take any file in any folder, a RAW and a folder hidden from galleries too, which `MediaStore.createTrashRequest` does not.
+- **A trashed photo's sidecar** stays where it is, so a photo any app restores has its rating again.
+  The app writes down which photo left it, and on each return to the app it sends the sidecar of a photo that left the trash for good to the trash as well.
 
 ## Messages
 
@@ -74,16 +122,20 @@ Around that sit a gallery over a library folder, a remote control for the camera
 
 - **Kotlin and Compose** sit over the shared Rust core through UniFFI, set up as accent's `android/` is, from Android 12 (API 31), where Material You reads the system's colours.
 - **Storage** is all-files access (`MANAGE_EXTERNAL_STORAGE`) and real paths, since the Storage Access Framework is 25 to 50 times slower and cannot see a folder that exists already.
-  The Libraries screen asks for it with its reason and reads it again as the app returns from Settings.
-  The app has no network permission yet and leaves itself out of backups and of the transfer to a new phone (`android:allowBackup` and the data extraction rules), so nothing leaves the phone.
+  The Libraries screen asks for it with its reason and reads it again as the app returns from Android's settings.
+  The app has no network permission yet and leaves itself out of backups and of the transfer to a new phone (`android:allowBackup` and the data extraction rules), so nothing leaves the phone but what is shared.
 - **The FFI** is one crate, `android/ffi`, a `cdylib` alone, since adding `rlib` makes cargo skip LTO without a word, and it wraps the core directly, as only Android needs it.
-  Its records hold what a screen shows and no more, so a photo crosses as its path and its capture day.
+  Its records hold what a screen shows and no more, so a photo crosses as its path, its partners', its capture day, its rating and its marks, and Details reads the rest of the one photo it shows.
+- **Pictures** are made by Android's own decoder (`ImageDecoder`), which took 240 ms and 10 MB for a tile of a 33 MP JPEG on the emulator where the core took 620 ms and 105 MB, and 340 ms where the core took 560 ms for a full screen, both turning the photo upright and reading its colour profile.
+  A TIFF or a RAW it cannot read comes from the core's thumbnail, and a video's first frame from Android.
+  Tiles are made four at a time off the main thread, one that left the screen before its turn is dropped, and 96 MB of them are kept in memory.
 - **Errors** cross as `ColibriException.Failed` with the core's sentence, which reads as the end of "Cannot <what>: <why>".
   UniFFI catches a panic in a call, which Kotlin throws as an `InternalException` with the panic's message, while a panic on the library's worker ends it with `Event.WorkerGone` and its reason.
 - **No watcher** runs, and no analysis pass, since inotify loses events on shared storage and the pass decodes four whole photos at once (`Library::open_unwatched_at`).
   The phone walks the library again whenever the app comes back to the front, and once more after a walk running then, since a walk lists its folders before it reads them and a photo landing meanwhile could be missed.
   Several returns during one walk ask for one more walk, and a library whose worker ended is opened again instead.
 - **Events** are drained by a blocking `next_events` on `Dispatchers.IO`, half a second at a time, and narrowed to a walk's end, a change and the worker's end, and a batch with a walk's end or a change lists the photos again.
+- **Listings and writes** take turns in the order they were asked for, so a listing shows a write whole or not at all, and a write asked for lands whatever screen closes meanwhile.
 - **The index** lies in `noBackupFilesDir`, which Android neither empties under pressure nor backs up, and the recent libraries lie in the app's preferences, apart from the desktop's.
 - **Every core call blocks**, so each runs on `Dispatchers.IO`, and a closed library is let go on a thread of its own.
 - **The release build is minified** by R8, and `app/proguard-rules.pro` keeps what JNA reaches by name.
@@ -97,4 +149,4 @@ Around that sit a gallery over a library folder, a remote control for the camera
 
 ## What is not here yet
 
-- Thumbnails, the grid, sharing, editing, the camera and the position come in later phases, and the app asks for none of their permissions until then.
+- Editing, the camera and the position come in later phases, and the app asks for none of their permissions until then.

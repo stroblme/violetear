@@ -1,8 +1,7 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <!--
-      The tile the logo is drawn on, the one colour the app ships, since everything it draws at
-      runtime comes from the system's palette.
-    -->
+    <!-- The page (`PageLight` in ui/Theme.kt), which the start's splash is drawn on, its dark one in `values-night`. -->
+    <color name="page">#FFFFFF</color>
+    <!-- The tile the logo is drawn on. -->
     <color name="ic_launcher_background">#FFFFFF</color>
 </resources>

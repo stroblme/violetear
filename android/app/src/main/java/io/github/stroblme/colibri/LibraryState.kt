@@ -1,6 +1,7 @@
 package io.github.stroblme.colibri
 
 import io.github.stroblme.colibri.ffi.ColibriException
+import io.github.stroblme.colibri.ffi.Flag
 import io.github.stroblme.colibri.ffi.PhotoRow
 
 data class LibraryState(
@@ -12,20 +13,51 @@ data class LibraryState(
     val walking: Boolean = false,
     /** The worker ended, so nothing reads the library until it opens again. */
     val gone: Boolean = false,
-    /** The photos, newest first under their capture days. */
-    val days: List<Day> = emptyList(),
+    /** What Browse narrowed the photos to, `null` for the whole library. */
+    val narrowed: Narrowed? = null,
+    /** The photos, newest first, the undated last. */
+    val photos: List<PhotoRow> = emptyList(),
+    /** [photos] as the grid lays them out. */
+    val cells: List<Cell> = emptyList(),
     /** What went wrong, which the screen says where no photo is listed. */
     val problem: String? = null,
     /** What the `Snackbar` says next. */
     val message: String? = null,
 )
 
-/** The photos taken on [day], `YYYY-MM-DD`, by their paths in the library, `null` for those with no capture time. */
-data class Day(val day: String?, val photos: List<String>)
+/** A folder, a tag or a search the grid shows alone, [title] naming it and [query] finding it. */
+data class Narrowed(val title: String, val query: String)
 
-/** [photos], newest first as the core lists them, under their capture days, the undated last. */
-internal fun days(photos: List<PhotoRow>): List<Day> =
-    photos.groupBy { it.day }.map { (day, rows) -> Day(day, rows.map { it.rel }) }
+/** What the grid shows in one place, a capture day's header or a photo. */
+sealed interface Cell {
+    /** [day] as `YYYY-MM-DD`, `null` over the photos with no capture time. */
+    data class Day(val day: String?) : Cell
+
+    /** The photo [at] its place among the photos listed. */
+    data class Photo(val at: Int) : Cell
+}
+
+/** [photos], newest first as the core lists them, each day's under its header. */
+internal fun cells(photos: List<PhotoRow>): List<Cell> = buildList(photos.size + photos.size / 8) {
+    photos.forEachIndexed { at, photo ->
+        if (at == 0 || photos[at - 1].day != photo.day) add(Cell.Day(photo.day))
+        add(Cell.Photo(at))
+    }
+}
+
+/** A photo's files, its partners' too, which its rating, its flag and the trash reach. */
+val PhotoRow.files: List<String> get() = listOf(rel) + partners
+
+/** The photo with [stars], which lift a reject, as the core writes them (`Meta::set_rating`). */
+internal fun PhotoRow.rated(stars: Int): PhotoRow =
+    copy(stars = stars.toUByte(), flag = if (flag == Flag.REJECT) Flag.NONE else flag)
+
+/** The photo with [flag], a reject taking the stars, as the core writes it (`Meta::set_flag`). */
+internal fun PhotoRow.flagged(flag: Flag): PhotoRow =
+    copy(flag = flag, stars = if (flag == Flag.REJECT) 0u else stars)
+
+/** [n] photos in words. */
+fun photos(n: Int): String = if (n == 1) "1 photo" else "$n photos"
 
 /** [what] could not be done, with the core's reason where it gave one, a panic's message too. */
 fun failure(what: String, e: Throwable): String {

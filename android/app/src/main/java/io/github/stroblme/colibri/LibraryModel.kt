@@ -5,18 +5,26 @@ import android.os.Environment
 import android.util.Log
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
+import io.github.stroblme.colibri.ffi.Details
 import io.github.stroblme.colibri.ffi.Event
+import io.github.stroblme.colibri.ffi.Flag
 import io.github.stroblme.colibri.ffi.PhotoLibrary
+import io.github.stroblme.colibri.ffi.PhotoRow
+import io.github.stroblme.colibri.ffi.Tag
+import java.io.File
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
-import java.io.File
 
 /**
  * The library open and its listing. Every core call blocks, so each runs on [Dispatchers.IO], and
@@ -27,6 +35,9 @@ class LibraryModel(app: Application) : AndroidViewModel(app) {
     val state: StateFlow<LibraryState> = _state.asStateFlow()
 
     val recents = Recents(app)
+    val pictures = Pictures(File(app.cacheDir, "thumbnails"))
+    private val trash = Trash(app)
+    private val copies = Copies(app)
 
     /**
      * Where the index goes. It is a disposable cache, but `cacheDir` is what Android empties under
@@ -47,6 +58,27 @@ class LibraryModel(app: Application) : AndroidViewModel(app) {
      */
     private var again = false
 
+    /** What Browse asks for, which the state says once its photos are listed. Main thread. */
+    private var asked: Narrowed? = null
+
+    /**
+     * What the user changed and the core has not written yet, laid over each listing meanwhile, so
+     * one read before the write puts nothing back. A photo's change to `null` takes it off the
+     * list. Main thread.
+     */
+    private val pending = mutableListOf<Edit>()
+
+    private class Edit(val rels: Set<String>, val trashed: Boolean = false, val change: (PhotoRow) -> PhotoRow?)
+
+    /**
+     * Held by each listing and each write, one at a time in the order asked, so a listing shows a
+     * write whole or, under [pending], not at all.
+     */
+    private val work = Mutex()
+
+    /** Outlives the screen, as a write asked for lands whatever closes meanwhile. */
+    private val writes = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
+
     /**
      * Open the library used last in place of the Libraries screen, once a process, unless access
      * to all files is missing, which only that screen asks for.
@@ -65,7 +97,7 @@ class LibraryModel(app: Application) : AndroidViewModel(app) {
         // The library open until now goes at once, a dead one too, so no return walks it meanwhile.
         release(library)
         library = null
-        again = false
+        forget()
         _state.value = LibraryState(root = root, opening = true)
         viewModelScope.launch {
             val opened = withContext(Dispatchers.IO) { runCatching { PhotoLibrary.open(root, cache) } }
@@ -129,22 +161,35 @@ class LibraryModel(app: Application) : AndroidViewModel(app) {
         // stands where no photo is, or else in the `Snackbar`.
         ended?.let { why ->
             publishFor(l) {
-                it.copy(walking = false, gone = true, problem = why, message = if (it.days.isEmpty()) it.message else why)
+                it.copy(walking = false, gone = true, problem = why, message = if (it.photos.isEmpty()) it.message else why)
             }
         }
     }
 
     /** Read the photos of [l] again, keeping what was listed where they cannot be read, as a refresh nobody asked for does. */
-    private suspend fun relist(l: PhotoLibrary) {
+    private suspend fun relist(l: PhotoLibrary) = work.withLock {
         // ponytail: the whole library crosses the FFI at each batch of a walk. Page it, or list
-        // only the days on screen, once the grid's 5,000 photos stall.
-        val rows = runCatching { l.photos("") }.getOrElse {
+        // only the days on screen, once a library is far larger than 5,000 photos.
+        val narrowed = withContext(Dispatchers.Main.immediate) { asked }
+        val rows = runCatching { withContext(Dispatchers.IO) { l.photos(narrowed?.query.orEmpty()) } }.getOrElse {
             val why = logged("Cannot list the photos", it)
-            publishFor(l) { s -> if (s.days.isEmpty()) s.copy(problem = why) else s }
-            return
+            publishFor(l) { s -> if (s.photos.isEmpty()) s.copy(problem = why) else s }
+            return@withLock
         }
-        val listed = days(rows)
-        publishFor(l) { it.copy(days = listed, problem = if (it.gone) it.problem else null) }
+        val cells = withContext(Dispatchers.Default) { cells(rows) }
+        publishFor(l) {
+            // Another choice was made meanwhile, whose own listing waits for this one.
+            if (asked != narrowed) it else edited(it.copy(narrowed = narrowed, photos = rows, cells = cells, problem = if (it.gone) it.problem else null))
+        }
+    }
+
+    /** [state] with every [pending] change laid over its photos. */
+    private fun edited(state: LibraryState): LibraryState {
+        if (pending.isEmpty()) return state
+        val photos = state.photos.mapNotNull { photo ->
+            pending.fold<Edit, PhotoRow?>(photo) { p, edit -> if (p != null && p.rel in edit.rels) edit.change(p) else p }
+        }
+        return state.copy(photos = photos, cells = if (photos.size == state.photos.size) state.cells else cells(photos))
     }
 
     /** A walk of [l] ended, so the bar goes, unless a return asked for another meanwhile. */
@@ -154,6 +199,8 @@ class LibraryModel(app: Application) : AndroidViewModel(app) {
             again = false
             ask(l)
         } else {
+            // The walk left out what the trash took, so its listing needs no change laid over it.
+            pending.removeAll { it.trashed }
             _state.update { it.copy(walking = false) }
         }
     }
@@ -166,6 +213,10 @@ class LibraryModel(app: Application) : AndroidViewModel(app) {
     fun rescan() {
         val l = library ?: return
         val now = _state.value
+        viewModelScope.launch(Dispatchers.IO) {
+            trash.sweep()
+            copies.clear()
+        }
         if (now.gone) return open(now.root ?: return)
         if (now.walking) {
             again = true
@@ -183,11 +234,113 @@ class LibraryModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
+    /** Show the photos [to] finds alone, or the whole library for `null`. */
+    fun narrow(to: Narrowed?) {
+        val l = library ?: return
+        asked = to
+        viewModelScope.launch { relist(l) }
+    }
+
+    /** Give [photos] [stars], 0 taking them away, in their sidecars and those of their partners. */
+    fun rate(photos: List<PhotoRow>, stars: Int) =
+        edit(photos, "rate", { it.rated(stars) }) { l, files -> l.rate(files, stars.toUByte()) }
+
+    /** Pick, reject or unflag [photos], as [rate] writes. */
+    fun flag(photos: List<PhotoRow>, flag: Flag) =
+        edit(photos, "flag", { it.flagged(flag) }) { l, files -> l.flag(files, flag) }
+
+    /** Show [change] of [photos] at once and [write] it, or list them as they are and say why it failed. */
+    private fun edit(
+        photos: List<PhotoRow>,
+        what: String,
+        change: (PhotoRow) -> PhotoRow,
+        write: (PhotoLibrary, List<String>) -> Unit,
+    ) {
+        val l = library ?: return
+        val edit = Edit(photos.mapTo(HashSet()) { it.rel }, change = change)
+        pending += edit
+        _state.update(::edited)
+        writes.launch {
+            val failed = work.withLock {
+                withContext(Dispatchers.IO) {
+                    photos.mapNotNull { photo -> runCatching { write(l, photo.files) }.exceptionOrNull()?.let { photo to it } }
+                }
+            }
+            pending -= edit
+            refused(l, what, failed)
+        }
+    }
+
+    /** Move [photos] and their partners to Android's trash, their sidecars staying for a restore ([Trash]). */
+    fun trash(photos: List<PhotoRow>) {
+        val l = library ?: return
+        val root = File(_state.value.root ?: return)
+        val edit = Edit(photos.mapTo(HashSet()) { it.rel }, trashed = true) { null }
+        pending += edit
+        _state.update(::edited)
+        writes.launch {
+            val failed = work.withLock {
+                withContext(Dispatchers.IO) {
+                    photos.mapNotNull { photo ->
+                        runCatching {
+                            for (rel in photo.files) trash.put(root.resolve(rel), l.sidecars(rel).map(::File))
+                        }.exceptionOrNull()?.let { photo to it }
+                    }
+                }
+            }
+            if (failed.isNotEmpty()) pending -= edit
+            refused(l, "move to the trash", failed)
+            // The walk takes the rows out of the index.
+            if (library === l) rescan()
+        }
+    }
+
+    /** List the photos of [l] as they are where some of a change [failed], and say why the first did. */
+    private suspend fun refused(l: PhotoLibrary, what: String, failed: List<Pair<PhotoRow, Throwable>>) {
+        val (photo, why) = failed.firstOrNull() ?: return
+        val whose = if (failed.size == 1) photo.rel.substringAfterLast('/') else photos(failed.size)
+        fail("Cannot $what $whose", why)
+        relist(l)
+    }
+
+    /** The files to share [photos] as, each as it is or a copy [placeless], or `null` having said why not. */
+    suspend fun shared(photos: List<PhotoRow>, placeless: Boolean): List<File>? {
+        val l = library ?: return null
+        val root = File(_state.value.root ?: return null)
+        if (!placeless) return photos.map { root.resolve(it.rel) }
+        return withContext(Dispatchers.IO) {
+            runCatching { copies.make(photos.map { it.rel }) { rel, dest -> l.copyWithoutPlace(rel, dest.path) } }
+        }.onFailure { fail("Cannot share without the place", it) }.getOrNull()
+    }
+
+    /** What Details says of the photo at [rel], or `null` having said why not. */
+    suspend fun details(rel: String): Details? = read("Cannot read the details") { it.details(rel) }
+
+    /** The library's folders, for Browse. */
+    suspend fun folders(): List<String> = read("Cannot list the folders") { it.folders() }.orEmpty()
+
+    /** The library's tags with how many photos carry each, for Browse. */
+    suspend fun tags(): List<Tag> = read("Cannot list the tags") { it.tags() }.orEmpty()
+
+    /** What [ask] answers of the library open, `null` having said why not. */
+    private suspend fun <T> read(what: String, ask: (PhotoLibrary) -> T): T? {
+        val l = library ?: return null
+        return withContext(Dispatchers.IO) { runCatching { ask(l) } }.onFailure { fail(what, it) }.getOrNull()
+    }
+
     /** Close the library and go back to the Libraries screen. */
     fun close() {
         release(library)
         library = null
+        forget()
         _state.value = LibraryState()
+    }
+
+    /** Let go of what was asked of the library open until now, whose writes still land. */
+    private fun forget() {
+        again = false
+        asked = null
+        pending.clear()
     }
 
     fun said(message: String?) = _state.update { it.copy(message = message) }
@@ -201,14 +354,14 @@ class LibraryModel(app: Application) : AndroidViewModel(app) {
             if (library === l) _state.update(f)
         }
 
-    /** Let go of [handle] off the main thread, which stops its worker at the next folder it takes up. */
+    /** Let go of [handle] once the writes asked for have landed, which stops its worker at the next folder it takes up. */
     private fun release(handle: PhotoLibrary?) {
         val going = handle ?: return
-        Thread({ going.close() }, "library-close").start()
+        writes.launch { work.withLock { withContext(Dispatchers.IO) { going.close() } } }
     }
 
     /** Say why [what] could not be done, and log it. */
-    private fun fail(what: String, e: Throwable) = said(logged(what, e))
+    fun fail(what: String, e: Throwable) = said(logged(what, e))
 
     /** Log why [what] could not be done, in the words [failure] gives it. */
     private fun logged(what: String, e: Throwable): String =

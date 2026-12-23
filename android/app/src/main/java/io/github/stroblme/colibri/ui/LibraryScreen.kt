@@ -1,47 +1,84 @@
 package io.github.stroblme.colibri.ui
 
+import android.content.Context
 import androidx.activity.compose.BackHandler
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.safeDrawing
-import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.lazy.grid.LazyGridState
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.Icon
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.ListItem
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.unit.dp
 import io.github.stroblme.colibri.LibraryModel
+import io.github.stroblme.colibri.LibraryState
+import io.github.stroblme.colibri.R
+import io.github.stroblme.colibri.ffi.Flag
+import io.github.stroblme.colibri.ffi.PhotoRow
+import io.github.stroblme.colibri.photos
+import io.github.stroblme.colibri.share
 import java.io.File
-import java.time.LocalDate
-import java.time.format.DateTimeFormatter
-import java.time.format.FormatStyle
+import kotlinx.coroutines.launch
 
-/** The library's photos as a plain list under their capture days, newest first, each by its name and folder. */
+/** The library's photos as a grid under their capture days, one of them full screen, or a selection of them. */
 @Composable
 fun LibraryScreen(model: LibraryModel) {
     val state by model.state.collectAsState()
-    val name = File(state.root.orEmpty()).name
     val snackbar = remember { SnackbarHostState() }
+    // The whole library keeps its place while a folder, a tag or a search is shown from its top.
+    val whole = rememberSaveable(state.root, saver = LazyGridState.Saver) { LazyGridState() }
+    val part = remember(state.root, state.narrowed) { LazyGridState() }
+    val grid = if (state.narrowed == null) whole else part
+    // What is open is so again after Android ended the app in the background.
+    var open by rememberSaveable(state.root) { mutableStateOf<String?>(null) }
+    var browsing by rememberSaveable { mutableStateOf(false) }
+    var switching by rememberSaveable { mutableStateOf(false) }
+    var settings by rememberSaveable { mutableStateOf(false) }
+    var selected by remember(state.root) { mutableStateOf(emptySet<String>()) }
 
-    // Back closes the library for the Libraries screen, and Back there leaves the app.
-    BackHandler { model.close() }
+    // What is undone first is what was done last, and with nothing left Back closes the library for
+    // the Libraries screen, where Back leaves the app.
+    BackHandler {
+        when {
+            selected.isNotEmpty() -> selected = emptySet()
+            state.narrowed != null -> model.narrow(null)
+            else -> model.close()
+        }
+    }
 
     state.message?.let { message ->
         LaunchedEffect(message) {
@@ -50,58 +87,184 @@ fun LibraryScreen(model: LibraryModel) {
         }
     }
 
+    if (settings) {
+        SettingsScreen(onClose = { settings = false })
+        return
+    }
+
     Scaffold(
-        snackbarHost = { SnackbarHost(snackbar) },
-        contentWindowInsets = WindowInsets.safeDrawing,
+        snackbarHost = { SnackbarHost(snackbar, Modifier.navigationBarsPadding().padding(bottom = BarRoom)) },
+        contentWindowInsets = WindowInsets(0),
     ) { padding ->
-        Column(Modifier.fillMaxSize().padding(padding)) {
-            ScreenBar(name)
-            // The room is kept when the bar goes, so the list does not move as a walk ends.
-            Box(Modifier.fillMaxWidth().height(4.dp)) {
-                if (state.opening || state.walking) LinearProgressIndicator(Modifier.fillMaxWidth())
+        Box(Modifier.fillMaxSize().padding(padding)) {
+            val shown = open
+            if (shown != null && state.photos.isNotEmpty()) {
+                PhotoScreen(model, state, shown, onShow = { open = it }, onClose = { rel ->
+                    open = null
+                    grid.show(state, rel)
+                })
+                return@Box
             }
-            if (state.days.isEmpty()) {
-                Box(Modifier.fillMaxSize().padding(Gutter), contentAlignment = Alignment.Center) {
-                    // A failure says why where the rows would be, never that there are none.
-                    Text(
-                        state.problem ?: when {
-                            state.opening -> "Opening library…"
-                            state.walking -> "Looking for photos…"
-                            else -> "No photos in this folder"
-                        },
-                        style = MaterialTheme.typography.bodyMedium,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+            Column(Modifier.fillMaxSize().statusBarsPadding()) {
+                state.narrowed?.let { narrowed ->
+                    ScreenBar(narrowed.title) { Action(R.drawable.ic_close, "Show the whole library") { model.narrow(null) } }
+                } ?: ScreenBar(File(state.root.orEmpty()).name, "Libraries and settings", onOpen = { switching = true })
+                // The room is kept when the bar goes, so the grid does not move as a walk ends.
+                Box(Modifier.fillMaxWidth().height(4.dp)) {
+                    if (state.opening || state.walking) LinearProgressIndicator(Modifier.fillMaxWidth())
+                }
+                if (state.photos.isEmpty()) {
+                    Nothing(state)
+                } else {
+                    Grid(
+                        state = state,
+                        grid = grid,
+                        pictures = model.pictures,
+                        selected = selected,
+                        onOpen = { open = it },
+                        onSelect = { selected = if (it in selected) selected - it else selected + it },
                     )
                 }
-            } else {
-                LazyColumn(Modifier.fillMaxSize()) {
-                    for (day in state.days) {
-                        item(key = "day ${day.day}") {
-                            Caption(title(day.day), Modifier.padding(start = Gutter, end = Gutter, top = 24.dp, bottom = 8.dp))
-                        }
-                        items(day.photos, key = { it }) { rel ->
-                            ListItem(
-                                headlineContent = {
-                                    Text(rel.substringAfterLast('/'), maxLines = 1, overflow = TextOverflow.MiddleEllipsis)
-                                },
-                                // A photo at the root is in the library itself, so its name stands for the folder.
-                                supportingContent = {
-                                    Text(
-                                        rel.substringBeforeLast('/', name),
-                                        maxLines = 1,
-                                        overflow = TextOverflow.MiddleEllipsis,
-                                    )
-                                },
-                                colors = flatRow(),
-                            )
-                        }
-                    }
+            }
+            val chosen = remember(state.photos, selected) { state.photos.filter { it.rel in selected } }
+            Box(Modifier.align(Alignment.BottomCenter)) {
+                when {
+                    chosen.isNotEmpty() -> SelectionBar(model, chosen, onDone = { selected = emptySet() })
+                    !state.opening -> Pill("Browse", Modifier.navigationBarsPadding().padding(bottom = 24.dp)) { browsing = true }
                 }
             }
         }
     }
+
+    if (switching) {
+        LibraryPanel(model, state.root, onClose = { switching = false }) {
+            switching = false
+            settings = true
+        }
+    }
+    if (browsing) {
+        BrowsePanel(model, state.narrowed, onClose = { browsing = false }) {
+            browsing = false
+            selected = emptySet()
+            model.narrow(it)
+        }
+    }
 }
 
-/** A capture day as the phone's locale writes a date, or what stands for none. */
-private fun title(day: String?): String =
-    day?.let { LocalDate.parse(it).format(DateTimeFormatter.ofLocalizedDate(FormatStyle.FULL)) } ?: "No capture date"
+/** The other libraries and the way to the settings, behind the open library's name, [root]. */
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun LibraryPanel(model: LibraryModel, root: String?, onClose: () -> Unit, onSettings: () -> Unit) {
+    val pick = folderPicker(model, onPicked = onClose)
+    ModalBottomSheet(onDismissRequest = onClose, sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)) {
+        Column(Modifier.padding(bottom = 8.dp)) {
+            Libraries(model, Modifier.weight(1f, fill = false), now = root) {
+                onClose()
+                if (it != root) model.open(it)
+            }
+            Command(R.drawable.ic_folder, "Choose folder…", pick)
+            Command(R.drawable.ic_settings, "Settings", onSettings)
+        }
+    }
+}
+
+@Composable
+private fun Command(icon: Int, name: String, onClick: () -> Unit) = ListItem(
+    headlineContent = { Text(name) },
+    leadingContent = { Icon(painterResource(icon), contentDescription = null, tint = MaterialTheme.colorScheme.onSurfaceVariant) },
+    colors = flatRow(),
+    modifier = Modifier.clickable(onClick = onClick),
+)
+
+/** The room the bars and the pill take at most at the foot of the screen, over the system's own. */
+val BarRoom = 112.dp
+
+/** What stands where no photo is, a failure's reason and never that there are none. */
+@Composable
+private fun Nothing(state: LibraryState) = Box(Modifier.fillMaxSize().padding(Gutter), contentAlignment = Alignment.Center) {
+    Text(
+        state.problem ?: when {
+            state.opening -> "Opening library…"
+            state.narrowed != null -> "No photos found"
+            state.walking -> "Looking for photos…"
+            else -> "No photos in this folder"
+        },
+        style = MaterialTheme.typography.bodyMedium,
+        color = MaterialTheme.colorScheme.onSurfaceVariant,
+    )
+}
+
+/** What a selection offers, at the foot of the screen in place of the pill. */
+@Composable
+private fun SelectionBar(model: LibraryModel, chosen: List<PhotoRow>, onDone: () -> Unit) {
+    var rating by remember { mutableStateOf(false) }
+    var deleting by remember { mutableStateOf(false) }
+    Surface(color = MaterialTheme.colorScheme.surface, modifier = Modifier.fillMaxWidth()) {
+        Column(Modifier.navigationBarsPadding().padding(horizontal = 4.dp, vertical = 8.dp)) {
+            if (rating) {
+                // Lit where every photo of the selection has it.
+                val stars = chosen.map { it.stars.toInt() }.distinct().singleOrNull() ?: 0
+                val flag = chosen.map { it.flag }.distinct().singleOrNull() ?: Flag.NONE
+                Rating(
+                    stars,
+                    flag,
+                    onStars = { model.rate(chosen, it) },
+                    onFlag = { model.flag(chosen, it) },
+                    modifier = Modifier.align(Alignment.CenterHorizontally),
+                )
+            }
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Text(
+                    "${chosen.size} selected",
+                    style = MaterialTheme.typography.titleMedium,
+                    modifier = Modifier.weight(1f).padding(start = 12.dp),
+                )
+                ShareButton(model, chosen)
+                Action(R.drawable.ic_star, "Rate", on = rating) { rating = !rating }
+                Action(R.drawable.ic_delete, "Delete") { deleting = true }
+            }
+        }
+    }
+    if (deleting) {
+        // The app trashes files itself, so Android asks nothing and this is the one question.
+        AlertDialog(
+            onDismissRequest = { deleting = false },
+            title = { Text("Move ${photos(chosen.size)} to the trash?") },
+            text = {
+                val raws = if (chosen.any { it.partners.isNotEmpty() }) "A RAW goes with its JPEG. " else ""
+                Text(raws + "Android keeps its trash for 30 days, and the Files or the Photos app puts photos back from it with their ratings.")
+            },
+            confirmButton = {
+                TextButton({
+                    deleting = false
+                    model.trash(chosen)
+                    onDone()
+                }) { Text("Move to Trash") }
+            },
+            dismissButton = { TextButton({ deleting = false }) { Text("Cancel") } },
+        )
+    }
+}
+
+/** Share [photos], as they are or without their place, through Android's share sheet. */
+@Composable
+fun ShareButton(model: LibraryModel, photos: List<PhotoRow>) {
+    var asking by remember { mutableStateOf(false) }
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    fun go(placeless: Boolean) {
+        asking = false
+        scope.launch { model.shared(photos, placeless)?.let { sent(context, it, model) } }
+    }
+    Box {
+        Action(R.drawable.ic_share, "Share") { asking = true }
+        DropdownMenu(asking, onDismissRequest = { asking = false }) {
+            DropdownMenuItem(text = { Text("Share as it is") }, onClick = { go(false) })
+            DropdownMenuItem(text = { Text("Share without the place") }, onClick = { go(true) })
+        }
+    }
+}
+
+private fun sent(context: Context, files: List<File>, model: LibraryModel) {
+    runCatching { share(context, files) }.onFailure { model.fail("Cannot share", it) }
+}

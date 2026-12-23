@@ -21,6 +21,7 @@ pub mod quality;
 pub mod query;
 mod raw;
 pub mod rename;
+pub mod share;
 pub mod sidecar;
 pub mod similar;
 pub mod stack;

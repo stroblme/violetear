@@ -1,14 +1,35 @@
 package io.github.stroblme.colibri.ui
 
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.text.input.TextFieldLineLimits
+import androidx.compose.foundation.text.input.TextFieldState
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.ListItemDefaults
+import androidx.compose.material3.LocalContentColor
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.selected
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
+import io.github.stroblme.colibri.R
+import io.github.stroblme.colibri.ffi.Flag
 
 /** List rows draw on the page, on no card of their own (docs/MOBILE_DESIGN.md). */
 @Composable
@@ -17,21 +38,102 @@ fun flatRow() = ListItemDefaults.colors(containerColor = MaterialTheme.colorSche
 /** The gutter every screen keeps at its sides. */
 val Gutter: Dp = 16.dp
 
-/** A screen's name, at the top of it. */
+/** A screen's name, at the top of it, with what [end] puts beside it, or a button to what [opens] says. */
 @Composable
-fun ScreenBar(title: String) {
-    Text(
-        title,
-        style = MaterialTheme.typography.headlineSmall,
-        modifier = Modifier.fillMaxWidth().padding(start = Gutter, end = Gutter, top = 16.dp, bottom = 8.dp),
-    )
+fun ScreenBar(title: String, opens: String = "", onOpen: (() -> Unit)? = null, end: @Composable () -> Unit = {}) {
+    Row(Modifier.fillMaxWidth().padding(horizontal = 4.dp, vertical = 4.dp), verticalAlignment = Alignment.CenterVertically) {
+        Row(
+            Modifier.weight(1f, fill = onOpen == null)
+                .clip(MaterialTheme.shapes.small)
+                .then(if (onOpen == null) Modifier else Modifier.clickable(role = Role.Button, onClick = onOpen))
+                .heightIn(min = 48.dp)
+                .padding(horizontal = Gutter - 4.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Text(
+                title,
+                style = MaterialTheme.typography.headlineSmall,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.weight(1f, fill = false),
+            )
+            if (onOpen != null) Icon(painterResource(R.drawable.ic_expand_more), contentDescription = opens, Modifier.padding(start = 4.dp))
+        }
+        end()
+    }
 }
 
 /** The muted caption over a list or a part of one. */
 @Composable
-fun Caption(text: String, modifier: Modifier = Modifier) = Text(
+fun Caption(text: String, modifier: Modifier = Modifier, maxLines: Int = Int.MAX_VALUE) = Text(
     text,
     modifier,
+    maxLines = maxLines,
+    overflow = TextOverflow.Ellipsis,
     style = MaterialTheme.typography.labelMedium,
     color = MaterialTheme.colorScheme.onSurfaceVariant,
 )
+
+/** Floating action in the system accent, as the app's other primary actions are (`Button`). */
+@Composable
+fun Pill(label: String, modifier: Modifier = Modifier, onClick: () -> Unit) {
+    Surface(
+        modifier = modifier,
+        shape = MaterialTheme.shapes.extraLarge,
+        color = MaterialTheme.colorScheme.primary,
+        contentColor = MaterialTheme.colorScheme.onPrimary,
+        shadowElevation = 6.dp,
+    ) {
+        Text(
+            label,
+            style = MaterialTheme.typography.labelLarge,
+            modifier = Modifier.clickable(onClick = onClick).padding(horizontal = 32.dp, vertical = 18.dp),
+        )
+    }
+}
+
+/** The query field below a panel's list, near the thumb and above the keyboard, [onGo] taking what was typed. */
+@Composable
+fun Field(state: TextFieldState, placeholder: String, onGo: (String) -> Unit) {
+    OutlinedTextField(
+        state = state,
+        placeholder = { Text(placeholder) },
+        lineLimits = TextFieldLineLimits.SingleLine,
+        shape = MaterialTheme.shapes.large,
+        // A query is no prose, so the keyboard corrects nothing in it.
+        keyboardOptions = KeyboardOptions(autoCorrectEnabled = false, imeAction = ImeAction.Search),
+        onKeyboardAction = { onGo(state.text.toString()) },
+        modifier = Modifier.fillMaxWidth().padding(Gutter),
+    )
+}
+
+/** An icon that acts, [label] saying what it does to who cannot see it, 48 dp each way. */
+@Composable
+fun Action(icon: Int, label: String, on: Boolean = false, onClick: () -> Unit) {
+    IconButton(onClick, Modifier.semantics { selected = on }) {
+        Icon(
+            painterResource(icon),
+            contentDescription = label,
+            tint = if (on) MaterialTheme.colorScheme.primary else LocalContentColor.current,
+        )
+    }
+}
+
+/**
+ * The stars and the flags, as the desktop's culling keys give them. A tap on the last star given
+ * or on the flag set takes it away.
+ */
+@Composable
+fun Rating(stars: Int, flag: Flag, onStars: (Int) -> Unit, onFlag: (Flag) -> Unit, modifier: Modifier = Modifier) {
+    Row(modifier) {
+        for (n in 1..5) {
+            Action(
+                if (n <= stars) R.drawable.ic_star else R.drawable.ic_star_outline,
+                if (n == 1) "1 star" else "$n stars",
+                on = n <= stars,
+            ) { onStars(if (n == stars) 0 else n) }
+        }
+        Action(R.drawable.ic_check, "Pick", on = flag == Flag.PICK) { onFlag(if (flag == Flag.PICK) Flag.NONE else Flag.PICK) }
+        Action(R.drawable.ic_close, "Reject", on = flag == Flag.REJECT) { onFlag(if (flag == Flag.REJECT) Flag.NONE else Flag.REJECT) }
+    }
+}
