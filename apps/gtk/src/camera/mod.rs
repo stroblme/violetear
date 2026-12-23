@@ -34,7 +34,7 @@ const RETRY: Duration = Duration::from_millis(10);
 const STALLED: Duration = Duration::from_secs(1);
 /// How long a setting asked of the camera shows as asked before the strip goes back to what the
 /// camera says, since a setting can take seconds.
-const PENDING: Duration = Duration::from_secs(5);
+pub(crate) const PENDING: Duration = Duration::from_secs(5);
 /// A shot's thumbnail in the strip, and the last shot on the stage, the spec's xx-large.
 const THUMB: u32 = 128;
 const STAGE: u32 = 1024;
@@ -97,6 +97,8 @@ struct Dial {
     current: RefCell<Value>,
     /// The value picked, until the camera reports it.
     asked: RefCell<Option<Value>>,
+    /// Counts the picks, so only the newest one's timer gives up on it.
+    picks: Cell<u32>,
     /// Set while the dropdown is changed to show the camera, which then asks nothing of it.
     syncing: Cell<bool>,
 }
@@ -339,6 +341,7 @@ impl Camera {
                     values: RefCell::default(),
                     current: RefCell::new(Value::Int(0)),
                     asked: RefCell::default(),
+                    picks: Cell::new(0),
                     syncing: Cell::new(false),
                 })
             })
@@ -497,16 +500,23 @@ impl Camera {
         dial.asked.replace(Some(value.clone()));
         dial.sync();
         self.ask(Command::Set(dial.code, value.clone()));
+        let nth = dial.picks.get() + 1;
+        dial.picks.set(nth);
         let (weak, dial) = (self.window.clone(), dial.clone());
         glib::timeout_add_local_once(PENDING, move || {
-            if *dial.asked.borrow() != Some(value) {
+            // A later pick, or the camera taking this one, ended it.
+            if dial.picks.get() != nth || dial.asked.borrow().is_none() {
                 return;
             }
             dial.asked.take();
             dial.sync();
             if let Some(window) = weak.upgrade() {
                 let kept = colibri_camera::label(dial.code, &dial.current.borrow());
-                window.toast(&format!("The camera kept {} at {kept}", dial.name));
+                let asked = colibri_camera::label(dial.code, &value);
+                let name = dial.name;
+                window.toast(&format!(
+                    "The camera kept {name} at {kept} instead of {asked}"
+                ));
             }
         });
     }

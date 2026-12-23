@@ -69,6 +69,8 @@ struct State {
     /// The settings written, each with its value and the reads of the settings left until it
     /// shows.
     writes: Vec<(u16, Vec<u8>, u32)>,
+    /// Whether the settings written wait until let go.
+    held: bool,
     /// When the last live-view frame was handed over, and how many were.
     frame_at: Option<Instant>,
     frames: u32,
@@ -99,6 +101,7 @@ impl Fake {
             early: 0,
             props: PROPS.to_vec(),
             writes: Vec::new(),
+            held: false,
             frame_at: None,
             frames: 0,
             reported: 0,
@@ -158,6 +161,11 @@ impl Fake {
         let start = at + 6 + 2 * width(prop.kind);
         state.props.splice(start..at + n, form);
         state.changed();
+    }
+
+    /// Hold the settings written from now on until let go, as a busy body does, or let them go.
+    pub fn hold(&self, held: bool) {
+        self.state().held = held;
     }
 
     /// How many live-view frames were handed over.
@@ -222,7 +230,7 @@ impl State {
 
     /// The settings as they read now, with the settings written whose time came.
     fn read_props(&mut self) -> Vec<u8> {
-        for write in &mut self.writes {
+        for write in self.writes.iter_mut().filter(|_| !self.held) {
             write.2 -= 1;
         }
         let (due, waiting) = std::mem::take(&mut self.writes)

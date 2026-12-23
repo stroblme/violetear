@@ -4,8 +4,8 @@
 //! responder standing in for the camera's SSH forward.
 
 use super::{after_paint, fail, ms, quit, ready, shot, soon, until};
-use crate::camera::Camera;
 use crate::camera::wifi::{Dialog, STAND_IN_KEY};
+use crate::camera::{Camera, PENDING};
 use crate::window::Window;
 use colibri_camera::{EXPOSURE_BIAS, F_NUMBER, Fake, ISO, SHUTTER_SPEED};
 use gtk::glib;
@@ -465,8 +465,10 @@ async fn live(window: &Rc<Window>, camera: &Rc<Camera>, fake: &Fake) {
     }
 }
 
-/// Pick ISO 400, which shows as asked until the fake camera reports it a few reads later, then
-/// turn its shutter dial and give it a lens of other apertures, which the strip follows.
+/// Pick ISO 400, which shows as asked until the fake camera reports it a few reads later, then ISO
+/// 800 and ISO 400 again while the camera holds it, which stays asked past the first pick's
+/// timer until its own gives up on it, then turn its shutter dial and give it a lens of other
+/// apertures, which the strip follows.
 async fn settings(window: &Rc<Window>, camera: &Rc<Camera>, fake: &Fake) {
     let win = window.window.downgrade();
     let never = "the strip never showed the camera's settings";
@@ -490,6 +492,7 @@ async fn settings(window: &Rc<Window>, camera: &Rc<Camera>, fake: &Fake) {
             "ISO 400 did not show as asked until the camera took it",
         );
     }
+    repick(&win, camera, fake, asked).await;
     fake.change(SHUTTER_SPEED, 0x1_00fa);
     fake.choices(F_NUMBER, &APERTURES);
     let followed = || {
@@ -511,6 +514,59 @@ async fn settings(window: &Rc<Window>, camera: &Rc<Camera>, fake: &Fake) {
         fail(
             "camera",
             "the camera's own exposure compensation could be set from the strip",
+        );
+    }
+}
+
+/// Pick ISO 800, then ISO 400 again while the camera holds it, before the timer of the pick of ISO
+/// 400 made at `first` ends, and see the second pick of ISO 400 stay asked past that timer, as
+/// only its own timer judges it.
+async fn repick(
+    win: &glib::WeakRef<adw::ApplicationWindow>,
+    camera: &Camera,
+    fake: &Fake,
+    first: Instant,
+) {
+    let iso = |want: &'static str| {
+        move || {
+            camera
+                .dial(ISO)
+                .filter(|(label, pending, ..)| label == want && !pending)
+        }
+    };
+    if !camera.pick(ISO, 800) {
+        fail("camera", "ISO 800 is not among the strip's choices");
+    }
+    soon(win, 10, "camera", "ISO 800 never applied", iso("800")).await;
+    fake.hold(true);
+    let wait =
+        |until: Instant| glib::timeout_future(until.saturating_duration_since(Instant::now()));
+    // Its own timer ends a while after the first one's.
+    wait(first + PENDING / 2).await;
+    camera.pick(ISO, 400);
+    wait(first + PENDING + Duration::from_secs(1)).await;
+    let held = camera
+        .dial(ISO)
+        .is_some_and(|(label, pending, ..)| label == "400" && pending);
+    let never = "the second pick of ISO 400 never gave up";
+    let (kept, ..) = soon(win, 10, "camera", never, || {
+        camera.dial(ISO).filter(|(_, pending, ..)| !pending)
+    })
+    .await;
+    fake.hold(false);
+    soon(
+        win,
+        10,
+        "camera",
+        "the held ISO 400 never applied",
+        iso("400"),
+    )
+    .await;
+    println!("bench camera repicked ISO=400 held={held} kept={kept}");
+    if !held || kept != "800" {
+        fail(
+            "camera",
+            "the timer of an earlier pick judged ISO 400 picked again",
         );
     }
 }
