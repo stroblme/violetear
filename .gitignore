@@ -12,8 +12,6 @@ CLAUDE.md
 /.flatpak-builder
 /.claude/worktrees
 docs/research
-# Logins for checks against a real camera or server.
-.env
 # Android: the cross-built libraries, the generated bindings and Gradle's own state.
 /android/app/src/main/jniLibs/
 /android/app/build/
