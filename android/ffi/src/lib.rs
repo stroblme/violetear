@@ -16,6 +16,42 @@ use colibri_core::query::Query;
 
 uniffi::setup_scaffolding!();
 
+/// The core's warnings, a failed rescan's reason among them, into logcat, where Android keeps an
+/// app's log, as nothing else on the phone receives them. Set once, the first open's.
+#[cfg(target_os = "android")]
+fn log_to_logcat() {
+    struct Logcat;
+    impl std::io::Write for Logcat {
+        fn write(&mut self, line: &[u8]) -> std::io::Result<usize> {
+            #[link(name = "log")]
+            unsafe extern "C" {
+                fn __android_log_write(
+                    priority: i32,
+                    tag: *const std::ffi::c_char,
+                    text: *const std::ffi::c_char,
+                ) -> i32;
+            }
+            // `ANDROID_LOG_WARN`, which a warning is.
+            const WARN: i32 = 5;
+            let text = String::from_utf8_lossy(line).trim_end().replace('\0', "");
+            if let Ok(text) = std::ffi::CString::new(text) {
+                // SAFETY: both strings are NUL-terminated and outlive the call.
+                unsafe { __android_log_write(WARN, c"colibri".as_ptr(), text.as_ptr()) };
+            }
+            Ok(line.len())
+        }
+
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+    let _ = (tracing_subscriber::fmt())
+        .with_writer(|| Logcat)
+        .without_time()
+        .with_max_level(tracing_subscriber::filter::LevelFilter::WARN)
+        .try_init();
+}
+
 /// Why a call failed, in the core's words, which read as the end of "Cannot <what>: <why>".
 #[derive(Debug, thiserror::Error, uniffi::Error)]
 pub enum ColibriError {
@@ -89,6 +125,8 @@ impl PhotoLibrary {
     /// [`rescan`](Self::rescan).
     #[uniffi::constructor]
     pub fn open(root: String, cache: String) -> Answer<Self> {
+        #[cfg(target_os = "android")]
+        log_to_logcat();
         let (inner, events) =
             library::Library::open_unwatched_at(Path::new(&root), Path::new(&cache))?;
         Ok(PhotoLibrary {
@@ -117,11 +155,6 @@ impl PhotoLibrary {
         // A walk's every photo is one `Changed`, and one of a run says it all.
         narrowed.dedup();
         narrowed
-    }
-
-    /// Every folder of the library, relative to its root, the root itself being `""`.
-    pub fn folders(&self) -> Answer<Vec<String>> {
-        Ok(self.inner.folders()?)
     }
 
     /// The photos in `folder` and every folder below it, `""` being the whole library, newest
@@ -177,7 +210,7 @@ mod tests {
         let mut newest_first = days.clone();
         newest_first.sort_by(|a, b| b.cmp(a));
         assert_eq!(days, newest_first);
-        assert!(days[0].is_some() && library.folders().unwrap().len() > 1);
+        assert!(days[0].is_some());
 
         std::fs::copy(root.join(&photos[0].rel), root.join("landed.jpg")).unwrap();
         library.rescan().unwrap();

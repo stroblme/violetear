@@ -667,6 +667,7 @@ dependencies = [
  "colibri-core",
  "tempfile",
  "thiserror",
+ "tracing-subscriber",
  "uniffi",
 ]
 

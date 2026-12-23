@@ -29,6 +29,10 @@ colibri-core.workspace = true
 thiserror.workspace = true
 uniffi = "0.32"
 
+# The core's warnings into logcat (`log_to_logcat`), with no more of the crate than its formatter.
+[target.'cfg(target_os = "android")'.dependencies]
+tracing-subscriber = { version = "0.3", default-features = false, features = ["fmt", "std"] }
+
 [dev-dependencies]
 colibri-core = { workspace = true, features = ["test-support"] }
 tempfile.workspace = true

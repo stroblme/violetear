@@ -2,5 +2,5 @@
 [bindings.kotlin]
 package_name = "io.github.stroblme.colibri.ffi"
 cdylib_name = "colibri_android"
-# Android's own Cleaner, which every version the app runs on has.
+# Android's SystemCleaner from API 34, where uniffi trusts it, and JNA's cleaner below that.
 android = true
