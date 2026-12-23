@@ -435,9 +435,9 @@
 //!   opens `DSCF0401.JPG` in the loupe with the Edit pane in front, turns the wheel over a slider
 //!   and over the crop's aspect with every section open and prints `bench sidebar scroll
 //!   slider=kept pane=moved aspect=kept controllers=0` once the pane alone scrolled, presses `Y`
-//!   through `build-aux/xtest.py`, and prints `bench split unedited toggle=hidden y=off edited=true
-//!   room-kept=true` once raising its exposure a stop has drawn the header's Before and After in
-//!   the room it kept, while `Y` before it turned nothing on. Then it presses `Y` again and prints
+//!   through `build-aux/xtest.py`, and prints `bench split unedited toggle=hidden y=off edited=true`
+//!   once raising its exposure a stop has shown the header's Before and After, while `Y` before it
+//!   turned nothing on. Then it presses `Y` again and prints
 //!   `bench split on left=<a>-><b>
 //!   right=<a>-><b> header=true` once the left of the divider shows the original and the right
 //!   the edit, `bench split dragged at=0.75` once a drag moved the divider a quarter of the photo,

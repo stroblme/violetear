@@ -226,9 +226,8 @@ impl Window {
         );
         header.pack_end(&redo);
         header.pack_end(&undo);
-        // Its room kept while the Edit pane edits the loupe's photo, and drawn while the photo
-        // differs from its baseline (`Window::sync_front`), off the keyboard's way, which `Y`
-        // covers.
+        // Shown while the Edit pane edits the loupe's photo and it differs from its baseline
+        // (`Window::sync_front`), off the keyboard's way, which `Y` covers.
         let before_after = gtk::ToggleButton::builder()
             .icon_name("view-dual-symbolic")
             .tooltip_text("Before and After (Y)")

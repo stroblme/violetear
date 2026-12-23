@@ -646,11 +646,10 @@ impl Window {
         // The split view is the loupe's whose photo the Edit pane edits.
         let edited =
             (self.loupe()).filter(|_| facts.front == Front::Loupe && self.edit.item().is_some());
-        self.before_after.set_visible(edited.is_some());
-        // Drawn only while the photo differs from its baseline or the split view is on to turn
-        // off, in room kept meanwhile, so the header never shifts under a slider's first drag.
+        // Shown while the photo differs from its baseline, or while the split view is on to turn
+        // off.
         let compares = (edited.as_ref()).is_some_and(|l| l.split_on() || l.differs());
-        self.before_after.set_child_visible(compares);
+        self.before_after.set_visible(compares);
         self.before_after
             .set_active(edited.is_some_and(|l| l.split_on()));
         let zoom = match facts.zoom {
