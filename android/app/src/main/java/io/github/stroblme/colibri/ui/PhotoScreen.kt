@@ -29,6 +29,8 @@ import androidx.compose.foundation.pager.rememberPagerState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.Surface
@@ -54,6 +56,7 @@ import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalView
+import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
@@ -63,7 +66,9 @@ import io.github.stroblme.colibri.LibraryModel
 import io.github.stroblme.colibri.LibraryState
 import io.github.stroblme.colibri.R
 import io.github.stroblme.colibri.ffi.Details
+import io.github.stroblme.colibri.ffi.Mark
 import io.github.stroblme.colibri.ffi.PhotoRow
+import io.github.stroblme.colibri.play
 import java.io.File
 import java.time.LocalDateTime
 import java.time.format.DateTimeFormatter
@@ -127,6 +132,7 @@ fun PhotoScreen(model: LibraryModel, state: LibraryState, open: String, onClose:
                             modifier = Modifier.align(Alignment.CenterHorizontally),
                         )
                         Row(Modifier.fillMaxWidth()) {
+                            ShareButton(model, listOf(photo))
                             Spacer(Modifier.weight(1f))
                             Action(R.drawable.ic_info, "Details") { details = true }
                         }
@@ -214,6 +220,12 @@ private fun Page(
                     translationY = zoom.offset.y
                 },
             )
+        }
+        if (photo.mark == Mark.VIDEO) {
+            IconButton(
+                onClick = { runCatching { play(context, file) }.onFailure { model.fail("Cannot play this video", it) } },
+                modifier = Modifier.background(Shade, MaterialTheme.shapes.extraLarge),
+            ) { Icon(painterResource(R.drawable.ic_play), "Play", Modifier.size(32.dp), tint = Color.White) }
         }
     }
 }

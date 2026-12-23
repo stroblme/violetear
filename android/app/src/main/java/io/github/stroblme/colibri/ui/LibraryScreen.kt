@@ -1,8 +1,10 @@
 package io.github.stroblme.colibri.ui
 
+import android.content.Context
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -11,11 +13,14 @@ import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.lazy.grid.LazyGridState
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -23,24 +28,33 @@ import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
 import io.github.stroblme.colibri.LibraryModel
 import io.github.stroblme.colibri.LibraryState
+import io.github.stroblme.colibri.R
+import io.github.stroblme.colibri.ffi.Flag
+import io.github.stroblme.colibri.ffi.PhotoRow
+import io.github.stroblme.colibri.share
 import java.io.File
+import kotlinx.coroutines.launch
 
-/** The library's photos as a grid under their capture days or one of them full screen. */
+/** The library's photos as a grid under their capture days, one of them full screen, or a selection of them. */
 @Composable
 fun LibraryScreen(model: LibraryModel) {
     val state by model.state.collectAsState()
     val snackbar = remember { SnackbarHostState() }
     val grid = remember(state.root) { LazyGridState() }
     var open by remember(state.root) { mutableStateOf<String?>(null) }
+    var selected by remember(state.root) { mutableStateOf(emptySet<String>()) }
 
-    // Back closes the library for the Libraries screen, where Back leaves the app.
-    BackHandler { model.close() }
+    // What is undone first is what was done last, and with nothing left Back closes the library for
+    // the Libraries screen, where Back leaves the app.
+    BackHandler { if (selected.isNotEmpty()) selected = emptySet() else model.close() }
 
     state.message?.let { message ->
         LaunchedEffect(message) {
@@ -75,9 +89,15 @@ fun LibraryScreen(model: LibraryModel) {
                         state = state,
                         grid = grid,
                         pictures = model.pictures,
+                        selected = selected,
                         onOpen = { open = it },
+                        onSelect = { selected = if (it in selected) selected - it else selected + it },
                     )
                 }
+            }
+            val chosen = remember(state.photos, selected) { state.photos.filter { it.rel in selected } }
+            if (chosen.isNotEmpty()) {
+                Box(Modifier.align(Alignment.BottomCenter)) { SelectionBar(model, chosen) }
             }
         }
     }
@@ -98,4 +118,58 @@ private fun Nothing(state: LibraryState) = Box(Modifier.fillMaxSize().padding(Gu
         style = MaterialTheme.typography.bodyMedium,
         color = MaterialTheme.colorScheme.onSurfaceVariant,
     )
+}
+
+/** What a selection offers, at the foot of the screen. */
+@Composable
+private fun SelectionBar(model: LibraryModel, chosen: List<PhotoRow>) {
+    var rating by remember { mutableStateOf(false) }
+    Surface(color = MaterialTheme.colorScheme.surface, modifier = Modifier.fillMaxWidth()) {
+        Column(Modifier.navigationBarsPadding().padding(horizontal = 4.dp, vertical = 8.dp)) {
+            if (rating) {
+                // Lit where every photo of the selection has it.
+                val stars = chosen.map { it.stars.toInt() }.distinct().singleOrNull() ?: 0
+                val flag = chosen.map { it.flag }.distinct().singleOrNull() ?: Flag.NONE
+                Rating(
+                    stars,
+                    flag,
+                    onStars = { model.rate(chosen, it) },
+                    onFlag = { model.flag(chosen, it) },
+                    modifier = Modifier.align(Alignment.CenterHorizontally),
+                )
+            }
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Text(
+                    "${chosen.size} selected",
+                    style = MaterialTheme.typography.titleMedium,
+                    modifier = Modifier.weight(1f).padding(start = 12.dp),
+                )
+                ShareButton(model, chosen)
+                Action(R.drawable.ic_star, "Rate", on = rating) { rating = !rating }
+            }
+        }
+    }
+}
+
+/** Share [photos], as they are or without their place, through Android's share sheet. */
+@Composable
+fun ShareButton(model: LibraryModel, photos: List<PhotoRow>) {
+    var asking by remember { mutableStateOf(false) }
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    fun go(placeless: Boolean) {
+        asking = false
+        scope.launch { model.shared(photos, placeless)?.let { sent(context, it, model) } }
+    }
+    Box {
+        Action(R.drawable.ic_share, "Share") { asking = true }
+        DropdownMenu(asking, onDismissRequest = { asking = false }) {
+            DropdownMenuItem(text = { Text("Share as it is") }, onClick = { go(false) })
+            DropdownMenuItem(text = { Text("Share without the place") }, onClick = { go(true) })
+        }
+    }
+}
+
+private fun sent(context: Context, files: List<File>, model: LibraryModel) {
+    runCatching { share(context, files) }.onFailure { model.fail("Cannot share", it) }
 }

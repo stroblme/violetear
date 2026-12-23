@@ -4,7 +4,7 @@ import android.content.Context
 import android.graphics.Bitmap
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
-import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.gestures.calculateZoom
@@ -47,6 +47,7 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
 import io.github.stroblme.colibri.Cell
@@ -71,14 +72,16 @@ private val Gap = 2.dp
 
 /**
  * [state]'s photos as square tiles under their capture days, scrolled as [grid] says. A tap opens
- * one.
+ * one, or selects it while any is [selected], which a long press starts.
  */
 @Composable
 fun Grid(
     state: LibraryState,
     grid: LazyGridState,
     pictures: Pictures,
+    selected: Set<String>,
     onOpen: (String) -> Unit,
+    onSelect: (String) -> Unit,
 ) {
     val context = LocalContext.current
     val prefs = remember { context.getSharedPreferences("grid", Context.MODE_PRIVATE) }
@@ -123,7 +126,9 @@ fun Grid(
                             File(state.root.orEmpty(), photo.rel),
                             edge,
                             pictures,
-                            onTap = { onOpen(photo.rel) },
+                            photo.rel in selected,
+                            onTap = { if (selected.isEmpty()) onOpen(photo.rel) else onSelect(photo.rel) },
+                            onHold = { onSelect(photo.rel) },
                         )
                     }
                 }
@@ -179,7 +184,9 @@ private fun Tile(
     file: File,
     edge: Int,
     pictures: Pictures,
+    selected: Boolean,
     onTap: () -> Unit,
+    onHold: () -> Unit,
 ) {
     val key = "${photo.rel} ${photo.stamp}"
     // A smaller picture, kept from more columns, stands in until the sharper one is made, and a
@@ -193,13 +200,16 @@ private fun Tile(
     Box(
         Modifier
             .aspectRatio(1f)
-            .background(MaterialTheme.colorScheme.outlineVariant)
-            .clickable(onClick = onTap)
+            .background(if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outlineVariant)
+            .combinedClickable(onLongClick = onHold, onLongClickLabel = "Select", onClick = onTap)
             .semantics {
                 contentDescription = listOfNotNull(name, *said(photo).toTypedArray()).joinToString()
+                this.selected = selected
             },
     ) {
-        picture?.let { Picture(it, ContentScale.Crop, Modifier.fillMaxSize().alpha(if (photo.flag == Flag.REJECT) 0.4f else 1f)) }
+        // One selected lies inset on the accent, which shows whatever its colours are.
+        val inset = if (selected) 8.dp else 0.dp
+        picture?.let { Picture(it, ContentScale.Crop, Modifier.fillMaxSize().padding(inset).alpha(if (photo.flag == Flag.REJECT) 0.4f else 1f)) }
         val set = badge(photo)
         if (set.isNotEmpty()) Badge(set, Modifier.align(Alignment.BottomStart))
         when (photo.mark) {

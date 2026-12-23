@@ -35,6 +35,7 @@ class LibraryModel(app: Application) : AndroidViewModel(app) {
 
     val recents = Recents(app)
     val pictures = Pictures(File(app.cacheDir, "thumbnails"))
+    private val copies = Copies(app)
 
     /**
      * Where the index goes. It is a disposable cache, but `cacheDir` is what Android empties under
@@ -199,6 +200,7 @@ class LibraryModel(app: Application) : AndroidViewModel(app) {
     fun rescan() {
         val l = library ?: return
         val now = _state.value
+        viewModelScope.launch(Dispatchers.IO) { copies.clear() }
         if (now.gone) return open(now.root ?: return)
         if (now.walking) {
             again = true
@@ -252,6 +254,16 @@ class LibraryModel(app: Application) : AndroidViewModel(app) {
         val whose = if (failed.size == 1) photo.rel.substringAfterLast('/') else photos(failed.size)
         fail("Cannot $what $whose", why)
         relist(l)
+    }
+
+    /** The files to share [photos] as, each as it is or a copy [placeless], or `null` having said why not. */
+    suspend fun shared(photos: List<PhotoRow>, placeless: Boolean): List<File>? {
+        val l = library ?: return null
+        val root = File(_state.value.root ?: return null)
+        if (!placeless) return photos.map { root.resolve(it.rel) }
+        return withContext(Dispatchers.IO) {
+            runCatching { copies.make(photos.map { it.rel }) { rel, dest -> l.copyWithoutPlace(rel, dest.path) } }
+        }.onFailure { fail("Cannot share without the place", it) }.getOrNull()
     }
 
     /** What Details says of the photo at [rel], or `null` having said why not. */
