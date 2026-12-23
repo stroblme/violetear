@@ -339,7 +339,7 @@ pub fn rename(window: &Rc<Window>) {
                 };
                 let landed = UNDO.with_borrow(Option::is_some);
                 let viewer = loupe.viewer();
-                if landed && !viewer.spinners().0 && viewer.zoom_now().is_some() {
+                if landed && !viewer.spinning() && viewer.zoom_now().is_some() {
                     let rel = loupe.item().map(|i| i.rel()).unwrap_or_default();
                     println!("bench rename decoded {}", names(std::slice::from_ref(&rel)));
                     if !rel.contains("-x.") {

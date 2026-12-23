@@ -7,10 +7,10 @@
 //! photo. The owner may draw over the photo (`add_overlay`) and show something of its own in
 //! place of the decode (`on_show_as`), as the loupe shows an edit.
 //!
-//! A decode that takes a moment shows a spinner in the photo's place (`loading.rs`), and a whole
-//! decode for a zoom a small one in the corner over the preview it sharpens. Where the owner wants
-//! it, as the loupe does, a photo still decoding shows its thumbnail blurred in its place instead,
-//! with the corner's spinner, and the blur fades away as the decode lands.
+//! A decode that takes a moment shows a spinner in the photo's place (`loading.rs`), while a whole
+//! decode for a zoom keeps the preview up as it is. Where the owner wants it, as the loupe does, a
+//! photo still decoding shows its thumbnail blurred in its place instead, and the blur fades away
+//! as the decode lands.
 
 use crate::decodes::{self, Decodes, Shown};
 use crate::item::Item;
@@ -54,11 +54,8 @@ pub struct Viewer {
     sizer: gtk::Overlay,
     picture: gtk::Picture,
     failed: adw::StatusPage,
-    /// The preview's decode on its way, and the whole decode a zoom asked for with the corner
-    /// that says a sharper photo is coming.
+    /// The preview's decode on its way.
     wait: Wait,
-    sharpening: Wait,
-    sharper: gtk::Box,
     /// Where the pointer is over the view, what Ctrl+scroll zooms around.
     pointer: Rc<Cell<Option<(f64, f64)>>>,
     decodes: Rc<Decodes>,
@@ -104,22 +101,6 @@ impl Viewer {
         // drawn over it as large as itself.
         let stage = gtk::Overlay::builder().child(&scroller).build();
         let pointer = zoom::track_pointer(&stage);
-        // A spinner small and in a corner over the preview, which stays meanwhile, on the pill a
-        // badge over a photo has, so it reads over light and dark photos alike.
-        let sharpening = loading::spinner(16);
-        sharpening.set_margin_top(3);
-        sharpening.set_margin_bottom(3);
-        let sharper = gtk::Box::builder()
-            .halign(gtk::Align::End)
-            .valign(gtk::Align::Start)
-            .margin_top(12)
-            .margin_end(12)
-            .can_target(false)
-            .visible(false)
-            .css_classes(["osd", "colibri-badge"])
-            .build();
-        sharper.append(&sharpening);
-        stage.add_overlay(&sharper);
         let page = gtk::Stack::builder()
             .transition_duration(loading::FADE_MS)
             .build();
@@ -134,8 +115,6 @@ impl Viewer {
             picture,
             failed,
             wait: Wait::default(),
-            sharpening: Wait::default(),
-            sharper,
             pointer,
             decodes: decodes.clone(),
             item: RefCell::default(),
@@ -325,7 +304,6 @@ impl Viewer {
         self.zoom.set(None);
         self.next
             .set(zoom.map(|zoom| (zoom, centre.map(|c| c.unwrap_or(0.5)))));
-        self.sharpened();
         self.stand_in.take();
         // Ended at once where the photo is decoded already, unless the owner has nothing to show
         // for it yet.
@@ -337,9 +315,8 @@ impl Viewer {
         self.page.set_visible_child_name("photo");
         self.stand_in.replace(self.stand_in_of(item));
         if self.stand_in.borrow().is_some() {
-            // The stand-in is the photo, only softer, so the corner says a sharper one is coming.
+            // The stand-in is the photo, only softer, so no spinner covers it.
             self.wait.done();
-            self.sharpen();
             self.draw_stand_in();
         }
         self.decodes.decode(item, self.edge());
@@ -411,27 +388,9 @@ impl Viewer {
         self.next
             .set(zoom.map(|zoom| (zoom, centre.map(|c| c.unwrap_or(0.5)))));
         self.wait.done();
-        self.sharpened();
         self.stand_in.take();
         set_class(&self.picture, BLURRED, false);
         self.picture.set_paintable(None::<&gdk::Paintable>);
-    }
-
-    /// Say in the corner that a sharper photo is coming, once it has taken a moment, as the
-    /// loupe renders the part of an edit in view.
-    pub fn sharpen(&self) {
-        let sharper = self.sharper.downgrade();
-        self.sharpening.start(move || {
-            if let Some(sharper) = sharper.upgrade() {
-                sharper.set_visible(true);
-            }
-        });
-    }
-
-    /// Stop saying a sharper photo is coming, as it has landed or the photo is no longer shown.
-    pub fn sharpened(&self) {
-        self.sharpening.done();
-        self.sharper.set_visible(false);
     }
 
     /// Put up the decode of `rel` that has landed, if it is the photo shown: a preview fitted, or
@@ -441,10 +400,7 @@ impl Viewer {
             return;
         }
         match whole {
-            true => {
-                self.sharpened();
-                self.repaint();
-            }
+            true => self.repaint(),
             false => self.display(),
         }
     }
@@ -458,9 +414,7 @@ impl Viewer {
     /// Show what is decoded for the photo, fitted, and tell the owner, who may have nothing to
     /// show for it until later. A stand-in's blur fades away from the photo as it is drawn.
     fn display(&self) {
-        if self.stand_in.take().is_some() {
-            self.sharpened();
-        }
+        self.stand_in.take();
         set_class(&self.picture, BLURRED, false);
         match self.decoded() {
             Some(Shown::Photo { .. }) => self.set_zoom(None, None),
@@ -624,9 +578,8 @@ impl Viewer {
         if more
             && f64::from(full.0) * zoom > f64::from(texture.width())
             && let Some(item) = self.item()
-            && self.decodes.decode_whole(&item)
         {
-            self.sharpen();
+            self.decodes.decode_whole(&item);
         }
     }
 
@@ -693,15 +646,12 @@ impl Viewer {
         self.lay_on_photo();
         self.next.set(None);
         self.wait.done();
-        self.sharpened();
     }
 
-    /// Whether the spinner is up in the photo's place, and the one in the corner over it, for
-    /// `COLIBRI_BENCH_LOADING`.
+    /// Whether the spinner is up in the photo's place, for `COLIBRI_BENCH_LOADING`.
     #[cfg(feature = "bench")]
-    pub fn spinners(&self) -> (bool, bool) {
-        let loading = self.page.visible_child_name().as_deref() == Some(LOADING);
-        (loading, self.sharper.is_visible())
+    pub fn spinning(&self) -> bool {
+        self.page.visible_child_name().as_deref() == Some(LOADING)
     }
 
     /// The point of the view at `at`, fractions of its width and height, in the window's

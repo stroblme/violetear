@@ -374,9 +374,9 @@ impl Decodes {
     }
 
     /// Decode `item` whole, for a zoom past its preview, and hold it in place of the preview where
-    /// it lands, answering whether it was asked for now. A photo with no more pixels than its
-    /// preview, or whose decode is on its way, asks nothing.
-    pub fn decode_whole(self: &Rc<Self>, item: &Item) -> bool {
+    /// it lands. A photo with no more pixels than its preview, or whose decode is on its way, asks
+    /// nothing.
+    pub fn decode_whole(self: &Rc<Self>, item: &Item) {
         let rel = item.rel();
         let Some(Shown::Photo {
             texture: preview,
@@ -385,13 +385,13 @@ impl Decodes {
             pixels,
         }) = self.get(&rel)
         else {
-            return false;
+            return;
         };
         let Some(source) = self.source() else {
-            return false;
+            return;
         };
         let Some(dropped) = self.ask(item) else {
-            return false;
+            return;
         };
         // Held as it was asked for, so a second zoom meanwhile asks nothing more.
         self.keep(
@@ -441,10 +441,9 @@ impl Decodes {
                     },
                 );
             }
-            // Told of one that failed too, so its view stops saying a sharper photo is coming.
+            // Told of one that failed too, so its view draws what it holds again.
             decodes.tell(&rel, true);
         });
-        true
     }
 
     /// How many photos are held, for `COLIBRI_BENCH_SURVEY_FOLLOW`.
