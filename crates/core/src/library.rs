@@ -41,7 +41,8 @@ pub enum Event {
     Unwatched,
     /// The analysis pass measured `measured` photos, so their hashes and quality scores are in
     /// the index and the duplicate, similar and quality views can be asked again, and has `left`
-    /// more to measure, none once it is done.
+    /// more to measure, none once it is done, which a batch of none says where it stopped short of
+    /// the photos it said were left.
     Analysed {
         measured: usize,
         left: usize,
@@ -440,6 +441,7 @@ fn work(
             .build()
             .map_err(|e| Error::Library(format!("the analysis threads: {e}")))?,
         stop,
+        measuring: false,
     };
     // Before the walk, which then lists each photo under the name it had before the rename.
     let put_back = crate::rename::recover(root);
@@ -491,6 +493,8 @@ struct Worker<'a> {
     /// The analysis pass's own threads, apart from the global pool the window's work runs on.
     analysers: rayon::ThreadPool,
     stop: &'a AtomicBool,
+    /// Whether the pass's last batch said photos were left to measure.
+    measuring: bool,
 }
 
 impl Worker<'_> {
@@ -548,9 +552,24 @@ impl Worker<'_> {
         Ok(())
     }
 
+    /// Measure a batch of the photos the analysis pass has yet to ([`measure`](Self::measure)).
+    /// Whether more may wait. A pass that stops with photos its last batch said were left, as they
+    /// went from the library or the batch failed, says it ended with a batch of none all the same,
+    /// so the window lets go of its bar.
+    fn analyse(&mut self) -> Result<bool> {
+        let measured = self.measure();
+        if !matches!(measured, Ok(true)) && std::mem::take(&mut self.measuring) {
+            let _ = self.events.send(Event::Analysed {
+                measured: 0,
+                left: 0,
+            });
+        }
+        measured
+    }
+
     /// Measure a batch of the photos the analysis pass has yet to, on its own threads, and write
     /// what it found. Whether more may wait.
-    fn analyse(&mut self) -> Result<bool> {
+    fn measure(&mut self) -> Result<bool> {
         use rayon::prelude::*;
         let batch = self.index.unanalysed(ANALYSE_BATCH)?;
         if batch.is_empty() {
@@ -572,6 +591,7 @@ impl Worker<'_> {
             measured: batch.len(),
             left,
         });
+        self.measuring = left > 0;
         Ok(batch.len() == ANALYSE_BATCH)
     }
 }
@@ -980,6 +1000,45 @@ mod tests {
             };
             image::Rgb([level, level, level / 2])
         })
+    }
+
+    /// Photos the pass said were left that go from the library before its next batch end it with a
+    /// batch saying none is, so a window filling its bar by them lets go of it. The worker is
+    /// driven by hand, as the watcher's news of the photos going would race its batches.
+    #[test]
+    fn a_pass_whose_photos_go_ends_saying_none_is_left() {
+        let root = tempfile::tempdir_in("/tmp").unwrap();
+        let photo = |n: usize| root.path().join(format!("{n}.png"));
+        for n in 0..ANALYSE_BATCH + 4 {
+            picture(true, (64, 48)).save(photo(n)).unwrap();
+        }
+        let cache = tempfile::tempdir().unwrap();
+        let (events, heard) = mpsc::channel();
+        let stop = AtomicBool::new(false);
+        let db = index::path_in(cache.path(), root.path()).unwrap();
+        let mut worker = Worker {
+            root: root.path(),
+            index: Index::open_at(&db).unwrap(),
+            watcher: Watcher::new(|_| {}).unwrap(),
+            events: &events,
+            analysers: rayon::ThreadPoolBuilder::new().build().unwrap(),
+            stop: &stop,
+            measuring: false,
+        };
+        worker.walk("").unwrap();
+        assert!(worker.analyse().unwrap(), "a whole batch, with 4 left");
+        for n in 0..ANALYSE_BATCH + 4 {
+            fs::remove_file(photo(n)).unwrap();
+        }
+        worker.walk("").unwrap();
+        assert!(!worker.analyse().unwrap(), "nothing left to measure");
+        let said: Vec<usize> = (heard.try_iter())
+            .filter_map(|event| match event {
+                Event::Analysed { left, .. } => Some(left),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(said, [4, 0]);
     }
 
     #[test]
