@@ -74,7 +74,8 @@ colibri-cli query ~/Pictures "rating:>=4 taken:2025"
 
 ### Android
 
-An Android app is on its way, and for now it opens a library folder on the phone and lists its photos.
+An Android app is on its way, and for now it is a gallery over a library folder on the phone, where you rate, search, share and delete your photos.
+A shared photo can leave its place behind, and a deleted one goes to Android's own trash.
 To build it from source, install a JDK 21 and the Android SDK and NDK, then build a debug APK.
 
 ```sh
