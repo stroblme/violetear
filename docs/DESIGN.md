@@ -61,7 +61,7 @@ It follows the [GNOME Human Interface Guidelines](https://developer.gnome.org/hi
   The connection is let go while the sidecars are written, so a read never waits for their fsync, and a lock of their own keeps two writes of one photo from crossing.
   Where Lightroom's sidecar fails after a RAW's own landed, the row waits for that news instead.
 - **Library and culling come first.**
-  Editing works on rendered formats (JPEG, PNG, HEIF, AVIF, TIFF, JPEG XL, WebP), and a RAW is developed by a decode stage in front of the same pipeline, so it is edited, saved and exported like any photo (user decision 2026-12-17).
+  Editing works on rendered formats (JPEG, PNG, TIFF, WebP and GIF, with HEIF, AVIF and JPEG XL waiting for a decoder each), and a RAW is developed by a decode stage in front of the same pipeline, so it is edited, saved and exported like any photo (user decision 2026-12-17).
   A file's kind is told by its extension, any case, and a `.xmp` is never a photo.
 - **Metadata lives in XMP sidecars.**
   Ratings, flags, colour labels, tags, captions and places go into `<name>.<ext>.xmp` beside each file, RAW and video included, which digiKam and darktable read under the same name.
@@ -293,7 +293,7 @@ It follows the [GNOME Human Interface Guidelines](https://developer.gnome.org/hi
   The JPEG decoder took 0.54 s of it, and zune-jpeg offers no decode scaled in the DCT.
   HEIF, AVIF, JPEG XL and video are refused until each has a decoder of its own, while a RAW is developed.
 - **A RAW's embedded picture** (`raw`) is its thumbnail and stands in for its development in the loupe, the full-size one where it holds one, else its preview, else its thumbnail, turned by the RAW's own orientation and read through `rawler` (pure Rust, LGPL-2.1, user decision 2026-12-17), which develops it too.
-  rawler reads the previews of ARW, CR2, CR3, DNG, NEF, PEF, RAF, RW2 and Hasselblad's 3FR and of no other format yet, an ORF among them, and gives a camera it does not know no decoder, so such a RAW keeps the broken-image sign.
+  rawler reads the previews of ARW, SR2, CR2, CR3, DNG, NEF, NRW, PEF, RAF, RW2 and Hasselblad's 3FR and of no other format yet, an ORF among them, and gives a camera it does not know no decoder, so such a RAW keeps the broken-image sign.
   Its capture time, camera, lens, exposure, place and orientation come through rawler too where `kamadak-exif` reads none, as of a CR3, RAF, ORF or RW2, with the camera named as rawler cleans it, `Sony` for `SONY` and `EOS R6` beside the make `Canon`.
   rawler maps a file with `MAP_POPULATE`, which reads all of it, so colibri hands it the file's first 8 MiB and the whole file only where those fail, as a CR3's metadata does, part of which lies at its end, while a head padded with zeros would decode a preview cut short as if it were whole.
 - **A RAW is developed** (`raw::develop`) through rawler into linear Rec.2020, at half its size for a screen's preview and whole for a part at 100 %, a save, an export and a print.
