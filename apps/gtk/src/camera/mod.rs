@@ -738,16 +738,6 @@ impl Camera {
             .to_string_lossy()
             .into_owned();
         self.landed.set(self.landed.get() + 1);
-        let shots = match self.landed.get() {
-            1 => "1 shot".to_string(),
-            n => format!("{n} shots"),
-        };
-        let from = match self.ready.borrow().as_ref() {
-            Some(name) => self.connected(name),
-            None => "Taking shots over FTP".to_string(),
-        };
-        self.said
-            .set_label(&format!("{from}, {shots}, the last as {rel}"));
         let picture = gtk::Picture::builder()
             .content_fit(gtk::ContentFit::Cover)
             .width_request(96)
