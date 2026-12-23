@@ -35,6 +35,7 @@ class LibraryModel(app: Application) : AndroidViewModel(app) {
 
     val recents = Recents(app)
     val pictures = Pictures(File(app.cacheDir, "thumbnails"))
+    private val trash = Trash(app)
     private val copies = Copies(app)
 
     /**
@@ -58,11 +59,12 @@ class LibraryModel(app: Application) : AndroidViewModel(app) {
 
     /**
      * What the user changed and the core has not written yet, laid over each listing meanwhile, so
-     * one read before the write puts nothing back. Main thread.
+     * one read before the write puts nothing back. A photo's change to `null` takes it off the
+     * list. Main thread.
      */
     private val pending = mutableListOf<Edit>()
 
-    private class Edit(val rels: Set<String>, val change: (PhotoRow) -> PhotoRow)
+    private class Edit(val rels: Set<String>, val trashed: Boolean = false, val change: (PhotoRow) -> PhotoRow?)
 
     /**
      * Held by each listing and each write, one at a time in the order asked, so a listing shows a
@@ -178,7 +180,10 @@ class LibraryModel(app: Application) : AndroidViewModel(app) {
     /** [state] with every [pending] change laid over its photos. */
     private fun edited(state: LibraryState): LibraryState {
         if (pending.isEmpty()) return state
-        return state.copy(photos = state.photos.map { photo -> pending.fold(photo) { p, edit -> if (p.rel in edit.rels) edit.change(p) else p } })
+        val photos = state.photos.mapNotNull { photo ->
+            pending.fold<Edit, PhotoRow?>(photo) { p, edit -> if (p != null && p.rel in edit.rels) edit.change(p) else p }
+        }
+        return state.copy(photos = photos, cells = if (photos.size == state.photos.size) state.cells else cells(photos))
     }
 
     /** A walk of [l] ended, so the bar goes, unless a return asked for another meanwhile. */
@@ -188,6 +193,8 @@ class LibraryModel(app: Application) : AndroidViewModel(app) {
             again = false
             ask(l)
         } else {
+            // The walk left out what the trash took, so its listing needs no change laid over it.
+            pending.removeAll { it.trashed }
             _state.update { it.copy(walking = false) }
         }
     }
@@ -200,7 +207,10 @@ class LibraryModel(app: Application) : AndroidViewModel(app) {
     fun rescan() {
         val l = library ?: return
         val now = _state.value
-        viewModelScope.launch(Dispatchers.IO) { copies.clear() }
+        viewModelScope.launch(Dispatchers.IO) {
+            trash.sweep()
+            copies.clear()
+        }
         if (now.gone) return open(now.root ?: return)
         if (now.walking) {
             again = true
@@ -234,7 +244,7 @@ class LibraryModel(app: Application) : AndroidViewModel(app) {
         write: (PhotoLibrary, List<String>) -> Unit,
     ) {
         val l = library ?: return
-        val edit = Edit(photos.mapTo(HashSet()) { it.rel }, change)
+        val edit = Edit(photos.mapTo(HashSet()) { it.rel }, change = change)
         pending += edit
         _state.update(::edited)
         writes.launch {
@@ -245,6 +255,30 @@ class LibraryModel(app: Application) : AndroidViewModel(app) {
             }
             pending -= edit
             refused(l, what, failed)
+        }
+    }
+
+    /** Move [photos] and their partners to Android's trash, their sidecars staying for a restore ([Trash]). */
+    fun trash(photos: List<PhotoRow>) {
+        val l = library ?: return
+        val root = File(_state.value.root ?: return)
+        val edit = Edit(photos.mapTo(HashSet()) { it.rel }, trashed = true) { null }
+        pending += edit
+        _state.update(::edited)
+        writes.launch {
+            val failed = work.withLock {
+                withContext(Dispatchers.IO) {
+                    photos.mapNotNull { photo ->
+                        runCatching {
+                            for (rel in photo.files) trash.put(root.resolve(rel), l.sidecars(rel).map(::File))
+                        }.exceptionOrNull()?.let { photo to it }
+                    }
+                }
+            }
+            if (failed.isNotEmpty()) pending -= edit
+            refused(l, "move to the trash", failed)
+            // The walk takes the rows out of the index.
+            if (library === l) rescan()
         }
     }
 

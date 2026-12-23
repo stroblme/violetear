@@ -63,4 +63,13 @@ class DaysTest {
         assertEquals(row("a.jpg", stars = 2), rejected.rated(2))
         assertEquals(row("a.jpg", stars = 2, flag = Flag.PICK), rejected.rated(2).flagged(Flag.PICK))
     }
+
+    @Test
+    fun `a sidecar waits for its photo in the trash, follows one gone for good and is forgotten with one back`() {
+        assertEquals(Fate.WAITS, fate(folder = true, photo = false, sidecar = true, trashed = true))
+        assertEquals(Fate.WAITS, fate(folder = false, photo = false, sidecar = false, trashed = false))
+        assertEquals(Fate.FOLLOWS, fate(folder = true, photo = false, sidecar = true, trashed = false))
+        assertEquals(Fate.FORGOTTEN, fate(folder = true, photo = true, sidecar = true, trashed = false))
+        assertEquals(Fate.FORGOTTEN, fate(folder = true, photo = false, sidecar = false, trashed = true))
+    }
 }

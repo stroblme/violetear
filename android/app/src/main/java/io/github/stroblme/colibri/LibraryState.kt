@@ -40,7 +40,7 @@ internal fun cells(photos: List<PhotoRow>): List<Cell> = buildList(photos.size +
     }
 }
 
-/** A photo's files, its partners' too, which its rating, its flag reach. */
+/** A photo's files, its partners' too, which its rating, its flag and the trash reach. */
 val PhotoRow.files: List<String> get() = listOf(rel) + partners
 
 /** The photo with [stars], which lift a reject, as the core writes them (`Meta::set_rating`). */

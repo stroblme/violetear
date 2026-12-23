@@ -13,6 +13,7 @@ import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.lazy.grid.LazyGridState
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.LinearProgressIndicator
@@ -22,6 +23,7 @@ import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
@@ -39,6 +41,7 @@ import io.github.stroblme.colibri.LibraryState
 import io.github.stroblme.colibri.R
 import io.github.stroblme.colibri.ffi.Flag
 import io.github.stroblme.colibri.ffi.PhotoRow
+import io.github.stroblme.colibri.photos
 import io.github.stroblme.colibri.share
 import java.io.File
 import kotlinx.coroutines.launch
@@ -97,7 +100,7 @@ fun LibraryScreen(model: LibraryModel) {
             }
             val chosen = remember(state.photos, selected) { state.photos.filter { it.rel in selected } }
             if (chosen.isNotEmpty()) {
-                Box(Modifier.align(Alignment.BottomCenter)) { SelectionBar(model, chosen) }
+                Box(Modifier.align(Alignment.BottomCenter)) { SelectionBar(model, chosen, onDone = { selected = emptySet() }) }
             }
         }
     }
@@ -122,8 +125,9 @@ private fun Nothing(state: LibraryState) = Box(Modifier.fillMaxSize().padding(Gu
 
 /** What a selection offers, at the foot of the screen. */
 @Composable
-private fun SelectionBar(model: LibraryModel, chosen: List<PhotoRow>) {
+private fun SelectionBar(model: LibraryModel, chosen: List<PhotoRow>, onDone: () -> Unit) {
     var rating by remember { mutableStateOf(false) }
+    var deleting by remember { mutableStateOf(false) }
     Surface(color = MaterialTheme.colorScheme.surface, modifier = Modifier.fillMaxWidth()) {
         Column(Modifier.navigationBarsPadding().padding(horizontal = 4.dp, vertical = 8.dp)) {
             if (rating) {
@@ -146,8 +150,28 @@ private fun SelectionBar(model: LibraryModel, chosen: List<PhotoRow>) {
                 )
                 ShareButton(model, chosen)
                 Action(R.drawable.ic_star, "Rate", on = rating) { rating = !rating }
+                Action(R.drawable.ic_delete, "Delete") { deleting = true }
             }
         }
+    }
+    if (deleting) {
+        // The app trashes files itself, so Android asks nothing and this is the one question.
+        AlertDialog(
+            onDismissRequest = { deleting = false },
+            title = { Text("Move ${photos(chosen.size)} to the trash?") },
+            text = {
+                val raws = if (chosen.any { it.partners.isNotEmpty() }) "A RAW goes with its JPEG. " else ""
+                Text(raws + "Android keeps its trash for 30 days, and the Files or the Photos app puts photos back from it with their ratings.")
+            },
+            confirmButton = {
+                TextButton({
+                    deleting = false
+                    model.trash(chosen)
+                    onDone()
+                }) { Text("Move to Trash") }
+            },
+            dismissButton = { TextButton({ deleting = false }) { Text("Cancel") } },
+        )
     }
 }
 
