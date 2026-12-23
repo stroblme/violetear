@@ -21,7 +21,9 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
@@ -29,12 +31,13 @@ import io.github.stroblme.colibri.LibraryModel
 import io.github.stroblme.colibri.LibraryState
 import java.io.File
 
-/** The library's photos as a grid under their capture days. */
+/** The library's photos as a grid under their capture days or one of them full screen. */
 @Composable
 fun LibraryScreen(model: LibraryModel) {
     val state by model.state.collectAsState()
     val snackbar = remember { SnackbarHostState() }
     val grid = remember(state.root) { LazyGridState() }
+    var open by remember(state.root) { mutableStateOf<String?>(null) }
 
     // Back closes the library for the Libraries screen, where Back leaves the app.
     BackHandler { model.close() }
@@ -51,6 +54,14 @@ fun LibraryScreen(model: LibraryModel) {
         contentWindowInsets = WindowInsets(0),
     ) { padding ->
         Box(Modifier.fillMaxSize().padding(padding)) {
+            val shown = open
+            if (shown != null && state.photos.isNotEmpty()) {
+                PhotoScreen(model, state, shown, onClose = { rel ->
+                    open = null
+                    grid.show(state, rel)
+                })
+                return@Box
+            }
             Column(Modifier.fillMaxSize().statusBarsPadding()) {
                 ScreenBar(File(state.root.orEmpty()).name)
                 // The room is kept when the bar goes, so the grid does not move as a walk ends.
@@ -64,6 +75,7 @@ fun LibraryScreen(model: LibraryModel) {
                         state = state,
                         grid = grid,
                         pictures = model.pictures,
+                        onOpen = { open = it },
                     )
                 }
             }

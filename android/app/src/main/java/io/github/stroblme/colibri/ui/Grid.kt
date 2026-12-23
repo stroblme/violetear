@@ -4,6 +4,7 @@ import android.content.Context
 import android.graphics.Bitmap
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.gestures.calculateZoom
@@ -69,13 +70,15 @@ private const val KEY = "columns"
 private val Gap = 2.dp
 
 /**
- * [state]'s photos as square tiles under their capture days, scrolled as [grid] says.
+ * [state]'s photos as square tiles under their capture days, scrolled as [grid] says. A tap opens
+ * one.
  */
 @Composable
 fun Grid(
     state: LibraryState,
     grid: LazyGridState,
     pictures: Pictures,
+    onOpen: (String) -> Unit,
 ) {
     val context = LocalContext.current
     val prefs = remember { context.getSharedPreferences("grid", Context.MODE_PRIVATE) }
@@ -120,6 +123,7 @@ fun Grid(
                             File(state.root.orEmpty(), photo.rel),
                             edge,
                             pictures,
+                            onTap = { onOpen(photo.rel) },
                         )
                     }
                 }
@@ -133,6 +137,13 @@ fun Grid(
 private fun Cell.key(photos: List<PhotoRow>): String = when (this) {
     is Cell.Day -> "day $day"
     is Cell.Photo -> photos[at].rel
+}
+
+/** Bring the photo at [rel] into view where it is not, as Back from it does. */
+fun LazyGridState.show(state: LibraryState, rel: String) {
+    val at = state.photos.indexOfFirst { it.rel == rel }
+    val cell = state.cells.indexOf(Cell.Photo(at))
+    if (cell >= 0 && layoutInfo.visibleItemsInfo.none { it.index == cell }) requestScrollToItem(cell)
 }
 
 /**
@@ -168,6 +179,7 @@ private fun Tile(
     file: File,
     edge: Int,
     pictures: Pictures,
+    onTap: () -> Unit,
 ) {
     val key = "${photo.rel} ${photo.stamp}"
     // A smaller picture, kept from more columns, stands in until the sharper one is made, and a
@@ -182,6 +194,7 @@ private fun Tile(
         Modifier
             .aspectRatio(1f)
             .background(MaterialTheme.colorScheme.outlineVariant)
+            .clickable(onClick = onTap)
             .semantics {
                 contentDescription = listOfNotNull(name, *said(photo).toTypedArray()).joinToString()
             },
