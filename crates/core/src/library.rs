@@ -69,6 +69,8 @@ enum Msg {
     /// The library is stopped or gone, which wakes a worker waiting for news. The watcher holds
     /// a sender too, so the inbox never closes by itself.
     Stop,
+    /// Walk the whole library again, as asked for by [`Library::rescan`].
+    Rescan,
 }
 
 pub struct Library {
@@ -94,6 +96,18 @@ impl Library {
     /// [`open`](Self::open) with the index under `cache` in place of colibri's cache dir, as a
     /// test or a drill keeps it.
     pub fn open_at(root: &Path, cache: &Path) -> Result<(Library, Receiver<Event>)> {
+        Library::open_with(root, cache, true)
+    }
+
+    /// [`open_at`](Self::open_at) with neither the watcher nor the analysis pass, as the phone
+    /// opens a library, since inotify loses events on Android's shared storage and the pass
+    /// decodes four whole photos at once. The worker walks it at once and again at each
+    /// [`rescan`](Self::rescan).
+    pub fn open_unwatched_at(root: &Path, cache: &Path) -> Result<(Library, Receiver<Event>)> {
+        Library::open_with(root, cache, false)
+    }
+
+    fn open_with(root: &Path, cache: &Path, watched: bool) -> Result<(Library, Receiver<Event>)> {
         let db = index::path_in(cache, root)?;
         // Made here, so a read right after the open finds the tables.
         let index = Index::open_at(&db)?;
@@ -107,7 +121,7 @@ impl Library {
             .name("colibri-library".to_string())
             .spawn(move || {
                 report_end(&events, || {
-                    match work(&worker_root, &db, news, &asked, &events, &stopped) {
+                    match work(&worker_root, &db, news, &asked, &events, &stopped, watched) {
                         Err(Error::Cancelled) => Ok(()),
                         ended => ended,
                     }
@@ -175,11 +189,20 @@ impl Library {
             .name("colibri-loose".to_string())
             .spawn(move || {
                 let _watching = watcher;
-                // Until the library's `Stop`, as the watcher holds a sender too.
-                while let Ok(Msg::News(news)) = asked.recv() {
+                // Until the library's `Stop`, as the watcher holds a sender too. A rescan lists the
+                // folder again as dropped news does, and ends as a library's walk does.
+                while let Ok(msg) = asked.recv() {
+                    let (news, asked_for) = match msg {
+                        Msg::News(news) => (news, false),
+                        Msg::Rescan => (News::Rescan, true),
+                        Msg::Stop => break,
+                    };
                     match take_loose(&shared, &root, news) {
                         Ok(walked) => report(&events, walked),
                         Err(e) => tracing::warn!("indexing {}: {e}", root.display()),
+                    }
+                    if asked_for {
+                        let _ = events.send(Event::Walked);
                     }
                 }
             })
@@ -363,6 +386,14 @@ impl Library {
         Ok(true)
     }
 
+    /// Walk the whole library again, a loose folder's own photos alone, which reports through the
+    /// same events and ends in [`Event::Walked`] even where the walk fails, since an unwatched
+    /// library's window waits for it, and the rows wait for a root that is gone to come back.
+    pub fn rescan(&self) -> Result<()> {
+        (self.inbox.send(Msg::Rescan))
+            .map_err(|_| Error::Library("its worker has ended".to_string()))
+    }
+
     /// Stop the worker, which ends at the next folder or batch it takes up, while the reads go
     /// on from the index as it is. A window stops the library it lets go of, which a long query
     /// may still hold, so the next one's worker waits for no more than that ([`worker_lock`]).
@@ -416,7 +447,8 @@ fn worker_lock(db: &Path) -> Arc<Mutex<()>> {
 
 /// The worker's life: the walk, then the watcher's news until the library is dropped, with the
 /// analysis pass a batch at a time whenever no news waits. It ends as [`Error::Cancelled`] where
-/// `stop` cut a walk short.
+/// `stop` cut a walk short. An unwatched library has neither watcher nor pass, so the worker
+/// waits for a rescan.
 fn work(
     root: &Path,
     db: &Path,
@@ -424,6 +456,7 @@ fn work(
     asked: &Receiver<Msg>,
     events: &Sender<Event>,
     stop: &AtomicBool,
+    watched: bool,
 ) -> Result<()> {
     let lock = worker_lock(db);
     // A worker before it that panicked has still ended.
@@ -431,14 +464,22 @@ fn work(
     let mut worker = Worker {
         root,
         index: Index::open_at(db)?,
-        watcher: Watcher::new(move |n| {
-            let _ = news.send(Msg::News(n));
-        })?,
+        watcher: watched
+            .then(|| {
+                Watcher::new(move |n| {
+                    let _ = news.send(Msg::News(n));
+                })
+            })
+            .transpose()?,
         events,
-        analysers: rayon::ThreadPoolBuilder::new()
-            .num_threads(ANALYSE_THREADS)
-            .thread_name(|i| format!("colibri-analyse-{i}"))
-            .build()
+        analysers: watched
+            .then(|| {
+                rayon::ThreadPoolBuilder::new()
+                    .num_threads(ANALYSE_THREADS)
+                    .thread_name(|i| format!("colibri-analyse-{i}"))
+                    .build()
+            })
+            .transpose()
             .map_err(|e| Error::Library(format!("the analysis threads: {e}")))?,
         stop,
         measuring: false,
@@ -474,6 +515,13 @@ fn work(
             Msg::News(News::Rescan) => worker.walk("").map(|()| {
                 let _ = events.send(Event::Walked);
             }),
+            Msg::Rescan => {
+                let walked = worker.walk("");
+                if !matches!(walked, Err(Error::Cancelled)) {
+                    let _ = events.send(Event::Walked);
+                }
+                walked
+            }
             Msg::News(News::Paths(paths)) => worker.take(&paths),
         };
         unanalysed = true;
@@ -488,10 +536,12 @@ fn work(
 struct Worker<'a> {
     root: &'a Path,
     index: Index,
-    watcher: Watcher,
+    /// `None` for an unwatched library.
+    watcher: Option<Watcher>,
     events: &'a Sender<Event>,
-    /// The analysis pass's own threads, apart from the global pool the window's work runs on.
-    analysers: rayon::ThreadPool,
+    /// The analysis pass's own threads, apart from the global pool the window's work runs on, and
+    /// `None` for an unwatched library, which has no pass.
+    analysers: Option<rayon::ThreadPool>,
     stop: &'a AtomicBool,
     /// Whether the pass's last batch said photos were left to measure.
     measuring: bool,
@@ -503,7 +553,7 @@ impl Worker<'_> {
         let started = std::time::Instant::now();
         let (watcher, events) = (&mut self.watcher, self.events);
         let watch = &mut |d: &Path| {
-            if watcher.watch(d) {
+            if watcher.as_mut().is_some_and(|w| w.watch(d)) {
                 let _ = events.send(Event::Unwatched);
             }
         };
@@ -516,8 +566,10 @@ impl Worker<'_> {
             walked.removed.len(),
             started.elapsed()
         );
-        for rel in &walked.gone {
-            self.watcher.unwatch(&self.root.join(rel));
+        if let Some(watcher) = &mut self.watcher {
+            for rel in &walked.gone {
+                watcher.unwatch(&self.root.join(rel));
+            }
         }
         // A walk of the whole library ends in `Event::Walked`, which lists the folders again.
         if walked.folders && !dir.is_empty() {
@@ -571,12 +623,15 @@ impl Worker<'_> {
     /// what it found. Whether more may wait.
     fn measure(&mut self) -> Result<bool> {
         use rayon::prelude::*;
+        let Some(analysers) = &self.analysers else {
+            return Ok(false);
+        };
         let batch = self.index.unanalysed(ANALYSE_BATCH)?;
         if batch.is_empty() {
             return Ok(false);
         }
         let root = self.root;
-        let measured: Vec<_> = self.analysers.install(|| {
+        let measured: Vec<_> = analysers.install(|| {
             (batch.par_iter())
                 .map(|(_, rel, _)| caught(rel, || quality::measure(&root.join(rel))))
                 .collect()
@@ -767,6 +822,9 @@ mod tests {
         fs::copy(alps.join("IMG_0101.JPG"), &landed).unwrap();
         until(&events, &Event::Changed("IMG_0199.JPG".to_string()));
         assert!(loose.photo_at("IMG_0199.JPG").unwrap().is_some());
+        // A rescan lists the folder again and leaves its watch on.
+        loose.rescan().unwrap();
+        until(&events, &Event::Walked);
         fs::create_dir(alps.join("edited")).unwrap();
         fs::copy(&landed, alps.join("edited/IMG_0199.JPG")).unwrap();
         fs::remove_file(&landed).unwrap();
@@ -808,6 +866,25 @@ mod tests {
         drop(library);
         let (_library, events) = Library::open_at(root.path(), cache.path()).unwrap();
         assert_eq!(until(&events, &Event::Walked), [Event::Walked]);
+    }
+
+    /// An unwatched library walks once and hears nothing more, of a photo landing or of the
+    /// analysis pass, until a rescan walks it again through the same events.
+    #[test]
+    fn an_unwatched_library_hears_nothing_until_it_is_asked_to_rescan() {
+        let root = library();
+        let cache = tempfile::tempdir().unwrap();
+        let (library, events) = Library::open_unwatched_at(root.path(), cache.path()).unwrap();
+        until(&events, &Event::Walked);
+        fs::write(root.path().join("Scans/new.jpg"), "x").unwrap();
+        let heard = events.recv_timeout(Duration::from_secs(1));
+        assert!(heard.is_err(), "{heard:?}");
+        library.rescan().unwrap();
+        let rescanned = until(&events, &Event::Walked);
+        assert_eq!(
+            rescanned,
+            [Event::Changed("Scans/new.jpg".into()), Event::Walked]
+        );
     }
 
     /// A library opened again waits for the worker of the one before it, so two never write one

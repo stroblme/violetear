@@ -1,0 +1,6 @@
+# How the Kotlin bindings are generated, read by `uniffi-bindgen` (`make bindings`).
+[bindings.kotlin]
+package_name = "io.github.stroblme.colibri.ffi"
+cdylib_name = "colibri_android"
+# Android's SystemCleaner from API 34, where uniffi trusts it, and JNA's cleaner below that.
+android = true

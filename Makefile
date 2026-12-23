@@ -44,9 +44,25 @@ export DISPLAY_NUM ?= 99
 SERVER_ARCHES := x86_64 aarch64
 SERVER_BIN     = $(TARGET_ROOT)/$(1)-unknown-linux-musl/server/colibri-cli
 
+# Android, as accent builds it. The two ABIs the APK ships are the phone's and the emulator's, and
+# `jniLibs/<abi>` is where Gradle packs a bare `.so` and Android's linker finds it by name.
+ANDROID_ABIS    := arm64-v8a x86_64
+ANDROID_TARGETS := aarch64-linux-android x86_64-linux-android
+JNI_LIBS        := android/app/src/main/jniLibs
+# A release cross build takes Cargo.toml's `android` profile, release with its symbols stripped,
+# and the release APKs `android-dist`, which `apk-release` hands the cross build Gradle runs.
+ANDROID_PROFILE ?= android
+ANDROID_PROFILE_FLAG := $(if $(filter release,$(PROFILE)),--profile $(ANDROID_PROFILE),)
+# uniffi keeps its metadata in the symbols that profile strips, so the bindings are read out of a
+# host build of the same crate, in the dev profile the generator itself is built with.
+HOST_FFI_LIB := $(TARGET_ROOT)/debug/libcolibri_android.so
+# The NDK's own readelf for the 16 KB check, which a machine building for Android always has.
+ANDROID_NDK_HOME ?= $(firstword $(wildcard $(HOME)/Android/Sdk/ndk/*))
+READELF ?= $(ANDROID_NDK_HOME)/toolchains/llvm/prebuilt/linux-x86_64/bin/llvm-readelf
+
 .DEFAULT_GOAL := all
 .PHONY: all core gtk gtk-bench cli dist server install uninstall icons world run test fmt fmt-check clippy check xvfb \
-        smoke drills shot library help
+        smoke drills shot library help android-tools android bindings apk apk-release android-test android-check
 
 ## all: build everything, core plus the desktop app and colibri-cli
 all: core gtk cli
@@ -224,6 +240,58 @@ $(LIBRARY)/.gen-library: crates/core/examples/gen-library/main.rs crates/core/ex
 shot: gtk-bench xvfb
 	build-aux/headless.sh COLIBRI_BENCH_SHOT=$(abspath $(SHOT)) timeout 60 $(TARGET_DIR)/colibri $(OPEN)
 	@test -s $(SHOT) || { echo "shot: no picture at $(SHOT)"; exit 1; }
+
+## android-tools: install what a cross build needs (rust targets, cargo-ndk)
+android-tools:
+	rustup target add $(ANDROID_TARGETS)
+	@command -v cargo-ndk >/dev/null || $(CARGO) install cargo-ndk --locked
+
+## android: cross-build the FFI crate for every Android ABI into the APK's jniLibs
+android:
+	@command -v cargo-ndk >/dev/null || { echo "cargo-ndk is missing: run 'make android-tools'"; exit 1; }
+	$(CARGO) ndk $(foreach abi,$(ANDROID_ABIS),-t $(abi)) -o $(JNI_LIBS) \
+		build $(ANDROID_PROFILE_FLAG) -p colibri-android
+
+## bindings: generate the Kotlin bindings from a host build of the FFI crate
+bindings:
+	$(CARGO) build -q -p colibri-android --features cli
+	$(CARGO) run -q -p colibri-android --features cli --bin uniffi-bindgen -- \
+		generate --library $(HOST_FFI_LIB) \
+		--language kotlin --out-dir android/app/build/generated/uniffi
+
+## android-test: run the app's own unit tests (needs a JDK and the SDK)
+android-test:
+	cd android && ./gradlew testDebugUnitTest
+
+## apk: build the debug APKs, one per ABI (Gradle runs the cross build and the bindings itself)
+apk:
+	cd android && ./gradlew assembleDebug
+
+## apk-release: build the release APKs, one per ABI, unsigned
+#
+# Whoever publishes a build signs it with their own key, so `apksigner sign` is their last step.
+apk-release:
+	cd android && ANDROID_PROFILE=android-dist ./gradlew assembleRelease
+
+## android-check: the Android gate, the FFI crate linted and tested on the host, then cross-built
+android-check: $(LIBRARY)/.gen-library
+	$(CARGO) fmt --all --check
+	$(CARGO) clippy -p colibri-android --all-targets --locked -- -D warnings
+	COLIBRI_TEST_LIBRARY=$(abspath $(LIBRARY)) $(CARGO) test -p colibri-android --locked
+	@# The camera crate as Android builds it, its USB left out, and the FFI crate's Android-only code.
+	$(CARGO) ndk $(foreach abi,$(ANDROID_ABIS),-t $(abi)) clippy -p colibri-camera -p colibri-android --locked -- -D warnings
+	$(MAKE) android
+	@# Android 15 runs some devices with 16 KB pages, where a library laid out for 4 KB does not
+	@# load at all, so every LOAD segment must be aligned to 0x4000. A library with no segment
+	@# fails too, since sh has no pipefail and a missing readelf would pass every one.
+	@for abi in $(ANDROID_ABIS); do \
+		for so in $(JNI_LIBS)/$$abi/*.so; do \
+			test -f "$$so" || { echo "$(JNI_LIBS)/$$abi holds no library"; exit 1; }; \
+			$(READELF) -lW "$$so" | awk -v f="$$so" -v r="$(READELF)" '/LOAD/ { n++; if ($$NF != "0x4000") { print f " is not 16 KB aligned: " $$NF; bad=1 } } END { if (!n) print f ": no LOAD segment from " r; exit bad || !n }' \
+				|| exit 1; \
+			echo "$$so: 16 KB aligned"; \
+		done; \
+	done
 
 ## help: list the targets
 help:

@@ -274,7 +274,7 @@ fn land(temp: tempfile::TempPath, to: &Path) -> Result<()> {
 /// a FUSE daemon without the flag), a check goes first instead, which a file made in between still
 /// beats.
 fn rename_noreplace(from: &Path, to: &Path) -> io::Result<()> {
-    #[cfg(target_os = "linux")]
+    #[cfg(any(target_os = "linux", target_os = "android"))]
     {
         use std::os::unix::ffi::OsStrExt;
         let c = |path: &Path| std::ffi::CString::new(path.as_os_str().as_bytes());
