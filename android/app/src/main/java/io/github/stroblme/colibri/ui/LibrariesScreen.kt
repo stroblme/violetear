@@ -56,21 +56,7 @@ import kotlinx.coroutines.withContext
 fun LibrariesScreen(model: LibraryModel) {
     val context = LocalContext.current
     var granted by remember { mutableStateOf(hasAllFiles()) }
-    var libraries by remember { mutableStateOf(model.recents.list()) }
-    // Each return looks again, as another app may have moved a folder meanwhile.
-    var returns by remember { mutableStateOf(0) }
-    // Those whose folder is gone, looked for off the main thread, and only where access lets the
-    // app see a folder at all.
-    val gone by produceState(emptySet<String>(), libraries, granted, returns) {
-        value = if (!granted) emptySet() else withContext(Dispatchers.IO) {
-            libraries.filterNot { File(it).isDirectory }.toSet()
-        }
-    }
-
-    val pick = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocumentTree()) { uri ->
-        uri ?: return@rememberLauncherForActivityResult
-        pathOf(uri)?.let(model::open) ?: model.said("Cannot open this folder: pick it from this phone's own storage")
-    }
+    val pick = folderPicker(model)
 
     // A folder that could not be opened comes back here, and this is where it says why.
     val snackbar = remember { SnackbarHostState() }
@@ -115,53 +101,87 @@ fun LibrariesScreen(model: LibraryModel) {
                 Spacer(Modifier.height(24.dp))
             }
 
-            Button(onClick = { pick.launch(null) }, enabled = granted) { Text("Choose folder") }
+            Button(onClick = pick, enabled = granted) { Text("Choose folder") }
 
-            if (libraries.isNotEmpty()) {
-                Spacer(Modifier.height(32.dp))
-                Caption("Libraries")
-                LazyColumn(Modifier.weight(1f, fill = false)) {
-                    items(libraries, key = { it }) { root ->
-                        // A library whose folder is gone shows dimmed until it is removed, as on
-                        // the desktop, and a tap says why it does not open.
-                        val missing = root in gone
-                        val dim = Modifier.alpha(if (missing) DIMMED else 1f)
-                        ListItem(
-                            headlineContent = { Text(File(root).name, dim) },
-                            supportingContent = {
-                                Text(root, dim, maxLines = 1, overflow = TextOverflow.MiddleEllipsis)
-                            },
-                            leadingContent = {
-                                Icon(
-                                    painterResource(R.drawable.ic_folder),
-                                    contentDescription = "Library",
-                                    modifier = dim,
-                                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                                )
-                            },
-                            trailingContent = if (missing) {
-                                {
-                                    IconButton(onClick = {
-                                        model.recents.drop(root)
-                                        libraries = model.recents.list()
-                                    }) { Icon(painterResource(R.drawable.ic_close), contentDescription = "Remove") }
-                                }
-                            } else {
-                                null
-                            },
-                            colors = flatRow(),
-                            modifier = Modifier.clickable { model.open(root) },
-                        )
-                    }
-                }
-            }
+            Spacer(Modifier.height(32.dp))
+            Libraries(model, Modifier.weight(1f, fill = false), onOpen = model::open)
         }
     }
     // Answered in Settings, another activity, so this screen only learns of it on the way back.
     LifecycleResumeEffect(Unit) {
         granted = hasAllFiles()
+        onPauseOrDispose {}
+    }
+}
+
+/** Ask the system for a folder and open it as a library, [onPicked] once one was picked. */
+@Composable
+fun folderPicker(model: LibraryModel, onPicked: () -> Unit = {}): () -> Unit {
+    val pick = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocumentTree()) { uri ->
+        uri ?: return@rememberLauncherForActivityResult
+        onPicked()
+        pathOf(uri)?.let(model::open) ?: model.said("Cannot open this folder: pick it from this phone's own storage")
+    }
+    return { pick.launch(null) }
+}
+
+/**
+ * The libraries used before, last used first, the one at [now] marked as open. One whose folder is
+ * gone shows dimmed until it is removed, as on the desktop. A tap on it says why it does not open,
+ * unless a library is open, which stays so.
+ */
+@Composable
+fun Libraries(model: LibraryModel, modifier: Modifier = Modifier, now: String? = null, onOpen: (String) -> Unit) {
+    var libraries by remember { mutableStateOf(model.recents.list()) }
+    // Each return looks again, as another app may have moved a folder meanwhile.
+    var returns by remember { mutableStateOf(0) }
+    LifecycleResumeEffect(Unit) {
         returns++
         onPauseOrDispose {}
+    }
+    // Those whose folder is gone, looked for off the main thread, and only where access lets the
+    // app see a folder at all.
+    val gone by produceState(emptySet<String>(), libraries, returns) {
+        value = withContext(Dispatchers.IO) {
+            if (hasAllFiles()) libraries.filterNot { File(it).isDirectory }.toSet() else emptySet()
+        }
+    }
+    if (libraries.isEmpty()) return
+    // The panel over an open library has no gutter of its own.
+    Caption("Libraries", Modifier.padding(start = if (now == null) 0.dp else Gutter))
+    LazyColumn(modifier) {
+        items(libraries, key = { it }) { root ->
+            val missing = root in gone
+            val dim = Modifier.alpha(if (missing) DIMMED else 1f)
+            ListItem(
+                headlineContent = { Text(File(root).name, dim) },
+                supportingContent = { Text(root, dim, maxLines = 1, overflow = TextOverflow.MiddleEllipsis) },
+                leadingContent = {
+                    Icon(
+                        painterResource(R.drawable.ic_folder),
+                        contentDescription = "Library",
+                        modifier = dim,
+                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                },
+                trailingContent = when {
+                    missing -> {
+                        {
+                            IconButton(onClick = {
+                                model.recents.drop(root)
+                                libraries = model.recents.list()
+                            }) { Icon(painterResource(R.drawable.ic_close), contentDescription = "Remove") }
+                        }
+                    }
+                    root == now -> {
+                        { Icon(painterResource(R.drawable.ic_check), contentDescription = "Open now", tint = MaterialTheme.colorScheme.primary) }
+                    }
+                    else -> null
+                },
+                colors = flatRow(),
+                modifier = Modifier.clickable(enabled = now == null || !missing) { onOpen(root) },
+            )
+        }
     }
 }
 

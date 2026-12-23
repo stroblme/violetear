@@ -2,9 +2,11 @@ package io.github.stroblme.colibri
 
 import io.github.stroblme.colibri.ffi.Flag
 import io.github.stroblme.colibri.ffi.PhotoRow
+import io.github.stroblme.colibri.ui.Theme
 import io.github.stroblme.colibri.ui.at
 import io.github.stroblme.colibri.ui.day
 import io.github.stroblme.colibri.ui.moved
+import io.github.stroblme.colibri.ui.theme
 import io.github.stroblme.colibri.ui.tops
 import org.junit.Assert.assertEquals
 import org.junit.Test
@@ -54,6 +56,12 @@ class DaysTest {
         assertEquals(listOf(0, 42, 42, 144, 246, 288, 388), tops.toList())
         assertEquals("a row's first tile", 1, tops.at(143))
         assertEquals(listOf("2026-12-23", "2026-12-23", "2025-08-01", "2025-08-01"), listOf(0, 245, 246, 9_999).map { state.day(tops.at(it)) })
+    }
+
+    @Test
+    fun `a theme chosen is kept and none or an unknown one is the system's`() {
+        assertEquals(Theme.entries, Theme.entries.map { theme(it.name) })
+        assertEquals(listOf(Theme.System, Theme.System), listOf(theme(null), theme("Sepia")))
     }
 
     @Test

@@ -19,7 +19,9 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.input.ImeAction
@@ -36,20 +38,27 @@ fun flatRow() = ListItemDefaults.colors(containerColor = MaterialTheme.colorSche
 /** The gutter every screen keeps at its sides. */
 val Gutter: Dp = 16.dp
 
-/** A screen's name, at the top of it, with what [end] puts beside it. */
+/** A screen's name, at the top of it, with what [end] puts beside it, or a button to what [opens] says. */
 @Composable
-fun ScreenBar(title: String, end: @Composable () -> Unit = {}) {
-    Row(
-        Modifier.fillMaxWidth().padding(4.dp).heightIn(min = 48.dp),
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        Text(
-            title,
-            style = MaterialTheme.typography.headlineSmall,
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis,
-            modifier = Modifier.weight(1f).padding(horizontal = Gutter - 4.dp),
-        )
+fun ScreenBar(title: String, opens: String = "", onOpen: (() -> Unit)? = null, end: @Composable () -> Unit = {}) {
+    Row(Modifier.fillMaxWidth().padding(horizontal = 4.dp, vertical = 4.dp), verticalAlignment = Alignment.CenterVertically) {
+        Row(
+            Modifier.weight(1f, fill = onOpen == null)
+                .clip(MaterialTheme.shapes.small)
+                .then(if (onOpen == null) Modifier else Modifier.clickable(role = Role.Button, onClick = onOpen))
+                .heightIn(min = 48.dp)
+                .padding(horizontal = Gutter - 4.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Text(
+                title,
+                style = MaterialTheme.typography.headlineSmall,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.weight(1f, fill = false),
+            )
+            if (onOpen != null) Icon(painterResource(R.drawable.ic_expand_more), contentDescription = opens, Modifier.padding(start = 4.dp))
+        }
         end()
     }
 }
