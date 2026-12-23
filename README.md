@@ -61,6 +61,10 @@ make uninstall  # remove them again
 `colibri <folder>` opens a library, and launched without one Colibri reopens the last.
 `colibri-cli --help` lists the commands for scripts and agents.
 
+An Android app is on its way, and for now it opens a library folder on the phone and lists its photos.
+`make apk` builds its APKs, one for phones and one for the emulator, with the Android SDK and NDK, a JDK 21 and cargo-ndk, and `make android-tools` adds cargo-ndk and the Rust targets.
+[docs/MOBILE_DESIGN.md](docs/MOBILE_DESIGN.md) describes its design.
+
 ## Credits
 
 Colibri is inspired by [digiKam](https://www.digikam.org/), Lightroom and LightCraft, and its engine follows [darktable](https://www.darktable.org/)'s scene-referred model and several of its modules.
