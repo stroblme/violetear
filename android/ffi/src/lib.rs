@@ -91,7 +91,7 @@ impl Event {
             // A phone's library has neither the watcher nor the analysis pass, and the walk after
             // a rename put back reports the photos it moved.
             library::Event::Unwatched
-            | library::Event::Analysed(_)
+            | library::Event::Analysed { .. }
             | library::Event::PutBack(_) => None,
         }
     }

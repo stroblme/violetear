@@ -1096,9 +1096,9 @@ mod tests {
         let mut worker = Worker {
             root: root.path(),
             index: Index::open_at(&db).unwrap(),
-            watcher: Watcher::new(|_| {}).unwrap(),
+            watcher: Some(Watcher::new(|_| {}).unwrap()),
             events: &events,
-            analysers: rayon::ThreadPoolBuilder::new().build().unwrap(),
+            analysers: Some(rayon::ThreadPoolBuilder::new().build().unwrap()),
             stop: &stop,
             measuring: false,
         };
