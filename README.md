@@ -5,6 +5,7 @@
 </p>
 
 <p align="center">
+  <a href="https://github.com/stroblme/colibri/actions/workflows/tests.yml?query=branch%3Amain"><img src="https://github.com/stroblme/colibri/actions/workflows/tests.yml/badge.svg?branch=main" alt="Tests Status"></a>
   <a href="LICENSE"><img src="https://img.shields.io/badge/license-GPL--3.0--or--later-blue" alt="License: GPL-3.0-or-later"></a>
 </p>
 
@@ -49,9 +50,12 @@ There is no release yet, so for now you build Colibri from source.
 ### Desktop
 
 Colibri runs on Linux and needs the libraries of GNOME 49 or newer.
-To build it, install Rust 1.95 or newer, a C compiler and the development packages of GTK 4.18, libadwaita 1.8, libshumate 1.5, libsoup 3 and VTE 0.76 (`vte-2.91-gtk4`).
+To build it, install [Rust](https://rustup.rs/) 1.95 or newer, and `make` fetches and checks the rest.
 
 ```sh
+make install-requirements  # install the build requirements (openSUSE, Fedora, Debian, Ubuntu, Arch)
+make requirements  # check that nothing is missing
+
 make all        # build the app and colibri-cli
 make run        # start the app
 make install    # install the app and colibri-cli into ~/.local
@@ -93,7 +97,7 @@ make apk
 | Video (MP4, MOV, MKV, WebM, …)              | Yes           | No   | No   |
 
 An edited RAW, WebP or GIF is saved as a JPEG, PNG or TIFF.
-Some RAWs are not fully supported yet, so an Olympus ORF shows no picture, while a linear DNG or a monochrome sensor's RAW shows only its embedded preview.
+Some RAWs are not fully supported yet, so an Olympus ORF, a Sigma X3F and older formats like CRW or MRW show no picture, while a linear DNG or a monochrome sensor's RAW shows only its embedded preview.
 Tethering is tested with a Sony a7C II, and other Alphas with a PC Remote mode may work as well.
 
 ## Development

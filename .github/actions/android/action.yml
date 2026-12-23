@@ -1,0 +1,32 @@
+name: Android toolchain
+description: Rust with both Android targets, cargo-ndk, a JDK, Gradle and the SDK packages the build reads
+runs:
+  using: composite
+  steps:
+    - uses: dtolnay/rust-toolchain@stable
+      with:
+        components: rustfmt, clippy
+        targets: aarch64-linux-android, x86_64-linux-android
+    - uses: Swatinem/rust-cache@v2
+    - uses: actions/setup-java@v6
+      with:
+        distribution: temurin
+        java-version: '21'
+    # `basic` is the MIT cache provider, as the default is proprietary.
+    - uses: gradle/actions/setup-gradle@v6
+      with:
+        cache-provider: basic
+    # What the build reads: `compileSdk` 37.2 and AGP 9.4's default build-tools and NDK, so Gradle
+    # strips the libraries with the NDK cargo-ndk linked them with.
+    - uses: android-actions/setup-android@v4
+      with:
+        packages: platform-tools platforms;android-37.2 build-tools;36.0.0 ndk;28.2.13676358
+        # Otherwise every licence is printed in full.
+        log-accepted-android-sdk-licenses: false
+    # For cargo-ndk and the Makefile's readelf, as the runner's own pair names another NDK.
+    - shell: bash
+      run: |
+        echo "ANDROID_NDK_HOME=$ANDROID_HOME/ndk/28.2.13676358" >> "$GITHUB_ENV"
+        echo "ANDROID_NDK_ROOT=$ANDROID_HOME/ndk/28.2.13676358" >> "$GITHUB_ENV"
+    - shell: bash
+      run: cargo install cargo-ndk --locked
