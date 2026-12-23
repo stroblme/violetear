@@ -12,8 +12,8 @@ const XMP: &[u8] = b"http://ns.adobe.com/xap/1.0/\0";
 /// The bytes of the JPEG at `photo` without the place, its picture untouched where an export
 /// encodes it again. What an export with [`Metadata::NoGps`] takes out of its EXIF, XMP and IPTC
 /// goes, and so does every part that may hold a place colibri cannot take out alone, a maker
-/// note, a segment only its maker reads and whatever follows the picture, as a preview with EXIF
-/// of its own or a motion photo's video. Another format is refused.
+/// note, a segment only its maker reads, a comment and whatever follows the picture, as a preview
+/// with EXIF of its own or a motion photo's video. Another format is refused.
 pub fn without_place(photo: &Path) -> Result<Vec<u8>> {
     let (jpeg, _) = crate::fs::read(photo)?;
     stripped(photo, &jpeg).ok_or_else(|| {
@@ -89,7 +89,8 @@ fn kept<'d>(photo: &Path, marker: u8, data: &'d [u8]) -> Option<Cow<'d, [u8]>> {
         }
         // JFIF's and Adobe's, which say how the picture's colours are coded.
         0xE0 | 0xEE => Some(data.into()),
-        0xE3..=0xEF => None,
+        // A maker's own, and a comment, which is free text.
+        0xE3..=0xEF | 0xFE => None,
         _ => Some(data.into()),
     }
 }
@@ -98,8 +99,8 @@ fn kept<'d>(photo: &Path, marker: u8, data: &'d [u8]) -> Option<Cow<'d, [u8]>> {
 mod tests {
     use super::*;
 
-    /// A photo with its place in its EXIF, its XMP, its IPTC, a maker's own segment and a preview
-    /// after its end, as cameras and phones write them.
+    /// A photo with its place in its EXIF, its XMP, its IPTC, a maker's own segment, a comment and a
+    /// preview after its end, as cameras and phones write them.
     #[test]
     fn a_copy_without_its_place_holds_none_anywhere_and_keeps_the_picture() {
         let fixture = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/IMG_0104.JPG");
@@ -119,6 +120,7 @@ mod tests {
             &segment(0xE1, &[XMP, xmp.as_bytes()].concat()),
             &segment(0xED, &export::photoshop(&iim)),
             &segment(0xE5, b"Maker GPS 46.5"),
+            &segment(0xFE, b"GPS 46.5 in a comment"),
             &jpeg[2..],
             &jpeg,
         ]
