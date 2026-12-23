@@ -6,13 +6,15 @@
 //! as it says a [`ColibriError`]. One on the library's worker ends the worker, which says why in
 //! [`Event::WorkerGone`].
 
+use std::collections::BTreeMap;
 use std::path::Path;
 use std::sync::Mutex;
 use std::sync::mpsc::{Receiver, RecvTimeoutError};
 use std::time::Duration;
 
-use colibri_core::library;
+use colibri_core::photo::{Flag, Kind, Meta, Photo};
 use colibri_core::query::Query;
+use colibri_core::{library, share, stack, thumb, trash};
 
 uniffi::setup_scaffolding!();
 
@@ -97,14 +99,128 @@ impl Event {
     }
 }
 
-/// A photo as the phone lists it.
+/// Pick or reject, the culling decision, the core's own.
+#[uniffi::remote(Enum)]
+pub enum Flag {
+    None,
+    Pick,
+    Reject,
+}
+
+/// What a tile says of the files it stands for.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Enum)]
+pub enum Mark {
+    Raw,
+    Video,
+}
+
+/// A photo as the phone lists it, a RAW+JPEG pair as its JPEG, as the desktop's closed stack.
 #[derive(Debug, PartialEq, Eq, uniffi::Record)]
 pub struct PhotoRow {
     /// The path relative to the library's root, with `/` between folders, which names the file
     /// and its folder.
     pub rel: String,
+    /// The other files of its folder that share its stem, which its rating and its flag reach
+    /// and which go to the trash with it.
+    pub partners: Vec<String>,
     /// The day it was taken, `YYYY-MM-DD` on the camera's clock, `None` where it holds no time.
     pub day: Option<String>,
+    /// 1 to 5, 0 unrated.
+    pub stars: u8,
+    pub flag: Flag,
+    pub mark: Option<Mark>,
+    /// The file's mtime, which tells a picture of it kept in memory from one of the file since
+    /// changed.
+    pub stamp: i64,
+}
+
+impl PhotoRow {
+    fn of(pair: stack::Stack) -> PhotoRow {
+        let mark = match pair.top().kind {
+            Kind::Video => Some(Mark::Video),
+            _ => (pair.photos.iter())
+                .any(|p| p.kind == Kind::Raw)
+                .then_some(Mark::Raw),
+        };
+        let mut files = pair.photos.into_iter();
+        let top = files.next().expect("a stack has a top");
+        PhotoRow {
+            day: top.exif.taken.map(|taken| taken.date().to_string()),
+            stars: top.meta.rating.unwrap_or(0),
+            flag: top.meta.flag,
+            mark,
+            stamp: top.mtime_ns,
+            rel: top.rel,
+            partners: files.map(|p| p.rel).collect(),
+        }
+    }
+}
+
+/// What Details says of a photo, the camera's own numbers, `None` or empty where it says nothing.
+#[derive(Debug, PartialEq, uniffi::Record)]
+pub struct Details {
+    /// When it was taken on the camera's clock, `YYYY-MM-DDTHH:MM:SS`.
+    pub taken: Option<String>,
+    pub camera: String,
+    pub lens: String,
+    pub focal_mm: Option<f32>,
+    pub aperture: Option<f32>,
+    pub exposure_s: Option<f32>,
+    pub iso: Option<u32>,
+    /// Upright, 0 where the file does not say.
+    pub width: u32,
+    pub height: u32,
+    /// The file's bytes.
+    pub size: u64,
+    pub place: Option<Place>,
+}
+
+/// Where a photo was taken, in degrees, north and east positive.
+#[derive(Debug, PartialEq, uniffi::Record)]
+pub struct Place {
+    pub lat: f64,
+    pub lon: f64,
+}
+
+impl Details {
+    fn of(photo: Photo) -> Details {
+        let exif = photo.exif;
+        let (width, height) = match exif.orientation {
+            5..=8 => (exif.height, exif.width),
+            _ => (exif.width, exif.height),
+        };
+        Details {
+            taken: exif
+                .taken
+                .map(|t| t.format("%Y-%m-%dT%H:%M:%S").to_string()),
+            camera: exif.camera(),
+            lens: exif.lens,
+            focal_mm: exif.focal_mm,
+            aperture: exif.aperture,
+            exposure_s: exif.exposure_s,
+            iso: exif.iso,
+            width,
+            height,
+            size: photo.size,
+            place: exif.gps.map(|(lat, lon)| Place { lat, lon }),
+        }
+    }
+}
+
+/// A tag and how many photos carry it.
+#[derive(Debug, PartialEq, Eq, uniffi::Record)]
+pub struct Tag {
+    /// Its levels with `/` between them, as `places/beach`.
+    pub name: String,
+    pub count: u32,
+}
+
+/// A picture of the photo at `path`, a TIFF or a RAW Android's own decoder reads nothing of, kept
+/// under `cache` as the desktop keeps thumbnails, no smaller than `edge` up to 1024 pixels.
+#[uniffi::export]
+pub fn thumbnail(path: String, cache: String, edge: u32) -> Answer<String> {
+    let made = thumb::thumbnail(Path::new(&cache), Path::new(&path), edge)?;
+    Ok(made.display().to_string())
 }
 
 /// A library open on the phone, named apart from JNA's `Library`, which the bindings import.
@@ -157,21 +273,88 @@ impl PhotoLibrary {
         narrowed
     }
 
-    /// The photos in `folder` and every folder below it, `""` being the whole library, newest
-    /// first, those with no capture time last.
-    pub fn photos(&self, folder: String) -> Answer<Vec<PhotoRow>> {
-        let photos = self.inner.photos_under(&folder, &Query::default())?;
-        let rows = photos.into_iter().rev().map(|photo| PhotoRow {
-            day: photo.exif.taken.map(|taken| taken.date().to_string()),
-            rel: photo.rel,
-        });
-        Ok(rows.collect())
+    /// The photos `query` finds in the whole library, in the desktop's query language, every one
+    /// for `""`, newest first, those with no capture time last.
+    pub fn photos(&self, query: String) -> Answer<Vec<PhotoRow>> {
+        let photos = self.inner.photos_under("", &Query::parse(&query))?;
+        let pairs = stack::partners(photos).into_iter().rev();
+        Ok(pairs.map(PhotoRow::of).collect())
+    }
+
+    /// The library's folders by their paths, without its root.
+    pub fn folders(&self) -> Answer<Vec<String>> {
+        let mut folders = self.inner.folders()?;
+        folders.retain(|folder| !folder.is_empty());
+        Ok(folders)
+    }
+
+    /// The tags the photos carry, by name.
+    pub fn tags(&self) -> Answer<Vec<Tag>> {
+        let mut counts = BTreeMap::new();
+        for photo in self.inner.photos_under("", &Query::default())? {
+            for tag in photo.meta.tags {
+                *counts.entry(tag).or_default() += 1;
+            }
+        }
+        Ok((counts.into_iter())
+            .map(|(name, count)| Tag { name, count })
+            .collect())
+    }
+
+    /// What the index knows of the photo at `rel`.
+    pub fn details(&self, rel: String) -> Answer<Details> {
+        let photo = self.inner.photo_at(&rel)?;
+        Ok(Details::of(
+            photo.ok_or(colibri_core::Error::NotFound(rel))?,
+        ))
+    }
+
+    /// Give each of `rels` `stars`, 0 taking them away, as the desktop's culling keys do.
+    pub fn rate(&self, rels: Vec<String>, stars: u8) -> Answer<()> {
+        self.edit(rels, |meta| meta.set_rating(stars))
+    }
+
+    /// Pick, reject or unflag each of `rels`, as the desktop's culling keys do.
+    pub fn flag(&self, rels: Vec<String>, flag: Flag) -> Answer<()> {
+        self.edit(rels, |meta| meta.set_flag(flag))
+    }
+
+    /// The sidecars of the photo at `rel` that are there, its own and a RAW's Lightroom one.
+    pub fn sidecars(&self, rel: String) -> Answer<Vec<String>> {
+        let files = trash::files(self.inner.root(), &[rel])?;
+        let sidecars = files.iter().skip(1);
+        Ok(sidecars.map(|file| file.display().to_string()).collect())
+    }
+
+    /// Write a copy of the photo at `rel` without its place to `dest`, its picture untouched,
+    /// which a JPEG alone can give.
+    pub fn copy_without_place(&self, rel: String, dest: String) -> Answer<()> {
+        let copy = share::without_place(&self.inner.root().join(&rel))?;
+        std::fs::write(&dest, copy).map_err(|e| ColibriError::Failed {
+            reason: format!("{dest}: {e}"),
+        })
     }
 
     /// Walk the whole library again, which reports through the same events and ends in
     /// [`Event::Walked`].
     pub fn rescan(&self) -> Answer<()> {
         Ok(self.inner.rescan()?)
+    }
+}
+
+impl PhotoLibrary {
+    /// Write what `change` makes of each of `rels` into its sidecar, that field alone over what
+    /// the sidecar holds by then.
+    fn edit(&self, rels: Vec<String>, change: impl Fn(&mut Meta)) -> Answer<()> {
+        for rel in rels {
+            let Some(photo) = self.inner.photo_at(&rel)? else {
+                return Err(colibri_core::Error::NotFound(rel).into());
+            };
+            let mut after = photo.meta.clone();
+            change(&mut after);
+            self.inner.edit_meta(&rel, &photo.meta, &after)?;
+        }
+        Ok(())
     }
 }
 
@@ -220,6 +403,50 @@ mod tests {
             .map(|photo| photo.rel)
             .collect();
         assert!(rels.contains(&"landed.jpg".to_string()), "{rels:?}");
+    }
+
+    /// A RAW+JPEG pair is one row, whose rating reaches both sidecars as a closed stack's does on
+    /// the desktop, and a search finds it by that.
+    #[test]
+    fn a_pair_is_one_photo_whose_rating_reaches_both_sidecars() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().join("library");
+        if !colibri_core::testing::generate(&root) {
+            return;
+        }
+        let library = PhotoLibrary::open(text(&root), text(&dir.path().join("cache"))).unwrap();
+        walked(&library);
+        let (jpeg, raw) = (
+            "2025/2025-08 Alps/IMG_0106.JPG",
+            "2025/2025-08 Alps/IMG_0106.CR3",
+        );
+        let row = |query: &str| {
+            let mut rows = library.photos(query.to_string()).unwrap();
+            rows.retain(|row| row.rel == jpeg || row.rel == raw);
+            assert!(rows.len() < 2, "{rows:?}");
+            rows.pop()
+        };
+        let pair = row("").unwrap();
+        assert_eq!((pair.rel.as_str(), pair.mark), (jpeg, Some(Mark::Raw)));
+        assert_eq!(pair.partners, [raw]);
+
+        let files = vec![jpeg.to_string(), raw.to_string()];
+        library.rate(files.clone(), 4).unwrap();
+        for file in [jpeg, raw] {
+            let meta = colibri_core::sidecar::read(&root.join(file)).unwrap();
+            assert_eq!(meta.rating, Some(4), "{file}");
+        }
+        assert_eq!(
+            row("rating:4 folder:\"2025/2025-08 Alps\"").unwrap().stars,
+            4
+        );
+        library.flag(files, Flag::Reject).unwrap();
+        let rejected = row("flag:reject").unwrap();
+        assert_eq!((rejected.stars, rejected.flag), (0, Flag::Reject));
+        assert!(row("rating:4").is_none());
+        // Its own sidecar and Lightroom's.
+        assert_eq!(library.sidecars(raw.to_string()).unwrap().len(), 2);
+        assert!(library.rate(vec!["gone.jpg".to_string()], 1).is_err());
     }
 
     /// A folder that is not there is refused with the core's sentence.

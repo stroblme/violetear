@@ -1,0 +1,263 @@
+package io.github.stroblme.colibri.ui
+
+import android.content.Context
+import android.graphics.Bitmap
+import androidx.compose.foundation.Image
+import androidx.compose.foundation.background
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
+import androidx.compose.foundation.gestures.calculateZoom
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.asPaddingValues
+import androidx.compose.foundation.layout.aspectRatio
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.navigationBars
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.lazy.grid.GridCells
+import androidx.compose.foundation.lazy.grid.GridItemSpan
+import androidx.compose.foundation.lazy.grid.LazyGridState
+import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
+import androidx.compose.foundation.lazy.grid.items
+import androidx.compose.material3.Icon
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.produceState
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshots.Snapshot
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.input.pointer.PointerEventPass
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.unit.dp
+import io.github.stroblme.colibri.Cell
+import io.github.stroblme.colibri.LibraryState
+import io.github.stroblme.colibri.Pictures
+import io.github.stroblme.colibri.R
+import io.github.stroblme.colibri.ffi.Flag
+import io.github.stroblme.colibri.ffi.Mark
+import io.github.stroblme.colibri.ffi.PhotoRow
+import java.io.File
+import java.time.LocalDate
+import java.time.format.DateTimeFormatter
+import java.time.format.FormatStyle
+
+/** Tiles in a row, as a pinch leaves them on this phone. */
+private const val COLUMNS = 3
+private val Columns = 2..5
+private const val KEY = "columns"
+
+/** The gap between two tiles. */
+private val Gap = 2.dp
+
+/**
+ * [state]'s photos as square tiles under their capture days, scrolled as [grid] says.
+ */
+@Composable
+fun Grid(
+    state: LibraryState,
+    grid: LazyGridState,
+    pictures: Pictures,
+) {
+    val context = LocalContext.current
+    val prefs = remember { context.getSharedPreferences("grid", Context.MODE_PRIVATE) }
+    var columns by remember { mutableIntStateOf(prefs.getInt(KEY, COLUMNS).coerceIn(Columns)) }
+    KeepPlace(state, grid)
+    BoxWithConstraints(
+        Modifier.fillMaxSize().pointerInput(Unit) {
+            pinched { step ->
+                columns = (columns + step).coerceIn(Columns)
+                prefs.edit().putInt(KEY, columns).apply()
+            }
+        },
+    ) {
+        val edge = constraints.maxWidth / columns
+        val foot = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding() + BarRoom
+        val (header, gap) = with(LocalDensity.current) { MaterialTheme.typography.labelMedium.lineHeight.roundToPx() + 32.dp.roundToPx() to Gap.roundToPx() }
+        val tops = remember(state.cells, columns, constraints.maxWidth, header) {
+            // The grid gives what a row's width leaves over to its first tiles, so its height is rounded up.
+            tops(state.cells, columns, header, (constraints.maxWidth - gap * (columns - 1) + columns - 1) / columns, gap)
+        }
+        LazyVerticalGrid(
+            columns = GridCells.Fixed(columns),
+            state = grid,
+            contentPadding = PaddingValues(bottom = foot),
+            horizontalArrangement = Arrangement.spacedBy(Gap),
+            verticalArrangement = Arrangement.spacedBy(Gap),
+        ) {
+            items(
+                state.cells,
+                key = { it.key(state.photos) },
+                span = { GridItemSpan(if (it is Cell.Day) maxLineSpan else 1) },
+                contentType = { it is Cell.Day },
+            ) { cell ->
+                when (cell) {
+                    is Cell.Day -> Box(Modifier.height(with(LocalDensity.current) { header.toDp() }), contentAlignment = Alignment.BottomStart) {
+                        Caption(title(cell.day), Modifier.padding(start = Gutter, end = Gutter, bottom = 8.dp), maxLines = 1)
+                    }
+                    is Cell.Photo -> {
+                        val photo = state.photos[cell.at]
+                        Tile(
+                            photo,
+                            File(state.root.orEmpty(), photo.rel),
+                            edge,
+                            pictures,
+                        )
+                    }
+                }
+            }
+        }
+        Scroller(state, grid, tops, constraints.maxHeight, with(LocalDensity.current) { foot.roundToPx() })
+    }
+}
+
+/** What the grid tells one place from another by, whatever else the list holds. */
+private fun Cell.key(photos: List<PhotoRow>): String = when (this) {
+    is Cell.Day -> "day $day"
+    is Cell.Photo -> photos[at].rel
+}
+
+/**
+ * Keep the first photo in view where it is as the list changes around it, however many land above
+ * it, where the grid's own search for its key looks only at the places near by. A grid at its very
+ * top stays there, so what is newest shows as it lands.
+ */
+@Composable
+private fun KeepPlace(state: LibraryState, grid: LazyGridState) {
+    val before = remember(grid) { arrayOf(state) }
+    val old = before[0]
+    if (old.cells === state.cells) return
+    before[0] = state
+    Snapshot.withoutReadObservation {
+        val at = grid.firstVisibleItemIndex
+        val offset = grid.firstVisibleItemScrollOffset
+        if (at == 0 && offset == 0) return@withoutReadObservation grid.requestScrollToItem(0)
+        moved(old, state, at)?.let { grid.requestScrollToItem(it, offset) }
+    }
+}
+
+/** Where the cell [at] of [old] is in [now], the next photo there still is standing for a header or a photo gone. */
+internal fun moved(old: LibraryState, now: LibraryState, at: Int): Int? {
+    val cells = HashMap<String, Int>(now.cells.size)
+    now.cells.forEachIndexed { i, cell -> cells[cell.key(now.photos)] = i }
+    return (at until old.cells.size).firstNotNullOfOrNull { cells[old.cells[it].key(old.photos)] }
+}
+
+/** One photo's tile, its picture cropped to a square under what is set on it. */
+@Composable
+private fun Tile(
+    photo: PhotoRow,
+    file: File,
+    edge: Int,
+    pictures: Pictures,
+) {
+    val key = "${photo.rel} ${photo.stamp}"
+    // A smaller picture, kept from more columns, stands in until the sharper one is made, and a
+    // tile that leaves the screen takes its wish with it.
+    val picture by produceState(pictures.kept(key), key, edge) {
+        val kept = pictures.kept(key)
+        value = kept
+        if (kept == null || minOf(kept.width, kept.height) < edge * 0.8f) pictures.tile(key, file, edge)?.let { value = it }
+    }
+    val name = photo.rel.substringAfterLast('/')
+    Box(
+        Modifier
+            .aspectRatio(1f)
+            .background(MaterialTheme.colorScheme.outlineVariant)
+            .semantics {
+                contentDescription = listOfNotNull(name, *said(photo).toTypedArray()).joinToString()
+            },
+    ) {
+        picture?.let { Picture(it, ContentScale.Crop, Modifier.fillMaxSize().alpha(if (photo.flag == Flag.REJECT) 0.4f else 1f)) }
+        val set = badge(photo)
+        if (set.isNotEmpty()) Badge(set, Modifier.align(Alignment.BottomStart))
+        when (photo.mark) {
+            Mark.RAW -> Badge("RAW", Modifier.align(Alignment.TopEnd))
+            Mark.VIDEO -> Icon(
+                painterResource(R.drawable.ic_play),
+                contentDescription = null,
+                tint = Color.White,
+                modifier = Modifier.align(Alignment.TopEnd).padding(4.dp).background(Veil, MaterialTheme.shapes.extraSmall).size(20.dp),
+            )
+            null -> {}
+        }
+    }
+}
+
+/** What reads over any photo, white on a veil of black. */
+private val Veil = Color.Black.copy(alpha = 0.55f)
+
+@Composable
+private fun Badge(text: String, modifier: Modifier) = Text(
+    text,
+    color = Color.White,
+    style = MaterialTheme.typography.labelSmall,
+    modifier = modifier.padding(4.dp).background(Veil, MaterialTheme.shapes.extraSmall).padding(horizontal = 6.dp, vertical = 2.dp),
+)
+
+/** The stars and the flag of [photo] as its tile shows them, empty where neither is set. */
+internal fun badge(photo: PhotoRow): String = listOfNotNull(
+    "★".repeat(photo.stars.toInt()).ifEmpty { null },
+    when (photo.flag) {
+        Flag.PICK -> "✓"
+        Flag.REJECT -> "✕"
+        Flag.NONE -> null
+    },
+).joinToString(" ")
+
+/** The same in words. */
+private fun said(photo: PhotoRow): List<String> = listOfNotNull(
+    photo.stars.toInt().takeIf { it > 0 }?.let { if (it == 1) "1 star" else "$it stars" },
+    "picked".takeIf { photo.flag == Flag.PICK },
+    "rejected".takeIf { photo.flag == Flag.REJECT },
+    "RAW".takeIf { photo.mark == Mark.RAW },
+    "video".takeIf { photo.mark == Mark.VIDEO },
+)
+
+@Composable
+fun Picture(bitmap: Bitmap, scale: ContentScale, modifier: Modifier = Modifier) {
+    val image = remember(bitmap) { bitmap.asImageBitmap() }
+    Image(image, contentDescription = null, contentScale = scale, modifier = modifier)
+}
+
+/** Report each step of a pinch, one column fewer as the fingers part and one more as they close. */
+private suspend fun androidx.compose.ui.input.pointer.PointerInputScope.pinched(onStep: (Int) -> Unit) = awaitEachGesture {
+    awaitFirstDown(requireUnconsumed = false, pass = PointerEventPass.Initial)
+    var zoom = 1f
+    do {
+        // Before the grid sees it, so a pinch scrolls nothing.
+        val event = awaitPointerEvent(PointerEventPass.Initial)
+        if (event.changes.size < 2) continue
+        zoom *= event.calculateZoom()
+        if (zoom > STEP || zoom < 1 / STEP) {
+            onStep(if (zoom > 1) -1 else 1)
+            zoom = 1f
+        }
+        event.changes.forEach { it.consume() }
+    } while (event.changes.any { it.pressed })
+}
+
+/** How far a pinch goes for a column more or fewer. */
+private const val STEP = 1.3f
+
+/** A capture day as the phone's locale writes a date in [style], or what stands for none. */
+fun title(day: String?, style: FormatStyle = FormatStyle.FULL): String =
+    day?.let { LocalDate.parse(it).format(DateTimeFormatter.ofLocalizedDate(style)) } ?: "No capture date"

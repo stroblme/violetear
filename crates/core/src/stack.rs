@@ -28,10 +28,9 @@ impl Stack {
     }
 }
 
-/// `photos`, in capture order as the index returns them, as stacks in the order of their tops.
-/// A photo with no partner and no burst is a stack of its own.
-pub fn stacks(photos: Vec<Photo>, burst_gap: Duration) -> Vec<Stack> {
-    let gap = TimeDelta::from_std(burst_gap).unwrap_or(TimeDelta::MAX);
+/// `photos`, in capture order as the index returns them, with partners alone stacked, each stack
+/// where its rendered file is, as the phone shows a RAW+JPEG pair.
+pub fn partners(photos: Vec<Photo>) -> Vec<Stack> {
     // Each photo's place in `photos`, which a stack takes from its top.
     let mut pairs: Vec<Vec<(usize, Photo)>> = Vec::new();
     let mut by_stem: HashMap<(String, String), usize> = HashMap::new();
@@ -54,12 +53,22 @@ pub fn stacks(photos: Vec<Photo>, burst_gap: Duration) -> Vec<Stack> {
     }
     // A CR3 reads no capture time, so a pair sits where its rendered file does.
     pairs.sort_by_key(|pair| pair[0].0);
+    (pairs.into_iter())
+        .map(|pair| Stack {
+            photos: pair.into_iter().map(|(_, photo)| photo).collect(),
+        })
+        .collect()
+}
 
+/// `photos`, in capture order as the index returns them, as stacks in the order of their tops.
+/// A photo with no partner and no burst is a stack of its own.
+pub fn stacks(photos: Vec<Photo>, burst_gap: Duration) -> Vec<Stack> {
+    let gap = TimeDelta::from_std(burst_gap).unwrap_or(TimeDelta::MAX);
     let mut stacks: Vec<Stack> = Vec::new();
     // The stack each folder's camera last shot into, and when its last top was taken.
     let mut last: HashMap<(String, String, String), (usize, NaiveDateTime)> = HashMap::new();
-    for pair in pairs {
-        let top = &pair[0].1;
+    for pair in partners(photos) {
+        let top = pair.top();
         let camera = (
             folder(&top.rel).to_string(),
             top.exif.make.clone(),
@@ -73,12 +82,9 @@ pub fn stacks(photos: Vec<Photo>, burst_gap: Duration) -> Vec<Stack> {
             last.insert(camera, (joined, taken));
             stacks.get_mut(joined)
         });
-        let photos = pair.into_iter().map(|(_, photo)| photo);
         match burst {
-            Some(burst) => burst.photos.extend(photos),
-            None => stacks.push(Stack {
-                photos: photos.collect(),
-            }),
+            Some(burst) => burst.photos.extend(pair.photos),
+            None => stacks.push(pair),
         }
     }
     stacks

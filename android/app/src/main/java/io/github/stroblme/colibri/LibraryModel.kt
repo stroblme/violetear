@@ -7,6 +7,7 @@ import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import io.github.stroblme.colibri.ffi.Event
 import io.github.stroblme.colibri.ffi.PhotoLibrary
+import java.io.File
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -16,7 +17,6 @@ import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
-import java.io.File
 
 /**
  * The library open and its listing. Every core call blocks, so each runs on [Dispatchers.IO], and
@@ -27,6 +27,7 @@ class LibraryModel(app: Application) : AndroidViewModel(app) {
     val state: StateFlow<LibraryState> = _state.asStateFlow()
 
     val recents = Recents(app)
+    val pictures = Pictures(File(app.cacheDir, "thumbnails"))
 
     /**
      * Where the index goes. It is a disposable cache, but `cacheDir` is what Android empties under
@@ -129,7 +130,7 @@ class LibraryModel(app: Application) : AndroidViewModel(app) {
         // stands where no photo is, or else in the `Snackbar`.
         ended?.let { why ->
             publishFor(l) {
-                it.copy(walking = false, gone = true, problem = why, message = if (it.days.isEmpty()) it.message else why)
+                it.copy(walking = false, gone = true, problem = why, message = if (it.photos.isEmpty()) it.message else why)
             }
         }
     }
@@ -137,14 +138,16 @@ class LibraryModel(app: Application) : AndroidViewModel(app) {
     /** Read the photos of [l] again, keeping what was listed where they cannot be read, as a refresh nobody asked for does. */
     private suspend fun relist(l: PhotoLibrary) {
         // ponytail: the whole library crosses the FFI at each batch of a walk. Page it, or list
-        // only the days on screen, once the grid's 5,000 photos stall.
-        val rows = runCatching { l.photos("") }.getOrElse {
+        // only the days on screen, once a library is far larger than 5,000 photos.
+        val rows = runCatching { withContext(Dispatchers.IO) { l.photos("") } }.getOrElse {
             val why = logged("Cannot list the photos", it)
-            publishFor(l) { s -> if (s.days.isEmpty()) s.copy(problem = why) else s }
+            publishFor(l) { s -> if (s.photos.isEmpty()) s.copy(problem = why) else s }
             return
         }
-        val listed = days(rows)
-        publishFor(l) { it.copy(days = listed, problem = if (it.gone) it.problem else null) }
+        val cells = withContext(Dispatchers.Default) { cells(rows) }
+        publishFor(l) {
+            it.copy(photos = rows, cells = cells, problem = if (it.gone) it.problem else null)
+        }
     }
 
     /** A walk of [l] ended, so the bar goes, unless a return asked for another meanwhile. */
