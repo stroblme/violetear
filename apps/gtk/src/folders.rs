@@ -11,9 +11,9 @@
 //! the index on a worker each time it is opened and after each burst of the library's news while
 //! it is open, so only the folders open cost a query, and a rename reaches the rows at once. The
 //! selection follows the photo of the loupe and the folder of the grid while either is in front.
-//! A row's menu, by a right click, the Menu key or Shift+F10, opens a terminal in a folder or hides
-//! it from the grid, a hidden folder's row dimmed, and is the photo menu on a photo, which it picks
-//! first. A photo a walk over WebDAV has listed and not yet read has its row already, dimmed until
+//! A row's menu, by a right click, the Menu key or Shift+F10, opens a terminal or the file manager
+//! in a folder or hides it from the grid, a hidden folder's row dimmed, and is the photo menu on a
+//! photo, which it picks first. A photo a walk over WebDAV has listed and not yet read has its row already, dimmed until
 //! its photo lands, so its folder's rows keep their places as the walk goes on.
 
 use crate::grid::changed_span;
@@ -114,8 +114,8 @@ impl State {
         self.pick(rel);
     }
 
-    /// The menu of the row of `rel`: Open in Terminal and Hide from Grid or Show in Grid on a
-    /// folder, the root's aside, and the photo menu on a photo.
+    /// The menu of the row of `rel`: Open in Terminal, Open in Files in a library here, and Hide
+    /// from Grid or Show in Grid on a folder, the root's aside, and the photo menu on a photo.
     fn menu(&self, rel: &str) -> gio::Menu {
         if !self.is_folder(rel) {
             return menu::photo_menu();
@@ -124,6 +124,14 @@ impl State {
         let open = gio::MenuItem::new(Some("Open in Terminal"), None);
         open.set_action_and_target_value(Some("win.terminal-here"), Some(&rel.to_variant()));
         menu.append_item(&open);
+        let here = (self.window())
+            .and_then(|w| w.library())
+            .is_some_and(|l| l.local().is_some());
+        if here {
+            let files = gio::MenuItem::new(Some("Open in Files"), None);
+            files.set_action_and_target_value(Some("win.files-here"), Some(&rel.to_variant()));
+            menu.append_item(&files);
+        }
         if !rel.is_empty() {
             let hide = match self.hidden.borrow().contains(rel) {
                 true => "Show in Grid",
@@ -589,6 +597,27 @@ impl Folders {
         let open = children.filter_map(|c| c.downcast::<gtk::PopoverMenu>().ok());
         let open = open.into_iter().find(|p| p.is_visible())?;
         Some(open.menu_model()?.n_items())
+    }
+
+    /// The labels of the row's menu that is open, for `COLIBRI_BENCH_TREE`.
+    #[cfg(feature = "bench")]
+    pub fn menu_labels(&self) -> Vec<String> {
+        let children = std::iter::successors(self.root.first_child(), |c| c.next_sibling());
+        let open = children.filter_map(|c| c.downcast::<gtk::PopoverMenu>().ok());
+        let model = open
+            .into_iter()
+            .find(|p| p.is_visible())
+            .and_then(|p| p.menu_model());
+        let Some(model) = model else {
+            return Vec::new();
+        };
+        (0..model.n_items())
+            .filter_map(|i| {
+                model
+                    .item_attribute_value(i, "label", None)?
+                    .get::<String>()
+            })
+            .collect()
     }
 
     /// The path of the row selected, for `COLIBRI_BENCH_TREE`.

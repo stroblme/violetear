@@ -403,7 +403,8 @@
 //!   tree followed <rel>` once the tree's selection has followed, and with the grid in front picks
 //!   a photo of another folder and prints `bench tree picked <rel> folder=<folder>` once the grid
 //!   has it selected, and `bench tree menu sections=<n>` once the Menu key has opened the photo
-//!   menu on its row. It prints `bench tree stack closed <rel>` once the next photo picked
+//!   menu on its row, then `bench tree folder menu folder=<labels> root=<labels>` for the menus
+//!   of the Alps folder and the root, exiting 1 unless both offer Open in Files. It prints `bench tree stack closed <rel>` once the next photo picked
 //!   outside the stack a pick opened has closed it, then clicks the rows by XTEST and prints
 //!   `bench tree clicked again <rel>` once a click on the photo's row picked already has picked
 //!   it again, `bench tree clicked folder=<rel>` once a click has opened a folder, one on its

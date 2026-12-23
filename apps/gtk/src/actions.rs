@@ -228,6 +228,15 @@ pub fn install(window: &Rc<Window>) {
         }
     });
     window.window.add_action(&hide);
+    // Open in Files on a folder's row names its folder.
+    let files = gio::SimpleAction::new("files-here", Some(glib::VariantTy::STRING));
+    let weak = Rc::downgrade(window);
+    files.connect_activate(move |_, rel| {
+        if let (Some(window), Some(rel)) = (weak.upgrade(), rel.and_then(|v| v.str())) {
+            window.open_in_files(rel);
+        }
+    });
+    window.window.add_action(&files);
 }
 
 /// Run the `win.` action `name`, with `target` for one with a parameter.
@@ -660,6 +669,28 @@ impl Window {
             Some(name) => (self.window.lookup_action(name)).is_some_and(|a| a.is_enabled()),
             None => true,
         }
+    }
+
+    /// Open the folder `rel` in the file manager, for a library here.
+    fn open_in_files(self: &Rc<Self>, rel: &str) {
+        let Some(root) = (self.library()).and_then(|l| Some(l.local()?.root().to_path_buf()))
+        else {
+            return;
+        };
+        let folder = gio::File::for_path(root.join(rel));
+        let weak = Rc::downgrade(self);
+        gtk::FileLauncher::new(Some(&folder)).launch(
+            Some(&self.window),
+            gio::Cancellable::NONE,
+            move |done| {
+                let failed = done
+                    .err()
+                    .filter(|e| !e.matches(gtk::DialogError::Dismissed));
+                if let (Some(e), Some(window)) = (failed, weak.upgrade()) {
+                    window.toast(&format!("Cannot open the folder in Files: {}", e.message()));
+                }
+            },
+        );
     }
 
     /// Show `item` selected in the file manager, for a library here.
