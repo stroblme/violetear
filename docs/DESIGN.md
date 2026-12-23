@@ -54,7 +54,7 @@ It follows the [GNOME Human Interface Guidelines](https://developer.gnome.org/hi
   The row keeps the photo's pHash, its sharpness, its share of clipped highlights and of crushed shadows and its mean luma, beside the mtime of the file they were measured from.
   A photo whose mtime has moved on is measured again and its old measures are not read meanwhile, while a sidecar's change keeps them, and a file that does not decode, or whose decoder panics, is measured once and left empty.
   Each batch reaches the window as `Event::Analysed` with its count and the photos left after it, and a video waits until it has a decoder, while a RAW stays out, so a RAW+JPEG pair is measured through its JPEG (user decision 2026-12-19).
-  The batch that leaves none marks the pass's end, and `Library::unanalysed` counts the photos it has yet to measure for a view opened meanwhile.
+  The batch that leaves none marks the pass's end, a batch of none where the photos it said were left went or a batch failed, and `Library::unanalysed` counts the photos it has yet to measure after each burst of batches, for the similar photos and quality views.
 - **Reads run on the caller's thread** through the library's own connection, and so do `set_meta` and `edit_meta`, which writes what an edit changed alone.
   Each writes the sidecars and then the row with their new stamp, so the watcher's news of that write finds nothing to read.
   The connection is let go while the sidecars are written, so a read never waits for their fsync, and a lock of their own keeps two writes of one photo from crossing.
@@ -518,7 +518,7 @@ It follows the [GNOME Human Interface Guidelines](https://developer.gnome.org/hi
   In the loupe they walk the photo's edits (Undo and saving), and in every other view the window's history of culling and metadata writes (Culling), while a terminal in front has none.
   A click leaves the keyboard on the photos, where `Ctrl+Z` and `Ctrl+Shift+Z` do the same.
 - Before and After sits left of Undo and Redo as an icon toggle while the Edit pane edits the photo in front, and shows and turns the split view of that loupe on and off as `Y` does, its tooltip naming it and its key (user decision 2026-12-19).
-  It is drawn only while the photo differs from its baseline, or while the split view is on so it can be turned off, in room it keeps all the while the Edit pane edits the photo, so the header never shifts under a slider's first drag, and `Y` with nothing to compare does nothing (user decision 2026-12-22).
+  It shows only while the photo differs from its baseline, or while the split view is on so it can be turned off, and `Y` with nothing to compare does nothing (user decision 2026-12-22).
 - Both headers share one height, whatever the text size makes of the title.
 
 ### Sidebar
@@ -557,7 +557,7 @@ It follows the [GNOME Human Interface Guidelines](https://developer.gnome.org/hi
 - A photo a walk over WebDAV has listed and not yet read has its row already, by its name among the others and dimmed until its photo lands, so a folder's rows keep their places as the walk goes on (user decision 2026-12-17).
   Such a row picks nothing and opens no menu, as the index does not hold its photo yet.
 - The folders are read again with the grid, after a burst of the library's news.
-- A row's menu, by a right click, the Menu key or Shift+F10, holds Open in Terminal on a folder, which opens a shell in it, Open in Files in a library here, which opens the folder in the file manager through `GtkFileLauncher` (user decision 2026-12-22), and Hide from Grid, or Show in Grid on a hidden one, on every folder but the root, and is the photo menu on a photo, which it picks first, as the photo menu acts on the photos in front.
+- A row's menu, by a right click, the Menu key or Shift+F10, holds Open in Terminal on a folder, which opens a shell in it, Open in Files in a library here, which asks the file manager on the session bus to show the folder (`org.freedesktop.FileManager1`) and opens it with the default app for a folder only where nothing answers there, since that default may be colibri (user decision 2026-12-22), and Hide from Grid, or Show in Grid on a hidden one, on every folder but the root, and is the photo menu on a photo, which it picks first, as the photo menu acts on the photos in front.
   The photo menu's Show in Files shows a photo selected in its folder, which is another act, so a folder's says Open.
 - A folder hidden from the grid stays in the tree with its row dimmed, and picking it or a folder inside it shows its photos as any folder's (user decision 2026-12-16).
   Every listing of a folder above it leaves its photos out, the grid of a parent and of the whole library, the timeline, the map, the duplicates, the similar photos, the quality scan and Go to Photo.
@@ -1137,7 +1137,7 @@ It follows the [GNOME Human Interface Guidelines](https://developer.gnome.org/hi
   Save As and Overwrite Original pulse it, and a batch fills it by photos once its dialog is closed while it runs.
   The analysis pass fills it by the photos measured of those it had to, as accent's indexing counts its files, from the end of its first batch to its last, behind any work the user started, which shows over it while it runs (user decision 2026-12-22).
   A work of the user's that ends within 160 ms never takes the bar from the pass.
-  A work that starts while the bar is up for another comes up at once, so a work that takes over from another never has it go out between them.
+  A work of the user's that starts while the bar is up for another of the user's comes up at once, so a work that takes over from another never has it go out between them.
 - A library holds the bar until its first walk has landed or its worker has gone, a Nextcloud folder from its connection, a library over ssh from once its dialog has connected it and a folder here from its opening, and meanwhile neither the grid nor the Folders pane says it is empty (user decisions 2026-12-17 and 2026-12-22).
   The bar pulses until a walk over WebDAV has listed what it reads, and then fills by the photos read, while a library over ssh, whose host's walk tells nothing before its end, pulses throughout.
   A first walk whose link broke off leaves the bar up until the next poll's walk lands.
