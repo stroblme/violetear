@@ -9,7 +9,7 @@ use chrono::{FixedOffset, NaiveDateTime};
 pub enum Kind {
     /// A rendered format the editor works on.
     Image,
-    /// A camera's sensor data, developed later by a decode stage in front of the same pipeline.
+    /// A camera's sensor data, developed by a decode stage in front of the same pipeline.
     Raw,
     /// Listed and played beside the photos, never edited.
     Video,

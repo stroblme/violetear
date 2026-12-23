@@ -58,8 +58,8 @@ rayon = "1"
 roxmltree = "0.21"
 # A photo's embedded EXIF (`exif`).
 kamadak-exif = "0.6.2"
-# A RAW's embedded preview, and the EXIF of one kamadak-exif cannot read (`raw`), pure Rust
-# (LGPL-2.1), the decoder RAW development will read through too (user decision 2026-12-17).
+# A RAW's sensor data and embedded preview, and the EXIF of one kamadak-exif cannot read (`raw`),
+# pure Rust (LGPL-2.1, user decision 2026-12-17).
 rawler = "0.8"
 # TIFF exports with Deflate and the EXIF's fields in their own directories, which `image`'s
 # encoder writes neither of. 0.11 is the copy `image` pulls in.
@@ -68,7 +68,7 @@ tiff = { version = "0.11", default-features = false, features = ["deflate"] }
 # Rust, no C.
 jpeg-encoder = { version = "0.7", features = ["simd"] }
 # Lens correction (`develop::lens`): a pure-Rust port of LensFun (LGPL-3.0) with its database
-# (CC-BY-SA 3.0) gzipped into the binary, about 2.3 MB.
+# (CC-BY-SA 3.0) gzipped into the binary, about 0.6 MB.
 lensfun = "0.7"
 # Watermark text on an export (`export`), outlines and their coverage in pure Rust, with the
 # bundled DejaVu Sans Bold. Variable fonts are left out.

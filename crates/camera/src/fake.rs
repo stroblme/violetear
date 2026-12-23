@@ -1,6 +1,6 @@
 //! A fake Sony camera for the tests and the window's drills: a PTP responder over memory that
-//! answers as the a7C II answered libgphoto2 in Phase 0, its device info, extended device info and
-//! settings replayed from that recording with a made-up serial, and each of its shots the photo
+//! answers as an a7C II answered libgphoto2, its device info, extended device info and settings
+//! replayed from a recording of 2026-12-17 with a made-up serial, and each of its shots the photo
 //! it was handed, with a zero-byte RAW beside it in RAW+JPEG mode, as the generated library's RAWs
 //! are. Its live view is a landscape ImageMagick drew at the recorded frame's 1024×680, behind the
 //! header the a7C II sent with its frame and the metadata it sent on 2026-12-23, its AF frame at the
@@ -33,8 +33,8 @@ const META_AREA: &[u8] = include_bytes!("../tests/fixtures/sony-ilce-7cm2-livevi
 const META_TOUCH: &[u8] = include_bytes!("../tests/fixtures/sony-ilce-7cm2-liveview-touch.bin");
 const AF_CENTRE: usize = 0x50;
 pub(crate) const LIVE_VIEW_JPEG: &[u8] = include_bytes!("../tests/fixtures/liveview.jpg");
-/// How often a new live-view frame is ready, 30 a second. That is a guess, as Phase 0 recorded a
-/// single frame.
+/// How often a new live-view frame is ready, 30 a second. That is a guess, as the recording holds
+/// a single frame.
 const FRAME: Duration = Duration::from_millis(33);
 /// How many reads of the settings pass before a setting written shows, and before a touch is taken
 /// or said to hold after a half press.

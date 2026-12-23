@@ -24,8 +24,8 @@ impl Window {
             Some(root) => root.join(rel.unwrap_or_default()),
             None => glib::home_dir(),
         };
-        // ponytail: a shell on the host waits for a later phase, so a library elsewhere gets one
-        // here in the home folder.
+        // ponytail: a library elsewhere gets a shell here in the home folder, where accent opens one
+        // on the host.
         if open.is_some() && library.is_none() {
             self.toast("Shells run on this machine, so this one starts in your home folder");
         }
