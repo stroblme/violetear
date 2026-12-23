@@ -12,7 +12,7 @@ use gtk::glib;
 use gtk::prelude::*;
 use std::cell::Cell;
 use std::net::{Ipv4Addr, SocketAddr, TcpStream};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::time::{Duration, Instant};
 
@@ -120,7 +120,7 @@ async fn drill(weak: std::rc::Weak<Window>, root: PathBuf, picture: Option<PathB
     let fake = Fake::new(photo.clone());
     connect(&window, &fake).await;
     live(&window, &camera, &fake).await;
-    settings(&window, &camera, &fake).await;
+    settings(&window, &camera, &fake, picture.as_deref()).await;
     // A camera that finds no focus fires nothing, which the tab says at once, and the names below
     // count no shot for it.
     fake.focus(3);
@@ -469,7 +469,7 @@ async fn live(window: &Rc<Window>, camera: &Rc<Camera>, fake: &Fake) {
 /// 800 and ISO 400 again while the camera holds it, which stays asked past the first pick's
 /// timer until its own gives up on it, then turn its shutter dial and give it a lens of other
 /// apertures, which the strip follows.
-async fn settings(window: &Rc<Window>, camera: &Rc<Camera>, fake: &Fake) {
+async fn settings(window: &Rc<Window>, camera: &Rc<Camera>, fake: &Fake, picture: Option<&Path>) {
     let win = window.window.downgrade();
     let never = "the strip never showed the camera's settings";
     soon(&win, 10, "camera", never, || camera.dial(ISO)).await;
@@ -502,6 +502,20 @@ async fn settings(window: &Rc<Window>, camera: &Rc<Camera>, fake: &Fake) {
     };
     let never = "the strip never followed the camera's dial and lens";
     let (shutter, aperture, listed) = soon(&win, 10, "camera", never, followed).await;
+    // The shutter speeds, more than the list shows at once, pop up with the one selected in view.
+    let list = (camera.open(SHUTTER_SPEED))
+        .unwrap_or_else(|| fail("camera", "the shutter speed's dropdown popped up no list"));
+    let never = "the shutter speed's list never showed the speed selected";
+    let (row, rows) = soon(&win, 10, "camera", never, || selected_in_view(&list)).await;
+    println!("bench camera opened shutter row={row} rows={rows} in-view=true");
+    let popover = (list.ancestor(gtk::Popover::static_type())).and_downcast::<gtk::Popover>();
+    if let (Some(picture), Some(popover)) = (picture, &popover) {
+        let path = picture.with_extension("dropdown.png");
+        until(&win, || shot(popover, &path).then_some(())).await;
+    }
+    if let Some(popover) = popover {
+        popover.popdown();
+    }
     // The recording's mode lets the camera alone set its exposure compensation.
     let exposure = camera
         .dial(EXPOSURE_BIAS)
@@ -516,6 +530,26 @@ async fn settings(window: &Rc<Window>, camera: &Rc<Camera>, fake: &Fake) {
             "the camera's own exposure compensation could be set from the strip",
         );
     }
+}
+
+/// The selected row of `list` and how many rows it holds, once that row shows whole while the
+/// rows do not all fit.
+fn selected_in_view(list: &gtk::ListView) -> Option<(u32, u32)> {
+    let selection = list.model().and_downcast::<gtk::SingleSelection>()?;
+    let adjustment = list.vadjustment()?;
+    if adjustment.upper() <= adjustment.page_size() {
+        return None;
+    }
+    let mut child = list.first_child();
+    while let Some(row) = child {
+        if row.state_flags().contains(gtk::StateFlags::SELECTED) {
+            let bounds = row.compute_bounds(list)?;
+            let whole = bounds.y() >= 0.0 && bounds.y() + bounds.height() <= list.height() as f32;
+            return whole.then(|| (selection.selected(), selection.n_items()));
+        }
+        child = row.next_sibling();
+    }
+    None
 }
 
 /// Pick ISO 800, then ISO 400 again while the camera holds it, before the timer of the pick of ISO

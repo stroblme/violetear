@@ -445,6 +445,7 @@ impl Camera {
                     camera.picked(dial, dropdown.selected());
                 }
             });
+            scroll_to_selected(&dial.dropdown);
         }
         // The live view runs while the tab is in front.
         let weak = Rc::downgrade(&camera);
@@ -976,6 +977,15 @@ impl Camera {
             .is_some()
     }
 
+    /// Open setting `code`'s dropdown as a click does, for the drill, answering the list it pops
+    /// up.
+    #[cfg(feature = "bench")]
+    pub(crate) fn open(&self, code: u16) -> Option<gtk::ListView> {
+        let dial = self.dials.iter().find(|d| d.code == code)?;
+        dial.dropdown.activate();
+        descendant(dial.dropdown.upcast_ref())
+    }
+
     /// End the session and the FTP receiver and wait for both, [`FINISH`] at most, as the window
     /// closes.
     fn finish(&self) {
@@ -999,6 +1009,44 @@ impl Camera {
         self.session.set(self.session.get() + 1);
         self.ftp.switch.set_active(false);
     }
+}
+
+/// Bring the choice selected into view each time `dropdown` pops its list up, which GTK leaves
+/// where it was, at the top at first (user decision 2026-12-23), the keyboard going on from there.
+fn scroll_to_selected(dropdown: &gtk::DropDown) {
+    let Some(list) = descendant::<gtk::ListView>(dropdown.upcast_ref()) else {
+        return;
+    };
+    let dropdown = dropdown.downgrade();
+    list.connect_map(move |list| {
+        let dropdown = dropdown.clone();
+        // Once the list has its size, as before that it has no rows to scroll to.
+        // ponytail: so its first popup shows a frame at its top; scrolling in the frame clock's
+        // layout phase would spare that frame.
+        list.add_tick_callback(move |list, _| {
+            if list.vadjustment().is_none_or(|a| a.page_size() <= 0.0) {
+                return glib::ControlFlow::Continue;
+            }
+            let at = dropdown.upgrade().map(|d| d.selected());
+            if let Some(at) = at.filter(|&at| at != gtk::INVALID_LIST_POSITION) {
+                list.scroll_to(at, gtk::ListScrollFlags::FOCUS, None);
+            }
+            glib::ControlFlow::Break
+        });
+    });
+}
+
+/// The first widget of type `T` under `widget`, depth first.
+fn descendant<T: IsA<gtk::Widget>>(widget: &gtk::Widget) -> Option<T> {
+    let mut child = widget.first_child();
+    while let Some(widget) = child {
+        let found = widget.downcast_ref::<T>().cloned();
+        if let Some(found) = found.or_else(|| descendant(&widget)) {
+            return Some(found);
+        }
+        child = widget.next_sibling();
+    }
+    None
 }
 
 /// Let go of the mount gvfs made of the camera at `device`, so its interface is free.
