@@ -34,6 +34,22 @@ fn next_shot(camera: &mut Camera) -> Shot {
     panic!("no shot came");
 }
 
+/// What the camera's buttons and controls were sent among `sent`, but for their transactions.
+fn controls(sent: &[Vec<u8>]) -> Vec<Vec<u8>> {
+    (sent.iter())
+        .filter(|c| c[6..8] == [0x07, 0x92])
+        .map(|c| [&c[..8], &c[12..]].concat())
+        .collect()
+}
+
+/// A press of `button` as libgphoto2 sent it, `value` 02 pressing and 01 letting go.
+fn pressed(button: &str, value: &str) -> [Vec<u8>; 2] {
+    [
+        bytes(&format!("10 00 00 00 01 00 07 92 {button} 00 00")),
+        bytes(&format!("0e 00 00 00 02 00 07 92 {value} 00")),
+    ]
+}
+
 #[test]
 fn a_session_connects_as_libgphoto2_connected_to_the_a7c_ii() {
     let fake = Fake::new(PHOTO.to_vec());
@@ -70,10 +86,8 @@ fn a_session_over_ptpip_runs_as_one_over_usb() {
     assert_eq!(names, ["DSC00001.ARW", "DSC00001.JPG"]);
     assert!(shot[1].bytes == photo);
     std::thread::sleep(Duration::from_millis(40));
-    assert_eq!(
-        camera.frame().unwrap().as_deref(),
-        Some(fake::LIVE_VIEW_JPEG)
-    );
+    let frame = camera.frame().unwrap().unwrap();
+    assert_eq!(frame.jpeg, fake::LIVE_VIEW_JPEG);
     camera.close().unwrap();
 }
 
@@ -83,24 +97,13 @@ fn a_shot_from_the_computer_lands_once_the_camera_counts_it() {
     let mut camera = Camera::connect(Box::new(fake.clone())).unwrap();
     let before = fake.sent().len();
     camera.shoot().unwrap();
-    // The presses as libgphoto2 sent them, but for their transactions.
-    let presses: Vec<Vec<u8>> = (fake.sent()[before..].iter())
-        .filter(|c| c[6..8] == [0x07, 0x92])
-        .map(|c| [&c[..8], &c[12..]].concat())
-        .collect();
-    let pressed = |button: &str, value: &str| {
-        [
-            bytes(&format!("10 00 00 00 01 00 07 92 {button} 00 00")),
-            bytes(&format!("0e 00 00 00 02 00 07 92 {value} 00")),
-        ]
-    };
     let expected = [
         pressed("c1 d2", "02"),
         pressed("c2 d2", "02"),
         pressed("c2 d2", "01"),
         pressed("c1 d2", "01"),
     ];
-    assert_eq!(presses, expected.concat());
+    assert_eq!(controls(&fake.sent()[before..]), expected.concat());
     let shot = next_shot(&mut camera);
     assert_eq!(
         shot,
@@ -181,10 +184,8 @@ fn a_live_view_frame_is_the_jpeg_behind_its_header_asked_for_as_libgphoto2_asked
     let fake = Fake::new(PHOTO.to_vec());
     let mut camera = Camera::connect(Box::new(fake.clone())).unwrap();
     let before = fake.sent().len();
-    assert_eq!(
-        camera.frame().unwrap().as_deref(),
-        Some(fake::LIVE_VIEW_JPEG)
-    );
+    let frame = camera.frame().unwrap().unwrap();
+    assert_eq!(frame.jpeg, fake::LIVE_VIEW_JPEG);
     // As gphoto2 --capture-preview asked the a7C II, but for their transactions.
     let asked: Vec<Vec<u8>> = (fake.sent()[before..].iter())
         .map(|c| [&c[..8], &c[12..]].concat())
@@ -258,18 +259,85 @@ fn a_half_press_focuses_without_a_shot() {
     let mut camera = Camera::connect(Box::new(fake.clone())).unwrap();
     let before = fake.sent().len();
     camera.focus().unwrap();
-    let presses: Vec<Vec<u8>> = (fake.sent()[before..].iter())
-        .filter(|c| c[6..8] == [0x07, 0x92])
-        .map(|c| [&c[..8], &c[12..]].concat())
-        .collect();
-    let expected = [
-        "10 00 00 00 01 00 07 92 c1 d2 00 00",
-        "0e 00 00 00 02 00 07 92 02 00",
-        "10 00 00 00 01 00 07 92 c1 d2 00 00",
-        "0e 00 00 00 02 00 07 92 01 00",
-    ];
-    assert_eq!(presses, expected.map(bytes));
+    let expected = [pressed("c1 d2", "02"), pressed("c1 d2", "01")];
+    assert_eq!(controls(&fake.sent()[before..]), expected.concat());
     assert!(camera.poll(Duration::ZERO).unwrap().is_empty());
+}
+
+#[test]
+fn a_point_of_the_live_view_is_focused_at_and_holds_until_it_is_cancelled() {
+    let fake = Fake::new(PHOTO.to_vec());
+    let mut camera = Camera::connect(Box::new(fake.clone())).unwrap();
+    let af = |camera: &mut Camera| {
+        std::thread::sleep(Duration::from_millis(40));
+        let frame = camera.frame().unwrap().unwrap();
+        (frame.af[0].x, frame.af[0].y)
+    };
+    let before = fake.sent().len();
+    assert!(!camera.point_holds());
+    // The camera takes no touch for its first reads, which this waits out.
+    assert!(camera.focus_at(0.25, 0.75).unwrap());
+    // 160 and 360 of the 640 by 480 grid, x in the high half, then a half press.
+    let touch = [
+        bytes("10 00 00 00 01 00 07 92 e4 d2 00 00"),
+        bytes("10 00 00 00 02 00 07 92 68 01 a0 00"),
+    ];
+    let half = [pressed("c1 d2", "02"), pressed("c1 d2", "01")].concat();
+    let expected = [&touch[..], &half].concat();
+    assert_eq!(controls(&fake.sent()[before..]), expected);
+    assert_eq!(af(&mut camera), (0.25, 0.75));
+    // It holds on, though the camera says no for a moment after the press.
+    camera.poll(Duration::ZERO).unwrap();
+    assert!(camera.point_holds() && camera.focused());
+    // Another one takes its place, the image's far corner being the grid's last, and outlasts a
+    // press held for as long as one is.
+    fake.focus(5);
+    assert!(!camera.focus_at(1.0, 1.0).unwrap());
+    assert!(camera.point_holds() && !camera.focused());
+    assert_eq!(fake.touches(), [(160, 360), (639, 479)]);
+    let before = fake.sent().len();
+    camera.cancel_point().unwrap();
+    let expected = [pressed("e5 d2", "02"), pressed("e5 d2", "01")].concat();
+    assert_eq!(controls(&fake.sent()[before..]), expected);
+    assert!(!camera.point_holds());
+    assert_eq!(af(&mut camera), (0.5, 0.5));
+    // With none left there is nothing to cancel.
+    let before = fake.sent().len();
+    camera.cancel_point().unwrap();
+    assert!(controls(&fake.sent()[before..]).is_empty());
+}
+
+#[test]
+fn a_camera_that_takes_no_point_or_focuses_by_hand_is_sent_none() {
+    let fake = Fake::new(PHOTO.to_vec());
+    let mut camera = Camera::connect(Box::new(fake.clone())).unwrap();
+    let before = fake.sent().len();
+    fake.touchable(false);
+    let start = Instant::now();
+    assert!(matches!(camera.focus_at(0.5, 0.5), Err(Error::NoPoint)));
+    assert!(start.elapsed() >= MOMENT);
+    fake.touchable(true);
+    fake.change(FOCUS_MODE, 1);
+    let start = Instant::now();
+    let answer = camera.focus_at(0.5, 0.5);
+    assert!(matches!(answer, Err(Error::ManualFocus)));
+    assert!(start.elapsed() < MOMENT);
+    assert!(controls(&fake.sent()[before..]).is_empty());
+}
+
+#[test]
+fn a_press_whose_focus_cannot_be_read_still_lets_go() {
+    let fake = Fake::new(PHOTO.to_vec());
+    let mut camera = Camera::connect(Box::new(fake.clone())).unwrap();
+    fake.mute();
+    let before = fake.sent().len();
+    assert!(camera.shoot().is_err());
+    let let_go = [pressed("c2 d2", "01"), pressed("c1 d2", "01")].concat();
+    assert_eq!(controls(&fake.sent()[before..])[4..], let_go);
+    let before = fake.sent().len();
+    assert!(camera.focus().is_err());
+    let let_go = pressed("c1 d2", "01");
+    assert_eq!(controls(&fake.sent()[before..])[2..], let_go);
 }
 
 #[test]

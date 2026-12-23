@@ -32,7 +32,7 @@ mod fake;
 
 #[cfg(any(test, feature = "fake"))]
 pub use fake::Fake;
-pub use ptp::{DeviceInfo, FOCUS_FOUND, Form, Prop, Value};
+pub use ptp::{AfFrame, DeviceInfo, FOCUS_FOUND, Form, Frame, Prop, Value};
 pub use ptpip::PtpIp;
 #[cfg(any(test, feature = "fake"))]
 pub use ptpip::serve as serve_ptpip;
@@ -58,6 +58,12 @@ pub enum Error {
     /// The camera speaks no Sony remote, as in MTP or Mass Storage mode.
     #[error("the camera is not in PC Remote mode")]
     NotRemote,
+    /// A point to focus at was asked of a camera that focuses by hand.
+    #[error("the camera is set to manual focus")]
+    ManualFocus,
+    /// The camera takes no point to focus at now.
+    #[error("the camera takes no focus point right now")]
+    NoPoint,
 }
 
 pub type Result<T> = std::result::Result<T, Error>;
@@ -91,6 +97,12 @@ const SETTLE: Duration = Duration::from_secs(1);
 /// How long the shutter is held for focus at most. libgphoto2 holds it for a second, which in a
 /// dark room let go before the a7C II found focus, so this leaves autofocus three.
 const FOCUS: Duration = Duration::from_secs(3);
+/// How long the camera is given to take a point or let go of one, and how long one counts as held
+/// after the camera said so, since the a7C II says neither for a moment around a half press.
+const MOMENT: Duration = Duration::from_secs(1);
+/// How long a touch comes before the half press that focuses there, since the a7C II's AF frame
+/// took up to 126 ms to follow one.
+const TOUCHED: Duration = Duration::from_millis(150);
 /// The most one bulk read asks for, a multiple of any packet size.
 const CHUNK: usize = 1 << 20;
 /// The most files one poll downloads, so a long burst fired on the camera never keeps a press
@@ -110,6 +122,10 @@ pub struct Camera {
     held: Pairs,
     /// Every property as the camera described it last.
     props: Vec<Prop>,
+    /// When the camera last held a point to focus at.
+    point: Option<Instant>,
+    /// What [`Camera::focused`] answers.
+    focused: bool,
 }
 
 impl Camera {
@@ -125,6 +141,8 @@ impl Camera {
             protocol: 200,
             held: Pairs::default(),
             props: Vec::new(),
+            point: None,
+            focused: false,
         };
         camera.transact("open a session", ptp::OPEN_SESSION, &[1], None)?;
         let (info, _) = camera.transact("say who it is", ptp::GET_DEVICE_INFO, &[], None)?;
@@ -174,6 +192,15 @@ impl Camera {
         let op = ptp::SDIO_GET_ALL_EXT_DEVICE_PROP_INFO;
         let (blob, _) = self.transact("describe its settings", op, &[], None)?;
         self.props = ptp::sony_props(&blob);
+        if ptp::number(&self.props, ptp::TOUCH_HELD) == Some(1) {
+            self.point = Some(Instant::now());
+        }
+        match ptp::number(&self.props, FOCUS_FOUND) {
+            Some(2 | 6) => self.focused = true,
+            // Idle, which it is again once the shutter is let go.
+            Some(1) | None => {}
+            Some(_) => self.focused = false,
+        }
         Ok(())
     }
 
@@ -182,21 +209,95 @@ impl Camera {
     /// whether it had focus, since a camera that needs focus to fire fires nothing without. The
     /// shot comes from [`Camera::poll`], as one fired on the camera's own shutter does.
     pub fn shoot(&mut self) -> Result<bool> {
-        self.control(ptp::HALF_PRESS, 2)?;
-        self.control(ptp::FULL_PRESS, 2)?;
-        let focused = self.hold_for_focus()?;
-        self.control(ptp::FULL_PRESS, 1)?;
-        self.control(ptp::HALF_PRESS, 1)?;
-        Ok(focused)
+        self.press(&[ptp::HALF_PRESS, ptp::FULL_PRESS])
     }
 
     /// Press the shutter halfway, hold it as [`Camera::shoot`] does and let go, which focuses
     /// without a shot, answering whether it had focus.
     pub fn focus(&mut self) -> Result<bool> {
-        self.control(ptp::HALF_PRESS, 2)?;
-        let focused = self.hold_for_focus()?;
-        self.control(ptp::HALF_PRESS, 1)?;
-        Ok(focused)
+        self.press(&[ptp::HALF_PRESS])
+    }
+
+    /// Focus at the point `x`, `y` of the live view, fractions of its image from the top left, by a
+    /// touch there and a half press, answering whether it had focus as [`Camera::focus`] does.
+    ///
+    /// The camera holds the point, so a shot focuses there too, until [`Camera::cancel_point`].
+    /// It is asked nothing where it focuses by hand ([`Error::ManualFocus`]) or takes no touch for
+    /// [`MOMENT`] ([`Error::NoPoint`]).
+    pub fn focus_at(&mut self, x: f64, y: f64) -> Result<bool> {
+        self.read_props()?;
+        if ptp::number(&self.props, FOCUS_MODE) == Some(1) {
+            return Err(Error::ManualFocus);
+        }
+        if !self.awaits(ptp::TOUCH_TAKEN, 1)? {
+            return Err(Error::NoPoint);
+        }
+        let point = ptp::touch(x, y);
+        match self.control("focus at a point", ptp::TOUCH, &point) {
+            Err(Error::Refused { .. }) => return Err(Error::NoPoint),
+            touched => touched?,
+        }
+        self.point = Some(Instant::now());
+        std::thread::sleep(TOUCHED);
+        self.focus()
+    }
+
+    /// Whether the camera holds a point to focus at, one of [`Camera::focus_at`] or one touched on
+    /// the camera itself.
+    pub fn point_holds(&self) -> bool {
+        self.point.is_some_and(|at| at.elapsed() < MOMENT)
+    }
+
+    /// Whether the last press of the shutter found focus, one on the camera itself among them, and
+    /// no point was cancelled since.
+    pub fn focused(&self) -> bool {
+        self.focused
+    }
+
+    /// Let go of the point the camera holds, if it holds one, which leaves the focus to its own
+    /// focus area again.
+    pub fn cancel_point(&mut self) -> Result<()> {
+        if self.awaits(ptp::TOUCH_HELD, 1)? {
+            // A button, pressed and let go.
+            for value in [2u16, 1] {
+                let what = "let go of the point";
+                self.control(what, ptp::CANCEL_TOUCH, &value.to_le_bytes())?;
+            }
+            self.awaits(ptp::TOUCH_HELD, 0)?;
+        }
+        (self.point, self.focused) = (None, false);
+        Ok(())
+    }
+
+    /// Wait up to [`MOMENT`] for property `code` to read `value`, answering whether it does.
+    fn awaits(&mut self, code: u16, value: i128) -> Result<bool> {
+        let start = Instant::now();
+        while ptp::number(&self.props, code) != Some(value) {
+            if start.elapsed() >= MOMENT {
+                return Ok(false);
+            }
+            self.read_props()?;
+        }
+        Ok(true)
+    }
+
+    /// Press `buttons` in turn, hold them for focus and let go of each, the last first, before any
+    /// error is passed on, since the camera would hold its shutter pressed otherwise.
+    fn press(&mut self, buttons: &[u16]) -> Result<bool> {
+        let held = self.point_holds();
+        let mut focused = (buttons.iter())
+            .try_for_each(|&button| self.button(button, 2))
+            .and_then(|()| self.hold_for_focus());
+        for &button in buttons.iter().rev() {
+            let let_go = self.button(button, 1);
+            focused = focused.and_then(|focused| let_go.map(|()| focused));
+        }
+        self.focused = matches!(focused, Ok(true));
+        // The point outlasts the press, however long the camera did not say so meanwhile.
+        if held {
+            self.point = Some(Instant::now());
+        }
+        focused
     }
 
     /// Wait until the camera's focus indication says it has focus or found none, or [`FOCUS`] has
@@ -243,13 +344,13 @@ impl Camera {
         (self.transact("change the setting", set, &[code.into()], Some(&data))).map(drop)
     }
 
-    /// The live view's next frame, a JPEG, or `None` while the camera has none ready or its
+    /// The live view's next frame, or `None` while the camera has none ready or its
     /// settings last read said a file waits in its memory, as libgphoto2 reads it: the frame's
     /// info, then the frame.
     ///
     /// libgphoto2 asks again for up to 50 tries, which here is the caller's next turn, so a press
     /// of Shoot never waits behind it.
-    pub fn frame(&mut self) -> Result<Option<Vec<u8>>> {
+    pub fn frame(&mut self) -> Result<Option<Frame>> {
         // Unread files stall the camera, and no recording shows a frame read meanwhile is safe.
         if ptp::number(&self.props, ptp::OBJECT_IN_MEMORY).is_some_and(|n| n != 0) {
             return Ok(None);
@@ -268,13 +369,18 @@ impl Camera {
             Err(e) if not_yet(&e) => return Ok(None),
             answer => answer?.0,
         };
-        let jpeg = ptp::live_view_jpeg(&frame).ok_or(Error::Garbled("a live-view frame"))?;
-        Ok(Some(jpeg.to_vec()))
+        let frame = ptp::live_view(&frame).ok_or(Error::Garbled("a live-view frame"))?;
+        Ok(Some(frame))
     }
 
-    fn control(&mut self, button: u16, value: u16) -> Result<()> {
-        let (op, data) = (ptp::SDIO_CONTROL_DEVICE, value.to_le_bytes());
-        (self.transact("press the shutter", op, &[button.into()], Some(&data))).map(drop)
+    /// Press `button` where `value` is 2 and let go of it where it is 1.
+    fn button(&mut self, button: u16, value: u16) -> Result<()> {
+        self.control("press the shutter", button, &value.to_le_bytes())
+    }
+
+    fn control(&mut self, what: &'static str, control: u16, data: &[u8]) -> Result<()> {
+        let op = ptp::SDIO_CONTROL_DEVICE;
+        (self.transact(what, op, &[control.into()], Some(data))).map(drop)
     }
 
     /// Wait up to `wait` for the camera's news, read its settings afresh, download what waits in

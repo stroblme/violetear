@@ -5,7 +5,7 @@
 //! `cargo run -p colibri-camera --example live -- <folder> [frames] [-v]`, 30 frames unless
 //! given, where `-v` dumps each container on stderr.
 
-use colibri_camera::{Camera, Error, Form, SETTINGS, find, label};
+use colibri_camera::{Camera, Error, Form, Frame, SETTINGS, find, label};
 use std::path::Path;
 use std::time::{Duration, Instant};
 
@@ -73,7 +73,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let (start, mut frames, mut not_ready) = (Instant::now(), 0, 0);
     while frames < count && start.elapsed() < Duration::from_secs(30) {
         match camera.frame()? {
-            Some(jpeg) => {
+            Some(Frame { jpeg, .. }) => {
                 let path = Path::new(folder).join(format!("live-{frames:03}.jpg"));
                 std::fs::write(&path, &jpeg)?;
                 if frames == 0 {

@@ -1,6 +1,7 @@
 // Ported from libgphoto2 (LGPL-2.1-or-later): the containers, datasets and Sony property
-// descriptions of camlibs/ptp2/ptp.h, ptp-pack.c and ptp.c, and the live-view frame's header as
-// camera_capture_preview of library.c reads it.
+// descriptions of camlibs/ptp2/ptp.h, ptp-pack.c and ptp.c, the live-view frame's header as
+// camera_capture_preview of library.c reads it, and a point of the live view as config.c's
+// _put_Sony_SpotFocusArea packs it.
 //
 // Copyright (C) 2001-2004 Mariusz Woloszyn <emsi@ipartners.pl>
 // Copyright (C) 2003-2024 Marcus Meissner <marcus@jet.franken.de>
@@ -11,6 +12,11 @@
 // libgphoto2 is licensed "under the terms of the GNU Lesser General Public License as published by
 // the Free Software Foundation; either version 2 of the License, or (at your option) any later
 // version", and LGPL-2.1 §3 lets this copy be under the GPL-3.0-or-later colibri is under.
+//
+// The touch at a point of the live view, its cancel and whether each is taken follow alpha2go's
+// ptpip/sonycontrols.go, and the AF frames in the live view's metadata its
+// ptpip/sonyliveviewmeta.go (commit 0288342), Copyright 2026 The alpha2go Authors, licensed under
+// the Apache License, Version 2.0 (http://www.apache.org/licenses/LICENSE-2.0).
 
 //! The PTP codec: containers, the datasets a camera answers with and Sony's descriptions of its
 //! properties, every number little-endian as PIMA 15740 lays it out.
@@ -55,6 +61,12 @@ pub(crate) const PRIORITY_MODE: u16 = 0xd25a;
 /// The shutter button pressed halfway and fully, 2 pressed and 1 let go.
 pub(crate) const HALF_PRESS: u16 = 0xd2c1;
 pub(crate) const FULL_PRESS: u16 = 0xd2c2;
+/// A touch at a point of the live view, packed by [`touch`], and its cancel, a button.
+pub(crate) const TOUCH: u16 = 0xd2e4;
+pub(crate) const CANCEL_TOUCH: u16 = 0xd2e5;
+/// Whether the camera takes a touch now and whether it holds one to cancel, 1 where so.
+pub(crate) const TOUCH_TAKEN: u16 = 0xd284;
+pub(crate) const TOUCH_HELD: u16 = 0xd285;
 /// The one handle the files in the camera's memory are read from, each in turn.
 pub(crate) const SHOT_HANDLE: u32 = 0xffff_c001;
 /// The live view's frame, a JPEG behind a header.
@@ -85,14 +97,77 @@ pub(crate) fn pack(kind: u16, value: &Value) -> Option<Vec<u8>> {
     Some(bytes[..width].to_vec())
 }
 
-/// The JPEG of a live-view frame, which the frame's header places: its offset in the first 32
-/// bits and its length in the next. libgphoto2 found a header holding `FF D8` itself, so the JPEG
-/// has to start where the offset says.
-pub(crate) fn live_view_jpeg(frame: &[u8]) -> Option<&[u8]> {
-    let mut r = Reader::new(frame);
-    let (offset, len) = (r.u32()? as usize, r.u32()? as usize);
-    let jpeg = frame.get(offset..offset.checked_add(len)?)?;
-    jpeg.starts_with(&[0xff, 0xd8]).then_some(jpeg)
+/// The point `x`, `y` of the live view, fractions of its image from the top left, as a touch takes
+/// it, on the grid of 640 by 480 the camera lays over the whole image.
+pub(crate) fn touch(x: f64, y: f64) -> [u8; 4] {
+    let on = |at: f64, of: u32| ((at * f64::from(of)).round() as u32).min(of - 1);
+    ((on(x, 640) << 16) + on(y, 480)).to_le_bytes()
+}
+
+/// A frame of the live view.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Frame {
+    pub jpeg: Vec<u8>,
+    /// Where the camera focuses, none where it says nowhere.
+    pub af: Vec<AfFrame>,
+}
+
+/// A frame the camera draws over its live view where it focuses, its centre and its size as
+/// fractions of the image.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct AfFrame {
+    pub x: f64,
+    pub y: f64,
+    pub width: f64,
+    pub height: f64,
+}
+
+/// The live view's object as a frame. Its header places its JPEG and then its metadata, each by
+/// an offset and a length in 32 bits. libgphoto2 found a header holding `FF D8` itself, so the
+/// JPEG has to start where the offset says, while metadata that does not read gives no AF frames.
+pub(crate) fn live_view(object: &[u8]) -> Option<Frame> {
+    let mut r = Reader::new(object);
+    let mut piece = || {
+        let (offset, len) = (r.u32()? as usize, r.u32()? as usize);
+        object.get(offset..offset.checked_add(len)?)
+    };
+    let (jpeg, meta) = (piece()?, piece());
+    jpeg.starts_with(&[0xff, 0xd8]).then(|| Frame {
+        jpeg: jpeg.to_vec(),
+        af: meta.and_then(af_frames).unwrap_or_default(),
+    })
+}
+
+/// The AF frames in a live view's metadata, which holds blocks of frames behind its first 0x28
+/// bytes from version 0x28 on, the first of a kind alpha2go does not know and the second these.
+fn af_frames(meta: &[u8]) -> Option<Vec<AfFrame>> {
+    let mut r = Reader::new(meta);
+    (r.u16()? >= 0x28).then_some(())?;
+    r.at = 0x28;
+    frames(&mut r)?;
+    frames(&mut r)
+}
+
+/// A block of frames: the width and height they are measured in, their count in 16 bits and 6
+/// bytes more, then for each 8 bytes of its kind and state, its centre, its height and its width.
+fn frames(r: &mut Reader) -> Option<Vec<AfFrame>> {
+    let (w, h) = (f64::from(r.u32()?), f64::from(r.u32()?));
+    let n = r.u16()?;
+    r.take::<6>()?;
+    let mut frames = Vec::new();
+    for _ in 0..n {
+        r.take::<8>()?;
+        let mut next = |of: f64| Some(f64::from(r.u32()?) / of);
+        let (x, y, height, width) = (next(w)?, next(h)?, next(h)?, next(w)?);
+        frames.push(AfFrame {
+            x,
+            y,
+            width,
+            height,
+        });
+    }
+    // A block without frames may come without its measure too.
+    Some(if w * h > 0.0 { frames } else { Vec::new() })
 }
 
 /// One container as it came: a command, data, a response or an event.
@@ -467,6 +542,34 @@ mod tests {
         assert_eq!(iso[4], Value::Int(100));
         let shutter = props.iter().find(|p| p.code == 0xd20d).unwrap();
         assert!(matches!(&shutter.form, Form::Choices(c) if c.len() == 52));
+    }
+
+    #[test]
+    fn the_a7c_iis_af_frames_read_from_its_live_views_metadata() {
+        let object = |meta: &[u8]| {
+            let header = [16, 2, 18, meta.len() as u32].map(u32::to_le_bytes);
+            [&header.concat(), &[0xff, 0xd8][..], meta].concat()
+        };
+        let af = |meta: &[u8]| live_view(&object(meta)).unwrap().af;
+        // Its focus area Center, and a touch at 480, 360 of the grid.
+        let center = include_bytes!("../tests/fixtures/sony-ilce-7cm2-liveview-af.bin");
+        let touched = include_bytes!("../tests/fixtures/sony-ilce-7cm2-liveview-touch.bin");
+        for (meta, at) in [(center, 0.5), (touched, 0.75)] {
+            let [frame] = af(meta)[..] else {
+                panic!("not one AF frame");
+            };
+            assert_eq!((frame.x, frame.y), (at, at));
+            assert!((0.1..0.2).contains(&frame.width) && (0.1..0.2).contains(&frame.height));
+        }
+        // Metadata cut short or measured in nothing gives the JPEG without frames.
+        for n in 0..0x60 {
+            assert_eq!(af(&touched[..n]), []);
+        }
+        let mut unmeasured = *touched;
+        unmeasured[0x38..0x40].fill(0);
+        assert_eq!(af(&unmeasured), []);
+        let header = include_bytes!("../tests/fixtures/sony-ilce-7cm2-liveview-header.bin");
+        assert_eq!(af(&header[500..]), []);
     }
 
     #[test]

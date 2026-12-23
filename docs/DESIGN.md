@@ -324,15 +324,22 @@ It follows the [GNOME Human Interface Guidelines](https://developer.gnome.org/hi
   A session claims the camera's still-image interface and takes it over as Sony's remote, through the connect phases with the extended device info at protocol 3.00 between them, or 2 where the camera speaks no newer one, and puts the computer's settings before the camera's dials.
   A shot is a half and a full press of the shutter, held until the camera's focus indication says it found focus or none, or for three seconds at most where libgphoto2 holds it for one, since in a dark room the a7C II found focus later than that.
   The indication reads 2 or 6 for focus and 3 for none, as Alpha-Fairy found it, a file the camera holds already counts as focus, and without focus the tab says so at once, since a camera that puts focus first fires nothing then.
+  A press that fails halfway lets go of the shutter before it says why, as the camera would hold it pressed otherwise.
+  A point of the live view goes to the camera as a touch, control `0xd2e4` with the point on a grid of 640 by 480 over the whole image, followed by a half press.
+  On the a7C II (firmware 2.00, over Wi-Fi, 2026-12-23) the camera's AF frame stood at the point within 126 ms of the touch and the half press focused there in about 0.65 s, while its focus area stayed at Center, so the half press comes 150 ms after the touch.
+  The point held past the focus there until control `0xd2e5`, pressed and let go, cancelled it.
+  Property `0xd284` read 1 while the a7C II took a touch and `0xd285` while it had one to cancel, though the first read 0 for a moment after connecting and both did around a half press, so each is given a second and a point counts as held for a second after the camera last said so.
   The camera counts the files it holds in `ObjectInMemory`, and each is read from one handle in turn once the count says so, since libgphoto2 found a file read earlier crashes the firmware, while an event only wakes the poll.
   A shot fired on the camera's own shutter therefore comes the same way, and a file waits a second for a partner of its stem, so a RAW+JPEG pair lands as one shot, or lands alone as the session ends, since the camera let go of it as it was read.
   The live view is a JPEG the camera keeps at object `0xffffc002` behind a header whose first two numbers give its offset and length, read with its info first as libgphoto2 reads it.
+  The next two numbers place the frame's metadata, whose second block of frames are the AF frames, each a centre and a size in the units the block names, as alpha2go reads them, and metadata that does not read only leaves them out.
+  The a7C II gave its AF frame the same state before and after it focused there, so whether it has focus comes from the focus indication alone.
   A frame the camera has not ready yet is asked for again on the session's next turn, where libgphoto2 tries 50 times in a row, so Shoot never waits behind it, and no frame is asked for once a read of the settings said a file waits in the camera's memory.
   A frame the camera fails otherwise is asked for again a second later with a single toast, since libgphoto2 fails only that one call, and the stage drops the frame it showed meanwhile.
   Every poll reads all the camera's settings in one blob, which is how the strip learns of a dial turned on the camera or of choices another lens or mode brings.
   A setting goes to the camera in its own type through `SDIO_SetExtDevicePropValue`, the aperture in 32 bits as libgphoto2 sends it, which a body of protocol 3 takes as it is, while the stepping a body of protocol 2 needs is left out until colibri meets one.
   The crate stays out of `colibri-cli` and its musl server, as `crates/dav` does, and its tests and the drill drive a fake camera that replays the a7C II's recorded answers with a made-up serial.
-  Its live view is a generated landscape behind the a7C II's recorded header, refused when asked for sooner than 33 ms after the last frame, and a setting written shows only three reads of the settings later.
+  Its live view is a generated landscape behind the a7C II's recorded header and AF frames, refused when asked for sooner than 33 ms after the last frame, and a setting written shows only three reads of the settings later.
   Over Wi-Fi the FTP receiver and PTP/IP control are built side by side (user decision 2026-12-17), and an Android companion sharing the Rust core comes later after accent's model.
 - **The FTP receiver** (`camera::ftp`) is a plain FTP server on threads of `std::net`, which the camera's Auto FTP Transfer logs in to as `colibri` with a password made for the window, in passive mode on port 2121 and the eight ports after it.
   Its folders exist for the camera alone, a path that leaves the root or a file that is no photo is refused before its data comes, and nothing is listed, so the camera never finds a name taken.
@@ -908,6 +915,10 @@ It follows the [GNOME Human Interface Guidelines](https://developer.gnome.org/hi
 - Under it the session's shots stand in a row as they land, the newest last and scrolled into view, and a click opens one in the loupe, while a new session starts a row of its own.
 - A bar at the bottom names the camera, counts its shots and gives the last one's path, shows the folder they land in, the grid's when the tab first opens or another of the library chosen through its button, and holds Shoot (`F12`, Lightroom's key for it), which works while the camera is connected.
   Focus (`Shift+F12`) presses the shutter halfway and holds it as Shoot does, and both say No focus in a toast at once where the camera found none.
+- A click on the live view focuses at that point (user decision 2026-12-23), as Focus does otherwise, while a click on the bars beside the image does nothing.
+  The camera's AF frames stand over the live view as thin rectangles that follow each frame, white at first and green once a press of the shutter, here or on the camera, found focus, until one finds none or the point is cancelled.
+  The camera holds the point, so Shoot and Focus work there too, and meanwhile a round button with a cross in the live view's corner, Let the Camera Choose the Focus, hands the choice back to the camera's own focus area.
+  Of the clicks made while the camera still focuses only the newest counts, and a toast says where the camera is set to manual focus or takes no focus point right now.
 - FTP Transfer in the bar turns the FTP receiver on (user decision 2026-12-17), so the camera's Auto FTP Transfer sends each shot over the network with or without a camera on USB.
   A panel above the bar gives what the camera's Server Setting asks for, this computer's address on the network its default route leaves by, the port, the user, the password, Secure Protocol off and Passive Mode on, and says that plain FTP sends the password and the photos unencrypted.
   The password is made the first time the switch goes on and kept while the window lives, so the camera's setting holds across turning it off and on.
@@ -1277,6 +1288,7 @@ Split Left, Up and Down, Move Tab Up and Down, Move to New Window, Close Tabs in
 | --- | --- |
 | Shoot | `F12` |
 | Focus | `Shift+F12` |
+| Focus at a Point | Click on the live view |
 
 ### Terminal
 
