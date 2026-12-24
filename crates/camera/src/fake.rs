@@ -12,7 +12,12 @@
 //! up to seconds, and a live-view frame asked for too soon is refused, as libgphoto2 found. It
 //! says neither that it takes a touch nor that it holds one while the shutter is pressed halfway,
 //! for a few reads after and for its first ones, as the a7C II did for a moment.
+//!
+//! Its card holds the shots it is given, every file being that photo, and answers as `card.rs`
+//! says a camera does, with silence where one was seen to hang. A request for a page of shots, a
+//! piece of a file or a preview in any other shape than a camera is known to take fails the test.
 
+use crate::card::{self, Kind, Shot};
 use crate::ptp::{self, Container, ObjectInfo, Reader};
 use crate::{Error, Prop, Result, Transport, Value};
 use std::collections::VecDeque;
@@ -43,6 +48,7 @@ const SETTING_READS: u32 = 3;
 const PACKET: usize = 512;
 const GENERAL_ERROR: u16 = 0x2002;
 const NOT_SUPPORTED: u16 = 0x2005;
+const NO_SLOT: u16 = 0x201d;
 const OBJECT_ADDED: u16 = 0xc201;
 const PROP_CHANGED: u16 = 0xc203;
 
@@ -97,6 +103,13 @@ struct State {
     /// asked for since while it said a file waits.
     reported: u16,
     busy: u32,
+    /// The shots on its card in slot 1, and whether their days were asked for in this session.
+    card: Vec<Shot>,
+    opened: bool,
+    /// Whether a page counts a shot of its very start time in.
+    counts_start: bool,
+    /// How many requests of its card it still answers with "not now".
+    not_now: u32,
 }
 
 impl Fake {
@@ -130,6 +143,10 @@ impl Fake {
             frames: 0,
             reported: 0,
             busy: 0,
+            card: Vec::new(),
+            opened: false,
+            counts_start: false,
+            not_now: 0,
         })))
     }
 
@@ -217,6 +234,81 @@ impl Fake {
     pub fn busy(&self) -> u32 {
         self.state().busy
     }
+
+    /// Hold `shots` on the card in slot 1, each file being the photo and as long as it.
+    pub fn card(&self, shots: Vec<Shot>) {
+        self.state().card = shots;
+    }
+
+    /// Count a shot of a page's very start time in from now on, or leave it out, as which of the
+    /// two a camera does is not known.
+    pub fn counts_start(&self, counts: bool) {
+        self.state().counts_start = counts;
+    }
+
+    /// Answer the next `times` requests of the card with "not now".
+    pub fn not_now(&self, times: u32) {
+        self.state().not_now = times;
+    }
+}
+
+/// A page of `shots` as a camera sends it, with what a [`Shot`] leaves out filled in as in the two
+/// pages this layout was described with.
+pub(crate) fn page(shots: &[&Shot]) -> Vec<u8> {
+    let mut out = Vec::new();
+    let put = |out: &mut Vec<u8>, numbers: &[u32]| {
+        out.extend(numbers.iter().flat_map(|n| n.to_le_bytes()));
+    };
+    put(&mut out, &[100]);
+    out.extend(1_773_477_000_000u64.to_le_bytes());
+    out.extend([0; 128]);
+    put(&mut out, &[1, shots.len() as u32]);
+    for shot in shots {
+        let movie = shot.kind == Kind::Movie;
+        // The number a still's name ends in, as 7 for DSC00007.JPG.
+        let number = (shot.files.first())
+            .and_then(|file| file.name.get(3..8)?.parse().ok())
+            .filter(|_| !movie);
+        let kind = match shot.kind {
+            Kind::Still => 1,
+            Kind::Movie => 4,
+            Kind::Other => 9,
+        };
+        let folder = if movie { 0 } else { 100 };
+        put(&mut out, &[kind, shot.id, folder, number.unwrap_or(0)]);
+        put(&mut out, &[0, 0, 0]);
+        let changed_there = shot.taken + shot.changed - shot.created;
+        for time in [shot.created, shot.changed, shot.taken, changed_there] {
+            out.extend(time.to_le_bytes());
+        }
+        put(&mut out, &[shot.rating as u32, shot.protected.into(), 0]);
+        let marks: &[u8] = if movie { &[1, 2] } else { &[] };
+        put(&mut out, &[marks.len() as u32]);
+        out.extend(marks);
+        put(&mut out, &[shot.files.len() as u32]);
+        for file in &shot.files {
+            let folder = if movie {
+                "M4ROOT/CLIP"
+            } else {
+                "DCIM/100MSDCF"
+            };
+            let path = format!("A:/{folder}/{}\0", file.name);
+            put(&mut out, &[file.id.into(), path.len() as u32]);
+            out.extend(path.as_bytes());
+            put(&mut out, &[file.format]);
+            out.extend(file.size.to_le_bytes());
+            out.extend([if movie { 0x55 } else { 0x11 * file.id as u8 }; 32]);
+            match file.pixels {
+                Some((width, height)) => put(&mut out, &[1, width, height]),
+                None => put(&mut out, &[0]),
+            }
+            for (numbers, filler) in [(19, 0x3333_3333), (4, 0x4444_4444)] {
+                put(&mut out, &[movie.into()]);
+                put(&mut out, &vec![filler; if movie { numbers } else { 0 }]);
+            }
+        }
+    }
+    out
 }
 
 /// Where property `code` starts in the settings `blob`, how long it is and what it says.
@@ -329,9 +421,87 @@ impl State {
         }
     }
 
+    /// What a request of the card is answered with, its data, its response's code and that one's
+    /// parameters, or `None` for the silence a camera falls into.
+    fn card_answer(&mut self, code: u16, params: &[u32]) -> Option<(Vec<u8>, u16, Vec<u32>)> {
+        if self.not_now > 0 {
+            self.not_now -= 1;
+            let busy = card::NOT_NOW[self.not_now as usize % 2];
+            return Some((Vec::new(), busy, Vec::new()));
+        }
+        let named = |shot: &&Shot| shot.id == params[0];
+        let (data, sent) = match (code, params) {
+            (card::DATES, &[1]) => {
+                self.opened = true;
+                let mut days: Vec<u64> = Vec::new();
+                for shot in &self.card {
+                    let midnight = shot.taken - shot.taken % 86_400_000;
+                    if !days.contains(&midnight) {
+                        days.push(midnight);
+                    }
+                }
+                let mut data = (days.len() as u32).to_le_bytes().to_vec();
+                data.extend(days.iter().flat_map(|d| d.to_le_bytes()));
+                (data, Vec::new())
+            }
+            (card::DATES, _) => return Some((Vec::new(), NO_SLOT, Vec::new())),
+            (card::SHOTS, &[low, high, 100, 1, 0]) => {
+                assert!(self.opened, "the slot's days were not asked for first");
+                let start = u64::from(high) << 32 | u64::from(low);
+                let mut from_start: Vec<&Shot> = (self.card.iter())
+                    .filter(|s| s.created > start || self.counts_start && s.created == start)
+                    .collect();
+                from_start.sort_by_key(|s| s.created);
+                from_start.truncate(card::PAGE);
+                if from_start.is_empty() {
+                    return None;
+                }
+                (page(&from_start), Vec::new())
+            }
+            (card::PIECE, &[_, selector, low, high, len]) => {
+                let shot = (self.card.iter().find(named)).expect("a shot on the card");
+                let file = shot
+                    .files
+                    .iter()
+                    .find(|f| 1 << 24 | u32::from(f.id) == selector);
+                let size = file.expect("a file of the shot").size;
+                let (last, len) = (len >> 31 == 1, u64::from(len & !(1 << 31)));
+                let at = u64::from(high) << 32 | u64::from(low);
+                assert!(
+                    len > 0 && at + len <= size,
+                    "{len} bytes from {at} of {size}"
+                );
+                assert_eq!(last, at + len == size, "its last bytes are marked as such");
+                let changed = [shot.changed as u32, (shot.changed >> 32) as u32];
+                let bytes = self.photo[at as usize..(at + len) as usize].to_vec();
+                (bytes, changed.to_vec())
+            }
+            (card::PREVIEW, &[_, selector, 1 | 2]) => {
+                let shot = (self.card.iter().find(named)).expect("a shot on the card");
+                let named = |f: &card::File| 1 << 24 | u32::from(f.id) == selector;
+                assert!(shot.files.iter().any(named), "a file of the shot");
+                (self.photo.clone(), Vec::new())
+            }
+            _ => panic!("no camera is asked {code:#06x} with {params:x?}"),
+        };
+        Some((data, ptp::OK, sent))
+    }
+
     /// Answer `command`, whose data phase was `data`.
     fn answer(&mut self, command: &Container, data: &[u8]) {
         let params = command.params();
+        if [card::DATES, card::SHOTS, card::PIECE, card::PREVIEW].contains(&command.code) {
+            if let Some((data, code, sent)) = self.card_answer(command.code, &params) {
+                if code == ptp::OK {
+                    (self.answers).push_back(ptp::data(command.code, command.tid, &data));
+                }
+                (self.answers).push_back(ptp::operation(ptp::RESPONSE, code, command.tid, &sent));
+            }
+            return;
+        }
+        if command.code == ptp::OPEN_SESSION {
+            self.opened = false;
+        }
         let control = params.first().map(|&b| b as u16);
         let (reply, code): (Option<Vec<u8>>, u16) = match command.code {
             ptp::OPEN_SESSION | ptp::CLOSE_SESSION => (None, ptp::OK),

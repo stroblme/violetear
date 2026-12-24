@@ -20,6 +20,7 @@
 //! The camera is reached through a [`Transport`], USB on `nusb` (`usb.rs`) or the fake camera of
 //! the tests and drills (`fake.rs`). Everything here blocks, so a window runs it on a thread.
 
+pub mod card;
 pub mod ftp;
 // The desktop logs in through the system's `ssh`, and only its tests build this.
 #[cfg(any(test, target_os = "android"))]
@@ -71,6 +72,15 @@ pub enum Error {
     /// The camera takes no point to focus at now.
     #[error("the camera takes no focus point right now")]
     NoPoint,
+    /// The camera lets nobody at its card for the moment, as while somebody uses its menu. The
+    /// session goes on, so the same can be asked again later.
+    #[error("the camera cannot get at its card right now (0x{0:04x})")]
+    NotNow(u16),
+    #[error("the camera has no card in this slot (0x{0:04x})")]
+    NoCard(u16),
+    /// What a file of the card is written to failed, a full disk above all.
+    #[error("{0}")]
+    Write(std::io::Error),
 }
 
 pub type Result<T> = std::result::Result<T, Error>;
@@ -136,6 +146,8 @@ pub struct Camera {
     point: Option<Instant>,
     /// What [`Camera::focused`] answers.
     focused: bool,
+    /// The card [`Camera::open_card`] found shots on.
+    card: Option<card::Card>,
 }
 
 impl Camera {
@@ -153,6 +165,7 @@ impl Camera {
             props: Vec::new(),
             point: None,
             focused: false,
+            card: None,
         };
         camera.transact("open a session", ptp::OPEN_SESSION, &[1], None)?;
         let (info, _) = camera.transact("say who it is", ptp::GET_DEVICE_INFO, &[], None)?;
@@ -542,7 +555,13 @@ impl Camera {
             bytes.extend(more);
         }
         self.rest = bytes.split_off(len);
-        tracing::trace!("received {}", hex(&bytes[..bytes.len().min(64)]));
+        // A page of the card's shots names the card from byte 24 on, which stays out of the log.
+        let shown = if bytes[6..8] == card::SHOTS.to_le_bytes() {
+            24
+        } else {
+            64
+        };
+        tracing::trace!("received {}", hex(&bytes[..len.min(shown)]));
         ptp::Container::parse(&bytes).ok_or(Error::Garbled("a container"))
     }
 }
