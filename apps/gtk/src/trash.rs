@@ -85,7 +85,7 @@ pub fn ask(window: &Rc<Window>) {
 /// them, since an edit is written nowhere until it is saved.
 fn body(n: usize, unsaved: usize) -> String {
     let kept = match n {
-        1 => "Its ratings and tags go with it, and it can be restored from the Trash.",
+        1 => "You can restore it from Trash.",
         _ => "Their ratings and tags go with them, and they can be restored from the Trash.",
     };
     format!("{kept}{}", lost(n, unsaved))
