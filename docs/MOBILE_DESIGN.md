@@ -136,6 +136,7 @@ Around that sit a gallery over a library folder, a remote control for the camera
 - **Pictures** are made by Android's own decoder (`ImageDecoder`), which took 240 ms and 10 MB for a tile of a 33 MP JPEG on the emulator where the core took 620 ms and 105 MB, and 340 ms where the core took 560 ms for a full screen, both turning the photo upright and reading its colour profile.
   A TIFF or a RAW it cannot read comes from the core's thumbnail, and a video's first frame from Android.
   Tiles are made four at a time off the main thread, one that left the screen before its turn is dropped, and 96 MB of them are kept in memory.
+  The rows half a screen ahead are made while a frame has time left, and a picture that lands is only drawn, with nothing composed or laid out again.
 - **Errors** cross as `ColibriException.Failed` with the core's sentence, which reads as the end of "Cannot <what>: <why>".
   UniFFI catches a panic in a call, which Kotlin throws as an `InternalException` with the panic's message, while a panic on the library's worker ends it with `Event.WorkerGone` and its reason.
 - **No watcher** runs, and no analysis pass, since inotify loses events on shared storage and the pass decodes four whole photos at once (`Library::open_unwatched_at`).

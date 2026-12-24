@@ -6,6 +6,7 @@ import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
@@ -46,10 +47,10 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.PointerInputScope
 import androidx.compose.ui.input.pointer.pointerInput
-import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.res.painterResource
@@ -220,9 +221,9 @@ private fun Page(
         if (bitmap == null) {
             if (decoded) Text("This phone cannot show this file", color = Muted, style = MaterialTheme.typography.bodyMedium)
         } else {
-            Picture(
-                sharp ?: bitmap,
-                ContentScale.Fit,
+            Image(
+                (sharp ?: bitmap).let { remember(it) { it.asImageBitmap() } },
+                contentDescription = null,
                 Modifier.fillMaxSize().graphicsLayer {
                     scaleX = zoom.scale
                     scaleY = zoom.scale

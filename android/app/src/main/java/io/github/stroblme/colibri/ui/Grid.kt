@@ -2,7 +2,6 @@ package io.github.stroblme.colibri.ui
 
 import android.content.Context
 import android.graphics.Bitmap
-import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.gestures.awaitEachGesture
@@ -25,6 +24,7 @@ import androidx.compose.foundation.lazy.grid.GridItemSpan
 import androidx.compose.foundation.lazy.grid.LazyGridState
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
+import androidx.compose.foundation.lazy.layout.LazyLayoutCacheWindow
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
@@ -40,18 +40,20 @@ import androidx.compose.runtime.snapshotFlow
 import androidx.compose.runtime.snapshots.Snapshot
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.alpha
+import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.pointerInput
-import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.unit.IntOffset
+import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
 import io.github.stroblme.colibri.Cell
 import io.github.stroblme.colibri.LibraryState
@@ -64,6 +66,7 @@ import java.io.File
 import java.time.LocalDate
 import java.time.format.DateTimeFormatter
 import java.time.format.FormatStyle
+import kotlin.math.roundToInt
 
 /** Tiles in a row, as a pinch leaves them on this phone. */
 private const val COLUMNS = 3
@@ -72,6 +75,9 @@ private const val KEY = "columns"
 
 /** How far the grid goes the other way before it counts as turned, more than a resting finger shakes. */
 private val Slop = 16.dp
+
+/** The rows made before they are in view, while a frame has time left, which a fling then finds ready. */
+private val Ahead = LazyLayoutCacheWindow(aheadFraction = 0.5f, behindFraction = 0.25f, isNonScrollCachingEnabled = false)
 
 /** The gap between two tiles. */
 private val Gap = 2.dp
@@ -119,6 +125,7 @@ fun Grid(
             columns = GridCells.Fixed(columns),
             state = grid,
             contentPadding = PaddingValues(bottom = foot),
+            cacheWindow = Ahead,
             horizontalArrangement = Arrangement.spacedBy(Gap),
             verticalArrangement = Arrangement.spacedBy(Gap),
         ) {
@@ -136,7 +143,7 @@ fun Grid(
                         val photo = state.photos[cell.at]
                         Tile(
                             photo,
-                            File(state.root.orEmpty(), photo.rel),
+                            state.root.orEmpty(),
                             edge,
                             pictures,
                             photo.rel in selected,
@@ -221,7 +228,7 @@ internal fun moved(old: LibraryState, now: LibraryState, at: Int): Int? {
 @Composable
 private fun Tile(
     photo: PhotoRow,
-    file: File,
+    root: String,
     edge: Int,
     pictures: Pictures,
     selected: Boolean,
@@ -230,26 +237,28 @@ private fun Tile(
 ) {
     val key = "${photo.rel} ${photo.stamp}"
     // A smaller picture, kept from more columns, stands in until the sharper one is made, and a
-    // tile that leaves the screen takes its wish with it.
-    val picture by produceState(pictures.kept(key), key, edge) {
+    // tile that leaves the screen takes its wish with it. Only the drawing reads it, so one that
+    // lands composes and lays out nothing.
+    val picture = produceState(pictures.kept(key), key, edge) {
         val kept = pictures.kept(key)
         value = kept
-        if (kept == null || minOf(kept.width, kept.height) < edge * 0.8f) pictures.tile(key, file, edge)?.let { value = it }
+        if (kept == null || minOf(kept.width, kept.height) < edge * 0.8f) pictures.tile(key, File(root, photo.rel), edge)?.let { value = it }
     }
     val name = photo.rel.substringAfterLast('/')
     Box(
         Modifier
             .aspectRatio(1f)
             .background(if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outlineVariant)
+            .drawBehind {
+                // One selected lies inset on the accent, which shows whatever its colours are.
+                picture.value?.let { cropped(it, if (selected) 8.dp.roundToPx() else 0, if (photo.flag == Flag.REJECT) 0.4f else 1f) }
+            }
             .combinedClickable(onLongClick = onHold, onLongClickLabel = "Select", onClick = onTap)
             .semantics {
                 contentDescription = listOfNotNull(name, *said(photo).toTypedArray()).joinToString()
                 this.selected = selected
             },
     ) {
-        // One selected lies inset on the accent, which shows whatever its colours are.
-        val inset = if (selected) 8.dp else 0.dp
-        picture?.let { Picture(it, ContentScale.Crop, Modifier.fillMaxSize().padding(inset).alpha(if (photo.flag == Flag.REJECT) 0.4f else 1f)) }
         val set = badge(photo)
         if (set.isNotEmpty()) Badge(set, Modifier.align(Alignment.BottomStart))
         when (photo.mark) {
@@ -263,6 +272,19 @@ private fun Tile(
             null -> {}
         }
     }
+}
+
+/** Draw the middle of [picture] over a square tile but for [inset] at its edges. */
+private fun DrawScope.cropped(picture: Bitmap, inset: Int, alpha: Float) {
+    val side = minOf(picture.width, picture.height)
+    drawImage(
+        picture.asImageBitmap(),
+        srcOffset = IntOffset((picture.width - side) / 2, (picture.height - side) / 2),
+        srcSize = IntSize(side, side),
+        dstOffset = IntOffset(inset, inset),
+        dstSize = IntSize(size.width.roundToInt() - 2 * inset, size.height.roundToInt() - 2 * inset),
+        alpha = alpha,
+    )
 }
 
 /** What reads over any photo, white on a veil of black. */
@@ -294,12 +316,6 @@ internal fun said(photo: PhotoRow): List<String> = listOfNotNull(
     "RAW".takeIf { photo.mark == Mark.RAW },
     "video".takeIf { photo.mark == Mark.VIDEO },
 )
-
-@Composable
-fun Picture(bitmap: Bitmap, scale: ContentScale, modifier: Modifier = Modifier) {
-    val image = remember(bitmap) { bitmap.asImageBitmap() }
-    Image(image, contentDescription = null, contentScale = scale, modifier = modifier)
-}
 
 /** Report each step of a pinch, one column fewer as the fingers part and one more as they close. */
 private suspend fun androidx.compose.ui.input.pointer.PointerInputScope.pinched(onStep: (Int) -> Unit) = awaitEachGesture {
