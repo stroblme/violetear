@@ -348,9 +348,10 @@ It follows the [GNOME Human Interface Guidelines](https://developer.gnome.org/hi
 - **The session's loop** (`crates/tether`) holds the camera on a thread the app gives it, takes its commands through a channel and tells its news through a callback, and it knows no widget, so the phone's app can run the same code.
   A live-view frame leaves it as the camera's JPEG with its AF frames, in a slot that holds one, and the desktop decodes it on the session's thread.
   The loop that lands what the FTP receiver hears lies in the crate too, which stays out of `colibri-cli` and its musl server as `crates/camera` does.
-- **The FTP receiver** (`camera::ftp`) is a plain FTP server on threads of `std::net`, which the camera's Auto FTP Transfer logs in to as `colibri` with a password made for the window, in passive mode on port 2121 and the eight ports after it.
+- **The FTP receiver** (`camera::ftp`) is a plain FTP server on threads of `std::net`, which the camera's Auto FTP Transfer logs in to as `colibri` with a password of six lower-case letters (user decision 2026-12-24), in passive mode on port 2121 and the eight ports after it.
+  Six letters are enough, as each wrong password waits a second over eight connections at most and only while the switch is on, so trying half of all takes seven months.
   Its folders exist for the camera alone, a path that leaves the root or a file that is no photo is refused before its data comes, and nothing is listed, so the camera never finds a name taken.
-  A data connection is taken only from the camera's own address, and a wrong password waits a second before its answer.
+  A data connection is taken only from the camera's own address.
   A file waits a second for its partner as a USB shot's does, and for as long as a file of its stem is still on its way, since a RAW over Wi-Fi takes seconds.
   An upload is written to a hidden temp file in the landing folder as it comes, so a large RAW never fills the memory, and the answer `226` goes out only once the file is synced and renamed to `.colibri-ftp-<time>-<name>`.
   A file received that has not landed when the app ends, however it ends, lands the next time a receiver starts for that folder.
@@ -358,6 +359,9 @@ It follows the [GNOME Human Interface Guidelines](https://developer.gnome.org/hi
   Where the file cannot be written the camera gets `452` before the transfer or `451` after it, and `426` where the link broke off, so it counts the file as not sent, and a toast names a file that could not be written.
   An upload that breaks off takes its temp file with it, one a crash left goes with the walk's day-old temp files, and the walk and the watcher pass over both as over any hidden file.
   A data connection the camera closes in order half way reads as a whole file, since FTP's stream mode marks the end of a file in no other way.
+  It tells where a transfer stands twice a second at most, the files on their way with the bytes written of each, the rate over the last five seconds and how many files came whole.
+  The a7C II sends two files at once over two connections, a photo of 23 MB in about 33 s, and never says how large a file is or how many follow, so no percentage is known (2026-12-24).
+  It leaves its connections open after its last file, so a transfer is over once nothing was on its way for three seconds, or at once where the last connection closes.
   FTPES waits for a certificate the camera trusts.
 - **PTP/IP** (`camera::ptpip`) carries the session USB carries, its transport framing each operation as PTP/IP packets and each answer back as a USB container, so the session never knows which link it runs on.
   With Access Authen. on the camera runs an SSH server that takes the user and password it shows by keyboard-interactive login, and the system `ssh` forwards a local port to the camera's PTP/IP as a master in the background (`camera::ssh`), which the link holds, so the forward ends with the session.
@@ -955,7 +959,7 @@ It follows the [GNOME Human Interface Guidelines](https://developer.gnome.org/hi
   Meanwhile its stage says it looks and connects beside a spinner, and where it finds no camera or loses one it says why with Try Again.
 - The stage fills the tab and says where shots land, the folder and the template under it, until the camera's live view comes, above a strip of its settings (user decision 2026-12-17).
   The session's thread fetches and decodes the frames while the tab is in front and leaves only the newest for the main loop to show, so a busy window skips frames and never queues them.
-  The live view pauses while the tab is behind another or a shot is fetched, and a camera that gives none shows each shot on the stage as it lands.
+  The live view pauses while the tab is behind another, a shot is fetched or FTP Transfer is on, and a connected camera that gives none shows each shot on the stage as it lands.
 - The strip offers ISO, shutter speed, aperture, exposure compensation and focus mode, each a dropdown of the choices the camera lists, which it follows as they change with the lens and the mode, and a setting the camera alone may change is greyed out.
   A value picked shows beside a spinner until the camera reports it, since a setting can take seconds, and after five seconds the strip goes back to what the camera says with a toast.
   Only a setting's newest pick waits those five seconds, so a later pick or the camera taking the value ends an earlier one's wait, and the toast names both values, as "The camera kept Aperture at f/5.6 instead of f/5".
@@ -969,9 +973,17 @@ It follows the [GNOME Human Interface Guidelines](https://developer.gnome.org/hi
   The camera holds the point, so Shoot and Focus work there too, and meanwhile a round button with a cross in the live view's corner, Let the Camera Choose the Focus, hands the choice back to the camera's own focus area.
   Of the clicks made while the camera still focuses only the newest counts, and a toast says where the camera is set to manual focus or takes no focus point right now.
 - FTP Transfer in the bar turns the FTP receiver on (user decision 2026-12-17), so the camera's Auto FTP Transfer sends each shot over the network with or without a camera on USB.
-  A panel above the bar gives what the camera's Server Setting asks for, this computer's address on the network its default route leaves by, the port, the user, the password, Secure Protocol off and Passive Mode on, and says that plain FTP sends the password and the photos unencrypted.
-  The password is made the first time the switch goes on and kept while the window lives, so the camera's setting holds across turning it off and on.
-  Its shots land in the folder and by the template a USB session's do, `{seq}` counting from the first free number since the switch went on, and while no camera is on USB the stage says that shots come over FTP.
+  While it is on the stage shows a page of its own in place of the live view, whose strip goes too (user decision 2026-12-24), since the camera does only one of the two at a time.
+  The page gives what the camera's Server Setting asks for, this computer's address on the network its default route leaves by, the port, the user, the password, Secure Protocol off and Passive Mode on, and where shots land.
+  It also says that a firewall has to let the ports in, which kept a first transfer from working, and that plain FTP sends the password and the photos unencrypted.
+  As the camera sends, the page turns to the files on their way with how much of each came, the rate of all and how many photos came so far, under a bar that only moves as the bytes do and shows no percentage.
+  A file that came stands until another takes its place, so nothing flickers between two, and at the end the page says how many photos came and shows the details again.
+  Try Again, Reconnect and Connect over Wi-Fi… are not on it, as the camera answers none of them meanwhile, and the session stays up behind it.
+  Turning the switch off brings back what the stage would show otherwise, the live view or why no camera is connected.
+  Camera and Connect over Wi-Fi… in the palette turn it off as well, but not while a file is coming in, which a toast says.
+  The password is made once and kept in the keyring for the whole app (user decision 2026-12-24), so it is typed on the camera a single time.
+  A keyring that is missing or refuses says so once, and the password then lasts until colibri quits, while a failed lookup never writes over one the keyring may still hold.
+  Its shots land in the folder and by the template a USB session's do, `{seq}` counting from the first free number since the switch went on.
   A port another program holds turns the switch back off with a toast.
 - Connect over Wi-Fi…, in the palette and beside Try Again, opens a dialog for a camera on the network (user decisions 2026-12-19), which says to turn PC Remote on with Access Authen. on and to take the USB cable out, as the camera answers over Wi-Fi only then.
   It asks for the camera's IP or MAC Address and the User and Password its Access Authen. Info shows, the password in a row that masks it, with Remember on by default, and never reads them from a file or the environment.
@@ -1151,6 +1163,7 @@ It follows the [GNOME Human Interface Guidelines](https://developer.gnome.org/hi
   The config's `[[nextcloud]]` tables keep the server, the login, the user's id and the folders opened, and never a password, and a keyring that does not take the password says so once the folder opens, so the next opening signs in again.
   The keyring is asked only as a Nextcloud folder opens or an account signs in, the last library reopened at startup among them, and the drills pass their test password in directly, as no Secret Service answers on their private bus.
   A camera logged in to over Wi-Fi with Remember on keeps its password the same way, its address in place of the server and its user in place of the login, asked as it is picked in Connect over Wi-Fi… or logged in to (Camera).
+  The one password a camera logs in to FTP Transfer with is kept the same way, `FTP Transfer` in place of the server, which no address can be, and asked as that first goes on after a start (user decision 2026-12-24).
 - **What a library elsewhere does not offer** is turned off as it opens, so nothing fails late, and each item of the primary menu says why in its tooltip, set on the menu's own button for the item as a `GMenu` item holds none.
   A photo's menu hides it and the palette leaves it out, as any command that does not apply (Palette).
   Those are Import, Overwrite Original and Apply a Preset to the Selection, which work on this machine, and over WebDAV Batch Rename, Find Duplicates, which would download every photo, and Find Similar Photos and Find Blurred or Badly Exposed, whose analysis pass does not run there.
