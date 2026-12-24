@@ -26,7 +26,7 @@ tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }
 chrono = { version = "0.4", default-features = false, features = ["std", "clock"] }
 tempfile = "3"
-russh = { version = "0.67.1", default-features = false, features = ["ring", "cipher-aes-ctr", "key-ecdsa", "kex-dh"] }
+russh = { version = "0.67.1", default-features = false, features = ["ring", "cipher-aes-ctr", "key-ecdsa", "kex-ecdh"] }
 tokio = { version = "1", features = ["rt-multi-thread", "net", "io-util", "time"] }
 
 [profile.release]

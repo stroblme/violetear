@@ -11,7 +11,7 @@ use crate::ptpip::{PORT, TIMEOUT};
 use crate::{Error, PtpIp, ssh};
 use russh::client::{self, AuthResult, Handle, KeyboardInteractiveAuthResponse as Answer};
 use russh::keys::{Algorithm, EcdsaCurve, PublicKeyOrCertificate};
-use russh::{MethodKind, cipher};
+use russh::{MethodKind, cipher, kex};
 use std::borrow::Cow;
 use std::net::{SocketAddr, ToSocketAddrs};
 use std::os::unix::net::UnixStream;
@@ -131,6 +131,8 @@ async fn reach(addr: SocketAddr, trusted: &str) -> Result<Handle<Trusted>, Ended
         },
         Algorithm::Ed25519,
     ]);
+    // After russh's own curve25519 the a7C II's only one, which russh leaves out unless asked.
+    config.preferred.kex.to_mut().push(kex::ECDH_SHA2_NISTP256);
     // As the FX30 and the a7C II took it.
     config.preferred.cipher = Cow::Borrowed(&[cipher::AES_128_CTR]);
     config.keepalive_interval = Some(ANSWER);

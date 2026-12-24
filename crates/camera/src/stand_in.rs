@@ -4,9 +4,9 @@
 //! camera's PTP/IP.
 
 use crate::Fake;
-use russh::Channel;
 use russh::keys::{Algorithm, EcdsaCurve, PrivateKey};
 use russh::server::{self, Auth};
+use russh::{Channel, cipher, kex, mac};
 use std::borrow::Cow;
 use std::net::{Ipv4Addr, SocketAddr};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError, mpsc};
@@ -18,7 +18,7 @@ pub const USER: &str = "tester";
 /// The password it takes at first.
 pub const PASSWORD: &str = "hunter2";
 
-/// How it takes a login, always naming the password method beside.
+/// How it takes a login, always naming the password method beside, which the a7C II does not.
 #[derive(Clone, Copy, PartialEq)]
 pub enum Takes {
     /// Keyboard-interactive login, refusing a wrong password.
@@ -145,7 +145,8 @@ fn lock(state: &Mutex<State>) -> MutexGuard<'_, State> {
     state.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
-/// A server with a new key like the a7C II's, and that key.
+/// A server with a new key like the a7C II's, and that key. It offers that camera's algorithms and
+/// no others, so a login that could not reach the camera fails here as well.
 fn config() -> (Arc<server::Config>, String) {
     let algorithm = Algorithm::Ecdsa {
         curve: EcdsaCurve::NistP256,
@@ -156,6 +157,12 @@ fn config() -> (Arc<server::Config>, String) {
     let mut config = server::Config::default();
     config.auth_rejection_time = Duration::ZERO;
     config.keys = vec![key];
+    config.preferred.kex = Cow::Borrowed(&[
+        kex::ECDH_SHA2_NISTP256,
+        kex::EXTENSION_OPENSSH_STRICT_KEX_AS_SERVER,
+    ]);
+    config.preferred.cipher = Cow::Borrowed(&[cipher::AES_128_CTR]);
+    config.preferred.mac = Cow::Borrowed(&[mac::HMAC_SHA256]);
     (Arc::new(config), public)
 }
 
