@@ -25,7 +25,7 @@ pub(crate) const DATES: u16 = 0x923b;
 pub(crate) const SHOTS: u16 = 0x923c;
 pub(crate) const PIECE: u16 = 0x923d;
 pub(crate) const PREVIEW: u16 = 0x923e;
-const CLOCK: u16 = 0x9248;
+pub(crate) const CLOCK: u16 = 0x9248;
 
 /// What the camera answers while it cannot get at its card.
 pub(crate) const NOT_NOW: [u16; 2] = [0x2005, 0x2019];

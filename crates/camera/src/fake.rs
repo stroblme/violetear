@@ -1,7 +1,7 @@
 //! A fake Sony camera for the tests and the window's drills: a PTP responder over memory that
 //! answers as an a7C II answered libgphoto2, its device info, extended device info and settings
-//! replayed from a recording of 2026-12-17 with a made-up serial, and each of its shots the photo
-//! it was handed, with a zero-byte RAW beside it in RAW+JPEG mode, as the generated library's RAWs
+//! replayed from a recording of 2026-12-17 with a made-up serial, and each of its shots a photo
+//! it was handed, the next one each time, with a zero-byte RAW beside it in RAW+JPEG mode, as the generated library's RAWs
 //! are. Its live view is a landscape ImageMagick drew at the recorded frame's 1024×680, behind the
 //! header the a7C II sent with its frame and the metadata it sent on 2026-12-23, its AF frame at the
 //! centre or where it was touched.
@@ -13,7 +13,8 @@
 //! says neither that it takes a touch nor that it holds one while the shutter is pressed halfway,
 //! for a few reads after and for its first ones, as the a7C II did for a moment.
 //!
-//! Its card holds the shots it is given, every file being that photo, and answers as `card.rs`
+//! Its card holds the shots it is given, every file being the photo its shot's number counts to, and
+//! answers as `card.rs`
 //! says a camera does, with silence where one was seen to hang. A request for a page of shots, a
 //! piece of a file or a preview in any other shape than a camera is known to take fails the test.
 
@@ -51,6 +52,8 @@ const NOT_SUPPORTED: u16 = 0x2005;
 const NO_SLOT: u16 = 0x201d;
 const OBJECT_ADDED: u16 = 0xc201;
 const PROP_CHANGED: u16 = 0xc203;
+/// A clock in the layout `Camera::clock` describes, its time made up.
+const CLOCK: &[u8; 29] = b"\x64\0\0\x0020261224T100000.0\0+0100\0\0";
 
 /// The camera, whose clones share it: one is the transport a session takes, another presses its
 /// shutter.
@@ -58,7 +61,7 @@ const PROP_CHANGED: u16 = 0xc203;
 pub struct Fake(Arc<Mutex<State>>);
 
 struct State {
-    photo: Vec<u8>,
+    photos: Vec<Vec<u8>>,
     raw: bool,
     /// Every transfer the computer sent but the empty ones.
     sent: Vec<Vec<u8>>,
@@ -115,8 +118,13 @@ struct State {
 impl Fake {
     /// A camera in PC Remote mode whose shots are `photo`, a JPEG.
     pub fn new(photo: Vec<u8>) -> Fake {
+        Fake::of(vec![photo])
+    }
+
+    /// The same whose shots are `photos` in turn, over and over.
+    pub fn of(photos: Vec<Vec<u8>>) -> Fake {
         Fake(Arc::new(Mutex::new(State {
-            photo,
+            photos,
             raw: false,
             sent: Vec::new(),
             waiting: None,
@@ -235,7 +243,8 @@ impl Fake {
         self.state().busy
     }
 
-    /// Hold `shots` on the card in slot 1, each file being the photo and as long as it.
+    /// Hold `shots` on the card in slot 1, each file being the photo its shot's number counts to,
+    /// 1 the first, and as long as it.
     pub fn card(&self, shots: Vec<Shot>) {
         self.state().card = shots;
     }
@@ -329,13 +338,22 @@ fn width(kind: u16) -> usize {
 }
 
 impl State {
+    /// The photo of the shot numbered `number`, 1 the first.
+    fn photo(&self, number: u32) -> &[u8] {
+        &self.photos[(number as usize - 1) % self.photos.len()]
+    }
+
     fn shoot(&mut self) {
         self.shots += 1;
         let name = format!("DSC{:05}", self.shots);
         if self.raw {
             self.put(format!("{name}.ARW"), ptp::SONY_RAW, Vec::new());
         }
-        self.put(format!("{name}.JPG"), ptp::JPEG, self.photo.clone());
+        self.put(
+            format!("{name}.JPG"),
+            ptp::JPEG,
+            self.photo(self.shots).to_vec(),
+        );
         self.counting = 1;
         self.changed();
     }
@@ -473,14 +491,14 @@ impl State {
                 );
                 assert_eq!(last, at + len == size, "its last bytes are marked as such");
                 let changed = [shot.changed as u32, (shot.changed >> 32) as u32];
-                let bytes = self.photo[at as usize..(at + len) as usize].to_vec();
+                let bytes = self.photo(shot.id)[at as usize..(at + len) as usize].to_vec();
                 (bytes, changed.to_vec())
             }
             (card::PREVIEW, &[_, selector, 1 | 2]) => {
                 let shot = (self.card.iter().find(named)).expect("a shot on the card");
                 let named = |f: &card::File| 1 << 24 | u32::from(f.id) == selector;
                 assert!(shot.files.iter().any(named), "a file of the shot");
-                (self.photo.clone(), Vec::new())
+                (self.photo(shot.id).to_vec(), Vec::new())
             }
             _ => panic!("no camera is asked {code:#06x} with {params:x?}"),
         };
@@ -501,6 +519,9 @@ impl State {
         }
         if command.code == ptp::OPEN_SESSION {
             self.opened = false;
+            // What the last session left unread as its link broke.
+            self.answers.clear();
+            (self.at, self.empty) = (0, false);
         }
         let control = params.first().map(|&b| b as u16);
         let (reply, code): (Option<Vec<u8>>, u16) = match command.code {
@@ -512,6 +533,7 @@ impl State {
                 (None, ptp::OK)
             }
             ptp::GET_DEVICE_INFO => (Some(DEVICE_INFO.to_vec()), ptp::OK),
+            card::CLOCK => (Some(CLOCK.to_vec()), ptp::OK),
             ptp::SDIO_CONNECT => (Some(vec![0; 8]), ptp::OK),
             ptp::SDIO_GET_EXT_DEVICE_INFO => (Some(EXTENSION.to_vec()), ptp::OK),
             ptp::SDIO_CONTROL_DEVICE

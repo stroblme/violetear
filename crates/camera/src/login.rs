@@ -194,187 +194,27 @@ async fn channel(session: &Handle<Trusted>) -> Result<UnixStream, Ended> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::stand_in::{PASSWORD, StandIn, Takes, USER};
     use crate::{Camera, Fake};
-    use russh::Channel;
-    use russh::keys::PrivateKey;
-    use russh::server::{self, Auth};
-    use std::net::Ipv4Addr;
-    use std::sync::Mutex;
     use std::time::Instant;
 
-    const USER: &str = "tester";
-    const PASSWORD: &str = "hunter2";
-
-    /// How a server takes a login, always naming the password method beside.
-    #[derive(Clone, Copy, PartialEq)]
-    enum Takes {
-        /// Keyboard-interactive login, refusing a wrong password.
-        Answers,
-        /// The same, asking again after a wrong password.
-        AnswersAgain,
-        /// The same, hanging up on a wrong password.
-        AnswersOnce,
-        /// The password method alone.
-        Password,
+    fn start(fake: Fake, takes: Takes) -> StandIn {
+        let server = StandIn::start(fake, 0).unwrap();
+        server.takes(takes);
+        server
     }
 
-    /// A camera's SSH server on localhost, in front of the fake camera's PTP/IP.
-    struct Server {
-        runtime: Runtime,
-        addr: SocketAddr,
-        /// Its key as a known_hosts line has it.
-        key: String,
-        seen: Seen,
-    }
-
-    /// What the server saw of whoever connected, in turn.
-    #[derive(Clone, Default)]
-    struct Seen(Arc<Mutex<Vec<String>>>);
-
-    impl Seen {
-        fn note(&self, what: impl Into<String>) {
-            self.0.lock().unwrap().push(what.into());
-        }
-
-        fn all(&self) -> Vec<String> {
-            self.0.lock().unwrap().clone()
-        }
-    }
-
-    impl Server {
-        fn start(fake: Fake, takes: Takes) -> Server {
-            let runtime = super::runtime().unwrap();
-            let algorithm = Algorithm::Ecdsa {
-                curve: EcdsaCurve::NistP256,
-            };
-            let key = PrivateKey::random(&mut russh::keys::key::safe_rng(), algorithm).unwrap();
-            let public = key.public_key().to_openssh().unwrap();
-            let mut config = server::Config::default();
-            config.auth_rejection_time = Duration::ZERO;
-            config.keys = vec![key];
-            let config = Arc::new(config);
-            let ptpip = crate::serve_ptpip(fake).unwrap();
-            let listening = tokio::net::TcpListener::bind((Ipv4Addr::LOCALHOST, 0));
-            let listener = runtime.block_on(listening).unwrap();
-            let addr = listener.local_addr().unwrap();
-            let seen = Seen::default();
-            let noting = seen.clone();
-            runtime.spawn(async move {
-                while let Ok((stream, _)) = listener.accept().await {
-                    let guest = Guest {
-                        ptpip,
-                        takes,
-                        right: false,
-                        seen: noting.clone(),
-                    };
-                    tokio::spawn(server::run_stream(config.clone(), stream, guest));
-                }
-            });
-            Server {
-                runtime,
-                addr,
-                key: public,
-                seen,
-            }
-        }
-
-        fn connect(&self, password: &str) -> crate::Result<PtpIp> {
-            connect(self.addr, USER, &self.key, password, "colibri")
-        }
-    }
-
-    /// Whoever connected to the server.
-    struct Guest {
-        ptpip: SocketAddr,
-        takes: Takes,
-        /// Whether it gave the right password.
-        right: bool,
-        seen: Seen,
-    }
-
-    impl Drop for Guest {
-        fn drop(&mut self) {
-            self.seen.note("gone");
-        }
-    }
-
-    impl server::Handler for Guest {
-        type Error = russh::Error;
-
-        async fn auth_password(&mut self, user: &str, password: &str) -> Result<Auth, Self::Error> {
-            self.seen.note(format!("password {user} {password}"));
-            Ok(if password == PASSWORD {
-                Auth::Accept
-            } else {
-                Auth::reject()
-            })
-        }
-
-        async fn auth_keyboard_interactive<'a>(
-            &'a mut self,
-            user: &str,
-            _: &str,
-            answers: Option<server::Response<'a>>,
-        ) -> Result<Auth, Self::Error> {
-            let ask = |prompts| Auth::Partial {
-                name: "".into(),
-                instructions: "".into(),
-                prompts,
-            };
-            let prompt = Cow::Borrowed(&[(Cow::Borrowed("Password: "), false)][..]);
-            if self.takes == Takes::Password {
-                return Ok(Auth::reject());
-            }
-            let Some(mut answers) = answers else {
-                self.seen.note(format!("user {user}"));
-                return Ok(ask(prompt));
-            };
-            // As sshd does, it asks for nothing once more after the right password.
-            let Some(answer) = answers.next() else {
-                return Ok(if self.right {
-                    Auth::Accept
-                } else {
-                    Auth::reject()
-                });
-            };
-            let answer = String::from_utf8_lossy(&answer);
-            self.seen.note(format!("answer {answer}"));
-            self.right = answer == PASSWORD;
-            Ok(match self.takes {
-                _ if self.right => ask(Cow::Borrowed(&[])),
-                Takes::AnswersAgain => ask(prompt),
-                Takes::AnswersOnce => return Err(russh::Error::Disconnect),
-                _ => Auth::reject(),
-            })
-        }
-
-        async fn channel_open_direct_tcpip(
-            &mut self,
-            channel: Channel<server::Msg>,
-            host: &str,
-            port: u32,
-            _: &str,
-            _: u32,
-            reply: server::ChannelOpenHandle,
-            _: &mut server::Session,
-        ) -> Result<(), Self::Error> {
-            self.seen.note(format!("{host}:{port}"));
-            let mut ptpip = tokio::net::TcpStream::connect(self.ptpip).await?;
-            reply.accept().await;
-            tokio::spawn(async move {
-                tokio::io::copy_bidirectional(&mut channel.into_stream(), &mut ptpip).await
-            });
-            Ok(())
-        }
+    fn enter(server: &StandIn, password: &str) -> crate::Result<PtpIp> {
+        connect(server.addr, USER, &server.key(), password, "colibri")
     }
 
     #[test]
     fn a_session_shoots_and_gets_its_photo_through_the_login() {
         // Larger than a channel's packet.
         let photo: Vec<u8> = (0..200_000u32).map(|i| i as u8).collect();
-        let server = Server::start(Fake::new(photo.clone()), Takes::Answers);
-        assert_eq!(scan(server.addr).unwrap(), server.key);
-        let link = server.connect(PASSWORD).unwrap();
+        let server = start(Fake::new(photo.clone()), Takes::Answers);
+        assert_eq!(scan(server.addr).unwrap(), server.key());
+        let link = enter(&server, PASSWORD).unwrap();
         let mut camera = Camera::connect(Box::new(link)).unwrap();
         assert!(camera.shoot().unwrap());
         let start = Instant::now();
@@ -388,7 +228,7 @@ mod tests {
         // Dropping the camera ends the SSH session with it.
         camera.close().unwrap();
         let start = Instant::now();
-        while server.seen.all().last().unwrap() != "gone" {
+        while server.seen().last().unwrap() != "gone" {
             assert!(start.elapsed() < Duration::from_secs(5), "it stayed");
             std::thread::sleep(Duration::from_millis(10));
         }
@@ -401,15 +241,15 @@ mod tests {
             ptpip,
             "gone",
         ];
-        assert_eq!(server.seen.all(), expected);
+        assert_eq!(server.seen(), expected);
     }
 
     #[test]
     fn a_camera_that_takes_only_a_password_gets_it_once() {
-        let server = Server::start(Fake::new(Vec::new()), Takes::Password);
-        drop(server.connect(PASSWORD).unwrap());
-        assert!(server.connect("wrong").is_err());
-        let seen = server.seen.all();
+        let server = start(Fake::new(Vec::new()), Takes::Password);
+        drop(enter(&server, PASSWORD).unwrap());
+        assert!(enter(&server, "wrong").is_err());
+        let seen = server.seen();
         let sent: Vec<&String> = seen.iter().filter(|s| s.starts_with("password")).collect();
         assert_eq!(sent, ["password tester hunter2", "password tester wrong"]);
     }
@@ -425,34 +265,34 @@ mod tests {
             (Takes::AnswersOnce, hung_up),
         ];
         for (takes, said) in cases {
-            let server = Server::start(Fake::new(Vec::new()), takes);
-            assert_eq!(server.connect("wrong").err().unwrap().to_string(), said);
-            assert_eq!(server.seen.all()[..2], ["user tester", "answer wrong"]);
-            assert!(server.seen.all()[2..].iter().all(|s| s == "gone"));
+            let server = start(Fake::new(Vec::new()), takes);
+            assert_eq!(enter(&server, "wrong").err().unwrap().to_string(), said);
+            assert_eq!(server.seen()[..2], ["user tester", "answer wrong"]);
+            assert!(server.seen()[2..].iter().all(|s| s == "gone"));
         }
     }
 
     #[test]
     fn a_key_that_changed_ends_the_attempt_before_a_user_is_named() {
-        let server = Server::start(Fake::new(Vec::new()), Takes::Answers);
-        let other = Server::start(Fake::new(Vec::new()), Takes::Answers);
-        let refused = connect(server.addr, USER, &other.key, PASSWORD, "colibri");
+        let server = start(Fake::new(Vec::new()), Takes::Answers);
+        let other = start(Fake::new(Vec::new()), Takes::Answers);
+        let refused = connect(server.addr, USER, &other.key(), PASSWORD, "colibri");
         let refused = refused.err().unwrap().to_string();
-        let offered = ssh::fingerprint(&server.key).unwrap();
+        let offered = ssh::fingerprint(&server.key()).unwrap();
         assert!(
             refused.contains("not the one trusted") && refused.contains(&offered),
             "{refused}"
         );
-        assert!(server.seen.all().iter().all(|s| s == "gone"));
+        assert!(server.seen().iter().all(|s| s == "gone"));
     }
 
     #[test]
     fn a_server_that_goes_away_ends_the_session_with_an_error() {
-        let server = Server::start(Fake::new(Vec::new()), Takes::Answers);
-        let link = server.connect(PASSWORD).unwrap();
+        let server = start(Fake::new(Vec::new()), Takes::Answers);
+        let link = enter(&server, PASSWORD).unwrap();
         let mut camera = Camera::connect(Box::new(link)).unwrap();
         camera.poll(Duration::ZERO).unwrap();
-        server.runtime.shutdown_background();
+        server.hang_up();
         let start = Instant::now();
         assert!(matches!(camera.poll(Duration::ZERO), Err(Error::Link(_))));
         drop(camera);

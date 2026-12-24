@@ -36,6 +36,8 @@ mod usb;
 
 #[cfg(any(test, feature = "fake"))]
 mod fake;
+#[cfg(all(feature = "fake", feature = "login"))]
+pub mod stand_in;
 
 #[cfg(any(test, feature = "fake"))]
 pub use fake::Fake;
