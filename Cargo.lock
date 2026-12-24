@@ -749,6 +749,7 @@ name = "colibri-camera"
 version = "0.2.0"
 dependencies = [
  "base64",
+ "chrono",
  "nusb",
  "russh",
  "sha2",

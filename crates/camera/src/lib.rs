@@ -155,6 +155,19 @@ impl Camera {
     /// info, Sony's connect phases 1 and 2, its extended device info at protocol 3.00 where it
     /// speaks that and 2 otherwise, phase 3, and the computer's settings put before its dials.
     pub fn connect(link: Box<dyn Transport>) -> Result<Camera> {
+        let mut camera = Camera::connect_plain(link)?;
+        let code = ptp::PRIORITY_MODE.into();
+        let set = ptp::SDIO_SET_EXT_DEVICE_PROP_VALUE;
+        // A body that keeps its dials first still shoots, as libgphoto2 only logs this failing.
+        if let Err(e) = camera.transact("put the computer first", set, &[code], Some(&[1])) {
+            tracing::debug!("the camera keeps its dials first: {e}");
+        }
+        Ok(camera)
+    }
+
+    /// Connect as [`Camera::connect`] does but for its last step, which leaves the camera's dials
+    /// first.
+    pub fn connect_plain(link: Box<dyn Transport>) -> Result<Camera> {
         let mut camera = Camera {
             link,
             tid: 0,
@@ -192,12 +205,6 @@ impl Camera {
             }
         }
         camera.sdio_connect(3)?;
-        let code = ptp::PRIORITY_MODE.into();
-        let set = ptp::SDIO_SET_EXT_DEVICE_PROP_VALUE;
-        // A body that keeps its dials first still shoots, as libgphoto2 only logs this failing.
-        if let Err(e) = camera.transact("put the computer first", set, &[code], Some(&[1])) {
-            tracing::debug!("the camera keeps its dials first: {e}");
-        }
         Ok(camera)
     }
 

@@ -36,3 +36,5 @@ tracing-subscriber.workspace = true
 # The login's tests, which run on the desktop.
 russh.workspace = true
 tokio.workspace = true
+# The card example's times.
+chrono.workspace = true
