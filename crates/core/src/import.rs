@@ -22,9 +22,8 @@ const THREADS: usize = 4;
 /// How much of a file [`Folders::same`] compares before reading it whole.
 const HEAD: u64 = 64 * 1024;
 
-/// The hash of each file a plan compared, of its head or of it whole, with the etag it was read
-/// at.
-type Hashes = HashMap<(PathBuf, bool), (Etag, blake3::Hash)>;
+/// The hash of each file compared, of its head or of it whole, with the etag it was read at.
+pub type Hashes = HashMap<(PathBuf, bool), (Etag, blake3::Hash)>;
 
 /// What an import does with each photo of its source, which [`run`] carries out.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
@@ -150,12 +149,7 @@ impl Scan {
     pub fn plan(&self, library: &Path, template: &str) -> Result<Plan> {
         let template = Template::parse(template)?;
         let sizes = &self.sizes;
-        let mut folders = Folders {
-            listed: Listings::default(),
-            claimed: HashSet::new(),
-            stems: HashSet::new(),
-            hashes: &self.hashes,
-        };
+        let mut folders = Folders::new(&self.hashes);
         let mut plan = Plan {
             library: library.to_path_buf(),
             ..Plan::default()
@@ -316,12 +310,17 @@ pub enum Held {
 /// import's copy does, a synced file renamed in that never replaces, and a name another file took
 /// meanwhile has the shot try the next. A shot that fails to land leaves nothing in the folder, so
 /// it can be tried again, and a folder that is gone is not made afresh, as [`run`] makes none.
+///
+/// An upload whose content the folder it would land in holds already, as one a camera sends again
+/// after its link dropped before the answer, is let go of, and its partner lands beside the photo
+/// found where it can. `hashes` keeps what was read for that, for the next shots.
 pub fn land_shot(
     folder: &Path,
     template: &str,
     files: &[(String, Held)],
     camera: &str,
     next: &mut usize,
+    hashes: &Mutex<Hashes>,
 ) -> Result<Vec<PathBuf>> {
     let template = Template::parse(template)?;
     if !folder.is_dir() {
@@ -341,7 +340,7 @@ pub fn land_shot(
     });
     let (taken, model) =
         exif.unwrap_or_else(|| (chrono::Local::now().naive_local(), String::new()));
-    let mut fields = Fields {
+    let fields = Fields {
         name: stem(Path::new(&first.0)),
         taken,
         camera: if model.is_empty() {
@@ -351,6 +350,61 @@ pub fn land_shot(
         },
         seq: (*next).max(1),
     };
+    let mut folders = Folders::new(hashes);
+    let (mut again, mut found) = (Vec::new(), None);
+    for (name, held) in &files {
+        if let Held::File(path) = held {
+            let size = std::fs::metadata(path).map_err(|e| Error::io(path.display(), e))?;
+            let dest = folder.join(template.render(&fields, &ext(Path::new(name)), 0)?);
+            if let Some(copy) = folders.copy_of(path, size.len(), &dest)? {
+                again.push(path);
+                found = Some(copy);
+            }
+        }
+    }
+    files.retain(|(_, held)| !matches!(held, Held::File(path) if again.contains(&path)));
+    let landed = match beside(&mut folders.listed, &files, found)? {
+        Some(dests) => land(&files, &dests).map(|()| dests),
+        None => land_by(folder, &template, &files, fields, next),
+    }?;
+    // Once its partner landed, as a shot that fails is tried again whole.
+    for path in again {
+        let _ = std::fs::remove_file(path);
+    }
+    Ok(landed)
+}
+
+/// The names of `files` beside `found`, the photo in the library that one of their shot is a copy
+/// of, where they are free.
+fn beside(
+    listed: &mut Listings,
+    files: &[&(String, Held)],
+    found: Option<PathBuf>,
+) -> Result<Option<Vec<PathBuf>>> {
+    let Some(found) = found else {
+        return Ok(None);
+    };
+    let mut dests: Vec<PathBuf> = (files.iter())
+        .map(|(name, _)| found.with_extension(ext(Path::new(name))))
+        .collect();
+    dests.push(found);
+    for dest in &dests[..files.len()] {
+        if !name_free(listed, dest, &dests, &HashSet::new())? {
+            return Ok(None);
+        }
+    }
+    dests.pop();
+    Ok(Some(dests))
+}
+
+/// Land `files` in `folder` by `template`, under the first number or suffix that frees every name.
+fn land_by(
+    folder: &Path,
+    template: &Template,
+    files: &[&(String, Held)],
+    mut fields: Fields,
+    next: &mut usize,
+) -> Result<Vec<PathBuf>> {
     let mut suffix = 0;
     loop {
         let render = |(name, _): &&(String, Held)| {
@@ -365,7 +419,7 @@ pub fn land_shot(
             fits = fits && name_free(&mut listed, dest, &dests, &none)?;
         }
         if fits {
-            match land(&files, &dests) {
+            match land(files, &dests) {
                 Ok(()) => {
                     *next = fields.seq + 1;
                     return Ok(dests);
@@ -503,7 +557,16 @@ struct Folders<'a> {
     hashes: &'a Mutex<Hashes>,
 }
 
-impl Folders<'_> {
+impl<'a> Folders<'a> {
+    fn new(hashes: &'a Mutex<Hashes>) -> Folders<'a> {
+        Folders {
+            listed: Listings::default(),
+            claimed: HashSet::new(),
+            stems: HashSet::new(),
+            hashes,
+        }
+    }
+
     /// Whether each of `files` can go to its destination in `dests`, which it can where nothing
     /// holds the name or its sidecars', a RAW's Lightroom one included, and no photo but those at
     /// `dests` or of another copy holds its stem, or where the name holds a file of the same
@@ -533,7 +596,8 @@ impl Folders<'_> {
     fn copy_of(&mut self, file: &Path, size: u64, dest: &Path) -> Result<Option<PathBuf>> {
         let dir = dest.parent().unwrap_or(dest);
         let mut same_size: Vec<PathBuf> = (self.listed.listing(dir)?.iter())
-            .filter(|&(_, &s)| s == size)
+            // A hidden file is no photo of the library's, as an upload that has not landed yet.
+            .filter(|&(name, &s)| s == size && !name.starts_with('.'))
             .map(|(name, _)| dir.join(name))
             .collect();
         same_size.sort_by_key(|path| path != dest);
@@ -657,7 +721,15 @@ mod tests {
             ("DSC00001.JPG".to_string(), Held::Bytes(jpeg.clone())),
         ];
         let mut next = 1;
-        let landed = land_shot(folder, "trip_{seq:3}", &pair, "ILCE-7CM2", &mut next).unwrap();
+        let landed = land_shot(
+            folder,
+            "trip_{seq:3}",
+            &pair,
+            "ILCE-7CM2",
+            &mut next,
+            &Mutex::default(),
+        )
+        .unwrap();
         let (jpg, arw) = (folder.join("trip_002.JPG"), folder.join("trip_002.ARW"));
         assert_eq!(landed, [jpg.clone(), arw]);
         assert_eq!(std::fs::read(&jpg).unwrap(), jpeg);
@@ -671,7 +743,15 @@ mod tests {
             "2025-08-03 08:00:00",
         );
         let one = [("DSC00001.JPG".to_string(), Held::Bytes(jpeg))];
-        let landed = land_shot(folder, "{year}/{name}", &one, "ILCE-7CM2", &mut next).unwrap();
+        let landed = land_shot(
+            folder,
+            "{year}/{name}",
+            &one,
+            "ILCE-7CM2",
+            &mut next,
+            &Mutex::default(),
+        )
+        .unwrap();
         assert_eq!(landed, [folder.join("2025/DSC00001-1.JPG")]);
     }
 
@@ -689,7 +769,9 @@ mod tests {
                 Held::File(tmp.path().join("gone")),
             ),
         ];
-        let land = |folder: &Path, pair: &[_]| land_shot(folder, "{name}", pair, "", &mut 1);
+        let land = |folder: &Path, pair: &[_]| {
+            land_shot(folder, "{name}", pair, "", &mut 1, &Mutex::default())
+        };
         assert!(matches!(land(&folder, &pair), Err(Error::NotFound(_))));
         assert_eq!(std::fs::read_dir(&folder).unwrap().count(), 0);
         assert_eq!(std::fs::read(&jpeg).unwrap(), b"jpeg");

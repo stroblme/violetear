@@ -8,7 +8,7 @@
 
 use colibri_camera::ftp::{Heard, Receiver, Upload};
 use colibri_camera::{Frame, Prop, SETTINGS, Shot, Transport, Value};
-use colibri_core::import::{Held, land_shot};
+use colibri_core::import::{Hashes, Held, land_shot};
 use colibri_core::{Error, Kind};
 use std::collections::VecDeque;
 use std::path::{Path, PathBuf};
@@ -134,6 +134,8 @@ pub struct Landing {
     next: usize,
     /// The shots that wait, the oldest first, each with the camera it came from.
     waiting: VecDeque<(Vec<(String, Held)>, String)>,
+    /// What was read of the folder to tell an upload sent again.
+    hashes: Mutex<Hashes>,
 }
 
 impl Landing {
@@ -143,6 +145,7 @@ impl Landing {
             template,
             next: 1,
             waiting: VecDeque::new(),
+            hashes: Mutex::default(),
         }
     }
 
@@ -198,8 +201,9 @@ impl Landing {
                 self.waiting.pop_front();
                 continue;
             }
+            let (folder, hashes) = (&self.folder, &self.hashes);
             let mut land =
-                |template| land_shot(&self.folder, template, files, camera, &mut self.next);
+                |template| land_shot(folder, template, files, camera, &mut self.next, hashes);
             let landed = match land(&self.template) {
                 // A template edited by hand that does not read never keeps a shot waiting, so it
                 // lands under the camera's name.
@@ -213,7 +217,10 @@ impl Landing {
             match landed {
                 Ok(paths) => {
                     self.waiting.pop_front();
-                    say(News::Landed(paths));
+                    // None of an upload that had landed before.
+                    if !paths.is_empty() {
+                        say(News::Landed(paths));
+                    }
                 }
                 Err(e) => {
                     let why = format!("Cannot save the shot {}: {e}", files[0].0);

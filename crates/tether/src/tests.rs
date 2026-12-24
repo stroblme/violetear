@@ -60,6 +60,29 @@ fn a_pair_received_as_the_app_ended_lands_at_the_receivers_next_start() {
     assert!(landed("2025_DSC00001.JPG") == PHOTO && landed("2025_DSC00001.ARW") == RAW);
 }
 
+/// The camera sends a file again where its link dropped before the answer, alone or with the RAW
+/// that had not followed yet, and its counter starts again at 9999.
+#[test]
+fn a_file_sent_again_lands_once_and_another_photo_of_its_name_beside_it() {
+    let tmp = tempfile::tempdir().unwrap();
+    let folder = tmp.path();
+    let land = |files: &[(&str, &[u8])]| {
+        let (receiver, addr) = receiver(folder);
+        send(addr, files);
+        let told = finish(receiver, folder, "{name}");
+        let landed = |news: &&News| matches!(news, News::Landed(_));
+        (told.iter().filter(landed).count(), names(folder))
+    };
+    let (jpeg, raw) = (("DSC00001.JPG", PHOTO), ("DSC00001.ARW", RAW));
+    let pair = ["DSC00001.ARW", "DSC00001.JPG"].map(String::from);
+    assert_eq!(land(&[jpeg]), (1, pair[1..].to_vec()));
+    assert_eq!(land(&[jpeg, raw]), (1, pair.to_vec()));
+    assert_eq!(land(&[jpeg, raw]), (0, pair.to_vec()));
+    let (landed, names) = land(&[("DSC00001.JPG", b"another photo")]);
+    assert_eq!((landed, &*names[0]), (1, "DSC00001-1.JPG"));
+    assert_eq!(names[1..], pair);
+}
+
 /// Wait until `ready`, five seconds at most.
 fn until(what: &str, ready: impl Fn() -> bool) {
     let start = Instant::now();

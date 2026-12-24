@@ -601,7 +601,8 @@ async fn ftp(window: &Rc<Window>, camera: &Rc<Camera>, photo: &[u8]) -> SocketAd
         );
     }
     let addr = SocketAddr::from((Ipv4Addr::LOCALHOST, port));
-    let (asked, jpeg) = (Instant::now(), photo.to_vec());
+    // Content of its own, since a copy of the shots before it would count as sent again.
+    let (asked, jpeg) = (Instant::now(), [photo, &[0]].concat());
     let uploading = std::thread::spawn(move || {
         let files: [(&str, &[u8]); 2] = [("DSC00010.JPG", &jpeg), ("DSC00010.ARW", &[0x49; 64])];
         colibri_camera::ftp::upload(addr, &password, &files, Duration::ZERO)
