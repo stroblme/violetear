@@ -15,7 +15,6 @@ use colibri_camera::{EXPOSURE_BIAS, F_NUMBER, Fake, ISO, SHUTTER_SPEED};
 use gtk::glib;
 use std::cell::Cell;
 use std::net::{Ipv4Addr, SocketAddr, TcpStream};
-use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::time::{Duration, Instant};
@@ -227,10 +226,10 @@ async fn drill(weak: std::rc::Weak<Window>, root: PathBuf, picture: Option<PathB
     quit(&win);
 }
 
-/// `COLIBRI_BENCH_CAMERA_WAITING`: shoot into a library that takes no file, which keeps the shots
+/// `COLIBRI_BENCH_CAMERA_WAITING`: shoot into a folder that cannot be made, which keeps the shots
 /// and says so in a banner, have them tried again in vain, see the tab and the window ask before
-/// they close, and land them in order from the banner once the library takes files again, whether
-/// the camera is still there or not. Then give one up, which closes the tab.
+/// they close, and land them in order from the banner once the folder can be made, whether the
+/// camera is still there or not. Then give one up, which closes the tab.
 pub fn waiting(window: &Rc<Window>, picture: Option<PathBuf>) {
     let started = Cell::new(false);
     after_paint(window, move |window| {
@@ -253,9 +252,14 @@ async fn waiting_drill(weak: std::rc::Weak<Window>, root: PathBuf, picture: Opti
     let win = window.window.downgrade();
     let failed = |why: &str| -> ! { fail(WAITING, why) };
     let photo = std::fs::read(root.join(PHOTO)).unwrap_or_else(|e| failed(&e.to_string()));
-    let writable = |on: bool| {
-        let mode = PermissionsExt::from_mode(if on { 0o755 } else { 0o555 });
-        std::fs::set_permissions(&root, mode).unwrap_or_else(|e| failed(&e.to_string()));
+    // The next session files its shots into `folder`, which nobody can make while a plain file has
+    // its name, not even root, whom a folder's mode does not stop and whom CI runs the drills as.
+    let block = |folder: &str| {
+        (window.shell).update(|c| c.import_template = format!("{folder}/{TEMPLATE}"));
+        std::fs::write(root.join(folder), "").unwrap_or_else(|e| failed(&e.to_string()));
+    };
+    let unblock = |folder: &str| {
+        std::fs::remove_file(root.join(folder)).unwrap_or_else(|e| failed(&e.to_string()));
     };
     let shoot = || {
         WidgetExt::activate_action(&window.window, "win.shoot", None)
@@ -278,7 +282,7 @@ async fn waiting_drill(weak: std::rc::Weak<Window>, root: PathBuf, picture: Opti
         let (x, y) = (f64::from(at.x()) + dx, f64::from(at.y()) + dy);
         xtest(&format!("move {x:.0} {y:.0}; focus; down; up")).await;
     };
-    window.shell.update(|c| c.import_template = TEMPLATE.into());
+    block("waited");
     let fake = Fake::new(photo.clone());
     let camera = connect(&window, &fake).await;
     let within = |parent: &gtk::Widget, found: &dyn Fn(&gtk::Widget) -> bool| {
@@ -312,7 +316,6 @@ async fn waiting_drill(weak: std::rc::Weak<Window>, root: PathBuf, picture: Opti
         format!("{:?} {body:?}", heading.unwrap_or_default())
     };
 
-    writable(false);
     shoot();
     soon(&win, 10, WAITING, "the first shot never waited", || {
         says("1 shot waits")
@@ -362,9 +365,9 @@ async fn waiting_drill(weak: std::rc::Weak<Window>, root: PathBuf, picture: Opti
         failed("Cancel lost the shots");
     }
 
-    writable(true);
+    unblock("waited");
     click(again()).await;
-    let never = "the shots never landed once the folder took files";
+    let never = "the shots never landed once their folder could be made";
     let landed = || (camera.paths.borrow().len() == 2 && !banner.is_revealed()).then_some(());
     soon(&win, 10, WAITING, never, landed).await;
     let names: Vec<String> = (camera.paths.borrow().iter().flatten())
@@ -377,12 +380,13 @@ async fn waiting_drill(weak: std::rc::Weak<Window>, root: PathBuf, picture: Opti
         .collect();
     println!("bench camera-waiting landed {}", names.join(","));
     let jpegs = [0, 1].map(|n| std::fs::read(&camera.paths.borrow()[n][0]).unwrap_or_default());
-    if names != ["tether_001.JPG", "tether_002.JPG", "tether_002.ARW"] || jpegs != [&*photo; 2] {
+    let expected = ["tether_001.JPG", "tether_002.JPG", "tether_002.ARW"];
+    if names != expected.map(|name| format!("waited/{name}")) || jpegs != [&*photo; 2] {
         failed("the shots that waited landed out of order or changed");
     }
     picture_of("landed").await;
 
-    writable(false);
+    block("given-up");
     let last = Fake::new(photo);
     connect(&window, &last).await;
     shoot();
@@ -393,7 +397,7 @@ async fn waiting_drill(weak: std::rc::Weak<Window>, root: PathBuf, picture: Opti
     let never = "Discard never closed the tab";
     let closed = || window.page_of(&camera.page).is_none().then_some(());
     soon(&win, 10, WAITING, never, closed).await;
-    writable(true);
+    unblock("given-up");
     // A tab that came back would do so as the session ends.
     glib::timeout_future(Duration::from_millis(600)).await;
     let kept = camera.paths.borrow().len();
