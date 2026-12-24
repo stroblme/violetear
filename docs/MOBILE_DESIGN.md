@@ -168,7 +168,8 @@ Around that sit a gallery over a library folder, a remote control for the camera
   The app keeps the trusted keys as a known-hosts text and a session looks its camera's key up there, so a camera that shows another one is told neither the user nor the password.
   A key is kept under the address its camera was first reached at, which stays the camera's name where a hotspot gives it another, and a search asks each address for that key for two seconds at most.
   The session's news is drained by `next_events` as the library's is, and a live-view frame is written into a buffer the app lends, as an edit's picture is.
-  Every file the camera hands over lands in the open library by the import's default template, a RAW too, since it may exist nowhere else.
+  A shot lands in the open library by the import's default template with its JPEG or HEIF alone, since the phone keeps no RAW files (user decision 2026-12-24).
+  A RAW is still read from the camera, which frees its memory for the next shot, and a shot that is a RAW alone lands nothing and is told as a note that names it.
   The shots that cannot land stay with the object and not with a session, so they outlive a camera that goes until they land or the user gives them up.
   The camera crate's `stand-in` example is a camera to connect to, which the emulator reaches at 10.0.2.2.
 - **Errors** cross as `ColibriException.Failed` with the core's sentence, which reads as the end of "Cannot <what>: <why>".
