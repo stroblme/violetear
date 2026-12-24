@@ -164,6 +164,13 @@ Around that sit a gallery over a library folder, a remote control for the camera
   A look on a 33 MP JPEG took a median of 146 to 165 ms from its values to the picture drawn, on the emulator with the host at a load of 13 to 18 and more above that, about 55 of them the render and 37 the conversion to sRGB (2026-12-24).
 - **A save's memory** is asked for before it starts, 37 bytes a pixel as a batch on the desktop counts them, and a photo the phone's free memory does not hold is refused with both numbers.
   A 33 MP JPEG counts as 1.2 GB.
+- **The camera's session** is one `CameraSession` over the desktop's own loop (`crates/tether`) and the login without an `ssh` program, on a thread of its own in Rust.
+  The app keeps the trusted keys as a known-hosts text and a session looks its camera's key up there, so a camera that shows another one is told neither the user nor the password.
+  A key is kept under the address its camera was first reached at, which stays the camera's name where a hotspot gives it another, and a search asks each address for that key for two seconds at most.
+  The session's news is drained by `next_events` as the library's is, and a live-view frame is written into a buffer the app lends, as an edit's picture is.
+  Every file the camera hands over lands in the open library by the import's default template, a RAW too, since it may exist nowhere else.
+  The shots that cannot land stay with the object and not with a session, so they outlive a camera that goes until they land or the user gives them up.
+  The camera crate's `stand-in` example is a camera to connect to, which the emulator reaches at 10.0.2.2.
 - **Errors** cross as `ColibriException.Failed` with the core's sentence, which reads as the end of "Cannot <what>: <why>".
   UniFFI catches a panic in a call, which Kotlin throws as an `InternalException` with the panic's message, while a panic on the library's worker ends it with `Event.WorkerGone` and its reason.
 - **No watcher** runs, and no analysis pass, since inotify loses events on shared storage and the pass decodes four whole photos at once (`Library::open_unwatched_at`).
