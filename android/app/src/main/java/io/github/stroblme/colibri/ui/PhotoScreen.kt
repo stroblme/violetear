@@ -96,6 +96,8 @@ fun PhotoScreen(model: LibraryModel, state: LibraryState, open: String, onShow: 
     var bars by remember { mutableStateOf(true) }
     var zoomed by remember { mutableStateOf(false) }
     var rating by remember { mutableStateOf(false) }
+    // The photo asked about, whatever a walk puts in its place meanwhile.
+    var deleting by remember { mutableStateOf<PhotoRow?>(null) }
     var details by remember { mutableStateOf(false) }
     BackHandler { onClose(photo.rel) }
     BlackScreen(bars)
@@ -134,10 +136,19 @@ fun PhotoScreen(model: LibraryModel, state: LibraryState, open: String, onShow: 
                     listOf(photo),
                     rating,
                     onRate = { rating = !rating },
+                    onDelete = { deleting = photo },
                     color = Shade,
                     end = { Action(R.drawable.ic_info, "Details") { details = true } },
                 )
             }
+        }
+    }
+    deleting?.let { asked ->
+        TrashQuestion(listOf(asked), onCancel = { deleting = null }) {
+            deleting = null
+            model.trash(listOf(asked))
+            // The pager shows the next one in its place, or the one before the last.
+            if (photos.all { it.rel == asked.rel }) onClose(asked.rel)
         }
     }
     if (details) DetailsPanel(model, photo.rel, onClose = { details = false })

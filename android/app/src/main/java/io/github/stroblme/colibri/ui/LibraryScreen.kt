@@ -207,7 +207,7 @@ private fun SelectionBar(model: LibraryModel, chosen: List<PhotoRow>, onDone: ()
         chosen,
         rating,
         onRate = { rating = !rating },
-        end = { Action(R.drawable.ic_delete, "Delete") { deleting = true } },
+        onDelete = { deleting = true },
         lead = {
             Text(
                 "${chosen.size} selected",
@@ -217,25 +217,26 @@ private fun SelectionBar(model: LibraryModel, chosen: List<PhotoRow>, onDone: ()
         },
     )
     if (deleting) {
-        // The app trashes files itself, so Android asks nothing and this is the one question.
-        AlertDialog(
-            onDismissRequest = { deleting = false },
-            title = { Text("Move ${photos(chosen.size)} to the trash?") },
-            text = {
-                val raws = if (chosen.any { it.partners.isNotEmpty() }) "A RAW goes with its JPEG. " else ""
-                Text(raws + "Android keeps its trash for 30 days, and the Files or the Photos app puts photos back from it with their ratings.")
-            },
-            confirmButton = {
-                TextButton({
-                    deleting = false
-                    model.trash(chosen)
-                    onDone()
-                }) { Text("Move to Trash") }
-            },
-            dismissButton = { TextButton({ deleting = false }) { Text("Cancel") } },
-        )
+        TrashQuestion(chosen, onCancel = { deleting = false }) {
+            deleting = false
+            model.trash(chosen)
+            onDone()
+        }
     }
 }
+
+/** Ask whether [chosen] go to the trash, the one question there is, since the app trashes files itself and Android asks nothing. */
+@Composable
+fun TrashQuestion(chosen: List<PhotoRow>, onCancel: () -> Unit, onTrash: () -> Unit) = AlertDialog(
+    onDismissRequest = onCancel,
+    title = { Text("Move ${photos(chosen.size)} to the trash?") },
+    text = {
+        val raws = if (chosen.any { it.partners.isNotEmpty() }) "A RAW goes with its JPEG. " else ""
+        Text(raws + "Android keeps its trash for 30 days, and the Files or the Photos app puts photos back from it with their ratings.")
+    },
+    confirmButton = { TextButton(onTrash) { Text("Move to Trash") } },
+    dismissButton = { TextButton(onCancel) { Text("Cancel") } },
+)
 
 /**
  * What can be done with [chosen], a selection or the photo full screen, in one row between [lead]
@@ -248,6 +249,7 @@ fun ActionBar(
     chosen: List<PhotoRow>,
     rating: Boolean,
     onRate: () -> Unit,
+    onDelete: () -> Unit,
     color: Color = MaterialTheme.colorScheme.surface,
     lead: @Composable RowScope.() -> Unit = {},
     end: @Composable () -> Unit = {},
@@ -270,6 +272,7 @@ fun ActionBar(
             ShareButton(model, chosen)
             val rated = chosen.all { badge(it).isNotEmpty() }
             Action(if (rated) R.drawable.ic_star else R.drawable.ic_star_outline, "Rate", on = rated, onClick = onRate)
+            Action(R.drawable.ic_delete, "Delete", onClick = onDelete)
             end()
         }
     }
