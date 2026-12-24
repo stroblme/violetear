@@ -96,18 +96,9 @@ fun Grid(
     onOpen: (String) -> Unit,
     onSelect: (String) -> Unit,
 ) {
-    val context = LocalContext.current
-    val prefs = remember { context.getSharedPreferences("grid", Context.MODE_PRIVATE) }
-    var columns by remember { mutableIntStateOf(prefs.getInt(KEY, COLUMNS).coerceIn(Columns)) }
+    val (columns, pinch) = rememberColumns(KEY, COLUMNS)
     KeepPlace(state, grid)
-    BoxWithConstraints(
-        Modifier.fillMaxSize().pointerInput(Unit) {
-            pinched { step ->
-                columns = (columns + step).coerceIn(Columns)
-                prefs.edit().putInt(KEY, columns).apply()
-            }
-        },
-    ) {
+    BoxWithConstraints(Modifier.fillMaxSize().then(pinch)) {
         val edge = constraints.maxWidth / columns
         val foot = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding() + BarRoom
         val (header, gap) = with(LocalDensity.current) { MaterialTheme.typography.labelMedium.lineHeight.roundToPx() + 32.dp.roundToPx() to Gap.roundToPx() }
@@ -155,6 +146,20 @@ fun Grid(
             }
         }
         Scroller(state, grid, tops, constraints.maxHeight, with(LocalDensity.current) { foot.roundToPx() })
+    }
+}
+
+/** How many tiles a row has, as a pinch leaves them under [key] on this phone and [first] until then, and that pinch on a grid. */
+@Composable
+internal fun rememberColumns(key: String, first: Int): Pair<Int, Modifier> {
+    val context = LocalContext.current
+    val prefs = remember { context.getSharedPreferences("grid", Context.MODE_PRIVATE) }
+    var columns by remember { mutableIntStateOf(prefs.getInt(key, first).coerceIn(Columns)) }
+    return columns to Modifier.pointerInput(Unit) {
+        pinched { step ->
+            columns = (columns + step).coerceIn(Columns)
+            prefs.edit().putInt(key, columns).apply()
+        }
     }
 }
 

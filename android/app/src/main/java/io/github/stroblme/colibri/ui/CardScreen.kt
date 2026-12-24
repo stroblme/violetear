@@ -57,6 +57,7 @@ import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.platform.LocalWindowInfo
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.selected
@@ -77,11 +78,13 @@ import io.github.stroblme.colibri.remote.RemoteState
 import io.github.stroblme.colibri.remote.day
 import io.github.stroblme.colibri.remote.lies
 import io.github.stroblme.colibri.remote.shape
+import kotlin.math.roundToInt
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
-/** How wide a tile is at least, five in a row of an upright phone, since a small preview has 160 pixels. */
-private val Tile = 72.dp
+/** Tiles in a row of an upright phone until a pinch changes them, many since a small preview has 160 pixels, and what they are kept under. */
+private const val COLUMNS = 5
+private const val KEY = "card columns"
 
 /** The room under the grid for a selection's bar over a fetch's. */
 private val FootRoom = 136.dp
@@ -185,29 +188,35 @@ fun CardScreen(state: RemoteState, model: LibraryModel, snackbar: SnackbarHostSt
 
 /** [card]'s photos as the library's grid shows its own. A tap opens one, or picks it while any is [selected], which a long press starts. */
 @Composable
-private fun CardGrid(card: Card, grid: LazyGridState, selected: Set<UInt>, onOpen: (UInt) -> Unit, onPick: (CardShot) -> Unit) = LazyVerticalGrid(
-    columns = GridCells.Adaptive(Tile),
-    state = grid,
-    contentPadding = PaddingValues(bottom = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding() + FootRoom),
-    cacheWindow = Ahead,
-    horizontalArrangement = Arrangement.spacedBy(Gap),
-    verticalArrangement = Arrangement.spacedBy(Gap),
-) {
-    items(
-        card.cells,
-        key = { if (it is Cell.Photo) card.shots[it.at].number.toInt() else (it as Cell.Day).day.orEmpty() },
-        span = { GridItemSpan(if (it is Cell.Day) maxLineSpan else 1) },
-        contentType = { it is Cell.Day },
-    ) { cell ->
-        when (cell) {
-            is Cell.Day -> Caption(title(cell.day), Modifier.padding(start = Gutter, end = Gutter, top = 24.dp, bottom = 8.dp), maxLines = 1)
-            is Cell.Photo -> {
-                val shot = card.shots[cell.at]
-                CardTile(shot, shot.number in selected, onTap = { if (selected.isEmpty()) onOpen(shot.number) else onPick(shot) }, onHold = { onPick(shot) })
+private fun CardGrid(card: Card, grid: LazyGridState, selected: Set<UInt>, onOpen: (UInt) -> Unit, onPick: (CardShot) -> Unit) {
+    val (columns, pinch) = rememberColumns(KEY, COLUMNS)
+    // As large held sideways as upright.
+    val across = LocalWindowInfo.current.containerSize.run { (columns * width.toFloat() / minOf(width, height)).roundToInt() }
+    LazyVerticalGrid(
+        columns = GridCells.Fixed(across),
+        modifier = pinch.fillMaxSize(),
+        state = grid,
+        contentPadding = PaddingValues(bottom = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding() + FootRoom),
+        cacheWindow = Ahead,
+        horizontalArrangement = Arrangement.spacedBy(Gap),
+        verticalArrangement = Arrangement.spacedBy(Gap),
+    ) {
+        items(
+            card.cells,
+            key = { if (it is Cell.Photo) card.shots[it.at].number.toInt() else (it as Cell.Day).day.orEmpty() },
+            span = { GridItemSpan(if (it is Cell.Day) maxLineSpan else 1) },
+            contentType = { it is Cell.Day },
+        ) { cell ->
+            when (cell) {
+                is Cell.Day -> Caption(title(cell.day), Modifier.padding(start = Gutter, end = Gutter, top = 24.dp, bottom = 8.dp), maxLines = 1)
+                is Cell.Photo -> {
+                    val shot = card.shots[cell.at]
+                    CardTile(shot, shot.number in selected, onTap = { if (selected.isEmpty()) onOpen(shot.number) else onPick(shot) }, onHold = { onPick(shot) })
+                }
             }
         }
+        card.problem?.let { item(span = { GridItemSpan(maxLineSpan) }) { Problem(it) } }
     }
-    card.problem?.let { item(span = { GridItemSpan(maxLineSpan) }) { Problem(it) } }
 }
 
 /** One photo's tile, whose picture is drawn as it comes, with nothing laid out again. */
