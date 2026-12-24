@@ -16,7 +16,7 @@ It follows the [GNOME Human Interface Guidelines](https://developer.gnome.org/hi
 
 - The **stack** is GTK4 + libadwaita in Rust on Linux, with one core crate under the app and the command line.
   Code comes over from accent by copying and adapting it, and no crate is shared between the two.
-- The **crates** are `crates/core` (`colibri-core`), which holds no UI types, `crates/api` (`colibri-api`), a library on a host over ssh, `crates/dav` (`colibri-dav`), a library on Nextcloud or another WebDAV server, `crates/camera` (`colibri-camera`), a Sony camera tethered over USB or Wi-Fi and its shots taken over FTP, `apps/gtk` (`colibri`), the desktop app, `apps/cli` (`colibri-cli`), the command line, and `android/ffi` (`colibri-android`), the core behind UniFFI for the Android app, whose design [MOBILE_DESIGN.md](MOBILE_DESIGN.md) records and which `make apk` builds.
+- The **crates** are `crates/core` (`colibri-core`), which holds no UI types, `crates/api` (`colibri-api`), a library on a host over ssh, `crates/dav` (`colibri-dav`), a library on Nextcloud or another WebDAV server, `crates/camera` (`colibri-camera`), a Sony camera tethered over USB or Wi-Fi and its shots taken over FTP, `crates/tether` (`colibri-tether`), the loop of a tethered session and the landing of its shots, `apps/gtk` (`colibri`), the desktop app, `apps/cli` (`colibri-cli`), the command line, and `android/ffi` (`colibri-android`), the core behind UniFFI for the Android app, whose design [MOBILE_DESIGN.md](MOBILE_DESIGN.md) records and which `make apk` builds.
   The core's modules are the library and its worker (`library`), the photo types (`photo`), sidecars (`sidecar`), embedded EXIF (`exif`), a RAW's development, its embedded preview and the EXIF of one `exif` cannot read (`raw`), pixels (`decode`), colour conversion (`color`), the editing engine (`develop`), saves of an edit and export presets (`export`), a JPEG's copy without its place (`share`), geotagging from a GPX track (`geotag`), a photo rendered for a printed page (`print`), imports (`import`), batch renames and their name templates (`rename`), thumbnails (`thumb`), searches (`query`), the palette's fuzzy matching (`fuzzy`), stacks (`stack`), what deleting photos takes and a delete for good on a host (`trash`), duplicates and similar photos (`similar`), the quality scan (`quality`), safe saves (`fs`), colibri's own directories (`paths`) and the config (`config`).
 - **Errors** are one enum in the core whose messages read as the end of "Cannot <what>: <why>", their context formatted where they are made.
   Callers match on the kind and never on a message.
@@ -144,7 +144,7 @@ It follows the [GNOME Human Interface Guidelines](https://developer.gnome.org/hi
   A name template files each photo, and partners, the files of one folder that share a stem, get one name and one suffix while sidecars travel with their photo.
   Lightroom's goes along under the RAW's new stem, its `SidecarForExtension` left as it is.
   The source is scanned once, its EXIF read on a thread per core and its sidecars found, and each template is planned from that scan, which keeps every hash a plan takes beside the file's etag, so trying templates walks a camera only once and reads a file again only once it changed.
-  A photo whose size and blake3 hash match a file in its destination folder is skipped as a duplicate, and a destination another file holds, by its name or its sidecars', a RAW's `<stem>.xmp` among them, takes the first `-1`, `-2` … that frees every partner's.
+  A photo whose size and blake3 hash match a file in its destination folder, hidden ones left out, is skipped as a duplicate, and a destination another file holds, by its name or its sidecars', a RAW's `<stem>.xmp` among them, takes the first `-1`, `-2` … that frees every partner's.
   So does one whose stem another photo of the folder holds or the plan gives another copy, since the two would stack as partners.
   A photo the source holds twice, of one size, capture time and hash whatever its names, is copied once.
   A duplicate is skipped only along with every partner and where they lie together already, so a pair stays together, and one the library holds under another name is otherwise copied beside its partner.
@@ -345,10 +345,19 @@ It follows the [GNOME Human Interface Guidelines](https://developer.gnome.org/hi
   The crate stays out of `colibri-cli` and its musl server, as `crates/dav` does, and its tests and the drill drive a fake camera that replays the a7C II's recorded answers with a made-up serial.
   Its live view is a generated landscape behind the a7C II's recorded header and AF frames, refused when asked for sooner than 33 ms after the last frame, and a setting written shows only three reads of the settings later.
   Over Wi-Fi the FTP receiver and PTP/IP control are built side by side (user decision 2026-12-17), and the Android app shares the Rust core after accent's model (MOBILE_DESIGN.md).
+- **The session's loop** (`crates/tether`) holds the camera on a thread the app gives it, takes its commands through a channel and tells its news through a callback, and it knows no widget, so the phone's app can run the same code.
+  A live-view frame leaves it as the camera's JPEG with its AF frames, in a slot that holds one, and the desktop decodes it on the session's thread.
+  The loop that lands what the FTP receiver hears lies in the crate too, which stays out of `colibri-cli` and its musl server as `crates/camera` does.
 - **The FTP receiver** (`camera::ftp`) is a plain FTP server on threads of `std::net`, which the camera's Auto FTP Transfer logs in to as `colibri` with a password made for the window, in passive mode on port 2121 and the eight ports after it.
   Its folders exist for the camera alone, a path that leaves the root or a file that is no photo is refused before its data comes, and nothing is listed, so the camera never finds a name taken.
   A data connection is taken only from the camera's own address, and a wrong password waits a second before its answer.
   A file waits a second for its partner as a USB shot's does, and for as long as a file of its stem is still on its way, since a RAW over Wi-Fi takes seconds.
+  An upload is written to a hidden temp file in the landing folder as it comes, so a large RAW never fills the memory, and the answer `226` goes out only once the file is synced and renamed to `.colibri-ftp-<time>-<name>`.
+  A file received that has not landed when the app ends, however it ends, lands the next time a receiver starts for that folder.
+  The answer cannot wait for the landing itself, since the camera sends a pair's RAW only after its JPEG was answered.
+  Where the file cannot be written the camera gets `452` before the transfer or `451` after it, and `426` where the link broke off, so it counts the file as not sent, and a toast names a file that could not be written.
+  An upload that breaks off takes its temp file with it, one a crash left goes with the walk's day-old temp files, and the walk and the watcher pass over both as over any hidden file.
+  A data connection the camera closes in order half way reads as a whole file, since FTP's stream mode marks the end of a file in no other way.
   FTPES waits for a certificate the camera trusts.
 - **PTP/IP** (`camera::ptpip`) carries the session USB carries, its transport framing each operation as PTP/IP packets and each answer back as a USB container, so the session never knows which link it runs on.
   With Access Authen. on the camera runs an SSH server that takes the user and password it shows by keyboard-interactive login, and the system `ssh` forwards a local port to the camera's PTP/IP as a master in the background (`camera::ssh`), which the link holds, so the forward ends with the session.
@@ -359,8 +368,15 @@ It follows the [GNOME Human Interface Guidelines](https://developer.gnome.org/hi
   Its tests drive it through a responder on localhost in front of the fake camera, behind a forward that stands in for ssh's.
 - **A tethered shot lands** (`import::land_shot`) in a folder of a library here, named by the import's template under it as an import names photos under the library, so the default template files it into a dated folder below.
   `{seq}` counts the session's shots from the first number that frees every file's name, its sidecars' and its stem, and a RAW+JPEG pair keeps one name (user decision 2026-12-17).
-  Each file lands as an import's copy does, a synced temp file renamed in that never replaces, and the watcher brings it into the grid as any new photo.
-  A template that does not read lands the shot under the camera's own name with a toast, and a pair half written keeps its half, since the camera holds the shot no more once it was read.
+  Each file lands as an import's copy does, a synced temp file renamed in that never replaces, or an upload renamed into its place, and the watcher brings it into the grid as any new photo.
+  A template that does not read lands the shot under the camera's own name with a toast.
+  A shot that cannot land, as on a full disk or in a folder that is gone, which is not made afresh, takes back what it wrote and waits, since the camera holds it no more once it was read.
+  The shots that wait keep their files in memory, an upload's on disk, and outlive the session.
+  They are tried again before the next shot lands, when the folder changes and when the user asks, the oldest first until one fails, so their order and `{seq}` hold.
+  They may hold 1 GiB of memory, a dozen RAW+JPEG pairs or more, and the few files the last read brought, and from then on the session reads no further shot and refuses Shoot, so the camera keeps what it shoots in its own memory.
+  An upload whose content its folder holds already, told as an import tells a duplicate, is let go of, since the camera sends a file again where its link dropped before the answer, and a RAW that comes with such a JPEG lands beside the one found.
+  In a folder of 5,000 photos that took about 10 ms a shot, and about 35 ms where all have one size, as uncompressed RAWs do, whose first 64 KiB each are read once, which took 4.5 s from a busy SSD (2026-12-24).
+  A shot read over USB or PTP/IP is not compared, as the camera hands each over once.
 - Local masks and a GNOME Shell search provider are not planned.
 
 ## Command line
@@ -948,7 +964,12 @@ It follows the [GNOME Human Interface Guidelines](https://developer.gnome.org/hi
 - A camera logged in to is kept app-wide, so every window and library sees it.
   Its address, user and fingerprint go into the config's `[[camera]]` tables and its key into a known_hosts file of colibri's own in the state directory, never `~/.ssh/known_hosts`, and Remember keeps its password in the keyring as Nextcloud's app passwords are kept, filed under colibri's id, its address and its user.
   A keyring that refuses the password says so once and the session goes on, and with Remember off the keyring is not asked.
-- Closing the tab, or opening another library, ends the session, its forward over Wi-Fi and the FTP receiver on their threads, which land what the camera handed over and close the session on the camera, and a window that closes waits up to five seconds for that.
+- A banner over the stage says how many shots wait to land and why, with Try Again, and that the camera keeps further shots once they fill their memory.
+  A toast says why too as the first comes to wait and as a try fails again, since the tab may be behind another.
+  Uploads that could not land count among them while FTP Transfer is on, and they lie in the folder, so turning it off loses none, and a toast says that such a one lands once it is on again.
+- Closing the tab, or opening another library, ends the session, its forward over Wi-Fi and the FTP receiver on their threads, which land what the camera handed over and close the session on the camera, and a window that closes, or a library about to open, waits up to five seconds for that.
+  With shots waiting in memory each first asks in an `AdwAlertDialog`, Discard Unsaved Shots?, whose default and close response is Cancel beside a destructive Discard, and Cancel keeps the tab with its shots.
+  A shot that fails only as the session of a closed tab ends brings the tab back with it.
 
 ### Batch rename
 
