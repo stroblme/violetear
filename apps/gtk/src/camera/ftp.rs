@@ -168,8 +168,9 @@ impl Camera {
         } else {
             ftp::PORT
         };
+        let folder = root.join(&*self.folder.borrow());
         let started = (self.ftp.secret())
-            .and_then(|secret| Ok((Receiver::start(port, &secret, photo)?, secret)));
+            .and_then(|secret| Ok((Receiver::start(port, &secret, photo, &folder)?, secret)));
         let (receiver, secret) = match started {
             Ok(started) => started,
             Err(e) => {
@@ -181,7 +182,6 @@ impl Camera {
         let (asked, folder_asked) = mpsc::channel();
         let (tell, mut news) = futures_channel::mpsc::unbounded();
         let (finished, done) = mpsc::channel::<()>();
-        let folder = root.join(&*self.folder.borrow());
         let template = window.shell.config.borrow().import_template.clone();
         let started = std::thread::Builder::new()
             .name("ftp-land".into())

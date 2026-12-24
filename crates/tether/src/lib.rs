@@ -6,9 +6,10 @@
 //! Each blocks, so an app runs it on a thread of its own, asks it through a channel and hears its
 //! [`News`] on that thread, where the desktop decodes the live view's frames too.
 
-use colibri_camera::ftp::{Heard, Receiver};
-use colibri_camera::{Frame, Prop, SETTINGS, Transport, Value};
+use colibri_camera::ftp::{Heard, Receiver, Upload};
+use colibri_camera::{Frame, Prop, SETTINGS, Shot, Transport, Value};
 use colibri_core::Kind;
+use colibri_core::import::Held;
 use std::path::{Path, PathBuf};
 use std::sync::{Mutex, MutexGuard, PoisonError, mpsc};
 use std::time::{Duration, Instant};
@@ -94,17 +95,30 @@ pub fn photo(name: &str) -> bool {
     matches!(Kind::of(Path::new(name)), Some(Kind::Image | Kind::Raw))
 }
 
-/// Land `shot` in `folder` named by `template`, `{seq}` counting from `next`, and tell where it
-/// landed or why it did not, `camera` naming the camera where the shot's EXIF names none.
+/// The files of a shot read from the camera, which are in memory.
+fn read(shot: Shot) -> Vec<(String, Held)> {
+    (shot.into_iter())
+        .map(|file| (file.name, Held::Bytes(file.bytes)))
+        .collect()
+}
+
+/// The files of a shot uploaded, which are on disk.
+fn uploaded(shot: Vec<Upload>) -> Vec<(String, Held)> {
+    (shot.into_iter())
+        .map(|upload| (upload.name, Held::File(upload.path)))
+        .collect()
+}
+
+/// Land the shot of `files` in `folder` named by `template`, `{seq}` counting from `next`, and tell
+/// where it landed or why it did not, `camera` naming the camera where the shot's EXIF names none.
 fn land(
-    shot: colibri_camera::Shot,
+    files: Vec<(String, Held)>,
     folder: &Path,
     template: &str,
     camera: &str,
     next: &mut usize,
     say: &dyn Fn(News),
 ) {
-    let files: Vec<(String, Vec<u8>)> = shot.into_iter().map(|f| (f.name, f.bytes)).collect();
     let landed = match colibri_core::import::land_shot(folder, template, &files, camera, next) {
         // A template edited by hand that does not read never costs a shot, which the camera
         // holds no more, so it keeps the camera's name.
@@ -215,7 +229,7 @@ pub fn session(
             Err(e) => break Some(format!("Cannot reach the camera: {e}")),
         };
         for shot in shots {
-            land(shot, &folder, template, &model, &mut next, say);
+            land(read(shot), &folder, template, &model, &mut next, say);
         }
         let settings: Vec<Prop> = (SETTINGS.iter())
             .filter_map(|(code, _)| camera.props().iter().find(|p| p.code == *code).cloned())
@@ -261,7 +275,7 @@ pub fn session(
     };
     // The files read and still waiting for a partner, which the camera holds no more.
     for shot in camera.rest() {
-        land(shot, &folder, template, &model, &mut next, say);
+        land(read(shot), &folder, template, &model, &mut next, say);
     }
     if failed.is_none()
         && let Err(e) = camera.close()
@@ -285,19 +299,25 @@ pub fn take(
     let mut next = 1;
     loop {
         match asked.try_recv() {
-            Ok(to) => (folder, next) = (to, 1),
+            Ok(to) => {
+                receiver.move_to(&to);
+                (folder, next) = (to, 1);
+            }
             Err(mpsc::TryRecvError::Disconnected) => break,
             Err(mpsc::TryRecvError::Empty) => {}
         }
         for heard in receiver.poll(POLL) {
             match heard {
                 // The camera's name comes from the photo's EXIF.
-                Heard::Shot(shot) => land(shot, &folder, template, "", &mut next, say),
+                Heard::Shot(shot) => land(uploaded(shot), &folder, template, "", &mut next, say),
                 Heard::Note(note) => say(News::Lost(note)),
             }
         }
     }
     for shot in receiver.rest() {
-        land(shot, &folder, template, "", &mut next, say);
+        land(uploaded(shot), &folder, template, "", &mut next, say);
     }
 }
+
+#[cfg(test)]
+mod tests;

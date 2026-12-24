@@ -21,8 +21,9 @@ nusb = "0.2.9"
 # The fingerprint of the camera's SSH key, as ssh shows it.
 sha2 = "0.11"
 base64 = "0.23"
+# The file an upload is written to until it is whole (`ftp`), and the tests' folders.
+tempfile.workspace = true
 
 [dev-dependencies]
 # The shoot example's dump of each container, with `-v`.
 tracing-subscriber.workspace = true
-tempfile.workspace = true

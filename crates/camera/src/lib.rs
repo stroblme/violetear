@@ -123,7 +123,7 @@ pub struct Camera {
     /// The Sony protocol the camera speaks, 300 for 3.00 and 200 for 2.
     pub protocol: u16,
     /// The files downloaded whose partner may still come.
-    held: Pairs,
+    held: Pairs<File>,
     /// Every property as the camera described it last.
     props: Vec<Prop>,
     /// When the camera last held a point to focus at.
@@ -143,7 +143,7 @@ impl Camera {
             rest: Vec::new(),
             info: DeviceInfo::default(),
             protocol: 200,
-            held: Pairs::default(),
+            held: Pairs(Vec::new()),
             props: Vec::new(),
             point: None,
             focused: false,
@@ -418,7 +418,7 @@ impl Camera {
                 0..=4 => format!("capt{:04}.JPG", self.tid),
                 _ => info.name,
             };
-            self.held.push(File { name, bytes });
+            self.held.push(name.clone(), File { name, bytes });
         }
         Ok(self.held.complete(Instant::now(), &[]))
     }
@@ -509,31 +509,36 @@ impl Camera {
     }
 }
 
-/// The files of shots whose partner may still come, each with when it came, so a RAW+JPEG pair
-/// that comes as two files lands as one shot.
-#[derive(Default)]
-struct Pairs(Vec<(File, Instant)>);
+/// The files of shots whose partner may still come, each under its name with when it came, so a
+/// RAW+JPEG pair that comes as two files lands as one shot.
+struct Pairs<T>(Vec<(String, T, Instant)>);
 
-impl Pairs {
-    fn push(&mut self, file: File) {
-        self.0.push((file, Instant::now()));
+impl<T> Pairs<T> {
+    fn push(&mut self, name: String, file: T) {
+        self.0.push((name, file, Instant::now()));
     }
 
     /// The shots complete at `now`, in the order they came: the files sharing a stem, or one that
     /// waited [`SETTLE`] for a partner, unless a file of their stem is still on its way, as the
-    /// stems `coming` say.
-    fn complete(&mut self, now: Instant, coming: &[String]) -> Vec<Shot> {
+    /// stems `coming` say. A name the camera sent twice makes two shots.
+    fn complete(&mut self, now: Instant, coming: &[String]) -> Vec<Vec<T>> {
         let mut shots = Vec::new();
         let mut held = std::mem::take(&mut self.0);
-        while let Some((first, _)) = held.first() {
-            let first = stem(&first.name);
-            let (shot, rest): (Vec<_>, Vec<_>) =
-                held.into_iter().partition(|(f, _)| stem(&f.name) == first);
+        while let Some((first, ..)) = held.first() {
+            let first = stem(first);
+            let mut names = Vec::new();
+            let (shot, rest): (Vec<_>, Vec<_>) = held.into_iter().partition(|(name, ..)| {
+                let partner = stem(name) == first && !names.contains(name);
+                if partner {
+                    names.push(name.clone());
+                }
+                partner
+            });
             held = rest;
-            let newest = shot.iter().map(|(_, at)| *at).max();
+            let newest = shot.iter().map(|(.., at)| *at).max();
             let settled = shot.len() > 1 || newest.is_some_and(|at| now - at >= SETTLE);
             if settled && !coming.contains(&first) {
-                shots.push(shot.into_iter().map(|(f, _)| f).collect());
+                shots.push(shot.into_iter().map(|(_, file, _)| file).collect());
             } else {
                 self.0.extend(shot);
             }
@@ -542,7 +547,7 @@ impl Pairs {
     }
 
     /// Every file held, as shots, whether its partner came or not.
-    fn rest(&mut self) -> Vec<Shot> {
+    fn rest(&mut self) -> Vec<Vec<T>> {
         self.complete(Instant::now() + SETTLE, &[])
     }
 }

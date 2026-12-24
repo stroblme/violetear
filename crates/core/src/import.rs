@@ -295,7 +295,16 @@ pub fn run(
     })
 }
 
-/// Land a tethered shot, its files as the camera named them with their bytes, in `folder`, named
+/// Where a tethered shot's file is until it lands.
+#[derive(Debug)]
+pub enum Held {
+    /// In memory, as read from the camera.
+    Bytes(Vec<u8>),
+    /// In a file of its own, as an upload is, which a rename lands.
+    File(PathBuf),
+}
+
+/// Land a tethered shot, its files as the camera named them with what holds them, in `folder`, named
 /// by `template` under it as an import names photos under the library, so a RAW+JPEG pair keeps
 /// one name, and answer where each landed, its rendered file first.
 ///
@@ -304,23 +313,26 @@ pub fn run(
 /// that frees every file's name, its sidecars' and its stem, as an import's suffix does, and
 /// `next` moves past it, so a session counts its shots from the first free number in the folder.
 /// A template without `{seq}` takes the import's first free suffix instead. Each file lands as an
-/// import's copy does, a synced temp file renamed in that never replaces, and a name another
-/// file took meanwhile has the shot try the next.
+/// import's copy does, a synced file renamed in that never replaces, and a name another file took
+/// meanwhile has the shot try the next.
 pub fn land_shot(
     folder: &Path,
     template: &str,
-    files: &[(String, Vec<u8>)],
+    files: &[(String, Held)],
     camera: &str,
     next: &mut usize,
 ) -> Result<Vec<PathBuf>> {
     let template = Template::parse(template)?;
-    let mut files: Vec<&(String, Vec<u8>)> = files.iter().collect();
+    let mut files: Vec<&(String, Held)> = files.iter().collect();
     files.sort_by_key(|(name, _)| (Kind::of(Path::new(name)) != Some(Kind::Image), name.clone()));
     let first = files
         .first()
         .ok_or_else(|| Error::NotFound("a shot's file".into()))?;
-    let exif = files.iter().find_map(|(_, bytes)| {
-        let (exif, _) = exif::read_head(bytes);
+    let exif = files.iter().find_map(|(_, held)| {
+        let exif = match held {
+            Held::Bytes(bytes) => exif::read_head(bytes).0,
+            Held::File(path) => exif::read(path).ok()?,
+        };
         Some((exif.taken?, exif.model))
     });
     let (taken, model) =
@@ -337,7 +349,7 @@ pub fn land_shot(
     };
     let mut suffix = 0;
     loop {
-        let render = |(name, _): &&(String, Vec<u8>)| {
+        let render = |(name, _): &&(String, Held)| {
             Ok(folder.join(template.render(&fields, &ext(Path::new(name)), suffix)?))
         };
         let dests = files.iter().map(render).collect::<Result<Vec<_>>>()?;
@@ -365,24 +377,47 @@ pub fn land_shot(
     }
 }
 
-/// Write each of `files` to its place in `dests`, taking back those landed where a later one
+/// Put each of `files` in its place in `dests`, taking back those landed where a later one
 /// finds its name taken, so a pair lands whole under one name. A write that fails otherwise keeps
 /// what landed, since the camera holds the shot no more.
-fn land(files: &[&(String, Vec<u8>)], dests: &[PathBuf]) -> Result<()> {
-    for (i, ((_, bytes), dest)) in files.iter().zip(dests).enumerate() {
-        if let Some(parent) = dest.parent() {
-            std::fs::create_dir_all(parent).map_err(|e| Error::io(parent.display(), e))?;
-        }
-        if let Err(e) = crate::fs::write_new(dest, bytes) {
+fn land(files: &[&(String, Held)], dests: &[PathBuf]) -> Result<()> {
+    for (i, ((_, held), dest)) in files.iter().zip(dests).enumerate() {
+        if let Err(e) = place(held, dest) {
             if matches!(e, Error::Exists(_)) {
-                for landed in &dests[..i] {
-                    let _ = std::fs::remove_file(landed);
+                for ((_, held), landed) in files.iter().zip(dests).take(i) {
+                    let _ = match held {
+                        Held::File(from) if !from.exists() => crate::fs::rename_new(landed, from),
+                        _ => {
+                            std::fs::remove_file(landed).map_err(|e| Error::io(landed.display(), e))
+                        }
+                    };
                 }
             }
             return Err(e);
         }
     }
+    // What is left of a file that was copied.
+    for (_, held) in files {
+        if let Held::File(from) = held {
+            let _ = std::fs::remove_file(from);
+        }
+    }
     Ok(())
+}
+
+/// Put what `held` holds at `dest`, where nothing is, copying a file a rename cannot take there,
+/// as onto another filesystem.
+fn place(held: &Held, dest: &Path) -> Result<()> {
+    match held {
+        Held::Bytes(bytes) => {
+            if let Some(parent) = dest.parent() {
+                std::fs::create_dir_all(parent).map_err(|e| Error::io(parent.display(), e))?;
+            }
+            crate::fs::write_new(dest, bytes).map(drop)
+        }
+        Held::File(from) if crate::fs::move_new(from, dest)? => Ok(()),
+        Held::File(from) => crate::fs::copy_new(from, dest, |_| true),
+    }
 }
 
 /// Copy `item`'s photo and then its sidecars, and for a move delete the sources after. A move
@@ -619,8 +654,8 @@ mod tests {
         // Its stem is held, so a partner landing beside it would stack with it.
         put(folder, "trip_001.jpg", "held", "2025-08-03 08:00:00");
         let pair = [
-            ("DSC00001.ARW".to_string(), Vec::new()),
-            ("DSC00001.JPG".to_string(), jpeg.clone()),
+            ("DSC00001.ARW".to_string(), Held::Bytes(Vec::new())),
+            ("DSC00001.JPG".to_string(), Held::Bytes(jpeg.clone())),
         ];
         let mut next = 1;
         let landed = land_shot(folder, "trip_{seq:3}", &pair, "ILCE-7CM2", &mut next).unwrap();
@@ -636,7 +671,7 @@ mod tests {
             "held",
             "2025-08-03 08:00:00",
         );
-        let one = [("DSC00001.JPG".to_string(), jpeg)];
+        let one = [("DSC00001.JPG".to_string(), Held::Bytes(jpeg))];
         let landed = land_shot(folder, "{year}/{name}", &one, "ILCE-7CM2", &mut next).unwrap();
         assert_eq!(landed, [folder.join("2025/DSC00001-1.JPG")]);
     }

@@ -11,3 +11,8 @@ license.workspace = true
 colibri-core.workspace = true
 colibri-camera.workspace = true
 tracing.workspace = true
+
+[dev-dependencies]
+# The fake camera and the upload a camera makes.
+colibri-camera = { workspace = true, features = ["fake"] }
+tempfile.workspace = true

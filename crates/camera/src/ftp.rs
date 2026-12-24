@@ -4,16 +4,25 @@
 //! It speaks plain FTP in passive mode, as much of RFC 959 and RFC 2428 as a camera needs to log in
 //! with the user and the password made for the session, make and enter folders, which exist for
 //! it alone, and store photos. A name that leaves the root or names no photo is refused before
-//! its data comes, and each upload is handed over whole, a RAW+JPEG pair as one shot, while the
-//! window names and lands it. Every command but the password is logged at debug level, so a run
-//! with `RUST_LOG=colibri_camera=debug` shows what a camera asks.
+//! its data comes, and each upload is written to a hidden file in the folder shots land in and
+//! handed over whole, a RAW+JPEG pair as one shot, while the window names and lands it. Every
+//! command but the password is logged at debug level, so a run with
+//! `RUST_LOG=colibri_camera=debug` shows what a camera asks.
+//!
+//! The camera counts a photo as sent at the `226`, which it gets only once the file is synced
+//! under a name that [`left_in`] finds, so a photo received and not landed as the app ends lands
+//! with the next receiver for its folder. Landing it cannot come first, since the camera sends a
+//! RAW only once its JPEG was answered and the two land under one name.
 
-use crate::{File, Pairs, Shot, stem};
+use crate::{Pairs, stem};
+use std::fs::Permissions;
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::{IpAddr, Ipv4Addr, SocketAddr, TcpListener, TcpStream, UdpSocket};
+use std::os::unix::fs::PermissionsExt;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
-use std::sync::{Arc, mpsc};
-use std::time::{Duration, Instant};
+use std::sync::{Arc, Mutex, PoisonError, mpsc};
+use std::time::{Duration, Instant, SystemTime};
 
 /// The port a window listens on, the usual one of an FTP server run without root.
 pub const PORT: u16 = 2121;
@@ -26,12 +35,19 @@ pub const USER: &str = "colibri";
 const TICK: Duration = Duration::from_millis(500);
 /// How long a connection may say nothing before it is closed, and a data connection.
 const IDLE: Duration = Duration::from_secs(300);
-const DATA_IDLE: Duration = Duration::from_secs(30);
+const DATA_IDLE: Duration = Duration::from_secs(if cfg!(test) { 2 } else { 30 });
 /// The most connections at once, and the longest command line.
 const CONNECTIONS: usize = 8;
 const LINE: usize = 4096;
 /// The largest upload taken, past any photo a camera makes.
 const MAX_FILE: usize = 1 << 30;
+/// What the name of a file still coming in starts with, six letters and digits after it, as the
+/// core names a save's temp file, so the library's walk passes over one and removes one that a
+/// crash left a day ago (`colibri_core::fs`).
+const PART: &str = ".colibri-";
+/// What the name of a file received starts with until it lands, when it came and the camera's name
+/// after it. Hidden as well, and never removed by a walk.
+const RECEIVED: &str = ".colibri-ftp-";
 
 /// A receiver listening, which stops as it is dropped.
 pub struct Receiver {
@@ -39,14 +55,26 @@ pub struct Receiver {
     pub port: u16,
     stop: Arc<AtomicBool>,
     news: mpsc::Receiver<News>,
-    held: Pairs,
+    /// The folder uploads are written to, and every one that was, whose uploads are all known.
+    folder: Arc<Mutex<PathBuf>>,
+    folders: Vec<PathBuf>,
+    held: Pairs<Upload>,
     /// The stems of the files on their way, once for each.
     coming: Vec<String>,
 }
 
+/// A photo the camera uploaded, under the name it gave it, and the hidden file that holds it
+/// until it lands.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Upload {
+    pub name: String,
+    pub path: PathBuf,
+}
+
 /// What a receiver heard.
 pub enum Heard {
-    Shot(Shot),
+    /// A JPEG, a RAW or the two, sharing their stem.
+    Shot(Vec<Upload>),
     /// What the user should know: a login or an upload refused, with why.
     Note(String),
 }
@@ -55,7 +83,7 @@ pub enum Heard {
 enum News {
     Coming(String),
     /// A file of this stem came, or failed to come.
-    Came(String, Option<File>),
+    Came(String, Option<Upload>),
     Note(String),
 }
 
@@ -63,6 +91,7 @@ enum News {
 struct Shared {
     password: String,
     photo: fn(&str) -> bool,
+    folder: Arc<Mutex<PathBuf>>,
     stop: Arc<AtomicBool>,
     tell: mpsc::Sender<News>,
     open: AtomicUsize,
@@ -70,30 +99,53 @@ struct Shared {
 
 impl Receiver {
     /// Listen on `port` of every IPv4 address, any free one for 0, for uploads by [`USER`] with
-    /// `password` of the files whose name `photo` takes.
-    pub fn start(port: u16, password: &str, photo: fn(&str) -> bool) -> std::io::Result<Receiver> {
+    /// `password` of the files whose name `photo` takes, written to `folder` until they land,
+    /// those a receiver before left there among them.
+    pub fn start(
+        port: u16,
+        password: &str,
+        photo: fn(&str) -> bool,
+        folder: &Path,
+    ) -> std::io::Result<Receiver> {
         let listener = TcpListener::bind((Ipv4Addr::UNSPECIFIED, port))?;
         listener.set_nonblocking(true)?;
         let port = listener.local_addr()?.port();
         let stop = Arc::new(AtomicBool::new(false));
         let (tell, news) = mpsc::channel();
+        let mut receiver = Receiver {
+            port,
+            stop: stop.clone(),
+            news,
+            folder: Arc::default(),
+            folders: Vec::new(),
+            held: Pairs(Vec::new()),
+            coming: Vec::new(),
+        };
+        // Before the first connection, whose uploads are told of.
+        receiver.move_to(folder);
         let shared = Arc::new(Shared {
             password: password.to_string(),
             photo,
-            stop: stop.clone(),
+            folder: receiver.folder.clone(),
+            stop,
             tell,
             open: AtomicUsize::new(0),
         });
         std::thread::Builder::new()
             .name("ftp".into())
             .spawn(move || listen(&listener, &shared))?;
-        Ok(Receiver {
-            port,
-            stop,
-            news,
-            held: Pairs::default(),
-            coming: Vec::new(),
-        })
+        Ok(receiver)
+    }
+
+    /// Write uploads to `folder` from now on, and hand over those a receiver left there.
+    pub fn move_to(&mut self, folder: &Path) {
+        if !self.folders.iter().any(|f| f == folder) {
+            self.folders.push(folder.to_path_buf());
+            for upload in left_in(folder) {
+                self.held.push(upload.name.clone(), upload);
+            }
+        }
+        *self.folder.lock().unwrap_or_else(PoisonError::into_inner) = folder.to_path_buf();
     }
 
     /// Wait up to `wait` for news, and answer what came meanwhile and the shots complete by now:
@@ -117,7 +169,7 @@ impl Receiver {
                         self.coming.remove(at);
                     }
                     if let Some(file) = file {
-                        self.held.push(file);
+                        self.held.push(file.name.clone(), file);
                     }
                 }
                 News::Note(note) => heard.push(Heard::Note(note)),
@@ -131,7 +183,7 @@ impl Receiver {
 
     /// Every file that came and was not handed over yet, as shots, whether its partner came or
     /// not, for a receiver that stops.
-    pub fn rest(&mut self) -> Vec<Shot> {
+    pub fn rest(&mut self) -> Vec<Vec<Upload>> {
         self.held.rest()
     }
 }
@@ -317,8 +369,24 @@ fn serve(stream: TcpStream, shared: &Shared) -> std::io::Result<()> {
     }
 }
 
+/// The uploads in `folder` that were received and have not landed, in the order they came.
+fn left_in(folder: &Path) -> Vec<Upload> {
+    let entries = std::fs::read_dir(folder).into_iter().flatten().flatten();
+    let mut left: Vec<(u128, Upload)> = entries
+        .filter_map(|entry| {
+            let file = entry.file_name();
+            let (at, name) = file.to_str()?.strip_prefix(RECEIVED)?.split_once('-')?;
+            let (name, path) = (name.to_string(), entry.path());
+            Some((at.parse().ok()?, Upload { name, path }))
+        })
+        .collect();
+    left.sort_by_key(|(at, _)| *at);
+    left.into_iter().map(|(_, upload)| upload).collect()
+}
+
 /// Take the upload of `path` from the directory `cwd` over the data connection `passive` listens
-/// for, from `peer` alone, and answer the reply that closes it.
+/// for, from `peer` alone, into the folder shots land in, and answer the reply that closes it. A
+/// file the disk does not take is answered as not sent, and told of.
 fn store(
     out: &mut TcpStream,
     shared: &Shared,
@@ -339,19 +407,52 @@ fn store(
     let Some(listener) = passive else {
         return Ok("425 Use PASV first".to_string());
     };
+    let unsaved = |code, e: std::io::Error| {
+        // The kind alone, as `tempfile` puts the temp file's name after its errors.
+        let why = format!("Cannot save {name}: {}", e.kind());
+        let note = format!("{why}, so the camera counts it as not sent");
+        let _ = shared.tell.send(News::Note(note));
+        format!("{code} {why}")
+    };
+    let folder = (shared.folder.lock())
+        .unwrap_or_else(PoisonError::into_inner)
+        .clone();
+    let part = tempfile::Builder::new()
+        .prefix(PART)
+        .rand_bytes(6)
+        .permissions(Permissions::from_mode(0o666))
+        .tempfile_in(&folder);
+    let mut part = match part {
+        Ok(part) => part,
+        Err(e) => return Ok(unsaved(452, e)),
+    };
     reply(out, "150 Ready for the photo")?;
     let stem = stem(name);
     let _ = shared.tell.send(News::Coming(stem.clone()));
-    let came = accept(&listener, peer, &shared.stop).and_then(|data| read_all(data, &shared.stop));
-    let (file, answer) = match came {
-        Ok(bytes) => {
-            let name = name.to_string();
-            (Some(File { name, bytes }), "226 Received".to_string())
-        }
+    let came = accept(&listener, peer, &shared.stop)
+        .and_then(|data| receive(data, part.as_file_mut(), &shared.stop));
+    // A part that is not kept is removed as it drops, before the answer.
+    let (upload, answer) = match came.map(|saved| saved.and_then(|()| keep(part, &folder, name))) {
+        Ok(Ok(upload)) => (Some(upload), "226 Received".to_string()),
+        Ok(Err(e)) => (None, unsaved(451, e)),
         Err(e) => (None, format!("426 {e}")),
     };
-    let _ = shared.tell.send(News::Came(stem, file));
+    let _ = shared.tell.send(News::Came(stem, upload));
     Ok(answer)
+}
+
+/// Sync `part`, the whole of the camera's `name`, and give it the name in `folder` that
+/// [`left_in`] finds.
+fn keep(part: tempfile::NamedTempFile, folder: &Path, name: &str) -> std::io::Result<Upload> {
+    part.as_file().sync_all()?;
+    let came = SystemTime::now().duration_since(SystemTime::UNIX_EPOCH);
+    let at = came.unwrap_or_default().as_nanos();
+    let path = folder.join(format!("{RECEIVED}{at}-{name}"));
+    part.persist(&path).map_err(|e| e.error)?;
+    // The name as well, where the filesystem syncs a folder at all.
+    let _ = std::fs::File::open(folder).and_then(|folder| folder.sync_all());
+    let name = name.to_string();
+    Ok(Upload { name, path })
 }
 
 /// `path` from the directory `cwd`, its parts from the root, or `None` where it leaves the root
@@ -410,21 +511,28 @@ fn accept(listener: &TcpListener, peer: IpAddr, stop: &AtomicBool) -> std::io::R
     ))
 }
 
-/// What comes over `data` until the camera closes it, refused where it stalls for [`DATA_IDLE`],
-/// grows past [`MAX_FILE`] or the receiver stops.
-fn read_all(mut data: TcpStream, stop: &AtomicBool) -> std::io::Result<Vec<u8>> {
-    let (mut bytes, mut chunk, mut heard) = (Vec::new(), vec![0; 1 << 16], Instant::now());
+/// Write what comes over `data` to `part` until the camera closes it, refused where it stalls for
+/// [`DATA_IDLE`], grows past [`MAX_FILE`] or the receiver stops. Within is how the disk took it.
+fn receive(
+    mut data: TcpStream,
+    part: &mut std::fs::File,
+    stop: &AtomicBool,
+) -> std::io::Result<std::io::Result<()>> {
+    let (mut size, mut chunk, mut heard) = (0, vec![0; 1 << 16], Instant::now());
     loop {
         if stop.load(Ordering::Relaxed) {
             return Err(std::io::Error::other("colibri stopped taking photos"));
         }
         match data.read(&mut chunk) {
-            Ok(0) => return Ok(bytes),
-            Ok(n) if bytes.len() + n > MAX_FILE => {
+            Ok(0) => return Ok(Ok(())),
+            Ok(n) if size + n > MAX_FILE => {
                 return Err(std::io::Error::other("larger than any photo"));
             }
             Ok(n) => {
-                bytes.extend_from_slice(&chunk[..n]);
+                if let Err(e) = part.write_all(&chunk[..n]) {
+                    return Ok(Err(e));
+                }
+                size += n;
                 heard = Instant::now();
             }
             Err(e) if timed_out(&e) && heard.elapsed() < DATA_IDLE => {}
@@ -513,7 +621,7 @@ mod tests {
     }
 
     /// Poll `receiver` until it hears a shot, for five seconds at most, with every note heard.
-    fn next_shot(receiver: &mut Receiver) -> (Shot, Vec<String>) {
+    fn next_shot(receiver: &mut Receiver) -> (Vec<Upload>, Vec<String>) {
         let (start, mut notes) = (Instant::now(), Vec::new());
         while start.elapsed() < Duration::from_secs(5) {
             for heard in receiver.poll(Duration::from_millis(20)) {
@@ -528,7 +636,8 @@ mod tests {
 
     #[test]
     fn a_camera_uploads_a_pair_as_one_shot_and_nothing_else() {
-        let mut receiver = Receiver::start(0, "k3m9xq2p7w", photo).unwrap();
+        let folder = tempfile::tempdir().unwrap();
+        let mut receiver = Receiver::start(0, "k3m9xq2p7w", photo, folder.path()).unwrap();
         let addr = SocketAddr::from((Ipv4Addr::LOCALHOST, receiver.port));
         let refused = upload(addr, "guessed", &[], Duration::ZERO).unwrap();
         assert!(refused[0].starts_with("530"), "{refused:?}");
@@ -557,8 +666,45 @@ mod tests {
         assert_eq!(codes, ["226", "226", "553", "553"], "{ended:?}");
         let names: Vec<&str> = shot.iter().map(|f| f.name.as_str()).collect();
         assert_eq!(names, ["DSC00001.JPG", "DSC00001.ARW"]);
-        assert!(shot[0].bytes == PHOTO && shot[1].bytes == RAW);
+        let bytes = |upload: &Upload| std::fs::read(&upload.path).unwrap();
+        assert!(bytes(&shot[0]) == PHOTO && bytes(&shot[1]) == RAW);
         assert_eq!(notes.len(), 2, "the wrong login and the movie: {notes:?}");
+    }
+
+    #[test]
+    fn an_upload_that_breaks_off_or_cannot_be_saved_leaves_nothing_and_is_not_received() {
+        let folder = tempfile::tempdir().unwrap();
+        let mut receiver = Receiver::start(0, "k3m9xq2p7w", photo, folder.path()).unwrap();
+        let addr = SocketAddr::from((Ipv4Addr::LOCALHOST, receiver.port));
+        // Silent halfway for longer than a data connection may be, as a camera out of reach is.
+        let send = move |pause| {
+            let files: [(&str, &[u8]); 1] = [("DSC00001.JPG", PHOTO)];
+            upload(addr, "k3m9xq2p7w", &files, pause)
+        };
+        let sending = std::thread::spawn(move || send(DATA_IDLE + TICK * 3));
+        let start = Instant::now();
+        let entries = || std::fs::read_dir(folder.path()).unwrap().count();
+        while entries() == 0 {
+            assert!(
+                start.elapsed() < DATA_IDLE,
+                "nothing is written as it comes"
+            );
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        // Its second half meets a closed connection or its answer the refusal.
+        let broken = sending.join().unwrap();
+        assert!(broken.is_err() || broken.is_ok_and(|ended| ended[0].starts_with("426")));
+        assert_eq!(entries(), 0);
+
+        std::fs::remove_dir(folder.path()).unwrap();
+        let refused = send(Duration::ZERO).unwrap();
+        assert!(refused[0].starts_with("452"), "{refused:?}");
+        let heard = receiver.poll(Duration::ZERO);
+        let [Heard::Note(note)] = &heard[..] else {
+            panic!("the user is not told, or a shot came");
+        };
+        assert!(note.contains("DSC00001.JPG"), "{note}");
+        assert!(receiver.rest().is_empty());
     }
 
     #[test]
