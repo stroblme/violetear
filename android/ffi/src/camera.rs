@@ -78,6 +78,14 @@ pub fn camera_answers(known: String, camera: String, address: String) -> bool {
         .is_some_and(|(key, addr)| login::answers(addr, &key, SEARCHED))
 }
 
+/// Whether the device at `address` offers what a camera's SSH server does and no more, told within
+/// two seconds, for a search that knows no camera yet. It hears that an SSH connection starts and
+/// nothing else.
+#[uniffi::export]
+pub fn is_camera(address: String) -> bool {
+    login::address(&address).is_ok_and(|addr| login::is_camera(addr, SEARCHED))
+}
+
 /// What the session tells, as `colibri_tether::News` says it.
 #[derive(Debug, PartialEq, uniffi::Enum)]
 pub enum CameraEvent {

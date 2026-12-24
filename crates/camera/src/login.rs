@@ -17,6 +17,8 @@ use std::net::{SocketAddr, ToSocketAddrs};
 use std::os::unix::net::UnixStream;
 use std::sync::Arc;
 use std::time::Duration;
+use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
+use tokio::net::TcpStream;
 use tokio::runtime::Runtime;
 
 /// How long the connection with its key exchange may take, and how often a silent camera is asked
@@ -24,6 +26,19 @@ use tokio::runtime::Runtime;
 const ANSWER: Duration = Duration::from_secs(10);
 /// How often in a row it may leave that unanswered, as ssh's `ServerAliveCountMax` has it.
 const MISSES: usize = 3;
+
+/// What the a7C II (firmware 2.00) offers, one algorithm each for the key exchange, its key, and
+/// the cipher and the MAC of either way. An ordinary server offers many of each.
+const CAMERAS: [&str; 6] = [
+    "ecdh-sha2-nistp256",
+    "ecdsa-sha2-nistp256",
+    "aes128-ctr",
+    "aes128-ctr",
+    "hmac-sha2-256",
+    "hmac-sha2-256",
+];
+/// How much is read of what a host says first, twice what an SSH packet may hold.
+const OFFER: u64 = 70_000;
 
 /// Why there is no session with the camera, read as the end of "Cannot <what>: <why>".
 #[derive(Debug, thiserror::Error)]
@@ -80,6 +95,16 @@ pub fn scan(addr: SocketAddr) -> crate::Result<String> {
 /// which logs nothing in, for a search of the camera a key was trusted for.
 pub fn answers(addr: SocketAddr, key: &str, time: Duration) -> bool {
     runtime().is_ok_and(|runtime| runtime.block_on(within(time, reach(addr, key))).is_ok())
+}
+
+/// Whether the SSH server at `addr` offers exactly the algorithms a camera does, found out within
+/// `time`, by which a search tells a camera from other hosts. The host hears the line every SSH
+/// connection starts with and nothing more.
+pub fn is_camera(addr: SocketAddr, time: Duration) -> bool {
+    runtime().is_ok_and(|runtime| {
+        let offer = runtime.block_on(within(time, offer(addr)));
+        offer.is_ok_and(|offer| is_a_cameras(&offer))
+    })
 }
 
 /// Log in to the camera's SSH server at `addr` as `user` with `password`, trusting only `key` as
@@ -141,6 +166,51 @@ async fn reach(addr: SocketAddr, trusted: &str) -> Result<Handle<Trusted>, Ended
     let trusted = Trusted(trusted.to_string());
     let connecting = client::connect(Arc::new(config), addr, trusted);
     within(ANSWER, connecting).await
+}
+
+/// The first packet of the SSH server at `addr` behind its length, or what came of it, which names
+/// the algorithms the server offers.
+async fn offer(addr: SocketAddr) -> Result<Vec<u8>, Ended> {
+    let mut stream = TcpStream::connect(addr).await?;
+    stream.write_all(b"SSH-2.0-colibri\r\n").await?;
+    let mut stream = BufReader::new(stream).take(OFFER);
+    // A server may say other lines before the one of its version.
+    let mut line = Vec::new();
+    while !line.starts_with(b"SSH-") {
+        line.clear();
+        if stream.read_until(b'\n', &mut line).await? == 0 {
+            return Err(Ended::Silent);
+        }
+    }
+    let len = stream.read_u32().await?;
+    let mut packet = Vec::new();
+    stream.take(len.into()).read_to_end(&mut packet).await?;
+    Ok(packet)
+}
+
+/// Whether `packet` ([`offer`]) names a camera's algorithms and no others. Any host may have sent
+/// it, so nothing in it is taken for granted.
+fn is_a_cameras(packet: &[u8]) -> bool {
+    // The names follow the padding's length, the packet's kind, which is 20, and 16 random bytes.
+    let Some((20, mut rest)) = packet.get(1).copied().zip(packet.get(18..)) else {
+        return false;
+    };
+    let mut names = || {
+        let (len, after) = rest.split_first_chunk()?;
+        let (names, after) = after.split_at_checked(u32::from_be_bytes(*len) as usize)?;
+        rest = after;
+        Some(names)
+    };
+    // Markers that a server knows an extension stand among the key exchanges.
+    let marker = |name: &&[u8]| name.starts_with(b"kex-strict-") || name.starts_with(b"ext-info-");
+    CAMERAS.iter().all(|only| {
+        names().is_some_and(|names| {
+            (names
+                .split(|&byte| byte == b',')
+                .filter(|name| !marker(name)))
+            .eq([only.as_bytes()])
+        })
+    })
 }
 
 /// The one key trusted, checked before a user is named.
@@ -216,6 +286,9 @@ mod tests {
     use super::*;
     use crate::stand_in::{PASSWORD, StandIn, Takes, USER};
     use crate::{Camera, Fake};
+    use std::io::{Read, Write};
+    use std::net::TcpListener;
+    use std::thread::JoinHandle;
     use std::time::Instant;
 
     fn start(fake: Fake, takes: Takes) -> StandIn {
@@ -262,6 +335,87 @@ mod tests {
             "gone",
         ];
         assert_eq!(server.seen(), expected);
+    }
+
+    /// What a server says first that offers these for the key exchange, its key, the cipher and the
+    /// MAC.
+    fn offering([kex, key, cipher, mac]: [&str; 4]) -> Vec<u8> {
+        let mut packet = vec![20];
+        packet.extend([7; 16]);
+        for names in [kex, key, cipher, cipher, mac, mac, "none", "none", "", ""] {
+            packet.extend((names.len() as u32).to_be_bytes());
+            packet.extend(names.as_bytes());
+        }
+        packet.extend([0; 5]);
+        let padding = 16 - (packet.len() + 5) % 8;
+        let mut said = b"SSH-2.0-OpenSSH_9.9\r\n".to_vec();
+        said.extend((1 + packet.len() as u32 + padding as u32).to_be_bytes());
+        said.push(padding as u8);
+        said.extend(packet);
+        said.extend(vec![0; padding]);
+        said
+    }
+
+    /// A host that says `said` to whoever connects first, and what it hears until they leave.
+    fn host(said: Vec<u8>) -> (SocketAddr, JoinHandle<Vec<u8>>) {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        let hears = std::thread::spawn(move || {
+            let (mut stream, _) = listener.accept().unwrap();
+            let mut heard = Vec::new();
+            // They may leave before all of it was said.
+            let _ = (stream.write_all(&said)).and_then(|()| stream.read_to_end(&mut heard));
+            heard
+        });
+        (addr, hears)
+    }
+
+    /// As the a7C II (firmware 2.00) answered on 2026-12-24.
+    const CAMERAS_OFFER: [&str; 4] = [
+        "ecdh-sha2-nistp256,kex-strict-s-v00@openssh.com",
+        "ecdsa-sha2-nistp256",
+        "aes128-ctr",
+        "hmac-sha2-256",
+    ];
+
+    #[test]
+    fn a_camera_is_told_by_its_offer_and_hears_one_line() {
+        let time = Duration::from_secs(5);
+        let server = start(Fake::new(Vec::new()), Takes::Answers);
+        assert!(is_camera(server.addr, time));
+        assert!(server.seen().iter().all(|s| s == "gone"));
+        let (addr, hears) = host(offering(CAMERAS_OFFER));
+        assert!(is_camera(addr, time));
+        assert_eq!(hears.join().unwrap(), b"SSH-2.0-colibri\r\n");
+    }
+
+    #[test]
+    fn no_other_host_is_a_camera_whatever_it_says() {
+        // OpenSSH 9.9's own.
+        let openssh = offering([
+            "sntrup761x25519-sha512,sntrup761x25519-sha512@openssh.com,mlkem768x25519-sha256,curve25519-sha256,curve25519-sha256@libssh.org,ecdh-sha2-nistp256,ecdh-sha2-nistp384,ecdh-sha2-nistp521,ext-info-s,kex-strict-s-v00@openssh.com",
+            "rsa-sha2-512,rsa-sha2-256,ecdsa-sha2-nistp256,ssh-ed25519",
+            "chacha20-poly1305@openssh.com,aes128-gcm@openssh.com,aes256-gcm@openssh.com,aes128-ctr,aes192-ctr,aes256-ctr",
+            "umac-64-etm@openssh.com,umac-128-etm@openssh.com,hmac-sha2-256-etm@openssh.com,hmac-sha2-512-etm@openssh.com,hmac-sha1-etm@openssh.com,umac-64@openssh.com,umac-128@openssh.com,hmac-sha2-256,hmac-sha2-512,hmac-sha1",
+        ]);
+        let camera = offering(CAMERAS_OFFER);
+        let mut endless = b"SSH-2.0-x\r\n\xff\xff\xff\xff\x04\x14".to_vec();
+        endless.extend([0xff; 100_000]);
+        let cases = [
+            openssh,
+            camera[..60].to_vec(),
+            endless,
+            vec![b'x'; 100_000],
+            b"SSH-2.0-x\r\n\0\0\0\0".to_vec(),
+            b"HTTP/1.1 400 Bad Request\r\n\r\n".to_vec(),
+            Vec::new(),
+        ];
+        for (nth, said) in cases.into_iter().enumerate() {
+            let begun = Instant::now();
+            let (addr, _) = host(said);
+            assert!(!is_camera(addr, Duration::from_millis(300)), "case {nth}");
+            assert!(begun.elapsed() < Duration::from_secs(2), "case {nth}");
+        }
     }
 
     #[test]
