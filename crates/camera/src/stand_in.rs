@@ -74,6 +74,8 @@ impl StandIn {
         let shared = state.clone();
         runtime.spawn(async move {
             while let Ok((stream, _)) = listener.accept().await {
+                // Small answers would wait 40 ms each for the one before to be acknowledged.
+                let _ = stream.set_nodelay(true);
                 let guest = Guest {
                     fake: fake.clone(),
                     ptpip: None,
@@ -260,6 +262,7 @@ impl server::Handler for Guest {
             None => *self.ptpip.insert(crate::serve_ptpip(self.fake.clone())?),
         };
         let mut ptpip = tokio::net::TcpStream::connect(ptpip).await?;
+        ptpip.set_nodelay(true)?;
         reply.accept().await;
         tokio::spawn(async move {
             tokio::io::copy_bidirectional(&mut channel.into_stream(), &mut ptpip).await

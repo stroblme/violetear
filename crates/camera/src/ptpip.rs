@@ -408,6 +408,7 @@ pub fn serve(fake: crate::Fake) -> std::io::Result<SocketAddr> {
 #[cfg(any(test, feature = "fake"))]
 fn respond(listener: &std::net::TcpListener, mut fake: crate::Fake) -> Result<()> {
     let (mut command, _) = listener.accept().map_err(link)?;
+    command.set_nodelay(true).map_err(link)?;
     let (kind, request) = read_packet(&mut command)?;
     if kind != INIT_COMMAND_REQUEST || !request.ends_with(&VERSION.to_le_bytes()) {
         return write_packet(&mut command, INIT_FAIL, &1u32.to_le_bytes());
