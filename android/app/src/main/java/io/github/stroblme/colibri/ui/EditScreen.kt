@@ -89,7 +89,7 @@ fun EditScreen(model: LibraryModel, editing: Editing, onSaved: (String) -> Unit)
 }
 
 @Composable
-private fun Question(title: String, text: String, yes: String, onDone: () -> Unit, onYes: () -> Unit) = AlertDialog(
+fun Question(title: String, text: String, yes: String, onDone: () -> Unit, onYes: () -> Unit) = AlertDialog(
     onDismissRequest = onDone,
     title = { Text(title) },
     text = { Text(text) },

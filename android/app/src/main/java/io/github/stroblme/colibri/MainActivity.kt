@@ -24,13 +24,16 @@ class MainActivity : ComponentActivity() {
     /** The settings were asked for from outside, as by the camera's notification. */
     private var asked by mutableStateOf(false)
 
+    /** So was the camera, by the notification of its session. */
+    private var askedCamera by mutableStateOf(false)
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         Native.setUp()
         enableEdgeToEdge()
         // Before anything is drawn, so the Libraries screen does not flash up on the way to the library.
         model.start()
-        asked = savedInstanceState == null && intent.getBooleanExtra(SETTINGS, false)
+        if (savedInstanceState == null) ask(intent)
         setContent {
             ColibriTheme {
                 val state by model.state.collectAsState()
@@ -39,8 +42,15 @@ class MainActivity : ComponentActivity() {
                     if (asked) settings = true
                     asked = false
                 }
+                var camera by rememberSaveable(state.root) { mutableStateOf(false) }
+                LaunchedEffect(askedCamera, state.root) {
+                    if (state.root != null && askedCamera) {
+                        camera = true
+                        askedCamera = false
+                    }
+                }
                 when {
-                    state.root != null -> LibraryScreen(model, settings, onSettings = { settings = it })
+                    state.root != null -> LibraryScreen(model, settings, onSettings = { settings = it }, camera, onCamera = { camera = it })
                     settings -> SettingsScreen(onClose = { settings = false })
                     else -> LibrariesScreen(model)
                 }
@@ -50,7 +60,12 @@ class MainActivity : ComponentActivity() {
 
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
+        ask(intent)
+    }
+
+    private fun ask(intent: Intent) {
         asked = intent.getBooleanExtra(SETTINGS, false)
+        askedCamera = intent.getBooleanExtra(CAMERA, false)
     }
 
     override fun onResume() {

@@ -56,16 +56,17 @@ import io.github.stroblme.colibri.R
 import io.github.stroblme.colibri.ffi.Flag
 import io.github.stroblme.colibri.ffi.PhotoRow
 import io.github.stroblme.colibri.photos
+import io.github.stroblme.colibri.remote.Remote
 import io.github.stroblme.colibri.share
 import java.io.File
 import kotlinx.coroutines.launch
 
 /**
  * The library's photos as a grid under their capture days, one of them full screen, or a selection of
- * them, or the [settings], which leave the grid where it is.
+ * them, or the [settings] or the [camera], which leave the grid where it is.
  */
 @Composable
-fun LibraryScreen(model: LibraryModel, settings: Boolean, onSettings: (Boolean) -> Unit) {
+fun LibraryScreen(model: LibraryModel, settings: Boolean, onSettings: (Boolean) -> Unit, camera: Boolean, onCamera: (Boolean) -> Unit) {
     val state by model.state.collectAsState()
     val snackbar = remember { SnackbarHostState() }
     // The whole library keeps its place while a folder, a tag or a search is shown from its top.
@@ -78,6 +79,19 @@ fun LibraryScreen(model: LibraryModel, settings: Boolean, onSettings: (Boolean) 
     var browsing by rememberSaveable { mutableStateOf(false) }
     var switching by rememberSaveable { mutableStateOf(false) }
     var selected by remember(state.root) { mutableStateOf(emptySet<String>()) }
+    // The camera's newest photo, asked for before the library listed it.
+    var awaited by remember(state.root) { mutableStateOf<String?>(null) }
+    val remote by Remote.state.collectAsState()
+    // What lets go of the camera and of the photos that wait, once it was asked for.
+    var leaving by remember { mutableStateOf<(() -> Unit)?>(null) }
+    fun leave(then: () -> Unit) {
+        if (remote.waiting != null) {
+            leaving = then
+        } else {
+            Remote.leave()
+            then()
+        }
+    }
 
     // What is undone first is what was done last, and with nothing left Back closes the library for
     // the Libraries screen, where Back leaves the app.
@@ -85,7 +99,7 @@ fun LibraryScreen(model: LibraryModel, settings: Boolean, onSettings: (Boolean) 
         when {
             selected.isNotEmpty() -> selected = emptySet()
             state.narrowed != null -> model.narrow(null)
-            else -> model.close()
+            else -> leave { model.close() }
         }
     }
 
@@ -95,14 +109,36 @@ fun LibraryScreen(model: LibraryModel, settings: Boolean, onSettings: (Boolean) 
             model.said(null)
         }
     }
+    remote.message?.let { message ->
+        LaunchedEffect(message) {
+            snackbar.showSnackbar(message)
+            Remote.said(null)
+        }
+    }
+    LaunchedEffect(remote.newest) { if (remote.newest != null) model.rescan() }
+    LaunchedEffect(awaited, state.photos) {
+        if (state.photos.any { it.rel == awaited }) {
+            open = awaited
+            awaited = null
+        }
+    }
 
     if (settings) {
         SettingsScreen(onClose = { onSettings(false) })
         return
     }
 
+    leaving?.let { then ->
+        val waiting = photos(remote.waiting?.shots?.toInt() ?: 0)
+        Question("Discard $waiting?", "What could not be saved will be lost.", "Discard", { leaving = null }) {
+            Remote.leave()
+            then()
+        }
+    }
+
+    val remoteShown = camera && !(open != null && state.photos.isNotEmpty())
     Scaffold(
-        snackbarHost = { SnackbarHost(snackbar, Modifier.navigationBarsPadding().padding(bottom = BarRoom)) },
+        snackbarHost = { if (!remoteShown) SnackbarHost(snackbar, Modifier.navigationBarsPadding().padding(bottom = BarRoom)) },
         contentWindowInsets = WindowInsets(0),
     ) { padding ->
         Box(Modifier.fillMaxSize().padding(padding)) {
@@ -112,6 +148,21 @@ fun LibraryScreen(model: LibraryModel, settings: Boolean, onSettings: (Boolean) 
                     open = null
                     grid.show(state, rel)
                 })
+                return@Box
+            }
+            if (camera) {
+                RemoteScreen(
+                    state.root.orEmpty(),
+                    model.pictures,
+                    snackbar,
+                    onOpen = {
+                        // What Browse narrowed the grid to may leave it out.
+                        if (state.narrowed != null) model.narrow(null)
+                        awaited = it
+                    },
+                    onEnd = { leave {} },
+                    onClose = { onCamera(false) },
+                )
                 return@Box
             }
             Column(Modifier.fillMaxSize().statusBarsPadding()) {
@@ -140,14 +191,14 @@ fun LibraryScreen(model: LibraryModel, settings: Boolean, onSettings: (Boolean) 
             Box(Modifier.align(Alignment.BottomCenter)) {
                 when {
                     chosen.isNotEmpty() -> SelectionBar(model, chosen, onDone = { selected = emptySet() })
-                    !state.opening -> BrowsePill(way, state.photos.isEmpty()) { browsing = true }
+                    !state.opening -> Pills(way, state.photos.isEmpty(), onBrowse = { browsing = true }, onCamera = { onCamera(true) })
                 }
             }
         }
     }
 
     if (switching) {
-        LibraryPanel(model, state.root, onClose = { switching = false }) {
+        LibraryPanel(model, state.root, onClose = { switching = false }, onOpen = { leave { model.open(it) } }) {
             switching = false
             onSettings(true)
         }
@@ -161,23 +212,26 @@ fun LibraryScreen(model: LibraryModel, settings: Boolean, onSettings: (Boolean) 
     }
 }
 
-/** The way to Browse, which leaves the photos the whole screen as the grid goes down (user request 2026-12-24), unless it is [empty]. */
+/** The ways to Browse and to the camera, which leave the photos the whole screen as the grid goes down (user request 2026-12-24), unless it is [empty]. */
 @Composable
-private fun BrowsePill(way: Way, empty: Boolean, onClick: () -> Unit) =
+private fun Pills(way: Way, empty: Boolean, onBrowse: () -> Unit, onCamera: () -> Unit) =
     AnimatedVisibility(!way.down || empty, enter = slideInVertically { it }, exit = slideOutVertically { it }) {
-        Pill("Browse", Modifier.navigationBarsPadding().padding(bottom = 24.dp), onClick)
+        Row(Modifier.navigationBarsPadding().padding(bottom = 24.dp), Arrangement.spacedBy(8.dp)) {
+            Pill("Browse", onClick = onBrowse)
+            Pill("Camera", onClick = onCamera)
+        }
     }
 
 /** The other libraries and the way to the settings, behind the open library's name, [root]. */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-private fun LibraryPanel(model: LibraryModel, root: String?, onClose: () -> Unit, onSettings: () -> Unit) {
-    val pick = folderPicker(model, onPicked = onClose)
+private fun LibraryPanel(model: LibraryModel, root: String?, onClose: () -> Unit, onOpen: (String) -> Unit, onSettings: () -> Unit) {
+    val pick = folderPicker(model, onPicked = onClose, onOpen)
     ModalBottomSheet(onDismissRequest = onClose, sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)) {
         Column(Modifier.padding(bottom = 8.dp)) {
             Libraries(model, Modifier.weight(1f, fill = false), now = root) {
                 onClose()
-                if (it != root) model.open(it)
+                if (it != root) onOpen(it)
             }
             Command(R.drawable.ic_folder, "Choose folder…", pick)
             Command(R.drawable.ic_settings, "Settings", onSettings)

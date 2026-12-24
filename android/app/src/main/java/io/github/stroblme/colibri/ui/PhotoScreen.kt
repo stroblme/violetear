@@ -184,7 +184,7 @@ fun PhotoScreen(model: LibraryModel, state: LibraryState, open: String, onShow: 
 }
 
 /** What the bars over a photo are drawn on. */
-private val Shade = Color.Black.copy(alpha = 0.6f)
+val Shade = Color.Black.copy(alpha = 0.6f)
 private val Muted = Color.White.copy(alpha = 0.7f)
 
 /** The system's bars in white over the black, hidden with the photo's own, and as they were once it closes. */

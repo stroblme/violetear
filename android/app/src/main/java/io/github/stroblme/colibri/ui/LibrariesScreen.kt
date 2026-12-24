@@ -114,13 +114,13 @@ fun LibrariesScreen(model: LibraryModel) {
     }
 }
 
-/** Ask the system for a folder and open it as a library, [onPicked] once one was picked. */
+/** Ask the system for a folder and [onOpen] it as a library, [onPicked] once one was picked. */
 @Composable
-fun folderPicker(model: LibraryModel, onPicked: () -> Unit = {}): () -> Unit {
+fun folderPicker(model: LibraryModel, onPicked: () -> Unit = {}, onOpen: (String) -> Unit = model::open): () -> Unit {
     val pick = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocumentTree()) { uri ->
         uri ?: return@rememberLauncherForActivityResult
         onPicked()
-        pathOf(uri)?.let(model::open) ?: model.said("Cannot open this folder: pick it from this phone's own storage")
+        pathOf(uri)?.let(onOpen) ?: model.said("Cannot open this folder: pick it from this phone's own storage")
     }
     return { pick.launch(null) }
 }
