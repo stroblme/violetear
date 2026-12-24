@@ -1,10 +1,10 @@
 //! A photo's edits as the session holds them: its adjustments, the steps to undo and redo, and
 //! what was last saved, none of it written anywhere.
 
-use colibri_core::develop::{self, Params};
+use super::{Params, looks};
 use std::collections::HashMap;
 
-#[derive(Debug, Default)]
+#[derive(Debug, Clone, Default)]
 pub struct History {
     params: Params,
     undo: Vec<Params>,
@@ -15,7 +15,7 @@ pub struct History {
     /// What a save last wrote, so a photo saved as it stands has nothing unsaved.
     saved: Option<Params>,
     /// The adjustments as they were before each look was last laid, by the look's index in
-    /// `develop::looks()`, which taking that look off puts its values back from.
+    /// `looks()`, which taking that look off puts its values back from.
     befores: HashMap<usize, Params>,
     /// What the photo's adjustments start at, a RAW's baseline or the identity, which is no edit.
     baseline: Params,
@@ -84,7 +84,7 @@ impl History {
     /// Take the look `index` off where the photo holds it, putting back its values as they were
     /// before it, or else lay it in place of every look the photo holds, as one step either way.
     pub fn look(&mut self, index: usize) {
-        let looks = develop::looks();
+        let looks = looks();
         let on = looks[index].holds(&self.params);
         let mut next = self.params.clone();
         for (i, look) in looks.iter().enumerate() {
@@ -155,15 +155,12 @@ mod tests {
 
     /// The index of the built-in look `name`.
     fn look(name: &str) -> usize {
-        develop::looks()
-            .iter()
-            .position(|l| l.name == name)
-            .unwrap()
+        looks().iter().position(|l| l.name == name).unwrap()
     }
 
     /// The looks `h`'s photo shows as on.
     fn shown(h: &History) -> Vec<&'static str> {
-        let looks = develop::looks().iter();
+        let looks = looks().iter();
         looks
             .filter(|l| l.holds(h.params()))
             .map(|l| l.name)

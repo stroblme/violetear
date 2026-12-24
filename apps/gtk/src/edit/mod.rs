@@ -1,16 +1,15 @@
 //! Editing: the Edit pane for the loupe's photo, and the edits the session holds.
 //!
-//! Each photo's adjustments live in memory with their undo and redo (`history.rs`) until they are
-//! saved to a new folder or written over the original (`save.rs`), so nothing records a slider
-//! and a saved photo never reopens with its sliders. The pane (`pane.rs`, its sliders in
-//! `sliders.rs`, the curve in `curve.rs` and the histogram in `histogram.rs`) edits the loupe's
-//! photo, whose preview renders each change (`loupe/preview.rs`). A preset is named adjustments
-//! in the config (`presets.rs`).
+//! Each photo's adjustments live in memory with their undo and redo (`develop::history` in the
+//! core) until they are saved to a new folder or written over the original (`save.rs`), so nothing
+//! records a slider and a saved photo never reopens with its sliders. The pane (`pane.rs`, its
+//! sliders in `sliders.rs`, the curve in `curve.rs` and the histogram in `histogram.rs`) edits the
+//! loupe's photo, whose preview renders each change (`loupe/preview.rs`). A preset is named
+//! adjustments in the config (`presets.rs`).
 
 mod curve;
 mod export;
 mod histogram;
-mod history;
 mod pane;
 mod presets;
 pub mod save;
@@ -22,9 +21,8 @@ use crate::window::Window;
 use crate::work::Later;
 use adw::prelude::*;
 use colibri_core::Kind;
-use colibri_core::develop::{self, Histogram, Params};
+use colibri_core::develop::{self, Histogram, History, Params, history};
 use gtk::{gio, glib};
-use history::History;
 use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
