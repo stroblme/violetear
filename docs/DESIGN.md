@@ -366,6 +366,14 @@ It follows the [GNOME Human Interface Guidelines](https://developer.gnome.org/hi
   The password reaches colibri's askpass through a unix socket in a folder of the forward's that only the user may enter, so it never stands in a file or an environment variable, and a wrong one is not tried again (`NumberOfPasswordPrompts=1`).
   Against a stand-in SSH server with the system ssh 10.2, a wrong password was refused after its one prompt, a key that changed stopped ssh before it asked, and a login took 0.1 s (2026-12-19).
   Its tests drive it through a responder on localhost in front of the fake camera, behind a forward that stands in for ssh's.
+- **The login without an `ssh` program** (`camera::login`), which Android lacks, goes through the russh crate, while the desktop keeps to the system `ssh` and only its tests build this.
+  It reads the camera's key, trusts that one alone and logs in as `camera::ssh` has `ssh` do, so the same functions compare, keep and forget the key.
+  A key that differs ends the attempt before the user is named, and the password goes out once, by keyboard-interactive login or as a plain password where the camera takes only that.
+  No port listens, since every app on a phone can reach one on 127.0.0.1, so each of PTP/IP's two connections is a socket pair whose other end is carried over a channel of the SSH session.
+  russh is async, so a runtime of one thread runs the session within that module and ends with the link.
+  A camera that falls silent is noticed as on the desktop, after 20 s while PTP/IP waits for an answer and after 40 s otherwise.
+  An RSA key is not taken, since russh needs a crate of its own for it and the a7C II's key is ECDSA.
+  Its tests log in to an SSH server of russh's in front of the fake camera, and its key exchange was checked against OpenSSH 10.2 set to what 7.9 offers, while the a7C II was not tried yet (2026-12-24).
 - **A tethered shot lands** (`import::land_shot`) in a folder of a library here, named by the import's template under it as an import names photos under the library, so the default template files it into a dated folder below.
   `{seq}` counts the session's shots from the first number that frees every file's name, its sidecars' and its stem, and a RAW+JPEG pair keeps one name (user decision 2026-12-17).
   Each file lands as an import's copy does, a synced temp file renamed in that never replaces, or an upload renamed into its place, and the watcher brings it into the grid as any new photo.
