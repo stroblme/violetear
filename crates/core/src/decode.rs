@@ -115,6 +115,17 @@ pub fn decodes(path: &Path) -> bool {
     }
 }
 
+/// Why a file of `path`'s format is not decoded, which the phone says of a RAW too, as it leaves
+/// developing one to the desktop.
+pub fn unsupported(path: &Path) -> Error {
+    let ext = path.extension().unwrap_or_default().to_string_lossy();
+    Error::Decode(format!(
+        "{}: {} files are not supported yet",
+        path.display(),
+        ext.to_uppercase()
+    ))
+}
+
 /// A photo as its file holds it, before it is turned or converted.
 pub(crate) struct Source {
     pub image: DynamicImage,
@@ -138,12 +149,7 @@ pub(crate) fn read(path: &Path) -> Result<Source> {
     // A TIFF-based RAW reads as a TIFF, its small preview standing in for the photo.
     if Kind::of(path) != Some(Kind::Image) || !reader.format().is_some_and(|f| FORMATS.contains(&f))
     {
-        let ext = path.extension().unwrap_or_default().to_string_lossy();
-        return Err(Error::Decode(format!(
-            "{}: {} files are not supported yet",
-            path.display(),
-            ext.to_uppercase()
-        )));
+        return Err(unsupported(path));
     }
     let failed = |e: image::ImageError| Error::Decode(format!("{}: {e}", path.display()));
     let format = reader.format();
@@ -290,7 +296,7 @@ pub(crate) fn upright(size: (u32, u32), orientation: Orientation) -> (u32, u32) 
 }
 
 /// `width` × `height` shrunk to fit `edge` × `edge`, never grown.
-pub(crate) fn fit(width: u32, height: u32, edge: u32) -> (u32, u32) {
+pub fn fit(width: u32, height: u32, edge: u32) -> (u32, u32) {
     let long = width.max(height);
     if long <= edge {
         return (width, height);
@@ -306,7 +312,7 @@ pub(crate) fn shrink(image: DynamicImage, edge: u32, alpha: bool) -> Result<Dyna
 }
 
 /// `pixels` resized to `width` × `height` by [`resize`].
-pub(crate) fn resized(pixels: Rgba32F, width: u32, height: u32, alpha: bool) -> Result<Rgba32F> {
+pub fn resized(pixels: Rgba32F, width: u32, height: u32, alpha: bool) -> Result<Rgba32F> {
     let image = Rgba32FImage::from_raw(pixels.width, pixels.height, pixels.data)
         .expect("four values a pixel");
     let image = resize(DynamicImage::ImageRgba32F(image), width, height, alpha)?.into_rgba32f();

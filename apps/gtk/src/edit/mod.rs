@@ -22,6 +22,7 @@ use crate::work::Later;
 use adw::prelude::*;
 use colibri_core::Kind;
 use colibri_core::develop::{self, Histogram, History, Params, history};
+use colibri_core::export::Format;
 use gtk::{gio, glib};
 use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
@@ -262,7 +263,7 @@ impl Edit {
         }
         let unoffered = library.as_ref().and_then(|l| l.unoffered("win.overwrite"));
         let overwritable = unoffered.is_none()
-            && (item.as_ref()).is_some_and(|i| save::format_of(i.rel().as_ref()).is_some());
+            && (item.as_ref()).is_some_and(|i| Format::over(i.rel().as_ref()).is_some());
         self.pane.set_overwritable(overwritable, unoffered);
         let raw = (item.as_ref()).is_some_and(|i| i.photo().kind == Kind::Raw);
         self.pane.show_raw(raw);

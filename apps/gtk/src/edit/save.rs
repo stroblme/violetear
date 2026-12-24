@@ -27,12 +27,6 @@ use std::sync::{Arc, Mutex};
 /// The folder beside a photo that a save goes into until another is picked.
 const EDITED: &str = "edited";
 
-/// The format of a source a save may write over, `None` for one colibri cannot encode.
-pub fn format_of(path: &Path) -> Option<Format> {
-    // A JPEG written over keeps as much as it can, since each save loses a little.
-    Format::of(path, 95)
-}
-
 /// Render `item` with `params` into `dest` as `opts` say, off the main thread, answering what to
 /// say if it fails. A save marks the photo saved as it stands.
 pub async fn save_to(
@@ -183,7 +177,7 @@ pub fn overwrite(window: &Rc<Window>) {
     };
     let rel = item.rel();
     let name = rel.rsplit('/').next().unwrap_or(&rel).to_string();
-    if format_of(Path::new(&rel)).is_none() {
+    if Format::over(Path::new(&rel)).is_none() {
         return window.toast(&format!(
             "Cannot overwrite {name}: colibri cannot write its format yet"
         ));
@@ -220,7 +214,8 @@ pub fn overwrite(window: &Rc<Window>) {
 pub async fn overwrite_now(window: &Rc<Window>, item: &Item) -> Result<(), String> {
     let library = window.library().ok_or("the library is closed")?;
     let library = library.local().ok_or("it is in a library elsewhere")?;
-    let format = format_of(Path::new(&item.rel())).ok_or("colibri cannot write its format yet")?;
+    let format =
+        Format::over(Path::new(&item.rel())).ok_or("colibri cannot write its format yet")?;
     let source = library.root().join(item.rel());
     let opts = ExportOptions {
         format,

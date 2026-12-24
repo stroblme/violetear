@@ -6,6 +6,8 @@
 //! as it says a [`ColibriError`]. One on the library's worker ends the worker, which says why in
 //! [`Event::WorkerGone`].
 
+mod edit;
+
 use std::collections::BTreeMap;
 use std::path::Path;
 use std::sync::Mutex;

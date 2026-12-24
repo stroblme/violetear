@@ -204,6 +204,23 @@ fn moved(
     }
 }
 
+/// `crop` scaled down to fit into `region` and moved the least that takes it inside, its aspect as it
+/// was, which the phone's straightening keeps a crop with.
+pub fn inside(crop: Crop, [x, y, w, h]: [f32; 4]) -> Crop {
+    let scale = (w / crop.width).min(h / crop.height).min(1.0);
+    let (width, height) = (crop.width * scale, crop.height * scale);
+    // About its own centre, then no further than the region's edges.
+    let place = |at: f32, was: f32, now: f32, from: f32, room: f32| {
+        (at + (was - now) / 2.0).min(from + room - now).max(from)
+    };
+    Crop {
+        x: place(crop.x, crop.width, width, x, w),
+        y: place(crop.y, crop.height, height, y, h),
+        width,
+        height,
+    }
+}
+
 /// The aspect `crop` has on a `size` photo under `geometry`, its width over its height in pixels.
 pub fn ratio(size: (u32, u32), geometry: &Geometry, crop: Crop) -> f32 {
     let (tw, th) = turned(size, geometry);
@@ -275,6 +292,28 @@ mod tests {
         };
         let thin = moved(from, left, [0.9, 0.0], region, min, None);
         assert!((thin.width - 0.05).abs() < 1e-6);
+    }
+
+    #[test]
+    fn a_crop_put_inside_a_region_keeps_its_aspect() {
+        let crop = |x, y, width, height| Crop {
+            x,
+            y,
+            width,
+            height,
+        };
+        let region = [0.25, 0.25, 0.5, 0.5];
+        // One that is inside stays, one beside it only moves, and one too wide shrinks.
+        let lies = crop(0.375, 0.375, 0.25, 0.125);
+        assert_eq!(inside(lies, region), lies);
+        assert_eq!(
+            inside(crop(0.0, 0.375, 0.25, 0.125), region),
+            crop(0.25, 0.375, 0.25, 0.125)
+        );
+        assert_eq!(
+            inside(crop(0.0, 0.0, 1.0, 0.5), region),
+            crop(0.25, 0.25, 0.5, 0.25)
+        );
     }
 
     /// A 3:2 lock on a landscape photo turned a quarter, which turned its crop to 2:3 along.

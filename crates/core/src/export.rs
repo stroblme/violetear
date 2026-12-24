@@ -61,6 +61,12 @@ impl Format {
             .into_iter()
             .find(|f| f.extensions().contains(&ext.as_str()))
     }
+
+    /// The format a save writes over the file at `path` in, `None` for one colibri cannot encode.
+    pub fn over(path: &Path) -> Option<Format> {
+        // A JPEG written over keeps as much as it can, since each save loses a little.
+        Format::of(path, 95)
+    }
 }
 
 /// How large a save is, never larger than what its crop leaves. An export preset's size is its
@@ -575,19 +581,7 @@ pub fn export_batch(
             }
         }
     };
-    // From the EXIF or the file's header, as `image`'s reader would read a whole JPEG for it, and
-    // a RAW's from its photosites, where its EXIF's is often its thumbnail's. A RAW's save peaked
-    // at 32 bytes a pixel of them.
-    let size = |s: &PathBuf| match Kind::of(s) {
-        Some(Kind::Raw) => crate::raw::size(s).ok(),
-        _ => crate::exif::read(s)
-            .ok()
-            .map(|exif| (exif.width, exif.height)),
-    };
-    let pixels = (sources.first())
-        .and_then(size)
-        .map(|(width, height)| u64::from(width) * u64::from(height))
-        .filter(|&pixels| pixels > 0);
+    let pixels = sources.first().and_then(|source| pixels(source));
     let cores = std::thread::available_parallelism().map_or(1, |n| n.get());
     let threads = files_at_once(available_memory(), pixels, cores);
     // Threads of their own, each taking the next file, so the stages inside each file keep the
@@ -628,6 +622,44 @@ pub fn export_batch(
 /// where the photo takes 16 bytes a pixel and the warp's output or noise reduction's planes as
 /// much again.
 const PEAK_PER_PIXEL: u64 = 37;
+
+/// The pixels of `source`, from the EXIF or the file's header, as `image`'s reader would read a
+/// whole JPEG for it, and a RAW's from its photosites, where its EXIF's is often its thumbnail's. A
+/// RAW's save peaked at 32 bytes a pixel of them.
+fn pixels(source: &Path) -> Option<u64> {
+    let (width, height) = match Kind::of(source) {
+        Some(Kind::Raw) => crate::raw::size(source).ok()?,
+        _ => {
+            let exif = crate::exif::read(source).ok()?;
+            (exif.width, exif.height)
+        }
+    };
+    Some(u64::from(width) * u64::from(height)).filter(|&pixels| pixels > 0)
+}
+
+/// Refuse to save `source` where the memory available does not hold the peak of it, since Android
+/// ends an app that takes more than there is. What cannot be read refuses nothing.
+pub fn fits_memory(source: &Path) -> Result<()> {
+    match (available_memory(), pixels(source)) {
+        (Some(available), Some(pixels)) => fits(available, pixels),
+        _ => Ok(()),
+    }
+}
+
+/// [`fits_memory`] of a photo of `pixels` in `available` bytes.
+fn fits(available: u64, pixels: u64) -> Result<()> {
+    let peak = pixels * PEAK_PER_PIXEL;
+    if peak <= available {
+        return Ok(());
+    }
+    let gb = |bytes: u64| bytes as f64 / 1e9;
+    Err(Error::Encode(format!(
+        "a photo of {:.0} megapixels takes {:.1} GB of memory to save, and {:.1} GB are free",
+        pixels as f64 / 1e6,
+        gb(peak),
+        gb(available)
+    )))
+}
 
 /// How many files a batch saves at once: as many as `available` bytes hold at the peak a file of
 /// `pixels` takes, a 24 MP one where its size is unknown, one at least and one per core at most.
@@ -1657,6 +1689,16 @@ mod tests {
         assert_eq!(files_at_once(Some(file / 2), Some(24_000_000), 8), 1);
         assert_eq!(files_at_once(Some(64 * file), None, 8), 8);
         assert_eq!(files_at_once(None, Some(24_000_000), 6), 6);
+    }
+
+    #[test]
+    fn a_save_the_memory_does_not_hold_is_refused() {
+        assert_eq!(fits(1_300_000_000, 33_000_000), Ok(()));
+        let refused = fits(900_000_000, 33_000_000).unwrap_err();
+        assert_eq!(
+            refused.to_string(),
+            "a photo of 33 megapixels takes 1.2 GB of memory to save, and 0.9 GB are free"
+        );
     }
 
     /// A save is taken where its file or only its sidecar is there, as `export` refuses both.

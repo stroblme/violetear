@@ -36,3 +36,4 @@ tracing-subscriber = { version = "0.3", default-features = false, features = ["f
 [dev-dependencies]
 colibri-core = { workspace = true, features = ["test-support"] }
 tempfile.workspace = true
+toml = "1"
