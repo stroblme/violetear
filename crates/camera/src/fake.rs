@@ -13,9 +13,9 @@
 //! says neither that it takes a touch nor that it holds one while the shutter is pressed halfway,
 //! for a few reads after and for its first ones, as the a7C II did for a moment.
 //!
-//! Its card holds the shots it is given, every file being the photo its shot's number counts to, and
-//! answers as `card.rs`
-//! says a camera does, with silence where one was seen to hang. A request for a page of shots, a
+//! Its card holds the shots it is given, every file being the photo its shot's number counts to or
+//! what the test makes of it ([`Fake::card_of`]), and answers as `card.rs` says a camera does, with
+//! silence where one was seen to hang. A request for a page of shots, a
 //! piece of a file or a preview in any other shape than a camera is known to take fails the test.
 
 use crate::card::{self, Kind, Shot};
@@ -58,6 +58,9 @@ const CLOCK: &[u8; 29] = b"\x64\0\0\x0020261224T100000.0\0+0100\0\0";
 const CLOCK_ZONE: usize = 22;
 /// How far ahead of UTC that clock is, in milliseconds.
 const ZONE: i64 = 60 * 60 * 1000;
+
+/// What a file of a shot on the card holds, or its preview of a size.
+type Made = dyn Fn(&Shot, Option<card::Size>) -> Vec<u8> + Send;
 
 /// The camera, whose clones share it: one is the transport a session takes, another presses its
 /// shutter.
@@ -113,6 +116,10 @@ struct State {
     /// The shots on its card in slot 1, and whether their days were asked for in this session.
     card: Vec<Shot>,
     opened: bool,
+    /// What its files and previews are, where they are not the photo its shot's number counts to.
+    made: Option<Box<Made>>,
+    /// Whether it takes as long over its card as a real one.
+    slow: bool,
     /// What its clock says, and the milliseconds it adds to the start of a page of shots.
     clock: Vec<u8>,
     zone: i64,
@@ -158,6 +165,8 @@ impl Fake {
             busy: 0,
             card: Vec::new(),
             opened: false,
+            made: None,
+            slow: false,
             clock: CLOCK.to_vec(),
             zone: ZONE,
             not_now: 0,
@@ -260,6 +269,24 @@ impl Fake {
         self.state().card = shots;
     }
 
+    /// Hold `shots` on that card, each file and each preview being what `made` answers as it is
+    /// asked for, so thousands of them take no memory. A file has to be as long as its shot says.
+    pub fn card_of(
+        &self,
+        shots: Vec<Shot>,
+        made: impl Fn(&Shot, Option<card::Size>) -> Vec<u8> + Send + 'static,
+    ) {
+        let mut state = self.state();
+        state.card = shots;
+        state.made = Some(Box::new(made));
+    }
+
+    /// Take as long over each request of the card from now on as the a7C II was measured to over
+    /// Wi-Fi on 2026-12-24, or none.
+    pub fn slow(&self, slow: bool) {
+        self.state().slow = slow;
+    }
+
     /// Have the clock name the zone `offset`, as `+0100`, and say whether it is `summer` time from
     /// now on, and add `zone` milliseconds to the start of a page of shots. The three are set apart,
     /// as whether a camera adds the hour of summer time too is not known.
@@ -356,6 +383,21 @@ impl State {
     /// The photo of the shot numbered `number`, 1 the first.
     fn photo(&self, number: u32) -> &[u8] {
         &self.photos[(number as usize - 1) % self.photos.len()]
+    }
+
+    /// What a file of `shot` holds, or its preview of `size`.
+    fn made(&self, shot: &Shot, size: Option<card::Size>) -> Vec<u8> {
+        match &self.made {
+            Some(made) => made(shot, size),
+            None => self.photo(shot.id).to_vec(),
+        }
+    }
+
+    /// Let the time pass that a request of the card takes a slow camera.
+    fn takes(&self, ms: u64) {
+        if self.slow {
+            std::thread::sleep(Duration::from_millis(ms));
+        }
     }
 
     fn shoot(&mut self, jpeg: bool) {
@@ -492,6 +534,8 @@ impl State {
                 if from_start.is_empty() {
                     return None;
                 }
+                // The listing of 4008 shots came in 11 s.
+                self.takes(270);
                 (page(&from_start), Vec::new())
             }
             (card::PIECE, &[_, selector, low, high, len]) => {
@@ -509,14 +553,26 @@ impl State {
                 );
                 assert_eq!(last, at + len == size, "its last bytes are marked as such");
                 let changed = [shot.changed as u32, (shot.changed >> 32) as u32];
-                let bytes = self.photo(shot.id)[at as usize..(at + len) as usize].to_vec();
+                // 0.7 MB/s.
+                self.takes(len / 700);
+                let bytes = self.made(shot, None)[at as usize..(at + len) as usize].to_vec();
                 (bytes, changed.to_vec())
             }
-            (card::PREVIEW, &[_, selector, 1 | 2]) => {
+            (card::PREVIEW, &[_, selector, size @ (1 | 2)]) => {
                 let shot = (self.card.iter().find(named)).expect("a shot on the card");
-                let named = |f: &card::File| 1 << 24 | u32::from(f.id) == selector;
-                assert!(shot.files.iter().any(named), "a file of the shot");
-                (self.photo(shot.id).to_vec(), Vec::new())
+                let named = |f: &&card::File| 1 << 24 | u32::from(f.id) == selector;
+                let file = shot.files.iter().find(named).expect("a file of the shot");
+                let size = match size {
+                    1 => card::Size::Small,
+                    _ => card::Size::Large,
+                };
+                self.takes(match (size, file.format) {
+                    // From 0.6 to 8 s, with nothing to tell which.
+                    (card::Size::Large, _) => [600, 900, 1500, 3000, 8000][shot.id as usize % 5],
+                    (card::Size::Small, card::ARW) => 200,
+                    (card::Size::Small, _) => 500,
+                });
+                (self.made(shot, Some(size)), Vec::new())
             }
             _ => panic!("no camera is asked {code:#06x} with {params:x?}"),
         };

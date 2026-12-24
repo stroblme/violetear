@@ -753,6 +753,7 @@ dependencies = [
  "base64",
  "chrono",
  "colibri-camera",
+ "image",
  "nusb",
  "russh",
  "sha2",

@@ -37,3 +37,5 @@ colibri-camera = { workspace = true, features = ["fake", "login"] }
 tracing-subscriber.workspace = true
 # The card example's times.
 chrono.workspace = true
+# The previews of the stand-in example's card.
+image = { version = "0.25", default-features = false, features = ["jpeg"] }
