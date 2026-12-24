@@ -2,7 +2,7 @@
 //! threads of `std::net`, listening only while a window has it on.
 //!
 //! It speaks plain FTP in passive mode, as much of RFC 959 and RFC 2428 as a camera needs to log in
-//! with the user and the password made for the session, make and enter folders, which exist for
+//! with the user and the password the window gives, make and enter folders, which exist for
 //! it alone, and store photos. A name that leaves the root or names no photo is refused before
 //! its data comes, and each upload is written to a hidden file in the folder shots land in and
 //! handed over whole, a RAW+JPEG pair as one shot, while the window names and lands it. Every
@@ -347,12 +347,13 @@ impl Drop for Receiver {
     }
 }
 
-/// A password for a session: ten letters and digits from the system's randomness, leaving out
-/// those alike on a camera's keyboard, as `l` and `1`.
+/// A new password from the system's randomness: six lower-case letters, few as it is typed on the
+/// camera's keyboard. They are enough here, since each wrong one waits a second over
+/// [`CONNECTIONS`] at most and only while a receiver runs, so trying half of the 309 million takes
+/// seven months.
 pub fn password() -> std::io::Result<String> {
-    const ALPHABET: &[u8] = b"abcdefghjkmnpqrstuvwxyz23456789";
-    Ok((crate::random::<10>()?.iter())
-        .map(|b| ALPHABET[usize::from(*b) % ALPHABET.len()] as char)
+    Ok((crate::random::<6>()?.iter())
+        .map(|b| char::from(b'a' + b % 26))
         .collect())
 }
 
