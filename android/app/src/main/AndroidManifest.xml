@@ -8,6 +8,27 @@
     -->
     <uses-permission android:name="android.permission.MANAGE_EXTERNAL_STORAGE" />
 
+    <!-- The camera is reached over Bluetooth, and no scan of the app's own finds it (camera/Camera.kt). -->
+    <uses-permission android:name="android.permission.BLUETOOTH_CONNECT" />
+    <!-- What the camera writes into a photo, with the app closed too, since the camera wakes it. -->
+    <uses-permission android:name="android.permission.ACCESS_COARSE_LOCATION" />
+    <uses-permission android:name="android.permission.ACCESS_FINE_LOCATION" />
+    <uses-permission android:name="android.permission.ACCESS_BACKGROUND_LOCATION" />
+    <!-- Android tells the app that the camera is in range and lets it start the link from there. -->
+    <uses-permission android:name="android.permission.REQUEST_OBSERVE_COMPANION_DEVICE_PRESENCE" />
+    <uses-permission android:name="android.permission.REQUEST_COMPANION_START_FOREGROUND_SERVICES_FROM_BACKGROUND" />
+    <!-- The link itself, its notification, and a position every 10 s with the screen off. -->
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_CONNECTED_DEVICE" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_LOCATION" />
+    <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
+    <uses-permission android:name="android.permission.WAKE_LOCK" />
+
+    <!-- Asked for by the companion device manager, and a phone without any of them is one for the gallery. -->
+    <uses-feature android:name="android.software.companion_device_setup" android:required="false" />
+    <uses-feature android:name="android.hardware.bluetooth_le" android:required="false" />
+    <uses-feature android:name="android.hardware.location" android:required="false" />
+
     <!-- Nothing leaves the phone, so neither a backup nor a transfer takes the recent libraries. -->
     <application
         android:allowBackup="false"
@@ -27,6 +48,18 @@
                 <category android:name="android.intent.category.LAUNCHER" />
             </intent-filter>
         </activity>
+
+        <!-- Bound by Android while the camera is in range, and in the foreground while it is linked. -->
+        <service
+            android:name=".camera.CameraService"
+            android:exported="true"
+            android:foregroundServiceType="connectedDevice|location"
+            android:permission="android.permission.BIND_COMPANION_DEVICE_SERVICE">
+            <intent-filter>
+                <action android:name="android.companion.CompanionDeviceService" />
+            </intent-filter>
+        </service>
+        <receiver android:name=".camera.Retry" android:exported="false" />
 
         <!-- What a photo is shared through, each by a grant of its own (Copies.kt). -->
         <provider
