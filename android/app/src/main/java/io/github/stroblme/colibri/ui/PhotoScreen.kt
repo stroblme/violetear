@@ -29,6 +29,7 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.Text
@@ -36,6 +37,7 @@ import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
@@ -53,6 +55,7 @@ import androidx.compose.ui.input.pointer.PointerInputScope
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalView
+import androidx.compose.ui.platform.LocalWindowInfo
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
@@ -100,6 +103,22 @@ fun PhotoScreen(model: LibraryModel, state: LibraryState, open: String, onShow: 
     // The photo asked about, whatever a walk puts in its place meanwhile.
     var deleting by remember { mutableStateOf<PhotoRow?>(null) }
     var details by remember { mutableStateOf(false) }
+    // The photo is being decoded for the editor, which a swipe to another calls off.
+    var opening by remember(photo.rel) { mutableStateOf(false) }
+    val editing by model.editing.collectAsState()
+    editing?.let {
+        EditScreen(model, it)
+        return
+    }
+    if (opening) {
+        // A 3:2 photo upright then fills the screen's width pixel for pixel, and every pixel more
+        // makes each change slower to show.
+        val edge = LocalWindowInfo.current.containerSize.run { minOf(width, height) * 3 / 2 }
+        LaunchedEffect(photo.rel) {
+            model.edit(photo, edge)
+            opening = false
+        }
+    }
     BackHandler { onClose(photo.rel) }
     BlackScreen(bars)
 
@@ -132,15 +151,19 @@ fun PhotoScreen(model: LibraryModel, state: LibraryState, open: String, onShow: 
         AnimatedVisibility(bars, Modifier.align(Alignment.BottomCenter), enter = fadeIn(), exit = fadeOut()) {
             // The light theme's accent would hardly show on the black.
             ColibriTheme(dark = true) {
-                ActionBar(
-                    model,
-                    listOf(photo),
-                    rating,
-                    onRate = { rating = !rating },
-                    onDelete = { deleting = photo },
-                    color = Shade,
-                    end = { Action(R.drawable.ic_info, "Details") { details = true } },
-                )
+                Column {
+                    if (opening) LinearProgressIndicator(Modifier.fillMaxWidth())
+                    ActionBar(
+                        model,
+                        listOf(photo),
+                        rating,
+                        onRate = { rating = !rating },
+                        onDelete = { deleting = photo },
+                        color = Shade,
+                        lead = { if (photo.mark != Mark.VIDEO) Action(R.drawable.ic_edit, "Edit") { opening = true } },
+                        end = { Action(R.drawable.ic_info, "Details") { details = true } },
+                    )
+                }
             }
         }
     }
@@ -161,7 +184,7 @@ private val Muted = Color.White.copy(alpha = 0.7f)
 
 /** The system's bars in white over the black, hidden with the photo's own, and as they were once it closes. */
 @Composable
-private fun BlackScreen(bars: Boolean) {
+fun BlackScreen(bars: Boolean) {
     val view = LocalView.current
     val window = (view.context as Activity).window
     val insets = remember { WindowCompat.getInsetsController(window, view) }
@@ -247,7 +270,7 @@ private const val MOST = 8f
 private const val SHARP_FROM = 1.2f
 
 /** This size shrunk or grown to fit [screen]. */
-private fun Size.fitting(screen: Size): Size = this * minOf(screen.width / width, screen.height / height)
+internal fun Size.fitting(screen: Size): Size = this * minOf(screen.width / width, screen.height / height)
 
 /** How a photo is zoomed, [offset] moving its middle from the screen's. */
 internal data class Zoom(val scale: Float = 1f, val offset: Offset = Offset.Zero) {

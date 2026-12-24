@@ -8,6 +8,7 @@ import androidx.lifecycle.viewModelScope
 import io.github.stroblme.colibri.ffi.Details
 import io.github.stroblme.colibri.ffi.Event
 import io.github.stroblme.colibri.ffi.Flag
+import io.github.stroblme.colibri.ffi.PhotoEditor
 import io.github.stroblme.colibri.ffi.PhotoLibrary
 import io.github.stroblme.colibri.ffi.PhotoRow
 import io.github.stroblme.colibri.ffi.Tag
@@ -16,6 +17,7 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -45,6 +47,11 @@ class LibraryModel(app: Application) : AndroidViewModel(app) {
      * `noBackupFilesDir` survives and stays out of cloud backups.
      */
     private val cache = File(app.noBackupFilesDir, "cache").path
+
+    private val _editing = MutableStateFlow<Editing?>(null)
+
+    /** The photo in the editor. */
+    val editing: StateFlow<Editing?> = _editing.asStateFlow()
 
     /** Set and cleared on the main thread, which is where whatever was read for it is published. */
     @Volatile private var library: PhotoLibrary? = null
@@ -313,6 +320,27 @@ class LibraryModel(app: Application) : AndroidViewModel(app) {
         }.onFailure { fail("Cannot share without the place", it) }.getOrNull()
     }
 
+    /** Open [photo] in the editor, its preview [edge] pixels long, or say why not. */
+    suspend fun edit(photo: PhotoRow, edge: Int) {
+        val file = File(_state.value.root ?: return).resolve(photo.rel)
+        // Not cut short where the photo closes meanwhile, as the pixels opened have to be let go of.
+        withContext(NonCancellable) {
+            withContext(Dispatchers.IO) { runCatching { Editing(file, PhotoEditor.open(file.path, edge.toUInt())) } }
+                .onSuccess { it.render(original = false, whole = false, ::fail) }
+        }.onSuccess {
+            _editing.value = it
+            it.shows = viewModelScope.launch { it.show(::fail) }
+            if (!currentCoroutineContext().isActive) leave(it)
+        }.onFailure { fail("Cannot edit ${file.name}", it) }
+    }
+
+    /** Close the editor and let go of its photo. */
+    fun leave(editing: Editing) {
+        _editing.compareAndSet(editing, null)
+        editing.shows?.cancel()
+        writes.launch(Dispatchers.IO) { editing.editor.close() }
+    }
+
     /** What Details says of the photo at [rel], or `null` having said why not. */
     suspend fun details(rel: String): Details? = read("Cannot read the details") { it.details(rel) }
 
@@ -341,6 +369,7 @@ class LibraryModel(app: Application) : AndroidViewModel(app) {
         again = false
         asked = null
         pending.clear()
+        _editing.value?.let(::leave)
     }
 
     fun said(message: String?) = _state.update { it.copy(message = message) }
@@ -370,6 +399,7 @@ class LibraryModel(app: Application) : AndroidViewModel(app) {
     override fun onCleared() {
         release(library)
         library = null
+        _editing.value?.let(::leave)
     }
 }
 

@@ -109,8 +109,8 @@ fun Field(state: TextFieldState, placeholder: String, onGo: (String) -> Unit) {
 
 /** An icon that acts, [label] saying what it does to who cannot see it, 48 dp each way. */
 @Composable
-fun Action(icon: Int, label: String, on: Boolean = false, onClick: () -> Unit) {
-    IconButton(onClick, Modifier.semantics { selected = on }) {
+fun Action(icon: Int, label: String, on: Boolean = false, enabled: Boolean = true, onClick: () -> Unit) {
+    IconButton(onClick, Modifier.semantics { selected = on }, enabled) {
         Icon(
             painterResource(icon),
             contentDescription = label,
