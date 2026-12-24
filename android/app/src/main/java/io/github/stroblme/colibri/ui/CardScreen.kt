@@ -7,7 +7,6 @@ import androidx.compose.animation.fadeOut
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.combinedClickable
-import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -58,7 +57,6 @@ import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.asImageBitmap
-import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.selected
@@ -288,6 +286,7 @@ private fun CardPhoto(state: RemoteState, shots: List<CardShot>, at: Int, snackb
     val pager = rememberPagerState(at) { shots.size }
     val shot = shots[pager.currentPage.coerceAtMost(shots.lastIndex)]
     var bars by remember { mutableStateOf(true) }
+    var zoomed by remember { mutableStateOf(false) }
     LaunchedEffect(shot.number) {
         onShow(shot.number)
         Remote.largePreview(null)
@@ -300,8 +299,8 @@ private fun CardPhoto(state: RemoteState, shots: List<CardShot>, at: Int, snackb
     // The light theme's accent would hardly show on the black.
     ColibriTheme(dark = true) {
         Box(Modifier.fillMaxSize().background(Color.Black)) {
-            HorizontalPager(pager, key = { shots[it].number.toInt() }, beyondViewportPageCount = 1, pageSpacing = 16.dp) { page ->
-                Preview(shots[page]) { bars = !bars }
+            HorizontalPager(pager, key = { shots[it].number.toInt() }, beyondViewportPageCount = 1, pageSpacing = 16.dp, userScrollEnabled = !zoomed) { page ->
+                Preview(shots[page], page == pager.settledPage, { zoomed = it }) { bars = !bars }
             }
             AnimatedVisibility(bars, enter = fadeIn(), exit = fadeOut()) {
                 Column {
@@ -326,13 +325,21 @@ private fun CardPhoto(state: RemoteState, shots: List<CardShot>, at: Int, snackb
     }
 }
 
-/** The preview of [shot] fitted to the screen in the shape of the photo, so the large one takes the place of the small one to the pixel. */
+/**
+ * The preview of [shot] fitted to the screen in the shape of the photo, so the large one takes the
+ * place of the small one to the pixel, zoomed or not.
+ */
 @Composable
-private fun Preview(shot: CardShot, onTap: () -> Unit) = Canvas(
-    Modifier.fillMaxSize().semantics { contentDescription = shot.name }.pointerInput(Unit) { detectTapGestures { onTap() } },
-) {
-    val picture = Remote.preview(shot, larger = true) ?: return@Canvas
-    val own = picture.width.toFloat() / picture.height
-    val shown = Size(lies(own, shot.shape) ?: own, 1f).fitting(size)
-    drawImage(picture.asImageBitmap(), dstOffset = corner(size, shown).round(), dstSize = shown.toIntSize())
+private fun Preview(shot: CardShot, current: Boolean, onZoomed: (Boolean) -> Unit, onTap: () -> Unit) {
+    val zoom = rememberZoom(shot.number, current, onZoomed)
+    fun shown(screen: Size): Size {
+        val picture = Remote.preview(shot, larger = true) ?: return screen
+        val own = picture.width.toFloat() / picture.height
+        return Size(lies(own, shot.shape) ?: own, 1f).fitting(screen)
+    }
+    Canvas(Modifier.fillMaxSize().semantics { contentDescription = shot.name }.zooms(shot.number, zoom, ::shown, onTap).zoomed(zoom)) {
+        val picture = Remote.preview(shot, larger = true) ?: return@Canvas
+        val shown = shown(size)
+        drawImage(picture.asImageBitmap(), dstOffset = corner(size, shown).round(), dstSize = shown.toIntSize())
+    }
 }

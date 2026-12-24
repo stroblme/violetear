@@ -37,6 +37,8 @@ import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.MutableState
+import androidx.compose.runtime.State
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -60,6 +62,7 @@ import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.toSize
 import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
 import io.github.stroblme.colibri.LibraryModel
@@ -225,25 +228,15 @@ private fun Page(
     val fitted by produceState(model.pictures.kept(key) to false, key, screen) {
         model.pictures.fitted(file, constraints.maxWidth, constraints.maxHeight).let { value = (it ?: value.first) to true }
     }
-    var zoom by remember(key) { mutableStateOf(Zoom()) }
-    // A photo swiped away is fitted again.
-    LaunchedEffect(current) { if (!current) zoom = Zoom() }
-    LaunchedEffect(current, zoom.scale > 1f) { if (current) onZoomed(zoom.scale > 1f) }
-    val sharp by produceState<Bitmap?>(null, key, current && zoom.scale > SHARP_FROM) {
-        value = if (current && zoom.scale > SHARP_FROM) model.pictures.sharp(file) else null
+    val zoom = rememberZoom(key, current, onZoomed)
+    val sharp by produceState<Bitmap?>(null, key, current && zoom.value.scale > SHARP_FROM) {
+        value = if (current && zoom.value.scale > SHARP_FROM) model.pictures.sharp(file) else null
     }
     val (bitmap, decoded) = fitted
-    val shown = bitmap?.let { Size(it.width.toFloat(), it.height.toFloat()).fitting(screen) } ?: screen
     Box(
         Modifier.fillMaxSize()
             .semantics { contentDescription = photo.rel.substringAfterLast('/') }
-            .pointerInput(key, shown) {
-                detectTapGestures(
-                    onDoubleTap = { zoom = if (zoom.scale > 1f) Zoom() else zoom.by(DOUBLE_TAP, it, Offset.Zero, shown, screen) },
-                    onTap = { onTap() },
-                )
-            }
-            .pointerInput(key, shown) { zoomed({ zoom.scale > 1f }) { by, at, pan -> zoom = zoom.by(by, at, pan, shown, screen) } },
+            .zooms(key, zoom, { on -> fitted.first?.let { Size(it.width.toFloat(), it.height.toFloat()).fitting(on) } ?: on }, onTap),
         contentAlignment = Alignment.Center,
     ) {
         if (bitmap == null) {
@@ -252,12 +245,7 @@ private fun Page(
             Image(
                 (sharp ?: bitmap).let { remember(it) { it.asImageBitmap() } },
                 contentDescription = null,
-                Modifier.fillMaxSize().graphicsLayer {
-                    scaleX = zoom.scale
-                    scaleY = zoom.scale
-                    translationX = zoom.offset.x
-                    translationY = zoom.offset.y
-                },
+                Modifier.fillMaxSize().zoomed(zoom),
             )
         }
         if (photo.mark == Mark.VIDEO) {
@@ -291,6 +279,37 @@ internal data class Zoom(val scale: Float = 1f, val offset: Offset = Offset.Zero
         val (x, y) = room(shown.width, screen.width) to room(shown.height, screen.height)
         return Zoom(to, Offset(moved.x.coerceIn(-x, x), moved.y.coerceIn(-y, y)))
     }
+}
+
+/** How the photo known by [key] is zoomed, told to [onZoomed] while it is the [current] one and fitted again once it is swiped away. */
+@Composable
+internal fun rememberZoom(key: Any, current: Boolean, onZoomed: (Boolean) -> Unit): MutableState<Zoom> {
+    val zoom = remember(key) { mutableStateOf(Zoom()) }
+    LaunchedEffect(current) { if (!current) zoom.value = Zoom() }
+    LaunchedEffect(current, zoom.value.scale > 1f) { if (current) onZoomed(zoom.value.scale > 1f) }
+    return zoom
+}
+
+/** Change [zoom] by a pinch, a double tap and a drag on the photo known by [key], which takes what [shown] says of the screen unzoomed. */
+internal fun Modifier.zooms(key: Any, zoom: MutableState<Zoom>, shown: (screen: Size) -> Size, onTap: () -> Unit): Modifier {
+    fun PointerInputScope.change(by: Float, at: Offset, pan: Offset) {
+        val screen = size.toSize()
+        zoom.value = zoom.value.by(by, at, pan, shown(screen), screen)
+    }
+    return pointerInput(key) {
+        detectTapGestures(
+            onDoubleTap = { if (zoom.value.scale > 1f) zoom.value = Zoom() else change(DOUBLE_TAP, it, Offset.Zero) },
+            onTap = { onTap() },
+        )
+    }.pointerInput(key) { zoomed({ zoom.value.scale > 1f }) { by, at, pan -> change(by, at, pan) } }
+}
+
+/** Draw a photo as [zoom] says. */
+internal fun Modifier.zoomed(zoom: State<Zoom>) = graphicsLayer {
+    scaleX = zoom.value.scale
+    scaleY = zoom.value.scale
+    translationX = zoom.value.offset.x
+    translationY = zoom.value.offset.y
 }
 
 /** Report a pinch, and a drag of one finger while [free] says the photo is zoomed, else left to the pager. */
