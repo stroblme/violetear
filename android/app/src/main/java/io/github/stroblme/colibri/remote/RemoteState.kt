@@ -15,8 +15,8 @@ data class RemoteState(
     val link: Link = Link.Down,
     /** The camera remembered, or connected right now. */
     val camera: Kept? = null,
-    /** Why there is no session where nobody ended it. */
-    val why: String? = null,
+    /** The core's reason why there is no session where nobody ended it. */
+    val broke: String? = null,
     /** The session was up before it ended, so the camera went away. */
     val dropped: Boolean = false,
     /** The settings as the camera describes them. */
@@ -31,11 +31,18 @@ data class RemoteState(
     val newest: String? = null,
     /** The photos on the camera's card, while their screen shows. */
     val card: Card? = null,
-    /** The fetch from the card, `null` while none is under way. */
+    /** The fetch from the card, `null` while none is under way, or what a camera that went away left of one, which the next session goes on with. */
     val fetch: Fetch? = null,
+    /** The camera is to be forgotten once it was asked about what is left to fetch from it. */
+    val forgetting: Boolean = false,
     /** What the `Snackbar` says next. */
     val message: String? = null,
 ) {
+    /** Why there is no session, and what comes of the fetch it left. */
+    val why get() = broke?.let {
+        if (fetch == null) it else "$it. The fetch goes on with the ${photos(fetch.left)} still to come once the camera is connected again."
+    }
+
     /** The session is over and no shot waits, so nothing holds the app in the foreground. */
     val done get() = link == Link.Down && waiting == null
 
@@ -57,11 +64,9 @@ data class RemoteState(
         is CameraEvent.Note -> copy(message = event.text)
         is CameraEvent.Ended -> copy(
             link = Link.Down,
-            why = event.why.takeIf { link != Link.Ending },
+            broke = event.why.takeIf { link != Link.Ending },
             dropped = link == Link.Up,
             card = null,
-            fetch = null,
-            message = if (fetch == null || link == Link.Ending) message else "${photos(fetch.of - fetch.done)} not fetched",
             settings = emptyList(),
             picks = emptyMap(),
             holds = false,
@@ -70,15 +75,18 @@ data class RemoteState(
         CameraEvent.CardOpened -> copy(card = card?.let { Card(it.opened + 1) })
         is CameraEvent.CardListed -> copy(card = card?.run { copy(news = news + 1, end = event.end) })
         is CameraEvent.CardFailed -> copy(card = card?.run { copy(news = news + 1, problem = event.why) })
-        is CameraEvent.Fetching -> copy(
-            fetch = if (event.done == event.of) null else Fetch(event.done.toInt(), event.of.toInt(), (event.bytes.toDouble() / event.size.toDouble()).toFloat()),
-        )
+        is CameraEvent.Fetching -> when {
+            // What was let go of with the camera is so, however far the session still gets with it.
+            link == Link.Ending -> this
+            event.done == event.of -> copy(fetch = null)
+            else -> copy(fetch = Fetch(event.done.toInt(), event.of.toInt(), (event.bytes.toDouble() / event.size.toDouble()).toFloat(), event.seeking))
+        }
         is CameraEvent.Preview, is CameraEvent.LargePreview -> this
     }
 
     /** What is lost as the camera is let go of now, as the title, the text and the button of the question about it. */
     internal fun lost(): Triple<String, String, String> {
-        val fetched = fetch?.let { "${photos(it.of - it.done)} not fetched yet ${if (it.of - it.done == 1) "stays" else "stay"} on the camera's card." }
+        val fetched = fetch?.let { "${photos(it.left)} not fetched yet ${if (it.left == 1) "stays" else "stay"} on the camera's card." }
         val saved = waiting?.let { "What could not be saved will be lost." }
         val text = listOfNotNull(saved, fetched).joinToString(" ")
         return if (waiting != null) Triple("Discard ${photos(waiting.shots.toInt())}?", text, "Discard") else Triple("Stop fetching?", text, "Stop")

@@ -81,16 +81,16 @@ object Remote {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
     private lateinit var store: Store
 
-    /** The library's own, kept until it ended and no shot waits. */
+    /** The library's own, kept until it ended, no shot waits and nothing is left to fetch. */
     private var session: CameraSession? = null
 
     /** What the session logs in with, and what the last one that was up did, whose password the next one takes. */
     private var trying: Login? = null
     private var login: Login? = null
 
-    /** The name of the library the shots land in. */
-    var library = ""
-        private set
+    /** The library the shots land in, and its name. */
+    private var root = ""
+    val library get() = File(root).name
 
     /** The Camera screen is in front, which says by itself how it stands. */
     var front = false
@@ -134,12 +134,19 @@ object Remote {
         return Login(camera.name, address, camera.user, password, store.known(), login?.remember ?: true)
     }
 
-    /** Forget the camera with its key and its password, so the next connection compares the fingerprint again. */
-    fun forget() {
+    /** Forget the camera with its key and its password, so the next connection compares the fingerprint again, once the user is [sure] where something is left to fetch from it. */
+    fun forget(sure: Boolean = false) {
+        if (_state.value.fetch != null) {
+            if (!sure) return _state.update { it.copy(forgetting = true) }
+            stopFetch()
+        }
         store.forget()
         login = null
-        _state.update { it.copy(camera = null, why = null) }
+        _state.update { it.copy(camera = null, broke = null) }
     }
+
+    /** The question about it was answered. */
+    fun asked() = _state.update { it.copy(forgetting = false) }
 
     /**
      * Look for [camera] on the Wi-Fi and the hotspot, first where it answered last if that is there,
@@ -162,8 +169,11 @@ object Remote {
     fun connect(context: Context, root: String, login: Login) {
         if (_state.value.link != Link.Down) return
         trying = login
-        library = File(root).name
-        _state.update { it.copy(link = Link.Connecting, why = null, newest = null) }
+        // Another library was opened where nobody was asked, as after the folder of the last one was
+        // gone, so what is left to fetch for that one stays on the card.
+        if (root != this.root && _state.value.waiting == null) letGo()
+        this.root = root
+        _state.update { it.copy(link = Link.Connecting, broke = null, newest = null) }
         val s = session ?: CameraSession(root).also {
             session = it
             listen(it)
@@ -182,10 +192,21 @@ object Remote {
         session?.end()
     }
 
-    /** Let go of the camera and, for good, of the shots that wait. */
+    /** Let go of the camera and, for good, of the shots that wait and of what is still to fetch. */
     fun leave() {
         end()
         if (_state.value.waiting != null) core { giveUp() }
+        if (_state.value.fetch != null) {
+            stopFetch()
+            _state.update { it.copy(fetch = null) }
+        }
+    }
+
+    /** Let the session go with all it holds. */
+    private fun letGo() {
+        session?.let { scope.launch(Dispatchers.IO) { it.close() } }
+        session = null
+        _state.update { it.copy(fetch = null) }
     }
 
     /** Try to land the shots that wait again. */
@@ -285,7 +306,9 @@ object Remote {
 
     /** Fetch the JPEGs of [shots] into the library, after those asked for before. */
     fun fetch(shots: List<CardShot>) = session?.fetch(shots.map { it.number })
-    fun stopFetch() = session?.stopFetch()
+
+    /** Stop the fetch, or let go of what is left of it, which waits for a photo that is being saved. */
+    fun stopFetch() = core { stopFetch() }
 
     /** Ask the camera for [value] of [setting], which shows as asked until the camera reports it, for five seconds at most. */
     fun pick(setting: Setting, value: Choice) {
@@ -300,18 +323,20 @@ object Remote {
     }
 
     /** Why there is no session was read. */
-    fun seen() = _state.update { it.copy(why = null) }
+    fun seen() = _state.update { it.copy(broke = null) }
 
     fun said(message: String?) = _state.update { it.copy(message = message) }
 
     /** Take in what [s] tells for as long as it is the session. */
     private fun listen(s: CameraSession) = scope.launch {
         while (session === s) {
-            val batch = withContext(Dispatchers.IO) { runCatching { s.nextEvents(500u) } }.getOrElse {
+            val batch = withContext(Dispatchers.IO) { runCatching { s.nextEvents(500u) } }
+            // Another library's took its place meanwhile.
+            if (session !== s) break
+            batch.onSuccess { it.forEach(::hear) }.onFailure {
                 hear(CameraEvent.Ended(failure("Cannot follow the camera", it)))
-                break
+                return@launch
             }
-            batch.forEach(::hear)
         }
     }
 
@@ -337,10 +362,7 @@ object Remote {
             }
             else -> {}
         }
-        if (_state.value.done) {
-            session?.let { scope.launch(Dispatchers.IO) { it.close() } }
-            session = null
-        }
+        if (_state.value.run { done && fetch == null }) letGo()
     }
 
     /** Remember the camera logged in to, which calls itself [name]. */

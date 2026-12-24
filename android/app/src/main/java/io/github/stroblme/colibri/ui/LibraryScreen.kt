@@ -56,6 +56,7 @@ import io.github.stroblme.colibri.R
 import io.github.stroblme.colibri.ffi.Flag
 import io.github.stroblme.colibri.ffi.PhotoRow
 import io.github.stroblme.colibri.photos
+import io.github.stroblme.colibri.remote.Link
 import io.github.stroblme.colibri.remote.Remote
 import io.github.stroblme.colibri.share
 import java.io.File
@@ -116,8 +117,8 @@ fun LibraryScreen(model: LibraryModel, settings: Boolean, onSettings: (Boolean) 
         }
     }
     // A fetch lands one photo after another, so it is over before the library is walked for them,
-    // unless the library is what shows.
-    val landed = remote.newest.takeIf { remote.fetch == null || !camera }
+    // unless the library is what shows or the camera went away.
+    val landed = remote.newest.takeIf { remote.fetch == null || remote.link != Link.Up || !camera }
     LaunchedEffect(landed) { if (landed != null) model.rescan() }
     LaunchedEffect(awaited, state.photos) {
         if (state.photos.any { it.rel == awaited }) {

@@ -6,6 +6,7 @@ import androidx.compose.ui.unit.IntSize
 import io.github.stroblme.colibri.Cell
 import io.github.stroblme.colibri.cells
 import io.github.stroblme.colibri.ffi.CardShot
+import io.github.stroblme.colibri.photos
 import java.time.LocalDate
 import kotlin.math.abs
 
@@ -48,9 +49,11 @@ val CardShot.day: LocalDate get() = LocalDate.ofEpochDay((taken / 86_400_000u).t
 val CardShot.shape: Float
     get() = if (width == 0u || height == 0u) 1.5f else maxOf(width, height).toFloat() / minOf(width, height).toFloat()
 
-/** A fetch from the card under way, [done] of its [of] photos over and [part] of all their bytes there. */
-data class Fetch(val done: Int, val of: Int, val part: Float) {
-    override fun toString() = "Fetching ${done + 1} of $of"
+/** A fetch from the card, [done] of its [of] photos over and [part] of all their bytes there, [seeking] the others on the card again after the camera went away. */
+data class Fetch(val done: Int, val of: Int, val part: Float, val seeking: Boolean = false) {
+    val left get() = of - done
+
+    override fun toString() = if (seeking) "Looking for ${photos(left)} to fetch" else "Fetching ${done + 1} of $of"
 }
 
 /** The width over the height of a photo of [shape] in a picture of [ratio], lying or upright, `null` where it is neither. */

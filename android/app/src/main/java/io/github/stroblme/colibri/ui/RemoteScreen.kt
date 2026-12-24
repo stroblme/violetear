@@ -110,6 +110,11 @@ fun RemoteScreen(root: String, model: LibraryModel, snackbar: SnackbarHostState,
         card -> CardScreen(state, model, snackbar, onClose = { card = false })
         else -> LiveScreen(state, root, model.pictures, snackbar, onOpen, onCard = { card = true }, onEnd, onClose)
     }
+    if (state.forgetting) {
+        // The photos that wait to be saved outlive the camera.
+        val (title, text, yes) = remember { state.copy(waiting = null).lost() }
+        Question(title, text, yes, Remote::asked) { Remote.forget(sure = true) }
+    }
 }
 
 /** The live view over the settings and the shutter, or beside the shutter where the screen is wide. */
