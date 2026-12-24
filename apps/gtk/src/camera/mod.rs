@@ -112,6 +112,8 @@ pub struct Camera {
     /// Says how many shots wait to land and why, with Try Again.
     banner: adw::Banner,
     stage: gtk::Stack,
+    /// What the stage shows while FTP Transfer, whose page takes its place, is off.
+    shown: Cell<&'static str>,
     status: adw::StatusPage,
     retry: gtk::Button,
     /// Connect over Wi-Fi… beside Try Again.
@@ -130,8 +132,10 @@ pub struct Camera {
     /// Where the session's thread leaves the newest live-view frame decoded for the tab to take,
     /// one not taken yet replaced, so a busy main loop skips frames and never queues them.
     frame: RefCell<Arc<Mutex<Option<Live>>>>,
-    /// The strip of settings under the stage, and its settings.
+    /// The strip of settings under the stage, its place, which goes with the live view while FTP
+    /// Transfer is on, and its settings.
     settings: gtk::Box,
+    under: adw::Bin,
     dials: Vec<Rc<Dial>>,
     strip: gtk::Box,
     shots: gtk::ScrolledWindow,
@@ -156,9 +160,6 @@ pub struct Camera {
     looking: Cell<bool>,
     /// What tells that the session's thread is done, by hanging up.
     done: RefCell<Option<mpsc::Receiver<()>>>,
-    /// Why the last session ended, or that none started, which the stage says while no camera is
-    /// on USB.
-    why: RefCell<String>,
     /// The FTP receiver, which takes shots with or without a camera on USB.
     ftp: ftp::Ftp,
     landed: Cell<usize>,
@@ -175,9 +176,10 @@ pub struct Camera {
 }
 
 /// Bring the Camera tab to the front, made at its first opening with the grid's folder as the one
-/// shots land in, and connect the camera unless a session is up or on its way.
+/// shots land in, and connect the camera unless a session is up or on its way. FTP Transfer goes
+/// off for it, and where a file is coming in over it nothing happens but a toast.
 pub fn open(window: &Rc<Window>) {
-    let Some(camera) = made(window) else {
+    let Some(camera) = made(window).filter(|camera| camera.end_ftp()) else {
         return;
     };
     window.bring_up(&camera.page, "camera-photo-symbolic", "Camera");
@@ -185,6 +187,14 @@ pub fn open(window: &Rc<Window>) {
         // The palette and a camera's toast look on USB.
         camera.wifi.take();
         camera.connect();
+    }
+}
+
+/// Connect over Wi-Fi…, for which FTP Transfer goes off as for [`open`].
+pub fn ask_wifi(window: &Rc<Window>) {
+    let camera = window.camera.borrow().clone();
+    if camera.is_none_or(|camera| camera.end_ftp()) {
+        wifi::ask(window);
     }
 }
 
@@ -257,7 +267,8 @@ impl Camera {
             .margin_start(12)
             .margin_end(12)
             .build();
-        // Where it stands, the live view, or the last shot where no live view comes.
+        // Where it stands, the live view, the last shot where no live view comes, or FTP Transfer's
+        // page.
         let stage = gtk::Stack::builder()
             .vexpand(true)
             .transition_type(gtk::StackTransitionType::Crossfade)
@@ -266,9 +277,11 @@ impl Camera {
             .content_fit(gtk::ContentFit::Contain)
             .build();
         let (live_view, cancel) = point::view(&live);
+        let ftp = ftp::Ftp::new();
         stage.add_named(&status, Some("status"));
         stage.add_named(&last, Some("last"));
         stage.add_named(&live_view, Some("live"));
+        stage.add_named(&ftp.page, Some("ftp"));
         let settings = gtk::Box::builder()
             .spacing(18)
             .halign(gtk::Align::Center)
@@ -346,26 +359,26 @@ impl Camera {
             .margin_top(6)
             .margin_bottom(6)
             .build();
-        let ftp = ftp::Ftp::new();
         said.set_hexpand(true);
         bar.append(&said);
         bar.append(&pick);
         bar.append(&ftp.switch);
         bar.append(&shoot);
+        let under = adw::Bin::builder().child(&settings).build();
         let banner = adw::Banner::builder().button_label("_Try Again").build();
         let page = gtk::Box::new(gtk::Orientation::Vertical, 0);
         page.append(&banner);
         page.append(&stage);
-        page.append(&settings);
+        page.append(&under);
         page.append(&gtk::Separator::new(gtk::Orientation::Horizontal));
         page.append(&shots);
-        page.append(&ftp.panel);
         page.append(&bar);
         let (tell, mut news) = futures_channel::mpsc::unbounded();
         let camera = Rc::new(Camera {
             page,
             banner,
             stage,
+            shown: Cell::new("status"),
             status,
             retry,
             wifi_button,
@@ -376,6 +389,7 @@ impl Camera {
             slot: RefCell::default(),
             frame: RefCell::default(),
             settings,
+            under,
             dials,
             strip,
             shots,
@@ -391,7 +405,6 @@ impl Camera {
             session: Cell::new(0),
             looking: Cell::new(false),
             done: RefCell::default(),
-            why: RefCell::new(NO_CAMERA.to_string()),
             ftp,
             landed: Cell::new(0),
             #[cfg(feature = "bench")]
@@ -435,17 +448,16 @@ impl Camera {
             });
             scroll_to_selected(&dial.dropdown);
         }
-        // The live view runs while the tab is in front.
         let weak = Rc::downgrade(&camera);
         camera.page.connect_map(move |_| {
             if let Some(camera) = weak.upgrade() {
-                camera.ask(Command::Live(true));
+                camera.watch();
             }
         });
         let weak = Rc::downgrade(&camera);
         camera.page.connect_unmap(move |_| {
             if let Some(camera) = weak.upgrade() {
-                camera.ask(Command::Live(false));
+                camera.watch();
             }
         });
         let weak = Rc::downgrade(&camera);
@@ -474,6 +486,26 @@ impl Camera {
         if let Some(commands) = self.commands.borrow().as_ref() {
             let _ = commands.send(command);
         }
+    }
+
+    /// Have the live view run while the tab is in front and FTP Transfer off.
+    fn watch(&self) {
+        self.ask(Command::Live(self.page.is_mapped() && !self.ftp.on()));
+    }
+
+    /// Show `child` on the stage, once FTP Transfer is off where that is on.
+    fn put(&self, child: &'static str) {
+        self.shown.set(child);
+        self.sync_stage();
+    }
+
+    /// Give the stage to FTP Transfer's page while that is on, with the strip away, and else to
+    /// what it showed or came to show meanwhile.
+    fn sync_stage(&self) {
+        let ftp = self.ftp.on();
+        self.under.set_visible(!ftp);
+        self.stage
+            .set_visible_child_name(if ftp { "ftp" } else { self.shown.get() });
     }
 
     /// Ask the camera for the value at `at` of `dial`, picked in its dropdown, which shows as
@@ -519,7 +551,7 @@ impl Camera {
         self.live.set_paintable(Some(&self.framed(&frame)));
         // Unless the session is ending meanwhile.
         if self.ready() {
-            self.stage.set_visible_child_name("live");
+            self.put("live");
         }
         #[cfg(feature = "bench")]
         self.frames.set(self.frames.get() + 1);
@@ -547,7 +579,7 @@ impl Camera {
             true => "_Reconnect",
             false => "_Try Again",
         });
-        self.stage.set_visible_child_name("status");
+        self.put("status");
     }
 
     /// Look for the camera, let go of gvfs's mount of it and start a session on it, or log in
@@ -645,10 +677,8 @@ impl Camera {
         if let Err(e) = started {
             return self.ended(Some(format!("Cannot start the session: {e}")));
         }
-        if self.page.is_mapped() {
-            let _ = commands.send(Command::Live(true));
-        }
         self.commands.replace(Some(commands));
+        self.watch();
         self.done.replace(Some(done));
         // A session shows its own shots.
         while let Some(tile) = self.strip.first_child() {
@@ -680,7 +710,7 @@ impl Camera {
                     Some(_) => "last",
                     None => "status",
                 };
-                return self.stage.set_visible_child_name(stage);
+                return self.put(stage);
             }
             News::Settings(props) => {
                 for dial in &self.dials {
@@ -708,7 +738,7 @@ impl Camera {
                 self.said.set_label(&self.connected(&name));
                 self.ready.replace(Some(name.clone()));
                 if self.live.paintable().is_some() {
-                    self.stage.set_visible_child_name("live");
+                    self.put("live");
                 } else if self.landed.get() == 0 {
                     let (place, template) = (self.folder_label.label(), self.template.borrow());
                     let said = format!(
@@ -716,7 +746,7 @@ impl Camera {
                     );
                     self.say(&name, &said, false);
                 } else {
-                    self.stage.set_visible_child_name("last");
+                    self.put("last");
                 }
             }
             News::Landed(paths) => self.landed(&window, paths),
@@ -727,7 +757,7 @@ impl Camera {
                 self.waits(&self.waiting, now);
             }
             News::Note(note) => window.toast(&note),
-            News::Transfer(_) => return,
+            News::Transfer(now) => return self.ftp.stands(&now),
             News::Ended(why) => self.ended(why),
         }
         window.sync_front();
@@ -862,9 +892,10 @@ impl Camera {
                 camera.last.set_paintable(texture.as_ref());
             }
         });
-        // The live view keeps the stage, where one comes.
-        if self.live.paintable().is_none() {
-            self.stage.set_visible_child_name("last");
+        // The live view keeps the stage where one comes, and so do FTP Transfer's page and, with no
+        // camera connected, what says so.
+        if self.ready() && !self.ftp.on() && self.live.paintable().is_none() {
+            self.put("last");
         }
         #[cfg(feature = "bench")]
         self.paths.borrow_mut().push(paths);
@@ -896,31 +927,10 @@ impl Camera {
             }
             _ => why,
         };
-        self.why.replace(why);
-        self.idle();
+        self.say("No Camera", &why, false);
         if let Some(window) = self.window.upgrade() {
             window.sync_front();
         }
-    }
-
-    /// Say on the stage, while no camera is on USB nor looked for, that shots come over FTP
-    /// where its receiver is on, and why no camera is on USB, with Try Again.
-    fn idle(&self) {
-        if self.commands.borrow().is_some() || self.looking.get() {
-            return;
-        }
-        let why = self.why.borrow().clone();
-        if !self.ftp.on() {
-            return self.say("No Camera", &why, false);
-        }
-        let template = (self.window.upgrade())
-            .map(|w| w.shell.config.borrow().import_template.clone())
-            .unwrap_or_default();
-        let said = format!(
-            "Each shot the camera sends by FTP Transfer lands in {} as {template}\n\n{why}",
-            self.folder_label.label()
-        );
-        self.say("Taking Shots over FTP", &said, false);
     }
 
     /// Name the folder shots land in, the library's own name for its root.
@@ -937,6 +947,7 @@ impl Camera {
             None => folder.clone(),
         };
         self.folder_label.set_label(&name);
+        self.ftp.lands_in(&name);
     }
 
     /// Choose another folder of the library for the shots.

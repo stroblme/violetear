@@ -1,12 +1,13 @@
 //! The Camera tab's FTP receiver (user decision 2026-12-17): while its switch is on, the camera's
 //! Auto FTP Transfer uploads each shot over the network, which lands as a tethered shot does, with
-//! or without a camera on USB. A panel above the bar gives what to register as the camera's FTP
-//! server, the password made the first time the switch goes on and kept while the window lives,
-//! so the camera's server setting holds across turning it off and on.
+//! or without a camera on USB. Meanwhile the stage shows a page of its own (user decision
+//! 2026-12-24), which gives what to register as the camera's FTP server and turns to the transfer
+//! while the camera sends. The password is made the first time the switch goes on and kept while
+//! the window lives, so the camera's server setting holds across turning it off and on.
 
 use super::Camera;
 use adw::prelude::*;
-use colibri_camera::ftp::{self, Receiver};
+use colibri_camera::ftp::{self, Receiver, Sent, Transfer};
 use colibri_tether::{Landing, News, Waiting, photo, take};
 use gtk::glib;
 use std::cell::{Cell, RefCell};
@@ -14,14 +15,29 @@ use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::sync::mpsc;
 
-/// The switch, the panel and the receiver's thread.
+/// How wide the page's column is at most.
+const COLUMN: i32 = 420;
+
+/// The switch, the page and the receiver's thread.
 pub(super) struct Ftp {
     pub switch: gtk::ToggleButton,
-    pub panel: gtk::Box,
+    pub page: adw::StatusPage,
+    /// What to register on the camera, or how its transfer stands.
+    views: gtk::Stack,
     host: gtk::Label,
     port: gtk::Label,
     password: gtk::Label,
+    lands: gtk::Label,
     said: gtk::Label,
+    bar: gtk::ProgressBar,
+    /// The names of the files on their way, a line each, and how much of each came.
+    names: gtk::Label,
+    sizes: gtk::Label,
+    speed: gtk::Label,
+    /// Whether a file is on its way.
+    coming: Cell<bool>,
+    /// The template the receiver names its shots by.
+    template: RefCell<String>,
     /// Tells the receiver's thread the folder shots land in, which ends it by hanging up.
     folder: RefCell<Option<mpsc::Sender<PathBuf>>>,
     /// What tells that the receiver's thread is done, by hanging up.
@@ -46,64 +62,108 @@ impl Ftp {
             .tooltip_text("Take the Shots the Camera Sends by FTP Transfer")
             .css_classes(["flat"])
             .build();
-        let value = |monospace: bool| {
-            let label = gtk::Label::builder().selectable(true).build();
-            if monospace {
-                label.add_css_class("monospace");
-            }
-            label
-        };
-        let (host, port, password) = (value(false), value(false), value(true));
         // As the camera's Server Setting names its fields.
-        let wrap = adw::WrapBox::builder()
-            .child_spacing(18)
-            .line_spacing(6)
-            .align(0.5)
+        let settings = gtk::Grid::builder()
+            .column_spacing(12)
+            .row_spacing(6)
+            .halign(gtk::Align::Center)
             .build();
-        let user = gtk::Label::new(Some(ftp::USER));
-        let (off, on) = (gtk::Label::new(Some("Off")), gtk::Label::new(Some("On")));
-        for (name, value) in [
-            ("Host Name", &host),
-            ("Port", &port),
-            ("User", &user),
-            ("Password", &password),
-            ("Secure Protocol", &off),
-            ("Passive Mode", &on),
-        ] {
-            let pair = gtk::Box::new(gtk::Orientation::Horizontal, 6);
-            pair.append(
-                &gtk::Label::builder()
-                    .label(name)
-                    .css_classes(["dimmed"])
-                    .build(),
-            );
-            pair.append(value);
-            wrap.append(&pair);
+        let values = [
+            "Host Name",
+            "Port",
+            "User",
+            "Password",
+            "Secure Protocol",
+            "Passive Mode",
+        ];
+        let mut row = 0;
+        let values = values.map(|name| {
+            let name = gtk::Label::builder()
+                .label(name)
+                .xalign(1.0)
+                .css_classes(["dimmed"])
+                .build();
+            let value = gtk::Label::builder()
+                .selectable(true)
+                .xalign(0.0)
+                .wrap(true)
+                .build();
+            settings.attach(&name, 0, row, 1, 1);
+            settings.attach(&value, 1, row, 1, 1);
+            row += 1;
+            value
+        });
+        let [host, port, user, password, secure, passive] = values;
+        password.add_css_class("monospace");
+        user.set_label(ftp::USER);
+        secure.set_label("Off");
+        passive.set_label("On");
+        let note = || {
+            (gtk::Label::builder().wrap(true))
+                .justify(gtk::Justification::Center)
+                .css_classes(["dimmed", "caption"])
+                .build()
+        };
+        let (lands, said) = (note(), note());
+        let details = gtk::Box::new(gtk::Orientation::Vertical, 12);
+        details.append(&settings);
+        details.append(&lands);
+        details.append(&said);
+
+        let bar = gtk::ProgressBar::builder().margin_bottom(12).build();
+        let names = gtk::Label::builder()
+            .ellipsize(gtk::pango::EllipsizeMode::Middle)
+            .build();
+        let (sizes, speed) = (gtk::Label::new(None), gtk::Label::new(None));
+        let apart = gtk::pango::AttrList::new();
+        apart.insert(gtk::pango::AttrFloat::new_line_height(1.4));
+        names.set_attributes(Some(&apart));
+        sizes.set_attributes(Some(&apart));
+        let of_all = gtk::Label::new(Some("Speed"));
+        let transfer = gtk::Box::new(gtk::Orientation::Vertical, 6);
+        transfer.append(&bar);
+        for (name, number) in [(&names, &sizes), (&of_all, &speed)] {
+            name.set_hexpand(true);
+            name.set_xalign(0.0);
+            number.set_xalign(1.0);
+            number.add_css_class("numeric");
+            let line = gtk::Box::new(gtk::Orientation::Horizontal, 12);
+            line.append(name);
+            line.append(number);
+            transfer.append(&line);
         }
-        let said = gtk::Label::builder()
-            .wrap(true)
-            .max_width_chars(90)
-            .justify(gtk::Justification::Center)
-            .css_classes(["dimmed", "caption"])
+        of_all.add_css_class("dimmed");
+        speed.add_css_class("dimmed");
+
+        let views = gtk::Stack::builder()
+            .transition_type(gtk::StackTransitionType::Crossfade)
             .build();
-        let panel = gtk::Box::builder()
-            .orientation(gtk::Orientation::Vertical)
-            .spacing(6)
-            .margin_start(12)
-            .margin_end(12)
-            .margin_top(6)
-            .margin_bottom(6)
-            .visible(false)
+        views.add_named(&details, Some("details"));
+        views.add_named(&transfer, Some("transfer"));
+        let column = adw::Clamp::builder()
+            .maximum_size(COLUMN)
+            .child(&views)
             .build();
-        panel.append(&wrap);
-        panel.append(&said);
+        let page = adw::StatusPage::builder()
+            .icon_name("network-wireless-symbolic")
+            .child(&column)
+            .css_classes(["compact"])
+            .build();
         Ftp {
             switch,
-            panel,
+            page,
+            views,
             host,
             port,
             password,
+            lands,
             said,
+            bar,
+            names,
+            sizes,
+            speed,
+            coming: Cell::new(false),
+            template: RefCell::default(),
             folder: RefCell::default(),
             done: RefCell::default(),
             waiting: RefCell::default(),
@@ -114,8 +174,9 @@ impl Ftp {
         }
     }
 
+    /// Whether the receiver runs, whose page the stage shows meanwhile.
     pub fn on(&self) -> bool {
-        self.switch.is_active()
+        self.folder.borrow().is_some()
     }
 
     /// Land the shots in `folder` from now on.
@@ -143,24 +204,79 @@ impl Ftp {
         self.port.set_label(&port.to_string());
         self.password.set_label(secret);
         self.said.set_label(&format!(
-            "Register these under FTP Transfer Func. › Server Setting on the camera. Plain FTP \
-             sends the password and the photos across the network unencrypted, and passive mode \
-             takes ports {} to {}.",
-            port.saturating_add(1),
+            "A firewall on this computer has to let in TCP ports {port} to {}. Plain FTP sends the \
+             password and the photos across the network unencrypted.",
             port.saturating_add(ftp::PASSIVE)
         ));
+        self.wait("Waiting for the Camera");
+    }
+
+    /// Say that shots land in the folder named `folder`.
+    pub fn lands_in(&self, folder: &str) {
+        let template = self.template.borrow();
+        (self.lands).set_label(&format!("Each shot lands in {folder} as {template}"));
+    }
+
+    /// Show what to register on the camera under `title`, while it sends nothing.
+    fn wait(&self, title: &str) {
+        self.coming.set(false);
+        self.page.set_title(title);
+        self.page.set_description(Some(
+            "Enter these on the camera under FTP Transfer Func. › Server Setting",
+        ));
+        self.views.set_visible_child_name("details");
+    }
+
+    /// Show how the camera's transfer stands, and at its end how many photos came.
+    pub fn stands(&self, now: &Transfer) {
+        if now.over {
+            return self.wait(&match now.photos {
+                0 => "No Photos Received".to_string(),
+                1 => "1 Photo Received".to_string(),
+                n => format!("{n} Photos Received"),
+            });
+        }
+        // The camera pauses between its login and its first file.
+        if now.files.is_empty() {
+            return self.wait("Camera Connected");
+        }
+        self.coming.set(now.files.iter().any(|file| file.coming));
+        self.page.set_title("Receiving Photos");
+        let photos = now.photos;
+        (self.page).set_description(Some(&format!("{photos} received so far")));
+        // How much is still to come the camera never says, so the bar only moves as the bytes do.
+        if self.coming.get() {
+            self.bar.pulse();
+        }
+        // Always in MB, so that a number that grows never changes its unit.
+        let mb = |bytes: u64| format!("{:.1} MB", bytes as f64 / 1e6);
+        // A line for each file, dimmed once it came.
+        let lines = |of: &dyn Fn(&Sent) -> String| {
+            let line = |file: &Sent| {
+                let text = glib::markup_escape_text(&of(file));
+                match file.coming {
+                    true => text.to_string(),
+                    false => format!("<span alpha='55%'>{text}</span>"),
+                }
+            };
+            now.files.iter().map(line).collect::<Vec<_>>().join("\n")
+        };
+        self.names.set_markup(&lines(&|file| file.name.clone()));
+        self.sizes.set_markup(&lines(&|file| mb(file.bytes)));
+        self.speed.set_label(&format!("{}/s", mb(now.rate)));
+        self.views.set_visible_child_name("transfer");
     }
 }
 
 impl Camera {
     /// Start or stop the FTP receiver, as its switch turns.
     pub(super) fn receive(self: &Rc<Self>, on: bool) {
-        self.ftp.panel.set_visible(on);
         if !on {
             self.ftp.folder.take();
             self.ftp.waiting.take();
             self.show_waiting();
-            return self.idle();
+            self.sync_stage();
+            return self.watch();
         }
         let (Some(root), Some(window)) = (self.root(), self.window.upgrade()) else {
             return;
@@ -183,11 +299,13 @@ impl Camera {
                 return self.ftp.switch.set_active(false);
             }
         };
+        let template = window.shell.config.borrow().import_template.clone();
+        self.ftp.template.replace(template.clone());
+        self.ftp.lands_in(&self.folder_label.label());
         self.ftp.show(receiver.port, &secret);
         let (asked, folder_asked) = mpsc::channel();
         let (tell, mut news) = futures_channel::mpsc::unbounded();
         let (finished, done) = mpsc::channel::<()>();
-        let template = window.shell.config.borrow().import_template.clone();
         let started = std::thread::Builder::new()
             .name("ftp-land".into())
             .spawn(move || {
@@ -225,22 +343,29 @@ impl Camera {
                 }
             }
         });
-        self.idle();
+        self.sync_stage();
+        self.watch();
     }
 
-    /// The port the receiver listens on and its password, once the drill turned it on at any free
-    /// port.
+    /// Turn FTP Transfer off for a connection asked for, unless a file is coming in, which a toast
+    /// says.
+    pub(super) fn end_ftp(&self) -> bool {
+        let busy = self.ftp.on() && self.ftp.coming.get();
+        if !busy {
+            self.ftp.switch.set_active(false);
+        } else if let Some(window) = self.window.upgrade() {
+            window.toast("Cannot connect while an FTP transfer is running");
+        }
+        !busy
+    }
+
+    /// Turn the receiver on at any free port, for the drill, answering its port and its password once
+    /// it runs.
     #[cfg(feature = "bench")]
     pub(crate) fn receive_anywhere(&self) -> Option<(u16, String)> {
         self.ftp.any_port.set(true);
         self.ftp.switch.set_active(true);
         let port = self.ftp.port.label().parse().ok()?;
-        Some((port, self.ftp.secret.borrow().clone()?))
-    }
-
-    /// Whether the panel shows the receiver's address, port and password, for the drill.
-    #[cfg(feature = "bench")]
-    pub(crate) fn ftp_shown(&self) -> bool {
-        self.ftp.panel.is_visible() && !self.ftp.password.label().is_empty()
+        (self.ftp.on()).then(|| (port, self.ftp.password.label().into()))
     }
 }

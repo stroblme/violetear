@@ -307,7 +307,7 @@ fn run(window: &Rc<Window>, name: &str, target: Option<&glib::Variant>) {
         }
         "geotag" => crate::geotag::open(window),
         "camera" => crate::camera::open(window),
-        "camera-wifi" => drop(crate::camera::wifi::ask(window)),
+        "camera-wifi" => crate::camera::ask_wifi(window),
         "shoot" => crate::camera::shoot(window),
         "focus" => crate::camera::focus(window),
         "slideshow" => crate::slideshow::start(window),

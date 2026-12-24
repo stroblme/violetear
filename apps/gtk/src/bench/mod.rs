@@ -514,7 +514,8 @@
 //!   1 where Delete forgot the wrong library or none, or the first window lost its library.
 //! - `COLIBRI_BENCH_CAMERA=1` (or `<file.png>` for a picture of the Camera tab after its FTP
 //!   upload, `<file>.idle.png` and `<file>.focused.png` of its live view before and after a click
-//!   focused, and `<file>.dropdown.png` of the shutter speed's list popped up) with a folder inside
+//!   focused, `<file>.dropdown.png` of the shutter speed's list popped up, and
+//!   `<file>.{ftp-waiting,ftp-sending,ftp-over}.png` of FTP Transfer's page) with a folder inside
 //!   `/tmp`: connects the camera crate's fake camera in the Camera tab, which reaches the app only
 //!   through `camera::open_with`, printing `bench camera connected <ms>`, and shoots once under the
 //!   import's default template, printing `bench camera dated <rel>`, then closes the tab. Then it
@@ -535,9 +536,12 @@
 //!   apertures=5 exposure-shown-only=true` once the strip follows. Then the fake camera finds no
 //!   focus, and Shoot prints `bench camera no-focus said <ms>` once the tab said so. Then it shoots
 //!   from the tab, fires the camera's own shutter and shoots a RAW+JPEG pair, printing `bench
-//!   camera shot|fired|pair <names>` as each lands, turns the FTP receiver on at any free port and
-//!   uploads a RAW+JPEG pair to it as a camera's FTP Transfer does, printing `bench camera ftp
-//!   <names> replies=226,226 landed <ms>`, then `bench camera listed files=7` once the grid lists
+//!   camera shot|fired|pair <names>` as each lands, and turns the FTP receiver on at any free port,
+//!   off again by asking for Camera and on again. A RAW+JPEG pair uploaded to it slowly over two
+//!   connections, as an a7C II does, prints `bench camera ftp page sending=4.0 MB,8.0 MB over=2
+//!   frames=<n>` once the page told of both files as they came and of the camera's settings after
+//!   them, with the live view's frames shown meanwhile, and `bench camera ftp <names>
+//!   replies=226,226 landed <ms>`, then `bench camera listed files=7` once the grid lists
 //!   them, each on its own, and `bench camera closed session=closed ftp=closed` once closing the
 //!   tab closed the session and freed the receiver's port. It exits 1 unless the first takes
 //!   `2025/2025-08-03/DSC00001.JPG` and the rest `tether_002.JPG`, `tether_003.JPG`,
@@ -546,8 +550,9 @@
 //!   camera counted it, no frame was fetched behind the grid or after the camera said a shot waits
 //!   in it, a click beside the live view's image or one the camera had no time for reached no
 //!   camera, ISO 400 showed as asked until the camera took it, ISO 400 picked again stayed asked
-//!   past the first pick's timer, the shutter speed's list showed the speed selected, and each
-//!   tab's close closed its session.
+//!   past the first pick's timer, the shutter speed's list showed the speed selected, FTP
+//!   Transfer's page took the live view's place with no button to connect and gave it back, Camera
+//!   left it alone while a file came in, and each tab's close closed its session.
 //! - `COLIBRI_BENCH_CAMERA_WIFI=1` (or `<file.png>` for a picture of the Camera tab connected over
 //!   Wi-Fi, and `<file>.{empty,changed,mac,fingerprint,forget,said}.png` of the dialog) with a
 //!   folder inside `/tmp`: has the camera crate's fake PTP/IP responder stand in for every camera's

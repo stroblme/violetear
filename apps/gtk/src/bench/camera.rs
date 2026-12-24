@@ -184,7 +184,7 @@ async fn drill(weak: std::rc::Weak<Window>, root: PathBuf, picture: Option<PathB
     if fake.busy() > 0 {
         failed("a live-view frame was asked for after the camera said a shot waits in its memory");
     }
-    let addr = ftp(&window, &camera, &photo).await;
+    let addr = ftp(&window, &camera, &photo, picture.as_deref()).await;
     if let Some(picture) = &picture {
         until(&win, || camera.shown().then_some(())).await;
         until(&win, || shot(&window.window, picture).then_some(())).await;
@@ -596,36 +596,127 @@ async fn wifi_drill(weak: std::rc::Weak<Window>, root: PathBuf, picture: Option<
     quit(&win);
 }
 
-/// Turn the FTP receiver on at any free port and upload a RAW+JPEG pair to it as a camera's FTP
-/// Transfer does, which lands as the counting template's next shot beside the USB session's,
-/// and answer the receiver's address.
-async fn ftp(window: &Rc<Window>, camera: &Rc<Camera>, photo: &[u8]) -> SocketAddr {
+/// Turn the FTP receiver on at any free port, whose page takes the live view's place, and have
+/// Camera asked for turn it off, which brings the live view back. Then upload a RAW+JPEG pair to it
+/// slowly over two connections at once, as an a7C II does, which the page tells of as it comes,
+/// Camera leaves alone and lands as the counting template's next shot beside the USB session's, and
+/// answer the receiver's address.
+async fn ftp(
+    window: &Rc<Window>,
+    camera: &Rc<Camera>,
+    photo: &[u8],
+    picture: Option<&Path>,
+) -> SocketAddr {
     let win = window.window.downgrade();
-    let Some((port, password)) = camera.receive_anywhere() else {
-        fail("camera", "the FTP receiver did not start");
+    let failed = |why: &str| -> ! { fail("camera", why) };
+    let shows = |text: &str| {
+        (descendants(camera.page.upcast_ref()).iter())
+            .filter(|w| w.is_mapped())
+            .filter_map(|w| w.downcast_ref::<gtk::Label>())
+            .any(|label| label.text().lines().any(|line| line == text))
     };
-    if !camera.ftp_shown() {
-        fail(
-            "camera",
-            "the panel does not show the receiver's address and password",
-        );
+    let picture_of = async |name: &str| {
+        if let Some(path) = picture.map(|p| p.with_extension(format!("{name}.png"))) {
+            glib::timeout_future(Duration::from_millis(400)).await;
+            let fades = |w: &gtk::Widget| {
+                (w.downcast_ref::<gtk::Stack>()).is_some_and(|stack| stack.is_transition_running())
+            };
+            let page = camera.page.upcast_ref();
+            until(&win, || {
+                (!descendants(page).iter().any(fades)).then_some(())
+            })
+            .await;
+            until(&win, || shot(&window.window, &path).then_some(())).await;
+        }
+    };
+    let details = |title: &str| {
+        let connects = ["Try Again", "Reconnect", "Connect over Wi-Fi…", "ISO"];
+        (shows(title) && shows("Host Name") && !connects.iter().any(|text| shows(text)))
+            .then_some(())
+    };
+    let on = async || {
+        let never = "the FTP receiver never started";
+        let server = soon(&win, 10, "camera", never, || camera.receive_anywhere()).await;
+        let never = "FTP Transfer's page never took the stage, or shows a button to connect";
+        soon(&win, 10, "camera", never, || {
+            details("Waiting for the Camera").filter(|()| shows(&server.1))
+        })
+        .await;
+        server
+    };
+    let ask = || {
+        WidgetExt::activate_action(&window.window, "win.camera", None)
+            .unwrap_or_else(|_| failed("Camera was not offered"))
+    };
+    let (_, password) = on().await;
+    let paused = camera.frames.get();
+    picture_of("ftp-waiting").await;
+    ask();
+    let never = "the live view and its strip never came back as Camera turned FTP Transfer off";
+    soon(&win, 10, "camera", never, || {
+        (camera.frames.get() > paused + 1 && shows("ISO") && !shows("Host Name")).then_some(())
+    })
+    .await;
+    let server = on().await;
+    if server.1 != password {
+        failed("FTP Transfer took another password as it went on again");
     }
-    let addr = SocketAddr::from((Ipv4Addr::LOCALHOST, port));
-    // Content of its own, since a copy of the shots before it would count as sent again.
-    let (asked, jpeg) = (Instant::now(), [photo, &[0]].concat());
-    let uploading = std::thread::spawn(move || {
-        let files: [(&str, &[u8]); 2] = [("DSC00010.JPG", &jpeg), ("DSC00010.ARW", &[0x49; 64])];
-        colibri_camera::ftp::upload(addr, &password, &files, Duration::ZERO)
-    });
+    let paused = camera.frames.get();
+
+    let addr = SocketAddr::from((Ipv4Addr::LOCALHOST, server.0));
+    // Content of its own, since a copy of the shots before it would count as sent again, and as
+    // much as shows in MB.
+    let (asked, jpeg) = (Instant::now(), [photo, &[0; 8_000_000]].concat());
+    let mb = |bytes: usize| format!("{:.1} MB", bytes as f64 / 1e6);
+    let (half, whole) = (mb(jpeg.len() / 2), mb(jpeg.len()));
+    let upload = |name: &'static str, bytes: Vec<u8>, pause| {
+        let password = password.clone();
+        std::thread::spawn(move || {
+            let pause = Duration::from_millis(pause);
+            colibri_camera::ftp::upload(addr, &password, &[(name, &bytes)], pause)
+        })
+    };
+    let uploading = [
+        upload("DSC00010.JPG", jpeg, 1500),
+        upload("DSC00010.ARW", vec![0x49; 6_000_000], 3000),
+    ];
+    let never = "the page never showed the two files on their way with half of their bytes";
+    soon(&win, 10, "camera", never, || {
+        let shown = [
+            "Receiving Photos",
+            "DSC00010.JPG",
+            &half,
+            "DSC00010.ARW",
+            "3.0 MB",
+        ];
+        (shown.iter().all(|text| shows(text)) && !shows("Host Name")).then_some(())
+    })
+    .await;
+    ask();
+    picture_of("ftp-sending").await;
+    let never = "the page never showed the first file whole beside the second";
+    soon(&win, 10, "camera", never, || {
+        (shows(&whole) && shows("3.0 MB") && shows("1 received so far")).then_some(())
+    })
+    .await;
     let landed = || (camera.paths.borrow().len() >= 5).then_some(());
     soon(&win, 10, "camera", "the FTP upload never landed", landed).await;
     let took = ms(asked);
-    let done = || uploading.is_finished().then_some(());
-    soon(&win, 10, "camera", "the FTP upload never ended", done).await;
-    let ended = match uploading.join() {
-        Ok(Ok(ended)) => ended,
-        _ => fail("camera", "the FTP upload failed"),
-    };
+    let never = "the page never went back to the camera's settings after the transfer";
+    soon(&win, 10, "camera", never, || details("2 Photos Received")).await;
+    picture_of("ftp-over").await;
+    println!(
+        "bench camera ftp page sending={half},{whole} over=2 frames={}",
+        camera.frames.get() - paused
+    );
+    // One on its way as the switch went on may still show.
+    if camera.frames.get() > paused + 1 {
+        failed("the live view went on behind FTP Transfer's page");
+    }
+    let ended = uploading.map(|upload| match upload.join() {
+        Ok(Ok(ended)) => ended.concat(),
+        _ => failed("the FTP upload failed"),
+    });
     let root = window
         .library()
         .and_then(|l| Some(l.local()?.root().to_path_buf()));
