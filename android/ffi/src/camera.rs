@@ -15,7 +15,7 @@ use std::time::Duration;
 
 use colibri_camera::card::{JPEG, Shot};
 use colibri_camera::ssh::{self, Trust};
-use colibri_camera::{AfFrame, Form, Prop, SETTINGS, Transport, Value, login};
+use colibri_camera::{AfFrame, Form, Prop, SETTINGS, Transport, Value, login, mac};
 use colibri_core::config::Config;
 use colibri_tether::card::{CardCommand, CardNews, shown};
 use colibri_tether::{Command, Landing, News, Point, Slot, lock};
@@ -84,6 +84,13 @@ pub fn camera_answers(known: String, camera: String, address: String) -> bool {
 #[uniffi::export]
 pub fn is_camera(address: String) -> bool {
     login::address(&address).is_ok_and(|addr| login::is_camera(addr, SEARCHED))
+}
+
+/// Whether `text` is a MAC address, as Access Authen. Info on the camera shows one. Android lets no
+/// app look one up, so a search takes its place.
+#[uniffi::export]
+pub fn is_mac_address(text: String) -> bool {
+    mac::parse(&text).is_some()
 }
 
 /// What the session tells, as `colibri_tether::News` says it.

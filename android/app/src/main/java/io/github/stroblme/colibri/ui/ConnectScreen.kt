@@ -57,6 +57,7 @@ import io.github.stroblme.colibri.failure
 import io.github.stroblme.colibri.ffi.CameraKey
 import io.github.stroblme.colibri.ffi.Trust
 import io.github.stroblme.colibri.ffi.cameraKey
+import io.github.stroblme.colibri.ffi.isMacAddress
 import io.github.stroblme.colibri.ffi.trustCamera
 import io.github.stroblme.colibri.remote.Found
 import io.github.stroblme.colibri.remote.Kept
@@ -193,8 +194,8 @@ private fun FindPage(
     /** The key at an address is asked for. */
     var busy by remember { mutableStateOf(false) }
     var problem by remember { mutableStateOf<String?>(null) }
-    /** A tap on Connect waits for the camera remembered to be found. */
-    var wanted by remember { mutableStateOf(false) }
+    /** What was typed as Connect was tapped, which waits for [look] until something else is typed. */
+    var wanted by remember { mutableStateOf<String?>(null) }
 
     suspend fun enter(camera: Kept, address: String) =
         Remote.login(camera, address)?.let(onConnect) ?: onStep(Stage.LogIn(camera.name, address, Remote.known()))
@@ -203,7 +204,7 @@ private fun FindPage(
     fun check(address: String) = scope.launch {
         busy = true
         problem = null
-        wanted = false
+        wanted = null
         withContext(Dispatchers.IO) { runCatching { cameraKey(Remote.known(), camera?.name ?: address, address) } }
             .onSuccess {
                 when (val trust = it.trust) {
@@ -219,27 +220,32 @@ private fun FindPage(
         busy = false
     }
 
-    LaunchedEffect(wanted, look.under) {
-        if (!wanted || look.under) return@LaunchedEffect
-        wanted = false
+    LaunchedEffect(wanted, typed, look.under) {
+        val still = wanted == typed
+        if (wanted == null || still && look.under) return@LaunchedEffect
+        wanted = null
+        if (!still) return@LaunchedEffect
         when (val at = look.place) {
             // Not in here, as this ends with the next change of what it waits for.
             is Place.At -> if (camera != null) scope.launch { enter(camera, at.address) }
             is Place.Changed -> onStep(Stage.Changed(at.address, at.key, at.before))
-            else -> {}
+            // Which camera it is only the fingerprint tells.
+            else -> look.found?.cameras?.singleOrNull()?.let { check(it) }
         }
     }
 
     val lost = look.place == Place.Nowhere
-    val field = camera == null || lost
-    val linking = state.link != Link.Down || wanted
+    // Never closed under what is typed.
+    val field = camera == null || lost || typed.isNotEmpty()
+    val linking = state.link != Link.Down || wanted != null
     val barred = look.obstacle == Obstacle.Barred
     fun go() {
-        if (field && typed.isNotEmpty()) {
+        if (typed.isNotEmpty() && !isMacAddress(typed)) {
             check(typed)
         } else {
             problem = null
-            wanted = camera != null
+            // With nothing typed, the cameras found are there to choose from.
+            if (camera != null || typed.isNotEmpty()) wanted = typed
             if (field && !look.under) look.again()
         }
     }
@@ -250,8 +256,8 @@ private fun FindPage(
             OutlinedTextField(
                 address,
                 Modifier.fillMaxWidth().padding(bottom = 16.dp),
-                enabled = !busy && !linking,
-                label = { Text("Address the camera shows") },
+                enabled = !busy && state.link == Link.Down,
+                label = { Text("IP address or MAC address") },
                 lineLimits = TextFieldLineLimits.SingleLine,
                 keyboardOptions = KeyboardOptions(autoCorrectEnabled = false, imeAction = ImeAction.Go),
                 onKeyboardAction = { if (typed.isNotEmpty()) go() },
@@ -331,8 +337,10 @@ private fun Host(name: String, address: String?, enabled: Boolean, onClick: () -
     modifier = Modifier.clickable(enabled, role = Role.Button, onClick = onClick),
 )
 
-private const val NONE = "No camera was found on this network. Type its address if it is there."
-private const val LOST = "It answers neither where it was last nor elsewhere on this network. Turn it on with PC Remote, or type the address it shows."
+private const val NONE = "No camera was found on this network. If it is there, type the IP address it shows under Display Wi-Fi Info."
+private const val LOST =
+    "It answers neither where it was last nor elsewhere on this network. " +
+        "Turn it on with PC Remote, or type the IP address it shows under Display Wi-Fi Info."
 private const val OFFLINE = "This phone uses no Wi-Fi and its hotspot is off, or a VPN stands in the way."
 private const val BARRED =
     "Colibri may not use the network, so it cannot reach a camera. Allow Network under Permissions on its page in the phone's settings. " +
