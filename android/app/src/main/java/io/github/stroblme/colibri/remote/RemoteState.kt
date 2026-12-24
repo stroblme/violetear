@@ -59,6 +59,8 @@ data class RemoteState(
             holds = false,
         )
         CameraEvent.Frame, CameraEvent.Stalled -> this
+        // No screen shows the camera's card yet.
+        CameraEvent.CardOpened, is CameraEvent.CardListed, is CameraEvent.CardFailed, is CameraEvent.Preview, is CameraEvent.Fetching -> this
     }
 
     /** The state once [pick] was asked of the camera, in place of the one asked before for that setting. */
