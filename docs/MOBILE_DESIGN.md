@@ -118,9 +118,16 @@ Around that sit a gallery over a library folder, a remote control for the camera
 
 - A second pill beside Browse opens the camera, first the way to connect it and then its live view.
 - The way to a camera is one page for each thing, with what to set on the camera, the fingerprint to compare with the one under Access Authen. Info, and the user and the password shown there.
-- Find the camera looks on the Wi-Fi the phone is in and on its own hotspot (user decision 2026-12-24) and lists the addresses that answer, beside a field for the address the camera shows.
+- While no camera is remembered the phone looks for one by itself, on the Wi-Fi it is in and on its own hotspot (user decision and request 2026-12-24), as the screen opens and on each return to it until a camera is found.
+  A camera found is a row with its address, one tap away from its fingerprint.
+  Where none was recognised, the other hosts that answer are listed under a caption that says they may not be a camera, since another model may offer other algorithms.
+- A field takes the IP address, which stands under Display Wi-Fi Info on the camera, or the MAC address from its Access Authen. Info, and stays usable while the phone looks.
+  Android lets no app look up a MAC address, so typing one starts the search, which goes on to the fingerprint of the one camera it finds and otherwise lists several or asks for the IP address.
+  No page says that the MAC address was compared, since only the fingerprint tells which camera it is.
+- Where Android refuses Colibri the network, the screen says so with what to allow, and its button opens Colibri's page in the phone's settings.
+  In no Wi-Fi and with the hotspot off it says that instead.
 - A key that changed stops there before anything is sent, and says so with both fingerprints and a button that forgets the camera.
-- One camera is remembered, with its password unless Remember is off, and is looked for as the screen opens, so one tap connects it wherever its address went.
+- One camera is remembered, with its password unless Remember is off, and is looked for as the screen opens and on each return until it is found, so one tap connects it wherever its address went.
   Its Forget lies in its row and not in Settings, which hold the place in photos alone.
 - The live view lies on black in both themes over a strip of settings and one large shutter, which is there only while the camera is connected.
   Held sideways the shutter stands beside the picture, and the screen stays on while it is in front.
@@ -225,7 +232,11 @@ Around that sit a gallery over a library folder, a remote control for the camera
 - **The search** (`remote/Search.kt`) tries port 22 of the hosts around the phone, 48 at a time for a second each, at most a /24 of each network and private addresses alone.
   It knows a Wi-Fi and a hotspot by the names Android gives their interfaces, since Android tells an app nothing of its hotspot, so a mobile network or a VPN is never searched, and neither is a Wi-Fi whose connections a VPN takes.
   A camera remembered is asked first at the address it answered at last, unless that lies outside these networks, and an address the user types is tried wherever it leads.
-  A host that takes the connection is asked for its key, by which alone a camera remembered is known, and only the host that shows it hears the user and the password.
+  A host that takes the connection is asked for its key where a camera is remembered, by which alone that one is known, and only the host that shows it hears the user and the password.
+  Where none is remembered, such a host hears the first line of an SSH connection and nothing more, and has two seconds to name its algorithms (`is_camera`).
+  The a7C II offers exactly one of each kind and an ordinary server many, which tells the two apart.
+- **What stands in the way** of a search is found out before each one (`obstacle`), by opening a socket that sends nothing.
+  Android refuses even that to an app without `INTERNET`, which a phone can withhold although the app asks for it, as GrapheneOS lets its user do.
 - **The camera's password** is encrypted with a key of the Android Keystore (`remote/Kept.kt`), and one whose key is gone is asked for again.
 - **The live view** is taken from the core as fast as the screen draws and only while it is in front, each picture into the memory of the one before the last, so a late picture is replaced and never queued.
   On the emulator each of the 17 pictures a second that came was drawn, and the app stayed at 45 MB over five minutes.
