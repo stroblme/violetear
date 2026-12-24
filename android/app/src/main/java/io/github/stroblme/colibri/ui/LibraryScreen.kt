@@ -82,10 +82,10 @@ fun LibraryScreen(model: LibraryModel, settings: Boolean, onSettings: (Boolean) 
     // The camera's newest photo, asked for before the library listed it.
     var awaited by remember(state.root) { mutableStateOf<String?>(null) }
     val remote by Remote.state.collectAsState()
-    // What lets go of the camera and of the photos that wait, once it was asked for.
+    // What lets go of the camera, of the photos that wait and of a fetch, once it was asked for.
     var leaving by remember { mutableStateOf<(() -> Unit)?>(null) }
     fun leave(then: () -> Unit) {
-        if (remote.waiting != null) {
+        if (remote.waiting != null || remote.fetch != null) {
             leaving = then
         } else {
             Remote.leave()
@@ -115,7 +115,10 @@ fun LibraryScreen(model: LibraryModel, settings: Boolean, onSettings: (Boolean) 
             Remote.said(null)
         }
     }
-    LaunchedEffect(remote.newest) { if (remote.newest != null) model.rescan() }
+    // A fetch lands one photo after another, so it is over before the library is walked for them,
+    // unless the library is what shows.
+    val landed = remote.newest.takeIf { remote.fetch == null || !camera }
+    LaunchedEffect(landed) { if (landed != null) model.rescan() }
     LaunchedEffect(awaited, state.photos) {
         if (state.photos.any { it.rel == awaited }) {
             open = awaited
@@ -129,8 +132,9 @@ fun LibraryScreen(model: LibraryModel, settings: Boolean, onSettings: (Boolean) 
     }
 
     leaving?.let { then ->
-        val waiting = photos(remote.waiting?.shots?.toInt() ?: 0)
-        Question("Discard $waiting?", "What could not be saved will be lost.", "Discard", { leaving = null }) {
+        // As it was when it was asked, whatever lands meanwhile.
+        val (title, text, yes) = remember(then) { remote.lost() }
+        Question(title, text, yes, { leaving = null }) {
             Remote.leave()
             then()
         }
@@ -156,8 +160,9 @@ fun LibraryScreen(model: LibraryModel, settings: Boolean, onSettings: (Boolean) 
                     model,
                     snackbar,
                     onOpen = {
-                        // What Browse narrowed the grid to may leave it out.
+                        // What Browse narrowed the grid to may leave it out, and so may a library not walked yet.
                         if (state.narrowed != null) model.narrow(null)
+                        if (remote.fetch != null) model.rescan()
                         awaited = it
                     },
                     onEnd = { leave {} },

@@ -18,6 +18,7 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
 /**
@@ -29,19 +30,27 @@ class RemoteService : Service() {
     private val awake by lazy {
         getSystemService(PowerManager::class.java).newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "colibri:remote").apply { setReferenceCounted(false) }
     }
-    private var said: Pair<String, String>? = null
+    private var said: Any? = null
 
     override fun onBind(intent: Intent?): IBinder? = null
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
-        if (intent?.action == END) {
-            Remote.end()
-            return START_NOT_STICKY
+        when (intent?.action) {
+            END -> return START_NOT_STICKY.also { Remote.end() }
+            STOP -> return START_NOT_STICKY.also { Remote.stopFetch() }
         }
         val first = said == null
-        said = words(Remote.state.value)
+        said = says(Remote.state.value)
         startForeground(NOTE, note(Remote.state.value), ServiceInfo.FOREGROUND_SERVICE_TYPE_CONNECTED_DEVICE)
-        if (first) scope.launch { Remote.state.collect(::follow) }
+        if (first) {
+            scope.launch {
+                Remote.state.collect {
+                    follow(it)
+                    // A fetch goes on several times a second, and only how it stands by then is told.
+                    if (it.fetch != null) delay(1_000)
+                }
+            }
+        }
         // The session is gone with the process, so there is nothing to start again for.
         return START_NOT_STICKY
     }
@@ -54,7 +63,7 @@ class RemoteService : Service() {
             if (lost) notify(state)
             stopForeground(if (lost) STOP_FOREGROUND_DETACH else STOP_FOREGROUND_REMOVE)
             stopSelf()
-        } else if (words(state) != said) {
+        } else if (says(state) != said) {
             notify(state)
         }
     }
@@ -65,9 +74,12 @@ class RemoteService : Service() {
     }
 
     private fun notify(state: RemoteState) {
-        said = words(state)
+        said = says(state)
         getSystemService(NotificationManager::class.java).notify(NOTE, note(state))
     }
+
+    /** All of the notification that changes. */
+    private fun says(state: RemoteState) = words(state) to state.fetch
 
     /** What the notification says, its title and its text. */
     private fun words(state: RemoteState): Pair<String, String> {
@@ -75,6 +87,7 @@ class RemoteService : Service() {
         return when {
             state.waiting != null -> "${photos(state.waiting.shots.toInt())} not saved yet" to state.waiting.why
             state.link == Link.Connecting -> "Connecting to $camera" to ""
+            state.link == Link.Up && state.fetch != null -> "${state.fetch}" to "From $camera into ${Remote.library}"
             state.link == Link.Up -> "Connected to $camera" to "What you photograph lands in ${Remote.library}"
             state.link == Link.Ending -> "Disconnecting from $camera" to ""
             else -> "The camera went away" to "What you photograph stays on it. Tap to connect again."
@@ -97,9 +110,16 @@ class RemoteService : Service() {
             .setOngoing(!state.done)
             .setAutoCancel(state.done)
             .apply {
-                if (state.link == Link.Connecting || state.link == Link.Up) {
-                    val end = PendingIntent.getService(this@RemoteService, 0, Intent(this@RemoteService, RemoteService::class.java).setAction(END), PendingIntent.FLAG_IMMUTABLE)
-                    addAction(Notification.Action.Builder(null as Icon?, "Disconnect", end).build())
+                fun button(name: String, action: String) {
+                    val does = PendingIntent.getService(this@RemoteService, 0, Intent(this@RemoteService, RemoteService::class.java).setAction(action), PendingIntent.FLAG_IMMUTABLE)
+                    addAction(Notification.Action.Builder(null as Icon?, name, does).build())
+                }
+                if (state.link == Link.Up && state.fetch != null) {
+                    setProgress(100, (state.fetch.part * 100).toInt(), false)
+                    // Disconnect would drop what is not fetched yet and could not ask first.
+                    button("Stop", STOP)
+                } else if (state.link == Link.Connecting || state.link == Link.Up) {
+                    button("Disconnect", END)
                 }
             }
             .build()
@@ -110,6 +130,7 @@ class RemoteService : Service() {
         private const val NOTE = 2
         private const val CHANNEL = "remote"
         private const val END = "end"
+        private const val STOP = "stop"
 
         /** Take away what is left of a session that ended, as its screen says it now. */
         fun clear(context: Context) {
