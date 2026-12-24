@@ -38,6 +38,7 @@ fun SettingsScreen(onClose: () -> Unit) {
     when (page) {
         CameraPage.None -> {}
         CameraPage.Setup -> return CameraSetup(onClose = { page = CameraPage.None })
+        CameraPage.Log -> return CameraLog(onClose = { page = CameraPage.None })
     }
     BackHandler(onBack = onClose)
     Surface {

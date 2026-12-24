@@ -6,6 +6,7 @@ import android.Manifest.permission.ACCESS_FINE_LOCATION
 import android.Manifest.permission.BLUETOOTH_CONNECT
 import android.Manifest.permission.POST_NOTIFICATIONS
 import android.bluetooth.BluetoothAdapter
+import android.content.ClipData
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.net.Uri
@@ -15,6 +16,7 @@ import androidx.activity.compose.LocalActivity
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.IntentSenderRequest
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.Row
@@ -24,11 +26,15 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.systemBarsPadding
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Button
 import androidx.compose.material3.FilledTonalButton
+import androidx.compose.material3.Icon
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.ListItem
 import androidx.compose.material3.MaterialTheme
@@ -43,12 +49,17 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.ClipEntry
+import androidx.compose.ui.platform.LocalClipboard
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalWindowInfo
+import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.LifecycleResumeEffect
 import io.github.stroblme.colibri.R
@@ -60,7 +71,7 @@ import io.github.stroblme.colibri.camera.placesWork
 import kotlinx.coroutines.launch
 
 /** What the settings open for the camera. */
-enum class CameraPage { None, Setup }
+enum class CameraPage { None, Setup, Log }
 
 /** Counts each return to the app and each time the quick settings close, after which a permission or Bluetooth may be another. */
 @Composable
@@ -90,6 +101,7 @@ fun CameraPart(onOpen: (CameraPage) -> Unit) {
     }
     val context = LocalContext.current
     val standing by Camera.standing.collectAsState()
+    val lines by Camera.lines.collectAsState()
     val returns = returns()
     var ending by remember { mutableStateOf(false) }
     // Counted, since with no try running it is off before this is drawn anew.
@@ -112,8 +124,18 @@ fun CameraPart(onOpen: (CameraPage) -> Unit) {
             }
         },
     )
+    // Once it is off the row still leads to what happened until then.
+    if (on || lines.isNotEmpty()) {
+        ListItem(
+            headlineContent = { Text(if (on) remember(returns, standing) { Camera.line(context, standing) } else "Off") },
+            trailingContent = {
+                Icon(painterResource(R.drawable.ic_info), contentDescription = "What happened", tint = MaterialTheme.colorScheme.primary)
+            },
+            colors = flatRow(),
+            modifier = Modifier.clickable(role = Role.Button) { onOpen(CameraPage.Log) },
+        )
+    }
     if (!on || ending) return
-    ListItem(headlineContent = { Text(remember(returns, standing) { Camera.line(context, standing) }) }, colors = flatRow())
     val need = remember(returns, standing) { Camera.missing(context) }
     val way = need?.let { STEPS.getValue(it).action } ?: "Pair again".takeIf { standing == Standing.Apart(End.Unpaired) }
     if (way != null) {
@@ -270,5 +292,29 @@ private fun PairPage(onClose: () -> Unit) {
             style = MaterialTheme.typography.bodyMedium,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
         )
+    }
+}
+
+/** What happened between the phone and the camera, for someone to look into. */
+@Composable
+fun CameraLog(onClose: () -> Unit) {
+    val lines by Camera.lines.collectAsState()
+    val clipboard = LocalClipboard.current
+    val scope = rememberCoroutineScope()
+    val list = rememberLazyListState()
+    // The newest stays in view.
+    LaunchedEffect(lines.size) { if (lines.isNotEmpty()) list.scrollToItem(lines.lastIndex) }
+    BackHandler(onBack = onClose)
+    Surface {
+        Column(Modifier.fillMaxSize().systemBarsPadding()) {
+            ScreenBar("What happened") { Action(R.drawable.ic_close, "Close", onClick = onClose) }
+            LazyColumn(Modifier.weight(1f).fillMaxWidth().padding(horizontal = Gutter), list) {
+                items(lines) { Text(it.toString(), style = MaterialTheme.typography.bodySmall, fontFamily = FontFamily.Monospace) }
+            }
+            Button(
+                onClick = { scope.launch { clipboard.setClipEntry(ClipEntry(ClipData.newPlainText("Colibri", lines.joinToString("\n")))) } },
+                modifier = Modifier.fillMaxWidth().padding(Gutter).height(48.dp),
+            ) { Text("Copy") }
+        }
     }
 }
