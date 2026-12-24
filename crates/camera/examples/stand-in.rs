@@ -7,7 +7,8 @@
 //! password and the key's fingerprint, and takes these on its stdin, a line each, until it is
 //! killed.
 //!
-//! - `press` fires its own shutter, and `raw on` saves a RAW without a byte beside each JPEG
+//! - `press` fires its own shutter, `raw on` saves a RAW without a byte beside each JPEG, and
+//!   `press raw` saves such a RAW alone
 //! - `ISO 400` turns a dial, as do `Shutter`, `Aperture`, `Exposure` and `Focus`, each by the
 //!   camera's own number, as 560 for f/5.6 and 65736 for 1/200
 //! - `password <new>` takes that one alone, so the one the app keeps is refused
@@ -47,6 +48,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         let dial = |name: &str| SETTINGS.iter().find(|(_, n)| n.eq_ignore_ascii_case(name));
         match words[..] {
             ["press"] => fake.press(),
+            ["press", "raw"] => fake.press_raw(),
             ["raw", on @ ("on" | "off")] => fake.raw(on == "on"),
             ["password", new] => camera.password(new),
             ["key"] => {

@@ -138,6 +138,8 @@ pub struct Landing {
     waiting: VecDeque<(Vec<(String, Held)>, String)>,
     /// What was read of the folder to tell an upload sent again.
     hashes: Mutex<Hashes>,
+    /// Whether a session's RAW files are let go of.
+    no_raws: bool,
 }
 
 impl Landing {
@@ -148,6 +150,16 @@ impl Landing {
             next: 1,
             waiting: VecDeque::new(),
             hashes: Mutex::default(),
+            no_raws: false,
+        }
+    }
+
+    /// Land only the rendered files of a session's shots, and tell of a shot that is a RAW alone,
+    /// as the phone keeps no RAW files (user decision 2026-12-24).
+    pub fn without_raws(self) -> Landing {
+        Landing {
+            no_raws: true,
+            ..self
         }
     }
 
@@ -189,6 +201,12 @@ impl Landing {
     /// Land the shot of `files` after those that wait, `camera` naming the camera where its EXIF
     /// names none.
     fn land(&mut self, files: Vec<(String, Held)>, camera: &str, say: &dyn Fn(News)) {
+        let (raws, files): (Vec<_>, Vec<_>) = (files.into_iter())
+            .partition(|(name, _)| self.no_raws && Kind::of(Path::new(name)) == Some(Kind::Raw));
+        if let (Some((raw, _)), []) = (raws.first(), &files[..]) {
+            let why = "was not saved, as the phone keeps no RAW files";
+            return say(News::Note(format!("{raw} {why}")));
+        }
         self.waiting.push_back((files, camera.to_string()));
         self.try_all(say);
     }

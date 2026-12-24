@@ -188,9 +188,10 @@ pub struct LiveFrame {
 }
 
 /// The camera of an open library, one session at a time on a thread of its own. The shots land in
-/// the library by the import's default template, and those that cannot land wait here, whatever
-/// becomes of the session, so the app keeps this for as long as shots wait. Kotlin's `close()` ends
-/// the session and lets go of the shots that wait.
+/// the library by the import's default template without their RAW files, which the phone does not
+/// keep, so a shot that is a RAW alone is only told of ([`CameraEvent::Note`]). Those that cannot
+/// land wait here, whatever becomes of the session, so the app keeps this for as long as shots
+/// wait. Kotlin's `close()` ends the session and lets go of the shots that wait.
 #[derive(uniffi::Object)]
 pub struct CameraSession {
     root: PathBuf,
@@ -216,7 +217,7 @@ impl CameraSession {
     pub fn new(root: String) -> Self {
         let root = PathBuf::from(root);
         let (tell, news) = mpsc::channel();
-        let landing = Landing::new(root.clone(), Config::default().import_template);
+        let landing = Landing::new(root.clone(), Config::default().import_template).without_raws();
         CameraSession {
             root,
             landing: Arc::new(Mutex::new(landing)),
@@ -426,10 +427,7 @@ mod tests {
 
     /// Its EXIF says 2025-08-03 06:43:56.
     const PHOTO: &[u8] = include_bytes!("../../../crates/core/tests/fixtures/IMG_0104.JPG");
-    const LANDED: [&str; 2] = [
-        "2025/2025-08-03/DSC00001.JPG",
-        "2025/2025-08-03/DSC00001.ARW",
-    ];
+    const LANDED: &str = "2025/2025-08-03/DSC00001.JPG";
     const NAME: &str = "a-camera";
 
     /// The app's end of a session, with the events heard and not looked at yet.
@@ -517,7 +515,7 @@ mod tests {
     }
 
     #[test]
-    fn a_session_shows_the_live_view_changes_a_setting_and_lands_a_pair_in_the_library() {
+    fn a_session_shows_the_live_view_changes_a_setting_and_lands_a_pairs_jpeg_in_the_library() {
         let dir = tempfile::tempdir().unwrap();
         let root = dir.path().join("library");
         if !colibri_core::testing::generate(&root) {
@@ -556,14 +554,14 @@ mod tests {
         phone.setting(ISO, |iso| iso.current == other);
 
         session.shoot();
-        assert_eq!(phone.lands(), LANDED);
-        assert!(std::fs::read(root.join(LANDED[0])).unwrap() == PHOTO);
+        assert_eq!(phone.lands(), [LANDED]);
+        assert!(std::fs::read(root.join(LANDED)).unwrap() == PHOTO);
         let index = dir.path().join("cache").display().to_string();
         let library = PhotoLibrary::open(root.display().to_string(), index).unwrap();
         while !library.next_events(10_000).contains(&crate::Event::Walked) {}
         let photos = library.photos(String::new()).unwrap();
-        let shot = photos.iter().find(|photo| photo.rel == LANDED[0]).unwrap();
-        assert_eq!(shot.partners, LANDED[1..]);
+        let shot = photos.iter().find(|photo| photo.rel == LANDED).unwrap();
+        assert!(shot.partners.is_empty(), "{:?}", shot.partners);
 
         session.end();
         assert_eq!(phone.ends(), None);
@@ -616,6 +614,45 @@ mod tests {
     }
 
     #[test]
+    fn a_raw_is_let_go_of_with_a_note_where_it_is_alone_and_never_waits() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().join("library");
+        let fake = Fake::new(PHOTO.to_vec());
+        fake.raw(true);
+        let camera = camera(&fake);
+        let phone = Phone::trusting(&camera, &root);
+        phone.connect(PASSWORD);
+        phone.is_connected();
+        // With the library's folder gone, a shot that has something to land waits.
+        fake.press_raw();
+        let note = phone.hears(|event| match event {
+            CameraEvent::Note { text } => Some(text.clone()),
+            CameraEvent::Waiting { shots: 1.., .. } => panic!("the RAW waits"),
+            _ => None,
+        });
+        let told = "DSC00001.ARW was not saved, as the phone keeps no RAW files";
+        assert_eq!(note, told);
+
+        // The camera let go of it, so its next shot comes, a pair whose RAW is not told of.
+        fake.press();
+        let waiting = phone.hears(|event| match event {
+            CameraEvent::Waiting { shots, .. } => Some(*shots),
+            CameraEvent::Note { text } => panic!("{text}"),
+            _ => None,
+        });
+        assert_eq!(waiting, 1);
+        std::fs::create_dir(&root).unwrap();
+        phone.session.try_again();
+        assert_eq!(phone.lands(), ["2025/2025-08-03/DSC00002.JPG"]);
+        let names = |folder: &str| -> Vec<_> {
+            let entries = std::fs::read_dir(root.join(folder)).unwrap();
+            entries.map(|entry| entry.unwrap().file_name()).collect()
+        };
+        assert_eq!(names(""), ["2025"]);
+        assert_eq!(names("2025/2025-08-03"), ["DSC00002.JPG"]);
+    }
+
+    #[test]
     fn a_camera_that_hangs_up_says_why_and_loses_no_shot_that_waits() {
         let dir = tempfile::tempdir().unwrap();
         let root = dir.path().join("library");
@@ -643,8 +680,8 @@ mod tests {
         phone.is_connected();
         std::fs::create_dir(&root).unwrap();
         phone.session.try_again();
-        assert_eq!(phone.lands(), LANDED);
-        assert!(std::fs::read(root.join(LANDED[0])).unwrap() == PHOTO);
+        assert_eq!(phone.lands(), [LANDED]);
+        assert!(std::fs::read(root.join(LANDED)).unwrap() == PHOTO);
         waits(0);
 
         std::fs::remove_dir_all(&root).unwrap();

@@ -191,7 +191,12 @@ impl Fake {
 
     /// Fire the camera's own shutter, which leaves a shot in its memory as one from the computer.
     pub fn press(&self) {
-        self.state().shoot();
+        self.state().shoot(true);
+    }
+
+    /// Fire it with only a RAW saved, a zero-byte one, and no JPEG.
+    pub fn press_raw(&self) {
+        self.state().shoot(false);
     }
 
     /// Every transfer the computer sent but the empty ones, in order.
@@ -343,17 +348,16 @@ impl State {
         &self.photos[(number as usize - 1) % self.photos.len()]
     }
 
-    fn shoot(&mut self) {
+    fn shoot(&mut self, jpeg: bool) {
         self.shots += 1;
         let name = format!("DSC{:05}", self.shots);
-        if self.raw {
+        if self.raw || !jpeg {
             self.put(format!("{name}.ARW"), ptp::SONY_RAW, Vec::new());
         }
-        self.put(
-            format!("{name}.JPG"),
-            ptp::JPEG,
-            self.photo(self.shots).to_vec(),
-        );
+        if jpeg {
+            let photo = self.photo(self.shots).to_vec();
+            self.put(format!("{name}.JPG"), ptp::JPEG, photo);
+        }
         self.counting = 1;
         self.changed();
     }
@@ -558,7 +562,7 @@ impl State {
                     Some(ptp::FULL_PRESS)
                         if std::mem::take(&mut self.pressed) && matches!(self.focus, 2 | 6) =>
                     {
-                        self.shoot()
+                        self.shoot(true)
                     }
                     _ => {}
                 }
