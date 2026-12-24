@@ -91,8 +91,9 @@ Around that sit a gallery over a library folder, a remote control for the camera
   The maker note, the segments only a maker reads, a comment and whatever follows the picture go too, a motion photo's video among them, since any of them may hold a place.
   Another format is refused with a sentence, and the copies lie in the cache folder for a day.
 - **Delete** asks once and moves the photos to Android's own trash, which keeps them for 30 days.
-  Android 17 and its updates to older versions name `MediaStore.trashFile` for an app with access to all files, and below that the app marks the file's MediaStore entry as trashed, so the app's own question is the only one.
-  Both take any file in any folder, a RAW and a folder hidden from galleries too, which `MediaStore.createTrashRequest` does not.
+  The app marks the file's MediaStore entry as trashed, which access to all files allows without Android asking, so the app's own question is the only one.
+  It takes any file in any folder, a RAW and a folder hidden from galleries too, which `MediaStore.createTrashRequest` does not.
+  Android 17 names `MediaStore.trashFile` for this, but refuses it to an app that targets Android 16 as this one does, whose update works as before, and a target of Android 17 changes both.
 - **A trashed photo's sidecar** stays where it is, so a photo any app restores has its rating again.
   The app writes down which photo left it, and on each return to the app it sends the sidecar of a photo that left the trash for good to the trash as well.
 

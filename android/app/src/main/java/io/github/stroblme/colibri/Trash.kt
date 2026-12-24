@@ -4,8 +4,6 @@ import android.content.ContentValues
 import android.content.Context
 import android.media.MediaScannerConnection
 import android.net.Uri
-import android.os.Build
-import android.os.ext.SdkExtensions
 import android.provider.MediaStore
 import java.io.File
 import java.io.IOException
@@ -16,9 +14,10 @@ import kotlinx.coroutines.suspendCancellableCoroutine
  * Android's own trash, which keeps a file for 30 days under a hidden name the core's walk passes
  * over, until the Files or the Photos app puts it back.
  *
- * With access to all files the app trashes any file itself, one in a folder hidden from galleries
- * and a RAW Android takes for no picture too, where `MediaStore.createTrashRequest` asks for each
- * and takes media alone. Android therefore asks nothing, and the app asks first.
+ * With access to all files the app marks any file's MediaStore entry as trashed itself, that of one
+ * in a folder hidden from galleries and of a RAW Android takes for no picture too, where
+ * `MediaStore.createTrashRequest` asks for each and takes media alone. Android therefore asks
+ * nothing, and the app asks first.
  *
  * A photo's sidecar stays where it is, so a photo restored by any app has its rating again. It is
  * written down, and [sweep] sends it to the trash too once its photo is gone from there for good.
@@ -49,10 +48,9 @@ class Trash(private val context: Context) {
 
     /** Move [file] to the trash, answering where it lies there. */
     private suspend fun move(file: File): File? {
-        // Named for apps with access to all files, from Android 17 and in its updates to older ones.
-        if (Build.VERSION.SDK_INT >= 37 || SdkExtensions.getExtensionVersion(Build.VERSION_CODES.S) >= 22) {
-            return File(MediaStore.trashFile(context.contentResolver, file.path))
-        }
+        // Android 17 has `MediaStore.trashFile` for this, which refuses an app that targets 36 or less
+        // and leaves it this update as it was. A target of 37 changes both, the call then working and
+        // the trash lying in a folder of its own.
         val uri = suspendCancellableCoroutine<Uri?> { found ->
             // The row MediaStore has of the file, or one made now for a file it has not met yet.
             MediaScannerConnection.scanFile(context, arrayOf(file.path), null) { _, uri -> found.resume(uri) }
