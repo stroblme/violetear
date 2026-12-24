@@ -139,6 +139,26 @@ It follows the [GNOME Human Interface Guidelines](https://developer.gnome.org/hi
 - **A search is one text with qualifiers**, as `rating:>=4 tag:beach taken:2026 -flag:reject`.
   The qualifiers are `rating:`, `flag:`, `label:`, `tag:` (the tag or one nested under it), `taken:` (a year, a month, a day, a span `a..b`, the last days, weeks, months or years up to today as `last-30-days`, or `none` for a photo with no capture time), `camera:`, `path:` (a piece of the path), `folder:` (the folder or one below it, named from the root) and `kind:`, and a `-` before one leaves out what it names.
   Each word that is no qualifier has to be in a photo's name, title, caption, tags or camera, a quoted text is matched whole, and case never matters.
+- **Content search** finds photos by what they show, as `shows:"dog on a beach"`, and is decided but not built yet (user decisions 2026-12-24).
+  An image model turns each photo into a vector once and a text model turns the words searched for into another, so the photos whose vectors lie closest to the words' come first, and the other qualifiers narrow them as in any search.
+  It stays off until the user switches it on, which downloads the model of about 380 MB once and checks its hash, and from then on nothing about it leaves the machine.
+- **Its model** is SigLIP 2 B/32 (Apache-2.0) with its whole vocabulary, so a search may be typed in many languages.
+  colibri converts the model itself and hosts the files with its releases, since the int8 files offered ready-made lose 26 points of recall in English and 36 in German where colibri's lose about one.
+  On 900 captioned photos of Crossmodal-3600 its recall, the mean of that at 1, 5 and 10, is 85 % in English and 91 % in German, and the larger B/16 gains two points for about three times the work a photo.
+  The words are lowercased first, as German captions with their capitals found their photos far less often in the trial.
+- **It runs on the CPU through RTen**, a runtime in pure Rust, which covers the desktop, the static server and Android alike.
+  ONNX Runtime through `ort` takes about 70 % of the time a photo, but it has no library for the static server and did not link for Android as it comes.
+  A photo takes about 36 ms over four threads of an i7-1260P, each thread on a photo of its own and all to share one loaded model, and a search 50 to 90 ms once the text part is loaded, which takes a second and about 350 MB, so it loads with the first search and goes again after a while.
+- **The vectors are a cache of colibri's own**, so neither a sidecar nor the library holds anything of them, and no tag is made from them.
+  They lie in a store beside the indexes under each file's blake3 hash, so they outlive an index rebuilt for a new schema, and a photo renamed or moved keeps its own.
+  A vector is 768 bytes, which costs no recall against full precision, and a search compares all of them, since 50,000 took about a quarter of a second in a trial outside the app and need no vector database.
+- **The analysis pass makes them** from the 512 px picture it decodes anyway, a RAW+JPEG pair through its JPEG and a lone RAW through its embedded picture, while a video has none.
+- **A search always finds something**, as "x-ray of a hand" scores as high among photos without one as a true match does, so the results are called the closest matches and never the photos that show it.
+  A cutoff at a cosine of 0.07 only takes off the tail, where 14 common words kept three quarters of the photos whose captions name them in English and two thirds in German.
+- **The phone makes its own vectors** while it charges and lies idle, since nothing carries the desktop's over and the photos taken from the camera may never reach the desktop.
+  Android keeps such work on the four small cores, where a Pixel 8 takes about 220 ms a photo beside decoding it, and the first search there takes about two seconds.
+  The model's download is the one connection the phone opens beside those to the camera.
+- **Libraries on a host or on Nextcloud** come after both, and their 256 px thumbnails would do for it, as they cost about a point of recall at most.
 - **Import** (`import`) copies from a camera or a card into the library, planned first so the window can preview it and run it after.
   On a card the source is the mount's `DCIM`, and a camera is the folder gvfs mounts it at through gphoto2.
   A name template files each photo, and partners, the files of one folder that share a stem, get one name and one suffix while sidecars travel with their photo.
