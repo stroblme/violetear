@@ -154,8 +154,10 @@ fn a_full_landing_leaves_shots_in_the_camera_until_there_is_room() {
 
 /// When [`PHOTO`] was taken by its camera's clock, in milliseconds, with what EXIF leaves out.
 const TAKEN: u64 = 1_754_203_436_250;
-/// The settings that say whether the card can be read, and the requests of a piece and a preview.
+/// The settings that say whether the card can be read, and the requests of a live-view frame, which
+/// is described first, of a piece and of a preview.
 const READABLE: u16 = 0xd1d4;
+const FRAMES: u16 = 0x1008;
 const PIECES: u16 = 0x923d;
 const PREVIEWS: u16 = 0x923e;
 
@@ -271,8 +273,6 @@ fn a_shot_lands_in_the_middle_of_a_fetch_and_a_pair_lands_its_jpeg_alone_and_onc
                     fake.press();
                 }
                 news if is_over(news) => {
-                    // The live view went on between the pieces.
-                    assert!(fake.frames() > 1);
                     *lock(&overs) += 1;
                     if *lock(&overs) == 2 {
                         return true;
@@ -298,6 +298,14 @@ fn a_shot_lands_in_the_middle_of_a_fetch_and_a_pair_lands_its_jpeg_alone_and_onc
     let bytes = (told.iter().filter_map(fetching)).map(|now| (now.bytes, now.size));
     let stood = [0, 262_144, 524_288, 600_000].map(|bytes| (bytes, 600_000));
     assert!(bytes.eq(stood.into_iter().chain(stood)));
+    // The live view had its turn between the pieces, whether a frame was ready by then or not.
+    let sent = fake.sent();
+    let codes = (sent.iter().filter(|sent| sent[4..6] == [1, 0]))
+        .map(|sent| u16::from_le_bytes([sent[6], sent[7]]));
+    let turns: Vec<u16> = codes
+        .filter(|code| [FRAMES, PIECES].contains(code))
+        .collect();
+    assert!(turns.ends_with(&[PIECES, FRAMES, PIECES, FRAMES, PIECES]));
     // The RAW alone is refused in words, each time.
     let why = "DSC00003.ARW stays on the card, as only JPEG files are fetched from it";
     let refused = |news: &&News| matches!(news, News::Note(note) if note == why);
