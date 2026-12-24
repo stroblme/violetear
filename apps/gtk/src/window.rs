@@ -378,6 +378,15 @@ impl Window {
             });
             glib::Propagation::Stop
         });
+        // The shots the camera handed over land before the window goes, since the process may end
+        // with it, and those that cannot are asked about.
+        let weak = Rc::downgrade(&window);
+        window
+            .window
+            .connect_close_request(move |_| match weak.upgrade() {
+                Some(window) => crate::camera::close_window(&window),
+                None => glib::Propagation::Proceed,
+            });
         window.wire_pane(&first);
         window.connect_tabs();
         // The toggle outlives each library's grid, so it asks whichever grid is open, and its

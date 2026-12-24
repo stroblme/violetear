@@ -66,7 +66,11 @@ impl Window {
         if !replace {
             // Whatever an ask before decided for a library that never landed.
             self.replace.set(false);
-            return go(self);
+            // The same library opened again has its views made anew, the Camera tab's among them.
+            return match self.is_open(address) {
+                true => crate::camera::leave(self, go),
+                false => go(self),
+            };
         }
         let go = Rc::new(go);
         let weak = Rc::downgrade(self);
@@ -78,8 +82,10 @@ impl Window {
             let writes = window.writes.clone();
             glib::spawn_future_local(async move {
                 writes.run(|| ()).await;
-                window.replace.set(true);
-                go(&window);
+                crate::camera::leave(&window, move |window| {
+                    window.replace.set(true);
+                    go(window);
+                });
             });
         });
     }

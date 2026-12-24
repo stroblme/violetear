@@ -1,4 +1,5 @@
 use super::*;
+use colibri_camera::Fake;
 use colibri_camera::ftp::upload;
 use std::net::{Ipv4Addr, SocketAddr};
 use std::sync::Mutex;
@@ -37,7 +38,8 @@ fn finish(receiver: Receiver, folder: &Path, template: &str) -> Vec<News> {
     let told = Mutex::new(Vec::new());
     let (_, asked) = mpsc::channel();
     let say = |news| lock(&told).push(news);
-    take(receiver, folder.to_path_buf(), template, &asked, &say);
+    let landing = Landing::new(folder.to_path_buf(), template.to_string());
+    take(receiver, landing, &asked, &say);
     told.into_inner().unwrap()
 }
 
@@ -56,4 +58,73 @@ fn a_pair_received_as_the_app_ended_lands_at_the_receivers_next_start() {
     assert_eq!(names(folder), ["2025_DSC00001.ARW", "2025_DSC00001.JPG"]);
     let landed = |name: &str| std::fs::read(folder.join(name)).unwrap();
     assert!(landed("2025_DSC00001.JPG") == PHOTO && landed("2025_DSC00001.ARW") == RAW);
+}
+
+/// Wait until `ready`, five seconds at most.
+fn until(what: &str, ready: impl Fn() -> bool) {
+    let start = Instant::now();
+    while !ready() {
+        assert!(start.elapsed() < Duration::from_secs(5), "never {what}");
+        std::thread::sleep(Duration::from_millis(5));
+    }
+}
+
+#[test]
+fn shots_that_cannot_land_wait_in_order_until_the_folder_changes() {
+    let tmp = tempfile::tempdir().unwrap();
+    let mut landing = Landing::new(tmp.path().join("gone"), "{seq}_{name}".into());
+    let waits = Mutex::new(Waiting::default());
+    let say = |news| match news {
+        News::Waiting(now) => *lock(&waits) = now,
+        News::Landed(_) => {}
+        _ => panic!("told of something else"),
+    };
+    let file = |name: &str, bytes: &[u8]| (name.to_string(), Held::Bytes(bytes.to_vec()));
+    // The later shot has the earlier name, as after the camera's counter wrapped.
+    let pair = vec![file("DSC09999.JPG", PHOTO), file("DSC09999.ARW", RAW)];
+    landing.land(pair, "", &say);
+    landing.land(vec![file("DSC00001.JPG", b"next")], "", &say);
+    let Waiting { shots, why, .. } = lock(&waits).clone();
+    assert!(shots == 2 && why.contains("DSC09999"), "{shots}: {why}");
+
+    landing.move_to(tmp.path().to_path_buf(), &say);
+    assert_eq!(lock(&waits).shots, 0);
+    let landed = ["1_DSC09999.ARW", "1_DSC09999.JPG", "2_DSC00001.JPG"];
+    assert_eq!(names(tmp.path()), landed);
+    let bytes = landed.map(|name| std::fs::read(tmp.path().join(name)).unwrap());
+    assert!(bytes == [RAW, PHOTO, b"next"]);
+}
+
+/// With no room for more the camera keeps its next shot, and what waits outlives its session.
+#[test]
+fn a_full_landing_leaves_shots_in_the_camera_until_there_is_room() {
+    let tmp = tempfile::tempdir().unwrap();
+    let landing = Mutex::new(Landing::new(tmp.path().join("gone"), "{seq}_{name}".into()));
+    let (fake, slot) = (Fake::new(PHOTO.to_vec()), Slot::default());
+    let (ask, asked) = mpsc::channel();
+    let told = Mutex::new(Vec::new());
+    let say = |news| lock(&told).push(news);
+    let refused = |news: &News| matches!(news, News::Note(why) if why.starts_with("Cannot shoot"));
+    let full = |news: &News| matches!(news, News::Waiting(now) if now.full);
+    std::thread::scope(|s| {
+        let link = Box::new(fake.clone());
+        let (landing_of, say_of, slot_of) = (&landing, &say, &slot);
+        s.spawn(move || session(move || Ok(link), landing_of, &asked, say_of, slot_of));
+        ask.send(Command::Shoot).unwrap();
+        until("full", || lock(&told).iter().any(full));
+        ask.send(Command::Shoot).unwrap();
+        until("refused", || lock(&told).iter().any(refused));
+        fake.press();
+        // Longer than a file waits for a partner.
+        std::thread::sleep(Duration::from_millis(1500));
+        assert_eq!(lock(&landing).waiting(), 1);
+        lock(&landing).move_to(tmp.path().to_path_buf(), &say);
+        until("landed", || names(tmp.path()).len() == 2);
+        std::fs::remove_dir_all(tmp.path()).unwrap();
+        fake.press();
+        until("full", || lock(&landing).waiting() == 1);
+        drop(ask);
+    });
+    assert!(matches!(lock(&told).last(), Some(News::Ended(None))));
+    assert_eq!(lock(&landing).waiting(), 1);
 }

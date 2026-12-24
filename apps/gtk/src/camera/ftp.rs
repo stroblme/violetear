@@ -7,7 +7,7 @@
 use super::Camera;
 use adw::prelude::*;
 use colibri_camera::ftp::{self, Receiver};
-use colibri_tether::{photo, take};
+use colibri_tether::{Landing, News, Waiting, photo, take};
 use gtk::glib;
 use std::cell::{Cell, RefCell};
 use std::path::{Path, PathBuf};
@@ -26,6 +26,8 @@ pub(super) struct Ftp {
     folder: RefCell<Option<mpsc::Sender<PathBuf>>>,
     /// What tells that the receiver's thread is done, by hanging up.
     pub done: RefCell<Option<mpsc::Receiver<()>>>,
+    /// How the shots that could not land stand, which lie in their folder.
+    pub waiting: RefCell<Waiting>,
     secret: RefCell<Option<String>>,
     /// Counts the receivers started, so only the newest one's news lands.
     nth: Cell<u64>,
@@ -104,6 +106,7 @@ impl Ftp {
             said,
             folder: RefCell::default(),
             done: RefCell::default(),
+            waiting: RefCell::default(),
             secret: RefCell::default(),
             nth: Cell::new(0),
             #[cfg(feature = "bench")]
@@ -155,6 +158,8 @@ impl Camera {
         self.ftp.panel.set_visible(on);
         if !on {
             self.ftp.folder.take();
+            self.ftp.waiting.take();
+            self.show_waiting();
             return self.idle();
         }
         let (Some(root), Some(window)) = (self.root(), self.window.upgrade()) else {
@@ -187,7 +192,12 @@ impl Camera {
             .name("ftp-land".into())
             .spawn(move || {
                 let say = |news| _ = tell.unbounded_send(news);
-                take(receiver, folder, &template, &folder_asked, &say);
+                take(
+                    receiver,
+                    Landing::new(folder, template),
+                    &folder_asked,
+                    &say,
+                );
                 drop(finished);
             });
         if let Err(e) = started {
@@ -200,9 +210,18 @@ impl Camera {
         self.ftp.nth.set(nth);
         glib::spawn_future_local(async move {
             while let Ok(news) = news.recv().await {
-                match weak.upgrade() {
-                    Some(camera) if camera.ftp.nth.get() == nth => camera.heard(news),
-                    _ => return,
+                let Some(camera) = weak.upgrade().filter(|c| c.ftp.nth.get() == nth) else {
+                    return;
+                };
+                match news {
+                    News::Waiting(now) if camera.ftp.on() => camera.waits(&camera.ftp.waiting, now),
+                    // Turned off since.
+                    News::Waiting(now) if now.shots > 0 => camera.heard(News::Note(format!(
+                        "{}, so it lands once FTP Transfer is on for its folder again",
+                        now.why
+                    ))),
+                    News::Waiting(_) => {}
+                    news => camera.heard(news),
                 }
             }
         });

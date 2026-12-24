@@ -396,9 +396,7 @@ impl Camera {
     /// read before the count says so crashes the firmware, and the a7C II sent its `ObjectAdded`
     /// after its file was read.
     pub fn poll(&mut self, wait: Duration) -> Result<Vec<Shot>> {
-        if self.link.event(wait)?.is_some() {
-            while self.link.event(Duration::ZERO)?.is_some() {}
-        }
+        self.news(wait)?;
         for _ in 0..BATCH {
             self.read_props()?;
             // A blob read short of the count would read as no shot for ever.
@@ -421,6 +419,21 @@ impl Camera {
             self.held.push(name.clone(), File { name, bytes });
         }
         Ok(self.held.complete(Instant::now(), &[]))
+    }
+
+    /// Wait and read the settings as [`Camera::poll`] does, but leave every file in the camera's
+    /// memory, for a computer with no room for more.
+    pub fn look(&mut self, wait: Duration) -> Result<()> {
+        self.news(wait)?;
+        self.read_props()
+    }
+
+    /// Wait up to `wait` for an event and take those that came with it.
+    fn news(&mut self, wait: Duration) -> Result<()> {
+        if self.link.event(wait)?.is_some() {
+            while self.link.event(Duration::ZERO)?.is_some() {}
+        }
+        Ok(())
     }
 
     /// Every file downloaded and not handed over yet, as shots, whether its partner came or not,

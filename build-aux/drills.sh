@@ -361,6 +361,14 @@ drill_camera_wifi() {
 		on_copy COLIBRI_BENCH_CAMERA_WIFI=1
 }
 
+# The launch leaves the copy without write permission where the drill fails half way, which the
+# trap gives back for headless.sh to remove it.
+drill_camera_waiting() {
+	expect 'bench camera-waiting discarded .* landed=2 closed=true' "shots that could not be saved were lost, landed out of order or changed, the Camera tab's banner never said that they wait or its Try Again never landed them, or closing the tab or the window never asked first" \
+		env COLIBRI_BENCH_CAMERA_WAITING="${WAITING_SHOTS:-1}" sh -c 'cp -r "$0" "$HEADLESS_DIR/copy" && \
+			trap "chmod u+w \"$HEADLESS_DIR/copy\"" EXIT && timeout 90 "$1" "$HEADLESS_DIR/copy"' "$library" "$colibri"
+}
+
 drill_raw() {
 	expect 'bench raw paste .* ok' "a RAW's cell never showed its embedded preview beside a placeholder's broken-image sign, the loupe never showed its development, its edits did not start at its baseline, render its part at 100 % or save it whole with its camera, or a paste or Reset All mistook its baseline for an edit" \
 		on_copy COLIBRI_BENCH_RAW=1

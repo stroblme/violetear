@@ -8,8 +8,9 @@
 
 use colibri_camera::ftp::{Heard, Receiver, Upload};
 use colibri_camera::{Frame, Prop, SETTINGS, Shot, Transport, Value};
-use colibri_core::Kind;
-use colibri_core::import::Held;
+use colibri_core::import::{Held, land_shot};
+use colibri_core::{Error, Kind};
+use std::collections::VecDeque;
 use std::path::{Path, PathBuf};
 use std::sync::{Mutex, MutexGuard, PoisonError, mpsc};
 use std::time::{Duration, Instant};
@@ -22,6 +23,10 @@ const RETRY: Duration = Duration::from_millis(10);
 /// How long the live view rests after the camera failed a frame, since libgphoto2 fails only that
 /// one call and a body may refuse frames for a while.
 const STALLED: Duration = Duration::from_secs(1);
+/// How much memory the shots that wait to land may hold, a dozen RAW+JPEG pairs or more, before
+/// the session leaves further ones in the camera's memory. A poll goes past it by the few files it
+/// reads at once.
+const ROOM: usize = if cfg!(test) { 1 } else { 1 << 30 };
 
 /// What the tab asks of the session.
 pub enum Command {
@@ -30,8 +35,6 @@ pub enum Command {
     Focus,
     /// Do what the session's slot says of the point to focus at.
     Point,
-    /// Land the shots in this folder from now on.
-    Folder(PathBuf),
     /// Fetch the live view, while the tab is in front, or stop.
     Live(bool),
     /// Change the setting of this code to this value.
@@ -56,10 +59,22 @@ pub enum News {
     Point(bool),
     /// A shot landed, its rendered file first.
     Landed(Vec<PathBuf>),
-    /// A shot that did not land, with why.
-    Lost(String),
+    /// How the shots stand that could not land, after each try.
+    Waiting(Waiting),
+    /// What the user should know, as an upload refused, with why.
+    Note(String),
     /// The session ended, with why where it failed.
     Ended(Option<String>),
+}
+
+/// The shots that could not land and wait for a folder that takes them.
+#[derive(Clone, Default)]
+pub struct Waiting {
+    pub shots: usize,
+    /// Why the oldest did not land.
+    pub why: String,
+    /// Whether they hold as much memory as they may, so the camera keeps its further shots.
+    pub full: bool,
 }
 
 /// What the tab last asked of the point the camera focuses at.
@@ -109,44 +124,118 @@ fn uploaded(shot: Vec<Upload>) -> Vec<(String, Held)> {
         .collect()
 }
 
-/// Land the shot of `files` in `folder` named by `template`, `{seq}` counting from `next`, and tell
-/// where it landed or why it did not, `camera` naming the camera where the shot's EXIF names none.
-fn land(
-    files: Vec<(String, Held)>,
-    folder: &Path,
-    template: &str,
-    camera: &str,
-    next: &mut usize,
-    say: &dyn Fn(News),
-) {
-    let landed = match colibri_core::import::land_shot(folder, template, &files, camera, next) {
-        // A template edited by hand that does not read never costs a shot, which the camera
-        // holds no more, so it keeps the camera's name.
-        Err(colibri_core::Error::Template(why)) => {
-            say(News::Lost(format!(
-                "The import template does not read, so the shot keeps the camera's name: {why}"
-            )));
-            colibri_core::import::land_shot(folder, "{name}", &files, camera, next)
+/// Lands shots in a folder named by a template, in the order they came, and keeps those that could
+/// not land, as on a full disk, until they can. It outlives a session, so a camera that goes takes
+/// no shot with it.
+pub struct Landing {
+    folder: PathBuf,
+    template: String,
+    /// `{seq}`'s next number, which counts a session's shots from the first free one.
+    next: usize,
+    /// The shots that wait, the oldest first, each with the camera it came from.
+    waiting: VecDeque<(Vec<(String, Held)>, String)>,
+}
+
+impl Landing {
+    pub fn new(folder: PathBuf, template: String) -> Landing {
+        Landing {
+            folder,
+            template,
+            next: 1,
+            waiting: VecDeque::new(),
         }
-        landed => landed,
-    };
-    match landed {
-        Ok(paths) => say(News::Landed(paths)),
-        Err(e) => say(News::Lost(format!(
-            "Cannot save the shot {}: {e}",
-            files[0].0
-        ))),
+    }
+
+    /// Land a new session's shots, `{seq}` counting afresh, in `folder` by `template`, after those
+    /// that wait.
+    pub fn begin(&mut self, folder: PathBuf, template: String) {
+        (self.folder, self.template, self.next) = (folder, template, 1);
+    }
+
+    /// Land the shots in `folder` from now on, those that wait first, which the folder they wait
+    /// for tries again.
+    pub fn move_to(&mut self, folder: PathBuf, say: &dyn Fn(News)) {
+        if folder != self.folder {
+            (self.folder, self.next) = (folder, 1);
+        }
+        self.try_all(say);
+    }
+
+    /// How many shots wait.
+    pub fn waiting(&self) -> usize {
+        self.waiting.len()
+    }
+
+    /// Let go of the shots that wait, which the user gave up.
+    pub fn give_up(&mut self) {
+        self.waiting.clear();
+    }
+
+    /// Whether the shots that wait hold as much memory as they may.
+    fn full(&self) -> bool {
+        let sizes = self.waiting.iter().flat_map(|(files, _)| files);
+        let sizes = sizes.map(|(_, held)| match held {
+            Held::Bytes(bytes) => bytes.len(),
+            Held::File(_) => 0,
+        });
+        sizes.sum::<usize>() >= ROOM
+    }
+
+    /// Land the shot of `files` after those that wait, `camera` naming the camera where its EXIF
+    /// names none.
+    fn land(&mut self, files: Vec<(String, Held)>, camera: &str, say: &dyn Fn(News)) {
+        self.waiting.push_back((files, camera.to_string()));
+        self.try_all(say);
+    }
+
+    /// Land the shots that wait, the oldest first until one fails, so they keep their order, and
+    /// tell where each landed and how many still wait.
+    fn try_all(&mut self, say: &dyn Fn(News)) {
+        while let Some((files, camera)) = self.waiting.front_mut() {
+            // An upload removed meanwhile would hold up every shot after it.
+            files.retain(|(_, held)| !matches!(held, Held::File(path) if !path.exists()));
+            if files.is_empty() {
+                self.waiting.pop_front();
+                continue;
+            }
+            let mut land =
+                |template| land_shot(&self.folder, template, files, camera, &mut self.next);
+            let landed = match land(&self.template) {
+                // A template edited by hand that does not read never keeps a shot waiting, so it
+                // lands under the camera's name.
+                Err(Error::Template(why)) => land("{name}").inspect(|_| {
+                    say(News::Note(format!(
+                        "The import template does not read, so the shot keeps the camera's name: {why}"
+                    )));
+                }),
+                landed => landed,
+            };
+            match landed {
+                Ok(paths) => {
+                    self.waiting.pop_front();
+                    say(News::Landed(paths));
+                }
+                Err(e) => {
+                    let why = format!("Cannot save the shot {}: {e}", files[0].0);
+                    return say(News::Waiting(Waiting {
+                        shots: self.waiting(),
+                        why,
+                        full: self.full(),
+                    }));
+                }
+            }
+        }
+        say(News::Waiting(Waiting::default()));
     }
 }
 
 /// The session on the camera `link` opens: shoot, focus, at the point `slot` holds too, and change
-/// settings when asked, poll for shots and land each in `folder` named by `template`, tell the
-/// settings of the strip as they change and, while the tab is in front, leave each live-view frame
-/// in `slot`, until the tab lets go of its end of `asked` or the camera goes.
+/// settings when asked, poll for shots and land each by `landing`, tell the settings of the strip
+/// as they change and, while the tab is in front, leave each live-view frame in `slot`, until the
+/// tab lets go of its end of `asked` or the camera goes.
 pub fn session(
     link: impl FnOnce() -> colibri_camera::Result<Box<dyn Transport>>,
-    mut folder: PathBuf,
-    template: &str,
+    landing: &Mutex<Landing>,
     asked: &mpsc::Receiver<Command>,
     say: &dyn Fn(News),
     slot: &Slot,
@@ -161,8 +250,8 @@ pub fn session(
         info.manufacturer, info.model
     )));
     let model = info.model.clone();
-    // `{seq}` counts this session's shots from the first free number.
-    let mut next = 1;
+    // Whether the shots that wait leave no room for more.
+    let mut full = false;
     // Whether the tab is in front, when the live view may be asked for again after the camera
     // failed a frame and whether that was told, and whether no frame was ready when last asked.
     let (mut live, mut resume, mut told_stall, mut waiting) = (false, Instant::now(), false, false);
@@ -170,7 +259,15 @@ pub fn session(
     // Whether the tab was told that the camera holds a point.
     let mut held = false;
     let failed = loop {
+        // As it was while the tab has them tried again, which the camera need not wait for.
+        if let Ok(landing) = landing.try_lock() {
+            full = landing.full();
+        }
         match asked.try_recv() {
+            Ok(Command::Shoot) if full => {
+                let why = "Cannot shoot until the shots that wait are saved";
+                say(News::Note(why.into()));
+            }
             Ok(Command::Shoot) => match camera.shoot() {
                 Ok(true) => {}
                 Ok(false) => say(News::NoFocus),
@@ -189,7 +286,7 @@ pub fn session(
                         Ok(true) => {}
                         Ok(false) => say(News::NoFocus),
                         Err(e @ (ManualFocus | NoPoint)) => {
-                            say(News::Lost(format!("Cannot focus there: {e}")));
+                            say(News::Note(format!("Cannot focus there: {e}")));
                         }
                         Err(e) => break Some(format!("Cannot focus: {e}")),
                     },
@@ -197,13 +294,12 @@ pub fn session(
                     Some(Point::Cancel) => {
                         if let Err(e) = camera.cancel_point() {
                             let why = format!("Cannot let the camera choose the focus: {e}");
-                            say(News::Lost(why));
+                            say(News::Note(why));
                         }
                     }
                     None => {}
                 }
             }
-            Ok(Command::Folder(to)) => (folder, next) = (to, 1),
             Ok(Command::Live(on)) => live = on,
             // A camera gone fails the poll right after.
             Ok(Command::Set(code, value)) => {
@@ -224,12 +320,16 @@ pub fn session(
             (true, false) => Duration::ZERO,
             (true, true) => RETRY,
         };
-        let shots = match camera.poll(wait) {
+        let polled = match full {
+            true => camera.look(wait).map(|()| Vec::new()),
+            false => camera.poll(wait),
+        };
+        let shots = match polled {
             Ok(shots) => shots,
             Err(e) => break Some(format!("Cannot reach the camera: {e}")),
         };
         for shot in shots {
-            land(read(shot), &folder, template, &model, &mut next, say);
+            lock(landing).land(read(shot), &model, say);
         }
         let settings: Vec<Prop> = (SETTINGS.iter())
             .filter_map(|(code, _)| camera.props().iter().find(|p| p.code == *code).cloned())
@@ -266,7 +366,7 @@ pub fn session(
                 resume = Instant::now() + STALLED;
                 say(News::Stalled);
                 if !std::mem::replace(&mut told_stall, true) {
-                    say(News::Lost(format!(
+                    say(News::Note(format!(
                         "The camera gave no live-view frame: {e}"
                     )));
                 }
@@ -275,7 +375,7 @@ pub fn session(
     };
     // The files read and still waiting for a partner, which the camera holds no more.
     for shot in camera.rest() {
-        land(read(shot), &folder, template, &model, &mut next, say);
+        lock(landing).land(read(shot), &model, say);
     }
     if failed.is_none()
         && let Err(e) = camera.close()
@@ -286,22 +386,20 @@ pub fn session(
 }
 
 /// The receiver's thread: land each shot it hears of in `folder` named by `template`, tell what
-/// it notes and take another folder when asked, until the tab hangs up on `asked`, then land what
-/// it holds and stop listening.
+/// it notes and take another folder when asked, or try the shots that wait again when asked for the
+/// same, until the tab hangs up on `asked`, then land what it holds and stop listening. A shot that
+/// still waits then lies in its folder until the next receiver for it.
 pub fn take(
     mut receiver: Receiver,
-    mut folder: PathBuf,
-    template: &str,
+    mut landing: Landing,
     asked: &mpsc::Receiver<PathBuf>,
     say: &dyn Fn(News),
 ) {
-    // `{seq}` counts the shots since the switch went on from the first free number.
-    let mut next = 1;
     loop {
         match asked.try_recv() {
             Ok(to) => {
                 receiver.move_to(&to);
-                (folder, next) = (to, 1);
+                landing.move_to(to, say);
             }
             Err(mpsc::TryRecvError::Disconnected) => break,
             Err(mpsc::TryRecvError::Empty) => {}
@@ -309,14 +407,15 @@ pub fn take(
         for heard in receiver.poll(POLL) {
             match heard {
                 // The camera's name comes from the photo's EXIF.
-                Heard::Shot(shot) => land(uploaded(shot), &folder, template, "", &mut next, say),
-                Heard::Note(note) => say(News::Lost(note)),
+                Heard::Shot(shot) => landing.land(uploaded(shot), "", say),
+                Heard::Note(note) => say(News::Note(note)),
             }
         }
     }
     for shot in receiver.rest() {
-        land(uploaded(shot), &folder, template, "", &mut next, say);
+        landing.land(uploaded(shot), "", say);
     }
+    landing.try_all(say);
 }
 
 #[cfg(test)]

@@ -644,8 +644,11 @@ impl Window {
         });
         let weak = Rc::downgrade(self);
         pane.tabs
-            .connect_close_page(move |_, page| match weak.upgrade() {
-                Some(window) => crate::terminal::close_page(&window, page),
+            .connect_close_page(move |tabs, page| match weak.upgrade() {
+                Some(window) => match crate::camera::close_page(&window, tabs, page) {
+                    glib::Propagation::Proceed => crate::terminal::close_page(&window, page),
+                    asked => asked,
+                },
                 None => glib::Propagation::Proceed,
             });
         let weak = Rc::downgrade(self);

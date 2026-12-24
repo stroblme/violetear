@@ -1,7 +1,8 @@
 //! The Camera tab's drills on the camera crate's fake camera, `COLIBRI_BENCH_CAMERA`, which reaches
 //! the app only through `camera::open_with` and never as a USB device, and
 //! `COLIBRI_BENCH_CAMERA_WIFI`, which reaches it through Connect over Wi-Fi… and the fake PTP/IP
-//! responder standing in for the camera's SSH forward.
+//! responder standing in for the camera's SSH forward, and `COLIBRI_BENCH_CAMERA_WAITING`, whose
+//! shots cannot be saved at first.
 
 use super::loupe::xtest;
 use super::sidebar::descendants;
@@ -9,11 +10,12 @@ use super::{after_paint, fail, ms, quit, ready, shot, soon, until};
 use crate::camera::wifi::{Dialog, STAND_IN_KEY};
 use crate::camera::{Camera, PENDING};
 use crate::window::Window;
+use adw::prelude::*;
 use colibri_camera::{EXPOSURE_BIAS, F_NUMBER, Fake, ISO, SHUTTER_SPEED};
 use gtk::glib;
-use gtk::prelude::*;
 use std::cell::Cell;
 use std::net::{Ipv4Addr, SocketAddr, TcpStream};
+use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::time::{Duration, Instant};
@@ -222,6 +224,180 @@ async fn drill(weak: std::rc::Weak<Window>, root: PathBuf, picture: Option<PathB
     })
     .await;
     println!("bench camera closed session=closed ftp=closed");
+    quit(&win);
+}
+
+/// `COLIBRI_BENCH_CAMERA_WAITING`: shoot into a library that takes no file, which keeps the shots
+/// and says so in a banner, have them tried again in vain, see the tab and the window ask before
+/// they close, and land them in order from the banner once the library takes files again, whether
+/// the camera is still there or not. Then give one up, which closes the tab.
+pub fn waiting(window: &Rc<Window>, picture: Option<PathBuf>) {
+    let started = Cell::new(false);
+    after_paint(window, move |window| {
+        let Some(root) = ready(window, 1, WAITING) else {
+            return false;
+        };
+        if !started.replace(true) {
+            glib::spawn_future_local(waiting_drill(Rc::downgrade(window), root, picture.clone()));
+        }
+        false
+    });
+}
+
+const WAITING: &str = "camera-waiting";
+
+async fn waiting_drill(weak: std::rc::Weak<Window>, root: PathBuf, picture: Option<PathBuf>) {
+    let Some(window) = weak.upgrade() else {
+        return;
+    };
+    let win = window.window.downgrade();
+    let failed = |why: &str| -> ! { fail(WAITING, why) };
+    let photo = std::fs::read(root.join(PHOTO)).unwrap_or_else(|e| failed(&e.to_string()));
+    let writable = |on: bool| {
+        let mode = PermissionsExt::from_mode(if on { 0o755 } else { 0o555 });
+        std::fs::set_permissions(&root, mode).unwrap_or_else(|e| failed(&e.to_string()));
+    };
+    let shoot = || {
+        WidgetExt::activate_action(&window.window, "win.shoot", None)
+            .unwrap_or_else(|_| failed("Shoot was not offered"))
+    };
+    // Each once what slides or fades in has settled.
+    let picture_of = async |name: &str| {
+        glib::timeout_future(Duration::from_millis(600)).await;
+        if let Some(path) = (picture.as_ref()).map(|p| p.with_extension(format!("{name}.png"))) {
+            until(&win, || shot(&window.window, &path).then_some(())).await;
+        }
+    };
+    let click = async |widget: Option<gtk::Widget>| {
+        let at = widget.and_then(|w| w.compute_bounds(&window.window));
+        let at = at
+            .unwrap_or_else(|| failed("nothing to click showed"))
+            .center();
+        // The window's frame lies between the window and its surface.
+        let (dx, dy) = window.window.surface_transform();
+        let (x, y) = (f64::from(at.x()) + dx, f64::from(at.y()) + dy);
+        xtest(&format!("move {x:.0} {y:.0}; focus; down; up")).await;
+    };
+    window.shell.update(|c| c.import_template = TEMPLATE.into());
+    let fake = Fake::new(photo.clone());
+    let camera = connect(&window, &fake).await;
+    let within = |parent: &gtk::Widget, found: &dyn Fn(&gtk::Widget) -> bool| {
+        descendants(parent).into_iter().find(|w| found(w))
+    };
+    let banner = within(camera.page.upcast_ref(), &|w| w.is::<adw::Banner>())
+        .and_downcast::<adw::Banner>()
+        .unwrap_or_else(|| failed("the tab has no banner"));
+    let says = |start: &str| {
+        let title = banner.title().to_string();
+        (banner.is_revealed() && title.starts_with(start)).then_some(title)
+    };
+    let again = || within(banner.upcast_ref(), &|w| w.is::<gtk::Button>());
+    let toasted = || {
+        let toast = |w: &gtk::Widget| {
+            (w.downcast_ref::<gtk::Label>()).is_some_and(|l| l.label().starts_with("Cannot save"))
+        };
+        within(window.toasts.widget().upcast_ref(), &toast).is_some()
+    };
+    let asked = async |answer: &str| {
+        let never = "nothing asked before the shots were lost";
+        let alert = soon(&win, 10, WAITING, never, || {
+            (window.window.visible_dialog()).and_downcast::<adw::AlertDialog>()
+        })
+        .await;
+        picture_of(answer).await;
+        let (heading, body) = (alert.heading(), alert.body());
+        // As a click answers, since an `AdwAlertDialog` takes none under Xvfb.
+        alert.emit_by_name::<()>("response", &[&answer.split('-').next()]);
+        alert.close();
+        format!("{:?} {body:?}", heading.unwrap_or_default())
+    };
+
+    writable(false);
+    shoot();
+    soon(&win, 10, WAITING, "the first shot never waited", || {
+        says("1 shot waits")
+    })
+    .await;
+    fake.raw(true);
+    shoot();
+    let never = "the second shot never waited";
+    let said = soon(&win, 10, WAITING, never, || says("2 shots wait")).await;
+    println!("bench camera-waiting said {said:?}");
+    picture_of("waiting").await;
+    let gone = || (!toasted()).then_some(());
+    soon(&win, 10, WAITING, "the toast never went", gone).await;
+    click(again()).await;
+    let never = "Try Again never said that the shots still cannot be saved";
+    soon(&win, 10, WAITING, never, || toasted().then_some(())).await;
+    if says("2 shots wait").is_none() {
+        failed("a try in vain lost a shot");
+    }
+    picture_of("again").await;
+
+    xtest("key ctrl+w").await;
+    println!(
+        "bench camera-waiting tab asked {}",
+        asked("cancel-tab").await
+    );
+    fake.mute();
+    let never = "the session never ended with its camera";
+    soon(&win, 10, WAITING, never, || (!camera.ready()).then_some(())).await;
+    picture_of("gone").await;
+    click(within(window.window.upcast_ref(), &|w| {
+        w.is::<gtk::Button>() && w.has_css_class("close") && w.is_mapped()
+    }))
+    .await;
+    println!(
+        "bench camera-waiting window asked {}",
+        asked("cancel-window").await
+    );
+    glib::timeout_future(Duration::from_millis(600)).await;
+    if window.page_of(&camera.page).is_none() || says("2 shots wait").is_none() {
+        failed("Cancel lost the shots");
+    }
+
+    writable(true);
+    click(again()).await;
+    let never = "the shots never landed once the folder took files";
+    let landed = || (camera.paths.borrow().len() == 2 && !banner.is_revealed()).then_some(());
+    soon(&win, 10, WAITING, never, landed).await;
+    let names: Vec<String> = (camera.paths.borrow().iter().flatten())
+        .map(|path| {
+            path.strip_prefix(&root)
+                .unwrap_or(path)
+                .display()
+                .to_string()
+        })
+        .collect();
+    println!("bench camera-waiting landed {}", names.join(","));
+    let jpegs = [0, 1].map(|n| std::fs::read(&camera.paths.borrow()[n][0]).unwrap_or_default());
+    if names != ["tether_001.JPG", "tether_002.JPG", "tether_002.ARW"] || jpegs != [&*photo; 2] {
+        failed("the shots that waited landed out of order or changed");
+    }
+    picture_of("landed").await;
+
+    writable(false);
+    let last = Fake::new(photo);
+    connect(&window, &last).await;
+    shoot();
+    let never = "the shot to give up never waited";
+    soon(&win, 10, WAITING, never, || says("1 shot waits")).await;
+    xtest("key ctrl+w").await;
+    let said = asked("discard").await;
+    let never = "Discard never closed the tab";
+    let closed = || window.page_of(&camera.page).is_none().then_some(());
+    soon(&win, 10, WAITING, never, closed).await;
+    writable(true);
+    // A tab that came back would do so as the session ends.
+    glib::timeout_future(Duration::from_millis(600)).await;
+    let kept = camera.paths.borrow().len();
+    println!(
+        "bench camera-waiting discarded {said} landed={kept} closed={}",
+        closed().is_some()
+    );
+    if kept != 2 || closed().is_none() {
+        failed("a shot given up landed or brought the tab back");
+    }
     quit(&win);
 }
 

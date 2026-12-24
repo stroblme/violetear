@@ -14,11 +14,13 @@ mod ftp;
 mod point;
 pub mod wifi;
 
+use crate::toasts::Toast;
 use crate::window::Window;
 use crate::work::off_thread;
 use adw::prelude::*;
 use colibri_camera::{Form, Prop, SETTINGS, Transport, Value};
-use colibri_tether::{Command, News, Slot, lock};
+use colibri_tether::{Command, Landing, News, Slot, Waiting, lock};
+use futures_channel::mpsc::UnboundedSender;
 use gtk::{gdk, gio, glib};
 use point::Live;
 use std::cell::{Cell, RefCell};
@@ -107,6 +109,8 @@ impl Dial {
 
 pub struct Camera {
     pub page: gtk::Box,
+    /// Says how many shots wait to land and why, with Try Again.
+    banner: adw::Banner,
     stage: gtk::Stack,
     status: adw::StatusPage,
     retry: gtk::Button,
@@ -138,6 +142,12 @@ pub struct Camera {
     /// The template the session names them by, under that folder.
     template: RefCell<String>,
     commands: RefCell<Option<mpsc::Sender<Command>>>,
+    /// What lands the sessions' shots and keeps those that cannot land, whatever session is up.
+    landing: RefCell<Arc<Mutex<Landing>>>,
+    /// How the shots it keeps stand, by its last try.
+    waiting: RefCell<Waiting>,
+    /// Tells the tab the news of the session of that number.
+    tell: UnboundedSender<(u64, News)>,
     /// The camera's name while a session is up.
     ready: RefCell<Option<String>>,
     /// Counts the sessions started, so only the newest one's news lands.
@@ -213,15 +223,6 @@ fn made(window: &Rc<Window>) -> Option<Rc<Camera>> {
         let folder = window.grid().map(|g| g.folder()).unwrap_or_default();
         let camera = Camera::new(window, folder);
         window.camera.replace(Some(camera.clone()));
-        // The shots the camera handed over land before the window goes, since the process may
-        // end with it.
-        let weak = Rc::downgrade(&camera);
-        window.window.connect_close_request(move |_| {
-            if let Some(camera) = weak.upgrade() {
-                camera.finish();
-            }
-            glib::Propagation::Proceed
-        });
         camera
     }))
 }
@@ -351,15 +352,19 @@ impl Camera {
         bar.append(&pick);
         bar.append(&ftp.switch);
         bar.append(&shoot);
+        let banner = adw::Banner::builder().button_label("_Try Again").build();
         let page = gtk::Box::new(gtk::Orientation::Vertical, 0);
+        page.append(&banner);
         page.append(&stage);
         page.append(&settings);
         page.append(&gtk::Separator::new(gtk::Orientation::Horizontal));
         page.append(&shots);
         page.append(&ftp.panel);
         page.append(&bar);
+        let (tell, mut news) = futures_channel::mpsc::unbounded();
         let camera = Rc::new(Camera {
             page,
+            banner,
             stage,
             status,
             retry,
@@ -379,6 +384,9 @@ impl Camera {
             folder: RefCell::new(folder),
             template: RefCell::default(),
             commands: RefCell::default(),
+            landing: RefCell::new(unlanded()),
+            waiting: RefCell::default(),
+            tell,
             ready: RefCell::default(),
             session: Cell::new(0),
             looking: Cell::new(false),
@@ -396,6 +404,25 @@ impl Camera {
         });
         camera.show_folder();
         camera.connect_point();
+        let weak = Rc::downgrade(&camera);
+        glib::spawn_future_local(async move {
+            while let Ok((nth, news)) = news.recv().await {
+                let Some(camera) = weak.upgrade() else {
+                    return;
+                };
+                // A session that was closed or replaced is still heard of its last shots, where
+                // they could not land.
+                if camera.session.get() == nth || matches!(news, News::Waiting(_)) {
+                    camera.heard(news);
+                }
+            }
+        });
+        let weak = Rc::downgrade(&camera);
+        camera.banner.connect_button_clicked(move |_| {
+            if let Some(camera) = weak.upgrade() {
+                camera.try_again();
+            }
+        });
         for dial in &camera.dials {
             let (weak, code) = (Rc::downgrade(&camera), dial.code);
             dial.dropdown.connect_selected_notify(move |dropdown| {
@@ -587,7 +614,9 @@ impl Camera {
             return;
         };
         let (commands, asked) = mpsc::channel();
-        let (tell, mut news) = futures_channel::mpsc::unbounded();
+        let nth = self.session.get() + 1;
+        self.session.set(nth);
+        let (tell, landing) = (self.tell.clone(), self.landing.borrow().clone());
         let folder = root.join(&*self.folder.borrow());
         let template = window.shell.config.borrow().import_template.clone();
         self.template.replace(template.clone());
@@ -607,9 +636,10 @@ impl Camera {
                     {
                         return;
                     }
-                    let _ = tell.unbounded_send(news);
+                    let _ = tell.unbounded_send((nth, news));
                 };
-                colibri_tether::session(link, folder, &template, &asked, &say, &slot);
+                lock(&landing).begin(folder, template);
+                colibri_tether::session(link, &landing, &asked, &say, &slot);
                 drop(finished);
             });
         if let Err(e) = started {
@@ -636,16 +666,6 @@ impl Camera {
         let over = (self.wifi.borrow().as_ref())
             .map(|login| format!("Over Wi-Fi to the camera at {}", login.address));
         self.say("Connecting", over.as_deref().unwrap_or_default(), true);
-        let (weak, nth) = (Rc::downgrade(self), self.session.get() + 1);
-        self.session.set(nth);
-        glib::spawn_future_local(async move {
-            while let Ok(news) = news.recv().await {
-                match weak.upgrade() {
-                    Some(camera) if camera.session.get() == nth => camera.heard(news),
-                    _ => return,
-                }
-            }
-        });
     }
 
     fn heard(self: &Rc<Self>, news: News) {
@@ -700,10 +720,75 @@ impl Camera {
                 }
             }
             News::Landed(paths) => self.landed(&window, paths),
-            News::Lost(why) => window.toast(&why),
+            News::Waiting(now) => {
+                if now.shots > 0 && window.page_of(&self.page).is_none() {
+                    window.bring_up(&self.page, "camera-photo-symbolic", "Camera");
+                }
+                self.waits(&self.waiting, now);
+            }
+            News::Note(note) => window.toast(&note),
             News::Ended(why) => self.ended(why),
         }
         window.sync_front();
+    }
+
+    /// Take how the shots that wait stand `now`, those `of` the session or the FTP receiver, with a
+    /// toast as the first comes to wait or a try fails again, since the tab may be behind another.
+    fn waits(self: &Rc<Self>, of: &RefCell<Waiting>, now: Waiting) {
+        let (before, why) = (of.replace(now.clone()).shots, now.why);
+        self.show_waiting();
+        if let Some(window) = (self.window.upgrade())
+            .filter(|_| now.shots > 0 && (before == 0 || now.shots <= before))
+        {
+            let weak = Rc::downgrade(self);
+            window
+                .toasts
+                .add(Toast::new(&why).button("_Try Again", move || {
+                    if let Some(camera) = weak.upgrade() {
+                        camera.try_again();
+                    }
+                }));
+        }
+    }
+
+    /// Say in the banner how many shots wait to land and why.
+    fn show_waiting(&self) {
+        let (session, ftp) = (self.waiting.borrow(), self.ftp.waiting.borrow());
+        let shots = match session.shots + ftp.shots {
+            0 => return self.banner.set_revealed(false),
+            1 => "1 shot waits".to_string(),
+            n => format!("{n} shots wait"),
+        };
+        let why = if session.shots > 0 {
+            &session.why
+        } else {
+            &ftp.why
+        };
+        let full = match session.full {
+            true => " · The camera keeps further shots until they are saved",
+            false => "",
+        };
+        let said = format!("{shots} · {why}{full}");
+        self.banner.set_title(&glib::markup_escape_text(&said));
+        self.banner.set_revealed(true);
+    }
+
+    /// Try to land the shots that wait again.
+    fn try_again(self: &Rc<Self>) {
+        if let Some(root) = self.root() {
+            self.land_in(root.join(&*self.folder.borrow()));
+        }
+    }
+
+    /// Land the shots in `folder` from now on, those that wait first.
+    fn land_in(self: &Rc<Self>, folder: PathBuf) {
+        self.ftp.move_to(&folder);
+        let (landing, tell) = (self.landing.borrow().clone(), self.tell.clone());
+        let nth = self.session.get();
+        glib::spawn_future_local(off_thread("camera", move || {
+            let say = |news| _ = tell.unbounded_send((nth, news));
+            lock(&landing).move_to(folder, &say);
+        }));
     }
 
     /// Show a shot that landed at the end of the strip and on the stage.
@@ -879,7 +964,7 @@ impl Camera {
             );
     }
 
-    fn set_folder(&self, root: &Path, path: &Path) {
+    fn set_folder(self: &Rc<Self>, root: &Path, path: &Path) {
         let Ok(rel) = path.strip_prefix(root) else {
             if let Some(window) = self.window.upgrade() {
                 window.toast("Shots land only in a folder of the library");
@@ -888,10 +973,7 @@ impl Camera {
         };
         self.folder.replace(rel.to_string_lossy().into_owned());
         self.show_folder();
-        if let Some(commands) = self.commands.borrow().as_ref() {
-            let _ = commands.send(Command::Folder(path.to_path_buf()));
-        }
-        self.ftp.move_to(path);
+        self.land_in(path.to_path_buf());
     }
 
     /// Whether a session is up, which Shoot needs.
@@ -956,10 +1038,19 @@ impl Camera {
         descendant(dial.dropdown.upcast_ref())
     }
 
-    /// End the session and the FTP receiver and wait for both, [`FINISH`] at most, as the window
-    /// closes.
-    fn finish(&self) {
-        self.clear();
+    /// End the session and the FTP receiver, as the window or the library goes, and wait for what
+    /// the camera handed over to land, [`FINISH`] at most. Answers how many shots could not land
+    /// and would go too, those an FTP receiver leaves in their folder left out. Where some wait
+    /// already nothing ends, so the question about them can be cancelled.
+    fn finish(&self) -> usize {
+        let waiting = self.waiting.borrow().shots;
+        if waiting > 0 {
+            return waiting;
+        }
+        self.looking.set(false);
+        self.commands.take();
+        self.ready.take();
+        self.ftp.switch.set_active(false);
         let until = Instant::now() + FINISH;
         for done in [self.done.take(), self.ftp.done.take()]
             .into_iter()
@@ -967,6 +1058,34 @@ impl Camera {
         {
             let _ = done.recv_timeout(until.saturating_duration_since(Instant::now()));
         }
+        // One still being saved would go as well.
+        (self.landing.borrow().try_lock()).map_or(1, |landing| landing.waiting())
+    }
+
+    /// Ask whether to give up the `shots` that wait, again where more came to wait meanwhile, and
+    /// let go of them where the answer is yes.
+    async fn give_up(&self, mut shots: usize) -> bool {
+        while let Some(window) = self.window.upgrade() {
+            if !ask_to_discard(&window, shots).await {
+                return false;
+            }
+            let landing = self.landing.borrow().clone();
+            match landing.try_lock() {
+                Ok(landing) if landing.waiting() > shots => shots = landing.waiting(),
+                Ok(mut landing) => {
+                    landing.give_up();
+                    break;
+                }
+                // One being saved holds it, maybe for good.
+                Err(_) => {
+                    self.landing.replace(unlanded());
+                    break;
+                }
+            }
+        }
+        self.waiting.take();
+        self.show_waiting();
+        true
     }
 
     /// End the session and the FTP receiver, on their own threads, as the tab closes, and pass
@@ -979,6 +1098,85 @@ impl Camera {
         self.session.set(self.session.get() + 1);
         self.ftp.switch.set_active(false);
     }
+}
+
+/// What lands the shots, with none waiting and no folder until a session begins.
+fn unlanded() -> Arc<Mutex<Landing>> {
+    Arc::new(Mutex::new(Landing::new(PathBuf::new(), String::new())))
+}
+
+/// Ask whether to discard `shots` that could not be saved.
+async fn ask_to_discard(window: &Window, shots: usize) -> bool {
+    let body = match shots {
+        1 => "One shot could not be saved, and it will be lost".to_string(),
+        n => format!("{n} shots could not be saved, and they will be lost"),
+    };
+    let dialog = adw::AlertDialog::builder()
+        .heading("Discard Unsaved Shots?")
+        .body(body)
+        .close_response("cancel")
+        .default_response("cancel")
+        .build();
+    dialog.add_responses(&[("cancel", "_Cancel"), ("discard", "_Discard")]);
+    dialog.set_response_appearance("discard", adw::ResponseAppearance::Destructive);
+    dialog.choose_future(Some(&window.window)).await == "discard"
+}
+
+/// Run `then` once the Camera tab of `window` has ended its session and let go of its shots, asking
+/// first where some could not be saved, as the library it lands them in goes.
+pub(crate) fn leave(window: &Rc<Window>, then: impl FnOnce(&Rc<Window>) + 'static) {
+    let camera = window.camera.borrow().clone();
+    let left = camera.map(|camera| (camera.finish(), camera));
+    let Some((shots, camera)) = left.filter(|(shots, _)| *shots > 0) else {
+        return then(window);
+    };
+    let weak = Rc::downgrade(window);
+    glib::spawn_future_local(async move {
+        if camera.give_up(shots).await
+            && let Some(window) = weak.upgrade()
+        {
+            then(&window);
+        }
+    });
+}
+
+/// End the session as `window` closes, and keep it open to ask first where shots could not be
+/// saved.
+pub(crate) fn close_window(window: &Rc<Window>) -> glib::Propagation {
+    let camera = window.camera.borrow().clone();
+    let left = camera.map(|camera| (camera.finish(), camera));
+    let Some((shots, camera)) = left.filter(|(shots, _)| *shots > 0) else {
+        return glib::Propagation::Proceed;
+    };
+    let closing = window.window.downgrade();
+    glib::spawn_future_local(async move {
+        if camera.give_up(shots).await
+            && let Some(closing) = closing.upgrade()
+        {
+            closing.close();
+        }
+    });
+    glib::Propagation::Stop
+}
+
+/// Close Tab on the Camera tab asks first where shots could not be saved.
+pub(crate) fn close_page(
+    window: &Rc<Window>,
+    tabs: &adw::TabView,
+    page: &adw::TabPage,
+) -> glib::Propagation {
+    let camera = window.camera.borrow().clone();
+    let camera = camera.filter(|c| page.child() == *c.page.upcast_ref::<gtk::Widget>());
+    let left = camera.map(|camera| (camera.waiting.borrow().shots, camera.clone()));
+    let Some((shots, camera)) = left.filter(|(shots, _)| *shots > 0) else {
+        return glib::Propagation::Proceed;
+    };
+    let (tabs, page) = (tabs.clone(), page.clone());
+    glib::spawn_future_local(async move {
+        let given_up = camera.give_up(shots).await;
+        tabs.close_page_finish(&page, given_up);
+    });
+    glib::Propagation::Stop
 }
 
 /// Bring the choice selected into view each time `dropdown` pops its list up, which GTK leaves

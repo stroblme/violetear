@@ -314,7 +314,8 @@ pub enum Held {
 /// `next` moves past it, so a session counts its shots from the first free number in the folder.
 /// A template without `{seq}` takes the import's first free suffix instead. Each file lands as an
 /// import's copy does, a synced file renamed in that never replaces, and a name another file took
-/// meanwhile has the shot try the next.
+/// meanwhile has the shot try the next. A shot that fails to land leaves nothing in the folder, so
+/// it can be tried again, and a folder that is gone is not made afresh, as [`run`] makes none.
 pub fn land_shot(
     folder: &Path,
     template: &str,
@@ -323,6 +324,9 @@ pub fn land_shot(
     next: &mut usize,
 ) -> Result<Vec<PathBuf>> {
     let template = Template::parse(template)?;
+    if !folder.is_dir() {
+        return Err(Error::NotFound(folder.display().to_string()));
+    }
     let mut files: Vec<&(String, Held)> = files.iter().collect();
     files.sort_by_key(|(name, _)| (Kind::of(Path::new(name)) != Some(Kind::Image), name.clone()));
     let first = files
@@ -377,21 +381,16 @@ pub fn land_shot(
     }
 }
 
-/// Put each of `files` in its place in `dests`, taking back those landed where a later one
-/// finds its name taken, so a pair lands whole under one name. A write that fails otherwise keeps
-/// what landed, since the camera holds the shot no more.
+/// Put each of `files` in its place in `dests`, taking back those landed where a later one fails,
+/// so a pair lands whole under one name.
 fn land(files: &[&(String, Held)], dests: &[PathBuf]) -> Result<()> {
     for (i, ((_, held), dest)) in files.iter().zip(dests).enumerate() {
         if let Err(e) = place(held, dest) {
-            if matches!(e, Error::Exists(_)) {
-                for ((_, held), landed) in files.iter().zip(dests).take(i) {
-                    let _ = match held {
-                        Held::File(from) if !from.exists() => crate::fs::rename_new(landed, from),
-                        _ => {
-                            std::fs::remove_file(landed).map_err(|e| Error::io(landed.display(), e))
-                        }
-                    };
-                }
+            for ((_, held), landed) in files.iter().zip(dests).take(i) {
+                let _ = match held {
+                    Held::File(from) if !from.exists() => crate::fs::rename_new(landed, from),
+                    _ => std::fs::remove_file(landed).map_err(|e| Error::io(landed.display(), e)),
+                };
             }
             return Err(e);
         }
@@ -674,6 +673,30 @@ mod tests {
         let one = [("DSC00001.JPG".to_string(), Held::Bytes(jpeg))];
         let landed = land_shot(folder, "{year}/{name}", &one, "ILCE-7CM2", &mut next).unwrap();
         assert_eq!(landed, [folder.join("2025/DSC00001-1.JPG")]);
+    }
+
+    #[test]
+    fn a_tethered_shot_that_fails_part_way_leaves_nothing_and_keeps_its_files() {
+        let tmp = tempfile::tempdir().unwrap();
+        let (folder, jpeg) = (tmp.path().join("shots"), tmp.path().join("upload"));
+        std::fs::create_dir(&folder).unwrap();
+        std::fs::write(&jpeg, "jpeg").unwrap();
+        // The JPEG lands first, and the RAW, gone, then fails.
+        let pair = [
+            ("DSC00001.JPG".to_string(), Held::File(jpeg.clone())),
+            (
+                "DSC00001.ARW".to_string(),
+                Held::File(tmp.path().join("gone")),
+            ),
+        ];
+        let land = |folder: &Path, pair: &[_]| land_shot(folder, "{name}", pair, "", &mut 1);
+        assert!(matches!(land(&folder, &pair), Err(Error::NotFound(_))));
+        assert_eq!(std::fs::read_dir(&folder).unwrap().count(), 0);
+        assert_eq!(std::fs::read(&jpeg).unwrap(), b"jpeg");
+        // A folder that is gone, as on a drive unplugged, is not made afresh.
+        std::fs::remove_dir(&folder).unwrap();
+        assert!(matches!(land(&folder, &pair[..1]), Err(Error::NotFound(_))));
+        assert!(!folder.exists() && jpeg.exists());
     }
 
     #[test]

@@ -567,6 +567,18 @@
 //!   not take `2025/2025-08-03/DSC00001.JPG`, the config or known_hosts did not keep the camera or
 //!   kept it once forgotten, what the dialog says was out of view, or it did not say that the
 //!   password stays in the keyring, which the private bus lacks.
+//! - `COLIBRI_BENCH_CAMERA_WAITING=1` (or `<file.png>` for
+//!   `<file>.{waiting,again,cancel-tab,gone,cancel-window,landed,discard}.png`) with a folder
+//!   inside `/tmp`: takes the write permission off the library's root, shoots one photo and a
+//!   RAW+JPEG pair with the fake camera and prints `bench camera-waiting said "<banner>"` once the
+//!   tab's banner says that both wait and why. A real click on its Try Again says again that they
+//!   cannot be saved, a real Ctrl+W prints `bench camera-waiting tab asked "<heading>" "<body>"`,
+//!   and with the camera gone a real click on the window's close button prints `bench
+//!   camera-waiting window asked …`, each answered with Cancel. With the permission back a click on
+//!   Try Again prints `bench camera-waiting landed tether_001.JPG,tether_002.JPG,tether_002.ARW`,
+//!   and one more shot that waits prints `bench camera-waiting discarded "<heading>" "<body>"
+//!   landed=2 closed=true` once Discard closed the tab. It exits 1 where a shot was lost, landed
+//!   out of order or changed, or nothing asked (`camera.rs`).
 //! - `COLIBRI_BENCH_RAW=1` (or a folder for pictures of the grid and the loupe) with a folder
 //!   inside `/tmp`: writes a DNG of `IMG_0106.JPG` beside it, shows the Alps folder with every
 //!   photo on its own and prints `bench raw cell thumbnail=<w>x<h> placeholder=missing` once the
@@ -797,6 +809,9 @@ pub fn install_bench_hooks(window: &Rc<Window>) {
     }
     if let Some(shot) = shot("COLIBRI_BENCH_CAMERA_WIFI") {
         camera::wifi(window, shot);
+    }
+    if let Some(shot) = shot("COLIBRI_BENCH_CAMERA_WAITING") {
+        camera::waiting(window, shot);
     }
     if let Some(shots) = std::env::var_os("COLIBRI_BENCH_RAW") {
         previews::raw(window, PathBuf::from(shots));
