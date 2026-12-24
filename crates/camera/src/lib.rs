@@ -84,6 +84,10 @@ pub enum Error {
     Locked,
     #[error("the camera has no card in this slot (0x{0:04x})")]
     NoCard(u16),
+    /// A page of the card's shots without the shot it was asked from, so some between the two may be
+    /// missing. The listing ends there, while the session goes on.
+    #[error("its photos no longer follow on from those listed before, so list the card anew")]
+    OutOfStep,
     /// What a file of the card is written to failed, a full disk above all.
     #[error("{0}")]
     Write(std::io::Error),
@@ -350,7 +354,7 @@ impl Camera {
             return Ok(true);
         }
         loop {
-            if ptp::number(&self.props, ptp::OBJECT_IN_MEMORY).is_some_and(|n| n != 0) {
+            if self.holds_files() {
                 return Ok(true);
             }
             match ptp::number(&self.props, FOCUS_FOUND) {
@@ -388,7 +392,7 @@ impl Camera {
     /// of Shoot never waits behind it.
     pub fn frame(&mut self) -> Result<Option<Frame>> {
         // Unread files stall the camera, and no recording shows a frame read meanwhile is safe.
-        if ptp::number(&self.props, ptp::OBJECT_IN_MEMORY).is_some_and(|n| n != 0) {
+        if self.holds_files() {
             return Ok(None);
         }
         let handle = [ptp::LIVE_VIEW];
@@ -407,6 +411,11 @@ impl Camera {
         };
         let frame = ptp::live_view(&frame).ok_or(Error::Garbled("a live-view frame"))?;
         Ok(Some(frame))
+    }
+
+    /// Whether the settings last read say that a file waits in the camera's memory, or is about to.
+    pub fn holds_files(&self) -> bool {
+        ptp::number(&self.props, ptp::OBJECT_IN_MEMORY).is_some_and(|n| n != 0)
     }
 
     /// Press `button` where `value` is 2 and let go of it where it is 1.

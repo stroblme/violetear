@@ -50,7 +50,7 @@ const READABLE: u16 = 0xd1d4;
 /// How long a card is given to become readable, as a session can be up before the card is, and how
 /// long between two looks. The a7C II said 1 at the first look, and a card that takes longer can be
 /// opened again in the same session.
-const MOUNT: Duration = Duration::from_secs(2);
+pub const MOUNT: Duration = Duration::from_secs(2);
 const LOOK: Duration = Duration::from_millis(300);
 
 /// The most shots a page holds, the one number the a7C II was seen to take.
@@ -245,8 +245,9 @@ impl Card {
         let full = page.shots.len() == PAGE;
         if let Some((id, at)) = self.last {
             if !page.shots.iter().any(|shot| shot.id == id) {
-                // The camera adds another zone than it was asked with, so it may have left out some.
-                return Err(Error::Garbled("a page without the shot it was asked from"));
+                // The camera adds another zone than it was asked with, so it may have left out some,
+                // or that shot was deleted meanwhile.
+                return Err(Error::OutOfStep);
             }
             if full && last.is_some_and(|(_, to)| to <= at) {
                 // Asked on from here, it would answer the same page for ever.
@@ -305,8 +306,7 @@ impl Camera {
         let start = Instant::now();
         loop {
             self.read_props()?;
-            let code = READABLE + slot as u16 - 1;
-            if (self.props.iter().find(|p| p.code == code)).is_none_or(readable) {
+            if self.card_readable(slot) {
                 return Ok(());
             }
             if start.elapsed() >= MOUNT {
@@ -314,6 +314,12 @@ impl Camera {
             }
             std::thread::sleep(LOOK);
         }
+    }
+
+    /// Whether the settings last read say that the card in `slot` can be read, or nothing of it.
+    pub fn card_readable(&self, slot: Slot) -> bool {
+        let code = READABLE + slot as u16 - 1;
+        (self.props.iter().find(|p| p.code == code)).is_none_or(readable)
     }
 
     /// The next shots of the card [`Camera::open_card`] opened, the newest day first and each shot
@@ -866,8 +872,8 @@ mod tests {
         let mut camera = connect(&fake);
         camera.open_card(Slot::One).unwrap();
         assert_eq!(camera.next_shots().unwrap().unwrap().len(), PAGE);
-        let lost = camera.next_shots();
-        assert!(matches!(lost, Err(Error::Garbled(what)) if what.contains("without the shot")));
+        let lost = camera.next_shots().unwrap_err();
+        assert!(matches!(lost, Error::OutOfStep) && lost.to_string().contains("anew"));
         // Nothing more is asked, and the session goes on.
         assert_eq!(camera.next_shots().unwrap(), None);
         assert_eq!(asked(&fake, SHOTS).len(), 2);
