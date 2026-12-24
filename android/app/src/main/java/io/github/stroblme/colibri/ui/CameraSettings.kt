@@ -9,7 +9,6 @@ import android.bluetooth.BluetoothAdapter
 import android.content.ClipData
 import android.content.Intent
 import android.content.pm.PackageManager
-import android.net.Uri
 import android.provider.Settings
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.LocalActivity
@@ -189,7 +188,7 @@ fun CameraSetup(onClose: () -> Unit) {
     val allow = rememberLauncherForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) { answers ->
         // Android asks twice at most and then answers by itself, after which only its settings help.
         if (answers[asked] == false && activity?.shouldShowRequestPermissionRationale(asked) == false) {
-            context.startActivity(Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.fromParts("package", context.packageName, null)))
+            context.openAppPage()
         }
     }
     val open = rememberLauncherForActivityResult(ActivityResultContracts.StartActivityForResult()) {}

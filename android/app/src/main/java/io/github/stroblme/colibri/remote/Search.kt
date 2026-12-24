@@ -6,6 +6,7 @@ import java.net.InetAddress
 import java.net.InetSocketAddress
 import java.net.NetworkInterface
 import java.net.Socket
+import java.util.Enumeration
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
@@ -41,19 +42,39 @@ internal class Own(val on: String, val address: InetAddress, val prefix: Int) {
     }
 }
 
-/** The hosts beside this phone in its Wi-Fi and on its hotspot, but for a network whose connections a VPN takes. */
-internal fun around(): List<String> = NetworkInterface.getNetworkInterfaces().toList().filter { it.isUp }
-    .flatMap { on -> on.interfaceAddresses.map { Own(on.name, it.address, it.networkPrefixLength.toInt()) } }
-    .flatMap { own -> own.hosts().takeIf { it.isNotEmpty() && direct(own.address, it[0]) }.orEmpty() }
-    .map { it.hostAddress!! }
-
 /**
- * The hosts [around] that take a connection where a camera does, or `null` where the phone is in no
- * network to look in. They are sent nothing.
+ * The hosts beside this phone in its Wi-Fi and on its hotspot, but for a network whose connections a
+ * VPN takes. Android names no [interfaces] to an app it refuses the network, and one may go away
+ * while it is looked at.
  */
-suspend fun search(): List<String>? = withContext(asking) {
-    val hosts = around().ifEmpty { return@withContext null }
-    hosts.map { async { it.takeIf { answers(InetSocketAddress(it, PORT)) } } }.awaitAll().filterNotNull()
+internal fun around(interfaces: () -> Enumeration<NetworkInterface>? = NetworkInterface::getNetworkInterfaces): List<String> =
+    runCatching { interfaces()?.toList() }.getOrNull().orEmpty()
+        .flatMap { on -> runCatching { if (on.isUp) on.interfaceAddresses else null }.getOrNull().orEmpty().map { Own(on.name, it.address, it.networkPrefixLength.toInt()) } }
+        .flatMap { own -> own.hosts().takeIf { it.isNotEmpty() && direct(own.address, it[0]) }.orEmpty() }
+        .map { it.hostAddress!! }
+
+/** What stands in the way of a search. */
+enum class Obstacle {
+    /** Android refuses this app every connection. */
+    Barred,
+
+    /** The phone is in no Wi-Fi and its hotspot is off, or a VPN takes their connections. */
+    Offline,
+}
+
+/** What stands in the way of a search now, `null` where there is a network to look in. */
+suspend fun obstacle(): Obstacle? = withContext(Dispatchers.IO) {
+    when {
+        // Android refuses the socket itself without the permission INTERNET, so nothing has to be sent to find out.
+        runCatching { DatagramSocket().close() }.isFailure -> Obstacle.Barred
+        around().isEmpty() -> Obstacle.Offline
+        else -> null
+    }
+}
+
+/** The hosts [around] that take a connection where a camera does. They are sent nothing. */
+suspend fun search(): List<String> = withContext(asking) {
+    around().map { async { it.takeIf { answers(InetSocketAddress(it, PORT)) } } }.awaitAll().filterNotNull()
 }
 
 /** Whether what this phone sends [to] a host leaves [from] its address in that network, and not through a VPN. */

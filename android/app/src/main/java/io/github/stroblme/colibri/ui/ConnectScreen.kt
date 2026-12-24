@@ -51,6 +51,7 @@ import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.compose.LifecycleResumeEffect
 import io.github.stroblme.colibri.R
 import io.github.stroblme.colibri.failure
 import io.github.stroblme.colibri.ffi.CameraKey
@@ -60,9 +61,11 @@ import io.github.stroblme.colibri.ffi.trustCamera
 import io.github.stroblme.colibri.remote.Kept
 import io.github.stroblme.colibri.remote.Link
 import io.github.stroblme.colibri.remote.Login
+import io.github.stroblme.colibri.remote.Obstacle
 import io.github.stroblme.colibri.remote.Place
 import io.github.stroblme.colibri.remote.Remote
 import io.github.stroblme.colibri.remote.RemoteState
+import io.github.stroblme.colibri.remote.obstacle
 import io.github.stroblme.colibri.remote.search
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
@@ -129,8 +132,11 @@ private fun FindPage(
     onConnect: (Login) -> Unit,
     onClose: () -> Unit,
 ) {
+    val context = LocalContext.current
     val scope = rememberCoroutineScope()
     val camera = state.camera
+    /** What stood in the way as a camera was looked for last. */
+    var obstacle by remember { mutableStateOf<Obstacle?>(null) }
     var busy by remember { mutableStateOf(false) }
     var problem by remember { mutableStateOf<String?>(null) }
     /** Where the camera remembered is, `null` while it is looked for. */
@@ -158,21 +164,34 @@ private fun FindPage(
                     Trust.New -> onStep(Stage.Compare(address, it))
                 }
             }
-            .onFailure { problem = failure("Cannot reach the camera at $address", it) }
+            .onFailure { if (obstacle() == Obstacle.Barred) obstacle = Obstacle.Barred else problem = failure("Cannot reach the camera at $address", it) }
         busy = false
     }
 
     fun look() = scope.launch {
         busy = true
         problem = null
-        val found = search()
-        hosts = found.orEmpty()
-        problem = if (found == null) NO_NETWORK else "No camera answered on this network. Type the address it shows if it is there.".takeIf { found.isEmpty() }
+        obstacle = obstacle()
+        hosts = if (obstacle == null) search() else emptyList()
+        if (obstacle == null && hosts.isEmpty()) problem = "No camera answered on this network. Type the address it shows if it is there."
         busy = false
     }
 
     // The camera may have another address by now, so it is looked for before anyone taps.
-    LaunchedEffect(camera?.name, looks) { if (camera != null) place = Remote.find(camera) }
+    LaunchedEffect(camera?.name, looks) {
+        if (camera == null) return@LaunchedEffect
+        obstacle = obstacle()
+        place = if (obstacle == null) Remote.find(camera) else Place.Nowhere
+    }
+    // What stood in the way may have been put right in the phone's settings.
+    LifecycleResumeEffect(camera?.name) {
+        if (obstacle != null) {
+            obstacle = null
+            place = null
+            looks++
+        }
+        onPauseOrDispose {}
+    }
     LaunchedEffect(place, wanted) {
         if (!wanted || camera == null) return@LaunchedEffect
         val at = place ?: return@LaunchedEffect
@@ -181,17 +200,17 @@ private fun FindPage(
             // Not in here, as this ends with the next change of what it waits for.
             is Place.At -> scope.launch { enter(camera, at.address) }
             is Place.Changed -> onStep(Stage.Changed(at.address, at.key, at.before))
-            is Place.Nowhere -> {}
+            Place.Nowhere -> {}
         }
     }
 
-    val lost = place as? Place.Nowhere
+    val lost = place == Place.Nowhere
     val linking = state.link != Link.Down || wanted
     FormPage("Camera", snackbar, onClose, foot = {
         val typed = address.text.trim().toString()
         Problem(problem ?: state.why?.let { if (state.dropped) "The camera went away. $it" else it })
         Busy(busy || linking || (camera != null && place == null))
-        if (camera == null || lost != null) {
+        if (camera == null || lost) {
             OutlinedTextField(
                 address,
                 Modifier.fillMaxWidth().padding(bottom = 16.dp),
@@ -203,17 +222,19 @@ private fun FindPage(
             )
         }
         val label = when {
+            obstacle == Obstacle.Barred -> "Open the phone's settings"
             camera == null && typed.isEmpty() -> "Find the camera"
             state.dropped && state.why != null -> "Reconnect"
             else -> "Connect"
         }
         Go(label, enabled = !busy && !linking) {
             when {
-                typed.isNotEmpty() && (camera == null || lost != null) -> check(typed)
+                obstacle == Obstacle.Barred -> context.openAppPage()
+                typed.isNotEmpty() && (camera == null || lost) -> check(typed)
                 camera == null -> look()
                 else -> {
                     wanted = true
-                    if (lost != null) {
+                    if (lost) {
                         place = null
                         looks++
                     }
@@ -230,12 +251,18 @@ private fun FindPage(
         }
     }) {
         Waiting(state)
+        val stands = when (obstacle) {
+            Obstacle.Barred -> BARRED
+            Obstacle.Offline -> OFFLINE
+            null -> null
+        }
         if (camera == null) {
             Caption("On the camera", Modifier.padding(horizontal = Gutter))
             Said(
                 "Turn on PC Remote in the Network menu with Access Authen. on, and take out the USB cable, as the camera answers over Wi-Fi only then. " +
                     "It has to be on the same Wi-Fi as this phone or on this phone's hotspot.",
             )
+            if (stands != null) Said(stands, Modifier.padding(top = 24.dp))
             if (hosts.isNotEmpty()) {
                 Caption("Found on this network", Modifier.padding(start = Gutter, end = Gutter, top = 24.dp))
                 for (host in hosts) {
@@ -256,7 +283,7 @@ private fun FindPage(
                             null -> "Looking for it…"
                             is Place.At -> "At ${at.address}"
                             is Place.Changed -> "It shows another key"
-                            is Place.Nowhere -> "Not found"
+                            Place.Nowhere -> "Not found"
                         },
                     )
                 },
@@ -264,15 +291,15 @@ private fun FindPage(
                 trailingContent = { Action(R.drawable.ic_delete, "Forget the camera", enabled = !linking) { Remote.forget() } },
                 colors = flatRow(),
             )
-            if (lost != null) {
-                val why = if (lost.network) "It answers neither where it was last nor elsewhere on this network. Turn it on with PC Remote, or type the address it shows." else NO_NETWORK
-                Said(why, Modifier.padding(top = 8.dp))
-            }
+            if (lost) Said(stands ?: "It answers neither where it was last nor elsewhere on this network. Turn it on with PC Remote, or type the address it shows.", Modifier.padding(top = 8.dp))
         }
     }
 }
 
-private const val NO_NETWORK = "This phone uses no Wi-Fi and its hotspot is off, or a VPN stands in the way."
+private const val OFFLINE = "This phone uses no Wi-Fi and its hotspot is off, or a VPN stands in the way."
+private const val BARRED =
+    "Colibri may not use the network, so it cannot reach a camera. Allow Network under Permissions on its page in the phone's settings. " +
+        "Where there is no such switch, a restart of the phone may help."
 
 /** Ask for the user and the password the camera shows, and [onConnect] with them. */
 @Composable

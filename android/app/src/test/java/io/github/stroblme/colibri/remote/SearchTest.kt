@@ -1,6 +1,7 @@
 package io.github.stroblme.colibri.remote
 
 import java.net.InetAddress
+import java.net.SocketException
 import org.junit.Assert.assertEquals
 import org.junit.Test
 
@@ -26,5 +27,11 @@ class SearchTest {
         assertEquals(emptyList<String>(), found(*others.map { own(it, "10.20.30.40", 24) }.toTypedArray()))
         val nowhere = listOf("93.184.216.34", "100.64.3.4", "169.254.7.8", "172.32.0.1", "fe80::1", "fd00::1")
         assertEquals(emptyList<String>(), found(*nowhere.map { own("wlan0", it, 24) }.toTypedArray()))
+    }
+
+    @Test
+    fun `where Android names no interfaces there is no host around the phone`() {
+        assertEquals(emptyList<String>(), around { null })
+        assertEquals(emptyList<String>(), around { throw SocketException("Operation not permitted") })
     }
 }

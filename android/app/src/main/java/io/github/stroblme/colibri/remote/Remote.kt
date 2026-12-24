@@ -60,8 +60,7 @@ class Login(val name: String, val address: String, val user: String, val passwor
 sealed interface Place {
     data class At(val address: String) : Place
 
-    /** It answers nowhere, and with no [network] there was nowhere to look. */
-    data class Nowhere(val network: Boolean) : Place
+    data object Nowhere : Place
 
     /** The [key] at the [address] it answered at last is not the one trusted, whose fingerprint is [before]. */
     data class Changed(val address: String, val key: CameraKey, val before: String) : Place
@@ -152,12 +151,11 @@ object Remote {
         fun shows(address: String) = cameraAnswers(known, camera.name, address)
         val near = camera.address.substringBefore(':') in around()
         if (near && shows(camera.address)) return@withContext Place.At(camera.address)
-        val hosts = search()
-        hosts.orEmpty().map { async { it.takeIf(::shows) } }.awaitAll().firstNotNullOfOrNull { it }
+        search().map { async { it.takeIf(::shows) } }.awaitAll().firstNotNullOfOrNull { it }
             ?.let { return@withContext Place.At(it) }
         val last = InetSocketAddress(camera.address.substringBefore(':'), camera.address.substringAfter(':', "22").toInt())
         val key = if (near && answers(last)) runCatching { cameraKey(known, camera.name, camera.address) }.getOrNull() else null
-        (key?.trust as? Trust.Changed)?.let { Place.Changed(camera.address, key, it.v1) } ?: Place.Nowhere(network = hosts != null)
+        (key?.trust as? Trust.Changed)?.let { Place.Changed(camera.address, key, it.v1) } ?: Place.Nowhere
     }
 
     /** Start a session as [login] says, whose shots land in the library at [root], in the foreground of [context]. */

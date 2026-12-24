@@ -1,5 +1,9 @@
 package io.github.stroblme.colibri.ui
 
+import android.content.Context
+import android.content.Intent
+import android.net.Uri
+import android.provider.Settings
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -30,6 +34,9 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import io.github.stroblme.colibri.R
 import io.github.stroblme.colibri.ffi.Flag
+
+/** Open this app's own page in the phone's settings, which holds its permissions. */
+fun Context.openAppPage() = startActivity(Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.fromParts("package", packageName, null)))
 
 /** List rows draw on the page, on no card of their own (docs/MOBILE_DESIGN.md). */
 @Composable
