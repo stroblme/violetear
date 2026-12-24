@@ -351,6 +351,12 @@ async fn waiting_drill(weak: std::rc::Weak<Window>, root: PathBuf, picture: Opti
         "bench camera-waiting window asked {}",
         asked("cancel-window").await
     );
+    // Open Library… on the library open, whose tabs are made anew.
+    window.open(&root);
+    println!(
+        "bench camera-waiting library asked {}",
+        asked("cancel-library").await
+    );
     glib::timeout_future(Duration::from_millis(600)).await;
     if window.page_of(&camera.page).is_none() || says("2 shots wait").is_none() {
         failed("Cancel lost the shots");

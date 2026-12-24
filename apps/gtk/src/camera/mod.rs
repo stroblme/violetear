@@ -1038,27 +1038,32 @@ impl Camera {
         descendant(dial.dropdown.upcast_ref())
     }
 
-    /// End the session and the FTP receiver, as the window or the library goes, and wait for what
-    /// the camera handed over to land, [`FINISH`] at most. Answers how many shots could not land
-    /// and would go too, those an FTP receiver leaves in their folder left out. Where some wait
-    /// already nothing ends, so the question about them can be cancelled.
-    fn finish(&self) -> usize {
-        let waiting = self.waiting.borrow().shots;
-        if waiting > 0 {
-            return waiting;
+    /// End the session and the FTP receiver, as the window or the library goes, and answer what
+    /// waits until what the camera handed over landed, [`FINISH`] at most. Where shots wait already
+    /// nothing ends, so the question about them can be cancelled.
+    fn finish(&self) -> impl FnOnce() + Send + use<> {
+        let mut done = [None, None];
+        // Asked of the landing, as news of one just made may not be heard yet.
+        let landing = self.landing.borrow().clone();
+        let waits = landing.try_lock().is_ok_and(|l| l.waiting() > 0);
+        if !waits {
+            self.looking.set(false);
+            self.commands.take();
+            self.ready.take();
+            self.ftp.switch.set_active(false);
+            done = [self.done.take(), self.ftp.done.take()];
         }
-        self.looking.set(false);
-        self.commands.take();
-        self.ready.take();
-        self.ftp.switch.set_active(false);
-        let until = Instant::now() + FINISH;
-        for done in [self.done.take(), self.ftp.done.take()]
-            .into_iter()
-            .flatten()
-        {
-            let _ = done.recv_timeout(until.saturating_duration_since(Instant::now()));
+        move || {
+            let until = Instant::now() + FINISH;
+            for done in done.into_iter().flatten() {
+                let _ = done.recv_timeout(until.saturating_duration_since(Instant::now()));
+            }
         }
-        // One still being saved would go as well.
+    }
+
+    /// How many shots could not land and would go with the tab, one still being saved among them,
+    /// while those an FTP receiver leaves lie in their folder.
+    fn left(&self) -> usize {
         (self.landing.borrow().try_lock()).map_or(1, |landing| landing.waiting())
     }
 
@@ -1125,14 +1130,14 @@ async fn ask_to_discard(window: &Window, shots: usize) -> bool {
 /// Run `then` once the Camera tab of `window` has ended its session and let go of its shots, asking
 /// first where some could not be saved, as the library it lands them in goes.
 pub(crate) fn leave(window: &Rc<Window>, then: impl FnOnce(&Rc<Window>) + 'static) {
-    let camera = window.camera.borrow().clone();
-    let left = camera.map(|camera| (camera.finish(), camera));
-    let Some((shots, camera)) = left.filter(|(shots, _)| *shots > 0) else {
+    let Some(camera) = window.camera.borrow().clone() else {
         return then(window);
     };
     let weak = Rc::downgrade(window);
     glib::spawn_future_local(async move {
-        if camera.give_up(shots).await
+        off_thread("camera", camera.finish()).await;
+        let left = camera.left();
+        if (left == 0 || camera.give_up(left).await)
             && let Some(window) = weak.upgrade()
         {
             then(&window);
@@ -1140,17 +1145,19 @@ pub(crate) fn leave(window: &Rc<Window>, then: impl FnOnce(&Rc<Window>) + 'stati
     });
 }
 
-/// End the session as `window` closes, and keep it open to ask first where shots could not be
-/// saved.
+/// End the session as `window` closes, waiting for it as the process may end with the window, and
+/// keep the window open to ask first where shots could not be saved.
 pub(crate) fn close_window(window: &Rc<Window>) -> glib::Propagation {
-    let camera = window.camera.borrow().clone();
-    let left = camera.map(|camera| (camera.finish(), camera));
-    let Some((shots, camera)) = left.filter(|(shots, _)| *shots > 0) else {
+    let Some(camera) = window.camera.borrow().clone() else {
         return glib::Propagation::Proceed;
     };
-    let closing = window.window.downgrade();
+    camera.finish()();
+    let (left, closing) = (camera.left(), window.window.downgrade());
+    if left == 0 {
+        return glib::Propagation::Proceed;
+    }
     glib::spawn_future_local(async move {
-        if camera.give_up(shots).await
+        if camera.give_up(left).await
             && let Some(closing) = closing.upgrade()
         {
             closing.close();
@@ -1167,8 +1174,8 @@ pub(crate) fn close_page(
 ) -> glib::Propagation {
     let camera = window.camera.borrow().clone();
     let camera = camera.filter(|c| page.child() == *c.page.upcast_ref::<gtk::Widget>());
-    let left = camera.map(|camera| (camera.waiting.borrow().shots, camera.clone()));
-    let Some((shots, camera)) = left.filter(|(shots, _)| *shots > 0) else {
+    let shots = camera.as_ref().map_or(0, |c| c.waiting.borrow().shots);
+    let Some(camera) = camera.filter(|_| shots > 0) else {
         return glib::Propagation::Proceed;
     };
     let (tabs, page) = (tabs.clone(), page.clone());
