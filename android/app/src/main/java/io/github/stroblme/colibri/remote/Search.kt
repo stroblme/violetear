@@ -7,6 +7,7 @@ import java.net.InetSocketAddress
 import java.net.NetworkInterface
 import java.net.Socket
 import java.util.Enumeration
+import io.github.stroblme.colibri.ffi.isCamera
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
@@ -73,8 +74,18 @@ suspend fun obstacle(): Obstacle? = withContext(Dispatchers.IO) {
 }
 
 /** The hosts [around] that take a connection where a camera does. They are sent nothing. */
-suspend fun search(): List<String> = withContext(asking) {
+internal suspend fun answering(): List<String> = withContext(asking) {
     around().map { async { it.takeIf { answers(InetSocketAddress(it, PORT)) } } }.awaitAll().filterNotNull()
+}
+
+/** What answered a search, the [cameras] told by what they offer from the [others], one of which may be a model that offers something else. */
+class Found(val cameras: List<String>, val others: List<String>)
+
+/** Look for cameras [around]. Whoever answers is told that an SSH connection starts, and nothing else. */
+suspend fun search(): Found = withContext(asking) {
+    val hosts = answering()
+    val cameras = hosts.map { async { it.takeIf(::isCamera) } }.awaitAll().filterNotNull()
+    Found(cameras, hosts - cameras.toSet())
 }
 
 /** Whether what this phone sends [to] a host leaves [from] its address in that network, and not through a VPN. */

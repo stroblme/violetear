@@ -151,7 +151,7 @@ object Remote {
         fun shows(address: String) = cameraAnswers(known, camera.name, address)
         val near = camera.address.substringBefore(':') in around()
         if (near && shows(camera.address)) return@withContext Place.At(camera.address)
-        search().map { async { it.takeIf(::shows) } }.awaitAll().firstNotNullOfOrNull { it }
+        answering().map { async { it.takeIf(::shows) } }.awaitAll().firstNotNullOfOrNull { it }
             ?.let { return@withContext Place.At(it) }
         val last = InetSocketAddress(camera.address.substringBefore(':'), camera.address.substringAfter(':', "22").toInt())
         val key = if (near && answers(last)) runCatching { cameraKey(known, camera.name, camera.address) }.getOrNull() else null
