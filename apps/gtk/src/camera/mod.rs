@@ -727,6 +727,7 @@ impl Camera {
                 self.waits(&self.waiting, now);
             }
             News::Note(note) => window.toast(&note),
+            News::Transfer(_) => return,
             News::Ended(why) => self.ended(why),
         }
         window.sync_front();

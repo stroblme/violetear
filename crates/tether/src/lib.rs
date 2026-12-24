@@ -6,7 +6,7 @@
 //! Each blocks, so an app runs it on a thread of its own, asks it through a channel and hears its
 //! [`News`] on that thread, where the desktop decodes the live view's frames too.
 
-use colibri_camera::ftp::{Heard, Receiver, Upload};
+use colibri_camera::ftp::{Heard, Receiver, Transfer, Upload};
 use colibri_camera::{Frame, Prop, SETTINGS, Shot, Transport, Value};
 use colibri_core::import::{Hashes, Held, land_shot};
 use colibri_core::{Error, Kind};
@@ -61,6 +61,8 @@ pub enum News {
     Landed(Vec<PathBuf>),
     /// How the shots stand that could not land, after each try.
     Waiting(Waiting),
+    /// Where the FTP receiver's transfer stands.
+    Transfer(Transfer),
     /// What the user should know, as an upload refused, with why.
     Note(String),
     /// The session ended, with why where it failed.
@@ -416,6 +418,7 @@ pub fn take(
                 // The camera's name comes from the photo's EXIF.
                 Heard::Shot(shot) => landing.land(uploaded(shot), "", say),
                 Heard::Note(note) => say(News::Note(note)),
+                Heard::Transfer(stands) => say(News::Transfer(stands)),
             }
         }
     }

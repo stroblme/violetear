@@ -15,12 +15,13 @@
 //! RAW only once its JPEG was answered and the two land under one name.
 
 use crate::{Pairs, stem};
+use std::collections::VecDeque;
 use std::fs::Permissions;
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::{IpAddr, Ipv4Addr, SocketAddr, TcpListener, TcpStream, UdpSocket};
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, PoisonError, mpsc};
 use std::time::{Duration, Instant, SystemTime};
 
@@ -39,6 +40,12 @@ const DATA_IDLE: Duration = Duration::from_secs(if cfg!(test) { 2 } else { 30 })
 /// The most connections at once, and the longest command line.
 const CONNECTIONS: usize = 8;
 const LINE: usize = 4096;
+/// How often a transfer is told of at most and over how long its rate is taken, since the a7C II
+/// sends at about 0.7 MB/s, so it is looked at for minutes, and how long after its last file it is
+/// over, as that camera begins its next file within a second and never closes its connections.
+const TOLD: Duration = Duration::from_millis(500);
+const RATE: Duration = Duration::from_secs(5);
+const OVER: Duration = Duration::from_secs(3);
 /// The largest upload taken, past any photo a camera makes.
 const MAX_FILE: usize = 1 << 30;
 /// What the name of a file still coming in starts with, six letters and digits after it, as the
@@ -59,8 +66,9 @@ pub struct Receiver {
     folder: Arc<Mutex<PathBuf>>,
     folders: Vec<PathBuf>,
     held: Pairs<Upload>,
-    /// The stems of the files on their way, once for each.
-    coming: Vec<String>,
+    /// The connections logged in.
+    logins: usize,
+    transfer: Option<Running>,
 }
 
 /// A photo the camera uploaded, under the name it gave it, and the hidden file that holds it
@@ -77,14 +85,90 @@ pub enum Heard {
     Shot(Vec<Upload>),
     /// What the user should know: a login or an upload refused, with why.
     Note(String),
+    /// Where the transfer stands, as that changes.
+    Transfer(Transfer),
+}
+
+/// Where a transfer stands, from a camera's login until nothing was on its way for [`OVER`] or its
+/// last connection closed.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Transfer {
+    /// The files on their way, two at once from an a7C II, each in its place until another takes
+    /// it, and none before the first.
+    pub files: Vec<Sent>,
+    /// How many bytes a second came of late, over every connection.
+    pub rate: u64,
+    /// How many files came whole.
+    pub photos: usize,
+    pub over: bool,
+}
+
+/// A file of a transfer, by the camera's name for it, with how many of its bytes came.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Sent {
+    pub name: String,
+    pub bytes: u64,
+    /// Whether it is still on its way.
+    pub coming: bool,
+}
+
+/// A transfer while it runs.
+#[derive(Default)]
+struct Running {
+    /// Its files, a finished one until another takes its place, and whether each is on its way.
+    files: Vec<(Arc<File>, bool)>,
+    /// Since when none is, once one was.
+    quiet: Option<Instant>,
+    photos: usize,
+    /// The bytes of the files no longer on their way.
+    bytes: u64,
+    /// When [`Receiver::stands`] looked at it within [`RATE`], and how many bytes had come by then.
+    looks: VecDeque<(Instant, u64)>,
+    told: Option<Transfer>,
+}
+
+impl Running {
+    fn coming(&self) -> impl Iterator<Item = &File> {
+        (self.files.iter()).filter_map(|(file, coming)| coming.then_some(&**file))
+    }
+}
+
+/// A file on its way, whose bytes the connection that writes them counts.
+struct File {
+    name: String,
+    bytes: AtomicU64,
+}
+
+impl File {
+    fn bytes(&self) -> u64 {
+        self.bytes.load(Ordering::Relaxed)
+    }
 }
 
 /// What a connection tells its receiver.
 enum News {
-    Coming(String),
-    /// A file of this stem came, or failed to come.
-    Came(String, Option<Upload>),
+    LoggedIn,
+    LoggedOut,
+    Coming(Arc<File>),
+    /// The file came, or failed to come.
+    Came(Arc<File>, Option<Upload>),
     Note(String),
+}
+
+/// A connection's login, which tells that it ended however it does.
+struct Login<'a>(&'a mpsc::Sender<News>);
+
+impl<'a> Login<'a> {
+    fn new(tell: &'a mpsc::Sender<News>) -> Login<'a> {
+        let _ = tell.send(News::LoggedIn);
+        Login(tell)
+    }
+}
+
+impl Drop for Login<'_> {
+    fn drop(&mut self) {
+        let _ = self.0.send(News::LoggedOut);
+    }
 }
 
 /// What a connection needs to know of its receiver.
@@ -119,7 +203,8 @@ impl Receiver {
             folder: Arc::default(),
             folders: Vec::new(),
             held: Pairs(Vec::new()),
-            coming: Vec::new(),
+            logins: 0,
+            transfer: None,
         };
         // Before the first connection, whose uploads are told of.
         receiver.move_to(folder);
@@ -148,8 +233,9 @@ impl Receiver {
         *self.folder.lock().unwrap_or_else(PoisonError::into_inner) = folder.to_path_buf();
     }
 
-    /// Wait up to `wait` for news, and answer what came meanwhile and the shots complete by now:
-    /// the files sharing a stem, or one that waited a second for a partner with none on its way.
+    /// Wait up to `wait` for news, and answer what came meanwhile, where the transfer stands and the
+    /// shots complete by now: the files sharing a stem, or one that waited a second for a partner
+    /// with none on its way.
     pub fn poll(&mut self, wait: Duration) -> Vec<Heard> {
         let mut heard = Vec::new();
         let mut next = match self.news.recv_timeout(wait) {
@@ -163,22 +249,84 @@ impl Receiver {
         };
         while let Some(news) = next {
             match news {
-                News::Coming(stem) => self.coming.push(stem),
-                News::Came(stem, file) => {
-                    if let Some(at) = self.coming.iter().position(|s| *s == stem) {
-                        self.coming.remove(at);
+                News::LoggedIn => {
+                    self.logins += 1;
+                    self.transfer.get_or_insert_default();
+                }
+                News::LoggedOut => self.logins -= 1,
+                News::Coming(file) => {
+                    let transfer = self.transfer.get_or_insert_default();
+                    transfer.quiet = None;
+                    if transfer.files.is_empty() {
+                        // The rate leaves out the camera's pause after its login.
+                        transfer.looks.clear();
                     }
-                    if let Some(file) = file {
-                        self.held.push(file.name.clone(), file);
+                    match transfer.files.iter_mut().find(|(_, coming)| !coming) {
+                        Some(place) => *place = (file, true),
+                        None => transfer.files.push((file, true)),
+                    }
+                }
+                News::Came(file, upload) => {
+                    let transfer = self.transfer.get_or_insert_default();
+                    let place = (transfer.files.iter_mut()).find(|(f, _)| Arc::ptr_eq(f, &file));
+                    if let Some((_, coming)) = place {
+                        *coming = false;
+                    }
+                    transfer.bytes += file.bytes();
+                    transfer.photos += usize::from(upload.is_some());
+                    let none = transfer.coming().next().is_none();
+                    transfer.quiet = none.then(Instant::now);
+                    if let Some(upload) = upload {
+                        self.held.push(upload.name.clone(), upload);
                     }
                 }
                 News::Note(note) => heard.push(Heard::Note(note)),
             }
             next = self.news.try_recv().ok();
         }
-        let shots = self.held.complete(Instant::now(), &self.coming);
+        heard.extend(self.stands().map(Heard::Transfer));
+        let coming: Vec<String> = (self.transfer.iter().flat_map(Running::coming))
+            .map(|file| stem(&file.name))
+            .collect();
+        let shots = self.held.complete(Instant::now(), &coming);
         heard.extend(shots.into_iter().map(Heard::Shot));
         heard
+    }
+
+    /// Where the transfer stands, once it changed and [`TOLD`] after it was looked at last, and at
+    /// its end how many photos came.
+    fn stands(&mut self) -> Option<Transfer> {
+        let (running, now) = (self.transfer.as_mut()?, Instant::now());
+        if self.logins == 0 || running.quiet.is_some_and(|since| now - since >= OVER) {
+            let photos = running.photos;
+            self.transfer = None;
+            return Some(Transfer {
+                photos,
+                over: true,
+                ..Transfer::default()
+            });
+        }
+        if (running.looks.back()).is_some_and(|(at, _)| now - *at < TOLD) {
+            return None;
+        }
+        let bytes = running.bytes + running.coming().map(File::bytes).sum::<u64>();
+        running.looks.push_back((now, bytes));
+        running.looks.retain(|(at, _)| now - *at <= RATE);
+        let (since, before) = running.looks[0];
+        let sent = |(file, coming): &(Arc<File>, bool)| Sent {
+            name: file.name.clone(),
+            bytes: file.bytes(),
+            coming: *coming,
+        };
+        let stands = Transfer {
+            files: running.files.iter().map(sent).collect(),
+            // Nothing over no time is no number, and so 0.
+            rate: ((bytes - before) as f64 / (now - since).as_secs_f64()) as u64,
+            photos: running.photos,
+            over: false,
+        };
+        let changed = running.told.replace(stands.clone()).as_ref() != Some(&stands);
+        changed.then_some(stands)
     }
 
     /// Every file that came and was not handed over yet, as shots, whether its partner came or
@@ -262,7 +410,7 @@ fn serve(stream: TcpStream, shared: &Shared) -> std::io::Result<()> {
     let mut out = stream.try_clone()?;
     let mut lines = BufReader::new(stream);
     reply(&mut out, "220 colibri takes photos")?;
-    let (mut user, mut logged_in) = (None, false);
+    let (mut user, mut login) = (None, None);
     // The directory it is in, from the root, and the passive listener for its next transfer.
     let mut cwd: Vec<String> = Vec::new();
     let mut passive: Option<TcpListener> = None;
@@ -293,11 +441,11 @@ fn serve(stream: TcpStream, shared: &Shared) -> std::io::Result<()> {
         }
         let answer = match verb.as_str() {
             "USER" => {
-                (user, logged_in) = (Some(arg.to_string()), false);
+                (user, login) = (Some(arg.to_string()), None);
                 "331 Password, please".to_string()
             }
             "PASS" if user.as_deref() == Some(USER) && arg == shared.password => {
-                logged_in = true;
+                login = Some(Login::new(&shared.tell));
                 "230 Logged in".to_string()
             }
             "PASS" => {
@@ -316,7 +464,7 @@ fn serve(stream: TcpStream, shared: &Shared) -> std::io::Result<()> {
             "OPTS" => "200 OK".to_string(),
             // ponytail: FTPES needs a certificate the camera trusts, which comes later.
             "AUTH" => "502 colibri speaks plain FTP only".to_string(),
-            _ if !logged_in => "530 Log in first".to_string(),
+            _ if login.is_none() => "530 Log in first".to_string(),
             "PWD" | "XPWD" => format!("257 \"/{}\" is the current directory", cwd.join("/")),
             "CWD" | "XCWD" | "CDUP" | "XCUP" => {
                 let to = if verb.contains("UP") { ".." } else { arg };
@@ -432,17 +580,20 @@ fn store(
         Err(e) => return Ok(unsaved(452, e)),
     };
     reply(out, "150 Ready for the photo")?;
-    let stem = stem(name);
-    let _ = shared.tell.send(News::Coming(stem.clone()));
+    let file = Arc::new(File {
+        name: name.to_string(),
+        bytes: AtomicU64::new(0),
+    });
+    let _ = shared.tell.send(News::Coming(file.clone()));
     let came = accept(&listener, peer, &shared.stop)
-        .and_then(|data| receive(data, part.as_file_mut(), &shared.stop));
+        .and_then(|data| receive(data, part.as_file_mut(), &file.bytes, &shared.stop));
     // A part that is not kept is removed as it drops, before the answer.
     let (upload, answer) = match came.map(|saved| saved.and_then(|()| keep(part, &folder, name))) {
         Ok(Ok(upload)) => (Some(upload), "226 Received".to_string()),
         Ok(Err(e)) => (None, unsaved(451, e)),
         Err(e) => (None, format!("426 {e}")),
     };
-    let _ = shared.tell.send(News::Came(stem, upload));
+    let _ = shared.tell.send(News::Came(file, upload));
     Ok(answer)
 }
 
@@ -516,11 +667,13 @@ fn accept(listener: &TcpListener, peer: IpAddr, stop: &AtomicBool) -> std::io::R
     ))
 }
 
-/// Write what comes over `data` to `part` until the camera closes it, refused where it stalls for
-/// [`DATA_IDLE`], grows past [`MAX_FILE`] or the receiver stops. Within is how the disk took it.
+/// Write what comes over `data` to `part`, counted in `bytes`, until the camera closes it, refused
+/// where it stalls for [`DATA_IDLE`], grows past [`MAX_FILE`] or the receiver stops. Within is how
+/// the disk took it.
 fn receive(
     mut data: TcpStream,
     part: &mut std::fs::File,
+    bytes: &AtomicU64,
     stop: &AtomicBool,
 ) -> std::io::Result<std::io::Result<()>> {
     let (mut size, mut chunk, mut heard) = (0, vec![0; 1 << 16], Instant::now());
@@ -538,6 +691,7 @@ fn receive(
                     return Ok(Err(e));
                 }
                 size += n;
+                bytes.store(size as u64, Ordering::Relaxed);
                 heard = Instant::now();
             }
             Err(e) if timed_out(&e) && heard.elapsed() < DATA_IDLE => {}
@@ -633,6 +787,7 @@ mod tests {
                 match heard {
                     Heard::Shot(shot) => return (shot, notes),
                     Heard::Note(note) => notes.push(note),
+                    Heard::Transfer(_) => {}
                 }
             }
         }
@@ -664,7 +819,7 @@ mod tests {
                 .into_iter()
                 .filter_map(|heard| match heard {
                     Heard::Note(note) => Some(note),
-                    Heard::Shot(_) => None,
+                    _ => None,
                 }),
         );
         let codes: Vec<&str> = ended.iter().map(|e| &e[..3]).collect();
@@ -674,6 +829,76 @@ mod tests {
         let bytes = |upload: &Upload| std::fs::read(&upload.path).unwrap();
         assert!(bytes(&shot[0]) == PHOTO && bytes(&shot[1]) == RAW);
         assert_eq!(notes.len(), 2, "the wrong login and the movie: {notes:?}");
+    }
+
+    /// An a7C II sends two photos at once over two connections, which it never closes.
+    #[test]
+    fn a_transfer_over_two_connections_is_told_of_as_it_comes() {
+        let folder = tempfile::tempdir().unwrap();
+        let mut receiver = Receiver::start(0, "k3m9xq2p7w", photo, folder.path()).unwrap();
+        let addr = SocketAddr::from((Ipv4Addr::LOCALHOST, receiver.port));
+        upload(addr, "guessed", &[], Duration::ZERO).unwrap();
+        let refused = receiver.poll(Duration::ZERO);
+        assert!(refused.iter().all(|heard| matches!(heard, Heard::Note(_))));
+
+        let send = move |files: &'static [(&str, &[u8])]| {
+            let pause = Duration::from_millis(1200);
+            std::thread::spawn(move || upload(addr, "k3m9xq2p7w", files, pause).unwrap())
+        };
+        let told = |receiver: &mut Receiver| {
+            let (start, mut told) = (Instant::now(), Vec::<Transfer>::new());
+            while !told.last().is_some_and(|now| now.over) {
+                assert!(start.elapsed() < Duration::from_secs(9), "{told:?}");
+                for heard in receiver.poll(Duration::from_millis(20)) {
+                    if let Heard::Transfer(now) = heard {
+                        told.push(now);
+                    }
+                }
+            }
+            (told, start.elapsed())
+        };
+        // One connection stands from before the files until after them.
+        let mut standing = TcpStream::connect(addr).unwrap();
+        (standing.write_all(b"USER colibri\r\nPASS k3m9xq2p7w\r\n")).unwrap();
+        while receiver.logins == 0 {
+            let heard = receiver.poll(Duration::from_millis(20));
+            let connected = |heard: &Heard| matches!(heard, Heard::Transfer(now) if *now == Transfer::default());
+            assert!(heard.iter().all(connected));
+        }
+        let sending = [
+            send(&[("DSC00001.JPG", PHOTO), ("DSC00003.JPG", b"a third photo")]),
+            send(&[("DSC00002.JPG", RAW)]),
+        ];
+        let (transfer, took) = told(&mut receiver);
+        for sent in sending {
+            assert!(sent.join().unwrap().iter().all(|e| e.starts_with("226")));
+        }
+        for (name, size) in [
+            ("DSC00001.JPG", PHOTO.len() as u64),
+            ("DSC00002.JPG", 3000),
+            ("DSC00003.JPG", 13),
+        ] {
+            let files = transfer.iter().flat_map(|now| &now.files);
+            let bytes: Vec<u64> = (files.filter(|f| f.name == name))
+                .map(|f| f.bytes)
+                .collect();
+            let part = |bytes: &u64| [0, size / 2, size].contains(bytes);
+            assert!(bytes.is_sorted() && bytes.iter().all(part), "{bytes:?}");
+            assert!(bytes.contains(&(size / 2)), "{name} was never on its way");
+        }
+        let coming = |now: &Transfer| now.files.iter().filter(|f| f.coming).count();
+        assert_eq!(transfer.iter().map(coming).max(), Some(2));
+        assert!(transfer.iter().all(|now| now.files.len() <= 2));
+        assert_eq!(transfer.last().unwrap().photos, 3);
+        assert!(took >= OVER, "over though the camera may go on");
+        // Beside the first and the end.
+        assert!(transfer.len() as u128 <= took.as_millis() / TOLD.as_millis() + 2);
+
+        // The next one counts afresh and ends at once where the last connection closes.
+        drop(standing);
+        assert_eq!(send(&[("DSC00004.JPG", PHOTO)]).join().unwrap().len(), 1);
+        let (next, took) = told(&mut receiver);
+        assert!(next.last().unwrap().photos == 1 && took < OVER, "{took:?}");
     }
 
     #[test]
@@ -704,7 +929,8 @@ mod tests {
         std::fs::remove_dir(folder.path()).unwrap();
         let refused = send(Duration::ZERO).unwrap();
         assert!(refused[0].starts_with("452"), "{refused:?}");
-        let heard = receiver.poll(Duration::ZERO);
+        let mut heard = receiver.poll(Duration::ZERO);
+        heard.retain(|heard| !matches!(heard, Heard::Transfer(_)));
         let [Heard::Note(note)] = &heard[..] else {
             panic!("the user is not told, or a shot came");
         };
