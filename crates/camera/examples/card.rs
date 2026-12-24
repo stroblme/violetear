@@ -1,20 +1,23 @@
-//! The first trial of the card on a real camera over Wi-Fi, before the app asks for it: which days
-//! it names, a page of its shots, a small preview and one RAW fetched whole, then the two things no
-//! source settles, whether a page counts a shot of its very start time in and whether the start the
-//! library takes for the newest day works. Every request only reads, each step says what it asks
-//! and why that is safe, and the first one refused or unanswered ends the trial with what to do.
+//! The first trial of the card on a real camera over Wi-Fi, before the app asks for it: its clock,
+//! which days it names, a page of its shots, a small preview and one file fetched whole, then the
+//! rule the listing rests on, that a page asked for from a shot's time by the camera's clock less
+//! the camera's zone starts with that shot, and the start the library takes for the newest day.
+//! Every request only reads, each step says what it asks and why that is safe, and the first one
+//! refused or unanswered ends the trial with what to do. A round takes about a minute at most
+//! besides the file it fetches.
 //!
 //! `cargo run --release -p colibri-camera --example card -- <camera address> <user> <folder>
 //! [--plain] [--round 2] [-- <ssh options>…]`, connected as the `wifi` example connects, `--russh`
 //! and `--direct <host:port>` in place of the address and user included. The file fetched goes into the folder,
 //! never over one that is there. `--plain` connects without writing property 0xD25A, the thing to
 //! try where step 1 or 2 is refused. `--round 2` comes once the first round went through and lists
-//! the card as the library does, fetches a JPEG and a large preview, connects again to compare the
-//! shots' numbers and reads the camera's clock.
+//! the card as the library does, fetches a JPEG and a large preview and connects again to compare
+//! the shots' numbers.
 //!
 //! Have at least two shots on the card taken some seconds apart, a RAW among them and better of two
-//! days, leave the camera on its shooting screen and connect no phone. What it prints names neither
-//! the camera nor the card nor its address, and ends with a summary to paste.
+//! days, turn FTP Transfer off, leave the camera on its shooting screen and connect no phone. What
+//! it prints names neither the camera nor the card nor its address, and ends with a summary to
+//! paste.
 
 use chrono::DateTime;
 use colibri_camera::card::{self, File, Page, Preview, Shot, Size, Slot, Start};
@@ -35,8 +38,12 @@ const USAGE: &str = "usage: card <camera address> <user> <folder> [--plain] [--r
 /// Whether the card in slot 1 and in slot 2 can be read, and when each list changed last.
 const CARD_PROPS: [u16; 4] = [0xd1d4, 0xd1d5, 0xd1d6, 0xd1d7];
 /// How long the card is given to become readable, and the camera to take a new connection.
-const MOUNT: Duration = Duration::from_secs(8);
+const MOUNT: Duration = Duration::from_secs(2);
 const PAUSE: Duration = Duration::from_secs(2);
+/// How long round 2 lists the card each time, which cuts a large one short.
+const LISTING: Duration = Duration::from_secs(20);
+/// What to do where the camera says that its card cannot be read.
+const LOCKED: &str = "FTP Transfer locks the card while it is on, so turn it off in the camera's menu. Check that a card is in the camera, leave it on its shooting screen and run this again.";
 const DAY: u64 = 24 * 60 * 60 * 1000;
 
 /// Why the trial ends early, and whether the session is lost with it.
@@ -143,6 +150,7 @@ impl Trial {
             Error::NotNow(_) => {
                 "The camera is busy with its card. Leave it on its shooting screen untouched, with no phone connected, and run this again a minute later."
             }
+            Error::Locked => LOCKED,
             _ => {
                 "The session is still up. Do not go on to another round before this was looked at."
             }
@@ -166,37 +174,26 @@ impl Trial {
         let mut camera = self.connect("0")?;
         if !second {
             let ended = self.first(&mut camera);
-            return self.leave(camera, ended, false);
+            return self.leave(camera, ended);
         }
         let mut shots = Vec::new();
         let ended = (self.second(&mut camera)).map(|listed| shots = listed);
-        self.leave(camera, ended, false)?;
+        self.leave(camera, ended)?;
         std::thread::sleep(PAUSE);
         let mut camera = self.connect("2.4")?;
         let ended = self.again(&mut camera, &shots);
-        self.leave(camera, ended, true)
+        self.leave(camera, ended)
     }
 
-    /// Read the card's properties once more, then the clock where a round that went through asks
-    /// for it, and close the session, unless it is lost.
-    fn leave(
-        &mut self,
-        mut camera: Camera,
-        mut ended: Result<(), Stop>,
-        clock: bool,
-    ) -> Result<(), Stop> {
-        let lost = |ended: &Result<(), Stop>| ended.as_ref().is_err_and(|stop| stop.lost);
-        // Whether 0xD1D4 says that the card is busy is not known either.
-        if !lost(&ended) && camera.look(Duration::ZERO).is_ok() {
+    /// Read the card's properties once more and close the session, unless it is lost.
+    fn leave(&mut self, mut camera: Camera, ended: Result<(), Stop>) -> Result<(), Stop> {
+        let lost = ended.as_ref().is_err_and(|stop| stop.lost);
+        // Whether 0xD1D4 says that the card is busy is not known.
+        if !lost && camera.look(Duration::ZERO).is_ok() {
             let props = props(&camera);
             self.say(format!("at the end {props}"));
         }
-        if clock && ended.is_ok() {
-            ended = self.clock(&mut camera);
-        }
-        if !lost(&ended)
-            && let Err(e) = camera.close()
-        {
+        if !lost && let Err(e) = camera.close() {
             println!("  the session did not close in order: {e}");
         }
         ended
@@ -230,7 +227,7 @@ impl Trial {
                     Ok(camera)
                 } else {
                     Err(Stop::new(format!(
-                        "stopped at step {step}: 0xD1D4 is not 1, so the camera does not say that the card can be read\nCheck that a card is in the camera, leave it on its shooting screen and run this again."
+                        "stopped at step {step}: 0xD1D4 is not 1, so the camera does not let its card be read\n{LOCKED}"
                     )))
                 };
             }
@@ -251,10 +248,11 @@ impl Trial {
 
     /// Steps 1 to 8.
     fn first(&mut self, camera: &mut Camera) -> Result<(), Stop> {
+        self.clock(camera)?;
         self.ask(
             "1",
-            "0x923B (1), the days slot 1 holds shots of",
-            "it takes one parameter and was run on this body",
+            "0x9209, then 0x923B (1), the days slot 1 holds shots of, and 0x9248 again for the zone",
+            "each of them was run on this body",
         );
         let asked = Instant::now();
         let dates = (camera.open_card(Slot::One)).map_err(|e| self.stop("1", &e))?;
@@ -266,7 +264,7 @@ impl Trial {
         };
         let midnights = dates.iter().filter(|&&date| date % DAY == 0).count();
         self.say(format!(
-            "0x923B: {} entries in {took:.0} ms with a read of 0x9209 first, {}, {midnights} of them at midnight, from {} to {}",
+            "0x923B: {} entries in {took:.0} ms with 0x9209 and 0x9248, {}, {midnights} of them at midnight, from {} to {}",
             dates.len(),
             order(&dates),
             when(*first),
@@ -282,12 +280,13 @@ impl Trial {
             return Err(Stop::new("stopped at step 2: the library would not ask"));
         };
         self.describe(camera, &page, took);
-        let Some(oldest) = page.shots.first().cloned() else {
+        let Some(newest) = page.shots.last() else {
             return Err(Stop::new(
                 "stopped at step 2: the list is empty though the camera named days\nDo not go on before this was looked at.",
             ));
         };
-        let Some((shot, file)) = pick(&page.shots, &[card::ARW, card::JPEG]) else {
+        // As the a7C II sends 0.7 MB/s.
+        let Some((shot, file)) = smallest(&page.shots, &[card::ARW, card::JPEG]) else {
             return Err(Stop::new(
                 "stopped at step 2: the oldest 100 shots hold neither an ARW nor a JPEG\nTake a card with one among them and run this again.",
             ));
@@ -303,7 +302,7 @@ impl Trial {
         self.ask(
             "4",
             &format!("0x923D, the first 4096 bytes of {}", file.name),
-            "the same bytes of an ARW were read on this body",
+            "a file was read this way on this body, and no byte past the listed size is asked for",
         );
         let read = camera.read(&shot, &file, 0, 4096);
         let (bytes, time) = read.map_err(|e| self.stop("4", &e))?;
@@ -332,48 +331,55 @@ impl Trial {
         );
         self.fetch(camera, "5", &shot, &file)?;
 
-        self.ask(
-            "6",
-            "0x923C from the very time of the first shot listed",
-            "a later shot is listed too, so the answer cannot be empty, and it is not asked otherwise",
-        );
-        match self.page(camera, "6", Start::At(oldest.id))? {
-            Some((page, took)) => self.say(format!(
-                "0x923C from a shot's own time: {} shots in {took:.0} ms, that shot is included: {}",
-                page.shots.len(),
-                yes(page.shots.iter().any(|s| s.id == oldest.id)),
-            )),
-            None => self.say(
-                "whether the start time is included is still open, as all shots listed bear one time"
-                    .into(),
-            ),
-        }
+        // The middle one first, as the shots after it would answer even were the zone wrong.
+        let middle = &page.shots[(page.shots.len() - 1) / 2];
+        let why = "that shot and the later ones listed answer it";
+        self.page_at(camera, "6", "the middle shot of step 2", middle, why)?;
+        let why = "that shot answers it, as step 6 showed that the zone leaves none out";
+        self.page_at(camera, "7", "the last shot of step 2", newest, why)?;
 
-        self.ask(
-            "7",
-            "0x923C from 1 ms before the first shot listed",
-            "that shot follows, and single files were looked up this way on this body",
-        );
-        let before = self.page(camera, "7", Start::Before(oldest.id))?;
-        let found = before.is_some_and(|(page, _)| page.shots.iter().any(|s| s.id == oldest.id));
+        self.newest_day(camera, &dates, &page)
+    }
+
+    /// Steps 6 and 7, the page from `shot`, which has to hold it and starts with it where the zone
+    /// is the very one the camera adds.
+    fn page_at(
+        &mut self,
+        camera: &mut Camera,
+        step: &str,
+        which: &str,
+        shot: &Shot,
+        why: &str,
+    ) -> Result<(), Stop> {
+        let what = format!("0x923C from {which}, its time by the camera's clock less the zone");
+        self.ask(step, &what, why);
+        let Some((page, took)) = self.page(camera, step, Start::At(shot.id))? else {
+            return Err(Stop::new(format!(
+                "stopped at step {step}: the library would not ask"
+            )));
+        };
+        let first = page.shots.first().map_or(0, |first| first.taken);
+        let off = i128::from(first) - i128::from(shot.taken);
+        let held = page.shots.iter().any(|s| s.id == shot.id);
         self.say(format!(
-            "0x923C from 1 ms before a shot brings it: {}",
-            yes(found)
+            "0x923C from {which}: {} shots in {took:.0} ms, that shot is in it: {}, the page starts with its time: {}",
+            page.shots.len(),
+            yes(held),
+            if off == 0 { "yes".into() } else { format!("no, {off:+} ms from it") },
         ));
-        if !found {
-            return Err(Stop::new(
-                "stopped at step 7: a shot does not follow 1 ms before itself, which the library's paging rests on\nDo not go on before this was looked at.",
-            ));
+        if !held {
+            return Err(Stop::new(format!(
+                "stopped at step {step}: the page does not hold the shot it was asked from, which the library's paging rests on\nThe library must not list this card before this was looked at."
+            )));
         }
-
-        self.newest_day(camera, &dates, page)
+        Ok(())
     }
 
     /// Say what the page of step 2 shows.
     fn describe(&mut self, camera: &Camera, page: &Page, took: f64) {
         let shots = &page.shots;
-        let created: Vec<u64> = shots.iter().map(|shot| shot.created).collect();
-        let whole = created.iter().filter(|&&at| at % 1000 == 0).count();
+        let taken: Vec<u64> = shots.iter().map(|shot| shot.taken).collect();
+        let whole = taken.iter().filter(|&&at| at % 1000 == 0).count();
         let changed = match number(camera, CARD_PROPS[2]) {
             Some(at) if at == i128::from(page.changed) => "is 0xD1D6".to_string(),
             Some(at) => format!("is 0xD1D6 {:+} ms", i128::from(page.changed) - at),
@@ -382,7 +388,7 @@ impl Trial {
         self.say(format!(
             "0x923C from 0: {} shots in {took:.0} ms with every byte read, {}, {whole} at a whole second, its header's time {changed}",
             shots.len(),
-            order(&created),
+            order(&taken),
         ));
         let mut formats: BTreeMap<u32, usize> = BTreeMap::new();
         for file in shots.iter().flat_map(|shot| &shot.files) {
@@ -400,48 +406,22 @@ impl Trial {
     }
 
     /// Step 8, the start the library takes for the newest day, asked for only where the entries of
-    /// step 1 are the days of the shots listed, as that start rests on it.
-    fn newest_day(&mut self, camera: &mut Camera, dates: &[u64], page: Page) -> Result<(), Stop> {
-        let entries: BTreeSet<u64> = dates.iter().map(|date| date / DAY).collect();
+    /// step 1 are the days of the shots in `page`, the one of step 2, as far as that reaches, since
+    /// that start rests on it.
+    fn newest_day(&mut self, camera: &mut Camera, dates: &[u64], page: &Page) -> Result<(), Stop> {
+        let ascending = page.shots.is_sorted_by_key(|shot| shot.taken);
+        let listed: BTreeSet<u64> = page.shots.iter().map(|shot| shot.taken / DAY).collect();
+        let mut entries: BTreeSet<u64> = dates.iter().map(|date| date / DAY).collect();
         let newest = entries.last().copied().unwrap_or_default();
-        let mut listed: BTreeSet<u64> = BTreeSet::new();
-        let (mut pages, mut page) = (1, page);
-        let ascending = loop {
-            listed.extend(page.shots.iter().map(|shot| shot.taken / DAY));
-            if !page.shots.is_sorted_by_key(|shot| shot.created) {
-                break false;
-            }
-            let last = page.shots.last().filter(|_| page.shots.len() == 100);
-            let Some((id, at)) = last.map(|shot| (shot.id, shot.created)) else {
-                break true;
-            };
-            if listed.contains(&newest) {
-                break true;
-            }
-            if pages == 1 {
-                self.ask(
-                    "8, first part",
-                    "0x923C from 1 ms before the last shot of each page, up to the newest day",
-                    "that shot follows, as in step 7",
-                );
-            }
-            let next = self.page(camera, "8", Start::Before(id))?;
-            page = match next {
-                Some((page, _)) if page.shots.last().is_some_and(|s| s.created > at) => page,
-                _ => {
-                    return Err(Stop::new(
-                        "stopped at step 8: a page goes no further than the one before\nDo not go on before this was looked at.",
-                    ));
-                }
-            };
-            pages += 1;
-        };
+        if page.shots.len() == 100 {
+            entries.retain(|day| Some(day) <= listed.last());
+        }
         let days = |days: Vec<&u64>| -> String {
             let days: Vec<String> = days.iter().map(|&day| when(day * DAY)).collect();
             format!("{} [{}]", days.len(), days.join(", "))
         };
         self.say(format!(
-            "the entries of 0x923B are the days of the shots listed over {pages} pages: {}",
+            "the entries of 0x923B are the days of the shots of step 2 as far as those reach: {}",
             yes(ascending && entries == listed),
         ));
         if !ascending || entries != listed {
@@ -458,17 +438,18 @@ impl Trial {
         self.ask(
             "8",
             "0x923C from 24 hours before the newest day",
-            "a shot of that day was listed, and no time zone puts it 24 hours off",
+            "an entry of step 1 is a shot of that day, and no zone the camera adds is 24 hours",
         );
         let Some((page, took)) = self.page(camera, "8", Start::Day(newest * DAY))? else {
             return Err(Stop::new("stopped at step 8: the library would not ask"));
         };
-        let start = (newest * DAY).saturating_sub(DAY);
         self.say(format!(
-            "0x923C from 24 hours before the newest day: {} shots in {took:.0} ms, none before the start: {}, {} of that day",
+            "0x923C from 24 hours before the newest day: {} shots in {took:.0} ms, {} of that day",
             page.shots.len(),
-            yes(page.shots.iter().all(|shot| shot.created >= start)),
-            page.shots.iter().filter(|shot| shot.taken / DAY == newest).count(),
+            page.shots
+                .iter()
+                .filter(|shot| shot.taken / DAY == newest)
+                .count(),
         ));
         Ok(())
     }
@@ -477,14 +458,15 @@ impl Trial {
     fn second(&mut self, camera: &mut Camera) -> Result<Vec<Shot>, Stop> {
         self.ask(
             "2.1",
-            "0x923B, then 0x923C for the whole card as the library lists it, the newest day first",
-            "round 1 asked for each kind of start it takes",
+            "0x9209, 0x923B (1) and 0x9248, then 0x923C for page after page as the library lists the card, the newest day first, for 20 s at most",
+            "round 1 asked for each kind of start it takes, and a page without the shot it was asked from ends it",
         );
         let shots = self.list(camera, "2.1")?;
 
         let pair = |shot: &&Shot| shot.files.iter().any(|file| file.format == card::ARW);
         let pairs: Vec<Shot> = shots.iter().filter(pair).cloned().collect();
-        match pick(&pairs, &[card::JPEG]).or_else(|| pick(&shots, &[card::JPEG])) {
+        let jpeg = |shots| smallest(shots, &[card::JPEG]);
+        match jpeg(&pairs).or_else(|| jpeg(&shots)) {
             Some((shot, file)) => {
                 self.ask(
                     "2.2",
@@ -496,7 +478,8 @@ impl Trial {
             None => self.say("no JPEG on the card, so none was fetched".into()),
         }
 
-        let (shot, file) = pick(&shots, &[card::ARW, card::JPEG])
+        let (shot, file) = smallest(&pairs, &[card::ARW])
+            .or_else(|| jpeg(&shots))
             .ok_or_else(|| Stop::new("stopped at step 2.3: the card holds no ARW and no JPEG"))?;
         self.ask(
             "2.3",
@@ -511,13 +494,13 @@ impl Trial {
     fn again(&mut self, camera: &mut Camera, shots: &[Shot]) -> Result<(), Stop> {
         self.ask(
             "2.4",
-            "the whole card again as in step 2.1, to compare its numbers",
+            "the card again as in step 2.1, to compare its numbers",
             "all of it was asked before",
         );
         let again = self.list(camera, "2.4")?;
         let numbers = |shots: &[Shot]| -> BTreeMap<(String, u64), (u32, u16)> {
             let files = shots.iter().flat_map(|shot| {
-                let named = |f: &File| ((f.name.clone(), shot.created), (shot.id, f.id));
+                let named = |f: &File| ((f.name.clone(), shot.taken), (shot.id, f.id));
                 shot.files.iter().map(named)
             });
             files.collect()
@@ -533,24 +516,31 @@ impl Trial {
         Ok(())
     }
 
-    /// List the whole card as the library does.
+    /// List the card as the library does, up to its end or for [`LISTING`].
     fn list(&mut self, camera: &mut Camera, step: &str) -> Result<Vec<Shot>, Stop> {
         let asked = Instant::now();
         let dates = (camera.open_card(Slot::One)).map_err(|e| self.stop(step, &e))?;
         let (mut shots, mut pages, mut shown) = (Vec::new(), 0, None);
-        while let Some(more) = camera.next_shots().map_err(|e| self.stop(step, &e))? {
+        let whole = loop {
+            if asked.elapsed() >= LISTING {
+                break false;
+            }
+            let Some(more) = camera.next_shots().map_err(|e| self.stop(step, &e))? else {
+                break true;
+            };
             pages += 1;
             if !more.is_empty() {
                 shown.get_or_insert_with(|| ms(asked));
             }
             shots.extend(more);
-        }
+        };
         let days = shots.is_sorted_by_key(|shot| std::cmp::Reverse(shot.taken / DAY));
         self.say(format!(
-            "listed {} shots of {} days in {pages} pages and {:.0} ms, the first after {:.0} ms, newest day first: {}",
+            "listed {} shots of {} days in {pages} pages and {:.0} ms, up to the end: {}, the first after {:.0} ms, newest day first: {}",
             shots.len(),
             dates.len(),
             ms(asked),
+            yes(whole),
             shown.unwrap_or_default(),
             yes(days),
         ));
@@ -625,14 +615,15 @@ impl Trial {
         Ok(())
     }
 
-    /// The last step of round 2.
+    /// The first part of step 1, as the listing takes the zone off each start it asks for.
     fn clock(&mut self, camera: &mut Camera) -> Result<(), Stop> {
+        let step = "1, first part";
         self.ask(
-            "2.5",
-            "0x9248, the camera's clock",
-            "it takes no parameters and only reads, though it comes last as only an a6700 was seen to answer",
+            step,
+            "0x9248, the camera's clock, whose zone the listing needs",
+            "it takes no parameters, only reads and was run on this body",
         );
-        let clock = camera.clock().map_err(|e| self.stop("2.5", &e))?;
+        let clock = camera.clock().map_err(|e| self.stop(step, &e))?;
         // The version, the time of 18 bytes, the offset of 6 and the summer time.
         let read = (clock.len() == 29).then(|| {
             let text = |bytes: &[u8]| bytes.escape_ascii().to_string();
@@ -647,7 +638,7 @@ impl Trial {
         self.say(format!(
             "0x9248: {} bytes, {}",
             clock.len(),
-            read.unwrap_or_else(|| "not the 29 of an a6700".into())
+            read.unwrap_or_else(|| "not the 29 known".into())
         ));
         Ok(())
     }
@@ -668,14 +659,13 @@ impl Write for Hashed<'_> {
     }
 }
 
-/// The first file among `shots` of the first of `formats` they hold, with its shot.
-fn pick(shots: &[Shot], formats: &[u32]) -> Option<(Shot, File)> {
-    formats.iter().find_map(|&format| {
-        shots.iter().find_map(|shot| {
-            let file = shot.files.iter().find(|file| file.format == format)?;
-            Some((shot.clone(), file.clone()))
-        })
-    })
+/// The smallest file among `shots` of one of `formats`, with its shot.
+fn smallest(shots: &[Shot], formats: &[u32]) -> Option<(Shot, File)> {
+    let files = (shots.iter()).flat_map(|shot| shot.files.iter().map(move |file| (shot, file)));
+    files
+        .filter(|(_, file)| formats.contains(&file.format) && file.size > 0)
+        .min_by_key(|(_, file)| file.size)
+        .map(|(shot, file)| (shot.clone(), file.clone()))
 }
 
 fn number(camera: &Camera, code: u16) -> Option<i128> {

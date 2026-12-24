@@ -52,8 +52,12 @@ const NOT_SUPPORTED: u16 = 0x2005;
 const NO_SLOT: u16 = 0x201d;
 const OBJECT_ADDED: u16 = 0xc201;
 const PROP_CHANGED: u16 = 0xc203;
-/// A clock in the layout `Camera::clock` describes, its time made up.
+/// A clock in the layout `Camera::clock` describes, its time made up, and where its zone's offset
+/// starts.
 const CLOCK: &[u8; 29] = b"\x64\0\0\x0020261224T100000.0\0+0100\0\0";
+const CLOCK_ZONE: usize = 22;
+/// How far ahead of UTC that clock is, in milliseconds.
+const ZONE: i64 = 60 * 60 * 1000;
 
 /// The camera, whose clones share it: one is the transport a session takes, another presses its
 /// shutter.
@@ -109,8 +113,9 @@ struct State {
     /// The shots on its card in slot 1, and whether their days were asked for in this session.
     card: Vec<Shot>,
     opened: bool,
-    /// Whether a page counts a shot of its very start time in.
-    counts_start: bool,
+    /// What its clock says, and the milliseconds it adds to the start of a page of shots.
+    clock: Vec<u8>,
+    zone: i64,
     /// How many requests of its card it still answers with "not now".
     not_now: u32,
 }
@@ -153,7 +158,8 @@ impl Fake {
             busy: 0,
             card: Vec::new(),
             opened: false,
-            counts_start: false,
+            clock: CLOCK.to_vec(),
+            zone: ZONE,
             not_now: 0,
         })))
     }
@@ -254,10 +260,14 @@ impl Fake {
         self.state().card = shots;
     }
 
-    /// Count a shot of a page's very start time in from now on, or leave it out, as which of the
-    /// two a camera does is not known.
-    pub fn counts_start(&self, counts: bool) {
-        self.state().counts_start = counts;
+    /// Have the clock name the zone `offset`, as `+0100`, and say whether it is `summer` time from
+    /// now on, and add `zone` milliseconds to the start of a page of shots. The three are set apart,
+    /// as whether a camera adds the hour of summer time too is not known.
+    pub fn zone(&self, offset: &str, summer: bool, zone: i64) {
+        let mut state = self.state();
+        state.clock[CLOCK_ZONE..CLOCK_ZONE + offset.len()].copy_from_slice(offset.as_bytes());
+        state.clock[CLOCK.len() - 1] = summer.into();
+        state.zone = zone;
     }
 
     /// Answer the next `times` requests of the card with "not now".
@@ -455,11 +465,14 @@ impl State {
         let (data, sent) = match (code, params) {
             (card::DATES, &[1]) => {
                 self.opened = true;
+                // Each day by the time of a shot of it, as the a7C II names one.
                 let mut days: Vec<u64> = Vec::new();
                 for shot in &self.card {
-                    let midnight = shot.taken - shot.taken % 86_400_000;
-                    if !days.contains(&midnight) {
-                        days.push(midnight);
+                    if !days
+                        .iter()
+                        .any(|d| d / 86_400_000 == shot.taken / 86_400_000)
+                    {
+                        days.push(shot.taken);
                     }
                 }
                 let mut data = (days.len() as u32).to_le_bytes().to_vec();
@@ -469,11 +482,12 @@ impl State {
             (card::DATES, _) => return Some((Vec::new(), NO_SLOT, Vec::new())),
             (card::SHOTS, &[low, high, 100, 1, 0]) => {
                 assert!(self.opened, "the slot's days were not asked for first");
-                let start = u64::from(high) << 32 | u64::from(low);
+                // The shots taken at or after the start by its own clock, as measured on the a7C II.
+                let start = (u64::from(high) << 32 | u64::from(low)) as i64 + self.zone;
                 let mut from_start: Vec<&Shot> = (self.card.iter())
-                    .filter(|s| s.created > start || self.counts_start && s.created == start)
+                    .filter(|s| s.taken as i64 >= start)
                     .collect();
-                from_start.sort_by_key(|s| s.created);
+                from_start.sort_by_key(|s| s.taken);
                 from_start.truncate(card::PAGE);
                 if from_start.is_empty() {
                     return None;
@@ -537,7 +551,7 @@ impl State {
                 (None, ptp::OK)
             }
             ptp::GET_DEVICE_INFO => (Some(DEVICE_INFO.to_vec()), ptp::OK),
-            card::CLOCK => (Some(CLOCK.to_vec()), ptp::OK),
+            card::CLOCK => (Some(self.clock.clone()), ptp::OK),
             ptp::SDIO_CONNECT => (Some(vec![0; 8]), ptp::OK),
             ptp::SDIO_GET_EXT_DEVICE_INFO => (Some(EXTENSION.to_vec()), ptp::OK),
             ptp::SDIO_CONTROL_DEVICE

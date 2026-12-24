@@ -4,7 +4,13 @@
 //! How the camera does this was found out by public projects, alpha2go and RawLab above all, and
 //! MiniDiT, SonyCompanion, alpha6700-ios, ProofTray and alpha-gps, with our thanks. Only the facts
 //! they found were taken and none of their code, through notes in words of their own that this
-//! module was written from.
+//! module was written from. What an a7C II (firmware 2.00) was measured to do on 2026-12-24 stands
+//! above them, and on it the listing, a small preview and a whole RAW worked that day.
+//!
+//! The a7C II adds its own time zone to the start of a page of shots and answers those whose time
+//! by its own clock ([`Shot::taken`]) is at or after that, to the millisecond, oldest first. So the
+//! listing goes by that time alone and takes the zone off a start, which it reads from the camera's
+//! clock as it opens the card. While FTP Transfer is on, the camera lets nobody read its card.
 //!
 //! One request here can hurt. [`SHOTS`] never gets an answer for an empty card, which ends the
 //! session, and with parameters nobody published it crashed an a6700. It is therefore put together
@@ -76,17 +82,19 @@ pub enum Slot {
 /// A press of the shutter on the card, with the files it left there.
 ///
 /// Its number may name another shot once the camera was off or its card changed, so a shot kept
-/// past its session is found again in a new listing by a file's name and [`Shot::created`].
+/// past its session is found again in a new listing by a file's name and [`Shot::taken`].
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Shot {
     pub slot: Slot,
     /// The camera's number for it.
     pub id: u32,
     pub kind: Kind,
-    /// When it was taken and when it was changed last, in milliseconds since 1970 in UTC.
+    /// When it was taken and when it was changed last, in milliseconds since 1970, in UTC on new
+    /// shots and by the camera's own clock on old ones, with nothing to tell which.
     pub created: u64,
     pub changed: u64,
-    /// When it was taken by the camera's own clock, written as [`Shot::created`] is.
+    /// When it was taken by the camera's own clock, written as if that were UTC, which every page
+    /// is sorted by.
     pub taken: u64,
     /// Its stars, which can be negative.
     pub rating: i32,
@@ -124,19 +132,16 @@ pub struct Page {
     pub shots: Vec<Shot>,
 }
 
-/// Where a page of shots starts, each a place that at least one shot is sure to follow whether the
-/// camera counts a shot of the very start time in or not.
+/// Where a page of shots starts, each a place that at least one shot is sure to follow.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Start {
     /// The card's oldest shot.
     Oldest,
-    /// 24 hours before a day the card holds shots of, named by any time of it. The camera names its
-    /// days by its own clock and takes a start in UTC, and no time zone lies further apart.
+    /// 24 hours before a day the card holds shots of, named by any time of it. No zone the camera
+    /// adds is that large, so the day comes whole even where the zone was read wrong, which no page
+    /// before this one could tell.
     Day(u64),
-    /// 1 ms before the shot of this number, which this session listed.
-    Before(u32),
-    /// The very time of the shot of this number, where this session listed a later one too. Only
-    /// the `card` example asks this way, to learn whether the camera counts that shot in.
+    /// The shot of this number, which this session listed.
     At(u32),
 }
 
@@ -163,55 +168,54 @@ pub(crate) struct Card {
     slot: Slot,
     /// Its days as the camera sent them, never none.
     dates: Vec<u64>,
+    /// What the camera adds to the start of a page, in milliseconds ([`zone`]).
+    zone: i64,
     /// When each shot was taken that this session listed, by number.
-    created: HashMap<u32, u64>,
+    taken: HashMap<u32, u64>,
     /// The days not listed yet, the oldest first, and how many of them this window covers.
     days: Vec<u64>,
     span: usize,
-    /// The last shot of the window's page before, none at its start.
-    last: Option<u32>,
-    /// Where the window before began, from which on every shot is known.
-    known: u64,
+    /// The last shot of the window's page before and when it was taken, none at its start.
+    last: Option<(u32, u64)>,
     /// The shots listed so far, and those among them whose day is still to come.
     seen: HashSet<u32>,
     waiting: Vec<Shot>,
 }
 
 impl Card {
-    /// The card in `slot` with shots of `dates`, `None` for one with none.
-    fn new(slot: Slot, dates: Vec<u64>) -> Option<Card> {
+    /// The card in `slot` with shots of `dates` in a camera of `zone`, `None` for one with none.
+    fn new(slot: Slot, dates: Vec<u64>, zone: i64) -> Option<Card> {
         let mut days: Vec<u64> = dates.iter().copied().map(day).collect();
         days.sort_unstable();
         days.dedup();
         (!dates.is_empty()).then(|| Card {
             slot,
             dates,
-            created: HashMap::new(),
+            zone,
+            taken: HashMap::new(),
             days,
             span: 1,
             last: None,
-            known: u64::MAX,
             seen: HashSet::new(),
             waiting: Vec::new(),
         })
     }
 
-    /// The time `start` stands for, `None` where nothing this session read vouches for a shot
-    /// after it.
+    /// The time to ask for `start` with, `None` where nothing this session read vouches for a shot
+    /// at or after it once the camera added its zone.
     fn time(&self, start: Start) -> Option<u64> {
         match start {
-            Start::Oldest => Some(0),
-            Start::Day(of) => (self.dates.iter())
-                .any(|&date| day(date) == day(of))
-                .then(|| day(of).saturating_sub(DAY)),
-            Start::Before(id) => self.created.get(&id).map(|at| at.saturating_sub(1)),
-            Start::At(id) => (self.created.get(&id).copied())
-                .filter(|at| self.created.values().any(|later| later > at)),
+            // The zone may take even this past shots dated to the first hours of 1970.
+            Start::Oldest => self.dates.iter().any(|&date| date >= DAY).then_some(0),
+            Start::Day(of) => (self.dates.iter().map(|&date| day(date)))
+                .find(|&date| date == day(of))?
+                .checked_sub(DAY),
+            Start::At(id) => self.taken.get(&id)?.checked_add_signed(-self.zone),
         }
     }
 
     /// The parameters of [`SHOTS`], in the one shape it is ever sent in: the start's low and high
-    /// half, the most shots of a page, the slot, and 0 for a start in UTC.
+    /// half, the most shots of a page, the slot, and 0, with which the camera adds its zone.
     fn request(&self, start: Start) -> Option<[u32; 5]> {
         let [low, high] = halves(self.time(start)?);
         Some([low, high, PAGE as u32, self.slot as u32, 0])
@@ -230,21 +234,27 @@ impl Card {
     /// Where the listing's next page starts.
     fn next(&self) -> Option<Start> {
         let window = self.window()?;
-        Some(self.last.map_or(window, Start::Before))
+        Some(self.last.map_or(window, |(id, _)| Start::At(id)))
     }
 
     /// Take in the page asked for at [`Card::next`] and answer the shots whose turn it is, those of
-    /// the window's newest day, or of all its days once it is over.
+    /// the window's newest day, or of all its days once it is over. The listing cannot go on after
+    /// an error.
     fn take(&mut self, page: Page) -> Result<Vec<Shot>> {
-        let time = |start: Option<Start>| start.and_then(|s| self.time(s)).unwrap_or(0);
-        let (begun, asked) = (time(self.window()), time(self.next()));
-        let last = page.shots.last().map(|shot| (shot.id, shot.created));
-        // A short page is the card's last, and one past the window before it brings nothing more.
-        let more = last.filter(|&(_, at)| page.shots.len() == PAGE && at <= self.known);
-        if more.is_some_and(|(_, at)| at.saturating_sub(1) <= asked) {
-            // Asked on from here, it would answer the same page for ever.
-            return Err(Error::Garbled("a full page of shots taken at one time"));
+        let last = page.shots.last().map(|shot| (shot.id, shot.taken));
+        let full = page.shots.len() == PAGE;
+        if let Some((id, at)) = self.last {
+            if !page.shots.iter().any(|shot| shot.id == id) {
+                // The camera adds another zone than it was asked with, so it may have left out some.
+                return Err(Error::Garbled("a page without the shot it was asked from"));
+            }
+            if full && last.is_some_and(|(_, to)| to <= at) {
+                // Asked on from here, it would answer the same page for ever.
+                return Err(Error::Garbled("a full page of shots taken at one time"));
+            }
         }
+        // A short page is the card's last, and from a shot of the windows before on all are known.
+        let more = last.filter(|(id, _)| full && !self.seen.contains(id));
         for shot in page.shots {
             if self.seen.insert(shot.id) && !shot.files.is_empty() {
                 self.waiting.push(shot);
@@ -252,13 +262,12 @@ impl Card {
         }
         let mut turn = self.days.last().copied().unwrap_or(0);
         let paged = self.last.is_some();
-        self.last = more.map(|(id, _)| id);
+        self.last = more;
         if more.is_none() {
             let left = self.days.len().saturating_sub(self.span);
             // Whatever is left comes with the oldest days.
             turn = if left == 0 { 0 } else { self.days[left] };
             self.days.truncate(left);
-            self.known = begun;
             self.span = if paged { 1 } else { SPAN.min(2 * self.span) };
         }
         let (mut ready, waiting) = std::mem::take(&mut self.waiting)
@@ -285,7 +294,8 @@ impl Camera {
             e => e,
         })?;
         let dates = dates(&data).ok_or(Error::Garbled("its card's days"))?;
-        self.card = Card::new(slot, dates.clone());
+        let zone = zone(&self.clock()?).ok_or(Error::Garbled("its clock"))?;
+        self.card = Card::new(slot, dates.clone(), zone);
         Ok(dates)
     }
 
@@ -310,20 +320,25 @@ impl Camera {
     /// once, or `None` after the last. A call asks the camera for one page, which may bring none
     /// whose turn it is, and a day of several pages comes in no order beyond a page's own.
     ///
-    /// After an error that leaves the session up the listing goes on from where it stood.
+    /// After an error that leaves the session up the listing goes on from where it stood, but for a
+    /// page that does not follow the one before, which ends it.
     pub fn next_shots(&mut self) -> Result<Option<Vec<Shot>>> {
         let Some(start) = self.card.as_ref().and_then(Card::next) else {
             return Ok(None);
         };
         let page = self.card_page(start)?;
-        match page.zip(self.card.as_mut()) {
-            Some((page, card)) => card.take(page).map(Some),
-            None => Ok(None),
+        let Some((page, card)) = page.zip(self.card.as_mut()) else {
+            return Ok(None);
+        };
+        let shots = card.take(page);
+        if shots.is_err() {
+            self.card = None;
         }
+        shots.map(Some)
     }
 
     /// The page of up to 100 shots from `start` on, oldest first, or `None`, with nothing asked,
-    /// where nothing this session read vouches for a shot after it.
+    /// where nothing this session read vouches for a shot there.
     pub fn card_page(&mut self, start: Start) -> Result<Option<Page>> {
         let Some((slot, request)) =
             (self.card.as_ref()).and_then(|card| Some((card.slot, card.request(start)?)))
@@ -337,7 +352,7 @@ impl Camera {
         }
         let page = Page::parse(&answer?.0, slot).ok_or(Error::Garbled("a page of its card"))?;
         if let Some(card) = &mut self.card {
-            (card.created).extend(page.shots.iter().map(|shot| (shot.id, shot.created)));
+            (card.taken).extend(page.shots.iter().map(|shot| (shot.id, shot.taken)));
         }
         Ok(Some(page))
     }
@@ -404,8 +419,8 @@ impl Camera {
     }
 
     /// What the camera's clock says, as it sends it: a version in 32 bits, the time, the offset of
-    /// its time zone, both closed by a zero byte, and 1 during summer time. The `card` example
-    /// alone reads it, as only an a6700 was seen to answer.
+    /// its time zone without the hour of summer time, both closed by a zero byte, and 1 during
+    /// summer time.
     pub fn clock(&mut self) -> Result<Vec<u8>> {
         (self.ask(CLOCK_MAX, "read its clock", CLOCK, &[])).map(|(clock, _)| clock)
     }
@@ -439,6 +454,35 @@ impl Camera {
             }
         }
     }
+}
+
+/// How far ahead of UTC the camera's `clock` ([`Camera::clock`]) is, in milliseconds, `None` for an
+/// answer in any other layout or for a zone no place on Earth has.
+///
+/// Whether the camera adds the hour of summer time to the start of a page as well is not known
+/// (2026-12-24), so that hour is counted in. A zone too large only has a page start with shots that
+/// are known and dropped, while one too small would leave shots out. Were it too large and a hundred
+/// shots or more taken within that hour, a page would end before the shot it was asked from, which
+/// [`Card::take`] refuses.
+fn zone(clock: &[u8]) -> Option<i64> {
+    let [time @ .., 0, sign, h, hh, m, mm, 0, summer @ (0 | 1)] =
+        clock.strip_prefix(&[100, 0, 0, 0])?
+    else {
+        return None;
+    };
+    let any_digit = |&b: &u8| if b.is_ascii_digit() { b'0' } else { b };
+    (time.iter().map(any_digit).eq(*b"00000000T000000.0")).then_some(())?;
+    let offset = [h, hh, m, mm].into_iter().try_fold(0, |n, b| {
+        (b.is_ascii_digit()).then(|| 10 * n + i64::from(b - b'0'))
+    })?;
+    let minutes = offset / 100 * 60 + offset % 100;
+    (offset % 100 < 60 && minutes <= 14 * 60).then_some(())?;
+    let minutes = match sign {
+        b'+' => minutes,
+        b'-' => -minutes,
+        _ => return None,
+    };
+    Some((minutes + 60 * i64::from(*summer)) * 60 * 1000)
 }
 
 /// Midnight of the day `time` lies on.
@@ -748,29 +792,31 @@ mod tests {
         assert!(matches!(two, Err(Error::NoCard(0x201d))));
         assert_eq!(camera.next_shots().unwrap(), None);
         let id = examples()[0].id;
-        let starts = [
-            Start::Oldest,
-            Start::Day(TAKEN),
-            Start::Before(id),
-            Start::At(id),
-        ];
-        for start in starts {
+        for start in [Start::Oldest, Start::Day(TAKEN), Start::At(id)] {
             assert_eq!(camera.card_page(start).unwrap(), None);
         }
         // Nor is a card for a start that no shot this session listed is sure to follow.
         fake.card(vec![still(1, CREATED, 1, &[ARW])]);
         camera.open_card(Slot::One).unwrap();
-        for start in [Start::Day(TAKEN + DAY), Start::Before(id), Start::At(id)] {
+        for start in [Start::Day(TAKEN + DAY), Start::At(id)] {
+            assert_eq!(camera.card_page(start).unwrap(), None);
+        }
+        // Nor one whose shots all lie in the hours the camera's zone adds to the earliest start.
+        fake.card(vec![still(1, 0, 0, &[ARW])]);
+        camera.open_card(Slot::One).unwrap();
+        for start in [Start::Oldest, Start::Day(0)] {
             assert_eq!(camera.card_page(start).unwrap(), None);
         }
         assert_eq!(asked(&fake, SHOTS), Vec::<Vec<u32>>::new());
-        let page = camera.card_page(Start::Oldest).unwrap().unwrap();
-        // The last shot's own time might bring nothing, 1 ms before it brings that shot.
-        let only = page.shots[0].id;
-        assert_eq!(camera.card_page(Start::At(only)).unwrap(), None);
-        let again = camera.card_page(Start::Before(only)).unwrap().unwrap();
-        assert_eq!(again.shots, page.shots);
-        let expected = [vec![0, 0, 100, 1, 0], vec![0xeb74_99c1, 0x19c, 100, 1, 0]];
+        // The newest shot is asked for by its own time less the zone, whatever it says of UTC.
+        let only = still(1, TAKEN, 0, &[ARW]);
+        fake.card(vec![only.clone()]);
+        camera.open_card(Slot::One).unwrap();
+        for start in [Start::Oldest, Start::At(only.id)] {
+            let page = camera.card_page(start).unwrap().unwrap();
+            assert_eq!(page.shots, std::slice::from_ref(&only));
+        }
+        let expected = [vec![0, 0, 100, 1, 0], vec![0xeb74_99c2, 0x19c, 100, 1, 0]];
         assert_eq!(asked(&fake, SHOTS), expected);
         // A card emptied meanwhile never answers, and is asked no more in this session.
         fake.card(Vec::new());
@@ -781,26 +827,24 @@ mod tests {
 
     #[test]
     fn a_burst_across_the_end_of_a_page_comes_whole_and_once() {
-        // 130 shots a second apart, but for ten of one time around the hundredth.
+        // 130 shots a second apart, but for ten of one time around the hundredth, all of the kind
+        // whose time in UTC is the camera's own.
         let shots: Vec<Shot> = (1..=130)
             .map(|n| {
                 let second = if (96..=105).contains(&n) { 96 } else { n };
                 let formats: &[u32] = if n == 100 { &[] } else { &[JPEG, ARW] };
-                still(n, CREATED + 1000 * u64::from(second), 1, formats)
+                still(n, TAKEN + 1000 * u64::from(second), 0, formats)
             })
             .collect();
-        for counts in [false, true] {
-            let fake = Fake::new(Vec::new());
-            fake.card(shots.clone());
-            fake.counts_start(counts);
-            let pages = listed(&mut connect(&fake));
-            assert_eq!(pages.len(), 2);
-            let mut all = pages.concat();
-            all.sort_unstable();
-            // All but the one without files, a placeholder's like.
-            let expected: Vec<u32> = (1..=130).filter(|&n| n != 100).collect();
-            assert_eq!(all, expected);
-        }
+        let fake = Fake::new(Vec::new());
+        fake.card(shots);
+        let pages = listed(&mut connect(&fake));
+        assert_eq!(pages.len(), 2);
+        let mut all = pages.concat();
+        all.sort_unstable();
+        // All but the one without files, a placeholder's like.
+        let expected: Vec<u32> = (1..=130).filter(|&n| n != 100).collect();
+        assert_eq!(all, expected);
         // A full page of one time leads nowhere, which is said rather than asked for ever.
         let fake = Fake::new(Vec::new());
         fake.card((1..=120).map(|n| still(n, CREATED, 1, &[ARW])).collect());
@@ -808,7 +852,77 @@ mod tests {
         camera.open_card(Slot::One).unwrap();
         assert_eq!(camera.next_shots().unwrap().unwrap().len(), PAGE);
         assert!(matches!(camera.next_shots(), Err(Error::Garbled(_))));
+        assert_eq!(camera.next_shots().unwrap(), None);
         assert_eq!(asked(&fake, SHOTS).len(), 2);
+    }
+
+    #[test]
+    fn a_zone_the_camera_does_not_keep_to_ends_the_listing_loudly() {
+        let fake = Fake::new(Vec::new());
+        // 200 shots a minute apart, of which the camera leaves out an hour's after each page.
+        let shot = |n: u32| still(n, CREATED + u64::from(n) * 60 * 1000, 1, &[ARW]);
+        fake.card((1..=200).map(shot).collect());
+        fake.zone("+0100", false, 2 * HOUR as i64);
+        let mut camera = connect(&fake);
+        camera.open_card(Slot::One).unwrap();
+        assert_eq!(camera.next_shots().unwrap().unwrap().len(), PAGE);
+        let lost = camera.next_shots();
+        assert!(matches!(lost, Err(Error::Garbled(what)) if what.contains("without the shot")));
+        // Nothing more is asked, and the session goes on.
+        assert_eq!(camera.next_shots().unwrap(), None);
+        assert_eq!(asked(&fake, SHOTS).len(), 2);
+        assert!(camera.shoot().unwrap());
+    }
+
+    #[test]
+    fn the_zone_is_read_from_the_clock_in_its_one_layout_alone() {
+        // As the a7C II sent it on 2026-12-24.
+        let sent = b"d\0\0\x0020261224T142332.8\0+0100\0\0".to_vec();
+        let with = |at: usize, bytes: &[u8]| {
+            let mut clock = sent.clone();
+            clock[at..at + bytes.len()].copy_from_slice(bytes);
+            zone(&clock).map(|ms| ms / 60_000)
+        };
+        assert_eq!(zone(&sent), Some(HOUR as i64));
+        assert_eq!(with(28, &[1]), Some(120));
+        assert_eq!(with(22, b"-0330\0\0"), Some(-210));
+        assert_eq!(with(22, b"-0330\0\x01"), Some(-150));
+        assert_eq!(with(22, b"+1400"), Some(840));
+        for (at, bytes) in [
+            (0, &b"e"[..]),
+            (3, b"\x01"),
+            (4, b"x"),
+            (12, b" "),
+            (18, b"x"),
+            (19, b","),
+            (20, b"\0"),
+            (21, b"0"),
+            (22, b" 0100"),
+            (22, b"00100"),
+            (22, b"++100"),
+            (22, b"+01:0"),
+            (22, b"+0160"),
+            (22, b"+1401"),
+            (22, b"-9900"),
+            (27, b"0"),
+            (28, b"\x02"),
+            (28, b"1"),
+        ] {
+            assert_eq!(with(at, bytes), None, "{bytes:?} at {at}");
+        }
+        for n in 0..sent.len() {
+            assert_eq!(zone(&sent[..n]), None);
+        }
+        assert_eq!(zone(&[&sent[..], &[0]].concat()), None);
+        // A camera whose clock does not read is not asked for its shots.
+        let fake = Fake::new(Vec::new());
+        fake.card(vec![still(1, CREATED, 1, &[ARW])]);
+        fake.zone("?0100", false, 0);
+        let mut camera = connect(&fake);
+        let opened = camera.open_card(Slot::One);
+        assert!(matches!(opened, Err(Error::Garbled("its clock"))));
+        assert_eq!(camera.next_shots().unwrap(), None);
+        assert_eq!(asked(&fake, SHOTS), Vec::<Vec<u32>>::new());
     }
 
     #[test]
@@ -826,23 +940,73 @@ mod tests {
             (0..days).flat_map(of).collect()
         };
         for (days, a_day, most) in [(4, 130, 12), (90, 3, 14), (1, 1, 1)] {
-            for counts in [false, true] {
-                let shots = shots(days, a_day);
-                let fake = Fake::new(Vec::new());
-                fake.card(shots.clone());
-                fake.counts_start(counts);
-                let pages = listed(&mut connect(&fake));
-                assert!(pages.len() <= most, "{} pages", pages.len());
-                let day_of = |number: &u32| (u64::from(*number) - 1) / a_day;
-                let all = pages.concat();
-                assert!(all.is_sorted_by_key(|n| Reverse(day_of(n))));
-                let mut numbers = all.clone();
-                numbers.sort_unstable();
-                assert_eq!(numbers, (1..=shots.len() as u32).collect::<Vec<_>>());
-                // The newest shots are there before the rest was asked for.
-                let first = pages.iter().find(|page| !page.is_empty()).unwrap();
-                assert_eq!(day_of(&first[0]), days - 1);
+            let shots = shots(days, a_day);
+            let fake = Fake::new(Vec::new());
+            fake.card(shots.clone());
+            fake.zone("+1400", false, 14 * HOUR as i64);
+            let pages = listed(&mut connect(&fake));
+            assert!(pages.len() <= most, "{} pages", pages.len());
+            let day_of = |number: &u32| (u64::from(*number) - 1) / a_day;
+            let all = pages.concat();
+            assert!(all.is_sorted_by_key(|n| Reverse(day_of(n))));
+            let mut numbers = all.clone();
+            numbers.sort_unstable();
+            assert_eq!(numbers, (1..=shots.len() as u32).collect::<Vec<_>>());
+            // The newest shots are there before the rest was asked for.
+            let first = pages.iter().find(|page| !page.is_empty()).unwrap();
+            assert_eq!(day_of(&first[0]), days - 1);
+        }
+    }
+
+    /// Three days of 111 shots each in bursts of three of one time, four minutes apart, whose time
+    /// in UTC is `apart` milliseconds before the camera's clock, each day another.
+    fn old_and_new(apart: [i64; 3]) -> Vec<Shot> {
+        (0..333)
+            .map(|i| {
+                let taken = day(TAKEN) + i / 111 * DAY + 10 * HOUR + i % 111 / 3 * 4 * 60 * 1000;
+                let created = taken.saturating_add_signed(-apart[i as usize / 111]);
+                Shot {
+                    created,
+                    ..still(i as u32 + 1, taken, 0, &[ARW])
+                }
+            })
+            .collect()
+    }
+
+    #[test]
+    fn a_card_comes_whole_whatever_its_shots_say_of_utc_and_wherever_the_camera_is() {
+        const MINUTE: i64 = 60 * 1000;
+        // The zone its clock names, whether it is summer there, and what the camera adds to a
+        // start, for summer time either with its hour or without.
+        for (named, summer, minutes) in [
+            ("+0100", false, 60),
+            ("+0100", true, 120),
+            ("+0100", true, 60),
+            ("+0000", false, 0),
+            ("+0530", false, 330),
+            ("-0330", false, -210),
+            ("-0330", true, -150),
+            ("-0330", true, -210),
+        ] {
+            let zone = minutes * MINUTE;
+            let fake = Fake::new(Vec::new());
+            // The oldest say the camera's own time for UTC, then come some of summer and winter.
+            fake.card(old_and_new([0, zone + 60 * MINUTE, zone]));
+            fake.zone(named, summer, zone);
+            let mut camera = connect(&fake);
+            assert_eq!(camera.open_card(Slot::One).unwrap().len(), 3);
+            let mut all = Vec::new();
+            loop {
+                match camera.next_shots() {
+                    Ok(Some(shots)) => all.extend(shots.iter().map(|shot| shot.id & 0xffff)),
+                    Ok(None) => break,
+                    Err(e) => panic!("{named} {summer} {minutes}, {} listed: {e}", all.len()),
+                }
             }
+            all.sort_unstable();
+            let missing: Vec<u32> = (1..=333).filter(|n| !all.contains(n)).collect();
+            assert_eq!(missing, [], "{named} {summer} {minutes}");
+            assert_eq!(all.len(), 333, "each once");
         }
     }
 
@@ -852,7 +1016,7 @@ mod tests {
         fake.card(vec![still(1, CREATED, 1, &[ARW])]);
         let mut camera = connect(&fake);
         fake.not_now(2);
-        assert_eq!(camera.open_card(Slot::One).unwrap(), [day(TAKEN)]);
+        assert_eq!(camera.open_card(Slot::One).unwrap(), [TAKEN]);
         assert_eq!(asked(&fake, DATES).len(), 3);
         fake.not_now(u32::MAX);
         let start = Instant::now();
