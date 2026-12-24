@@ -59,13 +59,17 @@ Around that sit a gallery over a library folder, a remote control for the camera
 ### Selection
 
 - A long press selects a photo, further taps add or take away, and a selected tile lies inset on the accent.
-- The bar at the foot says how many are selected and offers Share, Rate and Delete, and Rate opens the stars and the flags above it, lit where every photo selected has them.
+- The bar at the foot says how many are selected and offers Share, Rate and Delete, in the same row a photo full screen has (user request 2026-12-24).
+- Rate is one star, filled and in the accent where the photo or every photo selected has a rating or a flag, and a tap opens the stars and the flags above the row, where the ones every photo has are lit.
+  They stay open after a choice, so a wrong star is put right at once, and another tap on Rate closes them.
 
 ### Photo
 
 - A tap opens a photo full screen on black in both themes, since a white page around a photo makes it look darker than it is.
 - A swipe sideways steps through the list the grid showed, a pinch or a double tap zooms, one tap hides and shows the bars with the system's, and Back returns to the grid at that photo.
-- The stars, the flags, Share and Details sit at the foot, and a tap on the last star given or on the flag set takes it away.
+- Share, Rate and Details sit in one row at the foot, and a tap on the last star given or on the flag set takes it away.
+- The stars and the flags are folded away as a photo opens and stay as they were left from photo to photo, and the line under the name ends with what is set, as the photo's tile shows it.
+- The bars take the dark theme's accent in both themes, since the light one would hardly show on the black.
 - Details lists the capture time, the camera and lens, the exposure, the size, the folder and the place, only what is known.
 - A video shows its first frame, and Play hands it to the app the phone plays videos with.
 

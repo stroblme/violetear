@@ -3,9 +3,11 @@ package io.github.stroblme.colibri.ui
 import android.content.Context
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.RowScope
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -41,6 +43,7 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.unit.dp
@@ -199,32 +202,20 @@ private fun Nothing(state: LibraryState) = Box(Modifier.fillMaxSize().padding(Gu
 private fun SelectionBar(model: LibraryModel, chosen: List<PhotoRow>, onDone: () -> Unit) {
     var rating by remember { mutableStateOf(false) }
     var deleting by remember { mutableStateOf(false) }
-    Surface(color = MaterialTheme.colorScheme.surface, modifier = Modifier.fillMaxWidth()) {
-        Column(Modifier.navigationBarsPadding().padding(horizontal = 4.dp, vertical = 8.dp)) {
-            if (rating) {
-                // Lit where every photo of the selection has it.
-                val stars = chosen.map { it.stars.toInt() }.distinct().singleOrNull() ?: 0
-                val flag = chosen.map { it.flag }.distinct().singleOrNull() ?: Flag.NONE
-                Rating(
-                    stars,
-                    flag,
-                    onStars = { model.rate(chosen, it) },
-                    onFlag = { model.flag(chosen, it) },
-                    modifier = Modifier.align(Alignment.CenterHorizontally),
-                )
-            }
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                Text(
-                    "${chosen.size} selected",
-                    style = MaterialTheme.typography.titleMedium,
-                    modifier = Modifier.weight(1f).padding(start = 12.dp),
-                )
-                ShareButton(model, chosen)
-                Action(R.drawable.ic_star, "Rate", on = rating) { rating = !rating }
-                Action(R.drawable.ic_delete, "Delete") { deleting = true }
-            }
-        }
-    }
+    ActionBar(
+        model,
+        chosen,
+        rating,
+        onRate = { rating = !rating },
+        end = { Action(R.drawable.ic_delete, "Delete") { deleting = true } },
+        lead = {
+            Text(
+                "${chosen.size} selected",
+                style = MaterialTheme.typography.titleMedium,
+                modifier = Modifier.weight(1f).padding(start = 12.dp),
+            )
+        },
+    )
     if (deleting) {
         // The app trashes files itself, so Android asks nothing and this is the one question.
         AlertDialog(
@@ -246,9 +237,47 @@ private fun SelectionBar(model: LibraryModel, chosen: List<PhotoRow>, onDone: ()
     }
 }
 
+/**
+ * What can be done with [chosen], a selection or the photo full screen, in one row between [lead]
+ * and [end] on [color]. The star is lit where each of them has a rating or a flag, and a tap on it
+ * opens the stars and the flags over the row, [rating], or closes them.
+ */
+@Composable
+fun ActionBar(
+    model: LibraryModel,
+    chosen: List<PhotoRow>,
+    rating: Boolean,
+    onRate: () -> Unit,
+    color: Color = MaterialTheme.colorScheme.surface,
+    lead: @Composable RowScope.() -> Unit = {},
+    end: @Composable () -> Unit = {},
+) = Surface(color = color, contentColor = MaterialTheme.colorScheme.onSurface, modifier = Modifier.fillMaxWidth()) {
+    Column(Modifier.navigationBarsPadding().padding(horizontal = 4.dp, vertical = 8.dp)) {
+        if (rating) {
+            // Lit where every photo has it.
+            val stars = chosen.map { it.stars.toInt() }.distinct().singleOrNull() ?: 0
+            val flag = chosen.map { it.flag }.distinct().singleOrNull() ?: Flag.NONE
+            Rating(
+                stars,
+                flag,
+                onStars = { model.rate(chosen, it) },
+                onFlag = { model.flag(chosen, it) },
+                modifier = Modifier.align(Alignment.CenterHorizontally),
+            )
+        }
+        Row(Modifier.fillMaxWidth(), Arrangement.SpaceEvenly, Alignment.CenterVertically) {
+            lead()
+            ShareButton(model, chosen)
+            val rated = chosen.all { badge(it).isNotEmpty() }
+            Action(if (rated) R.drawable.ic_star else R.drawable.ic_star_outline, "Rate", on = rated, onClick = onRate)
+            end()
+        }
+    }
+}
+
 /** Share [photos], as they are or without their place, through Android's share sheet. */
 @Composable
-fun ShareButton(model: LibraryModel, photos: List<PhotoRow>) {
+private fun ShareButton(model: LibraryModel, photos: List<PhotoRow>) {
     var asking by remember { mutableStateOf(false) }
     val context = LocalContext.current
     val scope = rememberCoroutineScope()

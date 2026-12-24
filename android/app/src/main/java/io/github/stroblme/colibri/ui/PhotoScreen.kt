@@ -16,11 +16,8 @@ import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
@@ -33,7 +30,6 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
-import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
@@ -99,6 +95,7 @@ fun PhotoScreen(model: LibraryModel, state: LibraryState, open: String, onShow: 
     LaunchedEffect(photo.rel) { onShow(photo.rel) }
     var bars by remember { mutableStateOf(true) }
     var zoomed by remember { mutableStateOf(false) }
+    var rating by remember { mutableStateOf(false) }
     var details by remember { mutableStateOf(false) }
     BackHandler { onClose(photo.rel) }
     BlackScreen(bars)
@@ -118,27 +115,28 @@ fun PhotoScreen(model: LibraryModel, state: LibraryState, open: String, onShow: 
         AnimatedVisibility(bars, enter = fadeIn(), exit = fadeOut()) {
             Column(Modifier.fillMaxWidth().background(Shade).statusBarsPadding().padding(horizontal = Gutter, vertical = 8.dp)) {
                 Text(photo.rel.substringAfterLast('/'), color = Color.White, style = MaterialTheme.typography.titleMedium, maxLines = 1)
-                Text(title(photo.day), color = Muted, style = MaterialTheme.typography.labelMedium)
+                val set = badge(photo)
+                Text(
+                    if (set.isEmpty()) title(photo.day) else "${title(photo.day)}  $set",
+                    color = Muted,
+                    style = MaterialTheme.typography.labelMedium,
+                    modifier = Modifier.semantics {
+                        if (set.isNotEmpty()) contentDescription = (listOf(title(photo.day)) + said(photo)).joinToString()
+                    },
+                )
             }
         }
         AnimatedVisibility(bars, Modifier.align(Alignment.BottomCenter), enter = fadeIn(), exit = fadeOut()) {
-            Surface(color = Shade, contentColor = Color.White, modifier = Modifier.fillMaxWidth()) {
-                Row(Modifier.navigationBarsPadding().padding(horizontal = 4.dp, vertical = 4.dp)) {
-                    Column(Modifier.fillMaxWidth()) {
-                        Rating(
-                            photo.stars.toInt(),
-                            photo.flag,
-                            onStars = { model.rate(listOf(photo), it) },
-                            onFlag = { model.flag(listOf(photo), it) },
-                            modifier = Modifier.align(Alignment.CenterHorizontally),
-                        )
-                        Row(Modifier.fillMaxWidth()) {
-                            ShareButton(model, listOf(photo))
-                            Spacer(Modifier.weight(1f))
-                            Action(R.drawable.ic_info, "Details") { details = true }
-                        }
-                    }
-                }
+            // The light theme's accent would hardly show on the black.
+            ColibriTheme(dark = true) {
+                ActionBar(
+                    model,
+                    listOf(photo),
+                    rating,
+                    onRate = { rating = !rating },
+                    color = Shade,
+                    end = { Action(R.drawable.ic_info, "Details") { details = true } },
+                )
             }
         }
     }

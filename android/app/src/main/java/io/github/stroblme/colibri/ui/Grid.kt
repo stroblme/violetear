@@ -247,7 +247,7 @@ internal fun badge(photo: PhotoRow): String = listOfNotNull(
 ).joinToString(" ")
 
 /** The same in words. */
-private fun said(photo: PhotoRow): List<String> = listOfNotNull(
+internal fun said(photo: PhotoRow): List<String> = listOfNotNull(
     photo.stars.toInt().takeIf { it > 0 }?.let { if (it == 1) "1 star" else "$it stars" },
     "picked".takeIf { photo.flag == Flag.PICK },
     "rejected".takeIf { photo.flag == Flag.REJECT },
