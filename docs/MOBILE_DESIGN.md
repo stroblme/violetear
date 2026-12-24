@@ -145,16 +145,21 @@ Around that sit a gallery over a library folder, a remote control for the camera
 
 - A button level with the shutter, across from the newest photo, opens the photos on the camera's card, JPEG only for now (user decision 2026-12-23), and Back returns to the live view, which is not fetched meanwhile.
 - They lie under their days as the library's do, newest first, five in a row of an upright phone, since a small preview has 160 pixels.
+  A pinch takes them apart and together as in the library (user request 2026-12-24), the number is kept apart from the library's, and the phone held sideways shows them about as large.
   A day shows once all of it is listed, so whatever comes later lands below what is in view, and the listing goes on two screens ahead of it.
 - A tile holds its room until its picture comes, cut to the photo where the camera filled it up with black.
 - A check marks a photo the library has, and a RAW alone is dimmed under its RAW mark and cannot be picked, with the reason in the `Snackbar`.
 - An empty card is said in place of the grid, and a card that cannot be read in the session's words with Try again, which stand under the last photo where the listing broke off later.
 - A tap opens a photo on black and a long press selects as in the library, and the selection's bar says how many are picked and their size over Fetch.
-- An opened photo shows its small preview at once and the large one in its very place as it comes, under a thin bar until then, and there is no zoom, as the large one has 1616 pixels.
+- An opened photo shows its small preview at once and the large one in its very place as it comes, under a thin bar until then.
+  It zooms as a photo of the library does (user request 2026-12-24), though out of the preview alone, so the camera is asked for nothing larger and a zoom stays as the large one comes.
 - While a fetch runs, a line at the foot says which photo it is at, with a bar for all their bytes and Stop, and the notification says the same with its own Stop in place of Disconnect.
-  It goes on in the background and whatever screen shows, and Disconnect, closing the library and opening another ask first.
+  It goes on in the background and whatever screen shows, and Disconnect, closing the library, opening another and forgetting the camera ask first.
 - What was fetched is marked once the fetch is over, since the library is walked once then and not for each photo, unless the library itself is what shows.
-- A camera that goes away in the middle of a fetch leaves what landed, and the `Snackbar` says how many were not fetched, since the camera's numbers for them end with the session.
+- A fetch whose camera went away goes on by itself once the camera is connected again (user request 2026-12-24), and the page with Reconnect says how many photos are still to come.
+  They are looked for on the card by their name, size and time, since the camera's numbers for them end with the session, and the file under way starts from its beginning.
+  The line at the foot says that they are looked for until the first is found and then counts on, and how many the card no longer has is told once.
+  What is left is held in memory alone, so it ends with the app, and before that only Stop, Disconnect, another library and forgetting the camera drop it.
 
 ### Planned
 
@@ -224,6 +229,7 @@ Around that sit a gallery over a library folder, a remote control for the camera
   A shot lands in the open library by the import's default template with its JPEG or HEIF alone, since the phone keeps no RAW files (user decision 2026-12-24).
   A RAW is still read from the camera, which frees its memory for the next shot, and a shot that is a RAW alone lands nothing and is told as a note that names it.
   The shots that cannot land stay with the object and not with a session, so they outlive a camera that goes until they land or the user gives them up.
+  What is left of a fetch stays there too, so the next session goes on with it, and a session for another library gets an object of its own.
   The camera crate's `stand-in` example is a camera to connect to, which the emulator reaches at 10.0.2.2, with a card of thousands of shots and the a7C II's own slowness where asked for.
 - **The remote control** (`remote/`) is one object for the whole process, since the session goes on without a screen and the photos that could not be saved lie in its memory alone.
   `RemoteState` knows nothing of Android, so a unit test tells it the session's news.
@@ -279,6 +285,7 @@ Around that sit a gallery over a library folder, a remote control for the camera
 - **A second foreground service**, `RemoteService` of the type `connectedDevice`, holds the app while the camera is controlled from the phone or photos wait to be saved.
   It asks the camera for its photos with the screen off, so what is shot on the camera itself lands too, and its notification stands beside that of the place in photos and says nothing of it.
   A fetch from the card goes on there as well, and the notification follows it without a sound and once a second at most.
+  What is left of a fetch does not hold the app while the camera is away, so Android may end both, and the notification left then says that the photos were not fetched yet.
 - **The permissions** the camera screen needs beside those, of which only the notification is asked for, at the first login.
 
   | Permission | Why |

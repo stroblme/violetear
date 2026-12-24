@@ -368,7 +368,7 @@ It follows the [GNOME Human Interface Guidelines](https://developer.gnome.org/hi
 - **The session's loop** (`crates/tether`) holds the camera on a thread the app gives it, takes its commands through a channel and tells its news through a callback, and it knows no widget, so the phone's app can run the same code.
   A live-view frame leaves it as the camera's JPEG with its AF frames, in a slot that holds one, and the desktop decodes it on the session's thread.
   It reads the camera's card beside all else, a step between two polls and only in a turn in which nothing was asked of it, so Shoot, a setting, a shot fired on the camera and the end of the session wait for one step at most.
-  Nothing is asked of the card before the app asks for it, and each further page of the listing waits for the app too.
+  Nothing is asked of the card before the app asks for it, and each further page of the listing waits for the app too, unless an earlier session left a part of a fetch.
   A step is a page of the listing, a preview or 256 KiB of a file, which take 0.37 s at the 0.7 MB/s measured on the a7C II over Wi-Fi, and only a large preview takes longer.
   A preview is asked of a shot's RAW where it has one, which the camera answers in less than half the time a JPEG takes.
   Opening the card is a step of a few requests, and the two seconds a card has to become readable pass between the polls.
@@ -381,6 +381,8 @@ It follows the [GNOME Human Interface Guidelines](https://developer.gnome.org/hi
   A file that fails is given up with a note and the next one follows.
   A card that cannot be read for the moment, as during FTP Transfer, fails the listing with its reason, while the previews and the files stay wanted and are tried again every second.
   A fetch that is stopped drops the file under way, of which the library never saw anything.
+  What is left of a fetch as a session ends stays with the landing, and the next session opens the card by itself and lists it until each shot is found by its name, size and time, since the camera's numbers hold for one session alone.
+  The shots found are fetched before the listing goes on, and how many the card no longer has is told at its end.
   The loop that lands what the FTP receiver hears lies in the crate too, which stays out of `colibri-cli` and its musl server as `crates/camera` does.
 - **The FTP receiver** (`camera::ftp`) is a plain FTP server on threads of `std::net`, which the camera's Auto FTP Transfer logs in to as `colibri` with a password of six lower-case letters (user decision 2026-12-24), in passive mode on port 2121 and the eight ports after it.
   Six letters are enough, as each wrong password waits a second over eight connections at most and only while the switch is on, so trying half of all takes seven months.
