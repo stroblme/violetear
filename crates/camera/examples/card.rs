@@ -5,8 +5,8 @@
 //! and why that is safe, and the first one refused or unanswered ends the trial with what to do.
 //!
 //! `cargo run --release -p colibri-camera --example card -- <camera address> <user> <folder>
-//! [--plain] [--round 2] [-- <ssh options>…]`, connected as the `wifi` example connects, `--direct
-//! <host:port>` in place of the address and user included. The file fetched goes into the folder,
+//! [--plain] [--round 2] [-- <ssh options>…]`, connected as the `wifi` example connects, `--russh`
+//! and `--direct <host:port>` in place of the address and user included. The file fetched goes into the folder,
 //! never over one that is there. `--plain` connects without writing property 0xD25A, the thing to
 //! try where step 1 or 2 is refused. `--round 2` comes once the first round went through and lists
 //! the card as the library does, fetches a JPEG and a large preview, connects again to compare the
@@ -30,7 +30,7 @@ use std::time::{Duration, Instant};
 
 mod connect;
 
-const USAGE: &str = "usage: card <camera address> <user> <folder> [--plain] [--round 2] [-- <ssh options>…]\n       card --direct <host:port> <folder> [--plain] [--round 2]";
+const USAGE: &str = "usage: card <camera address> <user> <folder> [--plain] [--round 2] [-- <ssh options>…]\n       card --russh <camera address>[:port] <user> <folder> [--plain] [--round 2]\n       card --direct <host:port> <folder> [--plain] [--round 2]";
 
 /// Whether the card in slot 1 and in slot 2 can be read, and when each list changed last.
 const CARD_PROPS: [u16; 4] = [0xd1d4, 0xd1d5, 0xd1d6, 0xd1d7];
@@ -75,7 +75,7 @@ fn main() -> ExitCode {
 
 /// Run the round asked for and print its summary, answering whether it went through.
 fn run() -> Result<bool, Failure> {
-    let (mut args, options) = connect::args();
+    let (mut args, options, russh) = connect::args();
     let plain = args.iter().position(|a| a == "--plain");
     if let Some(at) = plain {
         args.remove(at);
@@ -96,7 +96,7 @@ fn run() -> Result<bool, Failure> {
         return Err("the folder to fetch into is not there, so nothing was asked".into());
     }
     let mut trial = Trial {
-        way: Way::ask(&args, options)?.ok_or(USAGE)?,
+        way: Way::ask(&args, options, russh)?.ok_or(USAGE)?,
         plain: plain.is_some(),
         folder,
         told: Vec::new(),

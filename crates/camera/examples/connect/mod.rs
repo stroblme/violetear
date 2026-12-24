@@ -2,8 +2,9 @@
 //! its key and show the fingerprint, log in to the SSH server it runs with Access Authen. on,
 //! forward a local port to its PTP/IP and connect. They ask on the terminal whether the fingerprint
 //! matches the camera's and for the password, and answer ssh's prompt as colibri's askpass does.
+//! With `--russh` they read the key and log in as the phone does, with no `ssh` program.
 
-use colibri_camera::{Forward, PtpIp, ssh};
+use colibri_camera::{Forward, PtpIp, login, ssh};
 use std::io::Write;
 use std::net::{SocketAddr, ToSocketAddrs};
 use std::process::{Command, Stdio};
@@ -20,14 +21,16 @@ pub enum Way {
         user: String,
         key: String,
         password: String,
+        /// Where the phone's login goes in place of the system's `ssh`.
+        russh: Option<SocketAddr>,
         /// For ssh, after colibri's own.
         options: Vec<String>,
     },
 }
 
-/// The example's arguments, and ssh's behind `--`. Ssh runs the example again as its askpass, which
-/// the forward hands the password, and that run ends here.
-pub fn args() -> (Vec<String>, Vec<String>) {
+/// The example's arguments, ssh's behind `--` and whether `--russh` was among the first. Ssh runs
+/// the example again as its askpass, which the forward hands the password, and that run ends here.
+pub fn args() -> (Vec<String>, Vec<String>, bool) {
     if let Some(answered) = ssh::answer() {
         std::process::exit(if answered { 0 } else { 1 });
     }
@@ -36,13 +39,16 @@ pub fn args() -> (Vec<String>, Vec<String>) {
         Some(at) => args.split_off(at).split_off(1),
         None => Vec::new(),
     };
-    (args, options)
+    let given = args.len();
+    args.retain(|a| a != "--russh");
+    let russh = args.len() < given;
+    (args, options, russh)
 }
 
 impl Way {
     /// The way `args` name, `--direct <host:port>` or `<camera address> <user>`, asking for what a
-    /// login takes, or `None` for any other.
-    pub fn ask(args: &[String], options: Vec<String>) -> Result<Option<Way>, Failure> {
+    /// login takes, or `None` for any other. With `russh` the address may be `host:port`.
+    pub fn ask(args: &[String], options: Vec<String>, russh: bool) -> Result<Option<Way>, Failure> {
         let [first, second] = args else {
             return Ok(None);
         };
@@ -50,7 +56,11 @@ impl Way {
             let addr = second.to_socket_addrs()?.next().ok_or("no such address")?;
             return Ok(Some(Way::Direct(addr)));
         }
-        let key = ssh::scan(first).map_err(|e| unnamed(&e, first))?;
+        let russh = russh.then(|| login::address(first)).transpose()?;
+        let key = match russh {
+            Some(addr) => login::scan(addr).map_err(|e| unnamed(&e, &addr.ip().to_string()))?,
+            None => ssh::scan(first).map_err(|e| unnamed(&e, first))?,
+        };
         let fingerprint = ssh::fingerprint(&key).unwrap_or_default();
         println!("the camera's key has the fingerprint {fingerprint}");
         let trusted = typed(
@@ -65,21 +75,33 @@ impl Way {
             user: second.clone(),
             key,
             password: typed("password: ", true)?,
+            russh,
             options,
         }))
     }
 
     /// Connect to the camera's PTP/IP.
     pub fn go(&self) -> Result<PtpIp, Failure> {
-        let mut asked = Instant::now();
+        let (mut asked, mut what) = (Instant::now(), "PTP/IP up");
         let link = match self {
             Way::Direct(addr) => PtpIp::connect(*addr, "colibri")?,
+            Way::Login {
+                user,
+                key,
+                password,
+                russh: Some(addr),
+                ..
+            } => {
+                what = "logged in through russh with PTP/IP up";
+                login::connect(*addr, user, key, password, "colibri")?
+            }
             Way::Login {
                 host,
                 user,
                 key,
                 password,
                 options,
+                ..
             } => {
                 let askpass = std::env::current_exe()?;
                 let up = Forward::open(host, user, key, password, &askpass, options)
@@ -93,10 +115,7 @@ impl Way {
                 PtpIp::through(up, "colibri")?
             }
         };
-        println!(
-            "PTP/IP up in {:.0} ms",
-            asked.elapsed().as_secs_f64() * 1000.0
-        );
+        println!("{what} in {:.0} ms", asked.elapsed().as_secs_f64() * 1000.0);
         Ok(link)
     }
 }

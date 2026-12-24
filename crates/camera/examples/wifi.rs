@@ -6,8 +6,10 @@
 //! `cargo run -p colibri-camera --example wifi -- <camera address> <user> [-v] [-- <ssh
 //! options>…]`, with the address and user the camera's Access Authen. Info shows. It asks on the
 //! terminal whether the fingerprint matches the camera's and for the password, and answers ssh's
-//! prompt itself as colibri's askpass does. `wifi --direct <host:port>` connects to a PTP/IP port
-//! forwarded by hand instead. `-v` dumps each container on stderr.
+//! prompt itself as colibri's askpass does. `wifi --russh <camera address> <user>` logs in as the
+//! phone does, with no `ssh` program, and takes the address as `host:port` too. `wifi --direct
+//! <host:port>` connects to a PTP/IP port forwarded by hand instead. `-v` dumps each container on
+//! stderr.
 
 use colibri_camera::{Camera, Frame, SETTINGS, label};
 use connect::{Failure, Way};
@@ -16,8 +18,8 @@ use std::time::{Duration, Instant};
 mod connect;
 
 fn main() -> Result<(), Failure> {
-    let (mut args, options) = connect::args();
-    let usage = "usage: wifi <camera address> <user> [-v] [-- <ssh options>…]\n       wifi --direct <host:port> [-v]";
+    let (mut args, options, russh) = connect::args();
+    let usage = "usage: wifi <camera address> <user> [-v] [-- <ssh options>…]\n       wifi --russh <camera address>[:port] <user> [-v]\n       wifi --direct <host:port> [-v]";
     if let Some(at) = args.iter().position(|a| a == "-v") {
         args.remove(at);
         tracing_subscriber::fmt()
@@ -25,7 +27,7 @@ fn main() -> Result<(), Failure> {
             .with_writer(std::io::stderr)
             .init();
     }
-    let link = Way::ask(&args, options)?.ok_or(usage)?.go()?;
+    let link = Way::ask(&args, options, russh)?.ok_or(usage)?.go()?;
     let mut camera = Camera::connect(Box::new(link))?;
     let info = &camera.info;
     println!(

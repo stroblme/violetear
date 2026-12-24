@@ -13,7 +13,7 @@ use russh::client::{self, AuthResult, Handle, KeyboardInteractiveAuthResponse as
 use russh::keys::{Algorithm, EcdsaCurve, PublicKeyOrCertificate};
 use russh::{MethodKind, cipher};
 use std::borrow::Cow;
-use std::net::SocketAddr;
+use std::net::{SocketAddr, ToSocketAddrs};
 use std::os::unix::net::UnixStream;
 use std::sync::Arc;
 use std::time::Duration;
@@ -48,6 +48,18 @@ impl From<Ended> for Error {
     fn from(ended: Ended) -> Error {
         Error::Link(ended.to_string())
     }
+}
+
+/// Where the SSH server of the camera at `text` listens, a host alone, whose port is then 22, or
+/// `host:port`. One with more colons, as a MAC address has, is never looked up as a name.
+pub fn address(text: &str) -> crate::Result<SocketAddr> {
+    let (host, port) = match text.rsplit_once(':') {
+        Some((host, port)) => (host, port.parse().ok()),
+        None => (text, Some(22)),
+    };
+    (port.filter(|_| !host.contains(':')))
+        .and_then(|port: u16| (host, port).to_socket_addrs().ok()?.next())
+        .ok_or_else(|| Error::Link("the camera’s address does not read".into()))
 }
 
 /// The key the SSH server at `addr` offers, "<type> <base64>" as [`ssh::scan`] answers it, which
@@ -242,6 +254,16 @@ mod tests {
             "gone",
         ];
         assert_eq!(server.seen(), expected);
+    }
+
+    #[test]
+    fn an_address_takes_a_port_and_no_mac_address() {
+        let read = |text| address(text).map(|addr| addr.to_string()).ok();
+        assert_eq!(read("192.168.1.20").as_deref(), Some("192.168.1.20:22"));
+        assert_eq!(read("127.0.0.1:2222").as_deref(), Some("127.0.0.1:2222"));
+        for text in ["", "127.0.0.1:", "127.0.0.1:x", "d0:c5:d3:00:00:22"] {
+            assert_eq!(read(text), None, "{text}");
+        }
     }
 
     #[test]
