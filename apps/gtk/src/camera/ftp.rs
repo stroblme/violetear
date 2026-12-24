@@ -2,10 +2,11 @@
 //! Auto FTP Transfer uploads each shot over the network, which lands as a tethered shot does, with
 //! or without a camera on USB. Meanwhile the stage shows a page of its own (user decision
 //! 2026-12-24), which gives what to register as the camera's FTP server and turns to the transfer
-//! while the camera sends. The password is made the first time the switch goes on and kept while
-//! the window lives, so the camera's server setting holds across turning it off and on.
+//! while the camera sends. The password is one for the app, made the first time a switch goes on
+//! and kept in the keyring (user decision 2026-12-24), so it is typed on the camera once.
 
 use super::Camera;
+use crate::keyring;
 use adw::prelude::*;
 use colibri_camera::ftp::{self, Receiver, Sent, Transfer};
 use colibri_tether::{Landing, News, Waiting, photo, take};
@@ -13,10 +14,15 @@ use gtk::glib;
 use std::cell::{Cell, RefCell};
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
-use std::sync::mpsc;
+use std::sync::{OnceLock, mpsc};
 
 /// How wide the page's column is at most.
 const COLUMN: i32 = 420;
+/// What the keyring files the password under in place of a server, which no camera's or Nextcloud
+/// server's address can be, as it holds a space.
+const KEPT: &str = "FTP Transfer";
+/// The password once a switch went on, the keyring's or a new one.
+static SECRET: OnceLock<String> = OnceLock::new();
 
 /// The switch, the page and the receiver's thread.
 pub(super) struct Ftp {
@@ -44,7 +50,6 @@ pub(super) struct Ftp {
     pub done: RefCell<Option<mpsc::Receiver<()>>>,
     /// How the shots that could not land stand, which lie in their folder.
     pub waiting: RefCell<Waiting>,
-    secret: RefCell<Option<String>>,
     /// Counts the receivers started, so only the newest one's news lands.
     nth: Cell<u64>,
     /// Whether the receiver listens on any free port, for the drill, else on [`ftp::PORT`].
@@ -167,7 +172,6 @@ impl Ftp {
             folder: RefCell::default(),
             done: RefCell::default(),
             waiting: RefCell::default(),
-            secret: RefCell::default(),
             nth: Cell::new(0),
             #[cfg(feature = "bench")]
             any_port: Cell::new(false),
@@ -184,16 +188,6 @@ impl Ftp {
         if let Some(asked) = self.folder.borrow().as_ref() {
             let _ = asked.send(folder.to_path_buf());
         }
-    }
-
-    /// The session's password, made the first time it is asked for.
-    fn secret(&self) -> std::io::Result<String> {
-        if let Some(secret) = self.secret.borrow().as_ref() {
-            return Ok(secret.clone());
-        }
-        let secret = ftp::password()?;
-        self.secret.replace(Some(secret.clone()));
-        Ok(secret)
     }
 
     /// Show what the camera needs to reach the receiver on `port` with `secret`.
@@ -269,7 +263,7 @@ impl Ftp {
 }
 
 impl Camera {
-    /// Start or stop the FTP receiver, as its switch turns.
+    /// Start or stop the FTP receiver, as its switch turns, once its password is known.
     pub(super) fn receive(self: &Rc<Self>, on: bool) {
         if !on {
             self.ftp.folder.take();
@@ -278,6 +272,57 @@ impl Camera {
             self.sync_stage();
             return self.watch();
         }
+        if let Some(secret) = SECRET.get() {
+            return self.listen(secret);
+        }
+        let weak = Rc::downgrade(self);
+        glib::spawn_future_local(async move {
+            let kept = keyring::lookup(KEPT, ftp::USER).await;
+            // Unless the switch went off meanwhile, as it does where the tab or the library goes, or
+            // came on again and got its answer first.
+            let waits = |camera: &Rc<Camera>| camera.ftp.switch.is_active() && !camera.ftp.on();
+            let Some(camera) = weak.upgrade().filter(waits) else {
+                return;
+            };
+            // Another window may have got it meanwhile.
+            if let Some(secret) = SECRET.get() {
+                return camera.listen(secret);
+            }
+            let secret = match &kept {
+                Ok(Some(secret)) => Ok(secret.clone()),
+                _ => ftp::password(),
+            };
+            let secret = match secret {
+                Ok(secret) => SECRET.get_or_init(|| secret),
+                Err(e) => return camera.unheard(&format!("Cannot make a password: {e}")),
+            };
+            camera.listen(secret);
+            let window = camera.window.clone();
+            drop(camera);
+            let refused = match kept {
+                Ok(Some(_)) => return,
+                Ok(None) => keyring::store(KEPT, ftp::USER, secret).await.err(),
+                // It may hold one all the same, which nothing is written over.
+                Err(e) => Some(e),
+            };
+            if let (Some(e), Some(window)) = (refused, window.upgrade()) {
+                window.toast(&format!(
+                    "Cannot keep the FTP password in the keyring, so it lasts until colibri quits: {e}"
+                ));
+            }
+        });
+    }
+
+    /// Say `why` no receiver runs and turn its switch back off.
+    fn unheard(&self, why: &str) {
+        if let Some(window) = self.window.upgrade() {
+            window.toast(why);
+        }
+        self.ftp.switch.set_active(false);
+    }
+
+    /// Start the FTP receiver, which a camera logs in to with `secret`.
+    fn listen(self: &Rc<Self>, secret: &str) {
         let (Some(root), Some(window)) = (self.root(), self.window.upgrade()) else {
             return;
         };
@@ -290,19 +335,16 @@ impl Camera {
             ftp::PORT
         };
         let folder = root.join(&*self.folder.borrow());
-        let started = (self.ftp.secret())
-            .and_then(|secret| Ok((Receiver::start(port, &secret, photo, &folder)?, secret)));
-        let (receiver, secret) = match started {
-            Ok(started) => started,
+        let receiver = match Receiver::start(port, secret, photo, &folder) {
+            Ok(receiver) => receiver,
             Err(e) => {
-                window.toast(&format!("Cannot take shots over FTP on port {port}: {e}"));
-                return self.ftp.switch.set_active(false);
+                return self.unheard(&format!("Cannot take shots over FTP on port {port}: {e}"));
             }
         };
         let template = window.shell.config.borrow().import_template.clone();
         self.ftp.template.replace(template.clone());
         self.ftp.lands_in(&self.folder_label.label());
-        self.ftp.show(receiver.port, &secret);
+        self.ftp.show(receiver.port, secret);
         let (asked, folder_asked) = mpsc::channel();
         let (tell, mut news) = futures_channel::mpsc::unbounded();
         let (finished, done) = mpsc::channel::<()>();
@@ -319,8 +361,7 @@ impl Camera {
                 drop(finished);
             });
         if let Err(e) = started {
-            window.toast(&format!("Cannot take shots over FTP: {e}"));
-            return self.ftp.switch.set_active(false);
+            return self.unheard(&format!("Cannot take shots over FTP: {e}"));
         }
         self.ftp.folder.replace(Some(asked));
         self.ftp.done.replace(Some(done));

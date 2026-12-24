@@ -648,6 +648,13 @@ async fn ftp(
         WidgetExt::activate_action(&window.window, "win.camera", None)
             .unwrap_or_else(|_| failed("Camera was not offered"))
     };
+    // The first start asks the keyring, and Camera turns the switch off before it answers.
+    let started = camera.receive_anywhere().is_some();
+    ask();
+    glib::timeout_future(Duration::from_millis(300)).await;
+    if started || shows("Host Name") {
+        failed("FTP Transfer started though it was turned off before the keyring answered");
+    }
     let (_, password) = on().await;
     let paused = camera.frames.get();
     picture_of("ftp-waiting").await;

@@ -9,6 +9,9 @@
 //! A camera remembered for Wi-Fi keeps its password the same way (user decision 2026-12-19), its
 //! address standing for the server and its user for the login, asked as the camera is picked in
 //! Connect over Wi-Fi… or remembered, and removed with it there or in Preferences.
+//!
+//! The one password a camera logs in to FTP Transfer with is kept the same way (user decision
+//! 2026-12-24), `FTP Transfer` standing for the server, asked as that first goes on.
 
 /// What each item is filed under beside the account, so colibri finds only its own.
 const APPLICATION: &str = "io.github.stroblme.Colibri";
