@@ -1,19 +1,28 @@
 package io.github.stroblme.colibri
 
+import android.content.Intent
 import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.viewModels
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
 import io.github.stroblme.colibri.ui.ColibriTheme
 import io.github.stroblme.colibri.ui.LibrariesScreen
 import io.github.stroblme.colibri.ui.LibraryScreen
+import io.github.stroblme.colibri.ui.SettingsScreen
 
-/** The Libraries screen, or the library open. */
+/** The Libraries screen, or the library open, or the settings over either. */
 class MainActivity : ComponentActivity() {
     private val model: LibraryModel by viewModels()
+
+    /** The settings were asked for from outside, as by the camera's notification. */
+    private var asked by mutableStateOf(false)
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -21,12 +30,27 @@ class MainActivity : ComponentActivity() {
         enableEdgeToEdge()
         // Before anything is drawn, so the Libraries screen does not flash up on the way to the library.
         model.start()
+        asked = savedInstanceState == null && intent.getBooleanExtra(SETTINGS, false)
         setContent {
             ColibriTheme {
                 val state by model.state.collectAsState()
-                if (state.root == null) LibrariesScreen(model) else LibraryScreen(model)
+                var settings by rememberSaveable { mutableStateOf(false) }
+                LaunchedEffect(asked) {
+                    if (asked) settings = true
+                    asked = false
+                }
+                when {
+                    state.root != null -> LibraryScreen(model, settings, onSettings = { settings = it })
+                    settings -> SettingsScreen(onClose = { settings = false })
+                    else -> LibrariesScreen(model)
+                }
             }
         }
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        asked = intent.getBooleanExtra(SETTINGS, false)
     }
 
     override fun onResume() {
@@ -34,5 +58,10 @@ class MainActivity : ComponentActivity() {
         // Nothing reaches an unwatched library by itself, so this is where it catches up with
         // whatever another app did while this one was in the background.
         model.rescan()
+    }
+
+    companion object {
+        /** The extra that opens the settings. */
+        const val SETTINGS = "settings"
     }
 }

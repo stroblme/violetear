@@ -60,9 +60,12 @@ import io.github.stroblme.colibri.share
 import java.io.File
 import kotlinx.coroutines.launch
 
-/** The library's photos as a grid under their capture days, one of them full screen, or a selection of them. */
+/**
+ * The library's photos as a grid under their capture days, one of them full screen, or a selection of
+ * them, or the [settings], which leave the grid where it is.
+ */
 @Composable
-fun LibraryScreen(model: LibraryModel) {
+fun LibraryScreen(model: LibraryModel, settings: Boolean, onSettings: (Boolean) -> Unit) {
     val state by model.state.collectAsState()
     val snackbar = remember { SnackbarHostState() }
     // The whole library keeps its place while a folder, a tag or a search is shown from its top.
@@ -74,7 +77,6 @@ fun LibraryScreen(model: LibraryModel) {
     var open by rememberSaveable(state.root) { mutableStateOf<String?>(null) }
     var browsing by rememberSaveable { mutableStateOf(false) }
     var switching by rememberSaveable { mutableStateOf(false) }
-    var settings by rememberSaveable { mutableStateOf(false) }
     var selected by remember(state.root) { mutableStateOf(emptySet<String>()) }
 
     // What is undone first is what was done last, and with nothing left Back closes the library for
@@ -95,7 +97,7 @@ fun LibraryScreen(model: LibraryModel) {
     }
 
     if (settings) {
-        SettingsScreen(onClose = { settings = false })
+        SettingsScreen(onClose = { onSettings(false) })
         return
     }
 
@@ -147,7 +149,7 @@ fun LibraryScreen(model: LibraryModel) {
     if (switching) {
         LibraryPanel(model, state.root, onClose = { switching = false }) {
             switching = false
-            settings = true
+            onSettings(true)
         }
     }
     if (browsing) {
