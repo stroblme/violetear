@@ -112,6 +112,14 @@ pub struct Slot {
     pub point: Mutex<Option<Point>>,
     /// The shots listed whose small previews are still wanted, the first made next.
     pub previews: Mutex<VecDeque<CardShot>>,
+    /// The one opened whose large preview is still wanted, made before the small ones.
+    pub large: Mutex<Option<CardShot>>,
+}
+
+impl Slot {
+    fn wants_preview(&self) -> bool {
+        lock(&self.large).is_some() || !lock(&self.previews).is_empty()
+    }
 }
 
 pub fn lock<T>(slot: &Mutex<T>) -> MutexGuard<'_, T> {

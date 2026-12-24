@@ -295,8 +295,8 @@ fn a_shot_lands_in_the_middle_of_a_fetch_and_a_pair_lands_its_jpeg_alone_and_onc
     // Only the JPEG was asked for, in pieces, each time.
     let pieces = asked_of(&fake, PIECES);
     assert!(pieces.len() > 2 && pieces.iter().all(|p| p[..2] == [2, 0x0100_0002]));
-    let bytes = told.iter().filter_map(fetching).map(|now| now.bytes);
-    let stood = [0, 262_144, 524_288, 0];
+    let bytes = (told.iter().filter_map(fetching)).map(|now| (now.bytes, now.size));
+    let stood = [0, 262_144, 524_288, 600_000].map(|bytes| (bytes, 600_000));
     assert!(bytes.eq(stood.into_iter().chain(stood)));
     // The RAW alone is refused in words, each time.
     let why = "DSC00003.ARW stays on the card, as only JPEG files are fetched from it";
@@ -388,6 +388,35 @@ fn previews_wanted_anew_replace_those_not_made_yet() {
     let made: Vec<Vec<u32>> = asked_of(&fake, PREVIEWS);
     // Each the small one of its RAW.
     assert_eq!(made, [1, 5, 6, 2].map(|id| vec![id, 0x0100_0001, 1]));
+}
+
+#[test]
+fn the_photo_opened_has_its_large_preview_made_first_and_one_opened_after_it_in_its_place() {
+    let landing = Mutex::new(Landing::new(PathBuf::new(), String::new()));
+    let fake = Fake::new(PHOTO.to_vec());
+    let shots: Vec<CardShot> = (1..=5).map(|n| on_card(n, &[ARW, JPEG])).collect();
+    fake.card(shots.clone());
+    let slot = Slot::default();
+    lock(&slot.previews).extend(shots[..3].to_vec());
+    let told = run(&fake, &landing, &slot, |news, _| match news {
+        News::Card(CardNews::Preview(1, _)) => {
+            // Swiped on from the fourth before the camera came to it.
+            *lock(&slot.large) = Some(shots[3].clone());
+            *lock(&slot.large) = Some(shots[4].clone());
+            false
+        }
+        News::Card(CardNews::Large(5, picture)) => {
+            assert!(picture == PHOTO);
+            false
+        }
+        News::Card(CardNews::Preview(3, _)) => true,
+        _ => false,
+    });
+    assert!(matches!(told.last(), Some(News::Ended(None))));
+    let made: Vec<Vec<u32>> = asked_of(&fake, PREVIEWS);
+    let asked = [(1, 1), (5, 2), (2, 1), (3, 1)];
+    assert_eq!(made, asked.map(|(id, size)| vec![id, 0x0100_0001, size]));
+    assert!(lock(&slot.large).is_none(), "made once");
 }
 
 #[test]

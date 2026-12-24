@@ -138,9 +138,15 @@ pub enum CameraEvent {
         number: u32,
         picture: Vec<u8>,
     },
+    /// The large preview of the shot of this number, of 200 to 750 KB, or empty where the camera can
+    /// make none.
+    LargePreview {
+        number: u32,
+        picture: Vec<u8>,
+    },
     /// How the fetch from the card stands, after each piece of a file, `done` of `of` files being
-    /// saved, waiting to be or given up with a [`CameraEvent::Note`], and `bytes` of `size` there of
-    /// the one under way. It is over once all are done, and 0 of 0 once stopped.
+    /// saved, waiting to be or given up with a [`CameraEvent::Note`], and `bytes` of the `size` of
+    /// them all there. It is over once all are done, and 0 of 0 once stopped.
     Fetching {
         done: u32,
         of: u32,
@@ -229,6 +235,9 @@ pub struct CardShot {
     pub taken: u64,
     /// How many bytes its JPEG has, `None` where there is none and so nothing to fetch.
     pub jpeg: Option<u64>,
+    /// Its pixels as the camera counts them, 0 by 0 where it does not say.
+    pub width: u32,
+    pub height: u32,
     /// Whether the library has the file of this name already, under whatever name, told by its size
     /// and the second it was taken. So two photos of one second and one size pass for each other,
     /// and one edited since, or saved since the library's last walk, does not count.
@@ -422,11 +431,14 @@ impl CameraSession {
         (shots.iter().filter_map(|shot| Some((shot, shown(shot)?))))
             .map(|(shot, file)| {
                 let taken = i64::try_from(shot.taken).unwrap_or(i64::MAX);
+                let (width, height) = file.pixels.unwrap_or_default();
                 Ok(CardShot {
                     number: shot.id,
                     name: file.name.clone(),
                     taken: shot.taken,
                     jpeg: (file.format == JPEG).then_some(file.size),
+                    width,
+                    height,
                     held: library.inner.holds(file.size, taken)?,
                 })
             })
@@ -440,6 +452,16 @@ impl CameraSession {
         let wanted = self.numbered(&numbers).into();
         if let Some(session) = lock(&self.session).as_ref() {
             *lock(&session.slot.previews) = wanted;
+        }
+    }
+
+    /// Have the large preview of the photo of this `number` made before any small one, told as a
+    /// [`CameraEvent::LargePreview`], in place of the one asked for before where that did not come
+    /// yet, or none any more.
+    pub fn large_preview(&self, number: Option<u32>) {
+        let wanted = self.numbered(number.as_slice()).pop();
+        if let Some(session) = lock(&self.session).as_ref() {
+            *lock(&session.slot.large) = wanted;
         }
     }
 
@@ -536,6 +558,9 @@ impl CameraSession {
             News::Card(CardNews::Failed(why)) => CameraEvent::CardFailed { why },
             News::Card(CardNews::Preview(number, picture)) => {
                 CameraEvent::Preview { number, picture }
+            }
+            News::Card(CardNews::Large(number, picture)) => {
+                CameraEvent::LargePreview { number, picture }
             }
             News::Card(CardNews::Fetching(now)) => CameraEvent::Fetching {
                 done: now.done as u32,
@@ -744,7 +769,7 @@ mod tests {
                     name: format!("DSC{number:05}.{ext}"),
                     format,
                     size: photos[number as usize - 1].len() as u64,
-                    pixels: None,
+                    pixels: Some((7008, 4672)),
                 })
                 .collect(),
         };
@@ -779,6 +804,8 @@ mod tests {
             name: format!("DSC{number:05}.{ext}"),
             taken,
             jpeg,
+            width: 7008,
+            height: 4672,
             held,
         };
         let raw = told(3, "ARW", taken - 86_400_000, None, false);
@@ -791,6 +818,12 @@ mod tests {
             _ => None,
         });
         assert!(picture == photos[2]);
+        session.large_preview(Some(2));
+        let picture = phone.hears(|event| match event {
+            CameraEvent::LargePreview { number: 2, picture } => Some(picture.clone()),
+            _ => None,
+        });
+        assert!(picture == photos[1]);
 
         session.fetch(vec![2]);
         let stands = |wanted: fn(u32, u64) -> bool| {

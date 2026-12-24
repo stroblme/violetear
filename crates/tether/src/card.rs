@@ -50,6 +50,8 @@ pub enum CardNews {
     Failed(String),
     /// The small preview of the shot of this number, a JPEG or a HEIF as the camera made it.
     Preview(u32, Vec<u8>),
+    /// The large one, empty where the camera can make none, so nobody waits for it.
+    Large(u32, Vec<u8>),
     /// How the fetch stands, after each piece.
     Fetching(Fetching),
 }
@@ -60,7 +62,8 @@ pub struct Fetching {
     /// How many files landed, wait to land or were given up, of how many asked for.
     pub done: usize,
     pub of: usize,
-    /// How much came of the file under way and how long it is.
+    /// How much of all their bytes is done, with what came of the file under way, and how many
+    /// they are.
     pub bytes: u64,
     pub size: u64,
 }
@@ -79,10 +82,10 @@ pub(crate) struct Card {
     /// Whether it was opened and can be listed on, and whether that was asked for.
     open: bool,
     listing: bool,
-    /// The files to fetch with their shots, the first under way, and how many of how many are done.
+    /// The files to fetch with their shots, the first under way, and how the whole fetch stood
+    /// before that one.
     fetch: VecDeque<(Shot, File)>,
-    done: usize,
-    of: usize,
+    stands: Fetching,
     /// What came of the file under way, and the files of its shot that came whole, which all land
     /// together.
     bytes: Vec<u8>,
@@ -103,7 +106,7 @@ impl Card {
             }
             CardCommand::Fetch(shots) => {
                 if self.fetch.is_empty() {
-                    (self.done, self.of) = (0, 0);
+                    self.stands = Fetching::default();
                 }
                 for shot in shots {
                     if self.fetch.iter().any(|(queued, _)| queued.id == shot.id) {
@@ -111,7 +114,8 @@ impl Card {
                     }
                     match lock(landing).wanted(&shot) {
                         Ok(files) => {
-                            self.of += files.len();
+                            self.stands.of += files.len();
+                            self.stands.size += files.iter().map(|file| file.size).sum::<u64>();
                             let files = files.into_iter().map(|file| (shot.clone(), file));
                             self.fetch.extend(files);
                         }
@@ -124,7 +128,7 @@ impl Card {
                 self.fetch.clear();
                 self.bytes.clear();
                 self.came.clear();
-                (self.done, self.of) = (0, 0);
+                self.stands = Fetching::default();
                 self.tell(say);
             }
         }
@@ -137,7 +141,7 @@ impl Card {
             && self.resume.is_none_or(|at| Instant::now() >= at)
             && (self.opening.is_some()
                 || self.listing
-                || !lock(&slot.previews).is_empty()
+                || slot.wants_preview()
                 || self.fetches(full))
     }
 
@@ -165,7 +169,7 @@ impl Card {
             return Ok(());
         }
         let listing = self.opening.is_some() || self.listing;
-        let previews = !lock(&slot.previews).is_empty();
+        let previews = slot.wants_preview();
         self.previewed = !listing && previews && !(self.previewed && self.fetches(full));
         let stepped = match readable {
             false => Err(Error::Locked),
@@ -245,8 +249,9 @@ impl Card {
             }
         }
         let id = shot.id;
+        self.stands.done += 1;
+        self.stands.bytes += file.size;
         self.fetch.pop_front();
-        self.done += 1;
         let more = self.fetch.front().is_some_and(|(next, _)| next.id == id);
         if !more && !self.came.is_empty() {
             lock(landing).land(std::mem::take(&mut self.came), model, say);
@@ -258,37 +263,54 @@ impl Card {
     /// Tell how the fetch stands.
     fn tell(&self, say: &dyn Fn(News)) {
         say(News::Card(CardNews::Fetching(Fetching {
-            done: self.done,
-            of: self.of,
-            bytes: self.bytes.len() as u64,
-            size: self.fetch.front().map_or(0, |(_, file)| file.size),
+            bytes: self.stands.bytes + self.bytes.len() as u64,
+            ..self.stands
         })));
     }
 }
 
-/// Make the first of the previews wanted. One the camera cannot make is wanted no more.
+/// Make the large preview wanted, or else the first of the small ones. One the camera cannot make is
+/// wanted no more.
 ///
-/// It is asked of the shot's RAW where there is one, which took the a7C II 0.2 s where a JPEG took
-/// half a second.
+/// It is asked of the shot's RAW where there is one, which took the a7C II 0.2 s for a small one
+/// where a JPEG took half a second.
 fn preview(camera: &mut Camera, slot: &Slot, say: &dyn Fn(News)) -> Result<()> {
-    let Some(shot) = lock(&slot.previews).front().cloned() else {
+    let large = lock(&slot.large).clone();
+    let size = if large.is_some() {
+        Size::Large
+    } else {
+        Size::Small
+    };
+    let Some(shot) = large.or_else(|| lock(&slot.previews).front().cloned()) else {
         return Ok(());
     };
     let raw = shot.files.iter().find(|file| file.format == ARW);
     let made = raw
         .or(shot.files.first())
-        .map(|file| camera.preview(&shot, file, Size::Small));
+        .map(|file| camera.preview(&shot, file, size));
     if let Some(Err(e @ (Error::Link(_) | Error::NotNow(_)))) = made {
         return Err(e);
     }
-    // The app may want others by now.
-    lock(&slot.previews).retain(|wanted| wanted.id != shot.id);
-    match made {
-        Some(Ok(Preview::Jpeg(picture) | Preview::Heif(picture))) => {
-            say(News::Card(CardNews::Preview(shot.id, picture)));
+    let picture = match made {
+        Some(Ok(Preview::Jpeg(picture) | Preview::Heif(picture))) => picture,
+        Some(Err(e)) => {
+            tracing::debug!("no preview of shot {}: {e}", shot.id);
+            Vec::new()
         }
-        Some(Err(e)) => tracing::debug!("no preview of shot {}: {e}", shot.id),
-        None => {}
+        None => Vec::new(),
+    };
+    // The app may want others by now.
+    match size {
+        Size::Large => {
+            lock(&slot.large).take_if(|wanted| wanted.id == shot.id);
+            say(News::Card(CardNews::Large(shot.id, picture)));
+        }
+        Size::Small => {
+            lock(&slot.previews).retain(|wanted| wanted.id != shot.id);
+            if !picture.is_empty() {
+                say(News::Card(CardNews::Preview(shot.id, picture)));
+            }
+        }
     }
     Ok(())
 }
