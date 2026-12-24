@@ -184,6 +184,11 @@ impl Receiver {
     /// Every file that came and was not handed over yet, as shots, whether its partner came or
     /// not, for a receiver that stops.
     pub fn rest(&mut self) -> Vec<Vec<Upload>> {
+        while let Ok(news) = self.news.try_recv() {
+            if let News::Came(_, Some(file)) = news {
+                self.held.push(file.name.clone(), file);
+            }
+        }
         self.held.rest()
     }
 }
