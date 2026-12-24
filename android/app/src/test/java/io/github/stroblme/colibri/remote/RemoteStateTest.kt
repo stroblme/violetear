@@ -1,6 +1,9 @@
 package io.github.stroblme.colibri.remote
 
+import androidx.compose.ui.unit.IntRect
+import io.github.stroblme.colibri.Cell
 import io.github.stroblme.colibri.ffi.CameraEvent
+import io.github.stroblme.colibri.ffi.CardShot
 import io.github.stroblme.colibri.ffi.Choice
 import io.github.stroblme.colibri.ffi.Setting
 import org.junit.Assert.assertEquals
@@ -49,5 +52,73 @@ class RemoteStateTest {
         assertEquals(waiting to false, gone.waiting to gone.done)
         assertEquals(true, gone.heard(CameraEvent.Waiting(0u, "", false)).done)
         assertNull(up.copy(link = Link.Ending).heard(CameraEvent.Ended("late")).why)
+    }
+
+    private fun shot(number: Int, day: Int, minute: Int = 0) =
+        CardShot(number.toUInt(), "DSC0000$number.JPG", (day * 86_400_000L + minute * 60_000L).toULong(), 14_000_000u, 7008u, 4672u, false)
+
+    /** [this] once the screen read what was listed. */
+    private fun RemoteState.read(vararg shots: CardShot) = copy(card = card!!.with(card.listed + shots))
+
+    private fun RemoteState.shown() = card!!.shots.map { it.number.toInt() }
+
+    @Test
+    fun `the card's photos show under their days once a day is whole, and what comes later lands below`() {
+        val open = up.copy(card = Card()).heard(CameraEvent.CardOpened)
+        assertEquals(true, open.card!!.listing)
+        // A long day comes from its first shot on, a page at a time.
+        val first = open.heard(CameraEvent.CardListed(false)).read(shot(2, day = 9, minute = 2), shot(1, day = 9, minute = 1))
+        assertEquals(emptyList<Int>() to false, first.shown() to first.card!!.listing)
+        val next = first.heard(CameraEvent.CardListed(false)).read(shot(3, day = 9, minute = 3), shot(4, day = 7))
+        assertEquals(listOf(3, 2, 1), next.shown())
+        assertEquals(listOf(Cell.Day("1970-01-10"), Cell.Photo(0), Cell.Photo(1), Cell.Photo(2)), next.card!!.cells)
+        val end = next.heard(CameraEvent.CardListed(true)).read()
+        assertEquals(listOf(3, 2, 1, 4) to true, end.shown() to end.card!!.end)
+
+        // Marked after a walk, each stays in its place.
+        val marked = end.copy(card = end.card.with(end.card.listed.map { it.copy(held = true) }))
+        assertEquals(end.card.cells, marked.card!!.cells)
+        assertEquals(true, marked.card.shots.all { it.held })
+        assertEquals(emptyList<Int>(), end.heard(CameraEvent.CardOpened).shown())
+    }
+
+    @Test
+    fun `a listing that broke off says why under what there is, which stays as it goes on`() {
+        val why = "Cannot list the card: FTP Transfer is on"
+        val locked = up.copy(card = Card()).heard(CameraEvent.CardFailed(why)).read()
+        assertEquals(Triple(why, false, false), locked.card!!.run { Triple(problem, listing, end) })
+
+        val broke = up.copy(card = Card()).heard(CameraEvent.CardListed(false)).read(shot(1, day = 9, minute = 1)).heard(CameraEvent.CardFailed(why)).read()
+        assertEquals(listOf(1), broke.shown())
+        val again = broke.copy(card = broke.card!!.copy(listing = true, problem = null))
+        assertEquals(listOf(2, 1), again.heard(CameraEvent.CardListed(false)).read(shot(2, day = 9, minute = 2)).shown())
+        assertNull(up.heard(CameraEvent.CardOpened).heard(CameraEvent.CardListed(true)).card)
+    }
+
+    @Test
+    fun `a fetch says which photo it is at until it is over or stopped, and what a camera that went away kept`() {
+        val fetching = up.heard(CameraEvent.Fetching(2u, 12u, 42_000_000u, 168_000_000u))
+        assertEquals("Fetching 3 of 12" to 0.25f, fetching.fetch.toString() to fetching.fetch!!.part)
+        assertNull(fetching.heard(CameraEvent.Fetching(12u, 12u, 168_000_000u, 168_000_000u)).fetch)
+        assertNull(fetching.heard(CameraEvent.Fetching(0u, 0u, 0u, 0u)).fetch)
+        assertEquals(Triple("Stop fetching?", "10 photos not fetched yet stay on the camera's card.", "Stop"), fetching.lost())
+        val gone = fetching.heard(CameraEvent.Ended("Cannot reach the camera"))
+        assertEquals(null to "10 photos not fetched", gone.fetch to gone.message)
+        assertNull(fetching.copy(link = Link.Ending).heard(CameraEvent.Ended(null)).message)
+    }
+
+    @Test
+    fun `a preview is cut to the photo where the camera filled it up with black`() {
+        /** A preview of [width] × [height] that is black but for [photo]. */
+        fun cut(width: Int, height: Int, shape: Float, photo: IntRect) =
+            bare(width, height, shape) { x, y -> x !in photo.left until photo.right || y !in photo.top until photo.bottom }
+        val lying = IntRect(0, 7, 160, 113)
+        assertEquals(lying, cut(160, 120, 1.5f, lying))
+        val upright = IntRect(40, 0, 120, 120)
+        assertEquals(upright, cut(160, 120, 1.5f, upright))
+        val whole = IntRect(0, 0, 1616, 1080)
+        assertEquals("the shape is the photo's own", whole, cut(1616, 1080, 1.5f, IntRect(0, 0, 0, 0)))
+        assertEquals("no bar is black", IntRect(0, 0, 160, 120), cut(160, 120, 1.5f, IntRect(0, 0, 160, 120)))
+        assertEquals(IntRect(0, 86, 1616, 995), cut(1616, 1080, 16 / 9f, IntRect(0, 86, 1616, 995)))
     }
 }

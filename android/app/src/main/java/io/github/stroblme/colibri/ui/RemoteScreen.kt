@@ -48,6 +48,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -75,6 +76,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.toIntSize
 import androidx.compose.ui.unit.toSize
 import androidx.lifecycle.compose.LifecycleStartEffect
+import io.github.stroblme.colibri.LibraryModel
 import io.github.stroblme.colibri.Pictures
 import io.github.stroblme.colibri.R
 import io.github.stroblme.colibri.ffi.Setting
@@ -92,7 +94,7 @@ import java.io.File
  * [root]. [onOpen] opens one of them by its path in there, and [onEnd] lets go of the camera.
  */
 @Composable
-fun RemoteScreen(root: String, pictures: Pictures, snackbar: SnackbarHostState, onOpen: (String) -> Unit, onEnd: () -> Unit, onClose: () -> Unit) {
+fun RemoteScreen(root: String, model: LibraryModel, snackbar: SnackbarHostState, onOpen: (String) -> Unit, onEnd: () -> Unit, onClose: () -> Unit) {
     val context = LocalContext.current
     remember { Remote.load(context) }
     val state by Remote.state.collectAsState()
@@ -101,10 +103,12 @@ fun RemoteScreen(root: String, pictures: Pictures, snackbar: SnackbarHostState, 
         RemoteService.clear(context)
         onStopOrDispose { Remote.front = false }
     }
-    if (state.link == Link.Up) {
-        LiveScreen(state, root, pictures, snackbar, onOpen, onEnd, onClose)
-    } else {
-        ConnectScreen(state, root, snackbar, onClose)
+    // The card's photos take the live view's place, after a camera that went away and came back too.
+    var card by rememberSaveable { mutableStateOf(false) }
+    when {
+        state.link != Link.Up -> ConnectScreen(state, root, snackbar, onClose)
+        card -> CardScreen(state, model, snackbar, onClose = { card = false })
+        else -> LiveScreen(state, root, model.pictures, snackbar, onOpen, onCard = { card = true }, onEnd, onClose)
     }
 }
 
@@ -116,6 +120,7 @@ private fun LiveScreen(
     pictures: Pictures,
     snackbar: SnackbarHostState,
     onOpen: (String) -> Unit,
+    onCard: () -> Unit,
     onEnd: () -> Unit,
     onClose: () -> Unit,
 ) {
@@ -130,6 +135,7 @@ private fun LiveScreen(
     LaunchedEffect(Unit) { Remote.show() }
     val shutter = @Composable { Shutter { Remote.shoot() } }
     val newest = @Composable { Newest(state.newest, root, pictures, onOpen) }
+    val card = @Composable { Box(Modifier.size(56.dp), Alignment.Center) { Action(R.drawable.ic_card, "Photos on the camera's card", onClick = onCard) } }
     ColibriTheme(dark = true) {
         Surface(color = Color.Black, contentColor = MaterialTheme.colorScheme.onSurface) {
             BoxWithConstraints(Modifier.fillMaxSize().keepScreenOn().safeDrawingPadding()) {
@@ -141,6 +147,7 @@ private fun LiveScreen(
                         }
                         Column(Modifier.width(112.dp).fillMaxHeight().padding(vertical = 8.dp), Arrangement.SpaceBetween, Alignment.CenterHorizontally) {
                             Disconnect(onEnd)
+                            card()
                             shutter()
                             newest()
                         }
@@ -162,6 +169,7 @@ private fun LiveScreen(
                         Box(Modifier.fillMaxWidth().padding(horizontal = Gutter, vertical = 16.dp), contentAlignment = Alignment.Center) {
                             Box(Modifier.align(Alignment.CenterStart)) { newest() }
                             shutter()
+                            Box(Modifier.align(Alignment.CenterEnd)) { card() }
                         }
                     }
                 }
@@ -200,7 +208,7 @@ private fun Finder(state: RemoteState, snackbar: SnackbarHostState, modifier: Mo
 }
 
 /** The corner of a picture that takes [shown] in the middle of [area]. */
-private fun corner(area: Size, shown: Size) = Offset((area.width - shown.width) / 2, (area.height - shown.height) / 2)
+internal fun corner(area: Size, shown: Size) = Offset((area.width - shown.width) / 2, (area.height - shown.height) / 2)
 
 /** Draw [live] with the camera's AF frames over it, their lines as thick whatever its size, with a dark edge that reads on any scene. */
 private fun DrawScope.picture(live: Live) {

@@ -77,10 +77,10 @@ private const val KEY = "columns"
 private val Slop = 16.dp
 
 /** The rows made before they are in view, while a frame has time left, which a fling then finds ready. */
-private val Ahead = LazyLayoutCacheWindow(aheadFraction = 0.5f, behindFraction = 0.25f, isNonScrollCachingEnabled = false)
+internal val Ahead = LazyLayoutCacheWindow(aheadFraction = 0.5f, behindFraction = 0.25f, isNonScrollCachingEnabled = false)
 
 /** The gap between two tiles. */
-private val Gap = 2.dp
+internal val Gap = 2.dp
 
 /**
  * [state]'s photos as square tiles under their capture days, scrolled as [grid] says and [way]
@@ -191,10 +191,9 @@ private fun Cell.key(photos: List<PhotoRow>): String = when (this) {
     is Cell.Photo -> photos[at].rel
 }
 
-/** Bring the photo at [rel] into view where it is not, as Back from it does. */
-fun LazyGridState.show(state: LibraryState, rel: String) {
-    val at = state.photos.indexOfFirst { it.rel == rel }
-    val cell = state.cells.indexOf(Cell.Photo(at))
+/** Bring the photo [at] its place among those [cells] show into view where it is not, as Back from it does. */
+fun LazyGridState.show(cells: List<Cell>, at: Int) {
+    val cell = cells.indexOf(Cell.Photo(at))
     if (cell >= 0 && layoutInfo.visibleItemsInfo.none { it.index == cell }) requestScrollToItem(cell)
 }
 
@@ -275,7 +274,7 @@ private fun Tile(
 }
 
 /** Draw the middle of [picture] over a square tile but for [inset] at its edges. */
-private fun DrawScope.cropped(picture: Bitmap, inset: Int, alpha: Float) {
+internal fun DrawScope.cropped(picture: Bitmap, inset: Int, alpha: Float) {
     val side = minOf(picture.width, picture.height)
     drawImage(
         picture.asImageBitmap(),
@@ -288,10 +287,10 @@ private fun DrawScope.cropped(picture: Bitmap, inset: Int, alpha: Float) {
 }
 
 /** What reads over any photo, white on a veil of black. */
-private val Veil = Color.Black.copy(alpha = 0.55f)
+internal val Veil = Color.Black.copy(alpha = 0.55f)
 
 @Composable
-private fun Badge(text: String, modifier: Modifier) = Text(
+internal fun Badge(text: String, modifier: Modifier) = Text(
     text,
     color = Color.White,
     style = MaterialTheme.typography.labelSmall,

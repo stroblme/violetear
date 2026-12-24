@@ -5,6 +5,8 @@ import android.os.Environment
 import android.util.Log
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
+import io.github.stroblme.colibri.ffi.CameraSession
+import io.github.stroblme.colibri.ffi.CardShot
 import io.github.stroblme.colibri.ffi.Details
 import io.github.stroblme.colibri.ffi.Event
 import io.github.stroblme.colibri.ffi.Flag
@@ -384,6 +386,10 @@ class LibraryModel(app: Application) : AndroidViewModel(app) {
 
     /** The library's tags with how many photos carry each, for Browse. */
     suspend fun tags(): List<Tag> = read("Cannot list the tags") { it.tags() }.orEmpty()
+
+    /** The photos [camera] listed of its card but for the first [skip], with those marked that this library has, or `null` having said why not. */
+    suspend fun shots(camera: CameraSession, skip: Int): List<CardShot>? =
+        read("Cannot tell which photos the library has") { camera.cardShots(it, skip.toUInt()) }
 
     /** What [ask] answers of the library open, `null` having said why not. */
     private suspend fun <T> read(what: String, ask: (PhotoLibrary) -> T): T? {

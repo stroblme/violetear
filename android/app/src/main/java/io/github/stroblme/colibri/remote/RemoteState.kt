@@ -3,6 +3,7 @@ package io.github.stroblme.colibri.remote
 import io.github.stroblme.colibri.ffi.CameraEvent
 import io.github.stroblme.colibri.ffi.Choice
 import io.github.stroblme.colibri.ffi.Setting
+import io.github.stroblme.colibri.photos
 
 /** Where the session with the camera is. */
 enum class Link { Down, Connecting, Up, Ending }
@@ -28,6 +29,10 @@ data class RemoteState(
     val waiting: CameraEvent.Waiting? = null,
     /** The session's newest photo, by its path in the library. */
     val newest: String? = null,
+    /** The photos on the camera's card, while their screen shows. */
+    val card: Card? = null,
+    /** The fetch from the card, `null` while none is under way. */
+    val fetch: Fetch? = null,
     /** What the `Snackbar` says next. */
     val message: String? = null,
 ) {
@@ -54,13 +59,29 @@ data class RemoteState(
             link = Link.Down,
             why = event.why.takeIf { link != Link.Ending },
             dropped = link == Link.Up,
+            card = null,
+            fetch = null,
+            message = if (fetch == null || link == Link.Ending) message else "${photos(fetch.of - fetch.done)} not fetched",
             settings = emptyList(),
             picks = emptyMap(),
             holds = false,
         )
         CameraEvent.Frame, CameraEvent.Stalled -> this
-        // No screen shows the camera's card yet.
-        CameraEvent.CardOpened, is CameraEvent.CardListed, is CameraEvent.CardFailed, is CameraEvent.Preview, is CameraEvent.Fetching -> this
+        CameraEvent.CardOpened -> copy(card = card?.let { Card(it.opened + 1) })
+        is CameraEvent.CardListed -> copy(card = card?.run { copy(news = news + 1, end = event.end) })
+        is CameraEvent.CardFailed -> copy(card = card?.run { copy(news = news + 1, problem = event.why) })
+        is CameraEvent.Fetching -> copy(
+            fetch = if (event.done == event.of) null else Fetch(event.done.toInt(), event.of.toInt(), (event.bytes.toDouble() / event.size.toDouble()).toFloat()),
+        )
+        is CameraEvent.Preview, is CameraEvent.LargePreview -> this
+    }
+
+    /** What is lost as the camera is let go of now, as the title, the text and the button of the question about it. */
+    internal fun lost(): Triple<String, String, String> {
+        val fetched = fetch?.let { "${photos(it.of - it.done)} not fetched yet ${if (it.of - it.done == 1) "stays" else "stay"} on the camera's card." }
+        val saved = waiting?.let { "What could not be saved will be lost." }
+        val text = listOfNotNull(saved, fetched).joinToString(" ")
+        return if (waiting != null) Triple("Discard ${photos(waiting.shots.toInt())}?", text, "Discard") else Triple("Stop fetching?", text, "Stop")
     }
 
     /** The state once [pick] was asked of the camera, in place of the one asked before for that setting. */

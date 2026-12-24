@@ -38,9 +38,12 @@ sealed interface Cell {
 }
 
 /** [photos], newest first as the core lists them, each day's under its header. */
-internal fun cells(photos: List<PhotoRow>): List<Cell> = buildList(photos.size + photos.size / 8) {
+internal fun cells(photos: List<PhotoRow>): List<Cell> = cells(photos, PhotoRow::day)
+
+/** [photos] in the order they come, those of one [day] after another under its header. */
+internal fun <T> cells(photos: List<T>, day: (T) -> String?): List<Cell> = buildList(photos.size + photos.size / 8) {
     photos.forEachIndexed { at, photo ->
-        if (at == 0 || photos[at - 1].day != photo.day) add(Cell.Day(photo.day))
+        if (at == 0 || day(photos[at - 1]) != day(photo)) add(Cell.Day(day(photo)))
         add(Cell.Photo(at))
     }
 }

@@ -146,14 +146,14 @@ fun LibraryScreen(model: LibraryModel, settings: Boolean, onSettings: (Boolean) 
             if (shown != null && state.photos.isNotEmpty()) {
                 PhotoScreen(model, state, shown, onShow = { open = it }, onClose = { rel ->
                     open = null
-                    grid.show(state, rel)
+                    grid.show(state.cells, state.photos.indexOfFirst { it.rel == rel })
                 })
                 return@Box
             }
             if (camera) {
                 RemoteScreen(
                     state.root.orEmpty(),
-                    model.pictures,
+                    model,
                     snackbar,
                     onOpen = {
                         // What Browse narrowed the grid to may leave it out.
