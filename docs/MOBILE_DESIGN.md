@@ -114,10 +114,30 @@ Around that sit a gallery over a library folder, a remote control for the camera
 - A choice narrows the grid from its top and stands in the bar in place of the library's name, and the button beside it or Back undoes it in one step, back at the place the whole library was left.
 - A folder shows the photos of the folders below it too, as the query does on the desktop.
 
+### Camera
+
+- A second pill beside Browse opens the camera, first the way to connect it and then its live view.
+- The way to a camera is one page for each thing, with what to set on the camera, the fingerprint to compare with the one under Access Authen. Info, and the user and the password shown there.
+- Find the camera looks on the Wi-Fi the phone is in and on its own hotspot (user decision 2026-12-24) and lists the addresses that answer, beside a field for the address the camera shows.
+- A key that changed stops there before anything is sent, and says so with both fingerprints and a button that forgets the camera.
+- One camera is remembered, with its password unless Remember is off, and is looked for as the screen opens, so one tap connects it wherever its address went.
+  Its Forget lies in its row and not in Settings, which hold the place in photos alone.
+- The live view lies on black in both themes over a strip of settings and one large shutter, which is there only while the camera is connected.
+  Held sideways the shutter stands beside the picture, and the screen stays on while it is in front.
+- A tap on the picture focuses there with the camera's AF frames drawn as on the desktop, and a cross in the picture's corner hands the point back to the camera.
+- A setting opens a list that starts at its value and leaves the picture in sight.
+  What is picked shows muted over a thin bar until the camera reports it, and goes back after five seconds with a word on it as on the desktop.
+- The session's newest photo stands small beside the shutter and opens in Photo, from where Back returns to the camera.
+  There is no counter and no line about the last shot (user decision 2026-12-23).
+- Photos that could not be saved are told over the picture with their reason and Try again, and the `Snackbar` says everything else that could not be done.
+- Back leaves the session up, so its photos show in the grid as they land, and Disconnect or the notification's button ends it.
+  Disconnect, closing the library and opening another ask first where photos wait that would be lost.
+- A camera that went away brings back the page it was connected from, with the reason and Reconnect.
+
 ### Planned
 
 - **Command** joins Browse once it has something to hold that is nowhere else.
-- **Camera** shows live view, the shutter and the settings beside the photos on the card, reached through the phone's own hotspot and JPEG only for now (user decision 2026-12-23), from a second pill beside Browse.
+- **The photos on the camera's card** come beside the live view, JPEG only for now (user decision 2026-12-23).
 
 ## Ratings, sharing and deleting
 
@@ -161,7 +181,8 @@ Around that sit a gallery over a library folder, a remote control for the camera
 - **Kotlin and Compose** sit over the shared Rust core through UniFFI, set up as accent's `android/` is, from Android 12 (API 31), where Material You reads the system's colours.
 - **Storage** is all-files access (`MANAGE_EXTERNAL_STORAGE`) and real paths, since the Storage Access Framework is 25 to 50 times slower and cannot see a folder that exists already.
   The Libraries screen asks for it with its reason and reads it again as the app returns from Android's settings.
-  The app has no network permission and leaves itself out of backups and of the transfer to a new phone (`android:allowBackup` and the data extraction rules), so nothing leaves the phone but what is shared and the position, which goes to the paired camera alone.
+  The app leaves itself out of backups and of the transfer to a new phone (`android:allowBackup` and the data extraction rules), so nothing leaves the phone but what is shared and what goes to the camera, which is the position, its own login and what controls it.
+- **The network** is there for reaching the camera and for nothing else (user decision 2026-12-24), so no other part of the app opens a connection.
 - **The FFI** is one crate, `android/ffi`, a `cdylib` alone, since adding `rlib` makes cargo skip LTO without a word, and it wraps the core directly, as only Android needs it.
   Its records hold what a screen shows and no more, so a photo crosses as its path, its partners', its capture day, its rating and its marks, and Details reads the rest of the one photo it shows.
 - **Pictures** are made by Android's own decoder (`ImageDecoder`), which took 240 ms and 10 MB for a tile of a 33 MP JPEG on the emulator where the core took 620 ms and 105 MB, and 340 ms where the core took 560 ms for a full screen, both turning the photo upright and reading its colour profile.
@@ -183,6 +204,15 @@ Around that sit a gallery over a library folder, a remote control for the camera
   A RAW is still read from the camera, which frees its memory for the next shot, and a shot that is a RAW alone lands nothing and is told as a note that names it.
   The shots that cannot land stay with the object and not with a session, so they outlive a camera that goes until they land or the user gives them up.
   The camera crate's `stand-in` example is a camera to connect to, which the emulator reaches at 10.0.2.2.
+- **The remote control** (`remote/`) is one object for the whole process, since the session goes on without a screen and the photos that could not be saved lie in its memory alone.
+  `RemoteState` knows nothing of Android, so a unit test tells it the session's news.
+- **The search** (`remote/Search.kt`) tries port 22 of the hosts around the phone, 48 at a time for a second each, at most a /24 of each network and private addresses alone.
+  It knows a Wi-Fi and a hotspot by the names Android gives their interfaces, since Android tells an app nothing of its hotspot, so a mobile network or a VPN is never searched, and neither is a Wi-Fi whose connections a VPN takes.
+  A camera remembered is asked first at the address it answered at last, unless that lies outside these networks, and an address the user types is tried wherever it leads.
+  A host that takes the connection is asked for its key, by which alone a camera remembered is known, and only the host that shows it hears the user and the password.
+- **The camera's password** is encrypted with a key of the Android Keystore (`remote/Kept.kt`), and one whose key is gone is asked for again.
+- **The live view** is taken from the core as fast as the screen draws and only while it is in front, each picture into the memory of the one before the last, so a late picture is replaced and never queued.
+  On the emulator each of the 17 pictures a second that came was drawn, and the app stayed at 45 MB over five minutes.
 - **Errors** cross as `ColibriException.Failed` with the core's sentence, which reads as the end of "Cannot <what>: <why>".
   UniFFI catches a panic in a call, which Kotlin throws as an `InternalException` with the panic's message, while a panic on the library's worker ends it with `Event.WorkerGone` and its reason.
 - **No watcher** runs, and no analysis pass, since inotify loses events on shared storage and the pass decodes four whole photos at once (`Library::open_unwatched_at`).
@@ -219,6 +249,20 @@ Around that sit a gallery over a library folder, a remote control for the camera
   | `FOREGROUND_SERVICE` with its types `CONNECTED_DEVICE` and `LOCATION` | to hold the link and to know the position with the screen off |
   | `WAKE_LOCK` | to send every 10 s while the phone would sleep |
 
+- **A second foreground service**, `RemoteService` of the type `connectedDevice`, holds the app while the camera is controlled from the phone or photos wait to be saved.
+  It asks the camera for its photos with the screen off, so what is shot on the camera itself lands too, and its notification stands beside that of the place in photos and says nothing of it.
+- **The permissions** the camera screen needs beside those, of which only the notification is asked for, at the first login.
+
+  | Permission | Why |
+  | --- | --- |
+  | `INTERNET` | to reach the camera over the Wi-Fi or the hotspot, which it covers for an app that targets Android 16 |
+  | `POST_NOTIFICATIONS` | to show the notification while the camera is connected, which the user may refuse |
+  | `FOREGROUND_SERVICE` with its type `CONNECTED_DEVICE` | to let photos land in the background |
+  | `CHANGE_WIFI_MULTICAST_STATE` | to run that service without a Bluetooth permission, as Android asks for one of a list and this one gives the least |
+  | `WAKE_LOCK` | to ask the camera for its photos while the phone would sleep |
+
+  A target of Android 17 needs `ACCESS_LOCAL_NETWORK` too, which is asked for like Nearby devices and which Android tells an app with a lower target not to declare.
+
 - **The release build is minified** by R8, and `app/proguard-rules.pro` keeps what JNA reaches by name.
 - **The library** is linked for 16 KB pages and stored uncompressed and page-aligned, in one APK for each ABI, arm64-v8a for phones and x86_64 for the emulator.
 
@@ -232,7 +276,7 @@ Around that sit a gallery over a library folder, a remote control for the camera
 
 ## What is not here yet
 
-- The camera's live view and its photos come in a later phase, and so does the network permission they need.
+- The photos on the camera's card and their transfer come in a later phase.
 
 ## Thanks
 
