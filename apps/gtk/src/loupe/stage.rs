@@ -1,36 +1,20 @@
 //! Where the loupe's tools draw and what a press on them takes: the photo's place on screen,
-//! the crop's region in the turned frame, its handles and drags, and the discs.
+//! the crop's handles and drags by the core's rules (`develop::crop`), and the discs.
 
 use super::overlay::Tool;
+use colibri_core::develop::crop::{self, Edges};
 use colibri_core::develop::geometry::{self, Crop};
 use colibri_core::develop::{Geometry, Params, Spot};
 use gtk::cairo;
 
-/// Which of the crop's edges a drag moves, all four for a move.
-#[derive(Debug, Clone, Copy, PartialEq)]
-pub(super) struct Edges {
-    pub left: bool,
-    pub top: bool,
-    pub right: bool,
-    pub bottom: bool,
-}
-
-impl Edges {
-    pub const ALL: Edges = Edges {
-        left: true,
-        top: true,
-        right: true,
-        bottom: true,
-    };
-
-    pub fn cursor(self) -> &'static str {
-        match (self.left, self.top, self.right, self.bottom) {
-            (true, true, true, true) => "move",
-            (true, true, _, _) | (_, _, true, true) => "nwse-resize",
-            (true, _, _, true) | (_, true, true, _) => "nesw-resize",
-            (true, _, _, _) | (_, _, true, _) => "ew-resize",
-            _ => "ns-resize",
-        }
+/// The cursor over what a press would take.
+pub(super) fn cursor(edges: Edges) -> &'static str {
+    match (edges.left, edges.top, edges.right, edges.bottom) {
+        (true, true, true, true) => "move",
+        (true, true, _, _) | (_, _, true, true) => "nwse-resize",
+        (true, _, _, true) | (_, true, true, _) => "nesw-resize",
+        (true, _, _, _) | (_, _, true, _) => "ew-resize",
+        _ => "ns-resize",
     }
 }
 
@@ -129,69 +113,31 @@ impl Stage {
         (across * down).sqrt()
     }
 
-    /// Where the uncropped output shown lies in the turned frame the crop is normalised to, as
-    /// `[x, y, width, height]`: all of it, or under a warp the largest centred rectangle.
-    pub fn region(&self) -> [f32; 4] {
-        let (w, h) = self.size;
-        let g = Geometry {
-            crop: None,
+    /// The crop of `geometry`, or the whole photo shown where there is none.
+    pub fn crop(&self, geometry: &Geometry) -> Crop {
+        let whole = Geometry {
+            crop: geometry.crop,
             ..self.geometry
         };
-        let (fw, fh) = geometry::frame_size(w, h, &g);
-        let (tw, th) = turned(self.size, &g);
-        let (rw, rh) = (fw as f32 / tw as f32, fh as f32 / th as f32);
-        [(1.0 - rw) / 2.0, (1.0 - rh) / 2.0, rw, rh]
-    }
-
-    /// The crop of `geometry`, or the whole region where there is none.
-    pub fn crop(&self, geometry: &Geometry) -> Crop {
-        let [x, y, width, height] = self.region();
-        geometry.crop.unwrap_or(Crop {
-            x,
-            y,
-            width,
-            height,
-        })
+        crop::of(self.size, &whole)
     }
 
     /// A crop's corners in the area's pixels, as `[left, top, right, bottom]`.
     pub fn crop_box(&self, crop: Crop) -> [f64; 4] {
-        let [x, y, w, h] = self.region();
-        let (left, top) = self.output_to_area([(crop.x - x) / w, (crop.y - y) / h]);
-        let (right, bottom) = self.output_to_area([
-            (crop.x + crop.width - x) / w,
-            (crop.y + crop.height - y) / h,
-        ]);
+        let [l, t, r, b] = crop::shown(self.size, &self.geometry, crop);
+        let (left, top) = self.output_to_area([l, t]);
+        let (right, bottom) = self.output_to_area([r, b]);
         [left, top, right, bottom]
     }
 
     /// Which edges of `crop` a press at `at` takes, all four inside it, and a single edge only
     /// while the aspect is free.
-    pub fn crop_edges(&self, crop: Crop, (x, y): (f64, f64), locked: bool) -> Option<Edges> {
-        let [l, t, r, b] = self.crop_box(crop);
-        let (across, down) = (
-            (l - REACH..=r + REACH).contains(&x),
-            (t - REACH..=b + REACH).contains(&y),
-        );
-        let near = |a: f64, b: f64| (a - b).abs() <= REACH;
-        let edges = Edges {
-            left: down && near(x, l),
-            top: across && near(y, t),
-            right: down && near(x, r) && !near(x, l),
-            bottom: across && near(y, b) && !near(y, t),
-        };
-        let corner = (edges.left || edges.right) && (edges.top || edges.bottom);
-        let edge = edges.left || edges.right || edges.top || edges.bottom;
-        let inside = (l..=r).contains(&x) && (t..=b).contains(&y);
-        match () {
-            _ if corner || (edge && !locked) => Some(edges),
-            _ if inside => Some(Edges::ALL),
-            _ => None,
-        }
+    pub fn crop_edges(&self, crop: Crop, at: (f64, f64), locked: bool) -> Option<Edges> {
+        crop::grabbed(self.crop_box(crop), at, REACH, locked)
     }
 
-    /// `from` with `edges` moved by `(dx, dy)` of the area's pixels, held inside the region, no
-    /// smaller than [`MIN_CROP`], and at `aspect` where one is set.
+    /// `from` with `edges` moved by `(dx, dy)` of the area's pixels, held inside the photo shown,
+    /// no smaller than [`MIN_CROP`], and at `aspect` where one is set.
     pub fn dragged(
         &self,
         from: Crop,
@@ -199,26 +145,9 @@ impl Stage {
         (dx, dy): (f64, f64),
         aspect: Option<f32>,
     ) -> Crop {
-        let region = self.region();
         let [_, _, rw, rh] = self.rect;
-        let d = [
-            dx / rw * f64::from(region[2]),
-            dy / rh * f64::from(region[3]),
-        ]
-        .map(|v| v as f32);
-        let min = [
-            (MIN_CROP / rw) as f32 * region[2],
-            (MIN_CROP / rh) as f32 * region[3],
-        ];
-        let (tw, th) = turned(self.size, &self.geometry);
-        // The aspect in normalised units, a pixel aspect over the frame's own, the way round the
-        // crop stands, which a quarter turn and its undo flip under a held aspect.
-        let wide = from.width * tw as f32 >= from.height * th as f32;
-        let ratio = aspect.map(|a| {
-            let a = if (a >= 1.0) == wide { a } else { 1.0 / a };
-            a * th as f32 / tw as f32
-        });
-        dragged(from, edges, d, region, min, ratio)
+        let (by, min) = ([dx / rw, dy / rh], [MIN_CROP / rw, MIN_CROP / rh]);
+        crop::dragged(self.size, &self.geometry, from, edges, by, min, aspect)
     }
 
     /// The crop over the dimmed rest of the photo, with its thirds and, while it can be dragged,
@@ -358,108 +287,6 @@ pub(super) fn stroke(cr: &cairo::Context, width: f64, colour: Option<[f64; 3]>) 
     let _ = cr.stroke();
 }
 
-/// `from` with `edges` moved by `d`, all in the turned frame's normalised units: held inside
-/// `region` and no smaller than `min`, and at `ratio`, a width over a height, where one is set.
-fn dragged(
-    from: Crop,
-    edges: Edges,
-    d: [f32; 2],
-    region: [f32; 4],
-    min: [f32; 2],
-    ratio: Option<f32>,
-) -> Crop {
-    let [rx, ry, rw, rh] = region;
-    let (rx1, ry1) = (rx + rw, ry + rh);
-    let (mut x0, mut y0) = (from.x, from.y);
-    let (mut x1, mut y1) = (from.x + from.width, from.y + from.height);
-    if edges == Edges::ALL {
-        let dx = d[0].clamp(rx - x0, (rx1 - x1).max(rx - x0));
-        let dy = d[1].clamp(ry - y0, (ry1 - y1).max(ry - y0));
-        return Crop {
-            x: x0 + dx,
-            y: y0 + dy,
-            ..from
-        };
-    }
-    if edges.left {
-        x0 = (x0 + d[0]).clamp(rx, (x1 - min[0]).max(rx));
-    }
-    if edges.right {
-        x1 = (x1 + d[0]).clamp((x0 + min[0]).min(rx1), rx1);
-    }
-    if edges.top {
-        y0 = (y0 + d[1]).clamp(ry, (y1 - min[1]).max(ry));
-    }
-    if edges.bottom {
-        y1 = (y1 + d[1]).clamp((y0 + min[1]).min(ry1), ry1);
-    }
-    if let Some(ratio) = ratio {
-        // The height follows the width, and both shrink from the corner that stays until the
-        // height fits.
-        let room = if edges.top { y1 - ry } else { ry1 - y0 };
-        let mut w = x1 - x0;
-        let mut h = w / ratio;
-        if h > room {
-            h = room;
-            w = h * ratio;
-        }
-        if edges.left {
-            x0 = x1 - w;
-        } else {
-            x1 = x0 + w;
-        }
-        if edges.top {
-            y0 = y1 - h;
-        } else {
-            y1 = y0 + h;
-        }
-    }
-    Crop {
-        x: x0,
-        y: y0,
-        width: x1 - x0,
-        height: y1 - y0,
-    }
-}
-
-/// A `size` photo's width and height the way `geometry`'s quarter turns stand it.
-pub(crate) fn turned((w, h): (u32, u32), geometry: &Geometry) -> (u32, u32) {
-    if geometry.rotate % 2 == 1 {
-        (h, w)
-    } else {
-        (w, h)
-    }
-}
-
-/// The largest crop of `aspect`, a width over a height in the output's pixels, centred in the
-/// region of a `size` photo under `geometry`, turned to the region's own orientation.
-pub(super) fn fitted(size: (u32, u32), geometry: &Geometry, aspect: f32) -> Crop {
-    let stage = Stage {
-        rect: [0.0, 0.0, 1.0, 1.0],
-        size,
-        geometry: *geometry,
-    };
-    let [rx, ry, rw, rh] = stage.region();
-    let (tw, th) = turned(size, geometry);
-    let (pw, ph) = (rw * tw as f32, rh * th as f32);
-    let aspect = if (pw >= ph) == (aspect >= 1.0) {
-        aspect
-    } else {
-        1.0 / aspect
-    };
-    let (cw, ch) = match pw / ph > aspect {
-        true => (ph * aspect, ph),
-        false => (pw, pw / aspect),
-    };
-    let (width, height) = (cw / tw as f32, ch / th as f32);
-    Crop {
-        x: rx + (rw - width) / 2.0,
-        y: ry + (rh - height) / 2.0,
-        width,
-        height,
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -472,40 +299,6 @@ mod tests {
             "drawn backwards"
         );
         assert!((levelling(5.0, 100.0) + 2.862).abs() < 1e-3, "near upright");
-    }
-
-    #[test]
-    fn a_crop_drag_stays_in_the_region_and_keeps_its_aspect() {
-        let from = Crop {
-            x: 0.2,
-            y: 0.2,
-            width: 0.4,
-            height: 0.4,
-        };
-        let region = [0.0, 0.0, 1.0, 1.0];
-        let min = [0.05, 0.05];
-        let moved = dragged(from, Edges::ALL, [0.7, -0.1], region, min, None);
-        assert!((moved.x - 0.6).abs() < 1e-6 && (moved.y - 0.1).abs() < 1e-6);
-        assert_eq!(moved.width, 0.4);
-        let corner = Edges {
-            left: false,
-            top: false,
-            right: true,
-            bottom: true,
-        };
-        let grown = dragged(from, corner, [0.2, 0.0], region, min, Some(1.0));
-        assert!((grown.width - 0.6).abs() < 1e-6 && (grown.height - 0.6).abs() < 1e-6);
-        let past = dragged(from, corner, [0.9, 0.9], region, min, Some(2.0));
-        assert!(past.x + past.width <= 1.0 && past.y + past.height <= 1.0 + 1e-6);
-        assert!((past.width / past.height - 2.0).abs() < 1e-4);
-        let left = Edges {
-            left: true,
-            top: false,
-            right: false,
-            bottom: false,
-        };
-        let thin = dragged(from, left, [0.9, 0.0], region, min, None);
-        assert!((thin.width - 0.05).abs() < 1e-6);
     }
 
     /// A disc's radius on screen is the photo's scale where it lies, which a keystone changes
@@ -535,33 +328,5 @@ mod tests {
             top > 1.2 * bottom,
             "the widened top is larger: {top} {bottom}"
         );
-    }
-
-    /// A 3:2 lock on a landscape photo turned a quarter, which turned its crop to 2:3 along.
-    #[test]
-    fn a_locked_crop_keeps_the_way_round_a_turn_left_it() {
-        let stage = Stage {
-            rect: [0.0, 0.0, 400.0, 600.0],
-            size: (600, 400),
-            geometry: Geometry {
-                rotate: 1,
-                ..Geometry::default()
-            },
-        };
-        let from = Crop {
-            x: 0.1,
-            y: 0.1,
-            width: 0.5,
-            height: 0.5,
-        };
-        let corner = Edges {
-            left: false,
-            top: false,
-            right: true,
-            bottom: true,
-        };
-        let crop = stage.dragged(from, corner, (-20.0, 0.0), Some(1.5));
-        let aspect = crop.width * 400.0 / (crop.height * 600.0);
-        assert!((aspect - 2.0 / 3.0).abs() < 1e-4, "{aspect}");
     }
 }

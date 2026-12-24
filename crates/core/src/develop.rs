@@ -23,6 +23,7 @@
 
 mod auto;
 mod color;
+pub mod crop;
 mod curve;
 mod detail;
 mod display;

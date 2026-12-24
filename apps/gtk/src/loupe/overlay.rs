@@ -3,14 +3,14 @@
 //!
 //! Every point is the engine's own, so nothing here is in screen pixels once a drag ends. The
 //! crop is normalised to the turned frame, which the crop tool shows uncropped, where a warp
-//! leaves the largest centred rectangle of it (`region`). Discs sit on the source, normalised to
+//! leaves the largest centred rectangle of it (`crop::region`). Discs sit on the source, normalised to
 //! its width and height with radii in its short edge, and reach the screen through
 //! `geometry::from_source` and back through `geometry::to_source`.
 
 use super::Loupe;
-use super::stage::{Edges, Grab, MIN_CROP, Stage, fitted, levelling, stroke, turned};
+use super::stage::{Grab, MIN_CROP, Stage, cursor, levelling, stroke};
 use crate::decodes::Shown;
-use colibri_core::develop::{Disc, Params, Spot, SpotKind};
+use colibri_core::develop::{Disc, Params, Spot, SpotKind, crop};
 use gtk::prelude::*;
 use gtk::{cairo, gdk};
 use std::cell::Cell;
@@ -299,17 +299,10 @@ impl Loupe {
             return;
         };
         let geometry = self.params().geometry;
-        let (tw, th) = turned(size, &geometry);
-        let (tw, th) = (tw as f32, th as f32);
-        let crop = fitted(
-            size,
-            &geometry,
-            if aspect == 0.0 { tw / th } else { aspect },
-        );
+        let crop = crop::fitted(size, &geometry, aspect);
         // Held as fitted, which turned it to the photo's own orientation.
-        self.overlay
-            .aspect
-            .set(Some(crop.width * tw / (crop.height * th)));
+        let held = crop::ratio(size, &geometry, crop);
+        self.overlay.aspect.set(Some(held));
         self.edit("aspect", |p| p.geometry.crop = Some(crop));
         self.end_edit();
     }
@@ -526,9 +519,7 @@ impl Loupe {
         {
             let crop = stage.crop(&self.params().geometry);
             let edges = stage.crop_edges(crop, at, self.overlay.aspect.get().is_some());
-            self.overlay
-                .area
-                .set_cursor_from_name(edges.map(Edges::cursor));
+            self.overlay.area.set_cursor_from_name(edges.map(cursor));
         }
         if tool != Tool::None {
             self.overlay.area.queue_draw();

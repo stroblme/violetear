@@ -22,8 +22,6 @@ mod video;
 #[cfg(feature = "bench")]
 pub use disk::RELOADS;
 pub use overlay::Tool;
-#[cfg(feature = "bench")]
-pub(crate) use stage::turned;
 
 use crate::decodes::{Decodes, Shown};
 use crate::grid::Grid;

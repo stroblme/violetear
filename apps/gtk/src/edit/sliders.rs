@@ -266,17 +266,6 @@ pub const BANDS: [&str; 8] = [
     "Red", "Orange", "Yellow", "Green", "Aqua", "Blue", "Purple", "Magenta",
 ];
 
-/// The crop's aspects, a width over a height, `None` for free and 0 for the photo's own.
-pub const ASPECTS: [(&str, Option<f32>); 7] = [
-    ("Free", None),
-    ("Original", Some(0.0)),
-    ("1 : 1", Some(1.0)),
-    ("4 : 3", Some(4.0 / 3.0)),
-    ("3 : 2", Some(1.5)),
-    ("16 : 9", Some(16.0 / 9.0)),
-    ("5 : 4", Some(1.25)),
-];
-
 /// Run `then` on a double-click of `widget`, counted from its raw presses, since a scale claims
 /// each press for its own gestures, which resets the count a click gesture keeps. The second
 /// press goes no further, so it neither moves the slider nor starts a drag.

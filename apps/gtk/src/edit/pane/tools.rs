@@ -2,10 +2,11 @@
 //! over its photo, the crop's aspect and a new disc's size.
 
 use super::{Pane, plain_row, slider_column};
-use crate::edit::sliders::{ASPECTS, GEOMETRY, RETOUCH, Unit};
+use crate::edit::sliders::{GEOMETRY, RETOUCH, Unit};
 use crate::loupe::Tool;
 use adw::prelude::*;
 use colibri_core::develop::Geometry;
+use colibri_core::develop::crop::ASPECTS;
 use std::rc::Rc;
 
 /// A quarter turn or a mirror of the geometry.

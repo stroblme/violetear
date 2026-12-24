@@ -4,10 +4,10 @@
 use super::dialogs::poll;
 use super::{WALKED, after_paint, fail, ms, only_in_tmp, quit, shot};
 use crate::edit::save;
-use crate::loupe::{Loupe, Tool, turned};
+use crate::loupe::{Loupe, Tool};
 use crate::window::Window;
 use adw::prelude::*;
-use colibri_core::develop::{Curve, Params, geometry};
+use colibri_core::develop::{Curve, Params, crop, geometry};
 use colibri_core::export::{Corner, ExportPreset, Format, Metadata, Size, Watermark};
 use colibri_core::{Gps, Meta};
 use gtk::glib;
@@ -325,7 +325,7 @@ fn tools(window: &Window, loupe: &Rc<Loupe>) {
     };
     let aspect = || {
         let g = params().geometry;
-        let (tw, th) = turned((w, h), &g);
+        let (tw, th) = crop::turned((w, h), &g);
         g.crop
             .map_or(0.0, |c| c.width * tw as f32 / (c.height * th as f32))
     };
