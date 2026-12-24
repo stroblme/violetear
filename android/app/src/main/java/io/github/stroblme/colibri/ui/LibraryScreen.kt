@@ -2,6 +2,9 @@ package io.github.stroblme.colibri.ui
 
 import android.content.Context
 import androidx.activity.compose.BackHandler
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.slideInVertically
+import androidx.compose.animation.slideOutVertically
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -66,6 +69,7 @@ fun LibraryScreen(model: LibraryModel) {
     val whole = rememberSaveable(state.root, saver = LazyGridState.Saver) { LazyGridState() }
     val part = remember(state.root, state.narrowed) { LazyGridState() }
     val grid = if (state.narrowed == null) whole else part
+    val way = remember(grid) { Way() }
     // What is open is so again after Android ended the app in the background.
     var open by rememberSaveable(state.root) { mutableStateOf<String?>(null) }
     var browsing by rememberSaveable { mutableStateOf(false) }
@@ -122,6 +126,7 @@ fun LibraryScreen(model: LibraryModel) {
                     Grid(
                         state = state,
                         grid = grid,
+                        way = way,
                         pictures = model.pictures,
                         selected = selected,
                         onOpen = { open = it },
@@ -133,7 +138,7 @@ fun LibraryScreen(model: LibraryModel) {
             Box(Modifier.align(Alignment.BottomCenter)) {
                 when {
                     chosen.isNotEmpty() -> SelectionBar(model, chosen, onDone = { selected = emptySet() })
-                    !state.opening -> Pill("Browse", Modifier.navigationBarsPadding().padding(bottom = 24.dp)) { browsing = true }
+                    !state.opening -> BrowsePill(way, state.photos.isEmpty()) { browsing = true }
                 }
             }
         }
@@ -153,6 +158,13 @@ fun LibraryScreen(model: LibraryModel) {
         }
     }
 }
+
+/** The way to Browse, which leaves the photos the whole screen as the grid goes down (user request 2026-12-24), unless it is [empty]. */
+@Composable
+private fun BrowsePill(way: Way, empty: Boolean, onClick: () -> Unit) =
+    AnimatedVisibility(!way.down || empty, enter = slideInVertically { it }, exit = slideOutVertically { it }) {
+        Pill("Browse", Modifier.navigationBarsPadding().padding(bottom = 24.dp), onClick)
+    }
 
 /** The other libraries and the way to the settings, behind the open library's name, [root]. */
 @OptIn(ExperimentalMaterial3Api::class)

@@ -76,7 +76,8 @@ Around that sit a gallery over a library folder, a remote control for the camera
 
 ### Browse
 
-- A pill over the grid opens a panel from the foot of the screen with the folders, the tags and a search in the desktop's query language, no taller than its list so that a short one lies near the thumb.
+- A pill over the grid hides as the grid goes down, by a finger or the scroller's thumb, and comes back as it goes up, at its top and where it does not scroll (user request 2026-12-24).
+- It opens a panel from the foot of the screen with the folders, the tags and a search in the desktop's query language, no taller than its list so that a short one lies near the thumb.
 - A choice narrows the grid from its top and stands in the bar in place of the library's name, and the button beside it or Back undoes it in one step, back at the place the whole library was left.
 - A folder shows the photos of the folders below it too, as the query does on the desktop.
 

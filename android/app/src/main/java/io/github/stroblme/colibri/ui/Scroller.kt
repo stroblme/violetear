@@ -56,8 +56,7 @@ fun BoxScope.Scroller(state: LibraryState, grid: LazyGridState, tops: IntArray, 
     // Where a finger holds the thumb, `null` while the grid says where it is.
     var held by remember(grid) { mutableStateOf<Float?>(null) }
     val now by rememberUpdatedState {
-        val top = tops[grid.firstVisibleItemIndex.coerceAtMost(tops.lastIndex)] + grid.firstVisibleItemScrollOffset
-        held ?: (top.toFloat() / far * track).coerceIn(0f, track.toFloat())
+        held ?: (grid.top(tops).toFloat() / far * track).coerceIn(0f, track.toFloat())
     }
     var shown by remember { mutableStateOf(false) }
     val moves = grid.isScrollInProgress || held != null

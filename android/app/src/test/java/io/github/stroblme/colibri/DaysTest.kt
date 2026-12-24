@@ -3,6 +3,7 @@ package io.github.stroblme.colibri
 import io.github.stroblme.colibri.ffi.Flag
 import io.github.stroblme.colibri.ffi.PhotoRow
 import io.github.stroblme.colibri.ui.Theme
+import io.github.stroblme.colibri.ui.Way
 import io.github.stroblme.colibri.ui.at
 import io.github.stroblme.colibri.ui.day
 import io.github.stroblme.colibri.ui.moved
@@ -56,6 +57,17 @@ class DaysTest {
         assertEquals(listOf(0, 42, 42, 144, 246, 288, 388), tops.toList())
         assertEquals("a row's first tile", 1, tops.at(143))
         assertEquals(listOf("2026-12-23", "2026-12-23", "2025-08-01", "2025-08-01"), listOf(0, 245, 246, 9_999).map { state.day(tops.at(it)) })
+    }
+
+    @Test
+    fun `the grid goes down until it turns back by more than a finger shakes or reaches its top`() {
+        val way = Way()
+        val said = listOf(5, 30, 25, 400, 385, 383, 390, 370, 0, 10).map { way.to(it, 16); way.down }
+        assertEquals(listOf(false, true, true, true, true, false, false, false, false, false), said)
+        way.to(500, 16)
+        way.from(9_000)
+        way.to(9_000, 16)
+        assertEquals("photos landing above it are no scroll", true, way.down)
     }
 
     @Test

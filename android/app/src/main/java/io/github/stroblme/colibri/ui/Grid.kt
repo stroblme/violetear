@@ -29,11 +29,14 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshotFlow
 import androidx.compose.runtime.snapshots.Snapshot
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -67,17 +70,21 @@ private const val COLUMNS = 3
 private val Columns = 2..5
 private const val KEY = "columns"
 
+/** How far the grid goes the other way before it counts as turned, more than a resting finger shakes. */
+private val Slop = 16.dp
+
 /** The gap between two tiles. */
 private val Gap = 2.dp
 
 /**
- * [state]'s photos as square tiles under their capture days, scrolled as [grid] says. A tap opens
- * one, or selects it while any is [selected], which a long press starts.
+ * [state]'s photos as square tiles under their capture days, scrolled as [grid] says and [way]
+ * learns. A tap opens one, or selects it while any is [selected], which a long press starts.
  */
 @Composable
 fun Grid(
     state: LibraryState,
     grid: LazyGridState,
+    way: Way,
     pictures: Pictures,
     selected: Set<String>,
     onOpen: (String) -> Unit,
@@ -101,6 +108,12 @@ fun Grid(
         val tops = remember(state.cells, columns, constraints.maxWidth, header) {
             // The grid gives what a row's width leaves over to its first tiles, so its height is rounded up.
             tops(state.cells, columns, header, (constraints.maxWidth - gap * (columns - 1) + columns - 1) / columns, gap)
+        }
+        val slop = with(LocalDensity.current) { Slop.roundToPx() }
+        LaunchedEffect(way, tops) {
+            // Another list or other columns move the grid without a scroll.
+            way.from(grid.top(tops))
+            snapshotFlow { grid.top(tops) }.collect { way.to(it, slop) }
         }
         LazyVerticalGrid(
             columns = GridCells.Fixed(columns),
@@ -137,6 +150,33 @@ fun Grid(
         Scroller(state, grid, tops, constraints.maxHeight, with(LocalDensity.current) { foot.roundToPx() })
     }
 }
+
+/** Which way the grid went last, whether a finger, a fling or the scroller's thumb took it there. */
+class Way {
+    /** It went down, and has neither turned back since nor reached its top, where a grid that does not scroll always is. */
+    var down by mutableStateOf(false)
+        private set
+
+    /** As far as it went this way. */
+    private var turn = 0
+
+    fun from(top: Int) {
+        turn = top
+    }
+
+    /** The grid is at [top] now, and turned once that is more than [slop] back from where it was. */
+    fun to(top: Int, slop: Int) {
+        turn = if (down) maxOf(turn, top) else minOf(turn, top)
+        if (top == 0 || (if (down) turn - top else top - turn) > slop) {
+            down = top > turn
+            turn = top
+        }
+    }
+}
+
+/** How far down the grid is, its cells starting at [tops]. */
+internal fun LazyGridState.top(tops: IntArray): Int =
+    tops[firstVisibleItemIndex.coerceAtMost(tops.lastIndex)] + firstVisibleItemScrollOffset
 
 /** What the grid tells one place from another by, whatever else the list holds. */
 private fun Cell.key(photos: List<PhotoRow>): String = when (this) {
