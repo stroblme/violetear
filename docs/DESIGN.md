@@ -374,6 +374,24 @@ It follows the [GNOME Human Interface Guidelines](https://developer.gnome.org/hi
   A camera that falls silent is noticed as on the desktop, after 20 s while PTP/IP waits for an answer and after 40 s otherwise.
   An RSA key is not taken, since russh needs a crate of its own for it and the a7C II's key is ECDSA.
   Its tests log in to an SSH server of russh's in front of the fake camera, and its key exchange was checked against OpenSSH 10.2 set to what 7.9 offers, while the a7C II was not tried yet (2026-12-24).
+- **The card** (`camera::card`) is listed, previewed and fetched over the session that shoots, with no mode of its own, since such a mode locks the camera's buttons.
+  How the camera does it is known from public projects, alpha2go and RawLab above all, of which only the facts were taken and no code.
+  Nothing of it was asked of a real camera yet (2026-12-24), so the crate's `card` example comes first, a trial over Wi-Fi in which each step says what it asks and why that is safe, and the first one refused or unanswered ends it.
+  Operation `0x923b` names the days a slot holds shots of, `0x923c` lists up to 100 shots from a start time on, `0x923d` reads a piece of a file and `0x923e` makes a small or a large preview, a JPEG or a HEIF.
+  The list is the one request that can hurt, since an empty card never answers it, which costs the session, and a shape of it nobody published crashed an a6700.
+  It is therefore put together in one function, in the only shape the a7C II was seen to take, for a slot whose days this session read.
+  A caller names its start by a day or a shot that session read and never by a time, so at least one shot is sure to follow, and nothing is sent otherwise.
+  The gallery wants the newest day first while the camera lists the oldest shot first, so the listing walks back in windows of days, a page a call, and holds the shots of older days until their turn.
+  A window starts 24 hours before its oldest day, as the days are the camera's own clock and the start is UTC, and the last one starts at the card's oldest shot, so a shot of a day the camera did not name comes too.
+  After a window that a single page filled the next covers twice as many days, eight at most, so 90 days of three shots each take 14 requests in place of 90.
+  A page starts 1 ms before the last shot of the page before and a shot listed already is dropped, so a burst of one time across two pages comes whole whether or not the camera counts the start time in.
+  A shot's number may change with the session, so a shot kept longer is found again by its file's name and its time in UTC.
+  The answers `0x2005` and `0x2019` mean not now, as while somebody uses the camera's menu, so a request is tried three more times within 0.7 s and then fails with the session up, while an answer that never comes ends the session as a broken link does.
+  Before the first request property `0xd1d4` is given eight seconds to say that the card can be read, and the card is asked anyway after them, since that meaning is only a hint.
+  What the camera sends is not trusted, so each answer has a limit, which PTP/IP applies before it gathers one, a page has to read up to its last byte, and a file keeps only the last part of its path as its name, refused where that would leave a folder.
+  A page also holds an ID of the card and one of each file with the camera's MAC address in it, which are skipped and never logged.
+  A file comes in pieces of 4 MiB, each a transaction the rest of the session waits for.
+  The fake camera holds a card as well, stays silent where a real one was seen to hang and fails the test on any other shape of the list.
 - **A tethered shot lands** (`import::land_shot`) in a folder of a library here, named by the import's template under it as an import names photos under the library, so the default template files it into a dated folder below.
   `{seq}` counts the session's shots from the first number that frees every file's name, its sidecars' and its stem, and a RAW+JPEG pair keeps one name (user decision 2026-12-17).
   Each file lands as an import's copy does, a synced temp file renamed in that never replaces, or an upload renamed into its place, and the watcher brings it into the grid as any new photo.
