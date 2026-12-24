@@ -10,7 +10,7 @@
 //! PTP over TCP (PTP/IP, CIPA DC-005), which a Sony body speaks over the network for its PC Remote
 //! (user decisions 2026-12-17 and 2026-12-19): a command connection carrying operations and their
 //! data, and an event connection, both to port 15740, reached through the camera's SSH forward
-//! (`ssh.rs`).
+//! (`ssh.rs`), or over channels of an SSH session on a phone (`login.rs`).
 //!
 //! [`crate::Camera`] frames its operations as USB containers, so this transport translates them:
 //! a command waits until the next call says whether data goes out with it, which the operation
@@ -20,6 +20,7 @@ use crate::ptp::{self, Container};
 use crate::{Error, Forward, Result, Transport};
 use std::io::{Read, Write};
 use std::net::{Ipv4Addr, SocketAddr, TcpStream};
+use std::os::unix::net::UnixStream;
 use std::time::{Duration, Instant};
 
 /// The port a camera's PTP/IP listens on.
@@ -44,16 +45,33 @@ const VERSION: u32 = 0x0001_0000;
 const NO_DATA_OUT: u32 = 1;
 const DATA_OUT: u32 = 2;
 /// How long a connection or a packet may take.
-const TIMEOUT: Duration = Duration::from_secs(20);
+pub(crate) const TIMEOUT: Duration = Duration::from_secs(20);
 /// The most a data packet carries, as libgphoto2 sends them.
 const BLOCK: usize = 65536;
 /// The largest packet read, past any file a camera sends.
 const MAX_PACKET: usize = 1 << 30;
 
+/// A connection to the camera's PTP/IP, over TCP or a socket pair an SSH channel carries on.
+pub(crate) trait Connection: Read + Write + Send {
+    fn set_read_timeout(&self, wait: Option<Duration>) -> std::io::Result<()>;
+}
+
+impl Connection for TcpStream {
+    fn set_read_timeout(&self, wait: Option<Duration>) -> std::io::Result<()> {
+        self.set_read_timeout(wait)
+    }
+}
+
+impl Connection for UnixStream {
+    fn set_read_timeout(&self, wait: Option<Duration>) -> std::io::Result<()> {
+        self.set_read_timeout(wait)
+    }
+}
+
 /// A camera's PTP/IP.
 pub struct PtpIp {
-    command: TcpStream,
-    events: TcpStream,
+    command: Box<dyn Connection>,
+    events: Box<dyn Connection>,
     /// The command written last, sent once the next call says whether data goes out with it.
     pending: Option<Container>,
     /// The code of the operation under way, which a USB data container carries and a PTP/IP data
@@ -64,8 +82,8 @@ pub struct PtpIp {
     at: usize,
     /// What the event connection sent past its last whole packet.
     heard: Vec<u8>,
-    /// The forward the connections go through, held so it ends after them.
-    _forward: Option<Forward>,
+    /// What the connections go through, a forward or an SSH session, held so it ends after them.
+    _through: Option<Box<dyn Send>>,
 }
 
 impl PtpIp {
@@ -75,7 +93,15 @@ impl PtpIp {
     // ponytail: a GUID made afresh, which a camera that pairs (Access Authen. off) would need kept
     // in the config, to know this computer again.
     pub fn connect(addr: SocketAddr, name: &str) -> Result<PtpIp> {
-        let mut command = open(addr)?;
+        PtpIp::over(|| open(addr), name)
+    }
+
+    /// The same over the connections `open` makes, one each time it is called.
+    pub(crate) fn over<C: Connection + 'static>(
+        open: impl Fn() -> Result<C>,
+        name: &str,
+    ) -> Result<PtpIp> {
+        let mut command = open()?;
         let guid = crate::random::<16>().map_err(link)?;
         let request = init_request(&guid, name);
         write_packet(&mut command, INIT_COMMAND_REQUEST, &request)?;
@@ -92,12 +118,12 @@ impl PtpIp {
             _ => return Err(Error::Garbled("its answer to the connection")),
         };
         // libgphoto2 tries again twice where a Ricoh Theta was not ready yet.
-        let mut events = open(addr);
+        let mut events = open();
         for _ in 0..2 {
             match events {
                 Err(Error::Link(_)) => {
                     std::thread::sleep(Duration::from_millis(100));
-                    events = open(addr);
+                    events = open();
                 }
                 _ => break,
             }
@@ -108,24 +134,29 @@ impl PtpIp {
             return Err(Error::Garbled("its answer to the event connection"));
         }
         Ok(PtpIp {
-            command,
-            events,
+            command: Box::new(command),
+            events: Box::new(events),
             pending: None,
             code: 0,
             answer: Vec::new(),
             at: 0,
             heard: Vec::new(),
-            _forward: None,
+            _through: None,
         })
     }
 
     /// Connect to the camera's PTP/IP through `forward`, which ends as the connection is dropped.
     pub fn through(forward: Forward, name: &str) -> Result<PtpIp> {
         let addr = SocketAddr::from((Ipv4Addr::LOCALHOST, forward.port));
-        Ok(PtpIp {
-            _forward: Some(forward),
-            ..PtpIp::connect(addr, name)?
-        })
+        Ok(PtpIp::connect(addr, name)?.holding(forward))
+    }
+
+    /// This holding `through`, which ends as the connection is dropped.
+    pub(crate) fn holding(self, through: impl Send + 'static) -> PtpIp {
+        PtpIp {
+            _through: Some(Box::new(through)),
+            ..self
+        }
     }
 
     /// Send the command waiting, where one waits, as having no data going out.
@@ -265,7 +296,7 @@ fn open(addr: SocketAddr) -> Result<TcpStream> {
 
 /// The data phase of transaction `tid`: its start with the length, then `payload` in packets of
 /// [`BLOCK`] at most, the last one ending it.
-fn send_data(stream: &mut TcpStream, tid: u32, payload: &[u8]) -> Result<()> {
+fn send_data(stream: &mut impl Write, tid: u32, payload: &[u8]) -> Result<()> {
     let mut start = tid.to_le_bytes().to_vec();
     start.extend((payload.len() as u64).to_le_bytes());
     write_packet(stream, START_DATA, &start)?;
@@ -287,7 +318,7 @@ fn send_data(stream: &mut TcpStream, tid: u32, payload: &[u8]) -> Result<()> {
 }
 
 /// Send one packet: its length and type, then `payload`.
-fn write_packet(stream: &mut TcpStream, kind: u32, payload: &[u8]) -> Result<()> {
+fn write_packet(stream: &mut impl Write, kind: u32, payload: &[u8]) -> Result<()> {
     let mut packet = Vec::with_capacity(8 + payload.len());
     packet.extend(((8 + payload.len()) as u32).to_le_bytes());
     packet.extend(kind.to_le_bytes());
@@ -296,7 +327,7 @@ fn write_packet(stream: &mut TcpStream, kind: u32, payload: &[u8]) -> Result<()>
 }
 
 /// Receive one packet: its type and payload.
-fn read_packet(stream: &mut TcpStream) -> Result<(u32, Vec<u8>)> {
+fn read_packet(stream: &mut impl Read) -> Result<(u32, Vec<u8>)> {
     let mut header = [0; 8];
     stream.read_exact(&mut header).map_err(link)?;
     let len = number(&header, 0).unwrap_or_default() as usize;
