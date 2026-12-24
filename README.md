@@ -81,6 +81,7 @@ colibri-cli query ~/Pictures "rating:>=4 taken:2025"
 An Android app is on its way, and for now it is a gallery over a library folder on the phone, where you rate, search, share and delete your photos.
 It edits a photo lightly too, with automatic fixes, six looks, a crop and a straighten, and saves a copy or over the original.
 A shared photo can leave its place behind, and a deleted one goes to Android's own trash.
+On Android 16 and newer it also sends the phone's place to a Sony camera over Bluetooth, which writes it into every photo you take.
 To build it from source, install a JDK 21 and the Android SDK and NDK, then build a debug APK.
 
 ```sh
