@@ -220,6 +220,7 @@ It follows the [GNOME Human Interface Guidelines](https://developer.gnome.org/hi
   The detail stages' radii are normalised too, so a preview resembles the export shrunk to its size.
   A preview cannot show detail at the scale of the whole photo's pixels, though, since shrinking has averaged most of their noise away and a radius under a preview pixel still blurs one, so it overstates noise reduction and understates sharpening, which a zoom to 100 % shows as the export has it.
   `geometry::to_source` and `geometry::from_source` carry a point between the output and the source, for the crop overlay and the spots, and `Geometry::turned` and `Geometry::mirrored` turn or mirror what the screen shows with the crop and keystone carried along.
+  What a press takes of the crop and how a drag moves it lie in `develop::crop`, and a photo's edits with their undo in `develop::history`, since the loupe and the phone's editor share both.
   A preset in `config.toml` holds only what differs from the defaults, each value written as the f32 it is, so it reads as what it changes and a preset of the defaults is an empty table.
   The automatic fixes are pure functions of the pipeline's input, auto exposure taking the median luminance to middle grey and auto white balance turning the average colour grey.
 - **Looks** are six built-in presets, Black & White, Warm, Cool, Vivid, Matte and Vintage, each a function that sets only its own colour and tone fields.
@@ -260,6 +261,7 @@ It follows the [GNOME Human Interface Guidelines](https://developer.gnome.org/hi
   Only a change between the two renames is left, and a new photo whose sidecar cannot follow then is taken away again.
   A batch saves as many files at once as the available memory holds at the peak one takes, 37 bytes a pixel of its first photo, of a RAW its photosites, since its EXIF often names its thumbnail's size and its save peaked at 32 bytes a pixel of them, the most a 24 MP save took as measured, one with transparency, every detail stage and a straighten, and one per core at most.
   Stopping it lets the files in flight finish, and the ones it never started say so.
+  The phone asks `export::fits_memory` before each save, which refuses a photo by the same peak, since Android ends an app that takes more memory than there is.
   Each is named by a name template with the format's extension, `{name}` by default, and a name two sources share goes to the first.
   The template's tokens are import's, so `{seq}` counts the batch in capture order and its `/` makes folders under the destination.
   JPEGs are written by jpeg-encoder, which is based in part on the work of the Independent JPEG Group.
