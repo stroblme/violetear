@@ -367,6 +367,19 @@ It follows the [GNOME Human Interface Guidelines](https://developer.gnome.org/hi
   Over Wi-Fi the FTP receiver and PTP/IP control are built side by side (user decision 2026-12-17), and the Android app shares the Rust core after accent's model (MOBILE_DESIGN.md).
 - **The session's loop** (`crates/tether`) holds the camera on a thread the app gives it, takes its commands through a channel and tells its news through a callback, and it knows no widget, so the phone's app can run the same code.
   A live-view frame leaves it as the camera's JPEG with its AF frames, in a slot that holds one, and the desktop decodes it on the session's thread.
+  It reads the camera's card beside all else, a step between two polls and only in a turn in which nothing was asked of it, so Shoot, a setting, a shot fired on the camera and the end of the session wait for one step at most.
+  Nothing is asked of the card before the app asks for it, and each further page of the listing waits for the app too.
+  A step is a page of the listing, a small preview or 256 KiB of a file, which take 0.37 s at the 0.7 MB/s measured on the a7C II over Wi-Fi.
+  A preview is asked of a shot's RAW where it has one, which the camera answers in less than half the time a JPEG takes.
+  Opening the card is a step of a few requests, and the two seconds a card has to become readable pass between the polls.
+  The card and the live view take turns, and so do the previews and the file under way once nothing is left to list.
+  No step is taken while the camera holds a shot in its memory, as no live-view frame is asked for then.
+  The previews wanted are one list the app replaces, as a live-view frame replaces the last, so what is out of sight by then is never asked for.
+  A file is fetched into memory and lands as a tethered shot does, so one that cannot land waits, and a full memory holds back the next one.
+  The landing alone decides which files of a shot are fetched, so the phone's never fetches the RAW of a pair and refuses a shot that is a RAW alone in words.
+  A file that fails is given up with a note and the next one follows.
+  A card that cannot be read for the moment, as during FTP Transfer, fails the listing with its reason, while the previews and the files stay wanted and are tried again every second.
+  A fetch that is stopped drops the file under way, of which the library never saw anything.
   The loop that lands what the FTP receiver hears lies in the crate too, which stays out of `colibri-cli` and its musl server as `crates/camera` does.
 - **The FTP receiver** (`camera::ftp`) is a plain FTP server on threads of `std::net`, which the camera's Auto FTP Transfer logs in to as `colibri` with a password of six lower-case letters (user decision 2026-12-24), in passive mode on port 2121 and the eight ports after it.
   Six letters are enough, as each wrong password waits a second over eight connections at most and only while the switch is on, so trying half of all takes seven months.
@@ -418,7 +431,7 @@ It follows the [GNOME Human Interface Guidelines](https://developer.gnome.org/hi
   A page therefore starts at the last shot of the page before by the camera's clock, less the zone that operation `0x9248` reads as the card is opened, and that shot comes again and is dropped, so a burst of one time across two pages comes whole.
   The other time a shot carries is in UTC on new shots and by the camera's clock on old ones, so nothing in the listing goes by it.
   How a start behaves in summer time is not known, so its hour is added to the zone, since a zone too large only repeats shots while one too small leaves some out.
-  A page without the last shot of the page before shows a wrong zone and ends the listing with an error, as does a full page that would not move the start on.
+  A page without the last shot of the page before shows a wrong zone and ends the listing with an error that says to list the card anew, and a full page that would not move the start on ends it too.
   Should the camera leave the hour of summer time out, a hundred shots within an hour would end the listing that way too, which is to be measured in summer.
   The gallery wants the newest day first while the camera lists the oldest shot first, so the listing walks back in windows of days, a page a call, and holds the shots of older days until their turn.
   A window starts 24 hours before its oldest day, more than any zone adds, so it is whole even where the zone was read wrong, and the last one starts at the card's oldest shot, so a shot of a day the camera did not name comes too.
@@ -430,7 +443,10 @@ It follows the [GNOME Human Interface Guidelines](https://developer.gnome.org/hi
   Opening the card gives that property two seconds and then fails with an error that names FTP Transfer, with the session up and nothing asked of the card.
   What the camera sends is not trusted, so each answer has a limit, which PTP/IP applies before it gathers one, a page has to read up to its last byte, and a file keeps only the last part of its path as its name, refused where that would leave a folder.
   A page also holds an ID of the card and one of each file with the camera's MAC address in it, which are skipped and never logged.
-  A file comes in pieces of 4 MiB, each a transaction the rest of the session waits for.
+  A file comes in pieces, each a transaction the rest of the session waits for, 4 MiB at most as the trial reads them and far less in a session.
+  A shot counts as in the library where the index has a photo of its file's size taken in the same second or the one beside it, whatever its name.
+  Two shots of a burst whose files are of one size pass for each other, and a photo edited since or landed after the last walk is not found, so the mark only informs and never keeps a shot from being fetched.
+  Whether the time the a7C II gives a shot on its card is the second its EXIF names is not measured yet.
   The fake camera holds a card as well, stays silent where a real one was seen to hang and fails the test on any other shape of the list.
 - **A tethered shot lands** (`import::land_shot`) in a folder of a library here, named by the import's template under it as an import names photos under the library, so the default template files it into a dated folder below.
   `{seq}` counts the session's shots from the first number that frees every file's name, its sidecars' and its stem, and a RAW+JPEG pair keeps one name (user decision 2026-12-17).
@@ -442,7 +458,7 @@ It follows the [GNOME Human Interface Guidelines](https://developer.gnome.org/hi
   They may hold 1 GiB of memory, a dozen RAW+JPEG pairs or more, and the few files the last read brought, and from then on the session reads no further shot and refuses Shoot, so the camera keeps what it shoots in its own memory.
   An upload whose content its folder holds already, told as an import tells a duplicate, is let go of, since the camera sends a file again where its link dropped before the answer, and a RAW that comes with such a JPEG lands beside the one found.
   In a folder of 5,000 photos that took about 10 ms a shot, and about 35 ms where all have one size, as uncompressed RAWs do, whose first 64 KiB each are read once, which took 4.5 s from a busy SSD (2026-12-24).
-  A shot read over USB or PTP/IP is not compared, as the camera hands each over once.
+  A shot read over USB or PTP/IP is not compared, as the camera hands each over once, while a file fetched from its card is compared as an upload is.
 - Local masks and a GNOME Shell search provider are not planned.
 
 ## Command line
