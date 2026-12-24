@@ -134,10 +134,24 @@ Around that sit a gallery over a library folder, a remote control for the camera
   Disconnect, closing the library and opening another ask first where photos wait that would be lost.
 - A camera that went away brings back the page it was connected from, with the reason and Reconnect.
 
+### The camera's card
+
+- A button level with the shutter, across from the newest photo, opens the photos on the camera's card, JPEG only for now (user decision 2026-12-23), and Back returns to the live view, which is not fetched meanwhile.
+- They lie under their days as the library's do, newest first, five in a row of an upright phone, since a small preview has 160 pixels.
+  A day shows once all of it is listed, so whatever comes later lands below what is in view, and the listing goes on two screens ahead of it.
+- A tile holds its room until its picture comes, cut to the photo where the camera filled it up with black.
+- A check marks a photo the library has, and a RAW alone is dimmed under its RAW mark and cannot be picked, with the reason in the `Snackbar`.
+- An empty card is said in place of the grid, and a card that cannot be read in the session's words with Try again, which stand under the last photo where the listing broke off later.
+- A tap opens a photo on black and a long press selects as in the library, and the selection's bar says how many are picked and their size over Fetch.
+- An opened photo shows its small preview at once and the large one in its very place as it comes, under a thin bar until then, and there is no zoom, as the large one has 1616 pixels.
+- While a fetch runs, a line at the foot says which photo it is at, with a bar for all their bytes and Stop, and the notification says the same with its own Stop in place of Disconnect.
+  It goes on in the background and whatever screen shows, and Disconnect, closing the library and opening another ask first.
+- What was fetched is marked once the fetch is over, since the library is walked once then and not for each photo, unless the library itself is what shows.
+- A camera that goes away in the middle of a fetch leaves what landed, and the `Snackbar` says how many were not fetched, since the camera's numbers for them end with the session.
+
 ### Planned
 
 - **Command** joins Browse once it has something to hold that is nowhere else.
-- **The photos on the camera's card** come beside the live view, JPEG only for now (user decision 2026-12-23).
 
 ## Ratings, sharing and deleting
 
@@ -203,9 +217,11 @@ Around that sit a gallery over a library folder, a remote control for the camera
   A shot lands in the open library by the import's default template with its JPEG or HEIF alone, since the phone keeps no RAW files (user decision 2026-12-24).
   A RAW is still read from the camera, which frees its memory for the next shot, and a shot that is a RAW alone lands nothing and is told as a note that names it.
   The shots that cannot land stay with the object and not with a session, so they outlive a camera that goes until they land or the user gives them up.
-  The camera crate's `stand-in` example is a camera to connect to, which the emulator reaches at 10.0.2.2.
+  The camera crate's `stand-in` example is a camera to connect to, which the emulator reaches at 10.0.2.2, with a card of thousands of shots and the a7C II's own slowness where asked for.
 - **The remote control** (`remote/`) is one object for the whole process, since the session goes on without a screen and the photos that could not be saved lie in its memory alone.
   `RemoteState` knows nothing of Android, so a unit test tells it the session's news.
+  It keeps the previews of the card's photos for as long as the session lasts, 64 MB of small ones and the four large ones seen last, and puts none onto the disk.
+  Only those in sight are asked for, and none in the background.
 - **The search** (`remote/Search.kt`) tries port 22 of the hosts around the phone, 48 at a time for a second each, at most a /24 of each network and private addresses alone.
   It knows a Wi-Fi and a hotspot by the names Android gives their interfaces, since Android tells an app nothing of its hotspot, so a mobile network or a VPN is never searched, and neither is a Wi-Fi whose connections a VPN takes.
   A camera remembered is asked first at the address it answered at last, unless that lies outside these networks, and an address the user types is tried wherever it leads.
@@ -251,6 +267,7 @@ Around that sit a gallery over a library folder, a remote control for the camera
 
 - **A second foreground service**, `RemoteService` of the type `connectedDevice`, holds the app while the camera is controlled from the phone or photos wait to be saved.
   It asks the camera for its photos with the screen off, so what is shot on the camera itself lands too, and its notification stands beside that of the place in photos and says nothing of it.
+  A fetch from the card goes on there as well, and the notification follows it without a sound and once a second at most.
 - **The permissions** the camera screen needs beside those, of which only the notification is asked for, at the first login.
 
   | Permission | Why |
@@ -276,7 +293,7 @@ Around that sit a gallery over a library folder, a remote control for the camera
 
 ## What is not here yet
 
-- The photos on the camera's card and their transfer come in a later phase.
+- Movies, HEIF originals and a second card in the camera are not reached from the phone.
 
 ## Thanks
 

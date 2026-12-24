@@ -369,12 +369,13 @@ It follows the [GNOME Human Interface Guidelines](https://developer.gnome.org/hi
   A live-view frame leaves it as the camera's JPEG with its AF frames, in a slot that holds one, and the desktop decodes it on the session's thread.
   It reads the camera's card beside all else, a step between two polls and only in a turn in which nothing was asked of it, so Shoot, a setting, a shot fired on the camera and the end of the session wait for one step at most.
   Nothing is asked of the card before the app asks for it, and each further page of the listing waits for the app too.
-  A step is a page of the listing, a small preview or 256 KiB of a file, which take 0.37 s at the 0.7 MB/s measured on the a7C II over Wi-Fi.
+  A step is a page of the listing, a preview or 256 KiB of a file, which take 0.37 s at the 0.7 MB/s measured on the a7C II over Wi-Fi, and only a large preview takes longer.
   A preview is asked of a shot's RAW where it has one, which the camera answers in less than half the time a JPEG takes.
   Opening the card is a step of a few requests, and the two seconds a card has to become readable pass between the polls.
   The card and the live view take turns, and so do the previews and the file under way once nothing is left to list.
   No step is taken while the camera holds a shot in its memory, as no live-view frame is asked for then.
   The previews wanted are one list the app replaces, as a live-view frame replaces the last, so what is out of sight by then is never asked for.
+  The large preview of the one photo opened is made before them and replaced by the next one opened, and since the a7C II took up to 8 s for one, all else waits that long behind it at most.
   A file is fetched into memory and lands as a tethered shot does, so one that cannot land waits, and a full memory holds back the next one.
   The landing alone decides which files of a shot are fetched, so the phone's never fetches the RAW of a pair and refuses a shot that is a RAW alone in words.
   A file that fails is given up with a note and the next one follows.
