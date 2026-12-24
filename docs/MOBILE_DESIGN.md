@@ -67,12 +67,33 @@ Around that sit a gallery over a library folder, a remote control for the camera
 
 - A tap opens a photo full screen on black in both themes, since a white page around a photo makes it look darker than it is.
 - A swipe sideways steps through the list the grid showed, a pinch or a double tap zooms, one tap hides and shows the bars with the system's, and Back returns to the grid at that photo.
-- Share, Rate, Delete and Details sit in one row at the foot, and a tap on the last star given or on the flag set takes it away.
+- Edit, Share, Rate, Delete and Details sit in one row at the foot, Edit for a photo alone and not a video, and a tap on the last star given or on the flag set takes it away.
 - The stars and the flags are folded away as a photo opens and stay as they were left from photo to photo, and the line under the name ends with what is set, as the photo's tile shows it.
 - The bars take the dark theme's accent in both themes, since the light one would hardly show on the black.
 - Delete asks as the grid does and shows the next photo, the one before where it was the last, and the grid where none is left.
 - Details lists the capture time, the camera and lens, the exposure, the size, the folder and the place, only what is known.
 - A video shows its first frame, and Play hands it to the app the phone plays videos with.
+
+### Edit
+
+- Edit puts the photo on black above one tool at a time, Auto, Looks or Crop, over a row with Undo, Redo, the tools and Save (user decision 2026-12-23).
+  There is no slider table, so curves, HSL, detail, lens correction, retouching and presets stay on the desktop.
+- A bar runs over the action row while the photo is decoded for the editor, and a RAW or a format the core cannot decode is refused with its sentence.
+- A finger resting on the photo shows the original until it lifts, under every tool.
+- Auto switches Auto Exposure and Auto White Balance on, and a second tap switches one off and puts back what it replaced.
+- Looks shows the six built-in looks as small pictures of this very photo, one tap laying a look in place of the one before and the same tap taking it off.
+- Crop shows the whole photo under a rectangle with thirds, whose handles are found on 48 dp, and a finger inside it moves the whole of it.
+  The back gesture leaves the squares around the handles to the finger and no other part of the edge, since Android gives an app 200 dp of an edge at most.
+  A held aspect is dragged by its corners alone, and the rectangle turns together with its photo and not before.
+- The dial under the crop straightens from −45 to 45 degrees and holds on to zero for half a degree, a drag of it being one step to undo.
+  The crop shrinks and moves only as far as it has to for staying inside the turned photo, and grows back as the dial returns before the finger lifts.
+- Back asks before it discards edits that are not saved and otherwise returns to the photo.
+  The edits live in memory alone, so where Android ends the app in the background the photo opens again unedited.
+- Save a copy writes a JPEG under the photo's name into the folder `edited` beside it, as the desktop's Save As proposes, and never over a file that is there.
+  A name that is taken gets `-1` or the next free number, since the phone offers no name to change, and a copy edited again is saved beside itself.
+- Overwrite the original… is offered only for a format colibri writes, asks first and refuses a photo that changed on disk since the editor opened it.
+- One save runs at a time under a bar, goes on where its screen closes or the app leaves the front, and keeps the edits and says why where it fails.
+  The grid then lists the result, a new `edited` folder too where the desktop would hide it, and Photo shows it.
 
 ### Browse
 
@@ -84,7 +105,6 @@ Around that sit a gallery over a library folder, a remote control for the camera
 ### Planned
 
 - **Command** joins Browse once it has something to hold that is nowhere else.
-- **Edit** puts the photo above one tool at a time, Auto, Looks, Crop and Straighten first (user decision 2026-12-23), and saves a copy or over the original.
 - **Camera** shows live view, the shutter and the settings beside the photos on the card, reached through the phone's own hotspot and JPEG only for now (user decision 2026-12-23), from a second pill beside Browse.
 - The phone sends its position to the camera while the two are linked, and the link starts by itself as the camera turns on (user decision 2026-12-23).
 
@@ -137,6 +157,13 @@ Around that sit a gallery over a library folder, a remote control for the camera
   A TIFF or a RAW it cannot read comes from the core's thumbnail, and a video's first frame from Android.
   Tiles are made four at a time off the main thread, one that left the screen before its turn is dropped, and 96 MB of them are kept in memory.
   The rows half a screen ahead are made while a frame has time left, and a picture that lands is only drawn, with nothing composed or laid out again.
+- **An edit** is one `PhotoEditor` over the core's `develop::Pipeline`, whose undo (`develop::history`), crop rules (`develop::crop`) and save (`export`) are the desktop's own, so a save has the pixels `colibri-cli edit` gives the same values on the same machine.
+  Every tool's change answers at once, since the adjustments lie behind a lock that no render holds, and one render at a time takes up whatever stands by then, so what a finger passed over is never rendered.
+  The preview's long edge is one and a half times the screen's short side, at which an upright 3:2 photo fills the width pixel for pixel, because every pixel more costs in the render and in the drawing alike.
+  The core writes it into one buffer the app lends it for the call, since UniFFI's own byte arrays took 36 ms to cross with it and the buffer takes 3.
+  A look on a 33 MP JPEG took a median of 146 to 165 ms from its values to the picture drawn, on the emulator with the host at a load of 13 to 18 and more above that, about 55 of them the render and 37 the conversion to sRGB (2026-12-24).
+- **A save's memory** is asked for before it starts, 37 bytes a pixel as a batch on the desktop counts them, and a photo the phone's free memory does not hold is refused with both numbers.
+  A 33 MP JPEG counts as 1.2 GB.
 - **Errors** cross as `ColibriException.Failed` with the core's sentence, which reads as the end of "Cannot <what>: <why>".
   UniFFI catches a panic in a call, which Kotlin throws as an `InternalException` with the panic's message, while a panic on the library's worker ends it with `Event.WorkerGone` and its reason.
 - **No watcher** runs, and no analysis pass, since inotify loses events on shared storage and the pass decodes four whole photos at once (`Library::open_unwatched_at`).
@@ -157,4 +184,4 @@ Around that sit a gallery over a library folder, a remote control for the camera
 
 ## What is not here yet
 
-- Editing, the camera and the position come in later phases, and the app asks for none of their permissions until then.
+- The camera and the position come in later phases, and the app asks for none of their permissions until then.
