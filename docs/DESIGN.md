@@ -378,8 +378,11 @@ It follows the [GNOME Human Interface Guidelines](https://developer.gnome.org/hi
   russh is async, so a runtime of one thread runs the session within that module and ends with the link.
   A camera that falls silent is noticed as on the desktop, after 20 s while PTP/IP waits for an answer and after 40 s otherwise.
   An RSA key is not taken, since russh needs a crate of its own for it and the a7C II's key is ECDSA.
+  The a7C II (firmware 2.00, measured 2026-12-24) offers one algorithm of each kind, `ecdh-sha2-nistp256` for the key exchange with the marker `kex-strict-s-v00@openssh.com`, `ecdsa-sha2-nistp256` for its key, `aes128-ctr` and `hmac-sha2-256`, and takes keyboard-interactive login alone.
+  The login therefore offers `ecdh-sha2-nistp256` after russh's own curve25519, since russh leaves it out unless asked, and where a camera shares none of a kind the error names both lists.
   Its tests log in to a stand-in camera (`camera::stand_in`), an SSH server of russh's in front of the fake camera, which the crate's `stand-in` example runs beside an app.
-  Its key exchange was checked against OpenSSH 10.2 set to what 7.9 offers, while the a7C II was not tried yet (2026-12-24), which the `wifi` and `card` examples do with `--russh`.
+  The stand-in offers the a7C II's algorithms and no others, so a login that cannot reach that camera fails the tests, while it names the password method beside to show that a refused password is not sent again that way.
+  The a7C II took this login in 0.4 s with PTP/IP up, its settings and a live-view frame after it (2026-12-24), which the `wifi` example shows with `--russh`.
 - **The card** (`camera::card`) is listed, previewed and fetched over the session that shoots, with no mode of its own, since such a mode locks the camera's buttons.
   How the camera does it is known from public projects, alpha2go and RawLab above all, of which only the facts were taken and no code.
   Nothing of it was asked of a real camera yet (2026-12-24), so the crate's `card` example comes first, a trial over Wi-Fi in which each step says what it asks and why that is safe, and the first one refused or unanswered ends it.
