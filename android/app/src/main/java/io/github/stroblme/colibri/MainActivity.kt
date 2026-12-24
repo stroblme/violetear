@@ -63,5 +63,8 @@ class MainActivity : ComponentActivity() {
     companion object {
         /** The extra that opens the settings. */
         const val SETTINGS = "settings"
+
+        /** The extra that opens the Camera screen over the library. */
+        const val CAMERA = "camera"
     }
 }

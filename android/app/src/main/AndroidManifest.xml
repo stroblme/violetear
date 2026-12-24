@@ -30,6 +30,11 @@
       an app that targets less is told not to declare.
     -->
     <uses-permission android:name="android.permission.INTERNET" />
+    <!--
+      Android starts a service for a connected device only with one permission of a kind of link, and
+      this one gives the least. BLUETOOTH_CONNECT is not granted where the place in photos is off.
+    -->
+    <uses-permission android:name="android.permission.CHANGE_WIFI_MULTICAST_STATE" />
 
     <!-- Asked for by the companion device manager, and a phone without any of them is one for the gallery. -->
     <uses-feature android:name="android.software.companion_device_setup" android:required="false" />
@@ -67,6 +72,9 @@
             </intent-filter>
         </service>
         <receiver android:name=".camera.Retry" android:exported="false" />
+
+        <!-- In the foreground while the camera is controlled from the phone or its photos wait to be saved. -->
+        <service android:name=".remote.RemoteService" android:exported="false" android:foregroundServiceType="connectedDevice" />
 
         <!-- What a photo is shared through, each by a grant of its own (Copies.kt). -->
         <provider
