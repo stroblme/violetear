@@ -316,7 +316,8 @@ mod tests {
         camera.poll(Duration::ZERO).unwrap();
         server.hang_up();
         let start = Instant::now();
-        assert!(matches!(camera.poll(Duration::ZERO), Err(Error::Link(_))));
+        let gone = camera.poll(Duration::ZERO).unwrap_err().to_string();
+        assert_eq!(gone, "the camera closed the connection");
         drop(camera);
         assert!(start.elapsed() < Duration::from_secs(5));
     }

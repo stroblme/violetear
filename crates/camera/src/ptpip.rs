@@ -270,7 +270,7 @@ impl Transport for PtpIp {
             self.events.set_read_timeout(Some(left)).map_err(link)?;
             let mut chunk = [0; 4096];
             match self.events.read(&mut chunk) {
-                Ok(0) => return Err(Error::Link("the camera closed its event connection".into())),
+                Ok(0) => return Err(Error::Link("the camera closed the connection".into())),
                 Ok(n) => self.heard.extend_from_slice(&chunk[..n]),
                 Err(e) if timed_out(&e) => return Ok(None),
                 Err(e) => return Err(link(e)),
@@ -380,8 +380,14 @@ fn timed_out(e: &std::io::Error) -> bool {
     )
 }
 
+/// `e` as the link's end, in words of the camera's where the system's say nothing of one.
 fn link(e: std::io::Error) -> Error {
-    Error::Link(e.to_string())
+    use std::io::ErrorKind::{BrokenPipe, ConnectionReset, UnexpectedEof};
+    Error::Link(match e.kind() {
+        _ if timed_out(&e) => "the camera does not answer".into(),
+        UnexpectedEof | BrokenPipe | ConnectionReset => "the camera closed the connection".into(),
+        _ => e.to_string(),
+    })
 }
 
 /// A PTP/IP responder on localhost in front of `fake`, for the tests and the drills: it takes one
