@@ -646,6 +646,7 @@ dependencies = [
  "colibri-camera",
  "colibri-core",
  "colibri-dav",
+ "colibri-tether",
  "futures-channel",
  "glib",
  "gtk4",
@@ -772,6 +773,15 @@ dependencies = [
  "tempfile",
  "tracing",
  "ureq",
+]
+
+[[package]]
+name = "colibri-tether"
+version = "0.2.0"
+dependencies = [
+ "colibri-camera",
+ "colibri-core",
+ "tracing",
 ]
 
 [[package]]

@@ -1,0 +1,13 @@
+[package]
+name = "colibri-tether"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+
+# A crate of its own, as colibri-camera is, since the core stays free of the camera's USB stack,
+# which `colibri-cli` would then carry to every host a remote library is uploaded to.
+[dependencies]
+colibri-core.workspace = true
+colibri-camera.workspace = true
+tracing.workspace = true

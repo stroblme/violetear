@@ -4,10 +4,11 @@
 //! The frames are drawn into each live-view frame's own paintable, so they stand on the picture
 //! wherever it is fitted, and only their lines follow the size it shows at.
 
-use super::{Camera, Command, lock};
+use super::Camera;
 use colibri_camera::AfFrame;
+use colibri_tether::{Command, Point, Slot, lock};
 use gtk::prelude::*;
-use gtk::{gdk, graphene, gsk};
+use gtk::{gdk, glib, graphene, gsk};
 use std::rc::Rc;
 
 /// How thick an AF frame's line is on screen, and its dark edge on either side, so it reads on any
@@ -17,20 +18,27 @@ const EDGE: f64 = 1.0;
 const DARK: gdk::RGBA = gdk::RGBA::new(0.0, 0.0, 0.0, 0.55);
 const FOCUSED: gdk::RGBA = gdk::RGBA::new(0.2, 0.9, 0.35, 1.0);
 
-/// What the tab last asked of the point the camera focuses at.
-pub(super) enum Point {
-    /// Focus there, fractions of the live view's image from its top left.
-    At(f64, f64),
-    /// Leave the focus to the camera again.
-    Cancel,
-}
-
 /// A live-view frame, decoded.
 pub(super) struct Live {
     pub texture: gdk::Texture,
     pub af: Vec<AfFrame>,
     /// Whether the camera has focus, which turns its AF frames green.
     pub focused: bool,
+}
+
+impl Live {
+    /// The frame that waits in `slot`, decoded, which the session's thread does.
+    pub fn decode(slot: &Slot) -> Option<Live> {
+        let colibri_tether::Live { frame, focused } = lock(&slot.frame).take()?;
+        let texture = gdk::Texture::from_bytes(&glib::Bytes::from_owned(frame.jpeg))
+            .inspect_err(|e| tracing::debug!("a live-view frame does not decode: {e}"))
+            .ok()?;
+        Some(Live {
+            texture,
+            af: frame.af,
+            focused,
+        })
+    }
 }
 
 /// Where a picture of `size` lies fitted into `area`, as its left, top, width and height.

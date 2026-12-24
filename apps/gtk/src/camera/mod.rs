@@ -3,9 +3,8 @@
 //! 2026-12-19), with its live view over a strip of its settings, the folder its shots land in,
 //! Shoot (`F12`), Focus (`Shift+F12`) and the session's shots as they land.
 //!
-//! A thread of the tab's own holds the session (`colibri_camera::Camera`) and polls it for shots,
-//! fired from here or on the camera's own shutter, and lands each in the folder named by the
-//! import's template (`import::land_shot`), so the watcher brings it into the grid as any new
+//! A thread of the tab's own runs the session (`colibri_tether::session`), which lands each shot
+//! in the folder named by the import's template, so the watcher brings it into the grid as any new
 //! photo. GNOME's gvfs mounts a camera it sees and so holds it, so that mount is let go first.
 //! While the tab is in front the thread also fetches live-view frames and decodes them, handing
 //! the newest to the tab, and each poll reads the camera's settings for the strip. A click on the
@@ -19,22 +18,15 @@ use crate::window::Window;
 use crate::work::off_thread;
 use adw::prelude::*;
 use colibri_camera::{Form, Prop, SETTINGS, Transport, Value};
+use colibri_tether::{Command, News, Slot, lock};
 use gtk::{gdk, gio, glib};
-use point::{Live, Point};
+use point::Live;
 use std::cell::{Cell, RefCell};
 use std::path::{Path, PathBuf};
 use std::rc::{Rc, Weak};
-use std::sync::{Arc, Mutex, MutexGuard, PoisonError, mpsc};
+use std::sync::{Arc, Mutex, mpsc};
 use std::time::{Duration, Instant};
 
-/// How long a poll waits for the camera's news, which a press of Shoot waits behind at most.
-const POLL: Duration = Duration::from_millis(100);
-/// How long the live view waits after the camera had no frame ready, where libgphoto2 waits 20 ms,
-/// so a frame comes at most this late.
-const RETRY: Duration = Duration::from_millis(10);
-/// How long the live view rests after the camera failed a frame, since libgphoto2 fails only that
-/// one call and a body may refuse frames for a while.
-const STALLED: Duration = Duration::from_secs(1);
 /// How long a setting asked of the camera shows as asked before the strip goes back to what the
 /// camera says, since a setting can take seconds.
 pub(crate) const PENDING: Duration = Duration::from_secs(5);
@@ -46,58 +38,6 @@ const FINISH: Duration = Duration::from_secs(5);
 /// How long a camera another program still holds is waited for, ten times.
 const BUSY: Duration = Duration::from_millis(200);
 const NO_CAMERA: &str = "Connect a Sony Alpha by USB with its USB Connection Mode set to PC Remote";
-
-/// What the tab asks of the session.
-enum Command {
-    Shoot,
-    /// Press the shutter halfway, which focuses.
-    Focus,
-    /// Do what the session's slot says of the point to focus at.
-    Point,
-    /// Land the shots in this folder from now on.
-    Folder(PathBuf),
-    /// Fetch the live view, while the tab is in front, or stop.
-    Live(bool),
-    /// Change the setting of this code to this value.
-    Set(u16, Value),
-}
-
-/// What the session tells the tab.
-enum News {
-    Connected(String),
-    /// A live-view frame waits in the session's slot.
-    Frame,
-    /// The camera failed a frame, so the stage drops the one it shows.
-    Stalled,
-    /// The settings of the strip as the camera describes them now.
-    Settings(Vec<Prop>),
-    /// The camera did not take the setting of this code, with why.
-    Refused(u16, String),
-    /// Shoot or Focus let go of the shutter as the camera found no focus, so a camera that needs
-    /// focus fired nothing.
-    NoFocus,
-    /// Whether the camera holds a point to focus at.
-    Point(bool),
-    /// A shot landed, its rendered file first.
-    Landed(Vec<PathBuf>),
-    /// A shot that did not land, with why.
-    Lost(String),
-    /// The session ended, with why where it failed.
-    Ended(Option<String>),
-}
-
-/// Where the session leaves the newest live-view frame for the tab to take, and the tab what it
-/// asks of the point to focus at. What the other has not taken yet is replaced, so a busy main loop
-/// skips frames, a busy session clicks, and neither queues them.
-#[derive(Default)]
-struct Slot {
-    frame: Mutex<Option<Live>>,
-    point: Mutex<Option<Point>>,
-}
-
-fn lock<T>(slot: &Mutex<T>) -> MutexGuard<'_, T> {
-    slot.lock().unwrap_or_else(PoisonError::into_inner)
-}
 
 /// One setting of the strip: a dropdown of the camera's choices.
 struct Dial {
@@ -183,6 +123,9 @@ pub struct Camera {
     cancel: gtk::Button,
     /// What the session and the tab leave each other.
     slot: RefCell<Arc<Slot>>,
+    /// Where the session's thread leaves the newest live-view frame decoded for the tab to take,
+    /// one not taken yet replaced, so a busy main loop skips frames and never queues them.
+    frame: RefCell<Arc<Mutex<Option<Live>>>>,
     /// The strip of settings under the stage, and its settings.
     settings: gtk::Box,
     dials: Vec<Rc<Dial>>,
@@ -426,6 +369,7 @@ impl Camera {
             live,
             cancel,
             slot: RefCell::default(),
+            frame: RefCell::default(),
             settings,
             dials,
             strip,
@@ -541,7 +485,7 @@ impl Camera {
 
     /// Show the session's newest frame in the stage.
     fn show_frame(&self) {
-        let frame = lock(&self.slot.borrow().frame).take();
+        let frame = lock(&self.frame.borrow()).take();
         let Some(frame) = frame else {
             return;
         };
@@ -650,10 +594,22 @@ impl Camera {
         let (finished, done) = mpsc::channel::<()>();
         let slot = Arc::<Slot>::default();
         self.slot.replace(slot.clone());
+        let decoded = Arc::<Mutex<Option<Live>>>::default();
+        self.frame.replace(decoded.clone());
         let started = std::thread::Builder::new()
             .name("camera".into())
             .spawn(move || {
-                session(link, folder, &template, &asked, &tell, &slot);
+                let say = |news| {
+                    // The tab hears of a frame only where it took the last one.
+                    if matches!(news, News::Frame)
+                        && (Live::decode(&slot))
+                            .is_none_or(|live| lock(&decoded).replace(live).is_some())
+                    {
+                        return;
+                    }
+                    let _ = tell.unbounded_send(news);
+                };
+                colibri_tether::session(link, folder, &template, &asked, &say, &slot);
                 drop(finished);
             });
         if let Err(e) = started {
@@ -1078,190 +1034,6 @@ async fn unmount(device: &str) {
             }
         }
     }
-}
-
-/// Land `shot` in `folder` named by `template`, `{seq}` counting from `next`, and tell where it
-/// landed or why it did not, `camera` naming the camera where the shot's EXIF names none.
-fn land(
-    shot: colibri_camera::Shot,
-    folder: &Path,
-    template: &str,
-    camera: &str,
-    next: &mut usize,
-    say: &dyn Fn(News),
-) {
-    let files: Vec<(String, Vec<u8>)> = shot.into_iter().map(|f| (f.name, f.bytes)).collect();
-    let landed = match colibri_core::import::land_shot(folder, template, &files, camera, next) {
-        // A template edited by hand that does not read never costs a shot, which the camera
-        // holds no more, so it keeps the camera's name.
-        Err(colibri_core::Error::Template(why)) => {
-            say(News::Lost(format!(
-                "The import template does not read, so the shot keeps the camera's name: {why}"
-            )));
-            colibri_core::import::land_shot(folder, "{name}", &files, camera, next)
-        }
-        landed => landed,
-    };
-    match landed {
-        Ok(paths) => say(News::Landed(paths)),
-        Err(e) => say(News::Lost(format!(
-            "Cannot save the shot {}: {e}",
-            files[0].0
-        ))),
-    }
-}
-
-/// The session on the camera `link` opens: shoot, focus, at the point `slot` holds too, and change
-/// settings when asked, poll for shots and land each in `folder` named by `template`, tell the
-/// settings of the strip as they change and, while the tab is in front, leave each live-view frame
-/// decoded in `slot`, until the tab lets go of its end of `asked` or the camera goes.
-fn session(
-    link: impl FnOnce() -> colibri_camera::Result<Box<dyn Transport>>,
-    mut folder: PathBuf,
-    template: &str,
-    asked: &mpsc::Receiver<Command>,
-    tell: &futures_channel::mpsc::UnboundedSender<News>,
-    slot: &Slot,
-) {
-    let say = |news| _ = tell.unbounded_send(news);
-    let mut camera = match link().and_then(colibri_camera::Camera::connect) {
-        Ok(camera) => camera,
-        Err(e) => return say(News::Ended(Some(format!("Cannot connect the camera: {e}")))),
-    };
-    let info = &camera.info;
-    say(News::Connected(format!(
-        "{} {}",
-        info.manufacturer, info.model
-    )));
-    let model = info.model.clone();
-    // `{seq}` counts this session's shots from the first free number.
-    let mut next = 1;
-    // Whether the tab is in front, when the live view may be asked for again after the camera
-    // failed a frame and whether that was told, and whether no frame was ready when last asked.
-    let (mut live, mut resume, mut told_stall, mut waiting) = (false, Instant::now(), false, false);
-    let mut told: Vec<Prop> = Vec::new();
-    // Whether the tab was told that the camera holds a point.
-    let mut held = false;
-    let failed = loop {
-        match asked.try_recv() {
-            Ok(Command::Shoot) => match camera.shoot() {
-                Ok(true) => {}
-                Ok(false) => say(News::NoFocus),
-                Err(e) => break Some(format!("Cannot shoot: {e}")),
-            },
-            Ok(Command::Focus) => match camera.focus() {
-                Ok(true) => {}
-                Ok(false) => say(News::NoFocus),
-                Err(e) => break Some(format!("Cannot focus: {e}")),
-            },
-            Ok(Command::Point) => {
-                use colibri_camera::Error::{ManualFocus, NoPoint};
-                let point = lock(&slot.point).take();
-                match point {
-                    Some(Point::At(x, y)) => match camera.focus_at(x, y) {
-                        Ok(true) => {}
-                        Ok(false) => say(News::NoFocus),
-                        Err(e @ (ManualFocus | NoPoint)) => {
-                            say(News::Lost(format!("Cannot focus there: {e}")));
-                        }
-                        Err(e) => break Some(format!("Cannot focus: {e}")),
-                    },
-                    // A camera gone fails the poll right after.
-                    Some(Point::Cancel) => {
-                        if let Err(e) = camera.cancel_point() {
-                            let why = format!("Cannot let the camera choose the focus: {e}");
-                            say(News::Lost(why));
-                        }
-                    }
-                    None => {}
-                }
-            }
-            Ok(Command::Folder(to)) => (folder, next) = (to, 1),
-            Ok(Command::Live(on)) => live = on,
-            // A camera gone fails the poll right after.
-            Ok(Command::Set(code, value)) => {
-                if let Err(e) = camera.set(code, &value) {
-                    let label = colibri_camera::label(code, &value);
-                    say(News::Refused(code, format!("Cannot set {label}: {e}")));
-                }
-            }
-            Err(mpsc::TryRecvError::Disconnected) => break None,
-            Err(mpsc::TryRecvError::Empty) => {}
-        }
-        // ponytail: the settings are read before each frame, which the a7C II took 11 to 128 ms
-        // for under libgphoto2's debug log; read them every POLL while viewing if that halves the
-        // frame rate.
-        let viewing = live && Instant::now() >= resume;
-        let wait = match (viewing, waiting) {
-            (false, _) => POLL,
-            (true, false) => Duration::ZERO,
-            (true, true) => RETRY,
-        };
-        let shots = match camera.poll(wait) {
-            Ok(shots) => shots,
-            Err(e) => break Some(format!("Cannot reach the camera: {e}")),
-        };
-        for shot in shots {
-            land(shot, &folder, template, &model, &mut next, &say);
-        }
-        let settings: Vec<Prop> = (SETTINGS.iter())
-            .filter_map(|(code, _)| camera.props().iter().find(|p| p.code == *code).cloned())
-            .collect();
-        if settings != told {
-            told = settings.clone();
-            say(News::Settings(settings));
-        }
-        let holds = camera.point_holds();
-        if std::mem::replace(&mut held, holds) != holds {
-            say(News::Point(holds));
-        }
-        if !viewing {
-            continue;
-        }
-        match camera.frame() {
-            Ok(Some(frame)) => {
-                waiting = false;
-                match gdk::Texture::from_bytes(&glib::Bytes::from_owned(frame.jpeg)) {
-                    Ok(texture) => {
-                        let live = Live {
-                            texture,
-                            af: frame.af,
-                            focused: camera.focused(),
-                        };
-                        // The tab hears of a frame only where it took the last one.
-                        if lock(&slot.frame).replace(live).is_none() {
-                            say(News::Frame);
-                        }
-                    }
-                    Err(e) => tracing::debug!("a live-view frame does not decode: {e}"),
-                }
-            }
-            Ok(None) => waiting = true,
-            Err(colibri_camera::Error::Link(e)) => {
-                break Some(format!("Cannot reach the camera: {e}"));
-            }
-            // The session shoots on meanwhile.
-            Err(e) => {
-                resume = Instant::now() + STALLED;
-                say(News::Stalled);
-                if !std::mem::replace(&mut told_stall, true) {
-                    say(News::Lost(format!(
-                        "The camera gave no live-view frame: {e}"
-                    )));
-                }
-            }
-        }
-    };
-    // The files read and still waiting for a partner, which the camera holds no more.
-    for shot in camera.rest() {
-        land(shot, &folder, template, &model, &mut next, &say);
-    }
-    if failed.is_none()
-        && let Err(e) = camera.close()
-    {
-        tracing::debug!("the camera's session did not close: {e}");
-    }
-    say(News::Ended(failed));
 }
 
 /// Start a session on `link` in the Camera tab, brought to the front, for the drills, whose fake

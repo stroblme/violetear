@@ -4,10 +4,10 @@
 //! server, the password made the first time the switch goes on and kept while the window lives,
 //! so the camera's server setting holds across turning it off and on.
 
-use super::{Camera, News, POLL, land};
+use super::Camera;
 use adw::prelude::*;
-use colibri_camera::ftp::{self, Heard, Receiver};
-use colibri_core::Kind;
+use colibri_camera::ftp::{self, Receiver};
+use colibri_tether::{photo, take};
 use gtk::glib;
 use std::cell::{Cell, RefCell};
 use std::path::{Path, PathBuf};
@@ -149,11 +149,6 @@ impl Ftp {
     }
 }
 
-/// Whether `name` is a photo, which alone the receiver takes.
-fn photo(name: &str) -> bool {
-    matches!(Kind::of(Path::new(name)), Some(Kind::Image | Kind::Raw))
-}
-
 impl Camera {
     /// Start or stop the FTP receiver, as its switch turns.
     pub(super) fn receive(self: &Rc<Self>, on: bool) {
@@ -191,7 +186,8 @@ impl Camera {
         let started = std::thread::Builder::new()
             .name("ftp-land".into())
             .spawn(move || {
-                take(receiver, folder, &template, &folder_asked, &tell);
+                let say = |news| _ = tell.unbounded_send(news);
+                take(receiver, folder, &template, &folder_asked, &say);
                 drop(finished);
             });
         if let Err(e) = started {
@@ -227,37 +223,5 @@ impl Camera {
     #[cfg(feature = "bench")]
     pub(crate) fn ftp_shown(&self) -> bool {
         self.ftp.panel.is_visible() && !self.ftp.password.label().is_empty()
-    }
-}
-
-/// The receiver's thread: land each shot it hears of in `folder` named by `template`, tell what
-/// it notes and take another folder when asked, until the tab hangs up on `asked`, then land what
-/// it holds and stop listening.
-fn take(
-    mut receiver: Receiver,
-    mut folder: PathBuf,
-    template: &str,
-    asked: &mpsc::Receiver<PathBuf>,
-    tell: &futures_channel::mpsc::UnboundedSender<News>,
-) {
-    let say = |news| _ = tell.unbounded_send(news);
-    // `{seq}` counts the shots since the switch went on from the first free number.
-    let mut next = 1;
-    loop {
-        match asked.try_recv() {
-            Ok(to) => (folder, next) = (to, 1),
-            Err(mpsc::TryRecvError::Disconnected) => break,
-            Err(mpsc::TryRecvError::Empty) => {}
-        }
-        for heard in receiver.poll(POLL) {
-            match heard {
-                // The camera's name comes from the photo's EXIF.
-                Heard::Shot(shot) => land(shot, &folder, template, "", &mut next, &say),
-                Heard::Note(note) => say(News::Lost(note)),
-            }
-        }
-    }
-    for shot in receiver.rest() {
-        land(shot, &folder, template, "", &mut next, &say);
     }
 }

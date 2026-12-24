@@ -21,6 +21,7 @@ colibri-api.workspace = true
 colibri-dav.workspace = true
 # A Sony camera tethered over USB in the Camera tab (`camera/`).
 colibri-camera.workspace = true
+colibri-tether.workspace = true
 # The Nextcloud app passwords, in the Secret Service or through the secret portal in a Flatpak
 # (`keyring.rs`). Pure Rust, as libsecret's headers are installed on neither development machine,
 # on async-std's runtime, since nothing else in the app runs tokio.
