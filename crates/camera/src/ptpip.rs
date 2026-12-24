@@ -49,7 +49,7 @@ pub(crate) const TIMEOUT: Duration = Duration::from_secs(20);
 /// The most a data packet carries, as libgphoto2 sends them.
 const BLOCK: usize = 65536;
 /// The largest packet read, past any file a camera sends.
-const MAX_PACKET: usize = 1 << 30;
+pub(crate) const MAX_PACKET: usize = 1 << 30;
 
 /// A connection to the camera's PTP/IP, over TCP or a socket pair an SSH channel carries on.
 pub(crate) trait Connection: Read + Write + Send {
@@ -82,6 +82,8 @@ pub struct PtpIp {
     at: usize,
     /// What the event connection sent past its last whole packet.
     heard: Vec<u8>,
+    /// The most bytes an answer may hold.
+    limit: usize,
     /// What the connections go through, a forward or an SSH session, held so it ends after them.
     _through: Option<Box<dyn Send>>,
 }
@@ -141,6 +143,7 @@ impl PtpIp {
             answer: Vec::new(),
             at: 0,
             heard: Vec::new(),
+            limit: MAX_PACKET,
             _through: None,
         })
     }
@@ -182,7 +185,8 @@ impl PtpIp {
     fn receive(&mut self) -> Result<Vec<u8>> {
         let mut data: Option<(u32, Vec<u8>)> = None;
         loop {
-            let (kind, payload) = read_packet(&mut self.command)?;
+            // A response's code and transaction take 6 bytes, more than what data has before it.
+            let (kind, payload) = read_packet_within(&mut self.command, 6 + self.limit)?;
             match kind {
                 START_DATA => {
                     let tid = number(&payload, 0).ok_or(Error::Garbled("a data packet"))?;
@@ -191,6 +195,9 @@ impl PtpIp {
                 DATA | END_DATA => {
                     let (tid, bytes) = data.as_mut().ok_or(Error::Garbled("data out of turn"))?;
                     bytes.extend(payload.get(4..).ok_or(Error::Garbled("a data packet"))?);
+                    if bytes.len() > self.limit {
+                        return Err(crate::too_long());
+                    }
                     if kind == END_DATA {
                         return Ok(ptp::data(self.code, *tid, bytes));
                     }
@@ -275,6 +282,10 @@ impl Transport for PtpIp {
     fn packet(&self) -> usize {
         512
     }
+
+    fn limit(&mut self, max: usize) {
+        self.limit = max;
+    }
 }
 
 /// The init command request's payload: `guid`, `name` in UTF-16 with its closing NUL, and the
@@ -328,11 +339,19 @@ fn write_packet(stream: &mut impl Write, kind: u32, payload: &[u8]) -> Result<()
 
 /// Receive one packet: its type and payload.
 fn read_packet(stream: &mut impl Read) -> Result<(u32, Vec<u8>)> {
+    read_packet_within(stream, MAX_PACKET)
+}
+
+/// Receive one packet whose payload takes `max` bytes at most.
+fn read_packet_within(stream: &mut impl Read, max: usize) -> Result<(u32, Vec<u8>)> {
     let mut header = [0; 8];
     stream.read_exact(&mut header).map_err(link)?;
     let len = number(&header, 0).unwrap_or_default() as usize;
-    if !(8..=MAX_PACKET).contains(&len) {
+    if len < 8 {
         return Err(Error::Garbled("a packet"));
+    }
+    if len - 8 > max {
+        return Err(crate::too_long());
     }
     let mut payload = vec![0; len - 8];
     stream.read_exact(&mut payload).map_err(link)?;

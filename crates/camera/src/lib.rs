@@ -86,6 +86,9 @@ pub trait Transport: Send {
     fn event(&mut self, wait: Duration) -> Result<Option<Vec<u8>>>;
     /// The bulk pipes' packet size.
     fn packet(&self) -> usize;
+    /// Refuse an answer of more than `max` bytes from now on, for a link that gathers a whole
+    /// answer before [`Transport::read`] hands it out, where the session could check it only then.
+    fn limit(&mut self, _max: usize) {}
 }
 
 /// A file of a shot, under the name the camera gave it, as `DSC09145.JPG`.
@@ -459,18 +462,34 @@ impl Camera {
         params: &[u32],
         out: Option<&[u8]>,
     ) -> Result<(Vec<u8>, Vec<u32>)> {
+        self.transact_within(ptpip::MAX_PACKET, what, code, params, out)
+    }
+
+    /// [`Camera::transact`] with an answer of `max` bytes at most, a longer one ending the session
+    /// as a broken link does, since the rest of it would be read as the next answer.
+    fn transact_within(
+        &mut self,
+        max: usize,
+        what: &'static str,
+        code: u16,
+        params: &[u32],
+        out: Option<&[u8]>,
+    ) -> Result<(Vec<u8>, Vec<u32>)> {
+        // The response may carry five parameters.
+        let max = max.max(5 * 4);
+        self.link.limit(max);
         let tid = self.tid;
         self.tid += 1;
         self.send(&ptp::operation(ptp::COMMAND, code, tid, params))?;
         if let Some(out) = out {
             self.send(&ptp::data(code, tid, out))?;
         }
-        let mut answer = self.receive()?;
+        let mut answer = self.receive(max)?;
         let mut data = Vec::new();
         // A camera that refuses answers with the response where the data would be.
         if answer.kind == ptp::DATA && answer.tid == tid {
             data = std::mem::take(&mut answer.payload);
-            answer = self.receive()?;
+            answer = self.receive(max)?;
         }
         if answer.kind != ptp::RESPONSE || answer.tid != tid {
             return Err(Error::Garbled("an answer out of turn"));
@@ -493,9 +512,9 @@ impl Camera {
         Ok(())
     }
 
-    /// Receive one container, read a packet first, as its header says how long it is, and the
-    /// rest in transfers of up to [`CHUNK`].
-    fn receive(&mut self) -> Result<ptp::Container> {
+    /// Receive one container of `max` bytes at most behind its header, read a packet first, as its
+    /// header says how long it is, and the rest in transfers of up to [`CHUNK`].
+    fn receive(&mut self, max: usize) -> Result<ptp::Container> {
         let packet = self.link.packet();
         let mut bytes = std::mem::take(&mut self.rest);
         // An empty transfer first is the end of one that filled its last packet.
@@ -510,6 +529,9 @@ impl Camera {
         };
         if len < ptp::HEADER {
             return Err(Error::Garbled("a short container"));
+        }
+        if len - ptp::HEADER > max {
+            return Err(too_long());
         }
         while bytes.len() < len {
             let want = (len - bytes.len()).div_ceil(packet) * packet;
@@ -566,6 +588,11 @@ impl<T> Pairs<T> {
     fn rest(&mut self) -> Vec<Vec<T>> {
         self.complete(Instant::now() + SETTLE, &[])
     }
+}
+
+/// An answer longer than it may be, whose rest still waits on the link.
+fn too_long() -> Error {
+    Error::Link("the camera sent more than it was asked for".into())
 }
 
 /// `N` bytes of the system's randomness.
