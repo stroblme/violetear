@@ -54,7 +54,19 @@ Around that sit a gallery over a library folder, a remote control for the camera
   A tap on another library switches to it at once, and one whose folder is gone can only be removed there, so the library open stays open.
 - Settings is a plain page with the theme, which follows the system or is always light or dark, and the app's version and licence at its foot.
   Android keeps the theme for the app (`UiModeManager.setApplicationNightMode`) and draws the start's splash in it, so nothing flashes, and the app's preferences keep it for the page to show.
-- A setting comes with what it sets, so the camera and the position add theirs later.
+- A setting comes with what it sets, so the camera adds its own later.
+
+### The place in photos
+
+- Under the theme, "Camera" holds one switch, "Add the place to photos", with one line below it that says how it stands, and the notification says the same line.
+- Turning it on walks through what is missing, one page for each thing with one sentence why, and ends at the pairing with the names the camera's own menu uses.
+  Creators' App comes first there, since a camera takes its place from one app only.
+- Location all the time is asked for on a page of its own, because the camera is switched on while the phone is in a pocket and the app is closed.
+- "Cnct. while Power OFF" is a hint with its reason and never a step, since turning it off takes something from Creators' App.
+- A tap on the line opens the last 500 lines of what happened, with a button that copies them.
+  They lie in memory only and hold no position, no Bluetooth address, no serial number and no name, so they can be sent to anyone.
+- Turning it off gives the camera's lock back, ends the watching and the association, and leaves the bond, which Creators' App shares.
+- Android 12 to 15 show the switch greyed out with "Needs Android 16 or newer".
 
 ### Selection
 
@@ -106,7 +118,6 @@ Around that sit a gallery over a library folder, a remote control for the camera
 
 - **Command** joins Browse once it has something to hold that is nowhere else.
 - **Camera** shows live view, the shutter and the settings beside the photos on the card, reached through the phone's own hotspot and JPEG only for now (user decision 2026-12-23), from a second pill beside Browse.
-- The phone sends its position to the camera while the two are linked, and the link starts by itself as the camera turns on (user decision 2026-12-23).
 
 ## Ratings, sharing and deleting
 
@@ -150,7 +161,7 @@ Around that sit a gallery over a library folder, a remote control for the camera
 - **Kotlin and Compose** sit over the shared Rust core through UniFFI, set up as accent's `android/` is, from Android 12 (API 31), where Material You reads the system's colours.
 - **Storage** is all-files access (`MANAGE_EXTERNAL_STORAGE`) and real paths, since the Storage Access Framework is 25 to 50 times slower and cannot see a folder that exists already.
   The Libraries screen asks for it with its reason and reads it again as the app returns from Android's settings.
-  The app has no network permission yet and leaves itself out of backups and of the transfer to a new phone (`android:allowBackup` and the data extraction rules), so nothing leaves the phone but what is shared.
+  The app has no network permission and leaves itself out of backups and of the transfer to a new phone (`android:allowBackup` and the data extraction rules), so nothing leaves the phone but what is shared and the position, which goes to the paired camera alone.
 - **The FFI** is one crate, `android/ffi`, a `cdylib` alone, since adding `rlib` makes cargo skip LTO without a word, and it wraps the core directly, as only Android needs it.
   Its records hold what a screen shows and no more, so a photo crosses as its path, its partners', its capture day, its rating and its marks, and Details reads the rest of the one photo it shows.
 - **Pictures** are made by Android's own decoder (`ImageDecoder`), which took 240 ms and 10 MB for a tile of a 33 MP JPEG on the emulator where the core took 620 ms and 105 MB, and 340 ms where the core took 560 ms for a full screen, both turning the photo upright and reading its colour profile.
@@ -181,6 +192,33 @@ Around that sit a gallery over a library folder, a remote control for the camera
 - **Listings and writes** take turns in the order they were asked for, so a listing shows a write whole or not at all, and a write asked for lands whatever screen closes meanwhile.
 - **The index** lies in `noBackupFilesDir`, which Android neither empties under pressure nor backs up, and the recent libraries lie in the app's preferences, apart from the desktop's.
 - **Every core call blocks**, so each runs on `Dispatchers.IO`, and a closed library is let go on a thread of its own.
+- **The camera link** is Kotlin's own (`camera/`), since Bluetooth and location are Android's to give and the core has no use for them.
+  `Payloads` and `Session` know nothing of Android, so a unit test plays the camera, while `Gatt` is the same link over Android's Bluetooth.
+- **A location session** reads before it writes, takes the camera's lock before its switch, sends a position every 10 s and gives both back in every way out where the link still stands.
+  It writes the lock, the switch, the position and one subscription and nothing else, and it stops before its first write where the camera answers in a way it does not know.
+  The camera may set its clock and its area from what it hears, so the time is the phone's own, a position older than two minutes is not sent, and without a position nothing is.
+- **Android starts it** as the camera turns on (user decision 2026-12-23).
+  The camera is associated through the companion device manager, which keeps the switch's state, watches for the camera and wakes the app as it comes into range.
+  One foreground service then holds the link and ends with it, and it asks for the position only while the camera takes it, from `LocationManager` and without Play services.
+- **In range does not mean on**, since a camera that is off still answers, only without its location service.
+  It is tried again after 15, 30, 60, 120 and then every 180 s, and at once as it says that its services changed.
+  An inexact alarm wakes the phone for each try, and between two tries the app holds no foreground service, no wake lock and no position request.
+  A phone that lies still for long lets such an alarm through about seven times an hour, so the place can then come later until the phone moves.
+  Android remembers a paired camera's services, so where the location service is missing it is made to learn them anew, through a call that is not public (`BluetoothGatt.refresh`).
+  Android also reports a camera as gone and back while the app lets it go, so what it says soon after a try does not shorten the pauses.
+- **The permissions** the place needs, none of which is asked for before the switch is turned on.
+
+  | Permission | Why |
+  | --- | --- |
+  | `BLUETOOTH_CONNECT` | to pair with the camera and write to it |
+  | `ACCESS_FINE_LOCATION` and `ACCESS_COARSE_LOCATION` | the position itself, which Android asks for as a pair |
+  | `ACCESS_BACKGROUND_LOCATION` | to start with the app closed |
+  | `POST_NOTIFICATIONS` | to show the notification while the camera is linked, which the user may refuse |
+  | `REQUEST_OBSERVE_COMPANION_DEVICE_PRESENCE` | to be woken as the camera comes into range |
+  | `REQUEST_COMPANION_START_FOREGROUND_SERVICES_FROM_BACKGROUND` | to start the service with the app closed |
+  | `FOREGROUND_SERVICE` with its types `CONNECTED_DEVICE` and `LOCATION` | to hold the link and to know the position with the screen off |
+  | `WAKE_LOCK` | to send every 10 s while the phone would sleep |
+
 - **The release build is minified** by R8, and `app/proguard-rules.pro` keeps what JNA reaches by name.
 - **The library** is linked for 16 KB pages and stored uncompressed and page-aligned, in one APK for each ABI, arm64-v8a for phones and x86_64 for the emulator.
 
@@ -190,6 +228,13 @@ Around that sit a gallery over a library folder, a remote control for the camera
 - `make android-check` is the gate, with formatting, clippy and the FFI crate's tests on the host, clippy of the camera, tethering and FFI crates for Android, the cross build and the 16 KB check, which fails for an ABI without its library, and `make android-test` runs the app's unit tests.
 - A machine building the app needs the Android SDK and NDK, a JDK 21 and cargo-ndk, and `make android-tools` adds cargo-ndk and the Rust targets.
 
+- `android/fake-camera.py` plays an a7C II over the emulator's virtual Bluetooth, so the link is tried without the camera.
+
 ## What is not here yet
 
-- The camera and the position come in later phases, and the app asks for none of their permissions until then.
+- The camera's live view and its photos come in a later phase, and so does the network permission they need.
+
+## Thanks
+
+- What the app knows of Sony's Bluetooth rests on what the authors of public projects recorded from their own cameras or wrote down, and no code was taken from any of them.
+- They are narumiruna's camera-gps-link, UbiquitousBear's shutter-bridge, Congee's alfa, ekutner's camera-gps-link, whc2001's ILCE7M3ExternalGps, hyoban's app, Saschl's alpha-gps, rock3r's CameraSync, Mat931's recording for Staacks' alpharemote, steven801212's sony-alpha-esp32-gps, shsmad's RPiSonyRemote, sarnau's sony-camera-protocol and Zephyr73's SonyCompanion.
