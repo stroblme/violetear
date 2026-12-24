@@ -78,6 +78,10 @@ pub enum Error {
     /// session goes on, so the same can be asked again later.
     #[error("the camera cannot get at its card right now (0x{0:04x})")]
     NotNow(u16),
+    /// The camera says that its card cannot be read, as an a7C II does for as long as its FTP
+    /// Transfer is on. The session goes on, and the card can be opened again later.
+    #[error("the camera does not let its card be read, as while FTP Transfer is on")]
+    Locked,
     #[error("the camera has no card in this slot (0x{0:04x})")]
     NoCard(u16),
     /// What a file of the card is written to failed, a full disk above all.

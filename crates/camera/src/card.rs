@@ -38,11 +38,13 @@ const PAUSES: [Duration; 3] = [
     Duration::from_millis(400),
 ];
 
-/// Whether slot 1's list of shots can be read, 1 where so. Slot 2's property is the next one.
+/// Whether slot 1's list of shots can be read, 1 where so, and 0 for as long as FTP Transfer is on.
+/// Slot 2's property is the next one.
 const READABLE: u16 = 0xd1d4;
-/// How long a card is given to become readable before it is asked anyway, as what [`READABLE`]
-/// means is only a hint, and how long between two looks.
-const MOUNT: Duration = Duration::from_secs(8);
+/// How long a card is given to become readable, as a session can be up before the card is, and how
+/// long between two looks. The a7C II said 1 at the first look, and a card that takes longer can be
+/// opened again in the same session.
+const MOUNT: Duration = Duration::from_secs(2);
 const LOOK: Duration = Duration::from_millis(300);
 
 /// The most shots a page holds, the one number the a7C II was seen to take.
@@ -272,12 +274,11 @@ impl Camera {
     /// Read which days the card in `slot` holds shots of, in milliseconds since 1970 by the
     /// camera's own clock and in its order, and start listing it anew. An empty card has no days.
     ///
-    /// The first time waits up to [`MOUNT`] for the camera to say the card can be read, since a
-    /// session can be up before the card is.
+    /// Where the camera says that the card cannot be read and still does after [`MOUNT`], nothing is
+    /// asked of the card ([`Error::Locked`]).
     pub fn open_card(&mut self, slot: Slot) -> Result<Vec<u64>> {
-        if self.card.take().is_none() {
-            self.await_card(slot)?;
-        }
+        self.card = None;
+        self.await_card(slot)?;
         let answer = self.ask(DATES_MAX, "read its card's days", DATES, &[slot as u32]);
         let (data, _) = answer.map_err(|e| match e {
             Error::Refused { code, .. } if NO_CARD.contains(&code) => Error::NoCard(code),
@@ -288,8 +289,8 @@ impl Camera {
         Ok(dates)
     }
 
-    /// Wait until the camera says that the card in `slot` can be read, where it says so at all, or
-    /// [`MOUNT`] has passed.
+    /// Wait up to [`MOUNT`] until the camera says that the card in `slot` can be read, where it
+    /// speaks of that at all.
     fn await_card(&mut self, slot: Slot) -> Result<()> {
         let start = Instant::now();
         loop {
@@ -299,8 +300,7 @@ impl Camera {
                 return Ok(());
             }
             if start.elapsed() >= MOUNT {
-                tracing::debug!("the camera does not say its card can be read, asked anyway");
-                return Ok(());
+                return Err(Error::Locked);
             }
             std::thread::sleep(LOOK);
         }
@@ -873,6 +873,13 @@ mod tests {
         fake.card(vec![still(1, CREATED, 1, &[ARW])]);
         fake.change(READABLE, 0);
         let mut camera = connect(&fake);
+        // Never while FTP Transfer is on, which the error names.
+        let start = Instant::now();
+        let locked = camera.open_card(Slot::One).unwrap_err();
+        assert!(locked.to_string().contains("FTP Transfer"));
+        assert!((MOUNT..2 * MOUNT).contains(&start.elapsed()));
+        assert_eq!(camera.next_shots().unwrap(), None);
+        // Once it is off, the same session opens the card.
         let mounted = fake.clone();
         std::thread::spawn(move || {
             std::thread::sleep(LOOK);
