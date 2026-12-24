@@ -413,6 +413,8 @@ impl CameraSession {
     /// [`CameraEvent::CardOpened`] and then [`CameraEvent::CardListed`] answer, or
     /// [`CameraEvent::CardFailed`]. Nothing is asked of the card before.
     pub fn open_card(&self) {
+        // One that cannot be opened has no photos to show either.
+        lock(&self.card).clear();
         self.ask(Command::Card(CardCommand::Open));
     }
 
@@ -848,6 +850,12 @@ mod tests {
         walked();
         let marked = session.card_shots(&library, 0).unwrap();
         assert_eq!(marked, [jpeg(true), raw]);
+
+        // Opened again it is another listing, so one that cannot be read shows no photo of the last.
+        fake.change(0xd1d4, 0);
+        session.open_card();
+        phone.hears(|event| matches!(event, CameraEvent::CardFailed { .. }).then_some(()));
+        assert_eq!(session.card_shots(&library, 0).unwrap(), []);
         session.end();
         assert_eq!(phone.ends(), None);
     }
