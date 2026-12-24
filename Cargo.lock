@@ -721,7 +721,9 @@ dependencies = [
 name = "colibri-android"
 version = "0.2.0"
 dependencies = [
+ "colibri-camera",
  "colibri-core",
+ "colibri-tether",
  "tempfile",
  "thiserror",
  "toml 1.2.3+spec-1.1.0",

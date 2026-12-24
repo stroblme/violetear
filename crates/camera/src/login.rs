@@ -76,6 +76,12 @@ pub fn scan(addr: SocketAddr) -> crate::Result<String> {
     }
 }
 
+/// Whether the SSH server at `addr` offers `key` as [`scan`] answers it, found out within `time`,
+/// which logs nothing in, for a search of the camera a key was trusted for.
+pub fn answers(addr: SocketAddr, key: &str, time: Duration) -> bool {
+    runtime().is_ok_and(|runtime| runtime.block_on(within(time, reach(addr, key))).is_ok())
+}
+
 /// Log in to the camera's SSH server at `addr` as `user` with `password`, trusting only `key` as
 /// [`scan`] answers it, and connect to its PTP/IP as `name`. The session ends as the link is
 /// dropped.

@@ -6,6 +6,7 @@
 //! as it says a [`ColibriError`]. One on the library's worker ends the worker, which says why in
 //! [`Event::WorkerGone`].
 
+mod camera;
 mod edit;
 
 use std::collections::BTreeMap;
@@ -61,6 +62,14 @@ fn log_to_logcat() {
 pub enum ColibriError {
     #[error("{reason}")]
     Failed { reason: String },
+}
+
+impl From<colibri_camera::Error> for ColibriError {
+    fn from(e: colibri_camera::Error) -> Self {
+        ColibriError::Failed {
+            reason: e.to_string(),
+        }
+    }
 }
 
 impl From<colibri_core::Error> for ColibriError {

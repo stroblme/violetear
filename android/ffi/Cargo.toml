@@ -26,6 +26,9 @@ cli = ["uniffi/cli"]
 
 [dependencies]
 colibri-core.workspace = true
+# The camera over Wi-Fi, logged in to through russh, as a phone has no `ssh`.
+colibri-camera = { workspace = true, features = ["login"] }
+colibri-tether.workspace = true
 thiserror.workspace = true
 uniffi = "0.32"
 
@@ -35,5 +38,7 @@ tracing-subscriber = { version = "0.3", default-features = false, features = ["f
 
 [dev-dependencies]
 colibri-core = { workspace = true, features = ["test-support"] }
+# The stand-in camera.
+colibri-camera = { workspace = true, features = ["fake"] }
 tempfile.workspace = true
 toml = "1"

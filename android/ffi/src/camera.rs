@@ -1,0 +1,659 @@
+//! A Sony camera reached over Wi-Fi, through the SSH server it runs with Access Authen. on: the key
+//! that server shows, which the reader compares and the app keeps, and the session with its live
+//! view, its settings and the shots it hands over, the desktop's own (`colibri_tether`).
+//!
+//! The app keeps the keys as a known-hosts text, each under the name of its camera, which holds no
+//! space and no comma. That is the address it was first reached at, and it stays the name where a
+//! hotspot gives the camera another address later.
+
+use std::panic::{AssertUnwindSafe, catch_unwind};
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex, mpsc};
+use std::thread::JoinHandle;
+use std::time::Duration;
+
+use colibri_camera::ssh::{self, Trust};
+use colibri_camera::{AfFrame, Form, Prop, SETTINGS, Transport, Value, login};
+use colibri_core::config::Config;
+use colibri_tether::{Command, Landing, News, Point, Slot, lock};
+
+use crate::{Answer, ColibriError};
+
+/// How long an address has to show its key in a search, where the a7C II took 1.3 s for a whole
+/// login on a home network.
+const SEARCHED: Duration = Duration::from_secs(2);
+
+/// How a camera's key stands against the one trusted before, the camera crate's own. A changed one
+/// says the fingerprint trusted before.
+#[uniffi::remote(Enum)]
+pub enum Trust {
+    New,
+    Known,
+    Changed(String),
+}
+
+/// The key a camera shows.
+#[derive(Debug, PartialEq, Eq, uniffi::Record)]
+pub struct CameraKey {
+    /// What [`trust_camera`] keeps.
+    pub key: String,
+    /// As Access Authen. Info on the camera shows it.
+    pub fingerprint: String,
+    pub trust: Trust,
+}
+
+/// The key the camera at `address` shows, a host with or without `:port`, and how it stands against
+/// the one `known` holds for `camera`. Nobody is logged in.
+#[uniffi::export]
+pub fn camera_key(known: String, camera: String, address: String) -> Answer<CameraKey> {
+    let key = login::scan(login::address(&address)?)?;
+    Ok(CameraKey {
+        fingerprint: ssh::fingerprint(&key).unwrap_or_default(),
+        trust: ssh::trust(&known, &camera, &key),
+        key,
+    })
+}
+
+/// `known` with `key` the one key trusted for `camera`, once the reader compared its fingerprint.
+#[uniffi::export]
+pub fn trust_camera(known: String, camera: String, key: String) -> String {
+    ssh::keep(&known, &camera, &key)
+}
+
+/// `known` without the key trusted for `camera`.
+#[uniffi::export]
+pub fn forget_camera(known: String, camera: String) -> String {
+    ssh::forget(&known, &camera)
+}
+
+/// Whether the device at `address` shows the key `known` trusts for `camera`, told within two
+/// seconds, for a search of a camera that has another address now. Nobody is logged in.
+#[uniffi::export]
+pub fn camera_answers(known: String, camera: String, address: String) -> bool {
+    let key = ssh::trusted(&known, &camera).into_iter().next();
+    key.zip(login::address(&address).ok())
+        .is_some_and(|(key, addr)| login::answers(addr, &key, SEARCHED))
+}
+
+/// What the session tells, as `colibri_tether::News` says it.
+#[derive(Debug, PartialEq, uniffi::Enum)]
+pub enum CameraEvent {
+    Connected {
+        name: String,
+    },
+    /// A live-view frame waits for [`CameraSession::frame`].
+    Frame,
+    /// The camera failed a frame, so the one shown is out of date.
+    Stalled,
+    /// Every setting of the strip as the camera describes it now.
+    Settings {
+        settings: Vec<Setting>,
+    },
+    /// The camera did not take the setting of this code, with why.
+    Refused {
+        code: u16,
+        why: String,
+    },
+    /// Shoot or Focus found no focus, so a camera that needs it fired nothing.
+    NoFocus,
+    /// Whether the camera holds a point to focus at.
+    Point {
+        holds: bool,
+    },
+    /// A shot landed, its files by their paths from the library's root, the JPEG first. The library
+    /// lists them after its next rescan.
+    Landed {
+        rels: Vec<String>,
+    },
+    /// How many shots wait as they could not land, 0 once all did, why the oldest did not, and
+    /// whether they fill their memory, so the camera keeps further ones.
+    Waiting {
+        shots: u32,
+        why: String,
+        full: bool,
+    },
+    /// What the reader should know.
+    Note {
+        text: String,
+    },
+    /// The session let go of the camera, with why where nobody asked it to.
+    Ended {
+        why: Option<String>,
+    },
+}
+
+/// A setting of the strip, in the order the desktop shows them.
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct Setting {
+    pub code: u16,
+    /// Its short name, as `ISO`.
+    pub name: String,
+    pub current: Choice,
+    /// What it can be set to, none where only the camera changes it, as in some of its modes.
+    pub choices: Vec<Choice>,
+}
+
+/// A value of a setting, which [`CameraSession::set`] takes, as a photographer reads it.
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct Choice {
+    pub value: i64,
+    pub label: String,
+}
+
+impl Setting {
+    fn of(prop: &Prop) -> Option<Setting> {
+        let (code, name) = *SETTINGS.iter().find(|(code, _)| *code == prop.code)?;
+        // Every setting of the strip is a number.
+        let choice = |value: &Value| match value {
+            Value::Int(number) => Some(Choice {
+                value: i64::try_from(*number).ok()?,
+                label: colibri_camera::label(code, value),
+            }),
+            _ => None,
+        };
+        let choices = match &prop.form {
+            Form::Choices(values) if (prop.get_set, prop.enabled) == (1, 1) => {
+                values.iter().filter_map(choice).collect()
+            }
+            _ => Vec::new(),
+        };
+        Some(Setting {
+            code,
+            name: name.into(),
+            current: choice(&prop.current)?,
+            choices,
+        })
+    }
+}
+
+/// A frame the camera draws over its live view where it focuses, its centre and its size as
+/// fractions of the image, the camera crate's own.
+#[uniffi::remote(Record)]
+pub struct AfFrame {
+    pub x: f64,
+    pub y: f64,
+    pub width: f64,
+    pub height: f64,
+}
+
+/// A live-view frame whose JPEG lies in the caller's own buffer.
+#[derive(Debug, PartialEq, uniffi::Record)]
+pub struct LiveFrame {
+    /// The JPEG's bytes. Where the buffer is shorter it holds nothing of this frame, and the next
+    /// one needs a longer buffer.
+    pub len: u64,
+    pub af: Vec<AfFrame>,
+    /// Whether the camera has focus, which turns its AF frames green.
+    pub focused: bool,
+}
+
+/// The camera of an open library, one session at a time on a thread of its own. The shots land in
+/// the library by the import's default template, and those that cannot land wait here, whatever
+/// becomes of the session, so the app keeps this for as long as shots wait. Kotlin's `close()` ends
+/// the session and lets go of the shots that wait.
+#[derive(uniffi::Object)]
+pub struct CameraSession {
+    root: PathBuf,
+    landing: Arc<Mutex<Landing>>,
+    tell: mpsc::Sender<News>,
+    /// Drained by one caller ([`CameraSession::next_events`]).
+    news: Mutex<mpsc::Receiver<News>>,
+    session: Mutex<Option<Session>>,
+}
+
+/// The session last started.
+struct Session {
+    /// What it is asked through, whose end it takes as its own, none once it was told to end.
+    ask: Option<mpsc::Sender<Command>>,
+    slot: Arc<Slot>,
+    thread: JoinHandle<()>,
+}
+
+#[uniffi::export]
+impl CameraSession {
+    /// Shots land under `root`, the open library's root.
+    #[uniffi::constructor]
+    pub fn new(root: String) -> Self {
+        let root = PathBuf::from(root);
+        let (tell, news) = mpsc::channel();
+        let landing = Landing::new(root.clone(), Config::default().import_template);
+        CameraSession {
+            root,
+            landing: Arc::new(Mutex::new(landing)),
+            tell,
+            news: Mutex::new(news),
+            session: Mutex::default(),
+        }
+    }
+
+    /// Start a session on the camera at `address`, logged in as `user` with `password`, and answer
+    /// at once, while [`CameraEvent::Connected`] or [`CameraEvent::Ended`] says how it went. What is
+    /// asked of it meanwhile is done once it is connected, a shot too. One still up is ended first.
+    ///
+    /// It is refused where `known` trusts no key for `camera`, and a camera that shows another key
+    /// than that one is told neither the user nor the password.
+    pub fn connect(
+        &self,
+        known: String,
+        camera: String,
+        address: String,
+        user: String,
+        password: String,
+    ) -> Answer<()> {
+        let key = ssh::trusted(&known, &camera).into_iter().next();
+        let key = key.ok_or_else(|| failed("the camera’s key was not trusted yet"))?;
+        let addr = login::address(&address)?;
+        let link = move || {
+            let link = login::connect(addr, &user, &key, &password, "colibri")?;
+            Ok(Box::new(link) as Box<dyn Transport>)
+        };
+        let (ask, asked) = mpsc::channel();
+        let slot = Arc::<Slot>::default();
+        let (landing, tell, shared) = (self.landing.clone(), self.tell.clone(), slot.clone());
+        let mut session = lock(&self.session);
+        let before = session.take().map(|session| session.thread);
+        let run = move || {
+            // The camera takes one session at a time, and all the last one told comes before this
+            // one's news.
+            if let Some(before) = before {
+                let _ = before.join();
+            }
+            let say = |news| _ = tell.send(news);
+            let work = || colibri_tether::session(link, &landing, &asked, &say, &shared);
+            if let Err(panic) = catch_unwind(AssertUnwindSafe(work)) {
+                let why = (panic.downcast_ref::<&str>().copied())
+                    .or_else(|| panic.downcast_ref::<String>().map(String::as_str))
+                    .unwrap_or("a panic");
+                say(News::Ended(Some(format!("The session stopped: {why}"))));
+            }
+        };
+        let thread = (std::thread::Builder::new().name("camera".into()).spawn(run))
+            .map_err(|e| failed(&format!("the session did not start: {e}")))?;
+        *session = Some(Session {
+            ask: Some(ask),
+            slot,
+            thread,
+        });
+        Ok(())
+    }
+
+    /// Let go of the camera, which [`CameraEvent::Ended`] says once every shot it handed over has
+    /// landed or waits.
+    pub fn end(&self) {
+        if let Some(session) = lock(&self.session).as_mut() {
+            session.ask = None;
+        }
+    }
+
+    /// The events waiting, after up to `timeout_ms` for the first, and none once that passed.
+    pub fn next_events(&self, timeout_ms: u64) -> Vec<CameraEvent> {
+        let news = lock(&self.news);
+        let first = news.recv_timeout(Duration::from_millis(timeout_ms));
+        (first.into_iter().chain(news.try_iter()))
+            .filter_map(|news| self.event(news))
+            .collect()
+    }
+
+    pub fn shoot(&self) {
+        self.ask(Command::Shoot);
+    }
+
+    /// Press the shutter halfway, which focuses.
+    pub fn focus(&self) {
+        self.ask(Command::Focus);
+    }
+
+    /// Focus at a point of the live view, fractions of its image from the top left, which the
+    /// camera holds until [`cancel_point`](Self::cancel_point). Of the points asked for while it
+    /// still focuses only the newest counts.
+    pub fn focus_at(&self, x: f64, y: f64) {
+        self.point(Point::At(x, y));
+    }
+
+    /// Leave the focus to the camera again.
+    pub fn cancel_point(&self) {
+        self.point(Point::Cancel);
+    }
+
+    /// Fetch the live view, which a session does only once asked, or stop.
+    pub fn live(&self, on: bool) {
+        self.ask(Command::Live(on));
+    }
+
+    /// Set the setting of `code` to `value`, one of its choices. The camera takes it once
+    /// [`CameraEvent::Settings`] says so, which can take seconds, and may keep its own.
+    pub fn set(&self, code: u16, value: i64) {
+        self.ask(Command::Set(code, Value::Int(value.into())));
+    }
+
+    /// The newest live-view frame, its JPEG written into the buffer at the address `into`, or
+    /// `None` where none came since the last call.
+    ///
+    /// The buffer is the caller's, `room` bytes long, and stays its own and untouched until this
+    /// answers, as the one [`PhotoEditor::render`](crate::edit::PhotoEditor::render) takes.
+    pub fn frame(&self, into: u64, room: u64) -> Option<LiveFrame> {
+        let slot = lock(&self.session).as_ref()?.slot.clone();
+        let live = lock(&slot.frame).take()?;
+        let jpeg = live.frame.jpeg;
+        let len = jpeg.len() as u64;
+        if len <= room {
+            // SAFETY: the caller lends `room` bytes at `into` for the length of this call, as many
+            // as were just checked to be enough, and `jpeg` is a buffer of our own.
+            unsafe { std::ptr::copy_nonoverlapping(jpeg.as_ptr(), into as *mut u8, jpeg.len()) };
+        }
+        Some(LiveFrame {
+            len,
+            af: live.frame.af,
+            focused: live.focused,
+        })
+    }
+
+    /// Try to land the shots that wait again, which [`CameraEvent::Waiting`] says the outcome of.
+    pub fn try_again(&self) {
+        let say = |news| _ = self.tell.send(news);
+        lock(&self.landing).move_to(self.root.clone(), &say);
+    }
+
+    /// Let go of the shots that wait, for good.
+    pub fn give_up(&self) {
+        lock(&self.landing).give_up();
+        // None is left to try, which this says.
+        self.try_again();
+    }
+}
+
+impl CameraSession {
+    /// Ask `command` of the session, where one is up.
+    fn ask(&self, command: Command) {
+        let session = lock(&self.session);
+        if let Some(ask) = session.as_ref().and_then(|session| session.ask.as_ref()) {
+            let _ = ask.send(command);
+        }
+    }
+
+    /// Leave `point` for the session, which hears of one only where it took the last.
+    fn point(&self, point: Point) {
+        let slot = lock(&self.session).as_ref().map(|s| s.slot.clone());
+        if slot.is_some_and(|slot| lock(&slot.point).replace(point).is_none()) {
+            self.ask(Command::Point);
+        }
+    }
+
+    /// `news` as the app hears it, `None` for the FTP receiver's, which the phone runs none of.
+    fn event(&self, news: News) -> Option<CameraEvent> {
+        let rel = |path: PathBuf| {
+            let rel = path.strip_prefix(&self.root).unwrap_or(Path::new(&path));
+            rel.display().to_string()
+        };
+        Some(match news {
+            News::Connected(name) => CameraEvent::Connected { name },
+            News::Frame => CameraEvent::Frame,
+            News::Stalled => CameraEvent::Stalled,
+            News::Settings(props) => CameraEvent::Settings {
+                settings: props.iter().filter_map(Setting::of).collect(),
+            },
+            News::Refused(code, why) => CameraEvent::Refused { code, why },
+            News::NoFocus => CameraEvent::NoFocus,
+            News::Point(holds) => CameraEvent::Point { holds },
+            News::Landed(paths) => CameraEvent::Landed {
+                rels: paths.into_iter().map(rel).collect(),
+            },
+            News::Waiting(now) => CameraEvent::Waiting {
+                shots: now.shots as u32,
+                why: now.why,
+                full: now.full,
+            },
+            News::Note(text) => CameraEvent::Note { text },
+            News::Transfer(_) => return None,
+            News::Ended(why) => CameraEvent::Ended { why },
+        })
+    }
+}
+
+fn failed(why: &str) -> ColibriError {
+    ColibriError::Failed { reason: why.into() }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::PhotoLibrary;
+    use colibri_camera::stand_in::{PASSWORD, StandIn, USER};
+    use colibri_camera::{Fake, ISO};
+    use std::cell::RefCell;
+    use std::collections::VecDeque;
+    use std::time::Instant;
+
+    /// Its EXIF says 2025-08-03 06:43:56.
+    const PHOTO: &[u8] = include_bytes!("../../../crates/core/tests/fixtures/IMG_0104.JPG");
+    const LANDED: [&str; 2] = [
+        "2025/2025-08-03/DSC00001.JPG",
+        "2025/2025-08-03/DSC00001.ARW",
+    ];
+    const NAME: &str = "a-camera";
+
+    /// The app's end of a session, with the events heard and not looked at yet.
+    struct Phone {
+        session: CameraSession,
+        known: String,
+        address: String,
+        heard: RefCell<VecDeque<CameraEvent>>,
+    }
+
+    impl Phone {
+        /// A phone with the library at `root` that trusts the key `camera` shows now.
+        fn trusting(camera: &StandIn, root: &Path) -> Phone {
+            let address = camera.addr.to_string();
+            let shown = camera_key(String::new(), NAME.into(), address.clone()).unwrap();
+            assert_eq!(shown.trust, Trust::New);
+            let known = trust_camera(String::new(), NAME.into(), shown.key);
+            Phone {
+                session: CameraSession::new(root.display().to_string()),
+                known,
+                address,
+                heard: RefCell::default(),
+            }
+        }
+
+        fn connect(&self, password: &str) {
+            let (known, address) = (self.known.clone(), self.address.clone());
+            (self.session)
+                .connect(known, NAME.into(), address, USER.into(), password.into())
+                .unwrap();
+        }
+
+        /// What `wanted` makes of the next event it takes, within ten seconds, those before it
+        /// passed over.
+        fn hears<T>(&self, wanted: impl Fn(&CameraEvent) -> Option<T>) -> T {
+            let start = Instant::now();
+            loop {
+                let next = self.heard.borrow_mut().pop_front();
+                match next {
+                    Some(event) => {
+                        if let Some(wanted) = wanted(&event) {
+                            return wanted;
+                        }
+                    }
+                    None => {
+                        assert!(start.elapsed() < Duration::from_secs(10), "never told");
+                        self.heard.borrow_mut().extend(self.session.next_events(50));
+                    }
+                }
+            }
+        }
+
+        fn ends(&self) -> Option<String> {
+            self.hears(|event| match event {
+                CameraEvent::Ended { why } => Some(why.clone()),
+                _ => None,
+            })
+        }
+
+        fn is_connected(&self) {
+            self.hears(|event| matches!(event, CameraEvent::Connected { .. }).then_some(()));
+        }
+
+        fn lands(&self) -> Vec<String> {
+            self.hears(|event| match event {
+                CameraEvent::Landed { rels } => Some(rels.clone()),
+                _ => None,
+            })
+        }
+
+        /// The setting `code` once `wanted` takes it.
+        fn setting(&self, code: u16, wanted: impl Fn(&Setting) -> bool) -> Setting {
+            self.hears(|event| match event {
+                CameraEvent::Settings { settings } => {
+                    let setting = settings.iter().find(|s| s.code == code)?;
+                    wanted(setting).then(|| setting.clone())
+                }
+                _ => None,
+            })
+        }
+    }
+
+    fn camera(fake: &Fake) -> StandIn {
+        StandIn::start(fake.clone(), 0).unwrap()
+    }
+
+    #[test]
+    fn a_session_shows_the_live_view_changes_a_setting_and_lands_a_pair_in_the_library() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().join("library");
+        if !colibri_core::testing::generate(&root) {
+            return;
+        }
+        let fake = Fake::new(PHOTO.to_vec());
+        fake.raw(true);
+        let camera = camera(&fake);
+        let phone = Phone::trusting(&camera, &root);
+        let answers =
+            |address: &str| camera_answers(phone.known.clone(), NAME.into(), address.to_string());
+        // Nothing listens on the discard port.
+        assert!(answers(&phone.address) && !answers("127.0.0.1:9"));
+        phone.connect(PASSWORD);
+        phone.is_connected();
+        let iso = phone.setting(ISO, |_| true);
+        assert_eq!(iso.name, "ISO");
+        let session = &phone.session;
+
+        session.live(true);
+        let mut buffer = vec![0u8; 1 << 20];
+        let mut frame = |room: u64| {
+            phone.hears(|event| (*event == CameraEvent::Frame).then_some(()));
+            let frame = session.frame(buffer.as_mut_ptr() as u64, room).unwrap();
+            let (len, af) = (frame.len as usize, frame.af.len());
+            (len, af, buffer[..len].starts_with(&[0xff, 0xd8]))
+        };
+        let (len, af, written) = frame(100);
+        assert!(len > 100 && af > 0 && !written, "too short a buffer");
+        assert_eq!(frame(len as u64), (len, af, true));
+        session.live(false);
+
+        let other = iso.choices.iter().find(|&c| *c != iso.current);
+        let other = other.unwrap().clone();
+        session.set(ISO, other.value);
+        phone.setting(ISO, |iso| iso.current == other);
+
+        session.shoot();
+        assert_eq!(phone.lands(), LANDED);
+        assert!(std::fs::read(root.join(LANDED[0])).unwrap() == PHOTO);
+        let index = dir.path().join("cache").display().to_string();
+        let library = PhotoLibrary::open(root.display().to_string(), index).unwrap();
+        while !library.next_events(10_000).contains(&crate::Event::Walked) {}
+        let photos = library.photos(String::new()).unwrap();
+        let shot = photos.iter().find(|photo| photo.rel == LANDED[0]).unwrap();
+        assert_eq!(shot.partners, LANDED[1..]);
+
+        session.end();
+        assert_eq!(phone.ends(), None);
+        let start = Instant::now();
+        while camera.seen().last().unwrap() != "gone" {
+            assert!(start.elapsed() < Duration::from_secs(5), "it stayed");
+            std::thread::sleep(Duration::from_millis(10));
+        }
+    }
+
+    #[test]
+    fn a_changed_key_is_told_no_user_and_no_password_and_no_event_names_one() {
+        let dir = tempfile::tempdir().unwrap();
+        let camera = camera(&Fake::new(PHOTO.to_vec()));
+        let mut phone = Phone::trusting(&camera, dir.path());
+        let before = ssh::fingerprint(&camera.key()).unwrap();
+        camera.new_key();
+        let shown = camera_key(phone.known.clone(), NAME.into(), phone.address.clone()).unwrap();
+        assert_eq!(shown.trust, Trust::Changed(before));
+        assert!(!camera_answers(
+            phone.known.clone(),
+            NAME.into(),
+            phone.address.clone()
+        ));
+        phone.connect(PASSWORD);
+        let why = phone.ends().unwrap();
+        assert!(why.contains(&shown.fingerprint), "{why}");
+        // Nor does a camera whose key nobody compared hear of either.
+        let known = forget_camera(phone.known.clone(), NAME.into());
+        let (user, password) = (USER.to_string(), PASSWORD.to_string());
+        let address = phone.address.clone();
+        let refused = (phone.session).connect(known, NAME.into(), address, user, password);
+        assert!(refused.is_err());
+        assert!(
+            camera.seen().iter().all(|s| s == "gone"),
+            "{:?}",
+            camera.seen()
+        );
+
+        phone.known = trust_camera(phone.known, NAME.into(), shown.key);
+        let session = CameraSession::new(dir.path().display().to_string());
+        let phone = Phone { session, ..phone };
+        phone.connect("wr0ng-passw0rd");
+        let mut told = Vec::new();
+        while !matches!(told.last(), Some(CameraEvent::Ended { why: Some(_) })) {
+            told.extend(phone.session.next_events(10_000));
+        }
+        assert!(camera.seen().contains(&"answer wr0ng-passw0rd".to_string()));
+        assert!(!format!("{told:?}").contains("wr0ng-passw0rd"), "{told:?}");
+    }
+
+    #[test]
+    fn a_camera_that_hangs_up_says_why_and_loses_no_shot_that_waits() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().join("library");
+        let fake = Fake::new(PHOTO.to_vec());
+        fake.raw(true);
+        let camera = camera(&fake);
+        let phone = Phone::trusting(&camera, &root);
+        let waits = |shots: u32| {
+            phone.hears(|event| match event {
+                CameraEvent::Waiting { shots: now, .. } if *now == shots => Some(()),
+                _ => None,
+            })
+        };
+        phone.connect(PASSWORD);
+        phone.is_connected();
+        // The library's folder is gone, as with a card taken out of the phone.
+        fake.press();
+        waits(1);
+        camera.hang_up();
+        let why = "Cannot reach the camera: the camera closed the connection";
+        assert_eq!(phone.ends().as_deref(), Some(why));
+
+        // The shot waits past the session, and the next one too.
+        phone.connect(PASSWORD);
+        phone.is_connected();
+        std::fs::create_dir(&root).unwrap();
+        phone.session.try_again();
+        assert_eq!(phone.lands(), LANDED);
+        assert!(std::fs::read(root.join(LANDED[0])).unwrap() == PHOTO);
+        waits(0);
+
+        std::fs::remove_dir_all(&root).unwrap();
+        fake.press();
+        waits(1);
+        phone.session.give_up();
+        waits(0);
+        phone.session.end();
+        assert_eq!(phone.ends(), None);
+        assert!(!root.exists());
+    }
+}

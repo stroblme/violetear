@@ -230,13 +230,18 @@ pub enum Trust {
     Changed(String),
 }
 
-/// How `key` of the camera at `host` stands against `known`, a known_hosts file's text.
-pub fn trust(known: &str, host: &str, key: &str) -> Trust {
-    let trusted: Vec<String> = (known.lines())
+/// The keys `known`, a known_hosts file's text, trusts for `host`.
+pub fn trusted(known: &str, host: &str) -> Vec<String> {
+    (known.lines())
         .filter_map(key_of)
         .filter(|(hosts, _)| hosts.split(',').any(|h| h == host))
         .map(|(_, key)| key)
-        .collect();
+        .collect()
+}
+
+/// How `key` of the camera at `host` stands against `known`, a known_hosts file's text.
+pub fn trust(known: &str, host: &str, key: &str) -> Trust {
+    let trusted = trusted(known, host);
     match trusted.first() {
         None => Trust::New,
         Some(_) if trusted.iter().any(|k| *k == key) => Trust::Known,
