@@ -331,7 +331,8 @@ impl Trial {
         );
         self.fetch(camera, "5", &shot, &file)?;
 
-        // The middle one first, as the shots after it would answer even were the zone wrong.
+        // The middle one first, as a later shot would answer were the zone too small by less than
+        // the time between the two.
         let middle = &page.shots[(page.shots.len() - 1) / 2];
         let why = "that shot and the later ones listed answer it";
         self.page_at(camera, "6", "the middle shot of step 2", middle, why)?;

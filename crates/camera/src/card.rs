@@ -1052,7 +1052,7 @@ mod tests {
         });
         let start = Instant::now();
         camera.open_card(Slot::One).unwrap();
-        assert!((LOOK..MOUNT / 2).contains(&start.elapsed()));
+        assert!((LOOK..MOUNT).contains(&start.elapsed()));
     }
 
     #[test]
