@@ -21,6 +21,9 @@
 //! the tests and drills (`fake.rs`). Everything here blocks, so a window runs it on a thread.
 
 pub mod ftp;
+// The desktop logs in through the system's `ssh`, and only its tests build this.
+#[cfg(any(test, target_os = "android"))]
+pub mod login;
 pub mod mac;
 mod ptp;
 mod ptpip;

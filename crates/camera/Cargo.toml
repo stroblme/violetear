@@ -24,6 +24,15 @@ base64 = "0.23"
 # The file an upload is written to until it is whole (`ftp`), and the tests' folders.
 tempfile.workspace = true
 
+# The login where there is no `ssh` program (`login`), Apache-2.0. Its default features would bring
+# aws-lc-rs and the RSA crate.
+[target.'cfg(target_os = "android")'.dependencies]
+russh.workspace = true
+tokio.workspace = true
+
 [dev-dependencies]
 # The shoot example's dump of each container, with `-v`.
 tracing-subscriber.workspace = true
+# The login's tests, which run on the desktop.
+russh.workspace = true
+tokio.workspace = true
