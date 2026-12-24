@@ -26,9 +26,9 @@ import kotlinx.coroutines.withContext
 enum class Tool { Auto, Looks, Crop }
 
 /**
- * The photo at [file] in the editor, kept by [LibraryModel]. Its adjustments are a few numbers
- * behind a lock no render holds, so each change calls the core on the main thread, in order, and
- * only the pictures are made elsewhere.
+ * The photo at [file] in the editor, kept by [LibraryModel] so a save outlives the screen. Its
+ * adjustments are a few numbers behind a lock no render holds, so each change calls the core on
+ * the main thread, in order, and only the pictures and the saves are made elsewhere.
  */
 class Editing(val file: File, val editor: PhotoEditor) {
     var state: EditState by mutableStateOf(editor.state())
@@ -55,6 +55,16 @@ class Editing(val file: File, val editor: PhotoEditor) {
     var looks by mutableStateOf(emptyList<Bitmap>())
         private set
 
+    var saving by mutableStateOf(false)
+
+    /** Where the save that ended lies in the library. */
+    var saved by mutableStateOf<String?>(null)
+
+    /** The screen closed during a save, which goes on. */
+    var left by mutableStateOf(false)
+
+    val overwritable = editor.overwritable()
+
     /** Where the core writes a render, one at a time. */
     private val pixels = ByteBuffer.allocateDirect(editor.room().toInt())
 
@@ -62,6 +72,7 @@ class Editing(val file: File, val editor: PhotoEditor) {
     var shows: Job? = null
 
     fun change(by: PhotoEditor.() -> EditState) {
+        if (saving) return
         state = editor.by()
         changes++
     }

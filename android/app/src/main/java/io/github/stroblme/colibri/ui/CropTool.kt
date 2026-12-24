@@ -108,7 +108,7 @@ private fun handles(box: Rect, reach: Float): Modifier {
 private suspend fun PointerInputScope.touched(editing: Editing, reach: Float, photo: () -> Rect) = awaitEachGesture {
     val down = awaitFirstDown()
     val at = down.position - photo().topLeft
-    val held = editing.whole && editing.editor.grab(at.x, at.y, photo().width, photo().height, reach)
+    val held = editing.whole && !editing.saving && editing.editor.grab(at.x, at.y, photo().width, photo().height, reach)
     var by = Offset.Zero
     var rests = true
     val moved = withTimeoutOrNull(viewConfiguration.longPressTimeoutMillis) {

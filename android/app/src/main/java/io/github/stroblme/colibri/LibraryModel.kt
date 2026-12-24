@@ -320,9 +320,20 @@ class LibraryModel(app: Application) : AndroidViewModel(app) {
         }.onFailure { fail("Cannot share without the place", it) }.getOrNull()
     }
 
-    /** Open [photo] in the editor, its preview [edge] pixels long, or say why not. */
+    /**
+     * Open [photo] in the editor, its preview [edge] pixels long, or say why not. Edits a save
+     * still holds, or a failed one kept after its screen closed, open as they stand.
+     */
     suspend fun edit(photo: PhotoRow, edge: Int) {
         val file = File(_state.value.root ?: return).resolve(photo.rel)
+        _editing.value?.let { kept ->
+            if (kept.file == file) {
+                kept.left = false
+                return
+            }
+            if (kept.saving) return said("Cannot edit ${file.name}: ${kept.file.name} is still being saved")
+            leave(kept)
+        }
         // Not cut short where the photo closes meanwhile, as the pixels opened have to be let go of.
         withContext(NonCancellable) {
             withContext(Dispatchers.IO) { runCatching { Editing(file, PhotoEditor.open(file.path, edge.toUInt())) } }
@@ -334,11 +345,35 @@ class LibraryModel(app: Application) : AndroidViewModel(app) {
         }.onFailure { fail("Cannot edit ${file.name}", it) }
     }
 
-    /** Close the editor and let go of its photo. */
+    /** The editor's screen closes, and lets go of the photo unless a save goes on, which keeps the edits should it fail. */
     fun leave(editing: Editing) {
+        if (editing.saving) {
+            editing.left = true
+            return
+        }
         _editing.compareAndSet(editing, null)
         editing.shows?.cancel()
         writes.launch(Dispatchers.IO) { editing.editor.close() }
+    }
+
+    /** Save [editing] beside its photo, or [over] it, one save at a time, which lands whatever screen closes meanwhile. */
+    fun save(editing: Editing, over: Boolean) {
+        val root = File(_state.value.root ?: return)
+        if (editing.saving) return
+        editing.saving = true
+        writes.launch {
+            val saved = withContext(Dispatchers.IO) {
+                runCatching {
+                    if (over) editing.file.also { editing.editor.overwrite() } else File(editing.editor.saveCopy())
+                }
+            }
+            editing.saving = false
+            saved.onSuccess {
+                said(if (over) "Saved over ${it.name}" else "Saved ${it.name} into ${it.parentFile?.name}")
+                if (editing.left) leave(editing) else editing.saved = it.relativeTo(root).path
+                rescan()
+            }.onFailure { fail("Cannot save ${editing.file.name}", it) }
+        }
     }
 
     /** What Details says of the photo at [rel], or `null` having said why not. */

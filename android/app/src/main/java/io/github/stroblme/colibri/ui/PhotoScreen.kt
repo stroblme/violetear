@@ -89,11 +89,13 @@ fun PhotoScreen(model: LibraryModel, state: LibraryState, open: String, onShow: 
     // change, since Android restores the pager by a page's number after it ended the app.
     val before = remember { arrayOf(emptyList<PhotoRow>()) }
     if (before[0] !== photos) {
-        before[0] = photos
         Snapshot.withoutReadObservation {
             val now = photos.indexOfFirst { it.rel == open }
-            if (now >= 0 && now != pager.currentPage) pager.requestScrollToPage(now)
+            // A copy just saved may take the very place its original had.
+            val shown = before[0].getOrNull(pager.currentPage)?.rel == open
+            if (now >= 0 && !(shown && now == pager.currentPage)) pager.requestScrollToPage(now)
         }
+        before[0] = photos
     }
     val photo = photos[pager.currentPage.coerceAtMost(photos.lastIndex)]
     LaunchedEffect(photo.rel) { onShow(photo.rel) }
@@ -106,8 +108,11 @@ fun PhotoScreen(model: LibraryModel, state: LibraryState, open: String, onShow: 
     // The photo is being decoded for the editor, which a swipe to another calls off.
     var opening by remember(photo.rel) { mutableStateOf(false) }
     val editing by model.editing.collectAsState()
-    editing?.let {
-        EditScreen(model, it)
+    editing?.takeIf { !it.left }?.let { shown ->
+        EditScreen(model, shown, onSaved = { rel ->
+            onShow(rel)
+            model.leave(shown)
+        })
         return
     }
     if (opening) {

@@ -18,11 +18,15 @@ import androidx.compose.foundation.layout.systemBarsPadding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.selection.toggleable
 import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -43,13 +47,16 @@ import io.github.stroblme.colibri.ffi.aspects
 import io.github.stroblme.colibri.ffi.looks
 
 /**
- * The photo of [editing] on black over one tool at a time.
+ * The photo of [editing] on black over one tool at a time, saved as a copy or over the original.
+ * What a save leaves is told to [onSaved] by its path in the library.
  */
 @Composable
-fun EditScreen(model: LibraryModel, editing: Editing) {
+fun EditScreen(model: LibraryModel, editing: Editing, onSaved: (String) -> Unit) {
     var discarding by remember { mutableStateOf(false) }
-    BackHandler { if (editing.state.unsaved) discarding = true else model.leave(editing) }
+    var overwriting by remember { mutableStateOf(false) }
+    BackHandler { if (editing.state.unsaved && !editing.saving) discarding = true else model.leave(editing) }
     BlackScreen(bars = true)
+    LaunchedEffect(editing.saved) { editing.saved?.let(onSaved) }
 
     ColibriTheme(dark = true) {
         Surface(color = Color.Black, contentColor = MaterialTheme.colorScheme.onSurface) {
@@ -57,18 +64,27 @@ fun EditScreen(model: LibraryModel, editing: Editing) {
                 EditedPhoto(editing, Modifier.weight(1f))
                 // The room is the tallest tool's, so the photo keeps its place from one to the next.
                 Box(Modifier.fillMaxWidth().heightIn(min = 112.dp), contentAlignment = Alignment.Center) {
-                    when (editing.tool) {
-                        Tool.Auto -> Auto(editing)
-                        Tool.Looks -> Looks(editing)
-                        Tool.Crop -> CropControls(editing)
+                    when {
+                        editing.saving -> Saving(editing.file.name)
+                        editing.tool == Tool.Auto -> Auto(editing)
+                        editing.tool == Tool.Looks -> Looks(editing)
+                        else -> CropControls(editing)
                     }
                 }
-                Tools(editing)
+                Tools(editing, onCopy = { model.save(editing, over = false) }, onOverwrite = { overwriting = true })
             }
         }
     }
     if (discarding) {
         Question("Discard the edits?", "They are not saved, so they will be lost.", "Discard", { discarding = false }) { model.leave(editing) }
+    }
+    if (overwriting) {
+        Question(
+            "Overwrite the original?",
+            "${editing.file.name} will be saved with its edits in place of the original, which cannot be undone. Its ratings and tags stay.",
+            "Overwrite",
+            { overwriting = false },
+        ) { model.save(editing, over = true) }
     }
 }
 
@@ -86,16 +102,39 @@ private fun Question(title: String, text: String, yes: String, onDone: () -> Uni
     dismissButton = { TextButton(onDone) { Text("Cancel") } },
 )
 
-/** Undo and Redo and the tools to choose from, at the foot of the screen. */
 @Composable
-private fun Tools(editing: Editing) =
+private fun Saving(name: String) = Column(Modifier.padding(horizontal = Gutter), Arrangement.spacedBy(8.dp)) {
+    Caption("Saving $name…")
+    LinearProgressIndicator(Modifier.fillMaxWidth())
+}
+
+/** Undo and Redo, the tools to choose from and Save, at the foot of the screen. */
+@Composable
+private fun Tools(editing: Editing, onCopy: () -> Unit, onOverwrite: () -> Unit) =
     Row(Modifier.fillMaxWidth().padding(horizontal = 4.dp, vertical = 8.dp), verticalAlignment = Alignment.CenterVertically) {
         val state = editing.state
-        Action(R.drawable.ic_undo, "Undo", enabled = state.canUndo) { editing.change { undo() } }
-        Action(R.drawable.ic_redo, "Redo", enabled = state.canRedo) { editing.change { redo() } }
+        val idle = !editing.saving
+        Action(R.drawable.ic_undo, "Undo", enabled = idle && state.canUndo) { editing.change { undo() } }
+        Action(R.drawable.ic_redo, "Redo", enabled = idle && state.canRedo) { editing.change { redo() } }
         // They scroll where a large font leaves them no room.
         Row(Modifier.weight(1f).horizontalScroll(rememberScrollState()), Arrangement.Center) {
-            for (tool in Tool.entries) Word(tool.name, tool == editing.tool, Role.Tab) { editing.tool = tool }
+            for (tool in Tool.entries) Word(tool.name, tool == editing.tool, Role.Tab, idle) { editing.tool = tool }
+        }
+        var asking by remember { mutableStateOf(false) }
+        Box {
+            TextButton({ asking = true }, enabled = idle && state.unsaved) { Text("Save") }
+            DropdownMenu(asking, onDismissRequest = { asking = false }) {
+                DropdownMenuItem(text = { Text("Save a copy") }, onClick = {
+                    asking = false
+                    onCopy()
+                })
+                if (editing.overwritable) {
+                    DropdownMenuItem(text = { Text("Overwrite the original…") }, onClick = {
+                        asking = false
+                        onOverwrite()
+                    })
+                }
+            }
         }
     }
 
@@ -157,12 +196,12 @@ private fun CropControls(editing: Editing) = Column {
 
 /** A word a tap switches, on the accent while it is [on]. */
 @Composable
-private fun Word(text: String, on: Boolean, role: Role, onClick: () -> Unit) {
+private fun Word(text: String, on: Boolean, role: Role, enabled: Boolean = true, onClick: () -> Unit) {
     val accent = MaterialTheme.colorScheme.primary
     Box(
         Modifier.heightIn(min = 48.dp)
             .clip(MaterialTheme.shapes.extraLarge)
-            .toggleable(on, role = role) { onClick() }
+            .toggleable(on, enabled, role) { onClick() }
             .padding(vertical = 4.dp)
             .background(if (on) accent.copy(alpha = 0.2f) else Color.Transparent, MaterialTheme.shapes.extraLarge)
             .padding(horizontal = 12.dp, vertical = 10.dp),
