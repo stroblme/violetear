@@ -446,7 +446,7 @@ It follows the [GNOME Human Interface Guidelines](https://developer.gnome.org/hi
   A file comes in pieces, each a transaction the rest of the session waits for, 4 MiB at most as the trial reads them and far less in a session.
   A shot counts as in the library where the index has a photo of its file's size taken in the same second or the one beside it, whatever its name.
   Two shots of a burst whose files are of one size pass for each other, and a photo edited since or landed after the last walk is not found, so the mark only informs and never keeps a shot from being fetched.
-  Whether the time the a7C II gives a shot on its card is the second its EXIF names is not measured yet.
+  The a7C II gives a shot on its card the time its EXIF names, cut to hundredths of a second, as one JPEG showed (2026-12-24).
   The fake camera holds a card as well, stays silent where a real one was seen to hang and fails the test on any other shape of the list.
 - **A tethered shot lands** (`import::land_shot`) in a folder of a library here, named by the import's template under it as an import names photos under the library, so the default template files it into a dated folder below.
   `{seq}` counts the session's shots from the first number that frees every file's name, its sidecars' and its stem, and a RAW+JPEG pair keeps one name (user decision 2026-12-17).
