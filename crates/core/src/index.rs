@@ -312,6 +312,19 @@ impl Index {
         Ok(stmt.query_row([rel], photo).optional()?)
     }
 
+    /// Whether some photo has `size` bytes and was taken at `taken`, in milliseconds since 1970 as if
+    /// the camera's clock were UTC, or a second to either side, since EXIF names whole seconds and
+    /// whether a camera cuts or rounds its own time to them is not known. Two shots of a burst whose
+    /// files are of one size pass for each other.
+    pub fn holds(&self, size: u64, taken: i64) -> Result<bool> {
+        let mut stmt = self.conn.prepare_cached(
+            "SELECT EXISTS(SELECT 1 FROM photos WHERE size = ?1 AND taken BETWEEN ?2 AND ?3)",
+        )?;
+        let second = taken - taken.rem_euclid(1000);
+        let around = [second.saturating_sub(1000), second.saturating_add(1000)];
+        Ok(stmt.query_row([size as i64, around[0], around[1]], |r| r.get(0))?)
+    }
+
     /// Each photo in `folder` and every folder below it that `q` matches and that has a place,
     /// as its path, latitude and longitude, the sidecar's place before the EXIF's.
     pub fn located(&self, folder: &str, q: &Query) -> Result<Vec<(String, f64, f64)>> {
@@ -910,6 +923,30 @@ pub(crate) mod tests {
         let stacks = crate::stack::stacks(photos, std::time::Duration::from_secs(1));
         let stacked = Timeline::of_stacks(&stacks);
         assert_eq!((stacked.days, stacked.undated), (vec![(day, 1)], 1));
+    }
+
+    /// A photo of the camera's card is known by its size and the second it was taken, which the
+    /// camera counts in milliseconds, whatever the library calls it.
+    #[test]
+    fn a_photo_is_held_by_its_size_and_its_second() {
+        let cache = tempfile::tempdir().unwrap();
+        let mut index = Index::open_at(&cache.path().join("i.db")).unwrap();
+        let taken = DateTime::from_timestamp_millis(1_754_203_436_000).unwrap();
+        let exif = Exif {
+            taken: Some(taken.naive_utc()),
+            ..Default::default()
+        };
+        // Of one byte.
+        put_image(&mut index, "trip/renamed.jpg", &exif);
+        put_image(&mut index, "undated.jpg", &Exif::default());
+        let holds = |size, taken| index.holds(size, taken).unwrap();
+        for ms in [0, 250, 999, 1500, -1] {
+            assert!(holds(1, 1_754_203_436_000 + ms), "{ms} ms off");
+        }
+        assert!(!holds(2, 1_754_203_436_250));
+        assert!(!holds(1, 1_754_203_438_000) && !holds(1, 1_754_203_434_999));
+        // What a camera says is not trusted to be a time.
+        assert!(!holds(u64::MAX, i64::MAX));
     }
 
     #[test]

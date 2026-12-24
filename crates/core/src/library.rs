@@ -245,6 +245,12 @@ impl Library {
         self.index().photo_at(rel)
     }
 
+    /// Whether the library has a photo of `size` bytes taken at `taken`, in milliseconds by the
+    /// camera's clock, wherever it lies and whatever it is named ([`Index::holds`]).
+    pub fn holds(&self, size: u64, taken: i64) -> Result<bool> {
+        self.index().holds(size, taken)
+    }
+
     /// How many photos `q` matches on each day, in `folder` and every folder below it, `""`
     /// being the whole library, and how many have no capture time.
     pub fn timeline(&self, folder: &str, q: &Query) -> Result<Timeline> {
