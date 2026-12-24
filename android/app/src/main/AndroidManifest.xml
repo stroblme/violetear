@@ -24,6 +24,13 @@
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
     <uses-permission android:name="android.permission.WAKE_LOCK" />
 
+    <!--
+      The camera is controlled over the Wi-Fi or this phone's hotspot (remote/), and nothing else goes
+      over the network. A target of Android 17 has to ask for ACCESS_LOCAL_NETWORK beside it, which
+      an app that targets less is told not to declare.
+    -->
+    <uses-permission android:name="android.permission.INTERNET" />
+
     <!-- Asked for by the companion device manager, and a phone without any of them is one for the gallery. -->
     <uses-feature android:name="android.software.companion_device_setup" android:required="false" />
     <uses-feature android:name="android.hardware.bluetooth_le" android:required="false" />
