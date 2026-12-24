@@ -172,7 +172,8 @@ impl Scan {
             // elsewhere in the source, as from two of a card's folders.
             let mut held = Vec::new();
             for (i, (file, dest)) in group.files.iter().zip(&dests).enumerate() {
-                let found = match folders.copy_of(file, sizes[file], dest)? {
+                let same = |folders: &Folders, there: &Path| folders.same(file, there);
+                let found = match folders.copy_of(sizes[file], dest, same)? {
                     Some(found) => Some(found),
                     None => (copies.get(&key(i)).into_iter().flatten())
                         .find(|(twin, _)| folders.same(file, twin).unwrap_or(false))
@@ -292,8 +293,10 @@ pub fn run(
 /// Where a tethered shot's file is until it lands.
 #[derive(Debug)]
 pub enum Held {
-    /// In memory, as read from the camera.
+    /// In memory, as read from the camera, which hands a shot over once.
     Bytes(Vec<u8>),
+    /// In memory, as fetched from the camera's card, whose files may be in the library already.
+    Fetched(Vec<u8>),
     /// In a file of its own, as an upload is, which a rename lands.
     File(PathBuf),
 }
@@ -311,9 +314,9 @@ pub enum Held {
 /// meanwhile has the shot try the next. A shot that fails to land leaves nothing in the folder, so
 /// it can be tried again, and a folder that is gone is not made afresh, as [`run`] makes none.
 ///
-/// An upload whose content the folder it would land in holds already, as one a camera sends again
-/// after its link dropped before the answer, is let go of, and its partner lands beside the photo
-/// found where it can. `hashes` keeps what was read for that, for the next shots.
+/// An upload or a file of the card whose content the folder it would land in holds already, as one a
+/// camera sends again after its link dropped before the answer, is let go of, and its partner lands
+/// beside the photo found where it can. `hashes` keeps what was read for that, for the next shots.
 pub fn land_shot(
     folder: &Path,
     template: &str,
@@ -333,7 +336,7 @@ pub fn land_shot(
         .ok_or_else(|| Error::NotFound("a shot's file".into()))?;
     let exif = files.iter().find_map(|(_, held)| {
         let exif = match held {
-            Held::Bytes(bytes) => exif::read_head(bytes).0,
+            Held::Bytes(bytes) | Held::Fetched(bytes) => exif::read_head(bytes).0,
             Held::File(path) => exif::read(path).ok()?,
         };
         Some((exif.taken?, exif.model))
@@ -353,23 +356,34 @@ pub fn land_shot(
     let mut folders = Folders::new(hashes);
     let (mut again, mut found) = (Vec::new(), None);
     for (name, held) in &files {
-        if let Held::File(path) = held {
-            let size = std::fs::metadata(path).map_err(|e| Error::io(path.display(), e))?;
-            let dest = folder.join(template.render(&fields, &ext(Path::new(name)), 0)?);
-            if let Some(copy) = folders.copy_of(path, size.len(), &dest)? {
-                again.push(path);
-                found = Some(copy);
+        let dest = folder.join(template.render(&fields, &ext(Path::new(name)), 0)?);
+        let copy = match held {
+            Held::Bytes(_) => None,
+            Held::Fetched(bytes) => {
+                let same = |_: &_, there: &_| Ok(std::fs::read(there).is_ok_and(|b| b == *bytes));
+                folders.copy_of(bytes.len() as u64, &dest, same)?
             }
+            Held::File(path) => {
+                let size = std::fs::metadata(path).map_err(|e| Error::io(path.display(), e))?;
+                folders.copy_of(size.len(), &dest, |f, there| f.same(path, there))?
+            }
+        };
+        if copy.is_some() {
+            again.push(name.as_str());
+            found = copy;
         }
     }
-    files.retain(|(_, held)| !matches!(held, Held::File(path) if again.contains(&path)));
+    let (again, files): (Vec<_>, Vec<_>) =
+        (files.into_iter()).partition(|(name, _)| again.contains(&name.as_str()));
     let landed = match beside(&mut folders.listed, &files, found)? {
         Some(dests) => land(&files, &dests).map(|()| dests),
         None => land_by(folder, &template, &files, fields, next),
     }?;
     // Once its partner landed, as a shot that fails is tried again whole.
-    for path in again {
-        let _ = std::fs::remove_file(path);
+    for (_, held) in again {
+        if let Held::File(path) = held {
+            let _ = std::fs::remove_file(path);
+        }
     }
     Ok(landed)
 }
@@ -462,7 +476,7 @@ fn land(files: &[&(String, Held)], dests: &[PathBuf]) -> Result<()> {
 /// as onto another filesystem.
 fn place(held: &Held, dest: &Path) -> Result<()> {
     match held {
-        Held::Bytes(bytes) => {
+        Held::Bytes(bytes) | Held::Fetched(bytes) => {
             if let Some(parent) = dest.parent() {
                 std::fs::create_dir_all(parent).map_err(|e| Error::io(parent.display(), e))?;
             }
@@ -592,8 +606,14 @@ impl<'a> Folders<'a> {
         Ok(true)
     }
 
-    /// The file in `dest`'s folder with the content of `file`, `dest` itself looked at first.
-    fn copy_of(&mut self, file: &Path, size: u64, dest: &Path) -> Result<Option<PathBuf>> {
+    /// The file in `dest`'s folder of `size` bytes that `same` says is the same photo, `dest` itself
+    /// looked at first.
+    fn copy_of(
+        &mut self,
+        size: u64,
+        dest: &Path,
+        same: impl Fn(&Self, &Path) -> Result<bool>,
+    ) -> Result<Option<PathBuf>> {
         let dir = dest.parent().unwrap_or(dest);
         let mut same_size: Vec<PathBuf> = (self.listed.listing(dir)?.iter())
             // A hidden file is no photo of the library's, as an upload that has not landed yet.
@@ -602,7 +622,7 @@ impl<'a> Folders<'a> {
             .collect();
         same_size.sort_by_key(|path| path != dest);
         for held in same_size {
-            if self.same(file, &held)? {
+            if same(self, &held)? {
                 return Ok(Some(held));
             }
         }

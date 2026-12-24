@@ -758,6 +758,8 @@ impl Camera {
             }
             News::Note(note) => window.toast(&note),
             News::Transfer(now) => return self.ftp.stands(&now),
+            // The tab asks nothing of the card yet.
+            News::Card(_) => return,
             News::Ended(why) => self.ended(why),
         }
         window.sync_front();

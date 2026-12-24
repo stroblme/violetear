@@ -151,3 +151,327 @@ fn a_full_landing_leaves_shots_in_the_camera_until_there_is_room() {
     assert!(matches!(lock(&told).last(), Some(News::Ended(None))));
     assert_eq!(lock(&landing).waiting(), 1);
 }
+
+/// When [`PHOTO`] was taken by its camera's clock, in milliseconds, with what EXIF leaves out.
+const TAKEN: u64 = 1_754_203_436_250;
+/// The settings that say whether the card can be read, and the requests of a piece and a preview.
+const READABLE: u16 = 0xd1d4;
+const PIECES: u16 = 0x923d;
+const PREVIEWS: u16 = 0x923e;
+
+/// [`PHOTO`] made half a megabyte long, two pieces or more, and one of its own by `n`.
+fn large(n: u8) -> Vec<u8> {
+    let mut photo = PHOTO.to_vec();
+    photo.resize(600_000, n);
+    photo
+}
+
+/// The shot of this number on the card, whose files of `formats` are each a photo of [`large`].
+fn on_card(number: u32, formats: &[u32]) -> CardShot {
+    let file = |(i, &format): (usize, &u32)| File {
+        id: i as u16 + 1,
+        name: format!(
+            "DSC{number:05}.{}",
+            if format == JPEG { "JPG" } else { "ARW" }
+        ),
+        format,
+        size: 600_000,
+        pixels: None,
+    };
+    CardShot {
+        slot: colibri_camera::card::Slot::One,
+        id: number,
+        kind: colibri_camera::card::Kind::Still,
+        created: TAKEN,
+        changed: TAKEN,
+        taken: TAKEN + u64::from(number) * 60_000,
+        rating: 0,
+        protected: false,
+        files: formats.iter().enumerate().map(file).collect(),
+    }
+}
+
+/// What a session on `fake` told, `on` hearing each of its news before the session goes on, with the
+/// end to ask it through, until `on` answers that it is done, ten seconds at most.
+fn run(
+    fake: &Fake,
+    landing: &Mutex<Landing>,
+    slot: &Slot,
+    on: impl Fn(&News, &mpsc::Sender<Command>) -> bool + Sync,
+) -> Vec<News> {
+    let (ask, asked) = mpsc::channel();
+    let (ask, told) = (Mutex::new(Some(ask)), Mutex::new(Vec::new()));
+    let say = |news: News| {
+        let mut ask = lock(&ask);
+        if ask.as_ref().is_some_and(|ask| on(&news, ask)) {
+            *ask = None;
+        }
+        lock(&told).push(news);
+    };
+    let say = &say;
+    std::thread::scope(|s| {
+        let link = Box::new(fake.clone());
+        let ran = s.spawn(move || session(move || Ok(link), landing, &asked, say, slot));
+        let start = Instant::now();
+        while !ran.is_finished() {
+            if start.elapsed() > Duration::from_secs(10) {
+                *lock(&ask) = None;
+            }
+            std::thread::sleep(Duration::from_millis(1));
+        }
+    });
+    told.into_inner().unwrap()
+}
+
+/// The parameters of every request of `code` the camera was sent, in order.
+fn asked_of(fake: &Fake, code: u16) -> Vec<Vec<u32>> {
+    let number = |bytes: &[u8]| u32::from_le_bytes(bytes.try_into().unwrap());
+    (fake.sent().iter())
+        // A command, as a container that carries its code after its kind.
+        .filter(|sent| sent[4..6] == [1, 0] && sent[6..8] == code.to_le_bytes())
+        .map(|sent| sent[12..].chunks(4).map(number).collect())
+        .collect()
+}
+
+fn fetching(news: &News) -> Option<&card::Fetching> {
+    match news {
+        News::Card(CardNews::Fetching(stands)) => Some(stands),
+        _ => None,
+    }
+}
+
+fn is_over(news: &News) -> bool {
+    fetching(news).is_some_and(|now| now.of > 0 && now.done == now.of)
+}
+
+#[test]
+fn a_shot_lands_in_the_middle_of_a_fetch_and_a_pair_lands_its_jpeg_alone_and_once() {
+    let tmp = tempfile::tempdir().unwrap();
+    let landing = Landing::new(tmp.path().to_path_buf(), "{name}".into()).without_raws();
+    let fake = Fake::of(vec![large(1), large(2), large(3)]);
+    fake.raw(true);
+    let (pair, raw) = (on_card(2, &[ARW, JPEG]), on_card(3, &[ARW]));
+    let fetch = || Command::Card(CardCommand::Fetch(vec![pair.clone(), raw.clone()]));
+    fake.card(vec![pair.clone(), raw.clone()]);
+    let overs = Mutex::new(0);
+    let told = run(
+        &fake,
+        &Mutex::new(landing),
+        &Slot::default(),
+        |news, ask| {
+            match news {
+                News::Connected(_) => {
+                    ask.send(Command::Live(true)).unwrap();
+                    ask.send(fetch()).unwrap();
+                }
+                // After its first piece.
+                news if fetching(news).is_some_and(|now| now.bytes > 0)
+                    && names(tmp.path()).is_empty() =>
+                {
+                    fake.press();
+                }
+                news if is_over(news) => {
+                    // The live view went on between the pieces.
+                    assert!(fake.frames() > 1);
+                    *lock(&overs) += 1;
+                    if *lock(&overs) == 2 {
+                        return true;
+                    }
+                    ask.send(fetch()).unwrap();
+                }
+                _ => {}
+            }
+            false
+        },
+    );
+    let landed = told.iter().filter_map(|news| match news {
+        News::Landed(paths) => Some(paths.clone()),
+        _ => None,
+    });
+    let expected = ["DSC00001.JPG", "DSC00002.JPG"].map(|name| tmp.path().join(name));
+    assert!(landed.eq(expected.iter().map(|path| vec![path.clone()])));
+    assert_eq!(names(tmp.path()).len(), 2);
+    assert!(std::fs::read(&expected[1]).unwrap() == large(2));
+    // Only the JPEG was asked for, in pieces, each time.
+    let pieces = asked_of(&fake, PIECES);
+    assert!(pieces.len() > 2 && pieces.iter().all(|p| p[..2] == [2, 0x0100_0002]));
+    let bytes = told.iter().filter_map(fetching).map(|now| now.bytes);
+    let stood = [0, 262_144, 524_288, 0];
+    assert!(bytes.eq(stood.into_iter().chain(stood)));
+    // The RAW alone is refused in words, each time.
+    let why = "DSC00003.ARW stays on the card, as only JPEG files are fetched from it";
+    let refused = |news: &&News| matches!(news, News::Note(note) if note == why);
+    assert_eq!(told.iter().filter(refused).count(), 2);
+}
+
+#[test]
+fn a_fetch_stopped_in_the_middle_leaves_nothing_behind_and_the_session_goes_on() {
+    let tmp = tempfile::tempdir().unwrap();
+    let landing = Landing::new(tmp.path().to_path_buf(), "{name}".into());
+    let fake = Fake::of(vec![large(1), large(2), large(3)]);
+    fake.raw(true);
+    let shots = vec![on_card(2, &[JPEG]), on_card(3, &[JPEG])];
+    fake.card(shots.clone());
+    let told = run(
+        &fake,
+        &Mutex::new(landing),
+        &Slot::default(),
+        |news, ask| {
+            match news {
+                News::Connected(_) => {
+                    let fetch = CardCommand::Fetch(shots.clone());
+                    ask.send(Command::Card(fetch)).unwrap();
+                }
+                news if fetching(news).is_some_and(|now| now.bytes > 0) => {
+                    ask.send(Command::Card(CardCommand::Stop)).unwrap();
+                    ask.send(Command::Shoot).unwrap();
+                }
+                _ => {}
+            }
+            matches!(news, News::Landed(_))
+        },
+    );
+    let last = told.iter().filter_map(fetching).next_back();
+    assert_eq!(last, Some(&card::Fetching::default()));
+    assert_eq!(asked_of(&fake, PIECES).len(), 1);
+    assert_eq!(names(tmp.path()), ["DSC00001.ARW", "DSC00001.JPG"]);
+    assert!(matches!(told.last(), Some(News::Ended(None))));
+}
+
+#[test]
+fn a_file_fetched_that_cannot_land_waits_and_holds_back_the_next_until_the_folder_takes_it() {
+    let tmp = tempfile::tempdir().unwrap();
+    let gone = tmp.path().join("gone");
+    let landing = Mutex::new(Landing::new(gone, "{seq}_{name}".into()));
+    let fake = Fake::of(vec![large(1), large(2)]);
+    let shots = vec![on_card(1, &[JPEG]), on_card(2, &[JPEG])];
+    fake.card(shots.clone());
+    let (ask, asked) = mpsc::channel();
+    let told = Mutex::new(Vec::new());
+    let say = |news| lock(&told).push(news);
+    let (say, slot) = (&say, &Slot::default());
+    std::thread::scope(|s| {
+        let (link, landing) = (Box::new(fake.clone()), &landing);
+        s.spawn(move || session(move || Ok(link), landing, &asked, say, slot));
+        (ask.send(Command::Card(CardCommand::Fetch(shots)))).unwrap();
+        let full = |news: &News| matches!(news, News::Waiting(now) if now.full && now.shots == 1);
+        until("waiting", || lock(&told).iter().any(full));
+        // Longer than a poll, in which the next would have been begun.
+        std::thread::sleep(2 * POLL);
+        let first = |asked: Vec<Vec<u32>>| asked.iter().all(|params| params[0] == 1);
+        assert!(first(asked_of(&fake, PIECES)));
+        lock(landing).move_to(tmp.path().to_path_buf(), say);
+        until("fetched", || lock(&told).iter().any(is_over));
+        drop(ask);
+    });
+    assert_eq!(names(tmp.path()), ["1_DSC00001.JPG", "2_DSC00002.JPG"]);
+}
+
+#[test]
+fn previews_wanted_anew_replace_those_not_made_yet() {
+    let landing = Mutex::new(Landing::new(PathBuf::new(), String::new()));
+    let fake = Fake::new(PHOTO.to_vec());
+    let shots: Vec<CardShot> = (1..=6).map(|n| on_card(n, &[ARW, JPEG])).collect();
+    fake.card(shots.clone());
+    let slot = Slot::default();
+    lock(&slot.previews).extend(shots[..3].to_vec());
+    let told = run(&fake, &landing, &slot, |news, _| match news {
+        News::Card(CardNews::Preview(1, _)) => {
+            // Scrolled on, with the second still in sight.
+            *lock(&slot.previews) = [&shots[4..], &shots[1..2]].concat().into();
+            false
+        }
+        News::Card(CardNews::Preview(2, picture)) => picture == PHOTO,
+        _ => false,
+    });
+    assert!(matches!(told.last(), Some(News::Ended(None))));
+    let made: Vec<Vec<u32>> = asked_of(&fake, PREVIEWS);
+    // Each the small one of its RAW.
+    assert_eq!(made, [1, 5, 6, 2].map(|id| vec![id, 0x0100_0001, 1]));
+}
+
+#[test]
+fn a_card_locked_by_ftp_transfer_is_told_and_read_again_once_it_can_be() {
+    let tmp = tempfile::tempdir().unwrap();
+    let landing = Landing::new(tmp.path().to_path_buf(), "{name}".into());
+    let fake = Fake::of(vec![large(1), large(2)]);
+    fake.raw(true);
+    fake.card(vec![on_card(2, &[JPEG])]);
+    fake.change(READABLE, 0);
+    let locks = Mutex::new(0);
+    let told = run(
+        &fake,
+        &Mutex::new(landing),
+        &Slot::default(),
+        |news, ask| {
+            let ask = |asked| ask.send(Command::Card(asked)).unwrap();
+            match news {
+                News::Connected(_) => ask(CardCommand::Open),
+                News::Card(CardNews::Failed(why)) => {
+                    assert!(why.contains("FTP Transfer"), "{why}");
+                    assert!(asked_of(&fake, 0x923b).is_empty());
+                    // The session shoots on.
+                    fake.press();
+                }
+                News::Landed(paths) if paths[0].ends_with("DSC00001.JPG") => {
+                    fake.change(READABLE, 1);
+                    ask(CardCommand::More);
+                }
+                News::Card(CardNews::Listed(shots)) => ask(CardCommand::Fetch(shots.clone())),
+                // Turned on again in the middle of the fetch, which waits for it.
+                news if fetching(news).is_some_and(|now| now.bytes > 0) && *lock(&locks) == 0 => {
+                    *lock(&locks) += 1;
+                    fake.change(READABLE, 0);
+                }
+                News::Note(why) => {
+                    assert!(why.contains("FTP Transfer"), "{why}");
+                    *lock(&locks) += 1;
+                    fake.change(READABLE, 1);
+                }
+                _ => {}
+            }
+            is_over(news)
+        },
+    );
+    assert_eq!(*lock(&locks), 2, "told once");
+    assert!(matches!(told.last(), Some(News::Ended(None))));
+    assert!(std::fs::read(tmp.path().join("DSC00002.JPG")).unwrap() == large(2));
+}
+
+#[test]
+fn a_card_that_is_empty_or_does_not_follow_on_is_told_and_listed_anew() {
+    let landing = Mutex::new(Landing::new(PathBuf::new(), String::new()));
+    let fake = Fake::new(PHOTO.to_vec());
+    let listed = Mutex::new(Vec::new());
+    let told = run(&fake, &landing, &Slot::default(), |news, ask| {
+        let more = || ask.send(Command::Card(CardCommand::More)).unwrap();
+        match news {
+            News::Connected(_) => more(),
+            News::Card(CardNews::Listed(shots)) => {
+                lock(&listed).push(shots.len());
+                match lock(&listed).len() {
+                    1 => {
+                        // The camera leaves out an hour's shots after each page.
+                        fake.card((1..=200).map(|n| on_card(n, &[ARW])).collect());
+                        fake.zone("+0100", false, 2 * 60 * 60 * 1000);
+                    }
+                    3 => fake.card(Vec::new()),
+                    _ => {}
+                }
+                more();
+            }
+            News::Card(CardNews::Failed(why)) => {
+                assert!(why.ends_with("so list the card anew"), "{why}");
+                more();
+            }
+            _ => {}
+        }
+        false
+    });
+    assert_eq!(*lock(&listed), [0, 100, 100]);
+    let opened = |news: &&News| matches!(news, News::Card(CardNews::Opened));
+    assert_eq!(told.iter().filter(opened).count(), 3);
+    // A card emptied while it is listed never answers, which costs the session.
+    let why = "Cannot reach the camera: the fake camera has nothing to say";
+    assert!(matches!(told.last(), Some(News::Ended(Some(e))) if e == why));
+}

@@ -1,11 +1,15 @@
 //! A tethered session without a window: the loop that holds the camera, polls it for shots, fired
 //! by [`Command::Shoot`] or on the camera's own shutter, and lands each in a folder named by the
-//! import's template (`import::land_shot`), and the loop that lands what the camera sends the FTP
-//! receiver ([`take`]).
+//! import's template (`import::land_shot`), and reads the camera's card beside ([`card`]), and the
+//! loop that lands what the camera sends the FTP receiver ([`take`]).
 //!
 //! Each blocks, so an app runs it on a thread of its own, asks it through a channel and hears its
 //! [`News`] on that thread, where the desktop decodes the live view's frames too.
 
+pub mod card;
+
+use card::{Card, CardCommand, CardNews};
+use colibri_camera::card::{ARW, File, JPEG, Shot as CardShot};
 use colibri_camera::ftp::{Heard, Receiver, Transfer, Upload};
 use colibri_camera::{Frame, Prop, SETTINGS, Shot, Transport, Value};
 use colibri_core::import::{Hashes, Held, land_shot};
@@ -39,6 +43,8 @@ pub enum Command {
     Live(bool),
     /// Change the setting of this code to this value.
     Set(u16, Value),
+    /// Do something for the card in the camera's slot 1, of which nothing is asked before.
+    Card(CardCommand),
 }
 
 /// What the session tells the tab.
@@ -63,6 +69,8 @@ pub enum News {
     Waiting(Waiting),
     /// Where the FTP receiver's transfer stands.
     Transfer(Transfer),
+    /// What the camera's card holds and how a fetch from it stands.
+    Card(CardNews),
     /// What the user should know, as an upload refused, with why.
     Note(String),
     /// The session ended, with why where it failed.
@@ -95,12 +103,15 @@ pub struct Live {
 }
 
 /// Where the session leaves the newest live-view frame for the tab to take, and the tab what it
-/// asks of the point to focus at. What the other has not taken yet is replaced, so a busy main loop
-/// skips frames, a busy session clicks, and neither queues them.
+/// asks of the point to focus at and which previews of the card it wants. What the other has not
+/// taken yet is replaced, so a busy main loop skips frames, a busy session clicks and previews out
+/// of sight by then, and neither queues them.
 #[derive(Default)]
 pub struct Slot {
     pub frame: Mutex<Option<Live>>,
     pub point: Mutex<Option<Point>>,
+    /// The shots listed whose small previews are still wanted, the first made next.
+    pub previews: Mutex<VecDeque<CardShot>>,
 }
 
 pub fn lock<T>(slot: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -188,11 +199,32 @@ impl Landing {
         self.waiting.clear();
     }
 
+    /// Whether a file of this name is landed and not let go of.
+    fn keeps(&self, name: &str) -> bool {
+        !self.no_raws || Kind::of(Path::new(name)) != Some(Kind::Raw)
+    }
+
+    /// The files of `shot` on the camera's card to fetch, its JPEG and its RAW where those are kept,
+    /// or why there is none.
+    // ponytail: HEIF originals are left out until one was fetched from a camera.
+    fn wanted(&self, shot: &CardShot) -> Result<Vec<File>, String> {
+        let files = shot.files.iter();
+        let wanted = files.filter(|f| [JPEG, ARW].contains(&f.format) && self.keeps(&f.name));
+        let wanted: Vec<File> = wanted.cloned().collect();
+        match (wanted.is_empty(), card::shown(shot)) {
+            (true, Some(file)) => Err(format!(
+                "{} stays on the card, as only JPEG files are fetched from it",
+                file.name
+            )),
+            _ => Ok(wanted),
+        }
+    }
+
     /// Whether the shots that wait hold as much memory as they may.
     fn full(&self) -> bool {
         let sizes = self.waiting.iter().flat_map(|(files, _)| files);
         let sizes = sizes.map(|(_, held)| match held {
-            Held::Bytes(bytes) => bytes.len(),
+            Held::Bytes(bytes) | Held::Fetched(bytes) => bytes.len(),
             Held::File(_) => 0,
         });
         sizes.sum::<usize>() >= ROOM
@@ -201,8 +233,8 @@ impl Landing {
     /// Land the shot of `files` after those that wait, `camera` naming the camera where its EXIF
     /// names none.
     fn land(&mut self, files: Vec<(String, Held)>, camera: &str, say: &dyn Fn(News)) {
-        let (raws, files): (Vec<_>, Vec<_>) = (files.into_iter())
-            .partition(|(name, _)| self.no_raws && Kind::of(Path::new(name)) == Some(Kind::Raw));
+        let (files, raws): (Vec<_>, Vec<_>) =
+            files.into_iter().partition(|(name, _)| self.keeps(name));
         if let (Some((raw, _)), []) = (raws.first(), &files[..]) {
             let why = "was not saved, as the phone keeps no RAW files";
             return say(News::Note(format!("{raw} {why}")));
@@ -259,7 +291,9 @@ impl Landing {
 /// The session on the camera `link` opens: shoot, focus, at the point `slot` holds too, and change
 /// settings when asked, poll for shots and land each by `landing`, tell the settings of the strip
 /// as they change and, while the tab is in front, leave each live-view frame in `slot`, until the
-/// tab lets go of its end of `asked` or the camera goes.
+/// tab lets go of its end of `asked` or the camera goes. What the card is asked for is done a step a
+/// turn, only where nothing else was asked and in turns with the live view, so all of that waits for
+/// one step at most.
 pub fn session(
     link: impl FnOnce() -> colibri_camera::Result<Box<dyn Transport>>,
     landing: &Mutex<Landing>,
@@ -285,11 +319,14 @@ pub fn session(
     let mut told: Vec<Prop> = Vec::new();
     // Whether the tab was told that the camera holds a point.
     let mut held = false;
+    // What is to do for the card, and whether the last turn was its and not the live view's.
+    let (mut card, mut carded) = (Card::default(), false);
     let failed = loop {
         // As it was while the tab has them tried again, which the camera need not wait for.
         if let Ok(landing) = landing.try_lock() {
             full = landing.full();
         }
+        let mut quiet = false;
         match asked.try_recv() {
             Ok(Command::Shoot) if full => {
                 let why = "Cannot shoot until the shots that wait are saved";
@@ -335,14 +372,17 @@ pub fn session(
                     say(News::Refused(code, format!("Cannot set {label}: {e}")));
                 }
             }
+            Ok(Command::Card(asked)) => card.ask(asked, landing, say),
             Err(mpsc::TryRecvError::Disconnected) => break None,
-            Err(mpsc::TryRecvError::Empty) => {}
+            Err(mpsc::TryRecvError::Empty) => quiet = true,
         }
         // ponytail: the settings are read before each frame, which the a7C II took 11 to 128 ms
         // for under libgphoto2's debug log; read them every POLL while viewing if that halves the
         // frame rate.
         let viewing = live && Instant::now() >= resume;
+        let step = quiet && !(viewing && carded);
         let wait = match (viewing, waiting) {
+            _ if step && card.ready(&camera, slot, full) => Duration::ZERO,
             (false, _) => POLL,
             (true, false) => Duration::ZERO,
             (true, true) => RETRY,
@@ -368,6 +408,14 @@ pub fn session(
         let holds = camera.point_holds();
         if std::mem::replace(&mut held, holds) != holds {
             say(News::Point(holds));
+        }
+        // Asked again, as the poll may have found a shot.
+        carded = step && card.ready(&camera, slot, full);
+        if carded {
+            if let Err(e) = card.step(&mut camera, slot, landing, full, &model, say) {
+                break Some(format!("Cannot reach the camera: {e}"));
+            }
+            continue;
         }
         if !viewing {
             continue;

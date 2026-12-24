@@ -405,7 +405,7 @@ impl CameraSession {
                 full: now.full,
             },
             News::Note(text) => CameraEvent::Note { text },
-            News::Transfer(_) => return None,
+            News::Transfer(_) | News::Card(_) => return None,
             News::Ended(why) => CameraEvent::Ended { why },
         })
     }

@@ -1,0 +1,294 @@
+//! What a session does for the card in the camera's slot 1 beside shooting, listing its photos,
+//! handing out previews and fetching files, a step at a time.
+//!
+//! A step is a request or a few that belong together, and the loop takes one between two polls and
+//! only where nothing else was asked of it, so all else on the session waits for one at most.
+//! Nothing is asked of the card before the app asks for it.
+
+use crate::{Landing, News, POLL, STALLED, Slot, lock};
+use colibri_camera::card::{self, ARW, File, HEIF, JPEG, Preview, Shot, Size};
+use colibri_camera::{Camera, Error, Result};
+use colibri_core::import::Held;
+use std::collections::VecDeque;
+use std::sync::Mutex;
+use std::time::{Duration, Instant};
+
+/// The most bytes of a file asked for at once, which a press of Shoot waits behind.
+///
+/// At the 0.7 MB/s the a7C II was measured at over Wi-Fi (2026-12-24) it takes 0.37 s, which with the
+/// settings read before the press is seen stays within half a second.
+const PIECE: u32 = 256 << 10;
+/// How long the card is given to become readable as it is opened.
+const MOUNT: Duration = if cfg!(test) {
+    Duration::from_millis(150)
+} else {
+    card::MOUNT
+};
+
+/// The formats of a photo's files, which tell it from a movie.
+const PHOTOS: [u32; 3] = [JPEG, ARW, HEIF];
+
+/// What the app asks of the card, beside the previews it wants ([`Slot::previews`]).
+pub enum CardCommand {
+    /// Open the card and list its photos anew.
+    Open,
+    /// List on from where the listing stands, or anew where it stands nowhere.
+    More,
+    /// Fetch the files of these shots, which the session listed, after those asked for before.
+    Fetch(Vec<Shot>),
+    /// Let go of the file under way and of those not begun.
+    Stop,
+}
+
+/// What the session tells of the card.
+pub enum CardNews {
+    /// The card was opened, so its photos are listed anew.
+    Opened,
+    /// More photos of the card, the newest day first, or none after the last.
+    Listed(Vec<Shot>),
+    /// The card could not be opened or listed on, with why.
+    Failed(String),
+    /// The small preview of the shot of this number, a JPEG or a HEIF as the camera made it.
+    Preview(u32, Vec<u8>),
+    /// How the fetch stands, after each piece.
+    Fetching(Fetching),
+}
+
+/// How a fetch stands, which is over once all its files are done and 0 of 0 once stopped.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Fetching {
+    /// How many files landed, wait to land or were given up, of how many asked for.
+    pub done: usize,
+    pub of: usize,
+    /// How much came of the file under way and how long it is.
+    pub bytes: u64,
+    pub size: u64,
+}
+
+/// The file that stands for `shot`, its JPEG where it has one.
+pub fn shown(shot: &Shot) -> Option<&File> {
+    let jpeg = shot.files.iter().find(|file| file.format == JPEG);
+    jpeg.or(shot.files.first())
+}
+
+/// What is still to do for the card.
+#[derive(Default)]
+pub(crate) struct Card {
+    /// Since when the card is to be opened.
+    opening: Option<Instant>,
+    /// Whether it was opened and can be listed on, and whether that was asked for.
+    open: bool,
+    listing: bool,
+    /// The files to fetch with their shots, the first under way, and how many of how many are done.
+    fetch: VecDeque<(Shot, File)>,
+    done: usize,
+    of: usize,
+    /// What came of the file under way, and the files of its shot that came whole, which all land
+    /// together.
+    bytes: Vec<u8>,
+    came: Vec<(String, Held)>,
+    /// Whether the last step made a preview, since previews and pieces take turns.
+    previewed: bool,
+    /// When to try again after the camera did not get at its card, and whether that was told.
+    resume: Option<Instant>,
+    told: bool,
+}
+
+impl Card {
+    pub fn ask(&mut self, asked: CardCommand, landing: &Mutex<Landing>, say: &dyn Fn(News)) {
+        match asked {
+            CardCommand::More if self.open => self.listing = true,
+            CardCommand::Open | CardCommand::More => {
+                (self.opening, self.open, self.listing) = (Some(Instant::now()), false, false);
+            }
+            CardCommand::Fetch(shots) => {
+                if self.fetch.is_empty() {
+                    (self.done, self.of) = (0, 0);
+                }
+                for shot in shots {
+                    if self.fetch.iter().any(|(queued, _)| queued.id == shot.id) {
+                        continue;
+                    }
+                    match lock(landing).wanted(&shot) {
+                        Ok(files) => {
+                            self.of += files.len();
+                            let files = files.into_iter().map(|file| (shot.clone(), file));
+                            self.fetch.extend(files);
+                        }
+                        Err(why) => say(News::Note(why)),
+                    }
+                }
+                self.tell(say);
+            }
+            CardCommand::Stop => {
+                self.fetch.clear();
+                self.bytes.clear();
+                self.came.clear();
+                (self.done, self.of) = (0, 0);
+                self.tell(say);
+            }
+        }
+    }
+
+    /// Whether a step can be taken now, where the shots that wait to land leave no room for more if
+    /// `full`. A file the camera holds in its memory comes first, as before the live view.
+    pub fn ready(&self, camera: &Camera, slot: &Slot, full: bool) -> bool {
+        !camera.holds_files()
+            && self.resume.is_none_or(|at| Instant::now() >= at)
+            && (self.opening.is_some()
+                || self.listing
+                || !lock(&slot.previews).is_empty()
+                || self.fetches(full))
+    }
+
+    /// Whether a piece can be fetched, which a full memory holds back unless its shot was begun.
+    fn fetches(&self, full: bool) -> bool {
+        let begun = !self.bytes.is_empty() || !self.came.is_empty();
+        !self.fetch.is_empty() && (!full || begun)
+    }
+
+    /// Take the next step, which fails only where the session is lost. `model` names the camera
+    /// where a photo's EXIF names none.
+    pub fn step(
+        &mut self,
+        camera: &mut Camera,
+        slot: &Slot,
+        landing: &Mutex<Landing>,
+        full: bool,
+        model: &str,
+        say: &dyn Fn(News),
+    ) -> Result<()> {
+        let readable = camera.card_readable(card::Slot::One);
+        if !readable && self.opening.is_some_and(|since| since.elapsed() < MOUNT) {
+            // Looked at again after the next poll, which reads what the camera says of it.
+            self.resume = Some(Instant::now() + POLL);
+            return Ok(());
+        }
+        let listing = self.opening.is_some() || self.listing;
+        let previews = !lock(&slot.previews).is_empty();
+        self.previewed = !listing && previews && !(self.previewed && self.fetches(full));
+        let stepped = match readable {
+            false => Err(Error::Locked),
+            true if listing => self.list(camera, say),
+            true if self.previewed => preview(camera, slot, say),
+            true if self.fetches(full) => self.piece(camera, landing, model, say),
+            true => Ok(()),
+        };
+        match stepped {
+            Ok(()) => (self.resume, self.told) = (None, false),
+            Err(e @ Error::Link(_)) => return Err(e),
+            Err(e) if listing => {
+                // A card that cannot be read now is listed on later from where that stood.
+                self.open &= matches!(e, Error::NotNow(_) | Error::Locked);
+                (self.opening, self.listing) = (None, false);
+                let why = format!("Cannot list the card: {e}");
+                say(News::Card(CardNews::Failed(why)));
+            }
+            // It is the card that cannot be read now and no single file, so all of it stays wanted.
+            Err(e) => {
+                self.resume = Some(Instant::now() + STALLED);
+                if !std::mem::replace(&mut self.told, true) {
+                    say(News::Note(format!("Cannot read the card: {e}")));
+                }
+            }
+        }
+        Ok(())
+    }
+
+    /// Open the card, or read its next page, which may bring no photo whose turn it is.
+    fn list(&mut self, camera: &mut Camera, say: &dyn Fn(News)) -> Result<()> {
+        if self.opening.is_some() {
+            self.open = !camera.open_card(card::Slot::One)?.is_empty();
+            (self.opening, self.listing) = (None, self.open);
+            say(News::Card(CardNews::Opened));
+            if !self.open {
+                say(News::Card(CardNews::Listed(Vec::new())));
+            }
+            return Ok(());
+        }
+        let page = camera.next_shots()?;
+        let last = page.is_none();
+        let mut shots = page.unwrap_or_default();
+        shots.retain(|shot| shot.files.iter().any(|f| PHOTOS.contains(&f.format)));
+        if last || !shots.is_empty() {
+            self.listing = false;
+            say(News::Card(CardNews::Listed(shots)));
+        }
+        Ok(())
+    }
+
+    /// Read a piece of the file under way, and land its shot once every file of it came.
+    fn piece(
+        &mut self,
+        camera: &mut Camera,
+        landing: &Mutex<Landing>,
+        model: &str,
+        say: &dyn Fn(News),
+    ) -> Result<()> {
+        let Some((shot, file)) = self.fetch.front() else {
+            return Ok(());
+        };
+        match camera.read(shot, file, self.bytes.len() as u64, PIECE) {
+            Ok((bytes, _)) => {
+                self.bytes.extend(bytes);
+                if (self.bytes.len() as u64) < file.size {
+                    self.tell(say);
+                    return Ok(());
+                }
+                let bytes = std::mem::take(&mut self.bytes);
+                self.came.push((file.name.clone(), Held::Fetched(bytes)));
+            }
+            Err(e @ (Error::Link(_) | Error::NotNow(_))) => return Err(e),
+            Err(e) => {
+                say(News::Note(format!("Cannot fetch {}: {e}", file.name)));
+                self.bytes.clear();
+            }
+        }
+        let id = shot.id;
+        self.fetch.pop_front();
+        self.done += 1;
+        let more = self.fetch.front().is_some_and(|(next, _)| next.id == id);
+        if !more && !self.came.is_empty() {
+            lock(landing).land(std::mem::take(&mut self.came), model, say);
+        }
+        self.tell(say);
+        Ok(())
+    }
+
+    /// Tell how the fetch stands.
+    fn tell(&self, say: &dyn Fn(News)) {
+        say(News::Card(CardNews::Fetching(Fetching {
+            done: self.done,
+            of: self.of,
+            bytes: self.bytes.len() as u64,
+            size: self.fetch.front().map_or(0, |(_, file)| file.size),
+        })));
+    }
+}
+
+/// Make the first of the previews wanted. One the camera cannot make is wanted no more.
+///
+/// It is asked of the shot's RAW where there is one, which took the a7C II 0.2 s where a JPEG took
+/// half a second.
+fn preview(camera: &mut Camera, slot: &Slot, say: &dyn Fn(News)) -> Result<()> {
+    let Some(shot) = lock(&slot.previews).front().cloned() else {
+        return Ok(());
+    };
+    let raw = shot.files.iter().find(|file| file.format == ARW);
+    let made = raw
+        .or(shot.files.first())
+        .map(|file| camera.preview(&shot, file, Size::Small));
+    if let Some(Err(e @ (Error::Link(_) | Error::NotNow(_)))) = made {
+        return Err(e);
+    }
+    // The app may want others by now.
+    lock(&slot.previews).retain(|wanted| wanted.id != shot.id);
+    match made {
+        Some(Ok(Preview::Jpeg(picture) | Preview::Heif(picture))) => {
+            say(News::Card(CardNews::Preview(shot.id, picture)));
+        }
+        Some(Err(e)) => tracing::debug!("no preview of shot {}: {e}", shot.id),
+        None => {}
+    }
+    Ok(())
+}
