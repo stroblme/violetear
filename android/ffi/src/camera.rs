@@ -162,11 +162,15 @@ pub enum CameraEvent {
     /// How the fetch from the card stands, after each piece of a file, `done` of `of` files being
     /// saved, waiting to be or given up with a [`CameraEvent::Note`], and `bytes` of the `size` of
     /// them all there. It is over once all are done, and 0 of 0 once stopped.
+    ///
+    /// One that was neither as the session ended goes on in the next one, `seeking` until the first
+    /// of the photos left is found on the card again.
     Fetching {
         done: u32,
         of: u32,
         bytes: u64,
         size: u64,
+        seeking: bool,
     },
     /// The session let go of the camera, with why where nobody asked it to.
     Ended {
@@ -262,8 +266,9 @@ pub struct CardShot {
 /// The camera of an open library, one session at a time on a thread of its own. The shots land in
 /// the library by the import's default template without their RAW files, which the phone does not
 /// keep, so a shot that is a RAW alone is only told of ([`CameraEvent::Note`]). Those that cannot
-/// land wait here, whatever becomes of the session, so the app keeps this for as long as shots
-/// wait. Kotlin's `close()` ends the session and lets go of the shots that wait.
+/// land wait here, whatever becomes of the session, and so do the photos of the card still to fetch,
+/// so the app keeps this for as long as there are any. Kotlin's `close()` ends the session and lets
+/// go of them all.
 #[derive(uniffi::Object)]
 pub struct CameraSession {
     root: PathBuf,
@@ -272,8 +277,9 @@ pub struct CameraSession {
     /// Drained by one caller ([`CameraSession::next_events`]).
     news: Mutex<mpsc::Receiver<News>>,
     session: Mutex<Option<Session>>,
-    /// The photos of the card listed so far, as far as the app has heard of them.
-    card: Mutex<Vec<Shot>>,
+    /// The photos of the card listed so far, as far as the app has heard of them, or `None` where it
+    /// waits for the card to be opened.
+    card: Mutex<Option<Vec<Shot>>>,
 }
 
 /// The session last started.
@@ -428,8 +434,9 @@ impl CameraSession {
     /// [`CameraEvent::CardOpened`] and then [`CameraEvent::CardListed`] answer, or
     /// [`CameraEvent::CardFailed`]. Nothing is asked of the card before.
     pub fn open_card(&self) {
-        // One that cannot be opened has no photos to show either.
-        lock(&self.card).clear();
+        // One that cannot be opened has no photos to show either, and what the session still lists
+        // for a fetch until then is none of this listing.
+        *lock(&self.card) = None;
         self.ask(Command::Card(CardCommand::Open));
     }
 
@@ -442,7 +449,7 @@ impl CameraSession {
     /// The photos of the card listed so far, without the first `skip`, each with whether `library`
     /// has it by its last walk, so asking again after a walk marks those saved since.
     pub fn card_shots(&self, library: &PhotoLibrary, skip: u32) -> Answer<Vec<CardShot>> {
-        let shots: Vec<Shot> = (lock(&self.card).iter().skip(skip as usize))
+        let shots: Vec<Shot> = (lock(&self.card).iter().flatten().skip(skip as usize))
             .cloned()
             .collect();
         (shots.iter().filter_map(|shot| Some((shot, shown(shot)?))))
@@ -490,9 +497,13 @@ impl CameraSession {
         self.ask(Command::Card(CardCommand::Fetch(self.numbered(&numbers))));
     }
 
-    /// Stop the fetch, which lets go of the file under way and of those not begun.
+    /// Stop the fetch, which lets go of the file under way and of those not begun, or of those left
+    /// where the camera went away.
     pub fn stop_fetch(&self) {
+        // In its turn after a fetch the session has not heard of yet, and at once where it is over
+        // or the camera answers no more.
         self.ask(Command::Card(CardCommand::Stop));
+        lock(&self.landing).stop_fetch(&|news| _ = self.tell.send(news));
     }
 
     /// Try to land the shots that wait again, which [`CameraEvent::Waiting`] says the outcome of.
@@ -529,7 +540,7 @@ impl CameraSession {
     /// The photos listed that `numbers` name, in their order.
     fn numbered(&self, numbers: &[u32]) -> Vec<Shot> {
         let card = lock(&self.card);
-        let named = |number: &u32| card.iter().find(|shot| shot.id == *number).cloned();
+        let named = |number: &u32| (card.iter().flatten().find(|s| s.id == *number)).cloned();
         numbers.iter().filter_map(named).collect()
     }
 
@@ -542,7 +553,7 @@ impl CameraSession {
         Some(match news {
             News::Connected(name) => {
                 // A number may name another shot in another session.
-                lock(&self.card).clear();
+                *lock(&self.card) = None;
                 CameraEvent::Connected { name }
             }
             News::Frame => CameraEvent::Frame,
@@ -564,12 +575,12 @@ impl CameraSession {
             News::Note(text) => CameraEvent::Note { text },
             News::Transfer(_) => return None,
             News::Card(CardNews::Opened) => {
-                lock(&self.card).clear();
+                *lock(&self.card) = Some(Vec::new());
                 CameraEvent::CardOpened
             }
             News::Card(CardNews::Listed(shots)) => {
                 let end = shots.is_empty();
-                lock(&self.card).extend(shots);
+                lock(&self.card).as_mut()?.extend(shots);
                 CameraEvent::CardListed { end }
             }
             News::Card(CardNews::Failed(why)) => CameraEvent::CardFailed { why },
@@ -584,6 +595,7 @@ impl CameraSession {
                 of: now.of as u32,
                 bytes: now.bytes,
                 size: now.size,
+                seeking: now.seeking,
             },
             News::Ended(why) => CameraEvent::Ended { why },
         })
@@ -873,6 +885,91 @@ mod tests {
         assert_eq!(session.card_shots(&library, 0).unwrap(), []);
         session.end();
         assert_eq!(phone.ends(), None);
+    }
+
+    #[test]
+    fn a_fetch_goes_on_over_a_new_login_under_other_numbers_and_one_stopped_meanwhile_does_not() {
+        use colibri_camera::card::{self, File, Kind};
+        let dir = tempfile::tempdir().unwrap();
+        // The photo DSC0000<n>.JPG as the shot of any number, in three pieces.
+        const SIZE: usize = 600_000;
+        let photo = |n: u8| [PHOTO, &vec![n; SIZE - PHOTO.len()]].concat();
+        let shot = |number: u32, n: u64| Shot {
+            slot: card::Slot::One,
+            id: number,
+            kind: Kind::Still,
+            created: n,
+            changed: n,
+            taken: 1_754_203_436_250 + n * 60_000,
+            rating: 0,
+            protected: false,
+            files: vec![File {
+                id: 1,
+                name: format!("DSC0000{n}.JPG"),
+                format: JPEG,
+                size: SIZE as u64,
+                pixels: None,
+            }],
+        };
+        let fake = Fake::new(PHOTO.to_vec());
+        fake.card_of(vec![shot(1, 1), shot(2, 2), shot(3, 3)], move |shot, _| {
+            photo(shot.created as u8)
+        });
+        let camera = camera(&fake);
+        let phone = Phone::trusting(&camera, dir.path());
+        let session = &phone.session;
+        let fetching = |event: &CameraEvent| match event {
+            CameraEvent::Fetching {
+                done, of, seeking, ..
+            } => Some((*done, *of, *seeking)),
+            _ => None,
+        };
+        let connect = || {
+            phone.connect(PASSWORD);
+            phone.is_connected();
+        };
+        connect();
+        session.open_card();
+        phone.hears(|event| (*event == CameraEvent::CardListed { end: false }).then_some(()));
+        fake.hang_up_after(4);
+        session.fetch(vec![1, 2, 3]);
+        assert_eq!(phone.lands(), ["2025/2025-08-03/DSC00001.JPG"]);
+        assert!(phone.ends().is_some());
+
+        fake.card(vec![shot(1, 2), shot(2, 3), shot(3, 1)]);
+        connect();
+        assert_eq!(phone.hears(fetching), (1, 3, true));
+        let mut landed = [phone.lands(), phone.lands()].concat();
+        landed.sort();
+        let left = [
+            "2025/2025-08-03/DSC00002.JPG",
+            "2025/2025-08-03/DSC00003.JPG",
+        ];
+        assert_eq!(landed, left);
+        assert_eq!(phone.hears(fetching), (3, 3, false));
+        for (rel, n) in left.iter().zip(2..) {
+            assert!(std::fs::read(dir.path().join(rel)).unwrap() == photo(n));
+        }
+
+        session.open_card();
+        phone.hears(|event| (*event == CameraEvent::CardListed { end: false }).then_some(()));
+        fake.hang_up_after(1);
+        session.fetch(vec![1, 2]);
+        assert!(phone.ends().is_some());
+        session.stop_fetch();
+        assert_eq!(phone.hears(fetching), (0, 0, false));
+        connect();
+        session.end();
+        let told = phone.hears(|event| match event {
+            CameraEvent::Ended { why } => Some(why.clone()),
+            event => fetching(event).map(|stands| Some(format!("{stands:?}"))),
+        });
+        assert_eq!(told, None);
+
+        // What is listed before the card is opened anew is none of the new listing.
+        session.open_card();
+        let late = News::Card(CardNews::Listed(vec![shot(1, 1)]));
+        assert_eq!(session.event(late), None);
     }
 
     #[test]

@@ -8,7 +8,7 @@
 
 pub mod card;
 
-use card::{Card, CardCommand, CardNews};
+use card::{Card, CardCommand, CardNews, Fetch};
 use colibri_camera::card::{ARW, File, JPEG, Shot as CardShot};
 use colibri_camera::ftp::{Heard, Receiver, Transfer, Upload};
 use colibri_camera::{Frame, Prop, SETTINGS, Shot, Transport, Value};
@@ -159,6 +159,8 @@ pub struct Landing {
     hashes: Mutex<Hashes>,
     /// Whether a session's RAW files are let go of.
     no_raws: bool,
+    /// What is still to fetch from the camera's card.
+    fetch: Fetch,
 }
 
 impl Landing {
@@ -170,6 +172,7 @@ impl Landing {
             waiting: VecDeque::new(),
             hashes: Mutex::default(),
             no_raws: false,
+            fetch: Fetch::default(),
         }
     }
 
@@ -205,6 +208,21 @@ impl Landing {
     /// Let go of the shots that wait, which the user gave up.
     pub fn give_up(&mut self) {
         self.waiting.clear();
+    }
+
+    /// Let go of all that is still to fetch from the card, in this session or the next.
+    pub fn stop_fetch(&mut self, say: &dyn Fn(News)) {
+        self.fetch = Fetch::default();
+        self.fetch.tell(say);
+    }
+
+    /// Leave what is still to fetch to the next session, whose numbers for it are its own, with the
+    /// files that came of a shot landed, whose others land beside them then.
+    fn leave_fetch(&mut self, camera: &str, say: &dyn Fn(News)) {
+        let came = self.fetch.lose();
+        if !came.is_empty() {
+            self.land(came, camera, say);
+        }
     }
 
     /// Whether a file of this name is landed and not let go of.
@@ -328,7 +346,7 @@ pub fn session(
     // Whether the tab was told that the camera holds a point.
     let mut held = false;
     // What is to do for the card, and whether the last turn was its and not the live view's.
-    let (mut card, mut carded) = (Card::default(), false);
+    let (mut card, mut carded) = (Card::begin(landing, &model, say), false);
     let failed = loop {
         // As it was while the tab has them tried again, which the camera need not wait for.
         if let Ok(landing) = landing.try_lock() {
@@ -390,7 +408,7 @@ pub fn session(
         let viewing = live && Instant::now() >= resume;
         let step = quiet && !(viewing && carded);
         let wait = match (viewing, waiting) {
-            _ if step && card.ready(&camera, slot, full) => Duration::ZERO,
+            _ if step && card.ready(&camera, slot, landing) => Duration::ZERO,
             (false, _) => POLL,
             (true, false) => Duration::ZERO,
             (true, true) => RETRY,
@@ -418,9 +436,9 @@ pub fn session(
             say(News::Point(holds));
         }
         // Asked again, as the poll may have found a shot.
-        carded = step && card.ready(&camera, slot, full);
+        carded = step && card.ready(&camera, slot, landing);
         if carded {
-            if let Err(e) = card.step(&mut camera, slot, landing, full, &model, say) {
+            if let Err(e) = card.step(&mut camera, slot, landing, &model, say) {
                 break Some(format!("Cannot reach the camera: {e}"));
             }
             continue;
@@ -460,6 +478,13 @@ pub fn session(
     for shot in camera.rest() {
         lock(landing).land(read(shot), &model, say);
     }
+    // What was asked of the card since the camera last answered counts for the next session.
+    for asked in asked.try_iter() {
+        if let Command::Card(asked) = asked {
+            card.ask(asked, landing, say);
+        }
+    }
+    lock(landing).leave_fetch(&model, say);
     if failed.is_none()
         && let Err(e) = camera.close()
     {

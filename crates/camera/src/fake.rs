@@ -125,6 +125,10 @@ struct State {
     zone: i64,
     /// How many requests of its card it still answers with "not now".
     not_now: u32,
+    /// How many pieces of a file it still hands over before it goes away, and whether it is gone,
+    /// which it is until the next session.
+    pieces: Option<u32>,
+    gone: bool,
 }
 
 impl Fake {
@@ -170,6 +174,8 @@ impl Fake {
             clock: CLOCK.to_vec(),
             zone: ZONE,
             not_now: 0,
+            pieces: None,
+            gone: false,
         })))
     }
 
@@ -295,6 +301,12 @@ impl Fake {
         state.clock[CLOCK_ZONE..CLOCK_ZONE + offset.len()].copy_from_slice(offset.as_bytes());
         state.clock[CLOCK.len() - 1] = summer.into();
         state.zone = zone;
+    }
+
+    /// Hand over so many more `pieces` of files and go away as the next one is asked for, as a camera
+    /// out of the network's reach, until the next session is opened.
+    pub fn hang_up_after(&self, pieces: u32) {
+        self.state().pieces = Some(pieces);
     }
 
     /// Answer the next `times` requests of the card with "not now".
@@ -702,6 +714,16 @@ impl Transport for Fake {
         }
         state.sent.push(bytes.to_vec());
         let container = Container::parse(bytes).ok_or(Error::Garbled("a container"))?;
+        state.gone &= container.code != ptp::OPEN_SESSION;
+        if container.code == card::PIECE
+            && let Some(left) = state.pieces
+        {
+            state.pieces = left.checked_sub(1);
+            state.gone = left == 0;
+        }
+        if state.gone {
+            return Err(Error::Link("the fake camera hung up".into()));
+        }
         match container.kind {
             ptp::COMMAND
                 if matches!(

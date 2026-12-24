@@ -154,9 +154,10 @@ fn a_full_landing_leaves_shots_in_the_camera_until_there_is_room() {
 
 /// When [`PHOTO`] was taken by its camera's clock, in milliseconds, with what EXIF leaves out.
 const TAKEN: u64 = 1_754_203_436_250;
-/// The settings that say whether the card can be read, and the requests of a live-view frame, which
-/// is described first, of a piece and of a preview.
+/// The settings that say whether the card can be read, and the requests of its days, of a live-view
+/// frame, which is described first, of a piece and of a preview.
 const READABLE: u16 = 0xd1d4;
+const DAYS: u16 = 0x923b;
 const FRAMES: u16 = 0x1008;
 const PIECES: u16 = 0x923d;
 const PREVIEWS: u16 = 0x923e;
@@ -346,6 +347,153 @@ fn a_fetch_stopped_in_the_middle_leaves_nothing_behind_and_the_session_goes_on()
     assert!(matches!(told.last(), Some(News::Ended(None))));
 }
 
+/// Fetch the first `asked` of `shots`, which `fake` holds, in a session that ends as the camera goes
+/// away in the middle of the second one.
+///
+/// Each file is the photo its name counts to, so it stays the same whatever number its shot gets.
+fn break_off(fake: &Fake, landing: &Mutex<Landing>, shots: &[CardShot], asked: usize) {
+    let named = |shot: &CardShot| shot.files[0].name[3..8].parse().unwrap();
+    fake.card_of(shots.to_vec(), move |shot, _| large(named(shot)));
+    // A file has three.
+    fake.hang_up_after(4);
+    let told = run(fake, landing, &Slot::default(), |news, ask| {
+        if matches!(news, News::Connected(_)) {
+            let fetch = CardCommand::Fetch(shots[..asked].to_vec());
+            ask.send(Command::Card(fetch)).unwrap();
+        }
+        false
+    });
+    assert!(matches!(told.last(), Some(News::Ended(Some(_)))));
+    let stood = told.iter().filter_map(fetching).next_back().unwrap();
+    assert_eq!((stood.done, stood.bytes), (1, 600_000 + 262_144));
+}
+
+#[test]
+fn a_fetch_the_camera_broke_off_goes_on_in_the_next_session_by_what_the_photos_are() {
+    let tmp = tempfile::tempdir().unwrap();
+    let landing = Landing::new(tmp.path().to_path_buf(), "{name}".into()).without_raws();
+    let landing = Mutex::new(landing);
+    let fake = Fake::of(vec![large(1)]);
+    let shots: Vec<CardShot> = (1..=4).map(|n| on_card(n, &[JPEG])).collect();
+    break_off(&fake, &landing, &shots, 4);
+
+    // Neither a camera that is not found again nor a session called off as it connects lets go of it.
+    let quiet = |link: colibri_camera::Result<Box<dyn Transport>>| {
+        let (_, asked) = mpsc::channel();
+        session(|| link, &landing, &asked, &|_| {}, &Slot::default());
+    };
+    quiet(Err(colibri_camera::Error::Link("gone".into())));
+    quiet(Ok(Box::new(fake.clone())));
+
+    // The camera counts anew, the fourth photo was deleted, and the second one's number names one of
+    // its name and its size that was taken a day later.
+    let by = |id: u32, shot: &CardShot| CardShot { id, ..shot.clone() };
+    let mut other = shots[1].clone();
+    other.taken += 24 * 60 * 60 * 1000;
+    fake.card(vec![
+        other,
+        by(12, &shots[1]),
+        by(13, &shots[2]),
+        by(4, &shots[0]),
+    ]);
+    let before = asked_of(&fake, PIECES).len();
+    let told = run(&fake, &landing, &Slot::default(), |news, ask| {
+        if matches!(news, News::Connected(_)) {
+            // As the card's screen does that showed before.
+            ask.send(Command::Card(CardCommand::Open)).unwrap();
+        }
+        is_over(news)
+    });
+    assert!(matches!(told.last(), Some(News::Ended(None))));
+    let stood: Vec<_> = told.iter().filter_map(fetching).collect();
+    let stands = |done: usize, seeking| card::Fetching {
+        done,
+        of: 4,
+        bytes: done as u64 * 600_000,
+        size: 4 * 600_000,
+        seeking,
+    };
+    assert_eq!(stood[..2], [&stands(1, true), &stands(1, false)]);
+    assert_eq!(stood.last(), Some(&&stands(4, false)));
+    let notes = told.iter().filter_map(|news| match news {
+        News::Note(note) => Some(&**note),
+        _ => None,
+    });
+    assert!(notes.eq(["1 photo left to fetch was not found on the card"]));
+    // Each whole, the one that was under way too, in the listing's order.
+    let pieces = asked_of(&fake, PIECES).split_off(before);
+    let pieces: Vec<_> = pieces.iter().map(|piece| (piece[0], piece[2])).collect();
+    let whole = |id: u32| [0, 262_144, 524_288].map(|at| (id, at));
+    assert_eq!(pieces, [whole(13), whole(12)].concat());
+    let landed = |news: &&News| matches!(news, News::Landed(_));
+    assert_eq!(told.iter().filter(landed).count(), 2);
+    let there = ["DSC00001.JPG", "DSC00002.JPG", "DSC00003.JPG"];
+    assert_eq!(names(tmp.path()), there);
+    for (name, n) in there.iter().zip(1..) {
+        assert!(std::fs::read(tmp.path().join(name)).unwrap() == large(n));
+    }
+}
+
+#[test]
+fn what_is_left_of_a_fetch_is_looked_for_until_the_card_can_be_read_and_again_as_it_is_opened() {
+    let tmp = tempfile::tempdir().unwrap();
+    let landing = Mutex::new(Landing::new(tmp.path().to_path_buf(), "{name}".into()));
+    let fake = Fake::of(vec![large(1)]);
+    // The day's last ones, which its second page brings.
+    let shots: Vec<CardShot> = (1..=150).rev().map(|n| on_card(n, &[JPEG])).collect();
+    break_off(&fake, &landing, &shots, 3);
+
+    fake.change(READABLE, 0);
+    let opened = Mutex::new(false);
+    let told = run(&fake, &landing, &Slot::default(), |news, ask| {
+        match news {
+            News::Note(why) => {
+                assert!(why.contains("FTP Transfer"), "{why}");
+                fake.change(READABLE, 1);
+            }
+            News::Card(CardNews::Listed(_)) if !std::mem::replace(&mut *lock(&opened), true) => {
+                ask.send(Command::Card(CardCommand::Open)).unwrap();
+            }
+            _ => {}
+        }
+        is_over(news)
+    });
+    assert!(matches!(told.last(), Some(News::Ended(None))));
+    let count = |of: fn(&News) -> bool| told.iter().filter(|news| of(news)).count();
+    assert_eq!(count(|news| matches!(news, News::Note(_))), 1);
+    assert_eq!(
+        count(|news| matches!(news, News::Card(CardNews::Opened))),
+        2
+    );
+    let there = ["DSC00148.JPG", "DSC00149.JPG", "DSC00150.JPG"];
+    assert_eq!(names(tmp.path()), there);
+}
+
+#[test]
+fn a_fetch_stopped_between_two_sessions_is_gone_and_the_next_one_counts_from_its_start() {
+    let tmp = tempfile::tempdir().unwrap();
+    let landing = Mutex::new(Landing::new(tmp.path().to_path_buf(), "{name}".into()));
+    let fake = Fake::of(vec![large(1)]);
+    let shots: Vec<CardShot> = (1..=3).map(|n| on_card(n, &[JPEG])).collect();
+    break_off(&fake, &landing, &shots, 3);
+
+    let told = Mutex::new(Vec::new());
+    lock(&landing).stop_fetch(&|news| lock(&told).push(news));
+    let told = told.into_inner().unwrap();
+    assert_eq!(fetching(&told[0]), Some(&card::Fetching::default()));
+    let told = run(&fake, &landing, &Slot::default(), |news, ask| {
+        if matches!(news, News::Connected(_)) {
+            let fetch = CardCommand::Fetch(shots[2..].to_vec());
+            ask.send(Command::Card(fetch)).unwrap();
+        }
+        is_over(news)
+    });
+    assert!(matches!(told.last(), Some(News::Ended(None))));
+    assert!(told.iter().filter_map(fetching).all(|now| now.of == 1));
+    assert!(asked_of(&fake, DAYS).is_empty(), "it looked for them");
+    assert_eq!(names(tmp.path()), ["DSC00001.JPG", "DSC00003.JPG"]);
+}
+
 #[test]
 fn a_file_fetched_that_cannot_land_waits_and_holds_back_the_next_until_the_folder_takes_it() {
     let tmp = tempfile::tempdir().unwrap();
@@ -446,7 +594,7 @@ fn a_card_locked_by_ftp_transfer_is_told_and_read_again_once_it_can_be() {
                 News::Connected(_) => ask(CardCommand::Open),
                 News::Card(CardNews::Failed(why)) => {
                     assert!(why.contains("FTP Transfer"), "{why}");
-                    assert!(asked_of(&fake, 0x923b).is_empty());
+                    assert!(asked_of(&fake, DAYS).is_empty());
                     // The session shoots on.
                     fake.press();
                 }
