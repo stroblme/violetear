@@ -12,6 +12,9 @@ license.workspace = true
 # `Fake`, a camera answering PTP over memory, for the window's drills. The crate's tests have it
 # without the feature.
 fake = []
+# The login where there is no `ssh` program (`login`), for Android, and for this crate's tests and
+# examples. The desktop keeps to the system's `ssh` and stays without it.
+login = ["dep:russh", "dep:tokio"]
 
 [dependencies]
 thiserror.workspace = true
@@ -23,18 +26,14 @@ sha2 = "0.11"
 base64 = "0.23"
 # The file an upload is written to until it is whole (`ftp`), and the tests' folders.
 tempfile.workspace = true
-
-# The login where there is no `ssh` program (`login`), Apache-2.0. Its default features would bring
-# aws-lc-rs and the RSA crate.
-[target.'cfg(target_os = "android")'.dependencies]
-russh.workspace = true
-tokio.workspace = true
+# The SSH of `login`, Apache-2.0. Its default features would bring aws-lc-rs and the RSA crate.
+russh = { workspace = true, optional = true }
+tokio = { workspace = true, optional = true }
 
 [dev-dependencies]
+# Itself, which gives its tests and examples the features and no build of the desktop.
+colibri-camera = { workspace = true, features = ["fake", "login"] }
 # The shoot example's dump of each container, with `-v`.
 tracing-subscriber.workspace = true
-# The login's tests, which run on the desktop.
-russh.workspace = true
-tokio.workspace = true
 # The card example's times.
 chrono.workspace = true

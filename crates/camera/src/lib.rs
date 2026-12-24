@@ -22,8 +22,8 @@
 
 pub mod card;
 pub mod ftp;
-// The desktop logs in through the system's `ssh`, and only its tests build this.
-#[cfg(any(test, target_os = "android"))]
+// The desktop logs in through the system's `ssh` and leaves this out.
+#[cfg(feature = "login")]
 pub mod login;
 pub mod mac;
 mod ptp;

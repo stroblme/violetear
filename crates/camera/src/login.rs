@@ -1,6 +1,6 @@
 //! The way in to a camera's PTP/IP where there is no `ssh` program, as on Android, through the
 //! russh crate. It logs in as `ssh.rs` has the system's ssh do, which the desktop keeps to, so
-//! only the desktop's tests build this.
+//! only the feature `login` builds this.
 //!
 //! A port on 127.0.0.1 is open to every app on a phone, so none listens here. Each connection
 //! PTP/IP makes is one end of a socket pair, and a task carries the other end over a channel of
