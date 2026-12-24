@@ -17,6 +17,7 @@
 //!   camera's own number, as 560 for f/5.6 and 65736 for 1/200
 //! - `card 4000 14` puts another card in with as many shots, each file filled up to about so many
 //!   MB, and `card 0` an empty one
+//! - `renumber` gives the card's shots other numbers, so that an old one names another shot
 //! - `slow on` takes as long over the card as the a7C II over Wi-Fi, until `slow off`
 //! - `ftp on` locks the card as FTP Transfer does while it is on, until `ftp off`
 //! - `password <new>` takes that one alone, so the one the app keeps is refused
@@ -64,16 +65,20 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     });
     let photos: Arc<Vec<_>> = Arc::new(photos.collect::<image::ImageResult<_>>()?);
     let fake = Fake::of(shot);
-    let put_in = |count: usize, mb: usize| {
+    // `by` is what a shot's number is above that in its files' names.
+    let put_in = |count: usize, mb: usize, by: u32| {
         let shots = taken(count).into_iter().zip(1..).map(|(taken, number)| {
             // Some larger and some smaller, and none cut short.
             let (photo, _, pixels) = in_turn(&photos, number);
             let len = (mb * 1_000_000 * (6 + number as usize % 9) / 10).max(photo.len());
-            on_card(number, taken, len as u64, *pixels)
+            Shot {
+                id: number + by,
+                ..on_card(number, taken, len as u64, *pixels)
+            }
         });
         let (shots, photos) = (shots.collect(), photos.clone());
         fake.card_of(shots, move |shot, size| {
-            let (photo, [small, large], _) = in_turn(&photos, shot.id);
+            let (photo, [small, large], _) = in_turn(&photos, shot.id - by);
             match size {
                 Some(Size::Small) => small.clone(),
                 Some(Size::Large) => large.clone(),
@@ -85,7 +90,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             }
         });
     };
-    put_in(count, 0);
+    let (mut held, mut by) = ((count, 0), 0);
+    put_in(count, 0, by);
     let mut camera = StandIn::start(fake.clone(), port)?;
     println!(
         "a camera at {}, user {USER}, password {PASSWORD}",
@@ -101,10 +107,15 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             ["press", "raw"] => fake.press_raw(),
             ["raw", on @ ("on" | "off")] => fake.raw(on == "on"),
             ["card", count, ref mb @ ..] if let Ok(count) = count.parse() => {
-                put_in(
+                held = (
                     count,
                     mb.first().and_then(|mb| mb.parse().ok()).unwrap_or(0),
                 );
+                put_in(held.0, held.1, by);
+            }
+            ["renumber"] => {
+                by += 3;
+                put_in(held.0, held.1, by);
             }
             ["slow", on @ ("on" | "off")] => fake.slow(on == "on"),
             ["ftp", on @ ("on" | "off")] => fake.change(READABLE, (on == "off").into()),
