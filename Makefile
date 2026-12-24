@@ -331,8 +331,9 @@ android-check: $(LIBRARY)/.gen-library
 	$(CARGO) fmt --all --check
 	$(CARGO) clippy -p colibri-android --all-targets --locked -- -D warnings
 	COLIBRI_TEST_LIBRARY=$(abspath $(LIBRARY)) $(CARGO) test -p colibri-android --locked
-	@# The camera crate as Android builds it, its USB left out, and the FFI crate's Android-only code.
-	$(CARGO) ndk $(foreach abi,$(ANDROID_ABIS),-t $(abi)) clippy -p colibri-camera -p colibri-android --locked -- -D warnings
+	@# The camera crate as Android builds it, its USB left out and its login in, the tethering crate
+	@# on it, and the FFI crate's Android-only code.
+	$(CARGO) ndk $(foreach abi,$(ANDROID_ABIS),-t $(abi)) clippy -p colibri-camera -p colibri-tether -p colibri-android --locked -- -D warnings
 	$(MAKE) android
 	@# Android 15 runs some devices with 16 KB pages, where a library laid out for 4 KB does not
 	@# load at all, so every LOAD segment must be aligned to 0x4000. A library with no segment

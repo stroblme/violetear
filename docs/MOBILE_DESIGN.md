@@ -179,7 +179,7 @@ Around that sit a gallery over a library folder, a remote control for the camera
 ## Building
 
 - `make apk` builds the debug APKs and `make apk-release` the unsigned release ones, while Gradle runs the cross build (`make android`) and the bindings (`make bindings`) itself.
-- `make android-check` is the gate, with formatting, clippy and the FFI crate's tests on the host, clippy of the camera and FFI crates for Android, the cross build and the 16 KB check, which fails for an ABI without its library, and `make android-test` runs the app's unit tests.
+- `make android-check` is the gate, with formatting, clippy and the FFI crate's tests on the host, clippy of the camera, tethering and FFI crates for Android, the cross build and the 16 KB check, which fails for an ABI without its library, and `make android-test` runs the app's unit tests.
 - A machine building the app needs the Android SDK and NDK, a JDK 21 and cargo-ndk, and `make android-tools` adds cargo-ndk and the Rust targets.
 
 ## What is not here yet
