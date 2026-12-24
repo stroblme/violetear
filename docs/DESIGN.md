@@ -385,7 +385,10 @@ It follows the [GNOME Human Interface Guidelines](https://developer.gnome.org/hi
   The a7C II took this login in 0.4 s with PTP/IP up, its settings and a live-view frame after it (2026-12-24), which the `wifi` example shows with `--russh`.
 - **The card** (`camera::card`) is listed, previewed and fetched over the session that shoots, with no mode of its own, since such a mode locks the camera's buttons.
   How the camera does it is known from public projects, alpha2go and RawLab above all, of which only the facts were taken and no code.
-  On an a7C II (firmware 2.00) the listing, a small preview and a whole RAW worked on 2026-12-24, 64 KB of preview in 168 ms and 25 MB of RAW in 36.9 s.
+  On an a7C II (firmware 2.00) all of it worked over Wi-Fi on 2026-12-24.
+  It listed 4008 shots of 106 days in 11 s with the newest day there after 0.3 s, and a shot kept its number over a new connection.
+  A small preview is 160 by 120 pixels and took 0.2 s of a RAW and half a second of a JPEG, a large one is 1616 by 1080 and took between 0.6 and 8 s.
+  A file comes at 0.7 MB/s, in pieces of 256 KiB as fast as in pieces of 4 MiB.
   The crate's `card` example is a trial of it over Wi-Fi in which each step says what it asks and why that is safe, and the first one refused or unanswered ends it.
   Operation `0x923b` names the days a slot holds shots of, `0x923c` lists up to 100 shots from a start time on, `0x923d` reads a piece of a file and `0x923e` makes a small or a large preview, a JPEG or a HEIF.
   The list is the one request that can hurt, since an empty card never answers it, which costs the session, and a shape of it nobody published crashed an a6700.
