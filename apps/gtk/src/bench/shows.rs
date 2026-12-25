@@ -385,7 +385,7 @@ async fn legs(window: &Rc<Window>, dav: &Dav, shots: Option<PathBuf>) {
 }
 
 /// Print how long after its last key a search by content shows the closest of `photos` photos, each
-/// with a random vector, of which the words come close to about 3 %, with the load beside it.
+/// with a random vector, of which the words come close to about 7 %, with the load beside it.
 async fn bulk(window: &Rc<Window>, photos: usize) {
     let win = window.window.downgrade();
     let root = std::env::temp_dir().join("bulk");

@@ -10,10 +10,13 @@ use super::{flag_code, kind_code, label_code};
 use crate::query::{Query, Term};
 use crate::{Error, Result};
 
-/// The cosine a photo's vector and the words' lie over where the photo shows what they say. Of 900
-/// captioned web photos and 14 common words it kept 75 % of the photos whose captions name the word
-/// in English and 67 % in German (2026-12-24).
-const CUTOFF: f64 = 0.07;
+/// The cosine a photo's vector and the words' lie over where the photo shows what they say, which
+/// only takes the tail off a list that has the closest first. Of 900 captioned web photos and some
+/// 120 searches in each language it kept 86 % of the photos whose captions name the thing in
+/// English and 80 % in German, and listed 8 % of all. Among 100 photos 1 % of the searches for
+/// something they show ended empty, where 0.07 left 6 % empty in English and 9 % in German
+/// (2026-12-25).
+const CUTOFF: f64 = 0.05;
 
 /// `q` as a condition, the values its `?2`, `?3`… take, in order, as the statement it goes into
 /// binds `?1` itself, and how close a photo comes to what `q` wants shown, `None` where it wants

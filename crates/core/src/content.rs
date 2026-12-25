@@ -304,7 +304,7 @@ mod tests {
             "cut to what the model takes"
         );
         let grey = model.image(&photo([128; 3])).unwrap();
-        assert!(cosine(&grey, &model.text("red").unwrap()).abs() < 0.07);
+        assert!(cosine(&grey, &model.text("red").unwrap()).abs() < 0.05);
     }
 
     #[test]

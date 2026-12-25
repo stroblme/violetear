@@ -398,8 +398,9 @@ mod tests {
         for (at, (rel, vector)) in [
             ("unseen.jpg", None),
             ("damaged.jpg", Some(None)),
-            // Its cosine to red is 0.04, under the cutoff.
+            // Their cosines to red are 0.04 and 0.06, either side of the cutoff.
             ("green.jpg", Some(Some([5, 127, 0]))),
+            ("moss.jpg", Some(Some([8, 127, 0]))),
             ("orange.jpg", Some(Some([127, 60, 0]))),
             ("yellow.jpg", Some(Some([100, 100, 0]))),
             ("red.jpg", Some(Some([90, 0, 0]))),
@@ -421,18 +422,20 @@ mod tests {
             let photos = index.photos("", true, &Query::parse(q)).unwrap();
             photos.into_iter().map(|p| p.rel).collect()
         };
-        assert_eq!(found("shows:red"), ["red.jpg", "orange.jpg", "yellow.jpg"]);
+        let red = ["red.jpg", "orange.jpg", "yellow.jpg", "moss.jpg"];
+        assert_eq!(found("shows:red"), red);
         assert_eq!(found("shows:red path:e.jpg"), ["orange.jpg"]);
         assert_eq!(found("shows:blue"), [""; 0]);
         // Orange is closer to red, and yellow to both together.
-        assert_eq!(found("shows:red shows:green"), ["yellow.jpg", "orange.jpg"]);
+        let both = ["yellow.jpg", "orange.jpg", "moss.jpg"];
+        assert_eq!(found("shows:red shows:green"), both);
         assert_eq!(found("shows:red -shows:green"), ["red.jpg"]);
         let not_red = ["unseen.jpg", "damaged.jpg", "green.jpg"];
         assert_eq!(found("-shows:red"), not_red);
 
         let red = Query::parse("shows:red");
-        assert_eq!(index.timeline("", &red).unwrap().days, [(taken, 3)]);
-        assert_eq!(index.located("", &red).unwrap().len(), 3);
+        assert_eq!(index.timeline("", &red).unwrap().days, [(taken, 4)]);
+        assert_eq!(index.located("", &red).unwrap().len(), 4);
         // The words' own error comes through as it is.
         let failed = index.photos("", true, &Query::parse("shows:mauve"));
         assert_eq!(failed, Err(Error::Decode("no word mauve".to_string())));
@@ -450,7 +453,7 @@ mod tests {
         }
     }
 
-    /// Times a search by content over 50,000 random vectors, which about 3 % of them pass.
+    /// Times a search by content over 50,000 random vectors, which about 8 % of them pass.
     #[test]
     #[ignore = "a timing, run with --release --ignored --nocapture"]
     fn shows_in_50000_photos() {
