@@ -633,7 +633,8 @@ It follows the [GNOME Human Interface Guidelines](https://developer.gnome.org/hi
   A login password in place of the app password made each request several times slower, the first walk taking 15 s, a reopen 1.2 s and a preview 0.6 s.
 - **A photo's EXIF** comes from a ranged `GET` of its first 64 KiB, a JPEG's largest APP1 segment, grown once to 1 MiB where the head ended inside its metadata (`exif::read_head`).
   A TIFF counts as cut short under 1 MiB, the core's own first read of one, since its directories may lie anywhere in it, and a TIFF whose EXIF lies past that reads none over WebDAV.
-  A JPEG, PNG or WebP without EXIF costs the grown read too, as the EXIF crate looks for it up to the file's end, while a format the crate does not parse, as a CR3, never does.
+  A JPEG, PNG or WebP without EXIF costs the grown read too, as the EXIF crate looks for it up to the file's end, while a format the crate does not parse, as a RAF, never does.
+  A CR3's comes through rawler from the same 64 KiB, as Canon's box of it ended within the first 41 KB in 45 samples of 26 cameras.
   Sidecars are fetched whole, and a video or an empty placeholder is not read, as the core reads nothing from either.
 - **Watching** has no inotify to go by, so the worker walks again every 30 s (`POLL`), as often as the Nextcloud desktop client asks, and at once after a delete, and finds the root's etag unmoved at the cost of one request.
   A walk that listed anything reports each row it wrote as `Event::Changed` or `Event::Removed` as it writes it, and then `Event::Walked`, while one that found the root's etag unmoved says nothing.
