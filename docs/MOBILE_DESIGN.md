@@ -20,7 +20,7 @@ Around that sit a gallery over a library folder, a remote control for the camera
 
 ### Libraries
 
-- A centred column holds the name, one line saying what to choose, the permission while it is missing, one button and the libraries used before as plain rows.
+- A centred column holds the name, the permission while it is missing, one button and the libraries used before as plain rows.
   Each row has a folder before the library's name and its path below it, last used first and ten at most, as the desktop keeps its recent list.
 - Choose folder opens the system's folder picker, and the library opens by the real path the picked folder's document id spells out, on shared storage or a removable volume.
   A folder of Downloads opens by the path its `raw:` id spells out, and one whose provider names no path is refused with a line asking for it from this phone's own storage.
@@ -28,7 +28,7 @@ Around that sit a gallery over a library folder, a remote control for the camera
 - A library used before is refused with its reason in the `Snackbar` while access is missing, since a walk without it would find the folder empty.
 - A library whose folder is gone shows dimmed with a Remove button until it is removed, as on the desktop, looked for again on each return to the app, and a tap on it says why it does not open.
 - A start from the launcher skips this screen for the library opened last, unless access is missing, and one whose folder is gone comes back here with the reason.
-- A pick leaves the screen at once for the library's own, which reads "Opening library…" over the bar while the index opens, and a folder that cannot be opened comes back here and says why in the `Snackbar`.
+- A pick leaves the screen at once for the library's own, which reads "Looking for photos…" under the bar while the index opens, and a folder that cannot be opened comes back here and says why in the `Snackbar`.
 
 ### Library
 
@@ -51,20 +51,30 @@ Around that sit a gallery over a library folder, a remote control for the camera
 ### Libraries and settings
 
 - The library's name carries a small chevron and opens a panel from the foot of the screen, since nothing else on the grid said that there are other libraries or settings (user request 2026-12-23).
-- The panel lists the libraries used before in the Libraries screen's own rows, the open one marked, over "Choose folder…", Camera and Settings (user request 2026-12-25).
+- The panel lists the libraries used before in the Libraries screen's own rows, the open one marked, over "Choose folder", Camera and Settings (user request 2026-12-25).
   While the camera is connected its row says so, or which photo a fetch is at.
   A tap on another library switches to it at once, and one whose folder is gone can only be removed there, so the library open stays open.
-- Settings is a plain page with the theme, which follows the system or is always light or dark, and the app's version and licence at its foot.
+- Settings is a plain page with the theme, which follows the system or is always light or dark, and at its foot the way to the licences with the app's version and its own licence.
   Android keeps the theme for the app (`UiModeManager.setApplicationNightMode`) and draws the start's splash in it, so nothing flashes, and the app's preferences keep it for the page to show.
 - A setting comes with what it sets, so the camera adds its own later.
+
+### Licences
+
+- The page lists all the APK carries, each with its licence, first colibri with the code and the data ported or taken into it, then the Android libraries and then the Rust crates.
+  A tap opens the credit, the address of the source and the texts of the licence.
+- The list is generated as the app is built (`build-aux/licences.py`), from `cargo tree`, the libraries Gradle resolves for the release and the credits of the desktop's About (`LEGAL` in `apps/gtk/src/actions.rs`), so the two apps share one list of those.
+  Each text comes from the crate, the library or the Rust toolchain itself, and nothing is fetched for it.
+- The build fails at anything without a licence the script knows, so nothing is left out unseen.
+  A new crate needs nothing by hand, a new group of Android libraries a line in the script's `ANDROID`, and code ported into the core an entry in `LEGAL`.
+  What a library carries inside its own binary, as JNA does libffi, is not seen by the script, so it gets a row there and its text in `android/licences`.
 
 ### The place in photos
 
 - Under the theme, "Camera" holds one switch, "Add the place to photos", with one line below it that says how it stands, and the notification says the same line.
-- Turning it on walks through what is missing, one page for each thing with one sentence why, and ends at the pairing with the names the camera's own menu uses.
+- Turning it on walks through what is missing, one page for each thing with at most one sentence why, and ends at the pairing with the names the camera's own menu uses.
   Creators' App comes first there, since a camera takes its place from one app only.
 - Location all the time is asked for on a page of its own, because the camera is switched on while the phone is in a pocket and the app is closed.
-- "Cnct. while Power OFF" is a hint with its reason and never a step, since turning it off takes something from Creators' App.
+- "Cnct. while Power OFF" is a hint that it can stay on and never a step, since turning it off takes from Creators' App the photos of a camera that is off.
 - A tap on the line opens the last 500 lines of what happened, with a button that copies them.
   They lie in memory only and hold no position, no Bluetooth address, no serial number and no name, so they can be sent to anyone.
 - Turning it off gives the camera's lock back, ends the watching and the association, and leaves the bond, which Creators' App shares.
@@ -110,6 +120,7 @@ Around that sit a gallery over a library folder, a remote control for the camera
 - Auto switches Auto Exposure and Auto White Balance on, and a second tap switches one off and puts back what it replaced.
 - Looks shows the six built-in looks as small pictures of this very photo, one tap laying a look in place of the one before and the same tap taking it off.
 - Crop shows the whole photo under a rectangle with thirds, whose handles are found on 48 dp, and a finger inside it moves the whole of it.
+  Left as the whole photo it is no edit, so it lights neither Undo nor Save.
   The back gesture leaves the squares around the handles to the finger and no other part of the edge, since Android gives an app 200 dp of an edge at most.
   A held aspect is dragged by its corners alone, and the rectangle turns together with its photo and not before.
 - The dial under the crop straightens from −45 to 45 degrees and holds on to zero for half a degree, a drag of it being one step to undo.
@@ -142,12 +153,12 @@ Around that sit a gallery over a library folder, a remote control for the camera
 - The way to a camera is one page for each thing, with what to set on the camera, the fingerprint to compare with the one under Access Authen. Info, and the user and the password shown there.
 - While no camera is remembered the phone looks for one by itself, on the Wi-Fi it is in and on its own hotspot (user decision and request 2026-12-24), as the screen opens and on each return to it until a camera is found.
   A camera found is a row with its address, one tap away from its fingerprint.
-  Where none was recognised, the other hosts that answer are listed under a caption that says they may not be a camera, since another model may offer other algorithms.
+  Where none was recognised, the other hosts that answer are listed under "Other devices", since another model may offer other algorithms.
 - A field takes the IP address, which stands under Display Wi-Fi Info on the camera, or the MAC address from its Access Authen. Info, and stays usable while the phone looks.
   Android lets no app look up a MAC address, so typing one starts the search, which goes on to the fingerprint of the one camera it finds and otherwise lists several or asks for the IP address.
   No page says that the MAC address was compared, since only the fingerprint tells which camera it is.
 - Where Android refuses Colibri the network, the screen says so with what to allow, and its button opens Colibri's page in the phone's settings.
-  In no Wi-Fi and with the hotspot off it says that instead.
+  In no Wi-Fi and with the hotspot off it says what to turn on instead.
 - A key that changed stops there before anything is sent, and says so with both fingerprints and a button that forgets the camera.
 - One camera is remembered, with its password unless Remember is off, and is looked for as the screen opens and on each return until it is found, so one tap connects it wherever its address went.
   Its Forget lies in its row and not in Settings, which hold the place in photos alone.
