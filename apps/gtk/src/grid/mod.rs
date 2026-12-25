@@ -1088,7 +1088,7 @@ impl Grid {
             let body = widget.first_child().and_then(|card| card.first_child());
             let picture = (body.and_then(|c| c.first_child()))
                 .and_then(|frame| frame.first_child())
-                .and_downcast::<gtk::Image>();
+                .and_downcast::<gtk::Picture>();
             let bounds = widget
                 .is_mapped()
                 .then(|| widget.compute_bounds(&self.view));
