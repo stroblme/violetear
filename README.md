@@ -21,6 +21,7 @@ Enjoy...
 - shooting tethered with a Sony Alpha over USB or Wi-Fi, with its live view and settings beside your photos.
 - organising your folders as albums, with tags, smart albums, a timeline and stacks of RAW+JPEG pairs and bursts.
 - finding duplicates, similar photos and blurred or badly exposed shots, and rejecting them in one go.
+- finding photos by what they show, like a dog on a beach, with a model that runs on your own machine once you switch it on.
 - seeing your photos on a map and geotagging them from a GPX track.
 
 Some other cool features include
