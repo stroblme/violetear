@@ -104,6 +104,14 @@ impl Index {
         Ok(())
     }
 
+    /// Let go of the store, after which `shows:` fails as [`Error::ContentOff`] again.
+    pub fn detach_content(&mut self) -> Result<()> {
+        if self.words.take().is_some() {
+            self.conn.execute("DETACH content", [])?;
+        }
+        Ok(())
+    }
+
     /// Up to `limit` of the photos the analysis pass has yet to make a vector of, `usize::MAX` being
     /// all of them, by their id, path and mtime. It fails without a store, as all that reads the vectors does.
     pub fn without_vector(&self, limit: usize) -> Result<Vec<(i64, String, i64)>> {

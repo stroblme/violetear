@@ -16,10 +16,12 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Receiver, Sender, TryRecvError};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
+#[cfg(feature = "content")]
+use crate::content::Model;
 use crate::index::{self, Index, Timeline};
 use crate::photo::{Gps, Kind, Meta, Photo};
 use crate::quality::{self, Measures, Suspect, Thresholds};
-use crate::query::Query;
+use crate::query::{Query, Term};
 use crate::similar::{self, Alike};
 use crate::walk::{self, Walked};
 use crate::watch::{News, Watcher};
@@ -55,6 +57,25 @@ pub enum Event {
     PutBack(usize),
 }
 
+/// Stands in for content search's model in a build without it, where none can be opened, so
+/// [`Library::set_content`] takes nothing but `None` there.
+#[cfg(not(feature = "content"))]
+pub enum Model {}
+
+#[cfg(not(feature = "content"))]
+impl Model {
+    fn id(&self) -> &str {
+        match *self {}
+    }
+
+    fn text(&self, _words: &str) -> Result<index::Vector> {
+        match *self {}
+    }
+}
+
+/// A model and the store of the vectors it made ([`index::content_path_in`]).
+type Content = (Arc<Model>, PathBuf);
+
 /// Photos the analysis pass measures between two looks at the worker's inbox, so a stop or the
 /// watcher's news waits for a few decodes at most.
 const ANALYSE_BATCH: usize = 16;
@@ -71,6 +92,8 @@ enum Msg {
     Stop,
     /// Walk the whole library again, as asked for by [`Library::rescan`].
     Rescan,
+    /// Take up content search or let go of it, as asked for by [`Library::set_content`].
+    Content(Option<Content>),
 }
 
 pub struct Library {
@@ -81,6 +104,11 @@ pub struct Library {
     /// Held across a whole [`Library::set_meta`], so two writes of one photo never cross between
     /// its sidecar and its row, while the reads go on beside a slow disk's fsync.
     writing: Mutex<()>,
+    /// The cache dir the index lies in and content search's store too, `None` for a loose folder,
+    /// which keeps content search off.
+    cache: Option<PathBuf>,
+    /// Content search's model while it is on.
+    content: Mutex<Option<Arc<Model>>>,
     inbox: Sender<Msg>,
     /// Set as the library stops, so its worker ends at the next folder or batch it takes up.
     stop: Arc<AtomicBool>,
@@ -132,6 +160,8 @@ impl Library {
             root: root.to_path_buf(),
             index: Arc::new(Mutex::new(index)),
             writing: Mutex::default(),
+            cache: Some(cache.to_path_buf()),
+            content: Mutex::default(),
             inbox,
             stop,
         };
@@ -155,6 +185,8 @@ impl Library {
             root: root.to_path_buf(),
             index: Arc::new(Mutex::new(index)),
             writing: Mutex::default(),
+            cache: Some(cache.to_path_buf()),
+            content: Mutex::default(),
             // Nothing hears it, so the drop's `Stop` goes nowhere.
             inbox: mpsc::channel().0,
             stop: Arc::new(stop),
@@ -195,6 +227,7 @@ impl Library {
                     let (news, asked_for) = match msg {
                         Msg::News(news) => (news, false),
                         Msg::Rescan => (News::Rescan, true),
+                        Msg::Content(_) => continue,
                         Msg::Stop => break,
                     };
                     match take_loose(&shared, &root, news) {
@@ -211,6 +244,8 @@ impl Library {
             root: dir.to_path_buf(),
             index,
             writing: Mutex::default(),
+            cache: None,
+            content: Mutex::default(),
             inbox,
             stop: Arc::default(),
         };
@@ -231,13 +266,13 @@ impl Library {
 
     /// The photos directly in `folder` that `q` matches, by capture time and then name.
     pub fn photos(&self, folder: &str, q: &Query) -> Result<Vec<Photo>> {
-        self.index().photos(folder, false, q)
+        self.index_for(q)?.photos(folder, false, q)
     }
 
     /// The photos in `folder` and every folder below it that `q` matches, `""` searching the
     /// whole library.
     pub fn photos_under(&self, folder: &str, q: &Query) -> Result<Vec<Photo>> {
-        self.index().photos(folder, true, q)
+        self.index_for(q)?.photos(folder, true, q)
     }
 
     /// The photo at `rel` as the index holds it, `None` where it has no row.
@@ -254,7 +289,7 @@ impl Library {
     /// How many photos `q` matches on each day, in `folder` and every folder below it, `""`
     /// being the whole library, and how many have no capture time.
     pub fn timeline(&self, folder: &str, q: &Query) -> Result<Timeline> {
-        self.index().timeline(folder, q)
+        self.index_for(q)?.timeline(folder, q)
     }
 
     /// The photos in `folder` and every folder below it that `q` matches and that the analysis
@@ -266,7 +301,7 @@ impl Library {
         q: &Query,
         limits: &Thresholds,
     ) -> Result<Vec<Suspect>> {
-        self.index().suspects(folder, q, limits)
+        self.index_for(q)?.suspects(folder, q, limits)
     }
 
     /// How many photos the analysis pass has yet to measure, so a window can show its progress
@@ -278,7 +313,7 @@ impl Library {
     /// Each photo in `folder` and every folder below it that `q` matches and that has a place,
     /// as its path, latitude and longitude, for a map. A sidecar's place goes before the EXIF's.
     pub fn located(&self, folder: &str, q: &Query) -> Result<Vec<(String, f64, f64)>> {
-        self.index().located(folder, q)
+        self.index_for(q)?.located(folder, q)
     }
 
     /// The groups of files in the library that hold the same bytes, newest first. It reads each
@@ -302,7 +337,7 @@ impl Library {
     /// `q` matches take part, so RAW and video never do, and a photo left out links no group. It
     /// compares every pair, so a window calls it off its main thread.
     pub fn similar(&self, max_distance: u32, q: &Query) -> Result<Vec<Vec<Alike>>> {
-        let hashed = self.index().hashes(q)?;
+        let hashed = self.index_for(q)?.hashes(q)?;
         let hashes: Vec<u64> = hashed.iter().map(|(_, hash)| *hash).collect();
         let groups = similar::groups(&hashes, max_distance);
         Ok((groups.into_iter())
@@ -400,6 +435,38 @@ impl Library {
             .map_err(|_| Error::Library("its worker has ended".to_string()))
     }
 
+    /// Have `shows:` answered with `model`, which the analysis pass then makes the vectors of the
+    /// photos with, or with `None` have it fail as [`Error::ContentOff`] and the pass make no more
+    /// after the batch under way. It may be asked at any time, and the model it has changes nothing.
+    /// A library without a pass answers from the vectors other libraries' passes made, and a loose
+    /// folder keeps content search off.
+    pub fn set_content(&self, model: Option<Arc<Model>>) -> Result<()> {
+        let Some(cache) = &self.cache else {
+            return Ok(());
+        };
+        // Held to the end, so of two calls at once the worker hears the later one last too.
+        let mut held = self.content.lock().unwrap_or_else(PoisonError::into_inner);
+        let same = match (&*held, &model) {
+            (Some(held), Some(model)) => Arc::ptr_eq(held, model),
+            (held, model) => held.is_none() && model.is_none(),
+        };
+        if same {
+            return Ok(());
+        }
+        // Left off where the store does not attach.
+        *held = None;
+        let content = model.map(|model| {
+            let store = index::content_path_in(cache, model.id());
+            (model, store)
+        });
+        let attached = attach(&mut self.index(), content.as_ref());
+        let content = content.filter(|_| attached.is_ok());
+        *held = content.as_ref().map(|(model, _)| model.clone());
+        // Nobody hears it in a library opened for one command.
+        let _ = self.inbox.send(Msg::Content(content));
+        attached
+    }
+
     /// Stop the worker, which ends at the next folder or batch it takes up, while the reads go
     /// on from the index as it is. A window stops the library it lets go of, which a long query
     /// may still hold, so the next one's worker waits for no more than that ([`worker_lock`]).
@@ -412,6 +479,31 @@ impl Library {
         // A read that panicked leaves the connection as usable as before.
         self.index.lock().unwrap_or_else(PoisonError::into_inner)
     }
+
+    /// The index to answer `q` from. The model makes the vectors of what `q` wants shown before the
+    /// index is held and keeps them for the statement, so no other read waits the seconds that the
+    /// model's text part takes to load.
+    fn index_for(&self, q: &Query) -> Result<MutexGuard<'_, Index>> {
+        let content = self.content.lock().unwrap_or_else(PoisonError::into_inner);
+        let model = content.clone();
+        drop(content);
+        for filter in &q.filters {
+            if let (Term::Shows(words), Some(model)) = (&filter.term, &model) {
+                model.text(words)?;
+            }
+        }
+        Ok(self.index())
+    }
+}
+
+/// Have `index` search by `content` in place of what it had, or by none.
+fn attach(index: &mut Index, content: Option<&Content>) -> Result<()> {
+    index.detach_content()?;
+    let Some((model, store)) = content else {
+        return Ok(());
+    };
+    let model = model.clone();
+    index.attach_content(store, move |words| model.text(words))
 }
 
 impl Drop for Library {
@@ -529,6 +621,7 @@ fn work(
                 walked
             }
             Msg::News(News::Paths(paths)) => worker.take(&paths),
+            Msg::Content(content) => worker.set_content(content),
         };
         unanalysed = true;
         match done {
@@ -583,6 +676,15 @@ impl Worker<'_> {
         }
         report(self.events, walked);
         Ok(())
+    }
+
+    /// Take up content search with `content` or let go of it, but in a library without a pass, whose
+    /// worker makes no vectors.
+    fn set_content(&mut self, content: Option<Content>) -> Result<()> {
+        if self.analysers.is_none() {
+            return Ok(());
+        }
+        attach(&mut self.index, content.as_ref())
     }
 
     /// Take in what the watcher says changed: a path that is or was a folder is walked, and a
@@ -1370,5 +1472,48 @@ mod tests {
         );
         let read = sidecar::read(&root.path().join(postcard)).unwrap();
         assert_eq!(read.gps, Some(gps(38.7223, -9.1393)));
+    }
+
+    #[cfg(feature = "content")]
+    mod content {
+        use super::*;
+        use crate::testing;
+
+        /// The stand-in model, and the folder it lies in.
+        fn model() -> (tempfile::TempDir, Arc<Model>) {
+            let dir = tempfile::tempdir().unwrap();
+            testing::content_model(dir.path());
+            let model = Model::open(dir.path()).unwrap();
+            (dir, Arc::new(model))
+        }
+
+        #[test]
+        fn content_search_goes_on_and_off_but_in_a_loose_folder() {
+            let root = library();
+            let cache = tempfile::tempdir().unwrap();
+            let (_files, model) = model();
+            let on = |library: &Library| {
+                let found = library.photos_under("", &Query::parse("shows:red"));
+                assert!(matches!(found, Ok(_) | Err(Error::ContentOff)), "{found:?}");
+                found.is_ok()
+            };
+            // During the first walk, and twice.
+            let (opened, _events) = Library::open_at(root.path(), cache.path()).unwrap();
+            assert!(!on(&opened));
+            opened.set_content(Some(model.clone())).unwrap();
+            opened.set_content(Some(model.clone())).unwrap();
+            assert!(on(&opened));
+            opened.set_content(None).unwrap();
+            assert!(!on(&opened));
+            opened.set_content(Some(model.clone())).unwrap();
+            assert!(on(&opened));
+
+            let once = Library::open_once_at(root.path(), cache.path()).unwrap();
+            once.set_content(Some(model.clone())).unwrap();
+            assert!(on(&once));
+            let (loose, _events) = Library::loose(root.path()).unwrap();
+            loose.set_content(Some(model)).unwrap();
+            assert!(!on(&loose));
+        }
     }
 }
