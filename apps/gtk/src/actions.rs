@@ -35,6 +35,7 @@ pub const ACTIONS: &[(&str, &str, &[&str])] = &[
     // `Ctrl+F` over the grid and `Ctrl+Shift+F` from any tab, as accent's Find and Search.
     ("win.find", "Find", &["<Primary>f"]),
     ("win.search", "Search Photos", &["<Primary><Shift>f"]),
+    ("win.search-content", "Search by Content", &[]),
     ("win.save-search", "Save Search as Smart Album…", &[]),
     ("win.find-duplicates", "Find Duplicates…", &[]),
     ("win.find-similar", "Find Similar Photos…", &[]),
@@ -251,6 +252,7 @@ fn run(window: &Rc<Window>, name: &str, target: Option<&glib::Variant>) {
         "go-to-photo" => drop(palette::open(window, palette::Mode::Photos)),
         "commands" => drop(palette::open(window, palette::Mode::Commands)),
         "find" | "search" => window.find(),
+        "search-content" => window.find_by_content(),
         "save-search" => crate::albums::save(window),
         "find-duplicates" => window.find_groups(crate::groups::Find::Duplicates),
         "find-similar" => window.find_groups(crate::groups::Find::Similar),
@@ -587,6 +589,7 @@ impl Facts {
             "win.find" => self.library && self.front == Front::Grid,
             "win.go-to-photo"
             | "win.search"
+            | "win.search-content"
             | "win.save-search"
             | "win.find-duplicates"
             | "win.find-similar"

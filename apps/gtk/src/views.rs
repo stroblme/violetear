@@ -14,7 +14,7 @@ use crate::source::Source;
 use crate::survey::Survey;
 use crate::window::Window;
 use crate::work::off_thread;
-use crate::{compare, cull, menu, survey};
+use crate::{compare, content, cull, menu, survey};
 use adw::prelude::*;
 use gtk::{gdk, gio, glib};
 use std::collections::HashMap;
@@ -621,6 +621,19 @@ impl Window {
         if let Some((grid, page)) = grid.and_then(|g| Some((g.clone(), self.page_of(&g.page)?))) {
             self.bring_page(&page);
             grid.find();
+        }
+    }
+
+    /// Show the search bar with a search by content to type the words of, or Preferences while it
+    /// is off.
+    pub(crate) fn find_by_content(&self) {
+        if content::state(self) == content::State::Off {
+            return self.prefs().present(&self.window);
+        }
+        self.find();
+        if let Some(grid) = self.grid() {
+            grid.search.set_text("shows:\"\"");
+            grid.search.set_position(7);
         }
     }
 
