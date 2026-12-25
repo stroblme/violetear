@@ -99,6 +99,7 @@ class RemoteStateTest {
     fun `a fetch says which photo it is at until it is over or stopped, and what is lost with the camera`() {
         val fetching = up.heard(CameraEvent.Fetching(2u, 12u, 42_000_000u, 168_000_000u, false))
         assertEquals("Fetching 3 of 12" to 0.25f, fetching.fetch.toString() to fetching.fetch!!.part)
+        assertEquals("Connected" to "Fetching 3 of 12", up.stands to fetching.stands)
         assertNull(fetching.heard(CameraEvent.Fetching(12u, 12u, 168_000_000u, 168_000_000u, false)).fetch)
         assertNull(fetching.heard(CameraEvent.Fetching(0u, 0u, 0u, 0u, false)).fetch)
         assertEquals(Triple("Stop fetching?", "10 photos not fetched yet stay on the camera's card.", "Stop"), fetching.lost())
@@ -112,6 +113,7 @@ class RemoteStateTest {
         val goesOn = "The fetch goes on with the 5 photos still to come once the camera is connected again."
         val gone = up.heard(CameraEvent.Fetching(7u, 12u, 98_000_000u, 168_000_000u, false)).heard(CameraEvent.Ended("Cannot reach the camera"))
         assertEquals("Cannot reach the camera. $goesOn" to null, gone.why to gone.message)
+        assertNull(gone.stands)
         assertEquals("nothing holds the app in the foreground", true, gone.done)
         assertEquals(Triple("Stop fetching?", "5 photos not fetched yet stay on the camera's card.", "Stop"), gone.lost())
         assertEquals("one given up is promised no more", "Cannot reach the camera", gone.copy(fetch = null).why)

@@ -197,17 +197,28 @@ fun LibraryScreen(model: LibraryModel, settings: Boolean, onSettings: (Boolean) 
             Box(Modifier.align(Alignment.BottomCenter)) {
                 when {
                     chosen.isNotEmpty() -> SelectionBar(model, chosen, onDone = { selected = emptySet() })
-                    !state.opening -> Pills(way, state.photos.isEmpty(), onBrowse = { browsing = true }, onCamera = { onCamera(true) })
+                    !state.opening -> BrowsePill(way, state.photos.isEmpty()) { browsing = true }
                 }
             }
         }
     }
 
     if (switching) {
-        LibraryPanel(model, state.root, onClose = { switching = false }, onOpen = { leave { model.open(it) } }) {
-            switching = false
-            onSettings(true)
-        }
+        LibraryPanel(
+            model,
+            state.root,
+            remote.stands,
+            onClose = { switching = false },
+            onOpen = { leave { model.open(it) } },
+            onCamera = {
+                switching = false
+                onCamera(true)
+            },
+            onSettings = {
+                switching = false
+                onSettings(true)
+            },
+        )
     }
     if (browsing) {
         BrowsePanel(model, state.narrowed, onClose = { browsing = false }) {
@@ -218,20 +229,25 @@ fun LibraryScreen(model: LibraryModel, settings: Boolean, onSettings: (Boolean) 
     }
 }
 
-/** The ways to Browse and to the camera, which leave the photos the whole screen as the grid goes down (user request 2026-12-24), unless it is [empty]. */
+/** The way to Browse, which leaves the photos the whole screen as the grid goes down (user request 2026-12-24), unless it is [empty]. */
 @Composable
-private fun Pills(way: Way, empty: Boolean, onBrowse: () -> Unit, onCamera: () -> Unit) =
+private fun BrowsePill(way: Way, empty: Boolean, onBrowse: () -> Unit) =
     AnimatedVisibility(!way.down || empty, enter = slideInVertically { it }, exit = slideOutVertically { it }) {
-        Row(Modifier.navigationBarsPadding().padding(bottom = 24.dp), Arrangement.spacedBy(8.dp)) {
-            Pill("Browse", onClick = onBrowse)
-            Pill("Camera", onClick = onCamera)
-        }
+        Pill("Browse", Modifier.navigationBarsPadding().padding(bottom = 24.dp), onBrowse)
     }
 
-/** The other libraries and the way to the settings, behind the open library's name, [root]. */
+/** The other libraries and the ways to the camera, which [stands] as it says, and to the settings, behind the open library's name, [root]. */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-private fun LibraryPanel(model: LibraryModel, root: String?, onClose: () -> Unit, onOpen: (String) -> Unit, onSettings: () -> Unit) {
+private fun LibraryPanel(
+    model: LibraryModel,
+    root: String?,
+    stands: String?,
+    onClose: () -> Unit,
+    onOpen: (String) -> Unit,
+    onCamera: () -> Unit,
+    onSettings: () -> Unit,
+) {
     val pick = folderPicker(model, onPicked = onClose, onOpen)
     ModalBottomSheet(onDismissRequest = onClose, sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)) {
         Column(Modifier.padding(bottom = 8.dp)) {
@@ -239,15 +255,17 @@ private fun LibraryPanel(model: LibraryModel, root: String?, onClose: () -> Unit
                 onClose()
                 if (it != root) onOpen(it)
             }
-            Command(R.drawable.ic_folder, "Choose folder…", pick)
-            Command(R.drawable.ic_settings, "Settings", onSettings)
+            Command(R.drawable.ic_folder, "Choose folder…", onClick = pick)
+            Command(R.drawable.ic_camera, "Camera", stands, onCamera)
+            Command(R.drawable.ic_settings, "Settings", onClick = onSettings)
         }
     }
 }
 
 @Composable
-private fun Command(icon: Int, name: String, onClick: () -> Unit) = ListItem(
+private fun Command(icon: Int, name: String, stands: String? = null, onClick: () -> Unit) = ListItem(
     headlineContent = { Text(name) },
+    supportingContent = stands?.let { { Text(it) } },
     leadingContent = { Icon(painterResource(icon), contentDescription = null, tint = MaterialTheme.colorScheme.onSurfaceVariant) },
     colors = flatRow(),
     modifier = Modifier.clickable(onClick = onClick),

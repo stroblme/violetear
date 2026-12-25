@@ -43,6 +43,9 @@ data class RemoteState(
         if (fetch == null) it else "$it. The fetch goes on with the ${photos(fetch.left)} still to come once the camera is connected again."
     }
 
+    /** How the camera stands while it is connected, for the way to its screen. */
+    val stands get() = if (link != Link.Up) null else fetch?.toString() ?: "Connected"
+
     /** The session is over and no shot waits, so nothing holds the app in the foreground. */
     val done get() = link == Link.Down && waiting == null
 
