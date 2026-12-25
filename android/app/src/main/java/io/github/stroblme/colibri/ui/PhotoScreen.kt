@@ -304,17 +304,25 @@ internal fun rememberZoom(key: Any, current: Boolean, onZoomed: (Boolean) -> Uni
 
 /**
  * Change [zoom] by a pinch, a double tap, a second tap that stays down and moves, and a drag on the
- * photo known by [key], which takes what [shown] says of the screen unzoomed.
+ * photo known by [key], which takes what [shown] says of the screen unzoomed. One finger does so
+ * only while it is [free] to.
  */
-internal fun Modifier.zooms(key: Any, zoom: MutableState<Zoom>, shown: (screen: Size) -> Size, onTap: () -> Unit): Modifier {
+internal fun Modifier.zooms(
+    key: Any,
+    zoom: MutableState<Zoom>,
+    shown: (screen: Size) -> Size,
+    onTap: () -> Unit = {},
+    free: () -> Boolean = { true },
+): Modifier {
     fun PointerInputScope.change(by: Float, at: Offset, pan: Offset = Offset.Zero) {
         val screen = size.toSize()
         zoom.value = zoom.value.by(by, at, pan, shown(screen), screen)
     }
     // The taps see each finger first, so a second one that zooms drags nothing.
-    return pointerInput(key) { zoomed({ zoom.value.scale > 1f }) { by, at, pan -> change(by, at, pan) } }
+    return pointerInput(key) { zoomed({ zoom.value.scale > 1f && free() }) { by, at, pan -> change(by, at, pan) } }
         .pointerInput(key) {
             tapped(
+                free,
                 onTap,
                 onTwice = { if (zoom.value.scale > 1f) zoom.value = Zoom() else change(DOUBLE_TAP, it) },
                 onSlide = { at, by -> change(2f.pow(by / Doubling.toPx()), at) },
@@ -330,33 +338,40 @@ internal fun Modifier.zoomed(zoom: State<Zoom>) = graphicsLayer {
     translationY = zoom.value.offset.y
 }
 
-/** Report a tap once no second one follows, a second one as it lifts, and how far down one goes that stays down and moves. */
-private suspend fun PointerInputScope.tapped(onTap: () -> Unit, onTwice: (at: Offset) -> Unit, onSlide: (at: Offset, by: Float) -> Unit) =
-    awaitEachGesture {
-        awaitFirstDown()
-        val up = waitForUpOrCancellation() ?: return@awaitEachGesture
-        val second = withTimeoutOrNull(viewConfiguration.doubleTapTimeoutMillis) {
-            // One that comes sooner than a finger can is the first bouncing.
-            var down = awaitFirstDown()
-            while (down.uptimeMillis < up.uptimeMillis + viewConfiguration.doubleTapMinTimeMillis) down = awaitFirstDown()
-            down
-        } ?: return@awaitEachGesture onTap()
-        // Sideways it is left to the pager, or drags the photo.
-        var sideways = false
-        val slides = awaitTouchSlopOrCancellation(second.id) { change, _ ->
-            val by = change.position - second.position
-            sideways = sideways || abs(by.x) > abs(by.y)
-            if (!sideways) change.consume()
-        }
-        when {
-            slides != null -> drag(slides.id) {
-                onSlide(second.position, it.positionChange().y)
-                it.consume()
-            }
-            !sideways && currentEvent.changes.all { it.changedToUp() } -> onTwice(second.position)
-            else -> onTap()
-        }
+/**
+ * Report a tap once no second one follows, a second one as it lifts, and how far down one goes that
+ * stays down and moves, each while the finger is [free].
+ */
+private suspend fun PointerInputScope.tapped(
+    free: () -> Boolean,
+    onTap: () -> Unit,
+    onTwice: (at: Offset) -> Unit,
+    onSlide: (at: Offset, by: Float) -> Unit,
+) = awaitEachGesture {
+    awaitFirstDown()
+    val up = waitForUpOrCancellation()?.takeIf { free() } ?: return@awaitEachGesture
+    val second = withTimeoutOrNull(viewConfiguration.doubleTapTimeoutMillis) {
+        // One that comes sooner than a finger can is the first bouncing.
+        var down = awaitFirstDown()
+        while (down.uptimeMillis < up.uptimeMillis + viewConfiguration.doubleTapMinTimeMillis) down = awaitFirstDown()
+        down
+    } ?: return@awaitEachGesture onTap()
+    // Sideways it is left to the pager, or drags the photo.
+    var sideways = false
+    val slides = awaitTouchSlopOrCancellation(second.id) { change, _ ->
+        val by = change.position - second.position
+        sideways = sideways || !free() || abs(by.x) > abs(by.y)
+        if (!sideways) change.consume()
     }
+    when {
+        slides != null -> drag(slides.id) {
+            onSlide(second.position, it.positionChange().y)
+            it.consume()
+        }
+        !sideways && free() && currentEvent.changes.all { it.changedToUp() } -> onTwice(second.position)
+        else -> onTap()
+    }
+}
 
 /** Report a pinch, and a drag of one finger while [free] says the photo is zoomed, else left to the pager. */
 private suspend fun PointerInputScope.zoomed(free: () -> Boolean, onZoom: (by: Float, at: Offset, pan: Offset) -> Unit) =

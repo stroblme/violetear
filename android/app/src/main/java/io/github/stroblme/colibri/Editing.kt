@@ -51,6 +51,15 @@ class Editing(val file: File, val editor: PhotoEditor) {
     var crop by mutableStateOf(state.crop)
         private set
 
+    /**
+     * Tells how [picture] frames the photo, which a crop, a turn and the crop tool change and an
+     * adjustment does not. The original, shown for a moment, leaves it as it was.
+     */
+    // ponytail: a square photo's turn is not told in the crop tool, whose frame changes with each
+    // degree of the dial and so says only which way the photo lies.
+    var frame by mutableStateOf(emptyList<Any>())
+        private set
+
     /** The photo small under each of the core's looks. */
     var looks by mutableStateOf(emptyList<Bitmap>())
         private set
@@ -117,6 +126,7 @@ class Editing(val file: File, val editor: PhotoEditor) {
             picture = it ?: picture
             this.whole = whole
             this.crop = if (it == null) state.crop else crop
+            picture?.takeIf { !original }?.run { frame = if (whole) listOf(width > height) else listOf(width, height, this@Editing.crop) }
         }.onFailure { onFail("Cannot show the edit", it) }
     }
 }

@@ -21,11 +21,13 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.geometry.Size
@@ -57,11 +59,12 @@ import kotlin.math.roundToInt
 private val Reach = 24.dp
 
 /**
- * The photo of [editing] as it stands, or the original while a finger rests on it. The crop tool
- * shows all of it under the crop, with room at its edges for the finger.
+ * The photo of [editing] as it stands, or the original while a finger rests on it, zoomed as in
+ * Photo until it is framed anew. The crop tool shows all of it under the crop, with room at its
+ * edges for the finger.
  */
 @Composable
-fun EditedPhoto(editing: Editing, modifier: Modifier) = BoxWithConstraints(modifier.fillMaxWidth()) {
+fun EditedPhoto(editing: Editing, modifier: Modifier) = BoxWithConstraints(modifier.fillMaxWidth().clipToBounds()) {
     val picture = editing.picture ?: return@BoxWithConstraints
     val screen = Size(constraints.maxWidth.toFloat(), constraints.maxHeight.toFloat())
     val reach = with(LocalDensity.current) { Reach.toPx() }
@@ -77,12 +80,15 @@ fun EditedPhoto(editing: Editing, modifier: Modifier) = BoxWithConstraints(modif
         photo.top + crop.bottom * photo.height,
     )
     val crops = editing.whole && !editing.original
+    val zoom = remember(editing.frame) { mutableStateOf(Zoom()) }
     Image(
         remember(picture) { picture.asImageBitmap() },
         contentDescription = editing.file.name,
         Modifier.fillMaxSize()
             .then(if (crops) handles(box, reach) else Modifier)
             .pointerInput(editing) { touched(editing, reach) { now } }
+            .then(if (editing.whole) Modifier else Modifier.zooms(editing.frame, zoom, { now.size }, free = { !editing.original }))
+            .zoomed(zoom)
             .padding(if (editing.whole) Reach else 0.dp),
     )
     if (crops) {
