@@ -158,6 +158,7 @@ It follows the [GNOME Human Interface Guidelines](https://developer.gnome.org/hi
 - **The vectors are a cache of colibri's own**, so neither a sidecar nor the library holds anything of them, and a tag is only ever suggested from them.
   They lie under each file's blake3 hash in one store for all libraries, `~/.cache/colibri/content/<the model's id>.db`, so they outlive an index rebuilt for a new schema, and a photo renamed or moved finds its own again once its file is hashed.
   Each index attaches the store to its connection (`index::vectors`), which removes the stores of other models.
+  It is read through a memory map, since a search reads the vector of every photo.
   A RAW beside its rendered file has no vector and is found by that file's, so a pair is found whole and an edit of it reaches both.
   A vector is 768 bytes, which costs no recall against full precision, and a search compares all of them, since 50,000 took about a quarter of a second in a trial outside the app and need no vector database.
 - **The analysis pass makes them** from the 512 px picture it decodes anyway, a RAW+JPEG pair through its JPEG and a lone RAW through its embedded picture, while a video has none.
@@ -175,6 +176,13 @@ It follows the [GNOME Human Interface Guidelines](https://developer.gnome.org/hi
   A cutoff at a cosine of 0.05 only takes off the tail and lists about 8 % of a library, the best first, though in a small library it can leave a search empty.
   It was chosen on 900 photos of Crossmodal-3600 and confirmed on 900 others, with 40 common things in English and German, each as a word, with its article and in a short phrase (2026-12-25).
   None of these searches ended empty, and among 100 photos 1 % of those for something they show did, where 0.07 left 6 % empty in English and 9 % in German.
+- **A search learns from the user's tags** (user decision 2026-12-25), so where its words are one of them or the last part of one, whatever the case, the photos tagged so come first, and among them a video or a photo that has no vector.
+  The other photos follow by the words' vector moved towards what sets the tagged photos apart from the usual photo, by a sixth of the way for each of them and by half of it at most (`vectors::shifted`).
+  They are listed over the words' cutoff and, from two tagged photos on, over 0.6 of the closeness that another photo of the tag can be expected to have, going by how alike the tagged ones are.
+  The list thus neither ends after the tagged photos nor runs through the library, though a single one makes it a little longer than the words alone.
+  After three tagged birds 8.2 of the next ten were right by their German names, where the words alone found 3.7, and 9.4 by their English ones (79 species of CUB-200 among 1,800 web photos, none of which the rule was chosen on, 2026-12-25).
+  Where the photos of a common tag are near copies of each other, as those of one burst are, the ones after them are worse than by the words alone.
+  A `-shows:` leaves the tagged photos out as well and goes by the words alone for the rest, and a tag with more words around it is no tag.
 - **Tags are suggested from the same vectors**, at most five a photo and none where nothing is sure, and asking for them writes nothing (`Library::suggested_tags`, user decisions 2026-12-25).
   The user's own tags come before words of a list, each with the surest first, and what the photo has already, whatever the case and as any part of a nested tag, is left out.
 - **One of the user's own tags is suggested** where the photo's vector lies over a cosine of 0.90 from the mean of the tag's photos, which takes at least three beside the photo itself, and a nested tag counts for itself.
@@ -993,7 +1001,7 @@ It follows the [GNOME Human Interface Guidelines](https://developer.gnome.org/hi
   The words among them come in the first of the desktop's languages, and in English where it names none.
 - A photo's suggestions go at once as another one is shown, while the room they took stays until the new ones are known.
   The details under them therefore stand still while the photos are stepped through and move once at most after the last step.
-- They are asked for on a worker once a photo has been shown for 150 ms, and again as its tags change, vectors land or content search goes on or off, but only with the pane in front, since the index may be held for 170 ms.
+- They are asked for on a worker once a photo has been shown for 150 ms, and again as its tags change, as vectors land while it has none or as content search goes on or off, but only with the pane in front, since the index may be held for 170 ms.
   Each question waits for the sidecar writes before it, as the index has the photo's new tags only then.
   In a library of 50,000 photos they show about 160 ms after a step and 310 ms after the first one behind a write (AMCOMP at a load of 7, 2026-12-25).
 - With several photos current it shows what they share, says Mixed where a text differs and writes an edit to all of them, a tag added or removed going onto or off each, so the tags they do not share stay.
