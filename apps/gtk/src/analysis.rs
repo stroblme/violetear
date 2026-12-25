@@ -70,6 +70,10 @@ impl Window {
             if let Some(window) = weak.upgrade() {
                 window.counting.take();
                 window.count_unanalysed();
+                // Those it has stay, as each question may hold the index for 170 ms.
+                if window.info.suggested.shown().is_empty() {
+                    window.info.suggested.ask();
+                }
                 window.look_again();
             }
         });

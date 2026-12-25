@@ -529,12 +529,13 @@ impl Window {
         prefs
     }
 
-    /// Set an open Preferences to a config taken in from the file, and the search to whether
-    /// content search is on.
+    /// Set an open Preferences to a config taken in from the file, and the search and the suggested
+    /// tags to whether content search is on.
     pub(crate) fn refresh_prefs(&self) {
         if let Some(prefs) = self.prefs.get() {
             prefs.refresh();
         }
+        self.info.suggested.ask();
         self.look_again();
     }
 

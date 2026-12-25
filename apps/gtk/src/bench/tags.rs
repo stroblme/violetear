@@ -191,6 +191,13 @@ async fn legs(window: &Rc<Window>, shots: Option<PathBuf>) {
     let files = std::fs::read_dir(&root).map_or(0, |dir| dir.count());
     expect("suggesting them wrote a file", files == 10);
     picture("own").await;
+    // As a burst of the pass's batches ends, 300 ms after its first.
+    window.analysed(0, 0, true);
+    for _ in 0..30 {
+        let asked = suggested.settled().is_none();
+        expect("a burst asked again for the tags that are there", !asked);
+        wait(20).await;
+    }
 
     let (evening, place) = (
         "Abendlicht über dem alten Hafen",
