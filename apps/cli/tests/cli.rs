@@ -244,6 +244,54 @@ fn an_error_exits_with_1_and_a_usage_error_with_2() {
     assert!(!into.exists() && std::fs::read(a).unwrap().is_empty());
 }
 
+/// `shows:` finds what the app's pass made vectors of, and says where to switch content search on
+/// while the config has it off or a file of the model is missing.
+#[cfg(feature = "content")]
+#[test]
+fn a_query_by_content_answers_from_what_the_app_made() {
+    use colibri_core::{Event, content::Model, testing};
+
+    let scratch = Scratch::new();
+    let library = scratch.path("library");
+    if !testing::generate(&library) {
+        return;
+    }
+    let cache = scratch.path("XDG_CACHE_HOME/colibri");
+    let files = cache.join("content/model");
+    std::fs::create_dir_all(&files).unwrap();
+    testing::content_model(&files);
+    let (app, events) = Library::open_at(&library, &cache).unwrap();
+    let model = Model::open(&files).unwrap();
+    app.set_content(Some(model.into())).unwrap();
+    let done = |event: &Event| matches!(event, Event::Analysed { left: 0, .. });
+    testing::wait(&events, done);
+    let query = |words: &str| {
+        let out = scratch.run(&["--json", "query", library.to_str().unwrap(), words]);
+        let said = |bytes| String::from_utf8(bytes).unwrap();
+        (said(out.stdout), said(out.stderr))
+    };
+    let config = scratch.path("XDG_CONFIG_HOME/colibri/config.toml");
+    std::fs::create_dir_all(config.parent().unwrap()).unwrap();
+
+    let (photos, why) = query("shows:blue");
+    assert!(photos.is_empty() && why.contains("Preferences"), "{why}");
+    assert_eq!(why.lines().count(), 1);
+    std::fs::write(&config, "content_search = true\n").unwrap();
+    let (photos, why) = query("shows:blue");
+    assert!(why.is_empty(), "{why}");
+    let wanted = app.photos_under("", &Query::parse("shows:blue")).unwrap();
+    let rels = photos.lines().map(|line| {
+        let row: serde_json::Value = serde_json::from_str(line).unwrap();
+        row["rel"].as_str().unwrap().to_string()
+    });
+    let wanted: Vec<String> = wanted.into_iter().map(|photo| photo.rel).collect();
+    assert!(!wanted.is_empty());
+    assert_eq!(rels.collect::<Vec<_>>(), wanted, "the closest first");
+    std::fs::remove_file(files.join("text.onnx")).unwrap();
+    assert_eq!(query("shows:blue").0, "");
+    assert!(query("shows:blue").1.contains("Preferences"));
+}
+
 /// `serve` answers on stdout, keeps its index in the XDG cache and ends with 0 once stdin closes.
 #[test]
 fn serve_answers_on_stdout_and_ends_with_stdin() {

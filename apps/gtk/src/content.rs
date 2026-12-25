@@ -12,11 +12,10 @@ use crate::window::Window;
 use crate::work::Serial;
 use adw::prelude::*;
 use colibri_core::config::Config;
-use colibri_core::{content, paths};
+use colibri_core::content::{self, dir};
 use colibri_dav::download::{File, download};
 use gtk::glib;
 use std::cell::{OnceCell, RefCell};
-use std::path::PathBuf;
 use std::rc::Rc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
@@ -73,11 +72,6 @@ impl Model {
 /// How much the model downloads, as "380 MB".
 pub fn size() -> String {
     format!("{} MB", (MODEL.bytes() as f64 / 1e6).round())
-}
-
-/// Where the model's files lie.
-pub fn dir() -> PathBuf {
-    paths::cache_dir().join("content/model")
 }
 
 /// Whether content search is on, which takes the model's files too, told by their sizes, as each

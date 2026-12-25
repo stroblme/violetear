@@ -4,10 +4,11 @@
 use super::loupe::xtest;
 use super::sidebar::descendants;
 use super::{fail, only_in_tmp, quit, shot, soon};
-use crate::content::{self, Model, STAND_IN};
+use crate::content::{Model, STAND_IN};
 use crate::window::Window;
 use adw::prelude::*;
 use colibri_core::config::Theme;
+use colibri_core::content;
 use colibri_dav::test_server::Dav;
 use gtk::glib;
 use std::path::PathBuf;

@@ -16,7 +16,7 @@ use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
-use anyhow::{Context, Result};
+use anyhow::{Context, Result, bail};
 use clap::{CommandFactory, Parser, Subcommand, ValueEnum};
 use colibri_core::develop::{Params, looks};
 use colibri_core::{Flag, Label, Library, Meta, Photo, Query};
@@ -39,7 +39,7 @@ struct Cli {
 
 #[derive(Subcommand)]
 enum Cmd {
-    /// List the photos a search matches, by capture time.
+    /// List the photos a search matches, by capture time, or for a `shows:` the closest first.
     Query {
         /// The library's root folder, then words and qualifiers as the app's search reads them,
         /// such as `rating:>=4 tag:beach taken:2026 -flag:reject`, quoted for the shell. The
@@ -214,9 +214,15 @@ fn run(cmd: Cmd, json: bool) -> Result<ExitCode> {
             let (library, query) = library_and(args);
             let library = open(&library)?;
             let folder = folder.as_deref().unwrap_or("").trim_matches('/');
-            let photos = library
-                .photos_under(folder, &Query::parse(&query.join(" ")))
-                .context("cannot search the library")?;
+            let query = Query::parse(&query.join(" "));
+            #[cfg(feature = "content")]
+            search_by_content(&library, &query)?;
+            let photos = match library.photos_under(folder, &query) {
+                Err(colibri_core::Error::ContentOff) => bail!(
+                    "cannot search by content until it is switched on in colibri's Preferences"
+                ),
+                photos => photos.context("cannot search the library")?,
+            };
             print_photos(&photos, json)?;
         }
         Cmd::Meta {
@@ -321,6 +327,18 @@ fn usage(why: &str) -> ! {
 /// photo where the index was current already.
 fn open(root: &Path) -> Result<Library> {
     Library::open_once(root).with_context(|| format!("cannot open the library {}", root.display()))
+}
+
+/// Let `library` answer a `shows:` in `query` from the vectors the app has made, where content
+/// search is on and its model is there.
+#[cfg(feature = "content")]
+fn search_by_content(library: &Library, query: &Query) -> Result<()> {
+    use colibri_core::{content, query::Term};
+    let shows = (query.filters.iter()).any(|filter| matches!(filter.term, Term::Shows(_)));
+    if shows && edit::config("content_search")?.0.content_search && content::there() {
+        library.set_content(Some(content::Model::open(&content::dir())?.into()))?;
+    }
+    Ok(())
 }
 
 /// The photos at `rels` as the index holds them.

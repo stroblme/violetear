@@ -220,23 +220,30 @@ fn params(args: &Args, kind: Kind) -> Result<Params> {
     Ok(params)
 }
 
-/// The presets in the config, read here and not through `ConfigFile::load`, which moves a file
-/// that does not parse aside.
-pub fn presets() -> Result<BTreeMap<String, Params>> {
+/// The config as `what` in it is needed, and its text, read here and not through
+/// `ConfigFile::load`, which moves a file that does not parse aside.
+pub fn config(what: &str) -> Result<(Config, String)> {
     let file = ConfigFile::default();
-    let cannot = || format!("cannot read the presets in {}", file.path().display());
+    let cannot = || format!("cannot read {what} in {}", file.path().display());
     let text = match std::fs::read_to_string(file.path()) {
         Ok(text) => text,
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(BTreeMap::new()),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => String::new(),
         Err(e) => return Err(e).with_context(cannot),
     };
-    let config: Config = toml::from_str(&text).map_err(|e| unreadable(cannot(), &text, &e))?;
+    let config = toml::from_str(&text).map_err(|e| unreadable(cannot(), &text, &e))?;
+    Ok((config, text))
+}
+
+/// The presets in the config.
+pub fn presets() -> Result<BTreeMap<String, Params>> {
+    let (config, text) = config("the presets")?;
     // A key no adjustment has, as a newer colibri may write, is passed over as the app passes it
     // over, and said so.
     let raw: toml::Table = toml::from_str(&text)?;
     for (name, preset) in &config.presets {
         if let Some(given) = raw.get("presets").and_then(|presets| presets.get(name)) {
             for key in unknown(given, &Value::try_from(preset)?, "") {
+                let file = ConfigFile::default();
                 let path = file.path().display();
                 eprintln!(
                     "colibri-cli: {path}: the preset {name}'s unknown key {key} is passed over"

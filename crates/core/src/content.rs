@@ -15,7 +15,7 @@ use rten::{ModelOptions, RunOptions, ThreadPool, Value};
 use tokenizers::Tokenizer;
 
 use crate::index::Vector;
-use crate::{Error, Result, similar};
+use crate::{Error, Result, paths, similar};
 
 const IMAGE: &str = "image.onnx";
 const TEXT: &str = "text.onnx";
@@ -28,11 +28,22 @@ const EDGE: usize = 256;
 const TOKENS: usize = 64;
 const END: i32 = 1;
 
-/// How long the text part, about 350 MB, is kept after a search that needed it.
+/// How long the text part, about 400 MB, is kept after a search that needed it.
 const IDLE: Duration = Duration::from_secs(3 * 60);
 
 /// How many words asked for are kept with their vectors.
 const KEPT: usize = 16;
+
+/// Where the model's files lie once the window has downloaded them.
+pub fn dir() -> PathBuf {
+    paths::cache_dir().join("content/model")
+}
+
+/// Whether all of them are there.
+pub fn there() -> bool {
+    let mut files = [IMAGE, TEXT, TOKENIZER].iter();
+    files.all(|name| dir().join(name).is_file())
+}
 
 /// The model in a folder, shared by every thread that needs it. Each part loads at its first use,
 /// as the analysis pass needs only the one for photos and a search only the one for words.
