@@ -633,7 +633,8 @@ mod tests {
         let path = dir.path().join("cmyk.tif");
         let mut out = std::io::Cursor::new(Vec::new());
         let mut tiff = tiff::encoder::TiffEncoder::new(&mut out).unwrap();
-        // Large enough for `image` to read its profile (ISSUES.md).
+        // `image` lets tiff read no tag of more values than the image's bytes hold at 32 bytes
+        // each, so the profile of a smaller TIFF reads as none.
         let mut image = tiff
             .new_image::<tiff::encoder::colortype::CMYK8>(128, 128)
             .unwrap();

@@ -914,9 +914,6 @@ pub(crate) mod tests {
         assert_eq!((count("taken:none"), count("-taken:none")), (1, 4));
     }
 
-    /// A listing leaves out a hidden folder below it, with the folders inside that one, while the
-    /// hidden folder itself or one inside it lists its own photos, and a folder that only begins
-    /// like the hidden one stays.
     /// Times the timeline's count of 50,000 photos, half of them CR3s beside their JPEGs, and
     /// the stacks worked out from every photo, as the timeline counts them while stacks show.
     #[test]
@@ -1013,6 +1010,9 @@ pub(crate) mod tests {
         assert!(!holds(u64::MAX, i64::MAX));
     }
 
+    /// A listing leaves out a hidden folder below it, with the folders inside that one, while the
+    /// hidden folder itself or one inside it lists its own photos, and a folder that only begins
+    /// like the hidden one stays.
     #[test]
     fn a_listing_leaves_out_the_hidden_folders_below_it() {
         let cache = tempfile::tempdir().unwrap();

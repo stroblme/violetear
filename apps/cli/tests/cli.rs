@@ -256,6 +256,8 @@ fn a_query_by_content_answers_from_what_the_app_made() {
     if !testing::generate(&library) {
         return;
     }
+    // One folder of it, since a debug build analyses only about nine photos a second.
+    let library = library.join("2025/2025-03 Lisbon");
     let cache = scratch.path("XDG_CACHE_HOME/colibri");
     let files = cache.join("content/model");
     std::fs::create_dir_all(&files).unwrap();
