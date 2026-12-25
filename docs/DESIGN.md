@@ -278,7 +278,10 @@ It follows the [GNOME Human Interface Guidelines](https://developer.gnome.org/hi
   `geometry::to_source` and `geometry::from_source` carry a point between the output and the source, for the crop overlay and the spots, and `Geometry::turned` and `Geometry::mirrored` turn or mirror what the screen shows with the crop and keystone carried along.
   What a press takes of the crop and how a drag moves it lie in `develop::crop`, and a photo's edits with their undo in `develop::history`, since the loupe and the phone's editor share both.
   A preset in `config.toml` holds only what differs from the defaults, each value written as the f32 it is, so it reads as what it changes and a preset of the defaults is an empty table.
-  The automatic fixes are pure functions of the pipeline's input, auto exposure taking the median luminance to middle grey and auto white balance turning the average colour grey.
+  The automatic fixes are pure functions of the pipeline's input, auto white balance turning the average colour grey.
+  Auto exposure goes half the way in EV from the median luminance to middle grey, by 1.5 EV at most either way, and brightens no further than takes the largest channel's 97th percentile to white, so a night stays dark, snow stays light and a backlit photo keeps its sky (user decision 2026-12-25).
+  White is where a rendered photo clips, and the 3 % left above it let a dim room with a few lamps still be brightened, where 1 % held it back and 5 % bleached a lit wall at night.
+  Over 40 public photos of different light it moved between −0.90 and +1.50 EV, where the whole way went from −1.81 to +4.00.
 - **Looks** are six built-in presets, Black & White, Warm, Cool, Vivid, Matte and Vintage, each a function that sets only its own colour and tone fields.
   Applying one therefore keeps the photo's lens correction, retouching, detail and geometry, and a second look sets its fields over the first's.
 - **A save** (`export`) decodes the whole photo again, or develops a RAW whole, reads its lens from the EXIF when lens correction is on, renders it at the size its crop leaves and writes it through the safe save as an 8-bit 4:2:0 JPEG, a 16-bit PNG or a 16-bit TIFF.
@@ -678,7 +681,7 @@ It follows the [GNOME Human Interface Guidelines](https://developer.gnome.org/hi
   Every pane fits 200 px, as a row of buttons wraps onto another line and a toggle's padding narrows where the sidebar is too narrow for them, and nothing is cut at 280 px.
   At 200 px only the looks' names and the mixer's Saturation and Luminance are shortened, each with its name as a tooltip, while Auto Exposure and Auto White Balance read Auto Exp. and Auto WB at every width (Edit).
 - A scroll over a slider in a pane scrolls the pane and never moves the slider, with a wheel and a touchpad alike, since one that passes under the pointer would change a photo unasked (user decision 2026-12-22).
-  GTK offers no switch for it, so each slider has its own scroll controller taken off, as the geotag dialog's spin buttons have, while a drop-down takes no scroll in GTK 4 and the status bar's thumbnail slider, in no scroller, still steps the size by the wheel.
+  GTK offers no switch for it, so each slider has its own scroll controller taken off, as the geotag dialog's spin buttons have, while an `AdwSpinRow` turns its own off, a drop-down takes no scroll in GTK 4 and the status bar's thumbnail slider, in no scroller, still steps the size by the wheel.
 - Below 760 sp an `AdwBreakpoint` hides the sidebar, which is the default sidebar beside a 480 px column.
   Above it the sidebar comes back as it was, at its dragged width, and `F9` still shows it in a narrow window.
 
@@ -718,7 +721,7 @@ It follows the [GNOME Human Interface Guidelines](https://developer.gnome.org/hi
   A search typed since, or an album picked, takes the pick off the row it no longer matches.
   A folder picked while an album or a span is still picked empties their search and hides the bar, since they search the whole library where the folder picks a place, while a search typed stays with the folders picked after it.
 - Smart Albums lists the config's albums in its order, each with a menu to rename or delete it, which Delete and a right click reach too.
-  Save Search as Smart Album… (`win.save-search`, its `+` button and the palette) asks for a name for the grid's search, a name an album holds taking the new query, and a rename refuses a name another album holds.
+  Save Search as Smart Album… (`win.save-search`, its `+` button and the palette) asks for a name for the grid's search, says Overwrite over a name an album holds as a preset's does (Edit), and a rename refuses a name another album holds.
   A deleted album comes back from the toast's Undo, and every change goes through the shell into `config.toml`, so a hand edit of the file shows in the list too.
 - Timeline is a `GtkListView` over a `GtkTreeListModel` of years, their months and their days with each one's count, the undated last under No Date, which searches `taken:none`.
   It counts the photos as the grid shows them, a stack once while stacks show and every file on its own while they do not, a RAW without a capture time of its own on its JPEG's day, and counts again as the Stacks toggle moves (user decision 2026-12-16) or the burst gap changes.
@@ -777,6 +780,8 @@ It follows the [GNOME Human Interface Guidelines](https://developer.gnome.org/hi
 - A cell is the thumbnail in a square, 168 px by default, over a strip with the stars, the colour label's dot in GNOME's palette and a pick's check or a reject's cross, and a rejected photo is dimmed.
   The strip sits under the photo, so it reads in the theme's own colours over any photo, and only a RAW or Video badge and an edited photo's pencil lie over it, on Adwaita's `.osd` pill.
   The badges and a stack's count sit on the corners of the photo as it is fitted into the square, so a landscape or a portrait carries them on itself and not on the empty band beside it.
+  The photo itself takes the corner radius of the card it sits on, the 9 px libadwaita gives a grid's cell, here as in the duplicates and the quality view (user decision 2026-12-25).
+  It is a `GtkPicture` whose margins leave it the shape the photo has in the square, so GTK clips it as it draws and no texture is made for it.
   Each cell's card, which a selection highlights, keeps 3 px from its neighbours, as GNOME's file chooser does, so selected neighbours stand apart.
 - Thumbnails come from the shared cache for the cells GTK keeps, about thirty rows around the view with the columns held to what fits the width, asked for in batches of a thread per core, or of 64 from a host over ssh, on a worker that makes their textures too, one batch at a time, so a fast scroll leaves what it passed behind.
   Each batch takes the cells nearest the middle of the view once GTK has laid them out, so a jump fills the view before the rows around it.
@@ -1036,7 +1041,7 @@ It follows the [GNOME Human Interface Guidelines](https://developer.gnome.org/hi
 - Copy Edits and Paste Edits (`Ctrl+Shift+C`, `Ctrl+Shift+V`) carry the adjustments from one photo onto the loupe's photo or the grid's selection, leaving out the spots and the geometry, which belong to the photo they were placed on.
   What lands is what differs from the baseline of the photo they were copied from, laid over each photo's own, so an untouched RAW's contrast neither reaches a JPEG nor leaves a RAW (user decision 2026-12-19).
 - A preset holds the same, saved by name from the Edit pane into the config's `presets`, and Apply a Preset to the Selection… lays one, or none, onto the grid's selection and saves the photos into a folder, a bar counting the photos and a toast saying how it went.
-  Where a preset is saved, an edit preset from the Edit pane or an export preset from a save's dialog, the button reads Overwrite while the name typed is taken, as Save As's does, and up to five presets whose names hold what is typed are offered under it, to pick by Down and Enter or by a click (user decision 2026-12-22).
+  Where a preset is saved, an edit preset from the Edit pane or an export preset from a save's dialog, or a search as a smart album, the button reads Overwrite while the name typed is taken, as Save As's does, and up to five names taken that hold what is typed are offered under it, to pick by Down and Enter or by a click (user decision 2026-12-22).
   A preset applies as on any photo, its values as they stand, while none saves each photo at its baseline.
   Its Cancel stays as the batch starts and stops the batch once the photos in flight are saved, while Escape closes the dialog and leaves the batch saving with the window's operation bar counting the photos, whose Stop stops it the same way.
   The toast then says how many photos were saved before it stopped.
@@ -1069,7 +1074,7 @@ It follows the [GNOME Human Interface Guidelines](https://developer.gnome.org/hi
 
 ### Camera
 
-- The Camera tab (`camera/`) tethers a Sony Alpha in PC Remote mode (user decisions 2026-12-17), opened by Camera in the palette and from the toast a camera raises as it connects, for a library here alone, since its shots land in a folder of it.
+- The Camera tab (`camera/`) tethers a Sony Alpha in PC Remote mode (user decisions 2026-12-17), opened by Camera in the primary menu (user decision 2026-12-25) and the palette and from the toast a camera raises as it connects, for a library here alone, since its shots land in a folder of it.
 - It looks for the camera on USB, lets go of the mount GNOME's gvfs made of it, which would hold its interface, and starts a session on a thread of its own.
   Meanwhile its stage says it looks and connects beside a spinner, and where it finds no camera or loses one it says why with Try Again.
 - The stage fills the tab and says where shots land, the folder and the template under it, until the camera's live view comes, above a strip of its settings (user decision 2026-12-17).
@@ -1095,7 +1100,7 @@ It follows the [GNOME Human Interface Guidelines](https://developer.gnome.org/hi
   A file that came stands until another takes its place, so nothing flickers between two, and at the end the page says how many photos came and shows the details again.
   Try Again, Reconnect and Connect over Wi-Fi… are not on it, as the camera answers none of them meanwhile, and the session stays up behind it.
   Turning the switch off brings back what the stage would show otherwise, the live view or why no camera is connected.
-  Camera and Connect over Wi-Fi… in the palette turn it off as well, but not while a file is coming in, which a toast says.
+  Camera and Connect over Wi-Fi… turn it off as well, but not while a file is coming in, which a toast says.
   The password is made once and kept in the keyring for the whole app (user decision 2026-12-24), so it is typed on the camera a single time.
   A keyring that is missing or refuses says so once, and the password then lasts until colibri quits, while a failed lookup never writes over one the keyring may still hold.
   Its shots land in the folder and by the template a USB session's do, `{seq}` counting from the first free number since the switch went on.
@@ -1113,7 +1118,7 @@ It follows the [GNOME Human Interface Guidelines](https://developer.gnome.org/hi
 - Connect reads the camera's key, and on a first connection shows its SHA256 fingerprint on a page of its own to compare with the one under Access Authen. Info, going on only once Trust and Connect confirms it.
   A key other than the one trusted for that address stops there with a warning that names the fingerprint trusted before, and since a camera that was reset shows a new key, removing it in the dialog or in Preferences has the next Connect show the new fingerprint to compare.
   The dialog stays until ssh has logged in or says why it has not, as a wrong password, and then hands the forward to the tab, which runs the session over PTP/IP as over USB and says in its bar that the camera is connected over Wi-Fi.
-  A link that drops ends the session with what dropped and Reconnect, which logs in again with what the dialog was given, while Camera in the palette looks on USB again.
+  A link that drops ends the session with what dropped and Reconnect, which logs in again with what the dialog was given, while Camera looks on USB again.
 - A camera logged in to is kept app-wide, so every window and library sees it.
   Its address, user and fingerprint go into the config's `[[camera]]` tables and its key into a known_hosts file of colibri's own in the state directory, never `~/.ssh/known_hosts`, and Remember keeps its password in the keyring as Nextcloud's app passwords are kept, filed under colibri's id, its address and its user.
   A keyring that refuses the password says so once and the session goes on, and with Remember off the keyring is not asked.
@@ -1217,7 +1222,7 @@ It follows the [GNOME Human Interface Guidelines](https://developer.gnome.org/hi
 ### Primary menu
 
 - It holds what the window does whichever photo is in front, after accent's `primary_actions`.
-  Its sections hold Open Folder…, Open File…, Open Remote Library…, Add Nextcloud Account… and Open Recent…, then Import…, then Map, Find Duplicates…, Find Similar Photos… and Find Blurred or Badly Exposed…, then New Terminal, then Preferences, Keyboard Shortcuts, About Colibri and Quit, and `F10` opens it.
+  Its sections hold Open Folder…, Open File…, Open Remote Library…, Add Nextcloud Account… and Open Recent…, then Import… and Camera, then Map, Find Duplicates…, Find Similar Photos… and Find Blurred or Badly Exposed…, then New Terminal, then Preferences, Keyboard Shortcuts, About Colibri and Quit, and `F10` opens it.
 - A photo's commands are its menu's and the palette's, and Save Search as Smart Album… is its `+` button's beside Smart Albums and the palette's.
 - Labels come from the action table, so the menus, the palette and Keyboard Shortcuts cannot disagree.
 - Keyboard Shortcuts lists the action table's chords and the keys the views handle themselves in the groups of the keyboard table below, and a test keeps every chord of the table in it.
@@ -1282,7 +1287,7 @@ It follows the [GNOME Human Interface Guidelines](https://developer.gnome.org/hi
   The one password a camera logs in to FTP Transfer with is kept the same way, `FTP Transfer` in place of the server, which no address can be, and asked as that first goes on after a start (user decision 2026-12-24).
 - **What a library elsewhere does not offer** is turned off as it opens, so nothing fails late, and each item of the primary menu says why in its tooltip, set on the menu's own button for the item as a `GMenu` item holds none.
   A photo's menu hides it and the palette leaves it out, as any command that does not apply (Palette).
-  Those are Import, Overwrite Original and Apply a Preset to the Selection, which work on this machine, and over WebDAV Batch Rename, Find Duplicates, which would download every photo, and Find Similar Photos and Find Blurred or Badly Exposed, whose analysis pass does not run there.
+  Those are Import, Camera, Overwrite Original and Apply a Preset to the Selection, which work on this machine, and over WebDAV Batch Rename, Find Duplicates, which would download every photo, and Find Similar Photos and Find Blurred or Badly Exposed, whose analysis pass does not run there.
 - Save As saves a photo elsewhere from the copy the editor decoded into a folder here, the Pictures folder until another is picked, and writes the metadata the window holds into a sidecar of its own beside the file, since the copy has none beside it.
   That sidecar holds colibri's own fields alone, so what another tool wrote into the original stays behind.
 - A video elsewhere shows as its thumbnail in the loupe, since playing it would fetch it whole into the cache.
