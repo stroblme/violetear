@@ -6,6 +6,7 @@
 //! under the busy timeout and never fails at once with "database is locked".
 
 mod filter;
+mod vectors;
 
 use std::collections::{BTreeMap, HashMap};
 use std::path::{Path, PathBuf};
@@ -22,6 +23,7 @@ use crate::stack::Stack;
 use crate::{Error, Result};
 
 pub use crate::walk::{File, Stat};
+pub use vectors::{Vector, content_path_in, put_hash, put_vector};
 
 /// Bump on any change to [`SCHEMA`], or to what a walk reads into a row, since a row whose stat
 /// stays is never read again: an index of another version is deleted and built anew. 6 read the
@@ -183,16 +185,7 @@ impl Index {
         }
         if let Some(why) = unusable(db) {
             tracing::info!("{}: {why}, building a new index", db.display());
-            for suffix in ["", "-wal", "-shm"] {
-                let mut path = db.as_os_str().to_owned();
-                path.push(suffix);
-                match std::fs::remove_file(&path) {
-                    Err(e) if e.kind() != std::io::ErrorKind::NotFound => {
-                        return Err(Error::io(Path::new(&path).display(), e));
-                    }
-                    _ => {}
-                }
-            }
+            delete_db(db)?;
         }
         let mut conn = Connection::open(db).map_err(failed)?;
         conn.pragma_update(None, "journal_mode", "WAL")
@@ -641,6 +634,21 @@ fn put_tags(tx: &Transaction, id: i64, tags: &[String]) -> Result<()> {
     let mut insert = tx.prepare_cached("INSERT INTO tags(photo, tag) VALUES (?1, ?2)")?;
     for tag in tags {
         insert.execute(params![id, tag])?;
+    }
+    Ok(())
+}
+
+/// Delete the database at `db` with its WAL.
+fn delete_db(db: &Path) -> Result<()> {
+    for suffix in ["", "-wal", "-shm"] {
+        let mut path = db.as_os_str().to_owned();
+        path.push(suffix);
+        match std::fs::remove_file(&path) {
+            Err(e) if e.kind() != std::io::ErrorKind::NotFound => {
+                return Err(Error::io(Path::new(&path).display(), e));
+            }
+            _ => {}
+        }
     }
     Ok(())
 }
