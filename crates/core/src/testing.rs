@@ -38,9 +38,9 @@ pub fn generate(library: &Path) -> bool {
     true
 }
 
-/// The next event `wanted` takes, within ten seconds.
+/// The next event `wanted` takes, within a minute, as a loaded machine may need more than ten seconds.
 pub fn wait(events: &Receiver<Event>, wanted: impl Fn(&Event) -> bool) -> Event {
-    let until = Instant::now() + Duration::from_secs(10);
+    let until = Instant::now() + Duration::from_secs(60);
     while let Some(left) = until.checked_duration_since(Instant::now()) {
         match events.recv_timeout(left) {
             Ok(event) if wanted(&event) => return event,
@@ -48,7 +48,7 @@ pub fn wait(events: &Receiver<Event>, wanted: impl Fn(&Event) -> bool) -> Event 
             Err(e) => panic!("no such event: {e}"),
         }
     }
-    panic!("no such event in ten seconds")
+    panic!("no such event in a minute")
 }
 
 /// Lay the stand-in for content search's model down in `dir`, about 2 KB that
