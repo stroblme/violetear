@@ -33,6 +33,7 @@ Around that sit a gallery over a library folder, a remote control for the camera
 ### Library
 
 - The photos show as square tiles cropped to fill, three in a row and 2 dp apart from edge to edge, under their capture days in the muted caption, newest first.
+  Their corners are rounded by 8 dp, the smallest step of the theme's scale, in the card's grid too, and a selected one rounds both the accent and the photo on it (user decision 2026-12-25).
   Photos without a capture time come last under "No capture date".
 - A pinch goes from two to five tiles in a row, and the choice is kept.
 - A RAW+JPEG pair is one tile, its JPEG, as the desktop's closed stack is, so its rating and its flag reach both sidecars, a share sends the JPEG and Delete takes both files.
@@ -50,7 +51,8 @@ Around that sit a gallery over a library folder, a remote control for the camera
 ### Libraries and settings
 
 - The library's name carries a small chevron and opens a panel from the foot of the screen, since nothing else on the grid said that there are other libraries or settings (user request 2026-12-23).
-- The panel lists the libraries used before in the Libraries screen's own rows, the open one marked, over "Choose folder…" and Settings.
+- The panel lists the libraries used before in the Libraries screen's own rows, the open one marked, over "Choose folder…", Camera and Settings (user request 2026-12-25).
+  While the camera is connected its row says so, or which photo a fetch is at.
   A tap on another library switches to it at once, and one whose folder is gone can only be removed there, so the library open stays open.
 - Settings is a plain page with the theme, which follows the system or is always light or dark, and the app's version and licence at its foot.
   Android keeps the theme for the app (`UiModeManager.setApplicationNightMode`) and draws the start's splash in it, so nothing flashes, and the app's preferences keep it for the page to show.
@@ -79,6 +81,7 @@ Around that sit a gallery over a library folder, a remote control for the camera
 
 - A tap opens a photo full screen on black in both themes, since a white page around a photo makes it look darker than it is.
 - A swipe sideways steps through the list the grid showed, a pinch or a double tap zooms, one tap hides and shows the bars with the system's, and Back returns to the grid at that photo.
+  A second tap that stays down and moves zooms about the place tapped, in as it goes down and out as it goes up, twice as much every 100 dp (user request 2026-12-25).
 - Edit, Share, Rate, Delete and Details sit in one row at the foot, Edit for a photo alone and not a video, and a tap on the last star given or on the flag set takes it away.
 - The stars and the flags are folded away as a photo opens and stay as they were left from photo to photo, and the line under the name ends with what is set, as the photo's tile shows it.
 - The bars take the dark theme's accent in both themes, since the light one would hardly show on the black.
@@ -92,6 +95,10 @@ Around that sit a gallery over a library folder, a remote control for the camera
   There is no slider table, so curves, HSL, detail, lens correction, retouching and presets stay on the desktop.
 - A bar runs over the action row while the photo is decoded for the editor, and a RAW or a format the core cannot decode is refused with its sentence.
 - A finger resting on the photo shows the original until it lifts, under every tool.
+- The photo zooms under Auto and Looks as it does in Photo (user request 2026-12-25), and a finger that moves then drags it.
+  Under Crop two fingers zoom and move it, while one finger stays the crop's, whose handles and lines are as large on the screen as unzoomed.
+  A zoom stays through an adjustment, an undo of one and the dial, and the photo is fitted again as a crop or a turn frames it anew and as the crop tool opens and closes.
+  It enlarges the preview alone, so it shows no more than the preview holds.
 - Auto switches Auto Exposure and Auto White Balance on, and a second tap switches one off and puts back what it replaced.
 - Looks shows the six built-in looks as small pictures of this very photo, one tap laying a look in place of the one before and the same tap taking it off.
 - Crop shows the whole photo under a rectangle with thirds, whose handles are found on 48 dp, and a finger inside it moves the whole of it.
@@ -100,6 +107,7 @@ Around that sit a gallery over a library folder, a remote control for the camera
 - The dial under the crop straightens from −45 to 45 degrees and holds on to zero for half a degree, a drag of it being one step to undo.
   The crop shrinks and moves only as far as it has to for staying inside the turned photo, and grows back as the dial returns before the finger lifts.
 - Back asks before it discards edits that are not saved and otherwise returns to the photo.
+  A question stands for as long as the edits do, so it outlives an activity that Android makes again.
   The edits live in memory alone, so where Android ends the app in the background the photo opens again unedited.
 - Save a copy writes a JPEG under the photo's name into the folder `edited` beside it, as the desktop's Save As proposes, and never over a file that is there.
   A name that is taken gets `-1` or the next free number, since the phone offers no name to change, and a copy edited again is saved beside itself.
@@ -113,10 +121,15 @@ Around that sit a gallery over a library folder, a remote control for the camera
 - It opens a panel from the foot of the screen with the folders, the tags and a search in the desktop's query language, no taller than its list so that a short one lies near the thumb.
 - A choice narrows the grid from its top and stands in the bar in place of the library's name, and the button beside it or Back undoes it in one step, back at the place the whole library was left.
 - A folder shows the photos of the folders below it too, as the query does on the desktop.
+- While the search field has the focus, searches to tap stand in place of the list, by rating, flag, kind and date and by the eight tags used most, as AvesLibre offers them (user request 2026-12-25).
+  Each is one qualifier of the query language, which narrows the grid under the pill's own words.
+  With words typed already it joins them, and the whole text is the title then, so it can be changed again.
+  Back takes the keyboard away and brings the list back.
+- RAW is not among them, since `kind:raw` lists the RAW of a pair without its JPEG, so a rating or Delete would miss the JPEG.
 
 ### Camera
 
-- A second pill beside Browse opens the camera, first the way to connect it and then its live view.
+- Camera in the panel behind the library's name opens the camera, first the way to connect it and then its live view.
 - The way to a camera is one page for each thing, with what to set on the camera, the fingerprint to compare with the one under Access Authen. Info, and the user and the password shown there.
 - While no camera is remembered the phone looks for one by itself, on the Wi-Fi it is in and on its own hotspot (user decision and request 2026-12-24), as the screen opens and on each return to it until a camera is found.
   A camera found is a row with its address, one tap away from its fingerprint.
@@ -152,7 +165,7 @@ Around that sit a gallery over a library folder, a remote control for the camera
 - An empty card is said in place of the grid, and a card that cannot be read in the session's words with Try again, which stand under the last photo where the listing broke off later.
 - A tap opens a photo on black and a long press selects as in the library, and the selection's bar says how many are picked and their size over Fetch.
 - An opened photo shows its small preview at once and the large one in its very place as it comes, under a thin bar until then.
-  It zooms as a photo of the library does (user request 2026-12-24), though out of the preview alone, so the camera is asked for nothing larger and a zoom stays as the large one comes.
+  It zooms as a photo of the library does (user request 2026-12-24), a second tap that moves included, though out of the preview alone, so the camera is asked for nothing larger and a zoom stays as the large one comes.
 - While a fetch runs, a line at the foot says which photo it is at, with a bar for all their bytes and Stop, and the notification says the same with its own Stop in place of Disconnect.
   It goes on in the background and whatever screen shows, and Disconnect, closing the library, opening another and forgetting the camera ask first.
 - What was fetched is marked once the fetch is over, since the library is walked once then and not for each photo, unless the library itself is what shows.
