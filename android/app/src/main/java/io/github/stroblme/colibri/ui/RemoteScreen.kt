@@ -241,7 +241,7 @@ fun Waiting(state: RemoteState, modifier: Modifier = Modifier) {
     ) {
         Column(Modifier.weight(1f).padding(vertical = 8.dp)) {
             Text("${photos(waiting.shots.toInt())} not saved yet", style = MaterialTheme.typography.titleMedium)
-            val full = if (waiting.full) ". The camera keeps further ones until then" else ""
+            val full = if (waiting.full) ". New ones stay on the camera" else ""
             Text(waiting.why + full, color = MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.bodyMedium)
         }
         TextButton({ Remote.tryAgain() }, Modifier.heightIn(min = 48.dp)) { Text("Try again") }

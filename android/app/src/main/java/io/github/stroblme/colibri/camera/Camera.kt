@@ -125,16 +125,16 @@ object Camera {
         is Standing.Linked -> {
             val sent = standing.sent?.let { DateFormat.getTimeFormat(context).format(Date.from(it)) }
             when {
-                sent == null -> "Linked, no position yet"
+                sent == null -> "Linked, no place yet"
                 standing.fix -> "Linked, place sent at $sent"
-                else -> "Linked, no position since $sent"
+                else -> "Linked, no place since $sent"
             }
         }
         is Standing.Apart -> when (standing.ended) {
             End.Held -> "Another app or phone holds the camera's location link"
             End.Unavailable -> "The camera takes no places right now"
             End.Unpaired -> "Pair the camera again"
-            End.Unknown -> "This camera answers in a way Colibri does not know"
+            End.Unknown -> "This camera is not supported"
             End.Absent, End.SwitchedOff, End.Lost -> "Waiting for the camera"
         }
     }
@@ -157,9 +157,9 @@ object Camera {
             if (chosen && bond(context)) again(context)
             onDone(
                 when {
-                    !chosen -> "No camera was chosen."
+                    !chosen -> "No camera chosen"
                     bonded(context) -> null
-                    else -> "The camera did not pair. Open Pairing on the camera and try again.".also { _standing.value = Standing.Apart(End.Unpaired) }
+                    else -> "The camera did not pair. Open Pairing on it and try again.".also { _standing.value = Standing.Apart(End.Unpaired) }
                 },
             )
         }

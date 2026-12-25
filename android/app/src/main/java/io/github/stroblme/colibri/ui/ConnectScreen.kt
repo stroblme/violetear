@@ -10,6 +10,7 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ColumnScope
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -155,7 +156,7 @@ fun ConnectScreen(state: RemoteState, root: String, snackbar: SnackbarHostState,
         is Stage.Compare -> FormPage("Compare the fingerprint", snackbar, ::back, foot = {
             Go("It matches") { step = Stage.LogIn(now.address, now.address, trustCamera(Remote.known(), now.address, now.key.key)) }
         }) {
-            Said("Go on only where it matches the fingerprint under Access Authen. Info on the camera.")
+            Said("Connect only where it matches the fingerprint under Access Authen. Info on the camera.")
             Fingerprint(now.address, now.key.fingerprint)
         }
         is Stage.Changed -> FormPage("The camera's key changed", snackbar, ::back, foot = {
@@ -165,9 +166,8 @@ fun ConnectScreen(state: RemoteState, root: String, snackbar: SnackbarHostState,
             }
         }) {
             Said(
-                "The camera at ${now.address} shows another key than the one trusted before, so Colibri does not connect and has sent it nothing. " +
-                    "Someone on the network may pose as the camera, or the camera was reset.\n\n" +
-                    "Where the new fingerprint matches the one under Access Authen. Info on the camera, forget the camera and connect again.",
+                "The camera at ${now.address} was reset, or someone on the network poses as it. " +
+                    "If the new fingerprint matches the one under Access Authen. Info on the camera, forget the camera and connect again.",
             )
             Fingerprint("New", now.key.fingerprint)
             Fingerprint("Trusted before", now.before)
@@ -250,7 +250,7 @@ private fun FindPage(
         }
     }
     FormPage("Camera", snackbar, onClose, foot = {
-        Problem(problem ?: state.why?.let { if (state.dropped) "The camera went away. $it" else it })
+        Problem(problem ?: state.why)
         Busy(busy || linking || look.under)
         if (field) {
             OutlinedTextField(
@@ -266,7 +266,7 @@ private fun FindPage(
         // One runs already where nothing is typed.
         val searching = camera == null && typed.isEmpty() && look.under
         val label = when {
-            barred -> "Open the phone's settings"
+            barred -> "Open settings"
             searching -> "Searching…"
             camera == null && typed.isEmpty() -> "Search again"
             state.dropped && state.why != null -> "Reconnect"
@@ -290,19 +290,18 @@ private fun FindPage(
         }
         if (camera == null) {
             if (!barred) {
-                Caption("On the camera", Modifier.padding(horizontal = Gutter))
                 Said(
-                    "Turn on PC Remote in the Network menu with Access Authen. on, and take out the USB cable, as the camera answers over Wi-Fi only then. " +
-                        "It has to be on the same Wi-Fi as this phone or on this phone's hotspot.",
+                    "Turn on PC Remote and Access Authen. in the camera's Network menu, unplug its USB cable " +
+                        "and connect it to this phone's Wi-Fi or hotspot.",
                 )
             }
             if (stands != null) Said(stands, Modifier.padding(top = if (barred) 8.dp else 24.dp))
             look.found?.let { found ->
-                if (found.cameras.isNotEmpty()) Caption("Found on this network", Modifier.padding(start = Gutter, end = Gutter, top = 24.dp))
+                Spacer(Modifier.height(16.dp))
                 for (host in found.cameras) Host("Sony camera", host, enabled = !busy) { check(host) }
                 if (found.cameras.isEmpty()) {
-                    Said(NONE, Modifier.padding(top = 24.dp))
-                    if (found.others.isNotEmpty()) Caption("These answer but may not be a camera", Modifier.padding(start = Gutter, end = Gutter, top = 24.dp))
+                    Said(NONE)
+                    if (found.others.isNotEmpty()) Caption("Other devices", Modifier.padding(start = Gutter, end = Gutter, top = 24.dp))
                     for (host in found.others) Host(host, null, enabled = !busy) { check(host) }
                 }
             }
@@ -311,9 +310,9 @@ private fun FindPage(
                 headlineContent = { Text(camera.model) },
                 supportingContent = {
                     Text(
-                        if (look.under) "Looking for it…" else when (val at = look.place) {
-                            is Place.At -> "At ${at.address}"
-                            is Place.Changed -> "It shows another key"
+                        if (look.under) "Searching…" else when (val at = look.place) {
+                            is Place.At -> at.address
+                            is Place.Changed -> "Its key changed"
                             else -> "Not found"
                         },
                     )
@@ -337,14 +336,11 @@ private fun Host(name: String, address: String?, enabled: Boolean, onClick: () -
     modifier = Modifier.clickable(enabled, role = Role.Button, onClick = onClick),
 )
 
-private const val NONE = "No camera was found on this network. If it is there, type the IP address it shows under Display Wi-Fi Info."
-private const val LOST =
-    "It answers neither where it was last nor elsewhere on this network. " +
-        "Turn it on with PC Remote, or type the IP address it shows under Display Wi-Fi Info."
-private const val OFFLINE = "This phone uses no Wi-Fi and its hotspot is off, or a VPN stands in the way."
+private const val NONE = "No camera found. Type the IP address from its Display Wi-Fi Info."
+private const val LOST = "Turn on its PC Remote, or type the IP address from its Display Wi-Fi Info."
+private const val OFFLINE = "Turn on Wi-Fi or the hotspot, or turn off the VPN."
 private const val BARRED =
-    "Colibri may not use the network, so it cannot reach a camera. Allow Network under Permissions on its page in the phone's settings. " +
-        "Where there is no such switch, a restart of the phone may help."
+    "Colibri may not use the network. Allow Network under its Permissions, or restart the phone where there is no such switch."
 
 /** Ask for the user and the password the camera shows, and [onConnect] with them. */
 @Composable
@@ -386,7 +382,6 @@ private fun LogInPage(state: RemoteState, step: Stage.LogIn, snackbar: SnackbarH
         )
         ListItem(
             headlineContent = { Text("Remember the password") },
-            supportingContent = { Text("It is kept encrypted on this phone") },
             trailingContent = { Switch(remember, onCheckedChange = null, enabled = idle) },
             colors = flatRow(),
             modifier = Modifier.padding(top = 8.dp).toggleable(remember, enabled = idle, role = Role.Switch) { remember = it },

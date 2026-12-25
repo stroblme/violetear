@@ -87,12 +87,12 @@ class RemoteService : Service() {
         return when {
             state.waiting != null -> "${photos(state.waiting.shots.toInt())} not saved yet" to state.waiting.why
             state.link == Link.Connecting -> "Connecting to $camera" to ""
-            state.link == Link.Up && state.fetch != null -> "${state.fetch}" to "From $camera into ${Remote.library}"
-            state.link == Link.Up -> "Connected to $camera" to "What you photograph lands in ${Remote.library}"
+            state.link == Link.Up && state.fetch != null -> "${state.fetch}" to ""
+            state.link == Link.Up -> "Connected to $camera" to ""
             state.link == Link.Ending -> "Disconnecting from $camera" to ""
             // It outlives the process, which what is left to fetch does not, so it promises nothing.
-            state.fetch != null -> "The camera went away" to "${photos(state.fetch.left)} not fetched yet. Tap to connect again."
-            else -> "The camera went away" to "What you photograph stays on it. Tap to connect again."
+            state.fetch != null -> "The camera went away" to "${photos(state.fetch.left)} still to fetch, tap to reconnect"
+            else -> "The camera went away" to "Tap to reconnect"
         }
     }
 

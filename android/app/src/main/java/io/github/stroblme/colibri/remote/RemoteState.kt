@@ -40,7 +40,7 @@ data class RemoteState(
 ) {
     /** Why there is no session, and what comes of the fetch it left. */
     val why get() = broke?.let {
-        if (fetch == null) it else "$it. The fetch goes on with the ${photos(fetch.left)} still to come once the camera is connected again."
+        if (fetch == null) it else "$it. ${photos(fetch.left)} still to fetch."
     }
 
     /** How the camera stands while it is connected, for the way to its screen. */
@@ -89,8 +89,8 @@ data class RemoteState(
 
     /** What is lost as the camera is let go of now, as the title, the text and the button of the question about it. */
     internal fun lost(): Triple<String, String, String> {
-        val fetched = fetch?.let { "${photos(it.left)} not fetched yet ${if (it.left == 1) "stays" else "stay"} on the camera's card." }
-        val saved = waiting?.let { "What could not be saved will be lost." }
+        val fetched = fetch?.let { "${photos(it.left)} ${if (it.left == 1) "stays" else "stay"} on the camera's card." }
+        val saved = waiting?.let { "This cannot be undone." }
         val text = listOfNotNull(saved, fetched).joinToString(" ")
         return if (waiting != null) Triple("Discard ${photos(waiting.shots.toInt())}?", text, "Discard") else Triple("Stop fetching?", text, "Stop")
     }

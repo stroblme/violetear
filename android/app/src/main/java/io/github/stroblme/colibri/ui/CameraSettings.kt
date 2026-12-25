@@ -111,7 +111,7 @@ fun CameraPart(onOpen: (CameraPage) -> Unit) {
 
     ListItem(
         headlineContent = { Text("Add the place to photos") },
-        supportingContent = if (on) null else ({ Text("This phone sends its place to a Sony camera over Bluetooth") }),
+        supportingContent = if (on) null else ({ Text("Over Bluetooth, for Sony cameras") }),
         trailingContent = { Switch(checked = on && !ending, onCheckedChange = null, enabled = !ending) },
         colors = flatRow(),
         modifier = Modifier.toggleable(on && !ending, enabled = !ending, role = Role.Switch) {
@@ -142,33 +142,32 @@ fun CameraPart(onOpen: (CameraPage) -> Unit) {
     }
 }
 
-/** One thing to allow or to turn on, with the reason for it. */
-private class Step(val title: String, val why: String, val action: String)
+/** One thing to allow, with the reason for it, or to turn on. */
+private class Step(val title: String, val why: String?, val action: String)
 
 private val STEPS = mapOf(
     Need.Nearby to Step(
         "Nearby devices",
-        "Colibri sends the place to the camera over Bluetooth, which Android calls access to nearby devices.",
+        "The place goes to the camera over Bluetooth.",
         "Allow nearby devices",
     ),
     Need.Precise to Step(
         "Precise location",
-        "The place in a photo is where this phone is, so Colibri needs its precise location.",
+        "The place in a photo is where this phone is.",
         "Allow location",
     ),
     Need.Always to Step(
         "Location all the time",
-        "You switch the camera on while this phone is in your pocket and Colibri is closed, so please choose Allow all the time. " +
-            "Colibri asks for the place only while the camera is linked and sends it to the camera alone.",
+        "Choose Allow all the time, so photos get their place while Colibri is closed.",
         "Allow all the time",
     ),
-    Need.Bluetooth to Step("Bluetooth", "The camera is reached over Bluetooth, which is off.", "Turn Bluetooth on"),
-    Need.Location to Step("Location", "This phone's location is off, and without it Android finds neither the camera nor the place.", "Turn location on"),
+    Need.Bluetooth to Step("Bluetooth is off", null, "Turn Bluetooth on"),
+    Need.Location to Step("Location is off", null, "Turn location on"),
 )
 
 private val NOTE = Step(
     "Notification",
-    "While the camera is linked a notification says how it stands, which Android shows only with your permission.",
+    "It says how the link to the camera stands.",
     "Allow notifications",
 )
 
@@ -231,7 +230,7 @@ private fun StepPage(step: Step, onClose: () -> Unit, onSkip: (() -> Unit)? = nu
         Button(onAct, Modifier.weight(1f).height(48.dp)) { Text(step.action) }
         if (onSkip != null) TextButton(onSkip, Modifier.padding(start = 8.dp).height(48.dp)) { Text("Not now") }
     }
-}) { Text(step.why, style = MaterialTheme.typography.bodyLarge) }
+}) { step.why?.let { Text(it, style = MaterialTheme.typography.bodyLarge) } }
 
 /** What to do in Creators' App and on the camera before the two are paired. */
 @Composable
@@ -271,23 +270,22 @@ private fun PairPage(onClose: () -> Unit) {
     }) {
         val body = MaterialTheme.typography.bodyLarge
         if (lost) {
-            Text("The camera or this phone no longer knows the other. Creators' App needs the camera added again after this too.", style = body)
+            Text("If you use Creators' App, add the camera there again afterwards.", style = body)
         } else {
             Caption("In Creators' App")
-            Text("If you use Sony's app, first turn its Location Information Linkage off, since the camera takes its place from one app only.", style = body)
+            Text("If you use it, turn Location Information Linkage off.", style = body)
         }
         Spacer(Modifier.height(24.dp))
         Caption("On the camera")
-        Text("Open the menu Network, then Bluetooth, set Bluetooth Function to On and open Pairing. Confirm there as this phone asks to pair.", style = body)
+        Text("Under Network, Bluetooth, set Bluetooth Function to On, open Pairing and confirm there.", style = body)
         if (!lost) {
             Spacer(Modifier.height(8.dp))
-            Text("A camera this phone is paired with already, as by Creators' App, only has to be on.", style = body)
+            Text("If it is paired with this phone already, it only has to be on.", style = body)
         }
         Spacer(Modifier.height(24.dp))
         Caption("Cnct. while Power OFF")
         Text(
-            "With this camera setting on, a camera that is off still answers this phone, so after a longer break the place may come a few minutes late. " +
-                "It can stay on, as turning it off takes from Creators' App the photos of a camera that is off.",
+            "It can stay on, but the place may then come a few minutes late after a longer break.",
             style = MaterialTheme.typography.bodyMedium,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
         )

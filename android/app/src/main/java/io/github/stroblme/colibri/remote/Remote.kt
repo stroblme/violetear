@@ -34,7 +34,6 @@ import io.github.stroblme.colibri.ffi.Setting
 import io.github.stroblme.colibri.ffi.Trust
 import io.github.stroblme.colibri.ffi.cameraAnswers
 import io.github.stroblme.colibri.ffi.cameraKey
-import java.io.File
 import java.net.InetSocketAddress
 import java.nio.ByteBuffer
 import kotlinx.coroutines.CoroutineScope
@@ -88,9 +87,8 @@ object Remote {
     private var trying: Login? = null
     private var login: Login? = null
 
-    /** The library the shots land in, and its name. */
+    /** The library the shots land in. */
     private var root = ""
-    val library get() = File(root).name
 
     /** The Camera screen is in front, which says by itself how it stands. */
     var front = false

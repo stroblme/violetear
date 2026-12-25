@@ -162,12 +162,12 @@ fun CardScreen(state: RemoteState, model: LibraryModel, snackbar: SnackbarHostSt
                 Box(Modifier.weight(1f)) {
                     if (card.cells.isEmpty()) {
                         Box(Modifier.fillMaxSize(), Alignment.Center) {
-                            if (card.problem != null) Problem(card.problem) else if (card.end && !card.listing) Caption("No photos on the camera's card")
+                            if (card.problem != null) Problem(card.problem) else if (card.end && !card.listing) Caption("No photos")
                         }
                     } else {
                         CardGrid(card, grid, selected, onOpen = { open = it }) {
                             if (it.jpeg == null) {
-                                Remote.said("${it.name} stays on the card, as only JPEG files are fetched from it")
+                                Remote.said(ONLY_JPEG)
                             } else {
                                 selected = if (it.number in selected) selected - it.number else selected + it.number
                             }
@@ -250,6 +250,8 @@ private fun CardTile(shot: CardShot, selected: Boolean, onTap: () -> Unit, onHol
 /** What marks [shot] in words, `null` for one there is only to fetch. */
 private fun mark(shot: CardShot): String? = if (shot.jpeg == null) "${kind(shot)} alone" else "In the library".takeIf { shot.held }
 
+private const val ONLY_JPEG = "Only JPEG files are fetched"
+
 /** The format of a photo without a JPEG. */
 private fun kind(shot: CardShot) = if (shot.name.endsWith(".ARW", ignoreCase = true)) "RAW" else "HEIF"
 
@@ -327,7 +329,7 @@ private fun CardPhoto(state: RemoteState, shots: List<CardShot>, at: Int, snackb
                 AnimatedVisibility(bars, enter = fadeIn(), exit = fadeOut()) {
                     Column {
                         Box(Modifier.fillMaxWidth().height(4.dp)) { if (Remote.awaited != null) LinearProgressIndicator(Modifier.fillMaxWidth()) }
-                        val said = if (shot.jpeg == null) "Only JPEG files are fetched" else megabytes(listOf(shot))
+                        val said = if (shot.jpeg == null) ONLY_JPEG else megabytes(listOf(shot))
                         Foot(state.fetch, said, enabled = shot.jpeg != null, color = Shade) { Remote.fetch(listOf(shot)) }
                     }
                 }
