@@ -97,6 +97,7 @@ impl Source {
             "win.import" => Some(
                 "Import copies photos into a library on this machine, so it is offered there only",
             ),
+            "win.camera" => Some("Shots land in a library on this machine only"),
             "win.rename" if dav => Some("Renaming photos over WebDAV is not offered yet"),
             "win.find-duplicates" if dav => Some(
                 "Finding duplicates reads every photo whole, which over WebDAV would download each one",

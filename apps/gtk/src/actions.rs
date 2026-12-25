@@ -72,8 +72,8 @@ pub const ACTIONS: &[(&str, &str, &[&str])] = &[
     ("win.map", "Map", &[]),
     ("win.show-on-map", "Show on Map", &[]),
     ("win.geotag", "Geotag from GPX…", &[]),
-    // The Camera tab, opened from the palette and from the toast of a camera in PC Remote mode,
-    // and its shutter on `F12`, Lightroom's key for it, which no text takes.
+    // The Camera tab, which the toast of a camera in PC Remote mode opens too, and its shutter on
+    // `F12`, Lightroom's key for it, which no text takes.
     ("win.camera", "Camera", &[]),
     // A camera's PC Remote over the network, logged in to from a dialog.
     ("win.camera-wifi", "Connect over Wi-Fi…", &[]),
@@ -422,7 +422,7 @@ pub fn menu_button() -> gtk::MenuButton {
             "win.nextcloud",
             "win.open-recent",
         ],
-        &["win.import"],
+        &["win.import", "win.camera"],
         &[
             "win.map",
             "win.find-duplicates",
@@ -1129,6 +1129,18 @@ mod tests {
         assert!(facts(false, vec![photo.clone()]).applies("win.trash"));
         assert!(!facts(false, vec![photo]).applies("win.copy-path"));
         assert!(!facts(true, Vec::new()).applies("win.trash"));
+    }
+
+    /// The Camera tab is a library's here, not one's elsewhere or a window's with no library.
+    #[test]
+    fn camera_is_offered_in_a_library_here_only() {
+        assert!(facts(true, Vec::new()).applies("win.camera"));
+        assert!(!facts(false, Vec::new()).applies("win.camera"));
+        let none = Facts {
+            library: false,
+            ..facts(true, Vec::new())
+        };
+        assert!(!none.applies("win.camera"));
     }
 
     /// A focused terminal keeps its own chords and Control+Shift ones, and the shell gets the rest.
