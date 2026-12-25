@@ -17,6 +17,7 @@
 
 use crate::keyring;
 use crate::shell::Shell;
+use crate::start::named_row;
 use crate::window::Window;
 use crate::work::off_thread;
 use adw::prelude::*;
@@ -197,12 +198,8 @@ pub fn ask(window: &Rc<Window>) -> Rc<Dialog> {
         busy: Cell::new(false),
     });
     for camera in cameras {
-        let row = adw::ActionRow::builder()
-            .title(&camera.address)
-            .subtitle(&camera.user)
-            .use_markup(false)
-            .activatable(true)
-            .build();
+        let row = named_row(&camera.address, &camera.user);
+        row.set_activatable(true);
         let remove = gtk::Button::builder()
             .icon_name("user-trash-symbolic")
             .tooltip_text("Remove")

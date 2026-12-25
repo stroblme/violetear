@@ -148,6 +148,7 @@ impl Geotag {
             .valign(gtk::Align::Center)
             .build();
         let file = adw::ActionRow::builder()
+            .use_markup(false)
             .title("GPX File")
             .subtitle("No track chosen")
             .activatable_widget(&choose)

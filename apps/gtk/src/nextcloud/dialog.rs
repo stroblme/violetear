@@ -5,6 +5,7 @@
 use super::{files, folder_in, forget, open_on, remember};
 use crate::keyring;
 use crate::source::host_of;
+use crate::start::named_row;
 use crate::window::Window;
 use crate::work::off_thread;
 use adw::prelude::*;
@@ -178,12 +179,8 @@ fn account_row(
             account.folders.join(", ")
         ),
     };
-    let row = adw::ActionRow::builder()
-        .title(&account.login)
-        .subtitle(subtitle)
-        .use_markup(false)
-        .activatable(true)
-        .build();
+    let row = named_row(&account.login, &subtitle);
+    row.set_activatable(true);
     row.add_suffix(&gtk::Image::from_icon_name("go-next-symbolic"));
     let remove = gtk::Button::builder()
         .icon_name("user-trash-symbolic")
@@ -371,10 +368,7 @@ impl Dialog {
         column.append(&list);
         column.append(&why);
         let group = adw::PreferencesGroup::builder()
-            .description(match folder {
-                "" => "Open all of your files as the library, or a folder of them".to_string(),
-                folder => format!("Open {folder} as the library, or a folder in it"),
-            })
+            .description("Open this folder, or one in it, as the library")
             .build();
         group.add(&column);
         let prefs = adw::PreferencesPage::new();
@@ -447,11 +441,8 @@ impl Dialog {
                 list.append(&adw::ActionRow::builder().title("No folders inside").build());
             }
             for name in names {
-                let row = adw::ActionRow::builder()
-                    .title(&name)
-                    .use_markup(false)
-                    .activatable(true)
-                    .build();
+                let row = named_row(&name, "");
+                row.set_activatable(true);
                 row.add_prefix(&gtk::Image::from_icon_name("folder-symbolic"));
                 row.add_suffix(&gtk::Image::from_icon_name("go-next-symbolic"));
                 let below = match folder.as_str() {

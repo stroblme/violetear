@@ -46,7 +46,10 @@ const SWITCHES: [Switch; 4] = [
 impl Pane {
     pub(super) fn lens(self: &Rc<Self>, group: &gtk::ListBox) {
         for (step, title, _, set) in SWITCHES {
-            let row = adw::SwitchRow::builder().title(title).build();
+            let row = adw::SwitchRow::builder()
+                .use_markup(false)
+                .title(title)
+                .build();
             let weak = Rc::downgrade(self);
             row.connect_active_notify(move |row| {
                 let Some(pane) = weak.upgrade().filter(|p| !p.quiet.get()) else {

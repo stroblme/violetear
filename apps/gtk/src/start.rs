@@ -98,13 +98,11 @@ fn row(path: &Path, window: &Weak<Window>) -> adw::ActionRow {
     // A library elsewhere is never looked for, as that would reach the network to draw a list.
     let elsewhere = crate::shell::elsewhere(&address);
     let found = elsewhere || path.is_dir();
-    let row = adw::ActionRow::builder()
-        .title(crate::source::name_of(&address))
-        .subtitle(crate::source::place_of(&address))
-        .activatable(found)
-        // Folder names are plain text, not Pango markup: an "R&D" folder must not warn.
-        .use_markup(false)
-        .build();
+    let row = named_row(
+        &crate::source::name_of(&address),
+        &crate::source::place_of(&address),
+    );
+    row.set_activatable(found);
     // Each beside an icon of where it is, so the names line up.
     row.add_prefix(&gtk::Image::from_icon_name(crate::source::icon_of(
         &address,
@@ -135,6 +133,16 @@ fn row(path: &Path, window: &Weak<Window>) -> adw::ActionRow {
         }
     });
     row.add_suffix(&forget);
+    row
+}
+
+/// A row showing a name or a path as it is, where Pango would read the "&" of "R&D" as markup.
+/// A builder announces its texts in an order of its own and a row then still warns, so they are set
+/// once it stands.
+pub fn named_row(title: &str, subtitle: &str) -> adw::ActionRow {
+    let row = adw::ActionRow::builder().use_markup(false).build();
+    row.set_title(title);
+    row.set_subtitle(subtitle);
     row
 }
 

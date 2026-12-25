@@ -145,6 +145,7 @@ impl Import {
             .build();
         let names = gtk::StringList::new(&[]);
         let source = adw::ComboRow::builder()
+            .use_markup(false)
             .title("Source")
             .model(&names)
             .build();

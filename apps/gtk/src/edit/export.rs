@@ -8,7 +8,7 @@
 //! worker as it is typed. Each save is planned so, and the dialog's button reads Overwrite where
 //! it would write over a file, which only that plan lets it do.
 
-use crate::start::abbreviate;
+use crate::start::{abbreviate, named_row};
 use crate::window::Window;
 use crate::work::{Later, off_thread};
 use adw::prelude::*;
@@ -128,10 +128,7 @@ impl Output {
             .build();
         preset.add_suffix(&keep);
         preset.add_suffix(&delete);
-        let folder_row = adw::ActionRow::builder()
-            .title("Folder")
-            .subtitle(abbreviate(&folder))
-            .build();
+        let folder_row = named_row("Folder", &abbreviate(&folder));
         let combo = |title: &str, items: &[&str]| {
             adw::ComboRow::builder()
                 .title(title)

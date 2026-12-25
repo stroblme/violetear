@@ -14,6 +14,7 @@ use super::curve::CurveEditor;
 use super::sliders::{BANDS, COLOR, DETAIL, LIGHT, Slider, Unit, WHITE_BALANCE, on_double_click};
 use super::{Edit, histogram, presets, save};
 use crate::loupe::Tool;
+use crate::start::named_row;
 use adw::prelude::*;
 use colibri_core::Kind;
 use colibri_core::develop::{self, Detail, Histogram, Params};
@@ -541,10 +542,8 @@ impl Pane {
         }
         let mut rows = Vec::new();
         for name in names {
-            let row = adw::ActionRow::builder()
-                .title(&name)
-                .activatable(true)
-                .build();
+            let row = named_row(&name, "");
+            row.set_activatable(true);
             let delete = gtk::Button::builder()
                 .icon_name("user-trash-symbolic")
                 .tooltip_text("Delete Preset")

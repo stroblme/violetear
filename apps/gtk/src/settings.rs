@@ -3,6 +3,7 @@
 
 use crate::content;
 use crate::shell::Shell;
+use crate::start::named_row;
 use adw::prelude::*;
 use colibri_core::config::{Config, Theme};
 use gtk::{gio, glib};
@@ -304,10 +305,7 @@ fn hidden_group(rows: &Rc<Rows>, library: &Rc<RefCell<Option<String>>>) -> adw::
             return;
         };
         for rel in config.hidden(&address) {
-            let row = adw::ActionRow::builder()
-                .title(rel)
-                .use_markup(false)
-                .build();
+            let row = named_row(rel, "");
             let show = gtk::Button::builder()
                 .icon_name("list-remove-symbolic")
                 .tooltip_text("Show in Grid")
@@ -370,7 +368,7 @@ fn pick_hidden(add: &adw::ButtonRow, rows: &Rc<Rows>, root: &str) {
         let outside = hide_picked(&rows, &root, &paths);
         if let (Some(dialog), Some(path)) = (dialog.and_then(|d| d.upgrade()), outside) {
             let says = format!("{} is not a folder inside this library", path.display());
-            dialog.add_toast(adw::Toast::new(&says));
+            dialog.add_toast(adw::Toast::builder().use_markup(false).title(says).build());
         }
     });
 }
@@ -429,11 +427,10 @@ fn cameras_group(rows: &Rc<Rows>) -> adw::PreferencesGroup {
         }
         group.set_visible(!config.cameras.is_empty());
         for camera in &config.cameras {
-            let row = adw::ActionRow::builder()
-                .title(&camera.address)
-                .subtitle(format!("{} · {}", camera.user, camera.fingerprint))
-                .use_markup(false)
-                .build();
+            let row = named_row(
+                &camera.address,
+                &format!("{} · {}", camera.user, camera.fingerprint),
+            );
             let remove = gtk::Button::builder()
                 .icon_name("user-trash-symbolic")
                 .tooltip_text("Remove")
@@ -452,7 +449,8 @@ fn cameras_group(rows: &Rc<Rows>) -> adw::PreferencesGroup {
                     let dialog = dialog.and_downcast::<adw::PreferencesDialog>();
                     if let (Err(e), Some(dialog)) = (forgetting.await, dialog) {
                         let said = format!("Cannot forget the camera: {e}");
-                        dialog.add_toast(adw::Toast::new(&said));
+                        dialog
+                            .add_toast(adw::Toast::builder().use_markup(false).title(said).build());
                     }
                 });
             });
