@@ -55,7 +55,11 @@ impl Window {
                 self.refresh_soon()
             }
             // Hashes and quality scores, which the similar photos and quality views wait for.
-            Event::Analysed { measured, left } => self.analysed(measured, left),
+            Event::Analysed {
+                measured,
+                left,
+                vectors_only,
+            } => self.analysed(measured, left, vectors_only),
             Event::PutBack(1) => self.toast("Gave 1 photo of a stopped rename its name back"),
             Event::PutBack(n) => {
                 self.toast(&format!("Gave {n} photos of a stopped rename their names back"))

@@ -124,7 +124,7 @@ pub struct Window {
     pub(crate) groups: RefCell<Option<Rc<crate::groups::Groups>>>,
     pub(crate) quality: RefCell<Option<Rc<crate::quality::Quality>>>,
     /// The count of the photos left to measure a burst of the analysis pass is gathering for, and
-    /// how many of its batches the window has heard of (`analysis.rs`).
+    /// how many of its batches that measured photos the window has heard of (`analysis.rs`).
     pub(crate) counting: RefCell<Option<glib::SourceId>>,
     pub(crate) batches: Cell<u64>,
     /// The Map tab, made at its first opening and reused (`map/`).

@@ -54,10 +54,13 @@ pub fn newer(counted: &Cell<u64>, nth: u64) -> bool {
 
 impl Window {
     /// Fill the operation bar by the `measured` photos of a batch with `left` more to measure,
-    /// and count the photos left once a burst of the pass's batches has gathered.
-    pub(crate) fn analysed(self: &Rc<Self>, measured: usize, left: usize) {
+    /// and count the photos left once a burst of the pass's batches has gathered. A batch of
+    /// `vectors_only` has nothing new for the views, which it does not have look again.
+    pub(crate) fn analysed(self: &Rc<Self>, measured: usize, left: usize, vectors_only: bool) {
         self.fill_analysis(measured, left);
-        self.batches.set(self.batches.get() + 1);
+        if !vectors_only {
+            self.batches.set(self.batches.get() + 1);
+        }
         if self.counting.borrow().is_some() {
             return;
         }

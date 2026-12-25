@@ -893,7 +893,8 @@ mod tests {
             &listed,
             &Event::Analysed {
                 measured: 16,
-                left: 0
+                left: 0,
+                vectors_only: false
             }
         ));
     }

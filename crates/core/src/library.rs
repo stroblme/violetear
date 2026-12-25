@@ -49,10 +49,13 @@ pub enum Event {
     /// quality scores are in the index and the duplicate, similar and quality views can be asked
     /// again, and with content search on so are their vectors, for a listing with a `shows:`. It
     /// has `left` more to look at, none once it is done, which a batch of none says where it
-    /// stopped short of the photos it said were left.
+    /// stopped short of the photos it said were left. With `vectors_only` no photo of the batch got
+    /// new measures, so the similar and quality views have nothing to ask again for.
     Analysed {
         measured: usize,
         left: usize,
+        #[serde(default)]
+        vectors_only: bool,
     },
     /// The worker ended by an error or a panic, and why: nothing indexes or watches the library
     /// until it is opened again.
@@ -756,6 +759,7 @@ impl Worker<'_> {
                 let _ = self.events.send(Event::Analysed {
                     measured: 0,
                     left: 0,
+                    vectors_only: true,
                 });
             }
         }
@@ -829,6 +833,7 @@ impl Worker<'_> {
         let _ = self.events.send(Event::Analysed {
             measured: batch.len(),
             left,
+            vectors_only: !batch.iter().any(|photo| photo.measures),
         });
         self.measuring = left > 0;
         if let Some(e) = broken {
@@ -1278,7 +1283,9 @@ mod tests {
         let (mut seen, mut left) = (0, usize::MAX);
         while seen < photos {
             match events.recv_timeout(Duration::from_secs(20)) {
-                Ok(Event::Analysed { measured, left: l }) => (seen, left) = (seen + measured, l),
+                Ok(Event::Analysed {
+                    measured, left: l, ..
+                }) => (seen, left) = (seen + measured, l),
                 Ok(_) => {}
                 Err(e) => panic!("{seen} of {photos} photos analysed ({e})"),
             }
@@ -1350,7 +1357,7 @@ mod tests {
     fn said(heard: &Receiver<Event>) -> Vec<(usize, usize)> {
         (heard.try_iter())
             .filter_map(|event| match event {
-                Event::Analysed { measured, left } => Some((measured, left)),
+                Event::Analysed { measured, left, .. } => Some((measured, left)),
                 _ => None,
             })
             .collect()
@@ -1684,19 +1691,20 @@ mod tests {
 
             let (_files, model) = model();
             library.set_content(Some(model)).unwrap();
-            assert_eq!(analysed(&events, 5), 0, "and the RAW alone");
+            let batch = || testing::wait(&events, |e| matches!(e, Event::Analysed { .. }));
+            let said = |measured, vectors_only| Event::Analysed {
+                measured,
+                left: 0,
+                vectors_only,
+            };
+            assert_eq!(batch(), said(5, true), "and the RAW alone");
             assert_eq!(showing(&library.index(), "red"), ["red.jpg"]);
             assert_eq!(showing(&library.index(), "green"), ["green.png"]);
             assert_eq!(showing(&library.index(), "blue"), ["alone.dng", "pair.jpg"]);
 
             // The damaged one is not tried again with the next news.
             plain(&at("later.jpg"), RED);
-            let news = testing::wait(&events, |event| matches!(event, Event::Analysed { .. }));
-            let one = Event::Analysed {
-                measured: 1,
-                left: 0,
-            };
-            assert_eq!(news, one);
+            assert_eq!(batch(), said(1, false));
             assert_eq!(showing(&library.index(), "red"), ["later.jpg", "red.jpg"]);
         }
 
