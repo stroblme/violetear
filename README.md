@@ -36,7 +36,7 @@ Some other cool features include
 - Automatic light and dark theme with a Solarized option for both.
 - A slideshow, printing and video playback.
 
-Support for HEIF, AVIF and JPEG XL is on the way, and AI tagging and person detection will follow later.
+Support for HEIF, AVIF and JPEG XL is on the way, and person detection will follow later.
 Colibri is young and growing fast, so keep a backup of your photos and let me know if you find a bug or have a new idea.
 
 Colibri is open source under GPL-3.0-or-later.
