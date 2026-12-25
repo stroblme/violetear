@@ -74,13 +74,12 @@ fun EditScreen(model: LibraryModel, editing: Editing, moves: Boolean, onSaved: (
         }
     }
     if (editing.discarding) {
-        Question("Discard the edits?", "They are not saved, so they will be lost.", "Discard", { editing.discarding = false }) { model.leave(editing) }
+        Question("Discard the edits?", null, "Discard", { editing.discarding = false }) { model.leave(editing) }
     }
     if (editing.overwriting) {
         Question(
             "Overwrite the original?",
-            "${editing.file.name} will be saved with its edits in place of the original, which cannot be undone. Its ratings and tags stay." +
-                if (moves) " Its clip is lost." else "",
+            if (moves) "This cannot be undone, and its clip will be lost." else "This cannot be undone.",
             "Overwrite",
             { editing.overwriting = false },
         ) { model.save(editing, over = true) }
@@ -88,10 +87,10 @@ fun EditScreen(model: LibraryModel, editing: Editing, moves: Boolean, onSaved: (
 }
 
 @Composable
-fun Question(title: String, text: String, yes: String, onDone: () -> Unit, onYes: () -> Unit) = AlertDialog(
+fun Question(title: String, text: String?, yes: String, onDone: () -> Unit, onYes: () -> Unit) = AlertDialog(
     onDismissRequest = onDone,
     title = { Text(title) },
-    text = { Text(text) },
+    text = text?.let { { Text(it) } },
     confirmButton = {
         TextButton({
             onDone()

@@ -13,9 +13,9 @@ class PillsTest {
     }
 
     @Test
-    fun `the tags used most come first, eight at most, and none leaves no caption`() {
+    fun `the tags used most come first, eight at most, and none leaves no group`() {
         val tags = (1..9).map { "t$it" to it }
-        assertEquals((9 downTo 2).map { "t$it" }, pills(2026, tags).last().second.map { it.title })
-        assertEquals("Date", pills(2026, emptyList()).last().first)
+        assertEquals((9 downTo 2).map { "t$it" }, pills(2026, tags).last().map { it.title })
+        assertEquals("This year", pills(2026, emptyList()).last().last().title)
     }
 }

@@ -567,7 +567,7 @@ internal fun lines(rel: String, details: Details): List<Pair<String, String>> = 
     val pixels = if (width > 0) "$width × $height  %.1f MP  ".format(Locale.getDefault(), width / 1e6 * height) else ""
     val bytes = details.size.toLong()
     add("Size" to pixels + if (bytes < 1_000_000) "${(bytes + 999) / 1000} kB" else "%.1f MB".format(Locale.getDefault(), bytes / 1e6))
-    add("Folder" to rel.substringBeforeLast('/', "The library's own"))
+    if ('/' in rel) add("Folder" to rel.substringBeforeLast('/'))
     details.place?.let { add("Place" to "%.5f, %.5f".format(Locale.ROOT, it.lat, it.lon)) }
 }
 

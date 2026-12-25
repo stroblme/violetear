@@ -74,18 +74,11 @@ fun LibrariesScreen(model: LibraryModel) {
             verticalArrangement = Arrangement.Center,
         ) {
             Text("Colibri", style = MaterialTheme.typography.headlineSmall)
-            Spacer(Modifier.height(8.dp))
-            Text(
-                "Choose your photos folder.",
-                style = MaterialTheme.typography.bodyLarge,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-            )
             Spacer(Modifier.height(24.dp))
 
             if (!granted) {
                 Text(
-                    "Colibri needs access to all files to read your photos where they are. " +
-                        "Colibri does not upload your photos.",
+                    "Colibri needs access to all files to read your photos.",
                     style = MaterialTheme.typography.bodyMedium,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
@@ -103,7 +96,7 @@ fun LibrariesScreen(model: LibraryModel) {
 
             Button(onClick = pick, enabled = granted) { Text("Choose folder") }
 
-            Spacer(Modifier.height(32.dp))
+            Spacer(Modifier.height(16.dp))
             Libraries(model, Modifier.weight(1f, fill = false), onOpen = model::open)
         }
     }
@@ -147,8 +140,6 @@ fun Libraries(model: LibraryModel, modifier: Modifier = Modifier, now: String? =
         }
     }
     if (libraries.isEmpty()) return
-    // The panel over an open library has no gutter of its own.
-    Caption("Libraries", Modifier.padding(start = if (now == null) 0.dp else Gutter))
     LazyColumn(modifier) {
         items(libraries, key = { it }) { root ->
             val missing = root in gone

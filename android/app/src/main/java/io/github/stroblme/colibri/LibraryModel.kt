@@ -276,7 +276,7 @@ class LibraryModel(app: Application) : AndroidViewModel(app) {
                 }
             }
             pending -= edit
-            refused(l, what, failed)
+            refused(l, "Cannot $what %s", failed)
         }
     }
 
@@ -298,17 +298,17 @@ class LibraryModel(app: Application) : AndroidViewModel(app) {
                 }
             }
             if (failed.isNotEmpty()) pending -= edit
-            refused(l, "move to the trash", failed)
+            refused(l, "Cannot move %s to the trash", failed)
             // The walk takes the rows out of the index.
             if (library === l) rescan()
         }
     }
 
-    /** List the photos of [l] as they are where some of a change [failed], and say why the first did. */
+    /** List the photos of [l] as they are where some of a change [failed], and say so in the words of [what] with why the first did. */
     private suspend fun refused(l: PhotoLibrary, what: String, failed: List<Pair<PhotoRow, Throwable>>) {
         val (photo, why) = failed.firstOrNull() ?: return
         val whose = if (failed.size == 1) photo.rel.substringAfterLast('/') else photos(failed.size)
-        fail("Cannot $what $whose", why)
+        fail(what.format(whose), why)
         relist(l)
     }
 
@@ -371,7 +371,7 @@ class LibraryModel(app: Application) : AndroidViewModel(app) {
             }
             editing.saving = false
             saved.onSuccess {
-                said(if (over) "Saved over ${it.name}" else "Saved ${it.name} into ${it.parentFile?.name}")
+                said(if (over) "Saved over ${it.name}" else "Saved ${it.name} to ${it.parentFile?.name}")
                 if (editing.left) leave(editing) else editing.saved = it.relativeTo(root).path
                 rescan()
             }.onFailure { fail("Cannot save ${editing.file.name}", it) }

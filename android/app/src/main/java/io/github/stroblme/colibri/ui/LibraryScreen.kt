@@ -255,7 +255,7 @@ private fun LibraryPanel(
                 onClose()
                 if (it != root) onOpen(it)
             }
-            Command(R.drawable.ic_folder, "Choose folder…", onClick = pick)
+            Command(R.drawable.ic_folder, "Choose folder", onClick = pick)
             Command(R.drawable.ic_camera, "Camera", stands, onCamera)
             Command(R.drawable.ic_settings, "Settings", onClick = onSettings)
         }
@@ -279,10 +279,9 @@ val BarRoom = 112.dp
 private fun Nothing(state: LibraryState) = Box(Modifier.fillMaxSize().padding(Gutter), contentAlignment = Alignment.Center) {
     Text(
         state.problem ?: when {
-            state.opening -> "Opening library…"
-            state.narrowed != null -> "No photos found"
-            state.walking -> "Looking for photos…"
-            else -> "No photos in this folder"
+            state.narrowed != null -> "No results"
+            state.opening || state.walking -> "Looking for photos…"
+            else -> "No photos"
         },
         style = MaterialTheme.typography.bodyMedium,
         color = MaterialTheme.colorScheme.onSurfaceVariant,
@@ -323,8 +322,13 @@ fun TrashQuestion(chosen: List<PhotoRow>, onCancel: () -> Unit, onTrash: () -> U
     onDismissRequest = onCancel,
     title = { Text("Move ${photos(chosen.size)} to the trash?") },
     text = {
-        val raws = if (chosen.any { it.partners.isNotEmpty() }) "A RAW goes with its JPEG. " else ""
-        Text(raws + "Android keeps its trash for 30 days, and the Files or the Photos app puts photos back from it with their ratings.")
+        Text(
+            when {
+                chosen.any { it.partners.isNotEmpty() } -> "A RAW goes with its JPEG, and the Files or the Photos app can restore photos for 30 days."
+                chosen.size == 1 -> "The Files or the Photos app can restore it for 30 days."
+                else -> "The Files or the Photos app can restore them for 30 days."
+            },
+        )
     },
     confirmButton = { TextButton(onTrash) { Text("Move to Trash") } },
     dismissButton = { TextButton(onCancel) { Text("Cancel") } },
@@ -383,8 +387,8 @@ private fun ShareButton(model: LibraryModel, photos: List<PhotoRow>) {
     Box {
         Action(R.drawable.ic_share, "Share") { asking = true }
         DropdownMenu(asking, onDismissRequest = { asking = false }) {
-            DropdownMenuItem(text = { Text("Share as it is") }, onClick = { go(false) })
-            DropdownMenuItem(text = { Text("Share without the place") }, onClick = { go(true) })
+            DropdownMenuItem(text = { Text("As it is") }, onClick = { go(false) })
+            DropdownMenuItem(text = { Text("Without the place") }, onClick = { go(true) })
         }
     }
 }

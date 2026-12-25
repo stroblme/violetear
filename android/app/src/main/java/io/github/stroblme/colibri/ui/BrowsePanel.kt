@@ -83,11 +83,11 @@ fun BrowsePanel(model: LibraryModel, now: Narrowed?, onClose: () -> Unit, onPick
                                     val name = folder.substringAfterLast('/')
                                     Entry(name, depth = folder.count { it == '/' }) { onPick(Narrowed(name, "folder:\"$folder\"")) }
                                 }
-                                if (folders?.isEmpty() == true) item { Caption("No folders in this library", Modifier.padding(Gutter)) }
+                                if (folders?.isEmpty() == true) item { Caption("No folders", Modifier.padding(Gutter)) }
                             }
                             Page.Tags -> {
                                 items(tags.orEmpty(), key = { it.first }) { (tag, count) -> Entry(tag, photos(count)) { onPick(tagged(tag)) } }
-                                if (tags?.isEmpty() == true) item { Caption("No photo has a tag", Modifier.padding(Gutter)) }
+                                if (tags?.isEmpty() == true) item { Caption("No tags", Modifier.padding(Gutter)) }
                             }
                         }
                     }
@@ -96,19 +96,18 @@ fun BrowsePanel(model: LibraryModel, now: Narrowed?, onClose: () -> Unit, onPick
                     }
                 }
             }
-            Field(query, "Search, as rating:>=4 or beach", Modifier.onFocusChanged { searching = it.isFocused }) { typed ->
+            Field(query, "Search", Modifier.onFocusChanged { searching = it.isFocused }) { typed ->
                 typed.trim().let { if (it.isNotEmpty()) onPick(Narrowed(it, it)) }
             }
         }
     }
 }
 
-/** [groups] of searches, each under its caption, which scroll where the keyboard leaves them little room. */
+/** [groups] of searches, which scroll where the keyboard leaves them little room. */
 @Composable
-private fun Pills(groups: List<Pair<String, List<Narrowed>>>, modifier: Modifier, onPick: (Narrowed) -> Unit) =
+private fun Pills(groups: List<List<Narrowed>>, modifier: Modifier, onPick: (Narrowed) -> Unit) =
     Column(modifier.verticalScroll(rememberScrollState()).padding(start = Gutter, end = Gutter, bottom = 8.dp)) {
-        for ((caption, pills) in groups) {
-            Caption(caption, Modifier.padding(top = 8.dp))
+        for (pills in groups) {
             FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 for (pill in pills) {
                     SuggestionChip({ onPick(pill) }, label = { Text(pill.title, maxLines = 1, overflow = TextOverflow.MiddleEllipsis) })
@@ -118,26 +117,26 @@ private fun Pills(groups: List<Pair<String, List<Narrowed>>>, modifier: Modifier
     }
 
 /**
- * The searches to tap under their captions, in the core's query language, with the most used of
+ * The searches to tap, alike ones together, in the core's query language, with the most used of
  * [tags]. RAW is none of them, as `kind:raw` lists the RAW of a pair without its JPEG, which a
  * rating or the trash would then miss.
  */
-internal fun pills(year: Int, tags: List<Pair<String, Int>>): List<Pair<String, List<Narrowed>>> = listOf(
-    "Rating" to listOf(
+internal fun pills(year: Int, tags: List<Pair<String, Int>>): List<List<Narrowed>> = listOf(
+    listOf(
         Narrowed("★ 5", "rating:5"),
         Narrowed("★ 4 and up", "rating:>=4"),
         Narrowed("★ 3 and up", "rating:>=3"),
         Narrowed("Unrated", "rating:0"),
     ),
-    "Flag" to listOf(Narrowed("Picked", "flag:pick"), Narrowed("Rejected", "flag:reject")),
-    "Kind" to listOf(Narrowed("Videos", "kind:video")),
-    "Date" to listOf(
+    listOf(Narrowed("Picked", "flag:pick"), Narrowed("Rejected", "flag:reject")),
+    listOf(Narrowed("Videos", "kind:video")),
+    listOf(
         Narrowed("Last 7 days", "taken:last-7-days"),
         Narrowed("Last 30 days", "taken:last-30-days"),
         Narrowed("This year", "taken:$year"),
     ),
-    "Tags" to tags.sortedByDescending { it.second }.take(TAGS).map { tagged(it.first) },
-).filter { it.second.isNotEmpty() }
+    tags.sortedByDescending { it.second }.take(TAGS).map { tagged(it.first) },
+).filter { it.isNotEmpty() }
 
 private fun tagged(tag: String) = Narrowed(tag, "tag:\"$tag\"")
 
