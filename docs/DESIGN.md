@@ -980,6 +980,16 @@ It follows the [GNOME Human Interface Guidelines](https://developer.gnome.org/hi
   Tab passes the values and the photo's name, where GTK would select their text, while a click still gives one the keyboard for `Ctrl+C`.
 - Show on Map brings up the map close on the photo's place, and Clear Place takes the sidecar's place off, with Undo in the toast (`place.rs`).
   A place in the photo's own EXIF cannot be cleared, since colibri never writes into a photo, so the button says why it is off where only the EXIF holds one, and the EXIF's place shows again once the sidecar's is gone.
+- Under the Tags entry stand the tags suggested for the photo by what it shows, each a flat button with a plus that adds it, and nothing is written before one is pressed (`suggest.rs`, user decision 2026-12-25).
+  The tag lands as the pane's other edits do, also on the partners of a closed stack and as one step of the history, after what is typed in the entry and not saved yet.
+  A click leaves the keyboard where it was, while Enter or Space hands it on to the next suggestion and from the last one back to the entry.
+- They are there for one photo alone and while its library has content search on, and without any they take no room.
+  The words among them come in the first of the desktop's languages, and in English where it names none.
+- A photo's suggestions go at once as another one is shown, while the room they took stays until the new ones are known.
+  The details under them therefore stand still while the photos are stepped through and move once at most after the last step.
+- They are asked for on a worker once a photo has been shown for 150 ms, and again as its tags change, vectors land or content search goes on or off, but only with the pane in front, since the index may be held for 170 ms.
+  Each question waits for the sidecar writes before it, as the index has the photo's new tags only then.
+  In a library of 50,000 photos they show about 160 ms after a step and 310 ms after the first one behind a write (AMCOMP at a load of 7, 2026-12-25).
 - With several photos current it shows what they share, says Mixed where a text differs and writes an edit to all of them, a tag added or removed going onto or off each, so the tags they do not share stay.
 - An edit still in an entry is written to the photos it was made for before the pane moves on to others.
 
