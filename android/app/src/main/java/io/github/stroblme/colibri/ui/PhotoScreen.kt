@@ -45,6 +45,7 @@ import androidx.compose.runtime.MutableState
 import androidx.compose.runtime.State
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
@@ -57,6 +58,7 @@ import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.input.pointer.AwaitPointerEventScope
 import androidx.compose.ui.input.pointer.PointerInputScope
 import androidx.compose.ui.input.pointer.changedToUp
 import androidx.compose.ui.input.pointer.pointerInput
@@ -66,7 +68,9 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.platform.LocalWindowInfo
 import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.semantics.CustomAccessibilityAction
 import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.customActions
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.toSize
@@ -80,6 +84,7 @@ import io.github.stroblme.colibri.Video
 import io.github.stroblme.colibri.ffi.Details
 import io.github.stroblme.colibri.ffi.Mark
 import io.github.stroblme.colibri.ffi.PhotoRow
+import io.github.stroblme.colibri.ffi.clip
 import io.github.stroblme.colibri.play
 import java.io.File
 import java.time.LocalDateTime
@@ -89,6 +94,8 @@ import java.util.Locale
 import kotlin.math.abs
 import kotlin.math.pow
 import kotlin.math.roundToInt
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 
 /**
  * The photo at [open] full screen, swiped sideways through the list the grid shows, each reported
@@ -122,9 +129,12 @@ fun PhotoScreen(model: LibraryModel, state: LibraryState, open: String, onShow: 
     // The photo is being decoded for the editor, which a swipe to another calls off.
     var opening by remember(photo.rel) { mutableStateOf(false) }
     val root = File(state.root.orEmpty())
+    val clip by key(photo.rel, photo.stamp) {
+        produceState<Video?>(null) { if (photo.mark != Mark.VIDEO) value = withContext(Dispatchers.IO) { clipOf(photo, root) } }
+    }
     val editing by model.editing.collectAsState()
     editing?.takeIf { !it.left }?.let { shown ->
-        EditScreen(model, shown, onSaved = { rel ->
+        EditScreen(model, shown, moves = clip?.file == shown.file, onSaved = { rel ->
             onShow(rel)
             model.leave(shown)
         })
@@ -188,6 +198,7 @@ fun PhotoScreen(model: LibraryModel, state: LibraryState, open: String, onShow: 
                     it,
                     root.resolve(it.rel),
                     current,
+                    clip.takeIf { _ -> current && it.rel == photo.rel },
                     player.takeIf { current },
                     onZoomed = { zoomed = it },
                     onPlay = { if (player?.begun == true) tap() else player?.play() },
@@ -198,13 +209,13 @@ fun PhotoScreen(model: LibraryModel, state: LibraryState, open: String, onShow: 
         AnimatedVisibility(bars, enter = fadeIn(), exit = fadeOut()) {
             Column(Modifier.fillMaxWidth().background(Shade).statusBarsPadding().padding(horizontal = Gutter, vertical = 8.dp)) {
                 Text(photo.rel.substringAfterLast('/'), color = Color.White, style = MaterialTheme.typography.titleMedium, maxLines = 1)
-                val set = badge(photo)
+                val motion = if (clip != null) "Motion" else ""
                 Text(
-                    if (set.isEmpty()) title(photo.day) else "${title(photo.day)}  $set",
+                    listOf(title(photo.day), badge(photo), motion).filter { it.isNotEmpty() }.joinToString("  "),
                     color = Muted,
                     style = MaterialTheme.typography.labelMedium,
                     modifier = Modifier.semantics {
-                        if (set.isNotEmpty()) contentDescription = (listOf(title(photo.day)) + said(photo)).joinToString()
+                        contentDescription = (listOf(title(photo.day)) + said(photo) + motion).filter { it.isNotEmpty() }.joinToString()
                     },
                 )
             }
@@ -269,9 +280,17 @@ fun BlackScreen(bars: Boolean) {
     }
 }
 
+/** The clip of the motion [photo] in the library at [root], behind the still in its own file or in the MOV an iPhone writes beside it. */
+private fun clipOf(photo: PhotoRow, root: File): Video? {
+    val file = root.resolve(photo.rel)
+    return clip(file.path)?.let { Video(file, it.start.toLong(), it.length.toLong()) }
+        ?: photo.partners.find { it.endsWith(".mov", ignoreCase = true) }?.let { Video(root.resolve(it)) }
+}
+
 /**
- * One photo of the pager, fitted to the screen until a pinch or a double tap zooms it. A video has
- * its [player] while it is in front, which [onPlay] starts, and is not zoomed.
+ * One photo of the pager, fitted to the screen until a pinch or a double tap zooms it, with its
+ * [clip] in its place while a finger rests on it. A video has its [player] while it is in front,
+ * which [onPlay] starts, and is not zoomed.
  */
 @Composable
 private fun Page(
@@ -279,6 +298,7 @@ private fun Page(
     photo: PhotoRow,
     file: File,
     current: Boolean,
+    clip: Video?,
     player: Player?,
     onZoomed: (Boolean) -> Unit,
     onPlay: () -> Unit,
@@ -296,6 +316,7 @@ private fun Page(
         value = if (current && zoom.value.scale > SHARP_FROM) model.pictures.sharp(file) else null
     }
     val (bitmap, decoded) = fitted
+    var moves by remember(clip) { mutableStateOf(false) }
     val video = photo.mark == Mark.VIDEO
     val gestures = if (video) {
         // Two fingers are no tap.
@@ -303,10 +324,19 @@ private fun Page(
             .pointerInput(Unit) { zoomed({ false }) { _, _, _ -> } }
     } else {
         Modifier.zooms(key, zoom, { on -> fitted.first?.let { Size(it.width.toFloat(), it.height.toFloat()).fitting(on) } ?: on }, onTap)
+            .then(if (clip == null) Modifier else Modifier.pointerInput(clip) { rested { moves = it } })
     }
     Box(
         Modifier.fillMaxSize()
-            .semantics { contentDescription = photo.rel.substringAfterLast('/') }
+            .semantics {
+                contentDescription = photo.rel.substringAfterLast('/')
+                if (clip != null) {
+                    customActions = listOf(CustomAccessibilityAction(if (moves) "Show the still" else "Play the clip") {
+                        moves = !moves
+                        true
+                    })
+                }
+            }
             .then(gestures),
         contentAlignment = Alignment.Center,
     ) {
@@ -315,7 +345,14 @@ private fun Page(
             if (bitmap != null) {
                 Image((sharp ?: bitmap).let { remember(it) { it.asImageBitmap() } }, contentDescription = null, Modifier.fillMaxSize())
             }
-            if (player != null) Frames(player, bitmap?.run { width.toFloat() / height } ?: player.ratio ?: 1f)
+            val moving = if (moves && clip != null) {
+                remember(clip) {
+                    Player(context, clip, mutableStateOf(true), loops = true) { model.said("This phone cannot play the clip") }.apply { play() }
+                }
+            } else {
+                player
+            }
+            if (moving != null) Frames(moving, bitmap?.run { width.toFloat() / height } ?: moving.ratio ?: 1f)
         }
         if (video && player?.playing != true) {
             IconButton(onPlay, Modifier.background(Shade, MaterialTheme.shapes.extraLarge)) {
@@ -431,6 +468,41 @@ private suspend fun PointerInputScope.tapped(
         }
         !sideways && free() && currentEvent.changes.all { it.changedToUp() } -> onTwice(second.position)
         else -> onTap()
+    }
+}
+
+/**
+ * Tell [onRest] while a finger rests on the photo. One that moves before that is left to the other
+ * gestures, and so is a second tap, which zooms.
+ */
+private suspend fun PointerInputScope.rested(onRest: (Boolean) -> Unit) {
+    var last = 0L
+    awaitEachGesture {
+        val down = awaitFirstDown()
+        val second = down.uptimeMillis - last < viewConfiguration.doubleTapTimeoutMillis
+        val stirred = withTimeoutOrNull(viewConfiguration.longPressTimeoutMillis) {
+            do {
+                val event = awaitPointerEvent()
+                last = event.changes[0].uptimeMillis
+                val change = event.changes.singleOrNull()
+                val still = change != null && change.pressed && !change.isConsumed &&
+                    (change.position - down.position).getDistance() < viewConfiguration.touchSlop
+            } while (still)
+        }
+        if (stirred == null && !second) holds(onRest)
+    }
+}
+
+/** Tell [onHold] until every finger lifted, which do nothing else meanwhile. */
+internal suspend fun AwaitPointerEventScope.holds(onHold: (Boolean) -> Unit) {
+    onHold(true)
+    try {
+        do {
+            val event = awaitPointerEvent()
+            event.changes.forEach { it.consume() }
+        } while (event.changes.any { it.pressed })
+    } finally {
+        onHold(false)
     }
 }
 

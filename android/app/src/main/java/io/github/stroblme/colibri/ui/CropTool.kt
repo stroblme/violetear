@@ -128,15 +128,7 @@ private suspend fun PointerInputScope.touched(editing: Editing, reach: Float, ph
         }.also { rests = false }
     }
     if (rests) {
-        editing.original = true
-        try {
-            do {
-                val event = awaitPointerEvent()
-                event.changes.forEach { it.consume() }
-            } while (event.changes.any { it.pressed })
-        } finally {
-            editing.original = false
-        }
+        holds { editing.original = it }
     } else if (moved != null && held) {
         editing.drag(by)
         drag(moved.id) {

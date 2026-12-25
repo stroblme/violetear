@@ -47,11 +47,11 @@ import io.github.stroblme.colibri.ffi.aspects
 import io.github.stroblme.colibri.ffi.looks
 
 /**
- * The photo of [editing] on black over one tool at a time, saved as a copy or over the original.
- * What a save leaves is told to [onSaved] by its path in the library.
+ * The photo of [editing] on black over one tool at a time, saved as a copy or over the original, whose
+ * clip is lost where it [moves]. What a save leaves is told to [onSaved] by its path in the library.
  */
 @Composable
-fun EditScreen(model: LibraryModel, editing: Editing, onSaved: (String) -> Unit) {
+fun EditScreen(model: LibraryModel, editing: Editing, moves: Boolean, onSaved: (String) -> Unit) {
     BackHandler { if (editing.state.unsaved && !editing.saving) editing.discarding = true else model.leave(editing) }
     BlackScreen(bars = true)
     LaunchedEffect(editing.saved) { editing.saved?.let(onSaved) }
@@ -79,7 +79,8 @@ fun EditScreen(model: LibraryModel, editing: Editing, onSaved: (String) -> Unit)
     if (editing.overwriting) {
         Question(
             "Overwrite the original?",
-            "${editing.file.name} will be saved with its edits in place of the original, which cannot be undone. Its ratings and tags stay.",
+            "${editing.file.name} will be saved with its edits in place of the original, which cannot be undone. Its ratings and tags stay." +
+                if (moves) " Its clip is lost." else "",
             "Overwrite",
             { editing.overwriting = false },
         ) { model.save(editing, over = true) }
