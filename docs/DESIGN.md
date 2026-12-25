@@ -740,7 +740,11 @@ It follows the [GNOME Human Interface Guidelines](https://developer.gnome.org/hi
 - The readout is the control that fits, so a click is Zoom to Fit, `Ctrl+0`'s, and a right click opens Zoom to Fit and Zoom to 100 % upward over a photo, the press taken whatever the view so it never reaches the window under the bar.
   On the map a click fits every place into view.
 - A readout with nothing to say keeps its room, so the bar is one height in every view and the photo above it never moves as a video or the grid comes to the front.
-- At its start it holds accent's Stop while a work that can be stopped holds the operation bar, so far a batch save, which keeps the photos already saved, and the download of content search's model, which keeps the files already whole.
+- At its start a small line says how far the analysis pass has got, "Indexing… 1200/42700 photos", the photos measured since it started of those it had to, as accent's says it of its files (user decision 2026-12-25).
+  It comes up 160 ms after the pass's first batch, so a pass of one batch never shows it, and goes as the pass ends or its library closes.
+  It has no Stop of its own, as nothing pauses the pass yet, and a narrow window cuts it at its end before it takes room from the slider or the zoom.
+- In the line's place stands accent's Stop while a work that can be stopped holds the operation bar, so far a batch save, which keeps the photos already saved, and the download of content search's model, which keeps the files already whole.
+  Beside the line it would read as stopping the pass, so the line gives way and comes back after it, and the bar is one height with either or neither.
 - It fades with the rest of the chrome in focus mode.
 - A scroller of the main column draws no line where it meets the bar, which Adwaita's undershoot draws while there is more below.
 
@@ -1308,13 +1312,12 @@ It follows the [GNOME Human Interface Guidelines](https://developer.gnome.org/hi
 - A zoom past the preview keeps the preview up while the photo is decoded whole, with no spinner over it, since a centred one would hide the very part being zoomed into, while the preview enlarged is already the photo, only softer, and the small one the top right corner had drew the eye to no purpose (user decision 2026-12-22).
   An edited photo's part in view waits so while it renders at full resolution, after each pan and zoom too.
 - An edited photo waits for its first render the same way, blank and then a centred spinner once it has taken 160 ms, crossfading to the render, so it never shows as it was (user decision 2026-12-17).
-- The window has one operation bar for all other work, as in accent, a `GtkProgressBar` right above the status bar whatever started the work (`statusbar::Progress`).
+- The window has one operation bar for all other work the user started, the opening of a library included, as in accent, a `GtkProgressBar` right above the status bar (`statusbar::Progress`).
   It lies over the bottom of the main column so it reserves no height, inset as the status bar's text is and lifted 4 px off it.
   It fades in once the work has taken 160 ms, fills where the work counts and pulses otherwise, and goes at once before the work's toast, each work holding it through an `Operation` that it drops as it ends.
   Save As and Overwrite Original pulse it, and a batch fills it by photos once its dialog is closed while it runs.
-  The analysis pass fills it by the photos measured of those it had to, as accent's indexing counts its files, from the end of its first batch to its last, behind any work the user started, which shows over it while it runs (user decision 2026-12-22).
-  A work of the user's that ends within 160 ms never takes the bar from the pass.
-  A work of the user's that starts while the bar is up for another of the user's comes up at once, so a work that takes over from another never has it go out between them.
+  A work that starts while the bar is up for another comes up at once, so a work that takes over from another never has it go out between them.
+  The analysis pass never touches it, as the status bar says how far that has got (Status bar).
 - A library holds the bar until its first walk has landed or its worker has gone, a Nextcloud folder from its connection, a library over ssh from once its dialog has connected it and a folder here from its opening, and meanwhile neither the grid nor the Folders pane says it is empty (user decisions 2026-12-17 and 2026-12-22).
   The bar pulses until a walk over WebDAV has listed what it reads, and then fills by the photos read, while a library over ssh, whose host's walk tells nothing before its end, pulses throughout.
   A first walk whose link broke off leaves the bar up until the next poll's walk lands.
