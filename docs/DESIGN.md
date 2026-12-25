@@ -149,6 +149,7 @@ It follows the [GNOME Human Interface Guidelines](https://developer.gnome.org/hi
   colibri converts the model itself and hosts the files with its releases, since the int8 files offered ready-made lose 26 points of recall in English and 36 in German where colibri's lose about one.
   On 900 captioned photos of Crossmodal-3600 its recall, the mean of that at 1, 5 and 10, is 85 % in English and 91 % in German, and the larger B/16 gains two points for about three times the work a photo.
   The words are lowercased first, as German captions with their capitals found their photos far less often in the trial.
+  Otherwise they go in as they are typed, since a sentence around them, as “a photo of a dog”, brought no more right photos among the first ten in either language, and one in the other language cost a lone word up to a third of them (2026-12-25).
   The About dialog credits it as a changed copy, with RTen and the tokenizers library beside it.
 - **It runs on the CPU through RTen**, a runtime in pure Rust, which covers the desktop, the static server and Android alike.
   ONNX Runtime through `ort` takes about 70 % of the time a photo, but it has no library for the static server and did not link for Android as it comes.
@@ -171,7 +172,13 @@ It follows the [GNOME Human Interface Guidelines](https://developer.gnome.org/hi
   The window opens one model off its main loop and gives it to the local libraries of every window, and takes it back as the switch goes off (`content.rs`).
   Each window then asks its search by content again, as it does after each burst of the pass's batches, which say whether they made vectors alone, so the similar photos and quality views only look again for new measures.
 - **A search always finds something**, as "x-ray of a hand" scores as high among photos without one as a true match does, so the results are called the closest matches and never the photos that show it.
-  A cutoff at a cosine of 0.07 only takes off the tail, where 14 common words kept three quarters of the photos whose captions name them in English and two thirds in German.
+  A cutoff at a cosine of 0.05 only takes off the tail and lists about 8 % of a library, the best first.
+  It was chosen on 900 photos of Crossmodal-3600 and confirmed on 900 others, with 40 common things in English and German, each as a word, with its article and in a short phrase (2026-12-25).
+  None of these searches ended empty, and among 100 photos 1 % of those for something they show did, where 0.07 left 6 % empty in English and 9 % in German.
+  It keeps 86 % of the photos whose captions name the thing in English and 80 % in German, where 0.07 kept 69 % and 62 %.
+  Fewer than one in five of all it lists are right by their captions, so the map, where nothing puts the best first, shows the tail among them.
+  A `-shows:` goes by the same cutoff and leaves out about 7 % of the photos that do not show the thing.
+  A German word that is an English one too can be read as that, as a lone “Boot” finds shoes first where “ein Boot” finds the boats.
 - **The phone makes its own vectors** while it charges and lies idle, since nothing carries the desktop's over and the photos taken from the camera may never reach the desktop.
   Android keeps such work on the four small cores, where a Pixel 8 takes about 220 ms a photo beside decoding it, and the first search there takes about two seconds.
   The model's download is the one connection the phone opens beside those to the camera.
