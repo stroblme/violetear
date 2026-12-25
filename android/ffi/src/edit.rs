@@ -6,7 +6,7 @@ use std::sync::{Mutex, MutexGuard, PoisonError};
 
 use colibri_core::develop::crop::{self, Edges};
 use colibri_core::develop::geometry::Crop;
-use colibri_core::develop::{self, History, Params, Pipeline, Rgba32F};
+use colibri_core::develop::{self, Geometry, History, Params, Pipeline, Rgba32F};
 use colibri_core::export::{self, ExportOptions, Format};
 use colibri_core::fs::{self, Etag};
 use colibri_core::{Error, Kind, color, decode};
@@ -236,8 +236,9 @@ impl PhotoEditor {
             let aspect = crop::ASPECTS[index as usize].1;
             let crop = aspect.map(|aspect| crop::fitted(self.size, &geometry, aspect));
             edit.aspect = crop.map(|c| (index, crop::ratio(self.size, &geometry, c)));
-            if crop.is_some() {
-                edit.history.change("aspect", |p| p.geometry.crop = crop);
+            if let Some(crop) = crop {
+                edit.history
+                    .change("aspect", |p| self.crop_to(&mut p.geometry, crop));
             }
         })
     }
@@ -246,11 +247,18 @@ impl PhotoEditor {
     /// keeps inside the photo as it turns, from where it lay as the step began.
     pub fn straighten(&self, degrees: f32) -> EditState {
         let mut edit = self.edit();
-        let now = edit.history.params().geometry.crop;
-        let from = *edit.straightened.get_or_insert(now);
+        // The whole photo has no crop to turn within, unless an aspect is held.
+        let geometry = edit.history.params().geometry;
+        let held = self
+            .held_aspect(&edit)
+            .map(|_| crop::of(self.size, &geometry));
+        let from = *edit.straightened.get_or_insert(held.or(geometry.crop));
         edit.history.change("straighten", |p| {
             p.geometry.straighten = degrees.clamp(-45.0, 45.0);
-            p.geometry.crop = from.map(|c| crop::inside(c, crop::region(self.size, &p.geometry)));
+            if let Some(from) = from {
+                let crop = crop::inside(from, crop::region(self.size, &p.geometry));
+                self.crop_to(&mut p.geometry, crop);
+            }
         });
         self.state_of(&edit)
     }
@@ -293,8 +301,8 @@ impl PhotoEditor {
                 [grab.least / w, grab.least / h],
                 aspect,
             );
-            let drag = |p: &mut Params| p.geometry.crop = Some(crop);
-            edit.history.change("crop", drag);
+            edit.history
+                .change("crop", |p| self.crop_to(&mut p.geometry, crop));
         }
         self.state_of(&edit)
     }
@@ -480,11 +488,19 @@ impl PhotoEditor {
         ]
     }
 
+    /// Crop `geometry` to `crop`, or not at all where that is the whole photo, which is no edit.
+    fn crop_to(&self, geometry: &mut Geometry, crop: Crop) {
+        let shown = crop::shown(self.size, geometry, crop);
+        let whole =
+            (shown.iter().zip([0.0, 0.0, 1.0, 1.0])).all(|(at, edge)| (at - edge).abs() < 1e-5);
+        geometry.crop = (!whole).then_some(crop);
+    }
+
     /// The aspect chosen and its ratio while the crop still has it, either way round as a turn
     /// leaves it, and none after an undo of it.
     fn held_aspect(&self, edit: &Edit) -> Option<(u32, f32)> {
         let geometry = &edit.history.params().geometry;
-        let now = crop::ratio(self.size, geometry, geometry.crop?);
+        let now = crop::ratio(self.size, geometry, crop::of(self.size, geometry));
         (edit.aspect).filter(|(_, held)| {
             [now / held, now * held]
                 .iter()
@@ -624,6 +640,27 @@ mod tests {
             editor.redo();
             assert_eq!(params(&editor), *after);
         }
+    }
+
+    /// A crop left as the whole photo, moved about or held to the photo's own aspect, is no edit.
+    #[test]
+    fn a_crop_of_the_whole_photo_is_none() {
+        let (_dir, photo) = photo();
+        let editor = open(&photo).unwrap();
+        let drag = |x, y, dx, dy| {
+            assert!(editor.grab(x, y, 400.0, 400.0, 24.0));
+            editor.drag(dx, dy);
+            let state = editor.lift();
+            (state.can_undo, state.unsaved)
+        };
+        assert_eq!(drag(200.0, 200.0, 30.0, -40.0), (false, false), "moved");
+        assert_eq!(drag(400.0, 400.0, 30.0, 30.0), (false, false), "widened");
+        let own = editor.aspect(1);
+        assert_eq!((own.aspect, own.can_undo, own.unsaved), (1, false, false));
+        assert_eq!(editor.straighten(5.0).aspect, 1, "held as it turns");
+        assert!(!editor.straighten(0.0).unsaved);
+        editor.undo();
+        assert_eq!(drag(400.0, 400.0, -80.0, -80.0), (true, true), "cropped");
     }
 
     /// The crop box stays on the photo shown while it is straightened, and comes back as the dial
