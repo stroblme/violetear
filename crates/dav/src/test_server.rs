@@ -4,6 +4,9 @@
 //! server with a trash bin and its Login Flow v2, one request a connection. The tests and the
 //! window's drills (the `test-server` feature) run it, so neither reaches the network.
 //!
+//! Beside the library it serves the folder's files to anyone under `/release/`, each by way of a
+//! redirect to `/served/`, as GitHub serves a release's.
+//!
 //! A plain one sends no fileids, makes no previews, offers no login flow and gives a folder an
 //! etag that moves with its own entries alone, as Apache's mod_dav does.
 
@@ -69,6 +72,8 @@ struct Shared {
     polls: Mutex<u32>,
     /// How long each answer waits, as a distant server's would.
     slow: Mutex<Duration>,
+    /// How much of each body is sent, and how long the connection then stays open.
+    cut: Mutex<Option<(usize, Duration)>>,
 }
 
 impl Dav {
@@ -90,6 +95,7 @@ impl Dav {
             failing: Mutex::default(),
             polls: Mutex::default(),
             slow: Mutex::default(),
+            cut: Mutex::default(),
         });
         let serving = shared.clone();
         // It ends with the test's process.
@@ -125,6 +131,12 @@ impl Dav {
     /// Hold each answer back by `wait`, as a distant server's comes late.
     pub fn slow(&self, wait: Duration) {
         *self.shared.slow.lock().unwrap() = wait;
+    }
+
+    /// Send only the first bytes of each longer body and close the connection after a while, as a
+    /// link that breaks off or falls silent does, or with `None` whole ones again.
+    pub fn cut(&self, after: Option<(usize, Duration)>) {
+        *self.shared.cut.lock().unwrap() = after;
     }
 
     /// Change the file at `rel` right after its next `GET`, as another tool would.
@@ -175,6 +187,12 @@ fn serve(stream: TcpStream, shared: &Shared) -> std::io::Result<()> {
         "Content-Length: {}\r\nConnection: close\r\n\r\n",
         body.len()
     )?;
+    let cut = *shared.cut.lock().unwrap();
+    if let Some((sent, open)) = cut.filter(|(sent, _)| *sent < body.len()) {
+        out.write_all(&body[..sent])?;
+        std::thread::sleep(open);
+        return Ok(());
+    }
     out.write_all(&body)?;
     out.flush()
 }
@@ -185,6 +203,17 @@ fn respond(shared: &Shared, request: &Request, body: &[u8]) -> Answer {
     let (path, query) = request.path.split_once('?').unwrap_or((&request.path, ""));
     if shared.nextcloud && request.method == "POST" {
         return login_flow(shared, path, request, body);
+    }
+    if let Some(name) = path.strip_prefix("/release/") {
+        // One name leads to another machine unencrypted, an address no machine has.
+        let to = match (name, request.header("host")) {
+            ("elsewhere", _) | (_, None) => "http://192.0.2.1/".to_string(),
+            (name, Some(host)) => format!("http://{host}/served/{name}"),
+        };
+        return (302, vec![("Location", to)], Vec::new());
+    }
+    if let Some(name) = path.strip_prefix("/served/") {
+        return get(shared, name, &shared.root.join(name), request);
     }
     if !matches!(request.header("authorization"), Some(LOGIN | LOGIN_BY_MAIL)) {
         return (401, Vec::new(), Vec::new());
@@ -437,6 +466,7 @@ fn reason(status: u16) -> &'static str {
         204 => "No Content",
         206 => "Partial Content",
         207 => "Multi-Status",
+        302 => "Found",
         401 => "Unauthorized",
         404 => "Not Found",
         409 => "Conflict",

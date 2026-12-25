@@ -129,8 +129,7 @@ impl Server {
             Some(v6) => v6.split(']').next().unwrap_or(v6),
             None => authority.split(':').next().unwrap_or(authority),
         };
-        let here = host == "localhost" || host.parse::<IpAddr>().is_ok_and(|ip| ip.is_loopback());
-        if scheme == "http" && !here {
+        if scheme == "http" && !is_here(host) {
             return Err(Error::Refused(format!(
                 "{url} would send the password unencrypted, so only https:// is taken for another machine"
             )));
@@ -351,6 +350,11 @@ impl Server {
     fn lost(&self, e: impl std::fmt::Display) -> Error {
         Error::Lost(format!("{}: {e}", self.host))
     }
+}
+
+/// Whether `host`, an IPv6 address without its brackets, names this machine.
+pub(crate) fn is_here(host: &str) -> bool {
+    host == "localhost" || host.parse::<IpAddr>().is_ok_and(|ip| ip.is_loopback())
 }
 
 /// What errors call the folder `dir`.

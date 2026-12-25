@@ -9,6 +9,7 @@
 //! [`POLL`]. A photo's or a thumbnail's bytes go into colibri-api's etag cache, so the loupe and
 //! the editor decode a local copy (`http` speaks to the server).
 
+pub mod download;
 mod http;
 pub mod login;
 mod walk;
