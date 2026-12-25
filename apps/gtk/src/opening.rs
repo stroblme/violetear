@@ -110,7 +110,7 @@ impl Window {
     ) {
         self.opened.set(self.opened.get() + 1);
         // The pass of the library before never says it ended, as its events no longer land.
-        self.analysing.take();
+        self.count_batch(0, 0);
         self.library.replace(Some(Arc::new(source)));
         events::start(self, events, self.opened.get());
         crate::content::share(&self.shell);

@@ -1,19 +1,20 @@
-//! The analysis pass's progress, in the window's operation bar and as the similar photos and
-//! quality views show it.
+//! The analysis pass's progress, in the status bar and as the similar photos and quality views
+//! show it.
 //!
-//! Each batch says how many photos are left, which fills the operation bar by the photos measured
-//! since the pass started, behind any work the user started, until none is. Each burst of
-//! `Event::Analysed` also has the library count the photos it has yet to measure, on a worker,
-//! and the views open say how many are left in a banner and look again once none is and a batch
-//! landed since they last looked. The counts are numbered as they are asked, so one that lands
-//! after a newer one is dropped. A search by content is asked again after each burst.
+//! Each batch says how many photos are left, and until none is the status bar says how many of
+//! those it had to the pass has measured since it started. Each burst of `Event::Analysed` also
+//! has the library count the photos it has yet to measure, on a worker, and the views open say how
+//! many are left in a banner and look again once none is and a batch landed since they last
+//! looked. The counts are numbered as they are asked, so one that lands after a newer one is
+//! dropped. A search by content is asked again after each burst.
 
+use crate::loading::OPENING;
 use crate::window::Window;
 use gtk::glib;
 use std::cell::Cell;
 use std::rc::Rc;
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 /// How long a burst of the pass's batches gathers before the photos left are counted.
 const SETTLE: Duration = Duration::from_millis(300);
@@ -53,11 +54,11 @@ pub fn newer(counted: &Cell<u64>, nth: u64) -> bool {
 }
 
 impl Window {
-    /// Fill the operation bar by the `measured` photos of a batch with `left` more to measure,
-    /// and count the photos left once a burst of the pass's batches has gathered. A batch of
+    /// Count the `measured` photos of a batch with `left` more to measure for the status bar, and
+    /// the photos left once a burst of the pass's batches has gathered. A batch of
     /// `vectors_only` has nothing new for the views, which it does not have look again.
     pub(crate) fn analysed(self: &Rc<Self>, measured: usize, left: usize, vectors_only: bool) {
-        self.fill_analysis(measured, left);
+        self.count_batch(measured, left);
         if !vectors_only {
             self.batches.set(self.batches.get() + 1);
         }
@@ -75,25 +76,35 @@ impl Window {
         self.counting.replace(Some(id));
     }
 
-    /// Hold the operation bar behind the user's works while the pass has photos `left`, filled by
-    /// the photos measured since it started, `measured` of them in the batch just landed, and let
-    /// it go as the pass ends. A pass of one batch never holds it.
-    fn fill_analysis(&self, measured: usize, left: usize) {
-        let mut analysing = self.analysing.borrow_mut();
-        if left == 0 {
-            analysing.take();
-            return;
-        }
-        let (hold, done, waiting) =
-            analysing.get_or_insert_with(|| (self.busy.start_behind(), 0, 0));
-        *done += measured;
-        *waiting = left;
-        hold.fill(*done as f64 / (*done + left) as f64);
+    /// Keep how far the pass has got, by the photos measured since it started, `measured` of them in
+    /// the batch just landed with `left` more to measure, and say it in the status bar. None left
+    /// ends it, as its library or its worker going does.
+    pub(crate) fn count_batch(self: &Rc<Self>, measured: usize, left: usize) {
+        let (since, done, _) = self.analysing.get().unwrap_or_else(|| {
+            let (since, weak) = (Instant::now(), Rc::downgrade(self));
+            glib::timeout_add_local_once(OPENING, move || {
+                if let Some(window) = weak.upgrade() {
+                    window.show_indexing();
+                }
+            });
+            (since, 0, 0)
+        });
+        let pass = (left > 0).then_some((since, done + measured, left));
+        self.analysing.set(pass);
+        self.show_indexing();
+    }
+
+    /// Say how far the pass has got once it has gone on for [`OPENING`] after its first batch, so
+    /// a quick one never flashes the line and one of a single batch never shows it.
+    fn show_indexing(&self) {
+        let pass = self.analysing.get();
+        let pass = pass.filter(|(since, ..)| since.elapsed() >= OPENING);
+        (self.status).set_indexing(pass.map(|(_, done, left)| (done, done + left)));
     }
 
     /// How many photos the pass said it has left, none until its first batch.
     pub(crate) fn unlooked(&self) -> usize {
-        self.analysing.borrow().as_ref().map_or(0, |a| a.2)
+        self.analysing.get().map_or(0, |(.., left)| left)
     }
 
     /// Count the photos the analysis pass has yet to measure on a worker, and tell the views.

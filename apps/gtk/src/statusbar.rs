@@ -1,11 +1,11 @@
-//! The status bar under the main column, after accent's: the zoom of the view in front at its end,
-//! which a click fits and a right-click offers Zoom to Fit and Zoom to 100 % for, or the size of
-//! the grid's cells as a slider while the grid is in front. The bar fades with the rest of the
-//! chrome in focus mode.
+//! The status bar under the main column, after accent's: how far the analysis pass has got at its
+//! start while it runs, and at its end the zoom of the view in front, which a click fits and a
+//! right-click offers Zoom to Fit and Zoom to 100 % for, or the size of the grid's cells as a
+//! slider while the grid is in front. The bar fades with the rest of the chrome in focus mode.
 //!
-//! Right above it lies the window's one operation bar ([`Progress`]), which any work holds while
-//! it runs, whatever started it, and a work that can be stopped puts accent's Stop at the bar's
-//! start beside it.
+//! Right above it lies the window's one operation bar ([`Progress`]), which a work the user started
+//! holds while it runs and a library while it opens, and a work that can be stopped puts accent's
+//! Stop at the status bar's start, in place of the pass's line.
 
 use crate::actions::label_of;
 use crate::loading::OPENING;
@@ -22,6 +22,8 @@ const PULSE: Duration = Duration::from_millis(80);
 
 pub struct Bar {
     row: gtk::Box,
+    /// The analysis pass's line, empty while there is nothing to say.
+    indexing: gtk::Label,
     /// The zoom readout or, while the grid is in front, its size slider, in one place.
     end: gtk::Stack,
     /// The zoom readout, which is the control that fits it.
@@ -35,6 +37,12 @@ impl Bar {
     pub fn new() -> Bar {
         let row = gtk::Box::new(gtk::Orientation::Horizontal, 12);
         row.add_css_class("colibri-statusbar");
+        // Cut at its end before it takes room from the zoom or the slider in a narrow window.
+        let indexing = gtk::Label::builder()
+            .ellipsize(gtk::pango::EllipsizeMode::End)
+            .css_classes(["caption", "dimmed", "numeric"])
+            .build();
+        row.append(&indexing);
         // Tabular digits, so the readout does not jitter as it counts.
         let zoom_label = gtk::Label::builder()
             .label("Fit")
@@ -73,6 +81,7 @@ impl Bar {
         row.append(&end);
         Bar {
             row,
+            indexing,
             end,
             zoom,
             zoom_label,
@@ -84,9 +93,31 @@ impl Bar {
         self.row.upcast_ref()
     }
 
-    /// Put the operation bar's Stop at the bar's start.
+    /// Put the operation bar's Stop at the bar's start, where the analysis pass's line gives way
+    /// to it, as beside the line it would read as stopping the pass.
     pub fn hold_stop(&self, progress: &Progress) {
         self.row.prepend(&progress.stop);
+        (progress.stop)
+            .bind_property("visible", &self.indexing, "visible")
+            .invert_boolean()
+            .sync_create()
+            .build();
+    }
+
+    /// The photos the analysis pass has measured and those it had to, "Indexing… 1200/42700
+    /// photos", or `None` to say nothing.
+    pub fn set_indexing(&self, pass: Option<(usize, usize)>) {
+        let line = pass.map(|(done, total)| format!("Indexing… {done}/{total} photos"));
+        self.indexing.set_label(&line.unwrap_or_default());
+    }
+
+    /// The analysis pass's line as it shows, for the drills: empty while it gives way to Stop.
+    #[cfg(feature = "bench")]
+    pub fn indexing(&self) -> String {
+        match self.indexing.is_visible() {
+            true => self.indexing.label().into(),
+            false => String::new(),
+        }
     }
 
     /// The zoom of the view in front, "Fit" or "120 %", or `None` to show nothing.
@@ -150,8 +181,7 @@ impl Bar {
 /// The window's one operation bar, accent's: laid over the bottom of the main column so it reserves
 /// no height, inset as the status bar's text is and lifted 4 px off it. It fades in once a work
 /// has run for [`OPENING`], so a quick one never flashes it, fills where the work counts and pulses
-/// otherwise, and goes at once as the last work holding it ends, before its toast. A work in the
-/// background, the analysis pass, shows only while no work the user started holds it.
+/// otherwise, and goes at once as the last work holding it ends, before its toast.
 pub struct Progress {
     bar: gtk::ProgressBar,
     /// How many works hold the bar up.
@@ -161,8 +191,6 @@ pub struct Progress {
     /// Stop, shown while the latest work that can be stopped holds the bar up.
     stop: gtk::Button,
     stoppable: RefCell<Weak<Hold>>,
-    /// The latest work in the background, which gives way to the user's.
-    behind: RefCell<Weak<Hold>>,
 }
 
 /// A work's hold on the operation bar, from its start until this drops: the bar comes up once the
@@ -177,8 +205,6 @@ struct Hold {
     fraction: Cell<Option<f64>>,
     /// What stops the work, which Stop calls once.
     stop: RefCell<Option<Box<dyn Fn()>>>,
-    /// Whether the work runs in the background, so the user's works show over it.
-    behind: bool,
 }
 
 impl Progress {
@@ -212,7 +238,6 @@ impl Progress {
             pulsing: Rc::default(),
             stop,
             stoppable: RefCell::default(),
-            behind: RefCell::default(),
         });
         let weak = Rc::downgrade(&progress);
         progress.stop.connect_clicked(move |button| {
@@ -230,33 +255,16 @@ impl Progress {
     }
 
     /// A work starting now, which holds the bar from once it has run for [`OPENING`] until the
-    /// answer drops, or at once where another of the user's works holds it up, so a work that
-    /// takes over from another never has it go out between them.
+    /// answer drops, or at once where the bar is up already, so a work that takes over from
+    /// another never has it go out between them.
     pub fn start(self: &Rc<Self>) -> Operation {
-        self.hold(false)
-    }
-
-    /// A work in the background starting now, as [`start`](Self::start) but showing only while
-    /// no other work holds the bar up.
-    pub fn start_behind(self: &Rc<Self>) -> Operation {
-        self.hold(true)
-    }
-
-    fn hold(self: &Rc<Self>, behind: bool) -> Operation {
         let hold = Rc::new(Hold {
             progress: self.clone(),
             up: Cell::new(false),
             fraction: Cell::new(None),
             stop: RefCell::default(),
-            behind,
         });
-        // Not at once where the bar is up for a work in the background alone, so a quick work of
-        // the user's never takes the bar from it.
-        let up = self.held.get() > usize::from(self.behind_up().is_some());
-        if behind {
-            self.behind.replace(Rc::downgrade(&hold));
-        }
-        if up {
+        if self.held.get() > 0 {
             hold.raise();
             return Operation(hold);
         }
@@ -309,22 +317,14 @@ impl Progress {
         }
     }
 
-    /// A hold let go, the bar gone at once with the last of them, or back to the work in the
-    /// background where that is the one left.
+    /// A hold let go, the bar gone at once with the last of them.
     fn release(&self) {
         self.held.set(self.held.get().saturating_sub(1));
         if self.held.get() == 0 {
             self.stop();
             self.bar.remove_css_class("up");
             self.bar.set_fraction(0.0);
-        } else if let Some(behind) = self.behind_up().filter(|_| self.held.get() == 1) {
-            self.put(behind.fraction.get());
         }
-    }
-
-    /// The work in the background while it holds the bar up.
-    fn behind_up(&self) -> Option<Rc<Hold>> {
-        self.behind.borrow().upgrade().filter(|hold| hold.up.get())
     }
 
     /// Show Stop while the latest work that can be stopped holds the bar up and has not been
@@ -367,16 +367,8 @@ impl Hold {
     fn raise(&self) {
         self.up.set(true);
         self.progress.held.set(self.progress.held.get() + 1);
-        if self.shows() {
-            self.progress.put(self.fraction.get());
-        }
+        self.progress.put(self.fraction.get());
         self.progress.offer_stop();
-    }
-
-    /// Whether the bar shows the work: one the user started, or one in the background that alone
-    /// holds the bar up.
-    fn shows(&self) -> bool {
-        !self.behind || self.progress.held.get() == 1
     }
 }
 
@@ -391,7 +383,7 @@ impl Operation {
     /// How far the work has got, from 0 to 1, which fills the bar in place of its pulse.
     pub fn fill(&self, fraction: f64) {
         self.0.fraction.set(Some(fraction));
-        if self.0.up.get() && self.0.shows() {
+        if self.0.up.get() {
             self.0.progress.put(Some(fraction));
         }
     }
@@ -399,8 +391,7 @@ impl Operation {
 
 impl Drop for Operation {
     fn drop(&mut self) {
-        // Down first, so the bar never goes back to the very work in the background ending.
-        if self.0.up.replace(false) {
+        if self.0.up.get() {
             self.0.progress.release();
         }
         // A work that ended can no longer be stopped.

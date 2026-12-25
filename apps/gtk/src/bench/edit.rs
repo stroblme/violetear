@@ -770,36 +770,15 @@ async fn busy_steps(window: Rc<Window>, done: Rc<Cell<bool>>, shot: Option<PathB
         fail("busy", &said);
     }
     println!("bench busy {said}");
-    // A work in the background gives way to the user's while it runs, and comes back after it.
-    let behind = window.busy.start_behind();
-    behind.fill(0.25);
-    wait(240).await;
-    let shown = window.busy.shown();
-    let work = window.busy.start();
-    wait(80).await;
-    let quick = window.busy.shown();
-    wait(160).await;
-    let over = window.busy.shown();
-    behind.fill(0.5);
-    let filled = window.busy.shown();
-    drop(work);
-    let back = window.busy.shown();
-    drop(behind);
-    let said = format!(
-        "shown={shown} quick={quick} over={over} filled={filled} back={back} after={}",
-        window.busy.shown()
-    );
-    if said != "shown=0.25 quick=0.25 over=pulse filled=pulse back=0.50 after=off" {
-        fail("busy", &said);
-    }
-    println!("bench busy behind {said}");
     done.set(true);
 }
 
-/// `COLIBRI_BENCH_STOP`: hold the window's operation bar with a work that can be stopped once the
-/// window has settled, and print whether Stop shows before the bar comes up and after, whether
-/// pressing it stopped the work and whether it shows once pressed, with a picture of the window
-/// at `shot` while Stop shows.
+/// `COLIBRI_BENCH_STOP`: once the window has settled, have the analysis pass say it has photos left
+/// and hold the operation bar with a work that can be stopped, and print what the status bar shows
+/// at its start within [`OPENING`](crate::loading::OPENING) of the pass and after it, before the
+/// work's bar comes up and after, whether pressing Stop stopped the work, and what shows once it
+/// is pressed and once the pass has ended, with a picture of the window at `shot` while Stop
+/// shows. The status bar has to keep its height.
 pub fn stop(window: &Rc<Window>, shot: Option<PathBuf>) {
     let done: Rc<Cell<bool>> = Rc::default();
     let mut started = false;
@@ -814,7 +793,21 @@ pub fn stop(window: &Rc<Window>, shot: Option<PathBuf>) {
 
 async fn stop_steps(window: Rc<Window>, done: Rc<Cell<bool>>, shot: Option<PathBuf>) {
     let wait = |ms| glib::timeout_future(std::time::Duration::from_millis(ms));
-    let shown = |on: bool| if on { "shown" } else { "hidden" };
+    let start = || match (
+        window.status.indexing().is_empty(),
+        window.busy.stop_shown(),
+    ) {
+        (true, false) => "empty",
+        (false, false) => "line",
+        (true, true) => "stop",
+        (false, true) => "both",
+    };
+    let height = || window.status.widget().height();
+    window.analysed(16, 1234, true);
+    wait(80).await;
+    let (quick, low) = (start(), height());
+    wait(240).await;
+    let (pass, lined) = (start(), height());
     let work = window.busy.start();
     let stopped: Rc<Cell<bool>> = Rc::default();
     work.stoppable(glib::clone!(
@@ -824,23 +817,30 @@ async fn stop_steps(window: Rc<Window>, done: Rc<Cell<bool>>, shot: Option<PathB
     ));
     work.fill(0.4);
     wait(80).await;
-    let before = shown(window.busy.stop_shown());
+    let before = start();
     wait(240).await;
-    let offered = shown(window.busy.stop_shown());
+    let (offered, stopping) = (start(), height());
     if let Some(path) = shot {
         while !super::shot(&window.window, &path) {
             wait(20).await;
         }
     }
     window.busy.press_stop();
-    let after = shown(window.busy.stop_shown());
+    let after = start();
     drop(work);
+    window.analysed(1234, 0, true);
     let said = format!(
-        "before={before} offered={offered} stopped={} after={after}",
-        stopped.get()
+        "quick={quick} pass={pass} before={before} offered={offered} stopped={} after={after} ended={}",
+        stopped.get(),
+        start()
     );
-    if said != "before=hidden offered=shown stopped=true after=hidden" {
+    if said != "quick=empty pass=line before=line offered=stop stopped=true after=line ended=empty"
+    {
         fail("stop", &said);
+    }
+    if low != lined || low != stopping {
+        let why = format!("the status bar went from {low} px to {lined} px and {stopping} px");
+        fail("stop", &why);
     }
     println!("bench stop {said}");
     done.set(true);

@@ -232,7 +232,7 @@ drill_speed() {
 }
 
 drill_analysis() {
-	expect 'bench analysis filling 0' "the operation bar never filled as the analysis pass measured the photos" \
+	expect 'bench analysis indexing [1-9]' "the status bar never counted the photos the analysis pass measured, or the operation bar came up for it" \
 		on_bulk COLIBRI_BENCH_ANALYSIS=1
 }
 
@@ -273,7 +273,7 @@ drill_busy() {
 }
 
 drill_stop() {
-	expect 'bench stop before=hidden offered=shown stopped=true after=hidden' "the operation bar's Stop showed before the bar came up, never showed for a work that can be stopped, did not stop it or stayed once pressed" \
+	expect 'bench stop quick=empty pass=line before=line offered=stop stopped=true after=line ended=empty' "the analysis pass's line flashed for a quick pass, never came up, stayed beside Stop, never came back after it or outlived the pass, or the operation bar's Stop showed before the bar came up, never showed for a work that can be stopped, did not stop it or stayed once pressed, or either changed the status bar's height" \
 		env COLIBRI_BENCH_STOP=1 timeout 60 "$colibri"
 }
 

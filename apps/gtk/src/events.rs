@@ -47,7 +47,7 @@ impl Window {
         }
         // Nor does the analysis pass go on after its worker.
         if matches!(event, Event::WorkerGone(_)) {
-            self.analysing.take();
+            self.count_batch(0, 0);
         }
         self.palette.heard(&event);
         match event {

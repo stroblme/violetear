@@ -2,7 +2,7 @@
 //! and `COLIBRI_BENCH_QUALITY`, which drive the grid's stacks, the similar photos tab and the
 //! quality tab through their own code. The last two add photos to the library first, made from
 //! its own with the `image` crate, and wait for the analysis pass to measure them, whose progress
-//! in the operation bar `COLIBRI_BENCH_ANALYSIS` watches.
+//! in the status bar `COLIBRI_BENCH_ANALYSIS` watches.
 
 use super::dialogs::{heard_of, poll};
 use super::{fail, ready};
@@ -19,19 +19,30 @@ use std::rc::Rc;
 /// does not turn, as the copies the `image` crate writes keep no orientation.
 const SOURCE: &str = "2025/2025-08 Alps/IMG_0105.JPG";
 
-/// Wait for the operation bar to show the analysis pass filled part of the way, and then further,
-/// print both and quit, with a picture of the window at `shot` meanwhile.
+/// Wait for the status bar to say how far the analysis pass has got, and then that it got further,
+/// print both and quit, with a picture of the window at `shot` meanwhile. The operation bar has to
+/// stay off all along.
 pub fn analysis(window: &Rc<Window>, shot: Option<PathBuf>) {
     let (weak, win) = (Rc::downgrade(window), window.window.downgrade());
     glib::spawn_future_local(async move {
-        let fraction = || {
-            let shown = weak.upgrade()?.busy.shown().parse::<f64>().ok();
-            shown.filter(|f| (0.0..1.0).contains(f) && *f > 0.0)
+        let measured = || {
+            let window = weak.upgrade()?;
+            let line = window.status.indexing();
+            let counts = line.strip_prefix("Indexing… ")?.strip_suffix(" photos")?;
+            let (done, total) = counts.split_once('/')?;
+            let (done, total) = (done.parse::<u32>().ok()?, total.parse::<u32>().ok()?);
+            if window.busy.shown() != "off" {
+                fail(
+                    "analysis",
+                    "the operation bar came up for the analysis pass",
+                );
+            }
+            (0 < done && done < total).then_some(done)
         };
-        let why = "the operation bar never filled as the analysis pass ran";
-        let first = super::soon(&win, 30, "analysis", why, fraction).await;
+        let why = "the status bar never counted the photos the analysis pass measured";
+        let first = super::soon(&win, 30, "analysis", why, measured).await;
         let second = super::soon(&win, 30, "analysis", why, || {
-            fraction().filter(|f| *f > first)
+            measured().filter(|done| *done > first)
         })
         .await;
         if let (Some(path), Some(window)) = (&shot, weak.upgrade()) {
@@ -39,7 +50,7 @@ pub fn analysis(window: &Rc<Window>, shot: Option<PathBuf>) {
                 glib::timeout_future(std::time::Duration::from_millis(20)).await;
             }
         }
-        println!("bench analysis filling {first:.2}->{second:.2}");
+        println!("bench analysis indexing {first}->{second} bar=off");
         super::quit(&win);
     });
 }

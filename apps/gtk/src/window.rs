@@ -30,6 +30,7 @@ use std::cell::{Cell, OnceCell, RefCell};
 use std::path::Path;
 use std::rc::Rc;
 use std::sync::Arc;
+use std::time::Instant;
 
 /// Sidebar collapse width in sp: the default sidebar beside a 480 px column. Larger interface
 /// fonts collapse sooner because the sidebar's rows grow.
@@ -78,15 +79,15 @@ pub struct Window {
     pub(crate) stacks: gtk::ToggleButton,
     /// The bar under the main column (`statusbar.rs`).
     pub(crate) status: Bar,
-    /// The window's one operation bar, right above the status bar, which any work holds while it
-    /// runs (`statusbar.rs`).
+    /// The window's one operation bar, right above the status bar, which a work the user started
+    /// holds while it runs (`statusbar.rs`).
     pub(crate) busy: Rc<Progress>,
     /// The operation bar's hold from opening a library until its first walk has landed,
     /// meanwhile the grid never says it is empty.
     pub(crate) loading: RefCell<Option<Operation>>,
-    /// The operation bar's hold behind the user's works while the analysis pass runs, with the
-    /// photos it has measured since it started and those left (`analysis.rs`).
-    pub(crate) analysing: RefCell<Option<(Operation, usize, usize)>>,
+    /// The analysis pass while it has photos left: when its first batch landed, the photos it has
+    /// measured since it started and those left (`analysis.rs`).
+    pub(crate) analysing: Cell<Option<(Instant, usize, usize)>>,
     /// The empty state's list of recent folders.
     recent: gtk::ListBox,
     pub(crate) toasts: Rc<Toasts>,
@@ -326,7 +327,7 @@ impl Window {
             status,
             busy,
             loading: RefCell::default(),
-            analysing: RefCell::default(),
+            analysing: Cell::default(),
             recent,
             toasts,
             library: RefCell::default(),

@@ -187,9 +187,9 @@
 //!   exits 1 unless each holds more than the one before, the config took it and, opened and
 //!   closed again first, a RAW+JPEG pair's stack kept its partner's item.
 //! - `COLIBRI_BENCH_ANALYSIS=1` (or `<file.png>` for a picture of the window) with a library of a
-//!   few thousand photos to measure: waits for the operation bar to fill as the analysis pass
-//!   runs, then to fill further, and prints `bench analysis filling <a>-><b>`, exiting 1 unless
-//!   it did within 30 s each.
+//!   few thousand photos to measure: waits for the status bar to count the photos the analysis
+//!   pass has measured, then to count more, and prints `bench analysis indexing <a>-><b> bar=off`,
+//!   exiting 1 unless it did within 30 s each with the operation bar off.
 //! - `COLIBRI_BENCH_SIMILAR=1` (or `<file.png>` for pictures of the similar photos and the
 //!   duplicates) with a folder inside `/tmp`: adds an exact and a smaller copy of
 //!   one photo, waits for the analysis pass to measure them, lists the similar photos while the
@@ -282,17 +282,15 @@
 //!   busy quick=<s> before=<s> pulsing=<s> filled=<s> after=<s>`, what it shows for a work ended
 //!   within 160 ms, then for a longer one before 160 ms, after it, filled halfway and once ended,
 //!   each `off`, `pulse` or the fraction. It exits 1 unless they are `off`, `off`, `pulse`, `0.50`
-//!   and `off`. A value that is no `1` names a picture of the window while the bar pulses. Then a
-//!   work in the background filled a quarter holds it, and it prints `bench busy behind
-//!   shown=<s> quick=<s> over=<s> filled=<s> back=<s> after=<s>`, what it shows once that is up,
-//!   80 ms and 240 ms into a work of the user's, once the background's fills halfway meanwhile,
-//!   and as each ends, exiting 1 unless they are `0.25`, `0.25`, `pulse`, `pulse`, `0.50` and
-//!   `off`.
-//! - `COLIBRI_BENCH_STOP=1`: holds the window's operation bar with a work that can be stopped and
-//!   prints `bench stop before=<s> offered=<s> stopped=<b> after=<s>`, whether the bar's Stop
-//!   shows before 160 ms and after it, whether pressing it stopped the work and whether it shows
-//!   once pressed. It exits 1 unless they are `hidden`, `shown`, `true` and `hidden`. A value that
-//!   is no `1` names a picture of the window while Stop shows.
+//!   and `off`. A value that is no `1` names a picture of the window while the bar pulses.
+//! - `COLIBRI_BENCH_STOP=1`: has the analysis pass say it has photos left, holds the window's
+//!   operation bar with a work that can be stopped and prints `bench stop quick=<s> pass=<s>
+//!   before=<s> offered=<s> stopped=<b> after=<s> ended=<s>`, what the status bar shows at its
+//!   start before the pass has run for 160 ms and after it, before the work has and after it,
+//!   whether pressing Stop stopped the work, and what shows once it is pressed and once the pass
+//!   has ended. It exits 1 unless they are `empty`, `line`, `line`, `stop`, `true`, `line` and
+//!   `empty` and the bar kept its height. A value that is no `1` names a picture of the window
+//!   while Stop shows.
 //! - `COLIBRI_BENCH_MAP=1` with a folder inside `/tmp`: places four photos of the Family folder in
 //!   Zürich through the core, opens the map on the whole library, and prints `bench map fitted
 //!   zoom=<z> markers=<n> clusters=<m> photos=<p> located=<l> tiles=drawn` once it has fitted every
