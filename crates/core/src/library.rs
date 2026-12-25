@@ -566,9 +566,7 @@ pub fn report_end<E: std::fmt::Display>(
             .unwrap_or("a panic")
             .to_string(),
     };
-    let _ = events.send(Event::WorkerGone(format!(
-        "indexing and watching the library stopped: {why}"
-    )));
+    let _ = events.send(Event::WorkerGone(format!("indexing stopped: {why}")));
 }
 
 /// The lock a worker holds on the index at `db` while it runs, so a library opened again waits
