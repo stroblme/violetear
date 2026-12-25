@@ -176,6 +176,10 @@ It follows the [GNOME Human Interface Guidelines](https://developer.gnome.org/hi
   A cutoff at a cosine of 0.05 only takes off the tail and lists about 8 % of a library, the best first, though in a small library it can leave a search empty.
   It was chosen on 900 photos of Crossmodal-3600 and confirmed on 900 others, with 40 common things in English and German, each as a word, with its article and in a short phrase (2026-12-25).
   None of these searches ended empty, and among 100 photos 1 % of those for something they show did, where 0.07 left 6 % empty in English and 9 % in German.
+  It keeps 86 % of the photos whose captions name the thing in English and 80 % in German, where 0.07 kept 69 % and 62 %.
+  Fewer than one in five of all it lists are right by their captions, so the map, where nothing puts the best first, shows the tail among them.
+  A `-shows:` goes by the same cutoff and leaves out about 7 % of the photos that do not show the thing.
+  A German word that is an English one too can be read as that, as a lone “Boot” finds shoes first where “ein Boot” finds the boats.
 - **A search learns from the user's tags** (user decision 2026-12-25), so where its words are one of them or the last part of one, whatever the case, the photos tagged so come first, and among them a video or a photo that has no vector.
   The other photos follow by the words' vector moved towards what sets the tagged photos apart from the usual photo, by a sixth of the way for each of them and by half of it at most (`vectors::shifted`).
   They are listed over the words' cutoff and, from two tagged photos on, over 0.6 of the closeness that another photo of the tag can be expected to have, going by how alike the tagged ones are.
@@ -195,10 +199,6 @@ It follows the [GNOME Human Interface Guidelines](https://developer.gnome.org/hi
 - **The analysis pass makes the words' vectors once a model**, a few between its batches of photos, and keeps them in a table beside the photos'.
   A library with no photo left gets them too, the photos said to be left do not count them, and once all are there no pass loads the text part for them again.
   The sums of the tags' photos are kept between calls until anything is written to the index or the store, as reading them for 300 tags on 10,000 of 50,000 photos takes about 170 ms (at a load of 25, 2026-12-25).
-  It keeps 86 % of the photos whose captions name the thing in English and 80 % in German, where 0.07 kept 69 % and 62 %.
-  Fewer than one in five of all it lists are right by their captions, so the map, where nothing puts the best first, shows the tail among them.
-  A `-shows:` goes by the same cutoff and leaves out about 7 % of the photos that do not show the thing.
-  A German word that is an English one too can be read as that, as a lone “Boot” finds shoes first where “ein Boot” finds the boats.
 - **The phone makes its own vectors** while it charges and lies idle, since nothing carries the desktop's over and the photos taken from the camera may never reach the desktop.
   Android keeps such work on the four small cores, where a Pixel 8 takes about 220 ms a photo beside decoding it, and the first search there takes about two seconds.
   The model's download is the one connection the phone opens beside those to the camera.
