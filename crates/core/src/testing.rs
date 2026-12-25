@@ -181,6 +181,64 @@ pub const DNG_NEUTRAL: [f32; 3] = [0.5, 1.0, 0.7];
 /// The white level of [`dng`]'s raw, 14 bits.
 const DNG_WHITE: u16 = 16383;
 
+/// A CR3 of a Canon EOS R6 taken at `taken` (`YYYY:MM:DD HH:MM:SS`) with no picture in it, whose
+/// movie box is longer than the first read of a photo over WebDAV, as an EOS R8's is for its
+/// thumbnail, and whose place is of two numbers each way, as Canon writes one.
+pub fn cr3(taken: &str) -> Vec<u8> {
+    let boxed = crate::raw::boxed;
+    let tiff = |kind, fields| {
+        let mut out = b"II*\0\x08\0\0\0".to_vec();
+        ifd(&mut out, fields);
+        boxed(kind, &[&out])
+    };
+    // The maker note's camera settings, whose fourth says it is a RAW of full quality.
+    let mut settings = [0; 23];
+    settings[3] = 4;
+    let canon = [
+        &b"\x85\xc0\xb6\x87\x82\x0f\x11\xe0\x81\x11\xf4\xce\x46\x2b\x6a\x48"[..],
+        &boxed(b"CNCV", &[&[b' '; 30]]),
+        &boxed(b"CCTP", &[&[0; 12]]),
+        &boxed(b"CTBO", &[]),
+        &tiff(
+            b"CMT1",
+            vec![
+                ascii(0x010F, "Canon"),
+                ascii(0x0110, "Canon EOS R6"),
+                short(0x0112, &[6]),
+            ],
+        ),
+        &tiff(
+            b"CMT2",
+            vec![
+                rational(0x829A, 1, 250),
+                rational(0x829D, 40, 10),
+                short(0x8827, &[400]),
+                ascii(0x9003, taken),
+                rational(0x920A, 105, 1),
+                ascii(0xA434, "RF24-105mm F4 L IS USM"),
+            ],
+        ),
+        &tiff(b"CMT3", vec![short(0x0001, &settings)]),
+        &tiff(
+            b"CMT4",
+            vec![
+                ascii(0x0001, "N"),
+                rationals(0x0002, &[46, 30], 1),
+                ascii(0x0003, "E"),
+                rationals(0x0004, &[8, 15], 1),
+            ],
+        ),
+        &boxed(b"THMB", &[&[0; 80 << 10]]),
+    ];
+    let movie = [&boxed(b"uuid", &canon)[..], &boxed(b"mvhd", &[&[0; 20]])];
+    [
+        boxed(b"ftyp", &[b"crx \0\0\0\x01crx isom"]),
+        boxed(b"moov", &movie),
+        boxed(b"mdat", &[]),
+    ]
+    .concat()
+}
+
 /// A TIFF field: its tag, type and count, and its value's bytes, little-endian.
 type Field = (u16, u16, u32, Vec<u8>);
 

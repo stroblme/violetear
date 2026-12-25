@@ -61,8 +61,13 @@ pub fn read_head(head: &[u8]) -> (Exif, bool) {
     let mut head = Cursor::new(head);
     let (mut out, cut) = match parse(&mut head) {
         Ok(exif) => (fill(&exif), short_tiff),
+        Err(_) if head.get_ref().get(4..12) == Some(b"ftypcrx ") => {
+            let exif = raw::cr3_head(head.get_ref());
+            let cut = exif.is_none();
+            (exif.unwrap_or_default(), cut)
+        }
         // The crate says a container ended without EXIF as `NotFound`, and one it does not
-        // parse, as a CR3 or a GIF, by that message, while one cut short, as a head is, or broken
+        // parse, as a RAF or a GIF, by that message, while one cut short, as a head is, or broken
         // fails with any other error.
         Err(e) => {
             use ::exif::Error::{InvalidFormat, NotFound};
@@ -514,14 +519,27 @@ mod tests {
             read_head(b"II*\0\x08\0\0\0").1,
             "a TIFF's directories may lie further on"
         );
-        for unread in [
-            &b"\0\0\0\x18ftypcrx \0\0\0\x01crx isom"[..],
-            b"GIF89a\x10\0\x10\0",
-        ] {
-            assert!(
-                !read_head(unread).1,
-                "a format the crate does not parse is never cut short"
-            );
+        assert!(
+            !read_head(b"GIF89a\x10\0\x10\0").1,
+            "a format the crate does not parse is never cut short"
+        );
+    }
+
+    /// The camera's name comes as rawler cleans it, from the head as from the file.
+    #[test]
+    fn a_cr3s_head_reads_as_the_file_does() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("IMG_1.CR3");
+        let bytes = crate::testing::cr3("2025:08:03 06:43:56");
+        std::fs::write(&path, &bytes).unwrap();
+        let whole = read(&path).unwrap();
+        assert_eq!(whole.taken.unwrap().to_string(), "2025-08-03 06:43:56");
+        assert_eq!((whole.model.as_str(), whole.orientation), ("EOS R6", 6));
+        assert_eq!(whole.gps, Some((46.5, 8.25)));
+        assert!(bytes.len() > 64 << 10);
+        assert_eq!(read_head(&bytes[..64 << 10]), (whole, false));
+        for cut in [16, 40, 300] {
+            assert_eq!(read_head(&bytes[..cut]), (Exif::default(), true), "{cut}");
         }
     }
 

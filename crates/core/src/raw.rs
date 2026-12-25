@@ -360,23 +360,61 @@ pub(crate) fn exif(path: &Path) -> Result<Exif> {
     })?))
 }
 
+/// An ISO box of `kind` around `body`, as a CR3 is made of.
+pub(crate) fn boxed(kind: &[u8; 4], body: &[&[u8]]) -> Vec<u8> {
+    let body = body.concat();
+    let size = (body.len() as u32 + 8).to_be_bytes();
+    [&size[..], kind, &body].concat()
+}
+
+/// What the first bytes of a CR3 say of it as [`exif`] reads it from the whole file, `None` where
+/// they end before Canon's box in its movie box has said it, which was within the first 41 KB in
+/// 45 samples of 26 cameras (raw.pixls.us).
+///
+/// rawler also asks for the thumbnail and the tracks that follow there, up to 90 KB in, and for a
+/// record at the file's end, which the EXIF does not need. So it is handed a CR3 of what says it
+/// alone.
+pub(crate) fn cr3_head(head: &[u8]) -> Option<Exif> {
+    let size = |at: usize| Some(u32::from_be_bytes(*head.get(at..)?.first_chunk()?) as usize);
+    // Past the head of the movie box, and past that of Canon's box, the first in it, with its uuid.
+    let start = size(0)? + 8;
+    let mut end = start + 24;
+    while head.get(end + 4..)?.first_chunk()? != b"CMT4" {
+        end += size(end)?.max(8);
+    }
+    end += size(end)?;
+    let canon = boxed(b"uuid", &[head.get(start + 8..end)?, &boxed(b"THMB", &[])]);
+    let movie = boxed(b"moov", &[&canon, &boxed(b"mvhd", &[&[0; 20]])]);
+    let cr3 = [&head[..start - 8], &movie, &boxed(b"mdat", &[])].concat();
+    let params = RawDecodeParams::default();
+    let file = RawSource::new_from_shared_vec(Arc::new(cr3));
+    let read = attempt(&file, |file, decoder| decoder.raw_metadata(file, &params))
+        .inspect_err(|e| tracing::debug!("no EXIF read from a CR3's head: {e}"));
+    Some(read.map_or_else(|_| Exif::default(), |meta| fill(&meta)))
+}
+
+/// What `f` reads of `file` through rawler. A panic, as rawler has on paths a cut or damaged file
+/// leads to, fails as an error does.
+fn attempt<T>(
+    file: &RawSource,
+    f: impl Fn(&RawSource, &dyn Decoder) -> rawler::Result<T>,
+) -> std::result::Result<T, String> {
+    let read = catch_unwind(AssertUnwindSafe(|| {
+        let decoder = rawler::get_decoder(file)?;
+        f(file, decoder.as_ref())
+    }));
+    match read {
+        Ok(read) => read.map_err(|e| e.to_string()),
+        Err(_) => Err("its decoder panicked".to_string()),
+    }
+}
+
 /// What `f` reads of `path` through rawler, told whether it has the whole file, from the file's
-/// head and, where that fails in a file longer than it, from the whole file. A panic, as rawler
-/// has on paths a cut or damaged file leads to, fails as an error does.
+/// head and, where that fails in a file longer than it, from the whole file.
 fn read<T>(
     path: &Path,
     f: impl Fn(&RawSource, &dyn Decoder, bool) -> rawler::Result<T>,
 ) -> Result<T> {
-    let attempt = |file: RawSource, whole: bool| {
-        let read = catch_unwind(AssertUnwindSafe(|| {
-            let decoder = rawler::get_decoder(&file)?;
-            f(&file, decoder.as_ref(), whole)
-        }));
-        match read {
-            Ok(read) => read.map_err(|e| e.to_string()),
-            Err(_) => Err("its decoder panicked".to_string()),
-        }
-    };
     let io = |e| Error::io(path.display(), e);
     let file = File::open(path).map_err(io)?;
     let len = file.metadata().map_err(io)?.len();
@@ -389,10 +427,13 @@ fn read<T>(
     file.take(HEAD).read_to_end(&mut head).map_err(io)?;
     let cut = len > HEAD;
     match attempt(
-        RawSource::new_from_shared_vec(Arc::new(head)).with_path(path),
-        !cut,
+        &RawSource::new_from_shared_vec(Arc::new(head)).with_path(path),
+        |file, decoder| f(file, decoder, !cut),
     ) {
-        Err(_) if cut => attempt(RawSource::new(path).map_err(io)?, true).map_err(failed),
+        Err(_) if cut => attempt(&RawSource::new(path).map_err(io)?, |file, decoder| {
+            f(file, decoder, true)
+        })
+        .map_err(failed),
         read => read.map_err(failed),
     }
 }

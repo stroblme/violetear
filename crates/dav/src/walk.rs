@@ -28,13 +28,16 @@ use crate::{Coming, lock};
 /// The walk's own tables: the etag of each folder whose rows are in, and of each photo with the
 /// stamp of its sidecars and Nextcloud's id of it.
 ///
-/// `dav_folders` held the folders' etags until colibri knew `.hif`. It goes, so that each folder is
-/// listed again, the unmoved ones too.
+/// `dav_folders` held the folders' etags until colibri knew `.hif` and read a CR3's head. It goes,
+/// so that each folder is listed again, the unmoved ones too, and each CR3 in it read again, as
+/// its stamp then differs.
 pub(crate) const TABLES: &str = "
-DROP TABLE IF EXISTS dav_folders;
 CREATE TABLE IF NOT EXISTS dav_listed(rel TEXT PRIMARY KEY, etag TEXT NOT NULL) WITHOUT ROWID;
 CREATE TABLE IF NOT EXISTS dav_files(rel TEXT PRIMARY KEY, etag TEXT NOT NULL, xmp INTEGER,
     fileid INTEGER) WITHOUT ROWID;
+UPDATE dav_files SET xmp = IIF(xmp IS NULL, 0, NULL) WHERE rel LIKE '%.cr3'
+    AND EXISTS (SELECT 1 FROM sqlite_schema WHERE name = 'dav_folders');
+DROP TABLE IF EXISTS dav_folders;
 ";
 
 /// Photos per write transaction, each told of once it is in, so a first walk lands its photos

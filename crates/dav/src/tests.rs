@@ -332,14 +332,17 @@ fn files(dir: &Path) -> Vec<std::path::PathBuf> {
     found
 }
 
-/// An index from before colibri knew `.hif` lists its folders again, though none of their etags
-/// moved, while one of this build costs a reopen one request.
+/// An index from before colibri knew `.hif` and read a CR3's head lists its folders again, though
+/// none of their etags moved, and reads their CR3s again, while one of this build costs a reopen
+/// one request.
 #[test]
 fn an_older_index_finds_the_files_its_build_passed_over() {
     let scratch = tempfile::tempdir_in("/tmp").unwrap();
     let root = scratch.path().join("library");
     std::fs::create_dir_all(root.join("a")).unwrap();
     std::fs::write(root.join("a/DSC00001.HIF"), b"heif").unwrap();
+    let cr3 = colibri_core::testing::cr3("2025:08:03 06:43:56");
+    std::fs::write(root.join("a/IMG_1.CR3"), cr3).unwrap();
     let dav = Dav::start(&root, true);
     let cache = scratch.path().join("cache");
     let open = || {
@@ -352,13 +355,23 @@ fn an_older_index_finds_the_files_its_build_passed_over() {
     (library.index().connection())
         .execute_batch(
             "ALTER TABLE dav_listed RENAME TO dav_folders;
-             DELETE FROM photos; DELETE FROM dav_files;",
+             DELETE FROM photos WHERE rel LIKE '%.HIF'; DELETE FROM dav_files WHERE rel LIKE '%.HIF';
+             UPDATE photos SET taken = NULL;",
         )
         .unwrap();
     drop(library);
+    dav.forget();
     let library = open();
     let photos = library.photos_under("", &Query::default()).unwrap();
-    assert_eq!(photos.len(), 1);
+    let dated: Vec<_> = (photos.iter())
+        .map(|p| (p.rel.as_str(), p.exif.taken.is_some()))
+        .collect();
+    assert_eq!(dated, [("a/DSC00001.HIF", false), ("a/IMG_1.CR3", true)]);
+    let read: Vec<_> = (dav.requests().into_iter())
+        .filter(|r| r.method == "GET" && r.path.contains("IMG_1.CR3"))
+        .map(|r| r.header("range").map(String::from))
+        .collect();
+    assert_eq!(read, [Some("bytes=0-65535".to_string())], "its head alone");
     dav.forget();
     assert!(library.walk().unwrap().is_none());
     assert_eq!(dav.requests().len(), 1);
