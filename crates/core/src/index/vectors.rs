@@ -25,9 +25,7 @@ pub(super) type Words = dyn Fn(&str) -> Result<Vector> + Send + Sync;
 /// The photos the analysis pass has yet to make a vector of: the rendered ones and the RAWs without
 /// a rendered partner, a file of the same folder and stem, whose file's hash is unknown or has
 /// nothing in the store.
-// ponytail: no index can cover a table of another file, so this looks every photo up, about 70 ms
-// for 50,000. Ask it once for each burst of news and count down, not once for each batch.
-const PENDING: &str = "(kind = 0 OR kind = 1
+pub(super) const PENDING: &str = "(kind = 0 OR kind = 1
          AND stem(rel) NOT IN (SELECT stem(rel) FROM photos WHERE kind = 0))
      AND NOT EXISTS (SELECT 1 FROM content.vectors WHERE hash = photos.blake3)";
 
@@ -110,22 +108,6 @@ impl Index {
             self.conn.execute("DETACH content", [])?;
         }
         Ok(())
-    }
-
-    /// Up to `limit` of the photos the analysis pass has yet to make a vector of, `usize::MAX` being
-    /// all of them, by their id, path and mtime. It fails without a store, as all that reads the vectors does.
-    pub fn without_vector(&self, limit: usize) -> Result<Vec<(i64, String, i64)>> {
-        let sql = format!("SELECT id, rel, mtime_ns FROM photos WHERE {PENDING} LIMIT ?1");
-        let mut stmt = self.conn.prepare_cached(&sql)?;
-        let rows = stmt.query_map([limit as i64], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?;
-        Ok(rows.collect::<rusqlite::Result<_>>()?)
-    }
-
-    /// How many photos [`without_vector`](Self::without_vector) has to hand out.
-    pub fn without_vector_count(&self) -> Result<usize> {
-        let sql = format!("SELECT count(*) FROM photos WHERE {PENDING}");
-        let count: i64 = (self.conn.prepare_cached(&sql)?).query_row([], |r| r.get(0))?;
-        Ok(count as usize)
     }
 
     /// Whether the store knows the file of `hash`, by its vector or as one that does not decode, so
@@ -218,7 +200,7 @@ fn remove_others(db: &Path) {
 #[cfg(test)]
 mod tests {
     use super::super::tests::put_image;
-    use super::super::{SCHEMA_VERSION, remove};
+    use super::super::{Lacking, SCHEMA_VERSION, remove};
     use super::*;
     use crate::photo::Exif;
     use crate::query::Query;
@@ -243,12 +225,17 @@ mod tests {
         std::array::from_fn(|i| rgb.get(i).copied().unwrap_or(0))
     }
 
+    /// The photos without a vector.
+    fn without_vector(index: &Index) -> Vec<Lacking> {
+        let lacking = index.lacking().unwrap().into_iter();
+        lacking.filter(|photo| photo.vector).collect()
+    }
+
     /// The paths of the photos without a vector, in order.
     fn pending(index: &Index) -> Vec<String> {
-        let mut rels: Vec<String> = (index.without_vector(usize::MAX).unwrap().into_iter())
-            .map(|(_, rel, _)| rel)
+        let mut rels: Vec<String> = (without_vector(index).into_iter())
+            .map(|photo| photo.rel)
             .collect();
-        assert_eq!(index.without_vector_count().unwrap(), rels.len());
         rels.sort();
         rels
     }
@@ -256,8 +243,8 @@ mod tests {
     /// Hash the photo at `rel`, whose bytes stand for its file's, as the pass does, making a vector
     /// where the store has none. Whether it had to.
     fn pass(index: &mut Index, rel: &str, bytes: &[u8], vector: Option<&Vector>) -> bool {
-        let (id, _, mtime_ns) = (index.without_vector(100).unwrap().into_iter())
-            .find(|(_, r, _)| r == rel)
+        let Lacking { id, mtime_ns, .. } = (without_vector(index).into_iter())
+            .find(|photo| photo.rel == rel)
             .unwrap();
         let hash = blake3::hash(bytes);
         let known = index.has_vector(&hash).unwrap();
@@ -324,13 +311,12 @@ mod tests {
             "b/IMG_2.jpg",
         ];
         assert_eq!(pending(&index), owed);
-        assert_eq!(index.without_vector(2).unwrap().len(), 2);
         // One that does not decode is not tried again.
         pass(&mut index, "a/IMG_1.JPG", b"damaged", None);
         assert_eq!(pending(&index), owed[1..]);
 
         // A file written meanwhile is another photo.
-        let (id, _, mtime_ns) = index.without_vector(1).unwrap().remove(0);
+        let Lacking { id, mtime_ns, .. } = without_vector(&index).remove(0);
         let tx = index.write_tx().unwrap();
         put_vector(&tx, id, mtime_ns + 1, &blake3::hash(b"old"), None).unwrap();
         tx.commit().unwrap();
@@ -490,36 +476,22 @@ mod tests {
         }
     }
 
-    /// Times the query for the photos without a vector once 50,000 photos have theirs, each
-    /// rendered photo alone or half of them RAWs beside their JPEGs, which never get one.
+    /// Times the list of what the analysis pass has left once 50,000 photos have their measures and
+    /// vectors, each rendered photo alone or half of them RAWs beside their JPEGs.
     #[test]
     #[ignore = "a timing, run with --release --ignored --nocapture"]
-    fn without_vector_of_50000_photos() {
+    fn lacking_of_50000_photos() {
         for (exts, photos) in [(&["JPG"][..], 50_000), (&["JPG", "CR3"], 25_000)] {
             let cache = tempfile::tempdir().unwrap();
             let mut index = open(cache.path(), "a.db");
             fill(&mut index, exts, photos);
-            let took = |what: &str, run: &dyn Fn(&Index) -> usize| {
-                let ms = (0..5).map(|_| {
-                    let started = std::time::Instant::now();
-                    assert_eq!(run(&index), 0);
-                    started.elapsed().as_secs_f64() * 1000.0
-                });
-                println!(
-                    "bench {what} {exts:?} {:.1} ms",
-                    ms.fold(f64::MAX, f64::min)
-                );
-            };
-            took("without_vector", &|index| {
-                index.without_vector(16).unwrap().len()
+            let ms = (0..5).map(|_| {
+                let started = std::time::Instant::now();
+                assert!(index.lacking().unwrap().is_empty());
+                started.elapsed().as_secs_f64() * 1000.0
             });
-            took("without_vector_count", &|index| {
-                index.without_vector_count().unwrap()
-            });
-            let sql = format!("EXPLAIN QUERY PLAN SELECT id FROM photos WHERE {PENDING}");
-            let mut plan = index.conn.prepare(&sql).unwrap();
-            let lines = plan.query_map([], |r| r.get::<_, String>(3)).unwrap();
-            lines.for_each(|line| println!("  {}", line.unwrap()));
+            let best = ms.fold(f64::MAX, f64::min);
+            println!("bench lacking {exts:?} {best:.1} ms");
         }
     }
 
@@ -545,6 +517,7 @@ mod tests {
                     let id = tx.last_insert_rowid();
                     let hash = blake3::hash(&i.to_le_bytes());
                     put_vector(&tx, id, 1, &hash, Some(&random(i))).unwrap();
+                    super::super::put_measures(&tx, id, 1, None).unwrap();
                 }
             }
         }

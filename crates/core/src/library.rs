@@ -7,7 +7,8 @@
 //! connection of the library's own.
 //!
 //! Once a walk is done the worker measures each rendered photo it has not measured at its mtime
-//! (`quality`), a small batch at a time between the watcher's news.
+//! (`quality`), a small batch at a time between the watcher's news, and with content search on
+//! makes the vector of each photo the store knows none of (`content`).
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::panic::{AssertUnwindSafe, UnwindSafe, catch_unwind};
@@ -17,8 +18,9 @@ use std::sync::mpsc::{self, Receiver, Sender, TryRecvError};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 #[cfg(feature = "content")]
-use crate::content::Model;
-use crate::index::{self, Index, Timeline};
+use crate::content::{Model, Pass};
+use crate::fs::Etag;
+use crate::index::{self, Index, Lacking, Timeline, Vector};
 use crate::photo::{Gps, Kind, Meta, Photo};
 use crate::quality::{self, Measures, Suspect, Thresholds};
 use crate::query::{Query, Term};
@@ -26,6 +28,8 @@ use crate::similar::{self, Alike};
 use crate::walk::{self, Walked};
 use crate::watch::{News, Watcher};
 use crate::{Error, Result, paths, sidecar};
+#[cfg(not(feature = "content"))]
+use no_content::{Model, Pass};
 
 /// What the worker reports, with paths relative to the library root.
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
@@ -41,10 +45,11 @@ pub enum Event {
     /// inotify refused to watch a folder for want of budget (`fs.inotify.max_user_watches`), so
     /// such a folder's changes are heard of only at the next walk. Said once a worker.
     Unwatched,
-    /// The analysis pass measured `measured` photos, so their hashes and quality scores are in
-    /// the index and the duplicate, similar and quality views can be asked again, and has `left`
-    /// more to measure, none once it is done, which a batch of none says where it stopped short of
-    /// the photos it said were left.
+    /// The analysis pass is done with `measured` photos, each counted once, so their hashes and
+    /// quality scores are in the index and the duplicate, similar and quality views can be asked
+    /// again, and with content search on so are their vectors, for a listing with a `shows:`. It
+    /// has `left` more to look at, none once it is done, which a batch of none says where it
+    /// stopped short of the photos it said were left.
     Analysed {
         measured: usize,
         left: usize,
@@ -57,26 +62,38 @@ pub enum Event {
     PutBack(usize),
 }
 
-/// Stands in for content search's model in a build without it, where none can be opened, so
+/// What stands in for content search's model in a build without it, where none can be opened, so
 /// [`Library::set_content`] takes nothing but `None` there.
 #[cfg(not(feature = "content"))]
-pub enum Model {}
+mod no_content {
+    use super::{Arc, Result, Vector};
 
-#[cfg(not(feature = "content"))]
-impl Model {
-    fn id(&self) -> &str {
-        match *self {}
-    }
+    pub enum Model {}
+    pub struct Pass;
 
-    fn text(&self, _words: &str) -> Result<index::Vector> {
-        match *self {}
+    impl Model {
+        pub fn id(&self) -> &str {
+            match *self {}
+        }
+
+        pub fn text(&self, _words: &str) -> Result<Vector> {
+            match *self {}
+        }
+
+        pub fn image(&self, _photo: &image::RgbaImage) -> Result<Vector> {
+            match *self {}
+        }
+
+        pub fn pass(self: &Arc<Self>) -> Pass {
+            match **self {}
+        }
     }
 }
 
 /// A model and the store of the vectors it made ([`index::content_path_in`]).
 type Content = (Arc<Model>, PathBuf);
 
-/// Photos the analysis pass measures between two looks at the worker's inbox, so a stop or the
+/// Photos the analysis pass looks at between two looks at the worker's inbox, so a stop or the
 /// watcher's news waits for a few decodes at most.
 const ANALYSE_BATCH: usize = 16;
 
@@ -581,6 +598,9 @@ fn work(
             .map_err(|e| Error::Library(format!("the analysis threads: {e}")))?,
         stop,
         measuring: false,
+        lacking: None,
+        model: None,
+        pass: None,
     };
     // Before the walk, which then lists each photo under the name it had before the rename.
     let put_back = crate::rename::recover(root);
@@ -642,13 +662,21 @@ struct Worker<'a> {
     /// `None` for an unwatched library, which has no pass.
     analysers: Option<rayon::ThreadPool>,
     stop: &'a AtomicBool,
-    /// Whether the pass's last batch said photos were left to measure.
+    /// Whether the pass's last batch said photos were left.
     measuring: bool,
+    /// The photos the pass has left of the list it took after the last news, `None` until it takes
+    /// one.
+    lacking: Option<std::vec::IntoIter<Lacking>>,
+    /// What makes the photos' vectors while content search is on, the index then having its store.
+    model: Option<Arc<Model>>,
+    /// Held while the pass makes vectors, so the model stays loaded between its batches.
+    pass: Option<Pass>,
 }
 
 impl Worker<'_> {
     /// Walk the folder `dir`, `""` being the whole library, watching what it keeps.
     fn walk(&mut self, dir: &str) -> Result<()> {
+        self.lacking = None;
         let started = std::time::Instant::now();
         let (watcher, events) = (&mut self.watcher, self.events);
         let watch = &mut |d: &Path| {
@@ -684,12 +712,16 @@ impl Worker<'_> {
         if self.analysers.is_none() {
             return Ok(());
         }
-        attach(&mut self.index, content.as_ref())
+        (self.lacking, self.model, self.pass) = (None, None, None);
+        attach(&mut self.index, content.as_ref())?;
+        self.model = content.map(|(model, _)| model);
+        Ok(())
     }
 
     /// Take in what the watcher says changed: a path that is or was a folder is walked, and a
     /// photo or sidecar has its photo's row brought up to date.
     fn take(&mut self, paths: &[PathBuf]) -> Result<()> {
+        self.lacking = None;
         let mut photos = Vec::new();
         let mut seen = HashSet::new();
         let mut listed = HashMap::new();
@@ -712,50 +744,131 @@ impl Worker<'_> {
         Ok(())
     }
 
-    /// Measure a batch of the photos the analysis pass has yet to ([`measure`](Self::measure)).
+    /// Look at a batch of the photos the analysis pass has yet to ([`measure`](Self::measure)).
     /// Whether more may wait. A pass that stops with photos its last batch said were left, as they
     /// went from the library or the batch failed, says it ended with a batch of none all the same,
     /// so the window lets go of its bar.
     fn analyse(&mut self) -> Result<bool> {
         let measured = self.measure();
-        if !matches!(measured, Ok(true)) && std::mem::take(&mut self.measuring) {
-            let _ = self.events.send(Event::Analysed {
-                measured: 0,
-                left: 0,
-            });
+        if !matches!(measured, Ok(true)) {
+            self.pass = None;
+            if std::mem::take(&mut self.measuring) {
+                let _ = self.events.send(Event::Analysed {
+                    measured: 0,
+                    left: 0,
+                });
+            }
         }
         measured
     }
 
-    /// Measure a batch of the photos the analysis pass has yet to, on its own threads, and write
-    /// what it found. Whether more may wait.
+    /// Look at a batch of the photos that lack measures or a vector, on the pass's own threads, and
+    /// write what it found. Whether more may wait.
+    ///
+    /// Each file owed a vector is hashed first, so one the store knows, renamed or in another
+    /// library too, costs a read alone. A file that cannot be read is left as it is and waits for
+    /// the next news, while a model that fails ends the vectors until content search is set again.
     fn measure(&mut self) -> Result<bool> {
         use rayon::prelude::*;
         let Some(analysers) = &self.analysers else {
             return Ok(false);
         };
-        let batch = self.index.unanalysed(ANALYSE_BATCH)?;
+        let mut lacking = match self.lacking.take() {
+            Some(lacking) => lacking,
+            None => self.index.lacking()?.into_iter(),
+        };
+        let batch: Vec<Lacking> = lacking.by_ref().take(ANALYSE_BATCH).collect();
         if batch.is_empty() {
             return Ok(false);
         }
         let root = self.root;
-        let measured: Vec<_> = analysers.install(|| {
+        let hashes: Vec<Option<blake3::Hash>> = analysers.install(|| {
             (batch.par_iter())
-                .map(|(_, rel, _)| caught(rel, || quality::measure(&root.join(rel))))
+                .map(|photo| {
+                    let hash = photo
+                        .vector
+                        .then(|| similar::content(&root.join(&photo.rel)))?;
+                    hash.inspect_err(|e| tracing::debug!("no vector: {e}")).ok()
+                })
+                .collect()
+        });
+        let mut models = Vec::new();
+        for hash in &hashes {
+            let owed = match hash {
+                Some(hash) => !self.index.has_vector(hash)?,
+                None => false,
+            };
+            models.push(self.model.as_ref().filter(|_| owed));
+        }
+        if let (None, Some(model)) = (&self.pass, models.iter().flatten().next()) {
+            self.pass = Some(model.pass());
+        }
+        let looks: Vec<Look> = analysers.install(|| {
+            (batch.par_iter().zip(&models))
+                .map(|(photo, model)| look(root, photo, model.map(|model| &**model)))
                 .collect()
         });
         let tx = self.index.write_tx()?;
-        for ((id, _, mtime_ns), measures) in batch.iter().zip(&measured) {
-            index::put_measures(&tx, *id, *mtime_ns, measures.as_ref())?;
+        let mut broken = None;
+        for ((photo, hash), look) in batch.iter().zip(&hashes).zip(looks) {
+            let (id, mtime_ns) = (photo.id, photo.mtime_ns);
+            if photo.measures {
+                index::put_measures(&tx, id, mtime_ns, look.measures.as_ref())?;
+            }
+            let Some(hash) = hash.as_ref().filter(|_| look.unchanged) else {
+                continue;
+            };
+            match look.vector {
+                None => index::put_hash(&tx, id, mtime_ns, hash)?,
+                Some(Ok(vector)) => index::put_vector(&tx, id, mtime_ns, hash, vector.as_ref())?,
+                Some(Err(e)) => broken = Some(e),
+            }
         }
         tx.commit()?;
-        let left = self.index.unanalysed_count()?;
+        let left = lacking.len();
         let _ = self.events.send(Event::Analysed {
             measured: batch.len(),
             left,
         });
         self.measuring = left > 0;
-        Ok(batch.len() == ANALYSE_BATCH)
+        if let Some(e) = broken {
+            tracing::warn!("no more vectors for {}: {e}", root.display());
+            self.set_content(None)?;
+            // The photos that lack measures are listed again without the others.
+            return Ok(true);
+        }
+        self.lacking = Some(lacking);
+        Ok(left > 0)
+    }
+}
+
+/// What the analysis pass saw in a photo.
+struct Look {
+    /// `None` for one that does not decode, or that was not to be measured.
+    measures: Option<Measures>,
+    /// `None` where none was to be made, and in it none for a photo that does not decode, while an
+    /// error is the model's own.
+    vector: Option<Result<Option<Vector>>>,
+    /// Whether the file, of a photo that lacks a vector, is still the one its row was written from,
+    /// so what was read of it before, its hash, belongs to what was decoded.
+    unchanged: bool,
+}
+
+/// Decode `photo` once for the measures it lacks and, with a `model`, for its vector.
+fn look(root: &Path, photo: &Lacking, model: Option<&Model>) -> Look {
+    let path = root.join(&photo.rel);
+    let decoded = (photo.measures || model.is_some()).then(|| {
+        caught(&photo.rel, || {
+            let pixels = quality::pixels(&path)?;
+            Ok((photo.measures.then(|| quality::measures(&pixels)), pixels))
+        })
+    });
+    let (measures, pixels) = decoded.flatten().unzip();
+    Look {
+        measures: measures.flatten(),
+        vector: model.map(|model| pixels.map(|pixels| model.image(&pixels)).transpose()),
+        unchanged: photo.vector
+            && Etag::of(&path).is_ok_and(|etag| etag.mtime_ns == photo.mtime_ns),
     }
 }
 
@@ -808,12 +921,12 @@ fn take_loose(index: &Mutex<Index>, dir: &Path, news: News) -> Result<Walked> {
     walk::sync(&mut index, dir, &rels, &AtomicBool::new(false))
 }
 
-/// What `measure` made of the photo at `rel`, `None` where it failed or panicked, as a decoder may
+/// What `work` made of the photo at `rel`, `None` where it failed or panicked, as a decoder may
 /// on a damaged file. Either way the photo is left empty as one that does not decode, so a panic
 /// neither ends the worker nor comes back at every open.
-fn caught(rel: &str, measure: impl FnOnce() -> Result<Measures> + UnwindSafe) -> Option<Measures> {
-    match catch_unwind(measure) {
-        Ok(Ok(measures)) => Some(measures),
+fn caught<T>(rel: &str, work: impl FnOnce() -> Result<T> + UnwindSafe) -> Option<T> {
+    match catch_unwind(work) {
+        Ok(Ok(made)) => Some(made),
         Ok(Err(e)) => {
             tracing::debug!("not analysed: {e}");
             None
@@ -1200,16 +1313,7 @@ mod tests {
         let cache = tempfile::tempdir().unwrap();
         let (events, heard) = mpsc::channel();
         let stop = AtomicBool::new(false);
-        let db = index::path_in(cache.path(), root.path()).unwrap();
-        let mut worker = Worker {
-            root: root.path(),
-            index: Index::open_at(&db).unwrap(),
-            watcher: Some(Watcher::new(|_| {}).unwrap()),
-            events: &events,
-            analysers: Some(rayon::ThreadPoolBuilder::new().build().unwrap()),
-            stop: &stop,
-            measuring: false,
-        };
+        let mut worker = worker(root.path(), cache.path(), &events, &stop);
         worker.walk("").unwrap();
         assert!(worker.analyse().unwrap(), "a whole batch, with 4 left");
         for n in 0..ANALYSE_BATCH + 4 {
@@ -1217,13 +1321,39 @@ mod tests {
         }
         worker.walk("").unwrap();
         assert!(!worker.analyse().unwrap(), "nothing left to measure");
-        let said: Vec<usize> = (heard.try_iter())
+        assert_eq!(said(&heard), [(ANALYSE_BATCH, 4), (0, 0)]);
+    }
+
+    /// The worker of the library at `root` without its thread, for a test to take it from batch to
+    /// batch.
+    fn worker<'a>(
+        root: &'a Path,
+        cache: &Path,
+        events: &'a Sender<Event>,
+        stop: &'a AtomicBool,
+    ) -> Worker<'a> {
+        Worker {
+            root,
+            index: Index::open_at(&index::path_in(cache, root).unwrap()).unwrap(),
+            watcher: Some(Watcher::new(|_| {}).unwrap()),
+            events,
+            analysers: Some(rayon::ThreadPoolBuilder::new().build().unwrap()),
+            stop,
+            measuring: false,
+            lacking: None,
+            model: None,
+            pass: None,
+        }
+    }
+
+    /// What the analysis pass said since it was last asked, the photos of each batch and those left.
+    fn said(heard: &Receiver<Event>) -> Vec<(usize, usize)> {
+        (heard.try_iter())
             .filter_map(|event| match event {
-                Event::Analysed { left, .. } => Some(left),
+                Event::Analysed { measured, left } => Some((measured, left)),
                 _ => None,
             })
-            .collect();
-        assert_eq!(said, [4, 0]);
+            .collect()
     }
 
     #[test]
@@ -1351,7 +1481,7 @@ mod tests {
 
     #[test]
     fn a_decoder_that_panics_reads_as_a_photo_that_does_not_decode() {
-        assert_eq!(caught("a.jpg", || panic!("a decoder's bug")), None);
+        assert_eq!(caught::<()>("a.jpg", || panic!("a decoder's bug")), None);
     }
 
     #[test]
@@ -1514,6 +1644,154 @@ mod tests {
             let (loose, _events) = Library::loose(root.path()).unwrap();
             loose.set_content(Some(model)).unwrap();
             assert!(!on(&loose));
+        }
+
+        const RED: [u8; 3] = [230, 20, 20];
+        const GREEN: [u8; 3] = [20, 230, 20];
+        const BLUE: [u8; 3] = [20, 20, 230];
+
+        /// Write a photo of `colour` alone to `path`.
+        fn plain(path: &Path, colour: [u8; 3]) {
+            let photo = image::RgbImage::from_pixel(64, 48, image::Rgb(colour));
+            photo.save(path).unwrap();
+        }
+
+        /// The photos of `index` that show `words`, in order of their paths.
+        fn showing(index: &Index, words: &str) -> Vec<String> {
+            let q = Query::parse(&format!("shows:{words}"));
+            let mut rels: Vec<String> = (index.photos("", true, &q).unwrap().into_iter())
+                .map(|photo| photo.rel)
+                .collect();
+            rels.sort();
+            rels
+        }
+
+        #[test]
+        fn every_photo_gets_its_vector_once_content_search_goes_on() {
+            let root = tempfile::tempdir_in("/tmp").unwrap();
+            let at = |rel: &str| root.path().join(rel);
+            plain(&at("red.jpg"), RED);
+            plain(&at("green.png"), GREEN);
+            plain(&at("pair.jpg"), BLUE);
+            let raw = testing::dng(&fs::read(at("pair.jpg")).unwrap(), 1, "2026:01:01 00:00:00");
+            fs::write(at("pair.dng"), &raw).unwrap();
+            fs::write(at("alone.dng"), &raw).unwrap();
+            fs::write(at("torn.jpg"), "no JPEG").unwrap();
+            fs::write(at("clip.mp4"), "no video").unwrap();
+            let cache = tempfile::tempdir().unwrap();
+            let (library, events) = Library::open_at(root.path(), cache.path()).unwrap();
+            assert_eq!(analysed(&events, 4), 0, "the rendered ones");
+
+            let (_files, model) = model();
+            library.set_content(Some(model)).unwrap();
+            assert_eq!(analysed(&events, 5), 0, "and the RAW alone");
+            assert_eq!(showing(&library.index(), "red"), ["red.jpg"]);
+            assert_eq!(showing(&library.index(), "green"), ["green.png"]);
+            assert_eq!(showing(&library.index(), "blue"), ["alone.dng", "pair.jpg"]);
+
+            // The damaged one is not tried again with the next news.
+            plain(&at("later.jpg"), RED);
+            let news = testing::wait(&events, |event| matches!(event, Event::Analysed { .. }));
+            let one = Event::Analysed {
+                measured: 1,
+                left: 0,
+            };
+            assert_eq!(news, one);
+            assert_eq!(showing(&library.index(), "red"), ["later.jpg", "red.jpg"]);
+        }
+
+        /// The model is gone after the first library's pass, so whoever asks it again gets none.
+        #[test]
+        fn a_photo_another_library_or_name_had_is_not_shown_to_the_model_again() {
+            let (one, other) = (tempfile::tempdir_in("/tmp"), tempfile::tempdir_in("/tmp"));
+            let (one, other) = (one.unwrap(), other.unwrap());
+            plain(&one.path().join("red.jpg"), RED);
+            fs::copy(one.path().join("red.jpg"), other.path().join("copy.jpg")).unwrap();
+            let cache = tempfile::tempdir().unwrap();
+            let (files, model) = model();
+            let open = |root: &Path| {
+                let (library, events) = Library::open_at(root, cache.path()).unwrap();
+                assert_eq!(analysed(&events, 1), 0);
+                library.set_content(Some(model.clone())).unwrap();
+                assert_eq!(analysed(&events, 1), 0);
+                (library, events)
+            };
+            let (first, events) = open(one.path());
+            fs::remove_file(files.path().join("image.onnx")).unwrap();
+            fs::rename(one.path().join("red.jpg"), one.path().join("new.jpg")).unwrap();
+            assert_eq!(analysed(&events, 1), 0);
+            assert_eq!(showing(&first.index(), "red"), ["new.jpg"]);
+            let (second, events) = open(other.path());
+            assert_eq!(showing(&second.index(), "red"), ["copy.jpg"]);
+            plain(&other.path().join("green.png"), GREEN);
+            assert_eq!(analysed(&events, 1), 0);
+            assert_eq!(showing(&second.index(), "green"), [""; 0]);
+        }
+
+        #[test]
+        fn a_photo_that_changes_under_the_pass_waits_for_the_news_of_it() {
+            let root = tempfile::tempdir_in("/tmp").unwrap();
+            let at = |rel: &str| root.path().join(rel);
+            plain(&at("red.png"), RED);
+            plain(&at("green.png"), GREEN);
+            let cache = tempfile::tempdir().unwrap();
+            let (events, _heard) = mpsc::channel();
+            let stop = AtomicBool::new(false);
+            let mut worker = worker(root.path(), cache.path(), &events, &stop);
+            let (_files, model) = model();
+            let store = index::content_path_in(cache.path(), model.id());
+            worker.set_content(Some((model, store))).unwrap();
+            worker.walk("").unwrap();
+            fs::rename(at("red.png"), at("moved.png")).unwrap();
+            plain(&at("green.png"), BLUE);
+            assert!(!worker.analyse().unwrap());
+            for rel in ["moved.png", "green.png"] {
+                let hash = similar::content(&at(rel)).unwrap();
+                assert!(!worker.index.has_vector(&hash).unwrap(), "{rel}");
+            }
+            worker.walk("").unwrap();
+            assert!(!worker.analyse().unwrap());
+            assert_eq!(showing(&worker.index, "red"), ["moved.png"]);
+            assert_eq!(showing(&worker.index, "blue"), ["green.png"]);
+        }
+
+        /// Content search going off, or a model that does not load, ends the vectors and not the
+        /// measures, and the next model makes those that are missing.
+        #[test]
+        fn a_pass_goes_on_without_its_model() {
+            let root = tempfile::tempdir_in("/tmp").unwrap();
+            let photos = ANALYSE_BATCH + 4;
+            for n in 0..photos {
+                plain(&root.path().join(format!("{n}.png")), RED);
+            }
+            let (_files, good) = model();
+            let (files, _) = model();
+            fs::write(files.path().join("image.onnx"), "no model").unwrap();
+            let broken = Arc::new(Model::open(files.path()).unwrap());
+            for (model, made) in [(good.clone(), ANALYSE_BATCH), (broken, 0)] {
+                let cache = tempfile::tempdir().unwrap();
+                let (events, heard) = mpsc::channel();
+                let stop = AtomicBool::new(false);
+                let mut worker = worker(root.path(), cache.path(), &events, &stop);
+                let content = |model: &Arc<Model>| {
+                    let store = index::content_path_in(cache.path(), model.id());
+                    Some((model.clone(), store))
+                };
+                worker.walk("").unwrap();
+                worker.set_content(content(&model)).unwrap();
+                assert!(worker.analyse().unwrap());
+                if made > 0 {
+                    worker.set_content(None).unwrap();
+                }
+                assert!(!worker.analyse().unwrap());
+                assert_eq!(said(&heard), [(ANALYSE_BATCH, 4), (4, 0)]);
+                assert_eq!(worker.index.unanalysed_count().unwrap(), 0);
+                worker.set_content(content(&good)).unwrap();
+                while worker.analyse().unwrap() {}
+                let again: usize = said(&heard).iter().map(|(photos, _)| photos).sum();
+                assert_eq!(again, photos - made);
+                assert_eq!(showing(&worker.index, "red").len(), photos);
+            }
         }
     }
 }

@@ -39,8 +39,31 @@ const KEPT: usize = 16;
 pub struct Model {
     dir: PathBuf,
     id: String,
-    image: Mutex<Option<Arc<rten::Model>>>,
+    image: Mutex<ImagePart>,
     words: Arc<Mutex<Words>>,
+}
+
+/// The image part while it is loaded, and how many passes over photos are under way.
+#[derive(Default)]
+struct ImagePart {
+    model: Option<Arc<rten::Model>>,
+    passes: usize,
+}
+
+/// A pass over a library's photos, which keeps the image part from photo to photo. The last to end
+/// of the libraries' that share a model lets go of it.
+pub struct Pass(Arc<Model>);
+
+impl Drop for Pass {
+    fn drop(&mut self) {
+        let mut image = lock(&self.0.image);
+        image.passes -= 1;
+        if image.passes == 0 {
+            image.model = None;
+            drop(image);
+            trim();
+        }
+    }
 }
 
 /// The text part while it is loaded, and the words last asked for with their vectors, which stay
@@ -79,19 +102,20 @@ impl Model {
     pub fn image(&self, photo: &RgbaImage) -> Result<Vector> {
         let path = self.dir.join(IMAGE);
         apart(&path, 1, |options| {
-            let mut held = lock(&self.image);
-            let model = match &*held {
+            let mut image = lock(&self.image);
+            let model = match &image.model {
                 Some(model) => model.clone(),
-                None => held.insert(Arc::new(load(&path)?)).clone(),
+                None => image.model.insert(Arc::new(load(&path)?)).clone(),
             };
-            drop(held);
+            drop(image);
             run(&model, pixels(photo)?, options)
         })
     }
 
-    /// Let go of the image part once a pass is done, which the next photo loads again.
-    pub fn release_image(&self) {
-        *lock(&self.image) = None;
+    /// Begin a pass over photos, which ends as it is dropped.
+    pub fn pass(self: &Arc<Self>) -> Pass {
+        lock(&self.image).passes += 1;
+        Pass(self.clone())
     }
 
     /// What `words` say, whatever their case, which takes seconds while the text part loads.
@@ -139,14 +163,19 @@ fn let_go(words: &Weak<Mutex<Words>>, idle: Duration) {
         if (words.part.as_ref()).is_none_or(|part| part.used.elapsed() >= idle) {
             words.part = None;
             drop(words);
-            // glibc would keep some 200 MB of the tokenizer's many small pieces for the process.
-            // SAFETY: it takes no pointer and only hands unused pages back.
-            #[cfg(target_env = "gnu")]
-            unsafe {
-                libc::malloc_trim(0);
-            }
+            trim();
             return;
         }
+    }
+}
+
+/// Hand the memory of a part let go of back to the system, of which glibc would keep some 200 MB of
+/// the tokenizer's many small pieces and 100 MB of the image part's for the process.
+fn trim() {
+    // SAFETY: it takes no pointer and only hands unused pages back.
+    #[cfg(target_env = "gnu")]
+    unsafe {
+        libc::malloc_trim(0);
     }
 }
 
@@ -280,6 +309,19 @@ mod tests {
             });
         });
         assert!(most.into_inner() <= 3);
+    }
+
+    #[test]
+    fn the_last_pass_to_end_lets_go_of_the_image_part() {
+        let (_dir, model) = standin();
+        let model = Arc::new(model);
+        let loaded = || lock(&model.image).model.is_some();
+        let (one, other) = (model.pass(), model.pass());
+        model.image(&photo([230, 20, 20])).unwrap();
+        drop(one);
+        assert!(loaded(), "another library's pass goes on");
+        drop(other);
+        assert!(!loaded());
     }
 
     #[test]

@@ -161,6 +161,19 @@ pub(crate) struct SameSize {
     pub hash: Option<blake3::Hash>,
 }
 
+/// A photo the analysis pass has yet to look at, and for what: its `measures`, its `vector` or both.
+pub(crate) struct Lacking {
+    pub id: i64,
+    pub rel: String,
+    pub mtime_ns: i64,
+    pub measures: bool,
+    pub vector: bool,
+}
+
+/// The rendered photos the analysis pass has yet to measure, as the index `photos_unanalysed` holds
+/// them.
+const UNMEASURED: &str = "kind = 0 AND analysed_mtime_ns IS NOT mtime_ns";
+
 /// One connection to a library's index.
 pub struct Index {
     conn: Connection,
@@ -395,23 +408,38 @@ impl Index {
         Ok(rows.collect::<rusqlite::Result<_>>()?)
     }
 
-    /// Up to `limit` of the photos the analysis pass has yet to measure, by their id, path and
-    /// mtime.
-    pub(crate) fn unanalysed(&self, limit: usize) -> Result<Vec<(i64, String, i64)>> {
-        let mut stmt = self.conn.prepare_cached(
-            "SELECT id, rel, mtime_ns FROM photos
-             WHERE kind = 0 AND analysed_mtime_ns IS NOT mtime_ns LIMIT ?1",
-        )?;
-        let rows = stmt.query_map([limit as i64], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?;
+    /// The photos the analysis pass has yet to look at, for their measures and, with content search
+    /// on, their vectors.
+    // ponytail: no index can cover the store's table, which lies in another file, so with content
+    // search on this looks every photo up, about 110 ms for 50,000. The pass asks once for each
+    // burst of news.
+    pub(crate) fn lacking(&self) -> Result<Vec<Lacking>> {
+        let (vector, lacking) = match self.words {
+            Some(_) => (
+                vectors::PENDING,
+                format!("({UNMEASURED}) OR ({})", vectors::PENDING),
+            ),
+            None => ("0", UNMEASURED.to_string()),
+        };
+        let sql =
+            format!("SELECT id, rel, mtime_ns, {UNMEASURED}, {vector} FROM photos WHERE {lacking}");
+        let mut stmt = self.conn.prepare_cached(&sql)?;
+        let rows = stmt.query_map([], |r| {
+            Ok(Lacking {
+                id: r.get(0)?,
+                rel: r.get(1)?,
+                mtime_ns: r.get(2)?,
+                measures: r.get(3)?,
+                vector: r.get(4)?,
+            })
+        })?;
         Ok(rows.collect::<rusqlite::Result<_>>()?)
     }
 
-    /// How many photos the analysis pass has yet to measure, those [`unanalysed`](Self::unanalysed)
-    /// hands out.
+    /// How many photos the analysis pass has yet to measure.
     pub(crate) fn unanalysed_count(&self) -> Result<usize> {
-        let mut stmt = self.conn.prepare_cached(
-            "SELECT count(*) FROM photos WHERE kind = 0 AND analysed_mtime_ns IS NOT mtime_ns",
-        )?;
+        let sql = format!("SELECT count(*) FROM photos WHERE {UNMEASURED}");
+        let mut stmt = self.conn.prepare_cached(&sql)?;
         let count: i64 = stmt.query_row([], |r| r.get(0))?;
         Ok(count as usize)
     }
@@ -1010,9 +1038,10 @@ pub(crate) mod tests {
         put_image(&mut index, "a.jpg", &Exif::default());
         put_image(&mut index, "b.jpg", &Exif::default());
         assert_eq!(index.unanalysed_count().unwrap(), 2);
-        let (id, _, mtime_ns) = index.unanalysed(1).unwrap().remove(0);
+        let first = index.lacking().unwrap().remove(0);
+        assert!(first.measures && !first.vector);
         let tx = index.write_tx().unwrap();
-        put_measures(&tx, id, mtime_ns, None).unwrap();
+        put_measures(&tx, first.id, first.mtime_ns, None).unwrap();
         tx.commit().unwrap();
         assert_eq!(index.unanalysed_count().unwrap(), 1);
     }

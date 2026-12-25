@@ -88,13 +88,14 @@ pub struct Suspect {
     pub reasons: Vec<Reason>,
 }
 
-/// Measure the photo at `path`, an error for one that does not decode, as a RAW, a video or a
-/// HEIF does not yet.
-pub(crate) fn measure(path: &Path) -> Result<Measures> {
-    Ok(measures(&thumb::pixels(path, EDGE)?.0))
+/// The photo at `path` as the analysis pass looks at it, an error for one that does not decode, as a
+/// video or a HEIF does not yet.
+pub(crate) fn pixels(path: &Path) -> Result<RgbaImage> {
+    Ok(thumb::pixels(path, EDGE)?.0)
 }
 
-fn measures(rgba: &RgbaImage) -> Measures {
+/// Measure the [`pixels`] of a photo.
+pub(crate) fn measures(rgba: &RgbaImage) -> Measures {
     let width = rgba.width() as usize;
     // Rec.709 luma in 256ths, as the editor's histogram counts it.
     let luma: Vec<u8> = (rgba.pixels())
