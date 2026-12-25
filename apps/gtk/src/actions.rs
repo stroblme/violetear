@@ -1026,6 +1026,21 @@ const LEGAL: &[Legal] = &[
         ),
     ),
     (
+        "SigLIP 2",
+        Some("© Google"),
+        gtk::License::Custom,
+        Some(
+            "The model content search downloads, changed from <a href=\"https://huggingface.co/google/siglip2-base-patch32-256\">SigLIP 2</a> to take less room, under the <a href=\"https://www.apache.org/licenses/LICENSE-2.0\">Apache License 2.0</a>.",
+        ),
+    ),
+    ("RTen", Some("© Robert Knight"), gtk::License::MitX11, None),
+    (
+        "tokenizers",
+        Some("© Hugging Face"),
+        gtk::License::Apache20,
+        None,
+    ),
+    (
         "jpeg-encoder",
         None,
         gtk::License::Custom,
