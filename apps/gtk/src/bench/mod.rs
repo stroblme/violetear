@@ -25,6 +25,22 @@
 //!   `restored` by Restore Defaults, and `quitting` during a last download. It exits 1 where a leg
 //!   shows anything else, or the files there or the requests made are not those it leaves
 //!   (`content.rs`).
+//! - `COLIBRI_BENCH_SHOWS=1` (or a folder for pictures of each step in every theme) with a folder
+//!   inside `/tmp`: writes photos of plain colours and a burst of RAWs into the folder and searches
+//!   it by content through `build-aux/xtest.py`, on the stand-in for the model. It prints `bench
+//!   shows <leg> …` for `off`, `downloading` and `stopped` with what the empty page says, `came`
+//!   with the order of the photos as the pass makes their vectors, `offer` once the search bar's
+//!   offer was reached by Down, Up and Tab and pressed, `landed` with a photo that came since,
+//!   `album` as a smart album, `timeline` after a span of it was picked, `map` with the places of
+//!   what it finds, of none while it is off and again, `waiting` and `nothing` with the empty page
+//!   while the pass has photos left and none, `command` by the palette's command, `elsewhere` for a
+//!   library over WebDAV, `off again` and `preferences`. It exits 1 where the stack among the
+//!   results is out of place or shows another shot than its closest, or the keyboard, the
+//!   selection, the loupe's steps or the toasts are not as each leg leaves them.
+//!   With a number of photos and no folder it makes a library of as many with a random vector each
+//!   and prints `bench shows <first|next|again|name> photos=<n> found=<k> last-key=<ms> load=<load>`,
+//!   from the last key of a search by content to its photos painted, and of one by name beside it
+//!   (`shows.rs`).
 //! - `COLIBRI_BENCH_GRID=1` with a folder: `bench grid painted <ms> <n>`, from `main` to the first
 //!   frame with a thumbnail, or the broken-image sign, in every cell on screen, `n` of them
 //!   thumbnails. With the 3000 more photos `make drills` links into the folder it shows every
@@ -626,6 +642,7 @@ mod rawstep;
 mod reload;
 mod remote;
 mod shell;
+mod shows;
 mod sidebar;
 mod speed;
 mod split;
@@ -764,6 +781,9 @@ pub fn install_bench_hooks(window: &Rc<Window>) {
     }
     if let Some(shots) = shot("COLIBRI_BENCH_CONTENT") {
         content::content(window, shots);
+    }
+    if let Some(what) = std::env::var_os("COLIBRI_BENCH_SHOWS") {
+        shows::shows(window, PathBuf::from(what));
     }
     if let Some(what) = std::env::var_os("COLIBRI_BENCH_OPEN") {
         match what.to_str() {

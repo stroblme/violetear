@@ -125,6 +125,11 @@ drill_content() {
 			test -z "$(find "$HEADLESS_DIR/cache" -name "*.part")"' "$colibri"
 }
 
+drill_shows() {
+	expect 'bench shows preferences' "a search by content was not offered or found the photos in another order than the closest first, or a photo that landed never came into it, or an empty page never said why" \
+		on_copy COLIBRI_BENCH_SHOWS=1
+}
+
 drill_hidden() {
 	expect 'bench hidden add=true hid=2025/2025-08 Alps outside=refused' "Preferences offered no Add Folders… under Hidden Folders or hid a folder outside the library" \
 		on_copy COLIBRI_BENCH_HIDDEN=1

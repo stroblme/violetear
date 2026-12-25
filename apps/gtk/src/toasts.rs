@@ -108,6 +108,12 @@ impl Toasts {
         &self.overlay
     }
 
+    /// Whether any toast stands, for the drills.
+    #[cfg(feature = "bench")]
+    pub fn up(&self) -> bool {
+        !self.up.borrow().is_empty()
+    }
+
     /// Put `toast` on top of the pile.
     pub fn add(self: &Rc<Self>, toast: Toast) {
         let announcement = match &toast.button {
