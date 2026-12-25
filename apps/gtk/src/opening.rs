@@ -113,6 +113,7 @@ impl Window {
         self.analysing.take();
         self.library.replace(Some(Arc::new(source)));
         events::start(self, events, self.opened.get());
+        crate::content::share(&self.shell);
     }
 
     /// Open the canonical folder `root` as [`Self::open`] says.

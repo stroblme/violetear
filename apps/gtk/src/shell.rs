@@ -5,6 +5,7 @@
 //! edit of `config.toml` as it lands, and answers the command line, a second launch's included.
 
 use crate::content;
+use crate::source::Source;
 use crate::theme;
 use crate::window::Window;
 use crate::work::Later;
@@ -14,6 +15,7 @@ use gtk::{gio, glib};
 use std::cell::{Cell, RefCell};
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
+use std::sync::Arc;
 use std::time::Duration;
 
 /// How long a change waits to be written, so a run of picks is one write.
@@ -36,7 +38,7 @@ pub struct Shell {
     /// The keys of `config.toml` this colibri does not keep that a window has named.
     named: RefCell<Vec<String>>,
     windows: RefCell<Vec<Rc<Window>>>,
-    /// The download of content search's model (`content.rs`).
+    /// The download of content search's model and what shares it (`content.rs`).
     pub(crate) fetching: content::Fetching,
 }
 
@@ -206,6 +208,12 @@ impl Shell {
             })
     }
 
+    /// The library open in each window.
+    pub(crate) fn libraries(&self) -> Vec<Arc<Source>> {
+        let windows = self.windows.borrow();
+        windows.iter().filter_map(|w| w.library()).collect()
+    }
+
     /// The window that has the library at `address` open.
     pub(crate) fn window_of(&self, address: &str) -> Option<Rc<Window>> {
         (self.windows.borrow().iter())
@@ -280,6 +288,7 @@ impl Shell {
         // The switch, the end of its download, Restore Defaults and a hand edit all come by here.
         if old.content_search != config.content_search {
             self.refresh_prefs();
+            content::share(self);
         }
     }
 

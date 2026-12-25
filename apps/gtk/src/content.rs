@@ -1,5 +1,5 @@
-//! Search by Content's switch (Preferences) and the download it starts, of the model that finds
-//! photos by what they show.
+//! Search by Content's switch (Preferences), the download it starts, of the model that finds
+//! photos by what they show, and the one model the local libraries of every window then share.
 //!
 //! The search is on while the config's `content_search` is and the model's files are there
 //! ([`on`]). The key turns true only once each file has come and its hash fits, so a download that
@@ -7,18 +7,19 @@
 //! its own. There is one download a process, which every window's row shows as on.
 
 use crate::shell::Shell;
+use crate::source::Source;
 use crate::window::Window;
 use crate::work::Serial;
 use adw::prelude::*;
 use colibri_core::config::Config;
-use colibri_core::paths;
+use colibri_core::{content, paths};
 use colibri_dav::download::{File, download};
 use gtk::glib;
 use std::cell::{OnceCell, RefCell};
 use std::path::PathBuf;
 use std::rc::Rc;
-use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex, PoisonError};
 
 /// The model's files and the address they lie under.
 #[derive(Clone, Copy)]
@@ -88,14 +89,16 @@ pub fn on(config: &Config) -> bool {
     config.content_search && model().files.iter().all(there)
 }
 
-/// The download under way.
+/// The download under way, and the model once it is there.
 #[derive(Default)]
 pub struct Fetching {
     /// What stops it, `None` while none runs.
     stop: RefCell<Option<Arc<AtomicBool>>>,
     /// The thread the downloads run on, one after another, so one that was stopped has let go of
-    /// its file before the next starts.
+    /// its file before the next starts, and [`share`]'s work after them.
     thread: OnceCell<Serial>,
+    /// The model while content search is on, for that thread alone.
+    model: Arc<Mutex<Option<Arc<content::Model>>>>,
 }
 
 impl Fetching {
@@ -110,6 +113,12 @@ impl Fetching {
         }
     }
 
+    fn thread(&self) -> Serial {
+        (self.thread)
+            .get_or_init(|| Serial::new("colibri-content"))
+            .clone()
+    }
+
     /// Stop it and wait until it has let go of its file, as the process is ending.
     pub fn end(&self) {
         self.stop();
@@ -117,6 +126,40 @@ impl Fetching {
             thread.flush();
         }
     }
+}
+
+/// Have the local libraries open search by content while it is on, all with one model, and none
+/// while it is off, which lets go of the model. It works off the main loop, as the model's 91 MB
+/// are read to open it and a library may be busy with a query.
+pub fn share(shell: &Shell) {
+    let on = on(&shell.config.borrow());
+    // It was never on, so no library has a model.
+    if !on && shell.fetching.thread.get().is_none() {
+        return;
+    }
+    let open: Vec<Arc<Source>> = (shell.libraries().into_iter())
+        .filter(|open| open.local().is_some())
+        .collect();
+    let model = shell.fetching.model.clone();
+    let work = move || {
+        let mut model = model.lock().unwrap_or_else(PoisonError::into_inner);
+        if !on {
+            model.take();
+        } else if model.is_none() {
+            let opened = content::Model::open(&dir()).map(Arc::new);
+            *model = opened
+                .inspect_err(|e| tracing::warn!("Cannot open the search model: {e}"))
+                .ok();
+        }
+        for library in open.iter().filter_map(|open| open.local()) {
+            if let Err(e) = library.set_content(model.clone()) {
+                let root = library.root().display();
+                tracing::warn!("Cannot search {root} by content: {e}");
+            }
+        }
+    };
+    let thread = shell.fetching.thread();
+    glib::spawn_future_local(async move { thread.run(work).await });
 }
 
 /// Turn content search off, stopping a download under way and keeping the files that are there.
@@ -153,9 +196,7 @@ pub fn switch_on(window: &Rc<Window>) {
             }
         }
     });
-    let thread = (shell.fetching.thread)
-        .get_or_init(|| Serial::new("colibri-content"))
-        .clone();
+    let thread = shell.fetching.thread();
     let flag = stop.clone();
     glib::spawn_future_local(async move {
         let fetched = thread.run(move || fetch(&flag, &tx)).await;
