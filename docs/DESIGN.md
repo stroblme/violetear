@@ -50,12 +50,14 @@ It follows the [GNOME Human Interface Guidelines](https://developer.gnome.org/hi
   A watch inotify refuses because `fs.inotify.max_user_watches` is spent is said once in a toast, and its folder is heard of only at the next walk, with no fallback to accent's polling, which would stat every photo every two seconds.
   Lightroom's `<stem>.xmp` brings up to date each RAW of its stem that a listing of its folder finds.
 - **The analysis pass** measures each rendered photo once the walk is done, a batch of 16 at a time whenever the watcher has no news, so a stop or a change waits for a few decodes at most.
+  With content search on it makes the photos' vectors too and decodes a photo once for all it lacks.
+  It lists the photos that lack something once for each burst of news, as with content search on that looks every photo up.
   It decodes the photo shrunk to 512 px, the thumbnail spec's x-large, in its own colours as a thumbnail is made, and never reads a cached thumbnail, since another app's would score differently.
   Four threads of its own share the work, each holding one whole decoded photo, so its memory stays bounded and the window keeps the other cores and the global rayon pool.
   The row keeps the photo's pHash, its sharpness, its share of clipped highlights and of crushed shadows and its mean luma, beside the mtime of the file they were measured from.
   A photo whose mtime has moved on is measured again and its old measures are not read meanwhile, while a sidecar's change keeps them, and a file that does not decode, or whose decoder panics, is measured once and left empty.
-  Each batch reaches the window as `Event::Analysed` with its count and the photos left after it, and a video waits until it has a decoder, while a RAW stays out, so a RAW+JPEG pair is measured through its JPEG (user decision 2026-12-19).
-  The batch that leaves none marks the pass's end, a batch of none where the photos it said were left went or a batch failed, and `Library::unanalysed` counts the photos it has yet to measure after each burst of batches, for the similar photos and quality views.
+  Each batch reaches the window as `Event::Analysed` with its count and the photos left after it, and a video waits until it has a decoder, while a RAW is never measured, so a RAW+JPEG pair is measured through its JPEG (user decision 2026-12-19).
+  The batch that leaves none marks the pass's end, a batch of none where the photos it said were left went or a batch failed, and `Library::unanalysed` counts the photos it has yet to measure after each burst of batches, for the similar photos and quality views, which wait for no vector.
 - **Reads run on the caller's thread** through the library's own connection, and so do `set_meta` and `edit_meta`, which writes what an edit changed alone.
   Each writes the sidecars and then the row with their new stamp, so the watcher's news of that write finds nothing to read.
   The connection is let go while the sidecars are written, so a read never waits for their fsync, and a lock of their own keeps two writes of one photo from crossing.
@@ -148,12 +150,22 @@ It follows the [GNOME Human Interface Guidelines](https://developer.gnome.org/hi
   The words are lowercased first, as German captions with their capitals found their photos far less often in the trial.
 - **It runs on the CPU through RTen**, a runtime in pure Rust, which covers the desktop, the static server and Android alike.
   ONNX Runtime through `ort` takes about 70 % of the time a photo, but it has no library for the static server and did not link for Android as it comes.
-  A photo takes about 36 ms over four threads of an i7-1260P, each thread on a photo of its own and all to share one loaded model, and a search 50 to 90 ms once the text part is loaded, which takes a second and about 350 MB, so it loads with the first search and goes again after a while.
+  A photo takes about 36 ms over four threads of an i7-1260P, each thread on a photo of its own and all to share one loaded model, and a search 50 to 90 ms once the text part is loaded, which takes a second and about 400 MB, so it loads with the first search and goes again after a while.
+  The static server is built without the model, which added 4.1 MB to it.
 - **The vectors are a cache of colibri's own**, so neither a sidecar nor the library holds anything of them, and no tag is made from them.
   They lie under each file's blake3 hash in one store for all libraries, `~/.cache/colibri/content/<the model's id>.db`, so they outlive an index rebuilt for a new schema, and a photo renamed or moved finds its own again once its file is hashed.
   Each index attaches the store to its connection (`index::vectors`), which removes the stores of other models.
   A vector is 768 bytes, which costs no recall against full precision, and a search compares all of them, since 50,000 took about a quarter of a second in a trial outside the app and need no vector database.
 - **The analysis pass makes them** from the 512 px picture it decodes anyway, a RAW+JPEG pair through its JPEG and a lone RAW through its embedded picture, while a video has none.
+  It hashes a file before it decodes it, so a photo that was renamed or lies in another library too costs a read alone.
+  A file that does not decode gets an empty vector and is not tried again, while one that cannot be read, or that changes meanwhile, waits for the next news.
+  A model that fails ends the vectors with a warning in the log, while the measures go on.
+  All libraries share one loaded image part, which goes as the last of their passes ends.
+  Over its four threads a photo takes 60 to 70 ms on AMCOMP in place of 2 ms, and a process without a window peaks at about 240 MB in place of 100 MB and hands about half of it back afterwards (at a load of 5 to 7, 2026-12-25).
+  A listing takes as long as before meanwhile, and on eight cores a move of the noise reduction's slider shows after 78 ms in place of 62 ms.
+- **`Library::set_content` switches it on and off** in an open library at any time, for the caller's connection and the worker's alike, and the pass then starts, or ends after the batch under way.
+  A library without a pass answers from the vectors the others made, while a loose folder keeps content search off.
+  The window opens one model off its main loop and gives it to the local libraries of every window, and takes it back as the switch goes off (`content.rs`).
 - **A search always finds something**, as "x-ray of a hand" scores as high among photos without one as a true match does, so the results are called the closest matches and never the photos that show it.
   A cutoff at a cosine of 0.07 only takes off the tail, where 14 common words kept three quarters of the photos whose captions name them in English and two thirds in German.
 - **The phone makes its own vectors** while it charges and lies idle, since nothing carries the desktop's over and the photos taken from the camera may never reach the desktop.
@@ -475,6 +487,7 @@ It follows the [GNOME Human Interface Guidelines](https://developer.gnome.org/hi
   The first argument then names the library only where it is that library or a folder outside it, so neither a search word nor a folder of the library, as `2025/2025-08 Alps`, reads as one.
 - `query` and `meta` walk the library once on their own thread (`Library::open_once`), so they read an index brought up to date, at a stat a photo where it was current already.
   No worker watches the library or runs the analysis pass meanwhile, so a command quits once it has answered and leaves the measuring to the app and to `serve`.
+- `query` answers a `shows:` from the vectors the app has made, the closest first, while `content_search` is on in the config and the model's files are there, and says where to switch it on otherwise.
 - `meta set` writes through `Library::edit_meta`, so a sidecar takes exactly what the app writes, and stars lift a reject while a reject takes the stars, as the culling keys have it.
 - `edit` renders photos and saves them through `export` with their EXIF and sidecars, into `--out`, each named after its source, or over the originals with `--overwrite --yes`.
   A RAW's adjustments start at its baseline, as in the Edit pane.
