@@ -5,38 +5,44 @@ use rayon::prelude::*;
 
 use super::{Params, Rgba32F, WhiteBalance, scene, tone};
 
-/// Middle grey, 18.45 % as darktable's fulcrum puts it, where auto exposure takes the median.
+/// Middle grey, 18.45 % as darktable's fulcrum puts it, towards which auto exposure takes the
+/// median.
 const MIDDLE_GREY: f32 = 0.1845;
 
-/// The most auto exposure moves, in EV either way.
-const MAX_EV: f32 = 4.0;
+/// How much of the way in EV auto exposure goes, and the most it moves either way, so that a
+/// night stays dark and snow white (user decision 2026-12-25).
+const SHARE: f32 = 0.5;
+const MAX_EV: f32 = 1.5;
 
-/// The pixels the median is taken over at most, spread evenly across the photo.
+/// The share of the pixels that brightening may take past white, as a lamp or a small blown sky
+/// covers. At 1 % a few lamps held a dim room back, and at 5 % a lit wall at night went white.
+const CLIPPED: f32 = 0.03;
+
+/// The pixels auto exposure looks at, spread evenly across the photo.
 const SAMPLES: usize = 1 << 16;
 
-/// `params` with the exposure that brings the median luminance of `input` to middle grey.
+/// `params` with the exposure that brings the median luminance of `input` half the way to middle
+/// grey, brightening only until the highlights reach white, where the display clips a rendered
+/// photo and a RAW's roll-off still has room.
 pub fn auto_exposure(input: &Rgba32F, params: &Params) -> Params {
-    let step = (input.data.len() / 4 / SAMPLES).max(1);
-    let mut ys: Vec<f32> = input
-        .data
-        .as_chunks::<4>()
-        .0
-        .iter()
-        .step_by(step)
-        .map(|p| tone::luminance([p[0], p[1], p[2]]))
-        .collect();
-    if ys.is_empty() {
+    let pixels = input.data.as_chunks::<4>().0;
+    if pixels.is_empty() {
         return params.clone();
     }
-    let mid = ys.len() / 2;
-    let median = *ys.select_nth_unstable_by(mid, f32::total_cmp).1;
-    let exposure = if median > 0.0 {
-        (MIDDLE_GREY / median).log2().clamp(-MAX_EV, MAX_EV)
-    } else {
-        MAX_EV
+    let step = (pixels.len() / SAMPLES).max(1);
+    let quantile = |share: f32, value: fn([f32; 3]) -> f32| {
+        let sampled = pixels.iter().step_by(step);
+        let mut values: Vec<f32> = sampled.map(|p| value([p[0], p[1], p[2]])).collect();
+        let at = (values.len() - 1) as f32 * share;
+        *values.select_nth_unstable_by(at as usize, f32::total_cmp).1
     };
+    let median = quantile(0.5, tone::luminance);
+    let highlight = quantile(1.0 - CLIPPED, |[r, g, b]| r.max(g).max(b));
+    // Black is infinitely far from either, which the limit holds.
+    let wanted = SHARE * (MIDDLE_GREY / median.max(0.0)).log2();
+    let room = (1.0 / highlight.max(0.0)).log2().max(0.0);
     Params {
-        exposure,
+        exposure: wanted.clamp(-MAX_EV, MAX_EV).min(room),
         ..params.clone()
     }
 }
@@ -117,18 +123,32 @@ mod tests {
     }
 
     #[test]
-    fn auto_exposure_takes_the_median_to_middle_grey() {
-        let input = cast();
-        let params = auto_exposure(&input, &Params::default());
-        let out = Pipeline::new(input).render(&params).clone();
-        let mut ys: Vec<f32> = out
-            .data
-            .as_chunks::<4>()
-            .0
-            .iter()
-            .map(|p| tone::luminance([p[0], p[1], p[2]]))
-            .collect();
-        ys.sort_by(f32::total_cmp);
-        assert!((ys[ys.len() / 2] - MIDDLE_GREY).abs() < 1e-3, "{params:?}");
+    fn auto_exposure_goes_half_the_way_and_keeps_the_highlights() {
+        // A grey `ev` from middle grey with `bright` of a hundred pixels at `peak`.
+        let auto = |ev: f32, bright: usize, peak: f32| {
+            let data = (0..100).flat_map(|i| {
+                let grey = if i < bright {
+                    peak
+                } else {
+                    MIDDLE_GREY * ev.exp2()
+                };
+                [grey, grey, grey, 1.0]
+            });
+            let input = Rgba32F {
+                width: 100,
+                height: 1,
+                data: data.collect(),
+            };
+            auto_exposure(&input, &Params::default()).exposure
+        };
+        let near = |a: f32, b: f32| assert!((a - b).abs() < 1e-3, "{a} is not {b}");
+        near(auto(-2.0, 0, 0.0), 1.0);
+        near(auto(2.0, 0, 0.0), -1.0);
+        near(auto(-6.0, 0, 0.0), 1.5);
+        near(auto(-2.0, 20, 0.8), 0.322);
+        near(auto(-2.0, 2, 1.0), 1.0);
+        // Highlights at white already leave nothing to brighten, and never darken.
+        assert_eq!(auto(-2.0, 20, 1.5), 0.0);
+        near(auto(2.0, 20, 1.5), -1.0);
     }
 }
