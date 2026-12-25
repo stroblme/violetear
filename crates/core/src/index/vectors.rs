@@ -7,13 +7,12 @@
 //! which then finds the vector ([`Index::has_vector`]) and does not make it again. Beside them lie
 //! the vectors of the words tags are suggested by (`suggest`).
 
-use std::fs::File;
 use std::path::{Path, PathBuf};
 
 use rusqlite::functions::FunctionFlags;
 use rusqlite::{Connection, ErrorCode, Transaction, params};
 
-use super::{Index, delete_db};
+use super::{Index, delete_db, lock_folder};
 use crate::{Error, Result};
 
 /// What the model makes of a photo or of words, in bytes scaled so that the largest value either way
@@ -73,11 +72,8 @@ impl Index {
         words: impl Fn(&str) -> Result<Vector> + Send + Sync + 'static,
     ) -> Result<()> {
         let failed = |e: rusqlite::Error| Error::Library(format!("{}: {e}", db.display()));
-        let folder = db.parent().unwrap_or(Path::new(""));
-        std::fs::create_dir_all(folder).map_err(|e| Error::io(folder.display(), e))?;
-        // One at a time, as every window attaches at once when content search goes on, and SQLite
-        // does not wait for a lock while it turns a new file to WAL.
-        let making = File::open(folder).and_then(|folder| folder.lock().map(|()| folder));
+        // One at a time, as every window attaches at once when content search goes on.
+        let making = lock_folder(db)?;
         let made = match make(db) {
             // Any other error, such as a lock held too long, says nothing against the vectors.
             Err(e)

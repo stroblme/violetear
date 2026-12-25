@@ -201,9 +201,7 @@ impl Index {
     /// holds another schema version or is no SQLite file at all.
     pub fn open_at(db: &Path) -> Result<Index> {
         let failed = |e: rusqlite::Error| Error::Library(format!("{}: {e}", db.display()));
-        if let Some(parent) = db.parent() {
-            std::fs::create_dir_all(parent).map_err(|e| Error::io(parent.display(), e))?;
-        }
+        let making = lock_folder(db)?;
         if let Some(why) = unusable(db) {
             tracing::info!("{}: {why}, building a new index", db.display());
             delete_db(db)?;
@@ -211,6 +209,8 @@ impl Index {
         let mut conn = Connection::open(db).map_err(failed)?;
         conn.pragma_update(None, "journal_mode", "WAL")
             .map_err(failed)?;
+        // From here on SQLite waits by itself, and a long write to one library holds up no other's.
+        drop(making);
         conn.pragma_update(None, "synchronous", "NORMAL")
             .map_err(failed)?;
         conn.busy_timeout(std::time::Duration::from_secs(5))
@@ -684,6 +684,16 @@ fn put_tags(tx: &Transaction, id: i64, tags: &[String]) -> Result<()> {
     Ok(())
 }
 
+/// The folder of the database at `db`, made where there is none and locked until the answer is
+/// dropped, since SQLite does not wait for a lock while it turns a new file to WAL. One that takes
+/// no lock is `None`.
+fn lock_folder(db: &Path) -> Result<Option<std::fs::File>> {
+    let folder = db.parent().unwrap_or(Path::new(""));
+    std::fs::create_dir_all(folder).map_err(|e| Error::io(folder.display(), e))?;
+    let locked = std::fs::File::open(folder).and_then(|folder| folder.lock().map(|()| folder));
+    Ok(locked.ok())
+}
+
 /// Delete the database at `db` with its WAL.
 fn delete_db(db: &Path) -> Result<()> {
     for suffix in ["", "-wal", "-shm"] {
@@ -1064,6 +1074,27 @@ pub(crate) mod tests {
         let photos = index.photos("", true, &Query::default()).unwrap();
         let rels: Vec<&str> = photos.iter().map(|p| p.rel.as_str()).collect();
         assert_eq!(rels, ["a/x.jpg", "b/x.jpg"]);
+    }
+
+    /// Two windows, or a window and a command, make one library's index at the same time.
+    #[test]
+    fn many_open_a_new_index_at_once() {
+        for _ in 0..100 {
+            let cache = tempfile::tempdir().unwrap();
+            let db = &cache.path().join("index/a.db");
+            std::thread::scope(|s| {
+                for at in 0..8 {
+                    s.spawn(move || {
+                        let mut index = Index::open_at(db).unwrap();
+                        let tx = index.write_tx().unwrap();
+                        put_folder(&tx, &at.to_string(), true).unwrap();
+                        tx.commit().unwrap();
+                    });
+                }
+            });
+            // None made it anew under another.
+            assert_eq!(Index::open_at(db).unwrap().folders().unwrap().len(), 8);
+        }
     }
 
     #[test]
