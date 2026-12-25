@@ -594,7 +594,9 @@ fn column(root: &adw::Bin, banner: &adw::Banner, empty: &adw::StatusPage) -> gtk
     let column = gtk::Box::new(gtk::Orientation::Vertical, 0);
     column.append(banner);
     column.append(root);
-    let content = gtk::Stack::new();
+    // As wide as the page shown, since the buttons of `empty` need more than the narrowest window
+    // has and GTK would warn of it at each layout, one for each batch the status bar counts.
+    let content = gtk::Stack::builder().hhomogeneous(false).build();
     content.add_named(&column, Some("tabs"));
     content.add_named(empty, Some("empty"));
     content.set_visible_child_name("empty");
