@@ -51,6 +51,28 @@ pub fn wait(events: &Receiver<Event>, wanted: impl Fn(&Event) -> bool) -> Event 
     panic!("no such event in ten seconds")
 }
 
+/// Lay the stand-in for content search's model down in `dir`, about 2 KB that
+/// `build-aux/content-standin.py` makes. A photo's vector follows its mean colour and lies close to
+/// that of "red", "green" or "blue", and at a right angle to any other word's.
+pub fn content_model(dir: &Path) {
+    for (name, bytes) in [
+        (
+            "image.onnx",
+            &include_bytes!("../tests/fixtures/content/image.onnx")[..],
+        ),
+        (
+            "text.onnx",
+            include_bytes!("../tests/fixtures/content/text.onnx"),
+        ),
+        (
+            "tokenizer.json",
+            include_bytes!("../tests/fixtures/content/tokenizer.json"),
+        ),
+    ] {
+        std::fs::write(dir.join(name), bytes).unwrap();
+    }
+}
+
 /// A minimal DNG of `preview`, a baseline JPEG, which it holds as its preview the way Adobe's
 /// converter writes one, in a sub-directory beside its raw, with `orientation` and the generator's
 /// Canon EOS R6 at `taken` (`YYYY:MM:DD HH:MM:SS`) as its EXIF. A real RAW is tens of megabytes,
