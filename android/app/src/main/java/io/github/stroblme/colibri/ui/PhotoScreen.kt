@@ -281,13 +281,14 @@ internal fun Size.fitting(screen: Size): Size = this * minOf(screen.width / widt
 internal data class Zoom(val scale: Float = 1f, val offset: Offset = Offset.Zero) {
     /**
      * Zoomed [by] as much again about [at], which stays under the fingers, and moved by [pan], a
-     * photo that takes [shown] of the [screen] unzoomed never leaving a gap it could fill.
+     * photo that takes [shown] of the [screen] unzoomed never leaving a gap it could fill but for
+     * its [rim].
      */
-    fun by(by: Float, at: Offset, pan: Offset, shown: Size, screen: Size): Zoom {
+    fun by(by: Float, at: Offset, pan: Offset, shown: Size, screen: Size, rim: Float = 0f): Zoom {
         val to = (scale * by).coerceIn(1f, MOST)
         val middle = Offset(screen.width / 2, screen.height / 2)
         val moved = at - middle - (at - middle - offset) * (to / scale) + pan
-        val room = { of: Float, on: Float -> ((of * to - on) / 2).coerceAtLeast(0f) }
+        val room = { of: Float, on: Float -> ((of * to - on) / 2 + rim).coerceAtLeast(0f) }
         val (x, y) = room(shown.width, screen.width) to room(shown.height, screen.height)
         return Zoom(to, Offset(moved.x.coerceIn(-x, x), moved.y.coerceIn(-y, y)))
     }
@@ -304,19 +305,20 @@ internal fun rememberZoom(key: Any, current: Boolean, onZoomed: (Boolean) -> Uni
 
 /**
  * Change [zoom] by a pinch, a double tap, a second tap that stays down and moves, and a drag on the
- * photo known by [key], which takes what [shown] says of the screen unzoomed. One finger does so
- * only while it is [free] to.
+ * photo known by [key], which takes what [shown] says of the screen unzoomed and keeps a [rim]
+ * around it. One finger does so only while it is [free] to.
  */
 internal fun Modifier.zooms(
     key: Any,
     zoom: MutableState<Zoom>,
     shown: (screen: Size) -> Size,
     onTap: () -> Unit = {},
+    rim: Float = 0f,
     free: () -> Boolean = { true },
 ): Modifier {
     fun PointerInputScope.change(by: Float, at: Offset, pan: Offset = Offset.Zero) {
         val screen = size.toSize()
-        zoom.value = zoom.value.by(by, at, pan, shown(screen), screen)
+        zoom.value = zoom.value.by(by, at, pan, shown(screen), screen, rim)
     }
     // The taps see each finger first, so a second one that zooms drags nothing.
     return pointerInput(key) { zoomed({ zoom.value.scale > 1f && free() }) { by, at, pan -> change(by, at, pan) } }

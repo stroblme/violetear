@@ -70,7 +70,11 @@ fun EditedPhoto(editing: Editing, modifier: Modifier) = BoxWithConstraints(modif
     val reach = with(LocalDensity.current) { Reach.toPx() }
     val room = if (editing.whole) 2 * reach else 0f
     val size = Size(picture.width.toFloat(), picture.height.toFloat()).fitting(Size(screen.width - room, screen.height - room))
-    val photo = Rect(screen.center - size.center, size)
+    val shown by rememberUpdatedState(size)
+    val zoom = remember(editing.frame) { mutableStateOf(Zoom()) }
+    // The crop lies over the zoom and not in it, so a finger finds as much of its handles and its lines stay thin.
+    val (scale, offset) = if (editing.whole) zoom.value else Zoom()
+    val photo = Rect(screen.center + offset - size.center * scale, size * scale)
     val now by rememberUpdatedState(photo)
     val crop = editing.crop
     val box = Rect(
@@ -80,14 +84,14 @@ fun EditedPhoto(editing: Editing, modifier: Modifier) = BoxWithConstraints(modif
         photo.top + crop.bottom * photo.height,
     )
     val crops = editing.whole && !editing.original
-    val zoom = remember(editing.frame) { mutableStateOf(Zoom()) }
     Image(
         remember(picture) { picture.asImageBitmap() },
         contentDescription = editing.file.name,
         Modifier.fillMaxSize()
             .then(if (crops) handles(box, reach) else Modifier)
             .pointerInput(editing) { touched(editing, reach) { now } }
-            .then(if (editing.whole) Modifier else Modifier.zooms(editing.frame, zoom, { now.size }, free = { !editing.original }))
+            // One finger is the crop's.
+            .zooms(editing.frame, zoom, { shown }, rim = room / 2, free = { !editing.whole && !editing.original })
             .zoomed(zoom)
             .padding(if (editing.whole) Reach else 0.dp),
     )
