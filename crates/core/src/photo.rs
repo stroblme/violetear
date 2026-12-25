@@ -22,7 +22,7 @@ const RAW: &[&str] = &[
     "3fr", "arw", "cr2", "cr3", "crw", "dcr", "dng", "erf", "iiq", "kdc", "mef", "mos", "mrw",
     "nef", "nrw", "orf", "pef", "raf", "raw", "rw2", "rwl", "sr2", "srf", "srw", "x3f",
 ];
-const VIDEO: &[&str] = &["mp4", "mov", "mkv", "avi", "m4v", "webm"];
+const VIDEO: &[&str] = &["mp4", "mov", "mkv", "avi", "m4v", "webm", "3gp"];
 
 impl Kind {
     /// The kind of `path` by its extension, any case, or `None` for a file that is no photo or
@@ -210,6 +210,7 @@ mod tests {
         assert_eq!(kind("c.CR3"), Some(Kind::Raw));
         assert_eq!(kind("d.dng"), Some(Kind::Raw));
         assert_eq!(kind("e.mp4"), Some(Kind::Video));
+        assert_eq!(kind("VID_1.3gp"), Some(Kind::Video));
         assert_eq!(kind("f.jpg.xmp"), None);
         assert_eq!(kind("notes.txt"), None);
         assert_eq!(kind("jpg"), None);
