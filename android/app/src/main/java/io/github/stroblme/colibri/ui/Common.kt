@@ -101,7 +101,7 @@ fun Pill(label: String, modifier: Modifier = Modifier, onClick: () -> Unit) {
 
 /** The query field below a panel's list, near the thumb and above the keyboard, [onGo] taking what was typed. */
 @Composable
-fun Field(state: TextFieldState, placeholder: String, onGo: (String) -> Unit) {
+fun Field(state: TextFieldState, placeholder: String, modifier: Modifier = Modifier, onGo: (String) -> Unit) {
     OutlinedTextField(
         state = state,
         placeholder = { Text(placeholder) },
@@ -110,7 +110,7 @@ fun Field(state: TextFieldState, placeholder: String, onGo: (String) -> Unit) {
         // A query is no prose, so the keyboard corrects nothing in it.
         keyboardOptions = KeyboardOptions(autoCorrectEnabled = false, imeAction = ImeAction.Search),
         onKeyboardAction = { onGo(state.text.toString()) },
-        modifier = Modifier.fillMaxWidth().padding(Gutter),
+        modifier = modifier.fillMaxWidth().padding(Gutter),
     )
 }
 
