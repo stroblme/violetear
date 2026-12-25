@@ -5,12 +5,27 @@
 
 use rusqlite::types::Value;
 
+use super::vectors::{Words, bytes};
 use super::{flag_code, kind_code, label_code};
 use crate::query::{Query, Term};
+use crate::{Error, Result};
 
-/// `q` as a condition and the values its `?2`, `?3`… take, in order: the statement it goes into
-/// binds `?1` itself.
-pub(super) fn condition(q: &Query) -> (String, Vec<Value>) {
+/// The cosine a photo's vector and the words' lie over where the photo shows what they say. Of 900
+/// captioned web photos and 14 common words it kept 75 % of the photos whose captions name the word
+/// in English and 67 % in German (2026-12-24).
+const CUTOFF: f64 = 0.07;
+
+/// `q` as a condition, the values its `?2`, `?3`… take, in order, as the statement it goes into
+/// binds `?1` itself, and how close a photo comes to what `q` wants shown, `None` where it wants
+/// nothing shown. `words` makes the vector of a `shows:`, `None` with content search off.
+///
+/// The words' vectors are made here and bound, so each is made once a statement, and an error of
+/// `words` stays what it is, where one raised inside an SQL function comes back as its text alone.
+pub(super) fn condition(
+    q: &Query,
+    words: Option<&Words>,
+) -> Result<(String, Vec<Value>, Option<String>)> {
+    let mut shown = Vec::new();
     let mut values = Vec::new();
     let mut param = |value: Value| {
         values.push(value);
@@ -67,19 +82,34 @@ pub(super) fn condition(q: &Query) -> (String, Vec<Value>) {
                 )
             }
             Term::Kind(kind) => format!("kind = {}", param(kind_code(*kind).into())),
+            Term::Shows(text) => {
+                let vector = words.ok_or(Error::ContentOff)?(text)?;
+                let closeness = format!(
+                    "closeness((SELECT vector FROM content.vectors WHERE hash = photos.blake3), {})",
+                    param(bytes(&vector).into())
+                );
+                let cond = format!("{closeness} > {CUTOFF}");
+                if !filter.negated {
+                    shown.push(closeness);
+                }
+                cond
+            }
             Term::Text(phrase) => text(&param(phrase.to_lowercase().into())),
         };
         // `IS NOT TRUE` and not `NOT`, which leaves out the rows whose column is NULL too: an
-        // undated photo is no photo of 2026, so `-taken:2026` keeps it.
+        // undated photo is no photo of 2026, so `-taken:2026` keeps it, and `-shows:` keeps one
+        // that has no vector yet.
         conds.push(match filter.negated {
             true => format!("({cond}) IS NOT TRUE"),
             false => format!("({cond})"),
         });
     }
-    match conds.is_empty() {
-        true => ("1".to_string(), values),
-        false => (conds.join(" AND "), values),
-    }
+    let cond = match conds.is_empty() {
+        true => "1".to_string(),
+        false => conds.join(" AND "),
+    };
+    let closeness = (!shown.is_empty()).then(|| shown.join(" + "));
+    Ok((cond, values, closeness))
 }
 
 /// The photo's name, title, caption, camera or one of its tags holds the folded text at `p`.

@@ -52,6 +52,9 @@ pub enum Error {
     /// A GPX track that does not read.
     #[error("{0}")]
     Gpx(String),
+    /// A search by content (`shows:`) in a library whose content search is off.
+    #[error("content search is off for this library")]
+    ContentOff,
     /// Work stopped part way because its caller asked it to.
     #[error("it was cancelled")]
     Cancelled,

@@ -3,7 +3,8 @@
 //! The qualifiers are `rating:`, `flag:`, `label:`, `tag:` (the tag or one nested under it),
 //! `taken:` (a year, a month, a day, a span `a..b`, the last days, weeks, months or years up to
 //! today as `last-30-days`, or `none` for no capture time), `camera:`, `path:` (a piece of the path), `folder:` (the folder or one
-//! below it, from the library root) and `kind:`.
+//! below it, from the library root), `kind:` and `shows:` (words for what the photo shows, once
+//! content search is on).
 //!
 //! Every token that is no qualifier is a word of the text, and each word has to be in the
 //! photo's name, title, caption, tags or camera. A quoted token is one text whatever it says, its
@@ -58,13 +59,15 @@ pub enum Term {
     Folder(String),
     /// `kind:raw`.
     Kind(Kind),
+    /// `shows:"dog on a beach"`, what the photo shows in the user's own words.
+    Shows(String),
     /// `"a phrase"`, matched whole where the text's words are matched.
     Text(String),
 }
 
 /// The qualifier names, as a query writes them.
-const NAMES: [&str; 9] = [
-    "rating", "flag", "label", "tag", "taken", "camera", "path", "folder", "kind",
+const NAMES: [&str; 10] = [
+    "rating", "flag", "label", "tag", "taken", "camera", "path", "folder", "kind", "shows",
 ];
 
 impl Query {
@@ -206,6 +209,10 @@ fn term(name: &str, value: &str) -> Option<Term> {
             "video" => Kind::Video,
             _ => return None,
         }),
+        "shows" => match value.trim() {
+            "" => return None,
+            words => Term::Shows(words.to_string()),
+        },
         _ => return None,
     })
 }
@@ -339,6 +346,13 @@ mod tests {
             ),
             ("folder:/", text("folder:/")),
             ("kind:raw", only(false, Term::Kind(Kind::Raw))),
+            (
+                r#"shows:"dog on a beach""#,
+                only(false, Term::Shows("dog on a beach".into())),
+            ),
+            ("-shows:Boot", only(true, Term::Shows("Boot".into()))),
+            (r#"shows:" ""#, text("shows: ")),
+            (r#"shows:"""#, text("")),
             (r#"-"red eye""#, only(true, Term::Text("red eye".into()))),
             (r#""rating:5""#, only(false, Term::Text("rating:5".into()))),
             ("-word", text("-word")),

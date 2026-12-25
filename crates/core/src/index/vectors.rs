@@ -19,6 +19,9 @@ use crate::{Error, Result};
 /// not 1.
 pub type Vector = [i8; 768];
 
+/// What makes the vector of a search's words.
+pub(super) type Words = dyn Fn(&str) -> Result<Vector> + Send + Sync;
+
 /// The photos the analysis pass has yet to make a vector of: the rendered ones and the RAWs without
 /// a rendered partner, a file of the same folder and stem, whose file's hash is unknown or has
 /// nothing in the store.
@@ -36,11 +39,17 @@ pub fn content_path_in(cache: &Path, id: &str) -> PathBuf {
 
 impl Index {
     /// Attach the store at `db` ([`content_path_in`]), making it where there is none and anew where
-    /// SQLite cannot read it, and remove the stores of other models beside it.
+    /// SQLite cannot read it, and remove the stores of other models beside it. From then on `shows:`
+    /// is answered, `words` making the vector of what it says once for each statement, and fails as
+    /// [`Error::ContentOff`] on an index without a store.
     ///
     /// [`write_tx`](Self::write_tx) then takes the store's write lock along with the index's, so
     /// the writes of all libraries wait for each other under the busy timeout.
-    pub fn attach_content(&mut self, db: &Path) -> Result<()> {
+    pub fn attach_content(
+        &mut self,
+        db: &Path,
+        words: impl Fn(&str) -> Result<Vector> + Send + Sync + 'static,
+    ) -> Result<()> {
         let failed = |e: rusqlite::Error| Error::Library(format!("{}: {e}", db.display()));
         let folder = db.parent().unwrap_or(Path::new(""));
         std::fs::create_dir_all(folder).map_err(|e| Error::io(folder.display(), e))?;
@@ -64,21 +73,24 @@ impl Index {
         made.map_err(failed)?;
         remove_others(db);
         drop(making);
+        let flags = FunctionFlags::SQLITE_UTF8
+            | FunctionFlags::SQLITE_DETERMINISTIC
+            | FunctionFlags::SQLITE_INNOCUOUS;
         self.conn
-            .create_scalar_function(
-                "stem",
-                1,
-                FunctionFlags::SQLITE_UTF8
-                    | FunctionFlags::SQLITE_DETERMINISTIC
-                    | FunctionFlags::SQLITE_INNOCUOUS,
-                |ctx| {
-                    let rel = ctx.get_raw(0).as_str()?;
-                    Ok(rel
-                        .rsplit_once('.')
-                        .map_or(rel, |(stem, _)| stem)
-                        .to_string())
-                },
-            )
+            .create_scalar_function("stem", 1, flags, |ctx| {
+                let rel = ctx.get_raw(0).as_str()?;
+                Ok(rel
+                    .rsplit_once('.')
+                    .map_or(rel, |(stem, _)| stem)
+                    .to_string())
+            })
+            .map_err(failed)?;
+        self.conn
+            .create_scalar_function("closeness", 2, flags, |ctx| {
+                let (vector, words) = (ctx.get_raw(0).as_blob_or_null()?, ctx.get_raw(1));
+                let words = words.as_blob()?;
+                Ok(vector.and_then(|vector| closeness(vector, words)))
+            })
             .map_err(failed)?;
         // The path as its bytes, since it need not be UTF-8.
         let path = db.as_os_str().as_encoded_bytes();
@@ -87,7 +99,9 @@ impl Index {
             .map_err(failed)?;
         self.conn
             .pragma_update(Some("content"), "synchronous", "NORMAL")
-            .map_err(failed)
+            .map_err(failed)?;
+        self.words = Some(Box::new(words));
+        Ok(())
     }
 
     /// Up to `limit` of the photos the analysis pass has yet to make a vector of, `usize::MAX` being
@@ -145,8 +159,24 @@ pub fn put_hash(tx: &Transaction, id: i64, mtime_ns: i64, hash: &blake3::Hash) -
     Ok(())
 }
 
+/// The cosine of the angle between two vectors as [`bytes`] writes them, `None` for the empty vector
+/// of a file that does not decode.
+fn closeness(a: &[u8], b: &[u8]) -> Option<f64> {
+    if a.len() != b.len() {
+        return None;
+    }
+    let (mut dot, mut aa, mut bb) = (0, 0, 0);
+    for (&a, &b) in a.iter().zip(b) {
+        let (a, b) = (i32::from(a as i8), i32::from(b as i8));
+        dot += a * b;
+        aa += a * a;
+        bb += b * b;
+    }
+    Some(f64::from(dot) / (f64::from(aa) * f64::from(bb)).sqrt())
+}
+
 /// `vector` as the store's blob holds it.
-fn bytes(vector: &Vector) -> Vec<u8> {
+pub(super) fn bytes(vector: &Vector) -> Vec<u8> {
     vector.iter().map(|v| *v as u8).collect()
 }
 
@@ -183,14 +213,26 @@ mod tests {
     use super::super::{SCHEMA_VERSION, remove};
     use super::*;
     use crate::photo::Exif;
+    use crate::query::Query;
 
     const ID: &str = "0123456789abcdef";
 
-    /// The index `name` under `cache` with the store attached.
+    /// The index `name` under `cache` with the store attached, and the words red, green and blue.
     fn open(cache: &Path, name: &str) -> Index {
         let mut index = Index::open_at(&cache.join("index").join(name)).unwrap();
-        index.attach_content(&content_path_in(cache, ID)).unwrap();
+        let words = |text: &str| match text {
+            "red" => Ok(colour([127, 0, 0])),
+            "green" => Ok(colour([0, 127, 0])),
+            "blue" => Ok(colour([0, 0, 127])),
+            _ => Err(Error::Decode(format!("no word {text}"))),
+        };
+        (index.attach_content(&content_path_in(cache, ID), words)).unwrap();
         index
+    }
+
+    /// A vector on three axes, as the stand-in model makes them.
+    fn colour(rgb: [i8; 3]) -> Vector {
+        std::array::from_fn(|i| rgb.get(i).copied().unwrap_or(0))
     }
 
     /// The paths of the photos without a vector, in order.
@@ -300,7 +342,7 @@ mod tests {
                 for (at, mut index) in indexes.into_iter().enumerate() {
                     let db = content_path_in(cache.path(), ID);
                     s.spawn(move || {
-                        index.attach_content(&db).unwrap();
+                        index.attach_content(&db, |_| Ok([1; 768])).unwrap();
                         let rel = format!("{at}.jpg");
                         put_image(&mut index, &rel, &Exif::default());
                         pass(&mut index, &rel, b"photo", Some(&[1; 768]));
@@ -342,6 +384,101 @@ mod tests {
         }
         for name in gone {
             assert!(!folder.join(name).exists(), "{name}");
+        }
+    }
+
+    #[test]
+    fn shows_lists_the_closest_first_and_its_negation_keeps_what_is_not_known() {
+        let cache = tempfile::tempdir().unwrap();
+        let mut index = open(cache.path(), "a.db");
+        let taken = chrono::NaiveDate::from_ymd_opt(2026, 1, 1).unwrap();
+        for (at, (rel, vector)) in [
+            ("unseen.jpg", None),
+            ("damaged.jpg", Some(None)),
+            // Its cosine to red is 0.04, under the cutoff.
+            ("green.jpg", Some(Some([5, 127, 0]))),
+            ("orange.jpg", Some(Some([127, 60, 0]))),
+            ("yellow.jpg", Some(Some([100, 100, 0]))),
+            ("red.jpg", Some(Some([90, 0, 0]))),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let exif = Exif {
+                taken: taken.and_hms_opt(at as u32, 0, 0),
+                gps: Some((1.0, 1.0)),
+                ..Default::default()
+            };
+            put_image(&mut index, rel, &exif);
+            if let Some(vector) = vector {
+                pass(&mut index, rel, rel.as_bytes(), vector.map(colour).as_ref());
+            }
+        }
+        let found = |q: &str| -> Vec<String> {
+            let photos = index.photos("", true, &Query::parse(q)).unwrap();
+            photos.into_iter().map(|p| p.rel).collect()
+        };
+        assert_eq!(found("shows:red"), ["red.jpg", "orange.jpg", "yellow.jpg"]);
+        assert_eq!(found("shows:red path:e.jpg"), ["orange.jpg"]);
+        assert_eq!(found("shows:blue"), [""; 0]);
+        // Orange is closer to red, and yellow to both together.
+        assert_eq!(found("shows:red shows:green"), ["yellow.jpg", "orange.jpg"]);
+        assert_eq!(found("shows:red -shows:green"), ["red.jpg"]);
+        let not_red = ["unseen.jpg", "damaged.jpg", "green.jpg"];
+        assert_eq!(found("-shows:red"), not_red);
+
+        let red = Query::parse("shows:red");
+        assert_eq!(index.timeline("", &red).unwrap().days, [(taken, 3)]);
+        assert_eq!(index.located("", &red).unwrap().len(), 3);
+        // The words' own error comes through as it is.
+        let failed = index.photos("", true, &Query::parse("shows:mauve"));
+        assert_eq!(failed, Err(Error::Decode("no word mauve".to_string())));
+    }
+
+    #[test]
+    fn shows_fails_as_its_own_error_with_content_search_off() {
+        let index = Index::open_at(Path::new(":memory:")).unwrap();
+        for q in ["shows:red", "-shows:red rating:5"].map(Query::parse) {
+            assert_eq!(index.photos("", true, &q), Err(Error::ContentOff));
+            assert_eq!(index.timeline("", &q), Err(Error::ContentOff));
+            assert_eq!(index.located("", &q), Err(Error::ContentOff));
+            let suspects = index.suspects("", &q, &Default::default());
+            assert_eq!(suspects, Err(Error::ContentOff));
+        }
+    }
+
+    /// Times a search by content over 50,000 random vectors, which about 3 % of them pass.
+    #[test]
+    #[ignore = "a timing, run with --release --ignored --nocapture"]
+    fn shows_in_50000_photos() {
+        let cache = tempfile::tempdir().unwrap();
+        let mut index = Index::open_at(&cache.path().join("a.db")).unwrap();
+        let db = content_path_in(cache.path(), ID);
+        index.attach_content(&db, |_| Ok(random(50_000))).unwrap();
+        fill(&mut index, &["JPG"], 50_000);
+        let q = Query::parse("shows:boat");
+        for (what, run) in [
+            (
+                "photos",
+                &(|| index.photos("", true, &q).unwrap().len()) as &dyn Fn() -> usize,
+            ),
+            ("timeline", &|| {
+                index.timeline("", &q).unwrap().undated as usize
+            }),
+        ] {
+            let ms: Vec<f64> = (0..10)
+                .map(|_| {
+                    let started = std::time::Instant::now();
+                    run();
+                    started.elapsed().as_secs_f64() * 1000.0
+                })
+                .collect();
+            let best = ms.iter().copied().fold(f64::MAX, f64::min);
+            println!(
+                "bench shows {what} found={} first {:.0} ms, best {best:.0} ms",
+                run(),
+                ms[0]
+            );
         }
     }
 

@@ -23,6 +23,7 @@ use crate::stack::Stack;
 use crate::{Error, Result};
 
 pub use crate::walk::{File, Stat};
+use vectors::Words;
 pub use vectors::{Vector, content_path_in, put_hash, put_vector};
 
 /// Bump on any change to [`SCHEMA`], or to what a walk reads into a row, since a row whose stat
@@ -163,6 +164,8 @@ pub(crate) struct SameSize {
 /// One connection to a library's index.
 pub struct Index {
     conn: Connection,
+    /// What makes the vector of a search's words, `None` with content search off.
+    words: Option<Box<Words>>,
 }
 
 /// Where the index of the library at `root` lives under `cache`: `index/<hash>.db`, the hash
@@ -215,7 +218,7 @@ impl Index {
                 .map_err(failed)?;
         }
         tx.commit().map_err(failed)?;
-        Ok(Index { conn })
+        Ok(Index { conn, words: None })
     }
 
     /// Every folder of the library, the root being `""`, sorted by path.
@@ -228,10 +231,14 @@ impl Index {
     }
 
     /// The photos directly in `folder`, or with `below` in every folder under it too, that `q`
-    /// matches, sorted by capture time, name and folder, the undated first.
+    /// matches, sorted by capture time, name and folder, the undated first. With a `shows:` the
+    /// closest to its words come before that, to all of them together where there are several.
     pub fn photos(&self, folder: &str, below: bool, q: &Query) -> Result<Vec<Photo>> {
-        let (cond, values) = scope(folder, below, q);
-        let sql = format!("SELECT {COLUMNS} FROM photos WHERE {cond} ORDER BY taken, name, folder");
+        let (cond, values, closeness) = self.scope(folder, below, q)?;
+        let closest = closeness.map_or_else(String::new, |c| format!("{c} DESC, "));
+        let sql = format!(
+            "SELECT {COLUMNS} FROM photos WHERE {cond} ORDER BY {closest}taken, name, folder"
+        );
         let mut stmt = self.conn.prepare_cached(&sql)?;
         let rows = stmt.query_map(rusqlite::params_from_iter(values), photo)?;
         Ok(rows.collect::<rusqlite::Result<_>>()?)
@@ -241,7 +248,7 @@ impl Index {
     /// being the whole library. A file with no capture time of its own, as a CR3 reads none,
     /// counts on its partner's day, the earliest of the files of its folder that share its stem.
     pub fn timeline(&self, folder: &str, q: &Query) -> Result<Timeline> {
-        let (cond, values) = scope(folder, true, q);
+        let (cond, values, _) = self.scope(folder, true, q)?;
         let sql = format!("SELECT folder, name, taken FROM photos WHERE {cond}");
         let mut stmt = self.conn.prepare_cached(&sql)?;
         let rows = stmt.query_map(rusqlite::params_from_iter(values), |r| {
@@ -267,7 +274,7 @@ impl Index {
     /// The photos in `folder` and every folder below it that `q` matches and that the analysis
     /// pass found blurred or badly exposed by `limits`, sorted by capture time, name and folder.
     pub fn suspects(&self, folder: &str, q: &Query, limits: &Thresholds) -> Result<Vec<Suspect>> {
-        let (cond, mut values) = scope(folder, true, q);
+        let (cond, mut values, _) = self.scope(folder, true, q)?;
         let mut param = |value: f64| {
             values.push(value.into());
             format!("?{}", values.len())
@@ -321,7 +328,7 @@ impl Index {
     /// Each photo in `folder` and every folder below it that `q` matches and that has a place,
     /// as its path, latitude and longitude, the sidecar's place before the EXIF's.
     pub fn located(&self, folder: &str, q: &Query) -> Result<Vec<(String, f64, f64)>> {
-        let (cond, values) = scope(folder, true, q);
+        let (cond, values, _) = self.scope(folder, true, q)?;
         let sql = format!(
             "SELECT rel, IFNULL(xmp_lat, lat), IFNULL(xmp_lon, lon) FROM photos
              WHERE {cond} AND {LOCATED} ORDER BY taken, name, folder"
@@ -375,7 +382,7 @@ impl Index {
 
     /// Each measured photo that `q` matches, by its path and pHash, newest first.
     pub(crate) fn hashes(&self, q: &Query) -> Result<Vec<(String, u64)>> {
-        let (cond, values) = scope("", true, q);
+        let (cond, values, _) = self.scope("", true, q)?;
         let sql = format!(
             "SELECT rel, phash FROM photos
              WHERE analysed_mtime_ns = mtime_ns AND phash IS NOT NULL AND {cond}
@@ -477,6 +484,25 @@ impl Index {
         Ok(())
     }
 
+    /// The condition that a row lies in `folder`, or with `below` in any folder under it too, and
+    /// that `q` matches, with the values of its `?1` (the folder), `?2`…, and how close a photo
+    /// comes to what `q` wants shown ([`filter::condition`]).
+    fn scope(
+        &self,
+        folder: &str,
+        below: bool,
+        q: &Query,
+    ) -> Result<(String, Vec<Value>, Option<String>)> {
+        let (cond, mut values, closeness) = filter::condition(q, self.words.as_deref())?;
+        let place = match below {
+            false => "folder = ?1",
+            true => "(?1 = '' OR folder = ?1 OR substr(folder, 1, length(?1) + 1) = ?1 || '/')",
+        };
+        // The condition's own `?`s are numbered after the folder's `?1`.
+        values.insert(0, folder.to_string().into());
+        Ok((format!("{place} AND {cond}"), values, closeness))
+    }
+
     /// Begin a write transaction that takes the write lock at once, so contention waits under the
     /// busy timeout. A deferred one that reads first fails with `SQLITE_BUSY` on promotion
     /// without the busy handler ever running.
@@ -506,19 +532,6 @@ fn counted(dates: impl Iterator<Item = Option<NaiveDate>>) -> Timeline {
         days: days.into_iter().collect(),
         undated,
     }
-}
-
-/// The condition that a row lies in `folder`, or with `below` in any folder under it too, and
-/// that `q` matches, with the values of its `?1` (the folder), `?2`…
-fn scope(folder: &str, below: bool, q: &Query) -> (String, Vec<Value>) {
-    let (cond, mut values) = filter::condition(q);
-    let place = match below {
-        false => "folder = ?1",
-        true => "(?1 = '' OR folder = ?1 OR substr(folder, 1, length(?1) + 1) = ?1 || '/')",
-    };
-    // The condition's own `?`s are numbered after the folder's `?1`.
-    values.insert(0, folder.to_string().into());
-    (format!("{place} AND {cond}"), values)
 }
 
 /// Write the row of `file`, read as `exif` and `meta`, over any row it had.
