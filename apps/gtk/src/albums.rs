@@ -237,14 +237,16 @@ pub fn save(window: &Rc<Window>) {
         window.find();
         return window.toast("Type a search to save it as a smart album");
     }
+    let taken = (window.shell.config.borrow().smart_albums.iter())
+        .map(|a| a.name.clone())
+        .collect();
     let (weak, body) = (Rc::downgrade(window), query.clone());
     let dialog = ask_name(
         "Save Search as Smart Album",
         &body,
         "",
         "_Save",
-        Vec::new(),
-        // A name an album holds takes the new query.
+        taken,
         |name| !name.is_empty(),
         move |name| {
             if let Some(window) = weak.upgrade() {
