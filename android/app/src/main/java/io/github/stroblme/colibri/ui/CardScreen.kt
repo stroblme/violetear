@@ -53,6 +53,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
@@ -223,8 +224,9 @@ private fun CardGrid(card: Card, grid: LazyGridState, selected: Set<UInt>, onOpe
 @Composable
 private fun CardTile(shot: CardShot, selected: Boolean, onTap: () -> Unit, onHold: () -> Unit) = Box(
     Modifier.aspectRatio(1f)
+        .clip(MaterialTheme.shapes.extraSmall)
         .background(if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outlineVariant)
-        .drawBehind { Remote.preview(shot)?.let { cropped(it, if (selected) 8.dp.roundToPx() else 0, if (shot.jpeg == null) 0.4f else 1f) } }
+        .drawBehind { Remote.preview(shot)?.let { cropped(it, selected, if (shot.jpeg == null) 0.4f else 1f) } }
         .combinedClickable(onLongClick = onHold, onLongClickLabel = "Select", onClick = onTap)
         .semantics {
             contentDescription = shot.name

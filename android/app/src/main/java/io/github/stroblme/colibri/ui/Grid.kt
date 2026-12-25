@@ -40,10 +40,17 @@ import androidx.compose.runtime.snapshotFlow
 import androidx.compose.runtime.snapshots.Snapshot
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.geometry.CornerRadius
+import androidx.compose.ui.geometry.RoundRect
+import androidx.compose.ui.geometry.toRect
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.drawscope.DrawScope
+import androidx.compose.ui.graphics.drawscope.clipPath
+import androidx.compose.ui.graphics.drawscope.inset
 import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
@@ -78,6 +85,9 @@ private val Slop = 16.dp
 
 /** The rows made before they are in view, while a frame has time left, which a fling then finds ready. */
 internal val Ahead = LazyLayoutCacheWindow(aheadFraction = 0.5f, behindFraction = 0.25f, isNonScrollCachingEnabled = false)
+
+/** How round a tile's corners are, the theme's `extraSmall` (user decision 2026-12-25). */
+private val Corner = 8.dp
 
 /** The gap between two tiles. */
 internal val Gap = 2.dp
@@ -252,10 +262,11 @@ private fun Tile(
     Box(
         Modifier
             .aspectRatio(1f)
+            .clip(MaterialTheme.shapes.extraSmall)
             .background(if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outlineVariant)
             .drawBehind {
                 // One selected lies inset on the accent, which shows whatever its colours are.
-                picture.value?.let { cropped(it, if (selected) 8.dp.roundToPx() else 0, if (photo.flag == Flag.REJECT) 0.4f else 1f) }
+                picture.value?.let { cropped(it, selected, if (photo.flag == Flag.REJECT) 0.4f else 1f) }
             }
             .combinedClickable(onLongClick = onHold, onLongClickLabel = "Select", onClick = onTap)
             .semantics {
@@ -278,17 +289,20 @@ private fun Tile(
     }
 }
 
-/** Draw the middle of [picture] over a square tile but for [inset] at its edges. */
-internal fun DrawScope.cropped(picture: Bitmap, inset: Int, alpha: Float) {
+/** Draw the middle of [picture] over a square tile, one [selected] inset and as round as the tile itself. */
+internal fun DrawScope.cropped(picture: Bitmap, selected: Boolean, alpha: Float) {
     val side = minOf(picture.width, picture.height)
-    drawImage(
+    fun DrawScope.draw() = drawImage(
         picture.asImageBitmap(),
         srcOffset = IntOffset((picture.width - side) / 2, (picture.height - side) / 2),
         srcSize = IntSize(side, side),
-        dstOffset = IntOffset(inset, inset),
-        dstSize = IntSize(size.width.roundToInt() - 2 * inset, size.height.roundToInt() - 2 * inset),
+        dstSize = IntSize(size.width.roundToInt(), size.height.roundToInt()),
         alpha = alpha,
     )
+    if (!selected) return draw()
+    inset(8.dp.toPx()) {
+        clipPath(Path().apply { addRoundRect(RoundRect(size.toRect(), CornerRadius(Corner.toPx()))) }) { draw() }
+    }
 }
 
 /** What reads over any photo, white on a veil of black. */
