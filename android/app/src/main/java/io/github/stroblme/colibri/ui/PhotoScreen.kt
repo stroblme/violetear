@@ -10,10 +10,12 @@ import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
+import androidx.compose.foundation.gestures.awaitTouchSlopOrCancellation
 import androidx.compose.foundation.gestures.calculateCentroid
 import androidx.compose.foundation.gestures.calculatePan
 import androidx.compose.foundation.gestures.calculateZoom
-import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.foundation.gestures.drag
+import androidx.compose.foundation.gestures.waitForUpOrCancellation
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
@@ -54,7 +56,9 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.PointerInputScope
+import androidx.compose.ui.input.pointer.changedToUp
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.input.pointer.positionChange
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.platform.LocalWindowInfo
@@ -77,6 +81,8 @@ import java.time.LocalDateTime
 import java.time.format.DateTimeFormatter
 import java.time.format.FormatStyle
 import java.util.Locale
+import kotlin.math.abs
+import kotlin.math.pow
 import kotlin.math.roundToInt
 
 /**
@@ -262,6 +268,9 @@ private const val DOUBLE_TAP = 2.5f
 private const val MOST = 8f
 private const val SHARP_FROM = 1.2f
 
+/** How far a second tap that stays down moves to zoom to twice or half as much. */
+private val Doubling = 100.dp
+
 /** This size shrunk or grown to fit [screen]. */
 internal fun Size.fitting(screen: Size): Size = this * minOf(screen.width / width, screen.height / height)
 
@@ -290,18 +299,24 @@ internal fun rememberZoom(key: Any, current: Boolean, onZoomed: (Boolean) -> Uni
     return zoom
 }
 
-/** Change [zoom] by a pinch, a double tap and a drag on the photo known by [key], which takes what [shown] says of the screen unzoomed. */
+/**
+ * Change [zoom] by a pinch, a double tap, a second tap that stays down and moves, and a drag on the
+ * photo known by [key], which takes what [shown] says of the screen unzoomed.
+ */
 internal fun Modifier.zooms(key: Any, zoom: MutableState<Zoom>, shown: (screen: Size) -> Size, onTap: () -> Unit): Modifier {
-    fun PointerInputScope.change(by: Float, at: Offset, pan: Offset) {
+    fun PointerInputScope.change(by: Float, at: Offset, pan: Offset = Offset.Zero) {
         val screen = size.toSize()
         zoom.value = zoom.value.by(by, at, pan, shown(screen), screen)
     }
-    return pointerInput(key) {
-        detectTapGestures(
-            onDoubleTap = { if (zoom.value.scale > 1f) zoom.value = Zoom() else change(DOUBLE_TAP, it, Offset.Zero) },
-            onTap = { onTap() },
-        )
-    }.pointerInput(key) { zoomed({ zoom.value.scale > 1f }) { by, at, pan -> change(by, at, pan) } }
+    // The taps see each finger first, so a second one that zooms drags nothing.
+    return pointerInput(key) { zoomed({ zoom.value.scale > 1f }) { by, at, pan -> change(by, at, pan) } }
+        .pointerInput(key) {
+            tapped(
+                onTap,
+                onTwice = { if (zoom.value.scale > 1f) zoom.value = Zoom() else change(DOUBLE_TAP, it) },
+                onSlide = { at, by -> change(2f.pow(by / Doubling.toPx()), at) },
+            )
+        }
 }
 
 /** Draw a photo as [zoom] says. */
@@ -312,16 +327,47 @@ internal fun Modifier.zoomed(zoom: State<Zoom>) = graphicsLayer {
     translationY = zoom.value.offset.y
 }
 
+/** Report a tap once no second one follows, a second one as it lifts, and how far down one goes that stays down and moves. */
+private suspend fun PointerInputScope.tapped(onTap: () -> Unit, onTwice: (at: Offset) -> Unit, onSlide: (at: Offset, by: Float) -> Unit) =
+    awaitEachGesture {
+        awaitFirstDown()
+        val up = waitForUpOrCancellation() ?: return@awaitEachGesture
+        val second = withTimeoutOrNull(viewConfiguration.doubleTapTimeoutMillis) {
+            // One that comes sooner than a finger can is the first bouncing.
+            var down = awaitFirstDown()
+            while (down.uptimeMillis < up.uptimeMillis + viewConfiguration.doubleTapMinTimeMillis) down = awaitFirstDown()
+            down
+        } ?: return@awaitEachGesture onTap()
+        // Sideways it is left to the pager, or drags the photo.
+        var sideways = false
+        val slides = awaitTouchSlopOrCancellation(second.id) { change, _ ->
+            val by = change.position - second.position
+            sideways = sideways || abs(by.x) > abs(by.y)
+            if (!sideways) change.consume()
+        }
+        when {
+            slides != null -> drag(slides.id) {
+                onSlide(second.position, it.positionChange().y)
+                it.consume()
+            }
+            !sideways && currentEvent.changes.all { it.changedToUp() } -> onTwice(second.position)
+            else -> onTap()
+        }
+    }
+
 /** Report a pinch, and a drag of one finger while [free] says the photo is zoomed, else left to the pager. */
 private suspend fun PointerInputScope.zoomed(free: () -> Boolean, onZoom: (by: Float, at: Offset, pan: Offset) -> Unit) =
     awaitEachGesture {
         awaitFirstDown(requireUnconsumed = false)
         var moving = false
+        var moved = Offset.Zero
         do {
             val event = awaitPointerEvent()
+            if (event.changes.any { it.isConsumed }) return@awaitEachGesture
             val pan = event.calculatePan()
-            if (event.changes.size > 1) moving = true
-            if (!moving && free() && pan.getDistance() > 0f) moving = true
+            moved += pan
+            // A finger that only taps shakes a little.
+            if (event.changes.size > 1 || free() && moved.getDistance() > viewConfiguration.touchSlop) moving = true
             if (moving && (event.changes.size > 1 || free())) {
                 val at = event.calculateCentroid(useCurrent = false)
                 if (at != Offset.Unspecified) onZoom(event.calculateZoom(), at, pan)
