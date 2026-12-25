@@ -4,7 +4,9 @@
 //! The search is on while the config's `content_search` is and the model's files are there
 //! ([`on`]). The key turns true only once each file has come and its hash fits, so a download that
 //! never ended leaves the switch off, and a cache cleared since turns it off without a download of
-//! its own. There is one download a process, which every window's row shows as on.
+//! its own. There is one download a process, which every window's row shows as on. A window tells
+//! by its [`State`] whether its library can be searched so, and has its grid and map look again as
+//! that changes ([`Window::look_again`]).
 
 use crate::shell::Shell;
 use crate::source::Source;
@@ -17,7 +19,7 @@ use colibri_core::content::{self, dir};
 use colibri_core::query::Term;
 use colibri_dav::download::{File, download};
 use gtk::glib;
-use std::cell::{OnceCell, RefCell};
+use std::cell::{Cell, OnceCell, RefCell};
 use std::rc::Rc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
@@ -85,6 +87,46 @@ pub fn on(config: &Config) -> bool {
     config.content_search && model().files.iter().all(there)
 }
 
+/// Whether a window's library can be searched by content.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum State {
+    /// It lies elsewhere, or is a file's folder, which get no vectors.
+    Never,
+    Off,
+    /// The model is on its way.
+    Downloading,
+    /// The model is being opened for it ([`share`]), after which the window looks again.
+    Opening,
+    On,
+}
+
+/// Whether the library of `window` can be searched by content now.
+pub fn state(window: &Window) -> State {
+    let fetching = &window.shell.fetching;
+    let here = window.library().is_some_and(|l| l.local().is_some()) && !window.loose.get();
+    let opened = || fetching.model.lock().is_ok_and(|model| model.is_some());
+    if !here {
+        State::Never
+    } else if fetching.stop.borrow().is_some() {
+        State::Downloading
+    } else if !on(&window.shell.config.borrow()) {
+        State::Off
+    } else if fetching.sharing.get() > 0 {
+        State::Opening
+    } else if opened() {
+        State::On
+    } else {
+        // Its files are there and do not open, which the log says.
+        State::Off
+    }
+}
+
+/// Whether `query` asks for what the photos show, or leaves it out, which only content search
+/// answers.
+pub fn shows(query: &Query) -> bool {
+    (query.filters.iter()).any(|f| matches!(f.term, Term::Shows(_)))
+}
+
 /// Whether the index answers `query` with the closest match first and not in capture order.
 pub fn ranks(query: &Query) -> bool {
     (query.filters.iter()).any(|f| !f.negated && matches!(f.term, Term::Shows(_)))
@@ -98,7 +140,9 @@ pub struct Fetching {
     /// The thread the downloads run on, one after another, so one that was stopped has let go of
     /// its file before the next starts, and [`share`]'s work after them.
     thread: OnceCell<Serial>,
-    /// The model while content search is on, for that thread alone.
+    /// How many times [`share`] is at work.
+    sharing: Cell<usize>,
+    /// The model while content search is on, which that thread alone changes.
     model: Arc<Mutex<Option<Arc<content::Model>>>>,
 }
 
@@ -131,8 +175,8 @@ impl Fetching {
 
 /// Have the local libraries open search by content while it is on, all with one model, and none
 /// while it is off, which lets go of the model. It works off the main loop, as the model's 91 MB
-/// are read to open it and a library may be busy with a query.
-pub fn share(shell: &Shell) {
+/// are read to open it and a library may be busy with a query, and the windows look again after.
+pub fn share(shell: &Rc<Shell>) {
     let on = on(&shell.config.borrow());
     // It was never on, so no library has a model.
     if !on && shell.fetching.thread.get().is_none() {
@@ -160,7 +204,15 @@ pub fn share(shell: &Shell) {
         }
     };
     let thread = shell.fetching.thread();
-    glib::spawn_future_local(async move { thread.run(work).await });
+    shell.fetching.sharing.update(|n| n + 1);
+    let shell = Rc::downgrade(shell);
+    glib::spawn_future_local(async move {
+        thread.run(work).await;
+        if let Some(shell) = shell.upgrade() {
+            shell.fetching.sharing.update(|n| n - 1);
+            shell.refresh_prefs();
+        }
+    });
 }
 
 /// Turn content search off, stopping a download under way and keeping the files that are there.
@@ -232,6 +284,23 @@ fn fetch(
         })?;
     }
     Ok(())
+}
+
+impl Window {
+    /// Offer the search by content or not, and ask again for what a search by content finds, as
+    /// vectors have landed or it went on or off.
+    pub(crate) fn look_again(&self) {
+        let Some(grid) = self.grid() else {
+            return;
+        };
+        grid.sync_offer();
+        if shows(&Query::parse(&grid.search.text())) {
+            grid.refresh();
+            if let Some(map) = self.map.borrow().clone() {
+                map.refresh();
+            }
+        }
+    }
 }
 
 /// Say `why` in the window in front, over its Preferences where they are still open.

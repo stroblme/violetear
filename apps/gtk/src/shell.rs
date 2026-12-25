@@ -273,7 +273,7 @@ impl Shell {
     }
 
     /// Apply the config to every window, each redoing only what moved since the last apply.
-    fn apply(&self) {
+    fn apply(self: &Rc<Self>) {
         let config = self.config.borrow().clone();
         let old = self.applied.replace(config.clone());
         // The theme is the display's rather than a window's, so it goes on once.
@@ -287,12 +287,13 @@ impl Shell {
         }
         // The switch, the end of its download, Restore Defaults and a hand edit all come by here.
         if old.content_search != config.content_search {
-            self.refresh_prefs();
             content::share(self);
+            self.refresh_prefs();
         }
     }
 
-    /// Set every window's Preferences to the config and to the download under way.
+    /// Set every window's Preferences to the config and to the download under way, and its search
+    /// to whether the photos can be searched by content.
     pub(crate) fn refresh_prefs(&self) {
         let windows = self.windows.borrow().clone();
         for window in windows {

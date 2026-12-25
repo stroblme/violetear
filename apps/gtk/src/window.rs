@@ -85,8 +85,8 @@ pub struct Window {
     /// meanwhile the grid never says it is empty.
     pub(crate) loading: RefCell<Option<Operation>>,
     /// The operation bar's hold behind the user's works while the analysis pass runs, with the
-    /// photos it has measured since it started (`analysis.rs`).
-    pub(crate) analysing: RefCell<Option<(Operation, usize)>>,
+    /// photos it has measured since it started and those left (`analysis.rs`).
+    pub(crate) analysing: RefCell<Option<(Operation, usize, usize)>>,
     /// The empty state's list of recent folders.
     recent: gtk::ListBox,
     pub(crate) toasts: Rc<Toasts>,
@@ -528,11 +528,13 @@ impl Window {
         prefs
     }
 
-    /// Set an open Preferences to a config taken in from the file.
+    /// Set an open Preferences to a config taken in from the file, and the search to whether
+    /// content search is on.
     pub(crate) fn refresh_prefs(&self) {
         if let Some(prefs) = self.prefs.get() {
             prefs.refresh();
         }
+        self.look_again();
     }
 
     pub(crate) fn toggle_sidebar(&self) {

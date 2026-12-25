@@ -11,6 +11,11 @@
 //! and the index's answers still holding its old name, until the watcher's news of it, are taken
 //! as its.
 //!
+//! A search by content is answered with the closest match first, which a line over the photos
+//! says, and asked one at a time, as the first loads a part of the model for a second or two
+//! while the photos before stay shown. It is asked again as the analysis pass makes vectors.
+//! The plain words of a search are offered as one (`offer.rs`).
+//!
 //! While the grid shows stacks a cell stands for a stack, its top's item marked with the count
 //! (`stacks.rs`).
 //!
@@ -20,14 +25,18 @@
 
 mod cell;
 mod frames;
+mod offer;
 mod stacks;
 pub mod thumbs;
 
+use crate::content::{self, State};
 use crate::item::Item;
+use crate::statusbar::Operation;
 use crate::window::Window;
 use crate::work::off_thread;
 use crate::{cull, menu};
 use adw::prelude::*;
+use colibri_api::Error;
 use colibri_core::stack::Stack;
 use colibri_core::{Exif, Kind, Meta, Photo, Query};
 use colibri_dav::Coming;
@@ -36,9 +45,11 @@ use std::cell::{Cell, RefCell};
 use std::collections::{HashMap, HashSet};
 use std::hash::Hash;
 use std::rc::{Rc, Weak};
+use std::time::Duration;
 use thumbs::Thumbs;
 
 pub use cell::{css, edge as thumb_edge};
+use offer::Offer;
 use stacks::{Row, burst_gap};
 
 /// The sizes of a cell's thumbnail in logical pixels that the grid's zoom steps through, a third
@@ -70,6 +81,10 @@ fn columns(width: f64, size: i32) -> u32 {
 /// What waits for an answer of the grid's ([`Grid::once_answered`]).
 type Then = Box<dyn FnOnce()>;
 
+/// What a query asks for: the folder, the search over it and, while the grid shows stacks, the
+/// gap that parts two bursts.
+type Asked = (String, String, Option<Duration>);
+
 pub struct Grid {
     /// The tab's page: the search bar over the photos, or a status page where there are none.
     pub page: gtk::Box,
@@ -84,10 +99,16 @@ pub struct Grid {
     bar: gtk::SearchBar,
     /// The query the hidden bar keeps for its next showing.
     kept: RefCell<String>,
+    /// Offers the plain words of the search as one by content.
+    offer: Offer,
+    /// Says over the photos that a search by content orders them.
+    closest: gtk::Label,
     /// Shows a stack as one cell while active, `S`, the header's (`Window::stacks`).
     stacks: gtk::ToggleButton,
     stack: gtk::Stack,
     empty: adw::StatusPage,
+    /// The empty page's way to Preferences, while a search by content finds it off.
+    preferences: gtk::Button,
     thumbs: Rc<Thumbs>,
     /// The cells, which a zoom resizes at once.
     cells: Rc<cell::Cells>,
@@ -99,6 +120,15 @@ pub struct Grid {
     /// query it answered.
     answer: RefCell<Vec<Stack>>,
     answered: Cell<u64>,
+    /// What the newest query asked for, and what the answer shown is to.
+    asked: RefCell<Asked>,
+    shown: RefCell<Asked>,
+    /// Whether a search by content is on its way, and whether another was asked meanwhile, which
+    /// waits for it.
+    finding: Cell<bool>,
+    again: Cell<bool>,
+    /// The operation bar's hold until a new search by content has landed.
+    busy: RefCell<Option<Operation>>,
     /// The tops of the stacks shown open.
     opened: RefCell<HashSet<String>>,
     /// The top of the stack opened to show a photo it hid as the Folders pane picked it, which
@@ -175,8 +205,15 @@ impl Grid {
                     }
                 });
             });
+        let preferences = gtk::Button::builder()
+            .label("Preferences")
+            .action_name("win.preferences")
+            .halign(gtk::Align::Center)
+            .css_classes(["pill"])
+            .build();
         let empty = adw::StatusPage::builder()
             .icon_name("folder-pictures-symbolic")
+            .child(&preferences)
             .build();
         let stack = gtk::Stack::new();
         stack.add_named(&scroller, Some("photos"));
@@ -185,9 +222,13 @@ impl Grid {
             .placeholder_text("Search photos, as rating:>=3 tag:beach")
             .hexpand(true)
             .build();
+        let offer = Offer::new();
+        let entry = gtk::Box::new(gtk::Orientation::Vertical, 0);
+        entry.append(&search);
+        entry.append(&offer.root);
         let clamp = adw::Clamp::builder()
             .maximum_size(560)
-            .child(&search)
+            .child(&entry)
             .hexpand(true)
             .build();
         // No `connect_entry`, as GTK empties a connected entry as its bar hides, where this bar
@@ -197,8 +238,26 @@ impl Grid {
             .show_close_button(true)
             .css_classes(["colibri-flat"])
             .build();
+        // Its close button stays beside the entry as the offer comes under it.
+        let within = bar
+            .first_child()
+            .and_then(|revealer| revealer.first_child());
+        if let Some(close) = within.and_then(|within| within.last_child()) {
+            close.set_valign(gtk::Align::Start);
+            close.set_margin_top(4);
+        }
+        let closest = gtk::Label::builder()
+            .label("Closest matches")
+            .xalign(0.0)
+            .margin_start(12)
+            .margin_top(6)
+            .margin_bottom(6)
+            .visible(false)
+            .css_classes(["caption", "dimmed"])
+            .build();
         let page = gtk::Box::new(gtk::Orientation::Vertical, 0);
         page.append(&bar);
+        page.append(&closest);
         page.append(&stack);
         let grid = Rc::new(Grid {
             page,
@@ -209,15 +268,23 @@ impl Grid {
             search,
             bar,
             kept: RefCell::default(),
+            offer,
+            closest,
             stacks: window.stacks.clone(),
             stack,
             empty,
+            preferences,
             thumbs,
             cells,
             folder: RefCell::default(),
             ticket: Cell::new(0),
             answer: RefCell::default(),
             answered: Cell::new(0),
+            asked: RefCell::default(),
+            shown: RefCell::default(),
+            finding: Cell::new(false),
+            again: Cell::new(false),
+            busy: RefCell::default(),
             opened: RefCell::default(),
             revealed: RefCell::default(),
             partners: RefCell::default(),
@@ -323,12 +390,42 @@ impl Grid {
                 }
             }
         });
+        let grid = Rc::downgrade(self);
+        self.search.connect_changed(move |_| {
+            if let Some(grid) = grid.upgrade() {
+                grid.sync_offer();
+            }
+        });
+        // The keyboard goes to the photos, as Enter in the entry hands it, whose page takes the
+        // empty one's place for it until the answer lands.
+        let grid = Rc::downgrade(self);
+        self.offer.button.connect_clicked(move |_| {
+            let Some(grid) = grid.upgrade() else {
+                return;
+            };
+            if let Some((_, search)) = offer::by_content(&grid.search.text()) {
+                grid.stack.set_visible_child_name("photos");
+                grid.view.grab_focus();
+                grid.set_search(&search);
+            }
+        });
         // A key pressed as the bar slides in reaches the entry, which GTK hands no key until the
         // slide's second frame shows it, as accent's find bar does.
         let keys = gtk::EventControllerKey::new();
         keys.set_propagation_phase(gtk::PropagationPhase::Capture);
         keys.connect_key_pressed(|keys, _, _, _| to_unmapped_focus(keys));
         self.bar.add_controller(keys);
+        // Escape on the offer under the entry hides the bar as in the entry.
+        let keys = gtk::EventControllerKey::new();
+        let grid = Rc::downgrade(self);
+        keys.connect_key_pressed(move |_, key, _, _| match (key, grid.upgrade()) {
+            (gdk::Key::Escape, Some(grid)) => {
+                grid.bar.set_search_mode(false);
+                glib::Propagation::Stop
+            }
+            _ => glib::Propagation::Proceed,
+        });
+        self.offer.button.add_controller(keys);
         // Escape hides the bar and Enter keeps it, both handing the keyboard to the photos.
         let grid = Rc::downgrade(self);
         self.search.connect_stop_search(move |_| {
@@ -393,6 +490,14 @@ impl Grid {
         self.bar.set_search_mode(true);
     }
 
+    /// Put `search` in place of the one typed, before that goes, as an entry empty in between has
+    /// GTK search for nothing at once, which would show the whole folder until the answer lands.
+    pub fn set_search(&self, search: &str) {
+        self.search.insert_text(search, &mut 0);
+        self.search.delete_text(search.chars().count() as i32, -1);
+        self.search.set_position(-1);
+    }
+
     /// Empty the search and hide its bar, leaving the keyboard where it is, as a folder picked
     /// after a smart album does.
     pub fn drop_search(&self) {
@@ -405,7 +510,7 @@ impl Grid {
     }
 
     /// Show the photos of `folder` and those below it, `""` for the whole library.
-    pub fn set_folder(&self, folder: &str) {
+    pub fn set_folder(self: &Rc<Self>, folder: &str) {
         if self.folder.replace(folder.to_string()) != folder {
             self.refresh();
         }
@@ -415,9 +520,17 @@ impl Grid {
         self.folder.borrow().clone()
     }
 
+    /// Offer the plain words of the search as one by content while the library can be searched so.
+    pub fn sync_offer(&self) {
+        let state = self.window.upgrade().map(|w| content::state(&w));
+        let on = matches!(state, Some(State::Opening | State::On));
+        self.offer.set(on.then(|| self.search.text()).as_deref());
+    }
+
     /// Ask the library for the folder's photos that the search matches, as stacks while the grid
-    /// shows them, on a worker, and merge the newest answer into the store.
-    pub fn refresh(&self) {
+    /// shows them, on a worker, and merge the newest answer into the store. One search by content
+    /// runs at a time, as those typed while the first loads the model would each hold a worker.
+    pub fn refresh(self: &Rc<Self>) {
         let Some(window) = self.window.upgrade() else {
             return;
         };
@@ -426,11 +539,35 @@ impl Grid {
         };
         let ticket = self.ticket.get() + 1;
         self.ticket.set(ticket);
-        let (folder, query) = (self.folder(), Query::parse(&self.search.text()));
         let gap = self
             .stacked()
             .then(|| burst_gap(window.shell.config.borrow().burst_gap_s));
-        let window = self.window.clone();
+        let asked = (self.folder(), self.search.text().to_string(), gap);
+        self.asked.replace(asked.clone());
+        let (folder, query) = (asked.0.clone(), Query::parse(&asked.1));
+        let shows = content::shows(&query);
+        if shows {
+            let state = content::state(&window);
+            if !matches!(state, State::Opening | State::On) {
+                return self.land(&window, ticket, asked, Vec::new(), &Coming::default());
+            }
+            if *self.shown.borrow() != asked && self.busy.borrow().is_none() {
+                self.busy.replace(Some(window.busy.start()));
+                // An empty page speaks of the search before.
+                self.stack.set_visible_child_name("photos");
+            }
+            // The window looks again once the model is open.
+            if state == State::Opening {
+                return;
+            }
+            if self.finding.replace(true) {
+                return self.again.set(true);
+            }
+        } else {
+            self.again.set(false);
+            self.busy.take();
+        }
+        let grid = Rc::downgrade(self);
         glib::spawn_future_local(async move {
             let found = off_thread("query", move || {
                 // Before the photos, so each photo still coming is in the one or the other.
@@ -447,31 +584,106 @@ impl Grid {
                 stacks.map(|stacks| (stacks, coming))
             })
             .await;
-            let Some(window) = window.upgrade() else {
+            let Some(grid) = grid.upgrade() else {
                 return;
             };
-            let Some(grid) = window.grid().filter(|g| g.ticket.get() == ticket) else {
+            // Another library's grid has taken its place.
+            let window = grid.window.upgrade();
+            let Some(window) = window.filter(|w| w.grid().is_some_and(|g| Rc::ptr_eq(&g, &grid)))
+            else {
                 return;
             };
-            match found {
-                Some(Ok((stacks, coming))) => {
-                    // GTK keeps the cell at the top of the view in place as cells land above
-                    // it, which would follow a held place down the grid as photos land.
-                    let top = grid.waiting.n_items() > 0
-                        && (grid.view.vadjustment()).is_some_and(|a| a.value() <= 0.0);
-                    grid.answer.replace(stacks);
-                    grid.answered.set(ticket);
-                    grid.lay_out();
-                    grid.hold_places(&window, &coming);
-                    window.fill_loading(&coming);
-                    if top && grid.view.model().is_some_and(|m| m.n_items() > 0) {
-                        grid.view.scroll_to(0, gtk::ListScrollFlags::NONE, None);
+            let mut again = false;
+            if shows {
+                grid.finding.set(false);
+                again = grid.again.take();
+            }
+            // The same search by content asked again meanwhile, as vectors land, waits for this
+            // answer, which is shown until then.
+            if grid.ticket.get() == ticket || shows && *grid.asked.borrow() == asked {
+                match found {
+                    Some(Ok((stacks, coming))) => {
+                        grid.land(&window, ticket, asked, stacks, &coming);
                     }
+                    // It went off since it was asked.
+                    Some(Err(Error::Core(colibri_core::Error::ContentOff)))
+                        if content::state(&window) != State::On =>
+                    {
+                        again = true;
+                    }
+                    Some(Err(e)) => {
+                        grid.busy.take();
+                        window.toast(&format!("Cannot list the photos: {e}"));
+                    }
+                    None => drop(grid.busy.take()),
                 }
-                Some(Err(e)) => window.toast(&format!("Cannot list the photos: {e}")),
-                None => {}
+            }
+            if again {
+                grid.refresh();
             }
         });
+    }
+
+    /// Show `stacks`, the answer to the query `ticket`, which `asked` for them, with a place held
+    /// for each of `coming`.
+    fn land(
+        &self,
+        window: &Window,
+        ticket: u64,
+        asked: Asked,
+        stacks: Vec<Stack>,
+        coming: &Coming,
+    ) {
+        // GTK keeps the cell at the top of the view in place as cells land above it, which would
+        // follow a held place down the grid as photos land.
+        let top = self.waiting.n_items() > 0
+            && (self.view.vadjustment()).is_some_and(|a| a.value() <= 0.0);
+        let ranks = |asked: &Asked| content::ranks(&Query::parse(&asked.1));
+        let closest = ranks(&asked);
+        let was = self.shown.replace(asked);
+        let other = (&was.0, &was.1) != (&self.shown.borrow().0, &self.shown.borrow().1);
+        self.closest.set_visible(closest && !stacks.is_empty());
+        self.answer.replace(stacks);
+        self.answered.set(ticket);
+        self.busy.take();
+        let keyboard = self.has_keyboard();
+        self.lay_out();
+        self.hold_places(window, coming);
+        window.fill_loading(coming);
+        if top && self.view.model().is_some_and(|m| m.n_items() > 0) {
+            self.view.scroll_to(0, gtk::ListScrollFlags::NONE, None);
+        }
+        // What a new search by content finds is read from its closest match on, and the listing
+        // after it, in another order, from the photo it left selected, with the keyboard where the
+        // photos have it.
+        let focus = match keyboard {
+            true => gtk::ListScrollFlags::FOCUS,
+            false => gtk::ListScrollFlags::NONE,
+        };
+        if other && closest && self.store.n_items() == 0 {
+            // The offer's press gave the photos the keyboard, and there are none.
+            if keyboard {
+                self.search.grab_focus();
+            }
+        } else if other && closest {
+            let first = focus | gtk::ListScrollFlags::SELECT;
+            self.view.scroll_to(0, first, None);
+        } else if other
+            && ranks(&was)
+            && let Some(at) = self
+                .selected()
+                .first()
+                .and_then(|item| self.store.find(item))
+        {
+            self.view.scroll_to(at, focus, None);
+        }
+    }
+
+    /// Whether the photos have the keyboard. Asked of the window, as GTK leaves the view its
+    /// `FOCUS_WITHIN` once the empty page has taken its place.
+    fn has_keyboard(&self) -> bool {
+        let focus = self.view.root().and_then(|root| root.focus());
+        focus.is_some_and(|f| f == self.view || f.is_ancestor(&self.view))
     }
 
     /// Hold a tinted cell after the photos for each of `coming` the folder will show and the
@@ -603,24 +815,61 @@ impl Grid {
         let opening = (self.window.upgrade()).is_some_and(|w| w.loading.borrow().is_some());
         let empty = empty && !opening;
         if empty {
-            let searched = !self.search.text().trim().is_empty();
+            let searched = !self.shown.borrow().1.trim().is_empty();
             self.empty.set_icon_name(Some(match searched {
                 true => "edit-find-symbolic",
                 false => "folder-pictures-symbolic",
             }));
-            self.empty.set_title(match searched {
-                true => "No Results Found",
-                false => "No Photos",
-            });
-            let library = self.folder.borrow().is_empty();
-            self.empty.set_description(Some(match (searched, library) {
-                (true, true) => "No photo in the library matches the search",
-                (true, false) => "No photo in this folder matches the search",
-                (false, _) => "Photos added to this folder show here",
-            }));
+            let (title, description) = self.why_empty();
+            self.empty.set_title(title);
+            self.empty.set_description(Some(&description));
         }
         self.stack
             .set_visible_child_name(if empty { "empty" } else { "photos" });
+    }
+
+    /// The empty page's title and what it says of why there are no photos, a search by content
+    /// that it is off, which the page's button leads out of, or has photos left to look at.
+    fn why_empty(&self) -> (&'static str, String) {
+        let (folder, search, _) = &*self.shown.borrow();
+        let window = self.window.upgrade();
+        let window = window.filter(|_| content::shows(&Query::parse(search)));
+        let state = window.as_ref().map(|w| content::state(w));
+        self.preferences.set_visible(state == Some(State::Off));
+        let left = window.as_ref().map_or(0, |w| w.unlooked());
+        let (title, why) = match (state, left) {
+            (Some(State::Off), _) => (
+                "Search by Content Is Off",
+                "Turn it on in Preferences to find photos by what they show",
+            ),
+            (Some(State::Never), _) => {
+                let library = window.and_then(|w| w.library());
+                let why = library.and_then(|l| l.unoffered("win.search-content"));
+                ("No Search by Content", why.unwrap_or_default())
+            }
+            (Some(State::Downloading), _) => (
+                "No Results Yet",
+                "The model that finds photos by what they show is still being downloaded",
+            ),
+            (Some(_), 1) => (
+                "No Results Yet",
+                "1 photo is still being looked at, and shows here if it matches",
+            ),
+            (Some(_), 2..) => {
+                let why = "photos are still being looked at, and those that match show here";
+                return ("No Results Yet", format!("{left} {why}"));
+            }
+            _ if search.trim().is_empty() => ("No Photos", "Photos added to this folder show here"),
+            _ if folder.is_empty() => (
+                "No Results Found",
+                "No photo in the library matches the search",
+            ),
+            _ => (
+                "No Results Found",
+                "No photo in this folder matches the search",
+            ),
+        };
+        (title, why.to_string())
     }
 
     pub fn items(&self) -> impl Iterator<Item = Item> + '_ {
@@ -741,6 +990,31 @@ impl Grid {
     #[cfg(feature = "bench")]
     pub fn searching(&self) -> bool {
         self.bar.is_search_mode()
+    }
+
+    /// The search bar's offer, for `COLIBRI_BENCH_SHOWS`.
+    #[cfg(feature = "bench")]
+    pub fn offered(&self) -> &gtk::Button {
+        &self.offer.button
+    }
+
+    /// The empty page's title and whether it has a button, `None` while photos show.
+    #[cfg(feature = "bench")]
+    pub fn empty(&self) -> Option<(String, bool)> {
+        let empty = self.stack.visible_child_name().as_deref() == Some("empty");
+        empty.then(|| (self.empty.title().into(), self.preferences.is_visible()))
+    }
+
+    /// Whether the line over the photos says that the closest matches come first.
+    #[cfg(feature = "bench")]
+    pub fn closest(&self) -> bool {
+        self.closest.is_visible()
+    }
+
+    /// Whether the photos shown answer `search`.
+    #[cfg(feature = "bench")]
+    pub fn answers(&self, search: &str) -> bool {
+        self.settled() && self.shown.borrow().1 == search
     }
 
     /// How many places are held for photos still coming, and whether the page says the grid is

@@ -20,6 +20,7 @@ pub(crate) use tiles::ASKED;
 pub use cluster::{across, fit, world};
 pub use pin::{css, stand};
 
+use crate::content;
 use crate::cull;
 use crate::item::Item;
 use crate::tile::set_class;
@@ -348,6 +349,11 @@ impl Map {
         self.ticket.set(ticket);
         let scope = (grid.folder(), grid.search.text().to_string());
         let (folder, search) = scope.clone();
+        // The grid's page says why there are none, and the map is asked again once it is on.
+        let on = content::state(&window) == content::State::On;
+        if !on && content::shows(&Query::parse(&search)) {
+            return self.land(scope, Vec::new());
+        }
         let weak = Rc::downgrade(self);
         glib::spawn_future_local(async move {
             let located = off_thread("located", move || {

@@ -289,7 +289,7 @@ impl Window {
         // The text first, so the folder's own refresh already asks with it, into the bar shown
         // first, as it brings back the query it kept.
         grid.show_search();
-        grid.search.set_text(query);
+        grid.set_search(query);
         self.folders.pick_root();
         self.show_folder("");
     }

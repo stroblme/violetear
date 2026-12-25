@@ -6,7 +6,7 @@
 //! `Event::Analysed` also has the library count the photos it has yet to measure, on a worker,
 //! and the views open say how many are left in a banner and look again once none is and a batch
 //! landed since they last looked. The counts are numbered as they are asked, so one that lands
-//! after a newer one is dropped.
+//! after a newer one is dropped. A search by content is asked again after each burst.
 
 use crate::window::Window;
 use gtk::glib;
@@ -69,6 +69,7 @@ impl Window {
             if let Some(window) = weak.upgrade() {
                 window.counting.take();
                 window.count_unanalysed();
+                window.look_again();
             }
         });
         self.counting.replace(Some(id));
@@ -83,9 +84,16 @@ impl Window {
             analysing.take();
             return;
         }
-        let (hold, done) = analysing.get_or_insert_with(|| (self.busy.start_behind(), 0));
+        let (hold, done, waiting) =
+            analysing.get_or_insert_with(|| (self.busy.start_behind(), 0, 0));
         *done += measured;
+        *waiting = left;
         hold.fill(*done as f64 / (*done + left) as f64);
+    }
+
+    /// How many photos the pass said it has left, none until its first batch.
+    pub(crate) fn unlooked(&self) -> usize {
+        self.analysing.borrow().as_ref().map_or(0, |a| a.2)
     }
 
     /// Count the photos the analysis pass has yet to measure on a worker, and tell the views.

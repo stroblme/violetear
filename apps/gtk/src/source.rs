@@ -104,6 +104,9 @@ impl Source {
             "win.find-similar" | "win.find-suspects" if dav => {
                 Some("The analysis pass does not run over WebDAV, as it would download every photo")
             }
+            "win.search-content" => {
+                Some("Searching by content is offered for a library on this machine only")
+            }
             "win.overwrite" => Some(
                 "Saving over a photo elsewhere is not offered yet, so Save As keeps the edit on this machine",
             ),
