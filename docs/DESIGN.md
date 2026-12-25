@@ -11,6 +11,7 @@ It follows the [GNOME Human Interface Guidelines](https://developer.gnome.org/hi
 4. Keep the layout and behaviour consistent across light, dark and system accents.
 5. Let the system control fonts, colours, animation and scaling.
 6. The user's files and sidecars are the truth, and colibri never writes over what it has not read.
+7. A text stays only where the screen does not say it already, in one short sentence (user decision 2026-12-25).
 
 ## Architecture
 
@@ -765,7 +766,7 @@ It follows the [GNOME Human Interface Guidelines](https://developer.gnome.org/hi
 - The readout is the control that fits, so a click is Zoom to Fit, `Ctrl+0`'s, and a right click opens Zoom to Fit and Zoom to 100 % upward over a photo, the press taken whatever the view so it never reaches the window under the bar.
   On the map a click fits every place into view.
 - A readout with nothing to say keeps its room, so the bar is one height in every view and the photo above it never moves as a video or the grid comes to the front.
-- At its start a small line says how far the analysis pass has got, "Indexing… 1200/42700 photos", the photos measured since it started of those it had to, as accent's says it of its files (user decision 2026-12-25).
+- At its start a small line says how far the analysis pass has got, "Indexing… 1200/42700", the photos measured since it started of those it had to, as accent's says it of its files (user decision 2026-12-25).
   It comes up 160 ms after the pass's first batch, so a pass of one batch never shows it, and goes as the pass ends or its library closes.
   It has no Stop of its own, as nothing pauses the pass yet, and a narrow window cuts it at its end before it takes room from the slider or the zoom.
 - In the line's place stands accent's Stop while a work that can be stopped holds the operation bar, so far a batch save, which keeps the photos already saved, and the download of content search's model, which keeps the files already whole.
@@ -781,7 +782,7 @@ It follows the [GNOME Human Interface Guidelines](https://developer.gnome.org/hi
   Down or Tab reaches the button from the entry, it takes no room while there are no plain words, and its press hands the keyboard to the photos as Enter does, or back to the entry where nothing is found.
   Enter keeps the search and hands the keyboard to the photos, and Escape there or in the bar, or its close button, hides the bar and shows the whole folder again, the query kept for when it shows again, as accent's find bar keeps its own.
 - A query runs on a worker, and its answer is merged into the store by path, keeping each photo that stays as the same item, so a change, a removal or a walk's end changes only the rows it touches and never moves the scroll, the selection or the thumbnails.
-- A search by content lists the closest match first, which it selects and scrolls to, and a caption over the photos says Closest matches.
+- A search by content lists the closest match first, which it selects and scrolls to.
   Every view that steps through the grid follows that order, and leaving the search scrolls to the photo still selected.
   While the first search loads the text part the photos before stay shown under the operation bar, or a blank page in place of an empty one.
   Only one such search runs at a time, so of the words typed meanwhile the last are answered and no others.
@@ -814,7 +815,7 @@ It follows the [GNOME Human Interface Guidelines](https://developer.gnome.org/hi
   The grid keeps the stacks of its last answer, so opening or closing one lays the store out again without asking the library, and the loupe, compare and survey step through the store, which shows a closed stack's top alone.
 - A config's `burst_gap_s` that is negative or NaN joins no burst and one too large for a `Duration` joins every shot of a camera in a folder.
 - A folder without photos and a search without matches each say so in an `AdwStatusPage`, but while a library elsewhere is opening, whose photos are still on their way (Loading).
-  A search by content that finds nothing says how many photos the pass has yet to look at, that the model is still being downloaded or that the library cannot be searched so, and while the search is off the page has a button to Preferences in place of a toast at each key.
+  A search by content that finds nothing says how many photos are not indexed yet, that the model is still downloading or that the library cannot be searched so, and while the search is off the page has a button to Preferences in place of a toast at each key.
 
 ### Loupe
 
@@ -985,7 +986,7 @@ It follows the [GNOME Human Interface Guidelines](https://developer.gnome.org/hi
   Compare steps its candidate on, or makes the candidate the select where the select went, and survey drops their tiles.
 - A library elsewhere has no Trash of the desktop's, so there Delete asks one question, as accent's remote vault does.
   On a host or a plain WebDAV server, which keep no trash, it is "Delete Permanently?", while on a Nextcloud that keeps one it is "Move 3 Photos to Nextcloud's Trash?" (Nextcloud).
-  It names the photos, with Delete Whole Stacks on the other photos of their stacks, and says their sidecars go with them, and its toast says "Deleted 3 photos" or "Moved 3 photos to Nextcloud's trash".
+  It names the photos, with Delete Whole Stacks on the other photos of their stacks, and says that the place has no trash or that Nextcloud's Deleted files gives them back, and its toast says "Deleted 3 photos" or "Moved 3 photos to Nextcloud's trash".
 
 ### Info
 
@@ -1011,7 +1012,7 @@ It follows the [GNOME Human Interface Guidelines](https://developer.gnome.org/hi
 ### Edit
 
 - The Edit pane edits the loupe's photo while the loupe is in front with its preview decoded, and says so in a compact status page otherwise, while a RAW's says it is being developed and a video's that videos are never edited.
-  For a RAW it says in Overwrite's place that a RAW is never overwritten, so Save As keeps its edits in a new file.
+  For a RAW it says in Overwrite's place that a RAW is never overwritten.
   `D` in the loupe brings it to the front with the keyboard on its first control, and Escape there hands the keyboard back to the photo.
 - The histogram of the latest render heads it over Auto Exposure and Auto White Balance and a strip of the built-in looks, while Before and After, which turns the loupe's split view on and off, sits in the header (Header bars).
   Auto Exposure and Auto White Balance sit side by side at one width as Auto Exp. and Auto WB, one line tall as the looks' toggles, their full names their tooltips and what a screen reader says (user decision 2026-12-22).
@@ -1070,8 +1071,8 @@ It follows the [GNOME Human Interface Guidelines](https://developer.gnome.org/hi
   A Sony camera in PC Remote mode holds nothing to import, told by its USB product id among those libgphoto2 lists for that mode, so its toast offers Open Camera in place of Import….
 - The source is scanned on a worker, and the template entry, the config's `import_template`, is planned from that scan once typing pauses for 300 ms.
   One plan runs at a time, since a plan hashes every photo the library may hold already, and the scan keeps those hashes for the next.
-- Under the entry the first photo's destination shows, or in the error colour why the template names no file.
-- The plan lists every photo with where it goes in a `GtkListView`, a duplicate dimmed beside the file the library holds or the copy the plan makes of its twin, and a suffixed name marked Renamed, and a line under it counts the copies, the suffixes and the duplicates and gives the size of the copies.
+- Where the template names no file, why shows under the entry in the error colour.
+- The plan lists every photo with where it goes in a `GtkListView`, a duplicate dimmed beside the file the library holds or the copy the plan makes of its twin, and a suffixed name marked Renamed, and a line under it gives the size of the copies and counts those renamed and the duplicates, as the button counts the copies.
 - Move Photos (`import_move`) deletes each source once it is copied, so its first press asks again in the dialog itself, the button turning destructive and a warning taking the place of the counts under the list, and any change takes the question back.
 - The header bar holds Cancel at its start and Import at its end, as Rename's does, in place of a close button and a button under the list (user decision 2026-12-17).
 - Import keeps the template and the mode in the config and runs on a worker under a progress bar of the bytes copied, the dialog staying up until it is done.
@@ -1087,7 +1088,7 @@ It follows the [GNOME Human Interface Guidelines](https://developer.gnome.org/hi
 - The Camera tab (`camera/`) tethers a Sony Alpha in PC Remote mode (user decisions 2026-12-17), opened by Camera in the primary menu (user decision 2026-12-25) and the palette and from the toast a camera raises as it connects, for a library here alone, since its shots land in a folder of it.
 - It looks for the camera on USB, lets go of the mount GNOME's gvfs made of it, which would hold its interface, and starts a session on a thread of its own.
   Meanwhile its stage says it looks and connects beside a spinner, and where it finds no camera or loses one it says why with Try Again.
-- The stage fills the tab and says where shots land, the folder and the template under it, until the camera's live view comes, above a strip of its settings (user decision 2026-12-17).
+- The stage fills the tab and names the camera until its live view comes, above a strip of its settings (user decision 2026-12-17).
   The session's thread fetches and decodes the frames while the tab is in front and leaves only the newest for the main loop to show, so a busy window skips frames and never queues them.
   The live view pauses while the tab is behind another, a shot is fetched or FTP Transfer is on, and a connected camera that gives none shows each shot on the stage as it lands.
 - The strip offers ISO, shutter speed, aperture, exposure compensation and focus mode, each a dropdown of the choices the camera lists, which it follows as they change with the lens and the mode, and a setting the camera alone may change is greyed out.
@@ -1104,7 +1105,7 @@ It follows the [GNOME Human Interface Guidelines](https://developer.gnome.org/hi
   Of the clicks made while the camera still focuses only the newest counts, and a toast says where the camera is set to manual focus or takes no focus point right now.
 - FTP Transfer in the bar turns the FTP receiver on (user decision 2026-12-17), so the camera's Auto FTP Transfer sends each shot over the network with or without a camera on USB.
   While it is on the stage shows a page of its own in place of the live view, whose strip goes too (user decision 2026-12-24), since the camera does only one of the two at a time.
-  The page gives what the camera's Server Setting asks for, this computer's address on the network its default route leaves by, the port, the user, the password, Secure Protocol off and Passive Mode on, and where shots land.
+  The page gives what the camera's Server Setting asks for, this computer's address on the network its default route leaves by, the port, the user, the password, Secure Protocol off and Passive Mode on.
   It also says that a firewall has to let the ports in, which kept a first transfer from working, and that plain FTP sends the password and the photos unencrypted.
   As the camera sends, the page turns to the files on their way with how much of each came, the rate of all and how many photos came so far, under a bar that only moves as the bytes do and shows no percentage.
   A file that came stands until another takes its place, so nothing flickers between two, and at the end the page says how many photos came and shows the details again.
@@ -1147,7 +1148,7 @@ It follows the [GNOME Human Interface Guidelines](https://developer.gnome.org/hi
 - The renames run on the window's writer after the sidecar writes asked for before them, and a toast says "Renamed 3 photos" with Undo, which runs the plan back.
   In a library over ssh the plan and the renames run on the host (Remote libraries), and over WebDAV Rename… is not offered.
 - The window's Undo or Redo of a rename that fails puts its step back where it was, so the next one tries it again.
-- An open that put back a rename stopped on its way says so in a toast, "Gave 3 photos of a stopped rename their names back".
+- An open that put back a rename stopped on its way says so in a toast, "Undid a stopped rename of 3 photos".
 - The grid's items take their new names the moment the renames land, the partners its closed stacks hide and the duplicates' and quality tabs' photos included, so the selection, the loupe, the tabs and the Info pane follow at once, and the loupe keeps what it decoded.
   A closed stack keeps its partners by its top's item, so a culling key on a renamed pair still reaches its RAW.
   A thumbnail or a decode still on its way reads the file under its old name, so it is asked for again under the new one as it lands.
@@ -1254,7 +1255,7 @@ It follows the [GNOME Human Interface Guidelines](https://developer.gnome.org/hi
 
 ### Empty states
 
-- An `AdwStatusPage` says what belongs where nothing is yet, in the main column while no tab is open and in each sidebar pane until it has content.
+- An `AdwStatusPage` says in its title that nothing is there yet, in the main column while no tab is open and in each sidebar pane until it has content.
 - It is `.compact` in the sidebar, where the full size dwarfs a 200–420 px column.
 
 ### Opening a library
@@ -1317,7 +1318,7 @@ It follows the [GNOME Human Interface Guidelines](https://developer.gnome.org/hi
 
 ### Preferences
 
-- An `AdwPreferencesDialog` holds an Appearance group, with Theme as an `AdwComboRow` (System, Light, Dark, Solarized) and Focus Mode as an `AdwSwitchRow`, on by default and subtitled with what it fades, a Culling group with Auto Advance, off by default, Delete Whole Stacks, on by default, Edit RAW+JPEG Partners Together, on by default (user decision 2026-12-16), and Play Videos Automatically, on by default (user decision 2026-12-17), a Slideshow group with the Interval in seconds, 4 by default, the library's Hidden Folders, each with a button that shows it in the grid again, after accent's agent folders, and the Cameras logged in to over Wi-Fi, each with a button that removes it with its key and its password in the keyring, as removing a Nextcloud account does (user decision 2026-12-19).
+- An `AdwPreferencesDialog` holds an Appearance group, with Theme as an `AdwComboRow` (System, Light, Dark, Solarized) and Focus Mode as an `AdwSwitchRow`, on by default and subtitled with what it fades, a Culling group with Auto Advance, off by default, Delete Whole Stacks, on by default, Edit RAW+JPEG Partners Together, on by default (user decision 2026-12-16), and Play Videos Automatically, on by default (user decision 2026-12-17), a Slideshow group with the Interval in seconds, 4 by default, the library's Hidden Folders, each with a button that shows it in the grid again, after accent's agent folders, and the Remembered Cameras logged in to over Wi-Fi, each with a button that removes it with its key and its password in the keyring, as removing a Nextcloud account does (user decision 2026-12-19).
   Add Folders… ends Hidden Folders for a library here, the folder chooser opened at the library root with several folders picked at once, and hides them as a folder's menu in the Folders pane does, while a pick outside the library is refused in a toast, as accent's Preferences adds an agent's folders (user decision 2026-12-19).
 - A Search group after Culling holds one switch, Search by Content, off by default, which downloads the model into `~/.cache/colibri/content/model/` with the operation bar and its Stop, and `content_search` in the config turns true only once every file is there and its hash fits (`content.rs`).
   The switch shows on in every window while the one download runs and goes back to off as it is stopped or fails, while switching it off keeps the files and a cache cleared since counts as off, so nothing is ever downloaded unasked.
@@ -1391,8 +1392,8 @@ It follows the [GNOME Human Interface Guidelines](https://developer.gnome.org/hi
 | Open Recent | `Ctrl+R` |
 | Import | `Ctrl+Shift+I` |
 | Rename the Current Photos | `F2` |
-| Move the Current Photos to the Trash | `Delete` |
-| A Photo's Menu | `Menu`, `Shift+F10` |
+| Move to Trash | `Delete` |
+| Photo Menu | `Menu`, `Shift+F10` |
 | Undo, Redo | `Ctrl+Z`, `Ctrl+Shift+Z` |
 
 ### Palette and search
@@ -1438,9 +1439,9 @@ It follows the [GNOME Human Interface Guidelines](https://developer.gnome.org/hi
 | --- | --- |
 | Compare, Survey | `C`, `N` |
 | Next or Previous Candidate in Compare | `Right`, `Left` |
-| Make the Candidate the Select, Swap Them | `Up`, `Down` |
+| Make Select, Swap | `Up`, `Down` |
 | Left or Right Side in Compare | `Shift+Left`, `Shift+Right` |
-| Link or Unlink Zoom in Compare | `L` |
+| Link Zoom in Compare | `L` |
 | Move in Survey | arrows |
 | Drop From Survey | `/` |
 
@@ -1461,7 +1462,7 @@ Split Left, Up and Down, Move Tab Up and Down, Move to New Window, Close Tabs in
 | Stars | `0`–`5` |
 | Pick, Reject, Unflag | `P`, `X`, `U` |
 | Red, Yellow, Green, Blue Label | `6`, `7`, `8`, `9` |
-| Reject All but the Best of a Group | `B` |
+| Reject All but the Best | `B` |
 
 ### Editing
 
@@ -1484,9 +1485,9 @@ Split Left, Up and Down, Move Tab Up and Down, Move to New Window, Close Tabs in
 | Action | Keys |
 | --- | --- |
 | Slideshow | `F5` |
-| Pause the Slideshow | `Space` |
-| Next or Previous Photo in the Slideshow | `Right`, `Left` |
-| End the Slideshow | `Escape` |
+| Pause | `Space` |
+| Next or Previous Photo | `Right`, `Left` |
+| End | `Escape` |
 
 ### Camera
 
@@ -1502,8 +1503,8 @@ Split Left, Up and Down, Move Tab Up and Down, Move to New Window, Close Tabs in
 | --- | --- |
 | New Terminal | `Ctrl+J` |
 | Close Tab | `Ctrl+W` |
-| Copy, Paste in a Terminal | `Ctrl+Shift+C`, `Ctrl+Shift+V` |
-| Zoom a Terminal In, Out, Back | `Ctrl+plus`, `Ctrl+minus`, `Ctrl+0`, Ctrl+scroll |
+| Copy, Paste | `Ctrl+Shift+C`, `Ctrl+Shift+V` |
+| Zoom In, Out, Back | `Ctrl+plus`, `Ctrl+minus`, `Ctrl+0`, Ctrl+scroll |
 | Previous or Next Tab | `Ctrl+Page Up`, `Ctrl+Page Down` |
 | Open a Link | Ctrl+click |
 | Open in Terminal on a Folder's Row | `Menu`, `Shift+F10` |
