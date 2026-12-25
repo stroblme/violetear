@@ -813,7 +813,7 @@ impl Window {
             return self.toast("Only a photo in the loupe moves to a window of its own");
         };
         if self.edit.unsaved(&item.rel()) {
-            return self.toast("Save or discard the photo’s edits before it moves");
+            return self.toast("Save or discard its edits first");
         }
         if let Some(window) = self.shell.window_beside(self) {
             window.show_file(&root.join(item.rel()));

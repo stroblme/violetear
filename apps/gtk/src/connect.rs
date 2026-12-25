@@ -99,7 +99,7 @@ fn build(address: &str) -> Connect {
         .css_classes(["error"])
         .build();
     let form = adw::PreferencesGroup::builder()
-        .description("A library on a host you reach over ssh, written as ssh://[user@]host[:port]/path, with the host as your ssh config names it")
+        .description("ssh://[user@]host[:port]/path, the host as in your ssh config")
         .build();
     form.add(&address);
     form.add(&why);

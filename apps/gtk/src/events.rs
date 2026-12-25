@@ -60,9 +60,9 @@ impl Window {
                 left,
                 vectors_only,
             } => self.analysed(measured, left, vectors_only),
-            Event::PutBack(1) => self.toast("Gave 1 photo of a stopped rename its name back"),
             Event::PutBack(n) => {
-                self.toast(&format!("Gave {n} photos of a stopped rename their names back"))
+                let photos = crate::window::photos(n);
+                self.toast(&format!("Undid a stopped rename of {photos}"))
             }
             Event::Unwatched => self.toast(
                 "Some folders are not watched for changes. Raise fs.inotify.max_user_watches and reopen the library",

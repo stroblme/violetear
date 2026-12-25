@@ -141,7 +141,6 @@ fn appearance_group(rows: &Rc<Rows>) -> adw::PreferencesGroup {
     let names: Vec<&str> = THEMES.iter().map(|(_, name)| *name).collect();
     let theme = adw::ComboRow::builder()
         .title("Theme")
-        .subtitle("Solarized follows system appearance")
         .model(&gtk::StringList::new(&names))
         .selected(theme_index(config.theme))
         .build();
@@ -158,7 +157,7 @@ fn appearance_group(rows: &Rc<Rows>) -> adw::PreferencesGroup {
 
     let focus = adw::SwitchRow::builder()
         .title("Focus Mode")
-        .subtitle("Fade toolbars and sidebar while browsing photos with the keyboard")
+        .subtitle("Fade toolbars and sidebar while browsing by keyboard")
         .active(config.focus_mode)
         .build();
     focus.connect_active_notify({
@@ -174,9 +173,7 @@ fn culling_group(rows: &Rc<Rows>) -> adw::PreferencesGroup {
     let group = adw::PreferencesGroup::builder().title("Culling").build();
     let advance = adw::SwitchRow::builder()
         .title("Auto Advance")
-        .subtitle(
-            "Show the next photo after rating, flagging or labelling one in the loupe, compare or survey",
-        )
+        .subtitle("After a rating, flag or label in the loupe, compare or survey")
         .active(rows.shell.config.borrow().auto_advance)
         .build();
     advance.connect_active_notify({
@@ -187,7 +184,7 @@ fn culling_group(rows: &Rc<Rows>) -> adw::PreferencesGroup {
     group.add(&advance);
     let stacks = adw::SwitchRow::builder()
         .title("Delete Whole Stacks")
-        .subtitle("Move every photo of a closed stack to the Trash with its top")
+        .subtitle("Move to Trash takes every photo of a closed stack")
         .active(rows.shell.config.borrow().trash_stacks)
         .build();
     stacks.connect_active_notify({
@@ -198,7 +195,7 @@ fn culling_group(rows: &Rc<Rows>) -> adw::PreferencesGroup {
     group.add(&stacks);
     let partners = adw::SwitchRow::builder()
         .title("Edit RAW+JPEG Partners Together")
-        .subtitle("Rate, flag, label and tag a photo’s partners with it in the duplicates and quality tabs")
+        .subtitle("Ratings, flags, labels and tags in the duplicates and quality tabs")
         .active(rows.shell.config.borrow().cull_partners)
         .build();
     partners.connect_active_notify({
@@ -209,7 +206,7 @@ fn culling_group(rows: &Rc<Rows>) -> adw::PreferencesGroup {
     group.add(&partners);
     let autoplay = adw::SwitchRow::builder()
         .title("Play Videos Automatically")
-        .subtitle("Start a video muted as the loupe shows it, until one is unmuted")
+        .subtitle("Muted until one is unmuted")
         .active(rows.shell.config.borrow().autoplay_videos)
         .build();
     autoplay.connect_active_notify({
@@ -228,7 +225,7 @@ fn content_group(rows: &Rc<Rows>) -> adw::PreferencesGroup {
     let row = adw::SwitchRow::builder()
         .title("Search by Content")
         .subtitle(format!(
-            "Find photos by what they show with a {} model, downloaded once, while the photos stay on this computer",
+            "Find photos by what they show, after a download of {}",
             content::size()
         ))
         .active(rows.shell.fetching.shows_on(&rows.shell.config.borrow()))
@@ -263,7 +260,7 @@ fn slideshow_group(rows: &Rc<Rows>) -> adw::PreferencesGroup {
     let group = adw::PreferencesGroup::builder().title("Slideshow").build();
     let interval = adw::SpinRow::builder()
         .title("Interval")
-        .subtitle("Seconds each photo shows")
+        .subtitle("Seconds per photo")
         .adjustment(&gtk::Adjustment::new(
             rows.shell.config.borrow().slideshow_interval_s,
             1.0,
@@ -288,9 +285,7 @@ fn slideshow_group(rows: &Rc<Rows>) -> adw::PreferencesGroup {
 fn hidden_group(rows: &Rc<Rows>, library: &Rc<RefCell<Option<String>>>) -> adw::PreferencesGroup {
     let group = adw::PreferencesGroup::builder()
         .title("Hidden Folders")
-        .description(
-            "Their photos are left out of the grid of every folder above them. A folder's menu in the Folders pane hides it",
-        )
+        .description("Their photos are left out of the folders above them")
         .visible(false)
         .build();
     let shown: RefCell<Vec<gtk::Widget>> = RefCell::default();
@@ -413,10 +408,7 @@ fn library_folder(root: &Path, picked: &Path) -> Option<String> {
 /// password, and nothing while none is remembered.
 fn cameras_group(rows: &Rc<Rows>) -> adw::PreferencesGroup {
     let group = adw::PreferencesGroup::builder()
-        .title("Cameras")
-        .description(
-            "Logged in to by Connect over Wi-Fi…, their keys trusted and, where Remember was on, their passwords in the keyring",
-        )
+        .title("Remembered Cameras")
         .visible(false)
         .build();
     let shown: RefCell<Vec<adw::ActionRow>> = RefCell::default();

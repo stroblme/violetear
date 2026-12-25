@@ -163,9 +163,7 @@ fn ask_close(window: &Rc<Window>, term: Rc<Term>) {
             };
             let dialog = adw::AlertDialog::builder()
                 .heading("Close Terminal?")
-                .body(format!(
-                    "{program} is still running, and closing the terminal ends it"
-                ))
+                .body(format!("This ends {program}"))
                 .close_response("cancel")
                 .default_response("cancel")
                 .build();

@@ -66,7 +66,7 @@ pub fn ask(window: &Rc<Window>) {
     }
     let dialog = adw::AlertDialog::builder()
         .heading(heading)
-        .body(body(rels.len(), unsaved))
+        .body(lost(rels.len(), unsaved))
         .close_response("cancel")
         .default_response("cancel")
         .build();
@@ -81,23 +81,14 @@ pub fn ask(window: &Rc<Window>) {
     dialog.present(Some(&window.window));
 }
 
-/// What the question says of `n` photos, `unsaved` of them with edits not saved, which go with
+/// What a question says of `n` photos, `unsaved` of them with edits not saved, which go with
 /// them, since an edit is written nowhere until it is saved.
-fn body(n: usize, unsaved: usize) -> String {
-    let kept = match n {
-        1 => "You can restore it from Trash.",
-        _ => "Their ratings and tags go with them, and they can be restored from the Trash.",
-    };
-    format!("{kept}{}", lost(n, unsaved))
-}
-
-/// What a question adds of `n` photos, `unsaved` of them with edits not saved.
 fn lost(n: usize, unsaved: usize) -> String {
     match (n, unsaved) {
         (_, 0) => String::new(),
-        (1, _) => " Its edits are not saved and will be lost.".to_string(),
-        (_, 1) => " One of them has edits that are not saved, which will be lost.".to_string(),
-        (_, u) => format!(" {u} of them have edits that are not saved, which will be lost."),
+        (1, _) => "Its unsaved edits will be lost.".to_string(),
+        (_, 1) => "The unsaved edits of one photo will be lost.".to_string(),
+        (_, u) => format!("The unsaved edits of {u} photos will be lost."),
     }
 }
 
@@ -131,7 +122,7 @@ fn ask_elsewhere(
     let body = elsewhere(chosen, rels.len(), &place, keeps);
     let dialog = adw::AlertDialog::builder()
         .heading(heading)
-        .body(format!("{body}{}", lost(rels.len(), unsaved)))
+        .body(format!("{body} {}", lost(rels.len(), unsaved)).trim_end())
         .close_response("cancel")
         .default_response("cancel")
         .build();
@@ -149,34 +140,18 @@ fn ask_elsewhere(
 /// What the question of a library elsewhere says of deleting the photos `chosen`, `all` with the
 /// rest of their stacks, at `place`, which `keeps` them in its trash bin or deletes them for good.
 fn elsewhere(chosen: &[String], all: usize, place: &str, keeps: bool) -> String {
-    let stacked = all.saturating_sub(chosen.len());
-    let what = match (chosen, stacked) {
-        ([one], 0) => format!("{} and its sidecars", name(one)),
-        ([one], 1) => format!(
-            "{}, the other photo of its stack and their sidecars",
-            name(one)
-        ),
-        ([one], k) => format!(
-            "{}, the {k} other photos of its stack and their sidecars",
-            name(one)
-        ),
-        (many, 0) => format!("{} photos and their sidecars", many.len()),
-        (many, 1) => format!(
-            "{} photos, the other photo of their stacks and their sidecars",
-            many.len()
-        ),
-        (many, k) => format!(
-            "{} photos, the {k} other photos of their stacks and their sidecars",
-            many.len()
-        ),
+    let stack = match chosen {
+        [_] => "its stack",
+        _ => "their stacks",
+    };
+    let what = match all.saturating_sub(chosen.len()) {
+        0 => said(chosen),
+        1 => format!("{} and the other photo of {stack}", said(chosen)),
+        k => format!("{} and the {k} other photos of {stack}", said(chosen)),
     };
     match keeps {
-        true => format!(
-            "{what} will go to the trash on {place}, where they can be restored from Deleted files."
-        ),
-        false => {
-            format!("{what} will be deleted on {place}, which has no trash. This cannot be undone.")
-        }
+        true => format!("{what} can be restored from Deleted files on {place}."),
+        false => format!("{place} has no trash, so deleting {what} cannot be undone."),
     }
 }
 
@@ -268,15 +243,14 @@ fn confirm_delete(
     next: Option<Item>,
 ) {
     let named = among(&root, &rels, &refused);
-    let (what, it) = match named.len() {
-        0 => (format!("{} sidecars", refused.len()), "them"),
-        1 => (said(&named), "it"),
-        _ => (said(&named), "them"),
+    let what = match named.len() {
+        0 => format!("{} sidecars", refused.len()),
+        _ => said(&named),
     };
     let dialog = adw::AlertDialog::builder()
         .heading("Delete Permanently?")
         .body(format!(
-            "{what} cannot be moved to the Trash on this system. Deleting {it} cannot be undone."
+            "{what} cannot go to the Trash, and deleting cannot be undone."
         ))
         .close_response("cancel")
         .default_response("cancel")
@@ -436,25 +410,25 @@ mod tests {
         let one = ["a/IMG_1.JPG".to_string()];
         assert_eq!(
             elsewhere(&one, 1, "box", false),
-            "IMG_1.JPG and its sidecars will be deleted on box, which has no trash. This cannot be undone."
+            "box has no trash, so deleting IMG_1.JPG cannot be undone."
         );
         assert_eq!(
             elsewhere(&one, 3, "cloud.example", true),
-            "IMG_1.JPG, the 2 other photos of its stack and their sidecars will go to the trash on \
-             cloud.example, where they can be restored from Deleted files."
+            "IMG_1.JPG and the 2 other photos of its stack can be restored from Deleted files on \
+             cloud.example."
         );
         let two = ["a".to_string(), "b".to_string()];
-        assert!(
-            elsewhere(&two, 3, "box", false)
-                .starts_with("2 photos, the other photo of their stacks")
+        assert_eq!(
+            elsewhere(&two, 3, "box", false),
+            "box has no trash, so deleting 2 photos and the other photo of their stacks cannot be undone."
         );
     }
 
     #[test]
     fn the_question_names_the_edits_lost() {
-        assert!(!body(1, 0).contains("edits") && !body(3, 0).contains("edits"));
-        assert!(body(1, 1).ends_with(" Its edits are not saved and will be lost."));
-        assert!(body(3, 1).contains(" One of them has edits that are not saved"));
-        assert!(body(3, 2).contains(" 2 of them have edits that are not saved"));
+        assert!(lost(1, 0).is_empty() && lost(3, 0).is_empty());
+        assert_eq!(lost(1, 1), "Its unsaved edits will be lost.");
+        assert_eq!(lost(3, 1), "The unsaved edits of one photo will be lost.");
+        assert_eq!(lost(3, 2), "The unsaved edits of 2 photos will be lost.");
     }
 }

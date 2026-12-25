@@ -135,7 +135,6 @@ fn first_page(this: &Weak<Dialog>, window: &Rc<Window>, server: &str) -> adw::Na
     let why = error_label();
     let add = adw::PreferencesGroup::builder()
         .title("Add an Account")
-        .description("You sign in through your browser, and colibri gets an app password of its own, which the keyring keeps")
         .build();
     add.add(&address);
     add.add(&sign_in);
@@ -266,7 +265,7 @@ impl Dialog {
             .icon_name("web-browser-symbolic")
             .title("Sign In in Your Browser")
             .description(format!(
-                "Sign in to {} and grant colibri access, and it goes on here by itself",
+                "Sign in to {} and grant access",
                 glib::markup_escape_text(host_of(server))
             ))
             .child(&column)
@@ -487,7 +486,7 @@ impl Dialog {
                         this.dialog.force_close();
                         if let Some(why) = this.unkept.take() {
                             window.toast(&format!(
-                                "The keyring did not keep the app password, so colibri asks you to sign in next time: {why}"
+                                "Cannot keep the app password in the keyring: {why}"
                             ));
                         }
                     }

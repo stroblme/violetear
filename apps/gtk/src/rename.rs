@@ -235,11 +235,11 @@ impl Rename {
         moves::fill(&self.rows, rows);
         self.summary
             .set_label(&match (plan.conflicts.len(), photos.len()) {
-                (0, 0) => "Every photo keeps its name".to_string(),
-                (0, 1) => "1 photo gets a new name".to_string(),
-                (0, n) => format!("{n} photos get new names"),
-                (1, _) => "1 conflict to resolve".to_string(),
-                (n, _) => format!("{n} conflicts to resolve"),
+                (0, 0) => "No new names".to_string(),
+                (0, 1) => "1 new name".to_string(),
+                (0, n) => format!("{n} new names"),
+                (1, _) => "1 conflict".to_string(),
+                (n, _) => format!("{n} conflicts"),
             });
         self.button
             .set_sensitive(plan.conflicts.is_empty() && !photos.is_empty());
@@ -299,7 +299,6 @@ fn chip(entry: &adw::EntryRow, token: &'static str) -> gtk::Button {
     let chip = gtk::Button::builder()
         .label(token)
         .focus_on_click(false)
-        .tooltip_text(format!("Insert {token}"))
         .css_classes(["monospace"])
         .build();
     let entry = entry.downgrade();
@@ -448,7 +447,7 @@ async fn run(window: &Rc<Window>, plan: Plan, how: Run) -> Option<Plan> {
     followed();
     let photos = crate::window::photos(photos);
     match how {
-        Run::Undo => window.toast(&format!("Gave {photos} their names back")),
+        Run::Undo => window.toast(&format!("Undid the rename of {photos}")),
         Run::Redo => window.toast(&format!("Renamed {photos}")),
         Run::New => {
             #[cfg(feature = "bench")]

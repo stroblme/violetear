@@ -789,8 +789,8 @@ const SHORTCUTS: &[(&str, &[Shortcut])] = &[
             Action("win.open-recent"),
             Action("win.import"),
             Action("win.rename"),
-            Key("Move the Current Photos to the Trash", "Delete"),
-            Key("A Photo’s Menu", "Menu <Shift>F10"),
+            Key("Move to Trash", "Delete"),
+            Key("Photo Menu", "Menu <Shift>F10"),
             Action("win.undo"),
             Action("win.redo"),
         ],
@@ -839,9 +839,9 @@ const SHORTCUTS: &[(&str, &[Shortcut])] = &[
         &[
             Key("Compare, Survey", "c n"),
             Key("Next or Previous Candidate", "Right Left"),
-            Key("Make the Candidate the Select, Swap Them", "Up Down"),
+            Key("Make Select, Swap", "Up Down"),
             Key("Left or Right Side in Compare", "<Shift>Left <Shift>Right"),
-            Key("Link or Unlink Zoom in Compare", "l"),
+            Key("Link Zoom in Compare", "l"),
             Key("Move in Survey", "Left Right Up Down"),
             Key("Drop From Survey", "slash"),
         ],
@@ -852,7 +852,7 @@ const SHORTCUTS: &[(&str, &[Shortcut])] = &[
             Key("Stars", "0...5"),
             Key("Pick, Reject, Unflag", "p x u"),
             Key("Red, Yellow, Green, Blue Label", "6...9"),
-            Key("Reject All but the Best of a Group", "b"),
+            Key("Reject All but the Best", "b"),
         ],
     ),
     (
@@ -881,9 +881,9 @@ const SHORTCUTS: &[(&str, &[Shortcut])] = &[
         "Slideshow",
         &[
             Action("win.slideshow"),
-            Key("Pause the Slideshow", "space"),
-            Key("Next or Previous Photo in the Slideshow", "Right Left"),
-            Key("End the Slideshow", "Escape"),
+            Key("Pause", "space"),
+            Key("Next or Previous Photo", "Right Left"),
+            Key("End", "Escape"),
         ],
     ),
     (
@@ -891,12 +891,9 @@ const SHORTCUTS: &[(&str, &[Shortcut])] = &[
         &[
             Action("win.terminal"),
             Action("win.close-tab"),
+            Key("Copy, Paste", "<Primary><Shift>c <Primary><Shift>v"),
             Key(
-                "Copy, Paste in a Terminal",
-                "<Primary><Shift>c <Primary><Shift>v",
-            ),
-            Key(
-                "Zoom a Terminal In, Out, Back",
+                "Zoom In, Out, Back",
                 "<Primary>plus <Primary>minus <Primary>0",
             ),
             Key(
@@ -912,7 +909,7 @@ const SHORTCUTS: &[(&str, &[Shortcut])] = &[
             Action("win.split-right"),
             Action("win.move-tab-left"),
             Action("win.move-tab-right"),
-            Key("Focus the Next or Previous Pane", "F6 <Shift>F6"),
+            Key("Next or Previous Pane", "F6 <Shift>F6"),
         ],
     ),
     ("Camera", &[Action("win.shoot"), Action("win.focus")]),

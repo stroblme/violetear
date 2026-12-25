@@ -64,7 +64,7 @@ fn remember(config: &mut Config, account: &NextcloudAccount, folder: Option<&str
 pub fn open(window: &Rc<Window>, address: &str) {
     let account = account_of(&window.shell.config.borrow(), address);
     let Some(account) = account else {
-        window.toast("Cannot open this Nextcloud folder: no account of it is signed in");
+        window.toast("Cannot open this Nextcloud folder: not signed in");
         return ask(window, None, Some(address));
     };
     let (leaving, address) = (address, address.to_string());

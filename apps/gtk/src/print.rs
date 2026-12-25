@@ -171,8 +171,8 @@ fn layout(fill: &Rc<Cell<bool>>) -> gtk::Box {
         .halign(gtk::Align::Start)
         .css_classes(["heading"])
         .build();
-    let fit = gtk::CheckButton::with_label("Fit the photo in the page");
-    let fills = gtk::CheckButton::with_label("Fill the page, cropping the photo’s edges");
+    let fit = gtk::CheckButton::with_label("Fit in the page");
+    let fills = gtk::CheckButton::with_label("Fill the page, cropping the edges");
     fills.set_group(Some(&fit));
     fit.set_active(!fill.get());
     fills.set_active(fill.get());

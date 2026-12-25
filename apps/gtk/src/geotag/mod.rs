@@ -103,7 +103,7 @@ pub(crate) fn open_with(window: &Rc<Window>) -> Option<Rc<Geotag>> {
         }
     };
     if items.is_empty() {
-        window.toast("There are no photos to geotag here");
+        window.toast("No photos to geotag here");
         return None;
     }
     let geotag = Geotag::new(window, items, scope);
@@ -138,8 +138,8 @@ impl Geotag {
         let track = adw::PreferencesGroup::builder()
             .title("Track")
             .description(match n {
-                1 => format!("Places the one {one} where the track was when it was taken"),
-                n => format!("Places the {n} {several} where the track was when each was taken"),
+                1 => format!("For the one {one}"),
+                n => format!("For the {n} {several}"),
             })
             .build();
         let choose = gtk::Button::builder()
@@ -150,7 +150,6 @@ impl Geotag {
         let file = adw::ActionRow::builder()
             .use_markup(false)
             .title("GPX File")
-            .subtitle("No track chosen")
             .activatable_widget(&choose)
             .build();
         file.add_suffix(&choose);
@@ -171,7 +170,7 @@ impl Geotag {
         seconds.set_tooltip_text(Some("Seconds"));
         let clock = adw::ActionRow::builder()
             .title("Camera Clock Ahead By")
-            .subtitle("Hours, minutes and seconds, negative where it ran behind")
+            .subtitle("Negative where it ran behind")
             .build();
         let fields = gtk::Box::new(gtk::Orientation::Horizontal, 4);
         for (i, field) in [&hours, &minutes, &seconds].into_iter().enumerate() {
@@ -199,7 +198,7 @@ impl Geotag {
             .build();
         let gap = adw::SpinRow::builder()
             .title("Largest Gap")
-            .subtitle("Minutes a photo may lie from the track’s points")
+            .subtitle("Minutes from the nearest track point")
             .adjustment(&gtk::Adjustment::new(
                 geotag::MAX_GAP.num_minutes() as f64,
                 1.0,

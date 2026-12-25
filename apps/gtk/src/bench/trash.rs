@@ -116,7 +116,7 @@ pub fn delete(window: &Rc<Window>, shot: Option<PathBuf>) {
         let why = "the question never named the edits not saved";
         soon(&win, 10, "delete", why, || {
             let asked = (window.window.visible_dialog()).and_downcast::<adw::AlertDialog>();
-            asked.filter(|d| d.body().contains("edits are not saved"))
+            asked.filter(|d| d.body().contains("unsaved edits"))
         })
         .await;
         let edits = shot.as_ref().map(|s| s.with_extension("edits.png"));
