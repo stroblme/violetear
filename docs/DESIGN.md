@@ -137,7 +137,7 @@ It follows the [GNOME Human Interface Guidelines](https://developer.gnome.org/hi
   The `[quality]` table's defaults call a photo blurred under 1.0, overexposed with a quarter of it clipped or a mean over 0.85, and underexposed with a quarter crushed or a mean under 0.15, about 3 EV under an average scene.
   They are judged at read time (`Library::quality_suspects`), so a changed threshold needs no new pass.
 - **A search is one text with qualifiers**, as `rating:>=4 tag:beach taken:2026 -flag:reject`.
-  The qualifiers are `rating:`, `flag:`, `label:`, `tag:` (the tag or one nested under it), `taken:` (a year, a month, a day, a span `a..b`, the last days, weeks, months or years up to today as `last-30-days`, or `none` for a photo with no capture time), `camera:`, `path:` (a piece of the path), `folder:` (the folder or one below it, named from the root) and `kind:`, and a `-` before one leaves out what it names.
+  The qualifiers are `rating:`, `flag:`, `label:`, `tag:` (the tag or one nested under it), `taken:` (a year, a month, a day, a span `a..b`, the last days, weeks, months or years up to today as `last-30-days`, or `none` for a photo with no capture time), `camera:`, `path:` (a piece of the path), `folder:` (the folder or one below it, named from the root), `kind:` and, once content search is on, `shows:` (words for what the photo shows), and a `-` before one leaves out what it names.
   Each word that is no qualifier has to be in a photo's name, title, caption, tags or camera, a quoted text is matched whole, and case never matters.
 - **Content search** finds photos by what they show, as `shows:"dog on a beach"`, and is decided but not built yet (user decisions 2026-12-24).
   An image model turns each photo into a vector once and a text model turns the words searched for into another, so the photos whose vectors lie closest to the words' come first, and the other qualifiers narrow them as in any search.
@@ -150,7 +150,8 @@ It follows the [GNOME Human Interface Guidelines](https://developer.gnome.org/hi
   ONNX Runtime through `ort` takes about 70 % of the time a photo, but it has no library for the static server and did not link for Android as it comes.
   A photo takes about 36 ms over four threads of an i7-1260P, each thread on a photo of its own and all to share one loaded model, and a search 50 to 90 ms once the text part is loaded, which takes a second and about 350 MB, so it loads with the first search and goes again after a while.
 - **The vectors are a cache of colibri's own**, so neither a sidecar nor the library holds anything of them, and no tag is made from them.
-  They lie in a store beside the indexes under each file's blake3 hash, so they outlive an index rebuilt for a new schema, and a photo renamed or moved keeps its own.
+  They lie under each file's blake3 hash in one store for all libraries, `~/.cache/colibri/content/<the model's id>.db`, so they outlive an index rebuilt for a new schema, and a photo renamed or moved finds its own again once its file is hashed.
+  Each index attaches the store to its connection (`index::vectors`), which removes the stores of other models.
   A vector is 768 bytes, which costs no recall against full precision, and a search compares all of them, since 50,000 took about a quarter of a second in a trial outside the app and need no vector database.
 - **The analysis pass makes them** from the 512 px picture it decodes anyway, a RAW+JPEG pair through its JPEG and a lone RAW through its embedded picture, while a video has none.
 - **A search always finds something**, as "x-ray of a hand" scores as high among photos without one as a true match does, so the results are called the closest matches and never the photos that show it.
