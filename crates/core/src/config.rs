@@ -585,6 +585,13 @@ fn update(
         if before == Some(value) {
             continue;
         }
+        if let (Some(toml::Value::Array(was)), toml::Value::Array(now)) = (before, value)
+            && let Some(toml_edit::Item::ArrayOfTables(old)) = doc.get_mut(key)
+            && let toml_edit::Item::ArrayOfTables(new) = new
+        {
+            update_tables(old, was, now, new);
+            continue;
+        }
         match doc.get_mut(key) {
             Some(old) => {
                 let decor = old.as_value().map(|v| v.decor().clone());
@@ -596,6 +603,48 @@ fn update(
             None => {
                 doc.insert(key, placed(new.clone()));
             }
+        }
+    }
+}
+
+/// Bring the list of tables `doc` from `was` to `now` as [`update`] does a table, each table that
+/// did not change left as written. The app changes, adds or removes one at a time.
+// ponytail: tables are told apart by their place, so of two changes in one write, as after saves
+// that failed, one may take the comments of the table that stood there.
+fn update_tables(
+    doc: &mut toml_edit::ArrayOfTables,
+    was: &[toml::Value],
+    now: &[toml::Value],
+    fresh: &toml_edit::ArrayOfTables,
+) {
+    let same = |(was, now): &(&toml::Value, &toml::Value)| was == now;
+    let start = was.iter().zip(now).take_while(same).count();
+    let ends = was[start..].iter().rev().zip(now[start..].iter().rev());
+    let end = ends.take_while(same).count();
+    let (gone, new) = (start..was.len() - end, start..now.len() - end);
+    if gone.len() == new.len() {
+        for at in new {
+            if let (Some(table), Some(fresh)) = (doc.get_mut(at), fresh.get(at))
+                && let (toml::Value::Table(was), toml::Value::Table(now)) = (&was[at], &now[at])
+            {
+                update(table, was, now, fresh);
+            }
+        }
+        return;
+    }
+    let first = doc.get(0).and_then(toml_edit::Table::position);
+    for _ in gone {
+        doc.remove(start);
+    }
+    for at in new {
+        if let Some(table) = fresh.get(at).cloned()
+            && let Ok(mut table) = placed(toml_edit::Item::Table(table)).into_table()
+        {
+            // A table without a place is written after the one before it, which the first lacks.
+            if at == 0 {
+                table.set_position(first);
+            }
+            doc.insert(at, table);
         }
     }
 }
@@ -868,6 +917,51 @@ mod tests {
         let (reread, broken) = ConfigFile::at(file.path().to_path_buf()).load();
         assert!(broken.is_none(), "{written}");
         assert_eq!(reread, config);
+    }
+
+    /// The comments above, inside and beside an album stay as it or another one changes, and the
+    /// albums stay in their order, whatever tables lie between them.
+    #[test]
+    fn a_change_to_one_smart_album_leaves_the_rest_of_the_file_as_written() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut file = file_in(&dir);
+        std::fs::create_dir_all(file.path().parent().unwrap()).unwrap();
+        let text = "[presets.Warm]\nexposure = 0.3\n\n\
+                    # The best.\n[[smart_album]]\nname = \"Picks\" # mine\n\
+                    # No stars yet.\nquery = \"flag:pick\"\n\n\
+                    [presets.Cool]\nexposure = 0.5\n\n\
+                    # Last month's.\n[[smart_album]]\nquery   = \"taken:last-30-days\"\nname = \"Recent\"\n";
+        std::fs::write(file.path(), text).unwrap();
+        let (mut config, _) = file.load();
+        let mut changed = |change: &dyn Fn(&mut Vec<SmartAlbum>)| {
+            change(&mut config.smart_albums);
+            assert!(file.save(&config).unwrap());
+            let written = std::fs::read_to_string(file.path()).unwrap();
+            let albums = toml::from_str::<Config>(&written).unwrap().smart_albums;
+            assert_eq!(albums, config.smart_albums, "{written}");
+            written
+        };
+        let album = |name: &str| SmartAlbum {
+            name: name.to_string(),
+            query: "rating:5".to_string(),
+        };
+
+        let renamed = changed(&|albums| albums[0].name = "Best".to_string());
+        assert_eq!(renamed, text.replace("Picks", "Best"));
+        let edited = changed(&|albums| albums[1].query = "taken:2026".to_string());
+        assert_eq!(edited, renamed.replace("taken:last-30-days", "taken:2026"));
+        let added = changed(&|albums| albums.push(album("Last")));
+        assert!(added.starts_with(&edited), "{added}");
+        // As Undo brings back the first one.
+        let first = changed(&|albums| albums.insert(0, album("First")));
+        let (above, below) = added.split_once("# The best.").unwrap();
+        assert!(
+            first.starts_with(above) && first.ends_with(below),
+            "{first}"
+        );
+        assert_eq!(changed(&|albums| drop(albums.remove(0))), added);
+        let removed = changed(&|albums| drop(albums.remove(0)));
+        assert!(removed.contains("# Last month's.") && !removed.contains("# The best."));
     }
 
     /// An export preset reads with the defaults of what it leaves out, and adding one keeps the
