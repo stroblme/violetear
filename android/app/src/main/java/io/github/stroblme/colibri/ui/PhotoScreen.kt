@@ -16,6 +16,7 @@ import androidx.compose.foundation.gestures.calculatePan
 import androidx.compose.foundation.gestures.calculateZoom
 import androidx.compose.foundation.gestures.drag
 import androidx.compose.foundation.gestures.waitForUpOrCancellation
+import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
@@ -59,6 +60,7 @@ import androidx.compose.ui.input.pointer.PointerInputScope
 import androidx.compose.ui.input.pointer.changedToUp
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.input.pointer.positionChange
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.platform.LocalWindowInfo
@@ -196,22 +198,23 @@ fun PhotoScreen(model: LibraryModel, state: LibraryState, open: String, onShow: 
 val Shade = Color.Black.copy(alpha = 0.6f)
 private val Muted = Color.White.copy(alpha = 0.7f)
 
-/** The system's bars in white over the black, hidden with the photo's own, and as they were once it closes. */
+/** The system's bars in white over the black, hidden with the photo's own, and as the theme has them once it closes. */
 @Composable
 fun BlackScreen(bars: Boolean) {
     val view = LocalView.current
     val window = (view.context as Activity).window
     val insets = remember { WindowCompat.getInsetsController(window, view) }
-    DisposableEffect(Unit) {
-        val (status, navigation) = insets.isAppearanceLightStatusBars to insets.isAppearanceLightNavigationBars
+    val dark = isSystemInDarkTheme()
+    // Again with each change of the configuration, as `enableEdgeToEdge` then gives them the theme's.
+    DisposableEffect(LocalConfiguration.current) {
         insets.isAppearanceLightStatusBars = false
         insets.isAppearanceLightNavigationBars = false
         onDispose {
-            insets.isAppearanceLightStatusBars = status
-            insets.isAppearanceLightNavigationBars = navigation
-            insets.show(WindowInsetsCompat.Type.systemBars())
+            insets.isAppearanceLightStatusBars = !dark
+            insets.isAppearanceLightNavigationBars = !dark
         }
     }
+    DisposableEffect(Unit) { onDispose { insets.show(WindowInsetsCompat.Type.systemBars()) } }
     LaunchedEffect(bars) {
         WindowInsetsCompat.Type.systemBars().let { if (bars) insets.show(it) else insets.hide(it) }
     }
