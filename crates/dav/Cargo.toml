@@ -19,7 +19,7 @@ colibri-api.workspace = true
 tracing.workspace = true
 # The index's own engine, for the table of etags the walk keeps beside the core's rows. Already
 # in the core, bundled.
-rusqlite = "0.40"
+rusqlite = "0.41"
 # HTTP/1.1 without an async runtime, over rustls with aws-lc-rs, its maintained provider with
 # post-quantum key exchange, since rustls 0.23.48 deprecated ring's. ureq's own `rustls` feature
 # would add Mozilla's roots, so the system's come through `rustls-native-certs` instead. About

@@ -22,7 +22,7 @@ chrono = { workspace = true, features = ["serde"] }
 # The temp file a safe save writes before its rename (`fs`).
 tempfile.workspace = true
 # The index, SQLite built in, with `functions` for the case folding a search compares by (`index`).
-rusqlite = { version = "0.40", features = ["bundled", "functions"] }
+rusqlite = { version = "0.41", features = ["bundled", "functions"] }
 # The palette's fuzzy matching, accent's (`fuzzy`).
 nucleo-matcher = "0.3"
 # The watcher: inotify, one non-recursive watch per folder, and the debouncer in front of it.
