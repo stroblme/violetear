@@ -8,6 +8,7 @@ val repo: File = rootProject.projectDir.parentFile
 val abis = listOf("arm64-v8a", "x86_64")
 // A plain path, since AGP 9's source-set API takes no provider.
 val bindings = "build/generated/uniffi"
+val licences = "build/generated/licences"
 
 android {
     namespace = "io.github.stroblme.colibri"
@@ -56,6 +57,7 @@ android {
     }
 
     sourceSets["main"].kotlin.directories.add(bindings)
+    sourceSets["main"].assets.directories.add(licences)
 }
 
 // The Rust core, cross-compiled into `src/main/jniLibs/<abi>/` by the `make` target a developer
@@ -90,7 +92,38 @@ val uniffiBindgen = tasks.register<Exec>("uniffiBindgen") {
     outputs.dir(layout.projectDirectory.dir(bindings))
 }
 
-tasks.named("preBuild") { dependsOn(uniffiBindgen) }
+// What the Licences page lists, written anew whenever a dependency or a shared credit changes.
+val licenceList = tasks.register<Exec>("licenceList") {
+    // The crates it reads are downloaded by then.
+    dependsOn(cargoNdk)
+    workingDir = repo
+    commandLine("python3", "build-aux/licences.py", layout.projectDirectory.dir(licences).asFile.path)
+    inputs.files(
+        repo.resolve("build-aux/licences.py"),
+        repo.resolve("Cargo.toml"),
+        repo.resolve("Cargo.lock"),
+        repo.resolve("LICENSE"),
+        repo.resolve("apps/gtk/src/actions.rs"),
+        repo.resolve("crates/core/fonts/LICENSE"),
+    )
+    // Which features of the crates are on.
+    inputs.files(fileTree(repo.resolve("crates")) { include("*/Cargo.toml") }, repo.resolve("android/ffi/Cargo.toml"))
+    inputs.dir(repo.resolve("android/licences"))
+    outputs.dir(layout.projectDirectory.dir(licences))
+}
+
+// A debug build lists what the release one carries, too.
+androidComponents.onVariants(androidComponents.selector().withBuildType("release")) { variant ->
+    val libraries = variant.runtimeConfiguration.incoming.artifacts.resolvedArtifacts.map { all ->
+        all.map { "${it.id.componentIdentifier}|${it.file}" }.sorted()
+    }
+    licenceList.configure {
+        inputs.files(variant.runtimeConfiguration)
+        argumentProviders.add(CommandLineArgumentProvider { libraries.get() })
+    }
+}
+
+tasks.named("preBuild") { dependsOn(uniffiBindgen, licenceList) }
 
 dependencies {
     implementation(libs.compose.foundation)

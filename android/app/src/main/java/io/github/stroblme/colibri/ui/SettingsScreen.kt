@@ -3,6 +3,7 @@ package io.github.stroblme.colibri.ui
 import android.app.UiModeManager
 import android.content.Context
 import androidx.activity.compose.BackHandler
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
@@ -35,6 +36,8 @@ fun SettingsScreen(onClose: () -> Unit) {
     val prefs = remember { context.getSharedPreferences("settings", Context.MODE_PRIVATE) }
     var theme by remember { mutableStateOf(theme(prefs.getString(THEME, null))) }
     var page by rememberSaveable { mutableStateOf(CameraPage.None) }
+    var licences by rememberSaveable { mutableStateOf(false) }
+    if (licences) return LicencesScreen(onClose = { licences = false })
     when (page) {
         CameraPage.None -> {}
         CameraPage.Setup -> return CameraSetup(onClose = { page = CameraPage.None })
@@ -63,8 +66,12 @@ fun SettingsScreen(onClose: () -> Unit) {
             CameraPart(onOpen = { page = it })
             Spacer(Modifier.weight(1f))
             val version = remember { context.packageManager.getPackageInfo(context.packageName, 0).versionName }
-            Text("Colibri $version", Modifier.padding(horizontal = Gutter))
-            Caption("Free software under GPL-3.0-or-later", Modifier.padding(start = Gutter, end = Gutter, top = 4.dp, bottom = 16.dp))
+            ListItem(
+                headlineContent = { Text("Licences") },
+                supportingContent = { Text("Colibri $version, GPL-3.0-or-later") },
+                colors = flatRow(),
+                modifier = Modifier.clickable(role = Role.Button) { licences = true },
+            )
         }
     }
 }
