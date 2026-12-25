@@ -11,8 +11,10 @@ use crate::source::Source;
 use crate::window::Window;
 use crate::work::Serial;
 use adw::prelude::*;
+use colibri_core::Query;
 use colibri_core::config::Config;
 use colibri_core::content::{self, dir};
+use colibri_core::query::Term;
 use colibri_dav::download::{File, download};
 use gtk::glib;
 use std::cell::{OnceCell, RefCell};
@@ -81,6 +83,11 @@ pub fn on(config: &Config) -> bool {
         std::fs::metadata(dir().join(name)).is_ok_and(|m| m.len() == *size)
     };
     config.content_search && model().files.iter().all(there)
+}
+
+/// Whether the index answers `query` with the closest match first and not in capture order.
+pub fn ranks(query: &Query) -> bool {
+    (query.filters.iter()).any(|f| !f.negated && matches!(f.term, Term::Shows(_)))
 }
 
 /// The download under way, and the model once it is there.

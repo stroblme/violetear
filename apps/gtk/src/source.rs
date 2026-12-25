@@ -130,9 +130,13 @@ impl Source {
 
     /// The photos [`photos_under`](Self::photos_under) answers as stacks, each RAW+JPEG pair one
     /// and each burst of photos taken at most `gap` apart one, so the grid can show a cell a stack
-    /// and open it.
+    /// and open it. A search by content keeps its order, by the closest photo of each stack.
     pub fn stacks_under(&self, folder: &str, q: &Query, gap: Duration) -> Result<Vec<Stack>> {
-        Ok(stack::stacks(self.photos_under(folder, q)?, gap))
+        let photos = self.photos_under(folder, q)?;
+        Ok(match crate::content::ranks(q) {
+            true => stack::closest(photos, gap),
+            false => stack::stacks(photos, gap),
+        })
     }
 
     pub fn timeline(&self, folder: &str, q: &Query) -> Result<Timeline> {

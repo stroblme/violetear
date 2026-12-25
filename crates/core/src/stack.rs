@@ -63,9 +63,48 @@ pub fn partners(photos: Vec<Photo>) -> Vec<Stack> {
 /// `photos`, in capture order as the index returns them, as stacks in the order of their tops.
 /// A photo with no partner and no burst is a stack of its own.
 pub fn stacks(photos: Vec<Photo>, burst_gap: Duration) -> Vec<Stack> {
+    (bursts(photos, burst_gap).into_iter())
+        .map(joined)
+        .collect()
+}
+
+/// `photos`, the closest first as the index returns a search by content, as the stacks they make in
+/// capture order, each where its closest photo stands. That photo is on top, or the rendered file
+/// it is the partner of, and its partners come right after it.
+pub fn closest(mut photos: Vec<Photo>, burst_gap: Duration) -> Vec<Stack> {
+    let places: HashMap<String, usize> = (photos.iter().enumerate())
+        .map(|(at, photo)| (photo.rel.clone(), at))
+        .collect();
+    let place = |pair: &Stack| pair.photos.iter().map(|p| places[&p.rel]).min();
+    photos.sort_by(|a, b| order(a).cmp(&order(b)));
+    let mut bursts = bursts(photos, burst_gap);
+    for burst in &mut bursts {
+        let closest = (0..burst.len()).min_by_key(|&at| place(&burst[at]));
+        burst[..=closest.unwrap_or(0)].rotate_right(1);
+    }
+    bursts.sort_by_key(|burst| place(&burst[0]));
+    bursts.into_iter().map(joined).collect()
+}
+
+/// What the index sorts a listing in capture order by: the capture time, the name and the folder.
+fn order(photo: &Photo) -> (Option<NaiveDateTime>, &str, &str) {
+    let (folder, name) = photo.rel.rsplit_once('/').unwrap_or(("", &photo.rel));
+    (photo.exif.taken, name, folder)
+}
+
+/// The stack of a burst's pairs.
+fn joined(burst: Vec<Stack>) -> Stack {
+    Stack {
+        photos: burst.into_iter().flat_map(|pair| pair.photos).collect(),
+    }
+}
+
+/// `photos`, in capture order, as bursts in the order of their first shots, each photo with its
+/// partners a stack of its burst.
+fn bursts(photos: Vec<Photo>, burst_gap: Duration) -> Vec<Vec<Stack>> {
     let gap = TimeDelta::from_std(burst_gap).unwrap_or(TimeDelta::MAX);
-    let mut stacks: Vec<Stack> = Vec::new();
-    // The stack each folder's camera last shot into, and when its last top was taken.
+    let mut bursts: Vec<Vec<Stack>> = Vec::new();
+    // The burst each folder's camera last shot into, and when its last top was taken.
     let mut last: HashMap<(String, String, String), (usize, NaiveDateTime)> = HashMap::new();
     for pair in partners(photos) {
         let top = pair.top();
@@ -77,17 +116,17 @@ pub fn stacks(photos: Vec<Photo>, burst_gap: Duration) -> Vec<Stack> {
         let burst = top.exif.taken.and_then(|taken| {
             let joined = match last.get(&camera) {
                 Some(&(at, before)) if taken - before <= gap => at,
-                _ => stacks.len(),
+                _ => bursts.len(),
             };
             last.insert(camera, (joined, taken));
-            stacks.get_mut(joined)
+            bursts.get_mut(joined)
         });
         match burst {
-            Some(burst) => burst.photos.extend(pair.photos),
-            None => stacks.push(pair),
+            Some(burst) => burst.push(pair),
+            None => bursts.push(vec![pair]),
         }
     }
-    stacks
+    bursts
 }
 
 /// The folder of the photo at `rel`, `""` for the root.
@@ -151,5 +190,35 @@ mod tests {
             ]
         );
         assert_eq!(stacks[1].top().rel, "Alps/IMG_0101.JPG");
+    }
+
+    #[test]
+    fn a_search_by_content_keeps_the_folders_stacks_each_where_its_closest_photo_stands() {
+        // The closest first, as the index returns them.
+        let photos = vec![
+            photo("Alps/late.JPG", "R6", Some("12:00:00")),
+            photo("Alps/IMG_0102.CR3", "R6", None),
+            photo("Alps/IMG_0102.JPG", "R6", Some("10:00:01")),
+            photo("Alps/early.JPG", "R6", Some("09:00:00")),
+            photo("Alps/IMG_0103.JPG", "R6", Some("10:00:02")),
+            photo("Alps/IMG_0101.JPG", "R6", Some("10:00:00")),
+        ];
+        let stacks = closest(photos, Duration::from_secs(1));
+        let rels: Vec<Vec<&str>> = (stacks.iter())
+            .map(|s| s.photos.iter().map(|p| p.rel.as_str()).collect())
+            .collect();
+        assert_eq!(
+            rels,
+            [
+                vec!["Alps/late.JPG"],
+                vec![
+                    "Alps/IMG_0102.JPG",
+                    "Alps/IMG_0102.CR3",
+                    "Alps/IMG_0101.JPG",
+                    "Alps/IMG_0103.JPG"
+                ],
+                vec!["Alps/early.JPG"],
+            ]
+        );
     }
 }
