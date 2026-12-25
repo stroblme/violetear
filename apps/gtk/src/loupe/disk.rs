@@ -32,10 +32,7 @@ pub(super) struct Disk {
 impl Disk {
     pub(super) fn new() -> Disk {
         let label = gtk::Label::builder()
-            .label(
-                "The photo changed on disk. Keep Editing goes on with the old preview, while a \
-                 save applies the edits to the changed file.",
-            )
+            .label("The photo changed on disk, and a save uses the changed file")
             .wrap(true)
             .xalign(0.0)
             .hexpand(true)

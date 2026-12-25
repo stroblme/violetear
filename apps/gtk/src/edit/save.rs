@@ -86,7 +86,7 @@ fn hidden_said(window: &Rc<Window>, hid: Option<String>, folder: &Path) -> &'sta
             window.hide_folder(&rel, false);
             ""
         }
-        Some(_) => ", which is now hidden from the grid",
+        Some(_) => ", hidden from the grid",
         None => "",
     }
 }
@@ -155,7 +155,7 @@ pub fn save_as(window: &Rc<Window>) {
                 let hidden = hidden_said(&window, hid, &folder);
                 match saved {
                     Ok(()) => {
-                        window.toast(&format!("Saved {file} into {place}{hidden}"));
+                        window.toast(&format!("Saved {file} to {place}{hidden}"));
                         // Only a folder picked is kept, so the next photo saves beside itself.
                         window
                             .edit
@@ -182,12 +182,9 @@ pub fn overwrite(window: &Rc<Window>) {
             "Cannot overwrite {name}: colibri cannot write its format yet"
         ));
     }
-    let body = format!(
-        "{name} will be saved with its edits in place of the original, which cannot be undone. Its ratings and tags stay."
-    );
     let dialog = adw::AlertDialog::builder()
         .heading("Overwrite the Original?")
-        .body(body)
+        .body(format!("Saving over {name} cannot be undone"))
         .close_response("cancel")
         .default_response("cancel")
         .build();

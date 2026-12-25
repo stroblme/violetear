@@ -181,7 +181,6 @@ impl Info {
         let none = adw::StatusPage::builder()
             .icon_name("dialog-information-symbolic")
             .title("No Photo Selected")
-            .description("The selected photo’s details and metadata show here")
             .build();
         none.add_css_class("compact");
         let root = gtk::Stack::new();

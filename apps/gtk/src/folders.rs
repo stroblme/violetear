@@ -292,8 +292,7 @@ impl Folders {
             .build();
         let none = adw::StatusPage::builder()
             .icon_name("folder-symbolic")
-            .title("No Folder Open")
-            .description("The folders of the library you open are listed here")
+            .title("No Library Open")
             .build();
         none.add_css_class("compact");
         let root = gtk::Stack::new();

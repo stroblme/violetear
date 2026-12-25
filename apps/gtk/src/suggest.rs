@@ -20,9 +20,8 @@ use std::time::Duration;
 const SETTLE: Duration = Duration::from_millis(150);
 
 pub struct Suggested {
-    /// The caption over the tags, shown while there are any.
-    pub root: gtk::Box,
-    tags: adw::WrapBox,
+    /// The tags, shown while there are any.
+    pub root: adw::WrapBox,
     buttons: RefCell<Vec<(String, gtk::Button)>>,
     /// The Tags entry, which gets the keyboard back from the last button.
     entry: adw::EntryRow,
@@ -38,25 +37,14 @@ pub struct Suggested {
 
 impl Suggested {
     pub fn new(entry: &adw::EntryRow) -> Rc<Suggested> {
-        let caption = gtk::Label::builder()
-            .label("Suggested")
-            .xalign(0.0)
-            .css_classes(["caption", "dimmed"])
-            .build();
         // Narrow padding, as the sidebar's other rows of buttons have it.
-        let tags = adw::WrapBox::builder()
+        let root = adw::WrapBox::builder()
             .css_classes(["colibri-compact"])
             .child_spacing(6)
-            .build();
-        let root = gtk::Box::builder()
-            .orientation(gtk::Orientation::Vertical)
             .visible(false)
             .build();
-        root.append(&caption);
-        root.append(&tags);
         Rc::new(Suggested {
             root,
-            tags,
             buttons: RefCell::default(),
             entry: entry.clone(),
             of: RefCell::default(),
@@ -86,10 +74,10 @@ impl Suggested {
             (Some((was, _)), Some((now, has))) => was == now && !has.contains(tag),
             _ => false,
         });
-        let room = (self.root.is_visible()).then(|| self.tags.height());
+        let room = (self.root.is_visible()).then(|| self.root.height());
         self.show(&stay);
         if let Some(room) = room {
-            self.tags.set_height_request(room);
+            self.root.set_height_request(room);
             self.root.set_visible(true);
         }
         self.ask();
@@ -150,7 +138,7 @@ impl Suggested {
     fn take(&self, tags: &[String]) {
         #[cfg(feature = "bench")]
         self.answered.set(self.asked.get());
-        self.tags.set_height_request(-1);
+        self.root.set_height_request(-1);
         self.show(tags);
     }
 
@@ -174,19 +162,19 @@ impl Suggested {
             let last = new.last().map(|(_, button)| button.clone());
             let button = match old.iter().find(|(there, _)| there == tag) {
                 Some((_, button)) => {
-                    self.tags.reorder_child_after(button, last.as_ref());
+                    self.root.reorder_child_after(button, last.as_ref());
                     button.clone()
                 }
                 None => {
                     let button = self.button(tag);
-                    self.tags.insert_child_after(&button, last.as_ref());
+                    self.root.insert_child_after(&button, last.as_ref());
                     button
                 }
             };
             new.push((tag.clone(), button));
         }
         for (_, button) in old.iter().filter(|(tag, _)| !tags.contains(tag)) {
-            self.tags.remove(button);
+            self.root.remove(button);
         }
         self.buttons.replace(new);
         self.root.set_visible(!tags.is_empty());
@@ -200,15 +188,20 @@ impl Suggested {
         let label = gtk::Label::builder()
             .label(tag)
             .ellipsize(gtk::pango::EllipsizeMode::Middle)
+            .has_tooltip(true)
             .build();
+        // A tag cut short is read whole in its tooltip.
+        label.connect_query_tooltip(|label, _, _, _, tooltip| {
+            tooltip.set_text(Some(&label.text()));
+            label.layout().is_ellipsized()
+        });
         content.append(&label);
-        let said = format!("Add Tag “{tag}”");
         let button = gtk::Button::builder()
             .child(&content)
             .focus_on_click(false)
-            .tooltip_text(&said)
             .css_classes(["flat", "caption"])
             .build();
+        let said = format!("Add Tag “{tag}”");
         button.update_property(&[gtk::accessible::Property::Label(&said)]);
         let (window, tag) = (self.window.borrow().clone(), tag.to_string());
         button.connect_clicked(move |_| {

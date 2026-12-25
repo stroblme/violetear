@@ -100,7 +100,6 @@ impl Timeline {
             let none = adw::StatusPage::builder()
                 .icon_name("x-office-calendar-symbolic")
                 .title("No Library Open")
-                .description("The days the library’s photos were taken are listed here")
                 .css_classes(["compact"])
                 .build();
             let root = gtk::Stack::new();

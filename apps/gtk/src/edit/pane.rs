@@ -107,7 +107,7 @@ impl Pane {
             reset_all: gtk::Button::with_label("Reset All"),
             overwrite: gtk::Button::with_label("Overwrite…"),
             raw_note: gtk::Label::builder()
-                .label("A RAW is never overwritten, so Save As keeps its edits in a new file")
+                .label("A RAW is never overwritten")
                 .wrap(true)
                 .xalign(0.0)
                 .visible(false)
@@ -485,7 +485,7 @@ impl Pane {
     /// Offer Overwrite… or not, saying `why` where the library does not offer it at all.
     pub fn set_overwritable(&self, on: bool, why: Option<&str>) {
         self.overwrite.set_sensitive(on);
-        (self.overwrite).set_tooltip_text(Some(why.unwrap_or("Overwrite the Original")));
+        self.overwrite.set_tooltip_text(why);
     }
 
     /// Say in Overwrite's place that a RAW is never overwritten, while the pane edits one.
@@ -514,7 +514,6 @@ impl Pane {
             }
         });
         let overwrite = &self.overwrite;
-        overwrite.set_tooltip_text(Some("Overwrite the Original"));
         let weak = self.edit.borrow().clone();
         overwrite.connect_clicked(move |_| {
             if let Some(window) = weak.upgrade().and_then(|e| e.window()) {

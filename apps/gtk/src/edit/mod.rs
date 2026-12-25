@@ -82,18 +82,16 @@ impl Edit {
         let none = adw::StatusPage::builder()
             .icon_name("document-edit-symbolic")
             .title("No Photo to Edit")
-            .description("A photo opened in the loupe is edited here, videos aside")
+            .description("Open one in the loupe")
             .build();
         none.add_css_class("compact");
         let video = adw::StatusPage::builder()
             .icon_name("video-x-generic-symbolic")
             .title("Videos Are Not Edited")
-            .description("Videos are played beside the photos and never changed")
             .build();
         video.add_css_class("compact");
         let developing = adw::StatusPage::builder()
             .title("Developing the RAW")
-            .description("Its development is what the editor works on and a save renders")
             .build();
         developing.set_paintable(Some(&adw::SpinnerPaintable::new(Some(&developing))));
         developing.add_css_class("compact");
@@ -597,8 +595,8 @@ impl Edit {
             return then();
         };
         let body = match n {
-            1 => "One photo has edits that are not saved, and they will be lost".to_string(),
-            n => format!("{n} photos have edits that are not saved, and they will be lost"),
+            1 => "The edits of one photo will be lost".to_string(),
+            n => format!("The edits of {n} photos will be lost"),
         };
         let dialog = adw::AlertDialog::builder()
             .heading("Discard Unsaved Edits?")

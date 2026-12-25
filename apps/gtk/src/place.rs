@@ -79,7 +79,7 @@ impl Place {
         self.clear.set_sensitive(cleared);
         self.clear.set_tooltip_text(match cleared {
             true => None,
-            false => Some("The place is in the photo itself, which colibri does not change"),
+            false => Some("The place is in the photo itself"),
         });
         self.items.replace(items.to_vec());
     }

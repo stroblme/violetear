@@ -520,7 +520,7 @@ impl Output {
         let weak = Rc::downgrade(self);
         let dialog = crate::albums::ask_name(
             "Save Export Preset",
-            "The format, size, metadata, watermark and name template, kept in the config",
+            "",
             &self.chosen().map(|p| p.name).unwrap_or_default(),
             "_Save",
             self.names.borrow().clone(),
@@ -556,8 +556,7 @@ impl Output {
             return;
         };
         let dialog = adw::AlertDialog::builder()
-            .heading("Delete Export Preset?")
-            .body(format!("{name} will be taken out of the config"))
+            .heading(format!("Delete the Export Preset {name}?"))
             .close_response("cancel")
             .default_response("cancel")
             .build();
@@ -640,7 +639,7 @@ impl Output {
                     (format!("The first photo becomes {name}"), false)
                 }
                 Some(Err(Error::Itself(_))) if one => (
-                    "This is the photo itself, which Overwrite Original saves over".to_string(),
+                    "Use Overwrite Original for the photo itself".to_string(),
                     true,
                 ),
                 Some(Err(e)) => (e.to_string(), true),

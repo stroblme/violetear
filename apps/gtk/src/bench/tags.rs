@@ -145,10 +145,11 @@ async fn legs(window: &Rc<Window>, shots: Option<PathBuf>) {
         }
     };
     let button = |tag: &str| {
-        let said = format!("Add Tag “{tag}”");
         let all = descendants(suggested.root.upcast_ref()).into_iter();
-        let mut buttons = all.filter(|w| w.tooltip_text().is_some_and(|t| t == said));
-        buttons.next()
+        let mut labels = all.filter_map(|w| w.downcast::<gtk::Label>().ok());
+        labels
+            .find(|label| label.label() == tag)?
+            .ancestor(gtk::Button::static_type())
     };
     // Where `widget` stands once it has stood there for 100 ms, as a row is laid out only frames
     // after it was put together.

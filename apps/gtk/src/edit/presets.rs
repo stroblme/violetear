@@ -23,7 +23,7 @@ pub fn save(edit: &Rc<Edit>) {
     let weak = Rc::downgrade(&window);
     let dialog = crate::albums::ask_name(
         "Save Preset",
-        "The photo’s adjustments, without its crop, turns and spots",
+        "Without crop, turns and spots",
         "",
         "_Save",
         taken,

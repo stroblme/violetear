@@ -30,7 +30,7 @@ impl Albums {
             .build();
         list.set_placeholder(Some(
             &gtk::Label::builder()
-                .label("Saved searches are listed here")
+                .label("No saved searches")
                 .wrap(true)
                 .margin_top(6)
                 .margin_bottom(6)
@@ -235,7 +235,7 @@ pub fn save(window: &Rc<Window>) {
     let query = grid.search.text().trim().to_string();
     if query.is_empty() {
         window.find();
-        return window.toast("Type a search to save it as a smart album");
+        return window.toast("Type a search first");
     }
     let taken = (window.shell.config.borrow().smart_albums.iter())
         .map(|a| a.name.clone())

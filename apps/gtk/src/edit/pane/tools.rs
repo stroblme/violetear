@@ -51,8 +51,8 @@ impl Pane {
             turns.append(&button);
         }
         let tools = crate::sidebar::wrapping_row();
-        tools.append(&self.tool_button("Crop", "Crop (R)", Tool::Crop));
-        tools.append(&self.tool_button("Straighten", "Draw a line to level", Tool::Level));
+        tools.append(&self.tool_button("Crop", Some("Crop (R)"), Tool::Crop));
+        tools.append(&self.tool_button("Straighten", Some("Draw a line to level"), Tool::Level));
         let aspect = gtk::DropDown::from_strings(&ASPECTS.map(|(name, _)| name));
         aspect.set_tooltip_text(Some("Crop Aspect"));
         let weak = self.edit.borrow().clone();
@@ -85,9 +85,9 @@ impl Pane {
         tools.set_margin_end(12);
         tools.set_margin_top(12);
         tools.set_margin_bottom(6);
-        tools.append(&self.tool_button("Heal", "Heal (Q)", Tool::Heal));
-        tools.append(&self.tool_button("Clone", "Clone", Tool::Clone));
-        tools.append(&self.tool_button("Red Eye", "Red Eye", Tool::RedEye));
+        tools.append(&self.tool_button("Heal", Some("Heal (Q)"), Tool::Heal));
+        tools.append(&self.tool_button("Clone", None, Tool::Clone));
+        tools.append(&self.tool_button("Red Eye", None, Tool::RedEye));
         group.append(&plain_row(&tools));
         let radius = self.radius.clone();
         let name = gtk::Label::builder()
@@ -108,12 +108,15 @@ impl Pane {
         self.sliders(group, RETOUCH);
     }
 
-    /// A toggle that takes up `tool` in the loupe, or puts it down.
-    fn tool_button(self: &Rc<Self>, label: &str, tip: &str, tool: Tool) -> gtk::ToggleButton {
-        let button = gtk::ToggleButton::builder()
-            .label(label)
-            .tooltip_text(tip)
-            .build();
+    /// A toggle that takes up `tool` in the loupe, or puts it down, with its key in `tip`.
+    fn tool_button(
+        self: &Rc<Self>,
+        label: &str,
+        tip: Option<&str>,
+        tool: Tool,
+    ) -> gtk::ToggleButton {
+        let button = gtk::ToggleButton::with_label(label);
+        button.set_tooltip_text(tip);
         let weak = Rc::downgrade(self);
         button.connect_toggled(move |button| {
             let Some(pane) = weak.upgrade().filter(|p| !p.quiet.get()) else {
