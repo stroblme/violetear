@@ -171,8 +171,8 @@ It follows the [GNOME Human Interface Guidelines](https://developer.gnome.org/hi
   A library without a pass answers from the vectors the others made, while a loose folder keeps content search off.
   The window opens one model off its main loop and gives it to the local libraries of every window, and takes it back as the switch goes off (`content.rs`).
   Each window then asks its search by content again, as it does after each burst of the pass's batches, which say whether they made vectors alone, so the similar photos and quality views only look again for new measures.
-- **A search always finds something**, as "x-ray of a hand" scores as high among photos without one as a true match does, so the results are called the closest matches and never the photos that show it.
-  A cutoff at a cosine of 0.05 only takes off the tail and lists about 8 % of a library, the best first.
+- **A search nearly always finds something**, as "x-ray of a hand" scores as high among photos without one as a true match does, so the results are called the closest matches and never the photos that show it.
+  A cutoff at a cosine of 0.05 only takes off the tail and lists about 8 % of a library, the best first, though in a small library it can leave a search empty.
   It was chosen on 900 photos of Crossmodal-3600 and confirmed on 900 others, with 40 common things in English and German, each as a word, with its article and in a short phrase (2026-12-25).
   None of these searches ended empty, and among 100 photos 1 % of those for something they show did, where 0.07 left 6 % empty in English and 9 % in German.
   It keeps 86 % of the photos whose captions name the thing in English and 80 % in German, where 0.07 kept 69 % and 62 %.
@@ -761,7 +761,7 @@ It follows the [GNOME Human Interface Guidelines](https://developer.gnome.org/hi
   While the first search loads the text part the photos before stay shown under the operation bar, or a blank page in place of an empty one.
   Only one such search runs at a time, so of the words typed meanwhile the last are answered and no others.
   Photos the analysis pass gets to later take their places among the results, and neither the selection nor the photos on screen move for them.
-  Over 50,000 photos the results showed about 0.9 s after the last key, the entry's own delay of 150 ms included, where the index alone took 0.16 s and a search by name shows after about 0.6 s (on AMCOMP at a load of 5 to 6, 2026-12-25).
+  Over 50,000 photos the results showed about 0.9 s after the last key, the entry's own delay of 150 ms included, where the index alone took 0.16 s and a search by name shows after about 0.6 s (on AMCOMP at a load of 5 to 6 and under the cutoff of 0.07 that 0.05 has replaced, 2026-12-25).
 - A cell is the thumbnail in a square, 168 px by default, over a strip with the stars, the colour label's dot in GNOME's palette and a pick's check or a reject's cross, and a rejected photo is dimmed.
   The strip sits under the photo, so it reads in the theme's own colours over any photo, and only a RAW or Video badge and an edited photo's pencil lie over it, on Adwaita's `.osd` pill.
   The badges and a stack's count sit on the corners of the photo as it is fitted into the square, so a landscape or a portrait carries them on itself and not on the empty band beside it.
