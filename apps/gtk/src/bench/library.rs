@@ -594,9 +594,11 @@ pub fn quality(window: &Rc<Window>, shot: Option<PathBuf>) {
                 if !pictured(window, shot.as_deref(), &mut waited) {
                     return false;
                 }
-                let mut listed: Vec<String> = (quality.listed().unwrap_or_default().into_iter())
-                    .map(|(rel, _)| rel)
-                    .collect();
+                // A scan may still be out.
+                let Some(suspects) = quality.listed() else {
+                    return false;
+                };
+                let mut listed: Vec<String> = suspects.into_iter().map(|(rel, _)| rel).collect();
                 compare.press(gdk::Key::Escape, gdk::ModifierType::empty());
                 let back = window.front();
                 println!(
