@@ -18,7 +18,7 @@ use crate::loading::{self, Wait};
 use crate::tile::set_class;
 use crate::zoom::{self, stepped_zoom};
 use adw::prelude::*;
-use gtk::gdk;
+use gtk::{gdk, glib};
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
@@ -418,7 +418,9 @@ impl Viewer {
         set_class(&self.picture, BLURRED, false);
         match self.decoded() {
             Some(Shown::Photo { .. }) => self.set_zoom(None, None),
-            Some(Shown::Failed(why)) => self.failed.set_description(Some(&why)),
+            Some(Shown::Failed(why)) => {
+                (self.failed).set_description(Some(&glib::markup_escape_text(&why)));
+            }
             None => return,
         }
         self.settle();

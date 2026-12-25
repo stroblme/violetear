@@ -562,7 +562,8 @@ impl Camera {
         Some(library.local()?.root().to_path_buf())
     }
 
-    /// Say where it stands on the stage, with a spinner while `busy` and Try Again otherwise.
+    /// Say where it stands on the stage, with a spinner while `busy` and Try Again otherwise. The
+    /// page reads its description as markup, so the names and reasons in it are escaped.
     fn say(&self, title: &str, description: &str, busy: bool) {
         match busy {
             true => {
@@ -571,7 +572,7 @@ impl Camera {
             false => self.status.set_icon_name(Some("camera-photo-symbolic")),
         }
         self.status.set_title(title);
-        self.status.set_description(Some(description));
+        (self.status).set_description(Some(&glib::markup_escape_text(description)));
         let idle = !busy && self.ready.borrow().is_none();
         self.retry.set_visible(idle);
         self.wifi_button.set_visible(idle);

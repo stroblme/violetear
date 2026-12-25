@@ -534,7 +534,7 @@ impl Import {
     fn say(&self, icon: &str, title: &str, description: &str) {
         self.status.set_icon_name(Some(icon));
         self.status.set_title(title);
-        self.status.set_description(Some(description));
+        (self.status).set_description(Some(&glib::markup_escape_text(description)));
         self.pages.set_visible_child_name("status");
     }
 

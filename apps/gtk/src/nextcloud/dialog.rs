@@ -270,7 +270,7 @@ impl Dialog {
             .title("Sign In in Your Browser")
             .description(format!(
                 "Sign in to {} and grant colibri access, and it goes on here by itself",
-                host_of(server)
+                glib::markup_escape_text(host_of(server))
             ))
             .child(&column)
             .build();

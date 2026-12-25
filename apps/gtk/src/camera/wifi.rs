@@ -453,12 +453,12 @@ impl Dialog {
         self.key_status
             .set_icon_name(Some("dialog-warning-symbolic"));
         self.key_status.set_title("The Camera’s Key Changed");
-        self.key_status.set_description(Some(&format!(
+        self.key_status.set_description(Some(&glib::markup_escape_text(&format!(
             "The camera at {address} shows another key than the one trusted before, {before}, so \
              colibri does not connect. Someone on the network may pose as the camera, or the \
              camera was reset. Where the fingerprint below matches the one under Access Authen. \
              Info, remove the camera under Remembered Cameras or in Preferences and connect again."
-        )));
+        ))));
         self.trust.set_visible(false);
         self.show_key();
         self.refused.replace(Some(address));

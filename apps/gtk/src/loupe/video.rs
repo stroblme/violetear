@@ -13,7 +13,7 @@
 
 use crate::window::Window;
 use adw::prelude::*;
-use gtk::{gdk, gio};
+use gtk::{gdk, gio, glib};
 use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -133,7 +133,8 @@ impl Video {
         let weak = Rc::downgrade(self);
         stream.connect_error_notify(move |stream| {
             if let (Some(this), Some(e)) = (weak.upgrade(), stream.error()) {
-                this.failed.set_description(Some(reason(e.message())));
+                let why = glib::markup_escape_text(reason(e.message()));
+                this.failed.set_description(Some(&why));
                 this.page.set_visible_child_name("failed");
             }
         });
