@@ -279,9 +279,10 @@ It follows the [GNOME Human Interface Guidelines](https://developer.gnome.org/hi
   What a press takes of the crop and how a drag moves it lie in `develop::crop`, and a photo's edits with their undo in `develop::history`, since the loupe and the phone's editor share both.
   A preset in `config.toml` holds only what differs from the defaults, each value written as the f32 it is, so it reads as what it changes and a preset of the defaults is an empty table.
   The automatic fixes are pure functions of the pipeline's input, auto white balance turning the average colour grey.
-  Auto exposure goes half the way in EV from the median luminance to middle grey, by 1.5 EV at most either way, and brightens no further than takes the largest channel's 97th percentile to white, so a night stays dark, snow stays light and a backlit photo keeps its sky (user decision 2026-12-25).
+  Auto exposure brightens half the way in EV from the median luminance to middle grey, by 1.5 EV at most and no further than takes the largest channel's 97th percentile to white, so a night stays dark and a backlit photo keeps its sky (user decision 2026-12-25).
+  It darkens a quarter of the way and by 0.5 EV at most, so snow stays light (user decision 2026-12-25).
   White is where a rendered photo clips, and the 3 % left above it let a dim room with a few lamps still be brightened, where 1 % held it back and 5 % bleached a lit wall at night.
-  Over 40 public photos of different light it moved between −0.90 and +1.50 EV, where the whole way went from −1.81 to +4.00.
+  Over 40 public photos of different light it moves between −0.45 and +1.50 EV, where the whole way went from −1.81 to +4.00.
 - **Looks** are six built-in presets, Black & White, Warm, Cool, Vivid, Matte and Vintage, each a function that sets only its own colour and tone fields.
   Applying one therefore keeps the photo's lens correction, retouching, detail and geometry, and a second look sets its fields over the first's.
 - **A save** (`export`) decodes the whole photo again, or develops a RAW whole, reads its lens from the EXIF when lens correction is on, renders it at the size its crop leaves and writes it through the safe save as an 8-bit 4:2:0 JPEG, a 16-bit PNG or a 16-bit TIFF.
