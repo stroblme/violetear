@@ -27,12 +27,17 @@ pub fn banner() -> adw::Banner {
     adw::Banner::builder().revealed(false).build()
 }
 
+/// What a view says of the `left` photos the pass has yet to measure.
+pub fn said(left: usize) -> String {
+    match left {
+        1 => "1 photo not indexed yet".to_string(),
+        n => format!("{n} photos not indexed yet"),
+    }
+}
+
 /// Say in `banner` that `left` photos wait to be measured, or hide it.
 pub fn show_left(banner: &adw::Banner, left: usize) {
-    banner.set_title(&match left {
-        1 => "1 photo is still being measured, the list follows once it is".to_string(),
-        n => format!("{n} photos are still being measured, the list follows once they are"),
-    });
+    banner.set_title(&said(left));
     banner.set_revealed(left > 0);
 }
 

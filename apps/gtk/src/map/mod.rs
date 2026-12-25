@@ -184,8 +184,7 @@ impl Map {
         geotag.set_tooltip_text(library.as_ref().and_then(|l| l.unoffered("win.geotag")));
         let empty = adw::StatusPage::builder()
             .icon_name("mark-location-symbolic")
-            .title("No Places")
-            .description("Photos in this folder that have a place show here")
+            .title("No Photos With a Place")
             .child(&geotag)
             .build();
         // The area tells of the map's size, which moves the zoom it may go out to.

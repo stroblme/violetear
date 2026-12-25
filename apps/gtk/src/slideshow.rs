@@ -93,7 +93,7 @@ pub fn start(window: &Rc<Window>) {
     let (videos, items): (Vec<Item>, Vec<Item>) =
         (items.into_iter()).partition(|item| item.photo().kind == Kind::Video);
     if items.is_empty() {
-        return window.toast("There are no photos to show");
+        return window.toast("No photos to show");
     }
     let at = (first.and_then(|first| items.iter().position(|i| *i == first))).unwrap_or(0);
     let slides = (items.iter())

@@ -126,10 +126,12 @@ impl Groups {
             .hscrollbar_policy(gtk::PolicyType::Never)
             .vexpand(true)
             .build();
-        let empty = adw::StatusPage::new();
+        let empty = adw::StatusPage::builder()
+            .icon_name("edit-find-symbolic")
+            .build();
         let busy = adw::StatusPage::builder()
             .paintable(&adw::SpinnerPaintable::new(None::<&gtk::Widget>))
-            .title("Looking Through the Library")
+            .title("Looking Through the Photos")
             .build();
         let stack = gtk::Stack::new();
         stack.add_named(&scroller, Some("groups"));
@@ -215,10 +217,6 @@ impl Groups {
         let n = group.items.len();
         row.group.set(Some(at));
         row.title.set_label(&format!("{n} Photos"));
-        row.subtitle.set_label(match self.find.get() {
-            Find::Duplicates => "The same bytes",
-            Find::Similar => "Alike by their pHash",
-        });
         let shown_n = group.shown();
         let mut shown = row.shown.borrow_mut();
         while shown.len() < shown_n {
@@ -436,19 +434,10 @@ impl Groups {
             self.outline(was, false);
             self.outline(self.active.get(), true);
         }
-        let (title, description) = match self.find.get() {
-            Find::Duplicates => (
-                "No Duplicates Found",
-                "No two files in the library hold the same bytes",
-            ),
-            Find::Similar => (
-                "No Similar Photos Found",
-                "No two measured photos in the library look alike",
-            ),
-        };
-        self.empty.set_icon_name(Some("edit-find-symbolic"));
-        self.empty.set_title(title);
-        self.empty.set_description(Some(description));
+        self.empty.set_title(match self.find.get() {
+            Find::Duplicates => "No Duplicates",
+            Find::Similar => "No Similar Photos",
+        });
         self.stack
             .set_visible_child_name(if n == 0 { "empty" } else { "groups" });
         window.sync_info();

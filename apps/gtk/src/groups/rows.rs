@@ -19,7 +19,6 @@ use std::rc::{Rc, Weak};
 pub(super) struct Row {
     pub root: gtk::Box,
     pub title: gtk::Label,
-    pub subtitle: gtk::Label,
     pub tiles: gtk::FlowBox,
     pub more: gtk::Button,
     pub shown: RefCell<Vec<Rc<Tile>>>,
@@ -32,20 +31,15 @@ pub(super) struct Row {
 pub(super) fn row(groups: &Weak<Groups>) -> Row {
     let title = gtk::Label::builder()
         .xalign(0.0)
-        .css_classes(["heading"])
-        .build();
-    let subtitle = gtk::Label::builder()
-        .xalign(0.0)
         .hexpand(true)
-        .css_classes(["dimmed"])
+        .css_classes(["heading"])
         .build();
     let reject = gtk::Button::builder()
         .label("Reject All but the Best")
-        .tooltip_text("Keep the Highest Rated Photo and Reject the Rest (B)")
+        .tooltip_text("Reject All but the Highest Rated (B)")
         .build();
     let header = gtk::Box::builder().spacing(12).build();
     header.append(&title);
-    header.append(&subtitle);
     header.append(&reject);
     let tiles = gtk::FlowBox::builder()
         .selection_mode(gtk::SelectionMode::None)
@@ -73,7 +67,6 @@ pub(super) fn row(groups: &Weak<Groups>) -> Row {
     let row = Row {
         root,
         title,
-        subtitle,
         tiles,
         more,
         shown: RefCell::default(),

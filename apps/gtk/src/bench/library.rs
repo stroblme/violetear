@@ -28,7 +28,7 @@ pub fn analysis(window: &Rc<Window>, shot: Option<PathBuf>) {
         let measured = || {
             let window = weak.upgrade()?;
             let line = window.status.indexing();
-            let counts = line.strip_prefix("Indexing… ")?.strip_suffix(" photos")?;
+            let counts = line.strip_prefix("Indexing… ")?;
             let (done, total) = counts.split_once('/')?;
             let (done, total) = (done.parse::<u32>().ok()?, total.parse::<u32>().ok()?);
             if window.busy.shown() != "off" {

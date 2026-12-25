@@ -11,10 +11,10 @@
 //! and the index's answers still holding its old name, until the watcher's news of it, are taken
 //! as its.
 //!
-//! A search by content is answered with the closest match first, which a line over the photos
-//! says, and asked one at a time, as the first loads a part of the model for a second or two
-//! while the photos before stay shown. It is asked again as the analysis pass makes vectors.
-//! The plain words of a search are offered as one (`offer.rs`).
+//! A search by content is answered with the closest match first, and asked one at a time, as the
+//! first loads a part of the model for a second or two while the photos before stay shown. It is
+//! asked again as the analysis pass makes vectors. The plain words of a search are offered as one
+//! (`offer.rs`).
 //!
 //! While the grid shows stacks a cell stands for a stack, its top's item marked with the count
 //! (`stacks.rs`).
@@ -101,8 +101,6 @@ pub struct Grid {
     kept: RefCell<String>,
     /// Offers the plain words of the search as one by content.
     offer: Offer,
-    /// Says over the photos that a search by content orders them.
-    closest: gtk::Label,
     /// Shows a stack as one cell while active, `S`, the header's (`Window::stacks`).
     stacks: gtk::ToggleButton,
     stack: gtk::Stack,
@@ -246,18 +244,8 @@ impl Grid {
             close.set_valign(gtk::Align::Start);
             close.set_margin_top(4);
         }
-        let closest = gtk::Label::builder()
-            .label("Closest matches")
-            .xalign(0.0)
-            .margin_start(12)
-            .margin_top(6)
-            .margin_bottom(6)
-            .visible(false)
-            .css_classes(["caption", "dimmed"])
-            .build();
         let page = gtk::Box::new(gtk::Orientation::Vertical, 0);
         page.append(&bar);
-        page.append(&closest);
         page.append(&stack);
         let grid = Rc::new(Grid {
             page,
@@ -269,7 +257,6 @@ impl Grid {
             bar,
             kept: RefCell::default(),
             offer,
-            closest,
             stacks: window.stacks.clone(),
             stack,
             empty,
@@ -642,7 +629,6 @@ impl Grid {
         let closest = ranks(&asked);
         let was = self.shown.replace(asked);
         let other = (&was.0, &was.1) != (&self.shown.borrow().0, &self.shown.borrow().1);
-        self.closest.set_visible(closest && !stacks.is_empty());
         self.answer.replace(stacks);
         self.answered.set(ticket);
         self.busy.take();
@@ -838,36 +824,19 @@ impl Grid {
         self.preferences.set_visible(state == Some(State::Off));
         let left = window.as_ref().map_or(0, |w| w.unlooked());
         let (title, why) = match (state, left) {
-            (Some(State::Off), _) => (
-                "Search by Content Is Off",
-                "Turn it on in Preferences to find photos by what they show",
-            ),
+            (Some(State::Off), _) => ("Search by Content Is Off", ""),
             (Some(State::Never), _) => {
                 let library = window.and_then(|w| w.library());
                 let why = library.and_then(|l| l.unoffered("win.search-content"));
                 ("No Search by Content", why.unwrap_or_default())
             }
-            (Some(State::Downloading), _) => (
-                "No Results Yet",
-                "The model that finds photos by what they show is still being downloaded",
-            ),
-            (Some(_), 1) => (
-                "No Results Yet",
-                "1 photo is still being looked at, and shows here if it matches",
-            ),
-            (Some(_), 2..) => {
-                let why = "photos are still being looked at, and those that match show here";
-                return ("No Results Yet", format!("{left} {why}"));
+            (Some(State::Downloading), _) => {
+                ("No Results Yet", "The search model is still downloading")
             }
-            _ if search.trim().is_empty() => ("No Photos", "Photos added to this folder show here"),
-            _ if folder.is_empty() => (
-                "No Results Found",
-                "No photo in the library matches the search",
-            ),
-            _ => (
-                "No Results Found",
-                "No photo in this folder matches the search",
-            ),
+            (Some(_), 1..) => return ("No Results Yet", crate::analysis::said(left)),
+            _ if search.trim().is_empty() => ("No Photos", ""),
+            _ if folder.is_empty() => ("No Results", ""),
+            _ => ("No Results in This Folder", ""),
         };
         (title, why.to_string())
     }
@@ -1005,10 +974,10 @@ impl Grid {
         empty.then(|| (self.empty.title().into(), self.preferences.is_visible()))
     }
 
-    /// Whether the line over the photos says that the closest matches come first.
+    /// Whether the photos shown are those of a search by content, the closest first.
     #[cfg(feature = "bench")]
     pub fn closest(&self) -> bool {
-        self.closest.is_visible()
+        content::ranks(&Query::parse(&self.shown.borrow().1)) && self.store.n_items() > 0
     }
 
     /// Whether the photos shown answer `search`.

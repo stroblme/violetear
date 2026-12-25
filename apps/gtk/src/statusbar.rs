@@ -104,10 +104,10 @@ impl Bar {
             .build();
     }
 
-    /// The photos the analysis pass has measured and those it had to, "Indexing… 1200/42700
-    /// photos", or `None` to say nothing.
+    /// The photos the analysis pass has measured and those it had to, "Indexing… 1200/42700",
+    /// or `None` to say nothing.
     pub fn set_indexing(&self, pass: Option<(usize, usize)>) {
-        let line = pass.map(|(done, total)| format!("Indexing… {done}/{total} photos"));
+        let line = pass.map(|(done, total)| format!("Indexing… {done}/{total}"));
         self.indexing.set_label(&line.unwrap_or_default());
     }
 
@@ -226,7 +226,6 @@ impl Progress {
                     .css_classes(["caption", "dimmed"])
                     .build(),
             )
-            .tooltip_text("Stop, keeping what is already saved")
             .focus_on_click(false)
             .valign(gtk::Align::Center)
             .visible(false)

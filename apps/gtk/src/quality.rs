@@ -48,7 +48,6 @@ pub struct Quality {
     reject: gtk::Button,
     banner: adw::Banner,
     stack: gtk::Stack,
-    empty: adw::StatusPage,
     /// The folder the scan looks in while the scope is the folder's.
     folder: RefCell<String>,
     /// Counts the scans asked, so only the newest answer lands.
@@ -105,7 +104,7 @@ impl Quality {
             .build();
         let reject = gtk::Button::builder()
             .label("Reject Selected")
-            .tooltip_text("Reject the Selected Photos (X)")
+            .tooltip_text("Reject Selected (X)")
             .css_classes(["destructive-action"])
             .build();
         let bar = gtk::Box::builder()
@@ -121,7 +120,7 @@ impl Quality {
         bar.append(&all);
         bar.append(&reject);
         let empty = adw::StatusPage::builder()
-            .icon_name("emblem-ok-symbolic")
+            .icon_name("object-select-symbolic")
             .title("No Blurred or Badly Exposed Photos")
             .build();
         let busy = adw::StatusPage::builder()
@@ -150,7 +149,6 @@ impl Quality {
             reject,
             banner,
             stack,
-            empty,
             folder: RefCell::default(),
             ticket: Cell::new(0),
             heard: Cell::new(0),
@@ -256,7 +254,6 @@ impl Quality {
                 true => toggle.set_label(Some("This Folder")),
                 false => toggle.set_label(Some(&format!("In {named}"))),
             }
-            toggle.set_tooltip(&format!("Only the photos in {named} and its folders"));
         }
         if folder.is_empty() {
             self.scope.set_active_name(Some("library"));
@@ -375,13 +372,6 @@ impl Quality {
         if !items.is_empty() && self.selection.selection().is_empty() {
             self.selection.select_item(0, true);
         }
-        self.empty
-            .set_description(Some(match self.scope.active_name().as_deref() {
-                Some("folder") => {
-                    "Every measured photo in this folder looks sharp and well exposed"
-                }
-                _ => "Every measured photo in the library looks sharp and well exposed",
-            }));
         self.stack.set_visible_child_name(match items.is_empty() {
             true => "empty",
             false => "suspects",

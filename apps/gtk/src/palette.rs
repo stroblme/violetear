@@ -329,7 +329,6 @@ pub fn open(window: &Rc<Window>, mode: Mode) -> Rc<Palette> {
     let empty = adw::StatusPage::builder()
         .icon_name("system-search-symbolic")
         .title("No Results")
-        .description("Try a different search")
         .vexpand(true)
         .css_classes(["compact"])
         .build();

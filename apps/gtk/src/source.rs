@@ -94,26 +94,13 @@ impl Source {
         let dav = matches!(self, Source::Dav(_));
         match action {
             _ if self.local().is_some() => None,
-            "win.import" => Some(
-                "Import copies photos into a library on this machine, so it is offered there only",
-            ),
-            "win.camera" => Some("Shots land in a library on this machine only"),
-            "win.rename" if dav => Some("Renaming photos over WebDAV is not offered yet"),
-            "win.find-duplicates" if dav => Some(
-                "Finding duplicates reads every photo whole, which over WebDAV would download each one",
-            ),
-            "win.find-similar" | "win.find-suspects" if dav => {
-                Some("The analysis pass does not run over WebDAV, as it would download every photo")
+            "win.import" | "win.camera" | "win.search-content" | "win.overwrite" | "win.batch" => {
+                Some("Only for a library on this machine")
             }
-            "win.search-content" => {
-                Some("Searching by content is offered for a library on this machine only")
+            "win.rename" if dav => Some("Not offered over WebDAV yet"),
+            "win.find-duplicates" | "win.find-similar" | "win.find-suspects" if dav => {
+                Some("Would download every photo")
             }
-            "win.overwrite" => Some(
-                "Saving over a photo elsewhere is not offered yet, so Save As keeps the edit on this machine",
-            ),
-            "win.batch" => Some(
-                "Applying a preset saves the photos into a folder on this machine, so it is offered for a library there only",
-            ),
             _ => None,
         }
     }
@@ -380,7 +367,7 @@ impl Source {
 
 /// What a rename over WebDAV fails with, which the window does not offer ([`Source::unoffered`]).
 fn unrenamed() -> colibri_api::Error {
-    colibri_api::Error::Refused("renaming photos over WebDAV is not offered yet".to_string())
+    colibri_api::Error::Refused("not offered over WebDAV yet".to_string())
 }
 
 /// A library's name from its address, the last part of its path, or the host of a whole one.

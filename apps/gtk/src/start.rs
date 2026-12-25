@@ -69,7 +69,6 @@ pub fn page() -> (adw::StatusPage, gtk::ListBox) {
     let page = adw::StatusPage::builder()
         .icon_name("folder-pictures-symbolic")
         .title("No Library Open")
-        .description("Open a folder, a library on a host or a Nextcloud folder to see its photos, or a single photo")
         .child(
             &adw::Clamp::builder()
                 .maximum_size(COLUMN_WIDTH)

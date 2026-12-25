@@ -23,7 +23,7 @@ impl Offer {
             .css_classes(["flat"])
             .build();
         // Its name is the label's, which says what is searched for and not how.
-        let how = "Searches the photos by what they show in place of their names and tags";
+        let how = "Searches by what photos show, not by name or tag";
         button.update_property(&[gtk::accessible::Property::Description(how)]);
         let root = gtk::Revealer::builder().child(&button).build();
         Offer {

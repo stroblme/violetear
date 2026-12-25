@@ -331,7 +331,7 @@ async fn legs(window: &Rc<Window>, dav: &Dav, shots: Option<PathBuf>) {
     expect("no results lost the keyboard", holds(&entry));
     picture("waiting").await;
     window.analysed(0, 0, true);
-    empty("nothing", "No Results Found", false).await;
+    empty("nothing", "No Results", false).await;
     picture("nothing").await;
 
     let _ = WidgetExt::activate_action(&window.window, "win.search-content", None);

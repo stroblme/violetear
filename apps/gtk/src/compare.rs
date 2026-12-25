@@ -76,16 +76,16 @@ impl Compare {
         }
         let link = gtk::ToggleButton::builder()
             .label("Link Zoom")
-            .tooltip_text("Link Zoom and Pan (L)")
+            .tooltip_text("Link Zoom (L)")
             .active(true)
             .build();
         let promote = gtk::Button::builder()
             .label("Make Select")
-            .tooltip_text("Make the Candidate the Select (Up)")
+            .tooltip_text("Make Select (Up)")
             .build();
         let swap = gtk::Button::builder()
             .label("Swap")
-            .tooltip_text("Swap Select and Candidate (Down)")
+            .tooltip_text("Swap (Down)")
             .build();
         let bar = gtk::Box::builder()
             .spacing(6)
