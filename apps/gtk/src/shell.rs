@@ -4,6 +4,7 @@
 //! every window at once. It writes the config a second after the last change, takes in a hand
 //! edit of `config.toml` as it lands, and answers the command line, a second launch's included.
 
+use crate::content;
 use crate::theme;
 use crate::window::Window;
 use crate::work::Later;
@@ -35,6 +36,8 @@ pub struct Shell {
     /// The keys of `config.toml` this colibri does not keep that a window has named.
     named: RefCell<Vec<String>>,
     windows: RefCell<Vec<Rc<Window>>>,
+    /// The download of content search's model (`content.rs`).
+    pub(crate) fetching: content::Fetching,
 }
 
 impl Shell {
@@ -274,6 +277,25 @@ impl Shell {
         for window in windows {
             window.apply_config(&old, &config);
         }
+        // The switch, the end of its download, Restore Defaults and a hand edit all come by here.
+        if old.content_search != config.content_search {
+            self.refresh_prefs();
+        }
+    }
+
+    /// Set every window's Preferences to the config and to the download under way.
+    pub(crate) fn refresh_prefs(&self) {
+        let windows = self.windows.borrow().clone();
+        for window in windows {
+            window.refresh_prefs();
+        }
+    }
+
+    /// The window the user is in, or the first one while they are in none.
+    pub(crate) fn front(&self) -> Option<Rc<Window>> {
+        let windows = self.windows.borrow();
+        let active = windows.iter().find(|w| w.window.is_active());
+        active.or(windows.first()).cloned()
     }
 
     /// Give every window's terminals the theme's colours again, as the system turns light or dark.
@@ -294,7 +316,7 @@ impl Shell {
     }
 
     /// Do a write [`Self::save_soon`] still has waiting, and the windows' sidecar writes on
-    /// their way, now, as the process is ending.
+    /// their way, now, and stop a download, as the process is ending.
     pub fn flush(&self) {
         if self.write.cancel() {
             self.save();
@@ -302,6 +324,7 @@ impl Shell {
         for window in self.windows.borrow().iter() {
             window.writes.flush();
         }
+        self.fetching.end();
     }
 
     /// Write the config, unless the file holds a change not taken in yet, which

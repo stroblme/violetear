@@ -1,6 +1,7 @@
 //! Preferences, after accent's: an `AdwPreferencesDialog` each window builds once and presents
 //! again, whose rows follow the config.
 
+use crate::content;
 use crate::shell::Shell;
 use adw::prelude::*;
 use colibri_core::config::{Config, Theme};
@@ -39,6 +40,7 @@ impl Preferences {
         let page = adw::PreferencesPage::new();
         page.add(&appearance_group(&rows));
         page.add(&culling_group(&rows));
+        page.add(&content_group(&rows));
         page.add(&slideshow_group(&rows));
         let library = Rc::default();
         page.add(&hidden_group(&rows, &library));
@@ -215,6 +217,46 @@ fn culling_group(rows: &Rc<Rows>) -> adw::PreferencesGroup {
     });
     rows.follow(&autoplay, |row, c| row.set_active(c.autoplay_videos));
     group.add(&autoplay);
+    group
+}
+
+/// Search by Content, whose switch downloads the model it takes and shows on meanwhile
+/// (`content.rs`), so it follows more than the config.
+fn content_group(rows: &Rc<Rows>) -> adw::PreferencesGroup {
+    let group = adw::PreferencesGroup::builder()
+        .title("Search by Content")
+        .build();
+    let row = adw::SwitchRow::builder()
+        .title("Search by Content")
+        .subtitle(format!(
+            "Find photos by what they show with a {} model, downloaded once, while the photos stay on this computer",
+            content::size()
+        ))
+        .active(rows.shell.fetching.shows_on(&rows.shell.config.borrow()))
+        .build();
+    let weak = Rc::downgrade(rows);
+    row.connect_active_notify({
+        let rows = rows.clone();
+        move |row| {
+            if rows.quiet.get() {
+                return;
+            }
+            match row.is_active() {
+                true => {
+                    if let Some(window) = rows.shell.front() {
+                        content::switch_on(&window);
+                    }
+                }
+                false => content::switch_off(&rows.shell),
+            }
+        }
+    });
+    rows.follow(&row, move |row, config| {
+        if let Some(rows) = weak.upgrade() {
+            row.set_active(rows.shell.fetching.shows_on(config));
+        }
+    });
+    group.add(&row);
     group
 }
 
@@ -440,6 +482,8 @@ fn reset_group(rows: &Rc<Rows>) -> adw::PreferencesGroup {
     row.add_css_class("destructive-action");
     let rows = rows.clone();
     row.connect_activated(move |_| {
+        // A download under way too, which would turn it on once it is done.
+        content::switch_off(&rows.shell);
         rows.set(|c| {
             *c = Config {
                 recent_libraries: std::mem::take(&mut c.recent_libraries),

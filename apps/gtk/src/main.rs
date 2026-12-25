@@ -24,6 +24,7 @@ mod bench;
 mod camera;
 mod compare;
 mod connect;
+mod content;
 mod cull;
 mod decodes;
 mod edit;

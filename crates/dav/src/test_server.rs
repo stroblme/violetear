@@ -133,6 +133,12 @@ impl Dav {
         *self.shared.slow.lock().unwrap() = wait;
     }
 
+    /// Put `bytes` into the folder as `name`, for `/release/`, and answer their blake3 hash.
+    pub fn release(&self, name: &str, bytes: &[u8]) -> String {
+        std::fs::write(self.shared.root.join(name), bytes).unwrap();
+        blake3::hash(bytes).to_hex().to_string()
+    }
+
     /// Send only the first bytes of each longer body and close the connection after a while, as a
     /// link that breaks off or falls silent does, or with `None` whole ones again.
     pub fn cut(&self, after: Option<(usize, Duration)>) {

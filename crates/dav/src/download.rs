@@ -138,20 +138,23 @@ fn request(url: &str, tx: &SyncSender<Result<Vec<u8>>>) -> Result<()> {
                 "it would come from {host} unencrypted"
             )));
         }
-        let lost = |why: &str, e: &dyn std::fmt::Display| {
-            tracing::warn!("{host}: {e}");
-            Error::Lost(format!("{why} {host}"))
+        let lost = |why: String, e: &dyn std::fmt::Display| {
+            tracing::warn!("{why}: {e}");
+            Error::Lost(why)
         };
         // The redirects are followed here, so that none leaves `https://`.
         let request = agent.get(&at).config().max_redirects(0).build();
-        let mut response = request.call().map_err(|e| lost("no connection to", &e))?;
+        let response = request.call();
+        let mut response =
+            response.map_err(|e| lost(format!("there is no connection to {host}"), &e))?;
         match response.status().as_u16() {
             200 => {
                 let mut body = response.body_mut().as_reader();
                 let mut piece = vec![0; PIECE];
                 loop {
                     let read = body.read(&mut piece);
-                    let n = read.map_err(|e| lost("the connection broke off to", &e))?;
+                    let n =
+                        read.map_err(|e| lost(format!("the connection to {host} broke off"), &e))?;
                     if n == 0 || tx.send(Ok(piece[..n].to_vec())).is_err() {
                         return Ok(());
                     }
@@ -278,11 +281,32 @@ mod tests {
     }
 
     #[test]
-    fn a_link_that_breaks_off_leaves_nothing() {
-        let release = Release::new();
+    fn a_link_that_breaks_off_or_is_not_there_leaves_nothing() {
+        let mut release = Release::new();
         release.dav.cut(Some((500_000, Duration::ZERO)));
         let fetched = release.fetch("model", &AtomicBool::new(false));
-        assert!(matches!(fetched, Err(Error::Lost(_))), "{fetched:?}");
+        let why = "the connection to 127.0.0.1 broke off".to_string();
+        assert_eq!(fetched, Err(Error::Lost(why)));
+        assert!(release.there().is_empty());
+
+        // A port nothing listens on any more.
+        let gone = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        release.dav.origin = format!("http://{}", gone.local_addr().unwrap());
+        drop(gone);
+        let fetched = release.fetch("model", &AtomicBool::new(false));
+        let why = "there is no connection to 127.0.0.1".to_string();
+        assert_eq!(fetched, Err(Error::Lost(why)));
+        assert!(release.there().is_empty());
+    }
+
+    #[test]
+    fn a_full_disk_is_said_in_plain_words_and_leaves_nothing() {
+        let release = Release::new();
+        let part = release.into.path().join("model.part");
+        std::os::unix::fs::symlink("/dev/full", part).unwrap();
+        let fetched = release.fetch("model", &AtomicBool::new(false));
+        let why = "there is not enough space on the disk".to_string();
+        assert_eq!(fetched, Err(Error::Core(colibri_core::Error::Io(why))));
         assert!(release.there().is_empty());
     }
 

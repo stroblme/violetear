@@ -119,6 +119,12 @@ drill_prefs() {
 		env COLIBRI_BENCH_PREFS=1 timeout 60 "$colibri"
 }
 
+drill_content() {
+	expect 'bench content quitting' "Search by Content never downloaded its model in both windows' rows, or never stopped, failed or came on as it should, or left half a file as the app quit" \
+		env COLIBRI_BENCH_CONTENT=1 sh -c 'timeout 60 "$0" "$HEADLESS_DIR/library" && \
+			test -z "$(find "$HEADLESS_DIR/cache" -name "*.part")"' "$colibri"
+}
+
 drill_hidden() {
 	expect 'bench hidden add=true hid=2025/2025-08 Alps outside=refused' "Preferences offered no Add Folders… under Hidden Folders or hid a folder outside the library" \
 		on_copy COLIBRI_BENCH_HIDDEN=1

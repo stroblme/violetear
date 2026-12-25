@@ -14,6 +14,17 @@
 //!   as picking it there does with a folder outside the library beside it, and prints `bench
 //!   hidden add=true hid=<rels> outside=refused rows=<n>`, exiting 1 unless only the library's
 //!   folder was hidden.
+//! - `COLIBRI_BENCH_CONTENT=1` (or a folder for pictures of the group off, downloading, failed
+//!   and on and of the operation bar, light and dark) with a folder: opens a second window and Preferences in the first, and works
+//!   Search by Content's switch through `build-aux/xtest.py` while three small files stand in for
+//!   its model on colibri-dav's test server. It prints `bench content <leg> bar=<shown>
+//!   rows=<first window's>,<second's> key=<content_search>` once each leg shows what it has to,
+//!   for `off`, `downloading` with a quarter of the bytes done, `stopped` by the bar's Stop,
+//!   `failed` with a toast at a file that is not the one expected, `on`, `switched off`, `on
+//!   again` with nothing fetched, `cleared` as a file has gone from the cache, `downloading` and
+//!   `restored` by Restore Defaults, and `quitting` during a last download. It exits 1 where a leg
+//!   shows anything else, or the files there or the requests made are not those it leaves
+//!   (`content.rs`).
 //! - `COLIBRI_BENCH_GRID=1` with a folder: `bench grid painted <ms> <n>`, from `main` to the first
 //!   frame with a thumbnail, or the broken-image sign, in every cell on screen, `n` of them
 //!   thumbnails. With the 3000 more photos `make drills` links into the folder it shows every
@@ -602,6 +613,7 @@
 
 mod camera;
 mod commands;
+mod content;
 mod dialogs;
 mod edit;
 mod grid;
@@ -749,6 +761,9 @@ pub fn install_bench_hooks(window: &Rc<Window>) {
     }
     if let Some(shot) = shot("COLIBRI_BENCH_STOP") {
         edit::stop(window, shot);
+    }
+    if let Some(shots) = shot("COLIBRI_BENCH_CONTENT") {
+        content::content(window, shots);
     }
     if let Some(what) = std::env::var_os("COLIBRI_BENCH_OPEN") {
         match what.to_str() {

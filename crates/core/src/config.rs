@@ -14,6 +14,7 @@
 //! cull_partners = true
 //! autoplay_videos = false
 //! stacks = true
+//! content_search = false
 //! grid_size = 168
 //! import_template = "{year}/{year}-{month}-{day}/{name}"
 //! import_move = false
@@ -107,6 +108,9 @@ pub struct Config {
     pub autoplay_videos: bool,
     /// Show a stack as one cell in the grid, as the header's Stacks toggle says. On by default.
     pub stacks: bool,
+    /// Find photos by what they show, which takes the model's files in the cache too. Off by
+    /// default, and on only once they were downloaded.
+    pub content_search: bool,
     /// How wide a grid cell's thumbnail is in logical pixels, one of the steps the grid's zoom
     /// takes. 168 by default.
     pub grid_size: u32,
@@ -210,6 +214,7 @@ impl Default for Config {
             cull_partners: true,
             autoplay_videos: true,
             stacks: true,
+            content_search: false,
             grid_size: 168,
             import_template: "{year}/{year}-{month}-{day}/{name}".to_string(),
             import_move: false,
@@ -695,6 +700,7 @@ mod tests {
         assert_eq!(config, Config::default());
         assert!(config.focus_mode, "focus mode is on by default");
         assert!(config.stacks, "stacks show by default");
+        assert!(!config.content_search, "nothing is downloaded unasked");
         let import = crate::rename::Template::parse(&config.import_template).unwrap();
         assert!(import.has_folders(), "an import files by date");
         assert!(!file.path().exists());
