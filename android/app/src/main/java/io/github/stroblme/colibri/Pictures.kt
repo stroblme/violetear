@@ -3,9 +3,8 @@ package io.github.stroblme.colibri
 import android.graphics.Bitmap
 import android.graphics.ColorSpace
 import android.graphics.ImageDecoder
-import android.media.ThumbnailUtils
+import android.media.MediaMetadataRetriever
 import android.util.LruCache
-import android.util.Size
 import io.github.stroblme.colibri.ffi.thumbnail
 import java.io.File
 import kotlin.math.max
@@ -47,10 +46,18 @@ class Pictures(private val cache: File) {
         decode(file) { w, h -> sqrt(SHARP_PIXELS / (w.toFloat() * h)) }
     }
 
-    /** [decode], or where Android reads none a frame of a video or the core's thumbnail, about [edge] long. */
+    /** [decode], or where Android reads none the first frame of a video or the core's thumbnail, about [edge] long. */
     private fun picture(file: File, edge: Int, scale: (Int, Int) -> Float): Bitmap? = decode(file, scale)
-        ?: runCatching { ThumbnailUtils.createVideoThumbnail(file, Size(edge, edge), null) }.getOrNull()
+        ?: frame(file, edge)
         ?: runCatching { thumbnail(file.path, cache.path, edge.toUInt()) }.getOrNull()?.let { decode(File(it), scale) }
+
+    /** The frame the video [file] starts from as it plays, where Android's own thumbnail is one from its middle. */
+    private fun frame(file: File, edge: Int): Bitmap? = runCatching {
+        MediaMetadataRetriever().use {
+            it.setDataSource(file.path)
+            it.getScaledFrameAtTime(0, MediaMetadataRetriever.OPTION_CLOSEST_SYNC, edge, edge)
+        }
+    }.getOrNull()
 
     /** Decode [file] at the scale [scale] gives its upright size, never enlarged. */
     private fun decode(file: File, scale: (Int, Int) -> Float): Bitmap? = runCatching {

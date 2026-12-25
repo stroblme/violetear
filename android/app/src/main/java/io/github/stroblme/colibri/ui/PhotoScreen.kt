@@ -8,6 +8,7 @@ import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.gestures.awaitTouchSlopOrCancellation
@@ -73,7 +74,9 @@ import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
 import io.github.stroblme.colibri.LibraryModel
 import io.github.stroblme.colibri.LibraryState
+import io.github.stroblme.colibri.Player
 import io.github.stroblme.colibri.R
+import io.github.stroblme.colibri.Video
 import io.github.stroblme.colibri.ffi.Details
 import io.github.stroblme.colibri.ffi.Mark
 import io.github.stroblme.colibri.ffi.PhotoRow
@@ -118,6 +121,7 @@ fun PhotoScreen(model: LibraryModel, state: LibraryState, open: String, onShow: 
     var details by remember { mutableStateOf(false) }
     // The photo is being decoded for the editor, which a swipe to another calls off.
     var opening by remember(photo.rel) { mutableStateOf(false) }
+    val root = File(state.root.orEmpty())
     val editing by model.editing.collectAsState()
     editing?.takeIf { !it.left }?.let { shown ->
         EditScreen(model, shown, onSaved = { rel ->
@@ -138,6 +142,37 @@ fun PhotoScreen(model: LibraryModel, state: LibraryState, open: String, onShow: 
     BackHandler { onClose(photo.rel) }
     BlackScreen(bars)
 
+    val context = LocalContext.current
+    // One muted leaves the next one muted too, until Photo closes.
+    val muted = remember { mutableStateOf(false) }
+    val settled = photos.getOrNull(pager.settledPage)
+    val player = settled?.takeIf { it.mark == Mark.VIDEO }?.let {
+        val file = root.resolve(it.rel)
+        remember(file, it.stamp) {
+            Player(context, Video(file), muted) {
+                runCatching { play(context, file) }.onFailure { e -> model.fail("Cannot play this video", e) }
+            }
+        }
+    }
+    // Swiped away it stops at once, and not only as the next one settles.
+    LaunchedEffect(photo.rel) { if (photo.rel != settled?.rel) player?.pause() }
+    // Whatever stops it brings the bars, its end and a call too, but not a swipe.
+    var played by remember(player) { mutableStateOf(false) }
+    LaunchedEffect(player, player?.playing) {
+        if (player?.playing == true) played = true else if (played && photo.rel == settled?.rel) bars = true
+    }
+    // A video that began stops with the bars and goes on without them.
+    fun tap() {
+        when {
+            player?.begun != true -> bars = !bars
+            player.playing -> player.pause()
+            else -> {
+                bars = false
+                player.play()
+            }
+        }
+    }
+
     Box(Modifier.fillMaxSize().background(Color.Black)) {
         HorizontalPager(
             state = pager,
@@ -147,7 +182,17 @@ fun PhotoScreen(model: LibraryModel, state: LibraryState, open: String, onShow: 
             userScrollEnabled = !zoomed,
         ) { page ->
             photos.getOrNull(page)?.let {
-                Page(model, it, File(state.root.orEmpty(), it.rel), page == pager.settledPage, { zoomed = it }) { bars = !bars }
+                val current = page == pager.settledPage
+                Page(
+                    model,
+                    it,
+                    root.resolve(it.rel),
+                    current,
+                    player.takeIf { current },
+                    onZoomed = { zoomed = it },
+                    onPlay = { if (player?.begun == true) tap() else player?.play() },
+                    onTap = ::tap,
+                )
             }
         }
         AnimatedVisibility(bars, enter = fadeIn(), exit = fadeOut()) {
@@ -169,6 +214,10 @@ fun PhotoScreen(model: LibraryModel, state: LibraryState, open: String, onShow: 
             ColibriTheme(dark = true) {
                 Column {
                     if (opening) LinearProgressIndicator(Modifier.fillMaxWidth())
+                    if (photo.mark == Mark.VIDEO) {
+                        val shown = player.takeIf { photo.rel == settled?.rel }
+                        if (shown?.failed != true) SeekBar(shown, muted.value)
+                    }
                     ActionBar(
                         model,
                         listOf(photo),
@@ -220,14 +269,19 @@ fun BlackScreen(bars: Boolean) {
     }
 }
 
-/** One photo of the pager, fitted to the screen until a pinch or a double tap zooms it. */
+/**
+ * One photo of the pager, fitted to the screen until a pinch or a double tap zooms it. A video has
+ * its [player] while it is in front, which [onPlay] starts, and is not zoomed.
+ */
 @Composable
 private fun Page(
     model: LibraryModel,
     photo: PhotoRow,
     file: File,
     current: Boolean,
+    player: Player?,
     onZoomed: (Boolean) -> Unit,
+    onPlay: () -> Unit,
     onTap: () -> Unit,
 ) = BoxWithConstraints(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
     val context = LocalContext.current
@@ -242,26 +296,31 @@ private fun Page(
         value = if (current && zoom.value.scale > SHARP_FROM) model.pictures.sharp(file) else null
     }
     val (bitmap, decoded) = fitted
+    val video = photo.mark == Mark.VIDEO
+    val gestures = if (video) {
+        // Two fingers are no tap.
+        Modifier.clickable(null, null, onClickLabel = if (player?.playing == true) "Pause" else null, onClick = onTap)
+            .pointerInput(Unit) { zoomed({ false }) { _, _, _ -> } }
+    } else {
+        Modifier.zooms(key, zoom, { on -> fitted.first?.let { Size(it.width.toFloat(), it.height.toFloat()).fitting(on) } ?: on }, onTap)
+    }
     Box(
         Modifier.fillMaxSize()
             .semantics { contentDescription = photo.rel.substringAfterLast('/') }
-            .zooms(key, zoom, { on -> fitted.first?.let { Size(it.width.toFloat(), it.height.toFloat()).fitting(on) } ?: on }, onTap),
+            .then(gestures),
         contentAlignment = Alignment.Center,
     ) {
-        if (bitmap == null) {
-            if (decoded) Text("This phone cannot show this file", color = Muted, style = MaterialTheme.typography.bodyMedium)
-        } else {
-            Image(
-                (sharp ?: bitmap).let { remember(it) { it.asImageBitmap() } },
-                contentDescription = null,
-                Modifier.fillMaxSize().zoomed(zoom),
-            )
+        if (bitmap == null && decoded && !video) Text("This phone cannot show this file", color = Muted, style = MaterialTheme.typography.bodyMedium)
+        Box(Modifier.fillMaxSize().zoomed(zoom), contentAlignment = Alignment.Center) {
+            if (bitmap != null) {
+                Image((sharp ?: bitmap).let { remember(it) { it.asImageBitmap() } }, contentDescription = null, Modifier.fillMaxSize())
+            }
+            if (player != null) Frames(player, bitmap?.run { width.toFloat() / height } ?: player.ratio ?: 1f)
         }
-        if (photo.mark == Mark.VIDEO) {
-            IconButton(
-                onClick = { runCatching { play(context, file) }.onFailure { model.fail("Cannot play this video", it) } },
-                modifier = Modifier.background(Shade, MaterialTheme.shapes.extraLarge),
-            ) { Icon(painterResource(R.drawable.ic_play), "Play", Modifier.size(32.dp), tint = Color.White) }
+        if (video && player?.playing != true) {
+            IconButton(onPlay, Modifier.background(Shade, MaterialTheme.shapes.extraLarge)) {
+                Icon(painterResource(R.drawable.ic_play), "Play", Modifier.size(32.dp), tint = Color.White)
+            }
         }
     }
 }
