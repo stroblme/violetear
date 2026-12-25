@@ -1700,7 +1700,9 @@ mod tests {
             assert_eq!(batch(), said(5, true), "and the RAW alone");
             assert_eq!(showing(&library.index(), "red"), ["red.jpg"]);
             assert_eq!(showing(&library.index(), "green"), ["green.png"]);
-            assert_eq!(showing(&library.index(), "blue"), ["alone.dng", "pair.jpg"]);
+            // The RAW beside its JPEG is found through it.
+            let blue = ["alone.dng", "pair.dng", "pair.jpg"];
+            assert_eq!(showing(&library.index(), "blue"), blue);
 
             // The damaged one is not tried again with the next news.
             plain(&at("later.jpg"), RED);

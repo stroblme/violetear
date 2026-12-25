@@ -29,6 +29,15 @@ pub(super) const PENDING: &str = "(kind = 0 OR kind = 1
          AND stem(rel) NOT IN (SELECT stem(rel) FROM photos WHERE kind = 0))
      AND NOT EXISTS (SELECT 1 FROM content.vectors WHERE hash = photos.blake3)";
 
+/// The vector a photo is searched by, its own or, for a RAW beside its rendered partner, which gets
+/// none, the partner's, so a pair is found whole. The files of its stem lie between `<stem>.` and
+/// `<stem>/`, the next character, in the index of `rel`.
+pub(super) const VECTOR: &str = "(SELECT vector FROM content.vectors WHERE hash = IFNULL(
+     CASE photos.kind WHEN 1 THEN (SELECT rendered.blake3 FROM photos AS rendered
+         WHERE rendered.rel > stem(photos.rel) || '.' AND rendered.rel < stem(photos.rel) || '/'
+             AND rendered.kind = 0 AND stem(rendered.rel) = stem(photos.rel)) END,
+     photos.blake3))";
+
 /// Where the vectors of the model `id` live under `cache`: `content/<id>.db`, beside the model's
 /// own files.
 pub fn content_path_in(cache: &Path, id: &str) -> PathBuf {
