@@ -108,6 +108,11 @@ impl Index {
         self.conn
             .pragma_update(Some("content"), "synchronous", "NORMAL")
             .map_err(failed)?;
+        // A search reads every vector, which a map of the file, up to 1 GiB of it, makes faster than
+        // SQLite's own reads into a cache of 2 MB.
+        self.conn
+            .pragma_update(Some("content"), "mmap_size", 1_i64 << 30)
+            .map_err(failed)?;
         self.words = Some(Box::new(words));
         Ok(())
     }
