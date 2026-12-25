@@ -87,7 +87,15 @@ Around that sit a gallery over a library folder, a remote control for the camera
 - The bars take the dark theme's accent in both themes, since the light one would hardly show on the black.
 - Delete asks as the grid does and shows the next photo, the one before where it was the last, and the grid where none is left.
 - Details lists the capture time, the camera and lens, the exposure, the size, the folder and the place, only what is known.
-- A video shows its first frame, and Play hands it to the app the phone plays videos with.
+- A video shows its first frame until Play starts it in its place, with its sound, and none plays by itself.
+  A tap pauses it with the bars shown and the next goes on without them, while Play leaves them as they are.
+  A bar over the action row seeks and shows the time gone and the whole time, and its mute button holds for the next videos too until Photo closes.
+  A video ends on its first frame with the bars shown, and one that is swiped away, left with Back or covered by another app stops.
+  It keeps its place for the next tap after another app and plays on through a turn of the phone, and the screen stays on only while it plays.
+  A pinch and a double tap leave it alone, and one the phone cannot play goes to another app.
+- A motion photo plays its clip, silent and over and over, while a finger rests on it, and shows its still again as the finger lifts (user decision 2026-12-25).
+  The clip lies where the still lies, zoomed as it is and cut to it where their proportions differ, and an iPhone's MOV beside its photo counts as one.
+  The line under the name ends with "Motion", and a screen reader has an action that plays the clip.
 
 ### Edit
 
@@ -112,6 +120,7 @@ Around that sit a gallery over a library folder, a remote control for the camera
 - Save a copy writes a JPEG under the photo's name into the folder `edited` beside it, as the desktop's Save As proposes, and never over a file that is there.
   A name that is taken gets `-1` or the next free number, since the phone offers no name to change, and a copy edited again is saved beside itself.
 - Overwrite the original… is offered only for a format colibri writes, asks first and refuses a photo that changed on disk since the editor opened it.
+  A save holds the still of a motion photo alone and says nothing of a clip, so the question for one ends with the loss of it.
 - One save runs at a time under a bar, goes on where its screen closes or the app leaves the front, and keeps the edits and says why where it fails.
   The grid then lists the result, a new `edited` folder too where the desktop would hide it, and Photo shows it.
 
@@ -228,6 +237,9 @@ Around that sit a gallery over a library folder, a remote control for the camera
   A TIFF or a RAW it cannot read comes from the core's thumbnail, and a video's first frame from Android.
   Tiles are made four at a time off the main thread, one that left the screen before its turn is dropped, and 96 MB of them are kept in memory.
   The rows half a screen ahead are made while a frame has time left, and a picture that lands is only drawn, with nothing composed or laid out again.
+- **Videos** are played by Android's own `MediaPlayer`, which adds nothing to the app, on a view that stays clear until its first frame, so the picture below it shows until then.
+  The file and its decoder are held only while the video is in front, and the phone's sound is asked for only while one is heard, so music goes on after it and a call pauses it.
+  A motion photo's clip is played out of the photo's own file, whose place in it the core reads as the photo opens (`motion`), so neither the index nor the grid knows of it.
 - **An edit** is one `PhotoEditor` over the core's `develop::Pipeline`, whose undo (`develop::history`), crop rules (`develop::crop`) and save (`export`) are the desktop's own, so a save has the pixels `colibri-cli edit` gives the same values on the same machine.
   Every tool's change answers at once, since the adjustments lie behind a lock that no render holds, and one render at a time takes up whatever stands by then, so what a finger passed over is never rendered.
   The preview's long edge is one and a half times the screen's short side, at which an upright 3:2 photo fills the width pixel for pixel, because every pixel more costs in the render and in the drawing alike.
@@ -325,6 +337,7 @@ Around that sit a gallery over a library folder, a remote control for the camera
 ## What is not here yet
 
 - Movies, HEIF originals and a second card in the camera are not reached from the phone.
+- A video has no capture day, since the core reads none from it, so videos come last in the library.
 
 ## Thanks
 
