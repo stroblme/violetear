@@ -14,11 +14,8 @@ use image::RgbaImage;
 use rten::{ModelOptions, RunOptions, ThreadPool, Value};
 use tokenizers::Tokenizer;
 
+use crate::index::Vector;
 use crate::{Error, Result, similar};
-
-/// The model's answer in bytes, scaled so that its largest value either way is 127. Its length is
-/// not 1, so how close two lie is their dot product over both lengths.
-pub type Vector = [i8; 768];
 
 const IMAGE: &str = "image.onnx";
 const TEXT: &str = "text.onnx";

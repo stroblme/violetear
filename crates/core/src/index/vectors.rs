@@ -15,8 +15,8 @@ use rusqlite::{Connection, ErrorCode, Transaction, params};
 use super::{Index, delete_db};
 use crate::{Error, Result};
 
-/// What the model makes of a photo or of words, scaled so its largest value is 127. Its length is
-/// not 1.
+/// What the model makes of a photo or of words, in bytes scaled so that the largest value either way
+/// is 127. Its length is not 1, so how close two lie is their dot product over both lengths.
 pub type Vector = [i8; 768];
 
 /// What makes the vector of a search's words.
