@@ -1560,7 +1560,7 @@ mod tests {
         let fixture = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/darktable.xmp");
         let edited = std::fs::read_to_string(fixture).unwrap().replace(
             r#"xmp:Rating="1""#,
-            r#"xmp:Rating="1" xmlns:crs="http://ns.adobe.com/camera-raw-settings/1.0/" crs:Exposure2012="+0.35""#,
+            r#"xmp:Rating="1" xmlns:crs="http://ns.adobe.com/camera-raw-settings/1.0/" crs:Exposure2012="+0.35" xmlns:GCamera="http://ns.google.com/photos/1.0/camera/" GCamera:MotionPhoto="1""#,
         );
         std::fs::write(sidecar::path_for(&source), edited).unwrap();
         let opts = ExportOptions {
@@ -1572,7 +1572,8 @@ mod tests {
         assert!(
             !xmp.contains("darktable:history")
                 && !xmp.contains("iop_order")
-                && !xmp.contains("Exposure2012"),
+                && !xmp.contains("Exposure2012")
+                && !xmp.contains("MotionPhoto"),
             "{xmp}"
         );
         assert!(
@@ -1773,7 +1774,7 @@ mod tests {
     #[test]
     fn the_embedded_xmp_and_iptc_go_along_as_the_metadata_says() {
         let dir = tempfile::tempdir().unwrap();
-        let packet = r#"<x:xmpmeta xmlns:x="adobe:ns:meta/"><rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#"><rdf:Description xmlns:dc="http://purl.org/dc/elements/1.1/" xmlns:photoshop="http://ns.adobe.com/photoshop/1.0/" xmlns:tiff="http://ns.adobe.com/tiff/1.0/" xmlns:darktable="http://darktable.sf.net/" xmlns:crs="http://ns.adobe.com/camera-raw-settings/1.0/" photoshop:City="Grindelwald" tiff:Orientation="6" darktable:history_end="1" crs:Exposure2012="+0.35"><dc:subject><rdf:Bag><rdf:li>Alps</rdf:li></rdf:Bag></dc:subject><dc:rights><rdf:Alt><rdf:li xml:lang="x-default">Jane Doe</rdf:li></rdf:Alt></dc:rights></rdf:Description></rdf:RDF></x:xmpmeta>"#;
+        let packet = r#"<x:xmpmeta xmlns:x="adobe:ns:meta/"><rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#"><rdf:Description xmlns:dc="http://purl.org/dc/elements/1.1/" xmlns:photoshop="http://ns.adobe.com/photoshop/1.0/" xmlns:tiff="http://ns.adobe.com/tiff/1.0/" xmlns:darktable="http://darktable.sf.net/" xmlns:crs="http://ns.adobe.com/camera-raw-settings/1.0/" xmlns:GCamera="http://ns.google.com/photos/1.0/camera/" xmlns:Container="http://ns.google.com/photos/1.0/container/" photoshop:City="Grindelwald" tiff:Orientation="6" darktable:history_end="1" crs:Exposure2012="+0.35" GCamera:MotionPhoto="1" GCamera:MicroVideoOffset="9"><Container:Directory><rdf:Seq/></Container:Directory><dc:subject><rdf:Bag><rdf:li>Alps</rdf:li></rdf:Bag></dc:subject><dc:rights><rdf:Alt><rdf:li xml:lang="x-default">Jane Doe</rdf:li></rdf:Alt></dc:rights></rdf:Description></rdf:RDF></x:xmpmeta>"#;
         // As a camera or Photoshop embeds it, wrapped and padded for an edit in place.
         let padding = " ".repeat(200);
         let xmp = format!(
@@ -1831,6 +1832,11 @@ mod tests {
         assert!(xmp.contains("Alps") && xmp.contains("Grindelwald"), "{xmp}");
         assert!(
             !xmp.contains("Orientation") && !xmp.contains("history") && !xmp.contains("crs:"),
+            "{xmp}"
+        );
+        // The save holds the still of a motion photo alone.
+        assert!(
+            !xmp.contains("GCamera:M") && !xmp.contains("Container:D"),
             "{xmp}"
         );
         assert!(

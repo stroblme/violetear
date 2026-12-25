@@ -110,6 +110,13 @@ const STALE: [(&str, &str); 9] = [
     (XMP, "Thumbnails"),
     ("http://ns.adobe.com/xmp/note/", "HasExtendedXMP"),
 ];
+/// What promises a clip behind the still of a motion photo ([`crate::motion`]), which a save holds
+/// without it.
+const MOTION: [(&str, &str); 3] = [
+    ("http://ns.google.com/photos/1.0/camera/", "MotionPhoto"),
+    ("http://ns.google.com/photos/1.0/camera/", "MicroVideo"),
+    ("http://ns.google.com/photos/1.0/container/", "Directory"),
+];
 /// A place, its coordinates and its names as Photoshop and the IPTC's schemas write them, each a
 /// namespace and the start of the names of its properties, `Location` taking the IPTC Extension's
 /// `LocationCreated` and `LocationShown`.
@@ -662,19 +669,21 @@ pub(crate) fn without_gps(path: &Path, bytes: &[u8]) -> Result<Vec<u8>> {
 
 /// The XMP `bytes` at `path`, a sidecar or a photo's own packet, as a copy of the photo rendered
 /// carries them: without darktable's edit history and Camera Raw's settings, which either would
-/// apply to it again, and without [`STALE`], which describes the photo as it was. Bytes that do
-/// not read as XMP stay as they are, since no tool reads either from them.
+/// apply to it again, and without [`STALE`] and [`MOTION`], which describe the photo as it was.
+/// Bytes that do not read as XMP stay as they are, since no tool reads either from them.
 pub(crate) fn for_copy(path: &Path, bytes: &[u8]) -> Vec<u8> {
-    let props: Vec<_> = other_edits().chain(STALE).collect();
+    let props: Vec<_> = other_edits().chain(STALE).chain(MOTION).collect();
     without(path, bytes, &props).unwrap_or_else(|_| bytes.to_vec())
 }
 
 /// The sidecar `bytes` at `path` for the photo written over with its edit: without its
-/// `tiff:Orientation`, as the pixels are upright now, and without darktable's edit history and
-/// Camera Raw's settings, which either would apply to the edit again, every other field staying.
+/// `tiff:Orientation`, as the pixels are upright now, without [`MOTION`], and without darktable's
+/// edit history and Camera Raw's settings, which either would apply to the edit again, every other
+/// field staying.
 /// Bytes that do not read as XMP stay as they are, as [`for_copy`] keeps them.
 pub(crate) fn for_overwrite(path: &Path, bytes: &[u8]) -> Vec<u8> {
-    let props: Vec<_> = other_edits().chain([(TIFF, "Orientation")]).collect();
+    let orientation = [(TIFF, "Orientation")];
+    let props: Vec<_> = (other_edits().chain(orientation).chain(MOTION)).collect();
     without(path, bytes, &props).unwrap_or_else(|_| bytes.to_vec())
 }
 
