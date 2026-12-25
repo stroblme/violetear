@@ -254,11 +254,11 @@ impl Index {
     }
 
     /// The photos directly in `folder`, or with `below` in every folder under it too, that `q`
-    /// matches, sorted by capture time, name and folder, the undated first. With a `shows:` the
-    /// closest to its words come before that, to all of them together where there are several.
+    /// matches, sorted by capture time, name and folder, the undated first. With a `shows:` those
+    /// tagged with its words come before that and then the closest to them, to all of them together
+    /// where there are several.
     pub fn photos(&self, folder: &str, below: bool, q: &Query) -> Result<Vec<Photo>> {
-        let (cond, values, closeness) = self.scope(folder, below, q)?;
-        let closest = closeness.map_or_else(String::new, |c| format!("{c} DESC, "));
+        let (cond, values, closest) = self.scope(folder, below, q)?;
         let sql = format!(
             "SELECT {COLUMNS} FROM photos WHERE {cond} ORDER BY {closest}taken, name, folder"
         );
@@ -523,22 +523,17 @@ impl Index {
     }
 
     /// The condition that a row lies in `folder`, or with `below` in any folder under it too, and
-    /// that `q` matches, with the values of its `?1` (the folder), `?2`…, and how close a photo
-    /// comes to what `q` wants shown ([`filter::condition`]).
-    fn scope(
-        &self,
-        folder: &str,
-        below: bool,
-        q: &Query,
-    ) -> Result<(String, Vec<Value>, Option<String>)> {
-        let (cond, mut values, closeness) = filter::condition(q, self.words.as_deref())?;
+    /// that `q` matches, with the values of its `?1` (the folder), `?2`…, and what an `ORDER BY` of
+    /// them begins with ([`filter::condition`]).
+    fn scope(&self, folder: &str, below: bool, q: &Query) -> Result<(String, Vec<Value>, String)> {
+        let (cond, mut values, closest) = filter::condition(q, self.words.as_deref(), &self.conn)?;
         let place = match below {
             false => "folder = ?1",
             true => "(?1 = '' OR folder = ?1 OR substr(folder, 1, length(?1) + 1) = ?1 || '/')",
         };
         // The condition's own `?`s are numbered after the folder's `?1`.
         values.insert(0, folder.to_string().into());
-        Ok((format!("{place} AND {cond}"), values, closeness))
+        Ok((format!("{place} AND {cond}"), values, closest))
     }
 
     /// Begin a write transaction that takes the write lock at once, so contention waits under the

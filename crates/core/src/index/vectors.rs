@@ -39,6 +39,20 @@ pub(super) const HASH: &str = "IFNULL(
              AND rendered.kind = 0 AND stem(rendered.rel) = stem(photos.rel)) END,
      photos.blake3)";
 
+/// How far each photo tagged with a search's words moves their vector, and how far all of them do at
+/// most, as a part of the way that lies between the mean of those photos and the usual photo.
+///
+/// Among the first ten photos after three tagged ones, 8.2 were right by the German names of 79 bird
+/// species and 9.4 by their English ones, where the words alone found 3.7 and 9.0 and the mean alone
+/// 8.9. Twice as far finds 0.4 more by a German name from ten tagged photos on, but one fewer for a
+/// common thing whose photos are all one burst (2026-12-25).
+const EACH: f32 = 1.0 / 6.0;
+const FARTHEST: f32 = 0.5;
+
+/// The photos a mean is taken of at most, those with the lowest hashes, which are as good as picked
+/// at random.
+const MOST: usize = 1000;
+
 /// Where the vectors of the model `id` live under `cache`: `content/<id>.db`, beside the model's
 /// own files.
 pub fn content_path_in(cache: &Path, id: &str) -> PathBuf {
@@ -187,6 +201,69 @@ pub(super) fn closeness(a: &[u8], b: &[u8]) -> Option<f64> {
 /// `vector` as the store's blob holds it.
 pub(super) fn bytes(vector: &Vector) -> Vec<u8> {
     vector.iter().map(|v| *v as u8).collect()
+}
+
+/// `vector` as the store's blob holds it at the length 1, so each photo weighs the same in a mean.
+pub(super) fn unit(vector: &[u8]) -> Vec<f32> {
+    let values = vector.iter().map(|&v| i32::from(v as i8));
+    let length = (values.clone().map(|v| v * v).sum::<i32>() as f32).sqrt();
+    values.map(|v| v as f32 / length).collect()
+}
+
+/// That a photo has one of the tags at the parameters `tags`.
+pub(super) fn tagged(tags: &str) -> String {
+    format!("photos.id IN (SELECT photo FROM tags WHERE tag IN ({tags}))")
+}
+
+pub(super) fn dot(a: &[f32], b: &[f32]) -> f32 {
+    a.iter().zip(b).map(|(a, b)| a * b).sum()
+}
+
+/// `words`, the vector of a search, moved towards what sets the photos with one of `tags` apart from
+/// the usual photo, and the cosine another such photo can be expected to have to it, going by how
+/// close they lie to each other, 0 where fewer than two have a vector.
+pub(super) fn shifted(
+    conn: &Connection,
+    words: &Vector,
+    tags: &[String],
+) -> Result<(Vec<u8>, f64)> {
+    let mean = |which: &str, tags: &[String]| -> Result<(usize, Vec<f32>)> {
+        let mut stmt = conn.prepare_cached(&format!(
+            "SELECT vector FROM content.vectors WHERE vector != x'' {which}
+             ORDER BY hash LIMIT {MOST}"
+        ))?;
+        let mut rows = stmt.query(rusqlite::params_from_iter(tags))?;
+        let (mut photos, mut mean) = (0, vec![0.0; words.len()]);
+        while let Some(row) = rows.next()? {
+            photos += 1;
+            let photo = unit(&row.get::<_, Vec<u8>>(0)?);
+            mean.iter_mut().zip(photo).for_each(|(sum, v)| *sum += v);
+        }
+        mean.iter_mut().for_each(|sum| *sum /= photos.max(1) as f32);
+        Ok((photos, mean))
+    };
+    let with = tagged(&vec!["?"; tags.len()].join(", "));
+    let with = format!("AND hash IN (SELECT {HASH} FROM photos WHERE {with})");
+    let (photos, theirs) = mean(&with, tags)?;
+    if photos == 0 {
+        return Ok((bytes(words), 0.0));
+    }
+    let (_, usual) = mean("", &[])?;
+    let (words, count) = (unit(&bytes(words)), photos as f32);
+    let shift = (count * EACH).min(FARTHEST);
+    let moved: Vec<f32> = (words.iter().zip(theirs.iter().zip(&usual)))
+        .map(|(word, (their, usual))| word + shift * (their - usual))
+        .collect();
+    let another = if photos > 1 {
+        let alike = (count * dot(&theirs, &theirs) - 1.0) / (count - 1.0);
+        let along = dot(&words, &theirs) + shift * (alike - dot(&usual, &theirs));
+        along / dot(&moved, &moved).sqrt()
+    } else {
+        0.0
+    };
+    let largest = moved.iter().fold(0.0, |most: f32, v| most.max(v.abs()));
+    let scaled = moved.iter().map(|v| (v / largest * 127.0).round() as i8);
+    Ok((scaled.map(|v| v as u8).collect(), f64::from(another)))
 }
 
 /// Make the store at `db` where there is none, and in one from before the words had vectors their
@@ -453,6 +530,68 @@ pub(super) mod tests {
         assert_eq!(failed, Err(Error::Decode("no word mauve".to_string())));
     }
 
+    /// An index of `photos`, each with its tag and its vector, `""` and `None` where it has none.
+    fn tagged(cache: &Path, photos: &[(&str, &str, Option<[i8; 3]>)]) -> Index {
+        let mut index = open(cache, "a.db");
+        for (rel, tag, vector) in photos {
+            put_image(&mut index, rel, &Exif::default());
+            let insert = "INSERT INTO tags SELECT id, ?2 FROM photos WHERE rel = ?1 AND ?2 != ''";
+            index.conn.execute(insert, [rel, tag]).unwrap();
+            if let Some(vector) = vector {
+                pass(&mut index, rel, rel.as_bytes(), Some(&colour(*vector)));
+            }
+        }
+        index
+    }
+
+    fn found(index: &Index, q: &str) -> Vec<String> {
+        let photos = index.photos("", true, &Query::parse(q)).unwrap();
+        photos.into_iter().map(|p| p.rel).collect()
+    }
+
+    #[test]
+    fn shows_lists_the_photos_tagged_so_first_and_its_negation_leaves_them_out() {
+        let cache = tempfile::tempdir().unwrap();
+        let photos = [
+            ("a.jpg", "", Some([127, 0, 0])),
+            ("b.jpg", "", Some([0, 127, 0])),
+            ("clip.mp4", "RED", None),
+            ("green.jpg", "red", Some([5, 127, 0])),
+            ("yellow.jpg", "Farben/Red", Some([100, 100, 0])),
+            // Neither has the word as its last part.
+            ("c.jpg", "Infrared", Some([0, 127, 0])),
+            ("d.jpg", "Red/Evening", Some([0, 127, 0])),
+        ];
+        let index = tagged(cache.path(), &photos);
+        let red = ["yellow.jpg", "green.jpg", "clip.mp4", "a.jpg"];
+        assert_eq!(found(&index, "shows:red"), red);
+        assert_eq!(found(&index, "-shows:red"), ["b.jpg", "c.jpg", "d.jpg"]);
+        let both = found(&index, "shows:green shows:red");
+        assert_eq!(both, ["yellow.jpg", "green.jpg"]);
+        let red = ["clip.mp4", "a.jpg"];
+        assert_eq!(found(&index, "shows:red -shows:green"), red);
+    }
+
+    #[test]
+    fn shows_finds_photos_like_those_tagged_so_too() {
+        let cache = tempfile::tempdir().unwrap();
+        let (red, green, blue) = ([127, 0, 0], [0, 127, 0], [0, 0, 127]);
+        let mut photos = vec![
+            ("blue.jpg", "", Some(blue)),
+            ("green.jpg", "", Some(green)),
+            ("red.jpg", "", Some(red)),
+            // Its cosine is 0.07, over the words' cutoff and too far off for a tag so alike.
+            ("brown.jpg", "", Some([70, 45, 0])),
+        ];
+        photos.extend(["1.jpg", "2.jpg", "3.jpg"].map(|rel| (rel, "blue", Some(red))));
+        let index = tagged(cache.path(), &photos);
+        let like = ["1.jpg", "2.jpg", "3.jpg", "blue.jpg", "red.jpg"];
+        assert_eq!(found(&index, "shows:blue"), like);
+        // The words alone say what does not show it.
+        let not = ["brown.jpg", "green.jpg", "red.jpg"];
+        assert_eq!(found(&index, "-shows:blue"), not);
+    }
+
     #[test]
     fn shows_fails_as_its_own_error_with_content_search_off() {
         let index = Index::open_at(Path::new(":memory:")).unwrap();
@@ -465,7 +604,8 @@ pub(super) mod tests {
         }
     }
 
-    /// Times a search by content over 50,000 random vectors, which about 8 % of them pass.
+    /// Times a search by content over 50,000 random vectors, which about 8 % of them pass, for words
+    /// that are no tag, one of 300 tags on 10,000 photos and one on 10,000 alone.
     #[test]
     #[ignore = "a timing, run with --release --ignored --nocapture"]
     fn shows_in_50000_photos() {
@@ -474,29 +614,38 @@ pub(super) mod tests {
         let db = content_path_in(cache.path(), ID);
         index.attach_content(&db, |_| Ok(random(50_000))).unwrap();
         fill(&mut index, &["JPG"], 50_000);
-        let q = Query::parse("shows:boat");
-        for (what, run) in [
-            (
-                "photos",
-                &(|| index.photos("", true, &q).unwrap().len()) as &dyn Fn() -> usize,
-            ),
-            ("timeline", &|| {
-                index.timeline("", &q).unwrap().undated as usize
-            }),
-        ] {
-            let ms: Vec<f64> = (0..10)
-                .map(|_| {
-                    let started = std::time::Instant::now();
-                    run();
-                    started.elapsed().as_secs_f64() * 1000.0
-                })
-                .collect();
-            let best = ms.iter().copied().fold(f64::MAX, f64::min);
-            println!(
-                "bench shows {what} found={} first {:.0} ms, best {best:.0} ms",
-                run(),
-                ms[0]
-            );
+        (index.conn)
+            .execute_batch(
+                "INSERT INTO tags SELECT id, 'tag ' || ((id / 5 * (n * 2 + 1) + n) % 300)
+                 FROM photos, (SELECT 0 AS n UNION SELECT 1 UNION SELECT 2) WHERE id % 5 = 0;
+                 INSERT INTO tags SELECT id, 'many' FROM photos WHERE id % 5 = 1;",
+            )
+            .unwrap();
+        for words in ["boat", "tag 7", "many"] {
+            let q = Query::parse(&format!(r#"shows:"{words}""#));
+            for (what, run) in [
+                (
+                    "photos",
+                    &(|| index.photos("", true, &q).unwrap().len()) as &dyn Fn() -> usize,
+                ),
+                ("timeline", &|| {
+                    index.timeline("", &q).unwrap().undated as usize
+                }),
+            ] {
+                let ms: Vec<f64> = (0..10)
+                    .map(|_| {
+                        let started = std::time::Instant::now();
+                        run();
+                        started.elapsed().as_secs_f64() * 1000.0
+                    })
+                    .collect();
+                let best = ms.iter().copied().fold(f64::MAX, f64::min);
+                println!(
+                    "bench shows {words} {what} found={} first {:.0} ms, best {best:.0} ms",
+                    run(),
+                    ms[0]
+                );
+            }
         }
     }
 

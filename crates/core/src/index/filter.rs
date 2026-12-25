@@ -3,9 +3,12 @@
 //! Texts are compared by `instr` on `fold`ed columns, so a `%` or `_` a user types is a character
 //! like any other, and a tag or folder is matched by `substr`, which has no wildcards either.
 
+use std::collections::HashSet;
+
+use rusqlite::Connection;
 use rusqlite::types::Value;
 
-use super::vectors::{HASH, Words, bytes};
+use super::vectors::{HASH, Words, bytes, shifted, tagged};
 use super::{flag_code, kind_code, label_code};
 use crate::query::{Query, Term};
 use crate::{Error, Result};
@@ -18,17 +21,29 @@ use crate::{Error, Result};
 /// (2026-12-25).
 const CUTOFF: f64 = 0.05;
 
+/// The part of the cosine that another photo of a tag can be expected to have ([`shifted`]) over
+/// which a search for the tag lists a photo, where that is more than the [`CUTOFF`]. It kept 99 % of
+/// the photos of 157 bird species and listed 9 % of a mixed library by a German name, where the words
+/// alone list 24 %. Twelve names such as "Holiday 2025", each on ten photos at random, listed 23 to
+/// 26 % on average, and 23 % by their words alone (2026-12-25).
+const LIKE: f64 = 0.6;
+
 /// `q` as a condition, the values its `?2`, `?3`… take, in order, as the statement it goes into
-/// binds `?1` itself, and how close a photo comes to what `q` wants shown, `None` where it wants
-/// nothing shown. `words` makes the vector of a `shows:`, `None` with content search off.
+/// binds `?1` itself, and what its `ORDER BY` begins with for the photos that show best what `q`
+/// wants to come first. `words` makes the vector of a `shows:`, `None` with content search off.
+///
+/// The photos with a tag of the words of a `shows:` come first and need no vector, as the user said
+/// what they show, and the others by the words' vector moved towards theirs. A `-shows:` leaves the
+/// tagged ones out too and goes by the words alone for the rest.
 ///
 /// The words' vectors are made here and bound, so each is made once a statement, and an error of
 /// `words` stays what it is, where one raised inside an SQL function comes back as its text alone.
 pub(super) fn condition(
     q: &Query,
     words: Option<&Words>,
-) -> Result<(String, Vec<Value>, Option<String>)> {
-    let mut shown = Vec::new();
+    conn: &Connection,
+) -> Result<(String, Vec<Value>, String)> {
+    let (mut said, mut close) = (Vec::new(), Vec::new());
     let mut values = Vec::new();
     let mut param = |value: Value| {
         values.push(value);
@@ -87,13 +102,26 @@ pub(super) fn condition(
             Term::Kind(kind) => format!("kind = {}", param(kind_code(*kind).into())),
             Term::Shows(text) => {
                 let vector = words.ok_or(Error::ContentOff)?(text)?;
+                let tags = named(conn, text)?;
+                let (vector, another) = match filter.negated || tags.is_empty() {
+                    true => (bytes(&vector), 0.0),
+                    false => shifted(conn, &vector, &tags)?,
+                };
                 let closeness = format!(
                     "closeness((SELECT vector FROM content.vectors WHERE hash = {HASH}), {})",
-                    param(bytes(&vector).into())
+                    param(vector.into())
                 );
-                let cond = format!("{closeness} > {CUTOFF}");
+                let mut cond = format!("{closeness} > {}", CUTOFF.max(LIKE * another));
                 if !filter.negated {
-                    shown.push(closeness);
+                    close.push(closeness);
+                }
+                if !tags.is_empty() {
+                    let tags: Vec<String> = tags.into_iter().map(|t| param(t.into())).collect();
+                    let has = format!("({})", tagged(&tags.join(", ")));
+                    cond = format!("{has} OR {cond}");
+                    if !filter.negated {
+                        said.push(has);
+                    }
                 }
                 cond
             }
@@ -111,8 +139,21 @@ pub(super) fn condition(
         true => "1".to_string(),
         false => conds.join(" AND "),
     };
-    let closeness = (!shown.is_empty()).then(|| shown.join(" + "));
-    Ok((cond, values, closeness))
+    let sums = [said, close].into_iter().filter(|sum| !sum.is_empty());
+    let first = sums.map(|sum| format!("{} DESC, ", sum.join(" + ")));
+    Ok((cond, values, first.collect()))
+}
+
+/// The user's tags that are `words` or end in them behind a `/`, whatever the case. They are compared
+/// here, since a library has few tags beside the photos that have them.
+fn named(conn: &Connection, words: &str) -> Result<Vec<String>> {
+    let folded = |tag: &str| format!("/{}", tag.to_lowercase());
+    let mut stmt = conn.prepare_cached("SELECT tag FROM tags")?;
+    let tags = stmt.query_map([], |r| r.get(0))?;
+    // `SELECT DISTINCT` takes 11 ms for 40,000 rows, five times as long as reading them.
+    let mut tags: HashSet<String> = tags.collect::<rusqlite::Result<_>>()?;
+    tags.retain(|tag| folded(tag).ends_with(&folded(words)));
+    Ok(tags.into_iter().collect())
 }
 
 /// The photo's name, title, caption, camera or one of its tags holds the folded text at `p`.

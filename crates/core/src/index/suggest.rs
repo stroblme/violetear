@@ -6,7 +6,7 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 use rusqlite::{OptionalExtension, params};
 
 use super::Index;
-use super::vectors::{HASH, Vector, bytes, closeness};
+use super::vectors::{HASH, Vector, bytes, closeness, dot, unit};
 use crate::{Error, Result};
 
 /// The words a photo may be tagged with, a line each with its names in the languages of the first
@@ -207,7 +207,6 @@ impl Own {
         if self.files.len() - usize::from(itself) < PHOTOS {
             return None;
         }
-        let dot = |a: &[f32], b: &[f32]| -> f32 { a.iter().zip(b).map(|(a, b)| a * b).sum() };
         let (along, square) = (dot(photo, &self.sum), dot(&self.sum, &self.sum));
         // The photo's own part in both, which would only say that it is like itself.
         let part = if itself { 1.0 } else { 0.0 };
@@ -244,13 +243,6 @@ fn by_closeness<'a, 'b>(
 /// The last part of a tag, which names it without what it is nested in.
 fn last(tag: &str) -> &str {
     tag.rsplit('/').next().unwrap_or(tag)
-}
-
-/// `vector` as the store's blob holds it at the length 1, so each photo weighs the same in a mean.
-fn unit(vector: &[u8]) -> Vec<f32> {
-    let values = vector.iter().map(|&v| i32::from(v as i8));
-    let length = (values.clone().map(|v| v * v).sum::<i32>() as f32).sqrt();
-    values.map(|v| v as f32 / length).collect()
 }
 
 #[cfg(test)]
