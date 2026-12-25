@@ -6,6 +6,8 @@
 //! under the busy timeout and never fails at once with "database is locked".
 
 mod filter;
+#[cfg(feature = "content")]
+mod suggest;
 mod vectors;
 
 use std::collections::{BTreeMap, HashMap};
@@ -179,6 +181,9 @@ pub struct Index {
     conn: Connection,
     /// What makes the vector of a search's words, `None` with content search off.
     words: Option<Box<Words>>,
+    /// The user's tags as a suggestion last read them.
+    #[cfg(feature = "content")]
+    own: Option<suggest::OwnTags>,
 }
 
 /// Where the index of the library at `root` lives under `cache`: `index/<hash>.db`, the hash
@@ -231,7 +236,12 @@ impl Index {
                 .map_err(failed)?;
         }
         tx.commit().map_err(failed)?;
-        Ok(Index { conn, words: None })
+        Ok(Index {
+            conn,
+            words: None,
+            #[cfg(feature = "content")]
+            own: None,
+        })
     }
 
     /// Every folder of the library, the root being `""`, sorted by path.

@@ -5,7 +5,7 @@
 
 use rusqlite::types::Value;
 
-use super::vectors::{VECTOR, Words, bytes};
+use super::vectors::{HASH, Words, bytes};
 use super::{flag_code, kind_code, label_code};
 use crate::query::{Query, Term};
 use crate::{Error, Result};
@@ -87,7 +87,10 @@ pub(super) fn condition(
             Term::Kind(kind) => format!("kind = {}", param(kind_code(*kind).into())),
             Term::Shows(text) => {
                 let vector = words.ok_or(Error::ContentOff)?(text)?;
-                let closeness = format!("closeness({VECTOR}, {})", param(bytes(&vector).into()));
+                let closeness = format!(
+                    "closeness((SELECT vector FROM content.vectors WHERE hash = {HASH}), {})",
+                    param(bytes(&vector).into())
+                );
                 let cond = format!("{closeness} > {CUTOFF}");
                 if !filter.negated {
                     shown.push(closeness);

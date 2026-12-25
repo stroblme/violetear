@@ -4,7 +4,8 @@
 //! a file of its own for each model that every index searching by content attaches. A photo finds
 //! its vector through `photos.blake3` alone, so the vector outlives a rename and an index rebuilt
 //! for its schema. Both leave that column NULL until the analysis pass has hashed the file again,
-//! which then finds the vector ([`Index::has_vector`]) and does not make it again.
+//! which then finds the vector ([`Index::has_vector`]) and does not make it again. Beside them lie
+//! the vectors of the words tags are suggested by (`suggest`).
 
 use std::fs::File;
 use std::path::{Path, PathBuf};
@@ -29,14 +30,14 @@ pub(super) const PENDING: &str = "(kind = 0 OR kind = 1
          AND stem(rel) NOT IN (SELECT stem(rel) FROM photos WHERE kind = 0))
      AND NOT EXISTS (SELECT 1 FROM content.vectors WHERE hash = photos.blake3)";
 
-/// The vector a photo is searched by, its own or, for a RAW beside its rendered partner, which gets
-/// none, the partner's, so a pair is found whole. The files of its stem lie between `<stem>.` and
-/// `<stem>/`, the next character, in the index of `rel`.
-pub(super) const VECTOR: &str = "(SELECT vector FROM content.vectors WHERE hash = IFNULL(
+/// The hash of the file whose vector a photo is searched by, its own or, for a RAW beside its
+/// rendered partner, which gets no vector, the partner's, so a pair is found whole. The files of its
+/// stem lie between `<stem>.` and `<stem>/`, the next character, in the index of `rel`.
+pub(super) const HASH: &str = "IFNULL(
      CASE photos.kind WHEN 1 THEN (SELECT rendered.blake3 FROM photos AS rendered
          WHERE rendered.rel > stem(photos.rel) || '.' AND rendered.rel < stem(photos.rel) || '/'
              AND rendered.kind = 0 AND stem(rendered.rel) = stem(photos.rel)) END,
-     photos.blake3))";
+     photos.blake3)";
 
 /// Where the vectors of the model `id` live under `cache`: `content/<id>.db`, beside the model's
 /// own files.
@@ -113,6 +114,10 @@ impl Index {
 
     /// Let go of the store, after which `shows:` fails as [`Error::ContentOff`] again.
     pub fn detach_content(&mut self) -> Result<()> {
+        #[cfg(feature = "content")]
+        {
+            self.own = None;
+        }
         if self.words.take().is_some() {
             self.conn.execute("DETACH content", [])?;
         }
@@ -160,7 +165,7 @@ pub fn put_hash(tx: &Transaction, id: i64, mtime_ns: i64, hash: &blake3::Hash) -
 
 /// The cosine of the angle between two vectors as [`bytes`] writes them, `None` for the empty vector
 /// of a file that does not decode.
-fn closeness(a: &[u8], b: &[u8]) -> Option<f64> {
+pub(super) fn closeness(a: &[u8], b: &[u8]) -> Option<f64> {
     if a.len() != b.len() {
         return None;
     }
@@ -179,11 +184,13 @@ pub(super) fn bytes(vector: &Vector) -> Vec<u8> {
     vector.iter().map(|v| *v as u8).collect()
 }
 
-/// Make the store at `db` where there is none.
+/// Make the store at `db` where there is none, and in one from before the words had vectors their
+/// table.
 fn make(db: &Path) -> rusqlite::Result<()> {
     Connection::open(db)?.execute_batch(
         "PRAGMA journal_mode = WAL;
-         CREATE TABLE IF NOT EXISTS vectors(hash BLOB PRIMARY KEY, vector BLOB NOT NULL);",
+         CREATE TABLE IF NOT EXISTS vectors(hash BLOB PRIMARY KEY, vector BLOB NOT NULL);
+         CREATE TABLE IF NOT EXISTS words(word TEXT PRIMARY KEY, vector BLOB NOT NULL);",
     )
 }
 
@@ -207,17 +214,17 @@ fn remove_others(db: &Path) {
 }
 
 #[cfg(test)]
-mod tests {
+pub(super) mod tests {
     use super::super::tests::put_image;
     use super::super::{Lacking, SCHEMA_VERSION, remove};
     use super::*;
     use crate::photo::Exif;
     use crate::query::Query;
 
-    const ID: &str = "0123456789abcdef";
+    pub(crate) const ID: &str = "0123456789abcdef";
 
     /// The index `name` under `cache` with the store attached, and the words red, green and blue.
-    fn open(cache: &Path, name: &str) -> Index {
+    pub(crate) fn open(cache: &Path, name: &str) -> Index {
         let mut index = Index::open_at(&cache.join("index").join(name)).unwrap();
         let words = |text: &str| match text {
             "red" => Ok(colour([127, 0, 0])),
@@ -230,7 +237,7 @@ mod tests {
     }
 
     /// A vector on three axes, as the stand-in model makes them.
-    fn colour(rgb: [i8; 3]) -> Vector {
+    pub(crate) fn colour(rgb: [i8; 3]) -> Vector {
         std::array::from_fn(|i| rgb.get(i).copied().unwrap_or(0))
     }
 
@@ -509,7 +516,7 @@ mod tests {
 
     /// `photos` photos of each of `exts` that share their stems, 500 stems a folder, the first of
     /// each with a random vector.
-    fn fill(index: &mut Index, exts: &[&str], photos: usize) {
+    pub(crate) fn fill(index: &mut Index, exts: &[&str], photos: usize) {
         let tx = index.write_tx().unwrap();
         for i in 0..photos {
             for (at, ext) in exts.iter().enumerate() {

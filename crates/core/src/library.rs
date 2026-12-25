@@ -8,7 +8,8 @@
 //!
 //! Once a walk is done the worker measures each rendered photo it has not measured at its mtime
 //! (`quality`), a small batch at a time between the watcher's news, and with content search on
-//! makes the vector of each photo the store knows none of (`content`).
+//! makes the vector of each photo the store knows none of (`content`), and between those batches
+//! the vectors of the words it suggests tags by.
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::panic::{AssertUnwindSafe, UnwindSafe, catch_unwind};
@@ -103,6 +104,11 @@ const ANALYSE_BATCH: usize = 16;
 /// The analysis pass's threads, each holding a whole decoded photo, about 72 MB for a 24 MP
 /// JPEG, so four keep its memory bounded and leave the other cores to the window.
 const ANALYSE_THREADS: usize = 4;
+
+/// Words the pass makes the vectors of after each batch of photos, about a second's work on a busy
+/// machine, so neither waits long for the other.
+#[cfg(feature = "content")]
+const WORD_BATCH: usize = 8;
 
 /// What the worker is asked to do.
 enum Msg {
@@ -487,6 +493,18 @@ impl Library {
         attached
     }
 
+    /// Up to five tags for the photo at `rel` that it has not got, going by what it shows. First come
+    /// the user's own whose photos it looks like, and then words in `language`, a code such as `de`,
+    /// or in English where the list has none in it. In place of a word that ends one of the user's
+    /// tags, in whichever language, comes that tag.
+    ///
+    /// There are none where nothing is close enough, and none for a photo without a vector. Without
+    /// content search it fails as [`Error::ContentOff`].
+    #[cfg(feature = "content")]
+    pub fn suggested_tags(&self, rel: &str, language: &str) -> Result<Vec<String>> {
+        self.index().suggested_tags(rel, language)
+    }
+
     /// Stop the worker, which ends at the next folder or batch it takes up, while the reads go
     /// on from the index as it is. A window stops the library it lets go of, which a long query
     /// may still hold, so the next one's worker waits for no more than that ([`worker_lock`]).
@@ -602,6 +620,8 @@ fn work(
         stop,
         measuring: false,
         lacking: None,
+        #[cfg(feature = "content")]
+        words: false,
         model: None,
         pass: None,
     };
@@ -623,6 +643,13 @@ fn work(
                     tracing::warn!("analysing {}: {e}", root.display());
                     false
                 });
+                #[cfg(feature = "content")]
+                {
+                    unanalysed |= worker.make_words().unwrap_or_else(|e| {
+                        tracing::warn!("making words for {}: {e}", root.display());
+                        false
+                    });
+                }
                 continue;
             }
             Err(TryRecvError::Empty) => match asked.recv() {
@@ -670,6 +697,9 @@ struct Worker<'a> {
     /// The photos the pass has left of the list it took after the last news, `None` until it takes
     /// one.
     lacking: Option<std::vec::IntoIter<Lacking>>,
+    /// Whether the store may lack words to suggest tags by, until it lacks none or the model fails.
+    #[cfg(feature = "content")]
+    words: bool,
     /// What makes the photos' vectors while content search is on, the index then having its store.
     model: Option<Arc<Model>>,
     /// Held while the pass makes vectors, so the model stays loaded between its batches.
@@ -716,6 +746,10 @@ impl Worker<'_> {
             return Ok(());
         }
         (self.lacking, self.model, self.pass) = (None, None, None);
+        #[cfg(feature = "content")]
+        {
+            self.words = content.is_some();
+        }
         attach(&mut self.index, content.as_ref())?;
         self.model = content.map(|(model, _)| model);
         Ok(())
@@ -783,6 +817,9 @@ impl Worker<'_> {
         };
         let batch: Vec<Lacking> = lacking.by_ref().take(ANALYSE_BATCH).collect();
         if batch.is_empty() {
+            // Kept until the next news, so the words going on alone do not have it listed again, nor
+            // a photo that cannot be read tried again.
+            self.lacking = Some(lacking);
             return Ok(false);
         }
         let root = self.root;
@@ -844,6 +881,34 @@ impl Worker<'_> {
         }
         self.lacking = Some(lacking);
         Ok(left > 0)
+    }
+
+    /// Make the vectors of a few of the words tags are suggested by, on the pass's own threads.
+    /// Whether more may wait. No [`Event`] tells of them, and with none lacking the model is not
+    /// asked, so its text part stays unloaded.
+    ///
+    /// A word the model fails on is skipped for good, while a model that fails on the whole batch
+    /// ends the words until content search is set again.
+    #[cfg(feature = "content")]
+    fn make_words(&mut self) -> Result<bool> {
+        use rayon::prelude::*;
+        let (Some(analysers), Some(model), true) = (&self.analysers, &self.model, self.words)
+        else {
+            return Ok(false);
+        };
+        // Asked each time, as other libraries' passes make them too.
+        let mut words = self.index.lacking_words()?;
+        words.truncate(WORD_BATCH);
+        let made: Vec<Result<Vector>> =
+            analysers.install(|| words.par_iter().map(|word| model.word(word)).collect());
+        self.words = made.iter().any(Result::is_ok);
+        if self.words {
+            let made: Vec<_> = (words.into_iter().zip(made.into_iter().map(Result::ok))).collect();
+            self.index.put_words(&made)?;
+        } else if let Some(Err(e)) = made.first() {
+            tracing::warn!("no words to suggest tags by: {e}");
+        }
+        Ok(self.words)
     }
 }
 
@@ -1348,6 +1413,8 @@ mod tests {
             stop,
             measuring: false,
             lacking: None,
+            #[cfg(feature = "content")]
+            words: false,
             model: None,
             pass: None,
         }
@@ -1801,6 +1868,81 @@ mod tests {
                 let again: usize = said(&heard).iter().map(|(photos, _)| photos).sum();
                 assert_eq!(again, photos - made);
                 assert_eq!(showing(&worker.index, "red").len(), photos);
+            }
+        }
+
+        /// The words' vectors are made with no photo left to look at, told of by nothing and once for
+        /// all libraries, as the second model has no text part to make them with.
+        #[test]
+        fn the_words_are_made_without_a_photo_and_only_once() {
+            let root = tempfile::tempdir_in("/tmp").unwrap();
+            fs::write(root.path().join("notes.txt"), "no photo").unwrap();
+            let cache = tempfile::tempdir().unwrap();
+            let (events, heard) = mpsc::channel();
+            let stop = AtomicBool::new(false);
+            let mut worker = worker(root.path(), cache.path(), &events, &stop);
+            worker.walk("").unwrap();
+            let (files, textless) = model();
+            fs::remove_file(files.path().join("text.onnx")).unwrap();
+            let (_files, good) = model();
+            let store = index::content_path_in(cache.path(), good.id());
+            let mut lacking = Vec::new();
+            for (model, more) in [(&textless, false), (&good, true), (&textless, false)] {
+                let content = Some((model.clone(), store.clone()));
+                worker.set_content(content).unwrap();
+                assert!(!worker.analyse().unwrap());
+                assert_eq!(worker.make_words().unwrap(), more);
+                while worker.make_words().unwrap() {}
+                lacking.push(worker.index.lacking_words().unwrap().len());
+            }
+            assert!(
+                lacking[0] > WORD_BATCH && lacking[1..] == [0, 0],
+                "{lacking:?}"
+            );
+            assert_eq!(said(&heard), []);
+        }
+
+        #[test]
+        fn suggesting_tags_changes_nothing() {
+            let root = tempfile::tempdir_in("/tmp").unwrap();
+            for n in 0..4 {
+                let red = [230, 20, 20 + n];
+                plain(&root.path().join(format!("{n}.png")), red);
+            }
+            let cache = tempfile::tempdir().unwrap();
+            let (library, events) = Library::open_at(root.path(), cache.path()).unwrap();
+            assert_eq!(analysed(&events, 4), 0);
+            let off = library.suggested_tags("0.png", "de");
+            assert_eq!(off, Err(Error::ContentOff));
+            let meta = Meta {
+                tags: vec!["Reise/Abend".to_string()],
+                ..Default::default()
+            };
+            for rel in ["1.png", "2.png", "3.png"] {
+                library.set_meta(rel, &meta).unwrap();
+            }
+            let (_files, model) = model();
+            library.set_content(Some(model)).unwrap();
+            assert_eq!(analysed(&events, 4), 0);
+            let state = || {
+                let photos = library.photos_under("", &Query::default()).unwrap();
+                let files = fs::read_dir(root.path()).unwrap().count();
+                (photos, files, library.index().connection().total_changes())
+            };
+            let before = state();
+            assert_eq!(
+                library.suggested_tags("0.png", "de").unwrap()[0],
+                "Reise/Abend"
+            );
+            assert_eq!(state(), before);
+            // The worker goes on to the words by itself.
+            let started = std::time::Instant::now();
+            while !library.index().lacking_words().unwrap().is_empty() {
+                assert!(
+                    started.elapsed() < Duration::from_secs(60),
+                    "words are left"
+                );
+                std::thread::sleep(Duration::from_millis(20));
             }
         }
     }

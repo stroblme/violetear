@@ -81,14 +81,14 @@ impl Drop for Pass {
 /// when it goes, so a search that is only listed again does not load it again.
 #[derive(Default)]
 struct Words {
-    part: Option<TextPart>,
+    /// With when it was last needed.
+    part: Option<(Arc<TextPart>, Instant)>,
     kept: Vec<(String, Vector)>,
 }
 
 struct TextPart {
     tokenizer: Tokenizer,
     model: rten::Model,
-    used: Instant,
 }
 
 impl Model {
@@ -134,34 +134,47 @@ impl Model {
         let words = words.to_lowercase();
         // Held throughout, so of two that ask for the same words the second finds them kept.
         let mut held = lock(&self.words);
-        let Words { part, kept } = &mut *held;
-        if let Some((_, vector)) = kept.iter().find(|(asked, _)| *asked == words) {
+        if let Some((_, vector)) = held.kept.iter().find(|(asked, _)| *asked == words) {
             return Ok(*vector);
         }
-        let path = self.dir.join(TEXT);
-        let part = match part {
-            Some(part) => part,
-            none => {
-                let json = self.dir.join(TOKENIZER);
+        let threads = std::thread::available_parallelism().map_or(1, |cores| cores.get().min(4));
+        let part = self.text_part(&mut held)?;
+        let vector = self.say(&part, &words, threads)?;
+        held.kept.truncate(KEPT - 1);
+        held.kept.insert(0, (words, vector));
+        Ok(vector)
+    }
+
+    /// What `word` says, one of the hundreds the analysis pass makes for the suggested tags. The work
+    /// takes one thread, as a photo does, and a search asked meanwhile neither waits for it nor loses
+    /// its own words that are kept.
+    pub fn word(&self, word: &str) -> Result<Vector> {
+        let part = self.text_part(&mut lock(&self.words))?;
+        self.say(&part, &word.to_lowercase(), 1)
+    }
+
+    /// The text part, loaded where it is not and kept for another [`IDLE`].
+    fn text_part(&self, words: &mut Words) -> Result<Arc<TextPart>> {
+        let part = match &words.part {
+            Some((part, _)) => part.clone(),
+            None => {
+                let (json, path) = (self.dir.join(TOKENIZER), self.dir.join(TEXT));
                 let tokenizer = apart(&json, 1, |_| tokenizers::from_json_file(&json))?;
                 let model = apart(&path, 1, |_| load(&path))?;
                 let words = Arc::downgrade(&self.words);
                 std::thread::spawn(move || let_go(&words, IDLE));
-                none.insert(TextPart {
-                    tokenizer,
-                    model,
-                    used: Instant::now(),
-                })
+                Arc::new(TextPart { tokenizer, model })
             }
         };
-        let threads = std::thread::available_parallelism().map_or(1, |cores| cores.get().min(4));
-        let vector = apart(&path, threads, |options| {
-            run(&part.model, tokens(&part.tokenizer, &words)?, options)
-        })?;
-        part.used = Instant::now();
-        kept.truncate(KEPT - 1);
-        kept.insert(0, (words, vector));
-        Ok(vector)
+        words.part = Some((part.clone(), Instant::now()));
+        Ok(part)
+    }
+
+    /// What `words` say to `part`, worked out on `threads` threads.
+    fn say(&self, part: &TextPart, words: &str, threads: usize) -> Result<Vector> {
+        apart(&self.dir.join(TEXT), threads, |options| {
+            run(&part.model, tokens(&part.tokenizer, words)?, options)
+        })
     }
 }
 
@@ -171,7 +184,7 @@ fn let_go(words: &Weak<Mutex<Words>>, idle: Duration) {
         std::thread::sleep(idle);
         let Some(words) = words.upgrade() else { return };
         let mut words = lock(&words);
-        if (words.part.as_ref()).is_none_or(|part| part.used.elapsed() >= idle) {
+        if (words.part.as_ref()).is_none_or(|(_, used)| used.elapsed() >= idle) {
             words.part = None;
             drop(words);
             trim();
