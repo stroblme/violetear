@@ -121,6 +121,7 @@ It follows the [GNOME Human Interface Guidelines](https://developer.gnome.org/hi
 - **Stacks** (`stack`) are worked out from the photos a query returns each time it runs, so nothing about them is stored and a stack holds only what the query matched.
   Partners stack first under their rendered file, the JPEG of a RAW+JPEG pair, and sit where it does, so a RAW without a capture time of its own sits beside its JPEG, and the phone's grid stops there (`stack::partners`).
   A burst then chains the stacks of one folder and one camera whose tops were taken at most `burst_gap_s` apart, a second by default, its first shot on top.
+  A search by content stacks its photos the same way and then puts each stack where its closest photo stands, with that photo or the rendered file beside it on top (`stack::closest`).
 - **The timeline** counts the photos a query matches on each day of their capture time, the undated apart, and sums the days into months and years.
   A file with no capture time of its own, as a RAW of a camera rawler does not know reads none, counts on its partner's day, the earliest of the files of its folder that share its stem.
   While the grid shows stacks the window counts the stacks of the whole library instead, each once on the day of its first photo with a capture time (user decision 2026-12-16), which reads every photo at each burst of news, about 270 ms for 50,000 photos against 47 ms for the index's own count, so the timeline counts one burst at a time.
@@ -141,13 +142,14 @@ It follows the [GNOME Human Interface Guidelines](https://developer.gnome.org/hi
 - **A search is one text with qualifiers**, as `rating:>=4 tag:beach taken:2026 -flag:reject`.
   The qualifiers are `rating:`, `flag:`, `label:`, `tag:` (the tag or one nested under it), `taken:` (a year, a month, a day, a span `a..b`, the last days, weeks, months or years up to today as `last-30-days`, or `none` for a photo with no capture time), `camera:`, `path:` (a piece of the path), `folder:` (the folder or one below it, named from the root), `kind:` and, once content search is on, `shows:` (words for what the photo shows), and a `-` before one leaves out what it names.
   Each word that is no qualifier has to be in a photo's name, title, caption, tags or camera, a quoted text is matched whole, and case never matters.
-- **Content search** finds photos by what they show, as `shows:"dog on a beach"`, and is decided but not built yet (user decisions 2026-12-24).
+- **Content search** finds photos by what they show, as `shows:"dog on a beach"`, on the desktop for the libraries on this machine (user decisions 2026-12-24), while the phone and the libraries elsewhere are still to come.
   An image model turns each photo into a vector once and a text model turns the words searched for into another, so the photos whose vectors lie closest to the words' come first, and the other qualifiers narrow them as in any search.
   It stays off until the user switches it on, which downloads the model of about 380 MB once and checks its hash, and from then on nothing about it leaves the machine.
 - **Its model** is SigLIP 2 B/32 (Apache-2.0) with its whole vocabulary, so a search may be typed in many languages.
   colibri converts the model itself and hosts the files with its releases, since the int8 files offered ready-made lose 26 points of recall in English and 36 in German where colibri's lose about one.
   On 900 captioned photos of Crossmodal-3600 its recall, the mean of that at 1, 5 and 10, is 85 % in English and 91 % in German, and the larger B/16 gains two points for about three times the work a photo.
   The words are lowercased first, as German captions with their capitals found their photos far less often in the trial.
+  The About dialog credits it as a changed copy, with RTen and the tokenizers library beside it.
 - **It runs on the CPU through RTen**, a runtime in pure Rust, which covers the desktop, the static server and Android alike.
   ONNX Runtime through `ort` takes about 70 % of the time a photo, but it has no library for the static server and did not link for Android as it comes.
   A photo takes about 36 ms over four threads of an i7-1260P, each thread on a photo of its own and all to share one loaded model, and a search 50 to 90 ms once the text part is loaded, which takes a second and about 400 MB, so it loads with the first search and goes again after a while.
@@ -155,6 +157,7 @@ It follows the [GNOME Human Interface Guidelines](https://developer.gnome.org/hi
 - **The vectors are a cache of colibri's own**, so neither a sidecar nor the library holds anything of them, and no tag is made from them.
   They lie under each file's blake3 hash in one store for all libraries, `~/.cache/colibri/content/<the model's id>.db`, so they outlive an index rebuilt for a new schema, and a photo renamed or moved finds its own again once its file is hashed.
   Each index attaches the store to its connection (`index::vectors`), which removes the stores of other models.
+  A RAW beside its rendered file has no vector and is found by that file's, so a pair is found whole and an edit of it reaches both.
   A vector is 768 bytes, which costs no recall against full precision, and a search compares all of them, since 50,000 took about a quarter of a second in a trial outside the app and need no vector database.
 - **The analysis pass makes them** from the 512 px picture it decodes anyway, a RAW+JPEG pair through its JPEG and a lone RAW through its embedded picture, while a video has none.
   It hashes a file before it decodes it, so a photo that was renamed or lies in another library too costs a read alone.
@@ -166,6 +169,7 @@ It follows the [GNOME Human Interface Guidelines](https://developer.gnome.org/hi
 - **`Library::set_content` switches it on and off** in an open library at any time, for the caller's connection and the worker's alike, and the pass then starts, or ends after the batch under way.
   A library without a pass answers from the vectors the others made, while a loose folder keeps content search off.
   The window opens one model off its main loop and gives it to the local libraries of every window, and takes it back as the switch goes off (`content.rs`).
+  Each window then asks its search by content again, as it does after each burst of the pass's batches, which say whether they made vectors alone, so the similar photos and quality views only look again for new measures.
 - **A search always finds something**, as "x-ray of a hand" scores as high among photos without one as a true match does, so the results are called the closest matches and never the photos that show it.
   A cutoff at a cosine of 0.07 only takes off the tail, where 14 common words kept three quarters of the photos whose captions name them in English and two thirds in German.
 - **The phone makes its own vectors** while it charges and lies idle, since nothing carries the desktop's over and the photos taken from the camera may never reach the desktop.
@@ -737,8 +741,16 @@ It follows the [GNOME Human Interface Guidelines](https://developer.gnome.org/hi
 
 - A `GtkGridView` of the folder's photos in capture order, under a `GtkSearchBar` that stays hidden until Find (`Ctrl+F`) shows it over the grid or Search Photos (`Ctrl+Shift+F`) brings the grid to the front with it from any tab, as accent's find bar and Search pane come up.
   Its text is a search (`Query::parse`) over the folder, asked again as it is typed, and a key pressed as the bar slides in reaches it, a BackSpace or an arrow too.
+  While content search is on, a flat button under the entry offers the plain words typed as a search by content, as Photos That Show “dog on a beach”, and pressing it turns them into a `shows:` after the qualifiers, which stay as they are (`grid/offer.rs`).
+  Down or Tab reaches the button from the entry, it takes no room while there are no plain words, and its press hands the keyboard to the photos as Enter does, or back to the entry where nothing is found.
   Enter keeps the search and hands the keyboard to the photos, and Escape there or in the bar, or its close button, hides the bar and shows the whole folder again, the query kept for when it shows again, as accent's find bar keeps its own.
 - A query runs on a worker, and its answer is merged into the store by path, keeping each photo that stays as the same item, so a change, a removal or a walk's end changes only the rows it touches and never moves the scroll, the selection or the thumbnails.
+- A search by content lists the closest match first, which it selects and scrolls to, and a caption over the photos says Closest matches.
+  Every view that steps through the grid follows that order, and leaving the search scrolls to the photo still selected.
+  While the first search loads the text part the photos before stay shown under the operation bar, or a blank page in place of an empty one.
+  Only one such search runs at a time, so of the words typed meanwhile the last are answered and no others.
+  Photos the analysis pass gets to later take their places among the results, and neither the selection nor the photos on screen move for them.
+  Over 50,000 photos the results showed about 0.9 s after the last key, the entry's own delay of 150 ms included, where the index alone took 0.16 s and a search by name shows after about 0.6 s (on AMCOMP at a load of 5 to 6, 2026-12-25).
 - A cell is the thumbnail in a square, 168 px by default, over a strip with the stars, the colour label's dot in GNOME's palette and a pick's check or a reject's cross, and a rejected photo is dimmed.
   The strip sits under the photo, so it reads in the theme's own colours over any photo, and only a RAW or Video badge and an edited photo's pencil lie over it, on Adwaita's `.osd` pill.
   The badges and a stack's count sit on the corners of the photo as it is fitted into the square, so a landscape or a portrait carries them on itself and not on the empty band beside it.
@@ -764,6 +776,7 @@ It follows the [GNOME Human Interface Guidelines](https://developer.gnome.org/hi
   The grid keeps the stacks of its last answer, so opening or closing one lays the store out again without asking the library, and the loupe, compare and survey step through the store, which shows a closed stack's top alone.
 - A config's `burst_gap_s` that is negative or NaN joins no burst and one too large for a `Duration` joins every shot of a camera in a folder.
 - A folder without photos and a search without matches each say so in an `AdwStatusPage`, but while a library elsewhere is opening, whose photos are still on their way (Loading).
+  A search by content that finds nothing says how many photos the pass has yet to look at, that the model is still being downloaded or that the library cannot be searched so, and while the search is off the page has a button to Preferences in place of a toast at each key.
 
 ### Loupe
 
@@ -1159,6 +1172,7 @@ It follows the [GNOME Human Interface Guidelines](https://developer.gnome.org/hi
 - One `AdwDialog` with a `GtkSearchEntry` over a `GtkListView`, after accent's, matching what is typed fuzzily with accent's matcher (`fuzzy`), and a leading `>` switches to the commands.
 - Run a Command (`Ctrl+P`, `Ctrl+Shift+P`) lists the action table's commands that apply to the window as it stands, each with its label and chord, the ones picked in it lately first.
   A command that would do nothing is disabled (`Window::sync_front`), so the palette leaves it out, a photo's menu hides it and its chord goes on to the widget with the keyboard, as accent's `sync_applicable` does.
+- Search by Content (`win.search-content`) brings the grid's search bar up with `shows:""` and the caret between the quotes, or Preferences while content search is off, and has no chord.
 - Go to Photo (`Ctrl+E`) lists the library's photos by name over their folders, the ones opened lately in the loupe or compare first while nothing is typed, and the rest in the library's order once a worker has listed them.
   The list is kept until news that may change the photos' names, a photo removed or one it does not hold, or until the hidden folders change, so a write to a photo's sidecar keeps it and a second opening is instant, and the photos opened lately are kept for each library in the state directory, a photo gone from the library leaving them and a renamed one staying under its new name.
   Picking one opens it in the loupe, showing its folder in the grid first where the grid does not list it.
@@ -1257,7 +1271,7 @@ It follows the [GNOME Human Interface Guidelines](https://developer.gnome.org/hi
 
 - An `AdwPreferencesDialog` holds an Appearance group, with Theme as an `AdwComboRow` (System, Light, Dark, Solarized) and Focus Mode as an `AdwSwitchRow`, on by default and subtitled with what it fades, a Culling group with Auto Advance, off by default, Delete Whole Stacks, on by default, Edit RAW+JPEG Partners Together, on by default (user decision 2026-12-16), and Play Videos Automatically, on by default (user decision 2026-12-17), a Slideshow group with the Interval in seconds, 4 by default, the library's Hidden Folders, each with a button that shows it in the grid again, after accent's agent folders, and the Cameras logged in to over Wi-Fi, each with a button that removes it with its key and its password in the keyring, as removing a Nextcloud account does (user decision 2026-12-19).
   Add Folders… ends Hidden Folders for a library here, the folder chooser opened at the library root with several folders picked at once, and hides them as a folder's menu in the Folders pane does, while a pick outside the library is refused in a toast, as accent's Preferences adds an agent's folders (user decision 2026-12-19).
-- A Search by Content group after Culling holds one switch, off by default, which downloads the model into `~/.cache/colibri/content/model/` with the operation bar and its Stop, and `content_search` in the config turns true only once every file is there and its hash fits (`content.rs`).
+- A Search group after Culling holds one switch, Search by Content, off by default, which downloads the model into `~/.cache/colibri/content/model/` with the operation bar and its Stop, and `content_search` in the config turns true only once every file is there and its hash fits (`content.rs`).
   The switch shows on in every window while the one download runs and goes back to off as it is stopped or fails, while switching it off keeps the files and a cache cleared since counts as off, so nothing is ever downloaded unasked.
 - A destructive Restore Defaults `AdwButtonRow` ends it and keeps the recent libraries, the one reopened at startup, the smart albums, the presets, the export presets, the last import's template and mode, the Nextcloud accounts, the cameras logged in to over Wi-Fi and each library's hidden folders, since they are the user's and not settings with a default.
   It asks nothing first, as what it resets is two picks away from coming back.
