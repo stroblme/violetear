@@ -1,0 +1,360 @@
+//! Content search's model, SigLIP 2 B/32 run by RTen, which turns a photo and the words for what it
+//! shows into vectors that lie close to each other.
+//!
+//! The model is a folder of three files. `image.onnx` takes a photo as 256 × 256 pixels and
+//! `text.onnx` the tokens `tokenizer.json` cuts words into, and both answer with 768 values.
+
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError, Weak};
+use std::time::{Duration, Instant};
+
+use fast_image_resize::images::{Image, ImageRef};
+use fast_image_resize::{FilterType, PixelType, ResizeAlg, ResizeOptions, Resizer};
+use image::RgbaImage;
+use rten::{ModelOptions, RunOptions, ThreadPool, Value};
+use tokenizers::Tokenizer;
+
+use crate::{Error, Result, similar};
+
+/// The model's answer in bytes, scaled so that its largest value either way is 127. Its length is
+/// not 1, so how close two lie is their dot product over both lengths.
+pub type Vector = [i8; 768];
+
+const IMAGE: &str = "image.onnx";
+const TEXT: &str = "text.onnx";
+const TOKENIZER: &str = "tokenizer.json";
+
+/// The edge of the square a photo is squashed to.
+const EDGE: usize = 256;
+
+/// How many tokens the text part takes, and the one that ends them.
+const TOKENS: usize = 64;
+const END: i32 = 1;
+
+/// How long the text part, about 350 MB, is kept after a search that needed it.
+const IDLE: Duration = Duration::from_secs(3 * 60);
+
+/// How many words asked for are kept with their vectors.
+const KEPT: usize = 16;
+
+/// The model in a folder, shared by every thread that needs it. Each part loads at its first use,
+/// as the analysis pass needs only the one for photos and a search only the one for words.
+pub struct Model {
+    dir: PathBuf,
+    id: String,
+    image: Mutex<Option<Arc<rten::Model>>>,
+    words: Arc<Mutex<Words>>,
+}
+
+/// The text part while it is loaded, and the words last asked for with their vectors, which stay
+/// when it goes, so a search that is only listed again does not load it again.
+#[derive(Default)]
+struct Words {
+    part: Option<TextPart>,
+    kept: Vec<(String, Vector)>,
+}
+
+struct TextPart {
+    tokenizer: Tokenizer,
+    model: rten::Model,
+    used: Instant,
+}
+
+impl Model {
+    /// The model in `dir`, whose image part is read once for its hash.
+    pub fn open(dir: &Path) -> Result<Model> {
+        let hash = similar::content(&dir.join(IMAGE))?.to_hex();
+        Ok(Model {
+            dir: dir.to_path_buf(),
+            id: hash[..16].to_string(),
+            image: Mutex::default(),
+            words: Arc::default(),
+        })
+    }
+
+    /// The first 16 hex digits of the image part's blake3 hash, since the photos' vectors depend
+    /// on that file alone.
+    pub fn id(&self) -> &str {
+        &self.id
+    }
+
+    /// What `photo` shows. The work takes one thread, so a pass takes a photo on each of its own.
+    pub fn image(&self, photo: &RgbaImage) -> Result<Vector> {
+        let path = self.dir.join(IMAGE);
+        apart(&path, 1, |options| {
+            let mut held = lock(&self.image);
+            let model = match &*held {
+                Some(model) => model.clone(),
+                None => held.insert(Arc::new(load(&path)?)).clone(),
+            };
+            drop(held);
+            run(&model, pixels(photo)?, options)
+        })
+    }
+
+    /// Let go of the image part once a pass is done, which the next photo loads again.
+    pub fn release_image(&self) {
+        *lock(&self.image) = None;
+    }
+
+    /// What `words` say, whatever their case, which takes seconds while the text part loads.
+    pub fn text(&self, words: &str) -> Result<Vector> {
+        let words = words.to_lowercase();
+        // Held throughout, so of two that ask for the same words the second finds them kept.
+        let mut held = lock(&self.words);
+        let Words { part, kept } = &mut *held;
+        if let Some((_, vector)) = kept.iter().find(|(asked, _)| *asked == words) {
+            return Ok(*vector);
+        }
+        let path = self.dir.join(TEXT);
+        let part = match part {
+            Some(part) => part,
+            none => {
+                let json = self.dir.join(TOKENIZER);
+                let tokenizer = apart(&json, 1, |_| tokenizers::from_json_file(&json))?;
+                let model = apart(&path, 1, |_| load(&path))?;
+                let words = Arc::downgrade(&self.words);
+                std::thread::spawn(move || let_go(&words, IDLE));
+                none.insert(TextPart {
+                    tokenizer,
+                    model,
+                    used: Instant::now(),
+                })
+            }
+        };
+        let threads = std::thread::available_parallelism().map_or(1, |cores| cores.get().min(4));
+        let vector = apart(&path, threads, |options| {
+            run(&part.model, tokens(&part.tokenizer, &words)?, options)
+        })?;
+        part.used = Instant::now();
+        kept.truncate(KEPT - 1);
+        kept.insert(0, (words, vector));
+        Ok(vector)
+    }
+}
+
+/// Wait until no search has needed the text part for `idle`, looking that often, and let go of it.
+fn let_go(words: &Weak<Mutex<Words>>, idle: Duration) {
+    loop {
+        std::thread::sleep(idle);
+        let Some(words) = words.upgrade() else { return };
+        let mut words = lock(&words);
+        if (words.part.as_ref()).is_none_or(|part| part.used.elapsed() >= idle) {
+            words.part = None;
+            drop(words);
+            // glibc would keep some 200 MB of the tokenizer's many small pieces for the process.
+            // SAFETY: it takes no pointer and only hands unused pages back.
+            #[cfg(target_env = "gnu")]
+            unsafe {
+                libc::malloc_trim(0);
+            }
+            return;
+        }
+    }
+}
+
+fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
+    mutex.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+/// What RTen, the tokenizer and the resize fail with, told as an [`Error`] by [`apart`].
+type Failure = Box<dyn std::error::Error + Send + Sync>;
+
+/// Do `work` with the model's file at `path` on `threads` threads of its own. The calling thread
+/// sleeps meanwhile, where a rayon worker that waited for them itself would begin its pass's next
+/// photo, and that one the next. A file broken in a way that makes RTen panic is an error too.
+fn apart<T: Send>(
+    path: &Path,
+    threads: usize,
+    work: impl FnOnce(RunOptions) -> Result<T, Failure> + Send,
+) -> Result<T> {
+    let work = || {
+        let pool = Arc::new(ThreadPool::with_num_threads(threads));
+        pool.run(|| work(RunOptions::default().with_thread_pool(Some(pool.clone()))))
+    };
+    std::thread::scope(|scope| scope.spawn(work).join())
+        .unwrap_or_else(|_| Err("the file is broken".into()))
+        .map_err(|e| Error::Io(format!("{}: {e}", path.display())))
+}
+
+fn load(path: &Path) -> Result<rten::Model, Failure> {
+    let mut options = ModelOptions::with_all_ops();
+    Ok(options.prepack_weights(true).load_file(path)?)
+}
+
+/// What `model` answers to `input`, as a [`Vector`].
+fn run(model: &rten::Model, input: Value, options: RunOptions) -> Result<Vector, Failure> {
+    let takes = *model.input_ids().first().ok_or("it takes no input")?;
+    let answer = model.node_id("pooler_output")?;
+    let [out] = model.run_n(vec![(takes, input.into())], [answer], Some(options))?;
+    let (_, out) = out.into_shape_vec::<f32, 2>()?;
+    let largest = out.iter().fold(0.0, |most: f32, v| most.max(v.abs()));
+    let bytes: Vec<i8> = (out.iter())
+        .map(|v| (v / largest * 127.0).round() as i8)
+        .collect();
+    let vector = bytes.try_into();
+    vector.map_err(|_| format!("it answers with {} values", out.len()).into())
+}
+
+/// `photo` as the image part takes it and learned its photos, squashed to a square whatever its
+/// shape and without its alpha, its reds, its greens and then its blues from -1 to 1.
+fn pixels(photo: &RgbaImage) -> Result<Value, Failure> {
+    let (width, height) = photo.dimensions();
+    let photo = ImageRef::new(width, height, photo.as_raw(), PixelType::U8x4)?;
+    let mut square = Image::new(EDGE as u32, EDGE as u32, PixelType::U8x4);
+    let bilinear = ResizeAlg::Convolution(FilterType::Bilinear);
+    let options = ResizeOptions::new().resize_alg(bilinear).use_alpha(false);
+    Resizer::new().resize(&photo, &mut square, &options)?;
+    let plane = |c| square.buffer().iter().skip(c).step_by(4);
+    let planes = (0..3).flat_map(plane);
+    let planes = planes.map(|&v| f32::from(v) / 127.5 - 1.0).collect();
+    Ok(Value::from_shape([1, 3, EDGE, EDGE], planes)?)
+}
+
+/// `words` as the text part takes them, whose tokenizer ends them with [`END`] itself.
+fn tokens(tokenizer: &Tokenizer, words: &str) -> Result<Value, Failure> {
+    let encoded = tokenizer.encode(words, &Default::default()).wait()?;
+    let mut ids: Vec<i32> = encoded[0].ids().iter().map(|&id| id as i32).collect();
+    if ids.len() > TOKENS {
+        ids.truncate(TOKENS - 1);
+        ids.push(END);
+    }
+    ids.resize(TOKENS, 0);
+    Ok(Value::from_shape([1, TOKENS], ids)?)
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::atomic::{AtomicUsize, Ordering::SeqCst};
+
+    use rayon::prelude::*;
+
+    use super::*;
+    use crate::testing;
+
+    fn standin() -> (tempfile::TempDir, Model) {
+        let dir = tempfile::tempdir().unwrap();
+        testing::content_model(dir.path());
+        let model = Model::open(dir.path()).unwrap();
+        (dir, model)
+    }
+
+    fn photo(rgb: [u8; 3]) -> RgbaImage {
+        let [r, g, b] = rgb;
+        RgbaImage::from_pixel(60, 40, image::Rgba([r, g, b, 255]))
+    }
+
+    fn cosine(a: &Vector, b: &Vector) -> f32 {
+        let dot = |a: &Vector, b: &Vector| -> f32 {
+            (a.iter().zip(b))
+                .map(|(&a, &b)| f32::from(a) * f32::from(b))
+                .sum()
+        };
+        dot(a, b) / (dot(a, a) * dot(b, b)).sqrt()
+    }
+
+    #[test]
+    fn a_photo_lies_close_to_the_word_for_its_colour() {
+        let (_dir, model) = standin();
+        assert_eq!(model.id().len(), 16);
+        let red = model.image(&photo([230, 20, 20])).unwrap();
+        let close = |words: &str| cosine(&red, &model.text(words).unwrap());
+        assert!(close("Red") > 0.9, "{}", close("Red"));
+        assert!(close("green") < -0.4 && close("BLUE") < -0.4);
+        assert!(close("beach").abs() < 0.01 && close("").abs() < 0.01);
+        assert!(
+            close(&"red ".repeat(100)) > 0.9,
+            "cut to what the model takes"
+        );
+        let grey = model.image(&photo([128; 3])).unwrap();
+        assert!(cosine(&grey, &model.text("red").unwrap()).abs() < 0.07);
+    }
+
+    #[test]
+    fn a_pool_has_no_more_photos_at_once_than_threads() {
+        let (_dir, model) = standin();
+        let (now, most) = (AtomicUsize::new(0), AtomicUsize::new(0));
+        let pool = rayon::ThreadPoolBuilder::new().num_threads(3).build();
+        pool.unwrap().install(|| {
+            (0..48).into_par_iter().for_each(|_| {
+                most.fetch_max(now.fetch_add(1, SeqCst) + 1, SeqCst);
+                model.image(&photo([230, 20, 20])).unwrap();
+                now.fetch_sub(1, SeqCst);
+            });
+        });
+        assert!(most.into_inner() <= 3);
+    }
+
+    #[test]
+    fn an_idle_text_part_goes_and_loads_again() {
+        let (_dir, model) = standin();
+        let red = model.text("red").unwrap();
+        let loaded = || lock(&model.words).part.is_some();
+        assert!(loaded());
+        let_go(&Arc::downgrade(&model.words), Duration::from_millis(1));
+        assert!(!loaded());
+        assert_eq!(model.text("red").unwrap(), red);
+        assert!(!loaded(), "the words were kept");
+        model.text("green").unwrap();
+        assert!(loaded());
+    }
+
+    #[test]
+    fn a_broken_file_is_an_error_with_its_name() {
+        for name in [IMAGE, TEXT, TOKENIZER] {
+            let whole = {
+                let (dir, _) = standin();
+                std::fs::read(dir.path().join(name)).unwrap()
+            };
+            let asked = |bytes: Option<&[u8]>| {
+                let (dir, _) = standin();
+                let path = dir.path().join(name);
+                std::fs::remove_file(&path).unwrap();
+                if let Some(bytes) = bytes {
+                    std::fs::write(&path, bytes).unwrap();
+                }
+                let model = Model::open(dir.path())?;
+                model.image(&photo([0; 3]))?;
+                model.text("red")
+            };
+            let other: &[u8] = match name {
+                IMAGE => include_bytes!("../tests/fixtures/content/text.onnx"),
+                _ => include_bytes!("../tests/fixtures/content/image.onnx"),
+            };
+            let half = &whole[..whole.len() / 2];
+            for bytes in [None, Some(&[][..]), Some(half), Some(other)] {
+                let e = asked(bytes).unwrap_err().to_string();
+                assert!(e.contains(name), "{e}");
+            }
+        }
+    }
+
+    /// Against what ONNX Runtime answers on the same files, with Pillow's resize and Hugging
+    /// Face's own tokenizer before it.
+    #[test]
+    #[ignore = "needs the real model's 380 MB, in the folder $COLIBRI_CONTENT_MODEL names"]
+    fn the_real_model_answers_as_onnx_runtime_does() {
+        let dir = std::env::var_os("COLIBRI_CONTENT_MODEL").expect("the model's folder");
+        let model = Model::open(Path::new(&dir)).unwrap();
+        // A red disc on a pale sky, with a grain, as flat colours suffer most from 8-bit weights.
+        let photo = RgbaImage::from_fn(640, 360, |x, y| {
+            let disc = x.abs_diff(200).pow(2) + y.abs_diff(140).pow(2) < 100 * 100;
+            let [r, g, b] = if disc { [190, 10, 10] } else { [90, 140, 190] };
+            let grain = ((x * 73 + y * 151 + x * y) % 64) as u8;
+            image::Rgba([r + grain, g + grain, b + grain, 255])
+        });
+        let shown = model.image(&photo).unwrap();
+        let long = "a photo of a dog and a cat on a beach at sunset, ".repeat(8);
+        let said = ["A red circle", "Ein Hund am Strand", &long].map(|w| model.text(w).unwrap());
+        let stored = include_bytes!("../tests/fixtures/content/onnxruntime.i8");
+        let (stored, _) = stored.as_chunks::<768>();
+        let close = |ours, at: usize| cosine(ours, &stored[at].map(|byte| byte as i8));
+        // The processors round and saturate the photo's 8-bit sums each in their own way, while
+        // its channels or its sides swapped give 0.92.
+        assert!(close(&shown, 0) > 0.96, "{}", close(&shown, 0));
+        for (at, said) in said.iter().enumerate() {
+            assert!(close(said, at + 1) > 0.99, "{}", close(said, at + 1));
+        }
+        assert!(cosine(&shown, &said[0]) > cosine(&shown, &said[1]) + 0.1);
+    }
+}

@@ -2,6 +2,8 @@
 
 pub mod color;
 pub mod config;
+#[cfg(feature = "content")]
+pub mod content;
 pub mod decode;
 pub mod develop;
 pub mod error;

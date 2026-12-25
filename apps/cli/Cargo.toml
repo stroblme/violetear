@@ -5,6 +5,11 @@ edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
 
+[features]
+# Content search's model, which `make server` builds without for its size.
+default = ["content"]
+content = ["colibri-core/content"]
+
 [dependencies]
 colibri-core.workspace = true
 # `serve`, the server a remote library uploads to its host.

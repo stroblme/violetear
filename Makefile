@@ -106,7 +106,8 @@ server:
 	@# name the new archive.
 	@for arch in $(SERVER_ARCHES); do \
 		bin=$(call SERVER_BIN,$$arch); \
-		$(CARGO) zigbuild -p colibri-cli --profile server --target "$$arch-unknown-linux-musl" && \
+		$(CARGO) zigbuild -p colibri-cli --no-default-features --profile server \
+			--target "$$arch-unknown-linux-musl" && \
 		xz -6 -c "$$bin" > "$$bin.xz.part" && mv -f "$$bin.xz.part" "$$bin.xz" && \
 		{ sha256sum < "$$bin"; sha256sum < "$$bin.xz"; wc -c < "$$bin"; } | sed 's/ .*//' \
 			> "$$bin.xz.sha256" || exit 1; \

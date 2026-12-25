@@ -3,7 +3,7 @@
 Most sidecars here were written for colibri after what each tool's code or files show, with made-up values, and are under colibri's own licence.
 `darktable.xmp`, `darktable-gps.xmp`, `digikam-gps.xmp`, `digikam-labels.xmp`, `exiftool.xmp` and `lightroom-cr3.xmp` are such files, where `darktable.xmp` keeps the title, caption, tags and file name of an earlier sample from darktable's tests, as ours read them, and `IMG_0104.JPG` comes from the library generator in `crates/core/examples/gen-library`.
 
-`content/` holds the stand-in for content search's model, whose three files `build-aux/content-standin.py` makes.
+`content/` holds the stand-in for content search's model, whose three files `build-aux/content-standin.py` makes, and `onnxruntime.i8`, the vectors ONNX Runtime 1.32 answers with on the real model for the picture and the three texts of the ignored test in `content.rs`, in that order.
 
 Three were collected from other projects.
 

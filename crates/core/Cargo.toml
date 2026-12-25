@@ -9,6 +9,9 @@ license.workspace = true
 # `testing`, the generated library and the event wait that the tests of colibri-api, colibri-dav
 # and colibri-cli share, turned on by their dev-dependencies alone.
 test-support = []
+# Content search's model (`content`), which colibri and colibri-cli turn on. `make server` leaves it
+# out, as it took the x86_64 server from 19.7 to 23.8 MB (2026-12-25).
+content = ["dep:rten", "dep:tokenizers"]
 
 [dependencies]
 thiserror.workspace = true
@@ -73,6 +76,12 @@ lensfun = "0.7"
 # Watermark text on an export (`export`), outlines and their coverage in pure Rust, with the
 # bundled DejaVu Sans Bold. Variable fonts are left out.
 ab_glyph = { version = "0.2", default-features = false, features = ["std"] }
+# Runs content search's model on the CPU, pure Rust (`content`). `contrib` has the operator its
+# 4-bit weights need and reads ONNX.
+rten = { version = "0.28", default-features = false, features = ["contrib"], optional = true }
+# Cuts a search's words into the tokens that model takes, with the vocabulary and merges in its own
+# file, which are of the kind `bpe` (`content`).
+tokenizers = { version = "1", default-features = false, features = ["bpe"], optional = true }
 
 [dev-dependencies]
 # The generator's own errors: repo tooling, which matches on none of them.
