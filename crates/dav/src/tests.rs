@@ -332,6 +332,38 @@ fn files(dir: &Path) -> Vec<std::path::PathBuf> {
     found
 }
 
+/// An index from before colibri knew `.hif` lists its folders again, though none of their etags
+/// moved, while one of this build costs a reopen one request.
+#[test]
+fn an_older_index_finds_the_files_its_build_passed_over() {
+    let scratch = tempfile::tempdir_in("/tmp").unwrap();
+    let root = scratch.path().join("library");
+    std::fs::create_dir_all(root.join("a")).unwrap();
+    std::fs::write(root.join("a/DSC00001.HIF"), b"heif").unwrap();
+    let dav = Dav::start(&root, true);
+    let cache = scratch.path().join("cache");
+    let open = || {
+        let (library, events) =
+            DavLibrary::open_with(&dav.url, "test", "secret", &cache, HOUR).unwrap();
+        wait(&events, |e| *e == Event::Walked);
+        library
+    };
+    let library = open();
+    (library.index().connection())
+        .execute_batch(
+            "ALTER TABLE dav_listed RENAME TO dav_folders;
+             DELETE FROM photos; DELETE FROM dav_files;",
+        )
+        .unwrap();
+    drop(library);
+    let library = open();
+    let photos = library.photos_under("", &Query::default()).unwrap();
+    assert_eq!(photos.len(), 1);
+    dav.forget();
+    assert!(library.walk().unwrap().is_none());
+    assert_eq!(dav.requests().len(), 1);
+}
+
 #[test]
 fn a_walk_tells_what_it_will_read_before_it_reads_it() {
     let scratch = tempfile::tempdir_in("/tmp").unwrap();

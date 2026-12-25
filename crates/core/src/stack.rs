@@ -158,7 +158,7 @@ mod tests {
     }
 
     #[test]
-    fn a_pair_stacks_under_its_jpeg_and_a_burst_chains_one_cameras_shots() {
+    fn a_pair_stacks_under_its_rendered_file_and_a_burst_chains_one_cameras_shots() {
         // In the index's order, the undated first and then by capture time and name.
         let photos = vec![
             photo("Alps/IMG_0102.CR3", "R6", None),
@@ -168,6 +168,8 @@ mod tests {
             photo("Alps/IMG_0102.JPG", "R6", Some("10:00:01")),
             photo("Alps/IMG_0103.JPG", "R6", Some("10:00:02")),
             photo("Alps/IMG_0104.JPG", "R6", Some("10:00:05")),
+            photo("Lisbon/DSC00001.ARW", "A7C", Some("10:00:05")),
+            photo("Lisbon/DSC00001.HIF", "A7C", Some("10:00:05")),
             photo("Lisbon/IMG_0105.JPG", "R6", Some("10:00:05")),
         ];
         let stacks = stacks(photos, Duration::from_secs(1));
@@ -186,6 +188,7 @@ mod tests {
                 ],
                 vec!["Alps/DSCF0001.JPG"],
                 vec!["Alps/IMG_0104.JPG"],
+                vec!["Lisbon/DSC00001.HIF", "Lisbon/DSC00001.ARW"],
                 vec!["Lisbon/IMG_0105.JPG"],
             ]
         );

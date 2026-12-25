@@ -60,6 +60,18 @@ fn a_pair_received_as_the_app_ended_lands_at_the_receivers_next_start() {
     assert!(landed("2025_DSC00001.JPG") == PHOTO && landed("2025_DSC00001.ARW") == RAW);
 }
 
+/// Sony names its HEIF `.HIF`, which pairs with the RAW of its shot as a JPEG does.
+#[test]
+fn a_raw_and_its_hif_received_land_as_a_pair() {
+    let tmp = tempfile::tempdir().unwrap();
+    let (receiver, addr) = receiver(tmp.path());
+    send(addr, &[("DSC00001.HIF", b"heif"), ("DSC00001.ARW", RAW)]);
+    let told = finish(receiver, tmp.path(), "{seq}_{name}");
+    let pairs = told.iter().filter(|news| matches!(news, News::Landed(_)));
+    assert_eq!(pairs.count(), 1, "one shot of two files");
+    assert_eq!(names(tmp.path()), ["1_DSC00001.ARW", "1_DSC00001.HIF"]);
+}
+
 /// The camera sends a file again where its link dropped before the answer, alone or with the RAW
 /// that had not followed yet, and its counter starts again at 9999.
 #[test]

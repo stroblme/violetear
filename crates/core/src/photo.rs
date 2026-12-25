@@ -15,8 +15,9 @@ pub enum Kind {
     Video,
 }
 
+/// `hif` is Sony's name for a HEIF.
 const IMAGE: &[&str] = &[
-    "jpg", "jpeg", "png", "tif", "tiff", "webp", "heic", "heif", "avif", "jxl", "gif",
+    "jpg", "jpeg", "png", "tif", "tiff", "webp", "heic", "heif", "hif", "avif", "jxl", "gif",
 ];
 const RAW: &[&str] = &[
     "3fr", "arw", "cr2", "cr3", "crw", "dcr", "dng", "erf", "iiq", "kdc", "mef", "mos", "mrw",
@@ -207,6 +208,7 @@ mod tests {
         let kind = |name: &str| Kind::of(Path::new(name));
         assert_eq!(kind("a/IMG_0001.JPG"), Some(Kind::Image));
         assert_eq!(kind("b.jxl"), Some(Kind::Image));
+        assert_eq!(kind("DSC00001.HIF"), Some(Kind::Image));
         assert_eq!(kind("c.CR3"), Some(Kind::Raw));
         assert_eq!(kind("d.dng"), Some(Kind::Raw));
         assert_eq!(kind("e.mp4"), Some(Kind::Video));

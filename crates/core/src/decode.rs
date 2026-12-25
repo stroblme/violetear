@@ -353,6 +353,7 @@ mod tests {
             ("a.JPG", true),
             ("a.webp", true),
             ("a.heic", false),
+            ("a.HIF", false),
             ("a.avif", false),
             ("a.CR3", true),
             ("a.mp4", false),

@@ -27,8 +27,12 @@ use crate::{Coming, lock};
 
 /// The walk's own tables: the etag of each folder whose rows are in, and of each photo with the
 /// stamp of its sidecars and Nextcloud's id of it.
+///
+/// `dav_folders` held the folders' etags until colibri knew `.hif`. It goes, so that each folder is
+/// listed again, the unmoved ones too.
 pub(crate) const TABLES: &str = "
-CREATE TABLE IF NOT EXISTS dav_folders(rel TEXT PRIMARY KEY, etag TEXT NOT NULL) WITHOUT ROWID;
+DROP TABLE IF EXISTS dav_folders;
+CREATE TABLE IF NOT EXISTS dav_listed(rel TEXT PRIMARY KEY, etag TEXT NOT NULL) WITHOUT ROWID;
 CREATE TABLE IF NOT EXISTS dav_files(rel TEXT PRIMARY KEY, etag TEXT NOT NULL, xmp INTEGER,
     fileid INTEGER) WITHOUT ROWID;
 ";
@@ -179,7 +183,7 @@ pub(crate) fn walk(
     }
     for rel in &gone {
         index::put_folder(&tx, rel, false)?;
-        sql(tx.execute("DELETE FROM dav_folders WHERE rel = ?1", [rel]))?;
+        sql(tx.execute("DELETE FROM dav_listed WHERE rel = ?1", [rel]))?;
     }
     for rel in &removed {
         index::remove(&tx, rel)?;
@@ -275,7 +279,7 @@ pub(crate) fn walk(
             .and_then(|e| e.etag.as_ref());
         if let Some(etag) = etag {
             sql(tx.execute(
-                "INSERT INTO dav_folders(rel, etag) VALUES (?1, ?2)
+                "INSERT INTO dav_listed(rel, etag) VALUES (?1, ?2)
                  ON CONFLICT(rel) DO UPDATE SET etag = excluded.etag",
                 [dir, etag],
             ))?;
@@ -295,11 +299,10 @@ struct Known {
 impl Known {
     fn read(index: &Index) -> Result<Known> {
         let conn = index.connection();
-        let folders =
-            sql(conn.prepare("SELECT rel, etag FROM dav_folders")).and_then(|mut s| {
-                let rows = sql(s.query_map([], |r| Ok((r.get(0)?, r.get(1)?))))?;
-                sql(rows.collect::<rusqlite::Result<_>>())
-            })?;
+        let folders = sql(conn.prepare("SELECT rel, etag FROM dav_listed")).and_then(|mut s| {
+            let rows = sql(s.query_map([], |r| Ok((r.get(0)?, r.get(1)?))))?;
+            sql(rows.collect::<rusqlite::Result<_>>())
+        })?;
         let files =
             sql(conn.prepare("SELECT rel, etag, xmp FROM dav_files")).and_then(|mut s| {
                 let rows = sql(s.query_map([], |r| Ok((r.get(0)?, (r.get(1)?, r.get(2)?)))))?;
@@ -317,7 +320,7 @@ impl Known {
 fn folder_etag(index: &Index, rel: &str) -> Result<Option<String>> {
     let conn = index.connection();
     sql(conn
-        .query_row("SELECT etag FROM dav_folders WHERE rel = ?1", [rel], |r| {
+        .query_row("SELECT etag FROM dav_listed WHERE rel = ?1", [rel], |r| {
             r.get(0)
         })
         .optional())
