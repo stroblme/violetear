@@ -155,7 +155,7 @@ It follows the [GNOME Human Interface Guidelines](https://developer.gnome.org/hi
   ONNX Runtime through `ort` takes about 70 % of the time a photo, but it has no library for the static server and did not link for Android as it comes.
   A photo takes about 36 ms over four threads of an i7-1260P, each thread on a photo of its own and all to share one loaded model, and a search 50 to 90 ms once the text part is loaded, which takes a second and about 400 MB, so it loads with the first search and goes again after a while.
   The static server is built without the model, which added 4.1 MB to it.
-- **The vectors are a cache of colibri's own**, so neither a sidecar nor the library holds anything of them, and no tag is made from them.
+- **The vectors are a cache of colibri's own**, so neither a sidecar nor the library holds anything of them, and a tag is only ever suggested from them.
   They lie under each file's blake3 hash in one store for all libraries, `~/.cache/colibri/content/<the model's id>.db`, so they outlive an index rebuilt for a new schema, and a photo renamed or moved finds its own again once its file is hashed.
   Each index attaches the store to its connection (`index::vectors`), which removes the stores of other models.
   A RAW beside its rendered file has no vector and is found by that file's, so a pair is found whole and an edit of it reaches both.
@@ -175,6 +175,18 @@ It follows the [GNOME Human Interface Guidelines](https://developer.gnome.org/hi
   A cutoff at a cosine of 0.05 only takes off the tail and lists about 8 % of a library, the best first, though in a small library it can leave a search empty.
   It was chosen on 900 photos of Crossmodal-3600 and confirmed on 900 others, with 40 common things in English and German, each as a word, with its article and in a short phrase (2026-12-25).
   None of these searches ended empty, and among 100 photos 1 % of those for something they show did, where 0.07 left 6 % empty in English and 9 % in German.
+- **Tags are suggested from the same vectors**, at most five a photo and none where nothing is sure, and asking for them writes nothing (`Library::suggested_tags`, user decisions 2026-12-25).
+  The user's own tags come before words of a list, each with the surest first, and what the photo has already, whatever the case and as any part of a nested tag, is left out.
+- **One of the user's own tags is suggested** where the photo's vector lies over a cosine of 0.90 from the mean of the tag's photos, which takes at least three beside the photo itself, and a nested tag counts for itself.
+  In a mixed library at most one untagged photo in twenty is offered a wrong one, but where many lookalike species are tagged it is far more often.
+- **The words are a list of colibri's own** (`index/words.tsv`), some 800 common things and species with their names in English and German, and a language it lacks gets the English ones.
+  The bare English word makes the vector and is suggested over a cosine of 0.10, where three in four were right on 60 photos looked at, while the language only picks the name.
+  A species is named only where it leads every other one by 0.02, since lookalikes lie close together, and so 2 % of the photos of listed species got a wrong name.
+  Where a word ends one of the user's tags in either language, as "dog" does "Tiere/Hund", that tag takes its place.
+  Gorilla and monkey are left out for good, since image models are known to put them on people.
+- **The analysis pass makes the words' vectors once a model**, a few between its batches of photos, and keeps them in a table beside the photos'.
+  A library with no photo left gets them too, the photos said to be left do not count them, and once all are there no pass loads the text part for them again.
+  The sums of the tags' photos are kept between calls until anything is written to the index or the store, as reading them for 300 tags on 10,000 of 50,000 photos takes about 170 ms (at a load of 25, 2026-12-25).
   It keeps 86 % of the photos whose captions name the thing in English and 80 % in German, where 0.07 kept 69 % and 62 %.
   Fewer than one in five of all it lists are right by their captions, so the map, where nothing puts the best first, shows the tail among them.
   A `-shows:` goes by the same cutoff and leaves out about 7 % of the photos that do not show the thing.
