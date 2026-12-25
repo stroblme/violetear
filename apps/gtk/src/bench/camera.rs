@@ -703,7 +703,7 @@ async fn ftp(
     picture_of("ftp-sending").await;
     let never = "the page never showed the first file whole beside the second";
     soon(&win, 10, "camera", never, || {
-        (shows(&whole) && shows("3.0 MB") && shows("1 received so far")).then_some(())
+        (shows(&whole) && shows("3.0 MB") && shows("1 so far")).then_some(())
     })
     .await;
     let landed = || (camera.paths.borrow().len() >= 5).then_some(());

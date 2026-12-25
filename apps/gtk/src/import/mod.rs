@@ -56,8 +56,8 @@ pub struct Import {
     /// The sources [`Import::names`] lists, in its order.
     sources: RefCell<Vec<Source>>,
     template: adw::EntryRow,
-    /// Where the first photo goes, or why the template names no file.
-    example: gtk::Label,
+    /// Why the template names no file, hidden while it names one.
+    error: gtk::Label,
     moving: adw::SwitchRow,
     /// The plan's list, or a status page while there is none.
     pages: gtk::Stack,
@@ -156,20 +156,21 @@ impl Import {
             .build();
         let moving = adw::SwitchRow::builder()
             .title("Move Photos")
-            .subtitle("Delete each photo from the source once it is copied")
+            .subtitle("Deletes the originals once copied")
             .active(config.import_move)
             .build();
-        let example = gtk::Label::builder()
+        let error = gtk::Label::builder()
             .xalign(0.0)
             .wrap(true)
             .margin_top(6)
-            .css_classes(["caption", "dimmed"])
+            .visible(false)
+            .css_classes(["caption", "error"])
             .build();
         let group = adw::PreferencesGroup::new();
         group.add(&source);
         group.add(&template);
         group.add(&moving);
-        group.add(&example);
+        group.add(&error);
 
         let (rows, list) = moves::list();
         let status = adw::StatusPage::builder()
@@ -235,7 +236,7 @@ impl Import {
             names,
             sources: RefCell::default(),
             template,
-            example,
+            error,
             moving,
             pages,
             status,
@@ -350,7 +351,7 @@ impl Import {
             self.say(
                 "camera-photo-symbolic",
                 "No Card or Camera Found",
-                "Connect a camera or insert a card, or choose a folder to import from",
+                "Connect one or choose a folder",
             );
         }
     }
@@ -478,24 +479,15 @@ impl Import {
         });
     }
 
-    /// Show `plan`: where the first photo goes, each photo with its destination, and the counts.
+    /// Show `plan`: each photo with its destination, and the counts.
     fn show(&self, plan: Plan) {
         self.template.remove_css_class("error");
-        self.example.remove_css_class("error");
-        self.example.add_css_class("dimmed");
+        self.error.set_visible(false);
         let rel = |path: &Path| {
             let rel = path.strip_prefix(&self.library).unwrap_or(path);
             rel.display().to_string()
         };
         let named = |path: &Path| name_of(path);
-        match plan.files.first() {
-            Some(first) => self.example.set_label(&format!(
-                "{} goes to {}",
-                named(&first.source),
-                rel(&first.dest)
-            )),
-            None => self.example.set_label(""),
-        }
         let rows = plan.files.iter().map(|item| Row {
             from: named(&item.source),
             to: rel(&item.dest),
@@ -509,11 +501,7 @@ impl Import {
         });
         moves::fill(&self.rows, rows);
         if plan.files.is_empty() {
-            self.say(
-                "folder-pictures-symbolic",
-                "No Photos",
-                "This source holds no photos to import",
-            );
+            self.say("folder-pictures-symbolic", "No Photos", "");
         } else {
             self.pages.set_visible_child_name("photos");
         }
@@ -524,9 +512,8 @@ impl Import {
     /// Say why the template cannot be planned, under it.
     fn refuse(&self, why: &str) {
         self.template.add_css_class("error");
-        self.example.remove_css_class("dimmed");
-        self.example.add_css_class("error");
-        self.example.set_label(why);
+        self.error.set_label(why);
+        self.error.set_visible(true);
         self.plan.take();
         self.show_stage();
     }
@@ -590,7 +577,7 @@ impl Import {
             (Stage::Confirming, _) => {
                 self.summary.add_css_class("warning");
                 self.summary
-                    .set_label("Moving deletes the originals from the source once they are copied");
+                    .set_label("The originals are deleted once copied");
             }
             (Stage::Choosing, Some(plan)) => self.summary.set_label(&said(plan)),
             (Stage::Choosing, None) => self.summary.set_label(""),
@@ -634,19 +621,13 @@ impl Import {
         let Some(window) = self.window.upgrade() else {
             return;
         };
-        let (stop, body) = match closing {
-            Closing::Dialog => (
-                "_Stop Import",
-                "The photos copied so far stay in the library",
-            ),
-            Closing::Window => (
-                "_Stop and Close",
-                "The window closes once the copies on their way have stopped, and the photos copied so far stay in the library",
-            ),
+        let stop = match closing {
+            Closing::Dialog => "_Stop Import",
+            Closing::Window => "_Stop and Close",
         };
         let dialog = adw::AlertDialog::builder()
             .heading("Stop the Import?")
-            .body(body)
+            .body("The photos copied so far stay in the library")
             .close_response("keep")
             .default_response("keep")
             .build();
@@ -846,20 +827,19 @@ fn of(done: u64, total: u64) -> String {
     format!("{} of {}", size(done), size(total))
 }
 
-/// What `plan` copies, said under the list.
+/// What `plan` copies beside the count on the button, said under the list.
 fn said(plan: &Plan) -> String {
-    let mut said = format!(
-        "{} to import, {}",
-        photos(plan.copies + plan.suffixed),
-        glib::format_size(plan.bytes)
-    );
+    let mut said = Vec::new();
+    if plan.copies + plan.suffixed > 0 {
+        said.push(glib::format_size(plan.bytes).to_string());
+    }
     if plan.suffixed > 0 {
-        said += &format!(", {} with a suffix", plan.suffixed);
+        said.push(format!("{} renamed", plan.suffixed));
     }
     if plan.duplicates > 0 {
-        said += &format!(", {} skipped", duplicates(plan.duplicates));
+        said.push(format!("{} skipped", duplicates(plan.duplicates)));
     }
-    said
+    said.join(", ")
 }
 
 /// Why a copy failed, without the path its row shows already.

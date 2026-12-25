@@ -143,8 +143,6 @@ pub struct Camera {
     folder_label: gtk::Label,
     /// The folder shots land in, from the library's root.
     folder: RefCell<String>,
-    /// The template the session names them by, under that folder.
-    template: RefCell<String>,
     commands: RefCell<Option<mpsc::Sender<Command>>>,
     /// What lands the sessions' shots and keeps those that cannot land, whatever session is up.
     landing: RefCell<Arc<Mutex<Landing>>>,
@@ -396,7 +394,6 @@ impl Camera {
             said,
             folder_label,
             folder: RefCell::new(folder),
-            template: RefCell::default(),
             commands: RefCell::default(),
             landing: RefCell::new(unlanded()),
             waiting: RefCell::default(),
@@ -652,7 +649,6 @@ impl Camera {
         let (tell, landing) = (self.tell.clone(), self.landing.borrow().clone());
         let folder = root.join(&*self.folder.borrow());
         let template = window.shell.config.borrow().import_template.clone();
-        self.template.replace(template.clone());
         let (finished, done) = mpsc::channel::<()>();
         let slot = Arc::<Slot>::default();
         self.slot.replace(slot.clone());
@@ -694,9 +690,7 @@ impl Camera {
         for dial in &self.dials {
             dial.asked.take();
         }
-        let over = (self.wifi.borrow().as_ref())
-            .map(|login| format!("Over Wi-Fi to the camera at {}", login.address));
-        self.say("Connecting", over.as_deref().unwrap_or_default(), true);
+        self.say("Connecting", "", true);
     }
 
     fn heard(self: &Rc<Self>, news: News) {
@@ -741,11 +735,7 @@ impl Camera {
                 if self.live.paintable().is_some() {
                     self.put("live");
                 } else if self.landed.get() == 0 {
-                    let (place, template) = (self.folder_label.label(), self.template.borrow());
-                    let said = format!(
-                        "Shoot here or on the camera, and each shot lands in {place} as {template}"
-                    );
-                    self.say(&name, &said, false);
+                    self.say(&name, "", false);
                 } else {
                     self.put("last");
                 }
@@ -921,14 +911,9 @@ impl Camera {
         self.said.set_label("");
         self.settings.set_visible(false);
         let why = why.unwrap_or_else(|| NO_CAMERA.to_string());
-        let why = match self.wifi.borrow().as_ref() {
-            Some(login) if was_up => {
-                format!(
-                    "The Wi-Fi link to the camera at {} dropped: {why}",
-                    login.address
-                )
-            }
-            _ => why,
+        let why = match was_up && self.wifi.borrow().is_some() {
+            true => format!("The Wi-Fi link dropped: {why}"),
+            false => why,
         };
         self.say("No Camera", &why, false);
         if let Some(window) = self.window.upgrade() {
@@ -950,7 +935,6 @@ impl Camera {
             None => folder.clone(),
         };
         self.folder_label.set_label(&name);
-        self.ftp.lands_in(&name);
     }
 
     /// Choose another folder of the library for the shots.
@@ -1128,8 +1112,8 @@ fn unlanded() -> Arc<Mutex<Landing>> {
 /// Ask whether to discard `shots` that could not be saved.
 async fn ask_to_discard(window: &Window, shots: usize) -> bool {
     let body = match shots {
-        1 => "One shot could not be saved, and it will be lost".to_string(),
-        n => format!("{n} shots could not be saved, and they will be lost"),
+        1 => "One shot will be lost".to_string(),
+        n => format!("{n} shots will be lost"),
     };
     let dialog = adw::AlertDialog::builder()
         .heading("Discard Unsaved Shots?")

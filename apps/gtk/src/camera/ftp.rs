@@ -33,7 +33,6 @@ pub(super) struct Ftp {
     host: gtk::Label,
     port: gtk::Label,
     password: gtk::Label,
-    lands: gtk::Label,
     said: gtk::Label,
     bar: gtk::ProgressBar,
     /// The names of the files on their way, a line each, and how much of each came.
@@ -42,8 +41,6 @@ pub(super) struct Ftp {
     speed: gtk::Label,
     /// Whether a file is on its way.
     coming: Cell<bool>,
-    /// The template the receiver names its shots by.
-    template: RefCell<String>,
     /// Tells the receiver's thread the folder shots land in, which ends it by hanging up.
     folder: RefCell<Option<mpsc::Sender<PathBuf>>>,
     /// What tells that the receiver's thread is done, by hanging up.
@@ -64,7 +61,6 @@ impl Ftp {
         content.append(&gtk::Label::new(Some("FTP Transfer")));
         let switch = gtk::ToggleButton::builder()
             .child(&content)
-            .tooltip_text("Take the Shots the Camera Sends by FTP Transfer")
             .css_classes(["flat"])
             .build();
         // As the camera's Server Setting names its fields.
@@ -103,16 +99,13 @@ impl Ftp {
         user.set_label(ftp::USER);
         secure.set_label("Off");
         passive.set_label("On");
-        let note = || {
-            (gtk::Label::builder().wrap(true))
-                .justify(gtk::Justification::Center)
-                .css_classes(["dimmed", "caption"])
-                .build()
-        };
-        let (lands, said) = (note(), note());
+        let said = gtk::Label::builder()
+            .wrap(true)
+            .justify(gtk::Justification::Center)
+            .css_classes(["dimmed", "caption"])
+            .build();
         let details = gtk::Box::new(gtk::Orientation::Vertical, 12);
         details.append(&settings);
-        details.append(&lands);
         details.append(&said);
 
         let bar = gtk::ProgressBar::builder().margin_bottom(12).build();
@@ -161,14 +154,12 @@ impl Ftp {
             host,
             port,
             password,
-            lands,
             said,
             bar,
             names,
             sizes,
             speed,
             coming: Cell::new(false),
-            template: RefCell::default(),
             folder: RefCell::default(),
             done: RefCell::default(),
             waiting: RefCell::default(),
@@ -198,17 +189,11 @@ impl Ftp {
         self.port.set_label(&port.to_string());
         self.password.set_label(secret);
         self.said.set_label(&format!(
-            "A firewall on this computer has to let in TCP ports {port} to {}. Plain FTP sends the \
-             password and the photos across the network unencrypted.",
+            "Let TCP ports {port} to {} through this computer’s firewall. The password and the photos \
+             are sent unencrypted.",
             port.saturating_add(ftp::PASSIVE)
         ));
         self.wait("Waiting for the Camera");
-    }
-
-    /// Say that shots land in the folder named `folder`.
-    pub fn lands_in(&self, folder: &str) {
-        let template = self.template.borrow();
-        (self.lands).set_label(&format!("Each shot lands in {folder} as {template}"));
     }
 
     /// Show what to register on the camera under `title`, while it sends nothing.
@@ -237,7 +222,7 @@ impl Ftp {
         self.coming.set(now.files.iter().any(|file| file.coming));
         self.page.set_title("Receiving Photos");
         let photos = now.photos;
-        (self.page).set_description(Some(&format!("{photos} received so far")));
+        (self.page).set_description(Some(&format!("{photos} so far")));
         // How much is still to come the camera never says, so the bar only moves as the bytes do.
         if self.coming.get() {
             self.bar.pulse();
@@ -306,9 +291,7 @@ impl Camera {
                 Err(e) => Some(e),
             };
             if let (Some(e), Some(window)) = (refused, window.upgrade()) {
-                window.toast(&format!(
-                    "Cannot keep the FTP password in the keyring, so it lasts until colibri quits: {e}"
-                ));
+                window.toast(&format!("Cannot keep the FTP password in the keyring: {e}"));
             }
         });
     }
@@ -342,8 +325,6 @@ impl Camera {
             }
         };
         let template = window.shell.config.borrow().import_template.clone();
-        self.ftp.template.replace(template.clone());
-        self.ftp.lands_in(&self.folder_label.label());
         self.ftp.show(receiver.port, secret);
         let (asked, folder_asked) = mpsc::channel();
         let (tell, mut news) = futures_channel::mpsc::unbounded();

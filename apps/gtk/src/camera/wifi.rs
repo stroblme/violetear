@@ -30,7 +30,7 @@ use std::path::{Path, PathBuf};
 use std::rc::{Rc, Weak};
 
 /// What the camera needs set, which the dialog says above its rows.
-const NEEDS: &str = "Turn on PC Remote in the camera’s Network menu with Access Authen. on, and take out its USB cable, as the camera answers over Wi-Fi only then. Access Authen. Info shows its user and password.";
+const NEEDS: &str = "Turn on PC Remote and Access Authen. in the camera’s Network menu and unplug its USB cable. Access Authen. Info shows user and password.";
 
 /// What the key's page says of a fingerprint to compare.
 const COMPARE: &str =
@@ -101,7 +101,7 @@ pub fn ask(window: &Rc<Window>) -> Rc<Dialog> {
     let password = adw::PasswordEntryRow::builder().title("Password").build();
     let remember = adw::SwitchRow::builder()
         .title("Remember")
-        .subtitle("Keep the password in the keyring for every window")
+        .subtitle("Keep the password in the keyring")
         .active(true)
         .build();
     let form = adw::PreferencesGroup::builder()
@@ -348,7 +348,7 @@ impl Dialog {
                     this.go();
                 }
                 Ok(None) => {
-                    this.failed("Type the password, as the keyring keeps none for this camera");
+                    this.failed("The keyring has no password for this camera");
                     this.password.grab_focus();
                 }
                 Err(e) => this.failed(&format!("Cannot read the password from the keyring: {e}")),
@@ -451,10 +451,9 @@ impl Dialog {
             .set_icon_name(Some("dialog-warning-symbolic"));
         self.key_status.set_title("The Camera’s Key Changed");
         self.key_status.set_description(Some(&glib::markup_escape_text(&format!(
-            "The camera at {address} shows another key than the one trusted before, {before}, so \
-             colibri does not connect. Someone on the network may pose as the camera, or the \
-             camera was reset. Where the fingerprint below matches the one under Access Authen. \
-             Info, remove the camera under Remembered Cameras or in Preferences and connect again."
+            "This is not the key trusted before, {before}. The camera was reset, or someone on the \
+             network poses as it. If the fingerprint below matches the one under Access Authen. \
+             Info, remove the camera under Remembered Cameras and connect again."
         ))));
         self.trust.set_visible(false);
         self.show_key();
@@ -537,7 +536,7 @@ fn remember(window: &Rc<Window>, login: &Login, password: bool) {
         let kept = keyring::store(&login.address, &login.user, &login.password).await;
         if let (Err(e), Some(window)) = (kept, weak.upgrade()) {
             window.toast(&format!(
-                "Cannot keep the camera’s password in the keyring, so the next connection asks for it: {e}"
+                "Cannot keep the camera’s password in the keyring: {e}"
             ));
         }
     });
