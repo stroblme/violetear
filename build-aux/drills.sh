@@ -318,7 +318,7 @@ drill_palette_bulk() {
 }
 
 drill_undo() {
-	expect 'bench undo tab focus=' "the window's history never undid or redid a rating or the Info pane never followed a culling key or the index's news or Tab from its Tags stopped on a details value" \
+	expect 'bench undo tab focus=' "the window's history never undid or redid a rating or the Info pane never followed a culling key or the index's news or kept a text typed for one photo on the next or Tab from its Tags stopped on a details value" \
 		on_copy COLIBRI_BENCH_UNDO=1
 }
 

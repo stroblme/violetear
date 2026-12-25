@@ -290,7 +290,7 @@ impl Info {
         }
         self.shown.replace(items.iter().cloned().collect());
         self.items.replace(items);
-        self.refresh();
+        self.refresh(true);
     }
 
     /// The stars all the photos shown have, as the drills read them.
@@ -320,13 +320,14 @@ impl Info {
         glib::idle_add_local_once(move || {
             if let Some(info) = weak.upgrade() {
                 info.due.set(false);
-                info.refresh();
+                info.refresh(false);
             }
         });
     }
 
-    /// Set every control to what the photos share, an entry being typed into left as it is.
-    fn refresh(&self) {
+    /// Set every control to what the photos share, an entry being typed into left as it is unless
+    /// they are `others` than it was typed for.
+    fn refresh(&self, others: bool) {
         let items = self.items.borrow().clone();
         if items.is_empty() {
             self.suggested.set(None);
@@ -378,7 +379,7 @@ impl Info {
             let follows = text.row.title() == "Tags"
                 && now.trim() == text.shown.borrow().as_str()
                 && tags(&now) != tags(&value);
-            if focused && !follows {
+            if focused && !others && !follows {
                 continue;
             }
             text.mixed.set_visible(mixed);
@@ -415,7 +416,7 @@ impl Info {
                 meta.tags.push(tag.to_string());
             }
         });
-        self.refresh();
+        self.refresh(false);
     }
 
     /// Write what `field`'s entry holds, if it was edited since it was set.

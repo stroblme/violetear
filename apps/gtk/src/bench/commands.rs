@@ -4,7 +4,9 @@
 
 use super::dialogs::{heard_of, poll};
 use super::loupe::xtest;
+use super::sidebar::descendants;
 use super::{fail, ms, quit, ready, soon};
+use crate::item::Item;
 use crate::palette::{self, Mode, Palette};
 use crate::window::Window;
 use adw::prelude::*;
@@ -298,8 +300,9 @@ pub fn undo(window: &Rc<Window>) {
 /// The undo drill's last steps, with the Info pane in front on the grid's first two photos: `5`
 /// pressed on them shows as their stars, `bench undo info stars=5`, and a sidecar of the second
 /// written beside colibri shows as stars they no longer share once the index has its news,
-/// `bench undo info mixed=true`. Last Tab from the Tags entry passes the details' values, `bench
-/// undo tab focus=<widget>`.
+/// `bench undo info mixed=true`. A Title and a Caption typed on the first photo are its own once the
+/// second is selected, whose texts the entries then show, `bench undo info typed=true`. Last Tab
+/// from the Tags entry passes the details' values, `bench undo tab focus=<widget>`.
 async fn info(window: Weak<Window>, root: PathBuf) {
     let Some((window, grid)) = window.upgrade().and_then(|w| w.grid().map(|g| (w, g))) else {
         return;
@@ -326,7 +329,54 @@ async fn info(window: Weak<Window>, root: PathBuf) {
     let why = "the Info pane never followed the index's news of a sidecar";
     soon(&win, 5, "undo", why, || stars(None)).await;
     println!("bench undo info mixed=true");
+    // Another photo shows its own text also in the entry with the keyboard, what was typed there
+    // is the last photo's, and news of the same photo leaves it to its typing.
+    let typing = [
+        ("Title", items[0].meta().title, gdk::Key::_3, "3"),
+        ("Caption", items[0].meta().caption, gdk::Key::_4, "4"),
+    ];
+    // Without the keyboard, which `grid.select` would take.
+    let pick = |at| {
+        grid.view
+            .model()
+            .is_some_and(|all| all.select_item(at, true))
+    };
     xtest("move 140 600; focus").await;
+    for (title, was, key, rated) in typing {
+        let rows = descendants(window.info.root.upcast_ref()).into_iter();
+        let mut rows = rows.filter_map(|row| row.downcast::<adw::EntryRow>().ok());
+        let Some(row) = rows.find(|row| row.title() == title) else {
+            fail("undo", &format!("the Info pane has no {title}"));
+        };
+        let says = |what: &str, text: &str| {
+            let keyboard = row.state_flags().contains(gtk::StateFlags::FOCUS_WITHIN);
+            if !keyboard || row.text() != text {
+                let why = format!("{title} says {:?} {what}, keyboard={keyboard}", row.text());
+                fail("undo", &why);
+            }
+        };
+        pick(0);
+        row.grab_focus();
+        xtest("key End; type harbour").await;
+        crate::cull::key(&window, &items[..1], key, gdk::ModifierType::empty());
+        let why = "the Info pane never showed the stars given as a text was typed";
+        soon(&win, 5, "undo", why, || stars(Some(rated))).await;
+        let typed = format!("{was}harbour");
+        says("while it is typed", &typed);
+        let texts = |item: &Item| match title {
+            "Title" => item.meta().title,
+            _ => item.meta().caption,
+        };
+        let other = texts(&items[1]);
+        pick(1);
+        says("on the next photo", &other);
+        pick(0);
+        says("back on the photo", &typed);
+        if [texts(&items[0]), texts(&items[1])] != [typed, other] {
+            fail("undo", &format!("the {title} typed went to another photo"));
+        }
+    }
+    println!("bench undo info typed=true");
     window.info.focus_tags();
     xtest("key Tab; sleep 0.2").await;
     let focus = gtk::prelude::GtkWindowExt::focus(&window.window);
