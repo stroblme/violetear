@@ -17,7 +17,7 @@ use std::time::Duration;
 
 use colibri_core::photo::{Flag, Kind, Meta, Photo};
 use colibri_core::query::Query;
-use colibri_core::{library, share, stack, thumb, trash};
+use colibri_core::{library, motion, share, stack, thumb, trash};
 
 uniffi::setup_scaffolding!();
 
@@ -232,6 +232,23 @@ pub struct Tag {
 pub fn thumbnail(path: String, cache: String, edge: u32) -> Answer<String> {
     let made = thumb::thumbnail(Path::new(&cache), Path::new(&path), edge)?;
     Ok(made.display().to_string())
+}
+
+/// Which bytes of a motion photo are its clip.
+#[derive(Debug, PartialEq, Eq, uniffi::Record)]
+pub struct Clip {
+    pub start: u64,
+    pub length: u64,
+}
+
+/// The clip in the photo at `path`, `None` for a still alone or a file that does not read.
+#[uniffi::export]
+pub fn clip(path: String) -> Option<Clip> {
+    let clip = motion::clip(&mut std::fs::File::open(path).ok()?)?;
+    Some(Clip {
+        start: clip.start,
+        length: clip.end - clip.start,
+    })
 }
 
 /// A library open on the phone, named apart from JNA's `Library`, which the bindings import.

@@ -15,6 +15,7 @@ pub mod geotag;
 pub mod import;
 pub mod index;
 pub mod library;
+pub mod motion;
 pub mod order;
 pub mod paths;
 pub mod photo;
