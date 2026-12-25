@@ -200,7 +200,7 @@ impl Progress {
                     .css_classes(["caption", "dimmed"])
                     .build(),
             )
-            .tooltip_text("Stop, keeping only the photos already saved")
+            .tooltip_text("Stop, keeping what is already saved")
             .focus_on_click(false)
             .valign(gtk::Align::Center)
             .visible(false)

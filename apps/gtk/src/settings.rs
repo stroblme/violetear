@@ -220,12 +220,10 @@ fn culling_group(rows: &Rc<Rows>) -> adw::PreferencesGroup {
     group
 }
 
-/// Search by Content, whose switch downloads the model it takes and shows on meanwhile
+/// Search, of Search by Content alone, whose switch downloads the model it takes and shows on meanwhile
 /// (`content.rs`), so it follows more than the config.
 fn content_group(rows: &Rc<Rows>) -> adw::PreferencesGroup {
-    let group = adw::PreferencesGroup::builder()
-        .title("Search by Content")
-        .build();
+    let group = adw::PreferencesGroup::builder().title("Search").build();
     let row = adw::SwitchRow::builder()
         .title("Search by Content")
         .subtitle(format!(
