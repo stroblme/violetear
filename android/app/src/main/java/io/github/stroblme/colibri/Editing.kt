@@ -55,6 +55,10 @@ class Editing(val file: File, val editor: PhotoEditor) {
     var looks by mutableStateOf(emptyList<Bitmap>())
         private set
 
+    /** The question that stands, kept here as the edits outlive the screen that asks. */
+    var discarding by mutableStateOf(false)
+    var overwriting by mutableStateOf(false)
+
     var saving by mutableStateOf(false)
 
     /** Where the save that ended lies in the library. */

@@ -52,9 +52,7 @@ import io.github.stroblme.colibri.ffi.looks
  */
 @Composable
 fun EditScreen(model: LibraryModel, editing: Editing, onSaved: (String) -> Unit) {
-    var discarding by remember { mutableStateOf(false) }
-    var overwriting by remember { mutableStateOf(false) }
-    BackHandler { if (editing.state.unsaved && !editing.saving) discarding = true else model.leave(editing) }
+    BackHandler { if (editing.state.unsaved && !editing.saving) editing.discarding = true else model.leave(editing) }
     BlackScreen(bars = true)
     LaunchedEffect(editing.saved) { editing.saved?.let(onSaved) }
 
@@ -71,19 +69,19 @@ fun EditScreen(model: LibraryModel, editing: Editing, onSaved: (String) -> Unit)
                         else -> CropControls(editing)
                     }
                 }
-                Tools(editing, onCopy = { model.save(editing, over = false) }, onOverwrite = { overwriting = true })
+                Tools(editing, onCopy = { model.save(editing, over = false) }, onOverwrite = { editing.overwriting = true })
             }
         }
     }
-    if (discarding) {
-        Question("Discard the edits?", "They are not saved, so they will be lost.", "Discard", { discarding = false }) { model.leave(editing) }
+    if (editing.discarding) {
+        Question("Discard the edits?", "They are not saved, so they will be lost.", "Discard", { editing.discarding = false }) { model.leave(editing) }
     }
-    if (overwriting) {
+    if (editing.overwriting) {
         Question(
             "Overwrite the original?",
             "${editing.file.name} will be saved with its edits in place of the original, which cannot be undone. Its ratings and tags stay.",
             "Overwrite",
-            { overwriting = false },
+            { editing.overwriting = false },
         ) { model.save(editing, over = true) }
     }
 }
