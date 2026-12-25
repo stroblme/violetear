@@ -716,7 +716,7 @@ It follows the [GNOME Human Interface Guidelines](https://developer.gnome.org/hi
 - The readout is the control that fits, so a click is Zoom to Fit, `Ctrl+0`'s, and a right click opens Zoom to Fit and Zoom to 100 % upward over a photo, the press taken whatever the view so it never reaches the window under the bar.
   On the map a click fits every place into view.
 - A readout with nothing to say keeps its room, so the bar is one height in every view and the photo above it never moves as a video or the grid comes to the front.
-- At its start it holds accent's Stop while a work that can be stopped holds the operation bar, so far a batch save, which keeps the photos already saved.
+- At its start it holds accent's Stop while a work that can be stopped holds the operation bar, so far a batch save, which keeps the photos already saved, and the download of content search's model, which keeps the files already whole.
 - It fades with the rest of the chrome in focus mode.
 - A scroller of the main column draws no line where it meets the bar, which Adwaita's undershoot draws while there is more below.
 
@@ -1244,6 +1244,8 @@ It follows the [GNOME Human Interface Guidelines](https://developer.gnome.org/hi
 
 - An `AdwPreferencesDialog` holds an Appearance group, with Theme as an `AdwComboRow` (System, Light, Dark, Solarized) and Focus Mode as an `AdwSwitchRow`, on by default and subtitled with what it fades, a Culling group with Auto Advance, off by default, Delete Whole Stacks, on by default, Edit RAW+JPEG Partners Together, on by default (user decision 2026-12-16), and Play Videos Automatically, on by default (user decision 2026-12-17), a Slideshow group with the Interval in seconds, 4 by default, the library's Hidden Folders, each with a button that shows it in the grid again, after accent's agent folders, and the Cameras logged in to over Wi-Fi, each with a button that removes it with its key and its password in the keyring, as removing a Nextcloud account does (user decision 2026-12-19).
   Add Folders… ends Hidden Folders for a library here, the folder chooser opened at the library root with several folders picked at once, and hides them as a folder's menu in the Folders pane does, while a pick outside the library is refused in a toast, as accent's Preferences adds an agent's folders (user decision 2026-12-19).
+- A Search by Content group after Culling holds one switch, off by default, which downloads the model into `~/.cache/colibri/content/model/` with the operation bar and its Stop, and `content_search` in the config turns true only once every file is there and its hash fits (`content.rs`).
+  The switch shows on in every window while the one download runs and goes back to off as it is stopped or fails, while switching it off keeps the files and a cache cleared since counts as off, so nothing is ever downloaded unasked.
 - A destructive Restore Defaults `AdwButtonRow` ends it and keeps the recent libraries, the one reopened at startup, the smart albums, the presets, the export presets, the last import's template and mode, the Nextcloud accounts, the cameras logged in to over Wi-Fi and each library's hidden folders, since they are the user's and not settings with a default.
   It asks nothing first, as what it resets is two picks away from coming back.
 - A click outside it closes it.
