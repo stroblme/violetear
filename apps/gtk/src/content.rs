@@ -287,9 +287,10 @@ fn fetch(
 }
 
 impl Window {
-    /// Offer the search by content or not, and ask again for what a search by content finds, as
-    /// vectors have landed or it went on or off.
+    /// Offer the search by content or not, and ask again for what a search by content finds and for
+    /// the suggested tags, as vectors have landed or it went on or off.
     pub(crate) fn look_again(&self) {
+        self.info.suggested.ask();
         let Some(grid) = self.grid() else {
             return;
         };

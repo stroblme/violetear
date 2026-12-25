@@ -22,13 +22,12 @@ use std::time::{Duration, Instant};
 
 const SEARCH: &str = r#"shows:"red""#;
 
-/// Run the legs, with pictures into the folder `what` names, or the timing over as many photos as
-/// it says.
-pub fn shows(window: &Rc<Window>, what: PathBuf) {
+/// Have the switch fetch the stand-in for the model from a server that `drill` keeps.
+pub(super) fn stand_in(drill: &str) -> Dav {
     let served = std::env::temp_dir().join("release");
-    only_in_tmp("shows", &served);
+    only_in_tmp(drill, &served);
     let made = std::fs::create_dir_all(&served);
-    made.unwrap_or_else(|e| fail("shows", &format!("cannot make the server's folder: {e}")));
+    made.unwrap_or_else(|e| fail(drill, &format!("cannot make the server's folder: {e}")));
     testing::content_model(&served);
     let dav = Dav::start(&served, true);
     let files = ["image.onnx", "text.onnx", "tokenizer.json"].map(|name| {
@@ -38,6 +37,13 @@ pub fn shows(window: &Rc<Window>, what: PathBuf) {
     });
     let from = Box::leak(format!("{}/release/", dav.origin).into_boxed_str());
     let _ = STAND_IN.set(Model { from, files });
+    dav
+}
+
+/// Run the legs, with pictures into the folder `what` names, or the timing over as many photos as
+/// it says.
+pub fn shows(window: &Rc<Window>, what: PathBuf) {
+    let dav = stand_in("shows");
     let photos = what.to_str().and_then(|n| n.parse().ok()).unwrap_or(0);
     let window = window.clone();
     glib::spawn_future_local(async move {
@@ -56,7 +62,7 @@ fn name(item: &Item) -> String {
 }
 
 /// A photo of one colour.
-fn plain(rgb: [u8; 3]) -> Vec<u8> {
+pub(super) fn plain(rgb: [u8; 3]) -> Vec<u8> {
     let mut jpeg = std::io::Cursor::new(Vec::new());
     let photo = image::RgbImage::from_pixel(640, 480, image::Rgb(rgb));
     let written = photo.write_to(&mut jpeg, image::ImageFormat::Jpeg);
@@ -391,7 +397,7 @@ async fn bulk(window: &Rc<Window>, photos: usize) {
     let root = std::env::temp_dir().join("bulk");
     only_in_tmp("shows", &root);
     let made = root.clone();
-    let filled = off_thread("bulk", move || fill(&made, photos)).await;
+    let filled = off_thread("bulk", move || fill(&made, photos, "")).await;
     if let Some(Err(e)) = filled {
         fail("shows", &format!("cannot make the photos: {e}"));
     }
@@ -446,8 +452,13 @@ async fn bulk(window: &Rc<Window>, photos: usize) {
     }
 }
 
-/// Fill `root` with links to one photo, and its index with a hash and a random vector of each.
-fn fill(root: &Path, photos: usize) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
+/// Fill `root` with links to one photo, and its index with a hash and a random vector of each and
+/// what `more`, some SQL, puts in.
+pub(super) fn fill(
+    root: &Path,
+    photos: usize,
+    more: &str,
+) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
     let one = std::env::temp_dir().join("one.jpg");
     std::fs::write(&one, plain([90, 120, 150]))?;
     for i in 0..photos {
@@ -484,6 +495,7 @@ fn fill(root: &Path, photos: usize) -> Result<(), Box<dyn std::error::Error + Se
         )?
         .execute((id, vector))?;
     }
+    tx.execute_batch(more)?;
     tx.commit()?;
     Ok(())
 }

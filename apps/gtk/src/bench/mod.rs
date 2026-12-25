@@ -41,6 +41,17 @@
 //!   and prints `bench shows <first|next|again|name> photos=<n> found=<k> last-key=<ms> load=<load>`,
 //!   from the last key of a search by content to its photos painted, and of one by name beside it
 //!   (`shows.rs`).
+//! - `COLIBRI_BENCH_TAGS=1` (or a folder for pictures in every theme) with an empty folder inside
+//!   `/tmp`: writes photos of plain colours into it, three of them tagged, and prints `bench tags
+//!   <leg> suggested=<tags> entry=<Tags> saved=<the sidecar's> index=<the index's>` once the Info
+//!   pane shows what it has to, for `off`, `came` as the pass makes the vectors, `clicked` and
+//!   `undone` through `build-aux/xtest.py`, `typed` with a tag not saved yet and one clicked,
+//!   `keys` with one added by Tab and Enter and `added` with all, then `bench tags stepped
+//!   still=true` for the details under them, `none`, `several` and `switched off`. It exits 1
+//!   where a leg shows or writes anything else, or the keyboard is lost on the way.
+//!   With a number of photos and no folder it makes a library of as many, a fifth of them tagged,
+//!   and prints `bench tags step photos=<n> after=<write|step> shown=<ms> load=<load>`, from
+//!   a step in the grid to the tags on their buttons (`tags.rs`).
 //! - `COLIBRI_BENCH_GRID=1` with a folder: `bench grid painted <ms> <n>`, from `main` to the first
 //!   frame with a thumbnail, or the broken-image sign, in every cell on screen, `n` of them
 //!   thumbnails. With the 3000 more photos `make drills` links into the folder it shows every
@@ -645,6 +656,7 @@ mod sidebar;
 mod speed;
 mod split;
 mod survey;
+mod tags;
 mod trash;
 mod tree;
 mod views;
@@ -782,6 +794,9 @@ pub fn install_bench_hooks(window: &Rc<Window>) {
     }
     if let Some(what) = std::env::var_os("COLIBRI_BENCH_SHOWS") {
         shows::shows(window, PathBuf::from(what));
+    }
+    if let Some(what) = std::env::var_os("COLIBRI_BENCH_TAGS") {
+        tags::tags(window, PathBuf::from(what));
     }
     if let Some(what) = std::env::var_os("COLIBRI_BENCH_OPEN") {
         match what.to_str() {

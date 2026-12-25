@@ -7,6 +7,7 @@
 use crate::badges::label_class;
 use crate::cull::{self, Edit};
 use crate::item::Item;
+use crate::suggest::Suggested;
 use crate::window::Window;
 use adw::prelude::*;
 use colibri_core::{Flag, Label, Meta, Photo};
@@ -62,6 +63,8 @@ pub struct Info {
     flag: adw::ToggleGroup,
     label: adw::ToggleGroup,
     texts: [Text; 3],
+    /// Tags to add by a press, under the Tags entry (`suggest.rs`).
+    pub suggested: Rc<Suggested>,
     details: gtk::Grid,
     /// Show on Map and Clear Place, under the details (`place.rs`).
     location: Rc<crate::place::Place>,
@@ -163,6 +166,14 @@ impl Info {
         }
         column.append(&group_heading("Description", 12));
         column.append(&list);
+        let suggested = Suggested::new(&texts[Field::Tags as usize].row);
+        column.append(&suggested.root);
+        let weak = Rc::downgrade(&suggested);
+        column.connect_map(move |_| {
+            if let Some(suggested) = weak.upgrade() {
+                suggested.ask();
+            }
+        });
         details.set_margin_top(12);
         column.append(&details);
         let location = crate::place::Place::new();
@@ -191,6 +202,7 @@ impl Info {
             flag,
             label,
             texts,
+            suggested,
             details,
             location,
             facts: RefCell::default(),
@@ -207,6 +219,7 @@ impl Info {
     pub fn attach(&self, window: &Rc<Window>) {
         self.window.replace(Rc::downgrade(window));
         self.location.attach(window);
+        self.suggested.attach(window);
     }
 
     fn connect(self: &Rc<Self>) {
@@ -286,6 +299,12 @@ impl Info {
         self.stars.active_name().map(String::from)
     }
 
+    /// What the Tags entry says, as the tags drill reads it.
+    #[cfg(feature = "bench")]
+    pub fn tags(&self) -> String {
+        self.texts[Field::Tags as usize].row.text().into()
+    }
+
     /// Give the Tags entry the keyboard, as the undo drill tabs out of it.
     #[cfg(feature = "bench")]
     pub fn focus_tags(&self) {
@@ -310,6 +329,7 @@ impl Info {
     fn refresh(&self) {
         let items = self.items.borrow().clone();
         if items.is_empty() {
+            self.suggested.set(None);
             self.root.set_visible_child_name("none");
             return;
         }
@@ -343,24 +363,36 @@ impl Info {
             shared(&items, |p| p.meta.caption.clone()),
             shared(&items, |p| p.meta.tags.clone()).map(|tags| tags.join(", ")),
         ];
+        let tags = |text: &str| HashSet::<String>::from_iter(tags_in(text));
         for (text, value) in self.texts.iter().zip(values) {
-            if text
-                .row
-                .state_flags()
-                .contains(gtk::StateFlags::FOCUS_WITHIN)
-            {
-                continue;
-            }
-            text.mixed.set_visible(value.is_none());
+            let mixed = value.is_none();
             // Tags the photos do not all have are left out, and stay on each as it is.
             let value = match (&value, text.row.title().as_str()) {
                 (None, "Tags") => common_tags(&items).join(", "),
                 _ => value.unwrap_or_default(),
             };
+            let (now, flags) = (text.row.text(), text.row.state_flags());
+            let focused = flags.contains(gtk::StateFlags::FOCUS_WITHIN);
+            // The Tags entry alone follows with the keyboard in it, as a suggestion adds to it, but
+            // not over what is typed or for the same tags in another order.
+            let follows = text.row.title() == "Tags"
+                && now.trim() == text.shown.borrow().as_str()
+                && tags(&now) != tags(&value);
+            if focused && !follows {
+                continue;
+            }
+            text.mixed.set_visible(mixed);
             text.row.set_text(&value);
+            if focused {
+                text.row.set_position(-1);
+            }
             text.shown.replace(value);
         }
         self.quiet.set(false);
+        self.suggested.set(match items.as_slice() {
+            [item] => Some(item),
+            _ => None,
+        });
         self.show_details(&items);
         self.location.set(&items);
     }
@@ -373,6 +405,17 @@ impl Info {
         };
         let metas = cull::changed(&window, &self.items.borrow(), change);
         cull::write(&window, metas);
+    }
+
+    /// Add the suggested `tag`, after what is typed in the Tags entry and not saved yet.
+    pub fn add_tag(&self, tag: &str) {
+        self.commit(Field::Tags);
+        self.edit(|meta| {
+            if !meta.tags.iter().any(|has| has == tag) {
+                meta.tags.push(tag.to_string());
+            }
+        });
+        self.refresh();
     }
 
     /// Write what `field`'s entry holds, if it was edited since it was set.

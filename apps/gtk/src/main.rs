@@ -60,6 +60,7 @@ mod slideshow;
 mod source;
 mod start;
 mod statusbar;
+mod suggest;
 mod survey;
 mod terminal;
 mod theme;
