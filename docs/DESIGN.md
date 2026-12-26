@@ -150,6 +150,7 @@ It follows the [GNOME Human Interface Guidelines](https://developer.gnome.org/hi
   They are judged at read time (`Library::quality_suspects`), so a changed threshold needs no new pass.
 - **A search is one text with qualifiers**, as `rating:>=4 tag:beach taken:2026 -flag:reject`.
   The qualifiers are `rating:`, `flag:`, `label:`, `tag:` (the tag or one nested under it), `taken:` (a year, a month, a day, a span `a..b`, the last days, weeks, months or years up to today as `last-30-days`, or `none` for a photo with no capture time), `camera:`, `path:` (a piece of the path), `folder:` (the folder or one below it, named from the root), `kind:` and, once content search is on, `shows:` (words for what the photo shows), and a `-` before one leaves out what it names.
+  A qualifier with nothing after its colon yet is left out of the search, and so is a `shows:` with only blanks between its quotes, as words still to be typed search for nothing.
   Each word that is no qualifier has to be in a photo's name, title, caption, tags or camera, a quoted text is matched whole, and case never matters.
 - **Content search** finds photos by what they show, as `shows:"dog on a beach"`, on the desktop for the libraries on this machine (user decisions 2026-12-24), while the phone and the libraries elsewhere are still to come.
   An image model turns each photo into a vector once and a text model turns the words searched for into another, so the photos whose vectors lie closest to the words' come first, and the other qualifiers narrow them as in any search.
@@ -683,6 +684,7 @@ It follows the [GNOME Human Interface Guidelines](https://developer.gnome.org/hi
 - The views share each photo as one `Item`, a GObject in the grid's `gio::ListStore`, so a change made through one view shows in every other at once (`item.rs`, `views.rs`).
   The loupe steps through that store, and `Window::current` names the photos the Info pane shows and the culling keys act on, the photo of the loupe or of the active side of compare or survey while that view is in front of the pane in front, the active photo of the duplicates or the selected suspects of the quality view while that tab is, and the grid's selection otherwise.
   The duplicate and quality views take the grid's item of each photo it holds and make one for the rest, which the grid takes in turn as it lists the photo, so a window holds one item a photo and a cull in a tab never writes what an edit in the grid has replaced.
+  The photos of the loupes, compare and survey keep their items in the same way while the grid lists another folder, so a rename reaches them there.
 - A burst of the library's news is gathered for 200 ms, and the grid, the folders, the timeline and the open duplicates and quality tabs are then asked again on a worker, so a walk's thousands of changes cost a query every so often and never one each.
 
 ### Header bars
@@ -826,10 +828,12 @@ It follows the [GNOME Human Interface Guidelines](https://developer.gnome.org/hi
 - A right click anywhere on a cell's card, its padding included, or the Menu key or Shift+F10, opens the photo's menu (Photo menu).
 - Stacks show as one cell each by default, the stack's top with its count on an `.osd` pill over the thumbnail's corner, and the header's Stacks toggle or `S` shows every photo on its own instead, a choice the config keeps as `stacks`, so every window follows it and the next start opens with it.
   A click on the count or Shift+S on the selection opens a stack in place, its photos after its top and every cell of it tinted, and closes it again.
+  An opened stack stays open where another of its photos comes to its top, as one that lands closer to a search by content does.
   The grid keeps the stacks of its last answer, so opening or closing one lays the store out again without asking the library, and the loupe, compare and survey step through the store, which shows a closed stack's top alone.
 - A config's `burst_gap_s` that is negative or NaN joins no burst and one too large for a `Duration` joins every shot of a camera in a folder.
 - A folder without photos and a search without matches each say so in an `AdwStatusPage`, but while a library elsewhere is opening, whose photos are still on their way (Loading).
-  A search by content that finds nothing says how many photos are not indexed yet, that the model is still downloading or that the library cannot be searched so, and while the search is off the page has a button to Preferences in place of a toast at each key.
+  A search by content that finds nothing says how many photos are not indexed yet, that the model is still downloading or that the library cannot be searched so, with the reason where the store of its vectors did not attach, and while the search is off the page has a button to Preferences in place of a toast at each key.
+  The photos not indexed yet are counted with the answer itself, so the page never says that nothing matches while the pass has yet to tell of its first batch.
 
 ### Loupe
 
@@ -868,9 +872,11 @@ It follows the [GNOME Human Interface Guidelines](https://developer.gnome.org/hi
   Reload decodes the new file and renders the same adjustments over it, and Keep Editing goes on with the old preview until the edit is saved or dropped, when the photo reloads, while a save meanwhile renders the file as it is on disk now with the edit, which the banner says.
   A photo's decode is stamped with its file's size and mtime, read as it is decoded, so the index's news of a change tells it apart from a rating, and an overwrite of ours is no news to ask about.
 - Every loupe of the window hears of its own photo, in front or not, so one in another pane or behind another tab reloads, takes a new name and steps on as the one in front does.
-  A photo another tool removes has each loupe that shows it step on as Move to Trash does (Deleting), in a window with no library too.
-  A tool that saves by a rename over the file never leaves it missing by the time the library looks, and for one that takes the file away first the loupe waits a second and looks for the file again before it steps on.
+  Compare and survey hear of a rename, a Move to Trash and a removal in the same way (`Window::step_on`).
+  A photo another tool removes has each view that shows it step on as Move to Trash does (Deleting), in a window with no library too.
+  A tool that saves by a rename over the file never leaves it missing by the time the library looks, and for one that takes the file away first the window waits a second and looks for the file again before its views step on.
   A photo with edits not saved stays until they are saved or dropped, so a file that goes never takes them along.
+  Compare and survey keep such a photo meanwhile although the grid lists it no more, and compare keeps the one beside it too.
 - The tools draw over the photo in the engine's own normalised points, so nothing is kept in screen pixels once a drag ends.
   The crop tool (`R`) shows the photo uncropped under its rectangle, thirds and handles, held to an aspect when one is picked, and a line drawn with the straighten tool, or with Ctrl in the crop tool, is made level or upright.
   Heal (`Q`), clone and red-eye place a disc by click, a spot's source beside it, a drag moves the disc or its source, `[` and `]` size it and Delete removes the one picked.
@@ -965,7 +971,7 @@ It follows the [GNOME Human Interface Guidelines](https://developer.gnome.org/hi
   Each tile keeps 3 px from its neighbours, as a grid cell does, so selected neighbours stand apart.
 - The scan rejects nothing itself, so a suspect is only ever rejected by the user's own key or button.
   The suspects are selected as the grid's photos are, with the pointer, Shift, Ctrl, `Ctrl+A` or Select All, and Reject Selected or `X` rejects them through the culling's writes, with Undo in the toast.
-  The first suspect is selected whenever a scan leaves none selected, so the Menu key and the culling keys always have one.
+  The first suspect is selected as a scan leaves none selected, so the Menu key and the culling keys have one, while a selection `Ctrl+Shift+A` emptied stays empty as long as the tab shows any of the same suspects, as in the grid.
 - A right click on a suspect opens the menu of the selection where it is part of it, else of the suspect alone, selected as a click would (Photo menu).
 - The culling keys act on the selection, the Info pane shows it, `C` compares the selected suspects (Compare), and Enter or a double-click opens a suspect itself in the loupe, as in the duplicates.
 - The scan runs again after each burst of the library's news, merged into the list by path as the grid's answers are, so the selection stays, and a banner counts the photos the analysis pass has yet to measure until it is done, when the scan runs again if a batch landed since it last ran.
@@ -1002,7 +1008,8 @@ It follows the [GNOME Human Interface Guidelines](https://developer.gnome.org/hi
 - The main column hears Delete once the view in front has let it by, in the grid, the loupe, compare, survey and the duplicates and quality views, so a text being typed into, a loupe tool and the Edit pane keep it for their own, removing a disc or a curve point and resetting a slider.
 - Every loupe that shows a photo gone then shows the next one, or the one before it at the end, and the grid selects the photo after the last one gone, as the watcher's news removes their rows.
   With no photo left the loupe in front gives way to the grid, while one behind it and one in a window with no library, which has no grid, keep the photo they decoded.
-  Compare steps its candidate on, or makes the candidate the select where the select went, and survey drops their tiles.
+  Compare steps its candidate on, or makes the candidate the select where the select went, and survey drops their tiles, both in front or not.
+  Compare's tab closes once no second photo is left and survey's once none is, and the view it gives way to comes to the front only where the tab was in front itself.
 - A library elsewhere has no Trash of the desktop's, so there Delete asks one question, as accent's remote vault does.
   On a host or a plain WebDAV server, which keep no trash, it is "Delete Permanently?", while on a Nextcloud that keeps one it is "Move 3 Photos to Nextcloud's Trash?" (Nextcloud).
   It names the photos, with Delete Whole Stacks on the other photos of their stacks, and says that the place has no trash or that Nextcloud's Deleted files gives them back, and its toast says "Deleted 3 photos" or "Moved 3 photos to Nextcloud's trash".
@@ -1057,8 +1064,9 @@ It follows the [GNOME Human Interface Guidelines](https://developer.gnome.org/hi
 - Each photo's edits live in memory with undo and redo, which `Ctrl+Z`, `Ctrl+Shift+Z` and the header's pair walk while the loupe is in front, and survive a step to another photo and back, while a photo with edits not saved shows a pencil over its grid cell.
   A RAW's baseline is no edit, so an untouched RAW shows no pencil and holds nothing unsaved, and Reset All puts a photo back to its baseline (user decision 2026-12-19).
 - A slider's drag is one step, as the pane holds the step open while a press is down and ends it a double-click's time after, so a reset by double-click joins the press before it.
+  A step that ends where it began is none, as a slider, the crop or a disc dragged away and back, and what was undone before it can still be redone.
   A drag on the loupe's tools is one step too, a disc placed by a press included with the drag of its source that follows.
-  A text being typed into keeps `Ctrl+Z` for its own typing.
+  A text being typed into keeps `Ctrl+Z` for its own typing, while an entry of the Info pane with none to undo hands the chord on to the window's history, as a click may have written what it says, and `Ctrl+Shift+Z` goes the same way.
 - Closing the window, quitting and opening another library ask first in an `AdwAlertDialog` while edits are not saved.
 - Save As… (`Ctrl+Shift+S`) saves the loupe's photo, or the one photo in front with its edits where the loupe is not, asking for a name, a folder and how to save, and saves on a worker, and the photo then holds nothing unsaved until it changes again.
   It offers the photo's own name in a folder `edited` beside it, made by the first save, and a folder picked is offered from then on in its place.
@@ -1169,7 +1177,7 @@ It follows the [GNOME Human Interface Guidelines](https://developer.gnome.org/hi
   In a library over ssh the plan and the renames run on the host (Remote libraries), and over WebDAV Rename… is not offered.
 - The window's Undo or Redo of a rename that fails puts its step back where it was, and so does a toast's Undo of an earlier one, so the next one tries it again.
 - An open that put back a rename stopped on its way says so in a toast, "Undid a stopped rename of 3 photos".
-- The grid's items take their new names the moment the renames land, the partners its closed stacks hide and the duplicates' and quality tabs' photos included, so the selection, the loupe, the tabs and the Info pane follow at once, and the loupe keeps what it decoded.
+- The grid's items take their new names the moment the renames land, the partners its closed stacks hide and the photos the other views show included, so the selection, the loupe, the tabs and the Info pane follow at once, and the loupe keeps what it decoded.
   A closed stack keeps its partners by its top's item, so a culling key on a renamed pair still reaches its RAW.
   A thumbnail or a decode still on its way reads the file under its old name, so it is asked for again under the new one as it lands.
   An edited photo's render on its way is dropped as it lands for the same reason, so the loupe asks for it again under the new name, which its edits follow.
