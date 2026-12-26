@@ -45,6 +45,16 @@ class RemoteStateTest {
     }
 
     @Test
+    fun `the value the camera stands at is asked for again only while another is on its way`() {
+        val aperture = up.settings.single()
+        assertEquals(listOf(true, false), listOf(0, 1).map { up.asks(aperture, stops[it]) })
+        val asked = up.picked(Pick(APERTURE, stops[0]))
+        assertEquals("back before the camera reported the first", true, asked.asks(aperture, stops[1]))
+        val taken = asked.heard(at(0))
+        assertEquals(false, taken.asks(taken.settings.single(), stops[0]))
+    }
+
+    @Test
     fun `a camera that goes says why and the shots that wait outlive it, and one let go of says nothing`() {
         val waiting = CameraEvent.Waiting(1u, "Cannot save the shot DSC00001.JPG: disk full", false)
         val gone = up.heard(waiting).heard(CameraEvent.Ended("Cannot reach the camera"))

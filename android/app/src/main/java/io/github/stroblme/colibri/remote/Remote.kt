@@ -310,10 +310,10 @@ object Remote {
 
     /** Ask the camera for [value] of [setting], which shows as asked until the camera reports it, for five seconds at most. */
     fun pick(setting: Setting, value: Choice) {
+        if (_state.value.asks(setting, value)) session?.set(setting.code, value.value)
         if (value == setting.current) return _state.update { it.copy(picks = it.picks - setting.code) }
         val pick = Pick(setting.code, value)
         _state.update { it.picked(pick) }
-        session?.set(setting.code, value.value)
         scope.launch {
             delay(PENDING_MS)
             _state.update { it.gaveUp(pick) }

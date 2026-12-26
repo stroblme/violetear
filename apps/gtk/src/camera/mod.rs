@@ -512,7 +512,10 @@ impl Camera {
             return;
         };
         if value == *dial.current.borrow() {
-            dial.asked.take();
+            // One asked before may still be on its way, which only asking for this one undoes.
+            if dial.asked.take().is_some() {
+                self.ask(Command::Set(dial.code, value));
+            }
             return dial.sync();
         }
         dial.asked.replace(Some(value.clone()));

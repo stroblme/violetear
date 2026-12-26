@@ -95,6 +95,9 @@ data class RemoteState(
         return if (waiting != null) Triple("Discard ${photos(waiting.shots.toInt())}?", text, "Discard") else Triple("Stop fetching?", text, "Stop")
     }
 
+    /** Whether [value] picked for [setting] has to be asked of the camera, which it does not where it stands there and nothing asked before is still on its way. */
+    internal fun asks(setting: Setting, value: Choice) = value != setting.current || setting.code in picks
+
     /** The state once [pick] was asked of the camera, in place of the one asked before for that setting. */
     internal fun picked(pick: Pick) = copy(picks = picks + (pick.code to pick))
 
