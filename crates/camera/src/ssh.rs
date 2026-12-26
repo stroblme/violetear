@@ -25,8 +25,12 @@ pub const ASKPASS_SOCKET: &str = "COLIBRI_ASKPASS_SOCKET";
 /// a7C II's ECDSA first.
 const KEY_TYPES: [&str; 3] = ["ecdsa", "ssh-ed25519", "ssh-rsa"];
 
+/// How long the ssh master stays once nothing goes through it, so that one whose app was killed
+/// ends. A session's connections stand from its start to its end, and so does the master under one.
+const IDLE: Duration = Duration::from_secs(if cfg!(test) { 2 } else { 30 });
+
 /// A local port forwarded to the camera's PTP/IP by an ssh master in the background, which ends
-/// as this is dropped.
+/// as this is dropped, or [`IDLE`] after its app is gone.
 pub struct Forward {
     /// The local port, on 127.0.0.1.
     pub port: u16,
@@ -93,6 +97,7 @@ impl Forward {
             .args(["-o", "GlobalKnownHostsFile=/dev/null"])
             .args(["-o", "StrictHostKeyChecking=yes"])
             .args(["-o", "ConnectTimeout=10", "-o", "ServerAliveInterval=10"])
+            .args(["-o", &format!("ControlPersist={}", IDLE.as_secs())])
             .args(options)
             .args(["-l", user, "--", host])
             .stdin(Stdio::null())
@@ -276,6 +281,7 @@ fn link(e: std::io::Error) -> Error {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::os::unix::fs::PermissionsExt;
 
     /// A key made up for the tests, and its fingerprint as `ssh-keygen -l` gave it.
     const KEY: &str = "ecdsa-sha2-nistp256 AAAAE2VjZHNhLXNoYTItbmlzdHAyNTYAAAAIbmlzdHAyNTYAAABBBEElpoDN5Ce138+ds5SOxqD/C3LYIkzib7XkTYf/M8CmEOGKb4RJHsYZYZz7O4gEr1mEORWHbCXHEOuO8znqLfI=";
@@ -307,6 +313,69 @@ mod tests {
             Trust::Changed(OTHER_FINGERPRINT.into())
         );
         assert_eq!(forget(&known, host), "# colibri\n10.0.0.1 ssh-rsa AAAA\n");
+    }
+
+    /// The test holds the forward in a process of its own, this one again, and kills that.
+    #[test]
+    fn a_master_in_use_stays_and_ends_soon_after_its_app_was_killed() {
+        use crate::stand_in::{PASSWORD, StandIn, USER};
+        const HELD: &str = "COLIBRI_TEST_HELD";
+        if let Ok(held) = std::env::var(HELD) {
+            let [key, askpass, port] = held.split('\n').collect::<Vec<_>>()[..] else {
+                panic!("held reads as three lines");
+            };
+            // Without the configuration of whoever runs the tests.
+            let options = ["-F", "none", "-p", port].map(String::from);
+            let forward = Forward::open(
+                "127.0.0.1",
+                USER,
+                key,
+                PASSWORD,
+                Path::new(askpass),
+                &options,
+            );
+            let port = forward.as_ref().map(|f| f.port).unwrap();
+            let _in_use = std::net::TcpStream::connect(("127.0.0.1", port)).unwrap();
+            // Until it is killed, or the test is gone.
+            let _ = std::io::stdin().read(&mut [0]);
+            return;
+        }
+        let server = StandIn::start(crate::Fake::new(Vec::new()), 0).unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        let askpass = dir.path().join("askpass");
+        std::fs::write(&askpass, format!("#!/bin/sh\necho {PASSWORD}\n")).unwrap();
+        std::fs::set_permissions(&askpass, std::fs::Permissions::from_mode(0o700)).unwrap();
+        let held = format!(
+            "{}\n{}\n{}",
+            server.key(),
+            askpass.display(),
+            server.addr.port()
+        );
+        let name = std::thread::current().name().unwrap().to_string();
+        let mut app = Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", &name])
+            .env(HELD, held)
+            // Where the forward killed leaves its folder.
+            .env("TMPDIR", dir.path())
+            .stdin(Stdio::piped())
+            .stdout(Stdio::null())
+            .spawn()
+            .unwrap();
+        let sees = |what: &str| server.seen().iter().any(|seen| seen == what);
+        let until = |what: &str| {
+            let start = std::time::Instant::now();
+            while !sees(what) {
+                assert!(start.elapsed() < Duration::from_secs(20), "never {what}");
+                std::thread::sleep(Duration::from_millis(10));
+            }
+        };
+        until(&format!("localhost:{PORT}"));
+        std::thread::sleep(2 * IDLE);
+        let left = sees("gone");
+        app.kill().unwrap();
+        app.wait().unwrap();
+        assert!(!left, "a master in use ended");
+        until("gone");
     }
 
     #[test]
