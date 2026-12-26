@@ -503,10 +503,16 @@ fn exif_of(meta: &RawMetadata, raw: &RawImage) -> Option<Vec<u8>> {
 /// The photosites the RAW at `path` holds, across and down, read without its pixels.
 pub(crate) fn size(path: &Path) -> Result<(u32, u32)> {
     let params = RawDecodeParams::default();
-    let raw = read(path, |file, decoder, _| {
-        decoder.raw_image(file, &params, true)
-    })?;
-    Ok((raw.width as u32, raw.height as u32))
+    read(path, |file, decoder, _| {
+        // Of a DNG alone, which rawler would decode whole for its size.
+        if let Some(ifd) = decoder.ifd(WellKnownIFD::Raw)? {
+            let side = |tag: TiffCommonTag| ifd.get_entry(tag).map_or(0, |side| side.force_u32(0));
+            let (width, height) = (TiffCommonTag::ImageWidth, TiffCommonTag::ImageLength);
+            return Ok((side(width), side(height)));
+        }
+        let raw = decoder.raw_image(file, &params, true)?;
+        Ok((raw.width as u32, raw.height as u32))
+    })
 }
 
 /// The size the RAW at `path` develops into as it lies on the sensor, read without its photosites
