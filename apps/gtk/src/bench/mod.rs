@@ -580,8 +580,12 @@
 //!   there, and prints `bench single landed=IMG_0199.JPG reloaded=true` once the window lists the
 //!   new photo and the loupe has reloaded the one written over, then splits the photo shown into a
 //!   second loupe and removes it, and prints `bench single removed=<rel> shown=<rel>,<rel>
-//!   title=<rel>` once both have stepped on. It exits 1 where the window offers a view of a whole
-//!   library or a photo of its folder opens elsewhere.
+//!   title=<rel>` once both have stepped on. With the other windows closed it renames that photo
+//!   by F2 and the toast's Undo names it back, printing `bench single renamed=<name>
+//!   undone=<name>`, and Delete moves it to the Trash, printing `bench single trashed=<name>
+//!   next=<name> via=<trash|delete>` once the next photo shows, each with nothing of colibri's own
+//!   left in the folder. It exits 1 where the window offers a view of a whole library or a photo
+//!   of its folder opens elsewhere.
 //! - `COLIBRI_BENCH_START=1` (or `<file.png>` for a picture of each width, as
 //!   `<file>.<width>.png`): shows the start page with two recent libraries in a window of 360 px
 //!   and of 1100 px and prints `bench start width=<px> needs=<px> elsewhere=<beside|wrapped>`,

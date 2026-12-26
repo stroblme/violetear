@@ -214,7 +214,8 @@ impl Library {
     /// The photos directly in the folder `dir`, and none of its subfolders', read as a library of
     /// their own into an index held in memory, as a window with no library shows a file and steps
     /// through its folder (user decision 2026-12-19). Nothing but their sidecars is written, so
-    /// the folder never becomes a library. A thread of its own watches the folder, not its
+    /// the folder never becomes a library, but for a rename's journal while it runs, which is
+    /// played back here as a library's is. A thread of its own watches the folder, not its
     /// subfolders, and brings in what another tool changes there, whose events arrive on the
     /// receiver after the listing's [`Event::Walked`].
     pub fn loose(dir: &Path) -> Result<(Library, Receiver<Event>)> {
@@ -230,6 +231,7 @@ impl Library {
         if watcher.watch(dir) {
             let _ = events.send(Event::Unwatched);
         }
+        put_back(dir, &events);
         let mut listed = index.lock().unwrap_or_else(PoisonError::into_inner);
         walk::sync(&mut listed, dir, &own_photos(dir)?, &AtomicBool::new(false))?;
         drop(listed);
@@ -633,11 +635,7 @@ fn work(
         model: None,
         pass: None,
     };
-    // Before the walk, which then lists each photo under the name it had before the rename.
-    let put_back = crate::rename::recover(root);
-    if put_back > 0 {
-        let _ = events.send(Event::PutBack(put_back));
-    }
+    put_back(root, events);
     worker.walk("")?;
     let _ = events.send(Event::Walked);
     // Whether photos may wait for the analysis pass: any news may have brought some.
@@ -796,6 +794,15 @@ fn report(events: &Sender<Event>, walked: Walked) {
     let changed = walked.changed.into_iter().map(Event::Changed);
     for event in changed.chain(walked.removed.into_iter().map(Event::Removed)) {
         let _ = events.send(event);
+    }
+}
+
+/// Put back what a rename stopped on its way left at `root` and say so to `events`, before the
+/// photos are listed, each then under the name it had before.
+fn put_back(root: &Path, events: &Sender<Event>) {
+    let photos = crate::rename::recover(root);
+    if photos > 0 {
+        let _ = events.send(Event::PutBack(photos));
     }
 }
 
@@ -961,6 +968,31 @@ mod tests {
         drop(loose);
         let ended = events.recv_timeout(Duration::from_secs(5));
         assert_eq!(ended, Err(mpsc::RecvTimeoutError::Disconnected));
+    }
+
+    /// A rename whose process stopped in a loose folder is put back as the folder opens again,
+    /// before its photos are listed, and leaves nothing of its own there.
+    #[test]
+    fn a_loose_folder_puts_a_stopped_rename_back() {
+        let root = library();
+        let alps = root.path().join("2025/2025-08 Alps");
+        let parked = alps.join(".colibri-rename-4194304-0-0");
+        fs::rename(alps.join("IMG_0101.JPG"), &parked).unwrap();
+        let crate::fs::Etag {
+            mtime_ns,
+            size,
+            ino,
+        } = crate::fs::Etag::of(&parked).unwrap();
+        // A pid above the kernel's largest, which no process has.
+        let journal = alps.join(".colibri-rename-4194304-0.journal");
+        let moved = "IMG_0101.JPG\0trip-01.JPG";
+        let text = format!("4194304\x000\0{mtime_ns}\0{size}\0{ino}\0{moved}");
+        fs::write(&journal, text).unwrap();
+        let (loose, events) = Library::loose(&alps).unwrap();
+        let heard = until(&events, &Event::Walked);
+        assert_eq!(heard, [Event::PutBack(1), Event::Walked]);
+        assert!(loose.photo_at("IMG_0101.JPG").unwrap().is_some());
+        assert!(!journal.exists() && !parked.exists());
     }
 
     #[test]

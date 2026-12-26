@@ -3,13 +3,14 @@
 
 use super::dialogs::poll;
 use super::loupe::xtest;
-use super::{fail, ready};
+use super::{fail, ready, soon};
 use crate::palette::{self, Mode};
 use crate::views::Front;
 use crate::window::Window;
 use adw::prelude::*;
 use gtk::glib;
 use std::cell::Cell;
+use std::path::PathBuf;
 use std::rc::Rc;
 use std::time::{Duration, Instant};
 
@@ -232,7 +233,8 @@ pub fn start(window: &Rc<Window>, shot: Option<std::path::PathBuf>) {
 /// folder, which the first window shows. A launch on two photos of a third folder and one of a
 /// fourth opens a window on the first photo of each, and last a photo another tool adds to the
 /// first window's folder lands in its photos and one it writes over the photo in front reloads, and
-/// one it removes, shown in two loupes, has both step on.
+/// one it removes, shown in two loupes, has both step on. The photo then in front is renamed, named
+/// back and moved to the Trash ([`renamed`]).
 pub fn single(window: &Rc<Window>) {
     let mut step = 0;
     let mut opened = String::new();
@@ -459,13 +461,76 @@ pub fn single(window: &Rc<Window>) {
                 if !stepped || shown[0] != shown[1] || window.title.title() != shown[1] {
                     fail("single", "a loupe kept a photo another tool removed");
                 }
-                return true;
+                glib::spawn_future_local(renamed(window.clone(), folder.clone()));
             }
+            // Which quits by itself.
             _ => return false,
         }
         step += 1;
         false
     });
+}
+
+/// Rename the photo in front of `window`, which has no library, by F2, take that back by the
+/// toast's Undo and move the photo to the Trash by Delete, which the next one takes the place of.
+/// Neither leaves anything of colibri's own in its `folder`.
+async fn renamed(window: Rc<Window>, folder: PathBuf) {
+    let win = window.window.downgrade();
+    // The keys go to the window under the pointer.
+    for other in window
+        .shell
+        .windows()
+        .iter()
+        .filter(|w| !Rc::ptr_eq(w, &window))
+    {
+        other.window.close();
+    }
+    let alone = || (window.shell.windows().len() == 1).then_some(());
+    soon(&win, 10, "single", "the other windows never closed", alone).await;
+    let shown = || Some(window.loupe()?.item()?.rel());
+    let files = || {
+        let listed = std::fs::read_dir(&folder).into_iter().flatten().flatten();
+        let mut names: Vec<PathBuf> = listed.map(|entry| entry.path()).collect();
+        names.sort();
+        names
+    };
+    let (Some(photo), before) = (shown(), files()) else {
+        fail("single", "the loupe shows no photo");
+    };
+    xtest("move 300 300; focus; key F2").await;
+    let why = "F2 opened no Rename dialog in a window with no library";
+    let dialog = soon(&win, 10, "single", why, || window.renaming.borrow().clone()).await;
+    dialog.set_template("{name}-x");
+    let why = "the Rename dialog never planned";
+    soon(&win, 10, "single", why, || dialog.ready().then_some(())).await;
+    dialog.confirm();
+    let why = "the loupe never followed the rename or it offered no Undo";
+    let (name, undo) = soon(&win, 10, "single", why, || {
+        let toasts = super::sidebar::descendants(window.toasts.widget().upcast_ref());
+        let mut buttons = (toasts.iter()).filter_map(|w| w.downcast_ref::<gtk::Button>());
+        let undo = buttons.find(|b| b.label().is_some_and(|l| l == "_Undo"))?;
+        Some((shown().filter(|name| *name != photo)?, undo.clone()))
+    })
+    .await;
+    undo.emit_clicked();
+    let why = "the undo of the rename never came back or left a file behind";
+    soon(&win, 10, "single", why, || {
+        (shown().as_ref() == Some(&photo) && files() == before).then_some(())
+    })
+    .await;
+    println!("bench single renamed={name} undone={photo}");
+    let path = folder.join(&photo);
+    let gone = [colibri_core::sidecar::path_for(&path), path];
+    xtest("move 300 300; focus; key Delete").await;
+    let via = super::trash::answer(&window, &gone, None).await;
+    let why = "the loupe never stepped on from the photo in the Trash or it left a file behind";
+    let next = soon(&win, 10, "single", why, || {
+        let left = (before.iter()).filter(|f| !gone.contains(f));
+        shown().filter(|name| *name != photo && files().iter().eq(left))
+    })
+    .await;
+    println!("bench single trashed={photo} next={next} via={via}");
+    super::quit(&win);
 }
 
 /// The photo the single drill has another tool add to the folder of its window with no library.

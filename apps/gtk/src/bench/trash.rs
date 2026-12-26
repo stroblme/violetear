@@ -250,7 +250,11 @@ fn neighbour(window: &Window, rel: &str) -> (Item, Item) {
 /// Answer Move to Trash, and Delete Permanently where it follows, as a click would, until every
 /// one of `files` is gone, and say which of them took the files. With `shot`, a picture of each
 /// question before it is answered.
-async fn answer(window: &Window, files: &[PathBuf], shot: Option<&Path>) -> &'static str {
+pub(super) async fn answer(
+    window: &Window,
+    files: &[PathBuf],
+    shot: Option<&Path>,
+) -> &'static str {
     let win = window.window.downgrade();
     let mut via = "trash";
     for (response, picture) in [

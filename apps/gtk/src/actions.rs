@@ -479,8 +479,7 @@ fn walk(window: &Rc<Window>, back: bool) {
 struct Facts {
     /// Whether a library is open, which a window with no library holding a file's folder is not.
     library: bool,
-    /// Whether the window holds a file's folder and no library, whose photos it neither renames,
-    /// trashes nor places, which are offered in a library alone.
+    /// Whether the window holds a file's folder and no library.
     loose: bool,
     /// Whether the library is a folder here, whose photos have paths and shells.
     local: bool,
@@ -588,8 +587,7 @@ impl Facts {
             "win.zoom-fit" => self.zoom != Zoom::None,
             "win.zoom-actual" => self.zoom == Zoom::Photo,
             "win.copy-path" | "win.open-in-terminal" | "win.show-in-files" => self.local && any,
-            "win.rename" | "win.trash" => any && !self.loose,
-            "win.rate" | "win.flag" | "win.label" => any,
+            "win.rename" | "win.trash" | "win.rate" | "win.flag" | "win.label" => any,
             "win.find" => self.library && self.front == Front::Grid,
             "win.go-to-photo"
             | "win.search"
@@ -1114,6 +1112,28 @@ mod tests {
         assert!(facts(true, vec![photo()]).applies("win.show-in-files"));
         assert!(!facts(false, vec![photo()]).applies("win.show-in-files"));
         assert!(!facts(true, Vec::new()).applies("win.show-in-files"));
+    }
+
+    /// Rename… and Move to Trash… are offered in a window with no library, where Geotag From GPX…,
+    /// which takes a whole folder's photos, is not.
+    #[test]
+    fn a_file_with_no_library_is_renamed_and_trashed() {
+        let photo = Item::new(colibri_core::Photo {
+            rel: "a.jpg".to_string(),
+            kind: colibri_core::Kind::Image,
+            size: 0,
+            mtime_ns: 0,
+            exif: Default::default(),
+            meta: Default::default(),
+        });
+        let facts = Facts {
+            library: false,
+            loose: true,
+            front: Front::Loupe,
+            ..facts(true, vec![photo])
+        };
+        assert!(facts.applies("win.rename") && facts.applies("win.trash"));
+        assert!(!facts.applies("win.geotag"));
     }
 
     /// Move to Trash… is offered on photos of a library here and elsewhere, where Copy Path, which

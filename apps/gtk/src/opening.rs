@@ -9,6 +9,7 @@ use adw::prelude::*;
 use colibri_core::Library;
 use gtk::{gio, glib};
 use std::cell::RefCell;
+use std::os::unix::fs::MetadataExt as _;
 use std::path::Path;
 use std::rc::Rc;
 use std::sync::Arc;
@@ -229,16 +230,23 @@ impl Window {
         if colibri_core::Kind::of(path).is_none() || !path.is_file() {
             return self.toast(&format!("Cannot open {name}: it is not a photo or a video"));
         }
+        let ino = |path: &Path| std::fs::metadata(path).map(|m| m.ino()).ok();
+        let asked = ino(path);
         let (library, events) = match Library::loose(folder) {
             Ok(opened) => opened,
             Err(e) => return self.toast(&format!("Cannot open {name}: {e}")),
         };
+        // The opening may have put a stopped rename back, and the photo then has its old name.
+        let names = std::fs::read_dir(folder).into_iter().flatten().flatten();
+        let back = (names.filter(|_| !path.exists()))
+            .find(|entry| ino(&entry.path()) == asked)
+            .and_then(|entry| entry.file_name().into_string().ok());
         self.loose.set(true);
         self.put_library(Source::Local(library), events);
         self.title
             .set_subtitle(&crate::source::place_of(&folder.display().to_string()));
         self.show_library();
-        self.pick_photo(rel, true);
+        self.pick_photo(back.as_deref().unwrap_or(rel), true);
     }
 
     /// Show `source`, opened with its `events`, in place of the library before it where
