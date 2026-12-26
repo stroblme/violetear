@@ -183,8 +183,9 @@
 //!   move timed from the change to the frame that shows it before the next is made, and `bench
 //!   edit burst <moves> moves <n> renders last-frame <ms>` for moves made all at once. Then it
 //!   drags the loupe's tools and prints `bench edit spot steps=1` once a spot placed and its
-//!   source dragged go in one undo, and `bench edit crop turned=<aspect> back=<aspect>` once a
-//!   crop held to 3:2 keeps 2:3 after a quarter turn and 3:2 after its undo, and exits 1
+//!   source dragged go in one undo, `bench edit back steps=0` where a disc, the crop and a slider
+//!   dragged away and back leave no step, and `bench edit crop turned=<aspect> back=<aspect>` once
+//!   a crop held to 3:2 keeps 2:3 after a quarter turn and 3:2 after its undo, and exits 1
 //!   otherwise. Then it renames the photo while a render of it is on its way and prints `bench
 //!   edit renamed rendered=<n>` once that render shows under the new name, and last it zooms to
 //!   100 % and prints `bench edit part <w>x<h> view <w>x<h> render <ms> wall <ms>` once the part

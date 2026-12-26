@@ -13,7 +13,7 @@ use crate::decodes::Shown;
 use colibri_core::develop::{Disc, Params, Spot, SpotKind, crop};
 use gtk::prelude::*;
 use gtk::{cairo, gdk};
-use std::cell::Cell;
+use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
 /// What a drag on the photo does.
@@ -57,6 +57,8 @@ pub(super) struct Overlay {
     grab: Cell<Option<Grab>>,
     /// Where the drag under way began and where it is now, in the area's pixels.
     drag: Cell<Option<Span>>,
+    /// The adjustments as the drag began.
+    began: RefCell<Params>,
     /// The pointer over the area, where a disc would go.
     pointer: Cell<Option<(f64, f64)>>,
     /// The spot or red-eye disc picked, by its place in its list.
@@ -80,6 +82,7 @@ impl Overlay {
             tool: Cell::new(Tool::None),
             grab: Cell::new(None),
             drag: Cell::new(None),
+            began: RefCell::default(),
             pointer: Cell::new(None),
             selected: Cell::new(None),
             radius: Cell::new(0.03),
@@ -369,6 +372,8 @@ impl Loupe {
         });
         self.overlay.grab.set(Some(grab));
         self.overlay.drag.set(Some((at, at)));
+        // With the disc a press placed.
+        self.overlay.began.replace(self.params());
         self.overlay.area.queue_draw();
         Some(())
     }
@@ -436,10 +441,20 @@ impl Loupe {
         let Some(stage) = self.stage() else {
             return;
         };
+        let began = self.overlay.began.borrow().clone();
         match grab {
             Grab::Crop { edges, from } => {
                 let crop = stage.dragged(from, edges, (dx, dy), self.overlay.aspect.get());
-                self.edit("crop", |p| p.geometry.crop = Some(crop));
+                // Back where it was, which a photo without a crop has none for.
+                let crop = match crop == from {
+                    true => began.geometry.crop,
+                    false => Some(crop),
+                };
+                self.edit("crop", |p| p.geometry.crop = crop);
+            }
+            // Back where it was, which its way over the screen would miss by a rounding.
+            Grab::Spot { .. } | Grab::RedEye { .. } if now == start => {
+                self.edit("disc", |p| p.retouch = began.retouch);
             }
             Grab::Spot { index, src, off } => {
                 let Some([x, y]) = stage.area_to_source(now) else {
@@ -486,11 +501,11 @@ impl Loupe {
         self.overlay.area.queue_draw();
     }
 
-    /// Drag the tool up by `by` of the area's pixels from `at`, a point of the photo shown
-    /// normalised, or from the crop's bottom right corner without one, as the pointer would, for
-    /// `COLIBRI_BENCH_EDIT`.
+    /// Drag the tool up through each of `by`, the area's pixels in all from `at`, a point of the
+    /// photo shown normalised, or from the crop's bottom right corner without one, as the pointer
+    /// would, for `COLIBRI_BENCH_EDIT`.
     #[cfg(feature = "bench")]
-    pub fn drag_tool(self: &Rc<Self>, at: Option<[f64; 2]>, by: (f64, f64)) -> bool {
+    pub fn drag_tool(self: &Rc<Self>, at: Option<[f64; 2]>, by: &[(f64, f64)]) -> bool {
         let Some(stage) = self.stage() else {
             return false;
         };
@@ -505,7 +520,9 @@ impl Loupe {
         if self.grab(from, false).is_none() {
             return false;
         }
-        self.dragged(by.0, by.1);
+        for &(dx, dy) in by {
+            self.dragged(dx, dy);
+        }
         self.dropped();
         true
     }

@@ -347,13 +347,14 @@ impl Edit {
         window.sync_front();
     }
 
-    /// End the step under way, so the next change is a step of its own.
+    /// End the step under way, so the next change is a step of its own, and offer Undo and Redo as
+    /// before it where it ended where it began.
     pub fn end_step(&self) {
         self.ending.cancel();
-        if let Some(rel) = self.item().map(|item| item.rel())
-            && let Some(history) = self.edits.borrow_mut().get_mut(&rel)
-        {
-            history.end_step();
+        let rel = self.item().map(|item| item.rel()).unwrap_or_default();
+        let none = (self.edits.borrow_mut().get_mut(&rel)).is_some_and(History::end_step);
+        if let Some(window) = self.window().filter(|_| none) {
+            window.sync_front();
         }
     }
 
@@ -381,7 +382,7 @@ impl Edit {
     }
 
     fn step_history(&self, step: fn(&mut History) -> bool) {
-        self.hold_step();
+        self.end_step();
         let Some(item) = self.item() else {
             return;
         };

@@ -137,7 +137,22 @@ pub fn dragged(
         let a = if (a >= 1.0) == wide { a } else { 1.0 / a };
         a * th as f32 / tw as f32
     });
-    moved(from, edges, d, region, min, ratio)
+    or_as_it_was(moved(from, edges, d, region, min, ratio), from)
+}
+
+/// `crop`, or `was` where the two differ by no more than the rounding on the way, so a crop put back
+/// where it was is the same one.
+fn or_as_it_was(crop: Crop, was: Crop) -> Crop {
+    let off = [
+        crop.x - was.x,
+        crop.y - was.y,
+        crop.width - was.width,
+        crop.height - was.height,
+    ];
+    match off.iter().all(|d| d.abs() < 1e-6) {
+        true => was,
+        false => crop,
+    }
 }
 
 /// `from` with `edges` moved by `d`, all in the turned frame's normalised units: held inside
@@ -213,12 +228,13 @@ pub fn inside(crop: Crop, [x, y, w, h]: [f32; 4]) -> Crop {
     let place = |at: f32, was: f32, now: f32, from: f32, room: f32| {
         (at + (was - now) / 2.0).min(from + room - now).max(from)
     };
-    Crop {
+    let inside = Crop {
         x: place(crop.x, crop.width, width, x, w),
         y: place(crop.y, crop.height, height, y, h),
         width,
         height,
-    }
+    };
+    or_as_it_was(inside, crop)
 }
 
 /// The aspect `crop` has on a `size` photo under `geometry`, its width over its height in pixels.
@@ -292,6 +308,42 @@ mod tests {
         };
         let thin = moved(from, left, [0.9, 0.0], region, min, None);
         assert!((thin.width - 0.05).abs() < 1e-6);
+    }
+
+    /// Whatever the rounding on the way, and against an edge of the region or along the way a held
+    /// aspect leaves aside, so the drag is no step to undo.
+    #[test]
+    fn a_drag_that_moves_nothing_answers_the_crop_it_began_with() {
+        let size = (600, 400);
+        let geometry = Geometry {
+            straighten: 7.3,
+            ..Geometry::default()
+        };
+        let whole = of(size, &geometry);
+        let from = Crop {
+            x: whole.x,
+            y: whole.y + 0.013,
+            width: whole.width / 1.7,
+            height: whole.height / 1.7,
+        };
+        let edges = |corner: bool| Edges {
+            left: false,
+            top: false,
+            right: true,
+            bottom: corner,
+        };
+        let held = Some(ratio(size, &geometry, from));
+        for (from, edges, by, aspect) in [
+            (from, edges(true), [0.0, 0.0], None),
+            (from, edges(true), [0.0, 0.0], held),
+            (from, edges(true), [0.0, 0.2], held),
+            (from, Edges::ALL, [-0.3, 0.0], None),
+            (whole, edges(false), [0.3, 0.0], None),
+        ] {
+            let to = dragged(size, &geometry, from, edges, by, [0.05, 0.05], aspect);
+            assert_eq!(to, from, "{edges:?} by {by:?}");
+        }
+        assert_eq!(inside(from, region(size, &geometry)), from);
     }
 
     #[test]

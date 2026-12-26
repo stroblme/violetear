@@ -620,8 +620,8 @@ mod tests {
             &|| editor.mirror(true),
             &|| {
                 assert!(editor.grab(200.0, 200.0, 400.0, 400.0, 24.0));
-                editor.drag(5.0, 0.0);
-                editor.drag(10.0, 0.0);
+                editor.drag(0.0, 5.0);
+                editor.drag(0.0, 10.0);
                 editor.lift()
             },
         ];
@@ -640,6 +640,35 @@ mod tests {
             editor.redo();
             assert_eq!(params(&editor), *after);
         }
+    }
+
+    /// A drag that ends where it began, or has no room to move the crop, leaves nothing to undo.
+    #[test]
+    fn a_drag_away_and_back_is_no_step() {
+        let (_dir, photo) = photo();
+        let editor = open(&photo).unwrap();
+        editor.aspect(2);
+        editor.straighten(20.0);
+        let stood = (editor.lift(), params(&editor));
+        editor.undo();
+        editor.redo();
+        editor.straighten(-10.0);
+        editor.straighten(20.0);
+        assert_eq!((editor.lift(), params(&editor)), stood, "the dial");
+        for by in [[(0.0, 30.0), (0.0, 0.0)], [(10.0, 0.0), (30.0, 0.0)]] {
+            assert!(editor.grab(200.0, 200.0, 400.0, 400.0, 24.0));
+            for (dx, dy) in by {
+                editor.drag(dx, dy);
+            }
+            assert_eq!(
+                (editor.lift(), params(&editor)),
+                stood,
+                "the crop by {by:?}"
+            );
+        }
+        editor.undo();
+        editor.undo();
+        assert!(!editor.state().can_undo);
     }
 
     /// A crop left as the whole photo, moved about or held to the photo's own aspect, is no edit.

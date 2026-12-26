@@ -216,7 +216,7 @@ drill_tree() {
 }
 
 drill_edit() {
-	expect 'bench edit crop turned=0.667 back=1.500' "the edit pane's slider moves never reached the loupe or a spot's placing and drag took two undos or a held crop aspect did not turn with the crop" \
+	expect 'bench edit crop turned=0.667 back=1.500' "the edit pane's slider moves never reached the loupe or a spot's placing and drag took two undos or a drag away and back left a step to undo or a held crop aspect did not turn with the crop" \
 		on_copy COLIBRI_BENCH_EDIT=1
 }
 

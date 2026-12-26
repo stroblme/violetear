@@ -299,6 +299,44 @@ fn rename(window: &Rc<Window>, loupe: &Loupe) -> Phase {
     Phase::Renamed
 }
 
+/// Drag the crop's corner, a red-eye disc and a slider away and back, the crop past the photo's edge
+/// too, each within one drag, which is no step and leaves the undone one to redo. It prints `bench
+/// edit back steps=0` and exits 1 otherwise.
+fn away_and_back(window: &Window, loupe: &Rc<Loupe>) {
+    let rel = loupe.item().map(|item| item.rel()).unwrap_or_default();
+    loupe.set_tool(Tool::RedEye);
+    loupe.drag_tool(Some([0.371, 0.613]), &[]);
+    window.edit.slide("exposure", 0.4);
+    window.edit.end_step();
+    window.edit.undo();
+    let was = (window.edit.can(), window.edit.params(&rel));
+    let none = |what: &str| {
+        let is = (window.edit.can(), window.edit.params(&rel));
+        let buttons = (window.undo.is_sensitive(), window.redo.is_sensitive());
+        if is != was || buttons != was.0 {
+            let why = format!("{what} dragged away and back is a step: {is:?}, {buttons:?}");
+            fail("edit", &why);
+        }
+    };
+    let there = [(-37.0, -23.0), (-90.0, 11.0), (0.0, 0.0)];
+    let disc = loupe.drag_tool(Some([0.371, 0.613]), &there);
+    none("a disc");
+    loupe.set_tool(Tool::Crop);
+    let crop = loupe.drag_tool(None, &there);
+    none("the crop");
+    let past = loupe.drag_tool(None, &[(-37.0, -23.0), (60.0, 60.0)]);
+    none("the crop past the edge");
+    for value in [0.3, 0.0] {
+        window.edit.slide("exposure", value);
+    }
+    window.edit.end_step();
+    none("a slider");
+    if !disc || !crop || !past || !was.0.1 {
+        fail("edit", "a tool never took hold of what it drags");
+    }
+    println!("bench edit back steps=0");
+}
+
 /// Place a heal spot by a drag that moves its source, which one undo takes away, then hold the
 /// crop to 3:2, turn it a quarter and drag its corner, which keeps it 2:3, and again after the
 /// turn's undo, which keeps it 3:2. It prints `bench edit spot steps=1` and `bench edit crop
@@ -308,7 +346,7 @@ fn tools(window: &Window, loupe: &Rc<Loupe>) {
     let params = || window.edit.params(&rel);
     window.edit.reset_all();
     loupe.set_tool(Tool::Heal);
-    let dragged = loupe.drag_tool(Some([0.3, 0.5]), (0.0, 40.0));
+    let dragged = loupe.drag_tool(Some([0.3, 0.5]), &[(0.0, 40.0)]);
     let placed = params().retouch.spots;
     window.edit.undo();
     let moved = placed.first().is_some_and(|s| s.src[1] > s.dst.centre[1]);
@@ -319,6 +357,7 @@ fn tools(window: &Window, loupe: &Rc<Loupe>) {
         );
     }
     println!("bench edit spot steps=1");
+    away_and_back(window, loupe);
 
     let Some((w, h)) = loupe.pixels().map(|p| (p.width, p.height)) else {
         fail("edit", "the loupe has no preview");
@@ -338,11 +377,11 @@ fn tools(window: &Window, loupe: &Rc<Loupe>) {
     loupe.set_tool(Tool::Crop);
     loupe.set_aspect(Some(1.5));
     turn();
-    let dragged = loupe.drag_tool(None, (-40.0, -40.0));
+    let dragged = loupe.drag_tool(None, &[(-40.0, -40.0)]);
     let turned = aspect();
     window.edit.undo();
     window.edit.undo();
-    let dragged = dragged && loupe.drag_tool(None, (-40.0, -40.0));
+    let dragged = dragged && loupe.drag_tool(None, &[(-40.0, -40.0)]);
     let back = aspect();
     println!("bench edit crop turned={turned:.3} back={back:.3}");
     if !dragged || (turned - 2.0 / 3.0).abs() > 0.01 || (back - 1.5).abs() > 0.01 {

@@ -10,8 +10,8 @@ pub struct History {
     undo: Vec<Params>,
     redo: Vec<Params>,
     /// The control the step under way is for, whose further changes join it, as a slider's drag
-    /// is one step.
-    step: Option<&'static str>,
+    /// is one step, and what there was to redo before it.
+    step: Option<(&'static str, Vec<Params>)>,
     /// What a save last wrote, so a photo saved as it stands has nothing unsaved.
     saved: Option<Params>,
     /// The adjustments as they were before each look was last laid, by the look's index in
@@ -43,19 +43,27 @@ impl History {
         if next == self.params {
             return false;
         }
-        if self.step != Some(step) {
-            self.undo.push(std::mem::replace(&mut self.params, next));
-            self.redo.clear();
-            self.step = Some(step);
-        } else {
-            self.params = next;
+        if (self.step.as_ref()).is_none_or(|(of, _)| *of != step) {
+            self.end_step();
+            self.undo.push(self.params.clone());
+            self.step = Some((step, std::mem::take(&mut self.redo)));
         }
+        self.params = next;
         true
     }
 
-    /// End the step under way, so the next change is a step of its own.
-    pub fn end_step(&mut self) {
-        self.step = None;
+    /// End the step under way, so the next change is a step of its own. One that ends where it
+    /// began is none, as if nothing had changed, and the answer is whether it was.
+    pub fn end_step(&mut self) -> bool {
+        let Some((_, redo)) = self.step.take() else {
+            return false;
+        };
+        let none = self.undo.last() == Some(&self.params);
+        if none {
+            self.undo.pop();
+            self.redo = redo;
+        }
+        none
     }
 
     /// Whether there is a step to undo and one to redo.
@@ -64,20 +72,20 @@ impl History {
     }
 
     pub fn undo(&mut self) -> bool {
+        self.end_step();
         let Some(before) = self.undo.pop() else {
             return false;
         };
         self.redo.push(std::mem::replace(&mut self.params, before));
-        self.step = None;
         true
     }
 
     pub fn redo(&mut self) -> bool {
+        self.end_step();
         let Some(after) = self.redo.pop() else {
             return false;
         };
         self.undo.push(std::mem::replace(&mut self.params, after));
-        self.step = None;
         true
     }
 
@@ -151,6 +159,28 @@ mod tests {
         // A change after an undo drops what was undone.
         h.change("exposure", |p| p.exposure = 1.0);
         assert!(!h.redo());
+    }
+
+    #[test]
+    fn a_step_that_ends_where_it_began_is_none() {
+        let mut h = History::default();
+        let contrast = |v: f32| move |p: &mut Params| p.tone.contrast = v;
+        h.change("contrast", contrast(0.5));
+        h.change("exposure", |p| p.exposure = 1.0);
+        assert!(h.undo());
+        // Away and back, which leaves what was undone before it to redo.
+        h.change("contrast", contrast(0.8));
+        h.change("contrast", contrast(0.5));
+        h.end_step();
+        assert_eq!(h.can(), (true, true));
+        // One that another control's change ends, or an Undo that then takes back the step before.
+        h.change("contrast", contrast(0.8));
+        h.change("contrast", contrast(0.5));
+        h.change("vibrance", |p| p.color.vibrance = 0.1);
+        h.change("vibrance", |p| p.color.vibrance = 0.0);
+        assert!(h.undo());
+        assert_eq!(*h.params(), Params::default());
+        assert!(!h.undo());
     }
 
     /// The index of the built-in look `name`.
