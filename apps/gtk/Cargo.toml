@@ -49,3 +49,6 @@ image = { version = "0.25", default-features = false, features = ["jpeg"], optio
 
 [dev-dependencies]
 tempfile.workspace = true
+# The slideshow's test builds a RAW of a JPEG.
+colibri-core = { workspace = true, features = ["test-support"] }
+image = { version = "0.25", default-features = false, features = ["jpeg"] }

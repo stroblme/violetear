@@ -16,8 +16,8 @@ use crate::source::Source;
 use crate::window::Window;
 use crate::work::off_thread;
 use adw::prelude::*;
-use colibri_core::Kind;
 use colibri_core::develop::{LensInfo, Params, Pipeline};
+use colibri_core::{Kind, decode};
 use gtk::{gdk, glib};
 use std::cell::{Cell, RefCell};
 use std::collections::{HashMap, HashSet};
@@ -415,14 +415,22 @@ pub fn showing() -> Option<Rc<Slideshow>> {
     SHOWING.with_borrow(Clone::clone)
 }
 
-/// `slide` at most `edge` pixels either way, with its edits rendered as the loupe renders them.
+/// `slide` at most `edge` pixels either way, with its edits rendered as the loupe renders them, a
+/// RAW from its development and from its embedded picture only where it does not develop.
 fn render(slide: &Slide, edge: u32) -> Result<gdk::Texture, String> {
-    let (texture, pixels, _) = decodes::load(&slide.library, &slide.rel, edge)?;
-    let Some(pixels) = pixels.filter(|_| slide.params != Params::default()) else {
-        return Ok(texture);
-    };
-    let input = Arc::try_unwrap(pixels).unwrap_or_else(|shared| (*shared).clone());
     let raw = Kind::of(slide.rel.as_ref()) == Some(Kind::Raw);
+    let developed = (raw.then(|| slide.library.file(&slide.rel).ok()).flatten())
+        .and_then(|file| decode::decode_scaled(&file, edge).ok());
+    let input = match developed {
+        Some(developed) => developed.pixels,
+        None => {
+            let (texture, pixels, _) = decodes::load(&slide.library, &slide.rel, edge)?;
+            match pixels.filter(|_| slide.params != Params::default()) {
+                Some(pixels) => Arc::unwrap_or_clone(pixels),
+                None => return Ok(texture),
+            }
+        }
+    };
     let mut pipeline = (Pipeline::new(input).with_lens(slide.lens.clone())).with_raw(raw);
     Ok(decodes::texture(pipeline.render(&slide.params)))
 }
@@ -443,6 +451,7 @@ pub fn css() -> &'static str {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use colibri_core::Library;
 
     #[test]
     fn an_interval_stays_within_a_tenth_and_a_minute() {
@@ -452,5 +461,35 @@ mod tests {
         assert_eq!(interval(f64::NAN), Duration::from_millis(100));
         assert_eq!(interval(f64::INFINITY), Duration::from_secs(60));
         assert_eq!(interval(1e20), Duration::from_secs(60));
+    }
+
+    #[test]
+    fn a_raw_shows_its_development_with_its_edits() {
+        let (photos, cache) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+        let grey = image::RgbImage::from_pixel(48, 32, image::Rgb([100; 3]));
+        let mut jpeg = std::io::Cursor::new(Vec::new());
+        grey.write_to(&mut jpeg, image::ImageFormat::Jpeg).unwrap();
+        let dng = colibri_core::testing::dng(jpeg.get_ref(), 1, "2025:08:03 06:43:56");
+        std::fs::write(photos.path().join("a.dng"), dng).unwrap();
+        let library = Library::open_once_at(photos.path(), cache.path()).unwrap();
+        let mut slide = Slide {
+            library: Arc::new(Source::Local(library)),
+            rel: "a.dng".to_string(),
+            params: Params::baseline(Kind::Raw),
+            lens: LensInfo::default(),
+        };
+        let shown = |slide: &Slide| {
+            let texture = render(slide, 48).unwrap();
+            let (width, height) = (texture.width() as usize, texture.height() as usize);
+            let mut rgba = vec![0; width * height * 4];
+            texture.download(&mut rgba, width * 4);
+            rgba[(height / 2 * width + width / 2) * 4]
+        };
+        // The embedded picture is the grey of 100, which the development lifts by a stop.
+        let developed = shown(&slide);
+        assert!((130..145).contains(&developed), "{developed}");
+        slide.params.exposure -= 1.0;
+        let edited = shown(&slide);
+        assert!((95..105).contains(&edited), "{edited}");
     }
 }
