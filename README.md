@@ -101,7 +101,7 @@ make apk
 | Video (MP4, MOV, MKV, WebM, …)              | Yes           | No   | No   |
 
 An edited RAW, WebP or GIF is saved as a JPEG, PNG or TIFF.
-Some RAWs are not fully supported yet, so an Olympus ORF, a Sigma X3F and older formats like CRW or MRW show no picture, while a linear DNG or a monochrome sensor's RAW shows only its embedded preview.
+Some RAWs are not fully supported yet, so a Sigma X3F and the RAWs of some older cameras, CRWs and MRWs among them, show no picture, while a linear DNG or a monochrome sensor's RAW shows only its embedded preview.
 Tethering is tested with a Sony a7C II, and other Alphas with a PC Remote mode may work as well.
 
 ## Development

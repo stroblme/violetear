@@ -172,7 +172,7 @@ It follows the [GNOME Human Interface Guidelines](https://developer.gnome.org/hi
   It is read through a memory map, since a search reads the vector of every photo.
   A RAW beside its rendered file has no vector and is found by that file's, so a pair is found whole and an edit of it reaches both.
   A vector is 768 bytes, which costs no recall against full precision, and a search compares all of them, since 50,000 took about a quarter of a second in a trial outside the app and need no vector database.
-- **The analysis pass makes them** from the 512 px picture it decodes anyway, a RAW+JPEG pair through its JPEG and a lone RAW through its embedded picture, while a video has none.
+- **The analysis pass makes them** from the 512 px picture it decodes anyway, a RAW+JPEG pair through its JPEG and a lone RAW through its embedded picture or its development, while a video has none.
   It hashes a file before it decodes it, so a photo that was renamed or lies in another library too costs a read alone.
   A file that does not decode gets an empty vector and is not tried again, while one that cannot be read, or that changes meanwhile, waits for the next news.
   A model that fails ends the vectors with a warning in the log, while the measures go on.
@@ -383,13 +383,21 @@ It follows the [GNOME Human Interface Guidelines](https://developer.gnome.org/hi
   The JPEG decoder took 0.54 s of it, and zune-jpeg offers no decode scaled in the DCT.
   HEIF, AVIF, JPEG XL and video are refused until each has a decoder of its own, while a RAW is developed.
 - **A RAW's embedded picture** (`raw`) is its thumbnail and stands in for its development in the loupe, the full-size one where it holds one, else its preview, else its thumbnail, turned by the RAW's own orientation and read through `rawler` (pure Rust, LGPL-2.1, user decision 2026-12-17), which develops it too.
-  rawler reads the previews of ARW, SR2, CR2, CR3, DNG, NEF, NRW, PEF, RAF, RW2 and Hasselblad's 3FR and of no other format yet, an ORF among them, and gives a camera it does not know no decoder, so such a RAW keeps the broken-image sign.
+  rawler reads the previews of ARW, SR2, CR2, CR3, DNG, NEF, NRW, PEF, RAF, RW2 and Hasselblad's 3FR and of no other format yet.
+  A RAW that holds none it reads, as an ORF, is developed in its picture's place (`thumb::pixels`), at half its size for its thumbnail, the loupe, compare and survey, and whole for a zoom in compare.
+  A RAW whose camera rawler does not know, a Sigma X3F and the SRF of a Sony F828 neither hold a picture it reads nor develop, so they keep the broken-image sign.
+  Such a thumbnail took 0.6 s and up to 270 MB for an ORF of up to 20 MP, and 2.7 s and up to 1 GB for a high-resolution shot of 50 to 80 MP, measured over 86 samples from raw.pixls.us on AMCOMP at a load of 17 (2026-12-26), while a RAW that holds a picture costs what it did.
+  The developments that run at once take a quarter of the available memory at most, each counted at 18 bytes for every byte of its RAW, the most measured of any but the smallest, so in a grid of them the others wait their turn (`thumb::in_turn`).
+  The `.desktop` file names a RAW format only where every sample of it shows, so it names DCR and ORF, of whose 86 samples three come out in false colours, but not CRW, MRW, SRF, X3F or the `.raw` of several makers.
+  KDC stays out as well, since three of its four samples come out in false colours.
   Its capture time, camera, lens, exposure, place and orientation come through rawler too where `kamadak-exif` reads none, as of a CR3, RAF, ORF or RW2, with the camera named as rawler cleans it, `Sony` for `SONY` and `EOS R6` beside the make `Canon`.
   rawler maps a file with `MAP_POPULATE`, which reads all of it, so colibri hands it the file's first 8 MiB and the whole file only where those fail, while a head padded with zeros would decode a preview cut short as if it were whole.
   Part of a CR3's metadata lies at its end, where rawler finds the focal length and aperture that tell lenses of one number apart, so its EXIF comes from its first 64 KiB where those name one lens that both fit, and from the whole file elsewhere.
   Of 29 samples from raw.pixls.us 23 read from the head, in under 3 ms in place of 7 to 28, and all 29 read as the whole file does.
 - **A RAW is developed** (`raw::develop`) through rawler into linear Rec.2020, at half its size for a screen's preview and whole for a part at 100 %, a save, an export and a print.
   Its photosites are scaled from the black to the white level and multiplied by the camera's white balance as shot, the gains divided by the least so the sensor's white stays at one, and each is clipped there, so a highlight past the sensor's white comes out white and not magenta.
+  rawler reads the white balance of a Kodak DCR only where Kodak's software wrote one, so elsewhere colibri takes the levels the camera notes for the preset it was set to, as dcraw does.
+  A RAW that names no white balance at all, as a CHDK dump of a PowerShot's sensor, is balanced for daylight by the camera's colour matrix, which dcraw does too, since without any it came out green.
   A demosaic then fills in the colours each photosite lacks, RCD ported from darktable whole, where rawler's PPG left false colour along fine branches, and the mean of each colour of a 2 × 2 block at half size.
   An X-Trans sensor takes rawler's Markesteijn whole and the mean of a 3 × 3 block at a third, which took a 40 MP preview from 6.8 s to 1.4 s.
   The camera's D65 colour matrix, or another illuminant's adapted to D65 by Bradford, takes the colours through XYZ into Rec.2020 as dcraw builds it, so white stays white, and the development lies one EV up (user decision 2026-12-19) with nothing else clipped or toned.
@@ -402,8 +410,12 @@ It follows the [GNOME Human Interface Guidelines](https://developer.gnome.org/hi
   A new one is written to a temp file renamed into place, at the spec's smallest size that holds the requested edge, in sRGB through moxcms's fast 8-bit path.
   A batch makes one file per core on threads of its own, apart from the global pool the engine renders on, so a slider's render never waits behind a batch.
   Where a quarter of the available memory holds fewer whole photos of 100 MB than there are cores, it makes only that many at once, which a phone needs and a desktop rarely meets.
-  A RAW's is made from its embedded picture, and for a RAW or a video one another app made at any size stands in first, the nearest larger first.
-  A video's is its first frame, which the grid draws from a muted `GtkMediaFile` that is never shown, through GTK's own GStreamer, one video at a time, and hands to the core to write (`thumb::store`), since the core links no GStreamer and the system's thumbnailers would need bubblewrap.
+  A RAW's is made from its embedded picture or its development, and for a RAW or a video a larger one the cache holds stands in, the nearest first, while a smaller one stands in for a video alone.
+  A RAW the cache holds a smaller one of gets its own at the size asked for, with the smaller one told first so a cell shows it meanwhile, and keeps the smaller one where the RAW holds no larger picture.
+  One that holds no picture is therefore developed again as a zoom of the grid reaches the next size.
+  A video's is its first frame, or the one a third in where the first is plain, as of a clip that fades in, and plain is a frame whose colours each vary no more than GNOME's video thumbnailer calls boring (`thumb::plain`).
+  The app draws it from a muted `GtkMediaFile` that is never shown, through GTK's own GStreamer, and hands it to the core to write (`thumb::store`), since the core links no GStreamer and the system's thumbnailers would need bubblewrap.
+  Every view that shows a video's thumbnail has it made by that one path (`grid/frames.rs`), one video at a time whichever view or window asks, so the duplicates, the quality view, compare, survey, the map and the camera's shots show one the grid never made.
   A photo or video no thumbnail could be made of is noted in the cache's `fail/colibri-<version>/` as the spec has it, an empty PNG with its URI and mtime, so it is not tried again until it changes, while one whose file did not open is tried again.
 - **Terminal shells are held** by `colibri-cli hold`, accent's holder, one process a user and machine that owns each shell's pty and a `vt100` model of its screen, and a tab reaches its shell through `colibri-cli attach <id>` in its own pty, as dtach does.
   The holder starts on demand, leaves after its last shell, and keeps its socket and lock in `$TMPDIR/colibri-<uid>/`, so a run on a scratch `TMPDIR` never reaches the user's shells, and an app started with another `TMPDIR` reaches neither them nor their holder.
@@ -611,6 +623,7 @@ It follows the [GNOME Human Interface Guidelines](https://developer.gnome.org/hi
   Each copy is named by a hash of its host path and its etag, so a hit costs one round trip, a changed file gets a new name, and nothing from the wire picks where a copy is written.
   A copy lands in a temp file renamed into place once its length matches the etag, and four `cat`s run at once, well under the ten sessions sshd gives a connection.
   The grid asks `thumbnails` for a batch of photos in one call, whose answer names each thumbnail in a part of its own as the host has it ready, and the copies the cache lacks come in waves over the master.
+  A RAW the host holds a smaller thumbnail of is named twice, the smaller one first, and a wave that would hold both copies the later one alone.
   Each wave is one `tar` of what was named since the last began, which frames each file with its name and size, so a file that changed since its etag or went fails alone.
   A host whose thumbnails are made names them all at once, so a batch then costs one call and one session, while one that has to make them shows the first as soon as it is made and keeps the call from its deadline.
   A batch takes up to 64 photos, as many as a view holds, and a wave takes one of the four sessions.
@@ -826,14 +839,14 @@ It follows the [GNOME Human Interface Guidelines](https://developer.gnome.org/hi
 - Thumbnails come from the shared cache for the cells GTK keeps, about thirty rows around the view with the columns held to what fits the width, asked for in batches of a thread per core, or of 64 from a host over ssh, on a worker that makes their textures too, one batch at a time, so a fast scroll leaves what it passed behind.
   Each batch takes the cells nearest the middle of the view once GTK has laid them out, so a jump fills the view before the rows around it.
   A photo of the batch on its way whose cell lets it go is dropped as its turn comes, before it is made, fetched over WebDAV or copied in a host's wave, and asked for again once a cell shows it.
-  A cell is tinted until its thumbnail lands, and a photo without one (a RAW with no embedded picture rawler reads, a video GTK's media shows no frame of, or a HEIC with no thumbnail GNOME made) shows the broken-image sign, a video's only until its frame lands.
+  A cell is tinted until its thumbnail lands, and a photo without one (a RAW that neither holds a picture rawler reads nor develops, a video GTK's media shows no frame of, or a HEIC with no thumbnail GNOME made) shows the broken-image sign, a video's only until its frame lands.
 - While a walk over WebDAV reads the photos it has listed, a tinted cell after the photos holds the place of each one the folder will show, while nothing is searched, so the grid keeps its length as each lands and its last held place goes (user decision 2026-12-17).
   The places are a store of their own after the grid's under one selection, so no view steps onto one and a click neither selects nor opens it.
   A photo lands where its capture time puts it, unknown before its EXIF is read, and one that joins a stack takes no cell of its own, so only the cells already landed may move.
   GTK keeps the cell at the top of the view in place as cells land above it, so a grid scrolled to its top stays there while places are held, where it would otherwise follow a held place down.
   The last 256 photos scrolled away keep theirs, a quarter as many at the x-large size, so scrolling back is instant while the memory stays bounded.
 - Ctrl+scroll, a pinch, `Ctrl+plus` and `Ctrl+minus` over the grid and the status bar's slider step the square through 96, 128, 168, 224, 296 and 384 px, a choice the config keeps as `grid_size`, so every window follows it (user decision 2026-12-19).
-  A step scales the thumbnails the cells hold in its first frame, and where a cell outgrows the cache's size it holds, normal 128, large 256 or x-large 512 px at the display's scale, it asks for the next one, while a RAW or a video keeps the size the cache holds of it (Architecture).
+  A step scales the thumbnails the cells hold in its first frame, and where a cell outgrows the cache's size it holds, normal 128, large 256 or x-large 512 px at the display's scale, it asks for the next one, while a video keeps the size the cache holds of it (Architecture).
   On AMCOMP at a load of 7 to 9 (2026-12-19) a step drew its first frame in 10 to 30 ms on the generated library, and the step to 296 px, the first past the large size, showed its sharp thumbnails 165 to 246 ms after the step, each made anew in a cold cache.
 - The column limit follows the width from an idle, as GTK drops a relayout asked for while it lays the grid out, which left a widened grid on its old columns until a photo was selected.
 - Selection is multiple, with rubber-band, Shift and Ctrl, and the first photo is selected whenever an answer leaves none selected, so the culling keys always have one, while a selection `Ctrl+Shift+A` emptied stays empty as long as the grid shows any of the same photos.
@@ -857,8 +870,9 @@ It follows the [GNOME Human Interface Guidelines](https://developer.gnome.org/hi
   A photo whose thumbnail the grid does not hold, and an edited one, which never shows as it was, wait blank and then with the spinner as before.
 - A RAW shows its development as the engine renders it, since even an untouched RAW is rendered from its baseline, and its embedded picture stands in sharp after the thumbnail's blur until the development lands (user decision 2026-12-19).
   The loupe's store develops each RAW once its embedded picture has landed, a decode queued as any other, so the RAWs decoded ahead are developed too.
+  One that holds no picture lands developed, so it is developed once, and the thumbnail's blur stands in for it until then.
   Stepping through 33 MP a7C II ARWs every 400 ms showed each development 93 to 242 ms after its step, keeping about three cores busy, on AMCOMP at a load of 22 (2026-12-19).
-  A zoom counts the RAW's own pixels, and compare and survey show its embedded picture.
+  A zoom counts the RAW's own pixels, and compare and survey show its embedded picture, or its development where it holds none.
 - Another file the core cannot decode shows as GDK reads it, else as its thumbnail, else as an `AdwStatusPage` saying why it cannot be shown yet, while GDK never reads a RAW or a video, which it would read whole.
 - Zoom and pan follow accent's image tab, so `+` and `-` step a tenth, `Ctrl+0` fits and `Ctrl+1` is 100 %, Ctrl+scroll keeps what is under the pointer there, a pinch zooms between the fingers, and a drag moves a zoomed photo.
   A zoom counts the file's own pixels, 100 % being one of them to one of the display's, so a zoom past what the preview holds decodes the photo whole and swaps it in.
