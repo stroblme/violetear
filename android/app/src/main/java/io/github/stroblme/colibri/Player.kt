@@ -1,6 +1,9 @@
 package io.github.stroblme.colibri
 
+import android.content.BroadcastReceiver
 import android.content.Context
+import android.content.Intent
+import android.content.IntentFilter
 import android.media.AudioAttributes
 import android.media.AudioFocusRequest
 import android.media.AudioManager
@@ -20,11 +23,11 @@ class Video(val file: File, val start: Long = 0, val length: Long = file.length(
 /**
  * Android's own player of [video], drawing onto the surface it is [show]n on. It holds the file and
  * a decoder from [open] to [close], and the next [open] goes on from the same place. Unless it is
- * [muted] it takes the phone's sound while it plays. One this phone cannot play says so to [onFail]
- * as it is asked to.
+ * [muted] it takes the phone's sound while it plays, and pauses as the headphones go. One this phone
+ * cannot play says so to [onFail] as it is asked to.
  */
 class Player(
-    context: Context,
+    private val context: Context,
     private val video: Video,
     private val muted: MutableState<Boolean>,
     private val loops: Boolean = false,
@@ -67,7 +70,15 @@ class Player(
         .setOnAudioFocusChangeListener { if (it < 0) pause() }
         .build()
 
+    /** The headphones went, so what is heard would come out of the phone. */
+    private val noisy = object : BroadcastReceiver() {
+        override fun onReceive(context: Context, intent: Intent) {
+            if (audible && !muted.value) pause()
+        }
+    }
+
     fun open() {
+        context.registerReceiver(noisy, IntentFilter(AudioManager.ACTION_AUDIO_BECOMING_NOISY))
         media = MediaPlayer().apply {
             setAudioAttributes(attributes)
             setSurface(surface)
@@ -101,6 +112,7 @@ class Player(
     }
 
     fun close() {
+        context.unregisterReceiver(noisy)
         pause()
         ready = false
         media?.release()
