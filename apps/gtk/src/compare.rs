@@ -13,6 +13,7 @@ use crate::badges::Badges;
 use crate::decodes::Decodes;
 use crate::grid::Grid;
 use crate::item::Item;
+use crate::loupe::keeping;
 use crate::tile::set_class;
 use crate::viewer::Viewer;
 use crate::views::Front;
@@ -477,20 +478,35 @@ impl Compare {
         self.pool.borrow().clone()
     }
 
-    /// Drop the photos at `rels`, deleted, from the pool, as [`step_through`](Self::step_through)
-    /// does.
+    /// Whether the candidate steps through the photo at `rel`, or a side shows it.
+    pub fn holds(&self, rel: &str) -> bool {
+        self.pool.borrow().iter().any(|i| i.photo().rel == rel)
+    }
+
+    /// Drop the photos at `rels`, which are gone, from the pool, as [`step_on`](Self::step_on) does.
     pub fn gone(self: &Rc<Self>, rels: &HashSet<String>) {
         let pool: Vec<Item> = (self.pool.borrow().iter())
             .filter(|i| !rels.contains(&i.rel()))
             .cloned()
             .collect();
-        self.step_through(pool);
+        self.step_on(pool);
     }
 
-    /// Step through `pool` from now on, a candidate no longer in it stepped on as Right steps it
-    /// and a select no longer in it followed by the candidate as Up does, and go back to the tab
-    /// compare was opened from once no second photo is left.
+    /// Step through `pool` from now on, as the view compare was opened from lists it, and with it a
+    /// photo that is leaving and the one compared with that, until it is known to be gone.
     pub fn step_through(self: &Rc<Self>, pool: Vec<Item>) {
+        let shown = self.shown();
+        let leaving = |i: &Item| self.window.upgrade().is_some_and(|w| w.is_leaving(i));
+        let held = shown.iter().any(leaving);
+        let stays = |i: &Item| leaving(i) || held && shown.contains(i);
+        let pool = keeping(&self.pool.borrow(), pool, stays);
+        self.step_on(pool);
+    }
+
+    /// Step through `pool`, a candidate no longer in it stepped on as Right steps it and a select no
+    /// longer in it followed by the candidate as Up does, and close the tab once no second photo is
+    /// left, going back to the one compare was opened from where compare is in front.
+    fn step_on(self: &Rc<Self>, pool: Vec<Item>) {
         let (Some(select), Some(candidate)) = (self.item(SELECT), self.item(CANDIDATE)) else {
             return;
         };
@@ -516,11 +532,13 @@ impl Compare {
             (Some((select, candidate)), _) => self.show(&select, &candidate),
             (None, Some(window)) => {
                 // Read first, as closing the tab clears it.
-                let from = self.from.get();
+                let (from, front) = (self.from.get(), window.front() == Front::Compare);
                 if self.page.parent().is_some() {
                     window.close_tab(&self.page);
                 }
-                self.back(&window, from, None);
+                if front {
+                    self.back(&window, from, None);
+                }
             }
             (None, None) => {}
         }

@@ -16,12 +16,12 @@ use std::sync::atomic::Ordering;
 use std::time::Duration;
 
 /// The folder whose photos the loupes show, all of them JPEGs, and another the grid turns to.
-const FOLDER: &str = "2025/2025-03 Lisbon";
-const OTHER: &str = "2026/2026-05 Coast";
+pub(super) const FOLDER: &str = "2025/2025-03 Lisbon";
+pub(super) const OTHER: &str = "2026/2026-05 Coast";
 /// A folder the drill makes, of one photo.
 const LONE: &str = "Lone";
 /// Longer than a loupe waits before it leaves a photo that went, with a slow machine's margin.
-const PAST: Duration = Duration::from_millis(2500);
+pub(super) const PAST: Duration = Duration::from_millis(2500);
 
 type Win = glib::WeakRef<adw::ApplicationWindow>;
 
@@ -207,7 +207,7 @@ pub fn loupes(window: &Rc<Window>) {
 }
 
 /// The photos of `folder`, once the grid shows its `n`.
-async fn listed(win: &Win, window: &Rc<Window>, folder: &str, n: usize) -> Vec<Item> {
+pub(super) async fn listed(win: &Win, window: &Rc<Window>, folder: &str, n: usize) -> Vec<Item> {
     window.show_folder(folder);
     let why = format!("the grid never listed the {n} photos of {folder}");
     soon(win, 15, "loupes", &why, || {
@@ -241,7 +241,7 @@ fn rel(loupe: &Loupe) -> String {
 }
 
 /// The name of the photo at `rel`.
-fn of(rel: &str) -> &str {
+pub(super) fn of(rel: &str) -> &str {
     rel.rsplit('/').next().unwrap_or(rel)
 }
 
@@ -251,21 +251,21 @@ fn stem(item: &Item) -> String {
 }
 
 /// Have colibri add `-x` to the name of the photo at `rel`.
-fn rename(window: &Rc<Window>, root: &Path, rel: &str) {
+pub(super) fn rename(window: &Rc<Window>, root: &Path, rel: &str) {
     match colibri_core::rename::plan(root, &[rel.to_string()], "{name}-x") {
         Ok(plan) => crate::rename::undo(window, plan),
         Err(e) => fail("loupes", &format!("cannot plan the rename of {rel}: {e}")),
     }
 }
 
-fn read(path: &Path) -> Vec<u8> {
+pub(super) fn read(path: &Path) -> Vec<u8> {
     std::fs::read(path).unwrap_or_else(|e| fail("loupes", &e.to_string()))
 }
 
-fn write(path: &PathBuf, bytes: &[u8]) {
+pub(super) fn write(path: &PathBuf, bytes: &[u8]) {
     std::fs::write(path, bytes).unwrap_or_else(|e| fail("loupes", &e.to_string()));
 }
 
-fn remove(path: &Path) {
+pub(super) fn remove(path: &Path) {
     std::fs::remove_file(path).unwrap_or_else(|e| fail("loupes", &e.to_string()));
 }

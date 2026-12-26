@@ -1,0 +1,198 @@
+//! The gone drill, `COLIBRI_BENCH_GONE`, which keeps compare and survey open behind the grid's
+//! tab and has colibri rename the photos they show and another tool remove them.
+
+use super::dialogs::heard_gone;
+use super::loupes::{FOLDER, OTHER, PAST, listed, of, read, remove, rename, write};
+use super::{fail, quit, ready, soon, until};
+use crate::compare::{self, Compare};
+use crate::item::Item;
+use crate::survey;
+use crate::views::Front;
+use crate::window::Window;
+use adw::prelude::*;
+use gtk::glib;
+use std::rc::Rc;
+
+/// `COLIBRI_BENCH_GONE`, with a library inside `/tmp`: opens compare on two photos of a folder and
+/// survey on three more, turns the grid in front to another folder and prints `bench gone <leg>
+/// compare=<select>,<candidate> survey=<names>`, `renamed` once both follow renames, the photos
+/// compare has yet to step to among them, and `removed` once compare stepped past the photos
+/// another tool removed and survey dropped its tile. With the grid on their folder a photo gone
+/// for a moment stays, `saved`, and so does one with edits not saved, `unsaved`, until they are
+/// dropped, `settled`. Last both lose what they show behind a loupe, which stays in front as their
+/// tabs close, `bench gone closed front=Loupe`. It exits 1 otherwise.
+pub fn gone(window: &Rc<Window>) {
+    let (weak, win) = (Rc::downgrade(window), window.window.downgrade());
+    glib::spawn_future_local(async move {
+        let (window, root) = until(&win, || {
+            let window = weak.upgrade()?;
+            let root = ready(&window, 3, "gone")?;
+            Some((window, root))
+        })
+        .await;
+        // Each photo in a cell of its own, so the grid lists them one after the other.
+        window.stacks.set_active(false);
+        let order = listed(&win, &window, FOLDER, 14).await;
+        let (Some(grid), Some(compare)) = (window.grid(), window.compare.borrow().clone()) else {
+            fail("gone", "no grid or compare");
+        };
+        // What compare shows and survey, by their names.
+        let shown = || {
+            let survey = window.survey.borrow().clone();
+            let tiles = survey.map_or_else(Vec::new, |s| s.state().0);
+            [names(&compare.shown()), names(&tiles)]
+        };
+        let show = async |[both, tiles]: [&[&Item]; 2], what: &str| {
+            let want = [both, tiles]
+                .map(|items| names(&items.iter().map(|i| (*i).clone()).collect::<Vec<_>>()));
+            for _ in 0..500 {
+                if shown() == want {
+                    return println!("bench gone {what} compare={} survey={}", want[0], want[1]);
+                }
+                glib::timeout_future(std::time::Duration::from_millis(20)).await;
+            }
+            let why = format!("{what} never showed {want:?} but {:?}", shown());
+            fail("gone", &why)
+        };
+        let open = |select: &Item, tiles: &[Item]| {
+            window.grid_with(None);
+            survey::open_on(&window, tiles.to_vec());
+            window.grid_with(Some(select));
+            compare::open(&window);
+            window.grid_with(None);
+        };
+
+        // Renamed and removed behind the back of the grid, which lists another folder.
+        open(&order[1], &order[5..8]);
+        listed(&win, &window, OTHER, 14).await;
+        for item in [&order[1], &order[2], &order[4], &order[5]] {
+            rename(&window, &root, &item.rel());
+        }
+        let renamed = |item: &Item| item.rel().contains("-x.");
+        let why = "a photo compare or survey shows kept its old name";
+        soon(&win, 10, "gone", why, || {
+            let all = [&order[1], &order[2], &order[4], &order[5]];
+            all.into_iter().all(renamed).then_some(())
+        })
+        .await;
+        show(
+            [&[&order[1], &order[2]], &[&order[5], &order[6], &order[7]]],
+            "renamed",
+        )
+        .await;
+        // Once the index has the new names, which its news of a removal goes by.
+        let why = "the library never heard of the photos renamed";
+        soon(&win, 10, "gone", why, || {
+            let library = window.library()?;
+            let has = |i: &Item| library.photo(&i.rel()).is_ok_and(|p| p.is_some());
+            (has(&order[1]) && has(&order[2])).then_some(())
+        })
+        .await;
+        for item in [&order[1], &order[2], &order[6]] {
+            remove(&root.join(item.rel()));
+        }
+        show(
+            [&[&order[3], &order[4]], &[&order[5], &order[7]]],
+            "removed",
+        )
+        .await;
+        front(&window, Front::Grid);
+
+        // Gone for a moment, the grid having let go of it meanwhile.
+        listed(&win, &window, FOLDER, 11).await;
+        let bytes = read(&root.join(order[3].rel()));
+        remove(&root.join(order[3].rel()));
+        let why = "the grid kept a photo that was removed";
+        soon(&win, 10, "gone", why, || {
+            grid.store.find(&order[3]).is_none().then_some(())
+        })
+        .await;
+        write(&root.join(order[3].rel()), &bytes);
+        glib::timeout_future(PAST).await;
+        listed(&win, &window, FOLDER, 11).await;
+        show([&[&order[3], &order[4]], &[&order[5], &order[7]]], "saved").await;
+
+        // With edits not saved, which no loupe shows any more.
+        let Some(at) = grid.store.find(&order[3]) else {
+            fail("gone", "the photo saved over is another item");
+        };
+        window.open_loupe(at);
+        let why = "the Edit pane never took the loupe's photo";
+        soon(&win, 10, "gone", why, || {
+            (window.edit.item().as_ref() == Some(&order[3])).then_some(())
+        })
+        .await;
+        window.edit.change("exposure", |p| p.exposure = 0.5);
+        window.edit.end_step();
+        if let Some(loupe) = window.loupe() {
+            loupe.show(&order[9]);
+            window.loupe_moved();
+        }
+        open(
+            &order[3],
+            &[order[3].clone(), order[5].clone(), order[7].clone()],
+        );
+        remove(&root.join(order[3].rel()));
+        soon(&win, 10, "gone", why, || {
+            heard_gone(&order[3].rel()).then_some(())
+        })
+        .await;
+        glib::timeout_future(PAST).await;
+        show(
+            [&[&order[3], &order[4]], &[&order[3], &order[5], &order[7]]],
+            "unsaved",
+        )
+        .await;
+        if window.edit.unsaved_count() != 1 {
+            fail("gone", "a photo that is gone lost its edits not saved");
+        }
+        window.edit.forget(&order[3]);
+        show(
+            [&[&order[4], &order[5]], &[&order[5], &order[7]]],
+            "settled",
+        )
+        .await;
+
+        // Their last photos, behind a loupe.
+        grid.select_items(&order[7..9]);
+        window.grid_with(None);
+        survey::open(&window);
+        window.grid_with(None);
+        compare::open(&window);
+        let Some(at) = grid.store.find(&order[10]) else {
+            fail("gone", "the grid lost a photo");
+        };
+        window.open_loupe(at);
+        front(&window, Front::Loupe);
+        for item in &order[7..9] {
+            remove(&root.join(item.rel()));
+        }
+        let why = "compare or survey never closed with no photo left";
+        soon(&win, 10, "gone", why, || {
+            let survey = window.survey.borrow().clone()?;
+            (closed(&compare) && survey.page.parent().is_none()).then_some(())
+        })
+        .await;
+        front(&window, Front::Loupe);
+        println!("bench gone closed front=Loupe");
+        quit(&win);
+    });
+}
+
+fn closed(compare: &Compare) -> bool {
+    compare.page.parent().is_none()
+}
+
+fn front(window: &Window, front: Front) {
+    if window.front() != front {
+        let why = format!("{:?} took the front from {front:?}", window.front());
+        fail("gone", &why);
+    }
+}
+
+/// The names of `items` without their extensions.
+fn names(items: &[Item]) -> String {
+    let rels = items.iter().map(Item::rel);
+    let names = rels.map(|rel| of(&rel).split('.').next().unwrap_or_default().to_string());
+    names.collect::<Vec<_>>().join(",")
+}

@@ -21,6 +21,7 @@ mod video;
 
 #[cfg(feature = "bench")]
 pub use disk::RELOADS;
+pub use disk::keeping;
 pub use overlay::Tool;
 
 use crate::decodes::{Decodes, Shown};

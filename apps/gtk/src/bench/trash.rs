@@ -20,6 +20,8 @@ const TOP: &str = "2025/2025-08 Alps/IMG_0102.JPG";
 const LIGHTROOM: &str = "2025/2025-08 Alps/IMG_0102.xmp";
 /// The photo deleted in the loupe, which has a sidecar.
 const SHOWN: &str = "2026/2026-05 Coast/DSCF0405.JPG";
+/// A folder the grid turns to, without the photos compare and survey show.
+const OTHER: &str = "2026/2026-05 Coast";
 
 const XMP: &str = r#"<x:xmpmeta xmlns:x="adobe:ns:meta/"><rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#"><rdf:Description rdf:about=""/></rdf:RDF></x:xmpmeta>"#;
 
@@ -32,7 +34,9 @@ const XMP: &str = r#"<x:xmpmeta xmlns:x="adobe:ns:meta/"><rdf:RDF xmlns:rdf="htt
 /// delete loupe shown=<rel> unsaved=0` once the loupe shows the next photo and no edits are left,
 /// to the photo then shown, split into a second loupe, `bench delete split left=<rel>
 /// right=<rel>` once both show the photo after it, and to compare's candidate, `bench delete
-/// compare candidate=<rel>` once the photo after it is the candidate.
+/// compare candidate=<rel>` once the photo after it is the candidate. Last it deletes a loupe's
+/// photo that compare and survey show behind it, with the grid on another folder, and prints
+/// `bench delete behind candidate=<rel> survey=3` once both let go of it.
 /// A `shot` that is no `1` gets pictures of the two questions as `<shot>` and
 /// `<shot>.permanent.png`, and of the loupe's as `<shot>.edits.png`. It deletes, so it refuses a
 /// library outside `/tmp` and a trash outside the launch's scratch data directory.
@@ -186,6 +190,45 @@ pub fn delete(window: &Rc<Window>, shot: Option<PathBuf>) {
         })
         .await;
         println!("bench delete compare candidate={}", next.rel());
+        // A loupe's photo that compare and survey show behind it and no cell of the grid does.
+        window.grid_with(None);
+        grid.select_images(4);
+        let pool = grid.selected();
+        crate::survey::open(&window);
+        window.grid_with(None);
+        crate::compare::open(&window);
+        let ([select, shown, next, last], Some(at)) = (&pool[..], grid.store.find(&pool[1])) else {
+            fail("delete", "the grid has no four photos to select");
+        };
+        window.open_loupe(at);
+        window.show_folder(OTHER);
+        let why = "the grid never turned to another folder";
+        soon(&win, 10, "delete", why, || {
+            grid.store.find(shown).is_none().then_some(())
+        })
+        .await;
+        window.bring_child(&loupe.page);
+        let why = "the loupe never took the keyboard again";
+        soon(&win, 10, "delete", why, || {
+            (loupe.page.has_focus() && loupe.item().as_ref() == Some(shown)).then_some(())
+        })
+        .await;
+        let path = root.join(shown.rel());
+        let mut files = vec![path.clone()];
+        files.extend(Some(sidecar::path_for(&path)).filter(|s| s.is_file()));
+        xtest("key Delete").await;
+        answer(&window, &files, None).await;
+        let why = "compare or survey behind the loupe kept the photo deleted";
+        soon(&win, 10, "delete", why, || {
+            let survey = window.survey.borrow().clone()?;
+            let dropped = survey.state().0 == [select.clone(), next.clone(), last.clone()];
+            (dropped && compare.shown() == [select.clone(), next.clone()]).then_some(())
+        })
+        .await;
+        if window.front() != Front::Loupe {
+            fail("delete", "compare or survey took the front from the loupe");
+        }
+        println!("bench delete behind candidate={} survey=3", next.rel());
         quit(&win);
     });
 }

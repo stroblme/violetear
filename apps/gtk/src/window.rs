@@ -27,6 +27,7 @@ use adw::prelude::*;
 use colibri_core::config::Config;
 use gtk::{gdk, glib};
 use std::cell::{Cell, OnceCell, RefCell};
+use std::collections::HashSet;
 use std::path::Path;
 use std::rc::Rc;
 use std::sync::Arc;
@@ -140,6 +141,9 @@ pub struct Window {
     pub(crate) history: History,
     /// The photos opened lately and the commands picked lately, for the palette (`palette.rs`).
     pub(crate) palette: palette::State,
+    /// The photos the library says are gone, by their paths, which the views that show them keep
+    /// for a moment, and for as long as they hold edits not saved (`loupe/disk.rs`).
+    pub(crate) leaving: RefCell<HashSet<String>>,
     /// The refresh a burst of the library's news is gathering for (`views.rs`).
     pub(crate) soon: RefCell<Option<glib::SourceId>>,
     /// Built once, on idle after the window opens, and presented again.
@@ -357,6 +361,7 @@ impl Window {
             writes,
             history: History::default(),
             palette,
+            leaving: RefCell::default(),
             soon: RefCell::default(),
             prefs: OnceCell::new(),
             importing: RefCell::default(),

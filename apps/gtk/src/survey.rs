@@ -13,6 +13,7 @@ use crate::badges::Badges;
 use crate::decodes::{self, Decodes, Shown};
 use crate::item::Item;
 use crate::loading::{self, Wait};
+use crate::loupe::keeping;
 use crate::tile::set_class;
 use crate::views::Front;
 use crate::window::Window;
@@ -200,8 +201,8 @@ impl Survey {
     }
 
     /// Show the grid's selection as it is now while survey is in front, where it changed since
-    /// survey last took it, the active photo staying where it is still selected. An empty
-    /// selection leaves survey as it is.
+    /// survey last took it, the active photo staying where it is still selected and one that is
+    /// leaving as well. An empty selection leaves survey as it is.
     pub fn follow(self: &Rc<Self>) {
         let Some(window) = self.window.upgrade() else {
             return;
@@ -215,9 +216,10 @@ impl Survey {
         }
         self.seen.replace(selected.clone());
         let active = self.active_item();
-        self.lay(&selected);
+        let shown = keeping(&self.items(), selected, |item| window.is_leaving(item));
+        self.lay(&shown);
         let at = active.and_then(|item| self.at(&item));
-        self.set_active(at.unwrap_or(self.active.get().min(selected.len() - 1)));
+        self.set_active(at.unwrap_or(self.active.get().min(shown.len() - 1)));
     }
 
     /// A tile for `item`, with its handlers.
@@ -381,6 +383,19 @@ impl Survey {
         self.page.queue_allocate();
     }
 
+    /// The photos the tiles show.
+    pub fn items(&self) -> Vec<Item> {
+        self.tiles.borrow().iter().map(|t| t.item.clone()).collect()
+    }
+
+    /// Whether a tile shows the photo at `rel`.
+    pub fn holds(&self, rel: &str) -> bool {
+        self.tiles
+            .borrow()
+            .iter()
+            .any(|t| t.item.photo().rel == rel)
+    }
+
     fn at(&self, item: &Item) -> Option<usize> {
         self.tiles.borrow().iter().position(|t| t.item == *item)
     }
@@ -435,7 +450,7 @@ impl Survey {
     }
 
     /// Drop tile `at` from the survey and its photo from the grid's selection, and close the tab
-    /// once none is left.
+    /// once none is left, the grid taking its place where it is in front.
     fn drop_at(&self, at: usize) {
         let Some(window) = self.window.upgrade() else {
             return;
@@ -447,10 +462,13 @@ impl Survey {
         self.decodes.keep_only(&rels);
         let left = self.tiles.borrow().len();
         if left == 0 {
+            let front = window.front() == Front::Survey;
             if self.page.parent().is_some() {
                 window.close_tab(&self.page);
             }
-            window.grid_with(None);
+            if front {
+                window.grid_with(None);
+            }
         } else {
             self.reshape();
             self.set_active(at.min(left - 1));
@@ -507,7 +525,7 @@ impl Survey {
         self.decodes.renamed(moves);
     }
 
-    /// Drop the tiles of the photos at `rels`, deleted, as `/` drops one.
+    /// Drop the tiles of the photos at `rels`, which are gone, as `/` drops one.
     pub fn gone(&self, rels: &HashSet<String>) {
         loop {
             let at = (self.tiles.borrow().iter()).position(|t| rels.contains(&t.item.rel()));
@@ -578,9 +596,8 @@ impl Survey {
             let scale = (w / tw).min(h / th).min(1.0);
             (w - tw * scale).abs() <= 1.0 && (h - th * scale).abs() <= 1.0
         });
-        let items = tiles.iter().map(|t| t.item.clone()).collect();
         (
-            items,
+            self.items(),
             self.active.get(),
             self.decodes.held(),
             hugged.count(),

@@ -8,13 +8,14 @@
 //! meanwhile renders the file as it is on disk now, so the banner says that a save applies the
 //! edits to the changed file.
 //!
-//! A photo whose file is gone has each loupe that shows it step on, as Move to Trash does, but one
+//! A photo whose file is gone has each view that shows it step on, as Move to Trash does, but one
 //! with edits not saved, which stays until they are saved or dropped. A tool that saves by a rename
 //! over the file never leaves it missing by the time the library looks, and one that takes the
-//! file away first brings it back within [`BACK`], after which the loupe looks again.
+//! file away first brings it back within [`BACK`], after which the window looks again.
 
 use super::Loupe;
 use crate::item::Item;
+use crate::views::Front;
 use crate::window::Window;
 use gtk::glib;
 use gtk::prelude::*;
@@ -23,7 +24,7 @@ use std::collections::HashSet;
 use std::rc::Rc;
 use std::time::Duration;
 
-/// How long a photo that is gone has to come back before the loupes step on from it.
+/// How long a photo that is gone has to come back before the views step on from it.
 const BACK: Duration = Duration::from_secs(1);
 
 /// How many times a photo reloaded, for the export drill, which writes over its photo itself.
@@ -37,8 +38,6 @@ pub(super) struct Disk {
     reload: gtk::Button,
     /// The photo whose old preview Keep Editing kept, by its path.
     kept: RefCell<Option<String>>,
-    /// The photo that is gone and stays shown for its edits not saved, by its path.
-    gone: RefCell<Option<String>>,
     /// The photo an overwrite of ours is writing, whose change is no news.
     writing: RefCell<Option<String>>,
 }
@@ -77,7 +76,6 @@ impl Disk {
             keep,
             reload,
             kept: RefCell::default(),
-            gone: RefCell::default(),
             writing: RefCell::default(),
         }
     }
@@ -154,20 +152,14 @@ impl Loupe {
     }
 
     /// The photo shown no longer holds edits not saved, as it was saved or its edit dropped, so
-    /// a preview Keep Editing kept gives way to its file as it is now, and a photo that is gone
-    /// to the next.
+    /// a preview Keep Editing kept gives way to its file as it is now.
     pub fn edits_settled(self: &Rc<Self>) {
         let (Some(window), Some(item)) = (self.window.upgrade(), self.item()) else {
             return;
         };
         let rel = item.rel();
-        if window.edit.unsaved(&rel) {
-            return;
-        }
-        let gone = self.disk.gone.take().is_some_and(|gone| gone == rel);
-        if gone {
-            window.photo_removed(rel);
-        } else if self.disk.kept.borrow().as_deref() == Some(&rel) {
+        let kept = self.disk.kept.borrow().as_deref() == Some(&rel);
+        if kept && !window.edit.unsaved(&rel) {
             self.reload(&item);
         }
     }
@@ -209,13 +201,19 @@ impl Window {
         on.cloned().collect()
     }
 
-    /// The photo at `rel` is gone, as the library says: have the loupes that show it step on
+    /// The photo at `rel` is gone, as the library says: have the views that show it step on
     /// where it is gone still after [`BACK`] and the writes on their way, as a rename of ours may
-    /// have moved it.
+    /// have moved it. They keep it until then, whatever the grid lists meanwhile.
     pub(crate) fn photo_removed(self: &Rc<Self>, rel: String) {
-        if self.loupes_on(&rel).is_empty() {
+        let compare = self.compare.borrow().clone();
+        let survey = self.survey.borrow().clone();
+        if self.loupes_on(&rel).is_empty()
+            && !compare.is_some_and(|c| c.holds(&rel))
+            && !survey.is_some_and(|s| s.holds(&rel))
+        {
             return;
         }
+        self.leaving.borrow_mut().insert(rel.clone());
         let weak = Rc::downgrade(self);
         glib::spawn_future_local(async move {
             glib::timeout_future(BACK).await;
@@ -228,9 +226,10 @@ impl Window {
                 window.ask_library(
                     "photo",
                     move |l| l.is_gone(&asked),
-                    move |window, gone| {
-                        if gone {
-                            window.photo_gone(rel);
+                    move |window, gone| match gone {
+                        true => window.photo_gone(rel),
+                        false => {
+                            window.leaving.borrow_mut().remove(&rel);
                         }
                     },
                 );
@@ -238,17 +237,15 @@ impl Window {
         });
     }
 
-    /// Have the loupes that show the photo at `rel`, which is gone, step on, and look for the
-    /// photo each then shows, which may have gone with it, but stay on one with edits not saved.
+    /// Have the views that show the photo at `rel`, which is gone, step on, and look for the
+    /// photo each loupe then shows, which may have gone with it. One with edits not saved stays,
+    /// still among those leaving, which it is looked for again by as they are saved or dropped.
     fn photo_gone(self: &Rc<Self>, rel: String) {
-        let loupes = self.loupes_on(&rel);
         if self.edit.unsaved(&rel) {
-            for loupe in loupes {
-                loupe.disk.gone.replace(Some(rel.clone()));
-            }
             return;
         }
-        self.step_loupes_on(&HashSet::from([rel.clone()]));
+        let loupes = self.loupes_on(&rel);
+        self.step_on(&HashSet::from([rel.clone()]), None);
         for item in loupes.iter().filter_map(|l| l.item()) {
             if item.rel() != rel {
                 self.photo_removed(item.rel());
@@ -256,9 +253,12 @@ impl Window {
         }
     }
 
-    /// Have each loupe that shows a photo of `gone` show the next that stays, or the one before it
-    /// at the end. With none left the loupe in front gives way to the grid, where there is one.
-    pub(crate) fn step_loupes_on(&self, gone: &HashSet<String>) {
+    /// Have every view step on from the photos `gone`, in front or not. Each loupe shows the next
+    /// that stays, or the one before it at the end, and with none left the one in front gives way
+    /// to the grid, where there is one. The grid in front selects `next`, and compare and survey
+    /// drop what they show of them.
+    pub(crate) fn step_on(&self, gone: &HashSet<String>, next: Option<&Item>) {
+        self.leaving.borrow_mut().retain(|rel| !gone.contains(rel));
         let front = self.front_loupe_page();
         let mut moved = false;
         for loupe in gone.iter().flat_map(|rel| self.loupes_on(rel)) {
@@ -271,5 +271,36 @@ impl Window {
         if moved {
             self.loupe_moved();
         }
+        if let (Front::Grid, Some(grid), Some(next)) = (self.front(), self.grid(), next) {
+            grid.select(next);
+        }
+        let (compare, survey) = (self.compare.borrow().clone(), self.survey.borrow().clone());
+        if let Some(compare) = compare {
+            compare.gone(gone);
+        }
+        if let Some(survey) = survey {
+            survey.gone(gone);
+        }
     }
+
+    /// Whether `item` is said to be gone and kept by the views that show it, for the moment it may
+    /// take to come back or for its edits not saved.
+    pub(crate) fn is_leaving(&self, item: &Item) -> bool {
+        self.leaving.borrow().contains(&item.rel())
+    }
+}
+
+/// The photos `now` listed, with those of `was` that `stays` holds back put after the one they
+/// stood after.
+pub fn keeping(was: &[Item], mut now: Vec<Item>, stays: impl Fn(&Item) -> bool) -> Vec<Item> {
+    for (at, item) in was.iter().enumerate() {
+        if stays(item) && !now.contains(item) {
+            let before = was[..at].iter().rev();
+            let after = before
+                .filter_map(|b| now.iter().position(|i| i == b))
+                .next();
+            now.insert(after.map_or(0, |after| after + 1), item.clone());
+        }
+    }
+    now
 }

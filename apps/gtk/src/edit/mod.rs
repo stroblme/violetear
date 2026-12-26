@@ -478,11 +478,18 @@ impl Edit {
         self.settled(item);
     }
 
-    /// Tell the loupes showing `item` that its edits may no longer be unsaved, for a preview Keep
-    /// Editing kept and a photo that is gone.
+    /// Tell the views showing `item` that its edits may no longer be unsaved, for a photo that is
+    /// gone and for a preview Keep Editing kept in a loupe.
     fn settled(&self, item: &Item) {
-        let loupes = self.window().map(|w| w.loupes.borrow().clone());
-        for loupe in loupes.unwrap_or_default() {
+        let (Some(window), rel) = (self.window(), item.rel()) else {
+            return;
+        };
+        let leaving = window.leaving.borrow().contains(&rel);
+        if leaving && !self.unsaved(&rel) {
+            return window.photo_removed(rel);
+        }
+        let loupes = window.loupes.borrow().clone();
+        for loupe in loupes {
             if loupe.item().as_ref() == Some(item) {
                 loupe.edits_settled();
             }

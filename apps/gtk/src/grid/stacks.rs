@@ -38,7 +38,8 @@ impl Grid {
         let (left, placed) = self.merge(rows, self.answered.get());
         let mut kept: HashSet<Item> = self.hide_partners(left, &placed);
         kept.extend(placed.into_values());
-        // The tabs' photos stay waited for, as a scan of theirs may still name them as they were.
+        // The other views' photos stay waited for, as a scan of theirs may still name them as they
+        // were.
         kept.extend(self.window.upgrade().map(|w| w.held()).unwrap_or_default());
         self.renamed.borrow_mut().left(&kept);
         self.landed(self.answered.get());

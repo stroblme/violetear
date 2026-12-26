@@ -473,8 +473,9 @@
 //!   the grid selects the photo after it, `bench delete loupe shown=<rel> unsaved=0` once the
 //!   loupe shows the photo after its own, edited first, whose question names the edits not saved,
 //!   which go with it, `bench delete split left=<rel> right=<rel>` once two loupes on one photo
-//!   have both stepped on from it, and `bench delete compare candidate=<rel>` once compare's
-//!   candidate has stepped on (`trash.rs`).
+//!   have both stepped on from it, `bench delete compare candidate=<rel>` once compare's
+//!   candidate has stepped on, and `bench delete behind candidate=<rel> survey=3` once compare and
+//!   survey behind a loupe let go of its photo, which the grid does not list (`trash.rs`).
 //! - `COLIBRI_BENCH_SPLIT=1` (or `<file.png>` for a picture of the split view) with a folder:
 //!   opens `DSCF0401.JPG` in the loupe with the Edit pane in front, turns the wheel over a slider
 //!   and over the crop's aspect with every section open and prints `bench sidebar scroll
@@ -511,6 +512,13 @@
 //!   beside=<name>` once both stepped to the one photo of the folder the grid lists, one by an
 //!   arrow and one as its photo was removed, and `bench loupes lone front=grid` once that one is
 //!   removed too (`loupes.rs`).
+//! - `COLIBRI_BENCH_GONE=1` with a folder inside `/tmp`: opens compare and survey behind the grid's
+//!   tab and prints `bench gone <leg> compare=<select>,<candidate> survey=<names>` for `renamed`,
+//!   once both follow renames while the grid lists another folder, `removed` once another tool
+//!   removed photos there, `saved` for a photo that was gone for a moment and `unsaved` for one
+//!   with edits not saved, which both keep, and `settled` once those edits went, then `bench gone
+//!   closed front=Loupe` once the tabs of both closed behind the loupe with no photo left
+//!   (`gone.rs`).
 //! - `COLIBRI_BENCH_DAV_LOADING=<library>` with a library inside `/tmp`: opens it through
 //!   colibri-dav's test server with each answer held back 100 ms, and prints `bench dav-loading
 //!   held places=<n> photos=<m> rows=<k>` once the grid holds places for the photos still coming,
@@ -673,6 +681,7 @@ mod commands;
 mod content;
 mod dialogs;
 mod edit;
+mod gone;
 mod grid;
 mod library;
 mod loupe;
@@ -805,6 +814,9 @@ pub fn install_bench_hooks(window: &Rc<Window>) {
     }
     if std::env::var_os("COLIBRI_BENCH_LOUPES").is_some() {
         loupes::loupes(window);
+    }
+    if std::env::var_os("COLIBRI_BENCH_GONE").is_some() {
+        gone::gone(window);
     }
     if let Some(shot) = shot("COLIBRI_BENCH_START") {
         windows::start(window, shot);

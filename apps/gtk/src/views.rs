@@ -160,6 +160,7 @@ impl Window {
             }
         }
         self.history.clear();
+        self.leaving.take();
         let grid = Grid::new(self);
         // Pinned, an icon at the start of the bar with no close button: a library always has it,
         // while a window with no library steps through its folder in the loupe alone.
@@ -357,18 +358,19 @@ impl Window {
         }
     }
 
-    /// The photos the loupes show and the duplicates and quality tabs hold, whose items the grid
-    /// takes as it lists them.
+    /// The photos the loupes and survey show, those compare steps through and those the duplicates
+    /// and quality tabs hold, whose items the grid takes as it lists them.
     pub(crate) fn held(&self) -> Vec<Item> {
         let loupes = self.loupes.borrow();
         let mut held: Vec<Item> = loupes.iter().filter_map(|l| l.item()).collect();
+        held.extend((self.compare.borrow().as_ref()).map_or_else(Vec::new, |c| c.pool()));
+        held.extend((self.survey.borrow().as_ref()).map_or_else(Vec::new, |s| s.items()));
         held.extend((self.groups.borrow().as_ref()).map_or_else(Vec::new, |g| g.items()));
         held.extend((self.quality.borrow().as_ref()).map_or_else(Vec::new, |q| q.items()));
         held
     }
 
-    /// The item of each photo the window's views hold, by its path: the loupes', the duplicates'
-    /// and the quality suspects', then the grid's with the partners its closed stacks hide, which
+    /// The item of each photo the window's views hold, by its path: those of [`Self::held`], then the grid's with the partners its closed stacks hide, which
     /// win, so a tab takes the one item the window has for a photo.
     pub(crate) fn shared(&self) -> HashMap<String, Item> {
         let grid: Vec<Item> = self.grid().map(|g| g.items().collect()).unwrap_or_default();

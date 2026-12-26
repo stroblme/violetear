@@ -323,7 +323,7 @@ drill_undo() {
 }
 
 drill_delete() {
-	expect 'bench delete compare candidate=' "Delete never took a closed stack's photos and sidecars or the loupe's or compare's photo, or the grid, the loupe or compare did not step on to the photo after them" \
+	expect 'bench delete compare candidate=' "Delete never took a closed stack's photos and sidecars or the loupe's or compare's photo, or the grid, the loupe, compare or survey, in front or behind, did not step on from them" \
 		on_copy COLIBRI_BENCH_DELETE=1
 }
 
@@ -370,6 +370,11 @@ drill_reload() {
 drill_loupes() {
 	expect 'bench loupes lone front=grid' "a loupe behind another tab or beside the one in front kept the old name of a photo renamed, never reloaded one saved over, left one saved over or with edits not saved, or kept one that another tool removed" \
 		on_copy COLIBRI_BENCH_LOUPES=1
+}
+
+drill_gone() {
+	expect 'bench gone closed front=Loupe' "compare or survey behind another tab kept the old name of a photo renamed or a photo another tool removed, left one that was gone for a moment or holds edits not saved, or took the front as it closed" \
+		on_copy COLIBRI_BENCH_GONE=1
 }
 
 drill_start() {
