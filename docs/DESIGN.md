@@ -788,6 +788,7 @@ It follows the [GNOME Human Interface Guidelines](https://developer.gnome.org/hi
 - An `AdwInlineViewSwitcher` in icon mode sits over an `AdwViewStack` of the panes, Folders, Library, Info and Edit.
   Each toggle has its pane's title as its tooltip, so the icons stay discoverable.
 - Its width is dragged on the `GtkPaned` handle, from 280 px by default down to 200 px.
+  A double-click on the handle puts it back at 280 px, and that is the width kept (`paned.rs`, after accent's).
   Every pane fits 200 px, as a row of buttons wraps onto another line and a toggle's padding narrows where the sidebar is too narrow for them, and nothing is cut at 280 px.
   At 200 px only the looks' names and the mixer's Saturation and Luminance are shortened, each with its name as a tooltip, while Auto Exposure and Auto White Balance read Auto Exp. and Auto WB at every width (Edit).
 - A scroll over a slider in a pane scrolls the pane and never moves the slider, with a wheel and a touchpad alike, since one that passes under the pointer would change a photo unasked (user decision 2026-12-22).
@@ -844,6 +845,7 @@ It follows the [GNOME Human Interface Guidelines](https://developer.gnome.org/hi
 ### Tabs
 
 - The main column splits into panes as accent's does (`panes.rs`), each an `AdwTabView` + `AdwTabBar` nesting in `GtkPaned`s, the bar styled `.inline` and hidden only while the window has one pane holding a single tab.
+  A double-click on the divider between two panes gives each of them half.
 - The pane in front is the one the keyboard was last in, by a click into it, a press on its bar or a tab moved there, and its tab in front is what `Window::current`, the Info pane, the culling keys, the photo menu and the commands follow, while every other pane's tab in front is drawn as an outline, as accent's.
 - The grid's tab is pinned, an icon at the start of the bar with no close button, since a library always has its grid, and a window keeps one, as accent's model holds one view of a vault's files.
 - The loupe, Compare, Survey, the map, the duplicates or similar photos, the quality suspects and the camera are one tab each, opened in the pane in front, right after the grid's where that pane holds it, and reused by every photo opened or search run, as accent reuses its preview tab, and closing one lets go of what it decoded or listed.
@@ -855,7 +857,12 @@ It follows the [GNOME Human Interface Guidelines](https://developer.gnome.org/hi
   A tab's menu holds Split and Move Tab, each to four sides, and Move to New Window.
 - A tab dragged onto another pane's bar moves there, one let go on a pane's middle moves to the end of its bar and one let go on an edge splits the pane there, after accent's drop zones, and a pane whose last tab closes or leaves closes with it, the window keeping one.
 - A loupe's tab let go outside every window, or Move to New Window on it, opens its photo in a window with no library (Opening a single file) and closes, as accent moves a tab into a window with no vault.
-  Any other tab, a loupe of a library elsewhere or one whose photo has edits not saved stays where it is with a toast, and a tab dropped into another window goes back to its own, since one library never has two windows.
+  Any other tab, a loupe of a library elsewhere or one whose photo has edits not saved stays where it is with a toast.
+- A loupe's tab dropped into another window opens its photo there and closes in its own, on a bar, a pane's middle or an edge, which splits the pane, where that window's library or folder holds the photo or the window has no library (`Window::take_in`).
+  A window with no library shows a photo of another folder with that folder in place of its own, as long as every edit made there is saved, and the start screen takes a tab anywhere on it.
+  Every other tab dropped into another window goes back to its own with a toast, since a view reads its own window's library and one library never has two windows, and so does a photo with edits not saved or one the library there does not hold.
+- A tab alone in its pane is not dragged, as `AdwTabBar` drags none that is.
+  Each bar forgets the press a drag began with once the drag ends, since libadwaita's would take the next press for the same one and drag nothing.
 - Terminals are tabs of their own, as many as are opened, at the end of the pane in front.
 - Close Tab (`Ctrl+W`, `win.close-tab`) closes the tab in front of the pane in front, any but the grid's.
 
@@ -871,6 +878,7 @@ It follows the [GNOME Human Interface Guidelines](https://developer.gnome.org/hi
   It has no Stop of its own, as nothing pauses the pass yet, and a narrow window cuts it at its end before it takes room from the slider or the zoom.
 - In the line's place stands accent's Stop while a work that can be stopped holds the operation bar, so far a batch save, which keeps the photos already saved, and the download of content search's model, which keeps the files already whole.
   Beside the line it would read as stopping the pass, so the line gives way and comes back after it, and the bar is one height with either or neither.
+  A batch stopped by it or by its dialog's Cancel takes it away at once, while the photos in flight are still being saved, and the palette offers Stop (`win.stop`) as long as the bar does.
 - It fades with the rest of the chrome in focus mode.
 - A scroller of the main column draws no line where it meets the bar, which Adwaita's undershoot draws while there is more below.
 
@@ -1149,6 +1157,7 @@ It follows the [GNOME Human Interface Guidelines](https://developer.gnome.org/hi
 - The histogram of the latest render heads it over Auto Exposure and Auto White Balance and a strip of the built-in looks, while Before and After, which turns the loupe's split view on and off, sits in the header (Header bars).
   Auto Exposure and Auto White Balance sit side by side at one width as Auto Exp. and Auto WB, one line tall as the looks' toggles, their full names their tooltips and what a screen reader says (user decision 2026-12-22).
   What red, green and blue all reach is drawn in the text colour and each channel's rise above it added over the others, so a grey photo's histogram reads grey as Lightroom's and darktable's do.
+  With two loupes open it is that of the loupe whose photo the pane edits, as the lens found is, while an edit shows in every loupe on its photo.
   Collapsible groups after Lightroom's Develop panel follow, White Balance, Light with clarity, Color with the HSL mixer, Curve, Detail, Lens Correction, Geometry and Retouch, and the presets, Save As…, Reset All and Overwrite… end the pane.
 - Each group starts shut, and its header holds a Revert that shows only while the group differs from the photo's baseline, as Reset All shows only while anything does.
   The Revert fades in where its room is kept, so a slider's first drag never moves the slider under the pointer.
@@ -1427,13 +1436,14 @@ It follows the [GNOME Human Interface Guidelines](https://developer.gnome.org/hi
   A folder found gone is said in the window it was picked in.
   A library elsewhere connects from the window it was asked from and gets its window once it has opened, so a connection that fails or is cancelled leaves none, and one that lands after another window has opened the library is let go and that window raised.
   A library that is connecting already is never connected to twice, so a second pick of it raises the window that waits for it.
-- Shift+Return in Open Recent opens the library picked in place of the window's own, once edits not saved there are given up, as accent's does.
+- Shift+Return or a click with Shift held in Open Recent opens the library picked in place of the window's own, once edits not saved there are given up, as accent's does.
 - New Window (`app.new-window`) opens the start screen, as accent's does, from the palette, from the launcher's menu through the desktop file's `new-window` action and from `colibri --new-window`, and a second New Window presents the one start screen there is.
 - Open Folder… (`Ctrl+O`, `win.open-folder`) asks for a folder in `GtkFileDialog`, and the main column's empty state offers it as a pill button over Open Remote Library… and Add Nextcloud Account…, which stand one over the other in a narrow window, and the recent libraries.
 - Opening titles the window with the library's name over where it is, a folder from home, `host:/path` over ssh or a Nextcloud folder on its server, and makes it the newest recent library and the one reopened at startup.
 - The recent list keeps ten libraries, newest first, each removable, a folder by its path beside a folder's icon and a library elsewhere by its address, `ssh://host/path` or a Nextcloud folder's WebDAV address, beside a server's.
   A folder found gone shows dimmed until it is removed, while a library elsewhere is never looked for, since drawing the list would then reach the network.
 - `colibri <folder>` opens that folder, or `colibri ssh://host/path` that library, and since colibri is a single-instance GApplication a second launch hands it to the running instance, which opens it as above.
+  While the window asks what it may give up (Terminal), a local folder handed to it opens in a window of its own, so the question stands as it was.
   `colibri <photo>…` opens the photos with no library (Opening a single file).
   Launched without one, colibri reopens the last library if it is still there, or connects to it again where it is elsewhere.
 - The library's events reach the main loop through a channel it awaits, never a polling timer, and those of a dropped library still on their way never reach the next one.
@@ -1536,6 +1546,7 @@ It follows the [GNOME Human Interface Guidelines](https://developer.gnome.org/hi
 - The theme is System, Light, Dark or Solarized.
   libadwaita supplies the first three, and Solarized overrides only its background and foreground variables, so GNOME still supplies the accent, shades and borders.
 - A divider under the pointer takes the accent colour without changing size, so it says it can be dragged before it is.
+  It is 3 px wide while it is dragged, as accent's, so it shows that it is held.
 
 ## Focus mode
 
