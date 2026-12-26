@@ -275,16 +275,23 @@ It follows the [GNOME Human Interface Guidelines](https://developer.gnome.org/hi
   Its matrices are scaled so that Rec.2020's white has no colour at all in Oklab, and a pixel whose channels end within a rounding of each other is written as one value, so a photo without colour comes out with red, green and blue equal in every pixel.
   Each band of a pixel stage works with its own copy of the stage's closure, since with a shared one the compiler reads its tables again after every pixel's write, which made the colour stage three times as slow.
 - **Lens correction** comes first and looks the photo's profile up in LensFun's database by the camera and lens its EXIF names, through the `lensfun` crate, a pure-Rust port (LGPL-3.0) that bundles the database (CC-BY-SA 3.0) into the binary.
-  A compact or a phone that names no lens gets the one LensFun holds on the mount of its body alone, which darktable does too, while a phone's other cameras, which share its name, get none, as their focal length differs.
+  A compact or a phone that names no lens, or one LensFun does not know, gets the only one LensFun holds on the mount of its body alone, which darktable does too, while a phone's other cameras, which share its name, get none, as their focal length differs.
+  The only lens LensFun holds for the Galaxy S7 edge and the Note 8 is one to clip on, which its name alone tells, as photos through it have the phone's own focal length, so they get none.
+  LensFun refuses a lens calibrated on a sensor more than 4 % smaller than the camera's, which leaves the IXUS 95 IS, the CX7525 and the D-Lux 3 without theirs, as in darktable.
   A focal length beyond the profile's calibrated ones takes the nearest of them.
   Each output pixel finds its source through the distortion model for green and the TCA model from there for red and blue, takes the vignetting gain of that point and is sampled with Catmull-Rom bicubic interpolation.
+  A photo without any colour is left out of the TCA correction, as darktable leaves a monochrome one, since moving its red and blue would only make fringes, and a part of a photo goes by the whole photo there.
+  The vignetting is corrected for the distance to the subject that the EXIF states, held to the ones the lens was calibrated at, and for 1000 m where it states none or LensFun finds no calibration near it.
+  That distance is read from the file as a photo is first rendered, so the index holds none.
   A photo with transparency has its colours weighted by their alpha there, the premultiplied alpha of Porter and Duff, so what a pixel that shows nothing holds never fringes its neighbours, and an opaque photo is spared it.
   The source points are worked out on a grid of 8 pixels and interpolated in between, and the photo is scaled about its centre until its border lands inside the source, the best fit darktable's auto scale finds.
+  No lens of the database states a centre or a rotation of its own, so the photo's centre stands for the lens's, and a test fails once one states a centre.
   Without a profile, or without a focal length for a zoom, the stage does nothing, while a manual vignetting amount in EV at the corners needs no profile.
   The database loads on the first lookup in about 40 ms, which a save causes only with lens correction on.
   The window reads it on a thread of its own once a library is open, so the editor's first render, which looks the profile up to say whether the photo has one, no longer waits the 120 ms it took on AMCOMP under load (2026-12-17).
-- **Retouch** works right after lens correction and before any colour, so its spots stay on the content whatever the geometry does and lie in the corrected photo's coordinates.
-  Turning lens correction on or off after placing spots moves the content under them by the distortion, a few pixels near the corners.
+- **Retouch** works right after lens correction and before any colour, so its spots stay on the content whatever the geometry does.
+  They lie on the photo as it was shot, and the engine and the loupe's discs take each to where lens correction puts its content (`lens::placed`), so turning the correction or one of its switches on or off leaves every spot on what it was placed on.
+  Retouching before lens correction would need no such step, but every move of a spot would then run the lens stage again.
   A clone copies its source disc, and a heal lays the source's details over the light of the ring around the disc blurred inwards, a frequency separation that darktable's Poisson heal would improve on.
   Red-eye pulls the red of a pixel towards the mean of its green and blue where red dominates, after GEGL's red-eye removal, and every disc fades out over one feather.
 - **Noise reduction** follows retouching in the scene's light and works in Oklab, whose lightness spaces the tones evenly enough for one noise level to fit shadows and highlights alike.
@@ -308,6 +315,7 @@ It follows the [GNOME Human Interface Guidelines](https://developer.gnome.org/hi
 - **Each stage's output is cached** by `Pipeline`, so a change re-runs only the stages from the first one whose adjustments changed.
   A save keeps no stage's output and runs the stages in place on the whole photo.
 - **A part of the photo** renders through the same stages, as darktable's full-resolution preview does (`Pipeline::part`), each stage told where its pixels lie in the whole photo, so the lens's centre, the spots and the detail stages' radii are the whole photo's.
+  It takes the lens profile that the preview's pipeline found, so lens correction turned on while zoomed corrects the part too.
   Its input is the part of the whole decode that the stages read, widened from the output's part back through the geometry, sharpening, noise reduction, the spots under it with their sources and the lens's distortion, and the part renders as the whole photo would, cut to it, which a test pins down.
   On a synthetic 24 MP photo a 1400 × 900 part at 100 % took 100 ms to cut and first render with the colour stages and 360 ms with lens correction and every detail stage on, and an exposure move 33 ms and 76 ms after, on AMCOMP at a load of 5 (2026-12-18).
 - **Adjustments** (`Params`) are plain data with serde, each slider from −1 to 1 and exposure in EV, so a preset is their TOML, an older preset reads with defaults for what it lacks and a newer one's unknown key is passed over, since a config that did not parse would be moved aside whole.
@@ -1150,7 +1158,7 @@ It follows the [GNOME Human Interface Guidelines](https://developer.gnome.org/hi
 - The curve editor draws the engine's own spline over its channel's histogram.
   A press on a point drags it and a press elsewhere adds one, while a double-click or a drag off the editor removes one, and Page Up, Page Down, the arrows and Delete do the same from the keyboard.
 - Lens Correction names the photo's LensFun profile, which its switches need, or says there is none for the lens, while its vignetting amount works on any photo.
-  The render thread makes each photo's pipeline with the lens its EXIF names and looks the profile up then.
+  The render thread makes each photo's pipeline with the lens and the distance its EXIF names and looks the profile up then.
 - Geometry holds the quarter turns and mirrors, the crop's aspect and the crop and straighten tools, and Retouch the heal, clone and red-eye tools with a new disc's size and every disc's feather.
   A held aspect follows the crop the way round a turn or its undo leaves it, and a disc is drawn at the photo's scale where it lies, which a keystone changes away from the centre.
 
