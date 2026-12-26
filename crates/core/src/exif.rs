@@ -106,10 +106,11 @@ pub(crate) fn fraction(file: impl Read + Seek) -> Option<String> {
     text(&exif, Tag::SubSecTimeOriginal).filter(|digits| !digits.trim_matches('0').is_empty())
 }
 
-/// How many metres away the EXIF of the photo at `path` says its subject was, `None` where it says
-/// nothing or 0, which stands for a distance not known. Infinity is the largest number there is.
-pub(crate) fn subject_distance(path: &Path) -> Option<f32> {
-    let exif = parse(&mut BufReader::new(File::open(path).ok()?)).ok()?;
+/// How many metres away raw EXIF, a TIFF structure, says its photo's subject was, `None` where it
+/// says nothing or 0, which stands for a distance not known. Infinity is the largest number there
+/// is.
+pub(crate) fn subject_distance(tiff: Vec<u8>) -> Option<f32> {
+    let exif = in_part(reader().read_raw(tiff)).ok()?;
     let metres = *reals(&exif, Tag::SubjectDistance)?.first()? as f32;
     (metres > 0.0).then_some(metres)
 }
@@ -728,9 +729,9 @@ mod tests {
             };
             let mut writer = ::exif::experimental::Writer::new();
             writer.push_field(&field);
-            let mut file = tempfile::NamedTempFile::new().unwrap();
-            writer.write(&mut file, true).unwrap();
-            subject_distance(file.path())
+            let mut tiff = std::io::Cursor::new(Vec::new());
+            writer.write(&mut tiff, true).unwrap();
+            subject_distance(tiff.into_inner())
         };
         assert_eq!(stated(3, 10), Some(0.3));
         assert_eq!(stated(u32::MAX, 1), Some(u32::MAX as f32), "infinity");

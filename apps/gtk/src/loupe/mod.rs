@@ -247,7 +247,7 @@ impl Loupe {
     /// automatic fixes read, a RAW's development once it landed.
     pub fn pixels(&self) -> Option<Arc<Rgba32F>> {
         match self.decodes.get(&self.item()?.rel())? {
-            Shown::Photo { pixels, .. } => pixels,
+            Shown::Photo { pixels, .. } => pixels.map(|(pixels, _)| pixels),
             Shown::Failed(_) => None,
         }
     }

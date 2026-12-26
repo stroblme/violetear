@@ -20,7 +20,6 @@
 //! or off leaves every spot on what it was placed on.
 
 use std::borrow::Cow;
-use std::path::Path;
 use std::sync::OnceLock;
 
 use rayon::prelude::*;
@@ -73,21 +72,11 @@ pub struct LensInfo {
     pub lens: String,
     pub focal_mm: Option<f32>,
     pub aperture: Option<f32>,
-    /// How many metres away the subject was, which [`LensInfo::at_distance`] reads from the file,
-    /// as the index holds none.
+    /// How many metres away the subject was, which the photo's decode says
+    /// ([`crate::decode::Decoded::subject_distance`]), as the index holds none.
     pub distance_m: Option<f32>,
     /// Whether the photo is a RAW, which a pipeline says of its own ([`super::Pipeline::with_raw`]).
     pub raw: bool,
-}
-
-impl LensInfo {
-    /// The same with the distance to the subject that the EXIF of the photo at `file` states.
-    pub fn at_distance(self, file: Option<&Path>) -> LensInfo {
-        LensInfo {
-            distance_m: file.and_then(crate::exif::subject_distance),
-            ..self
-        }
-    }
 }
 
 impl From<&Exif> for LensInfo {

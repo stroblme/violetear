@@ -17,7 +17,6 @@
 use super::{Loupe, part, split};
 use crate::decodes::{Shown, srgb_texture};
 use crate::item::Item;
-use crate::source::Source;
 use colibri_core::develop::{
     Geometry, Histogram, LensInfo, LensProfile, Params, Pipeline, Rgba32F, geometry,
 };
@@ -33,11 +32,10 @@ use std::time::{Duration, Instant};
 
 /// A render asked for.
 struct Job {
-    /// The library the photo is in, whose file says how far away its subject was.
-    library: Option<Arc<Source>>,
     rel: String,
     input: Arc<Rgba32F>,
-    /// The camera and lens its EXIF names, which lens correction looks up.
+    /// The camera and lens its EXIF names and the distance it states, which lens correction looks
+    /// up.
     lens: LensInfo,
     /// The photo's kind, whose pipeline rolls a RAW's highlights off and whose original is its
     /// baseline.
@@ -217,9 +215,8 @@ fn render(held: &mut Held, job: Box<Job>) -> Frame {
     if !same {
         // The old one goes first, so two photos' stages are never held at once.
         *held = None;
-        let file = (job.library.as_ref()).and_then(|library| library.file(&job.rel).ok());
         let edit = Pipeline::new((*job.input).clone())
-            .with_lens(job.lens.clone().at_distance(file.as_deref()))
+            .with_lens(job.lens.clone())
             .with_raw(job.kind == Kind::Raw);
         *held = Some(Pipelines {
             input: Arc::downgrade(&job.input),
@@ -387,7 +384,7 @@ impl Loupe {
             return;
         }
         let Some(Shown::Photo {
-            pixels: Some(input),
+            pixels: Some((input, distance_m)),
             ..
         }) = shown
         else {
@@ -401,13 +398,14 @@ impl Loupe {
         if *self.preview.last.borrow() == asked {
             return;
         }
-        let lens =
-            (self.item()).map_or_else(LensInfo::default, |i| LensInfo::from(&i.photo().exif));
+        let lens = LensInfo {
+            distance_m,
+            ..LensInfo::from(&item.photo().exif)
+        };
         self.preview.last.replace(asked);
         let seq = self.preview.asked.get() + 1;
         self.preview.asked.set(seq);
         self.preview.renderer.0.put(Ask::Render(Box::new(Job {
-            library: window.library(),
             rel,
             input,
             lens,
@@ -617,7 +615,8 @@ impl Loupe {
         let size = (self.item())
             .and_then(|item| match self.decodes.get(&item.rel()) {
                 Some(Shown::Photo {
-                    pixels: Some(p), ..
+                    pixels: Some((p, _)),
+                    ..
                 }) => Some((p.width, p.height)),
                 _ => None,
             })
@@ -641,7 +640,6 @@ mod tests {
         let (input, lens, [distortion, edited]) = case();
         let show = |params: &Params, split| {
             let job = Job {
-                library: None,
                 rel: String::new(),
                 input: input.clone(),
                 lens: lens.clone(),

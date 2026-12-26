@@ -421,18 +421,23 @@ fn render(slide: &Slide, edge: u32) -> Result<gdk::Texture, String> {
     let raw = Kind::of(slide.rel.as_ref()) == Some(Kind::Raw);
     let developed = (raw.then(|| slide.library.file(&slide.rel).ok()).flatten())
         .and_then(|file| decode::decode_scaled(&file, edge).ok());
-    let input = match developed {
-        Some(developed) => developed.pixels,
+    let (input, distance_m) = match developed {
+        Some(developed) => {
+            let distance = developed.subject_distance();
+            (developed.pixels, distance)
+        }
         None => {
             let (texture, pixels, _) = decodes::load(&slide.library, &slide.rel, edge)?;
             match pixels.filter(|_| slide.params != Params::default()) {
-                Some(pixels) => Arc::unwrap_or_clone(pixels),
+                Some((pixels, distance)) => (Arc::unwrap_or_clone(pixels), distance),
                 None => return Ok(texture),
             }
         }
     };
-    let file = slide.library.file(&slide.rel).ok();
-    let lens = slide.lens.clone().at_distance(file.as_deref());
+    let lens = LensInfo {
+        distance_m,
+        ..slide.lens.clone()
+    };
     let mut pipeline = Pipeline::new(input).with_lens(lens).with_raw(raw);
     Ok(decodes::texture(pipeline.render(&slide.params)))
 }
@@ -463,6 +468,50 @@ mod tests {
         assert_eq!(interval(f64::NAN), Duration::from_millis(100));
         assert_eq!(interval(f64::INFINITY), Duration::from_secs(60));
         assert_eq!(interval(1e20), Duration::from_secs(60));
+    }
+
+    /// The EF 100 mm macro darkens its corners less for a subject at 0.3 m than for one far away,
+    /// so the photo whose EXIF states that distance has them brightened less.
+    #[test]
+    fn a_photos_vignetting_is_corrected_for_the_distance_its_decode_read() {
+        let (photos, cache) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+        // SubjectDistance alone, a rational at 44 in the Exif directory at 26.
+        let mut exif =
+            b"MM\0\x2a\0\0\0\x08\0\x01\x87\x69\0\x04\0\0\0\x01\0\0\0\x1a\0\0\0\0".to_vec();
+        exif.extend(b"\0\x01\x92\x06\0\x05\0\0\0\x01\0\0\0\x2c\0\0\0\0\0\0\0\x03\0\0\0\x0a");
+        for (name, exif) in [("near.jpg", Some(exif)), ("far.jpg", None)] {
+            let mut file = std::fs::File::create(photos.path().join(name)).unwrap();
+            let mut encoder = image::codecs::jpeg::JpegEncoder::new(&mut file);
+            if let Some(exif) = exif {
+                image::ImageEncoder::set_exif_metadata(&mut encoder, exif).unwrap();
+            }
+            let grey = image::RgbImage::from_pixel(48, 32, image::Rgb([80; 3]));
+            encoder.encode_image(&grey).unwrap();
+        }
+        let library = Library::open_once_at(photos.path(), cache.path()).unwrap();
+        let library = Arc::new(Source::Local(library));
+        let corner = |rel: &str| {
+            let mut params = Params::default();
+            params.lens.enabled = true;
+            let slide = Slide {
+                library: library.clone(),
+                rel: rel.to_string(),
+                params,
+                lens: LensInfo {
+                    make: "Canon".into(),
+                    model: "Canon EOS 5D Mark III".into(),
+                    lens: "EF100mm f/2.8L Macro IS USM".into(),
+                    focal_mm: Some(100.0),
+                    aperture: Some(2.8),
+                    ..LensInfo::default()
+                },
+            };
+            let mut rgba = vec![0; 48 * 32 * 4];
+            render(&slide, 48).unwrap().download(&mut rgba, 48 * 4);
+            rgba[0]
+        };
+        let (near, far) = (corner("near.jpg"), corner("far.jpg"));
+        assert!(80 < near && near + 15 < far, "{near} {far}");
     }
 
     #[test]

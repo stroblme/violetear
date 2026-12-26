@@ -17,7 +17,7 @@ use std::sync::{Condvar, Mutex, MutexGuard, OnceLock, PoisonError};
 
 use rayon::prelude::*;
 
-use crate::decode::{self, Rgba32F, Source};
+use crate::decode::{self, Decoded, Rgba32F, Source};
 use crate::develop::{self, Params, Pipeline};
 use crate::export::available_memory;
 use crate::photo::Kind;
@@ -370,7 +370,7 @@ pub struct Picture {
     /// The photo's upright size whole, which a shrunk picture is smaller than.
     pub whole: (u32, u32),
     /// What `rgba` was rendered from in linear light, where it is a RAW's development.
-    pub developed: Option<Rgba32F>,
+    pub developed: Option<Decoded>,
 }
 
 /// `path` upright in sRGB no longer than `edge` either way, as a thumbnail holds it, shrunk in
@@ -436,7 +436,7 @@ fn developed(path: &Path, edge: u32) -> Result<Picture> {
     let half = in_turn(bytes * PEAK, || decode::decode_scaled(path, edge))?;
     let mut pipeline = Pipeline::new(half.pixels.clone()).with_raw(true);
     let rendered = pipeline.render(&baseline);
-    Ok(picture(rendered, half.size, Some(half.pixels)))
+    Ok(picture(rendered, half.size, Some(half)))
 }
 
 /// The memory a development takes at its peak for each byte of its RAW, the most measured of any
@@ -669,7 +669,7 @@ mod tests {
             ((400, 600), (200, 300))
         );
         assert_eq!(
-            shown.developed.map(|p| (p.width, p.height)),
+            (shown.developed).map(|d| (d.pixels.width, d.pixels.height)),
             Some((200, 300))
         );
         assert_eq!(

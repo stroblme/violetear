@@ -25,7 +25,7 @@ use crate::item::{Follower, Item};
 use crate::source::Source;
 use crate::window::Window;
 use crate::work::off_thread;
-use colibri_core::decode::Rgba32F;
+use colibri_core::decode::{Decoded, Rgba32F};
 use colibri_core::fs::Etag;
 use colibri_core::{Kind, color, decode, thumb};
 use gtk::prelude::*;
@@ -47,9 +47,18 @@ pub enum Shown {
         /// Whether decoding it whole would give more pixels than `texture` has.
         more: bool,
         /// The preview in linear light where the store keeps it and the core decoded the photo.
-        pixels: Option<Arc<Rgba32F>>,
+        pixels: Option<Linear>,
     },
     Failed(String),
+}
+
+/// A preview in linear light, with how many metres away its EXIF says the subject was, which lens
+/// correction takes from here so that it never asks a library elsewhere for the file again.
+pub type Linear = (Arc<Rgba32F>, Option<f32>);
+
+fn linear(decoded: Decoded) -> Linear {
+    let distance = decoded.subject_distance();
+    (Arc::new(decoded.pixels), distance)
 }
 
 /// What hears of each decode as it lands, with its path and whether it is the photo whole.
@@ -408,7 +417,7 @@ impl Decodes {
             match (developed, decodes.get(&rel)) {
                 (Some(Ok(developed)), Some(Shown::Photo { texture, .. })) => {
                     let full = (developed.size.0 as i32, developed.size.1 as i32);
-                    let pixels = Some(Arc::new(developed.pixels));
+                    let pixels = Some(linear(developed));
                     let shown = Shown::Photo {
                         texture,
                         full,
@@ -571,7 +580,7 @@ pub fn edge(widget: &impl IsA<gtk::Widget>) -> u32 {
 
 /// A photo for the screen: its texture, its linear pixels where the core decoded it, and the
 /// upright size of a RAW's embedded picture, or of the RAW developed in its place, whole.
-pub type Loaded = (gdk::Texture, Option<Arc<Rgba32F>>, Option<(i32, i32)>);
+pub type Loaded = (gdk::Texture, Option<Linear>, Option<(i32, i32)>);
 
 /// The photo at `rel` for the screen at most `edge` pixels either way: through the core, else as
 /// GDK reads it, else its thumbnail. The core's decode comes with its linear pixels, which tell a
@@ -592,17 +601,13 @@ pub fn load(source: &Source, rel: &str, edge: u32) -> Result<Loaded, String> {
                 let (w, h) = shown.rgba.dimensions();
                 let texture = srgb_texture(w, h, shown.rgba.into_raw());
                 let whole = (shown.whole.0 as i32, shown.whole.1 as i32);
-                return Ok((texture, shown.developed.map(Arc::new), Some(whole)));
+                return Ok((texture, shown.developed.map(linear), Some(whole)));
             }
             Err(e) => e.to_string(),
         },
         (_, Some(path)) => match decode::decode_scaled(path, edge) {
             Ok(decoded) => {
-                return Ok((
-                    texture(&decoded.pixels),
-                    Some(Arc::new(decoded.pixels)),
-                    None,
-                ));
+                return Ok((texture(&decoded.pixels), Some(linear(decoded)), None));
             }
             Err(e) => e.to_string(),
         },

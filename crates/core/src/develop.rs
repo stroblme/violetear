@@ -445,7 +445,8 @@ pub(crate) fn render(source: &Path, params: &Params) -> Result<Decoded> {
     let lens = match params.lens.enabled {
         true => LensInfo {
             raw,
-            ..LensInfo::from(&crate::exif::read(source)?).at_distance(Some(source))
+            distance_m: decoded.subject_distance(),
+            ..LensInfo::from(&crate::exif::read(source)?)
         },
         false => LensInfo::default(),
     };

@@ -43,6 +43,13 @@ pub struct Decoded {
     pub iptc: Option<Vec<u8>>,
 }
 
+impl Decoded {
+    /// How many metres away the EXIF says the subject was, which lens correction asks for.
+    pub fn subject_distance(&self) -> Option<f32> {
+        crate::exif::subject_distance(self.exif.clone()?)
+    }
+}
+
 /// The rendered formats decoded so far, HEIF, AVIF and JPEG XL to come. A RAW is developed.
 const FORMATS: [ImageFormat; 5] = [
     ImageFormat::Jpeg,
