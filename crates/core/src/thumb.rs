@@ -398,10 +398,8 @@ fn of(source: Source, edge: u32) -> Result<Picture> {
     let whole = decode::upright((image.width(), image.height()), orientation);
     let mut image = decode::shrink(image, edge, true)?;
     image.apply_orientation(orientation);
-    let mut rgba = image.into_rgba8();
-    color::to_srgb8_fast(&mut rgba, &mut icc);
     Ok(Picture {
-        rgba,
+        rgba: color::to_srgb8_of(image, &mut icc),
         whole,
         developed: None,
     })
@@ -576,6 +574,37 @@ mod tests {
         let png = png(&photo, 168).unwrap();
         let size = image::load_from_memory(&png).unwrap();
         assert_eq!((size.width(), size.height()), (168, 112));
+    }
+
+    /// Display P3's green, which the 8-bit tables clip to sRGB's, and a blend with it keep the hue
+    /// they have in the loupe, while a photo tagged sRGB keeps its bytes.
+    #[test]
+    fn a_thumbnail_of_a_wide_gamut_photo_shows_what_the_loupe_does() {
+        let dir = tempfile::tempdir().unwrap();
+        let photo = image::RgbImage::from_fn(96, 64, |x, y| {
+            image::Rgb([(x * 2) as u8, 255 - y as u8, (x + y) as u8 / 2])
+        });
+        let shown = |profile: moxcms::ColorProfile| {
+            let path = dir.path().join("photo.png");
+            let mut out = Vec::new();
+            let mut encoder = image::codecs::png::PngEncoder::new(&mut out);
+            image::ImageEncoder::set_icc_profile(&mut encoder, profile.encode().unwrap()).unwrap();
+            photo.write_with_encoder(encoder).unwrap();
+            std::fs::write(&path, out).unwrap();
+            let loupe = decode::decode_scaled(&path, 48).unwrap();
+            let thumb = pixels(&path, 48).unwrap().rgba;
+            (thumb.into_raw(), color::to_srgb8(&loupe.pixels))
+        };
+        for profile in [
+            moxcms::ColorProfile::new_display_p3(),
+            moxcms::ColorProfile::new_adobe_rgb(),
+        ] {
+            let (thumb, loupe) = shown(profile);
+            assert!(thumb == loupe);
+        }
+        let (thumb, _) = shown(moxcms::ColorProfile::new_srgb());
+        let own = decode::shrink(photo.clone().into(), 48, true).unwrap();
+        assert!(thumb == own.into_rgba8().into_raw());
     }
 
     /// A video's thumbnail as GNOME's thumbnailers write one into `size`, with no `Thumb::Size`.
