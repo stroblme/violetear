@@ -112,6 +112,17 @@ const WIDTH: usize = 27;
 /// The condition that a row has a place, from its sidecar or its EXIF.
 const LOCATED: &str = "(xmp_lat IS NOT NULL OR lat IS NOT NULL)";
 
+/// When a photo counts as taken in a listing, a search and the timeline: its own capture time, or
+/// where it has none, as a RAW of a camera rawler does not know, the earliest of its partners, the
+/// files of its folder that share its stem. [`Exif::taken`] stays its own, so none of this is
+/// written anywhere.
+///
+/// Cut to its last dot, a path is its stem's, and all that begin with one lie together in `rel`.
+const TAKEN: &str = "IFNULL(taken, (SELECT min(p.taken) FROM photos AS p, \
+         (SELECT rtrim(photos.rel, replace(photos.rel, '.', '')) AS stem) \
+     WHERE p.rel >= stem AND p.rel < substr(stem, 1, length(stem) - 1) || '/' \
+         AND rtrim(p.rel, replace(p.rel, '.', '')) = stem))";
+
 /// How many photos were taken on each day, for a timeline by year, month and day.
 #[derive(Debug, Clone, PartialEq, Eq, Default, serde::Serialize, serde::Deserialize)]
 pub struct Timeline {
@@ -261,7 +272,7 @@ impl Index {
     pub fn photos(&self, folder: &str, below: bool, q: &Query) -> Result<Vec<Photo>> {
         let (cond, values, closest) = self.scope(folder, below, q)?;
         let sql = format!(
-            "SELECT {COLUMNS} FROM photos WHERE {cond} ORDER BY {closest}taken, name, folder"
+            "SELECT {COLUMNS} FROM photos WHERE {cond} ORDER BY {closest}{TAKEN}, name, folder"
         );
         let mut stmt = self.conn.prepare_cached(&sql)?;
         let rows = stmt.query_map(rusqlite::params_from_iter(values), photo)?;
@@ -269,30 +280,17 @@ impl Index {
     }
 
     /// How many photos `q` matches on each day, in `folder` and every folder below it, `""`
-    /// being the whole library. A file with no capture time of its own, as a CR3 reads none,
-    /// counts on its partner's day, the earliest of the files of its folder that share its stem.
+    /// being the whole library.
     pub fn timeline(&self, folder: &str, q: &Query) -> Result<Timeline> {
         let (cond, values, _) = self.scope(folder, true, q)?;
-        let sql = format!("SELECT folder, name, taken FROM photos WHERE {cond}");
+        let sql = format!("SELECT {TAKEN} FROM photos WHERE {cond}");
         let mut stmt = self.conn.prepare_cached(&sql)?;
-        let rows = stmt.query_map(rusqlite::params_from_iter(values), |r| {
-            let at: Option<i64> = r.get(2)?;
-            Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?, at))
-        })?;
-        let rows: Vec<(String, String, Option<i64>)> = rows.collect::<rusqlite::Result<_>>()?;
-        let stem = |name: &str| Path::new(name).file_stem().map(|s| s.to_os_string());
-        let mut partners: HashMap<(&str, _), i64> = HashMap::new();
-        for (folder, name, at) in &rows {
-            if let Some(at) = *at {
-                let earliest = partners.entry((folder.as_str(), stem(name))).or_insert(at);
-                *earliest = (*earliest).min(at);
-            }
-        }
-        // `taken` is the capture time read as UTC, so its UTC date is the day the camera said.
-        Ok(counted(rows.iter().map(|(folder, name, at)| {
-            let at = at.or_else(|| partners.get(&(folder.as_str(), stem(name))).copied());
-            at.and_then(taken).map(|t| t.date())
-        })))
+        let rows = stmt.query_map(rusqlite::params_from_iter(values), |r| r.get(0))?;
+        let rows: Vec<Option<i64>> = rows.collect::<rusqlite::Result<_>>()?;
+        // A capture time is read as UTC, so its UTC date is the day the camera said.
+        Ok(counted(
+            (rows.into_iter()).map(|at| at.and_then(taken).map(|t| t.date())),
+        ))
     }
 
     /// The photos in `folder` and every folder below it that `q` matches and that the analysis
@@ -310,7 +308,7 @@ impl Index {
                  highlights > {clipped} OR brightness > {bright} AS over,
                  shadows > {clipped} OR brightness < {dark} AS under
              FROM photos WHERE {cond} AND analysed_mtime_ns = mtime_ns AND (blurred OR over OR under)
-             ORDER BY taken, name, folder"
+             ORDER BY {TAKEN}, name, folder"
         );
         let mut stmt = self.conn.prepare_cached(&sql)?;
         let rows = stmt.query_map(rusqlite::params_from_iter(values), |r| {
@@ -355,7 +353,7 @@ impl Index {
         let (cond, values, _) = self.scope(folder, true, q)?;
         let sql = format!(
             "SELECT rel, IFNULL(xmp_lat, lat), IFNULL(xmp_lon, lon) FROM photos
-             WHERE {cond} AND {LOCATED} ORDER BY taken, name, folder"
+             WHERE {cond} AND {LOCATED} ORDER BY {TAKEN}, name, folder"
         );
         let mut stmt = self.conn.prepare_cached(&sql)?;
         let rows = stmt.query_map(rusqlite::params_from_iter(values), |r| {
@@ -960,8 +958,8 @@ pub(crate) mod tests {
         );
     }
 
-    /// A CR3 counts on its JPEG's day, and while stacks show the pair and the burst it starts
-    /// count once.
+    /// A CR3 without a time of its own counts, is found and is sorted by its JPEG's, and while
+    /// stacks show the pair and the burst it starts count once.
     #[test]
     fn a_raw_takes_its_partners_day_and_a_stack_counts_once() {
         let cache = tempfile::tempdir().unwrap();
@@ -975,16 +973,26 @@ pub(crate) mod tests {
         put_image(&mut index, "a/IMG_1.JPG", &at("10:00:00"));
         put_image(&mut index, "a/IMG_1.CR3", &Exif::default());
         put_image(&mut index, "a/IMG_2.JPG", &at("10:00:01"));
-        // Its stem only begins like the pair's.
+        // Neither stem is its own, though one begins like it and it begins like the other.
         put_image(&mut index, "a/IMG_10.CR3", &Exif::default());
+        put_image(&mut index, "a/IMG_10.b.JPG", &at("10:00:09"));
         let day = NaiveDate::from_ymd_opt(2025, 8, 3).unwrap();
 
         let files = index.timeline("", &Query::default()).unwrap();
-        assert_eq!((files.days, files.undated), (vec![(day, 3)], 1));
+        assert_eq!((files.days, files.undated), (vec![(day, 4)], 1));
+        let found = |q: &str| -> Vec<String> {
+            let photos = index.photos("a", false, &Query::parse(q)).unwrap();
+            photos.into_iter().map(|p| p.rel[2..].to_string()).collect()
+        };
+        let dated = ["IMG_1.CR3", "IMG_1.JPG", "IMG_2.JPG", "IMG_10.b.JPG"];
+        assert_eq!(found("taken:2025-08-03"), dated);
+        assert_eq!(found("taken:none"), ["IMG_10.CR3"]);
+        assert_eq!(found(""), [&["IMG_10.CR3"], &dated[..]].concat());
         let photos = index.photos("", true, &Query::default()).unwrap();
+        assert_eq!(photos[1].exif.taken, None, "its own time stays unsaid");
         let stacks = crate::stack::stacks(photos, std::time::Duration::from_secs(1));
         let stacked = Timeline::of_stacks(&stacks);
-        assert_eq!((stacked.days, stacked.undated), (vec![(day, 1)], 1));
+        assert_eq!((stacked.days, stacked.undated), (vec![(day, 2)], 1));
     }
 
     /// A photo of the camera's card is known by its size and the second it was taken, which the

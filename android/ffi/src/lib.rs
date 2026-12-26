@@ -134,7 +134,8 @@ pub struct PhotoRow {
     /// The other files of its folder that share its stem, which its rating and its flag reach
     /// and which go to the trash with it.
     pub partners: Vec<String>,
-    /// The day it was taken, `YYYY-MM-DD` on the camera's clock, `None` where it holds no time.
+    /// The day it was taken, `YYYY-MM-DD` on the camera's clock, a partner's where the file holds no
+    /// time, and `None` where neither does.
     pub day: Option<String>,
     /// 1 to 5, 0 unrated.
     pub stars: u8,
@@ -153,10 +154,12 @@ impl PhotoRow {
                 .any(|p| p.kind == Kind::Raw)
                 .then_some(Mark::Raw),
         };
+        let first = pair.photos.iter().filter_map(|p| p.exif.taken).min();
+        let taken = pair.top().exif.taken.or(first);
         let mut files = pair.photos.into_iter();
         let top = files.next().expect("a stack has a top");
         PhotoRow {
-            day: top.exif.taken.map(|taken| taken.date().to_string()),
+            day: taken.map(|taken| taken.date().to_string()),
             stars: top.meta.rating.unwrap_or(0),
             flag: top.meta.flag,
             mark,
@@ -306,7 +309,10 @@ impl PhotoLibrary {
     pub fn photos(&self, query: String) -> Answer<Vec<PhotoRow>> {
         let photos = self.inner.photos_under("", &Query::parse(&query))?;
         let pairs = stack::partners(photos).into_iter().rev();
-        Ok(pairs.map(PhotoRow::of).collect())
+        let mut rows: Vec<PhotoRow> = pairs.map(PhotoRow::of).collect();
+        // A file without a time stands by its partner's, though the query may not match that one.
+        rows.sort_by(|a, b| b.day.cmp(&a.day));
+        Ok(rows)
     }
 
     /// The library's folders by their paths, without its root.
@@ -457,6 +463,8 @@ mod tests {
         let pair = row("").unwrap();
         assert_eq!((pair.rel.as_str(), pair.mark), (jpeg, Some(Mark::Raw)));
         assert_eq!(pair.partners, [raw]);
+        // The RAW says no time of its own.
+        assert_eq!(row("taken:2025-08").unwrap().partners, [raw]);
 
         let files = vec![jpeg.to_string(), raw.to_string()];
         library.rate(files.clone(), 4).unwrap();
@@ -475,6 +483,32 @@ mod tests {
         // Its own sidecar and Lightroom's.
         assert_eq!(library.sidecars(raw.to_string()).unwrap().len(), 2);
         assert!(library.rate(vec!["gone.jpg".to_string()], 1).is_err());
+    }
+
+    /// The grid has one header a day, so a RAW listed under its partner's time and without it, as
+    /// `kind:raw` lists one, does not stand between the days.
+    #[test]
+    fn each_day_comes_once_and_the_undated_last() {
+        use colibri_core::testing::{cr3, mp4};
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().join("library");
+        std::fs::create_dir(&root).unwrap();
+        let write = |name: &str, bytes: &[u8]| std::fs::write(root.join(name), bytes).unwrap();
+        write("a.CR3", &cr3("2025:08:01 12:00:00"));
+        write("b.CR3", b"");
+        // 2025-08-03 06:43:56 UTC.
+        write("b.MP4", &mp4(3_837_048_236, &[]));
+        write("c.CR3", &cr3("2025:08:05 12:00:00"));
+        write("d.CR3", b"");
+        let library = PhotoLibrary::open(text(&root), text(&dir.path().join("cache"))).unwrap();
+        walked(&library);
+        let days = |query: &str| -> Vec<Option<String>> {
+            let rows = library.photos(query.to_string()).unwrap();
+            rows.into_iter().map(|row| row.day).collect()
+        };
+        let day = |day: u8| Some(format!("2025-08-0{day}"));
+        assert_eq!(days(""), [day(5), day(3), day(1), None]);
+        assert_eq!(days("kind:raw"), [day(5), day(1), None, None]);
     }
 
     /// A folder that is not there is refused with the core's sentence.

@@ -86,7 +86,8 @@ pub fn closest(mut photos: Vec<Photo>, burst_gap: Duration) -> Vec<Stack> {
     bursts.into_iter().map(joined).collect()
 }
 
-/// What the index sorts a listing in capture order by: the capture time, the name and the folder.
+/// What the index sorts a listing in capture order by, the capture time, the name and the folder,
+/// but for an undated photo's, which it sorts by its partner's time.
 fn order(photo: &Photo) -> (Option<NaiveDateTime>, &str, &str) {
     let (folder, name) = photo.rel.rsplit_once('/').unwrap_or(("", &photo.rel));
     (photo.exif.taken, name, folder)
