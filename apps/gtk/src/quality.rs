@@ -18,7 +18,7 @@ use crate::window::Window;
 use crate::work::off_thread;
 use adw::prelude::*;
 use colibri_core::quality::Reason;
-use colibri_core::{Flag, Photo, Query};
+use colibri_core::{Flag, Query};
 use gtk::{gio, glib};
 use std::cell::{Cell, RefCell};
 use std::collections::{HashMap, HashSet};
@@ -282,19 +282,8 @@ impl Quality {
         let limits = window.shell.config.borrow().quality;
         let weak = Rc::downgrade(self);
         glib::spawn_future_local(async move {
-            let found = off_thread("quality", move || -> colibri_api::Result<_> {
-                let suspects = library.quality_suspects(&folder, &Query::default(), &limits)?;
-                // Their partners lie in their own folders.
-                let listed: Vec<String> = suspects.iter().map(|s| s.photo.rel.clone()).collect();
-                let folders: HashSet<&str> = (listed.iter())
-                    .map(|rel| rel.rsplit_once('/').map_or("", |(folder, _)| folder))
-                    .collect();
-                let mut photos = Vec::new();
-                for folder in folders {
-                    photos.extend(library.photos(folder, &Query::default())?);
-                }
-                let partners = crate::cull::partners(&listed, &photos);
-                Ok((suspects, partners))
+            let found = off_thread("quality", move || {
+                library.quality_suspects(&folder, &Query::default(), &limits)
             });
             let found = found.await;
             let Some(quality) = weak.upgrade().filter(|q| q.ticket.get() == ticket) else {
@@ -304,7 +293,7 @@ impl Quality {
                 return;
             };
             match found {
-                Some(Ok((suspects, partners))) => quality.show(&window, suspects, partners, asked),
+                Some(Ok(suspects)) => quality.show(&window, suspects, asked),
                 Some(Err(e)) => window.toast(&format!("Cannot look for blurred photos: {e}")),
                 None => {}
             }
@@ -317,39 +306,25 @@ impl Quality {
     /// List `suspects`, each photo the one item the window has for it (`Window::shared`), so an
     /// edit shows in every view and a cull here writes what the grid's edits left. A photo held
     /// already takes in what the scan read, unless a write landed after the grid's query `asked`,
-    /// and only the runs that changed are spliced, keeping the selection. The suspects' `partners`
+    /// and only the runs that changed are spliced, keeping the selection. The suspects' partners
     /// are kept for a cull here.
-    fn show(
-        &self,
-        window: &Window,
-        suspects: Vec<colibri_core::quality::Suspect>,
-        partners: HashMap<String, Vec<Photo>>,
-        asked: u64,
-    ) {
+    fn show(&self, window: &Window, suspects: Vec<colibri_core::quality::Suspect>, asked: u64) {
         let old = self.suspects();
-        let mut shared = window.shared();
+        let shared = window.shared();
         let mut reasons = HashMap::new();
-        let mut listed = HashMap::new();
+        let mut partners = HashMap::new();
         let items: Vec<Item> = (suspects.into_iter())
             .map(|suspect| {
-                let rel = suspect.photo.rel.clone();
                 let (item, changed) = window.item_of(&shared, suspect.photo, asked);
                 if changed {
                     self.thumbs.want(&item);
                 }
                 reasons.insert(item.clone(), suspect.reasons);
-                listed.insert(rel, item.clone());
+                let own = (suspect.partners.into_iter())
+                    .map(|p| window.item_of(&shared, p, asked).0)
+                    .collect();
+                partners.insert(item.clone(), own);
                 item
-            })
-            .collect();
-        // A partner listed too is the one item of its photo.
-        shared.extend(items.iter().map(|i| (i.rel(), i.clone())));
-        let partners = (partners.into_iter())
-            .filter_map(|(rel, photos)| {
-                let items = photos
-                    .into_iter()
-                    .map(|p| window.item_of(&shared, p, asked).0);
-                Some((listed.get(&rel)?.clone(), items.collect()))
             })
             .collect();
         self.partners.replace(partners);

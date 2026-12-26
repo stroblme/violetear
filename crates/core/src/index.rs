@@ -375,8 +375,11 @@ impl Index {
     }
 
     /// The photos in `folder` and every folder below it that `q` matches and that the analysis
-    /// pass found blurred or badly exposed by `limits`, sorted by capture time, name and folder.
+    /// pass found blurred or badly exposed by `limits`, sorted by capture time, name and folder, each
+    /// with its partners, whether `q` matches those or not.
     pub fn suspects(&self, folder: &str, q: &Query, limits: &Thresholds) -> Result<Vec<Suspect>> {
+        // One transaction, as in `pairs`.
+        let _read = self.conn.unchecked_transaction()?;
         let (cond, mut values, _) = self.scope(folder, true, q)?;
         let mut param = |value: f64| {
             values.push(value.into());
@@ -403,9 +406,19 @@ impl Index {
             Ok(Suspect {
                 photo: photo(r)?,
                 reasons: why,
+                partners: Vec::new(),
             })
         })?;
-        Ok(rows.collect::<rusqlite::Result<_>>()?)
+        let mut suspects: Vec<Suspect> = rows.collect::<rusqlite::Result<_>>()?;
+        let listed: HashSet<String> = suspects.iter().map(|s| s.photo.rel.clone()).collect();
+        let sql = format!("SELECT {COLUMNS} FROM photos WHERE {OF_STEM}");
+        let mut stmt = self.conn.prepare_cached(&sql)?;
+        for suspect in &mut suspects {
+            let files = stmt.query_map([stem(&suspect.photo.rel)], photo)?;
+            suspect.partners = files.collect::<rusqlite::Result<_>>()?;
+            suspect.partners.retain(|p| !listed.contains(&p.rel));
+        }
+        Ok(suspects)
     }
 
     /// The photo at `rel`, `None` where it has no row.
@@ -1300,6 +1313,40 @@ pub(crate) mod tests {
         assert_eq!(found("kind:raw"), all[1..2]);
         assert_eq!(found("-kind:raw"), all);
         assert_eq!(found("path:a/2"), all[1..3]);
+    }
+
+    #[test]
+    fn a_suspect_brings_its_partners_but_for_those_that_are_suspects() {
+        let cache = tempfile::tempdir().unwrap();
+        let mut index = Index::open_at(&cache.path().join("i.db")).unwrap();
+        let blurred = ["a/1.JPG", "a/2.JPG", "a/2.png"];
+        let others = ["a/1.CR3", "a/1.b.JPG", "a/10.CR3", "a/2.CR3", "b/1.CR3"];
+        for rel in blurred.into_iter().chain(others) {
+            put_image(&mut index, rel, &Exif::default());
+        }
+        let sharp = "analysed_mtime_ns = mtime_ns, highlights = 0, shadows = 0, brightness = 0.5";
+        let measure =
+            format!("UPDATE photos SET {sharp}, sharpness = iif(rel = ?1, 0.5, sharpness)");
+        for rel in blurred {
+            index.conn.execute(&measure, [rel]).unwrap();
+        }
+        // The partners come whatever the search leaves out.
+        let q = Query::parse("kind:image");
+        let suspects = index.suspects("", &q, &Thresholds::default()).unwrap();
+        let brought: Vec<(&str, Vec<&str>)> = (suspects.iter())
+            .map(|s| {
+                let partners = s.partners.iter().map(|p| p.rel.as_str());
+                (s.photo.rel.as_str(), partners.collect())
+            })
+            .collect();
+        assert_eq!(
+            brought,
+            [
+                ("a/1.JPG", vec!["a/1.CR3"]),
+                ("a/2.JPG", vec!["a/2.CR3"]),
+                ("a/2.png", vec!["a/2.CR3"])
+            ]
+        );
     }
 
     /// A photo of the camera's card is known by its size and the second it was taken, which the

@@ -86,6 +86,9 @@ pub enum Reason {
 pub struct Suspect {
     pub photo: Photo,
     pub reasons: Vec<Reason>,
+    /// The other files of its folder that share its stem, which a cull of it reaches, but for those
+    /// that are suspects too and are culled on their own.
+    pub partners: Vec<Photo>,
 }
 
 /// The photo at `path` as the analysis pass looks at it, an error for one that does not decode, as a
