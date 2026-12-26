@@ -166,9 +166,11 @@ impl Source {
         })
     }
 
-    pub fn timeline(&self, folder: &str, q: &Query) -> Result<Timeline> {
+    /// How many photos `q` matches on each day, or with a `gap` how many of the stacks that
+    /// [`stacks_under`](Self::stacks_under) makes of them.
+    pub fn timeline(&self, folder: &str, q: &Query, gap: Option<Duration>) -> Result<Timeline> {
         let q = &self.hiding(q, folder);
-        each!(self, l => l.timeline(folder, q))
+        each!(self, l => l.timeline(folder, q, gap))
     }
 
     pub fn located(&self, folder: &str, q: &Query) -> Result<Vec<(String, f64, f64)>> {

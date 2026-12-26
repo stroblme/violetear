@@ -591,7 +591,7 @@ pub(super) mod tests {
         assert_eq!(found("-shows:red"), not_red);
 
         let red = Query::parse("shows:red");
-        assert_eq!(index.timeline("", &red).unwrap().days, [(taken, 4)]);
+        assert_eq!(index.timeline("", &red, None).unwrap().days, [(taken, 4)]);
         assert_eq!(index.located("", &red).unwrap().len(), 4);
         // The words' own error comes through as it is.
         let failed = index.photos("", true, &Query::parse("shows:mauve"));
@@ -666,7 +666,7 @@ pub(super) mod tests {
         assert_eq!(index.vector_counts(), Err(Error::ContentOff));
         for q in ["shows:red", "-shows:red rating:5"].map(Query::parse) {
             assert_eq!(index.photos("", true, &q), Err(Error::ContentOff));
-            assert_eq!(index.timeline("", &q), Err(Error::ContentOff));
+            assert_eq!(index.timeline("", &q, None), Err(Error::ContentOff));
             assert_eq!(index.located("", &q), Err(Error::ContentOff));
             let suspects = index.suspects("", &q, &Default::default());
             assert_eq!(suspects, Err(Error::ContentOff));
@@ -698,7 +698,7 @@ pub(super) mod tests {
                     &(|| index.photos("", true, &q).unwrap().len()) as &dyn Fn() -> usize,
                 ),
                 ("timeline", &|| {
-                    index.timeline("", &q).unwrap().undated as usize
+                    index.timeline("", &q, None).unwrap().undated as usize
                 }),
             ] {
                 let ms: Vec<f64> = (0..10)

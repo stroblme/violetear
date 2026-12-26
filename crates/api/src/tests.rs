@@ -62,13 +62,12 @@ fn a_library_is_read_rated_and_fetched_over_the_wire() {
         .photos_under("", &Query::parse("camera:canon"))
         .unwrap();
     assert!(!canons.is_empty() && canons.iter().all(|p| p.exif.make == "Canon"));
-    assert!(
-        !library
-            .timeline("", &Query::default())
-            .unwrap()
-            .days
-            .is_empty()
-    );
+    let counted = |gap: Option<std::time::Duration>| -> u32 {
+        let timeline = library.timeline("", &Query::default(), gap).unwrap();
+        timeline.days.iter().map(|(_, count)| count).sum()
+    };
+    let stacked = counted(Some(std::time::Duration::from_secs(1)));
+    assert!(0 < stacked && stacked < counted(None));
     assert!(!library.located("", &Query::default()).unwrap().is_empty());
     library.unanalysed().unwrap();
     // The analysis pass's answers cross the wire too, whatever it has measured so far.

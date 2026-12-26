@@ -8,7 +8,7 @@
 //! stays keeps its expansion and only its count moves.
 //!
 //! It counts the photos as the grid shows them: a stack once while stacks show, and every file on
-//! its own otherwise or over ssh, a CR3 on its JPEG's day.
+//! its own otherwise, a CR3 on its JPEG's day.
 
 use crate::grid::changed_span;
 use crate::window::Window;
@@ -180,11 +180,7 @@ impl Timeline {
 
     /// Count the library's photos by the day they were taken on a worker, one count at a time,
     /// and show them: each stack once while the grid shows stacks, a burst's shots joined by the
-    /// config's `burst_gap_s` as the grid joins them, and else every file. A library on a host
-    /// over ssh counts every file, since its stacks would fetch every photo at each burst of news.
-    // ponytail: the stacks are worked out from every photo of the library at each burst of its
-    // news, about 270 ms for 50,000 on AMCOMP, as the grid at the library's root works out its
-    // own. A count in the index's own query, the gap passed down, if a large library feels it.
+    /// config's `burst_gap_s` as the grid joins them, and else every file.
     pub fn refresh(self: &Rc<Self>, window: &Rc<Window>) {
         if self.counting.replace(true) {
             self.again.set(true);
@@ -194,8 +190,7 @@ impl Timeline {
             self.counting.set(false);
             return;
         };
-        let over_ssh = matches!(library.as_ref(), crate::source::Source::Ssh { .. });
-        let gap = (window.stacks.is_active() && !over_ssh).then(|| {
+        let gap = window.stacks.is_active().then(|| {
             let seconds = window.shell.config.borrow().burst_gap_s;
             // As the grid's `burst_gap`, none for a negative or NaN gap.
             Duration::try_from_secs_f64(seconds.max(0.0)).unwrap_or(Duration::MAX)
@@ -206,10 +201,8 @@ impl Timeline {
             Rc::downgrade(window),
         );
         glib::spawn_future_local(async move {
-            let found = off_thread("timeline", move || match gap {
-                Some(gap) => (library.stacks_under("", &Query::default(), gap))
-                    .map(|stacks| Counts::of_stacks(&stacks)),
-                None => library.timeline("", &Query::default()),
+            let found = off_thread("timeline", move || {
+                library.timeline("", &Query::default(), gap)
             });
             let found = found.await;
             let Some(timeline) = weak.upgrade().filter(|t| t.ticket.get() == ticket) else {

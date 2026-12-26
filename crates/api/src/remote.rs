@@ -183,9 +183,15 @@ impl RemoteLibrary {
         self.client.call("photos_under", json!([folder, q]))
     }
 
-    /// How many photos `q` matches on each day, in `folder` and every folder below it.
-    pub fn timeline(&self, folder: &str, q: &Query) -> Result<Timeline> {
-        self.client.call("timeline", json!([folder, q]))
+    /// How many photos `q` matches on each day, in `folder` and every folder below it, or with a
+    /// `burst_gap` how many stacks they make.
+    pub fn timeline(
+        &self,
+        folder: &str,
+        q: &Query,
+        burst_gap: Option<Duration>,
+    ) -> Result<Timeline> {
+        self.client.call("timeline", json!([folder, q, burst_gap]))
     }
 
     /// Each photo in `folder` and below that `q` matches and that has a place, for a map.

@@ -151,9 +151,15 @@ impl DavLibrary {
         Ok(self.index().photos(folder, true, q)?)
     }
 
-    /// How many photos `q` matches on each day, in `folder` and every folder below it.
-    pub fn timeline(&self, folder: &str, q: &Query) -> Result<Timeline> {
-        Ok(self.index().timeline(folder, q)?)
+    /// How many photos `q` matches on each day, in `folder` and every folder below it, or with a
+    /// `burst_gap` how many stacks they make.
+    pub fn timeline(
+        &self,
+        folder: &str,
+        q: &Query,
+        burst_gap: Option<Duration>,
+    ) -> Result<Timeline> {
+        Ok(self.index().timeline(folder, q, burst_gap)?)
     }
 
     /// Each photo in `folder` and below that `q` matches and that has a place, for a map.

@@ -13,6 +13,7 @@ mod vectors;
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::{Path, PathBuf};
+use std::time::Duration;
 
 use chrono::{DateTime, Datelike, FixedOffset, NaiveDate, NaiveDateTime};
 use rusqlite::functions::FunctionFlags;
@@ -153,15 +154,6 @@ impl Timeline {
     /// How many photos each month has, as its year and month, oldest first.
     pub fn months(&self) -> Vec<((i32, u32), u32)> {
         self.sum_by(|day| (day.year(), day.month()))
-    }
-
-    /// `stacks` counted once each, as the grid shows them while it shows stacks, on the day of
-    /// their first photo with a capture time, the top's where it has one.
-    pub fn of_stacks(stacks: &[Stack]) -> Timeline {
-        counted(stacks.iter().map(|stack| {
-            let taken = stack.photos.iter().find_map(|p| p.exif.taken);
-            taken.map(|t| t.date())
-        }))
     }
 
     /// The days' counts summed over each run of days that share a `key`.
@@ -361,9 +353,44 @@ impl Index {
     }
 
     /// How many photos `q` matches on each day, in `folder` and every folder below it, `""`
-    /// being the whole library.
-    pub fn timeline(&self, folder: &str, q: &Query) -> Result<Timeline> {
-        let (cond, values, _) = self.scope(folder, true, q)?;
+    /// being the whole library, or with a `burst_gap` how many stacks they make (`stack::stacks`).
+    pub fn timeline(
+        &self,
+        folder: &str,
+        q: &Query,
+        burst_gap: Option<Duration>,
+    ) -> Result<Timeline> {
+        let (cond, values, order) = self.scope(folder, true, q)?;
+        if let Some(gap) = burst_gap {
+            // What stacking goes by alone, as whole rows take longer to read than to stack.
+            let sql = format!(
+                "SELECT rel, kind, taken, make, model FROM photos WHERE {cond}
+                 ORDER BY {order}"
+            );
+            let mut stmt = self.conn.prepare_cached(&sql)?;
+            let photos = stmt.query_map(rusqlite::params_from_iter(values), |r| {
+                Ok(Photo {
+                    rel: r.get(0)?,
+                    kind: kind_of(r.get(1)?),
+                    size: 0,
+                    mtime_ns: 0,
+                    exif: Exif {
+                        taken: r.get::<_, Option<i64>>(2)?.and_then(taken),
+                        make: r.get(3)?,
+                        model: r.get(4)?,
+                        ..Default::default()
+                    },
+                    meta: Meta::default(),
+                })
+            })?;
+            let photos = photos.collect::<rusqlite::Result<Vec<_>>>()?;
+            // On the day of the first photo with a capture time, the top's where it has one.
+            let bursts = crate::stack::bursts(&photos, gap).into_iter().map(|burst| {
+                let mut stack = burst.iter().flatten();
+                stack.find_map(|&at| photos[at].exif.taken)
+            });
+            return Ok(counted(bursts.map(|taken| taken.map(|t| t.date()))));
+        }
         let sql = format!("SELECT dated FROM photos WHERE {cond}");
         let mut stmt = self.conn.prepare_cached(&sql)?;
         let rows = stmt.query_map(rusqlite::params_from_iter(values), |r| r.get(0))?;
@@ -1067,7 +1094,7 @@ pub(crate) mod tests {
         put_image(&mut index, "d.jpg", &taken("2026-01-01 00:00", "Canon"));
         put_image(&mut index, "scan.png", &Exif::default());
 
-        let timeline = index.timeline("", &Query::default()).unwrap();
+        let timeline = index.timeline("", &Query::default(), None).unwrap();
         let day = |y, m, d| NaiveDate::from_ymd_opt(y, m, d).unwrap();
         assert_eq!(
             timeline.days,
@@ -1080,7 +1107,9 @@ pub(crate) mod tests {
         assert_eq!(timeline.months(), [((2025, 8), 3), ((2026, 1), 1)]);
         assert_eq!(timeline.years(), [(2025, 3), (2026, 1)]);
         assert_eq!(timeline.undated, 1);
-        let canon = index.timeline("", &Query::parse("camera:canon")).unwrap();
+        let canon = index
+            .timeline("", &Query::parse("camera:canon"), None)
+            .unwrap();
         assert_eq!(
             (canon.years(), canon.undated),
             (vec![(2025, 2), (2026, 1)], 0)
@@ -1161,7 +1190,12 @@ pub(crate) mod tests {
                 index.photos("2025/trip 07", false, &all).unwrap().len()
             });
             bench("pairs", &|| index.pairs(&all).unwrap().len());
-            bench("days", &|| index.timeline("", &all).unwrap().days.len());
+            for (what, gap) in [
+                ("days", None),
+                ("days of stacks", Some(Duration::from_secs(1))),
+            ] {
+                bench(what, &|| index.timeline("", &all, gap).unwrap().days.len());
+            }
             bench("located", &|| index.located("", &all).unwrap().len());
             for q in ["taken:2025-01-10", "taken:2025", "taken:none", "IMG_0123"] {
                 let query = Query::parse(q);
@@ -1183,8 +1217,7 @@ pub(crate) mod tests {
             bench("hashes", &|| index.hashes(&all).unwrap().len());
             bench("stacks", &|| {
                 let photos = index.photos("", true, &all).unwrap();
-                let stacks = crate::stack::stacks(photos, std::time::Duration::from_secs(1));
-                Timeline::of_stacks(&stacks);
+                let stacks = crate::stack::stacks(photos, Duration::from_secs(1));
                 stacks.len()
             });
         }
@@ -1210,7 +1243,7 @@ pub(crate) mod tests {
         put_image(&mut index, "a/IMG_10.b.JPG", &at("10:00:09"));
         let day = NaiveDate::from_ymd_opt(2025, 8, 3).unwrap();
 
-        let files = index.timeline("", &Query::default()).unwrap();
+        let files = index.timeline("", &Query::default(), None).unwrap();
         assert_eq!((files.days, files.undated), (vec![(day, 4)], 1));
         let found = |q: &str| -> Vec<String> {
             let photos = index.photos("a", false, &Query::parse(q)).unwrap();
@@ -1222,8 +1255,8 @@ pub(crate) mod tests {
         assert_eq!(found(""), [&["IMG_10.CR3"], &dated[..]].concat());
         let photos = index.photos("", true, &Query::default()).unwrap();
         assert_eq!(photos[1].exif.taken, None, "its own time stays unsaid");
-        let stacks = crate::stack::stacks(photos, std::time::Duration::from_secs(1));
-        let stacked = Timeline::of_stacks(&stacks);
+        let gap = Duration::from_secs(1);
+        let stacked = index.timeline("", &Query::default(), Some(gap)).unwrap();
         assert_eq!((stacked.days, stacked.undated), (vec![(day, 2)], 1));
     }
 
@@ -1405,7 +1438,7 @@ pub(crate) mod tests {
         assert_eq!(listed("a/h/s"), ["a/h/s/z.jpg"]);
         assert_eq!(listed("a/h/t"), ["a/h/t/w.jpg"]);
         let counted = index
-            .timeline("", &Query::default().hiding(&hidden, ""))
+            .timeline("", &Query::default().hiding(&hidden, ""), None)
             .unwrap();
         assert_eq!(counted.undated, 3);
         let typed = index.photos("", true, &Query::parse("folder:A/h"));

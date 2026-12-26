@@ -45,8 +45,8 @@ fn a_library_is_walked_rated_and_fetched_over_webdav() {
         seen(local.photos_under("", &all).unwrap())
     );
     assert_eq!(
-        library.timeline("", &all),
-        local.timeline("", &all).map_err(Error::from)
+        library.timeline("", &all, None),
+        local.timeline("", &all, None).map_err(Error::from)
     );
     let large = photos
         .iter()

@@ -7,6 +7,7 @@
 
 use std::collections::HashMap;
 use std::collections::hash_map::Entry;
+use std::ffi::OsStr;
 use std::path::Path;
 use std::time::Duration;
 
@@ -28,50 +29,36 @@ impl Stack {
     }
 }
 
-/// `photos`, in capture order as the index returns them, with partners alone stacked, each stack
-/// where its rendered file is.
-fn partners(photos: Vec<Photo>) -> Vec<Stack> {
-    let mut pairs = paired(photos);
-    // A CR3 reads no capture time, so a pair sits where its rendered file does.
-    pairs.sort_by_key(|pair| pair[0].0);
-    (pairs.into_iter())
-        .map(|pair| Stack {
-            photos: pair.into_iter().map(|(_, photo)| photo).collect(),
-        })
-        .collect()
-}
-
-/// `photos` with the partners of each together, its rendered file first, and each photo's place in
-/// `photos` beside it, in the order of the first of each to come.
-fn paired(photos: Vec<Photo>) -> Vec<Vec<(usize, Photo)>> {
-    let mut pairs: Vec<Vec<(usize, Photo)>> = Vec::new();
-    let mut by_stem: HashMap<(String, String), usize> = HashMap::new();
-    for (at, photo) in photos.into_iter().enumerate() {
-        let path = Path::new(&photo.rel);
-        let stem = path.file_stem().unwrap_or_default().to_string_lossy();
-        let key = (folder(&photo.rel).to_string(), stem.into_owned());
+/// The places in `photos` of each photo and its partners, its rendered file's first, in the order of
+/// those that come first.
+fn pairs(photos: &[Photo]) -> Vec<Vec<usize>> {
+    let mut pairs: Vec<Vec<usize>> = Vec::new();
+    let mut by_stem: HashMap<(&str, Option<&OsStr>), usize> = HashMap::new();
+    for (at, photo) in photos.iter().enumerate() {
+        let key = (folder(&photo.rel), Path::new(&photo.rel).file_stem());
         match by_stem.entry(key) {
-            Entry::Occupied(e) => pairs[*e.get()].push((at, photo)),
+            Entry::Occupied(e) => pairs[*e.get()].push(at),
             Entry::Vacant(e) => {
                 e.insert(pairs.len());
-                pairs.push(vec![(at, photo)]);
+                pairs.push(vec![at]);
             }
         }
     }
     for pair in &mut pairs {
-        if let Some(rendered) = pair.iter().position(|(_, p)| p.kind == Kind::Image) {
+        if let Some(rendered) = (pair.iter()).position(|&at| photos[at].kind == Kind::Image) {
             pair[..=rendered].rotate_right(1);
         }
     }
+    // A CR3 reads no capture time, so a pair sits where its rendered file does.
+    pairs.sort_by_key(|pair| pair[0]);
     pairs
 }
 
 /// `photos`, in capture order as the index returns them, as stacks in the order of their tops.
 /// A photo with no partner and no burst is a stack of its own.
 pub fn stacks(photos: Vec<Photo>, burst_gap: Duration) -> Vec<Stack> {
-    (bursts(photos, burst_gap).into_iter())
-        .map(joined)
-        .collect()
+    let bursts = bursts(&photos, burst_gap);
+    joined(photos, bursts)
 }
 
 /// `photos`, the closest first as the index returns a search by content, as the stacks they make in
@@ -81,15 +68,15 @@ pub fn closest(mut photos: Vec<Photo>, burst_gap: Duration) -> Vec<Stack> {
     let places: HashMap<String, usize> = (photos.iter().enumerate())
         .map(|(at, photo)| (photo.rel.clone(), at))
         .collect();
-    let place = |pair: &Stack| pair.photos.iter().map(|p| places[&p.rel]).min();
     photos.sort_by(|a, b| order(a).cmp(&order(b)));
-    let mut bursts = bursts(photos, burst_gap);
+    let place = |pair: &[usize]| pair.iter().map(|&at| places[&photos[at].rel]).min();
+    let mut bursts = bursts(&photos, burst_gap);
     for burst in &mut bursts {
         let closest = (0..burst.len()).min_by_key(|&at| place(&burst[at]));
         burst[..=closest.unwrap_or(0)].rotate_right(1);
     }
     bursts.sort_by_key(|burst| place(&burst[0]));
-    bursts.into_iter().map(joined).collect()
+    joined(photos, bursts)
 }
 
 /// What the index sorts a listing in capture order by, the capture time, the name and the folder,
@@ -99,27 +86,27 @@ fn order(photo: &Photo) -> (Option<NaiveDateTime>, &str, &str) {
     (photo.exif.taken, name, folder)
 }
 
-/// The stack of a burst's pairs.
-fn joined(burst: Vec<Stack>) -> Stack {
-    Stack {
-        photos: burst.into_iter().flat_map(|pair| pair.photos).collect(),
-    }
+/// The stack of each of `bursts`, which name every one of `photos` once.
+fn joined(photos: Vec<Photo>, bursts: Vec<Vec<Vec<usize>>>) -> Vec<Stack> {
+    let mut photos: Vec<Option<Photo>> = photos.into_iter().map(Some).collect();
+    let stack = |burst: Vec<Vec<usize>>| Stack {
+        photos: (burst.iter().flatten())
+            .filter_map(|&at| photos[at].take())
+            .collect(),
+    };
+    bursts.into_iter().map(stack).collect()
 }
 
-/// `photos`, in capture order, as bursts in the order of their first shots, each photo with its
-/// partners a stack of its burst.
-fn bursts(photos: Vec<Photo>, burst_gap: Duration) -> Vec<Vec<Stack>> {
+/// `photos`, in capture order, as bursts in the order of their first shots, each the [`pairs`] it
+/// chains.
+pub(crate) fn bursts(photos: &[Photo], burst_gap: Duration) -> Vec<Vec<Vec<usize>>> {
     let gap = TimeDelta::from_std(burst_gap).unwrap_or(TimeDelta::MAX);
-    let mut bursts: Vec<Vec<Stack>> = Vec::new();
+    let mut bursts: Vec<Vec<Vec<usize>>> = Vec::new();
     // The burst each folder's camera last shot into, and when its last top was taken.
-    let mut last: HashMap<(String, String, String), (usize, NaiveDateTime)> = HashMap::new();
-    for pair in partners(photos) {
-        let top = pair.top();
-        let camera = (
-            folder(&top.rel).to_string(),
-            top.exif.make.clone(),
-            top.exif.model.clone(),
-        );
+    let mut last: HashMap<(&str, &str, &str), (usize, NaiveDateTime)> = HashMap::new();
+    for pair in pairs(photos) {
+        let top = &photos[pair[0]];
+        let camera = (folder(&top.rel), &*top.exif.make, &*top.exif.model);
         // A video started as the shutter closed is no shot of the burst.
         let taken = top.exif.taken.filter(|_| top.kind != Kind::Video);
         let burst = taken.and_then(|taken| {

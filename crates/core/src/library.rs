@@ -17,6 +17,7 @@ use std::path::{Component, Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Receiver, Sender, TryRecvError};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::time::Duration;
 
 #[cfg(feature = "content")]
 use crate::content::{Model, Pass};
@@ -322,9 +323,15 @@ impl Library {
     }
 
     /// How many photos `q` matches on each day, in `folder` and every folder below it, `""`
-    /// being the whole library, and how many have no capture time.
-    pub fn timeline(&self, folder: &str, q: &Query) -> Result<Timeline> {
-        self.index_for(q)?.timeline(folder, q)
+    /// being the whole library, and how many have no capture time, or with a `burst_gap` how many
+    /// stacks they make.
+    pub fn timeline(
+        &self,
+        folder: &str,
+        q: &Query,
+        burst_gap: Option<Duration>,
+    ) -> Result<Timeline> {
+        self.index_for(q)?.timeline(folder, q, burst_gap)
     }
 
     /// The photos in `folder` and every folder below it that `q` matches and that the analysis
