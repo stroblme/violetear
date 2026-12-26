@@ -9,7 +9,9 @@
 use std::collections::HashMap;
 use std::collections::hash_map::Entry;
 use std::f32::consts::PI;
+use std::io::Read;
 use std::path::Path;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use rayon::prelude::*;
 
@@ -152,11 +154,22 @@ pub(crate) fn duplicates(files: Vec<SameSize>) -> Vec<Vec<String>> {
 
 /// The blake3 hash of the file at `path`.
 pub(crate) fn content(path: &Path) -> Result<blake3::Hash> {
+    content_until(path, &AtomicBool::new(false))
+}
+
+/// [`content`], which `stop` ends as [`Error::Cancelled`] at the next MiB.
+pub(crate) fn content_until(path: &Path, stop: &AtomicBool) -> Result<blake3::Hash> {
     let failed = |e| Error::io(path.display(), e);
-    let file = std::fs::File::open(path).map_err(failed)?;
-    Ok((blake3::Hasher::new().update_reader(file))
-        .map_err(failed)?
-        .finalize())
+    let mut file = std::fs::File::open(path).map_err(failed)?;
+    let mut hasher = blake3::Hasher::new();
+    while !stop.load(Ordering::Relaxed) {
+        let before = hasher.count();
+        (hasher.update_reader((&mut file).take(1 << 20))).map_err(failed)?;
+        if hasher.count() == before {
+            return Ok(hasher.finalize());
+        }
+    }
+    Err(Error::Cancelled)
 }
 
 #[cfg(test)]
@@ -164,6 +177,16 @@ mod tests {
     use super::*;
 
     /// A pair found in a later block joins the group an earlier block made.
+    #[test]
+    fn a_file_is_hashed_to_its_end_or_to_the_stop() {
+        let file = tempfile::NamedTempFile::new().unwrap();
+        let bytes = vec![7; (2 << 20) + 5];
+        std::fs::write(&file, &bytes).unwrap();
+        assert_eq!(content(file.path()), Ok(blake3::hash(&bytes)));
+        let stopped = content_until(file.path(), &AtomicBool::new(true));
+        assert_eq!(stopped, Err(crate::Error::Cancelled));
+    }
+
     #[test]
     fn a_chain_across_blocks_is_one_group() {
         let mut state = 1u64;

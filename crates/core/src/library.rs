@@ -8,6 +8,8 @@
 //! (`analysis`).
 
 mod analysis;
+#[cfg(feature = "content")]
+mod lent;
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::panic::{AssertUnwindSafe, catch_unwind};
@@ -26,6 +28,8 @@ use crate::similar::{self, Alike};
 use crate::walk::{self, Walked};
 use crate::watch::{News, Watcher};
 use crate::{Error, Result, paths, sidecar};
+#[cfg(feature = "content")]
+pub use lent::{Owed, VectorPass};
 #[cfg(not(feature = "content"))]
 use no_content::{Model, Pass};
 

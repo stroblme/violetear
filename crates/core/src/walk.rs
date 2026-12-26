@@ -52,7 +52,7 @@ pub(crate) struct Walked {
 /// Walk the folder `dir` of the library at `root`, `""` being the whole library, and bring its
 /// rows in the index up to what is on disk. `watch` is given each folder before it is listed, so
 /// a change made after the listing is heard. `stop` ends it as [`Error::Cancelled`] at the next
-/// folder or batch, a listing cut short writing nothing, so no photo it missed reads as removed.
+/// file, a listing cut short writing nothing, so no photo it missed reads as removed.
 pub(crate) fn walk(
     index: &mut Index,
     root: &Path,
@@ -211,10 +211,10 @@ fn write(
         tx.commit()?;
     }
     for batch in changed.chunks(BATCH) {
+        let read = read_all(root, batch, stop);
         if stop.load(Ordering::Relaxed) {
             return Err(Error::Cancelled);
         }
-        let read = read_all(root, batch);
         let tx = index.write_tx()?;
         for (file, (exif, meta)) in batch.iter().zip(&read) {
             index::put(&tx, file, exif, meta)?;
@@ -224,15 +224,19 @@ fn write(
     Ok(())
 }
 
-/// Read each of `files` on a thread per core, the results in the order of `files`.
+/// Read each of `files` on a thread per core, the results in the order of `files`, until `stop`
+/// leaves out those not read yet.
 // ponytail: the writer waits for each batch's reads, a reorder buffer if a cold walk's writes
 // ever show behind its reads.
-fn read_all(root: &Path, files: &[File]) -> Vec<(Exif, Meta)> {
+fn read_all(root: &Path, files: &[File], stop: &AtomicBool) -> Vec<(Exif, Meta)> {
     let threads = std::thread::available_parallelism().map_or(4, |n| n.get());
     let share = files.len().div_ceil(threads).max(1);
     std::thread::scope(|s| {
         let parts: Vec<_> = (files.chunks(share))
-            .map(|part| s.spawn(move || part.iter().map(|f| read(root, f)).collect::<Vec<_>>()))
+            .map(|part| {
+                let files = (part.iter()).take_while(|_| !stop.load(Ordering::Relaxed));
+                s.spawn(move || files.map(|f| read(root, f)).collect::<Vec<_>>())
+            })
             .collect();
         (parts.into_iter())
             .flat_map(|part| part.join().unwrap_or_else(|p| std::panic::resume_unwind(p)))
@@ -287,7 +291,9 @@ impl Listing<'_> {
         };
         self.folders.push(rel.to_string());
         let now = self.now;
-        let mut entries: Vec<_> = (entries.flatten())
+        // Not to its end where it is stopped, as a phone keeps all its photos in one folder.
+        let entries = (entries.flatten()).take_while(|_| !self.stop.load(Ordering::Relaxed));
+        let mut entries: Vec<_> = entries
             .filter_map(|e| {
                 let name = e.file_name().into_string().ok()?;
                 let link = e.file_type().ok()?.is_symlink();

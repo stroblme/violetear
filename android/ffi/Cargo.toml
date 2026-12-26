@@ -41,5 +41,7 @@ tracing-subscriber = { version = "0.3", default-features = false, features = ["f
 colibri-core = { workspace = true, features = ["test-support"] }
 # The stand-in camera.
 colibri-camera = { workspace = true, features = ["fake"] }
+# Decodes the photos the tests lend, as Android does on the phone.
+image = { version = "0.25", default-features = false, features = ["jpeg", "png"] }
 tempfile.workspace = true
 toml = "1"

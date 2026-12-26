@@ -13,6 +13,8 @@ use rusqlite::functions::FunctionFlags;
 use rusqlite::{Connection, ErrorCode, Transaction, params};
 
 use super::{Index, delete_db, lock_folder};
+#[cfg(feature = "content")]
+use super::{Lacking, TAKEN};
 use crate::{Error, Result};
 
 /// What the model makes of a photo or of words, in bytes scaled so that the largest value either way
@@ -141,6 +143,15 @@ impl Index {
             self.conn.execute("DETACH content", [])?;
         }
         Ok(())
+    }
+
+    /// The photos that have yet to get a vector, the newest first and the undated last.
+    #[cfg(feature = "content")]
+    pub(crate) fn owed(&self) -> Result<Vec<Lacking>> {
+        self.lacking_by(&format!(
+            "SELECT id, rel, mtime_ns, 0, 1 FROM photos WHERE {} ORDER BY {TAKEN} DESC, mtime_ns DESC",
+            pending()
+        ))
     }
 
     /// How many photos get a vector and how many of them have yet to, [`Error::ContentOff`] without
@@ -312,8 +323,10 @@ fn remove_others(db: &Path) {
 
 #[cfg(test)]
 pub(super) mod tests {
+    #[cfg(not(feature = "content"))]
+    use super::super::Lacking;
     use super::super::tests::put_image;
-    use super::super::{Lacking, SCHEMA_VERSION, remove};
+    use super::super::{SCHEMA_VERSION, remove};
     use super::*;
     use crate::photo::Exif;
     use crate::query::Query;

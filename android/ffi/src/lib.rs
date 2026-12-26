@@ -333,7 +333,7 @@ impl PhotoLibrary {
     }
 
     /// Have a `shows:` answered with `model` from now on, or with `None` fail again. The vectors are
-    /// those the index has.
+    /// those a [`ContentPass`](content::ContentPass) made, each found by the first search after it.
     pub fn set_content(&self, model: Option<Arc<ContentModel>>) -> Answer<()> {
         Ok(self.inner.set_content(model.map(|model| model.0.clone()))?)
     }

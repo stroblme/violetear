@@ -8,6 +8,8 @@
 use std::panic::{UnwindSafe, catch_unwind};
 use std::path::Path;
 
+use rusqlite::Transaction;
+
 use super::{Content, Event, Model, Worker, attach};
 use crate::fs::Etag;
 use crate::index::{self, Lacking, Vector};
@@ -115,17 +117,15 @@ impl Worker<'_> {
         let tx = self.index.write_tx()?;
         let mut broken = None;
         for ((photo, hash), look) in batch.iter().zip(&hashes).zip(looks) {
-            let (id, mtime_ns) = (photo.id, photo.mtime_ns);
             if photo.measures {
-                index::put_measures(&tx, id, mtime_ns, look.measures.as_ref())?;
+                index::put_measures(&tx, photo.id, photo.mtime_ns, look.measures.as_ref())?;
             }
             let Some(hash) = hash.as_ref().filter(|_| look.unchanged) else {
                 continue;
             };
-            match look.vector {
-                None => index::put_hash(&tx, id, mtime_ns, hash)?,
-                Some(Ok(vector)) => index::put_vector(&tx, id, mtime_ns, hash, vector.as_ref())?,
-                Some(Err(e)) => broken = Some(e),
+            match look.vector.transpose() {
+                Ok(made) => put(&tx, photo, hash, made)?,
+                Err(e) => broken = Some(e),
             }
         }
         tx.commit()?;
@@ -175,20 +175,34 @@ impl Worker<'_> {
     }
 }
 
+/// Keep the `hash` of `photo`'s file, and with it the vector `made` where the store had none, `None`
+/// in it for a photo that does not decode.
+pub(super) fn put(
+    tx: &Transaction,
+    photo: &Lacking,
+    hash: &blake3::Hash,
+    made: Option<Option<Vector>>,
+) -> Result<()> {
+    match made {
+        None => index::put_hash(tx, photo.id, photo.mtime_ns, hash),
+        Some(vector) => index::put_vector(tx, photo.id, photo.mtime_ns, hash, vector.as_ref()),
+    }
+}
+
 /// What the analysis pass saw in a photo.
-struct Look {
+pub(super) struct Look {
     /// `None` for one that does not decode, or that was not to be measured.
     measures: Option<Measures>,
     /// `None` where none was to be made, and in it none for a photo that does not decode, while an
     /// error is the model's own.
-    vector: Option<Result<Option<Vector>>>,
+    pub vector: Option<Result<Option<Vector>>>,
     /// Whether the file, of a photo that lacks a vector, is still the one its row was written from,
     /// so what was read of it before, its hash, belongs to what was decoded.
     unchanged: bool,
 }
 
 /// Decode `photo` once for the measures it lacks and, with a `model`, for its vector.
-fn look(root: &Path, photo: &Lacking, model: Option<&Model>) -> Look {
+pub(super) fn look(root: &Path, photo: &Lacking, model: Option<&Model>) -> Look {
     let path = root.join(&photo.rel);
     let decoded = (photo.measures || model.is_some()).then(|| {
         caught(&photo.rel, || {
@@ -200,9 +214,13 @@ fn look(root: &Path, photo: &Lacking, model: Option<&Model>) -> Look {
     Look {
         measures: measures.flatten(),
         vector: model.map(|model| pixels.map(|pixels| model.image(&pixels)).transpose()),
-        unchanged: photo.vector
-            && Etag::of(&path).is_ok_and(|etag| etag.mtime_ns == photo.mtime_ns),
+        unchanged: photo.vector && unchanged(root, photo),
     }
+}
+
+/// Whether the file of `photo` is still the one its row was written from.
+pub(super) fn unchanged(root: &Path, photo: &Lacking) -> bool {
+    Etag::of(&root.join(&photo.rel)).is_ok_and(|etag| etag.mtime_ns == photo.mtime_ns)
 }
 
 /// What `work` made of the photo at `rel`, `None` where it failed or panicked, as a decoder may
