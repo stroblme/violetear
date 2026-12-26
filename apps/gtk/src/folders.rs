@@ -351,7 +351,12 @@ impl Folders {
                 }
             }
         });
-        view.add_controller(clicks(&state));
+        let clicked = Rc::downgrade(&state);
+        view.add_controller(clicks(rel_of_row, move |view, row, rel| {
+            if let Some(state) = clicked.upgrade() {
+                state.click(view, row, rel);
+            }
+        }));
         Folders { root, view, state }
     }
 
@@ -676,48 +681,47 @@ impl Folders {
     }
 }
 
-/// The tree's clicks, after accent's: a press on a row and its release on it open or close a
-/// folder and pick the row, a row picked already included ([`State::click`]). The second press of
-/// a double click activates the row, as the list would were the first click its own, so a folder
-/// stays as the first click left it.
-fn clicks(state: &Rc<State>) -> gtk::GestureClick {
-    let click = gtk::GestureClick::builder()
+/// The clicks of a sidebar's tree, after accent's, this one's and the timeline's: a press on a row
+/// and its release on it `click` the row, which `key` names, a row picked already included. The
+/// second press of a double click activates the row, as the list would were the first click its
+/// own, so a row stays open or closed as the first click left it.
+pub fn clicks(
+    key: fn(&gtk::TreeListRow) -> Option<String>,
+    click: impl Fn(&gtk::ListView, &gtk::TreeListRow, &str) + 'static,
+) -> gtk::GestureClick {
+    let gesture = gtk::GestureClick::builder()
         .button(gtk::gdk::BUTTON_PRIMARY)
         .propagation_phase(gtk::PropagationPhase::Capture)
         .build();
-    // The row a press landed on, which its release opens.
+    // The row a press landed on, which its release clicks.
     let pressed: Rc<RefCell<Option<String>>> = Rc::default();
     let on_press = pressed.clone();
-    click.connect_pressed(move |gesture, presses, x, y| {
+    gesture.connect_pressed(move |gesture, presses, x, y| {
         let Some(view) = gesture.widget().and_downcast::<gtk::ListView>() else {
             return;
         };
         let row = row_at(&view, x, y);
-        on_press.replace(row.as_ref().filter(|_| presses == 1).and_then(rel_of_row));
+        on_press.replace(row.as_ref().filter(|_| presses == 1).and_then(key));
         if let Some(row) = row.filter(|_| presses == 2) {
             gesture.set_state(gtk::EventSequenceState::Claimed);
             let at = row.position().to_variant();
             let _ = view.activate_action("list.activate-item", Some(&at));
         }
     });
-    let state = Rc::downgrade(state);
-    click.connect_released(move |gesture, presses, x, y| {
-        let Some(rel) = pressed.take().filter(|_| presses == 1) else {
+    gesture.connect_released(move |gesture, presses, x, y| {
+        let Some(pressed) = pressed.take().filter(|_| presses == 1) else {
             return;
         };
-        let (Some(view), Some(state)) = (
-            gesture.widget().and_downcast::<gtk::ListView>(),
-            state.upgrade(),
-        ) else {
+        let Some(view) = gesture.widget().and_downcast::<gtk::ListView>() else {
             return;
         };
-        let row = row_at(&view, x, y).filter(|row| rel_of_row(row).as_ref() == Some(&rel));
+        let row = row_at(&view, x, y).filter(|row| key(row).as_ref() == Some(&pressed));
         if let Some(row) = row {
             gesture.set_state(gtk::EventSequenceState::Claimed);
-            state.click(&view, &row, &rel);
+            click(&view, &row, &pressed);
         }
     });
-    click
+    gesture
 }
 
 /// The tree row at `x`, `y` in `view`, which the expander around the widget there holds.

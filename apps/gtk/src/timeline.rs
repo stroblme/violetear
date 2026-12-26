@@ -10,6 +10,7 @@
 //! It counts the photos as the grid shows them: a stack once while stacks show, and every file on
 //! its own otherwise, a CR3 on its JPEG's day.
 
+use crate::folders::clicks;
 use crate::grid::changed_span;
 use crate::window::Window;
 use crate::work::off_thread;
@@ -142,7 +143,17 @@ impl Timeline {
                 window.grid_with(None);
             }
         });
-        view.add_controller(clicks(&timeline.selection));
+        // A click opens or closes a year or a month and picks it.
+        let selection = timeline.selection.downgrade();
+        view.add_controller(clicks(
+            |row| key_of(Some(row.clone().upcast())),
+            move |_, row, _| {
+                row.set_expanded(!row.is_expanded());
+                if let Some(selection) = selection.upgrade() {
+                    selection.set_selected(row.position());
+                }
+            },
+        ));
         timeline
     }
 
@@ -355,61 +366,6 @@ fn label(key: &str) -> String {
 fn key_of(row: Option<glib::Object>) -> Option<String> {
     let row = row.and_downcast::<gtk::TreeListRow>()?;
     Some(row.item().and_downcast::<Span>()?.key())
-}
-
-/// The tree's clicks, as the Folders pane's: a press on a row and its release on it open or close
-/// a year or a month and pick the row, a row picked already included. The second press of a
-/// double click activates the row, as the list would were the first click its own, so a row stays
-/// as the first click left it.
-fn clicks(selection: &gtk::SingleSelection) -> gtk::GestureClick {
-    let click = gtk::GestureClick::builder()
-        .button(gtk::gdk::BUTTON_PRIMARY)
-        .propagation_phase(gtk::PropagationPhase::Capture)
-        .build();
-    // The row a press landed on, which its release opens.
-    let pressed: Rc<RefCell<Option<gtk::TreeListRow>>> = Rc::default();
-    let on_press = pressed.clone();
-    click.connect_pressed(move |gesture, presses, x, y| {
-        let Some(view) = gesture.widget().and_downcast::<gtk::ListView>() else {
-            return;
-        };
-        let row = row_at(&view, x, y);
-        on_press.replace(row.clone().filter(|_| presses == 1));
-        if let Some(row) = row.filter(|_| presses == 2) {
-            gesture.set_state(gtk::EventSequenceState::Claimed);
-            let at = row.position().to_variant();
-            let _ = view.activate_action("list.activate-item", Some(&at));
-        }
-    });
-    let selection = selection.downgrade();
-    click.connect_released(move |gesture, presses, x, y| {
-        let Some(row) = pressed.take().filter(|_| presses == 1) else {
-            return;
-        };
-        let (Some(view), Some(selection)) = (
-            gesture.widget().and_downcast::<gtk::ListView>(),
-            selection.upgrade(),
-        ) else {
-            return;
-        };
-        if row_at(&view, x, y).as_ref() == Some(&row) {
-            gesture.set_state(gtk::EventSequenceState::Claimed);
-            row.set_expanded(!row.is_expanded());
-            selection.set_selected(row.position());
-        }
-    });
-    click
-}
-
-/// The tree row at `x`, `y` in `view`, which the expander around the widget there holds.
-fn row_at(view: &gtk::ListView, x: f64, y: f64) -> Option<gtk::TreeListRow> {
-    let mut widget = view.pick(x, y, gtk::PickFlags::DEFAULT)?;
-    loop {
-        match widget.downcast::<gtk::TreeExpander>() {
-            Ok(expander) => return expander.list_row(),
-            Err(other) => widget = other.parent()?,
-        }
-    }
 }
 
 /// The rows' factory: the span's name and its count in an expander, the count following the span
