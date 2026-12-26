@@ -110,8 +110,8 @@ const STALE: [(&str, &str); 9] = [
     (XMP, "Thumbnails"),
     ("http://ns.adobe.com/xmp/note/", "HasExtendedXMP"),
 ];
-/// What promises a clip behind the still of a motion photo ([`crate::motion`]), which a save holds
-/// without it.
+/// What promises a clip behind the still of a motion photo ([`crate::motion`]), which a save and a
+/// copy without its place hold without it.
 const MOTION: [(&str, &str); 3] = [
     ("http://ns.google.com/photos/1.0/camera/", "MotionPhoto"),
     ("http://ns.google.com/photos/1.0/camera/", "MicroVideo"),
@@ -662,9 +662,11 @@ fn quantized(gps: Gps) -> Gps {
 }
 
 /// The sidecar `bytes` at `path` without the place, every `exif:GPS…` property and the names of
-/// [`PLACE`] gone, for a copy that leaves it out.
+/// [`PLACE`] gone, for a copy that leaves it out, and without [`MOTION`], since such a copy leaves
+/// out the clip too.
 pub(crate) fn without_gps(path: &Path, bytes: &[u8]) -> Result<Vec<u8>> {
-    without(path, bytes, &PLACE)
+    let props: Vec<_> = PLACE.into_iter().chain(MOTION).collect();
+    without(path, bytes, &props)
 }
 
 /// The XMP `bytes` at `path`, a sidecar or a photo's own packet, as a copy of the photo rendered

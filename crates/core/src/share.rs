@@ -100,12 +100,13 @@ mod tests {
     use super::*;
 
     /// A photo with its place in its EXIF, its XMP, its IPTC, a maker's own segment, a comment and a
-    /// preview after its end, as cameras and phones write them.
+    /// preview after its end, as cameras and phones write them, whose XMP says that a motion
+    /// photo's clip follows.
     #[test]
     fn a_copy_without_its_place_holds_none_anywhere_and_keeps_the_picture() {
         let fixture = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/IMG_0104.JPG");
         let jpeg = std::fs::read(&fixture).unwrap();
-        let xmp = r#"<x:xmpmeta xmlns:x="adobe:ns:meta/"><rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#"><rdf:Description rdf:about="" xmlns:exif="http://ns.adobe.com/exif/1.0/" xmlns:xmp="http://ns.adobe.com/xap/1.0/" xmp:Rating="4" exif:GPSLatitude="46,34.45N" exif:GPSLongitude="8,0.79E"/></rdf:RDF></x:xmpmeta>"#;
+        let xmp = r#"<x:xmpmeta xmlns:x="adobe:ns:meta/"><rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#"><rdf:Description rdf:about="" xmlns:exif="http://ns.adobe.com/exif/1.0/" xmlns:xmp="http://ns.adobe.com/xap/1.0/" xmlns:Camera="http://ns.google.com/photos/1.0/camera/" xmlns:Container="http://ns.google.com/photos/1.0/container/" xmp:Rating="4" exif:GPSLatitude="46,34.45N" exif:GPSLongitude="8,0.79E" Camera:MotionPhoto="1" Camera:MotionPhotoVersion="1"><Container:Directory><rdf:Seq/></Container:Directory></rdf:Description></rdf:RDF></x:xmpmeta>"#;
         let iim = [
             &b"\x1C\x02\x00\x00\x02\x00\x04\x1C\x02\x19\x00\x04Alps"[..],
             b"\x1C\x02\x5A\x00\x0BGrindelwald",
@@ -144,6 +145,9 @@ mod tests {
             xmp.contains(r#"xmp:Rating="4""#) && !xmp.contains("GPS"),
             "{xmp}"
         );
+        for gone in ["Camera:Motion", "Directory"] {
+            assert!(!xmp.contains(gone), "a clip the copy does not hold: {xmp}");
+        }
         let iptc = String::from_utf8_lossy(&after.iptc.unwrap()).into_owned();
         assert!(
             iptc.contains("Alps") && !iptc.contains("Grindelwald"),
