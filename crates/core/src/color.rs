@@ -1,6 +1,8 @@
 //! Colour conversion through moxcms, from a file's profile into the engine's linear Rec.2020 and
 //! from there to an sRGB display or into the space a save is written in.
 
+use std::array::from_fn;
+use std::borrow::Cow;
 use std::sync::Arc;
 
 use image::DynamicImage;
@@ -400,7 +402,7 @@ pub(crate) fn srgb8_to_linear(rgb: [u8; 3]) -> [f32; 3] {
     out
 }
 
-/// `pixels` for an sRGB display, straight RGBA8, colours outside sRGB clipped.
+/// `pixels` for an sRGB display, straight RGBA8, colours outside sRGB brought in as a save's are.
 pub fn to_srgb8(pixels: &Rgba32F) -> Vec<u8> {
     // `f32::round` is a library call on plain x86-64 and took a third of a preview's conversion,
     // where the largest float under a half added before the cut rounds each value alike.
@@ -409,14 +411,77 @@ pub fn to_srgb8(pixels: &Rgba32F) -> Vec<u8> {
     })
 }
 
+/// How far under 0 a channel may lie in linear light, as a share of the largest, and still count as
+/// inside a space, since other makers' sRGB profiles put its pure colours up to 0.0004 outside
+/// moxcms's, and a photo in one that nobody edited keeps its values.
+const HAIR: f32 = 1e-3;
+/// The pixels [`into_gamut`] works on side by side, which the compiler turns into whole registers.
+const WIDE: usize = 8;
+/// The red, the green and the blue of [`WIDE`] pixels.
+type Channels = [[f32; WIDE]; 3];
+
+/// `channels` through the matrix `by`.
+fn turned(by: &[[f32; 3]; 3], channels: &Channels) -> Channels {
+    by.map(|row| from_fn(|i| (0..3).map(|c| row[c] * channels[c][i]).sum()))
+}
+
+/// Linear Rec.2020 `pixels` with every colour outside a space brought onto its edge and the others
+/// bit for bit as they were. `there` is the matrix into the space's own linear light and `back` the
+/// one out of it, and `luminance` is what each channel adds to a colour's.
+///
+/// A clip turns a colour's hue, an orange to red, where this mixes the colour with grey until its
+/// least channel reaches 0. As in darktable's filmic (`gamut_check_RGB`) the hue stays the one of
+/// its chromaticity, and its luminance rises half as far as white light filling that channel would
+/// raise it, without which a deep blue turned black. OkLCh's chroma reduction speckled such blues
+/// and costs several times as much.
+fn into_gamut<'a>(
+    pixels: &'a [f32],
+    there: &[[f32; 3]; 3],
+    back: &[[f32; 3]; 3],
+    luminance: &[f32; 3],
+) -> Cow<'a, [f32]> {
+    // `f32::min` and `f32::max` see to NaN as well, which kept them from a register's one step.
+    let min = |a: f32, b: f32| if a < b { a } else { b };
+    let max = |a: f32, b: f32| if a > b { a } else { b };
+    let mut out = Cow::Borrowed(pixels);
+    for (n, some) in pixels.chunks(4 * WIDE).enumerate() {
+        // The last few pixels count as black where they do not fill it.
+        let mut full = [[0.0; 4]; WIDE];
+        full.as_flattened_mut()[..some.len()].copy_from_slice(some);
+        let rgb: Channels = from_fn(|c| from_fn(|i| full[i][c]));
+        let inside = turned(there, &rgb);
+        let [x, y, z] = &inside;
+        let low: [f32; WIDE] = from_fn(|i| min(min(x[i], y[i]), z[i]));
+        let past: [f32; WIDE] = from_fn(|i| low[i] + HAIR * max(max(x[i], y[i]), z[i]));
+        if past.iter().all(|&past| past >= 0.0) {
+            continue;
+        }
+        let grey: [f32; WIDE] = from_fn(|i| (0..3).map(|c| luminance[c] * rgb[c][i]).sum());
+        let lifted: [f32; WIDE] = from_fn(|i| max(grey[i] - low[i] / 2.0, 0.0));
+        let kept: [f32; WIDE] = from_fn(|i| lifted[i] / max(grey[i] - low[i], f32::MIN_POSITIVE));
+        // Cut at white here, as moxcms's fast path cuts Rec.2020's own channels there, which would
+        // give the least one light again on the screen and not in a save.
+        let edge = inside.map(|v| from_fn(|i| min(lifted[i] + kept[i] * (v[i] - grey[i]), 1.0)));
+        let edge = turned(back, &edge);
+        let moved = &mut out.to_mut()[4 * WIDE * n..][..some.len()];
+        for (i, pixel) in moved.as_chunks_mut::<4>().0.iter_mut().enumerate() {
+            if past[i] < 0.0 {
+                (pixel[0], pixel[1], pixel[2]) = (edge[0][i], edge[1][i], edge[2][i]);
+            }
+        }
+    }
+    out
+}
+
 /// How far a colour's channels may lie apart in linear light and still count as none, as a share
 /// of the largest, or of [`GREY_FLOOR`] below it. It is about one 16-bit level at white and half
 /// one at black, and what the engine's f32 maths leaves of a grey stays under it.
 const GREY: f32 = 3e-5;
 const GREY_FLOOR: f32 = 0.02;
 
-/// `pixels` converted to `space`, clipped to 0–1 and quantised value by value, a pixel without
-/// colour to three equal values, which the noise in its last digits could round apart otherwise.
+/// `pixels` brought [`into_gamut`] and converted to `space`, clipped to 0–1 and quantised value by
+/// value, a pixel without colour to three equal values, which the noise in its last digits could
+/// round apart otherwise.
 fn encode<T: Copy + Default + Send>(
     pixels: &Rgba32F,
     space: &Space,
@@ -424,17 +489,22 @@ fn encode<T: Copy + Default + Send>(
     quantise: impl Fn(f32) -> T + Sync,
 ) -> Vec<T> {
     // All are matrix-shaper profiles, which moxcms always converts between.
-    let transform = linear_rec2020()
+    let rec2020 = linear_rec2020();
+    let transform = rec2020
         .create_transform_f32(Layout::Rgba, &space.profile, Layout::Rgba, options(precise))
         .expect("a transform between matrix-shaper profiles");
+    let there = rec2020.transform_matrix(&space.profile).to_f32().v;
+    let back = space.profile.transform_matrix(&rec2020).to_f32().v;
+    let [_, luminance, _] = rec2020.colorant_matrix().to_f32().v;
     let mut out = vec![T::default(); pixels.data.len()];
     out.par_chunks_mut(BAND)
         .zip(pixels.data.par_chunks(BAND))
         .for_each(|(out, linear)| {
+            let linear = into_gamut(linear, &there, &back, &luminance);
             let mut encoded = vec![0.0; linear.len()];
             // Bands are whole pixels, the only thing a transform checks.
             transform
-                .transform(linear, &mut encoded)
+                .transform(&linear, &mut encoded)
                 .expect("whole pixels");
             let pixels = (encoded.as_chunks_mut::<4>().0.iter_mut()).zip(linear.as_chunks::<4>().0);
             for (out, (encoded, &[r, g, b, _])) in out.as_chunks_mut::<4>().0.iter_mut().zip(pixels)
@@ -458,6 +528,57 @@ fn encode<T: Copy + Default + Send>(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A colour outside a space lands on its edge in its own hue, in a save and on the screen
+    /// alike, one over white among them, a deep blue stays blue, and a colour inside keeps its
+    /// value beside it, as does one that another maker's rounding of sRGB puts a hair outside.
+    #[test]
+    fn a_colour_outside_a_space_keeps_its_hue() {
+        // Linear sRGB, taken to the engine's space, where all of them are ordinary colours.
+        let colours = [
+            [0.6, 0.15, -0.08],
+            [-0.02, -0.01, 0.15],
+            [0.6, 0.15, 0.08],
+            [1.6, 0.3, -0.1],
+            [-0.0003, 0.5, 1.0],
+        ];
+        let matrix = (ColorProfile::new_srgb().transform_matrix(&linear_rec2020()))
+            .to_f32()
+            .v;
+        let data = (colours.iter())
+            .flat_map(|rgb| {
+                let row = |row: [f32; 3]| (0..3).map(|c| row[c] * rgb[c]).sum::<f32>();
+                let [r, g, b] = matrix.map(row);
+                [r, g, b, 1.0]
+            })
+            .collect();
+        let pixels = Rgba32F {
+            width: 5,
+            height: 1,
+            data,
+        };
+        let linear = |v: u16| match f32::from(v) / 65535.0 {
+            v if v <= 0.04045 => v / 12.92,
+            v => ((v + 0.055) / 1.055).powf(2.4),
+        };
+        let saved = Space::srgb().rgba16(&pixels);
+        let [orange, blue, inside, hair] =
+            [0, 4, 8, 16].map(|at| [saved[at], saved[at + 1], saved[at + 2]].map(linear));
+        let hue = |[r, g, b]: [f32; 3]| (g - b) / (r - b);
+        assert!((hue(orange) - hue(colours[0])).abs() < 1e-3, "{orange:?}");
+        assert!(orange[2] < 1e-4 && blue[0] < 1e-4, "{orange:?} {blue:?}");
+        assert!(blue[2] > 0.05, "{blue:?}");
+        for (kept, want) in [(inside, colours[2]), (hair, [0.0, 0.5, 1.0])] {
+            let near = kept
+                .iter()
+                .zip(want)
+                .all(|(v, want)| (v - want).abs() < 1e-4);
+            assert!(near, "{kept:?} for {want:?}");
+        }
+        for (shown, saved) in to_srgb8(&pixels).iter().zip(&saved) {
+            assert!((f32::from(*shown) - f32::from(*saved) / 257.0).abs() < 1.0);
+        }
+    }
 
     /// A save keeps the spaces photos are made to be seen in and turns to sRGB for the rest, sRGB
     /// itself among them.
