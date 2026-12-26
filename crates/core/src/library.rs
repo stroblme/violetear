@@ -661,6 +661,7 @@ fn work(
         words: false,
         model: None,
         pass: None,
+        links: HashSet::new(),
     };
     put_back(root, events);
     let (unnamed, journals) = worker.walk("")?;
@@ -757,6 +758,8 @@ struct Worker<'a> {
     model: Option<Arc<Model>>,
     /// Held while the pass makes vectors, so the model stays loaded between its batches.
     pass: Option<Pass>,
+    /// The library's file links, shown or not, as the last walk of all of it found them.
+    links: HashSet<String>,
 }
 
 impl Worker<'_> {
@@ -765,6 +768,13 @@ impl Worker<'_> {
     /// journal.
     fn walk(&mut self, dir: &str) -> Result<(usize, Vec<String>)> {
         self.lacking = None;
+        // A link that goes may show another one elsewhere, which takes the whole library to tell.
+        let under = |link: &String| link.strip_prefix(dir).is_some_and(|r| r.starts_with('/'));
+        let dir = if self.links.iter().any(under) {
+            ""
+        } else {
+            dir
+        };
         let started = std::time::Instant::now();
         let (watcher, events) = (&mut self.watcher, self.events);
         let watch = &mut |d: &Path| {
@@ -773,6 +783,9 @@ impl Worker<'_> {
             }
         };
         let mut walked = walk::walk(&mut self.index, self.root, dir, watch, self.stop)?;
+        if let Some(links) = walked.links.take() {
+            self.links = links.into_iter().collect();
+        }
         tracing::debug!(
             "walked {:?} of {}: {} read, {} removed in {:?}",
             dir,
@@ -819,6 +832,15 @@ impl Worker<'_> {
                     photos.push(photo);
                 }
             }
+        }
+        // News of a file link may hide or show another, which takes the whole library to tell.
+        // ponytail: a walk of all for each, a link's target kept if a library of links feels it.
+        let linked = |rel: &String| self.links.contains(rel) || self.root.join(rel).is_symlink();
+        if photos.iter().any(linked) {
+            if !std::mem::replace(walking, true) {
+                let _ = self.events.send(Event::Walking(true));
+            }
+            return self.walk("").map(drop);
         }
         let walked = walk::sync(&mut self.index, self.root, &photos, self.stop)?;
         report(self.events, walked);
@@ -1195,6 +1217,37 @@ mod tests {
             assert!(writing.join().unwrap().is_err());
             assert_eq!(answered, Ok(true), "the read waited for the sidecar write");
         });
+    }
+
+    /// The watcher's news of a link that goes shows the next link to its file, while its delete
+    /// and a rename of the one shown leave the file and the link not shown as they are.
+    #[test]
+    fn a_link_that_goes_shows_the_next_one_to_its_file() {
+        let root = library();
+        let outside = tempfile::tempdir_in("/tmp").unwrap();
+        let file = outside.path().join("IMG_1.jpg");
+        fs::write(&file, "x").unwrap();
+        for rel in ["Scans/a.jpg", "Scans/b.jpg", "Scans/c.jpg"] {
+            std::os::unix::fs::symlink(&file, root.path().join(rel)).unwrap();
+        }
+        let cache = tempfile::tempdir().unwrap();
+        let (library, events) = Library::open_at(root.path(), cache.path()).unwrap();
+        until(&events, &Event::Walked);
+        let scans = |library: &Library| {
+            let photos = library.photos("Scans", &Query::default()).unwrap();
+            photos.into_iter().map(|p| p.rel).collect::<Vec<_>>()
+        };
+        let others = ["Scans/negative-1.tif", "Scans/postcard-1.png"];
+        assert_eq!(scans(&library), [&["Scans/a.jpg"][..], &others].concat());
+        crate::trash::delete(root.path(), &["Scans/a.jpg".to_string()]).unwrap();
+        until(&events, &Event::Changed("Scans/b.jpg".into()));
+        assert_eq!(scans(&library), [&["Scans/b.jpg"][..], &others].concat());
+        let plan = crate::rename::plan(root.path(), &["Scans/b.jpg".into()], "z").unwrap();
+        crate::rename::run(&plan).unwrap();
+        until(&events, &Event::Changed("Scans/c.jpg".into()));
+        assert_eq!(fs::read(&file).unwrap(), b"x");
+        assert!(root.path().join("Scans/c.jpg").is_symlink());
+        assert!(root.path().join("Scans/z.jpg").is_symlink());
     }
 
     #[test]

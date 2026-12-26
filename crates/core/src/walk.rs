@@ -8,6 +8,7 @@
 
 use std::collections::{HashMap, HashSet};
 use std::ffi::OsStr;
+use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 
@@ -52,6 +53,8 @@ pub(crate) struct Walked {
     pub unnamed: usize,
     /// The folders below the root that hold a batch rename's journal.
     pub journals: Vec<String>,
+    /// Every file link of the library, shown or not, for a walk of the whole library alone.
+    pub links: Option<Vec<String>>,
 }
 
 /// Walk the folder `dir` of the library at `root`, `""` being the whole library, and bring its
@@ -71,6 +74,7 @@ pub(crate) fn walk(
         followed: Vec::new(),
         folders: Vec::new(),
         files: Vec::new(),
+        links: Vec::new(),
         unnamed: 0,
         journals: Vec::new(),
         watch,
@@ -91,11 +95,18 @@ pub(crate) fn walk(
     }
     let Listing {
         folders,
-        files,
+        mut files,
+        links,
         unnamed,
         journals,
+        watch,
         ..
     } = listing;
+    // Which of several files is a photo's own takes the whole library to tell.
+    if !dir.is_empty() && !links.is_empty() {
+        return walk(index, root, "", watch, stop);
+    }
+    let links = (dir.is_empty()).then(|| once(root, &mut files, &links));
 
     let known = index.stats_under(dir)?;
     let found: HashSet<&str> = files.iter().map(|f| f.rel.as_str()).collect();
@@ -143,7 +154,39 @@ pub(crate) fn walk(
         folders: folders_changed,
         unnamed,
         journals,
+        links,
     })
+}
+
+/// Leave each file link of `links`, by its place in `files` with the device of its file, out of
+/// `files` where the walk lists that file itself or a link to it comes first by its path, so a
+/// photo shows once whatever links to it lie in the library (user decision 2026-12-26), while a
+/// hard link is a photo of its own. Answers every link's path.
+fn once(root: &Path, files: &mut Vec<File>, links: &[(usize, u64)]) -> Vec<String> {
+    if links.is_empty() {
+        return Vec::new();
+    }
+    let linked: HashSet<usize> = links.iter().map(|&(at, _)| at).collect();
+    let inodes: HashSet<u64> = links.iter().map(|&(at, _)| files[at].ino).collect();
+    // Only a file whose inode a link's file shares has its device looked up.
+    let device = |rel: &str| std::fs::metadata(root.join(rel)).ok().map(|m| m.dev());
+    let mut shown: HashSet<(u64, u64)> = (files.iter().enumerate())
+        .filter(|(at, f)| !linked.contains(at) && inodes.contains(&f.ino))
+        .filter_map(|(_, f)| Some((device(&f.rel)?, f.ino)))
+        .collect();
+    let mut by_path = links.to_vec();
+    by_path.sort_by(|a, b| files[a.0].rel.cmp(&files[b.0].rel));
+    let hidden: HashSet<usize> = (by_path.into_iter())
+        .filter(|&(at, dev)| !shown.insert((dev, files[at].ino)))
+        .map(|(at, _)| at)
+        .collect();
+    let rels = links.iter().map(|&(at, _)| files[at].rel.clone()).collect();
+    let mut at = 0;
+    files.retain(|_| {
+        at += 1;
+        !hidden.contains(&(at - 1))
+    });
+    rels
 }
 
 /// Bring the rows of the photos at `rels` up to what is on disk, as the watcher names them,
@@ -306,6 +349,8 @@ struct Listing<'a> {
     followed: Vec<PathBuf>,
     folders: Vec<String>,
     files: Vec<File>,
+    /// The file links among `files`, each by its place there with the device of its file.
+    links: Vec<(usize, u64)>,
     unnamed: usize,
     journals: Vec<String>,
     watch: &'a mut dyn FnMut(&Path),
@@ -371,6 +416,9 @@ impl Listing<'_> {
                 }
             } else if let Some(kind) = Kind::of(Path::new(name)).filter(|_| meta.is_file()) {
                 let (ours, lightroom) = sidecar::find(Path::new(name), mtime);
+                if *link {
+                    self.links.push((self.files.len(), meta.dev()));
+                }
                 self.files
                     .push(file(child, kind, meta, stamp(ours, lightroom)));
             }
@@ -562,6 +610,7 @@ pub(crate) mod tests {
                 followed: Vec::new(),
                 folders: Vec::new(),
                 files: Vec::new(),
+                links: Vec::new(),
                 unnamed: 0,
                 journals: Vec::new(),
                 watch: &mut |_| {},
@@ -593,5 +642,45 @@ pub(crate) mod tests {
         let walked = walk_all(&mut index, root.path());
         assert_eq!(walked.changed.len(), 9, "{:?}", walked.changed);
         assert!(walked.changed.contains(&"linked/IMG_1.jpg".to_string()));
+    }
+
+    /// A photo shows once whatever file links to it lie in the library: its own file where that
+    /// lies in it, else the first link by path, while a hard link is a photo of its own.
+    #[test]
+    fn a_photo_shows_once_whatever_links_to_it() {
+        let root = library();
+        let cache = tempfile::tempdir().unwrap();
+        let mut index = Index::open_at(&cache.path().join("i.db")).unwrap();
+        walk_all(&mut index, root.path());
+        let alps = root.path().join("2025/2025-08 Alps");
+        let scans = root.path().join("Scans");
+        symlink(alps.join("IMG_0101.JPG"), scans.join("IMG_0101.JPG")).unwrap();
+        fs::hard_link(alps.join("IMG_0101.JPG"), alps.join("IMG_0103.JPG")).unwrap();
+        let outside = tempfile::tempdir_in("/tmp").unwrap();
+        fs::write(outside.path().join("IMG_1.jpg"), "x").unwrap();
+        for rel in ["Scans/b.jpg", "Scans/a.jpg", "2026/IMG_1.jpg"] {
+            symlink(outside.path().join("IMG_1.jpg"), root.path().join(rel)).unwrap();
+        }
+        // A file in a hidden folder is no photo of the library's.
+        symlink(
+            root.path().join(".trash/IMG_9.jpg"),
+            root.path().join("IMG_9.jpg"),
+        )
+        .unwrap();
+        let mut walked = walk_all(&mut index, root.path());
+        walked.changed.sort();
+        let shown = [
+            "2025/2025-08 Alps/IMG_0103.JPG",
+            "2026/IMG_1.jpg",
+            "IMG_9.jpg",
+        ];
+        assert_eq!(walked.changed, shown);
+        assert_eq!(walked.links.unwrap().len(), 5);
+        // A walk of a folder that holds a link walks all, as the first by path may lie elsewhere.
+        fs::remove_file(root.path().join("2026/IMG_1.jpg")).unwrap();
+        let stop = AtomicBool::new(false);
+        let walked = walk(&mut index, root.path(), "Scans", &mut |_| {}, &stop).unwrap();
+        assert_eq!(walked.changed, ["Scans/a.jpg"]);
+        assert_eq!(walked.removed, ["2026/IMG_1.jpg"]);
     }
 }

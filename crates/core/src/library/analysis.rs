@@ -328,6 +328,7 @@ mod tests {
             words: false,
             model: None,
             pass: None,
+            links: Default::default(),
         }
     }
 
