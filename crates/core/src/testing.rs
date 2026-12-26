@@ -212,6 +212,8 @@ pub fn cr3(taken: &str) -> Vec<u8> {
         &tiff(
             b"CMT1",
             vec![
+                short(0x0100, &[5472]),
+                short(0x0101, &[3648]),
                 ascii(0x010F, "Canon"),
                 ascii(0x0110, "Canon EOS R6"),
                 short(0x0112, &[6]),
@@ -250,16 +252,25 @@ pub fn cr3(taken: &str) -> Vec<u8> {
 }
 
 /// An ORF of an Olympus E-M1 taken at `taken` (`YYYY:MM:DD HH:MM:SS`) with no picture in it, whose
-/// maker note holds a preview and so is longer than the first read of a photo over WebDAV.
+/// maker note holds a preview and so is longer than the first read of a photo over WebDAV, and
+/// whose photosites start past that read.
 pub fn orf(taken: &str) -> Vec<u8> {
     let mut maker = b"OLYMPUS\0II\x03\0".to_vec();
     let preview = vec![0xA5; 80 << 10];
-    ifd(&mut maker, vec![(0x0100, 7, preview.len() as u32, preview)]);
+    // Beside the gains of red and blue, without which rawler reads no size.
+    let gain = |tag| short(tag, &[256]);
+    let preview = (0x0100, 7, preview.len() as u32, preview);
+    ifd(&mut maker, vec![preview, gain(0x1017), gain(0x1018)]);
     let camera = |out: &mut Vec<u8>, exif: usize| {
         let fields = vec![
+            // Its photosites with the border a development crops.
+            long(0x0100, 4640),
+            long(0x0101, 3472),
             ascii(0x010F, "OLYMPUS IMAGING CORP."),
             ascii(0x0110, "E-M1"),
+            long(0x0111, 70 << 10),
             short(0x0112, &[6]),
+            long(0x0117, 8 << 10),
             long(0x8769, exif as u32),
         ];
         ifd(out, fields)

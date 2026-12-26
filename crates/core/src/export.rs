@@ -624,7 +624,7 @@ pub fn export_batch(
 const PEAK_PER_PIXEL: u64 = 37;
 
 /// The pixels of `source`, from the EXIF or the file's header, as `image`'s reader would read a
-/// whole JPEG for it, and a RAW's from its photosites, where its EXIF's is often its thumbnail's. A
+/// whole JPEG for it, and a RAW's from its photosites, whose border its development holds too. A
 /// RAW's save peaked at 32 bytes a pixel of them.
 fn pixels(source: &Path) -> Option<u64> {
     let (width, height) = match Kind::of(source) {

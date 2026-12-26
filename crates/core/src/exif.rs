@@ -7,6 +7,7 @@
 
 mod dimensions;
 
+use std::ffi::OsStr;
 use std::fs::File;
 use std::io::{BufRead, BufReader, Cursor, Read, Seek, SeekFrom};
 use std::ops::Range;
@@ -26,7 +27,7 @@ const TIFF_HEAD: u64 = 1 << 20;
 const LONGEST: usize = 4 << 10;
 
 /// The EXIF `path` embeds, the default for a file with none, with the size its header declares
-/// wherever the EXIF does not say.
+/// wherever the EXIF does not say, and a RAW's as it develops.
 ///
 /// Only a file that cannot be opened is an error.
 pub fn read(path: &Path) -> Result<Exif> {
@@ -35,9 +36,12 @@ pub fn read(path: &Path) -> Result<Exif> {
     if Kind::of(path) == Some(Kind::Video) {
         return Ok(video::read(&mut file));
     }
-    let mut out = match parse(&mut file) {
+    let raw = Kind::of(path) == Some(Kind::Raw);
+    let parsed = parse(&mut file);
+    let own = parsed.is_ok();
+    let mut out = match parsed {
         Ok(exif) => fill(&exif),
-        Err(e) if Kind::of(path) == Some(Kind::Raw) => raw::exif(path).unwrap_or_else(|raw| {
+        Err(e) if raw => raw::exif(path).unwrap_or_else(|raw| {
             tracing::debug!(
                 "{}: no EXIF read: {e}, nor by rawler: {raw}",
                 path.display()
@@ -50,6 +54,15 @@ pub fn read(path: &Path) -> Result<Exif> {
         }
     };
     size(&mut out, &mut file);
+    // A DNG's header and a CR2's say it themselves, and rawler has said it with the EXIF it read.
+    let says = |ext: &OsStr| (["dng", "cr2"].iter()).any(|e| ext.eq_ignore_ascii_case(e));
+    if raw
+        && own
+        && !(out.width > 0 && path.extension().is_some_and(says))
+        && let Some(size) = raw::developed_size(path)
+    {
+        (out.width, out.height) = size;
+    }
     Ok(out)
 }
 
@@ -222,6 +235,9 @@ fn fill(exif: &::exif::Exif) -> Exif {
             _ => sum,
         })
     };
+    // A DNG's picture is cropped as its own directory says.
+    let dng = value(exif, Tag(Context::Tiff, 0xC612)).is_some();
+    let side = |tag| uint(tag).filter(|_| !dng).unwrap_or(0);
     let (taken, zone) = match taken(Tag::DateTimeOriginal) {
         Some(t) => (Some(t), zone(Tag::OffsetTimeOriginal)),
         None => (taken(Tag::DateTime), zone(Tag::OffsetTime)),
@@ -246,8 +262,8 @@ fn fill(exif: &::exif::Exif) -> Exif {
             .and_then(|o| u8::try_from(o).ok())
             .filter(|o| (1..=8).contains(o))
             .unwrap_or(1),
-        width: uint(Tag::PixelXDimension).unwrap_or(0),
-        height: uint(Tag::PixelYDimension).unwrap_or(0),
+        width: side(Tag::PixelXDimension),
+        height: side(Tag::PixelYDimension),
     }
 }
 
@@ -796,6 +812,7 @@ mod tests {
             (whole.model.as_str(), whole.orientation),
             ("Canon EOS R6", 6)
         );
+        assert_eq!((whole.width, whole.height), (5472, 3648));
         assert_eq!(whole.gps, Some((46.5, 8.25)));
         assert!(bytes.len() > 64 << 10);
         assert_eq!(read_head(&bytes[..64 << 10]), (whole, false));
@@ -815,6 +832,7 @@ mod tests {
         assert_eq!(whole.taken.unwrap().to_string(), "2025-08-03 06:43:56");
         assert_eq!((whole.model.as_str(), whole.orientation), ("E-M1", 6));
         assert_eq!(whole.make, "OLYMPUS IMAGING CORP.");
+        assert_eq!((whole.width, whole.height), (4608, 3456), "as developed");
         assert!(bytes.len() > 64 << 10);
         assert_eq!(read_head(&bytes[..64 << 10]), (whole, false));
         let unknown = [b"FUJIFILMCCD-RAW ", &[0; 100][..]].concat();

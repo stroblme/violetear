@@ -135,7 +135,9 @@ fn webp(file: &mut (impl Read + Seek)) -> Option<(u32, u32)> {
     }
 }
 
-/// A TIFF's ImageWidth and ImageLength, each a SHORT or a LONG in its first directory.
+/// The size of the picture a TIFF holds, that of its first directory, or of the first one under it
+/// where that is marked as a reduced picture, as a raw's thumbnail is. A DNG's is cropped as its
+/// directory says.
 fn tiff(file: &mut (impl Read + Seek), big: bool) -> Option<(u32, u32)> {
     let short = |b: [u8; 2]| match big {
         true => u16::from_be_bytes(b),
@@ -145,19 +147,53 @@ fn tiff(file: &mut (impl Read + Seek), big: bool) -> Option<(u32, u32)> {
         true => u32::from_be_bytes(b),
         false => u32::from_le_bytes(b),
     };
-    let ifd = u64::from(long(bytes(file, 4)?));
-    let mut entries = vec![0; 12 * usize::from(short(bytes(file, ifd)?))];
-    file.read_exact(&mut entries).ok()?;
-    // Twelve bytes an entry: tag, type, count, then the value itself when it fits in four.
-    let value = |tag: u16| {
-        let e = entries.chunks(12).find(|e| short([e[0], e[1]]) == tag)?;
-        match short([e[2], e[3]]) {
-            3 => Some(u32::from(short([e[8], e[9]]))),
-            4 => Some(long([e[8], e[9], e[10], e[11]])),
-            _ => None,
+    let first = long(bytes(file, 4)?);
+    let mut directories = vec![first];
+    while let Some(ifd) = directories.pop() {
+        let mut entries = vec![0; 12 * usize::from(short(bytes(file, ifd.into())?))];
+        file.read_exact(&mut entries).ok()?;
+        // Twelve bytes an entry: tag, type, count, then the values themselves when they fit in
+        // four, else where they lie.
+        let mut values = |tag: u16| {
+            let e = entries.chunks(12).find(|e| short([e[0], e[1]]) == tag)?;
+            let unit = match short([e[2], e[3]]) {
+                3 => 2,
+                4 | 13 => 4,
+                5 => 8,
+                _ => return None,
+            };
+            // More directories than any raw has under its first.
+            let len = unit * long([e[4], e[5], e[6], e[7]]).min(16) as usize;
+            let mut values = e[8..].to_vec();
+            if len > 4 {
+                values = vec![0; len];
+                let at = long([e[8], e[9], e[10], e[11]]);
+                file.seek(SeekFrom::Start(at.into())).ok()?;
+                file.read_exact(&mut values).ok()?;
+            }
+            let value = |v: &[u8]| match *v {
+                [a, b] => u32::from(short([a, b])),
+                [a, b, c, d, ref per @ ..] => {
+                    let per = per.try_into().map_or(1, long);
+                    long([a, b, c, d]) / per.max(1)
+                }
+                _ => 0,
+            };
+            Some(values.chunks(unit).map(value).collect::<Vec<_>>())
+        };
+        let reduced = values(254).is_some_and(|kind| kind[0] & 1 != 0);
+        if !reduced {
+            // A DNG's DefaultCropSize, else ImageWidth and ImageLength.
+            return match values(0xC620).as_deref() {
+                Some(&[width, height, ..]) => Some((width, height)),
+                _ => Some((*values(256)?.first()?, *values(257)?.first()?)),
+            };
         }
-    };
-    Some((value(256)?, value(257)?))
+        if ifd == first {
+            directories.extend(values(330)?.into_iter().rev().filter(|&at| at != first));
+        }
+    }
+    None
 }
 
 /// `N` bytes of `file` from `at`, or `None` past its end.
@@ -257,6 +293,56 @@ mod tests {
             for n in 0..file.len() {
                 assert_eq!(read_of(&file[..n]), None, "{name} cut to {n} bytes");
             }
+        }
+    }
+
+    /// A raw's first directory is its thumbnail's, so its size is that of the first one under it
+    /// that is no reduced picture, as a DNG crops it where it does.
+    #[test]
+    fn a_raws_size_is_its_sensors_and_not_its_thumbnails() {
+        let entry = |tag: u16, kind: u16, count: u32, value: u32| {
+            [
+                &tag.to_be_bytes()[..],
+                &kind.to_be_bytes(),
+                &count.to_be_bytes(),
+                &value.to_be_bytes(),
+            ]
+            .concat()
+        };
+        let directory = |reduced: u32, side: u32, last: &[u8]| {
+            let own = [
+                entry(254, 4, 1, reduced),
+                entry(256, 4, 1, side),
+                entry(257, 4, 1, side),
+            ];
+            [&[0, 4][..], &own.concat(), last, &[0; 4]].concat()
+        };
+        // Its first directory is 54 bytes long, as each of the two whose places follow it.
+        let raw = |crop: &[u8], after: &[u8]| {
+            [
+                &b"MM\0*\0\0\0\x08"[..],
+                &directory(1, 160, &entry(330, 4, 2, 62)),
+                &[0, 0, 0, 70, 0, 0, 0, 124],
+                &directory(1, 1620, &entry(259, 3, 1, 6 << 16)),
+                &directory(0, 6032, crop),
+                after,
+            ]
+            .concat()
+        };
+        let nef = raw(&entry(259, 3, 1, 1 << 16), &[]);
+        assert_eq!(read_of(&nef), Some((6032, 6032)));
+        assert_eq!(read_of(&nef[..124]), None, "cut short of it");
+        let fractions = [6000u32, 1, 8000, 2].map(u32::to_be_bytes).concat();
+        let crops = [
+            (entry(0xC620, 3, 2, 6000 << 16 | 4000), &[][..]),
+            (
+                entry(0xC620, 4, 2, 178),
+                &[0, 0, 0x17, 0x70, 0, 0, 0x0F, 0xA0],
+            ),
+            (entry(0xC620, 5, 2, 178), &fractions),
+        ];
+        for (crop, after) in crops {
+            assert_eq!(read_of(&raw(&crop, after)), Some((6000, 4000)));
         }
     }
 

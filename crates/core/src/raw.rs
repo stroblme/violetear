@@ -5,13 +5,14 @@
 //! EXIF takes the file's first [`HEAD`] bytes and the whole file only where those are not enough,
 //! as for a CR3's metadata, part of which lies at its end, though [`exif`] mostly does without
 //! that part. A head that ends inside what is read fails, since rawler checks every offset against
-//! the bytes it has, and never reads as zeros.
+//! the bytes it has. Zeros stand for the bytes left out only where [`head`] and [`developed_size`]
+//! say so.
 //! A development reads the whole file, as its photosites fill most of it.
 
 mod rcd;
 
 use std::fs::File;
-use std::io::{Cursor, Read as _};
+use std::io::{Cursor, Read as _, Seek as _, SeekFrom};
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::path::Path;
 use std::sync::Arc;
@@ -170,12 +171,7 @@ fn developed(mut raw: RawImage, half: bool) -> std::result::Result<(Rgba32F, (u3
     };
     let whole = Rect::new(Point::zero(), Dim2::new(width, height));
     let active = raw.active_area.unwrap_or(whole);
-    // The camera's crop, within its active area.
-    let crop = match raw.crop_area {
-        Some(crop) if raw.active_area.is_some() => crop.adapt(&active),
-        Some(crop) => crop,
-        None => Rect::new(Point::zero(), active.d),
-    };
+    let crop = crop(&raw, active);
     let size = (crop.d.w as u32, crop.d.h as u32);
     // The colours, `stride` pixels a row, and the part of them that is the photo.
     let (rgb, stride, crop) = match &raw.photometric {
@@ -222,6 +218,15 @@ fn developed(mut raw: RawImage, half: bool) -> std::result::Result<(Rgba32F, (u3
         _ => return Err("its sensor's colours are not developed yet".to_string()),
     };
     Ok((rgba(&rgb, stride, crop, &m), size))
+}
+
+/// The camera's crop of `raw` within its `active` area.
+fn crop(raw: &RawImage, active: Rect) -> Rect {
+    match raw.crop_area {
+        Some(crop) if raw.active_area.is_some() => crop.adapt(&active),
+        Some(crop) => crop,
+        None => Rect::new(Point::zero(), active.d),
+    }
 }
 
 /// The photosites `cfa`, `width` a row, shrunk by `n` over `crop`, which counts blocks of `n` × `n`
@@ -384,6 +389,40 @@ pub(crate) fn size(path: &Path) -> Result<(u32, u32)> {
     Ok(((raw.width / raw.cpp.max(1)) as u32, raw.height as u32))
 }
 
+/// The size the RAW at `path` develops into as it lies on the sensor, read without its photosites
+/// from its first and its last half megabyte, or its first [`HEAD`] bytes and its last megabyte,
+/// with zeros for what lies between.
+///
+/// 43 of 49 samples (raw.pixls.us) gave the size their whole files give from the first two, and
+/// five RAFs and a PEF from the others. A DNG's header says it, as rawler decodes one all the same.
+pub(crate) fn developed_size(path: &Path) -> Option<(u32, u32)> {
+    let mut file = File::open(path).ok()?;
+    let len = file.metadata().ok().filter(|m| m.len() > 0)?.len() as usize;
+    let parts = [(512 << 10, 512 << 10), (HEAD as usize, 1 << 20)];
+    parts.into_iter().find_map(|(head, tail)| {
+        let mut bytes = vec![0; len];
+        for part in [0..head.min(len), len.saturating_sub(tail)..len] {
+            file.seek(SeekFrom::Start(part.start as u64)).ok()?;
+            file.read_exact(&mut bytes[part]).ok()?;
+        }
+        sized(&held(bytes).with_path(path))
+    })
+}
+
+/// The size `file` develops into, `None` where rawler does not know it or its bytes do not say.
+fn sized(file: &RawSource) -> Option<(u32, u32)> {
+    let params = RawDecodeParams::default();
+    let raw = attempt(file, |file, decoder| decoder.raw_image(file, &params, true));
+    raw.ok().map(|raw| size_of(&raw))
+}
+
+/// The size `raw` develops into.
+fn size_of(raw: &RawImage) -> (u32, u32) {
+    let whole = Rect::new(Point::zero(), Dim2::new(raw.width, raw.height));
+    let size = crop(raw, raw.active_area.unwrap_or(whole)).d;
+    (size.w as u32, size.h as u32)
+}
+
 /// What the RAW at `path` says of itself as rawler reads it, a CR3 from its first 64 KiB where
 /// those settle its lens.
 ///
@@ -406,22 +445,35 @@ pub(crate) fn exif(path: &Path) -> Result<Exif> {
         meta.lens.as_ref().and_then(within) == Some(true)
     };
     if start.get(4..12) == Some(CR3)
-        && let Some(meta) = cr3_head(&start).and_then(said).filter(settled)
+        && let Some(meta) = cr3_head(&start)
+            .and_then(|file| said(&held(file)))
+            .filter(settled)
     {
         return Ok(named(fill(&meta), &start));
     }
     let params = RawDecodeParams::default();
-    let meta = read(path, |file, decoder, _| decoder.raw_metadata(file, &params))?;
-    Ok(named(fill(&meta), &start))
+    let (meta, raw) = read(path, |file, decoder, _| {
+        let meta = decoder.raw_metadata(file, &params)?;
+        Ok((meta, decoder.raw_image(file, &params, true).ok()))
+    })?;
+    let mut exif = fill(&meta);
+    if let Some(raw) = raw {
+        (exif.width, exif.height) = size_of(&raw);
+        (exif.make, exif.model) = (raw.make, raw.model);
+    } else if let Some(size) = developed_size(path) {
+        (exif.width, exif.height) = size;
+    }
+    Ok(named(exif, &start))
 }
 
 /// `exif` with the camera under the name `head`, the RAW's first bytes, has for it, as the JPEG
 /// of the same shot says it, where rawler cleans it, as `EOS R6` for `Canon EOS R6`. A CR3 names
-/// it in a TIFF in a box, a RAF in the EXIF of the JPEG it holds and an ORF or an RW2 in its own
-/// first directory.
+/// it in a TIFF in a box, beside the size it develops into, a RAF in the EXIF of the JPEG it holds
+/// and an ORF or an RW2 in its own first directory.
 fn named(exif: Exif, head: &[u8]) -> Exif {
+    let cr3 = head.get(4..12) == Some(CR3);
     let own = || {
-        let mut tiff = if head.get(4..12) == Some(CR3) {
+        let mut tiff = if cr3 {
             let at = head.windows(4).position(|name| name == b"CMT1")? + 4;
             head[at..].to_vec()
         } else if head.starts_with(RAF) {
@@ -438,9 +490,11 @@ fn named(exif: Exif, head: &[u8]) -> Exif {
         crate::exif::read_tiff(&mut Cursor::new(tiff)).filter(|own| !own.model.is_empty())
     };
     match own() {
-        Some(Exif { make, model, .. }) => Exif {
-            make,
-            model,
+        Some(own) => Exif {
+            make: own.make,
+            model: own.model,
+            width: if cr3 { own.width } else { exif.width },
+            height: if cr3 { own.height } else { exif.height },
             ..exif
         },
         None => exif,
@@ -460,30 +514,37 @@ pub(crate) fn boxed(kind: &[u8; 4], body: &[&[u8]]) -> Vec<u8> {
 ///
 /// A CR3 said it within the first 41 KB in 45 samples of 26 cameras, and the other three within
 /// 32 KiB in 67 samples (raw.pixls.us). An ORF's maker note also holds a preview that runs up to
-/// 2 MiB in, which rawler takes in with the rest, so zeros stand for what follows the head.
+/// 2 MiB in, which rawler takes in with the rest, so zeros stand for what follows the head, as
+/// many as the photosites of an ORF and an RW2 may take, whose size is then known too.
 pub(crate) fn head(head: &[u8]) -> Option<(Exif, bool)> {
-    const PADDED: usize = 4 << 20;
-    let file = if head.get(4..12) == Some(CR3) {
-        cr3_head(head)
-    } else if head.starts_with(RAF) || MARKED.iter().any(|mark| head.starts_with(mark)) {
-        let mut padded = head.to_vec();
-        padded.resize(head.len().max(PADDED), 0);
-        Some(padded)
-    } else {
+    const PADDED: usize = 64 << 20;
+    if head.get(4..12) == Some(CR3) {
+        let Some(file) = cr3_head(head) else {
+            return Some((Exif::default(), true));
+        };
+        let exif = said(&held(file)).map(|meta| named(fill(&meta), head));
+        return Some((exif.unwrap_or_default(), false));
+    }
+    if !head.starts_with(RAF) && !MARKED.iter().any(|mark| head.starts_with(mark)) {
         return None;
-    };
-    let Some(file) = file else {
-        return Some((Exif::default(), true));
-    };
-    let exif = said(file).map_or_else(Exif::default, |meta| named(fill(&meta), head));
+    }
+    let mut padded = vec![0; PADDED.max(head.len())];
+    padded[..head.len()].copy_from_slice(head);
+    let file = held(padded);
+    let mut exif = said(&file).map_or_else(Exif::default, |meta| named(fill(&meta), head));
+    (exif.width, exif.height) = sized(&file).unwrap_or_default();
     Some((exif, false))
 }
 
+/// `bytes` as rawler reads a file.
+fn held(bytes: Vec<u8>) -> RawSource {
+    RawSource::new_from_shared_vec(Arc::new(bytes))
+}
+
 /// What rawler reads of `file`, a RAW's first bytes made whole.
-fn said(file: Vec<u8>) -> Option<RawMetadata> {
+fn said(file: &RawSource) -> Option<RawMetadata> {
     let params = RawDecodeParams::default();
-    let file = RawSource::new_from_shared_vec(Arc::new(file));
-    attempt(&file, |file, decoder| decoder.raw_metadata(file, &params))
+    attempt(file, |file, decoder| decoder.raw_metadata(file, &params))
         .inspect_err(|e| tracing::debug!("no EXIF read from a RAW's head: {e}"))
         .ok()
 }
@@ -540,10 +601,9 @@ fn read<T>(
     let mut head = Vec::new();
     file.take(HEAD).read_to_end(&mut head).map_err(io)?;
     let cut = len > HEAD;
-    match attempt(
-        &RawSource::new_from_shared_vec(Arc::new(head)).with_path(path),
-        |file, decoder| f(file, decoder, !cut),
-    ) {
+    match attempt(&held(head).with_path(path), |file, decoder| {
+        f(file, decoder, !cut)
+    }) {
         Err(_) if cut => attempt(&RawSource::new(path).map_err(io)?, |file, decoder| {
             f(file, decoder, true)
         })
@@ -771,8 +831,8 @@ mod tests {
         assert!((wb[2] - 1.5).abs() < 1e-2);
     }
 
-    /// rawler names the generator's camera by its clean model, where kamadak-exif reads the
-    /// EXIF's `Canon EOS R6`, so both read as the same camera.
+    /// rawler reads of the generator's DNG what kamadak-exif does, its camera under the name the
+    /// file has for it.
     #[test]
     fn a_dngs_exif_reads_through_rawler() {
         let dir = tempfile::tempdir().unwrap();
