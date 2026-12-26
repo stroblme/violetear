@@ -419,7 +419,7 @@ drill_panes() {
 }
 
 drill_chrome() {
-	expect 'bench chrome divider=stacked ' "the sidebar's divider or one between two panes never followed a drag, showed it or went back to its default on a double-click" \
+	expect 'bench chrome level layout=stacked ' "the sidebar's divider or one between two panes never followed a drag, showed it or went back to its default on a double-click, the sidebar never hid in a window below 760 sp or never came back at its width, or the tabs stood off the sidebar's first row" \
 		on_copy COLIBRI_BENCH_CHROME=1
 }
 

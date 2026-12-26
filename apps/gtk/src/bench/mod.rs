@@ -611,11 +611,15 @@
 //!   photo that landed, and of a fanned cluster.
 //! - `COLIBRI_BENCH_CHROME=1` with a folder inside `/tmp`: drags the sidebar's divider and prints
 //!   `bench chrome dragged width=<px> dragging=<bool>`, whether the divider showed that it was held,
-//!   double-clicks it and prints `bench chrome reset width=<px>`, then splits the main column and
-//!   prints `bench chrome divider=<beside|stacked> dragged=<px> dragging=<bool> reset=<px>`, how
-//!   far from the middle a drag and a double-click leave the divider between two panes. It exits 1
-//!   where any of them is off. A value that is no `1` names a folder for pictures of the divider
-//!   held and of each layout, light and dark (`chrome.rs`).
+//!   takes the window to 759 and 761 px and back and prints `bench chrome collapse 759=hidden
+//!   761=shown width=<px>` with the sidebar's width after it, double-clicks the divider and prints
+//!   `bench chrome reset width=<px> kept=<px>`, its width then and after the same way, and splits
+//!   the main column and prints `bench chrome divider=<beside|stacked> dragged=<px>
+//!   dragging=<bool> reset=<px>`, how far from the middle a drag and a double-click leave the
+//!   divider between two panes, and with each layout `bench chrome level layout=<l> tabs=[<y>]
+//!   row=<y>`, where the tabs at the top and the sidebar's first row start. It exits 1 where any
+//!   of them is off. A value that is no `1` names a folder for pictures of the divider held and of
+//!   each layout, light and dark (`chrome.rs`).
 //! - `COLIBRI_BENCH_PANES=1` with a folder inside `/tmp`: opens the loupe, presses `Ctrl+\`, Right and `4` through
 //!   `build-aux/xtest.py` and prints `bench panes split panes=2 loupes=2 left=<rel> right=<rel>
 //!   current=<rel>` once the second loupe shows the next photo, then clicks into the first pane and

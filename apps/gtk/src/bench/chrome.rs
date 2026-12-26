@@ -1,19 +1,24 @@
 //! The chrome drill, `COLIBRI_BENCH_CHROME`: the sidebar's divider and those between split panes
-//! dragged and double-clicked.
+//! dragged and double-clicked, the sidebar gone from a narrow window and back in a wide one, and
+//! the tabs beside the sidebar's first row.
 
 use super::loupe::xtest;
+use super::sidebar::descendants;
 use super::{fail, quit, ready, shot, soon, until};
 use crate::views::Front;
 use crate::window::Window;
 use adw::prelude::*;
 use colibri_core::config::Theme;
-use gtk::glib;
+use gtk::{glib, graphene};
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::time::Duration;
 
-/// The sidebar's width as it opens (DESIGN.md, Sidebar).
+/// The sidebar's width as it opens, and the widths of a window it hides and shows at (DESIGN.md,
+/// Sidebar).
 const DEFAULT: i32 = 280;
+const NARROW: i32 = 759;
+const WIDE: i32 = 761;
 
 type Win = glib::WeakRef<adw::ApplicationWindow>;
 
@@ -40,7 +45,8 @@ pub fn chrome(window: &Rc<Window>, shots: Option<PathBuf>) {
     });
 }
 
-/// Drag the sidebar's divider and double-click it, which puts it back at its default width.
+/// Drag the sidebar's divider, take the window past the width that hides the sidebar and back,
+/// and double-click the divider, whose default width the sidebar then comes back at too.
 async fn sidebar_divider(
     win: &Win,
     window: &Rc<Window>,
@@ -52,13 +58,48 @@ async fn sidebar_divider(
     if width != DEFAULT + 80 || !dragging {
         fail("chrome", "the sidebar's divider never followed a drag");
     }
+    let kept = collapse(win, window, split).await;
+    println!("bench chrome collapse {NARROW}=hidden {WIDE}=shown width={kept}");
+    if kept != width {
+        fail("chrome", "the sidebar never came back at its dragged width");
+    }
     double_click(window, split).await;
     let why = "a double-click on the sidebar's divider never put its default width back";
     soon(win, 5, "chrome", why, || {
         (split.position() == DEFAULT).then_some(())
     })
     .await;
-    println!("bench chrome reset width={DEFAULT}");
+    let kept = collapse(win, window, split).await;
+    println!("bench chrome reset width={DEFAULT} kept={kept}");
+    if kept != DEFAULT {
+        fail("chrome", "the sidebar never kept its default width");
+    }
+}
+
+/// Take the window to [`NARROW`], which hides the sidebar, to [`WIDE`], which shows it, and back
+/// to its width, and answer the sidebar's.
+async fn collapse(win: &Win, window: &Window, split: &gtk::Paned) -> i32 {
+    let full = window.window.width();
+    // The X window holds the margin around the window's own too.
+    let margin = (window.window.surface()).map_or(0, |s| s.width() - full);
+    let shown = || split.start_child().is_some_and(|s| s.is_visible());
+    for (width, up) in [(NARROW, false), (WIDE, true), (full, true)] {
+        xtest(&format!(
+            "move 500 20; resize {} 760; sleep 0.3",
+            width + margin
+        ))
+        .await;
+        let why = match up {
+            true => "the sidebar never came back in a window above 760 sp",
+            false => "the sidebar never hid in a window below 760 sp",
+        };
+        soon(win, 5, "chrome", why, || {
+            (window.window.width() == width && shown() == up).then_some(())
+        })
+        .await;
+    }
+    glib::timeout_future(Duration::from_millis(300)).await;
+    split.start_child().map_or(0, |s| s.width())
 }
 
 /// Where on the screen the middle of `paned`'s handle stands, past the margin around `window`.
@@ -123,7 +164,8 @@ async fn double_click(window: &Window, paned: &gtk::Paned) {
 }
 
 /// Split the main column into two panes side by side and one of those into two on top of each
-/// other, and drag each divider and double-click it.
+/// other, drag each divider and double-click it, and check with each layout that the tabs at the
+/// top stand level with the sidebar's first row.
 async fn panes(win: &Win, window: &Rc<Window>, shots: Option<&PathBuf>) {
     let grid = window.grid();
     let jpeg = grid.and_then(|g| g.items().position(|i| i.rel().ends_with(".JPG")));
@@ -168,7 +210,30 @@ async fn panes(win: &Win, window: &Rc<Window>, shots: Option<&PathBuf>) {
         if let Some(dir) = shots {
             pictures(window, dir, &format!("tabs-{layout}")).await;
         }
+        // The bars at the top, as one below another pane has no row beside it.
+        let tops = |root: &gtk::Widget, name| {
+            let stand = named(window, root, name).into_iter();
+            stand.map(|b| b.y()).reduce(f32::min)
+        };
+        let split = window.splits.borrow().clone();
+        let tabs: Vec<f32> = (split.iter().take(2))
+            .filter_map(|pane| tops(pane.bar.upcast_ref(), "tab"))
+            .collect();
+        let row = tops(window.folders.root.upcast_ref(), "row").unwrap_or_default();
+        println!("bench chrome level layout={layout} tabs={tabs:?} row={row}");
+        if tabs.len() != split.len().min(2) || tabs.iter().any(|y| *y != row) {
+            fail("chrome", "the tabs stand off the sidebar's first row");
+        }
     }
+}
+
+/// Where on `window` the widgets under `root` with the CSS name `name` stand, as libadwaita's
+/// tabs and a list's rows are private widgets.
+fn named(window: &Window, root: &gtk::Widget, name: &str) -> Vec<graphene::Rect> {
+    (descendants(root).iter())
+        .filter(|w| w.css_name() == name && w.is_drawable())
+        .filter_map(|w| w.compute_bounds(&window.window))
+        .collect()
 }
 
 /// Write `<name>-light.png` and `<name>-dark.png` of the window into `dir`.
