@@ -260,9 +260,13 @@ It follows the [GNOME Human Interface Guidelines](https://developer.gnome.org/hi
   Curve holds the master curve and the red, green and blue ones, monotone cubic splines on the sRGB-encoded axis the histogram shows.
   Display rolls the highlights off with a shoulder on the largest channel, which keeps their hue.
   Color's cube roots and hue come from fast approximations, fdlibm's guess refined by Halley's method and Hastings' arctangent, and the mixer is blended once into a table of half-degree hue steps.
+  Its matrices are scaled so that Rec.2020's white has no colour at all in Oklab, and a pixel whose channels end within a rounding of each other is written as one value, so a photo without colour comes out with red, green and blue equal in every pixel.
   Each band of a pixel stage works with its own copy of the stage's closure, since with a shared one the compiler reads its tables again after every pixel's write, which made the colour stage three times as slow.
 - **Lens correction** comes first and looks the photo's profile up in LensFun's database by the camera and lens its EXIF names, through the `lensfun` crate, a pure-Rust port (LGPL-3.0) that bundles the database (CC-BY-SA 3.0) into the binary.
+  A compact or a phone that names no lens gets the one LensFun holds on the mount of its body alone, which darktable does too, while a phone's other cameras, which share its name, get none, as their focal length differs.
+  A focal length beyond the profile's calibrated ones takes the nearest of them.
   Each output pixel finds its source through the distortion model for green and the TCA model from there for red and blue, takes the vignetting gain of that point and is sampled with Catmull-Rom bicubic interpolation.
+  A photo with transparency has its colours weighted by their alpha there, the premultiplied alpha of Porter and Duff, so what a pixel that shows nothing holds never fringes its neighbours, and an opaque photo is spared it.
   The source points are worked out on a grid of 8 pixels and interpolated in between, and the photo is scaled about its centre until its border lands inside the source, the best fit darktable's auto scale finds.
   Without a profile, or without a focal length for a zoom, the stage does nothing, while a manual vignetting amount in EV at the corners needs no profile.
   The database loads on the first lookup in about 40 ms, which a save causes only with lens correction on.
@@ -273,12 +277,16 @@ It follows the [GNOME Human Interface Guidelines](https://developer.gnome.org/hi
   Red-eye pulls the red of a pixel towards the mean of its green and blue where red dominates, after GEGL's red-eye removal, and every disc fades out over one feather.
 - **Noise reduction** follows retouching in the scene's light and works in Oklab, whose lightness spaces the tones evenly enough for one noise level to fit shadows and highlights alike.
   Luminance noise is smoothed by the guided filter of He, Sun and Tang on lightness by itself, the simplest edge-preserving filter whose cost does not grow with its radius, and colour noise by the same filter on a and b over a larger box, guided by lightness.
-  Colour therefore still bleeds across an edge between two colours of equal lightness, and darktable's wavelet or non-local means denoising is the upgrade where that or heavy noise shows.
+  What the colour's filter takes away goes through Lee's local statistics filter (1980), which gives back the share of it above the noise's, so a red against a green of equal lightness keeps its edge and a small detail its colour, while some noise stays beside such an edge.
+  Two colours that lie as close as noise does, as two tones of skin, still bleed into each other, and noise of more than about 5 % in red, green and blue is smoothed only in part.
+  darktable's wavelet or non-local means denoising is the upgrade where either shows.
 - **Sharpening** comes after the curves and before the display transform, darktable's unsharp mask on lightness with a threshold, and clarity adds or takes away the detail a guided filter leaves over a large box, which keeps it free of halos.
   Both reach a pixel as a gain on R, G and B, which keeps its hue and saturation.
 - **Geometry** comes last, because every stage before it is pointwise or reads only pixels close by, so moving the crop or the straighten re-runs it alone.
-  Quarter turns, flips and crops copy whole pixels, while straighten and perspective are one homography about the centre, a rotation followed by a keystone, sampled with Catmull-Rom bicubic interpolation in linear light.
-  The warped photo is cut to the largest centred rectangle inside it, as darktable's rotate and perspective module crops, and an explicit crop is cut at the frame's edges and shrinks about its centre until it fits inside the warped photo.
+  Quarter turns, flips and crops copy whole pixels, while straighten and perspective are one homography about the centre, a rotation followed by a keystone, sampled with Catmull-Rom bicubic interpolation in linear light, weighted by alpha as the lens correction is.
+  A straightened photo is cut to the largest rectangle about its centre, and a keystone keeps that rectangle's aspect, the photo's own where nothing is straightened, and moves it to where it fits largest inside the warped photo, as darktable's rotate and perspective module searches it.
+  Each step away from the centre costs a little of the size, which gives up 3 % of the area at most up to 15° of straightening, so the crop moves steadily with a slider and never jumps from one side of the photo to the other.
+  An explicit crop is cut at the frame's edges and shrinks about its centre until it fits inside the warped photo.
 - **Every stage is the identity at its defaults** and is skipped there, so a photo looks exactly as it did the moment the editor opens.
   The roll-off's knee therefore sits at white by default, since a rendered photo already fits the display, and lens correction starts off.
 - **A RAW starts at a baseline of its own** instead, since its development is scene-referred and its highlights pass white (user decision 2026-12-19).
@@ -865,7 +873,7 @@ It follows the [GNOME Human Interface Guidelines](https://developer.gnome.org/hi
 - `\` shows the original in place of the edit, a tap until it is tapped again, as in Lightroom, and a long press only while it is held, past GTK's long-press time (`gtk-long-press-time`, 500 ms by default) as a long-press gesture waits (user decision 2026-12-17).
   The original shows whole over the split view too, and a step to another photo shows that photo's edit.
 - `Y`, or Before and After in the header, shows the original left of a vertical divider and the edit right of it in one photo, sharing the zoom and the pan, as Lightroom's split view does, with Before and After in the bottom corners (`split.rs`, user decision 2026-12-17).
-  The render thread lays the two together in each render, the original through the edit's geometry alone, so both halves keep the same crop and rotation, and a drag near the divider moves it, where it stays while the split view is on.
+  The render thread lays the two together in each render, the original through the edit's geometry and its correction of the lens's distortion alone, so both halves meet at the divider everywhere while the original keeps its own colours and light, and a drag near the divider moves it, where it stays while the split view is on.
 - A zoom past the preview's pixels renders the part of an edited photo in view at full resolution through the same pipeline (Architecture), at the zoom's scale and never past one of the photo's pixels to one of the screen's, from the photo decoded whole on a worker.
   The render thread holds one pipeline for that part, which a slider's move keeps and a pan or a zoom makes anew, and the preview shows enlarged under the last part rendered meanwhile, and a zoom back to the preview lets go of the part and the whole decode, so their memory is held only while they are in view.
   The thread takes the preview's render and the part's by turns, and each part newer than the one shown lands at its own place, so a drag at 100 % shows the parts as they come with the histogram following.
