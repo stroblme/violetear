@@ -1,12 +1,11 @@
 package io.github.stroblme.colibri.ui
 
 import android.app.Activity
-import android.graphics.Bitmap
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
-import androidx.compose.foundation.Image
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.awaitEachGesture
@@ -46,17 +45,23 @@ import androidx.compose.runtime.State
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
+import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshotFlow
 import androidx.compose.runtime.snapshots.Snapshot
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.graphics.drawscope.DrawScope
+import androidx.compose.ui.graphics.drawscope.scale
+import androidx.compose.ui.graphics.drawscope.translate
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.AwaitPointerEventScope
 import androidx.compose.ui.input.pointer.PointerInputScope
@@ -73,11 +78,14 @@ import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.customActions
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.round
 import androidx.compose.ui.unit.toSize
 import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
 import io.github.stroblme.colibri.LibraryModel
 import io.github.stroblme.colibri.LibraryState
+import io.github.stroblme.colibri.Part
+import io.github.stroblme.colibri.Parts
 import io.github.stroblme.colibri.Player
 import io.github.stroblme.colibri.R
 import io.github.stroblme.colibri.Video
@@ -95,6 +103,8 @@ import kotlin.math.abs
 import kotlin.math.pow
 import kotlin.math.roundToInt
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.withContext
 
 /**
@@ -312,18 +322,42 @@ private fun Page(
         model.pictures.fitted(file, constraints.maxWidth, constraints.maxHeight).let { value = (it ?: value.first) to true }
     }
     val zoom = rememberZoom(key, current, onZoomed)
-    val sharp by produceState<Bitmap?>(null, key, current && zoom.value.scale > SHARP_FROM) {
-        value = if (current && zoom.value.scale > SHARP_FROM) model.pictures.sharp(file) else null
-    }
     val (bitmap, decoded) = fitted
     var moves by remember(clip) { mutableStateOf(false) }
     val video = photo.mark == Mark.VIDEO
+    fun shown(on: Size) = fitted.first?.let { Size(it.width.toFloat(), it.height.toFloat()).fitting(on) } ?: on
+    // What a zoom shows sharper over the photo as it was decoded for the screen, and how far one goes.
+    var sharp by remember(key, current) { mutableStateOf<Part?>(null) }
+    var most by remember(key, current) { mutableFloatStateOf(MOST) }
+    LaunchedEffect(key, current, screen) {
+        if (!current || video) return@LaunchedEffect
+        val parts = withContext(Dispatchers.IO) { runCatching { Parts(file) }.getOrNull() }
+        if (parts == null) {
+            snapshotFlow { zoom.value.scale > SHARP_FROM }.collectLatest { on -> sharp = if (on) model.pictures.sharp(file)?.let(::Part) else null }
+        }
+        parts?.use {
+            most = maxOf(MOST, parts.size.width / parts.size.fitting(screen).width)
+            snapshotFlow { zoom.value }.collectLatest { now ->
+                if (now.scale == 1f || (fitted.first?.width ?: 0) >= parts.size.width) {
+                    sharp = null
+                    return@collectLatest
+                }
+                delay(RESTS)
+                val on = shown(screen)
+                val part = withContext(Dispatchers.IO) {
+                    runCatching { parts.part(now.part(on, screen), on.width * now.scale / parts.size.width) }.getOrNull()
+                }
+                // Android may open a HEIC and still read no part of it, so that one is read whole too.
+                sharp = part ?: sharp ?: model.pictures.sharp(file)?.let(::Part)
+            }
+        }
+    }
     val gestures = if (video) {
         // Two fingers are no tap.
         Modifier.clickable(null, null, onClickLabel = if (player?.playing == true) "Pause" else null, onClick = onTap)
             .pointerInput(Unit) { zoomed({ false }) { _, _, _ -> } }
     } else {
-        Modifier.zooms(key, zoom, { on -> fitted.first?.let { Size(it.width.toFloat(), it.height.toFloat()).fitting(on) } ?: on }, onTap)
+        Modifier.zooms(key, zoom, ::shown, onTap, most = { most })
             .then(if (clip == null) Modifier else Modifier.pointerInput(clip) { rested { moves = it } })
     }
     Box(
@@ -343,7 +377,8 @@ private fun Page(
         if (bitmap == null && decoded && !video) Text("This phone cannot show this file", color = Muted, style = MaterialTheme.typography.bodyMedium)
         Box(Modifier.fillMaxSize().zoomed(zoom), contentAlignment = Alignment.Center) {
             if (bitmap != null) {
-                Image((sharp ?: bitmap).let { remember(it) { it.asImageBitmap() } }, contentDescription = null, Modifier.fillMaxSize())
+                val whole = remember(bitmap) { Part(bitmap) }
+                Canvas(Modifier.fillMaxSize()) { for (part in listOfNotNull(whole, sharp)) draw(part, shown(size)) }
             }
             val moving = if (moves && clip != null) {
                 remember(clip) {
@@ -362,10 +397,26 @@ private fun Page(
     }
 }
 
-/** How far a double tap zooms in, how far a pinch may, and from where the photo is decoded larger for it. */
+/** Draw [part] where it lies in a photo that takes [shown] in the middle, whose corner is on a whole pixel. */
+private fun DrawScope.draw(part: Part, shown: Size) {
+    val corner = corner(size, shown).round()
+    translate(corner.x + part.at.left * shown.width, corner.y + part.at.top * shown.height) {
+        scale(part.at.width * shown.width / part.picture.width, part.at.height * shown.height / part.picture.height, Offset.Zero) {
+            drawImage(part.picture.asImageBitmap())
+        }
+    }
+}
+
+/**
+ * How far a double tap zooms in, how far a pinch may, unless the photo has more pixels, and from
+ * where a photo Android reads no parts of is decoded larger for it.
+ */
 private const val DOUBLE_TAP = 2.5f
 private const val MOST = 8f
 private const val SHARP_FROM = 1.2f
+
+/** How long the fingers rest before the part on the screen is decoded. */
+private const val RESTS = 120L
 
 /** How far a second tap that stays down moves to zoom to twice or half as much. */
 private val Doubling = 100.dp
@@ -378,15 +429,27 @@ internal data class Zoom(val scale: Float = 1f, val offset: Offset = Offset.Zero
     /**
      * Zoomed [by] as much again about [at], which stays under the fingers, and moved by [pan], a
      * photo that takes [shown] of the [screen] unzoomed never leaving a gap it could fill but for
-     * its [rim].
+     * its [rim], and [most] times as large at most.
      */
-    fun by(by: Float, at: Offset, pan: Offset, shown: Size, screen: Size, rim: Float = 0f): Zoom {
-        val to = (scale * by).coerceIn(1f, MOST)
+    fun by(by: Float, at: Offset, pan: Offset, shown: Size, screen: Size, rim: Float = 0f, most: Float = MOST): Zoom {
+        val to = (scale * by).coerceIn(1f, most)
         val middle = Offset(screen.width / 2, screen.height / 2)
         val moved = at - middle - (at - middle - offset) * (to / scale) + pan
         val room = { of: Float, on: Float -> ((of * to - on) / 2 + rim).coerceAtLeast(0f) }
         val (x, y) = room(shown.width, screen.width) to room(shown.height, screen.height)
         return Zoom(to, Offset(moved.x.coerceIn(-x, x), moved.y.coerceIn(-y, y)))
+    }
+
+    /** What the [screen] shows of a photo that takes [shown] of it unzoomed, in fractions of the photo. */
+    fun part(shown: Size, screen: Size): Rect {
+        val now = shown * scale
+        val corner = corner(screen, now) + offset
+        return Rect(
+            maxOf(0f, -corner.x / now.width),
+            maxOf(0f, -corner.y / now.height),
+            minOf(1f, (screen.width - corner.x) / now.width),
+            minOf(1f, (screen.height - corner.y) / now.height),
+        )
     }
 }
 
@@ -401,8 +464,8 @@ internal fun rememberZoom(key: Any, current: Boolean, onZoomed: (Boolean) -> Uni
 
 /**
  * Change [zoom] by a pinch, a double tap, a second tap that stays down and moves, and a drag on the
- * photo known by [key], which takes what [shown] says of the screen unzoomed and keeps a [rim]
- * around it. One finger does so only while it is [free] to.
+ * photo known by [key], which takes what [shown] says of the screen unzoomed, keeps a [rim] around
+ * it and gets [most] times as large. One finger does so only while it is [free] to.
  */
 internal fun Modifier.zooms(
     key: Any,
@@ -410,11 +473,12 @@ internal fun Modifier.zooms(
     shown: (screen: Size) -> Size,
     onTap: () -> Unit = {},
     rim: Float = 0f,
+    most: () -> Float = { MOST },
     free: () -> Boolean = { true },
 ): Modifier {
     fun PointerInputScope.change(by: Float, at: Offset, pan: Offset = Offset.Zero) {
         val screen = size.toSize()
-        zoom.value = zoom.value.by(by, at, pan, shown(screen), screen, rim)
+        zoom.value = zoom.value.by(by, at, pan, shown(screen), screen, rim, most())
     }
     // The taps see each finger first, so a second one that zooms drags nothing.
     return pointerInput(key) { zoomed({ zoom.value.scale > 1f && free() }) { by, at, pan -> change(by, at, pan) } }
