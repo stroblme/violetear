@@ -39,7 +39,7 @@ class LibraryModel(app: Application) : AndroidViewModel(app) {
     val state: StateFlow<LibraryState> = _state.asStateFlow()
 
     val recents = Recents(app)
-    val pictures = Pictures(File(app.cacheDir, "thumbnails"))
+    val pictures = Pictures(File(app.cacheDir, "thumbnails"), File(app.cacheDir, "tiles"))
     private val trash = Trash(app)
     private val copies = Copies(app)
 

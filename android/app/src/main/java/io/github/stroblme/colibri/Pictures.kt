@@ -17,20 +17,24 @@ import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.geometry.Size
 import io.github.stroblme.colibri.ffi.thumbnail
 import java.io.File
+import java.util.UUID
 import kotlin.math.ceil
 import kotlin.math.max
 import kotlin.math.min
 import kotlin.math.roundToInt
 import kotlin.math.sqrt
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
 /**
  * The photos' pictures, which Android's own decoder makes, upright and in sRGB as it reads the
  * file's orientation and profile (docs/MOBILE_DESIGN.md says what was measured). What it cannot
- * read, a TIFF or a RAW, the core makes a thumbnail of, kept under [cache].
+ * read, a TIFF or a RAW, the core makes a thumbnail of, kept under [cache], and the tiles made are
+ * kept in [made], which Android may empty.
  */
-class Pictures(private val cache: File) {
+class Pictures(private val cache: File, private val made: File) {
     /** The tiles the grid showed last, bounded so a long scroll holds no more than a short one. */
     private val tiles = object : LruCache<String, Bitmap>(TILE_BYTES) {
         override fun sizeOf(key: String, value: Bitmap) = value.allocationByteCount
@@ -42,9 +46,39 @@ class Pictures(private val cache: File) {
     /** The tile kept of the file [key] names, of whatever size it was made at. */
     fun kept(key: String): Bitmap? = tiles[key]
 
-    /** The picture of [file] whose short edge fills a tile [edge] wide, or `null` where Android reads none. */
+    /** Writes the tiles made, one after the other, which nothing waits for. */
+    private val writing = CoroutineScope(Dispatchers.IO.limitedParallelism(1))
+
+    /** How much was written since [made] was last looked through, which the first write does. */
+    private var written = MADE_STEP
+
+    /**
+     * The picture of [file] whose short edge fills a tile [edge] wide, or `null` where Android reads
+     * none. It is made of the whole photo once and then of the tile kept.
+     */
     suspend fun tile(key: String, file: File, edge: Int): Bitmap? = withContext(making) {
-        picture(file, edge) { width, height -> edge.toFloat() / minOf(width, height) }?.also { tiles.put(key, it) }
+        val scale = { width: Int, height: Int -> edge.toFloat() / minOf(width, height) }
+        val kept = File(made, "${UUID.nameUUIDFromBytes("${file.path} ${file.length()} ${file.lastModified()}".toByteArray())}")
+        val tile = decode(kept, scale = scale)?.takeIf { it.fills(edge) }?.also { kept.setLastModified(System.currentTimeMillis()) }
+            ?: picture(file, edge, software = true, scale)?.let {
+                if (it.fills(edge)) writing.launch { write(it, kept) }
+                // In the memory it is drawn from, which it would have to be read back from to be written.
+                it.copy(Bitmap.Config.HARDWARE, false) ?: it
+            }
+        tile?.also { tiles.put(key, it) }
+    }
+
+    /** Keep [tile] as [file], whole or not at all. */
+    private fun write(tile: Bitmap, file: File) = runCatching {
+        made.mkdirs()
+        val part = File(made, "part")
+        val format = if (tile.hasAlpha()) Bitmap.CompressFormat.PNG else Bitmap.CompressFormat.JPEG
+        check(part.outputStream().use { tile.compress(format, 90, it) })
+        written += part.length()
+        part.renameTo(file)
+        if (written < MADE_STEP) return@runCatching
+        written = 0
+        made.trim(MADE_BYTES - MADE_STEP)
     }
 
     /** The picture of [file] fitted to a screen of [width] × [height]. */
@@ -58,9 +92,9 @@ class Pictures(private val cache: File) {
     }
 
     /** [decode], or where Android reads none the first frame of a video or the core's thumbnail, about [edge] long. */
-    private fun picture(file: File, edge: Int, scale: (Int, Int) -> Float): Bitmap? = decode(file, scale)
+    private fun picture(file: File, edge: Int, software: Boolean = false, scale: (Int, Int) -> Float): Bitmap? = decode(file, software, scale)
         ?: frame(file, edge)
-        ?: runCatching { thumbnail(file.path, cache.path, edge.toUInt()) }.getOrNull()?.let { decode(File(it), scale) }
+        ?: runCatching { thumbnail(file.path, cache.path, edge.toUInt()) }.getOrNull()?.let { decode(File(it), software, scale) }
 
     /** The frame the video [file] starts from as it plays, where Android's own thumbnail is one from its middle. */
     private fun frame(file: File, edge: Int): Bitmap? = runCatching {
@@ -70,19 +104,34 @@ class Pictures(private val cache: File) {
         }
     }.getOrNull()
 
-    /** Decode [file] at the scale [scale] gives its upright size, never enlarged. */
-    private fun decode(file: File, scale: (Int, Int) -> Float): Bitmap? = runCatching {
+    /** Decode [file] at the scale [scale] gives its upright size, never enlarged, into the memory it is drawn from or that of [software]. */
+    private fun decode(file: File, software: Boolean = false, scale: (Int, Int) -> Float): Bitmap? = runCatching {
         ImageDecoder.decodeBitmap(ImageDecoder.createSource(file)) { decoder, info, _ ->
             val (width, height) = info.size.width to info.size.height
             val by = scale(width, height)
             if (by < 1f) decoder.setTargetSize(max(1, (width * by).toInt()), max(1, (height * by).toInt()))
             decoder.setTargetColorSpace(ColorSpace.get(ColorSpace.Named.SRGB))
+            if (software) decoder.allocator = ImageDecoder.ALLOCATOR_SOFTWARE
         }
     }.getOrNull()
 
     private companion object {
         const val TILE_BYTES = 96 shl 20
+        const val MADE_BYTES = 200L shl 20
+        const val MADE_STEP = 10L shl 20
         const val SHARP_PIXELS = 12e6f
+    }
+}
+
+/** This is large enough for a tile [edge] wide. */
+internal fun Bitmap.fills(edge: Int) = minOf(width, height) >= edge * 0.8f
+
+/** Let go of the files in this folder used longest ago, until the rest takes [bytes] at most. */
+internal fun File.trim(bytes: Long) {
+    var left = bytes
+    for ((file, _) in listFiles().orEmpty().map { it to it.lastModified() }.sortedByDescending { it.second }) {
+        left -= file.length()
+        if (left < 0) file.delete()
     }
 }
 

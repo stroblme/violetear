@@ -75,6 +75,7 @@ import io.github.stroblme.colibri.R
 import io.github.stroblme.colibri.ffi.Flag
 import io.github.stroblme.colibri.ffi.Mark
 import io.github.stroblme.colibri.ffi.PhotoRow
+import io.github.stroblme.colibri.fills
 import java.io.File
 import java.time.LocalDate
 import java.time.format.DateTimeFormatter
@@ -313,7 +314,7 @@ private fun Tile(
     val picture = produceState(pictures.kept(key), key, edge) {
         val kept = pictures.kept(key)
         value = kept
-        if (kept == null || minOf(kept.width, kept.height) < edge * 0.8f) pictures.tile(key, File(root, photo.rel), edge)?.let { value = it }
+        if (kept?.fills(edge) != true) pictures.tile(key, File(root, photo.rel), edge)?.let { value = it }
     }
     val name = photo.rel.substringAfterLast('/')
     Box(
