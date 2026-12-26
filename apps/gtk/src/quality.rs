@@ -2,12 +2,11 @@
 //! grid's folder or the whole library, each with its reasons as chips.
 //!
 //! The scan rejects nothing itself. The suspects are selected as the grid's photos are, with the
-//! pointer, Shift, Ctrl and `Ctrl+A` or Select All, the first one whenever a scan leaves none
-//! selected, and Reject Selected, or `X`, rejects them through the culling's writes with Undo in
-//! its toast. Enter or a double-click opens a suspect in the loupe, and `C` compares the selected
-//! suspects, or the one selected with the rest. The scan runs again after
-//! each burst of the library's news, keeping the selection. The thresholds are the config's
-//! `[quality]` table.
+//! pointer, Shift, Ctrl and `Ctrl+A` or Select All, the first one as a scan leaves none selected,
+//! and Reject Selected, or `X`, rejects them through the culling's writes with Undo in its toast.
+//! Enter or a double-click opens a suspect in the loupe, and `C` compares the selected suspects, or
+//! the one selected with the rest. The scan runs again after each burst of the library's news,
+//! keeping the selection. The thresholds are the config's `[quality]` table.
 
 use crate::analysis;
 use crate::cull::{self, Edit};
@@ -366,10 +365,12 @@ impl Quality {
             }
         }
         drop(tiles);
-        crate::grid::splice(&self.store, &self.selection, &old, &items);
-        // The first suspect is picked whenever none is, as in the grid, so the Menu key and the
-        // culling keys always have one.
-        if !items.is_empty() && self.selection.selection().is_empty() {
+        let unselected = self.selection.selection().is_empty();
+        let gone = crate::grid::splice(&self.store, &self.selection, &old, &items);
+        // The first suspect is picked as a scan leaves none selected, so the Menu key and the
+        // culling keys have one, unless the suspects that stay had none, as in the grid.
+        let left_unselected = unselected && gone < old.len();
+        if !items.is_empty() && !left_unselected && self.selection.selection().is_empty() {
             self.selection.select_item(0, true);
         }
         self.stack.set_visible_child_name(match items.is_empty() {
@@ -501,6 +502,12 @@ impl Quality {
     #[cfg(feature = "bench")]
     pub fn select_all(&self) {
         self.selection.select_all();
+    }
+
+    /// Unselect every suspect, as `Ctrl+Shift+A` does.
+    #[cfg(feature = "bench")]
+    pub fn unselect_all(&self) {
+        self.selection.unselect_all();
     }
 
     /// Select every suspect and reject them, as Select All and Reject Selected do.

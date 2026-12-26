@@ -236,12 +236,13 @@
 //!   steps through them (a picture at `<file>.compare.png`) and Escape has gone back. Then it
 //!   rejects them all and prints `bench quality rejected <rel> flag=<f>` as the first copy's
 //!   sidecar reads back, `bench quality kept selected=<n> of=<m>` once the write's news has the
-//!   tab scan again, and `bench quality opened <rel>` once activating that copy, as Enter does,
-//!   shows it in the loupe. It exits 1 unless the copy is a suspect, compare takes the selected
-//!   suspects and goes back to the tab, the copy's sidecar holds the reject, the scan after it
-//!   keeps every suspect selected and the loupe opens on it. Last, with the grid searched down to
-//!   one photo and the tab in front, it prints `bench quality offered compare=true grid=1`,
-//!   exiting 1 where Compare went by the grid's photos instead of the tab's.
+//!   tab scan again, `bench quality unselected kept=true` once a scan left them unselected, and
+//!   `bench quality opened <rel>` once activating that copy, as Enter does, shows it in the loupe.
+//!   It exits 1 unless the copy is a suspect, compare takes the selected suspects and goes back to
+//!   the tab, the copy's sidecar holds the reject, the scans after it keep every suspect selected
+//!   and then none and the loupe opens on it. Last, with the grid searched down to one photo and
+//!   the tab in front, it prints `bench quality offered compare=true grid=1`, exiting 1 where
+//!   Compare went by the grid's photos instead of the tab's.
 //! - `COLIBRI_BENCH_VIDEO=1` with a folder inside `/tmp` whose first video `make drills` made a
 //!   real clip of: opens it in the loupe with Play Videos Automatically off and prints `bench
 //!   video still playing=false frame=640 at=0.0 s muted=true` as it waits muted on its first

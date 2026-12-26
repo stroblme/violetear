@@ -247,7 +247,7 @@ drill_similar() {
 }
 
 drill_quality() {
-	expect 'bench quality opened' "the blurred photo was never a suspect or never rejected or the scan after the rejection lost the selection or Enter never opened it in the loupe" \
+	expect 'bench quality opened' "the blurred photo was never a suspect or never rejected or the scan after the rejection lost the selection or one after an unselect-all made one or Enter never opened it in the loupe" \
 		on_copy COLIBRI_BENCH_QUALITY=1
 }
 

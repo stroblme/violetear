@@ -643,10 +643,26 @@ pub fn quality(window: &Rc<Window>, shot: Option<PathBuf>) {
                 if selected != suspects.len() {
                     fail("quality", "scanning again lost the selection");
                 }
+                quality.unselect_all();
+                quality.refresh();
+            }
+            5 => {
+                let Some(suspects) = quality.listed() else {
+                    return false;
+                };
+                let kept = quality.selected().is_empty();
+                println!("bench quality unselected kept={kept}");
+                if !kept {
+                    fail(
+                        "quality",
+                        "scanning again selected a suspect after none was",
+                    );
+                }
+                quality.select_all();
                 let at = suspects.iter().position(|(rel, _)| rel == BLURRED);
                 quality.activate(at.unwrap_or_default() as u32);
             }
-            5 => {
+            6 => {
                 let shown = window.loupe().and_then(|l| l.item()).map(|i| i.rel());
                 if window.front() != crate::views::Front::Loupe || shown.as_deref() != Some(BLURRED)
                 {
@@ -655,15 +671,15 @@ pub fn quality(window: &Rc<Window>, shot: Option<PathBuf>) {
                 println!("bench quality opened {BLURRED}");
                 let _ = WidgetExt::activate_action(&window.window, "win.rename", None);
             }
-            6 => match window.renaming.borrow().clone() {
+            7 => match window.renaming.borrow().clone() {
                 Some(dialog) => dialog.set_template("{name}-r"),
                 None => return false,
             },
-            7 => match window.renaming.borrow().clone().filter(|d| d.ready()) {
+            8 => match window.renaming.borrow().clone().filter(|d| d.ready()) {
                 Some(dialog) => dialog.confirm(),
                 None => return false,
             },
-            8 => {
+            9 => {
                 if window.renaming.borrow().is_some() {
                     return false;
                 }
@@ -685,7 +701,7 @@ pub fn quality(window: &Rc<Window>, shot: Option<PathBuf>) {
                     grid.search.set_text("DSCF0401");
                 }
             }
-            9 => {
+            10 => {
                 if window.grid().is_none_or(|g| g.store.n_items() != 1) {
                     return false;
                 }
