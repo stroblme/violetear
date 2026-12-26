@@ -239,6 +239,37 @@ pub fn cr3(taken: &str) -> Vec<u8> {
     .concat()
 }
 
+/// An ORF of an Olympus E-M1 taken at `taken` (`YYYY:MM:DD HH:MM:SS`) with no picture in it, whose
+/// maker note holds a preview and so is longer than the first read of a photo over WebDAV.
+pub fn orf(taken: &str) -> Vec<u8> {
+    let mut maker = b"OLYMPUS\0II\x03\0".to_vec();
+    let preview = vec![0xA5; 80 << 10];
+    ifd(&mut maker, vec![(0x0100, 7, preview.len() as u32, preview)]);
+    let camera = |out: &mut Vec<u8>, exif: usize| {
+        let fields = vec![
+            ascii(0x010F, "OLYMPUS IMAGING CORP."),
+            ascii(0x0110, "E-M1"),
+            short(0x0112, &[6]),
+            long(0x8769, exif as u32),
+        ];
+        ifd(out, fields)
+    };
+    let mut out = b"IIRO\x08\0\0\0".to_vec();
+    camera(&mut out, 0);
+    let exif = out.len();
+    out.truncate(8);
+    camera(&mut out, exif);
+    ifd(
+        &mut out,
+        vec![
+            rational(0x829A, 1, 250),
+            ascii(0x9003, taken),
+            (0x927C, 7, maker.len() as u32, maker),
+        ],
+    );
+    out
+}
+
 /// A video as a phone writes one, its movie box after a megabyte of media, filmed at `created` as
 /// a movie box counts it, in seconds since 1904 in UTC, 1920 × 1080 on its side, with `said` as
 /// the boxes that say the rest.

@@ -62,25 +62,19 @@ pub fn read(path: &Path) -> Result<Exif> {
 pub fn read_head(head: &[u8]) -> (Exif, bool) {
     let tiff = matches!(head.get(..4), Some(b"II*\0" | b"MM\0*"));
     let short_tiff = tiff && (head.len() as u64) < TIFF_HEAD;
-    let mut head = Cursor::new(head);
-    let (mut out, cut) = match parse(&mut head) {
+    let (mut out, cut) = match parse(&mut Cursor::new(head)) {
         Ok(exif) => (fill(&exif), short_tiff),
-        Err(_) if head.get_ref().get(4..12) == Some(b"ftypcrx ") => {
-            let exif = raw::cr3_head(head.get_ref());
-            let cut = exif.is_none();
-            (exif.unwrap_or_default(), cut)
-        }
         // The crate says a container ended without EXIF as `NotFound`, and one it does not
-        // parse, as a RAF or a GIF, by that message, while one cut short, as a head is, or broken
-        // fails with any other error.
-        Err(e) => {
+        // parse, as a GIF, by that message, while one cut short, as a head is, or broken fails
+        // with any other error.
+        Err(e) => raw::head(head).unwrap_or_else(|| {
             use ::exif::Error::{InvalidFormat, NotFound};
             let whole = matches!(e, NotFound(_) | InvalidFormat("Unknown image format"));
             (Exif::default(), !whole)
-        }
+        }),
     };
     if out.width == 0 || out.height == 0 {
-        (out.width, out.height) = dimensions::read(&mut head).unwrap_or_default();
+        (out.width, out.height) = dimensions::read(&mut Cursor::new(head)).unwrap_or_default();
     }
     (out, cut)
 }
@@ -545,6 +539,22 @@ mod tests {
         for cut in [16, 40, 300] {
             assert_eq!(read_head(&bytes[..cut]), (Exif::default(), true), "{cut}");
         }
+    }
+
+    /// A maker note that ends past the head costs none of what stands before it.
+    #[test]
+    fn an_orfs_head_reads_as_the_file_does() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("P1010001.ORF");
+        let bytes = crate::testing::orf("2025:08:03 06:43:56");
+        std::fs::write(&path, &bytes).unwrap();
+        let whole = read(&path).unwrap();
+        assert_eq!(whole.taken.unwrap().to_string(), "2025-08-03 06:43:56");
+        assert_eq!((whole.model.as_str(), whole.orientation), ("E-M1", 6));
+        assert!(bytes.len() > 64 << 10);
+        assert_eq!(read_head(&bytes[..64 << 10]), (whole, false));
+        let unknown = [b"FUJIFILMCCD-RAW ", &[0; 100][..]].concat();
+        assert_eq!(read_head(&unknown), (Exif::default(), false));
     }
 
     /// A video says when it was filmed and where, and lies upright, whatever its extension's case.

@@ -367,14 +367,41 @@ pub(crate) fn boxed(kind: &[u8; 4], body: &[&[u8]]) -> Vec<u8> {
     [&size[..], kind, &body].concat()
 }
 
-/// What the first bytes of a CR3 say of it as [`exif`] reads it from the whole file, `None` where
-/// they end before Canon's box in its movie box has said it, which was within the first 41 KB in
-/// 45 samples of 26 cameras (raw.pixls.us).
+/// What `head`, the first bytes of a RAW, say of it as [`exif`] reads it from the whole file, and
+/// whether they end before what says it. `None` for a file that is no CR3, RAF, ORF or RW2, whose
+/// EXIF `kamadak-exif` reads or nothing does.
+///
+/// A CR3 said it within the first 41 KB in 45 samples of 26 cameras, and the other three within
+/// 32 KiB in 67 samples (raw.pixls.us). An ORF's maker note also holds a preview that runs up to
+/// 2 MiB in, which rawler takes in with the rest, so zeros stand for what follows the head.
+pub(crate) fn head(head: &[u8]) -> Option<(Exif, bool)> {
+    const PADDED: usize = 4 << 20;
+    let others = [&b"FUJIFILM"[..], b"IIU\0", b"IIRO", b"IIRS", b"MMOR"];
+    let file = if head.get(4..12) == Some(b"ftypcrx ") {
+        cr3_head(head)
+    } else if others.iter().any(|start| head.starts_with(start)) {
+        let mut padded = head.to_vec();
+        padded.resize(head.len().max(PADDED), 0);
+        Some(padded)
+    } else {
+        return None;
+    };
+    let Some(file) = file else {
+        return Some((Exif::default(), true));
+    };
+    let params = RawDecodeParams::default();
+    let file = RawSource::new_from_shared_vec(Arc::new(file));
+    let read = attempt(&file, |file, decoder| decoder.raw_metadata(file, &params))
+        .inspect_err(|e| tracing::debug!("no EXIF read from a RAW's head: {e}"));
+    Some((read.map_or_else(|_| Exif::default(), |m| fill(&m)), false))
+}
+
+/// A CR3 of what the first bytes of one say of it alone, `None` where they end before Canon's box
+/// in its movie box has said it.
 ///
 /// rawler also asks for the thumbnail and the tracks that follow there, up to 90 KB in, and for a
-/// record at the file's end, which the EXIF does not need. So it is handed a CR3 of what says it
-/// alone.
-pub(crate) fn cr3_head(head: &[u8]) -> Option<Exif> {
+/// record at the file's end, which the EXIF does not need.
+fn cr3_head(head: &[u8]) -> Option<Vec<u8>> {
     let size = |at: usize| Some(u32::from_be_bytes(*head.get(at..)?.first_chunk()?) as usize);
     // Past the head of the movie box, and past that of Canon's box, the first in it, with its uuid.
     let start = size(0)? + 8;
@@ -385,12 +412,7 @@ pub(crate) fn cr3_head(head: &[u8]) -> Option<Exif> {
     end += size(end)?;
     let canon = boxed(b"uuid", &[head.get(start + 8..end)?, &boxed(b"THMB", &[])]);
     let movie = boxed(b"moov", &[&canon, &boxed(b"mvhd", &[&[0; 20]])]);
-    let cr3 = [&head[..start - 8], &movie, &boxed(b"mdat", &[])].concat();
-    let params = RawDecodeParams::default();
-    let file = RawSource::new_from_shared_vec(Arc::new(cr3));
-    let read = attempt(&file, |file, decoder| decoder.raw_metadata(file, &params))
-        .inspect_err(|e| tracing::debug!("no EXIF read from a CR3's head: {e}"));
-    Some(read.map_or_else(|_| Exif::default(), |meta| fill(&meta)))
+    Some([&head[..start - 8], &movie, &boxed(b"mdat", &[])].concat())
 }
 
 /// What `f` reads of `file` through rawler. A panic, as rawler has on paths a cut or damaged file
