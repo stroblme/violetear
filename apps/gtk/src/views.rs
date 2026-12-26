@@ -370,8 +370,9 @@ impl Window {
         held
     }
 
-    /// The item of each photo the window's views hold, by its path: those of [`Self::held`], then the grid's with the partners its closed stacks hide, which
-    /// win, so a tab takes the one item the window has for a photo.
+    /// The item of each photo the window's views hold, by its path: those of [`Self::held`], then
+    /// the grid's with the partners its closed stacks hide, which win, so a tab takes the one item
+    /// the window has for a photo.
     pub(crate) fn shared(&self) -> HashMap<String, Item> {
         let grid: Vec<Item> = self.grid().map(|g| g.items().collect()).unwrap_or_default();
         (self.held().into_iter().chain(self.with_partners(&grid)))
