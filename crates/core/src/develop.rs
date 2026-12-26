@@ -1304,7 +1304,6 @@ mod tests {
         assert!(part(&chart(0.5)) > 1000);
     }
 
-    /// A preview shrunk with Lanczos3 holds negatives and values above 1 at hard edges.
     /// A part renders as the whole photo does, cut to it, with every stage on, a heal reaching in
     /// from beside it and the lens's distortion and TCA, in the middle of the output and at its
     /// corner.
@@ -1441,6 +1440,7 @@ mod tests {
         }
     }
 
+    /// A preview shrunk with Lanczos3 holds negatives and values above 1 at hard edges.
     #[test]
     fn values_outside_zero_to_one_stay_finite_through_every_stage() {
         let input = Rgba32F {
