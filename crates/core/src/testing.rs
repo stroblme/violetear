@@ -174,6 +174,16 @@ pub fn dng(preview: &[u8], orientation: u16, taken: &str) -> Vec<u8> {
     out
 }
 
+/// [`dng`]'s DNG without its preview, whose directory goes by a tag that names none, as rawler
+/// reads no preview of an ORF.
+pub fn bare_dng(preview: &[u8], orientation: u16, taken: &str) -> Vec<u8> {
+    let mut dng = dng(preview, orientation, taken);
+    let sub = [0x4A, 0x01, 4, 0, 1, 0, 0, 0];
+    let at = dng.windows(sub.len()).rposition(|w| w == sub);
+    dng[at.expect("the preview's directory")] += 1;
+    dng
+}
+
 /// The white balance [`dng`]'s light asks for, the share of red, green and blue each photosite
 /// records of a grey, as its DNG's `AsShotNeutral`.
 pub const DNG_NEUTRAL: [f32; 3] = [0.5, 1.0, 0.7];

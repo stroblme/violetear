@@ -694,7 +694,8 @@
 //!   photo on its own and prints `bench raw cell thumbnail=<w>x<h> placeholder=missing` once the
 //!   DNG's cell shows its preview and the zero-byte `IMG_0102.CR3` the broken-image sign, then
 //!   `bench raw loupe shown=600x400 full=600x400 editable=false` once the loupe shows the DNG's
-//!   preview, exiting 1 where it shows another size or offers the RAW to the editor
+//!   preview, exiting 1 where it shows another size or offers the RAW to the editor, and last
+//!   `bench raw bare cell=true developed=300x200 full=600x400` for a DNG that holds no preview
 //!   (`previews.rs`).
 //! - `COLIBRI_BENCH_FRAME=1` (or a folder for a picture of the grid) with a folder inside `/tmp`
 //!   whose first video `make drills` made a real clip of: shows the Family folder and prints

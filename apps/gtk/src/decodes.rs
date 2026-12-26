@@ -1,8 +1,9 @@
 //! What the photo views hold of their photos: each decoded on a worker at the monitor's size
 //! (`decode::decode_scaled`), converted for the screen and kept as a `GdkMemoryTexture`, and
-//! decoded whole for a zoom past that preview. A RAW is its largest embedded picture, as its
-//! thumbnail is made, and a file the core cannot decode is read as GDK reads it, else as its
-//! thumbnail, else held as the reason it cannot be shown.
+//! decoded whole for a zoom past that preview. A RAW is its largest embedded picture, or its
+//! development where it holds none, as its thumbnail is made (`thumb::pixels`), and a file the
+//! core cannot decode is read as GDK reads it, else as its thumbnail, else held as the reason it
+//! cannot be shown.
 //!
 //! The loupe, compare and survey each hold their own, told of each decode as it lands, and the
 //! loupe's keeps each preview in linear light too, which the editor renders from. A photo of a
@@ -10,7 +11,8 @@
 //!
 //! The loupe's store also develops each RAW once its embedded picture has landed, a decode queued
 //! as any other, and holds the development as the RAW's preview in linear light, with the
-//! embedded picture standing in for it until the engine renders it (`loupe/preview.rs`).
+//! embedded picture standing in for it until the engine renders it (`loupe/preview.rs`). A RAW
+//! that holds no picture lands developed, so it is developed once.
 //!
 //! A decode the view no longer wants, as of a photo stepped past, is let go: one still waiting
 //! for a worker never starts, and one already running is dropped as it lands, so a view stepped
@@ -334,10 +336,12 @@ impl Decodes {
                         None if core => full_size(own, edge, file),
                         None => own,
                     };
+                    // A RAW's development in linear light is all the loupe's store asks of it.
+                    let developed = pixels.is_some() && item.photo().kind == Kind::Raw;
                     Shown::Photo {
                         texture,
                         full,
-                        more: full.0 > own.0,
+                        more: full.0 > own.0 && !developed,
                         pixels,
                     }
                 }
@@ -443,8 +447,9 @@ impl Decodes {
                 }
                 let path = source.file(&asked).ok()?;
                 match Kind::of(&path) {
-                    Some(Kind::Raw) => (thumb::pixels(&path, u32::MAX).ok()).map(|(rgba, _)| {
-                        srgb_texture(rgba.width(), rgba.height(), rgba.into_raw())
+                    Some(Kind::Raw) => (thumb::pixels(&path, u32::MAX).ok()).map(|shown| {
+                        let (w, h) = shown.rgba.dimensions();
+                        srgb_texture(w, h, shown.rgba.into_raw())
                     }),
                     _ => decode::decode(&path).ok().map(|d| texture(&d.pixels)),
                 }
@@ -549,15 +554,16 @@ pub fn edge(widget: &impl IsA<gtk::Widget>) -> u32 {
 }
 
 /// A photo for the screen: its texture, its linear pixels where the core decoded it, and the
-/// upright size of a RAW's embedded picture whole.
+/// upright size of a RAW's embedded picture, or of the RAW developed in its place, whole.
 pub type Loaded = (gdk::Texture, Option<Arc<Rgba32F>>, Option<(i32, i32)>);
 
 /// The photo at `rel` for the screen at most `edge` pixels either way: through the core, else as
 /// GDK reads it, else its thumbnail. The core's decode comes with its linear pixels, which tell a
 /// zoom it can ask the core for every pixel and the editor it can edit the photo. A RAW comes as
 /// its largest embedded picture with that picture's whole upright size, which a zoom counts in
-/// until RAW development exists. A video or a RAW is never read by GDK, which would read the
-/// whole file, before finding a video is no image, and a video elsewhere is never fetched whole.
+/// until its development lands, or developed where it holds none. A video or a RAW is never read by
+/// GDK, which would read the whole file, before finding a video is no image, and a video elsewhere
+/// is never fetched whole.
 pub fn load(source: &Source, rel: &str, edge: u32) -> Result<Loaded, String> {
     let kind = Kind::of(Path::new(rel));
     let path = match kind == Some(Kind::Video) && source.local().is_none() {
@@ -566,9 +572,11 @@ pub fn load(source: &Source, rel: &str, edge: u32) -> Result<Loaded, String> {
     };
     let e = match (kind, path.as_deref()) {
         (Some(Kind::Raw), Some(path)) => match thumb::pixels(path, edge) {
-            Ok((rgba, (w, h))) => {
-                let texture = srgb_texture(rgba.width(), rgba.height(), rgba.into_raw());
-                return Ok((texture, None, Some((w as i32, h as i32))));
+            Ok(shown) => {
+                let (w, h) = shown.rgba.dimensions();
+                let texture = srgb_texture(w, h, shown.rgba.into_raw());
+                let whole = (shown.whole.0 as i32, shown.whole.1 as i32);
+                return Ok((texture, shown.developed.map(Arc::new), Some(whole)));
             }
             Err(e) => e.to_string(),
         },

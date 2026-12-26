@@ -12,10 +12,11 @@ use std::rc::Rc;
 use std::time::Duration;
 
 /// The generated library's folder of RAW+JPEG pairs, the JPEG the drill writes a DNG of beside
-/// it, and the pair whose zero-byte CR3 stays.
+/// it, one with a preview and one without, and the pair whose zero-byte CR3 stays.
 const ALPS: &str = "2025/2025-08 Alps";
 const JPEG: &str = "IMG_0106.JPG";
 const DNG: &str = "IMG_0106.DNG";
+const BARE: &str = "BARE_0106.DNG";
 const EMPTY: &str = "IMG_0102.CR3";
 
 /// The generated library's folder of videos, the first of which `make drills` makes a real clip
@@ -29,8 +30,10 @@ const NO_CLIP: &str = "PXL_20260101_154500000.mp4";
 /// DNG's cell shows its preview and the zero-byte CR3's the broken-image sign. Then open the DNG
 /// in the loupe and print `bench raw loupe developed=<w>x<h> full=<w>x<h> colours=true` once it
 /// shows the development at half size, the RAW's whole size counted, in the colours of the JPEG
-/// it recorded one EV up. Then edit it ([`edit_raw`]). A folder in place of `1` takes pictures of
-/// the grid, the loupe and the Edit pane into it.
+/// it recorded one EV up. Then edit it ([`edit_raw`]), and print `bench raw bare cell=true
+/// developed=<w>x<h> full=<w>x<h>` once a DNG that holds no preview shows its development in its
+/// cell and the loupe. A folder in place of `1` takes pictures of the grid, the loupe and the Edit
+/// pane into it.
 pub fn raw(window: &Rc<Window>, shots: PathBuf) {
     let window = window.clone();
     glib::spawn_future_local(async move {
@@ -44,6 +47,8 @@ pub fn raw(window: &Rc<Window>, shots: PathBuf) {
             .unwrap_or_default();
         let dng = colibri_core::testing::dng(&jpeg, 1, &taken);
         std::fs::write(alps.join(DNG), dng).unwrap_or_else(|e| fail("raw", &e.to_string()));
+        let bare = colibri_core::testing::bare_dng(&jpeg, 1, &taken);
+        std::fs::write(alps.join(BARE), bare).unwrap_or_else(|e| fail("raw", &e.to_string()));
         window.show_folder(ALPS);
         if window.shell.config.borrow().stacks
             && let Some(grid) = window.grid()
@@ -113,6 +118,33 @@ pub fn raw(window: &Rc<Window>, shots: PathBuf) {
         }
         picture(&window, &shots, "raw-loupe.png").await;
         edit_raw(&window, &root, &shots).await;
+
+        let at = (window.grid()).and_then(|g| g.items().position(|i| i.rel().ends_with(BARE)));
+        window.open_loupe(at.unwrap_or_else(|| fail("raw", "the grid lost the bare DNG")) as u32);
+        let why = "the DNG that holds no preview never showed its development";
+        let (texture, full, cell) = soon(&win, 30, "raw", why, || {
+            let loupe = window.loupe()?;
+            loupe.pixels()?;
+            let cell = loupe.item()?.thumbnail().is_some();
+            match loupe.viewer().shown() {
+                Some(Shown::Photo { texture, full, .. }) => Some((texture, full, cell)),
+                _ => None,
+            }
+        })
+        .await;
+        println!(
+            "bench raw bare cell={cell} developed={}x{} full={}x{}",
+            texture.width(),
+            texture.height(),
+            full.0,
+            full.1
+        );
+        if !cell || texture.width() != 300 || full != (600, 400) {
+            fail(
+                "raw",
+                "the DNG that holds no preview was not developed in its place",
+            );
+        }
         quit(&win);
     });
 }

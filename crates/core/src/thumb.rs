@@ -13,12 +13,13 @@ use std::io::{BufReader, Write as _};
 use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::{DirBuilderExt, MetadataExt};
 use std::path::{Path, PathBuf};
-use std::sync::OnceLock;
+use std::sync::{Condvar, Mutex, MutexGuard, OnceLock, PoisonError};
 
-use image::metadata::Orientation;
 use rayon::prelude::*;
 
-use crate::decode::{self, Source};
+use crate::decode::{self, Rgba32F, Source};
+use crate::develop::{self, Params, Pipeline};
+use crate::export::available_memory;
 use crate::photo::Kind;
 use crate::{Error, Result, color, raw};
 
@@ -48,10 +49,10 @@ pub fn size_for(edge_px: u32) -> u32 {
 /// made first unless a valid one is there, by colibri or another app.
 ///
 /// It is the spec's smallest size that holds `edge_px` × `edge_px`, 1024 at most, and a smaller
-/// photo is never grown. A RAW's is made from its largest embedded picture, and colibri makes
-/// none for a video, so for those one another app made at another size stands in first, the
-/// nearest larger first. A photo that does not decode is noted as failed, and a note that still
-/// stands for it fails at once.
+/// photo is never grown. A RAW's is made of its largest embedded picture or its development
+/// ([`pixels`]), and colibri makes none for a video, so for those one another app made at another
+/// size stands in first, the nearest larger first. A photo that does not decode is noted as failed,
+/// and a note that still stands for it fails at once.
 pub fn thumbnail(root: &Path, path: &Path, edge_px: u32) -> Result<PathBuf> {
     let Entry {
         path,
@@ -197,7 +198,7 @@ pub fn thumbnails_while(
     done: impl Fn(&Path, Result<PathBuf>) + Sync,
 ) {
     let cores = std::thread::available_parallelism().map_or(1, |n| n.get());
-    let most = at_once(crate::export::available_memory(), cores);
+    let most = at_once(available_memory(), cores);
     capped(paths, most, |path| match wanted(path) {
         true => done(path, thumbnail(root, path, edge_px)),
         false => done(path, Err(Error::Cancelled)),
@@ -284,8 +285,7 @@ fn render(path: &Path, edge: u32, keys: &[(&str, String)]) -> Result<Vec<u8>> {
         );
         return Err(Error::Thumb(why));
     }
-    let (rgba, _) = pixels(path, edge)?;
-    encode(path, &rgba, keys)
+    encode(path, &pixels(path, edge)?.rgba, keys)
 }
 
 /// A PNG of `path`'s `rgba`, holding `keys` as tEXt chunks.
@@ -307,34 +307,96 @@ fn encode(path: &Path, rgba: &image::RgbaImage, keys: &[(&str, String)]) -> Resu
     Ok(png)
 }
 
+/// A photo upright in sRGB, as a thumbnail or a view shows it.
+pub struct Picture {
+    pub rgba: image::RgbaImage,
+    /// The photo's upright size whole, which a shrunk picture is smaller than.
+    pub whole: (u32, u32),
+    /// What `rgba` was rendered from in linear light, where it is a RAW's development.
+    pub developed: Option<Rgba32F>,
+}
+
 /// `path` upright in sRGB no longer than `edge` either way, as a thumbnail holds it, shrunk in
-/// the file's own colours before they are converted, beside the upright size it has whole.
+/// the file's own colours before they are converted.
 ///
-/// A RAW is its largest embedded picture, which is how the loupe shows one too, at the screen's
-/// size, until RAW development exists.
-pub fn pixels(path: &Path, edge: u32) -> Result<(image::RgbaImage, (u32, u32))> {
+/// A RAW is its largest embedded picture, which stands in for its development in the loupe too.
+/// One that holds none rawler reads, as an ORF, is developed at half its size in its place, or
+/// whole for an `edge` of `u32::MAX`, and rendered as the loupe renders an untouched RAW.
+pub fn pixels(path: &Path, edge: u32) -> Result<Picture> {
+    let source = match Kind::of(path) {
+        Some(Kind::Raw) => match raw::preview(path) {
+            Ok(Some(source)) => source,
+            // Damaged or of no kind rawler reads, which its development says best.
+            Ok(None) | Err(Error::Decode(_)) => return developed(path, edge),
+            Err(e) => return Err(e),
+        },
+        _ => decode::read(path)?,
+    };
     let Source {
         image,
         mut icc,
         orientation,
         ..
-    } = match Kind::of(path) {
-        Some(Kind::Raw) => raw::preview(path)?,
-        _ => decode::read(path)?,
-    };
-    let whole = (image.width(), image.height());
-    let whole = match orientation {
-        Orientation::Rotate90
-        | Orientation::Rotate270
-        | Orientation::Rotate90FlipH
-        | Orientation::Rotate270FlipH => (whole.1, whole.0),
-        _ => whole,
-    };
+    } = source;
+    let whole = decode::upright((image.width(), image.height()), orientation);
     let mut image = decode::shrink(image, edge, true)?;
     image.apply_orientation(orientation);
     let mut rgba = image.into_rgba8();
     color::to_srgb8_fast(&mut rgba, &mut icc);
-    Ok((rgba, whole))
+    Ok(Picture {
+        rgba,
+        whole,
+        developed: None,
+    })
+}
+
+/// The RAW at `path` developed for [`pixels`], whole without its linear light, which would hold
+/// it twice.
+fn developed(path: &Path, edge: u32) -> Result<Picture> {
+    let baseline = Params::baseline(Kind::Raw);
+    let picture = |pixels: &Rgba32F, whole, developed| Picture {
+        rgba: image::RgbaImage::from_raw(pixels.width, pixels.height, color::to_srgb8(pixels))
+            .expect("four bytes a pixel"),
+        whole,
+        developed,
+    };
+    if edge == u32::MAX {
+        let whole = develop::render(path, &baseline)?;
+        return Ok(picture(&whole.pixels, whole.size, None));
+    }
+    let bytes = std::fs::metadata(path)
+        .map_err(|e| Error::io(path.display(), e))?
+        .len();
+    let half = in_turn(bytes * PEAK, || decode::decode_scaled(path, edge))?;
+    let mut pipeline = Pipeline::new(half.pixels.clone()).with_raw(true);
+    let rendered = pipeline.render(&baseline);
+    Ok(picture(rendered, half.size, Some(half.pixels)))
+}
+
+/// The memory a development takes at its peak for each byte of its RAW, the most measured of any
+/// but the smallest.
+const PEAK: u64 = 18;
+
+/// Run `develop`, which takes `bytes` of memory, once the developments running leave it room in a
+/// quarter of the memory available, or alone where none leaves that much, so a grid of RAWs that
+/// hold no picture never holds more of them at once than the machine takes.
+///
+/// It runs on a thread of its own, as a thumbnail thread waiting for its rows would take up
+/// another photo meanwhile (`capped`), whose wait here would then keep the first from ending.
+fn in_turn<T: Send>(bytes: u64, develop: impl FnOnce() -> T + Send) -> T {
+    static TAKEN: Mutex<u64> = Mutex::new(0);
+    static FREED: Condvar = Condvar::new();
+    let taken = || -> MutexGuard<u64> { TAKEN.lock().unwrap_or_else(PoisonError::into_inner) };
+    let full = |taken: &mut u64| {
+        let room = available_memory().map_or(u64::MAX, |free| (free + *taken) / 4);
+        *taken > 0 && *taken + bytes > room
+    };
+    let waited = FREED.wait_while(taken(), full);
+    *waited.unwrap_or_else(PoisonError::into_inner) += bytes;
+    let done = std::thread::scope(|scope| scope.spawn(develop).join());
+    *taken() -= bytes;
+    FREED.notify_all();
+    done.unwrap_or_else(|panic| std::panic::resume_unwind(panic))
 }
 
 /// Write `png` to `thumb` through a temp file renamed over it, so no reader sees half of one.
@@ -403,6 +465,29 @@ mod tests {
         assert!(most.into_inner() <= 3);
     }
 
+    /// Each takes more than the machine has, so they run one after the other, also where a thread
+    /// of the pool would take up another meanwhile.
+    #[test]
+    fn developments_the_memory_does_not_hold_together_take_turns() {
+        use std::sync::atomic::{AtomicUsize, Ordering::SeqCst};
+        let (now, most, made) = (
+            AtomicUsize::new(0),
+            AtomicUsize::new(0),
+            AtomicUsize::new(0),
+        );
+        capped(&vec![PathBuf::new(); 64], usize::MAX, |_| {
+            in_turn(1 << 50, || {
+                most.fetch_max(now.fetch_add(1, SeqCst) + 1, SeqCst);
+                (0..64)
+                    .into_par_iter()
+                    .for_each(|_| std::thread::sleep(Duration::from_micros(50)));
+                now.fetch_sub(1, SeqCst);
+            });
+            made.fetch_add(1, SeqCst);
+        });
+        assert_eq!((most.into_inner(), made.into_inner()), (1, 64));
+    }
+
     #[test]
     fn a_thumbnail_is_reused_until_its_photo_changes() {
         let dir = tempfile::tempdir().unwrap();
@@ -459,7 +544,7 @@ mod tests {
     /// The fixture JPEG is turned by its own EXIF, which a preview's decode leaves aside, and the
     /// DNG turns its preview the same way by its own orientation.
     #[test]
-    fn a_raws_thumbnail_is_its_preview_turned_by_the_raws_orientation() {
+    fn a_raws_thumbnail_is_its_preview_or_its_development_turned_by_the_raws_orientation() {
         let dir = tempfile::tempdir().unwrap();
         let root = dir.path().join("thumbnails");
         let jpeg = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/IMG_0104.JPG");
@@ -471,10 +556,30 @@ mod tests {
         )
         .unwrap();
 
-        let (pixels, whole) = pixels(&raw, 1024).unwrap();
-        assert_eq!(whole, (400, 600));
-        assert_eq!(pixels, super::pixels(&jpeg, 1024).unwrap().0);
+        let shown = pixels(&raw, 1024).unwrap();
+        assert_eq!((shown.whole, shown.developed.is_none()), ((400, 600), true));
+        assert_eq!(shown.rgba, pixels(&jpeg, 1024).unwrap().rgba);
         let thumb = thumbnail(&root, &raw, 168).unwrap();
+        assert_eq!(image::image_dimensions(&thumb).unwrap(), (170, 256));
+
+        // One that holds no preview is developed in its place, at half its size.
+        let bare = dir.path().join("IMG_0105.DNG");
+        let dng = crate::testing::bare_dng(&preview, 6, "2025:08:03 06:43:56");
+        std::fs::write(&bare, dng).unwrap();
+        let shown = pixels(&bare, 1024).unwrap();
+        assert_eq!(
+            (shown.whole, shown.rgba.dimensions()),
+            ((400, 600), (200, 300))
+        );
+        assert_eq!(
+            shown.developed.map(|p| (p.width, p.height)),
+            Some((200, 300))
+        );
+        assert_eq!(
+            pixels(&bare, u32::MAX).unwrap().rgba.dimensions(),
+            (400, 600)
+        );
+        let thumb = thumbnail(&root, &bare, 168).unwrap();
         assert_eq!(image::image_dimensions(&thumb).unwrap(), (170, 256));
 
         let placeholder = dir.path().join("IMG_0102.CR3");

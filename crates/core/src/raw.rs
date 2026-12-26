@@ -44,8 +44,9 @@ const HEAD: u64 = 8 << 20;
 const CR3: &[u8] = b"ftypcrx ";
 
 /// `path`'s largest embedded picture as it is stored, the full-size one where rawler finds one,
-/// else its preview, else its thumbnail, with the orientation the RAW's metadata gives it.
-pub(crate) fn preview(path: &Path) -> Result<Source> {
+/// else its preview, else its thumbnail, with the orientation the RAW's metadata gives it. `None`
+/// where rawler reads none, as of an ORF, whose development stands in for it (`thumb::pixels`).
+pub(crate) fn preview(path: &Path) -> Result<Option<Source>> {
     let params = RawDecodeParams::default();
     let found = read(path, |file, decoder, whole| {
         // Read first, so a head that lacks it fails before a preview is decoded for nothing.
@@ -71,16 +72,14 @@ pub(crate) fn preview(path: &Path) -> Result<Source> {
             orientation.unwrap_or(Orientation::NoTransforms),
         )))
     })?;
-    let (image, orientation) =
-        found.ok_or_else(|| Error::Decode(format!("{}: it holds no preview", path.display())))?;
-    Ok(Source {
+    Ok(found.map(|(image, orientation)| Source {
         image,
         icc: None,
         exif: None,
         xmp: None,
         iptc: None,
         orientation,
-    })
+    }))
 }
 
 /// How much brighter a development is than the sensor's scale, one EV, since a camera meters

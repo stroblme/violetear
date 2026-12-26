@@ -422,7 +422,8 @@ fn render(slide: &Slide, edge: u32) -> Result<gdk::Texture, String> {
         return Ok(texture);
     };
     let input = Arc::try_unwrap(pixels).unwrap_or_else(|shared| (*shared).clone());
-    let mut pipeline = Pipeline::new(input).with_lens(slide.lens.clone());
+    let raw = Kind::of(slide.rel.as_ref()) == Some(Kind::Raw);
+    let mut pipeline = (Pipeline::new(input).with_lens(slide.lens.clone())).with_raw(raw);
     Ok(decodes::texture(pipeline.render(&slide.params)))
 }
 
