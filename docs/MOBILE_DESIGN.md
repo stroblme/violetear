@@ -83,6 +83,8 @@ Around that sit a gallery over a library folder, a remote control for the camera
 ### Selection
 
 - A long press selects a photo, further taps add or take away, and a selected tile lies inset on the accent.
+  A finger that moves on from there without lifting selects every photo up to the one it is at and lets go of them again as it comes back, while what was selected before stays so.
+  Near the top and the foot the grid scrolls on by itself, faster the nearer the finger is to the edge.
 - The bar at the foot says how many are selected and offers Share, Rate and Delete, in the same row a photo full screen has (user request 2026-12-24).
 - Rate is one star, filled and in the accent where the photo or every photo selected has a rating or a flag, and a tap opens the stars and the flags above the row, where the ones every photo has are lit.
   They stay open after a choice, so a wrong star is put right at once, and another tap on Rate closes them.
@@ -92,6 +94,7 @@ Around that sit a gallery over a library folder, a remote control for the camera
 - A tap opens a photo full screen on black in both themes, since a white page around a photo makes it look darker than it is.
 - A swipe sideways steps through the list the grid showed, a pinch or a double tap zooms, one tap hides and shows the bars with the system's, and Back returns to the grid at that photo.
   A second tap that stays down and moves zooms about the place tapped, in as it goes down and out as it goes up, twice as much every 100 dp (user request 2026-12-25).
+  Once the fingers rest, a zoomed photo shows the part on the screen from its own pixels, over the soft picture that shows until then, and a zoom reaches at least one pixel of the photo to one of the screen.
 - Edit, Share, Rate, Delete and Details sit in one row at the foot, Edit for a photo alone and not a video, and a tap on the last star given or on the flag set takes it away.
 - The stars and the flags are folded away as a photo opens and stay as they were left from photo to photo, and the line under the name ends with what is set, as the photo's tile shows it.
 - The bars take the dark theme's accent in both themes, since the light one would hardly show on the black.
@@ -99,6 +102,7 @@ Around that sit a gallery over a library folder, a remote control for the camera
 - Details lists the capture time, the camera and lens, the exposure, the size, the folder and the place, only what is known.
 - A video shows its first frame until Play starts it in its place, with its sound, and none plays by itself.
   A tap pauses it with the bars shown and the next goes on without them, while Play leaves them as they are.
+  Headphones that are unplugged pause it with the bars shown too, so it never goes on out of the phone's speaker, and a muted one plays on.
   A bar over the action row seeks and shows the time gone and the whole time, and its mute button holds for the next videos too until Photo closes.
   A video ends on its first frame with the bars shown, and one that is swiped away, left with Back or covered by another app stops.
   It keeps its place for the next tap after another app and plays on through a turn of the phone, and the screen stays on only while it plays.
@@ -115,6 +119,7 @@ Around that sit a gallery over a library folder, a remote control for the camera
 - A finger resting on the photo shows the original until it lifts, under every tool.
 - The photo zooms under Auto and Looks as it does in Photo (user request 2026-12-25), and a finger that moves then drags it.
   Under Crop two fingers zoom and move it, while one finger stays the crop's, whose handles and lines are as large on the screen as unzoomed.
+  A pinch leaves the crop and the steps to undo as they were before its first finger landed, also where that one moved ahead of the second.
   A zoom stays through an adjustment, an undo of one and the dial, and the photo is fitted again as a crop or a turn frames it anew and as the crop tool opens and closes.
   It enlarges the preview alone, so it shows no more than the preview holds.
 - Auto switches Auto Exposure and Auto White Balance on, and a second tap switches one off and puts back what it replaced.
@@ -167,6 +172,7 @@ Around that sit a gallery over a library folder, a remote control for the camera
 - A tap on the picture focuses there with the camera's AF frames drawn as on the desktop, and a cross in the picture's corner hands the point back to the camera.
 - A setting opens a list that starts at its value and leaves the picture in sight.
   What is picked shows muted over a thin bar until the camera reports it, and goes back after five seconds with a word on it as on the desktop.
+  The value it stood at is asked for as well where it is picked again before that, so the camera ends at the value picked last.
 - The session's newest photo stands small beside the shutter and opens in Photo, from where Back returns to the camera.
   There is no counter and no line about the last shot (user decision 2026-12-23).
 - Photos that could not be saved are told over the picture with their reason and Try again, and the `Snackbar` says everything else that could not be done.
@@ -184,6 +190,7 @@ Around that sit a gallery over a library folder, a remote control for the camera
 - A check marks a photo the library has, and a RAW alone is dimmed under its RAW mark and cannot be picked, with the reason in the `Snackbar`.
 - An empty card is said in place of the grid, and a card that cannot be read in the session's words with Try again, which stand under the last photo where the listing broke off later.
 - A tap opens a photo on black and a long press selects as in the library, and the selection's bar says how many are picked and their size over Fetch.
+  A finger that moves on selects a range as it does there, which leaves out a RAW alone.
 - An opened photo shows its small preview at once and the large one in its very place as it comes, under a thin bar until then.
   It zooms as a photo of the library does (user request 2026-12-24), a second tap that moves included, though out of the preview alone, so the camera is asked for nothing larger and a zoom stays as the large one comes.
 - While a fetch runs, a line at the foot says which photo it is at, with a bar for all their bytes and Stop, and the notification says the same with its own Stop in place of Disconnect.
@@ -246,6 +253,9 @@ Around that sit a gallery over a library folder, a remote control for the camera
   Its records hold what a screen shows and no more, so a photo crosses as its path, its partners', its capture day, its rating and its marks, and Details reads the rest of the one photo it shows.
 - **Pictures** are made by Android's own decoder (`ImageDecoder`), which took 240 ms and 10 MB for a tile of a 33 MP JPEG on the emulator where the core took 620 ms and 105 MB, and 340 ms where the core took 560 ms for a full screen, both turning the photo upright and reading its colour profile.
   A TIFF or a RAW it cannot read comes from the core's thumbnail, and a video's first frame from Android.
+  The part of a zoomed photo comes from Android's `BitmapRegionDecoder`, no larger than the screen shows it, so a 33 MP photo holds 7.6 MB more while zoomed and nothing more once it is fitted again (2026-12-26).
+  That decoder turns nothing upright, so the app turns the part as `ImageDecoder` turns the whole photo, a JPEG and a WebP by their EXIF, a HEIC by its container alone and a PNG never.
+  A photo it reads no part of, as an AVIF and on the emulator a HEIC stored higher than wide, is decoded whole for a zoom at 12 MP at most.
   Tiles are made four at a time off the main thread, one that left the screen before its turn is dropped, and 96 MB of them are kept in memory.
   The rows half a screen ahead are made while a frame has time left, and a picture that lands is only drawn, with nothing composed or laid out again.
 - **Videos** are played by Android's own `MediaPlayer`, which adds nothing to the app, on a view that stays clear until its first frame, so the picture below it shows until then.
