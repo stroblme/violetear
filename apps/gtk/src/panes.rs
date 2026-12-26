@@ -421,6 +421,9 @@ impl Window {
         if let Some(survey) = self.survey.borrow().clone() {
             survey.follow();
         }
+        if let Some(groups) = self.groups.borrow().clone() {
+            groups.follow();
+        }
         self.sync_info();
         self.sync_tree();
     }

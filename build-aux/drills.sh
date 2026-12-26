@@ -288,7 +288,7 @@ drill_analysis() {
 }
 
 drill_similar() {
-	expect 'bench similar duplicates=1' "the copies of a photo were never grouped with it or the grid made items of its own for the tab's photos or the tab never listed a copy added later or lost its active photo looking again or Enter never opened it in the loupe" \
+	expect 'bench similar duplicates=1' "the copies of a photo were never grouped with it or the grid made items of its own for the tab's photos or the tab never listed a copy added later or lost its active photo looking again or looked again behind the grid or held the operation bar for a cull or Enter never opened it in the loupe" \
 		on_copy COLIBRI_BENCH_SIMILAR=1
 }
 

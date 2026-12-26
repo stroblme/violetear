@@ -201,6 +201,8 @@ pub fn similar(window: &Rc<Window>, shot: Option<PathBuf>) {
     const TWIN: &str = "2025/2025-08 Alps/IMG_0102-twin.JPG";
     let done = Rc::new(std::cell::Cell::new(false));
     let (mut step, mut last, mut waited) = (0, String::new(), 0);
+    // The finds the tab asked, and those that held the operation bar.
+    let mut looks = (0, 0);
     poll(window, move |window| {
         let Some(root) = ready(window, 1, "similar") else {
             return false;
@@ -419,19 +421,36 @@ pub fn similar(window: &Rc<Window>, shot: Option<PathBuf>) {
                     fail("similar", &format!("cannot copy {PAIRED}: {e}"));
                 }
                 window.show_folder("2026");
+                (looks, waited) = (groups.looks(), 0);
             }
-            // Rated in the tab, it reaches its CR3 while Preferences say so, and not once off.
+            // Behind the grid the tab leaves the library alone, and lists the copy once in front.
             11 => {
-                let Some(groups) = window.groups.borrow().clone() else {
+                if !measured(window, &[TWIN]) {
                     return false;
-                };
+                }
+                waited += 1;
                 let shown = window
                     .grid()
                     .is_some_and(|g| g.settled() && g.folder() == "2026");
-                if !shown || !listed(window).is_some_and(|g| together(&g, &[PAIRED, TWIN])) {
+                let Some(groups) = groups.filter(|_| shown && waited > 50) else {
                     return false;
+                };
+                let behind = groups.looks().0 - looks.0;
+                println!("bench similar behind looks={behind}");
+                if behind != 0 {
+                    fail("similar", "the tab looked again behind the grid");
                 }
                 window.bring_child(&groups.page);
+            }
+            // Rated in the tab, it reaches its CR3 while Preferences say so, and not once off.
+            12 => {
+                let Some(groups) = window.groups.borrow().clone() else {
+                    return false;
+                };
+                if !listed(window).is_some_and(|g| together(&g, &[PAIRED, TWIN])) {
+                    return false;
+                }
+                looks = groups.looks();
                 groups.activate(PAIRED);
                 groups.press(gdk::Key::_2);
                 window.shell.update(|c| c.cull_partners = false);
@@ -454,24 +473,33 @@ pub fn similar(window: &Rc<Window>, shot: Option<PathBuf>) {
             }
             // Renamed from the tab while the grid shows another folder, the pair's items take
             // their new names at once, and a cull in the tab reaches the RAW under its new one.
-            12 => {
+            13 => {
                 let Some(groups) = window.groups.borrow().clone().filter(|_| done.get()) else {
                     return false;
                 };
+                // The cull's news has the tab look again, which reads no photo.
+                let now = groups.looks();
+                if now.0 == looks.0 || listed(window).is_none() {
+                    return false;
+                }
+                println!("bench similar culled bars={}", now.1 - looks.1);
+                if now.1 != looks.1 {
+                    fail("similar", "the operation bar came up for a cull");
+                }
                 done.set(false);
                 window.shell.update(|c| c.cull_partners = true);
                 groups.activate(PAIRED);
                 let _ = WidgetExt::activate_action(&window.window, "win.rename", None);
             }
-            13 => match window.renaming.borrow().clone() {
+            14 => match window.renaming.borrow().clone() {
                 Some(dialog) => dialog.set_template("{name}-r"),
                 None => return false,
             },
-            14 => match window.renaming.borrow().clone().filter(|d| d.ready()) {
+            15 => match window.renaming.borrow().clone().filter(|d| d.ready()) {
                 Some(dialog) => dialog.confirm(),
                 None => return false,
             },
-            15 => {
+            16 => {
                 if window.renaming.borrow().is_some() {
                     return false;
                 }
@@ -508,7 +536,7 @@ pub fn similar(window: &Rc<Window>, shot: Option<PathBuf>) {
             }
             // A title left in its entry in the tab reaches the RAW beside it there, though the grid
             // is in front by the time it is written.
-            16 => {
+            17 => {
                 let Some(groups) = window.groups.borrow().clone().filter(|_| done.get()) else {
                     return false;
                 };
@@ -533,7 +561,7 @@ pub fn similar(window: &Rc<Window>, shot: Option<PathBuf>) {
                     done.set(true);
                 });
             }
-            17 => return done.get(),
+            18 => return done.get(),
             _ => return false,
         }
         step += 1;

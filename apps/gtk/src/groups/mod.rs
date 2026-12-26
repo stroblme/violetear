@@ -2,12 +2,12 @@
 //! bytes, or of photos that look alike, each a row of its photos with their names, folders and
 //! sizes, and for similar ones how many bits each lies from the group's first.
 //!
-//! The groups come from the library on a worker, newest first, and again after each burst of its
-//! news, and each row lays out the photos of the group it is bound to, so only the rows on screen
-//! hold tiles. The arrows move the photo the culling keys act on, outlined in the accent colour,
-//! Enter opens it in the loupe, `C` compares it with the rest of its group, and Reject All but the
-//! Best (`B`) keeps a group's highest rated photo, the largest and then the oldest of those rated
-//! alike, and rejects the rest.
+//! The groups come from the library on a worker, newest first, and again after its news while the
+//! tab is in front, or as it comes to the front after some, and each row lays out the photos of the
+//! group it is bound to, so only the rows on screen hold tiles. The arrows move the photo the
+//! culling keys act on, outlined in the accent colour, Enter opens it in the loupe, `C` compares it
+//! with the rest of its group, and Reject All but the Best (`B`) keeps a group's highest rated
+//! photo, the largest and then the oldest of those rated alike, and rejects the rest.
 
 mod rows;
 
@@ -105,12 +105,15 @@ pub struct Groups {
     /// The newest count of the photos left to measure taken in (`analysis::newer`).
     counted: Cell<u64>,
     /// Whether the newest find is on its way, and whether the library changed since it was asked,
-    /// so it looks again once it lands.
+    /// so it looks again ([`Self::follow`]).
     running: Cell<bool>,
-    /// The operation bar's hold while a find runs over groups shown, which says it in place of the
-    /// spinner's page.
-    busy: RefCell<Option<Operation>>,
     again: Cell<bool>,
+    /// The operation bar's hold while a find over groups shown reads the photos anew, which says it
+    /// in place of the spinner's page.
+    busy: RefCell<Option<Operation>>,
+    /// How many finds were asked, and how many of them held the operation bar.
+    #[cfg(feature = "bench")]
+    looks: Cell<(u32, u32)>,
     window: Weak<Window>,
 }
 
@@ -167,8 +170,10 @@ impl Groups {
             heard: Cell::new(0),
             counted: Cell::new(0),
             running: Cell::new(false),
-            busy: RefCell::default(),
             again: Cell::new(false),
+            busy: RefCell::default(),
+            #[cfg(feature = "bench")]
+            looks: Cell::default(),
             window: Rc::downgrade(window),
         });
         groups.list.set_factory(Some(&groups.factory()));
@@ -304,13 +309,30 @@ impl Groups {
         let ticket = self.ticket.get() + 1;
         self.ticket.set(ticket);
         self.running.set(true);
+        self.again.set(false);
+        #[cfg(feature = "bench")]
+        self.looks.set((self.looks.get().0 + 1, self.looks.get().1));
         self.heard.set(window.batches.get());
         let asked = window.grid().map_or(0, |g| g.ticket());
         let shown = self.store.n_items() > 0;
         if !shown {
             self.stack.set_visible_child_name("busy");
         }
-        self.busy.replace(shown.then(|| window.busy.start()));
+        // The operation bar only for a find that has something to read.
+        self.busy.take();
+        let (reads, reading) = futures_channel::oneshot::channel();
+        let (weak, bar) = (Rc::downgrade(self), window.busy.clone());
+        glib::spawn_future_local(async move {
+            let read = reading.await.is_ok() && shown;
+            let running = |g: &Rc<Groups>| read && g.running.get() && g.ticket.get() == ticket;
+            if let Some(groups) = weak.upgrade().filter(running) {
+                groups.busy.replace(Some(bar.start()));
+                #[cfg(feature = "bench")]
+                groups
+                    .looks
+                    .set((groups.looks.get().0, groups.looks.get().1 + 1));
+            }
+        });
         let distance = window.shell.config.borrow().similar_distance;
         // Similar photos also move with the distance and with each batch the analysis pass measures.
         let salt = (find == Find::Similar).then_some((distance, self.heard.get()));
@@ -322,14 +344,17 @@ impl Groups {
                 let read = fingerprint(&photos, salt);
                 let groups = match last {
                     Some((was, groups)) if was == read => groups,
-                    _ => Arc::new(match find {
-                        Find::Duplicates => (library.duplicates()?.into_iter())
-                            .map(|g| g.into_iter().map(|rel| (rel, None)).collect())
-                            .collect(),
-                        Find::Similar => (library.similar(distance)?.into_iter())
-                            .map(|g| g.into_iter().map(|a| (a.rel, Some(a.distance))).collect())
-                            .collect(),
-                    }),
+                    _ => {
+                        let _ = reads.send(());
+                        Arc::new(match find {
+                            Find::Duplicates => (library.duplicates()?.into_iter())
+                                .map(|g| g.into_iter().map(|rel| (rel, None)).collect())
+                                .collect(),
+                            Find::Similar => (library.similar(distance)?.into_iter())
+                                .map(|g| g.into_iter().map(|a| (a.rel, Some(a.distance))).collect())
+                                .collect(),
+                        })
+                    }
                 };
                 let listed: Vec<String> = groups.iter().flatten().map(|(r, _)| r.clone()).collect();
                 let partners = crate::cull::partners(&listed, &photos);
@@ -353,9 +378,7 @@ impl Groups {
                 Some(Err(e)) => window.toast(&format!("Cannot look through the library: {e}")),
                 None => {}
             }
-            if groups.again.take() {
-                groups.start(groups.find.get());
-            }
+            groups.follow();
         });
         if find == Find::Similar {
             window.count_unanalysed();
@@ -461,12 +484,24 @@ impl Groups {
         }
     }
 
-    /// Look again, as the library changed, while the tab is open, or once the find on its way
-    /// lands, so a run of news costs one find at a time.
+    /// Look again, as the library changed, once [`Self::follow`] may.
     pub fn refresh(self: &Rc<Self>) {
-        if self.running.get() {
-            self.again.set(true);
-        } else if self.page.parent().is_some() {
+        self.again.set(true);
+        self.follow();
+    }
+
+    /// Look again where the library changed since the newest find, once that has landed, so a run
+    /// of news costs one find at a time, and while the tab or compare opened from it is in front of
+    /// a pane, as each find lists every photo of the library.
+    pub fn follow(self: &Rc<Self>) {
+        let Some(window) = self.window.upgrade() else {
+            return;
+        };
+        let compare = window.compare.borrow().clone();
+        let compared = || compare.is_some_and(|c| c.page.is_mapped() && c.from() == Front::Groups);
+        let open = self.page.parent().is_some();
+        let front = open && (self.page.is_mapped() || compared());
+        if self.again.get() && !self.running.get() && front {
             self.start(self.find.get());
         }
     }
@@ -676,6 +711,12 @@ impl Groups {
         self.running.set(false);
         self.busy.take();
         self.again.set(false);
+    }
+
+    /// How many finds were asked, and how many of them held the operation bar.
+    #[cfg(feature = "bench")]
+    pub fn looks(&self) -> (u32, u32) {
+        self.looks.get()
     }
 
     /// The groups listed, each as its photos' paths, once the newest find has landed.
