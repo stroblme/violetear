@@ -183,6 +183,11 @@ impl RemoteLibrary {
         self.client.call("photos_under", json!([folder, q]))
     }
 
+    /// The photos at `rels` as the host's index holds them, but for those it has no row of.
+    pub fn photos_at(&self, rels: &[String]) -> Result<Vec<Photo>> {
+        self.client.call("photos_at", json!([rels]))
+    }
+
     /// The paths alone of what [`photos_under`](Self::photos_under) finds in the whole library.
     pub fn rels(&self, q: &Query) -> Result<Vec<String>> {
         self.client.call("rels", json!([q]))

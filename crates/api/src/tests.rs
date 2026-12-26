@@ -62,6 +62,9 @@ fn a_library_is_read_rated_and_fetched_over_the_wire() {
         .photos_under("", &Query::parse("camera:canon"))
         .unwrap();
     assert!(!canons.is_empty() && canons.iter().all(|p| p.exif.make == "Canon"));
+    // Looked up by its path, beside one that is not there.
+    let asked = [canons[0].rel.clone(), "2025/gone.JPG".to_string()];
+    assert_eq!(library.photos_at(&asked).unwrap(), canons[..1]);
     let rels: Vec<String> = canons.into_iter().map(|p| p.rel).collect();
     assert_eq!(library.rels(&Query::parse("camera:canon")).unwrap(), rels);
     let counted = |gap: Option<std::time::Duration>| -> u32 {

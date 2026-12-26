@@ -151,6 +151,11 @@ impl DavLibrary {
         Ok(self.index().photos(folder, true, q)?)
     }
 
+    /// The photos at `rels` as the index holds them, but for those it has no row of.
+    pub fn photos_at(&self, rels: &[String]) -> Result<Vec<Photo>> {
+        Ok(self.index().photos_at(rels)?)
+    }
+
     /// The paths alone of what [`photos_under`](Self::photos_under) finds in the whole library.
     pub fn rels(&self, q: &Query) -> Result<Vec<String>> {
         Ok(self.index().rels(q)?)

@@ -461,6 +461,12 @@ impl Index {
         Ok(stmt.query_row([rel], photo).optional()?)
     }
 
+    /// The photos at `rels`, but for those that have no row.
+    pub fn photos_at(&self, rels: &[String]) -> Result<Vec<Photo>> {
+        let photos = rels.iter().map(|rel| self.photo_at(rel).transpose());
+        photos.flatten().collect()
+    }
+
     /// Whether some photo has `size` bytes and was taken at `taken`, in milliseconds since 1970 as if
     /// the camera's clock were UTC, or a second to either side, since EXIF names whole seconds and
     /// whether a camera cuts or rounds its own time to them is not known. Two shots of a burst whose

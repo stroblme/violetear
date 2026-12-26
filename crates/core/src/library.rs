@@ -321,6 +321,11 @@ impl Library {
         self.index().photo_at(rel)
     }
 
+    /// The photos at `rels` as the index holds them, but for those it has no row of.
+    pub fn photos_at(&self, rels: &[String]) -> Result<Vec<Photo>> {
+        self.index().photos_at(rels)
+    }
+
     /// Whether the library has a photo of `size` bytes taken at `taken`, in milliseconds by the
     /// camera's clock, wherever it lies and whatever it is named ([`Index::holds`]).
     pub fn holds(&self, size: u64, taken: i64) -> Result<bool> {

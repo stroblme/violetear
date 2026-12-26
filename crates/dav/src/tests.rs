@@ -44,6 +44,8 @@ fn a_library_is_walked_rated_and_fetched_over_webdav() {
         seen(photos.clone()),
         seen(local.photos_under("", &all).unwrap())
     );
+    let asked = [photos[0].rel.clone(), "2025/gone.JPG".to_string()];
+    assert_eq!(library.photos_at(&asked).unwrap(), photos[..1]);
     assert_eq!(
         library.timeline("", &all, None),
         local.timeline("", &all, None).map_err(Error::from)
