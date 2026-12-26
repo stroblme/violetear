@@ -370,17 +370,20 @@ impl Window {
         window.info.attach(&window);
         window.edit.attach(&window);
         window.albums.attach(&window);
-        // Edits not saved are asked about before the window goes with them.
+        // Edits not saved are asked about before the window goes with them, and the programs in
+        // shells that end with it before those, so a Cancel there keeps the edits.
         let weak = Rc::downgrade(&window);
-        window.window.connect_close_request(move |closing| {
+        window.window.connect_close_request(move |_| {
             let Some(window) = weak.upgrade().filter(|w| w.edit.unsaved_count() > 0) else {
                 return glib::Propagation::Proceed;
             };
-            let closing = closing.downgrade();
-            window.edit.ask_to_discard(move || {
-                if let Some(closing) = closing.upgrade() {
-                    closing.close();
-                }
+            crate::terminal::leave(&window, None, |window| {
+                let weak = Rc::downgrade(window);
+                window.edit.ask_to_discard(move || {
+                    if let Some(window) = weak.upgrade() {
+                        crate::terminal::close_now(&window);
+                    }
+                });
             });
             glib::Propagation::Stop
         });
@@ -398,6 +401,14 @@ impl Window {
             window.once_written(|window| window.window.close());
             glib::Propagation::Stop
         });
+        // A program running in a shell that ends with the window is asked about without edits too.
+        let weak = Rc::downgrade(&window);
+        window
+            .window
+            .connect_close_request(move |_| match weak.upgrade() {
+                Some(window) => crate::terminal::close_window(&window),
+                None => glib::Propagation::Proceed,
+            });
         // The shots the camera handed over land before the window goes, since the process may end
         // with it, and those that cannot are asked about.
         let weak = Rc::downgrade(&window);

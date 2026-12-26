@@ -1,6 +1,7 @@
 //! `colibri-cli` run on a generated library in a temp dir, with its index and config in scratch
 //! XDG folders inside that dir, so nothing outside it is read or written.
 
+use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output, Stdio};
 
@@ -352,4 +353,64 @@ fn a_held_shell_is_found_by_its_holders_folder_and_not_by_tmpdir() {
     scratch.run(&["kill", "one"]);
     assert_eq!((own, other), (1, 0));
     assert!(scratch.path("hold/hold-1.lock").exists());
+}
+
+/// A terminal keeps a shell that another asks for with `--unshown`, gets a fresh one in the folder
+/// the last one reported where the holder dies under it, and hears of a takeover by its status.
+#[test]
+fn a_shell_stays_where_it_is_shown_and_comes_back_in_its_folder() {
+    let scratch = Scratch::new();
+    let folder = scratch.path("a folder");
+    std::fs::create_dir(&folder).unwrap();
+    let attach = |args: &[&str]| {
+        let mut command = scratch.command(&[&["attach"], args, &["one"]].concat());
+        command
+            .env("SHELL", "/bin/sh")
+            .env("HOME", scratch.path(""));
+        command.stdout(Stdio::null());
+        command
+    };
+    // The shell as `held` lists it once `ready` says so.
+    let held = |ready: &dyn Fn(&serde_json::Value) -> bool| {
+        for _ in 0..200 {
+            let shell = scratch.json_of(scratch.command(&["held"]), &["held"]).pop();
+            if let Some(shell) = shell.filter(ready) {
+                return Some(shell);
+            }
+            std::thread::sleep(std::time::Duration::from_millis(50));
+        }
+        None
+    };
+    let mut tab = attach(&[]).stdin(Stdio::piped()).spawn().unwrap();
+    let mut keys = tab.stdin.take().unwrap();
+    // Twice the `%`, as `printf` takes one of them.
+    let url = folder.display().to_string().replace(' ', "%%20");
+    writeln!(
+        keys,
+        "cd '{}'; printf '\\033]7;file://h{url}\\007'",
+        folder.display()
+    )
+    .unwrap();
+    let there = |shell: &serde_json::Value| shell["cwd"] == *folder.display().to_string();
+    let first = held(&there);
+    // As the report is on its way right behind the folder.
+    std::thread::sleep(std::time::Duration::from_millis(300));
+    let refused = attach(&["--unshown"])
+        .stdin(Stdio::null())
+        .status()
+        .unwrap();
+    let kept = held(&|shell| shell["attached"] == true);
+    let lock = scratch.path("hold/hold-1.lock");
+    Command::new("fuser").arg("-k").arg(lock).output().unwrap();
+    let fresh = held(&|shell| there(shell) && shell["attached"] == true);
+    let over = attach(&[]).stdin(Stdio::null()).status().unwrap();
+    let told = tab.wait().unwrap();
+    // Ended before anything can fail here, and the holder leaves with it.
+    scratch.run(&["kill", "one"]);
+    let pid = |shell: Option<serde_json::Value>| shell.map(|s| s["pid"].clone());
+    let (first, kept, fresh) = (pid(first), pid(kept), pid(fresh));
+    assert!(first.is_some() && first == kept, "{first:?} {kept:?}");
+    assert_eq!(refused.code(), Some(253));
+    assert!(fresh.is_some() && fresh != first, "{first:?} {fresh:?}");
+    assert_eq!((over.code(), told.code()), (Some(0), Some(253)));
 }

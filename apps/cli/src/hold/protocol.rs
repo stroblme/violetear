@@ -1,6 +1,6 @@
 //! Tagged, length-prefixed frames over a Unix socket: `tag u8 | len u32 BE | payload`.
 //! `HELLO` attaches, and `KILL` and `LIST` are one-shot requests. After `HELLO` the client sends
-//! `INPUT` and `RESIZE`, and the holder sends `OUTPUT`, then `EXIT` or `DETACHED`.
+//! `INPUT` and `RESIZE`, and the holder sends `OUTPUT` and `FOLDER`, then `EXIT` or `DETACHED`.
 //! The encoding stays by hand, since every byte a terminal shows passes through here.
 
 use std::ffi::{OsStr, OsString};
@@ -20,6 +20,9 @@ pub const KILL: u8 = b'k';
 pub const LIST: u8 = b'l';
 /// Holder: what the shell wrote, or the replay of its screen.
 pub const OUTPUT: u8 = b'o';
+/// Holder: the folder the shell last reported, the URL of its OSC 7. A client that knows no such
+/// frame passes over it.
+pub const FOLDER: u8 = b'f';
 /// Holder: the shell ended with this status, an `i32` BE.
 pub const EXIT: u8 = b'x';
 /// Holder: another terminal took this shell over.

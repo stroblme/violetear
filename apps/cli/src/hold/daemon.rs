@@ -2,7 +2,9 @@
 //! One screen lock orders the replay and the live output, and a terminal that leaves output
 //! unread for [`STALL`] is dropped, so it can never hold a pty up.
 
-use super::protocol::{self, DETACHED, EXIT, HELLO, Hello, INPUT, KILL, LIST, OUTPUT, RESIZE};
+use super::protocol::{
+    self, DETACHED, EXIT, FOLDER, HELLO, Hello, INPUT, KILL, LIST, OUTPUT, RESIZE,
+};
 use super::{FAILED, LOCK, SOCKET, lock, screen};
 use std::collections::{HashMap, HashSet};
 use std::ffi::{CStr, OsStr};
@@ -325,12 +327,20 @@ impl Shell {
     /// unread for [`STALL`] is dropped, and comes back to a clean replay.
     fn output(&self, bytes: &[u8]) {
         let mut term = lock(&self.screen);
-        term.parser.process(bytes);
-        if let Some((_, client)) = &mut term.client
-            && protocol::write_frame(client, OUTPUT, bytes).is_err()
-        {
-            let _ = client.shutdown(Shutdown::Both);
-            term.client = None;
+        let Screen { parser, client, .. } = &mut *term;
+        let folder = parser.callbacks().folder.clone();
+        parser.process(bytes);
+        let Some((_, conn)) = client else {
+            return;
+        };
+        let mut sent = protocol::write_frame(conn, OUTPUT, bytes);
+        if parser.callbacks().folder != folder {
+            let folder = &parser.callbacks().folder;
+            sent = sent.and_then(|()| protocol::write_frame(conn, FOLDER, folder));
+        }
+        if sent.is_err() {
+            let _ = conn.shutdown(Shutdown::Both);
+            *client = None;
         }
     }
 
@@ -399,6 +409,10 @@ impl Shell {
             if protocol::write_frame(&mut conn, OUTPUT, piece).is_err() {
                 return false;
             }
+        }
+        let folder = &term.parser.callbacks().folder;
+        if !folder.is_empty() && protocol::write_frame(&mut conn, FOLDER, folder).is_err() {
+            return false;
         }
         term.client = Some((me, conn));
         drop(term);

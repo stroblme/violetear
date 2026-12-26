@@ -19,6 +19,10 @@ use std::sync::{Mutex, MutexGuard};
 /// What `attach` exits with when it fails on its own account, so its tab stays to say why.
 pub const FAILED: i32 = 254;
 
+/// What `attach` exits with where another terminal shows the shell or takes it over, so its tab
+/// goes without forgetting the shell.
+pub const TAKEN: i32 = 253;
+
 /// Bumped only for a change of the wire that an older holder cannot read.
 const SOCKET: &str = "hold-1.sock";
 const LOCK: &str = "hold-1.lock";

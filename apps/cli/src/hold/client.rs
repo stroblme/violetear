@@ -3,27 +3,31 @@
 //! `attach` passes input, SIGWINCH sizes and output on threads of their own and keeps nothing,
 //! so a terminal that closes ends the relay while the holder keeps the shell.
 
-use super::protocol::{self, DETACHED, EXIT, HELLO, Hello, INPUT, KILL, LIST, OUTPUT, RESIZE};
-use super::{FAILED, SOCKET, lock};
+use super::protocol::{
+    self, DETACHED, EXIT, FOLDER, HELLO, Hello, INPUT, KILL, LIST, OUTPUT, RESIZE,
+};
+use super::{FAILED, SOCKET, TAKEN, lock};
+use std::ffi::OsString;
 use std::io::{self, Read, Write};
 use std::mem::MaybeUninit;
+use std::os::unix::ffi::OsStringExt;
 use std::os::unix::net::UnixStream;
 use std::os::unix::process::CommandExt;
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::process::{Command, Stdio};
 use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::Duration;
 
 /// Attach this terminal to shell `id`, starting the holder, and the shell in `cwd` for `owner`,
-/// where needed. Returns the shell's exit status, 0 when another terminal takes it over, or
-/// [`FAILED`].
-pub fn attach(id: &str, cwd: Option<PathBuf>, owner: &str) -> i32 {
+/// where needed. Returns the shell's exit status, [`TAKEN`] when another terminal takes it over,
+/// or with `unshown` where one shows it already, or [`FAILED`].
+pub fn attach(id: &str, cwd: Option<PathBuf>, owner: &str, unshown: bool) -> i32 {
     // Absolute, as the holder runs in `/`.
     let cwd = std::path::absolute(cwd.unwrap_or_else(|| ".".into())).unwrap_or_default();
     let winch = block_winch();
     let saved = raw();
-    let code = relay(id, &cwd, owner, winch);
+    let code = relay(id, cwd, owner, unshown, winch);
     if let Some(saved) = saved {
         // SAFETY: `saved` is the mode `tcgetattr` gave for this descriptor.
         unsafe { libc::tcsetattr(0, libc::TCSANOW, &saved) };
@@ -36,8 +40,13 @@ pub fn kill(id: &str) -> io::Result<()> {
     protocol::write_frame(&mut connect()?, KILL, id.as_bytes())
 }
 
-/// Print one JSON object a held shell, starting no holder to list them.
+/// Print one JSON object a held shell.
 pub fn held() -> io::Result<()> {
+    io::stdout().write_all(&listing()?)
+}
+
+/// One JSON object a line and held shell, starting no holder to list them.
+fn listing() -> io::Result<Vec<u8>> {
     let socket = super::dir()?.join(SOCKET);
     let mut conn = match UnixStream::connect(socket) {
         Ok(conn) => conn,
@@ -48,27 +57,41 @@ pub fn held() -> io::Result<()> {
                 io::ErrorKind::NotFound | io::ErrorKind::ConnectionRefused
             ) =>
         {
-            return Ok(());
+            return Ok(Vec::new());
         }
         Err(e) => return Err(e),
     };
     conn.set_read_timeout(Some(Duration::from_secs(5)))?;
     protocol::write_frame(&mut conn, LIST, &[])?;
     match protocol::read_frame(&mut conn)? {
-        Some((OUTPUT, lines)) => io::stdout().write_all(&lines),
+        Some((OUTPUT, lines)) => Ok(lines),
         _ => Err(io::Error::other(
             "the terminal holder did not list its shells",
         )),
     }
 }
 
+/// Whether a terminal shows shell `id`.
+fn attached(id: &str) -> bool {
+    let listing = listing().unwrap_or_default();
+    (listing.split(|&b| b == b'\n'))
+        .filter_map(|line| serde_json::from_slice::<serde_json::Value>(line).ok())
+        .any(|shell| shell["id"] == id && shell["attached"] == true)
+}
+
 /// Relay until the shell ends or another terminal takes it over, attaching again after a holder
-/// that went away, and starting one again where it crashed.
-fn relay(id: &str, cwd: &Path, owner: &str, winch: libc::sigset_t) -> i32 {
+/// that went away, and starting one again where it crashed, with a fresh shell in the folder the
+/// one before last reported.
+fn relay(id: &str, mut cwd: PathBuf, owner: &str, unshown: bool, winch: libc::sigset_t) -> i32 {
     let to = Arc::new(Mutex::new(None));
     let mut out = io::stdout().lock();
     let (mut forwarding, mut shown, mut silent) = (false, false, 0);
     while silent < 3 {
+        // ponytail: asked just before the attach, so two terminals within that moment both get
+        // through and the later one takes the shell. A mark in HELLO would close it.
+        if unshown && attached(id) {
+            return TAKEN;
+        }
         let mut conn = match connect() {
             Ok(conn) => conn,
             Err(e) => {
@@ -79,7 +102,7 @@ fn relay(id: &str, cwd: &Path, owner: &str, winch: libc::sigset_t) -> i32 {
         let (rows, cols) = winsize();
         let hello = Hello {
             id: id.into(),
-            cwd: cwd.into(),
+            cwd: cwd.clone(),
             owner: owner.into(),
             rows,
             cols,
@@ -115,7 +138,8 @@ fn relay(id: &str, cwd: &Path, owner: &str, winch: libc::sigset_t) -> i32 {
                         .try_into()
                         .map_or(FAILED, i32::from_be_bytes);
                 }
-                Ok(Some((DETACHED, _))) => return 0,
+                Ok(Some((FOLDER, url))) => cwd = folder(&url).unwrap_or(cwd),
+                Ok(Some((DETACHED, _))) => return TAKEN,
                 Ok(Some(_)) => {}
                 Ok(None) | Err(_) => break,
             }
@@ -125,6 +149,14 @@ fn relay(id: &str, cwd: &Path, owner: &str, winch: libc::sigset_t) -> i32 {
     }
     eprintln!("colibri-cli: the terminal holder keeps going away");
     FAILED
+}
+
+/// The path the URL of an OSC 7 names, as `file://host/a%20folder`.
+fn folder(url: &[u8]) -> Option<PathBuf> {
+    let path = url.strip_prefix(b"file://")?;
+    let path = &path[path.iter().position(|&b| b == b'/')?..];
+    let path: Vec<u8> = percent_encoding::percent_decode(path).collect();
+    Some(OsString::from_vec(path).into())
 }
 
 /// Pass keystrokes and SIGWINCH sizes on to the connection of the moment. The end of stdin ends

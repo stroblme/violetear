@@ -20,9 +20,6 @@ use std::time::Duration;
 /// How often a sign-in asks whether the user has signed in yet.
 const POLL: Duration = Duration::from_secs(2);
 
-/// What hears why a folder did not open, on the page it was opened from.
-type Failed = Box<dyn Fn(&str)>;
-
 /// The Nextcloud dialog's pages and where its sign-in has got to.
 struct Dialog {
     window: Weak<Window>,
@@ -390,22 +387,8 @@ impl Dialog {
             ) else {
                 return;
             };
-            button.set_sensitive(false);
-            say(&why, "");
-            let button = button.downgrade();
-            let reset = move |e: &str| {
-                if let Some(button) = button.upgrade() {
-                    button.set_sensitive(true);
-                }
-                say(&why, e);
-            };
-            this.open(
-                &window,
-                chosen.clone(),
-                target.clone(),
-                key.clone(),
-                Some(Box::new(reset)),
-            );
+            let from = Some((button.clone(), why));
+            this.open(&window, chosen.clone(), target.clone(), key.clone(), from);
         });
         let (weak, account, password, url) = (
             Rc::downgrade(self),
@@ -462,19 +445,25 @@ impl Dialog {
     }
 
     /// Open `address` of `account` as the window's library, closing the dialog once it is open,
-    /// or telling `failed` why it is not, a refused password signing the account in again.
+    /// or saying why it is not on the page it was opened `from`, by its button and its line for
+    /// an error, a refused password signing the account in again.
     fn open(
         self: &Rc<Self>,
         window: &Rc<Window>,
         account: NextcloudAccount,
         address: String,
         password: String,
-        failed: Option<Failed>,
+        from: Option<(gtk::Button, gtk::Label)>,
     ) {
-        let (weak, failed) = (Rc::downgrade(self), Rc::new(failed));
+        let weak = Rc::downgrade(self);
         window.leave_for(&address.clone(), move |window| {
             let (window, account, address) = (window.clone(), account.clone(), address.clone());
-            let (password, weak, failed) = (password.clone(), weak.clone(), failed.clone());
+            let (password, weak, from) = (password.clone(), weak.clone(), from.clone());
+            // Only here, as a question before it may be answered Cancel.
+            if let Some((button, why)) = &from {
+                button.set_sensitive(false);
+                say(why, "");
+            }
             let connecting = window.connecting_to(&address);
             glib::spawn_future_local(async move {
                 let _connecting = connecting;
@@ -493,10 +482,16 @@ impl Dialog {
                         }
                     }
                     Err(Error::Login(_)) => this.sign_in(&server),
-                    Err(e) => match failed.as_ref() {
-                        Some(failed) => failed(&format!("Cannot open this folder: {e}")),
-                        None => window.toast(&format!("Cannot open this folder: {e}")),
-                    },
+                    Err(e) => {
+                        let e = format!("Cannot open this folder: {e}");
+                        match from {
+                            Some((button, why)) => {
+                                button.set_sensitive(true);
+                                say(&why, &e);
+                            }
+                            None => window.toast(&e),
+                        }
+                    }
                 }
             });
         });

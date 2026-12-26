@@ -26,6 +26,8 @@ tracing-subscriber.workspace = true
 # The terminal holder: ptys and signals, and a model of each shell's screen to replay on attach.
 libc = "0.2"
 vt100 = "0.16"
+# The folder a shell reports is a URL.
+percent-encoding = "2"
 
 [dev-dependencies]
 colibri-core = { workspace = true, features = ["test-support"] }

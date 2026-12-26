@@ -284,10 +284,20 @@
 //!   prints `bench shell back listed <ms> attached=false replayed
 //!   <ms> folder=<bool>` once the shell is attached again with its screen and folder replayed, and
 //!   closes the window. With the holder ended before it, `lost` prints `bench shell lost
-//!   folder=<bool>` once the shell has started again in `2025`, then `bench shell asked=<label>
+//!   folder=<bool>` once the shell has started again in `2025` and `bench shell fresh
+//!   folder=<bool>` once one has started in `2026`, where it was as its holder ended under its tab,
+//!   then `bench shell asked=<label>
 //!   kept=<n>` once Close Tab has asked before ending its `sleep`, answers Close and prints
 //!   `bench shell ended held=<n> recorded=<n> tabs=<n>` as the holder and the state directory list
-//!   what is left, ending the holder with `fuser -k` on its lock. `hold` runs the query and stays, for a picture. It
+//!   what is left, ending the holder with `fuser -k` on its lock. `hold` runs the query and stays, for a picture.
+//!   `leave`, `quit` and `idle` start without a library on a copy named `copy` in the scratch
+//!   directory and print `bench shell leave closing=<question> opening=<question> kept=<n>
+//!   library=<bool> opened=<bool> tabs=<n>` and `bench shell closing <question>` as the window
+//!   closes and a library opens over their shells, and without `colibri-cli` `bench shell cancelled
+//!   closing=<question> edits=1` as a Cancel keeps an edit not saved. `shows` and `beside` are two
+//!   launches at once on one library and print `bench shell beside listed=<n> attached=<n>` and
+//!   `bench shell shows kept=<bool> gone=<bool> recorded=<bool>`, the first window's shell kept
+//!   beside the second, then gone to a terminal that takes it over and still written down. It
 //!   refuses a `COLIBRI_HOLD_DIR` outside the scratch directory, so it never reaches the user's holder.
 
 //! - `COLIBRI_BENCH_PRESET_EXPORT=1` with a folder inside `/tmp`: gives `DSCF0401.JPG` and

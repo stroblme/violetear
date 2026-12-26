@@ -13,7 +13,9 @@ mod holder;
 mod links;
 mod tabs;
 
-pub use tabs::{close_page, focused, install, let_go, reattach, repaint, sweep};
+pub use tabs::{
+    close_now, close_page, close_window, focused, install, leave, let_go, reattach, repaint, sweep,
+};
 
 use crate::window::Window;
 use adw::prelude::*;
@@ -71,6 +73,13 @@ impl Term {
     #[cfg(feature = "bench")]
     pub fn running(&self) -> bool {
         self.pid.get().is_some()
+    }
+
+    /// What runs in the shell, as `listing` has it where the holder holds it, `None` at its prompt.
+    pub fn program(&self, listing: &str) -> Option<String> {
+        // Of a held shell the tab itself runs the attach, which has nothing in front of it.
+        holder::running(listing, &self.id)
+            .or_else(|| self.pid.get().and_then(|pid| holder::foreground(pid.0)))
     }
 
     /// The folder a relative path in the output is read from: the one the shell last reported
@@ -306,6 +315,8 @@ pub struct Terminals {
     open: RefCell<Vec<Rc<Term>>>,
     /// Whether the window has said that its shells are not held, which it says once.
     told_unheld: Cell<bool>,
+    /// Whether the window is asking about its shells, which it does once at a time.
+    asking: Cell<bool>,
 }
 
 impl Terminals {

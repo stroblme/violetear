@@ -80,7 +80,8 @@ enum Cmd {
     /// shell, or after ten idle seconds where none was started.
     Hold,
     /// Attach this terminal to a held shell, starting the holder and the shell where needed.
-    /// Closing the terminal detaches. Exits with the shell's status, 0 on a detach, or 254.
+    /// Closing the terminal detaches. Exits with the shell's status, 253 where another terminal
+    /// takes it over, or 254 on a failure.
     Attach {
         /// The folder a new shell starts in, the current one by default.
         #[arg(long)]
@@ -88,6 +89,9 @@ enum Cmd {
         /// Whom a new shell is for, as `held` lists it: the app passes the library's root.
         #[arg(long, default_value = "")]
         owner: String,
+        /// Leave a shell that a terminal shows where it is, exiting with 253.
+        #[arg(long)]
+        unshown: bool,
         id: String,
     },
     /// End a held shell, and an attach still on its way to start it.
@@ -272,8 +276,13 @@ fn run(cmd: Cmd, json: bool) -> Result<ExitCode> {
                 .with_context(|| format!("cannot serve the library {}", library.display()))?
         }
         Cmd::Hold => hold::daemon::run().context("cannot hold the shells")?,
-        Cmd::Attach { cwd, owner, id } => {
-            let code = hold::client::attach(&id, cwd, &owner);
+        Cmd::Attach {
+            cwd,
+            owner,
+            unshown,
+            id,
+        } => {
+            let code = hold::client::attach(&id, cwd, &owner, unshown);
             return Ok(ExitCode::from(u8::try_from(code).unwrap_or(1)));
         }
         Cmd::Kill { id } => hold::client::kill(&id).context("cannot end the shell")?,

@@ -98,6 +98,34 @@ on_shell() {
 		done' "$library" "$colibri"
 }
 
+# off_shell: the window closed and a library opened over shells of no library, which end with
+# either, once with colibri-cli beside the app and once without, whose shells no holder holds. Each
+# starts on a config that names no library to open again. The last line counts the shells left held
+# and the times the closing window asked, as it does over a program and not at a prompt.
+off_shell() {
+	sh -c 'cp -r "$0" "$HEADLESS_DIR/copy" && mkdir -p "$HEADLESS_DIR/home" "$HEADLESS_DIR/alone" && \
+		cp "$1" "$HEADLESS_DIR/alone/colibri" && \
+		trap "fuser -k \"${COLIBRI_HOLD_DIR:?}/hold-1.lock\" >/dev/null 2>&1" EXIT && \
+		for app in "$1" "$HEADLESS_DIR/alone/colibri"; do rm -rf "${XDG_CONFIG_HOME:?}/colibri"; for step in quit idle leave; do \
+			COLIBRI_BENCH_SHELL=$step SHELL=/bin/bash HOME="$HEADLESS_DIR/home" timeout 60 "$app" >>"$HEADLESS_DIR/all" || { cat "$HEADLESS_DIR/all"; exit 1; }; \
+		done; done; cat "$HEADLESS_DIR/all"; \
+		sleep 1.5; echo "bench shell left held=$("$(dirname "$1")/colibri-cli" held | wc -l) asked=$(grep -c "closing Close Window? This ends sleep 30" "$HEADLESS_DIR/all")"' \
+		"$library" "$colibri"
+}
+
+# two_windows: two processes on one scratch copy and state, the second on a bus of its own, as the
+# single-instance app would open its library in the first.
+two_windows() {
+	sh -c 'cp -r "$0" "$HEADLESS_DIR/copy" && mkdir -p "$HEADLESS_DIR/home" && \
+		trap "fuser -k \"${COLIBRI_HOLD_DIR:?}/hold-1.lock\" >/dev/null 2>&1" EXIT && \
+		export SHELL=/bin/bash HOME="$HEADLESS_DIR/home" && \
+		{ COLIBRI_BENCH_SHELL=shows timeout 60 "$1" "$HEADLESS_DIR/copy" & } && \
+		for i in $(seq 300); do [ -e "$HEADLESS_DIR/shown" ] && break; sleep 0.1; done; \
+		COLIBRI_BENCH_SHELL=beside dbus-run-session --config-file="$2/build-aux/headless-bus.conf" -- \
+			timeout 60 "$1" "$HEADLESS_DIR/copy" && touch "$HEADLESS_DIR/left" && wait' \
+		"$library" "$colibri" "$repo"
+}
+
 # holds_apart: a shell held in this launch's scratch, which stands in for the user's, and a second
 # headless launch started beside it, which may neither list it nor end it and holds a shell of its
 # own. A socket path too long for a unix socket would leave that one unheld.
@@ -311,6 +339,16 @@ drill_geotag() {
 drill_shell() {
 	expect 'bench shell ended held=0 recorded=0 tabs=0' "the held shell never came back with its screen and folder or after its holder ended or never ended" \
 		on_shell
+}
+
+drill_shell_leave() {
+	expect 'bench shell left held=0 asked=2' "a shell of no library ended without asking while a program ran in it or asked at its prompt" \
+		off_shell
+}
+
+drill_shell_beside() {
+	expect 'bench shell shows kept=true gone=true recorded=true' "a second window took the shell the first shows or a shell taken over was forgotten" \
+		two_windows
 }
 
 drill_holds_apart() {

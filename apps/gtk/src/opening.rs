@@ -80,7 +80,8 @@ impl Window {
     /// for the same library, which keeps its edits, and where none is open, as at startup, so the
     /// first frame already shows the library. Where [`Window::here`] asks for it in place of the
     /// library open, `go` waits until edits not saved are given up and the sidecar writes on
-    /// their way have landed, awaited for a library elsewhere, whose writes cross a link.
+    /// their way have landed, awaited for a library elsewhere, whose writes cross a link. Wherever
+    /// the library lands here, a program running in a shell that ends for it is asked about first.
     pub(crate) fn leave_for(
         self: &Rc<Self>,
         address: &str,
@@ -106,24 +107,31 @@ impl Window {
         if !replace {
             // Whatever an ask before decided for a library that never landed.
             self.replace.set(false);
-            // The same library opened again has its views made anew, the Camera tab's among them.
-            match self.is_open(address) {
-                true => crate::camera::leave(self, go),
-                false => go(self),
+            match (self.is_open(address), self.library()) {
+                // The same library opened again has its views made anew, the Camera tab's among
+                // them.
+                (true, _) => crate::terminal::leave(self, Some(address), |window| {
+                    crate::camera::leave(window, go);
+                }),
+                (false, None) => crate::terminal::leave(self, Some(address), go),
+                (false, Some(_)) => go(self),
             }
             return false;
         }
         let go = Rc::new(go);
-        let weak = Rc::downgrade(self);
-        self.edit.ask_to_discard(move || {
-            let (Some(window), go) = (weak.upgrade(), go.clone()) else {
-                return;
-            };
-            window.edit.discard_all();
-            window.once_written(move |window| {
-                crate::camera::leave(window, move |window| {
-                    window.replace.set(true);
-                    go(window);
+        // First, as a Cancel there keeps the edits.
+        crate::terminal::leave(self, Some(address), |window| {
+            let weak = Rc::downgrade(window);
+            window.edit.ask_to_discard(move || {
+                let (Some(window), go) = (weak.upgrade(), go.clone()) else {
+                    return;
+                };
+                window.edit.discard_all();
+                window.once_written(move |window| {
+                    crate::camera::leave(window, move |window| {
+                        window.replace.set(true);
+                        go(window);
+                    });
                 });
             });
         });

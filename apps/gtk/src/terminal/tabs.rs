@@ -11,7 +11,7 @@ use crate::work::off_thread;
 use adw::prelude::*;
 use gtk::{gio, glib};
 use std::path::{Path, PathBuf};
-use std::rc::Rc;
+use std::rc::{Rc, Weak};
 use vte4::TerminalExt;
 
 impl Window {
@@ -52,7 +52,8 @@ impl Window {
 
 /// A shell's tab, opened behind the one in front and listed with the window's terminals, its
 /// folder written down as the shell reports one. Any end of it closes its tab and forgets it, but
-/// for an attach that failed on its own account, whose tab stays so its reason can be read.
+/// for an attach that failed on its own account, whose tab stays so its reason can be read, and
+/// for a shell that another terminal shows, which lives on there and stays written down.
 fn wire(
     window: &Rc<Window>,
     id: String,
@@ -66,16 +67,19 @@ fn wire(
     let term = open(window, id, library, cwd, title);
     let weak = Rc::downgrade(window);
     start(&term, move |term, status| {
-        let failed = status & 0x7f == 0 && (status >> 8) & 0xff == holder::FAILED;
-        let Some(window) = weak.upgrade().filter(|_| !failed) else {
+        let code = (status & 0x7f == 0).then_some((status >> 8) & 0xff);
+        let Some(window) = weak.upgrade().filter(|_| code != Some(holder::FAILED)) else {
             return;
         };
         // A tab let go is no longer listed, and its page is gone already.
         let listed = (window.terminals.open.borrow().iter()).any(|t| Rc::ptr_eq(t, term));
         if listed {
-            // ponytail: an attach another window took the shell over from ends with 0 too, which
-            // forgets a live shell until it next reports a folder.
-            holder::forget(&term.id);
+            if code == Some(holder::TAKEN) {
+                unlist(&window, term);
+                window.toast("This shell is open in another window");
+            } else {
+                holder::forget(&term.id);
+            }
             window.close_tab(&term.page.child());
         }
     });
@@ -120,8 +124,8 @@ pub fn install(window: &Rc<Window>) {
     });
 
     // A window that goes ends the shells of no library, which nothing would attach again, and
-    // lets go of the rest. Connected after the question about unsaved edits, so only a window
-    // that really closes gets here, and at once, as the process may go with it.
+    // lets go of the rest. Connected after every question ([`close_window`] asks about these), so
+    // only a window that really closes gets here, and at once, as the process may go with it.
     let weak = Rc::downgrade(window);
     window.window.connect_close_request(move |_| {
         if let Some(window) = weak.upgrade() {
@@ -135,52 +139,123 @@ pub fn install(window: &Rc<Window>) {
     });
 }
 
-/// Take `term` off the window's terminals and end its shell, as its tab closes.
-fn end(window: &Window, term: &Rc<Term>) {
-    window
-        .terminals
-        .open
-        .borrow_mut()
-        .retain(|t| !Rc::ptr_eq(t, term));
+/// Take `term` off the window's terminals.
+fn unlist(window: &Window, term: &Rc<Term>) {
+    let mut open = window.terminals.open.borrow_mut();
+    open.retain(|t| !Rc::ptr_eq(t, term));
+}
+
+/// Take `term` off the window's terminals and end its shell, as its tab closes, at once with
+/// `wait` ([`holder::kill`]).
+fn end(window: &Window, term: &Rc<Term>, wait: bool) {
+    unlist(window, term);
     holder::forget(&term.id);
     if !term.ended.get() {
-        holder::kill(&term.id, false);
+        holder::kill(&term.id, wait);
     }
 }
 
-/// Close `term`'s tab once the holder says its shell is at its prompt, or once the user agrees
-/// where a program runs in it, which closing ends, as accent asks before it ends a terminal
-/// editor. A shell that ended meanwhile, or a tab let go, closes whatever the answer.
+/// Whether the shells of `terms`, about to end, may: `None` once the holder says that each is at
+/// its prompt, else what the user answers under `heading` where a program runs in one, as accent
+/// asks before it ends a terminal editor.
+async fn may_end(window: &Weak<Window>, terms: &[Rc<Term>], heading: &str) -> Option<bool> {
+    let listing = off_thread("held shells", holder::listing).await;
+    let listing = listing.unwrap_or_default();
+    let mut running = (terms.iter())
+        .filter(|term| !term.ended.get())
+        .filter_map(|term| term.program(&listing));
+    let first = running.next()?;
+    let body = match running.count() {
+        0 => format!("This ends {first}"),
+        more => format!("This ends the programs in {} terminals", more + 1),
+    };
+    let parent = window.upgrade()?.window.clone();
+    let dialog = adw::AlertDialog::builder()
+        .heading(heading)
+        .body(body)
+        .close_response("cancel")
+        .default_response("cancel")
+        .build();
+    dialog.add_responses(&[("cancel", "_Cancel"), ("close", "_Close")]);
+    dialog.set_response_appearance("close", adw::ResponseAppearance::Destructive);
+    Some(dialog.choose_future(Some(&parent)).await == "close")
+}
+
+/// Close `term`'s tab once its shell may end ([`may_end`]). A shell that ended meanwhile, or a tab
+/// let go, closes whatever the answer.
 fn ask_close(window: &Rc<Window>, term: Rc<Term>) {
     let weak = Rc::downgrade(window);
     glib::spawn_future_local(async move {
-        let listing = off_thread("held shells", holder::listing).await;
-        let running = holder::running(&listing.unwrap_or_default(), &term.id);
-        let mut close = true;
-        if let Some(program) = running.filter(|_| !term.ended.get()) {
-            let Some(parent) = weak.upgrade().map(|w| w.window.clone()) else {
-                return;
-            };
-            let dialog = adw::AlertDialog::builder()
-                .heading("Close Terminal?")
-                .body(format!("This ends {program}"))
-                .close_response("cancel")
-                .default_response("cancel")
-                .build();
-            dialog.add_responses(&[("cancel", "_Cancel"), ("close", "_Close")]);
-            dialog.set_response_appearance("close", adw::ResponseAppearance::Destructive);
-            close = dialog.choose_future(Some(&parent)).await == "close";
-        }
+        let terms = std::slice::from_ref(&term);
+        let close = may_end(&weak, terms, "Close Terminal?").await != Some(false);
         let Some(window) = weak.upgrade() else {
             return;
         };
         let listed = (window.terminals.open.borrow().iter()).any(|t| Rc::ptr_eq(t, &term));
         let close = close || !listed || term.ended.get();
         if close && listed {
-            end(&window, &term);
+            end(&window, &term, false);
         }
         if let Some(tabs) = window.view_of(&term.page) {
             tabs.close_page_finish(&term.page, close);
+        }
+    });
+}
+
+/// The shells `window` ends as it goes or shows another library, those of no library, which
+/// nothing would attach again, and any that no holder holds.
+fn ending(window: &Window) -> Vec<Rc<Term>> {
+    let held = holder::cli().is_some();
+    (window.terminals.open.borrow().iter())
+        .filter(|t| !t.ended.get() && (t.library.is_none() || !held))
+        .cloned()
+        .collect()
+}
+
+/// Stop `window` closing until the shells that end with it may ([`leave`]).
+pub fn close_window(window: &Rc<Window>) -> glib::Propagation {
+    if ending(window).is_empty() {
+        return glib::Propagation::Proceed;
+    }
+    leave(window, None, close_now);
+    glib::Propagation::Stop
+}
+
+/// Close `window`, whose shells may end, ending those that end with it first, so the close asks
+/// nothing about them.
+pub fn close_now(window: &Rc<Window>) {
+    for term in ending(window) {
+        end(window, &term, true);
+        window.close_tab(&term.page.child());
+    }
+    window.window.close();
+}
+
+/// Run `then`, which shows the `library` at an address in `window` or closes it for `None`, once
+/// the shells that end for it may ([`may_end`]), at once where none does. It ends nothing itself,
+/// so it goes before a question whose answer does, and a Cancel here loses nothing.
+pub fn leave(window: &Rc<Window>, library: Option<&str>, then: impl FnOnce(&Rc<Window>) + 'static) {
+    let mut ending = ending(window);
+    if let Some(address) = library {
+        ending.retain(|t| t.library.as_deref() != Some(Path::new(address)));
+    }
+    let heading = match (library, ending.len()) {
+        (_, 0) => return then(window),
+        (None, _) => "Close Window?",
+        (_, 1) => "Close Terminal?",
+        _ => "Close Terminals?",
+    };
+    if window.terminals.asking.replace(true) {
+        return;
+    }
+    let weak = Rc::downgrade(window);
+    glib::spawn_future_local(async move {
+        let may = may_end(&weak, &ending, heading).await;
+        if let Some(window) = weak.upgrade() {
+            window.terminals.asking.set(false);
+            if may != Some(false) {
+                then(&window);
+            }
         }
     });
 }
@@ -193,12 +268,12 @@ pub fn close_page(window: &Rc<Window>, page: &adw::TabPage) -> glib::Propagation
         .find(|t| &t.page == page)
         .cloned();
     match term {
-        Some(term) if !term.ended.get() && holder::cli().is_some() => {
+        Some(term) if !term.ended.get() => {
             ask_close(window, term);
             glib::Propagation::Stop
         }
         Some(term) => {
-            end(window, &term);
+            end(window, &term, false);
             glib::Propagation::Proceed
         }
         None => glib::Propagation::Proceed,
@@ -226,7 +301,10 @@ pub fn let_go(window: &Window, root: Option<&Path>) {
 /// Attach again, each in a tab behind the one in front, the shells of the library at `root` that
 /// no tab shows yet: those the holder keeps, oldest first, then those written down that it lost,
 /// which start again in the folder they were last in. Each attaches once it is first shown, so
-/// its screen is replayed at the size it keeps.
+/// its screen is replayed at the size it keeps. One that another terminal shows stays there, and
+/// is looked at a second time in case that was a window closed just now.
+// ponytail: a tab another window has yet to show holds no shell, so both windows then list it and
+// the one that shows it first gets it. A window would have to tell the holder what it lists.
 pub fn reattach(window: &Rc<Window>, root: &Path) {
     let (weak, nth, root) = (
         Rc::downgrade(window),
@@ -234,25 +312,34 @@ pub fn reattach(window: &Rc<Window>, root: &Path) {
         root.to_path_buf(),
     );
     glib::spawn_future_local(async move {
-        let found = off_thread("held shells", || (holder::listing(), holder::recorded()));
-        let Some((listing, recorded)) = found.await else {
-            return;
-        };
-        let Some(window) = weak.upgrade().filter(|w| w.opened.get() == nth) else {
-            return;
-        };
-        let held = holder::held_of(&listing, &root);
-        let lost: Vec<_> = (recorded.into_iter())
-            .filter(|r| r.root == root && !held.iter().any(|h| h.id == r.id))
-            .map(|r| (r.id, String::new(), r.dir))
-            .collect();
-        let held = (held.into_iter()).map(|h| (h.id, h.title, root.clone()));
-        for (id, title, dir) in held.chain(lost) {
-            let shown = (window.terminals.open.borrow().iter()).any(|t| t.id == id);
-            if !shown {
-                let title = Some(title.as_str()).filter(|t| !t.is_empty());
-                wire(&window, id, Some(root.clone()), dir, title);
+        for again in [true, false] {
+            let found = off_thread("held shells", || (holder::listing(), holder::recorded()));
+            let Some((listing, recorded)) = found.await else {
+                return;
+            };
+            let Some(window) = weak.upgrade().filter(|w| w.opened.get() == nth) else {
+                return;
+            };
+            let listed = |id: &str| (window.terminals.open.borrow().iter()).any(|t| t.id == id);
+            let held = holder::held_of(&listing, &root);
+            let lost: Vec<_> = (recorded.into_iter())
+                .filter(|r| r.root == root && !held.iter().any(|h| h.id == r.id))
+                .map(|r| (r.id, String::new(), r.dir))
+                .collect();
+            let elsewhere = held.iter().any(|h| h.attached && !listed(&h.id));
+            let held =
+                (held.into_iter().filter(|h| !h.attached)).map(|h| (h.id, h.title, root.clone()));
+            for (id, title, dir) in held.chain(lost) {
+                if !listed(&id) {
+                    let title = Some(title.as_str()).filter(|t| !t.is_empty());
+                    wire(&window, id, Some(root.clone()), dir, title);
+                }
             }
+            if !again || !elsewhere {
+                return;
+            }
+            drop(window);
+            glib::timeout_future_seconds(1).await;
         }
     });
 }

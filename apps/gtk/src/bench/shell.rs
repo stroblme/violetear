@@ -8,10 +8,14 @@
 //! moves the shell into `2025`, which it reports by OSC 7, prints the times and closes the
 //! window. `back` finds the shell attached again behind the grid, shows it, checks its screen and
 //! folder came back and closes the window. Between it and `lost` `build-aux/drills.sh` ends the
-//! holder, as a reboot would, and `lost` finds the shell started again in `2025`, asks before
-//! Close Tab ends the `sleep` it runs, answers Close and ends the holder with `fuser -k` on its
-//! lock.
+//! holder, as a reboot would, and `lost` finds the shell started again in `2025`, moves it into
+//! `2026`, ends the holder under it, finds a fresh one there, asks before Close Tab ends the
+//! `sleep` it runs, answers Close and ends the holder with `fuser -k` on its lock.
 //! `hold` runs the query as `open` does and stays, for a picture.
+//!
+//! `leave`, `quit` and `idle` start without a library, whose shells end with their window, and
+//! `shows` and `beside` are two processes on one library. `build-aux/drills.sh` says how they
+//! are launched.
 //!
 //! The holder lives in `$COLIBRI_HOLD_DIR`, so the drill refuses one that is not the scratch folder
 //! `build-aux/headless.sh` gives, and with it the user's own holder and shells.
@@ -36,6 +40,11 @@ pub fn drill(window: &Rc<Window>, step: String) {
     };
     let window = window.clone();
     glib::spawn_future_local(async move {
+        match step.as_str() {
+            "leave" => return leave(&window).await,
+            "quit" | "idle" => return ends_with(&window, step == "quit").await,
+            _ => {}
+        }
         let Some(root) = until(Duration::from_secs(20), || {
             WALKED.get().then(|| super::root_of(&window))?
         })
@@ -47,6 +56,8 @@ pub fn drill(window: &Rc<Window>, step: String) {
         match step.as_str() {
             "back" => back(&window).await,
             "lost" => lost(&window, &lock).await,
+            "shows" => shows(&window).await,
+            "beside" => beside(&window).await,
             hold => open(&window, hold == "hold").await,
         }
     });
@@ -272,6 +283,44 @@ async fn lost(window: &Rc<Window>, lock: &Path) {
             &format!("the lost shell did not start in 2025: {text}"),
         );
     }
+    // The holder dies under the tab, which asks for a shell again and gets a fresh one.
+    term.view.feed_child(
+        b"cd ../2026 && printf '\\033]7;file://%s%s\\033\\\\' \"$HOSTNAME\" \"$PWD\"\n",
+    );
+    let told = until(Duration::from_secs(10), || {
+        let uri = term.view.current_directory_uri()?;
+        uri.ends_with("/copy/2026").then_some(())
+    });
+    if told.await.is_none() {
+        return fail(window, "the shell never reported 2026");
+    }
+    let shell = held_pid();
+    let _ = std::process::Command::new("fuser")
+        .arg("-k")
+        .arg(lock)
+        .output();
+    let fresh = until(Duration::from_secs(10), || {
+        held_pid().filter(|pid| Some(pid) != shell.as_ref())
+    });
+    if fresh.await.is_none() {
+        return fail(
+            window,
+            "the tab got no fresh shell for the one its holder lost",
+        );
+    }
+    term.view.feed_child(b"pwd\n");
+    let fresh = until(Duration::from_secs(5), || {
+        term.text().contains("/copy/2026\n").then_some(())
+    });
+    let fresh = fresh.await.is_some();
+    println!("bench shell fresh folder={fresh}");
+    if !fresh {
+        let text = term.text();
+        return fail(
+            window,
+            &format!("the fresh shell did not start in 2026: {text}"),
+        );
+    }
     end(window, &term, lock).await;
 }
 
@@ -287,10 +336,7 @@ async fn end(window: &Rc<Window>, term: &Rc<Term>, lock: &Path) {
         return fail(window, "the sleep never ran");
     }
     let _ = WidgetExt::activate_action(&window.window, "win.close-tab", None);
-    let alert = until(Duration::from_secs(5), || {
-        (window.window.visible_dialog()).and_downcast::<adw::AlertDialog>()
-    })
-    .await;
+    let alert = question(window).await;
     let kept = window.terminals().len();
     let asked = alert.as_ref().map(|a| a.response_label("close"));
     let said = asked.as_deref().unwrap_or("nothing");
@@ -298,9 +344,7 @@ async fn end(window: &Rc<Window>, term: &Rc<Term>, lock: &Path) {
     let Some(alert) = alert.filter(|_| kept == 1) else {
         return fail(window, "Close Tab never asked before ending the sleep");
     };
-    // As a click answers, since an `AdwAlertDialog` takes none under Xvfb.
-    alert.emit_by_name::<()>("response", &[&"close"]);
-    alert.close();
+    answer(&alert, "close");
     // The holder hangs up, and kills what is left after a second.
     glib::timeout_future(Duration::from_millis(1500)).await;
     let held = crate::terminal::held_listing().lines().count();
@@ -314,6 +358,202 @@ async fn end(window: &Rc<Window>, term: &Rc<Term>, lock: &Path) {
         "bench shell ended held={held} recorded={recorded} tabs={}",
         window.terminals().len()
     );
+    quit(&window.window.downgrade());
+}
+
+/// The process of the one shell held.
+fn held_pid() -> Option<serde_json::Value> {
+    let listing = crate::terminal::held_listing();
+    let shell: serde_json::Value = serde_json::from_str(listing.lines().next()?).ok()?;
+    Some(shell["pid"].clone())
+}
+
+/// Open a terminal and run `sleep <seconds>` in it, or leave it at its prompt for `None`.
+async fn shell(window: &Window, seconds: Option<u32>) -> Option<Rc<Term>> {
+    let before = window.terminals().len();
+    let _ = WidgetExt::activate_action(&window.window, "win.terminal", None);
+    let term = until(Duration::from_secs(10), || {
+        let term = window.terminals().get(before).cloned();
+        term.filter(|t| t.running() && !t.text().trim().is_empty())
+    })
+    .await?;
+    if let Some(seconds) = seconds {
+        let sleep = format!("sleep {seconds}");
+        term.view.feed_child(format!("{sleep}\n").as_bytes());
+        until(Duration::from_secs(10), || {
+            let program = term.program(&crate::terminal::held_listing())?;
+            (program == sleep).then_some(())
+        })
+        .await?;
+    }
+    Some(term)
+}
+
+/// The question that opens within five seconds.
+async fn question(window: &Window) -> Option<adw::AlertDialog> {
+    until(Duration::from_secs(5), || {
+        (window.window.visible_dialog()).and_downcast::<adw::AlertDialog>()
+    })
+    .await
+}
+
+/// The heading and body of `alert`.
+fn said(alert: &adw::AlertDialog) -> String {
+    format!("{} {}", alert.heading().unwrap_or_default(), alert.body())
+}
+
+/// Answer `alert` as a click does, since an `AdwAlertDialog` takes none under Xvfb.
+fn answer(alert: &adw::AlertDialog, response: &str) {
+    alert.emit_by_name::<()>("response", &[&response]);
+    alert.close();
+}
+
+/// What the question that opens now says, answered `response` and gone again.
+async fn asked(window: &Window, response: &str) -> Option<String> {
+    let alert = question(window).await?;
+    answer(&alert, response);
+    until(Duration::from_secs(5), || {
+        window.window.visible_dialog().is_none().then_some(())
+    })
+    .await?;
+    Some(said(&alert))
+}
+
+/// Shells of no library with a program in each, kept as Cancel answers the window closing and a
+/// library opening, and ended as Close answers. Without `colibri-cli` a library's shell ends with
+/// the window too, and Cancel then keeps the edits not saved beside it.
+async fn leave(window: &Rc<Window>) {
+    let root = std::env::var_os("HEADLESS_DIR").map(|dir| PathBuf::from(dir).join("copy"));
+    let root = root.unwrap_or_default();
+    only_in_tmp("shell", &root);
+    if shell(window, Some(30)).await.is_none() {
+        return fail(window, "the first sleep never ran");
+    }
+    window.window.close();
+    let closing = asked(window, "cancel").await;
+    if shell(window, Some(31)).await.is_none() {
+        return fail(window, "the second sleep never ran");
+    }
+    window.open(&root);
+    let opening = asked(window, "cancel").await;
+    glib::timeout_future(Duration::from_millis(300)).await;
+    let kept = (window.terminals().len(), window.library().is_some());
+    window.open(&root);
+    let again = asked(window, "close").await;
+    let walked = until(Duration::from_secs(20), || {
+        (WALKED.get() && window.library().is_some()).then_some(())
+    });
+    let opened = walked.await.is_some();
+    println!(
+        "bench shell leave closing={closing:?} opening={opening:?} kept={} library={} opened={opened} tabs={}",
+        kept.0,
+        kept.1,
+        window.terminals().len()
+    );
+    let right = closing.as_deref() == Some("Close Window? This ends sleep 30")
+        && opening.as_deref() == Some("Close Terminals? This ends the programs in 2 terminals")
+        && again == opening
+        && kept == (2, false)
+        && opened
+        && window.terminals().is_empty();
+    if !right {
+        return fail(window, "a shell of no library ended unasked or never ended");
+    }
+    let held = std::env::current_exe().is_ok_and(|app| app.with_file_name("colibri-cli").exists());
+    if !held {
+        let listed = until(Duration::from_secs(10), || {
+            let grid = window.grid()?;
+            let mut items = grid.items();
+            items.position(|item| item.photo().kind == colibri_core::Kind::Image)
+        });
+        let Some(at) = listed.await else {
+            return fail(window, "the grid never listed the library's photos");
+        };
+        window.open_loupe(at as u32);
+        let took = until(Duration::from_secs(10), || window.edit.item().map(|_| ()));
+        if took.await.is_none() {
+            return fail(window, "the Edit pane never took the loupe's photo");
+        }
+        window.edit.change("exposure", |p| p.exposure = 0.5);
+        window.edit.end_step();
+        if shell(window, Some(32)).await.is_none() {
+            return fail(window, "the library's own shell never ran its sleep");
+        }
+        window.window.close();
+        let closing = asked(window, "cancel").await;
+        let edits = window.edit.unsaved_count();
+        println!("bench shell cancelled closing={closing:?} edits={edits}");
+        if closing.as_deref() != Some("Close Window? This ends sleep 32") || edits != 1 {
+            return fail(window, "a Cancel of the closing window lost an edit");
+        }
+    }
+    quit(&window.window.downgrade());
+}
+
+/// The window closed over a shell of no library, asked about while it runs a `program` and not at
+/// its prompt. The window going ends the app, so what it asked is printed before the answer.
+async fn ends_with(window: &Rc<Window>, program: bool) {
+    if shell(window, program.then_some(30)).await.is_none() {
+        return fail(window, "the shell never ran");
+    }
+    window.window.close();
+    if let Some(alert) = question(window).await {
+        println!("bench shell closing {}", said(&alert));
+        answer(&alert, if program { "close" } else { "cancel" });
+    }
+    // Reached only where it asked at the prompt or never closed.
+    glib::timeout_future(Duration::from_secs(5)).await;
+    fail(window, "the window never closed");
+}
+
+/// The first of two windows on one library, which shows a shell while the second is there and
+/// keeps it, then lets it go to a terminal that takes it over, without forgetting it.
+async fn shows(window: &Rc<Window>) {
+    let Some(term) = shell(window, Some(30)).await else {
+        return fail(window, "the sleep never ran");
+    };
+    let scratch = PathBuf::from(std::env::var_os("HEADLESS_DIR").unwrap_or_default());
+    let _ = std::fs::write(scratch.join("shown"), "");
+    let left = until(Duration::from_secs(40), || {
+        scratch.join("left").exists().then_some(())
+    });
+    if left.await.is_none() {
+        return fail(window, "the second window never went");
+    }
+    let kept = !term.text().trim().is_empty() && window.terminals().len() == 1;
+    let cli = std::env::current_exe().map(|app| app.with_file_name("colibri-cli"));
+    let taken = cli.and_then(|cli| {
+        (std::process::Command::new(cli).args(["attach", &term.id]))
+            .stdin(std::process::Stdio::piped())
+            .stdout(std::process::Stdio::null())
+            .spawn()
+    });
+    let gone = until(Duration::from_secs(10), || {
+        window.terminals().is_empty().then_some(())
+    });
+    let gone = gone.await.is_some();
+    let record = colibri_core::paths::state_dir().join("terminals");
+    let recorded = record.join(&term.id).exists();
+    // The end of its stdin ends the attach.
+    if let Ok(mut taken) = taken {
+        drop(taken.stdin.take());
+        let _ = taken.wait();
+    }
+    println!("bench shell shows kept={kept} gone={gone} recorded={recorded}");
+    quit(&window.window.downgrade());
+}
+
+/// The second window, which leaves the shell the first shows there and starts one of its own.
+async fn beside(window: &Rc<Window>) {
+    // Longer than the second look at a shell shown elsewhere.
+    glib::timeout_future(Duration::from_millis(2500)).await;
+    let listed = window.terminals().len();
+    if shell(window, None).await.is_none() {
+        return fail(window, "the second window got no shell of its own");
+    }
+    let listing = crate::terminal::held_listing();
+    let attached = listing.matches(r#""attached":true"#).count();
+    println!("bench shell beside listed={listed} attached={attached}");
     quit(&window.window.downgrade());
 }
 
