@@ -42,8 +42,11 @@ impl Window {
     /// The panes and tabs that show the library hear of its changes here.
     fn on_event(self: &Rc<Self>, event: Event) {
         // The first walk landed, or no walk ever will, either of which ends an opening's wait.
-        if matches!(event, Event::Walked | Event::WorkerGone(_)) {
-            self.loading.take();
+        if matches!(event, Event::Walked | Event::WorkerGone(_))
+            && self.loading.take().is_some()
+            && event == Event::Walked
+        {
+            crate::camera::land_left(self);
         }
         // Nor does the analysis pass go on after its worker.
         if matches!(event, Event::WorkerGone(_)) {

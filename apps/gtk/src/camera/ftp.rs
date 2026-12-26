@@ -7,6 +7,8 @@
 
 use super::Camera;
 use crate::keyring;
+use crate::window::Window;
+use crate::work::off_thread;
 use adw::prelude::*;
 use colibri_camera::ftp::{self, Receiver, Sent, Transfer};
 use colibri_tether::{Landing, News, Waiting, photo, take};
@@ -247,7 +249,58 @@ impl Ftp {
     }
 }
 
+/// What a toast says of uploads that stay hidden in their folder, as `why` says.
+fn stays(why: &str) -> String {
+    format!("{why}, so it lands once FTP Transfer is on for its folder again")
+}
+
+/// Land the uploads left in the folders of the library that `window` opened, as FTP Transfer does as
+/// it goes on for one, so that no photo the camera handed over stays hidden.
+// ponytail: reads every folder's names again right after the walk did, so have the walk tell of them
+// if that ever shows, as on a slow mount.
+pub(crate) fn land_left(window: &Rc<Window>) {
+    let Some(library) = window.library().filter(|l| l.local().is_some()) else {
+        return;
+    };
+    let template = window.shell.config.borrow().import_template.clone();
+    // Whose uploads may still wait for their partners.
+    let receiving = window.shell.receiving();
+    let (tell, mut news) = futures_channel::mpsc::unbounded();
+    glib::spawn_future_local(off_thread("camera", move || {
+        let folders = library.folders().unwrap_or_default();
+        let folders: Vec<PathBuf> = (library.local().into_iter())
+            .flat_map(|l| folders.iter().map(|folder| l.root().join(folder)))
+            .collect();
+        // Not held while they are read, as a library opened anew waits for its old one.
+        drop(library);
+        let say = |news| _ = tell.unbounded_send(news);
+        for folder in folders.into_iter().filter(|f| !receiving.contains(f)) {
+            colibri_tether::land_left(folder, template.clone(), &say);
+        }
+    }));
+    let weak = Rc::downgrade(window);
+    glib::spawn_future_local(async move {
+        while let Ok(news) = news.recv().await {
+            let Some(window) = weak.upgrade() else {
+                return;
+            };
+            match news {
+                News::Waiting(now) if now.shots > 0 => window.toast(&stays(&now.why)),
+                News::Note(note) => window.toast(&note),
+                // The watcher brings them into the grid.
+                _ => {}
+            }
+        }
+    });
+}
+
 impl Camera {
+    /// The folder the FTP receiver lands shots in while it runs.
+    pub(crate) fn receiving(&self) -> Option<PathBuf> {
+        let folder = self.root()?.join(&*self.folder.borrow());
+        self.ftp.on().then_some(folder)
+    }
+
     /// Start or stop the FTP receiver, as its switch turns, once its password is known.
     pub(super) fn receive(self: &Rc<Self>, on: bool) {
         if !on {
@@ -356,10 +409,9 @@ impl Camera {
                 match news {
                     News::Waiting(now) if camera.ftp.on() => camera.waits(&camera.ftp.waiting, now),
                     // Turned off since.
-                    News::Waiting(now) if now.shots > 0 => camera.heard(News::Note(format!(
-                        "{}, so it lands once FTP Transfer is on for its folder again",
-                        now.why
-                    ))),
+                    News::Waiting(now) if now.shots > 0 => {
+                        camera.heard(News::Note(stays(&now.why)));
+                    }
                     News::Waiting(_) => {}
                     news => camera.heard(news),
                 }

@@ -229,7 +229,8 @@ async fn drill(weak: std::rc::Weak<Window>, root: PathBuf, picture: Option<PathB
 /// `COLIBRI_BENCH_CAMERA_WAITING`: shoot into a folder that cannot be made, which keeps the shots
 /// and says so in a banner, have them tried again in vain, see the tab and the window ask before
 /// they close, and land them in order from the banner once the folder can be made, whether the
-/// camera is still there or not. Then give one up, which closes the tab.
+/// camera is still there or not. Then give one up, which closes the tab, and open the library with
+/// a pair an FTP receiver left hidden in it, which lands once it can.
 pub fn waiting(window: &Rc<Window>, picture: Option<PathBuf>) {
     let started = Cell::new(false);
     after_paint(window, move |window| {
@@ -394,7 +395,7 @@ async fn waiting_drill(weak: std::rc::Weak<Window>, root: PathBuf, picture: Opti
     picture_of("landed").await;
 
     block("given-up");
-    let last = Fake::new(photo);
+    let last = Fake::new(photo.clone());
     connect(&window, &last).await;
     shoot();
     let never = "the shot to give up never waited";
@@ -415,6 +416,37 @@ async fn waiting_drill(weak: std::rc::Weak<Window>, root: PathBuf, picture: Opti
     if kept != 2 || closed().is_none() {
         failed("a shot given up landed or brought the tab back");
     }
+
+    // A pair an FTP receiver took as the app ended, whose library opens again.
+    let held = ["1-DSC00030.JPG", "2-DSC00030.ARW"];
+    let held = held.map(|name| root.join(format!(".colibri-ftp-{name}")));
+    for (path, bytes) in held.iter().zip([&photo[..], b"raw"]) {
+        std::fs::write(path, bytes).unwrap_or_else(|e| failed(&e.to_string()));
+    }
+    block("left");
+    window.open(&root);
+    let never = "no toast said that the photos left behind cannot be saved";
+    let said = soon(&win, 10, WAITING, never, || {
+        (descendants(window.toasts.widget().upcast_ref()).iter())
+            .filter_map(|w| w.downcast_ref::<gtk::Label>())
+            .map(|label| label.label().to_string())
+            .find(|text| text.contains("DSC00030.JPG"))
+    })
+    .await;
+    println!("bench camera-waiting left said {said:?}");
+    if !held.iter().all(|path| path.exists()) {
+        failed("a photo left behind that could not be saved is gone");
+    }
+    unblock("left");
+    window.open(&root);
+    let landed = ["JPG", "ARW"].map(|ext| root.join(format!("left/tether_001.{ext}")));
+    let never = "the photos left behind never landed as their library opened";
+    soon(&win, 10, WAITING, never, || {
+        (landed.iter().all(|path| path.exists()) && !held.iter().any(|path| path.exists()))
+            .then_some(())
+    })
+    .await;
+    println!("bench camera-waiting left landed");
     quit(&win);
 }
 

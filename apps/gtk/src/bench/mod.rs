@@ -679,8 +679,10 @@
 //!   Again prints `bench camera-waiting landed
 //!   waited/tether_001.JPG,waited/tether_002.JPG,waited/tether_002.ARW`, and one more shot that
 //!   waits prints `bench camera-waiting discarded "<heading>" "<body>" landed=2 closed=true` once
-//!   Discard closed the tab. It exits 1 where a shot was lost, landed out of order or changed, a
-//!   toast stood over the tab or nothing asked (`camera.rs`).
+//!   Discard closed the tab. With a RAW+JPEG pair an FTP receiver left hidden in the library,
+//!   opening that again prints `bench camera-waiting left said "<toast>"` while its folder cannot
+//!   be made and `bench camera-waiting left landed` once it can. It exits 1 where a shot was lost,
+//!   landed out of order or changed, a toast stood over the tab or nothing asked (`camera.rs`).
 //! - `COLIBRI_BENCH_RAW=1` (or a folder for pictures of the grid and the loupe) with a folder
 //!   inside `/tmp`: writes a DNG of `IMG_0106.JPG` beside it, shows the Alps folder with every
 //!   photo on its own and prints `bench raw cell thumbnail=<w>x<h> placeholder=missing` once the

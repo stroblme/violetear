@@ -11,8 +11,9 @@
 //!
 //! The camera counts a photo as sent at the `226`, which it gets only once the file is synced
 //! under a name that [`left_in`] finds, so a photo received and not landed as the app ends lands
-//! with the next receiver for its folder. Landing it cannot come first, since the camera sends a
-//! RAW only once its JPEG was answered and the two land under one name.
+//! with the next receiver for its folder, or by [`left`] as its library opens. Landing it cannot
+//! come first, since the camera sends a RAW only once its JPEG was answered and the two land under
+//! one name.
 
 use crate::{Pairs, stem};
 use std::collections::{HashSet, VecDeque};
@@ -522,6 +523,16 @@ fn serve(stream: TcpStream, shared: &Shared) -> std::io::Result<()> {
         };
         reply(&mut out, &answer)?;
     }
+}
+
+/// The shots a receiver left in `folder`, whether their partner came or not, for a folder none is
+/// on for.
+pub fn left(folder: &Path) -> Vec<Vec<Upload>> {
+    let mut held = Pairs(Vec::new());
+    for upload in left_in(folder) {
+        held.push(upload.name.clone(), upload);
+    }
+    held.rest()
 }
 
 /// The uploads in `folder` that were received and have not landed, in the order they came.

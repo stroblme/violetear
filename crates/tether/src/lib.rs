@@ -1,7 +1,8 @@
 //! A tethered session without a window: the loop that holds the camera, polls it for shots, fired
 //! by [`Command::Shoot`] or on the camera's own shutter, and lands each in a folder named by the
 //! import's template (`import::land_shot`), and reads the camera's card beside ([`card`]), and the
-//! loop that lands what the camera sends the FTP receiver ([`take`]).
+//! loop that lands what the camera sends the FTP receiver ([`take`]), or once what one left behind
+//! ([`land_left`]).
 //!
 //! Each blocks, so an app runs it on a thread of its own, asks it through a channel and hears its
 //! [`News`] on that thread, where the desktop decodes the live view's frames too.
@@ -10,7 +11,7 @@ pub mod card;
 
 use card::{Card, CardCommand, CardNews, Fetch};
 use colibri_camera::card::{ARW, File, JPEG, Shot as CardShot};
-use colibri_camera::ftp::{Heard, Receiver, Transfer, Upload};
+use colibri_camera::ftp::{Heard, Receiver, Transfer, Upload, left};
 use colibri_camera::{Frame, Prop, SETTINGS, Shot, Transport, Value};
 use colibri_core::import::{Hashes, Held, land_shot};
 use colibri_core::{Error, Kind};
@@ -145,6 +146,11 @@ fn uploaded(shot: Vec<Upload>) -> Vec<(String, Held)> {
         .collect()
 }
 
+/// Whether an upload is no longer where it was left.
+fn gone((_, held): &(String, Held)) -> bool {
+    matches!(held, Held::File(path) if !path.exists())
+}
+
 /// Lands shots in a folder named by a template, in the order they came, and keeps those that could
 /// not land, as on a full disk, until they can. It outlives a session, so a camera that goes takes
 /// no shot with it.
@@ -274,7 +280,7 @@ impl Landing {
     fn try_all(&mut self, say: &dyn Fn(News)) {
         while let Some((files, camera)) = self.waiting.front_mut() {
             // An upload removed meanwhile would hold up every shot after it.
-            files.retain(|(_, held)| !matches!(held, Held::File(path) if !path.exists()));
+            files.retain(|file| !gone(file));
             if files.is_empty() {
                 self.waiting.pop_front();
                 continue;
@@ -300,6 +306,8 @@ impl Landing {
                         say(News::Landed(paths));
                     }
                 }
+                // Landed meanwhile by whoever else found it in the folder.
+                Err(_) if files.iter().any(gone) => {}
                 Err(e) => {
                     let why = format!("Cannot save the shot {}: {e}", files[0].0);
                     return say(News::Waiting(Waiting {
@@ -496,7 +504,7 @@ pub fn session(
 /// The receiver's thread: land each shot it hears of in `folder` named by `template`, tell what
 /// it notes and take another folder when asked, or try the shots that wait again when asked for the
 /// same, until the tab hangs up on `asked`, then land what it holds and stop listening. A shot that
-/// still waits then lies in its folder until the next receiver for it.
+/// still waits then lies in its folder until the next receiver for it or [`land_left`].
 pub fn take(
     mut receiver: Receiver,
     mut landing: Landing,
@@ -524,6 +532,23 @@ pub fn take(
     for shot in receiver.rest() {
         landing.land(uploaded(shot), "", say);
     }
+    landing.try_all(say);
+}
+
+/// Land what a receiver left in `folder`, named by `template`, as [`take`] does for one that goes on
+/// for it, telling nothing where nothing was left. A shot that cannot land stays where it is.
+pub fn land_left(folder: PathBuf, template: String, say: &dyn Fn(News)) {
+    let shots = left(&folder);
+    if shots.is_empty() {
+        return;
+    }
+    let mut landing = Landing::new(folder, template);
+    // The camera's name comes from each photo's EXIF.
+    (landing.waiting).extend(
+        shots
+            .into_iter()
+            .map(|shot| (uploaded(shot), String::new())),
+    );
     landing.try_all(say);
 }
 

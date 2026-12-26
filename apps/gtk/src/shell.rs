@@ -214,6 +214,14 @@ impl Shell {
         windows.iter().filter_map(|w| w.library()).collect()
     }
 
+    /// The folders the windows' FTP receivers land shots in.
+    pub(crate) fn receiving(&self) -> Vec<PathBuf> {
+        let windows = self.windows.borrow();
+        (windows.iter())
+            .filter_map(|w| w.camera.borrow().as_ref()?.receiving())
+            .collect()
+    }
+
     /// The window that has the library at `address` open.
     pub(crate) fn window_of(&self, address: &str) -> Option<Rc<Window>> {
         (self.windows.borrow().iter())
