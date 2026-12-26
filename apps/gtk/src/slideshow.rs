@@ -431,7 +431,9 @@ fn render(slide: &Slide, edge: u32) -> Result<gdk::Texture, String> {
             }
         }
     };
-    let mut pipeline = (Pipeline::new(input).with_lens(slide.lens.clone())).with_raw(raw);
+    let file = slide.library.file(&slide.rel).ok();
+    let lens = slide.lens.clone().at_distance(file.as_deref());
+    let mut pipeline = Pipeline::new(input).with_lens(lens).with_raw(raw);
     Ok(decodes::texture(pipeline.render(&slide.params)))
 }
 

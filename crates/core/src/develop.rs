@@ -51,7 +51,7 @@ pub use detail::Detail;
 pub use geometry::Geometry;
 pub use histogram::Histogram;
 pub use history::History;
-pub use lens::{Lens, LensInfo};
+pub use lens::{Lens, LensInfo, Profile as LensProfile};
 pub use looks::{Look, looks};
 pub use retouch::{Disc, Retouch, Spot, SpotKind};
 pub(crate) use scene::REC2020_TO_XYZ;
@@ -438,7 +438,7 @@ fn map(src: Option<&[f32]>, dst: &mut [f32], pixel: impl Fn([f32; 3]) -> [f32; 3
 pub(crate) fn render(source: &Path, params: &Params) -> Result<Decoded> {
     let mut decoded = decode::decode(source)?;
     let lens = match params.lens.enabled {
-        true => LensInfo::from(&crate::exif::read(source)?),
+        true => LensInfo::from(&crate::exif::read(source)?).at_distance(Some(source)),
         false => LensInfo::default(),
     };
     let raw = Kind::of(source) == Some(Kind::Raw);
@@ -538,20 +538,20 @@ impl Pipeline {
 
     /// A pipeline over the part of `whole`, the photo at full size, that renders `out`, `[x, y,
     /// width, height]` of what `params` make of the photo shrunk by `scale`, as a zoom past the
-    /// preview shows the part in view. Its input is what the stages read for that part, shrunk
-    /// alike, so the part renders as the whole photo would, cut to `out`.
+    /// preview shows the part in view, with the `profile` the preview's pipeline found. Its input
+    /// is what the stages read for that part, shrunk alike, so the part renders as the whole photo
+    /// would, cut to `out`.
     pub fn part(
         whole: &Rgba32F,
         scale: f32,
-        lens: LensInfo,
+        profile: Option<LensProfile>,
         params: &Params,
         out: [u32; 4],
     ) -> Result<Pipeline> {
-        let profile = params.lens.enabled.then(|| lens::find(&lens)).flatten();
         let size = scaled_size(whole.width, whole.height, scale);
         let rect = reach(params, profile.as_ref(), size, out);
         let input = cut(whole, scale, rect)?;
-        let mut pipeline = Pipeline::new(input).with_lens(lens);
+        let mut pipeline = Pipeline::new(input);
         pipeline.grey = pipeline.grey && is_grey(whole);
         let _ = pipeline.profile.set(profile);
         pipeline.frame = Frame {
@@ -581,11 +581,11 @@ impl Pipeline {
         x0 >= ax && y0 >= ay && x1 <= ax + w && y1 <= ay + h
     }
 
-    /// The name of the lens profile LensFun holds for the photo, `None` where it holds none, in
-    /// which case lens correction does nothing. The first call reads LensFun's database.
-    pub fn lens_profile(&self) -> Option<&str> {
+    /// The lens profile LensFun holds for the photo, `None` where it holds none, in which case lens
+    /// correction does nothing. The first call reads LensFun's database.
+    pub fn lens_profile(&self) -> Option<&LensProfile> {
         let profile = self.profile.get_or_init(|| lens::find(&self.lens));
-        profile.as_ref().map(|p| p.lens.model.as_str())
+        profile.as_ref()
     }
 
     /// The photo before any stage, which the timing test starts each stage from.
@@ -943,7 +943,7 @@ mod tests {
             let shown = pipeline.render(params).clone();
             assert!(grey(&crate::color::to_srgb8(&shown)), "a preview, {name}");
             let out = [20, 2, 100, 4];
-            let mut part = Pipeline::part(input, 1.0, LensInfo::default(), params, out).unwrap();
+            let mut part = Pipeline::part(input, 1.0, None, params, out).unwrap();
             assert!(
                 grey(&crate::color::to_srgb8(part.render(params))),
                 "a part, {name}"
@@ -1087,7 +1087,7 @@ mod tests {
         params.lens.enabled = true;
         assert_eq!(pipeline.render(&params), &before);
         assert_eq!(pipeline.runs, []);
-        assert_eq!(pipeline.lens_profile(), None);
+        assert!(pipeline.lens_profile().is_none());
 
         // The manual vignetting needs no profile, and comes first.
         params.lens.manual_vignetting = 0.2;
@@ -1149,13 +1149,7 @@ mod tests {
         for (i, px) in clear.data.as_chunks_mut::<4>().0.iter_mut().enumerate() {
             px[3] = (i % 7) as f32 / 6.0;
         }
-        let canon = LensInfo {
-            make: "Canon".into(),
-            model: "Canon EOS R6".into(),
-            lens: "RF24-105mm F4 L IS USM".into(),
-            focal_mm: Some(24.0),
-            aperture: Some(4.0),
-        };
+        let canon = lens::tests::canon();
         let mut every = busy();
         every.lens.enabled = true;
         let cropped = Params {
@@ -1189,13 +1183,7 @@ mod tests {
             let [r, g, b] = if alpha > 0.0 { ink } else { [0.0; 3] };
             *px = [r, g, b, alpha];
         }
-        let canon = LensInfo {
-            make: "Canon".into(),
-            model: "Canon EOS R6".into(),
-            lens: "RF24-105mm F4 L IS USM".into(),
-            focal_mm: Some(24.0),
-            aperture: Some(4.0),
-        };
+        let canon = lens::tests::canon();
         let lens = |tca| Params {
             lens: Lens {
                 enabled: true,
@@ -1286,13 +1274,7 @@ mod tests {
                 }
             })
         };
-        let canon = LensInfo {
-            make: "Canon".into(),
-            model: "Canon EOS R6".into(),
-            lens: "RF24-105mm F4 L IS USM".into(),
-            focal_mm: Some(24.0),
-            aperture: Some(4.0),
-        };
+        let canon = lens::tests::canon();
         let mut params = Params::default();
         params.lens.enabled = true;
         let fringed = |image: &Rgba32F, from: u32| {
@@ -1310,7 +1292,7 @@ mod tests {
 
         let part = |whole: &Rgba32F| {
             let out = [400, 200, 190, 190];
-            let mut part = Pipeline::part(whole, 1.0, canon.clone(), &params, out).unwrap();
+            let mut part = Pipeline::part(whole, 1.0, lens::find(&canon), &params, out).unwrap();
             assert!(is_grey(&part.input), "the part holds no colour itself");
             fringed(part.render(&params), 0)
         };
@@ -1342,13 +1324,7 @@ mod tests {
             },
             src: [0.8, 0.2],
         });
-        let canon = LensInfo {
-            make: "Canon".into(),
-            model: "Canon EOS R6".into(),
-            lens: "RF24-105mm F4 L IS USM".into(),
-            focal_mm: Some(24.0),
-            aperture: Some(4.0),
-        };
+        let canon = lens::tests::canon();
         check_part(&input, &canon, &params);
         // The lens alone too, whose distortion the margins of the other stages would hide, on a
         // photo large enough for it to move pixels further than the bicubic's taps reach.
@@ -1358,6 +1334,10 @@ mod tests {
         };
         let large = paint(1500, 1000, |x, y| [noise(x, y, 3), x as f32 / 1500.0, 0.5]);
         check_part(&large, &canon, &lens);
+        // A part made while lens correction was off has the profile for when it goes on.
+        let (off, all) = (Params::default(), [0, 0, 360, 240]);
+        let mut part = Pipeline::part(&input, 1.0, lens::find(&canon), &off, all).unwrap();
+        assert!(part.covers(1.0, &lens, all) && part.render(&lens) != &input);
         // And noise reduction alone, whose boxes clarity's would hide.
         let denoise = Params {
             detail: Detail {
@@ -1383,7 +1363,7 @@ mod tests {
         let small = decode::resized(ramp.clone(), 180, 120, false).unwrap();
         let whole = Pipeline::new(small).render(&straightened).clone();
         let out = [40, 30, 60, 40];
-        let mut part = Pipeline::part(&ramp, 0.5, LensInfo::default(), &straightened, out).unwrap();
+        let mut part = Pipeline::part(&ramp, 0.5, None, &straightened, out).unwrap();
         let got = part.render(&straightened);
         for row in 3..out[3] - 3 {
             for col in 3..out[2] - 3 {
@@ -1405,7 +1385,7 @@ mod tests {
         let rendered = whole.render(params).clone();
         let (fw, fh) = (rendered.width, rendered.height);
         for out in [[fw / 4, fh / 3, fw / 3, fh / 4], [0, 0, fw / 2, fh / 3]] {
-            let mut part = Pipeline::part(input, 1.0, canon.clone(), params, out).unwrap();
+            let mut part = Pipeline::part(input, 1.0, lens::find(canon), params, out).unwrap();
             assert!(part.covers(1.0, params, out) && !part.covers(0.5, params, out));
             let got = part.render(params);
             let [x, y, w, h] = out;
@@ -1532,13 +1512,7 @@ mod tests {
         retouch::apply(&params.retouch, &Frame::of(&source), &mut source);
         println!("bench preview-2048 heal-spot stage {:.1} ms", ms(start));
         // Each stage alone, lens correction through the RF 24-105's profile.
-        let canon = LensInfo {
-            make: "Canon".into(),
-            model: "Canon EOS R6".into(),
-            lens: "RF24-105mm F4 L IS USM".into(),
-            focal_mm: Some(24.0),
-            aperture: Some(4.0),
-        };
+        let canon = lens::tests::canon();
         let profile = lens::find(&canon);
         let input = pipeline.input().clone();
         let (frame, mut out) = (Frame::of(&input), input.clone());
@@ -1639,7 +1613,7 @@ mod tests {
         for (name, params) in [("colour", &without), ("lens and detail", &everything)] {
             let out = [2000, 1300, 1400, 900];
             let start = Instant::now();
-            let mut part = Pipeline::part(&full, 1.0, canon.clone(), params, out).unwrap();
+            let mut part = Pipeline::part(&full, 1.0, lens::find(&canon), params, out).unwrap();
             part.render(params);
             let first = ms(start);
             let mut params = params.clone();
@@ -1675,13 +1649,7 @@ mod tests {
                 &hex[..16]
             );
         };
-        let canon = LensInfo {
-            make: "Canon".into(),
-            model: "Canon EOS R6".into(),
-            lens: "RF24-105mm F4 L IS USM".into(),
-            focal_mm: Some(24.0),
-            aperture: Some(4.0),
-        };
+        let canon = lens::tests::canon();
         let profile = lens::find(&canon);
         let mut all = busy();
         all.lens.enabled = true;
@@ -1797,7 +1765,7 @@ mod tests {
             apply(&mut pixels, &all, &canon);
             hash(&format!("{width} apply"), &pixels);
             let out = [width / 5, height / 4, width / 2, height / 3];
-            let mut part = Pipeline::part(&input, 1.0, canon.clone(), &all, out).unwrap();
+            let mut part = Pipeline::part(&input, 1.0, lens::find(&canon), &all, out).unwrap();
             hash(&format!("{width} part"), part.render(&all));
             part.render(&params);
             hash(&format!("{width} part moved"), part.render(&params));
@@ -1822,13 +1790,7 @@ mod tests {
         let mut pixels = paint(6000, 4000, |x, y| {
             [0.3 + 0.1 * noise(x, y, 1), y as f32 / 8000.0, 0.5]
         });
-        let canon = LensInfo {
-            make: "Canon".into(),
-            model: "Canon EOS R6".into(),
-            lens: "RF24-105mm F4 L IS USM".into(),
-            focal_mm: Some(24.0),
-            aperture: Some(4.0),
-        };
+        let canon = lens::tests::canon();
         lens::database();
         let before = peak();
         let mut params = busy();

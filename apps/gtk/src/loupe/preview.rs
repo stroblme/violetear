@@ -17,7 +17,10 @@
 use super::{Loupe, part, split};
 use crate::decodes::{Shown, srgb_texture};
 use crate::item::Item;
-use colibri_core::develop::{Geometry, Histogram, LensInfo, Params, Pipeline, Rgba32F, geometry};
+use crate::source::Source;
+use colibri_core::develop::{
+    Geometry, Histogram, LensInfo, LensProfile, Params, Pipeline, Rgba32F, geometry,
+};
 use colibri_core::{Kind, color};
 use futures_channel::mpsc::{UnboundedReceiver, UnboundedSender};
 use gtk::prelude::*;
@@ -30,6 +33,8 @@ use std::time::{Duration, Instant};
 
 /// A render asked for.
 struct Job {
+    /// The library the photo is in, whose file says how far away its subject was.
+    library: Option<Arc<Source>>,
     rel: String,
     input: Arc<Rgba32F>,
     /// The camera and lens its EXIF names, which lens correction looks up.
@@ -54,7 +59,7 @@ pub(super) struct Frame {
     /// How long the engine took, from the adjustments to the texture's bytes.
     ms: f64,
     /// The photo's lens in LensFun, `None` where it holds none.
-    profile: Option<String>,
+    profile: Option<LensProfile>,
 }
 
 enum Ask {
@@ -164,8 +169,6 @@ struct Pipelines {
     input: std::sync::Weak<Rgba32F>,
     edit: Pipeline,
     original: Option<Pipeline>,
-    /// The name of the photo's lens profile.
-    profile: Option<String>,
 }
 
 type Held = Option<Pipelines>;
@@ -214,20 +217,18 @@ fn render(held: &mut Held, job: Box<Job>) -> Frame {
     if !same {
         // The old one goes first, so two photos' stages are never held at once.
         *held = None;
-        let raw = job.kind == Kind::Raw;
+        let file = (job.library.as_ref()).and_then(|library| library.file(&job.rel).ok());
         let edit = Pipeline::new((*job.input).clone())
-            .with_lens(job.lens.clone())
-            .with_raw(raw);
-        let profile = edit.lens_profile().map(String::from);
+            .with_lens(job.lens.clone().at_distance(file.as_deref()))
+            .with_raw(job.kind == Kind::Raw);
         *held = Some(Pipelines {
             input: Arc::downgrade(&job.input),
             edit,
             original: None,
-            profile,
         });
     }
     let pipelines = held.as_mut().expect("made above");
-    let profile = pipelines.profile.clone();
+    let profile = pipelines.edit.lens_profile().cloned();
     // From here, so the copy of the preview and LensFun's first lookup are not counted.
     let start = Instant::now();
     let out = pipelines.edit.render(&job.params);
@@ -264,6 +265,8 @@ pub(super) struct Rendered {
     pub(super) rel: String,
     pub(super) texture: gdk::Texture,
     geometry: Geometry,
+    /// The photo's lens in LensFun, which the part in view is corrected with too.
+    pub(super) profile: Option<LensProfile>,
 }
 
 /// The loupe's side of the renders.
@@ -402,6 +405,7 @@ impl Loupe {
         let seq = self.preview.asked.get() + 1;
         self.preview.asked.set(seq);
         self.preview.renderer.0.put(Ask::Render(Box::new(Job {
+            library: window.library(),
             rel,
             input,
             lens,
@@ -464,12 +468,14 @@ impl Loupe {
         tracing::trace!(ms = frame.ms, "render landed");
         if let Some(window) = self.window.upgrade() {
             window.edit.set_histogram(&frame.histogram);
-            window.edit.set_lens_profile(frame.profile.as_deref());
+            let profile = frame.profile.as_ref().map(LensProfile::name);
+            window.edit.set_lens_profile(profile);
         }
         self.preview.rendered.replace(Some(Rendered {
             rel: frame.rel,
             texture: frame.texture,
             geometry: frame.geometry,
+            profile: frame.profile,
         }));
         self.paint();
         self.want_part();
@@ -620,6 +626,7 @@ mod tests {
         let (input, lens, [distortion, edited]) = case();
         let show = |params: &Params, split| {
             let job = Job {
+                library: None,
                 rel: String::new(),
                 input: input.clone(),
                 lens: lens.clone(),

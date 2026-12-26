@@ -11,7 +11,7 @@
 use super::{Loupe, split};
 use crate::decodes::{Shown, srgb_texture};
 use crate::work::off_thread;
-use colibri_core::develop::{LensInfo, Params, Pipeline, Rgba32F, geometry, scaled_size};
+use colibri_core::develop::{LensProfile, Params, Pipeline, Rgba32F, geometry, scaled_size};
 use colibri_core::{Kind, color, decode};
 use gtk::prelude::*;
 use gtk::{gdk, glib};
@@ -24,7 +24,8 @@ use std::time::Instant;
 pub(super) struct Job {
     rel: String,
     whole: Arc<Rgba32F>,
-    lens: LensInfo,
+    /// The photo's lens in LensFun, as the preview's pipeline found it.
+    profile: Option<LensProfile>,
     /// The photo's kind, whose pipeline rolls a RAW's highlights off.
     kind: Kind,
     params: Params,
@@ -76,7 +77,7 @@ pub(super) fn render(held: &mut Held, job: Box<Job>) -> Option<Frame> {
     if !covers {
         *held = None;
         let part = |params: &Params| {
-            Pipeline::part(&job.whole, job.scale, job.lens.clone(), params, job.out)
+            Pipeline::part(&job.whole, job.scale, job.profile.clone(), params, job.out)
                 .inspect_err(|e| tracing::warn!("Cannot render the part in view: {e}"))
                 .ok()
                 .map(|part| part.with_raw(job.kind == Kind::Raw))
@@ -211,14 +212,13 @@ impl Loupe {
         state.last.replace(asked);
         let seq = state.asked.get() + 1;
         state.asked.set(seq);
-        let lens =
-            (self.item()).map_or_else(LensInfo::default, |i| LensInfo::from(&i.photo().exif));
+        let profile = (self.preview.rendered.borrow().as_ref()).and_then(|r| r.profile.clone());
         let kind = self.item().map_or(Kind::Image, |i| i.photo().kind);
         let part = [x0 / fw, y0 / fh, x1 / fw, y1 / fh];
         self.preview.put_part(Ask::Render(Box::new(Job {
             rel,
             whole,
-            lens,
+            profile,
             kind,
             params,
             scale,
@@ -344,11 +344,12 @@ mod tests {
     #[test]
     fn the_original_side_of_a_part_is_corrected_for_the_lens_s_distortion() {
         let (whole, lens, [distortion, edited]) = case();
+        let pipeline = Pipeline::new((*whole).clone()).with_lens(lens);
         let show = |params: &Params, split| {
             let job = Job {
                 rel: String::new(),
                 whole: whole.clone(),
-                lens: lens.clone(),
+                profile: pipeline.lens_profile().cloned(),
                 kind: Kind::Image,
                 params: params.clone(),
                 scale: 1.0,

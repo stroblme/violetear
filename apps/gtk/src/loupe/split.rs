@@ -275,6 +275,7 @@ pub(super) mod tests {
             lens: "RF24-105mm F4 L IS USM".into(),
             focal_mm: Some(24.0),
             aperture: Some(4.0),
+            ..LensInfo::default()
         };
         let corrected = Lens {
             enabled: true,

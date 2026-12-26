@@ -11,12 +11,15 @@
 //! subpixel geometry distortion composes them. Each channel is sampled there with Catmull-Rom
 //! bicubic interpolation and takes the vignetting gain of that point of the source, where the
 //! vignetting model lies. The corrected photo is scaled about its centre until its border lands
-//! inside the source, the best fit darktable's auto scale finds, so no corner is left empty.
+//! inside the source, the best fit darktable's auto scale finds, so no corner is left empty. That
+//! takes the photo's centre for the lens's, as LensFun's database holds no lens that states
+//! another one or a rotation, which a test tells of once one does.
 //!
 //! The stage comes first, so the retouching's spots lie in the corrected photo's coordinates.
 //! Turning the correction on or off after placing spots moves the content under them by the
 //! distortion, a few pixels near the corners.
 
+use std::path::Path;
 use std::sync::OnceLock;
 
 use rayon::prelude::*;
@@ -69,6 +72,19 @@ pub struct LensInfo {
     pub lens: String,
     pub focal_mm: Option<f32>,
     pub aperture: Option<f32>,
+    /// How many metres away the subject was, which [`LensInfo::at_distance`] reads from the file,
+    /// as the index holds none.
+    pub distance_m: Option<f32>,
+}
+
+impl LensInfo {
+    /// The same with the distance to the subject that the EXIF of the photo at `file` states.
+    pub fn at_distance(self, file: Option<&Path>) -> LensInfo {
+        LensInfo {
+            distance_m: file.and_then(crate::exif::subject_distance),
+            ..self
+        }
+    }
 }
 
 impl From<&Exif> for LensInfo {
@@ -79,20 +95,30 @@ impl From<&Exif> for LensInfo {
             lens: exif.lens.clone(),
             focal_mm: exif.focal_mm,
             aperture: exif.aperture,
+            distance_m: None,
         }
     }
 }
 
 /// A photo's lens in LensFun's database, with how it was shot.
-pub(super) struct Profile {
+#[derive(Clone)]
+pub struct Profile {
     pub(super) lens: &'static lensfun::Lens,
     crop: f32,
     focal: f32,
     aperture: Option<f32>,
+    distance: f32,
 }
 
-/// The subject distance vignetting is corrected for, the farthest LensFun calibrates at, since
-/// EXIF rarely records one.
+impl Profile {
+    /// The lens's name in LensFun's database.
+    pub fn name(&self) -> &str {
+        &self.lens.model
+    }
+}
+
+/// The subject distance in metres that vignetting is corrected for where the EXIF states none, the
+/// farthest LensFun calibrates at, as darktable takes it.
 const DISTANCE: f32 = 1000.0;
 
 /// LensFun's database, read on the first call, in about 40 ms, `None` where it does not read.
@@ -134,6 +160,7 @@ pub(super) fn find(info: &LensInfo) -> Option<Profile> {
         crop: camera.map_or(lens.crop_factor, |c| c.crop_factor),
         focal: info.focal_mm.or(prime)?,
         aperture: info.aperture,
+        distance: info.distance_m.unwrap_or(DISTANCE),
     })
 }
 
@@ -264,12 +291,20 @@ impl Correction {
             correction.modifier = Some(m);
             // Beyond the calibrated focal lengths LensFun takes the nearest one's distortion and TCA
             // but goes on weighting the vignetting's by their distance, so its own is held to them.
+            // So is how near the subject was, closer than which it would find no calibration at all.
             let (least, most) = range(p.lens.calib_vignetting.iter().map(|c| c.focal));
+            let (nearest, _) = range(p.lens.calib_vignetting.iter().map(|c| c.distance));
             let mut m = at(p.focal.max(least).min(most));
-            correction.vignetting = p
-                .aperture
-                .filter(|&f| lens.vignetting && m.enable_vignetting_correction(p.lens, f, DISTANCE))
-                .map(|_| m);
+            // Between two far apart it may find none either, and the photo takes the farthest.
+            let distance = p.distance.max(nearest).min(DISTANCE);
+            let mut found = |f| {
+                [distance, DISTANCE]
+                    .iter()
+                    .any(|&d| m.enable_vignetting_correction(p.lens, f, d))
+            };
+            if lens.vignetting && p.aperture.is_some_and(&mut found) {
+                correction.vignetting = Some(m);
+            }
         }
         if correction.distortion {
             correction.scale = correction.auto_scale();
@@ -424,19 +459,20 @@ fn bicubic3(data: &[f32], size: (isize, isize), points: [[f32; 2]; 3], opaque: b
 }
 
 #[cfg(test)]
-mod tests {
+pub(super) mod tests {
     use super::*;
     use crate::develop::tests::paint;
     use lensfun::DistortionModel;
 
     /// The generated library's Canon EOS R6 with its RF 24-105 at 24 mm and f/4.
-    fn canon() -> LensInfo {
+    pub(in super::super) fn canon() -> LensInfo {
         LensInfo {
             make: "Canon".into(),
             model: "Canon EOS R6".into(),
             lens: "RF24-105mm F4 L IS USM".into(),
             focal_mm: Some(24.0),
             aperture: Some(4.0),
+            ..LensInfo::default()
         }
     }
 
@@ -538,6 +574,66 @@ mod tests {
         };
         apply(&manual, None, &Frame::of(&grey), &grey, &mut out);
         assert!((at(&out, 0, 0) - 0.1).abs() < 1e-6, "{}", at(&out, 0, 0));
+    }
+
+    /// The EF 100 mm macro darkens the corners at f/2.8 by its calibration
+    /// `1 + k1 + k2 + k3`, to 0.36 of their light from 1000 m and to 0.78 from 0.3 m, so a subject
+    /// close by has them brightened less. One closer than any calibration takes the nearest, and
+    /// one at infinity or at a distance not stated the farthest.
+    #[test]
+    fn a_subject_close_by_has_its_own_vignetting_corrected() {
+        let lens = Lens {
+            enabled: true,
+            ..Lens::default()
+        };
+        let corner = |distance_m: Option<f32>| {
+            let info = LensInfo {
+                make: "Canon".into(),
+                model: "Canon EOS 5D Mark III".into(),
+                lens: "EF100mm f/2.8L Macro IS USM".into(),
+                focal_mm: Some(100.0),
+                aperture: Some(2.8),
+                distance_m,
+            };
+            let correction = Correction::new(&lens, find(&info).as_ref(), 6000, 4000);
+            correction.sources(0.0, 0.0)[6]
+        };
+        let (near, far) = (corner(Some(0.3)), corner(None));
+        assert!((near - 1.0 / 0.7823).abs() < 0.05, "{near}");
+        assert!((far - 1.0 / 0.3619).abs() < 0.1, "{far}");
+        assert_eq!(corner(Some(0.05)), near);
+        assert_eq!(corner(Some(u32::MAX as f32)), far);
+    }
+
+    /// LensFun finds nothing between the 10 m and the 1000 m that some lenses were calibrated at, where
+    /// the photo keeps the correction for 1000 m.
+    #[test]
+    fn a_distance_without_a_calibration_near_it_takes_the_farthest() {
+        let lens = Lens {
+            enabled: true,
+            ..Lens::default()
+        };
+        let mut all = database().unwrap().lenses.iter();
+        let gm = all.find(|l| l.model == "FE 24-70mm f/2.8 GM").unwrap();
+        let corner = |distance| {
+            let profile = Profile {
+                lens: gm,
+                crop: 1.0,
+                focal: 25.0,
+                aperture: Some(16.0),
+                distance,
+            };
+            Correction::new(&lens, Some(&profile), 6000, 4000).sources(0.0, 0.0)[6]
+        };
+        assert!(corner(DISTANCE) > 1.05, "{}", corner(DISTANCE));
+        assert_eq!(corner(30.0), corner(DISTANCE));
+    }
+
+    /// The auto scale and the manual vignetting take the photo's centre for the lens's.
+    #[test]
+    fn no_lens_of_the_database_states_a_centre() {
+        let stated = |l: &&lensfun::Lens| (l.center_x, l.center_y) != (0.0, 0.0);
+        assert_eq!(database().unwrap().lenses.iter().find(stated), None);
     }
 
     /// A profile at a focal length it holds no calibration near takes its nearest calibrated one.

@@ -106,6 +106,14 @@ pub(crate) fn fraction(file: impl Read + Seek) -> Option<String> {
     text(&exif, Tag::SubSecTimeOriginal).filter(|digits| !digits.trim_matches('0').is_empty())
 }
 
+/// How many metres away the EXIF of the photo at `path` says its subject was, `None` where it says
+/// nothing or 0, which stands for a distance not known. Infinity is the largest number there is.
+pub(crate) fn subject_distance(path: &Path) -> Option<f32> {
+    let exif = parse(&mut BufReader::new(File::open(path).ok()?)).ok()?;
+    let metres = *reals(&exif, Tag::SubjectDistance)?.first()? as f32;
+    (metres > 0.0).then_some(metres)
+}
+
 /// Whether `head` reaches the image data of a JPEG, a PNG or a WebP without an EXIF to read, which
 /// stands before it: a JPEG's scan, a PNG's first `IDAT`, and a WebP's first chunk where that is
 /// the image itself or its flags name no EXIF.
@@ -697,6 +705,25 @@ mod tests {
                 height: 400,
             }
         );
+    }
+
+    #[test]
+    fn a_subject_distance_of_zero_is_one_not_known() {
+        let stated = |num, denom| {
+            let field = ::exif::Field {
+                tag: Tag::SubjectDistance,
+                ifd_num: In::PRIMARY,
+                value: Value::Rational(vec![::exif::Rational { num, denom }]),
+            };
+            let mut writer = ::exif::experimental::Writer::new();
+            writer.push_field(&field);
+            let mut file = tempfile::NamedTempFile::new().unwrap();
+            writer.write(&mut file, true).unwrap();
+            subject_distance(file.path())
+        };
+        assert_eq!(stated(3, 10), Some(0.3));
+        assert_eq!(stated(u32::MAX, 1), Some(u32::MAX as f32), "infinity");
+        assert_eq!((stated(0, 1), stated(0, 0)), (None, None));
     }
 
     /// The fixture's EXIF lies in its first kilobyte and its frame header after it.
