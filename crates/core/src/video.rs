@@ -5,11 +5,13 @@
 //! often comes last, after gigabytes of media, so a read seeks from box to box and takes in only
 //! the few it needs. A box that does not fit the one around it ends the row it stands in, and what
 //! was read before it holds.
+//!
+//! An MKV, a WebM and an AVI say it before their media, and nothing but the time is read of them.
 
 use std::io::{Read, Seek, SeekFrom};
 use std::ops::Range;
 
-use chrono::{DateTime, FixedOffset, Local, Offset, TimeDelta, TimeZone, Utc};
+use chrono::{DateTime, FixedOffset, Local, NaiveDateTime, Offset, TimeDelta, TimeZone, Utc};
 use roxmltree::Document;
 
 use crate::motion::{box_at, bytes_at};
@@ -18,6 +20,9 @@ use crate::photo::Exif;
 /// The seconds from 1904, which a movie box counts from, to 1970.
 const SINCE_1904: i64 = 2_082_844_800;
 
+/// The seconds from 1970 to 2001, which Matroska counts from.
+const UNTIL_2001: i64 = 978_307_200;
+
 /// The longest box taken in whole, where a camera's XML and a phone's keys hold a few kilobytes.
 const LONGEST: u64 = 64 << 10;
 
@@ -25,11 +30,11 @@ const LONGEST: u64 = 64 << 10;
 /// may hold as many as an eighth of its bytes.
 const MOST: usize = 1024;
 
-/// What the video `file` says of itself, the default for one that is no row of boxes, as an MKV,
-/// a WebM or an AVI.
+/// What the video `file` says of itself, the default for one of no kind read here.
 ///
-/// Its capture time is the local time it states with its zone, as an iPhone and a Sony camera
-/// write one, else its movie box's creation time, which counts in UTC, on this machine's clock.
+/// Its capture time is the local time it states, with its zone as an iPhone and a Sony camera
+/// write one or without as an AVI does, else its movie box's creation time or a Matroska's date,
+/// which count in UTC, on this machine's clock.
 // ponytail: some cameras write their own clock there, which then moves by the zone, and nothing in
 // the file tells them apart. A list of their makers is the upgrade.
 pub fn read(file: &mut (impl Read + Seek)) -> Exif {
@@ -39,6 +44,23 @@ pub fn read(file: &mut (impl Read + Seek)) -> Exif {
 /// [`read`] on a machine in `zone`.
 fn read_in(file: &mut (impl Read + Seek), zone: &impl TimeZone) -> Exif {
     let mut out = Exif::default();
+    let here = |made: DateTime<Utc>| {
+        let made = made.with_timezone(zone);
+        made.with_timezone(&made.offset().fix())
+    };
+    match bytes_at::<4>(file, 0) {
+        Some([0x1A, 0x45, 0xDF, 0xA3]) => {
+            let taken = matroska(file).map(here);
+            out.taken = taken.map(|t| t.naive_local());
+            out.zone = taken.map(|t| *t.offset());
+            return out;
+        }
+        Some(riff) if &riff == b"RIFF" => {
+            out.taken = avi(file);
+            return out;
+        }
+        _ => {}
+    }
     let size = file.seek(SeekFrom::End(0)).unwrap_or(0);
     let top = boxes(file, 0..size);
     let movie = match named(&top, b"moov") {
@@ -64,15 +86,110 @@ fn read_in(file: &mut (impl Read + Seek), zone: &impl TimeZone) -> Exif {
     for (_, body) in top.iter().chain(&movie).filter(|(kind, _)| kind == b"meta") {
         stated = stated.or(tagged(file, body.clone(), &mut out));
     }
-    let taken = stated.or_else(|| {
-        let made = created(file, named(&movie, b"mvhd")?)?;
-        let made = made.with_timezone(zone);
-        Some(made.with_timezone(&made.offset().fix()))
-    });
+    let taken = stated.or_else(|| Some(here(created(file, named(&movie, b"mvhd")?)?)));
     if let Some(taken) = taken {
         (out.taken, out.zone) = (Some(taken.naive_local()), Some(*taken.offset()));
     }
     out
+}
+
+/// When a Matroska, a WebM being one, says it was made, its `DateUTC` in nanoseconds since 2001
+/// (RFC 9559), 0 being a clock never set. It stands in the segment's `Info`, before the first
+/// cluster of media, where the walk ends.
+fn matroska(file: &mut (impl Read + Seek)) -> Option<DateTime<Utc>> {
+    const SEGMENT: u64 = 0x1853_8067;
+    const INFO: u64 = 0x1549_A966;
+    const DATE: u64 = 0x4461;
+    const CLUSTER: u64 = 0x1F43_B675;
+    let (mut at, mut end) = (0, u64::MAX);
+    for _ in 0..MOST {
+        if at >= end {
+            break;
+        }
+        let (name, body) = element(file, at)?;
+        at = match name {
+            // A live stream's segment knows no length.
+            SEGMENT => body.start,
+            INFO => {
+                end = body.end;
+                body.start
+            }
+            DATE => {
+                let since_2001 = i64::from_be_bytes(*whole(file, body)?.first_chunk()?);
+                let seconds = since_2001.div_euclid(1_000_000_000) + UNTIL_2001;
+                let made = DateTime::from_timestamp(seconds, 0).filter(likely);
+                return made.filter(|_| since_2001 != 0);
+            }
+            CLUSTER => break,
+            _ => body.end,
+        };
+    }
+    None
+}
+
+/// The name of the EBML element at `at` and where its body lies, which may be past the end of
+/// `file`.
+fn element(file: &mut (impl Read + Seek), at: u64) -> Option<(u64, Range<u64>)> {
+    file.seek(SeekFrom::Start(at)).ok()?;
+    // A number whose first byte's leading zeros count the bytes after it, and its length. A name
+    // keeps the bit that ends them.
+    let mut number = |name: bool| {
+        let mut next = || {
+            let mut byte = [0];
+            file.read_exact(&mut byte).ok().map(|()| byte[0])
+        };
+        let first = next()?;
+        let more = Some(first.leading_zeros()).filter(|more| *more < 8)?;
+        let start = if name { first } else { first & (0x7F >> more) };
+        let value = (0..more).try_fold(u64::from(start), |v, _| Some(v << 8 | u64::from(next()?)));
+        Some((value?, u64::from(more) + 1))
+    };
+    let ((name, a), (len, b)) = (number(true)?, number(false)?);
+    let start = at + a + b;
+    Some((name, start..start.checked_add(len)?))
+}
+
+/// The time an AVI's `IDIT` chunk states by the camera's own clock. It stands among the heads of
+/// its streams or after them, before the list of its media, where the walk ends as FFmpeg's does.
+fn avi(file: &mut (impl Read + Seek)) -> Option<NaiveDateTime> {
+    let mut at = 12;
+    for _ in 0..MOST {
+        let [a, b, c, d, len @ ..] = bytes_at::<8>(file, at)?;
+        let body = at + 8..at + 8 + u64::from(u32::from_le_bytes(len));
+        at = match &[a, b, c, d] {
+            b"IDIT" => return spelled(&String::from_utf8_lossy(&whole(file, body)?)),
+            b"LIST" => match &bytes_at::<4>(file, body.start)? {
+                b"hdrl" => body.start + 4,
+                b"movi" => break,
+                _ => body.end.next_multiple_of(2),
+            },
+            _ => body.end.next_multiple_of(2),
+        };
+    }
+    None
+}
+
+/// A time in one of the spellings ExifTool's `RIFF.pm` (`ConvertRIFFDate`) knows of cameras.
+fn spelled(text: &str) -> Option<NaiveDateTime> {
+    const SPELLINGS: [&str; 6] = [
+        // The standard's, as `Mon Mar 10 15:04:43 2003`.
+        "%b %d %H:%M:%S %Y",
+        // A Konica KD500Z's `2002-12-16  15:35:01`.
+        "%Y-%m-%d %H:%M:%S",
+        "%Y/%m/%d %H:%M:%S",
+        // A Casio QV-3EX's `2001/ 1/27  1:42PM` and an EX-Z30's `2005/11/28/ 09:19`.
+        "%Y/%m/%d %I:%M%p",
+        "%Y/%m/%d %H:%M",
+        "%Y/%m/%d/ %H:%M",
+    ];
+    let text = text.split('\0').next()?.trim();
+    // The day of the week, which a camera may get wrong and chrono would hold it to.
+    let text = match text.split_once(' ') {
+        Some((day, date)) if day.chars().all(|c| c.is_ascii_alphabetic()) => date,
+        _ => text,
+    };
+    let time = (SPELLINGS.iter()).find_map(|s| NaiveDateTime::parse_from_str(text, s).ok());
+    time.filter(|time| likely(&time.and_utc()))
 }
 
 /// The boxes in `within` by their kind and where their bodies lie, up to one that does not fit.
@@ -216,7 +333,7 @@ fn place(text: &[u8]) -> Option<(f64, f64)> {
 mod tests {
     use super::*;
     use crate::raw::boxed;
-    use crate::testing::mp4;
+    use crate::testing::{avi, mkv, mp4};
     use std::io::Cursor;
 
     /// 2025-08-03 06:43:56 UTC as a movie box counts it.
@@ -317,6 +434,52 @@ mod tests {
             assert_eq!(said(mp4(created, &[])).0, "", "{created}");
         }
         assert_ne!(said(mp4(2_713_996_800, &[])).0, "");
+    }
+
+    /// 2025-08-03 06:43:56 UTC as Matroska counts it.
+    const MADE: i64 = 775_896_236_000_000_000;
+
+    #[test]
+    fn a_matroskas_date_is_put_on_this_machines_clock() {
+        assert_eq!(said(mkv(MADE)).0, "2025-08-03 07:43:56 +01:00");
+        for never in [0, i64::MIN, i64::MAX, -UNTIL_2001 * 1_000_000_000] {
+            assert_eq!(said(mkv(never)).0, "", "{never}");
+        }
+        let whole = mkv(MADE);
+        let info = whole.windows(4).position(|w| w == [0x15, 0x49, 0xA9, 0x66]);
+        let info = info.unwrap();
+        for cut in 0..whole.len() {
+            let read = read_in(&mut Cursor::new(&whole[..cut]), &Utc);
+            assert!(read.taken.is_none() || cut > info + 16, "{cut}");
+        }
+        // Without its `Info` it says none, and the walk ends at the media.
+        let media = [&whole[..info], &whole[whole.len() - 9..], &whole[info..]].concat();
+        assert_eq!(said(media).0, "");
+    }
+
+    #[test]
+    fn an_avis_time_is_the_cameras_own_clock_in_every_spelling() {
+        for (spelling, wanted) in [
+            ("Mon Mar 10 15:04:43 2003\n\0", "2003-03-10 15:04:43"),
+            ("FRI AUG  5 05:04:43 2005", "2005-08-05 05:04:43"),
+            ("2002-12-16  15:35:01\0\0", "2002-12-16 15:35:01"),
+            ("2010/04/02 12:07:08", "2010-04-02 12:07:08"),
+            ("2001/ 1/27  1:42PM", "2001-01-27 13:42:00"),
+            ("2001/ 1/27 12:42AM", "2001-01-27 00:42:00"),
+            ("2005/11/28/ 09:19", "2005-11-28 09:19:00"),
+            ("1970/01/01 00:00:00", ""),
+            ("Mon Foo 10 15:04:43 2003", ""),
+            ("\u{e9}\u{e9}", ""),
+            ("", ""),
+        ] {
+            let read = read_in(&mut Cursor::new(avi(spelling)), &Utc);
+            let time = read.taken.map(|t| t.to_string()).unwrap_or_default();
+            assert_eq!((time.as_str(), read.zone), (wanted, None), "{spelling}");
+        }
+        let whole = avi("Mon Mar 10 15:04:43 2003");
+        for cut in 0..whole.len() {
+            read_in(&mut Cursor::new(&whole[..cut]), &Utc);
+        }
     }
 
     /// What a box says of its own length is held to the box around it, and none is read into a

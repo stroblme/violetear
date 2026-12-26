@@ -310,6 +310,46 @@ pub fn mp4(created: u32, said: &[Vec<u8>]) -> Vec<u8> {
     .concat()
 }
 
+/// A Matroska made at `date`, in nanoseconds since 2001 in UTC, as `mkvmerge` lays one out, its
+/// segment of no length as a live stream's is, with an index of its elements and some room before
+/// its `Info` and a cluster of media behind.
+pub fn mkv(date: i64) -> Vec<u8> {
+    let element = |name: &[u8], body: &[u8]| {
+        // The length in two bytes, 14 bits of it.
+        let len = (body.len() as u16 | 0x4000).to_be_bytes();
+        [name, &len, body].concat()
+    };
+    let info = [
+        // The scale of its times, a microsecond.
+        element(&[0x2A, 0xD7, 0xB1], &[0x0F, 0x42, 0x40]),
+        element(&[0x44, 0x61], &date.to_be_bytes()),
+    ];
+    [
+        element(&[0x1A, 0x45, 0xDF, 0xA3], &[0x42, 0x82, 0x81, b'w']),
+        vec![0x18, 0x53, 0x80, 0x67, 0xFF],
+        element(&[0x11, 0x4D, 0x9B, 0x74], &[0; 40]),
+        element(&[0xEC], &[0; 4000]),
+        element(&[0x15, 0x49, 0xA9, 0x66], &info.concat()),
+        element(&[0x1F, 0x43, 0xB6, 0x75], &[0xE7, 0x81, 0]),
+    ]
+    .concat()
+}
+
+/// An AVI whose `IDIT` chunk among its heads holds `date`, a list of media behind them.
+pub fn avi(date: &str) -> Vec<u8> {
+    let chunk = |name: &[u8], body: &[&[u8]]| {
+        let body = body.concat();
+        let len = (body.len() as u32).to_le_bytes();
+        let padding = vec![0; body.len() % 2];
+        [name, &len, &body, &padding].concat()
+    };
+    let streams = chunk(b"LIST", &[b"strl", &chunk(b"strh", &[&[0; 55]])]);
+    let date = chunk(b"IDIT", &[date.as_bytes()]);
+    let heads = [b"hdrl", &chunk(b"avih", &[&[0; 56]])[..], &streams, &date];
+    let media = chunk(b"LIST", &[b"movi", &[0; 64]]);
+    chunk(b"RIFF", &[b"AVI ", &chunk(b"LIST", &heads), &media])
+}
+
 /// A TIFF field: its tag, type and count, and its value's bytes, little-endian.
 type Field = (u16, u16, u32, Vec<u8>);
 

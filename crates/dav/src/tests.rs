@@ -483,6 +483,11 @@ fn an_older_index_reads_each_file_again_in_a_few_parts() {
     ]
     .concat();
     write("MVI_2.MP4", &[media.repeat(9), clip].concat()).unwrap();
+    // 2025-08-03 06:43:56 UTC again, and a camera's own clock.
+    let mkv = colibri_core::testing::mkv(775_896_236_000_000_000);
+    let avi = colibri_core::testing::avi("Sun Aug  3 08:43:56 2025");
+    write("MVI_3.MKV", &[mkv, vec![0; 100 << 10]].concat()).unwrap();
+    write("MVI_4.AVI", &[avi, vec![0; 100 << 10]].concat()).unwrap();
     // A TIFF as libtiff writes one, its directory behind its image, and a PNG without EXIF.
     let image = 8u32 + (2 << 20);
     let taken = b"2025:08:03 06:43:56\0";
@@ -535,6 +540,8 @@ fn an_older_index_reads_each_file_again_in_a_few_parts() {
             ("a/IMG_1.CR3", true),
             ("a/MVI_1.MP4", true),
             ("a/MVI_2.MP4", false),
+            ("a/MVI_3.MKV", true),
+            ("a/MVI_4.AVI", true),
             ("a/SCAN_1.TIF", true),
             ("a/SCAN_2.PNG", false)
         ]
@@ -554,6 +561,9 @@ fn an_older_index_reads_each_file_again_in_a_few_parts() {
         ["bytes=0-65535".to_string(), format!("bytes={movie}-{last}")]
     );
     assert_eq!(read("MVI_2.MP4").len(), crate::walk::PARTS);
+    for name in ["MVI_3.MKV", "MVI_4.AVI"] {
+        assert_eq!(read(name), ["bytes=0-65535"], "{name} says it at its start");
+    }
     let directory = format!("bytes={image}-{}", image + 37);
     assert_eq!(read("SCAN_1.TIF"), ["bytes=0-65535", &directory]);
     assert_eq!(read("SCAN_2.PNG"), ["bytes=0-65535"], "its head tells");
