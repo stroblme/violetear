@@ -844,6 +844,14 @@ pub fn taken(dest: &Path) -> bool {
         .any(|path| matches!(etag(path), Ok(Some(_))))
 }
 
+/// The colour profile a photo embeds as it is stored, `None` for one with none or that does not
+/// read, which a save of colibri's always tags with one.
+pub(crate) fn profile(photo: &[u8]) -> Option<Vec<u8>> {
+    let reader = image::ImageReader::new(Cursor::new(photo)).with_guessed_format();
+    let mut decoder = reader.ok()?.into_decoder().ok()?;
+    image::ImageDecoder::icc_profile(&mut decoder).ok()?
+}
+
 /// Whether `a` and `b` are one file, known by its device and inode, which a card's
 /// case-insensitive volume gives `X.JPG` and `X.jpg` alike.
 pub fn same_file(a: &Path, b: &Path) -> bool {

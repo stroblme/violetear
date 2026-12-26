@@ -73,6 +73,38 @@ pub fn content_model(dir: &Path) {
     }
 }
 
+/// `pixels` as a camera's JPEG, whose EXIF says an a7C II took it at 06:43:56 on 2025-08-03 in the
+/// `fraction` of that second, with a thumbnail as a camera writes one.
+pub fn camera_jpeg(pixels: &image::RgbImage, fraction: &str) -> Vec<u8> {
+    use ::exif::{Field, In, Tag, Value, experimental::Writer};
+    let encode = |pixels: &image::RgbImage, exif: Option<Vec<u8>>| {
+        let mut out = Vec::new();
+        let mut encoder = image::codecs::jpeg::JpegEncoder::new_with_quality(&mut out, 90);
+        if let Some(exif) = exif {
+            image::ImageEncoder::set_exif_metadata(&mut encoder, exif).unwrap();
+        }
+        pixels.write_with_encoder(encoder).unwrap();
+        out
+    };
+    let thumbnail = encode(&image::imageops::thumbnail(pixels, 160, 120), None);
+    let fields = [
+        (Tag::Model, "ILCE-7CM2"),
+        (Tag::DateTimeOriginal, "2025:08:03 06:43:56"),
+        (Tag::SubSecTimeOriginal, fraction),
+    ]
+    .map(|(tag, text)| Field {
+        tag,
+        ifd_num: In::PRIMARY,
+        value: Value::Ascii(vec![text.into()]),
+    });
+    let mut writer = Writer::new();
+    fields.iter().for_each(|field| writer.push_field(field));
+    writer.set_jpeg(&thumbnail, In::THUMBNAIL);
+    let mut tiff = std::io::Cursor::new(Vec::new());
+    writer.write(&mut tiff, false).unwrap();
+    encode(pixels, Some(tiff.into_inner()))
+}
+
 /// `jpeg` with `pictures` after its end, each with its MP type, as a camera files its previews
 /// beside a photo (CIPA DC-007): an index in an APP2 behind the EXIF, which says where each lies
 /// from its own TIFF header on.

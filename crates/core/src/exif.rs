@@ -106,6 +106,12 @@ pub(crate) fn fraction(file: impl Read + Seek) -> Option<String> {
     text(&exif, Tag::SubSecTimeOriginal).filter(|digits| !digits.trim_matches('0').is_empty())
 }
 
+/// Whether a photo's EXIF holds a thumbnail, as a camera writes one and a save of colibri's drops.
+pub(crate) fn thumbnail(file: impl Read + Seek) -> bool {
+    let exif = parse(&mut BufReader::new(file));
+    exif.is_ok_and(|exif| exif.fields().any(|f| f.ifd_num == In::THUMBNAIL))
+}
+
 /// How many metres away raw EXIF, a TIFF structure, says its photo's subject was, `None` where it
 /// says nothing or 0, which stands for a distance not known. Infinity is the largest number there
 /// is.

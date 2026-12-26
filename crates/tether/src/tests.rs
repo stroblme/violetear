@@ -76,7 +76,7 @@ fn uploads_left_in_a_folder_land_with_no_receiver_and_stay_where_they_cannot() {
     let land = |template: &str| {
         let told = Mutex::new(Vec::new());
         let say = |news| lock(&told).push(news);
-        land_left(folder.to_path_buf(), template.into(), &say);
+        land_left(folder.to_path_buf(), template.into(), |_| false, &say);
         told.into_inner().unwrap()
     };
     let before = names(folder);

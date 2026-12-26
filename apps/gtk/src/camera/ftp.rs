@@ -280,7 +280,7 @@ pub(crate) fn land_left(window: &Rc<Window>) {
         drop(library);
         let say = |news| _ = tell.unbounded_send(news);
         for folder in folders.into_iter().filter(|f| !receiving.contains(f)) {
-            colibri_tether::land_left(folder, template.clone(), &say);
+            colibri_tether::land_left(folder, template.clone(), crate::trash::small_copy, &say);
         }
     }));
     let weak = Rc::downgrade(window);
@@ -411,7 +411,7 @@ impl Camera {
                 let say = |news| _ = tell.unbounded_send(news);
                 take(
                     receiver,
-                    Landing::new(folder, template),
+                    Landing::new(folder, template).with_trash(crate::trash::small_copy),
                     &folder_asked,
                     &say,
                 );

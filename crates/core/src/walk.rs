@@ -546,12 +546,13 @@ pub(crate) mod tests {
     fn a_walk_removes_a_saves_temp_file_a_crash_left_a_day_ago() {
         let root = library();
         let scans = root.path().join("Scans");
-        let (temp, renamed, journal) = (
+        let (temp, renamed, journal, small) = (
             scans.join(".colibri-aB3dE9"),
             scans.join(".colibri-rename-7-0-0"),
             scans.join(".colibri-rename-7-0.journal"),
+            scans.join(".colibri-small-DSC09192.JPG"),
         );
-        for path in [&temp, &renamed, &journal] {
+        for path in [&temp, &renamed, &journal, &small] {
             fs::write(path, "x").unwrap();
         }
         let list = |now| {
@@ -572,9 +573,9 @@ pub(crate) mod tests {
         // A save may still be writing it.
         let now = std::time::SystemTime::now();
         list(now);
-        assert!(temp.exists());
+        assert!(temp.exists() && small.exists());
         list(now + std::time::Duration::from_secs(2 * 24 * 60 * 60));
-        assert!(!temp.exists());
+        assert!(!temp.exists() && !small.exists());
         // A batch rename's hidden name holds a photo, and its journal the way back.
         assert!(renamed.exists() && journal.exists());
     }

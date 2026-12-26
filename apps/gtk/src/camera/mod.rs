@@ -898,6 +898,26 @@ impl Camera {
             .to_string_lossy()
             .into_owned();
         self.landed.set(self.landed.get() + 1);
+        #[cfg(feature = "bench")]
+        self.paths.borrow_mut().push(paths.clone());
+        let tooltip = (paths.iter())
+            .map(|p| p.strip_prefix(&root).unwrap_or(p).to_string_lossy())
+            .collect::<Vec<_>>()
+            .join("\n");
+        // An original that took its small copy's place shows in that one's tile.
+        let mut tile = self.strip.first_child();
+        while let Some(button) = tile {
+            let shown = button.tooltip_text().unwrap_or_default();
+            if shown.lines().next() == Some(rel.as_str()) {
+                button.set_tooltip_text(Some(&tooltip));
+                let picture = button.first_child().and_then(|b| b.first_child());
+                if let Some(picture) = picture.and_downcast::<gtk::Picture>() {
+                    self.show_shot(window, source, rel, &picture);
+                }
+                return;
+            }
+            tile = button.next_sibling();
+        }
         let picture = gtk::Picture::builder()
             .content_fit(gtk::ContentFit::Cover)
             .width_request(96)
@@ -914,13 +934,7 @@ impl Camera {
         tile.append(&label);
         let button = gtk::Button::builder()
             .child(&tile)
-            .tooltip_text(
-                paths
-                    .iter()
-                    .map(|p| p.strip_prefix(&root).unwrap_or(p).to_string_lossy())
-                    .collect::<Vec<_>>()
-                    .join("\n"),
-            )
+            .tooltip_text(tooltip)
             .css_classes(["flat"])
             .build();
         let (weak, opened) = (Rc::downgrade(window), rel.clone());
@@ -938,6 +952,17 @@ impl Camera {
                 adjustment.set_value(adjustment.upper());
             }
         });
+        self.show_shot(window, source, rel, &picture);
+    }
+
+    /// Show the shot at `rel` in its tile's `picture` and on the stage.
+    fn show_shot(
+        self: &Rc<Self>,
+        window: &Rc<Window>,
+        source: Arc<crate::source::Source>,
+        rel: String,
+        picture: &gtk::Picture,
+    ) {
         let mut thumbs =
             crate::grid::thumbs::read(window, source.clone(), vec![rel.clone()], THUMB);
         let tile = picture.downgrade();
@@ -962,8 +987,6 @@ impl Camera {
         if self.ready() && !self.ftp.on() && self.live.paintable().is_none() {
             self.put("last");
         }
-        #[cfg(feature = "bench")]
-        self.paths.borrow_mut().push(paths);
     }
 
     /// What the bar says of the camera `name` while its session is up.
@@ -1184,7 +1207,8 @@ impl Camera {
 
 /// What lands the shots, with none waiting and no folder until a session begins.
 fn unlanded() -> Arc<Mutex<Landing>> {
-    Arc::new(Mutex::new(Landing::new(PathBuf::new(), String::new())))
+    let landing = Landing::new(PathBuf::new(), String::new());
+    Arc::new(Mutex::new(landing.with_trash(crate::trash::small_copy)))
 }
 
 /// Ask whether to discard `shots` that could not be saved.

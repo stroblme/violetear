@@ -13,7 +13,7 @@ use card::{Card, CardCommand, CardNews, Fetch};
 use colibri_camera::card::{ARW, File, JPEG, Shot as CardShot};
 use colibri_camera::ftp::{Heard, Receiver, Transfer, Upload, left};
 use colibri_camera::{Frame, Prop, SETTINGS, Shot, Transport, Value};
-use colibri_core::import::{Hashes, Held, land_shot};
+use colibri_core::import::{Hashes, Held, Trash, land_shot};
 use colibri_core::{Error, Kind};
 use std::collections::VecDeque;
 use std::path::{Path, PathBuf};
@@ -165,6 +165,9 @@ pub struct Landing {
     hashes: Mutex<Hashes>,
     /// Whether a session's RAW files are let go of.
     no_raws: bool,
+    /// What takes a small copy to the Trash where its original takes its place, which keeps both
+    /// where there is none.
+    trash: Option<Trash>,
     /// What is still to fetch from the camera's card.
     fetch: Fetch,
 }
@@ -178,7 +181,16 @@ impl Landing {
             waiting: VecDeque::new(),
             hashes: Mutex::default(),
             no_raws: false,
+            trash: None,
             fetch: Fetch::default(),
+        }
+    }
+
+    /// Have an original take the place of its small copy, which `trash` takes to the Trash.
+    pub fn with_trash(self, trash: Trash) -> Landing {
+        Landing {
+            trash: Some(trash),
+            ..self
         }
     }
 
@@ -285,9 +297,18 @@ impl Landing {
                 self.waiting.pop_front();
                 continue;
             }
-            let (folder, hashes) = (&self.folder, &self.hashes);
-            let mut land =
-                |template| land_shot(folder, template, files, camera, &mut self.next, hashes);
+            let (folder, hashes, trash) = (&self.folder, &self.hashes, self.trash);
+            let mut land = |template| {
+                land_shot(
+                    folder,
+                    template,
+                    files,
+                    camera,
+                    &mut self.next,
+                    hashes,
+                    trash,
+                )
+            };
             let landed = match land(&self.template) {
                 // A template edited by hand that does not read never keeps a shot waiting, so it
                 // lands under the camera's name.
@@ -536,13 +557,14 @@ pub fn take(
 }
 
 /// Land what a receiver left in `folder`, named by `template`, as [`take`] does for one that goes on
-/// for it, telling nothing where nothing was left. A shot that cannot land stays where it is.
-pub fn land_left(folder: PathBuf, template: String, say: &dyn Fn(News)) {
+/// for it with `trash`, telling nothing where nothing was left. A shot that cannot land stays where
+/// it is.
+pub fn land_left(folder: PathBuf, template: String, trash: Trash, say: &dyn Fn(News)) {
     let shots = left(&folder);
     if shots.is_empty() {
         return;
     }
-    let mut landing = Landing::new(folder, template);
+    let mut landing = Landing::new(folder, template).with_trash(trash);
     // The camera's name comes from each photo's EXIF.
     (landing.waiting).extend(
         shots

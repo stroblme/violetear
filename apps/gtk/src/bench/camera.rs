@@ -232,7 +232,7 @@ async fn drill(weak: std::rc::Weak<Window>, root: PathBuf, picture: Option<PathB
     if fake.busy() > 0 {
         failed("a live-view frame was asked for after the camera said a shot waits in its memory");
     }
-    let addr = ftp(&window, &camera, &photo, picture.as_deref()).await;
+    let (addr, password) = ftp(&window, &camera, &photo, picture.as_deref()).await;
     if let Some(picture) = &picture {
         until(&win, || camera.shown().then_some(())).await;
         until(&win, || shot(&window.window, picture).then_some(())).await;
@@ -263,6 +263,14 @@ async fn drill(weak: std::rc::Weak<Window>, root: PathBuf, picture: Option<PathB
     )
     .await;
     println!("bench camera listed files={}", files().count());
+    small(
+        &window,
+        &camera,
+        &photo,
+        (addr, &password),
+        picture.as_deref(),
+    )
+    .await;
     toasts(&window, picture.as_deref()).await;
     close(&window, &camera, &fake).await;
     // Closing the tab turns the FTP receiver off, which frees its port.
@@ -804,7 +812,7 @@ async fn ftp(
     camera: &Rc<Camera>,
     photo: &[u8],
     picture: Option<&Path>,
-) -> SocketAddr {
+) -> (SocketAddr, String) {
     let win = window.window.downgrade();
     let failed = |why: &str| -> ! { fail("camera", why) };
     let shows = |text: &str| {
@@ -943,7 +951,98 @@ async fn ftp(
             "the FTP upload did not land as the next shot of the template",
         );
     }
-    addr
+    (addr, password)
+}
+
+/// The name the small copy of a shot takes, and its original after it.
+const SMALL: &str = "tether_006.JPG";
+/// The name the original takes where the Trash refuses its small copy.
+const BESIDE: &str = "tether_007.JPG";
+
+/// Upload a camera's small copy of a shot and then its original by FTP, as an a7C II sends a
+/// remote shot at 2M and FTP Transfer its original later, and print `bench camera small <name>
+/// <w>x<h> trashed=<bool> tiles=<n>` once the original took the small copy's name and tile with
+/// the small copy in the scratch Trash, or landed beside it where GIO refuses a file on a system
+/// mount such as a `/tmp` on tmpfs, with pictures of the grid before and after
+/// (`<file>.small-before.png`, `<file>.small-after.png`).
+async fn small(
+    window: &Rc<Window>,
+    camera: &Rc<Camera>,
+    photo: &[u8],
+    (addr, password): (SocketAddr, &str),
+    picture: Option<&Path>,
+) {
+    let win = window.window.downgrade();
+    let failed = |why: &str| -> ! { fail("camera", why) };
+    let data = glib::user_data_dir();
+    if !data.starts_with("/tmp") {
+        failed(&format!("the trash would be under {}", data.display()));
+    }
+    let pixels =
+        image::load_from_memory(photo).map_or_else(|e| failed(&e.to_string()), |p| p.to_rgb8());
+    let (width, height) = pixels.dimensions();
+    let shrunk = image::imageops::thumbnail(&pixels, width / 4, height / 4);
+    let copies = [&shrunk, &pixels].map(|p| colibri_core::testing::camera_jpeg(p, "123"));
+    let Some(root) = (window.library()).and_then(|l| Some(l.local()?.root().to_path_buf())) else {
+        failed("the library is not here");
+    };
+    let Some(grid) = window.grid() else {
+        failed("the library has no grid");
+    };
+    let picture_of = async |name: &str| {
+        if let Some(path) = picture.map(|p| p.with_extension(format!("{name}.png"))) {
+            window.bring_child(&grid.page);
+            window.pick_photo(SMALL, false);
+            glib::timeout_future(Duration::from_millis(600)).await;
+            until(&win, || shot(&window.window, &path).then_some(())).await;
+            window.bring_child(&camera.page);
+        }
+    };
+    let holds = |rel: &str, size: usize| {
+        let held = window.library().and_then(|l| l.photo(rel).ok().flatten());
+        held.is_some_and(|held| held.size == size as u64)
+    };
+    for (n, copy) in copies.iter().enumerate() {
+        let (password, sending) = (password.to_string(), copy.clone());
+        let sent = std::thread::spawn(move || {
+            let files = [("DSC00011.JPG", &sending[..])];
+            colibri_camera::ftp::upload(addr, &password, &files, Duration::ZERO)
+        });
+        let never = "an upload of the small copy or its original never landed";
+        soon(&win, 10, "camera", never, || {
+            (camera.paths.borrow().len() > 5 + n).then_some(())
+        })
+        .await;
+        if !matches!(sent.join(), Ok(Ok(_))) {
+            failed("an upload of the small copy or its original failed");
+        }
+        let never = "the grid never showed the small copy or its original";
+        soon(&win, 10, "camera", never, || {
+            (holds(SMALL, copy.len()) || n == 1 && holds(BESIDE, copy.len())).then_some(())
+        })
+        .await;
+        picture_of(["small-before", "small-after"][n]).await;
+    }
+    let trashed = data.join("Trash/files").join(SMALL).is_file();
+    let tiles = descendants(camera.page.upcast_ref())
+        .iter()
+        .filter_map(|w| w.tooltip_text())
+        .filter(|t| {
+            t.lines()
+                .next()
+                .is_some_and(|rel| [SMALL, BESIDE].contains(&rel))
+        })
+        .count();
+    println!("bench camera small {SMALL} {width}x{height} trashed={trashed} tiles={tiles}");
+    let read = |rel: &str| std::fs::read(root.join(rel)).ok();
+    let (small, original) = (Some(copies[0].clone()), Some(copies[1].clone()));
+    let took = trashed && read(SMALL) == original && read(BESIDE).is_none() && tiles == 1;
+    let beside = !trashed && read(SMALL) == small && read(BESIDE) == original && tiles == 2;
+    if !took && !beside {
+        failed(
+            "the original neither took its small copy's place, name and tile with the small copy in the Trash nor landed beside it",
+        );
+    }
 }
 
 /// Count the live view's frames shown and the fake camera's handed over for [`COUNTED`], with the

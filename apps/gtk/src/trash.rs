@@ -238,6 +238,15 @@ fn trash(window: &Rc<Window>, rels: Vec<String>) {
     });
 }
 
+/// Move the small copy at `path` to the Trash as its original takes its place, on the thread that
+/// lands the shot, answering whether it went, so that it stays where it cannot.
+pub(crate) fn small_copy(path: &Path) -> bool {
+    let trashed = gio::File::for_path(path).trash(gio::Cancellable::NONE);
+    trashed
+        .inspect_err(|e| tracing::info!("{} stays, as the Trash refused it: {e}", path.display()))
+        .is_ok()
+}
+
 /// Ask before deleting for good `refused`, the files of the photos at `rels` GIO could not
 /// trash, since nothing brings them back.
 fn confirm_delete(
