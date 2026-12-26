@@ -538,8 +538,9 @@
 //!   undone, one saved over and renamed while the grid lists another folder `bench loupes unlisted
 //!   reloads=2 renamed=<name> one-item=true`, `bench loupes elsewhere behind=<name>
 //!   beside=<name>` once both stepped to the one photo of the folder the grid lists, one by an
-//!   arrow and one as its photo was removed, and `bench loupes lone front=grid` once that one is
-//!   removed too (`loupes.rs`).
+//!   arrow and one as its photo was removed, `bench loupes lone front=grid` once that one is
+//!   removed too, and `bench loupes reopened followers=4` once the library, opened again, let its
+//!   first loupes go (`loupes.rs`).
 //! - `COLIBRI_BENCH_GONE=1` with a folder inside `/tmp`: opens compare and survey behind the grid's
 //!   tab, prints `bench gone changed compare=4 survey=4` once both reloaded a photo saved over and
 //!   show the stars it got while the grid lists another folder, `bench gone stepped was=<stars>

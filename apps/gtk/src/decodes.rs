@@ -21,7 +21,7 @@
 //! reads them.
 
 use crate::grid::frames;
-use crate::item::Item;
+use crate::item::{Follower, Item};
 use crate::source::Source;
 use crate::window::Window;
 use crate::work::off_thread;
@@ -83,6 +83,8 @@ pub struct Decodes {
     queued: RefCell<VecDeque<(Item, u32, Dropped, bool)>>,
     landed: RefCell<Option<Landed>>,
     changed: RefCell<Option<Changed>>,
+    /// Hears of every photo's change for `changed`, until the store goes.
+    follower: RefCell<Option<Follower>>,
     /// Whether each preview's linear pixels are kept beside its texture.
     pixels: Cell<bool>,
     /// The file each photo held was decoded from, by its path, which tells one changed on disk
@@ -101,6 +103,7 @@ impl Decodes {
             queued: RefCell::default(),
             landed: RefCell::default(),
             changed: RefCell::default(),
+            follower: RefCell::default(),
             pixels: Cell::new(false),
             stamps: RefCell::default(),
         })
@@ -123,11 +126,12 @@ impl Decodes {
     pub fn on_changed(self: &Rc<Self>, changed: impl Fn(&Item) + 'static) {
         self.changed.replace(Some(Box::new(changed)));
         let weak = Rc::downgrade(self);
-        crate::item::follow_all(move |item| {
+        let follower = crate::item::follow_all(move |item| {
             if let Some(decodes) = weak.upgrade() {
                 decodes.check(item);
             }
         });
+        self.follower.replace(Some(follower));
     }
 
     /// Say that the file of `item` changed on disk since it was decoded, where it did.

@@ -5,20 +5,33 @@ use colibri_core::{Meta, Photo};
 use gtk::subclass::prelude::*;
 use gtk::{gdk, glib};
 use std::cell::{Ref, RefCell};
+use std::rc::{Rc, Weak};
 
-/// What hears of each photo's change ([`follow_all`]).
-type Follower = Box<dyn Fn(&Item)>;
+/// What hears of each photo's change for as long as it is held ([`follow_all`]).
+pub type Follower = Rc<Follow>;
+type Follow = dyn Fn(&Item);
 
 thread_local! {
     /// What hears of every photo's change at once, where a handler on each photo would cost one
     /// per photo, as the Info pane hears of the photos it shows.
-    static FOLLOWERS: RefCell<Vec<Follower>> = RefCell::default();
+    static FOLLOWERS: RefCell<Vec<Weak<Follow>>> = RefCell::default();
 }
 
-/// Call `follow` with each photo as it changes, from now on.
-// ponytail: a follower is never let go, which leaks one per window closed while another stays.
-pub fn follow_all(follow: impl Fn(&Item) + 'static) {
-    FOLLOWERS.with_borrow_mut(|followers| followers.push(Box::new(follow)));
+/// Call `follow` with each photo as it changes, for as long as the caller holds what this answers.
+#[must_use]
+pub fn follow_all(follow: impl Fn(&Item) + 'static) -> Follower {
+    let follow: Follower = Rc::new(follow);
+    FOLLOWERS.with_borrow_mut(|followers| {
+        followers.retain(|follow| follow.strong_count() > 0);
+        followers.push(Rc::downgrade(&follow));
+    });
+    follow
+}
+
+/// How many followers are held, for `COLIBRI_BENCH_LOUPES`.
+#[cfg(feature = "bench")]
+pub fn followers() -> usize {
+    FOLLOWERS.with_borrow(|f| f.iter().filter(|f| f.strong_count() > 0).count())
 }
 
 mod imp {
@@ -193,6 +206,39 @@ impl Item {
         let imp = self.imp();
         imp.revision.set(imp.revision.get().wrapping_add(1));
         self.notify_revision();
-        FOLLOWERS.with_borrow(|followers| followers.iter().for_each(|follow| follow(self)));
+        // Out of the list first, as a follower may let another go or put a new one in.
+        let followers: Vec<Follower> =
+            FOLLOWERS.with_borrow(|f| f.iter().filter_map(Weak::upgrade).collect());
+        followers.iter().for_each(|follow| follow(self));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::cell::Cell;
+
+    #[test]
+    fn a_follower_hears_of_each_change_for_as_long_as_it_is_held() {
+        let item = Item::new(Photo {
+            rel: "a.jpg".to_string(),
+            kind: colibri_core::Kind::Image,
+            size: 1,
+            mtime_ns: 1,
+            exif: Default::default(),
+            meta: Default::default(),
+        });
+        let heard = Rc::new(Cell::new(0));
+        let hears = |heard: &Rc<Cell<u32>>| {
+            let heard = heard.clone();
+            follow_all(move |_| heard.set(heard.get() + 1))
+        };
+        let (kept, gone) = (hears(&heard), hears(&heard));
+        item.set_rel("b.jpg");
+        assert_eq!(heard.get(), 2);
+        drop(gone);
+        item.set_rel("c.jpg");
+        assert_eq!(heard.get(), 3);
+        drop(kept);
     }
 }

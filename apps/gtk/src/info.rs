@@ -7,7 +7,7 @@
 use crate::badges::label_class;
 use crate::complete::Completion;
 use crate::cull::{self, Edit};
-use crate::item::Item;
+use crate::item::{Follower, Item};
 use crate::suggest::Suggested;
 use crate::views::Front;
 use crate::window::Window;
@@ -87,6 +87,8 @@ pub struct Info {
     quiet: Cell<bool>,
     /// Whether a refresh waits on idle, so a batch's changes redraw the pane once.
     due: Cell<bool>,
+    /// Hears of every photo's change until the pane goes.
+    follower: RefCell<Option<Follower>>,
     window: RefCell<Weak<Window>>,
 }
 
@@ -230,6 +232,7 @@ impl Info {
             shown: RefCell::default(),
             quiet: Cell::new(false),
             due: Cell::new(false),
+            follower: RefCell::default(),
             window: RefCell::default(),
         });
         info.connect();
@@ -247,7 +250,7 @@ impl Info {
         // One follower of every photo, where a handler on each photo shown would connect as many
         // as a select-all selects.
         let weak = Rc::downgrade(self);
-        crate::item::follow_all(move |item| {
+        let follower = crate::item::follow_all(move |item| {
             if let Some(info) = weak
                 .upgrade()
                 .filter(|info| info.shown.borrow().contains(item))
@@ -255,6 +258,7 @@ impl Info {
                 info.refresh_soon();
             }
         });
+        self.follower.replace(Some(follower));
         let weak = Rc::downgrade(self);
         self.stars.connect_active_notify(move |group| {
             let stars = group.active_name().and_then(|n| n.parse().ok());

@@ -36,7 +36,8 @@ type Win = glib::WeakRef<adw::ApplicationWindow>;
 /// and renamed prints `bench loupes unlisted reloads=2 renamed=<name> one-item=true`. With the grid
 /// on a folder of one photo both step to it, one by an arrow and one as its photo is removed,
 /// `bench loupes elsewhere behind=<name> beside=<name>`, and once it is removed too the grid is in
-/// front, `bench loupes lone front=grid`. It exits 1 otherwise.
+/// front, `bench loupes lone front=grid`. Opened again, the library lets its first loupes go and
+/// prints `bench loupes reopened followers=4`. It exits 1 otherwise.
 pub fn loupes(window: &Rc<Window>) {
     let (weak, win) = (Rc::downgrade(window), window.window.downgrade());
     glib::spawn_future_local(async move {
@@ -202,6 +203,18 @@ pub fn loupes(window: &Rc<Window>) {
         })
         .await;
         println!("bench loupes lone front=grid");
+
+        // Opened again, the library lets go of its first views and of what they heard with, which
+        // leaves the Info pane's, the loupe's, compare's and survey's.
+        let gone = Rc::downgrade(&behind);
+        drop((behind, beside));
+        window.open(&root);
+        let why = "a loupe of the library's first opening still hears of its photos";
+        soon(&win, 10, "loupes", why, || {
+            (gone.strong_count() == 0 && crate::item::followers() == 4).then_some(())
+        })
+        .await;
+        println!("bench loupes reopened followers=4");
         quit(&win);
     });
 }
