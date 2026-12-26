@@ -106,6 +106,8 @@ pub struct Window {
     pub(crate) replace: Cell<bool>,
     /// The addresses of the libraries elsewhere on their way here ([`crate::opening::Connecting`]).
     pub(crate) connecting: Rc<RefCell<Vec<String>>>,
+    /// Alive while the questions of [`Window::give_up`] are asked, which then start no second time.
+    pub(crate) giving_up: RefCell<Weak<()>>,
     /// Whether the window holds no library but a file's folder, read with no index on disk
     /// (`Window::show_file`).
     pub(crate) loose: Cell<bool>,
@@ -340,6 +342,7 @@ impl Window {
             here: Cell::new(false),
             replace: Cell::new(false),
             connecting: Rc::default(),
+            giving_up: RefCell::default(),
             loose: Cell::new(false),
             folders,
             albums,
@@ -373,21 +376,15 @@ impl Window {
         window.info.attach(&window);
         window.edit.attach(&window);
         window.albums.attach(&window);
-        // Edits not saved are asked about before the window goes with them, and the programs in
-        // shells that end with it before those, so a Cancel there keeps the edits.
+        // The edits not saved and the programs in shells that end with the window are asked about
+        // before it goes with them, and the shots the camera cannot save with those.
         let weak = Rc::downgrade(&window);
         window.window.connect_close_request(move |_| {
-            let Some(window) = weak.upgrade().filter(|w| w.edit.unsaved_count() > 0) else {
+            let asks = |w: &Rc<Window>| w.edit.unsaved_count() > 0 || crate::terminal::ends_with(w);
+            let Some(window) = weak.upgrade().filter(asks) else {
                 return glib::Propagation::Proceed;
             };
-            crate::terminal::leave(&window, None, |window| {
-                let weak = Rc::downgrade(window);
-                window.edit.ask_to_discard(move || {
-                    if let Some(window) = weak.upgrade() {
-                        crate::terminal::close_now(&window);
-                    }
-                });
-            });
+            window.give_up(None, |window| window.window.close());
             glib::Propagation::Stop
         });
         // The edits just made, one still in an entry of the Info pane included, reach their sidecars
@@ -404,16 +401,8 @@ impl Window {
             window.once_written(|window| window.window.close());
             glib::Propagation::Stop
         });
-        // A program running in a shell that ends with the window is asked about without edits too.
-        let weak = Rc::downgrade(&window);
-        window
-            .window
-            .connect_close_request(move |_| match weak.upgrade() {
-                Some(window) => crate::terminal::close_window(&window),
-                None => glib::Propagation::Proceed,
-            });
         // The shots the camera handed over land before the window goes, since the process may end
-        // with it, and those that cannot are asked about.
+        // with it, and those that cannot are asked about without edits or programs too.
         let weak = Rc::downgrade(&window);
         window
             .window

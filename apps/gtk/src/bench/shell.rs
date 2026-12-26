@@ -510,8 +510,76 @@ async fn leave(window: &Rc<Window>) {
         if closing.as_deref() != Some("Close Window? This ends sleep 32") || edits != 1 {
             return fail(window, "a Cancel of the closing window lost an edit");
         }
+        return give_up(window, &root).await;
     }
     quit(&window.window.downgrade());
+}
+
+/// What a window asks as it closes over a program, an edit not saved and a shot that cannot be
+/// saved.
+const GIVEN_UP: [&str; 3] = [
+    "Close Window? This ends sleep 32",
+    "Discard Unsaved Edits? The edits of one photo will be lost",
+    "Discard Unsaved Shots? One shot will be lost",
+];
+
+/// With a shot of the camera waiting beside the program and the edit, close the window with a
+/// Cancel at each question in turn, each close asking about all three again, and then for good.
+async fn give_up(window: &Rc<Window>, root: &Path) {
+    // A plain file where the shots' folder would be made.
+    (window.shell).update(|c| c.import_template = "waited/shot_{seq:3}".into());
+    let photo = std::fs::read(root.join("2025/2025-08 Alps/IMG_0105.JPG")).unwrap_or_default();
+    let fake = colibri_camera::Fake::new(photo);
+    let opened = std::fs::write(root.join("waited"), "")
+        .ok()
+        .and_then(|()| crate::camera::open_with(window, Box::new(fake.clone())));
+    let Some(camera) = opened else {
+        return fail(window, "the library offered no Camera tab");
+    };
+    let ready = until(Duration::from_secs(10), || camera.ready().then_some(()));
+    if ready.await.is_none() {
+        return fail(window, "the fake camera never connected");
+    }
+    fake.press();
+    let waits = until(Duration::from_secs(10), || {
+        let within = super::sidebar::descendants(camera.page.upcast_ref());
+        let mut banners = within
+            .iter()
+            .filter_map(|w| w.downcast_ref::<adw::Banner>());
+        banners.any(|b| b.is_revealed()).then_some(())
+    });
+    if waits.await.is_none() {
+        return fail(window, "the shot never waited");
+    }
+    for cancelled in 0..=GIVEN_UP.len() {
+        window.window.close();
+        let mut asked: Option<adw::AlertDialog> = None;
+        for (nth, question) in GIVEN_UP.iter().enumerate().take(cancelled + 1) {
+            let next = until(Duration::from_secs(10), || {
+                let alert = (window.window.visible_dialog()).and_downcast::<adw::AlertDialog>()?;
+                (Some(&alert) != asked.as_ref()).then_some(alert)
+            });
+            let Some(alert) = next.await else {
+                return fail(window, &format!("the window never asked {question}"));
+            };
+            if said(&alert) != *question {
+                return fail(window, &format!("{} in place of {question}", said(&alert)));
+            }
+            // The window going ends the app.
+            if (cancelled, nth) == (GIVEN_UP.len(), GIVEN_UP.len() - 1) {
+                println!("bench shell given-up cancelled=1,2,3 kept=true");
+            }
+            let yes = if nth == 0 { "close" } else { "discard" };
+            answer(&alert, if nth == cancelled { "cancel" } else { yes });
+            asked = Some(alert);
+        }
+        let gone = || (window.window.visible_dialog().is_none()).then_some(());
+        until(Duration::from_secs(5), gone).await;
+        // As a question asks no second time until its Cancel has come through.
+        glib::timeout_future(Duration::from_millis(300)).await;
+    }
+    glib::timeout_future(Duration::from_secs(5)).await;
+    fail(window, "the window given up never closed");
 }
 
 /// The window closed over a shell of no library, asked about while it runs a `program` and not at

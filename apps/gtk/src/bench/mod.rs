@@ -296,7 +296,9 @@
 //!   elsewhere lands over their shells, `bench shell leave closing=<question> opening=<question>
 //!   kept=<n> library=<bool> opened=<bool> tabs=<n>` and `bench shell closing <question>` as the window
 //!   closes and a library opens over their shells, and without `colibri-cli` `bench shell cancelled
-//!   closing=<question> edits=1` as a Cancel keeps an edit not saved. `shows` and `beside` are two
+//!   closing=<question> edits=1` as a Cancel keeps an edit not saved and `bench shell given-up
+//!   cancelled=1,2,3 kept=true` as a Cancel at any of the closing window's questions keeps the
+//!   program, the edit and a shot that cannot be saved. `shows` and `beside` are two
 //!   launches at once on one library and print `bench shell beside listed=<n> attached=<n>` and
 //!   `bench shell shows kept=<bool> gone=<bool> recorded=<bool>`, the first window's shell kept
 //!   beside the second, then gone to a terminal that takes it over and still written down. It

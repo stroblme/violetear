@@ -123,24 +123,48 @@ impl Window {
             }
             return false;
         }
-        let go = Rc::new(go);
-        // First, as a Cancel there keeps the edits.
-        crate::terminal::leave(self, Some(address), |window| {
+        self.give_up(Some(address), move |window| {
+            window.replace.set(true);
+            go(window);
+        });
+        false
+    }
+
+    /// Run `then`, which closes the window for `None` or shows the `library` at an address in
+    /// place of the one open, once the user gives up what goes with that: the programs in shells,
+    /// the edits not saved and the shots that cannot be saved, asked about in this order and each
+    /// only where there is one. None of them goes before the last answer, so a Cancel at any
+    /// question keeps them all.
+    pub(crate) fn give_up(
+        self: &Rc<Self>,
+        library: Option<&str>,
+        then: impl FnOnce(&Rc<Self>) + 'static,
+    ) {
+        if self.giving_up.borrow().strong_count() > 0 {
+            return;
+        }
+        // Held by the questions, and gone with the last of them or a Cancel.
+        let asking = Rc::new(());
+        self.giving_up.replace(Rc::downgrade(&asking));
+        let closes = library.is_none();
+        crate::terminal::leave(self, library, move |window| {
             let weak = Rc::downgrade(window);
             window.edit.ask_to_discard(move || {
-                let (Some(window), go) = (weak.upgrade(), go.clone()) else {
+                let Some(window) = weak.upgrade() else {
                     return;
                 };
-                window.edit.discard_all();
                 window.once_written(move |window| {
                     crate::camera::leave(window, move |window| {
-                        window.replace.set(true);
-                        go(window);
+                        drop(asking);
+                        window.edit.discard_all();
+                        if closes {
+                            crate::terminal::end_all(window);
+                        }
+                        then(window);
                     });
                 });
             });
         });
-        false
     }
 
     /// Run `then` once the sidecar writes on their way have landed, at once where there are none,

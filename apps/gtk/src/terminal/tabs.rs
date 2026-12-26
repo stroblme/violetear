@@ -124,7 +124,7 @@ pub fn install(window: &Rc<Window>) {
     });
 
     // A window that goes ends the shells of no library, which nothing would attach again, and
-    // lets go of the rest. Connected after every question ([`close_window`] asks about these), so
+    // lets go of the rest. Connected after every question (`Window::give_up` asks about these), so
     // only a window that really closes gets here, and at once, as the process may go with it.
     let weak = Rc::downgrade(window);
     window.window.connect_close_request(move |_| {
@@ -212,23 +212,18 @@ fn ending(window: &Window) -> Vec<Rc<Term>> {
         .collect()
 }
 
-/// Stop `window` closing until the shells that end with it may ([`leave`]).
-pub fn close_window(window: &Rc<Window>) -> glib::Propagation {
-    if ending(window).is_empty() {
-        return glib::Propagation::Proceed;
-    }
-    leave(window, None, close_now);
-    glib::Propagation::Stop
+/// Whether a shell ends with `window`.
+pub fn ends_with(window: &Window) -> bool {
+    !ending(window).is_empty()
 }
 
-/// Close `window`, whose shells may end, ending those that end with it first, so the close asks
-/// nothing about them.
-pub fn close_now(window: &Rc<Window>) {
+/// End the shells that end with `window`, which is about to close, so the close asks nothing about
+/// them.
+pub fn end_all(window: &Window) {
     for term in ending(window) {
         end(window, &term, true);
         window.close_tab(&term.page.child());
     }
-    window.window.close();
 }
 
 /// Run `then`, which shows the `library` at an address in `window` or closes it for `None`, once

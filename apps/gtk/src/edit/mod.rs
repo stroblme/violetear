@@ -599,8 +599,9 @@ impl Edit {
         }
     }
 
-    /// Ask before `then` drops edits not yet saved, unless there are none.
-    pub fn ask_to_discard(self: &Rc<Self>, then: impl Fn() + 'static) {
+    /// Ask before `then` goes on to drop the edits not yet saved ([`Self::discard_all`]), unless
+    /// there are none. It drops none itself, as a question after this one may be cancelled.
+    pub fn ask_to_discard(self: &Rc<Self>, then: impl FnOnce() + 'static) {
         let n = self.unsaved_count();
         let Some(window) = self.window().filter(|_| n > 0) else {
             return then();
@@ -617,15 +618,11 @@ impl Edit {
             .build();
         dialog.add_responses(&[("cancel", "_Cancel"), ("discard", "_Discard")]);
         dialog.set_response_appearance("discard", adw::ResponseAppearance::Destructive);
-        let weak = Rc::downgrade(self);
-        dialog.connect_response(None, move |_, response| {
-            if response == "discard"
-                && let Some(edit) = weak.upgrade()
-            {
-                edit.discard_all();
+        let answered = move |response: glib::GString| {
+            if response == "discard" {
                 then();
             }
-        });
-        dialog.present(Some(&window.window));
+        };
+        dialog.choose(Some(&window.window), gio::Cancellable::NONE, answered);
     }
 }

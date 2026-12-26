@@ -616,7 +616,8 @@ impl Import {
 
     /// Ask whether to stop the run and close the dialog, or the window too as `closing` says (user
     /// decisions 2026-12-15), Keep Importing being what Enter and Escape answer. Before the window
-    /// closes, edits not saved are asked about, so no answer stops the run and keeps the window.
+    /// closes, all that goes with it is asked about, so no answer stops the run and keeps the
+    /// window.
     fn ask_to_stop(self: &Rc<Self>, closing: Closing) {
         let Some(window) = self.window.upgrade() else {
             return;
@@ -655,7 +656,7 @@ impl Import {
                 }
             };
             match windowed.upgrade().filter(|_| closing == Closing::Window) {
-                Some(window) => window.edit.ask_to_discard(stop),
+                Some(window) => window.give_up(None, move |_| stop()),
                 None => stop(),
             }
         });

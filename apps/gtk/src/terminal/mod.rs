@@ -14,7 +14,7 @@ mod links;
 mod tabs;
 
 pub use tabs::{
-    close_now, close_page, close_window, focused, install, leave, let_go, reattach, repaint, sweep,
+    close_page, end_all, ends_with, focused, install, leave, let_go, reattach, repaint, sweep,
 };
 
 use crate::window::Window;
