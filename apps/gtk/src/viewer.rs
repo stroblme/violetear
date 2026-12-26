@@ -9,19 +9,20 @@
 //!
 //! A decode that takes a moment shows a spinner in the photo's place (`loading.rs`), while a whole
 //! decode for a zoom keeps the preview up as it is. Where the owner wants it, as the loupe and
-//! compare do, a photo still decoding shows its thumbnail blurred in its place instead
-//! (`standin.rs`), and the blur fades away as the decode lands.
+//! compare do, a photo still decoding shows a stand-in in its place instead (`standin.rs`), and a
+//! blurred one fades into the photo as it lands.
 
-use crate::decodes::{self, Decodes, Shown};
+use crate::decodes::{self, Decodes, Dropped, Shown};
 use crate::item::Item;
 use crate::loading::{self, Wait};
-use crate::standin::StandIn;
+use crate::standin::{self, StandIn};
 use crate::tile::set_class;
 use crate::zoom::{self, stepped_zoom};
 use adw::prelude::*;
 use gtk::{gdk, glib};
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
+use std::sync::atomic::Ordering;
 
 /// A zoom, `None` for fitted, and the point of the photo in the middle of the view ([`Centre`]).
 pub type View = (Option<f64>, Centre);
@@ -33,7 +34,9 @@ pub type Centre = [Option<f64>; 2];
 /// The page that shows the spinner while the photo's decode takes a moment.
 const LOADING: &str = "loading";
 
-/// The class of the picture while it draws a stand-in, blurred (`css`).
+/// The class of the picture while it draws a stand-in, and the one while that is a thumbnail,
+/// which is blurred (`css`).
+const STANDING: &str = "colibri-standing";
 const BLURRED: &str = "colibri-blurred";
 
 /// What a view shows of a photo's decode, `None` for nothing yet.
@@ -75,6 +78,8 @@ pub struct Viewer {
     stand_ins: RefCell<Option<StandIns>>,
     /// What stands in for the photo until its decode lands.
     stand_in: RefCell<Option<StandIn>>,
+    /// Lets go of the read of a stand-in on its way.
+    reading: RefCell<Dropped>,
     /// The widgets drawn over parts of the photo, each with its part as fractions of the photo's
     /// width and height, `[left, top, right, bottom]`, shown only while it has one and the photo
     /// is zoomed.
@@ -125,6 +130,7 @@ impl Viewer {
             show_as: RefCell::default(),
             stand_ins: RefCell::default(),
             stand_in: RefCell::default(),
+            reading: RefCell::default(),
             on_photo: RefCell::default(),
             drawn: Cell::new(None),
         });
@@ -222,7 +228,7 @@ impl Viewer {
         self.show_as.replace(Some(Box::new(show_as)));
     }
 
-    /// Show a photo still decoding as its thumbnail, blurred, where `wanted` says it may.
+    /// Show a stand-in for a photo still decoding where `wanted` says it may have one.
     pub fn on_stand_in(&self, wanted: impl Fn(&Item) -> bool + 'static) {
         self.stand_ins.replace(Some(Box::new(wanted)));
     }
@@ -292,19 +298,19 @@ impl Viewer {
 
     /// Show `item`, fitted, from what is decoded already or once its decode lands, blank or its
     /// stand-in until then and a spinner once the decode has taken a moment.
-    pub fn show(&self, item: &Item) {
+    pub fn show(self: &Rc<Self>, item: &Item) {
         self.show_at(item, (None, [None; 2]));
     }
 
     /// Show `item` as [`Self::show`] does, at `view`'s zoom around the same point, as fractions
     /// of its width and height, where `view` is zoomed, and centred along a side the photo of
     /// `view` fitted along.
-    pub fn show_at(&self, item: &Item, (zoom, centre): View) {
+    pub fn show_at(self: &Rc<Self>, item: &Item, (zoom, centre): View) {
         self.item.replace(Some(item.clone()));
         self.zoom.set(None);
         self.next
             .set(zoom.map(|zoom| (zoom, centre.map(|c| c.unwrap_or(0.5)))));
-        self.stand_in.take();
+        self.leave_stand_in();
         // Ended at once where the photo is decoded already, unless the owner has nothing to show
         // for it yet.
         self.start_wait();
@@ -313,22 +319,49 @@ impl Viewer {
         }
         self.picture.set_paintable(None::<&gdk::Paintable>);
         self.page.set_visible_child_name("photo");
-        self.stand_in.replace(self.stand_in_of(item));
-        if self.stand_in.borrow().is_some() {
-            // The stand-in is the photo, only softer, so no spinner covers it.
-            self.wait.done();
-            self.draw_stand_in();
+        let held = item.thumbnail();
+        if let Some(thumbnail) = &held {
+            self.stand_in_with(item, thumbnail, true);
         }
         self.decodes.decode(item, self.edge());
+        let Some(source) = self.decodes.source().filter(|_| self.wants_stand_in(item)) else {
+            return;
+        };
+        let dropped = self.reading.borrow().clone();
+        let (weak, item) = (Rc::downgrade(self), item.clone());
+        glib::spawn_future_local(async move {
+            let read = standin::read(source, &item, held.is_none(), dropped.clone()).await;
+            let viewer = weak.upgrade().filter(|_| !dropped.load(Ordering::Relaxed));
+            if let (Some((texture, blurred)), Some(viewer)) = (read, viewer) {
+                viewer.stand_in_with(&item, &texture, blurred);
+            }
+        });
     }
 
-    /// What stands in for `item` while it decodes, where the owner wants one: the thumbnail the
-    /// grid holds of it.
-    fn stand_in_of(&self, item: &Item) -> Option<StandIn> {
-        let wanted = self.stand_ins.borrow();
-        let wanted = wanted.as_ref().is_some_and(|wanted| wanted(item));
-        let thumbnail = item.thumbnail().filter(|_| wanted)?;
-        StandIn::new(item, &thumbnail, self.edge())
+    /// Whether the owner wants a stand-in for `item` while it decodes.
+    fn wants_stand_in(&self, item: &Item) -> bool {
+        (self.stand_ins.borrow().as_ref()).is_some_and(|wanted| wanted(item))
+    }
+
+    /// Have `texture` stand in for `item`, the photo shown, until its decode lands. It is the
+    /// photo, only softer, so no spinner covers it.
+    fn stand_in_with(&self, item: &Item, texture: &gdk::Texture, blurred: bool) {
+        let Some(stand_in) =
+            StandIn::new(item, texture, blurred, self.edge()).filter(|_| self.wants_stand_in(item))
+        else {
+            return;
+        };
+        self.stand_in.replace(Some(stand_in));
+        self.draw_stand_in();
+        self.put_up("photo");
+    }
+
+    /// Let go of what stands in for the photo, and of the read of more.
+    fn leave_stand_in(&self) {
+        self.stand_in.take();
+        self.reading.take().store(true, Ordering::Relaxed);
+        set_class(&self.picture, STANDING, false);
+        set_class(&self.picture, BLURRED, false);
     }
 
     /// Draw the stand-in where the photo will be drawn, fitted as its preview will be, or at the
@@ -338,7 +371,8 @@ impl Viewer {
         let Some(stand_in) = stand_in.as_ref() else {
             return;
         };
-        set_class(&self.picture, BLURRED, true);
+        set_class(&self.picture, STANDING, true);
+        set_class(&self.picture, BLURRED, stand_in.blurred);
         self.picture.set_paintable(Some(&stand_in.paintable));
         let fit = self.fit_of(stand_in.size, stand_in.full);
         let kept =
@@ -376,8 +410,7 @@ impl Viewer {
         self.next
             .set(zoom.map(|zoom| (zoom, centre.map(|c| c.unwrap_or(0.5)))));
         self.wait.done();
-        self.stand_in.take();
-        set_class(&self.picture, BLURRED, false);
+        self.leave_stand_in();
         self.picture.set_paintable(None::<&gdk::Paintable>);
     }
 
@@ -402,8 +435,7 @@ impl Viewer {
     /// Show what is decoded for the photo, fitted, and tell the owner, who may have nothing to
     /// show for it until later. A stand-in's blur fades away from the photo as it is drawn.
     fn display(&self) {
-        self.stand_in.take();
-        set_class(&self.picture, BLURRED, false);
+        self.leave_stand_in();
         match self.decoded() {
             Some(Shown::Photo { .. }) => self.set_zoom(None, None),
             Some(Shown::Failed(why)) => {
@@ -435,6 +467,12 @@ impl Viewer {
             }
             None => return,
         };
+        self.put_up(page);
+    }
+
+    /// Put the `page` of the photo up and end the wait for it, crossfading from the spinner where
+    /// it is up.
+    fn put_up(&self, page: &str) {
         let fade = match self.page.visible_child_name().as_deref() {
             Some(LOADING) => gtk::StackTransitionType::Crossfade,
             _ => gtk::StackTransitionType::None,
@@ -633,8 +671,7 @@ impl Viewer {
     /// Let go of the photo, and of its zoom, as the view's tab closes.
     pub fn clear(&self) {
         self.picture.set_paintable(None::<&gdk::Paintable>);
-        self.stand_in.take();
-        set_class(&self.picture, BLURRED, false);
+        self.leave_stand_in();
         self.item.take();
         self.zoom.set(None);
         self.drawn.set(None);
@@ -726,11 +763,13 @@ impl Viewer {
     }
 }
 
-/// A stand-in's blur, set at once, and the fade from it as the photo lands, after accent's crossfade.
+/// A thumbnail's blur, set at once, and the fade from it as the photo lands, after accent's
+/// crossfade. A preview takes the thumbnail's place without one, as a fade would only keep it soft.
 pub fn css() -> String {
     format!(
         ".colibri-picture {{ transition: filter {}ms ease-out; }} \
-         .colibri-picture.{BLURRED} {{ filter: blur(24px); transition-duration: 0ms; }}",
+         .colibri-picture.{STANDING} {{ transition-duration: 0ms; }} \
+         .colibri-picture.{BLURRED} {{ filter: blur(24px); }}",
         loading::FADE_MS
     )
 }

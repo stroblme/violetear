@@ -545,6 +545,61 @@ async fn in_place(window: &Rc<Window>, large: &str) {
     println!("bench loading compared photo={w:.0}x{h:.0} zoomed={zw:.0}x{zh:.0}");
 }
 
+/// The large photo and a copy of it that holds a preview, as a camera files one, each opened with
+/// its decode held back and its thumbnail in the cache alone: the one shows that thumbnail blurred
+/// and the other its preview without a blur, and each lands in its place, printed as `bench loading
+/// cached|preview shown=<ms> landed=<ms>`, with the window at `<shot>.cached.png` and
+/// `<shot>.preview.png` between the two unless `shot` is `1`.
+async fn filed(window: &Rc<Window>, large: &str, shot: &Path) {
+    const COPY: &str = "PREVIEW.JPG";
+    let (Some(root), Some(grid), Some(loupe)) =
+        (super::root_of(window), window.grid(), window.loupe())
+    else {
+        fail("loading", "no library, grid or loupe");
+    };
+    super::only_in_tmp("loading", &root);
+    let write = || -> Result<(), Box<dyn std::error::Error>> {
+        let jpeg = std::fs::read(root.join(large))?;
+        let small = colibri_core::thumb::pixels(&root.join(large), 1616)?.rgba;
+        let mut preview = Vec::new();
+        let small = image::DynamicImage::ImageRgba8(small).into_rgb8();
+        image::codecs::jpeg::JpegEncoder::new(&mut preview).encode_image(&small)?;
+        let copy = colibri_core::testing::mpf(&jpeg, &[(0x1_0002, &preview)]);
+        Ok(std::fs::write(root.join(COPY), copy)?)
+    };
+    write().unwrap_or_else(|e| fail("loading", &format!("cannot write {COPY}: {e}")));
+    let viewer = loupe.viewer();
+    for (rel, what) in [(large, "cached"), (COPY, "preview")] {
+        window.grid_with(None);
+        let item = soon(|| grid.items().find(|i| i.rel() == rel)).await;
+        window.grid_with(Some(&item));
+        soon(|| item.thumbnail()).await;
+        item.forget_thumbnail();
+        loupe.decodes().clear();
+        let start = Instant::now();
+        loupe.show(&item);
+        window.bring_child(&loupe.page);
+        soon(|| {
+            let blurred = viewer.picture().has_css_class("colibri-blurred");
+            (viewer.standing().is_some() && blurred == (what == "cached")).then_some(())
+        })
+        .await;
+        let shown = ms(start);
+        if shot != Path::new("1") {
+            glib::timeout_future(Duration::from_millis(
+                u64::from(crate::loading::FADE_MS) + 20,
+            ))
+            .await;
+            super::shot(&window.window, &shot.with_extension(format!("{what}.png")));
+        }
+        lands_in_place(&[viewer]).await;
+        println!(
+            "bench loading {what} shown={shown:.0} landed={:.0}",
+            ms(start)
+        );
+    }
+}
+
 /// Wait until the photo of each of `viewers` has landed, exiting 1 unless each is drawn where its
 /// stand-in was last, to half a pixel. Answers the size the last one is drawn at.
 async fn lands_in_place(viewers: &[&crate::viewer::Viewer]) -> (f64, f64) {
@@ -699,7 +754,7 @@ pub fn loading(window: &Rc<Window>, shot: PathBuf) {
         else {
             fail("loading", "the library holds too few images");
         };
-        // Without its thumbnail, so it waits blank and then with the spinner.
+        // Without its thumbnail, the cache's neither, so it waits blank and then with the spinner.
         let item = |at: u32| {
             window
                 .grid()?
@@ -707,8 +762,15 @@ pub fn loading(window: &Rc<Window>, shot: PathBuf) {
                 .item(at)
                 .and_downcast::<crate::item::Item>()
         };
-        if let Some(item) = item(slow) {
+        if let (Some(item), Some(root)) = (item(slow), super::root_of(&window)) {
+            super::only_in_tmp("loading", &root);
             item.forget_thumbnail();
+            let cache = colibri_core::paths::thumbnails_dir();
+            while let Some((png, _)) =
+                colibri_core::thumb::held(&cache, &root.join(item.rel()), 256)
+            {
+                std::fs::remove_file(png).unwrap_or_else(|e| fail("loading", &e.to_string()));
+            }
         }
         let start = Instant::now();
         window.open_loupe(slow);
@@ -766,6 +828,7 @@ pub fn loading(window: &Rc<Window>, shot: PathBuf) {
         ahead(&window).await;
         edited(&window, &shot).await;
         in_place(&window, large_rel).await;
+        filed(&window, large_rel, &shot).await;
         // Three photos in survey, which decodes its own.
         let (Some(grid), Some(survey)) = (window.grid(), window.survey.borrow().clone()) else {
             fail("loading", "no survey");

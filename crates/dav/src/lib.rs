@@ -264,15 +264,12 @@ impl DavLibrary {
     /// Nextcloud's preview, or where the server makes none one made here from a copy of the photo.
     pub fn thumbnail(&self, rel: &str, edge_px: u32) -> Result<PathBuf> {
         let (etag, fileid) = self.known(rel)?;
-        let name =
-            |what: &str| ssh::hash_of(format!("{what}\0{rel}\0{etag}\0{edge_px}").as_bytes());
+        let name = |what: &str| thumbnail_name(what, rel, &etag, edge_px);
         if let Some(fileid) = fileid {
             // What the server answered at this etag, a preview named for its kind or an empty
             // `.none` where it makes none, so a photo without one is asked for only once.
             let preview = name("preview");
-            let answered = (PREVIEWS.iter().map(|(_, ext)| *ext).chain(["none"]))
-                .find_map(|ext| self.cache.hit(&format!("{preview}.{ext}")));
-            let answered = match answered {
+            let answered = match self.answered(&preview) {
                 Some(copy) => Ok(copy),
                 None => self.cache.put(|into| {
                     let ext = self.server.preview(fileid, edge_px, into)?;
@@ -300,6 +297,29 @@ impl DavLibrary {
         })
     }
 
+    /// The thumbnail [`thumbnail`](Self::thumbnail) answers where the cache holds it already, with
+    /// nothing asked of the server.
+    pub fn held_thumbnail(&self, rel: &str, edge_px: u32) -> Option<PathBuf> {
+        let (etag, _) = self.known(rel).ok()?;
+        let name = |what: &str| thumbnail_name(what, rel, &etag, edge_px);
+        (self.answered(&name("preview")))
+            .filter(|copy| copy.extension().is_some_and(|ext| ext != "none"))
+            .or_else(|| self.cache.hit(&format!("{}.png", name("thumbnail"))))
+    }
+
+    /// What the server answered of the preview named `preview`, under the extension of each kind.
+    fn answered(&self, preview: &str) -> Option<PathBuf> {
+        (PREVIEWS.iter().map(|(_, ext)| *ext).chain(["none"]))
+            .find_map(|ext| self.cache.hit(&format!("{preview}.{ext}")))
+    }
+
+    /// The copy of the photo at `rel` [`read`](Self::read) fetched as the last walk read it, where
+    /// the cache holds it still, with nothing asked of the server.
+    pub fn held_file(&self, rel: &str) -> Option<PathBuf> {
+        let (etag, _) = self.known(rel).ok()?;
+        self.cache.hit(&file_name(rel, &etag))
+    }
+
     /// A local copy of the photo at `rel`, and the etag of the file it was fetched as, the
     /// server's etag hashed in place of the inode, since every write moves it as a save's rename
     /// gives a file a new inode.
@@ -307,7 +327,7 @@ impl DavLibrary {
         let (etag, _) = self.known(rel)?;
         let photo = self.index().photo_at(rel)?;
         let photo = photo.ok_or_else(|| colibri_core::Error::NotFound(rel.to_string()))?;
-        let name = transfer::named(format!("{rel}\0{etag}").as_bytes(), Path::new(rel));
+        let name = file_name(rel, &etag);
         let listed = (photo.size, photo.mtime_ns);
         let copy =
             (self.cache).get(&name, |into| self.server.download(rel, &etag, listed, into))?;
@@ -415,4 +435,15 @@ fn work(
             Err(RecvTimeoutError::Disconnected) => return Ok(()),
         }
     }
+}
+
+/// What the cache calls its copy of a thumbnail of the photo at `rel` as it was at `etag`, `what`
+/// saying who made it.
+fn thumbnail_name(what: &str, rel: &str, etag: &str, edge_px: u32) -> String {
+    ssh::hash_of(format!("{what}\0{rel}\0{etag}\0{edge_px}").as_bytes())
+}
+
+/// What the cache calls its copy of the photo at `rel` as it was at `etag`.
+fn file_name(rel: &str, etag: &str) -> String {
+    transfer::named(format!("{rel}\0{etag}").as_bytes(), Path::new(rel))
 }

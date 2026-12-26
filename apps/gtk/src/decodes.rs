@@ -58,9 +58,9 @@ type Landed = Box<dyn Fn(&str, bool)>;
 /// What hears of each photo held whose file changed on disk since its decode.
 type Changed = Box<dyn Fn(&Item)>;
 
-/// Set once the view no longer wants a decode on its way, which the worker reads before it
-/// starts.
-type Dropped = Arc<AtomicBool>;
+/// Set once the view no longer wants a decode on its way, or what stands in for a photo until then,
+/// which the worker reads before it starts.
+pub type Dropped = Arc<AtomicBool>;
 
 /// A file's size and mtime in nanoseconds, as the index keeps them for a photo.
 type Stamp = (u64, i64);
@@ -516,7 +516,7 @@ impl Decodes {
         (held, self.asked.borrow().len())
     }
 
-    fn source(&self) -> Option<Arc<Source>> {
+    pub fn source(&self) -> Option<Arc<Source>> {
         self.window.upgrade()?.library()
     }
 

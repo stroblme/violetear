@@ -73,6 +73,58 @@ pub fn content_model(dir: &Path) {
     }
 }
 
+/// `jpeg` with `pictures` after its end, each with its MP type, as a camera files its previews
+/// beside a photo (CIPA DC-007): an index in an APP2 behind the EXIF, which says where each lies
+/// from its own TIFF header on.
+pub fn mpf(jpeg: &[u8], pictures: &[(u32, &[u8])]) -> Vec<u8> {
+    let segment = |at: usize| usize::from(u16::from_be_bytes([jpeg[at + 2], jpeg[at + 3]])) + 2;
+    let mut at = 2;
+    while matches!(jpeg[at + 1], 0xE0 | 0xE1) {
+        at += segment(at);
+    }
+    let count = pictures.len() as u32 + 1;
+    let head = 50 + 16 * count;
+    let whole = jpeg.len() as u32 + 8 + head;
+    let field = |tag: u16, kind: u16, n: u32, value: [u8; 4]| {
+        [
+            &tag.to_be_bytes()[..],
+            &kind.to_be_bytes(),
+            &n.to_be_bytes(),
+            &value,
+        ]
+        .concat()
+    };
+    let mut index = [&b"MM\0*\0\0\0\x08\0\x03"[..]].concat();
+    index.extend(field(0xB000, 7, 4, *b"0100"));
+    index.extend(field(0xB001, 4, 1, count.to_be_bytes()));
+    index.extend(field(0xB002, 7, 16 * count, 50u32.to_be_bytes()));
+    index.extend([0; 4]);
+    // The photo itself, flagged as the one that stands for them all.
+    let mut entry = |kind: u32, len: u32, offset: u32| {
+        index.extend([kind, len, offset, 0].map(u32::to_be_bytes).concat());
+    };
+    entry(0x2003_0000, whole, 0);
+    let mut offset = whole - (at as u32 + 8);
+    for (kind, picture) in pictures {
+        entry(*kind, picture.len() as u32, offset);
+        offset += picture.len() as u32;
+    }
+    let len = (index.len() as u16 + 6).to_be_bytes();
+    let mut out = [
+        &jpeg[..at],
+        &[0xFF, 0xE2],
+        &len,
+        b"MPF\0",
+        &index,
+        &jpeg[at..],
+    ]
+    .concat();
+    for (_, picture) in pictures {
+        out.extend_from_slice(picture);
+    }
+    out
+}
+
 /// A minimal DNG of `preview`, a baseline JPEG, which it holds as its preview the way Adobe's
 /// converter writes one, in a sub-directory beside its raw, with `orientation` and the generator's
 /// Canon EOS R6 at `taken` (`YYYY:MM:DD HH:MM:SS`) as its EXIF. A real RAW is tens of megabytes,

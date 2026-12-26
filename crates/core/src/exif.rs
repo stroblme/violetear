@@ -616,6 +616,30 @@ pub(crate) fn copyright_only(tiff: &[u8]) -> Option<Vec<u8>> {
     Some(out.into_inner())
 }
 
+/// Where the previews lie that `index` names, a JPEG's index of the pictures filed after it (CIPA
+/// DC-007), each as its place from the index's own start and its length, the largest first. A
+/// picture of another kind, as a panorama's, a depth map or a gain map, is left out.
+pub(crate) fn previews(index: Vec<u8>) -> Vec<(u64, u64)> {
+    let Ok(index) = in_part(reader().read_raw(index)) else {
+        return Vec::new();
+    };
+    let Some(Value::Undefined(entries, _)) = value(&index, Tag(Context::Tiff, 0xB002)) else {
+        return Vec::new();
+    };
+    let number = |bytes: &[u8; 4]| match index.little_endian() {
+        true => u32::from_le_bytes(*bytes),
+        false => u32::from_be_bytes(*bytes),
+    };
+    let mut previews: Vec<(u64, u64)> = (entries.as_chunks::<16>().0.iter())
+        .map(|entry| entry.as_chunks::<4>().0)
+        // A JPEG of the class of large thumbnails, whatever screen it is made for.
+        .filter(|entry| number(&entry[0]) & 0x07FF_0000 == 0x0001_0000)
+        .map(|entry| (number(&entry[2]).into(), number(&entry[1]).into()))
+        .collect();
+    previews.sort_by_key(|&(_, len)| std::cmp::Reverse(len));
+    previews
+}
+
 /// The value of `tag` in the main image's directories.
 fn value(exif: &::exif::Exif, tag: Tag) -> Option<&Value> {
     exif.get_field(tag, In::PRIMARY).map(|f| &f.value)

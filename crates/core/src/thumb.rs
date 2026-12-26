@@ -57,7 +57,7 @@ pub fn size_for(edge_px: u32) -> u32 {
 pub fn thumbnail(root: &Path, path: &Path, edge_px: u32) -> Result<PathBuf> {
     let entry = Entry::of(path, edge_px)?;
     let kind = Kind::of(&entry.path);
-    let smaller = match entry.cached(root) {
+    let smaller = match entry.cached(root, matches!(kind, Some(Kind::Raw | Kind::Video))) {
         Some((held, holds)) if holds || kind == Some(Kind::Video) => return Ok(held),
         smaller => smaller.and_then(|(held, _)| std::fs::read(held).ok()),
     };
@@ -89,8 +89,15 @@ pub fn thumbnail(root: &Path, path: &Path, edge_px: u32) -> Result<PathBuf> {
 /// asks for, which stands in while the one asked for is made.
 fn smaller(root: &Path, path: &Path, edge_px: u32) -> Option<PathBuf> {
     let raw = Kind::of(path) == Some(Kind::Raw);
-    let (held, holds) = Entry::of(path, edge_px).ok()?.cached(root)?;
-    (raw && !holds).then_some(held)
+    let (held, holds) = held(root, path, edge_px).filter(|_| raw)?;
+    (!holds).then_some(held)
+}
+
+/// The thumbnail the cache at `root` holds of `path` as it is now, of the size asked for at
+/// `edge_px` or else the nearest, the larger ones first, and whether it is no smaller than that.
+/// None is made.
+pub fn held(root: &Path, path: &Path, edge_px: u32) -> Option<(PathBuf, bool)> {
+    Entry::of(path, edge_px).ok()?.cached(root, true)
 }
 
 /// The longest side of `png`, which its header opens with.
@@ -198,9 +205,8 @@ impl Entry {
     }
 
     /// The thumbnail the cache at `root` holds of it, and whether that is no smaller than the one
-    /// asked for. One of another size will do only for a RAW or a video, the nearest larger first.
-    fn cached(&self, root: &Path) -> Option<(PathBuf, bool)> {
-        let any = matches!(Kind::of(&self.path), Some(Kind::Raw | Kind::Video));
+    /// asked for. One of another size will do only where `any` says, the nearest larger first.
+    fn cached(&self, root: &Path, any: bool) -> Option<(PathBuf, bool)> {
         (self.at..SIZES.len())
             .chain((0..self.at).rev())
             .take(if any { SIZES.len() } else { 1 })
@@ -372,6 +378,17 @@ pub fn pixels(path: &Path, edge: u32) -> Result<Picture> {
         },
         _ => decode::read(path)?,
     };
+    of(source, edge)
+}
+
+/// The preview a camera filed after the JPEG at `path`, upright in sRGB at its own size, which
+/// shows the photo while it decodes, `None` for a photo without one.
+pub fn embedded(path: &Path) -> Option<image::RgbaImage> {
+    Some(of(decode::preview(path)?, u32::MAX).ok()?.rgba)
+}
+
+/// `source` as [`pixels`] answers it.
+fn of(source: Source, edge: u32) -> Result<Picture> {
     let Source {
         image,
         mut icc,
@@ -738,6 +755,8 @@ mod tests {
 
         let larger = plant(&root, &video, "x-large");
         assert_eq!(thumbnail(&root, &video, 168).unwrap(), larger);
+        assert_eq!(held(&root, &video, 168), Some((larger.clone(), true)));
+        assert_eq!(held(&root, &video, 1024), Some((larger, false)), "smaller");
         let asked = plant(&root, &video, "large");
         assert_eq!(
             thumbnail(&root, &video, 168).unwrap(),

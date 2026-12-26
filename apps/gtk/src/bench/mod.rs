@@ -451,7 +451,9 @@
 //!   render held back too as `bench loading edited spinner-at=<ms> landed=<ms>`, the large photo
 //!   with the window made smaller during its decode as `bench loading resized photo=<w>x<h>`, two
 //!   photos compared and the candidate stepped on at 200 % as `bench loading compared
-//!   photo=<w>x<h> zoomed=<w>x<h>`, each landed where its stand-in was, and three photos
+//!   photo=<w>x<h> zoomed=<w>x<h>`, each landed where its stand-in was, a photo whose thumbnail
+//!   only the cache holds and one with a camera's preview in it as `bench loading cached|preview
+//!   shown=<ms> landed=<ms>`, and three photos
 //!   in survey as `bench loading survey spinner-at=<ms> painted=<ms>`. It exits 1 where the quick
 //!   photo showed a spinner or a slow one showed none, or showed it before 160 ms, where the
 //!   stand-in or the zoom past the preview showed one, where no decode of a photo stepped past was
@@ -464,9 +466,11 @@
 //!   of a camera's size is committed.
 //! - `COLIBRI_BENCH_SPEED=1` with a folder inside `/tmp`: writes a 33 MP JPEG and its hard links
 //!   into `Big/`, opens the first in the loupe once each has its thumbnail and the analysis pass
-//!   has measured it, and steps on every 400 ms, printing from each ask the first frame showing its photo and the first showing it
-//!   sharp as `bench speed open|step <n> first=<ms> sharp=<ms>` and `bench speed run shown=<n>/<m>
-//!   sharp=<k>/<m> blank=<ms>` (`speed.rs`).
+//!   has measured it, and steps on every 400 ms, printing from each key the first frame showing its
+//!   photo, the first showing it without a blur and the first showing it sharp as `bench speed
+//!   open|step <n> first=<ms> clear=<ms> sharp=<ms>` and `bench speed run shown=<n>/<m>
+//!   sharp=<k>/<m> blank=<ms>`. `24`, `33`, `24p` and `33p` name the photo's megapixels and
+//!   whether it embeds a preview, and time more ways to step (`speed.rs`).
 //! - `COLIBRI_BENCH_TREE=1` (or `<file.png>` for pictures of the tree) with a folder inside
 //!   `/tmp`: adds `Burst/` with 3000 photos, links to one, and once the watcher has brought them
 //!   in opens it in the Folders pane and prints `bench tree expanded rows=<n> photos=<m> <ms>
@@ -945,8 +949,8 @@ pub fn install_bench_hooks(window: &Rc<Window>) {
     if let Some(raw) = std::env::var_os("COLIBRI_BENCH_RAW_STEP") {
         rawstep::raw_step(window, raw.into());
     }
-    if std::env::var_os("COLIBRI_BENCH_SPEED").is_some() {
-        speed::speed(window);
+    if let Ok(what) = std::env::var("COLIBRI_BENCH_SPEED") {
+        speed::speed(window, what);
     }
     if let Some(shot) = std::env::var_os("COLIBRI_BENCH_TREE") {
         tree::tree(window, PathBuf::from(shot));

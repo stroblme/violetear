@@ -135,7 +135,10 @@ fn a_library_is_walked_rated_and_fetched_over_webdav() {
 
     // A JPEG's thumbnail is Nextcloud's preview, named for the kind the server sent, a scan's,
     // which it makes none of, is made here from a copy, and a second ask of either or of a copy is
-    // a hit that asks the server nothing.
+    // a hit that asks the server nothing. What the cache holds is told without asking either.
+    dav.forget();
+    assert_eq!(library.held_thumbnail(rel, 256), None);
+    assert_eq!(dav.requests().len(), 0);
     let thumb = library.thumbnail(rel, 256).unwrap();
     assert_eq!(
         std::fs::read(&thumb).unwrap(),
@@ -166,7 +169,11 @@ fn a_library_is_walked_rated_and_fetched_over_webdav() {
     dav.forget();
     assert_eq!(library.thumbnail(rel, 256).unwrap(), thumb);
     assert_eq!(library.thumbnail(scan, 256).unwrap(), made);
-    assert_eq!(library.read(scan).unwrap(), (copy, etag));
+    assert_eq!(library.read(scan).unwrap(), (copy.clone(), etag));
+    assert_eq!(library.held_thumbnail(rel, 256), Some(thumb));
+    assert_eq!(library.held_thumbnail(scan, 256), Some(made));
+    assert_eq!(library.held_file(scan), Some(copy));
+    assert_eq!(library.held_file(rel), None);
     assert_eq!(dav.requests().len(), 0);
     assert!(library.read("../outside.jpg").is_err());
 

@@ -344,6 +344,33 @@ impl Source {
         }
     }
 
+    /// The file of the photo at `rel` where this machine holds it, itself or a copy already
+    /// fetched, asking the network nothing. A host names the copies by what only it knows of its
+    /// files, so those over ssh are not found.
+    pub fn held_file(&self, rel: &str) -> Option<PathBuf> {
+        match self {
+            Source::Local(library) => Some(library.root().join(rel)),
+            Source::Ssh { .. } => None,
+            Source::Dav(library) => library.held_file(rel),
+        }
+    }
+
+    /// A thumbnail of the photo at `rel` where this machine holds one, of any size, as
+    /// [`held_file`](Self::held_file) finds its file, none being made.
+    pub fn held_thumbnail(&self, rel: &str) -> Option<PathBuf> {
+        match self {
+            Source::Local(library) => {
+                let path = library.root().join(rel);
+                Some(thumb::held(&paths::thumbnails_dir(), &path, 256)?.0)
+            }
+            Source::Ssh { .. } => None,
+            // Each is named by the edge a grid asked for it at.
+            Source::Dav(library) => ([1, 2].iter())
+                .flat_map(|scale| crate::grid::SIZES.map(|size| size * scale))
+                .find_map(|edge| library.held_thumbnail(rel, edge)),
+        }
+    }
+
     /// How many thumbnails the grid asks for at once: one a core where each is made or fetched on
     /// its own, and over ssh, where a batch costs one call and one stream however large it is, as
     /// many as a view holds.

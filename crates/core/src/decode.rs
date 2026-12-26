@@ -4,9 +4,12 @@
 //! pixels are turned upright by the EXIF orientation, and [`crate::color`] converts them into
 //! linear Rec.2020.
 
+use std::io::{Cursor, Read, Seek, SeekFrom};
+use std::ops::Range;
 use std::path::Path;
 
 use fast_image_resize::{FilterType, ResizeAlg, ResizeOptions, Resizer};
+use image::codecs::jpeg::JpegDecoder;
 use image::metadata::Orientation;
 use image::{DynamicImage, ImageDecoder, ImageFormat, ImageReader, Rgba32FImage};
 
@@ -192,6 +195,87 @@ pub(crate) fn read(path: &Path) -> Result<Source> {
         iptc,
         orientation,
     })
+}
+
+/// The largest preview a camera filed after the JPEG at `path` as it is stored, in the photo's
+/// profile and orientation where it names none of its own, `None` for a photo without one. One of
+/// another shape than the photo or larger than it is none. Only the photo's head and the preview
+/// are read.
+pub(crate) fn preview(path: &Path) -> Option<Source> {
+    let mut file = std::io::BufReader::new(std::fs::File::open(path).ok()?);
+    let (head, index) = head(&mut file)?;
+    let previews = crate::exif::previews(head[index.clone()].to_vec());
+    let (photo, photo_icc, turned) = jpeg_of(head)?;
+    let turned = turned.unwrap_or(Orientation::NoTransforms);
+    let (width, height) = upright(photo.dimensions(), turned);
+    previews.into_iter().find_map(|(at, len)| {
+        file.seek(SeekFrom::Start(index.start as u64 + at)).ok()?;
+        let mut jpeg = Vec::new();
+        file.by_ref().take(len).read_to_end(&mut jpeg).ok()?;
+        let (preview, icc, own) = jpeg_of(jpeg)?;
+        let orientation = own.unwrap_or(turned);
+        let (w, h) = upright(preview.dimensions(), orientation);
+        // A camera rounds the shorter side, as 1616 × 1080 of 7008 × 4672.
+        let (a, b) = (
+            u64::from(w) * u64::from(height),
+            u64::from(h) * u64::from(width),
+        );
+        if w > width || a.abs_diff(b) * 100 > b {
+            return None;
+        }
+        Some(Source {
+            image: DynamicImage::from_decoder(preview).ok()?,
+            icc: icc.or_else(|| photo_icc.clone()),
+            exif: None,
+            xmp: None,
+            iptc: None,
+            orientation,
+        })
+    })
+}
+
+/// The JPEG `file` up to its image data, and where in it the index of the pictures filed after it
+/// lies, `None` for one that has none.
+fn head(file: &mut impl Read) -> Option<(Vec<u8>, Range<usize>)> {
+    let mut head = Vec::new();
+    let mut read = |head: &mut Vec<u8>, len: usize| {
+        file.by_ref().take(len as u64).read_to_end(head).ok() == Some(len)
+    };
+    if !read(&mut head, 2) || head != [0xFF, 0xD8] {
+        return None;
+    }
+    let mut index = None;
+    loop {
+        let at = head.len();
+        if !read(&mut head, 4) || head[at] != 0xFF {
+            return None;
+        }
+        let len = usize::from(u16::from_be_bytes([head[at + 2], head[at + 3]]));
+        if !read(&mut head, len.checked_sub(2)?) {
+            return None;
+        }
+        match head[at + 1] {
+            0xE2 if head[at + 4..].starts_with(b"MPF\0") => index = Some(at + 8..head.len()),
+            // Its scan.
+            0xDA => return Some((head, index?)),
+            _ => {}
+        }
+    }
+}
+
+/// A JPEG read up to its pixels, with its profile and its orientation where it names them.
+type Jpeg = (
+    JpegDecoder<Cursor<Vec<u8>>>,
+    Option<Vec<u8>>,
+    Option<Orientation>,
+);
+
+fn jpeg_of(bytes: Vec<u8>) -> Option<Jpeg> {
+    let mut decoder = JpegDecoder::new(Cursor::new(bytes)).ok()?;
+    let icc = decoder.icc_profile().ok()?;
+    let exif = decoder.exif_metadata().ok()?;
+    let turned = exif.and_then(|exif| Orientation::from_exif_chunk(&exif));
+    Some((decoder, icc, turned))
 }
 
 /// A PNG's chunks up to its pixels, which say what colour space they are in and which `image`
@@ -433,6 +517,62 @@ mod tests {
         for (b, s) in back.iter().zip(&srgb8) {
             assert!(b.abs_diff(*s) <= 1, "{b} for {s}");
         }
+    }
+
+    /// A photo turned by its EXIF, which its preview has none of, with a panorama's shot, a gain map
+    /// and a preview of another shape after it, all of them larger files than the one it shows.
+    #[test]
+    fn a_photos_preview_is_the_one_of_its_own_shape_and_no_other_kind_of_picture() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("photo.jpg");
+        let fixture = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/IMG_0104.JPG");
+        let photo = std::fs::read(fixture).unwrap();
+        let picture = |w, h, colour: [u8; 3], icc: Option<Vec<u8>>| {
+            let mut out = Vec::new();
+            let mut encoder = JpegEncoder::new_with_quality(&mut out, 100);
+            if let Some(icc) = icc {
+                encoder.set_icc_profile(icc).unwrap();
+            }
+            let rgb = colour.repeat((w * h) as usize);
+            encoder
+                .write_image(&rgb, w, h, ExtendedColorType::Rgb8)
+                .unwrap();
+            out
+        };
+        let red = |w, h| picture(w, h, [200, 0, 0], None);
+        // As far off the photo's 3:2 as an a7C II's 1616 × 1080.
+        let own = picture(202, 135, [0, 200, 0], None);
+        let others = [red(600, 400), red(400, 300), red(300, 200)];
+        let kinds = [0x0002_0001, 0x0001_0002, 0x0005_0000];
+        let mut filed: Vec<(u32, &[u8])> = (kinds.into_iter())
+            .zip(others.iter().map(Vec::as_slice))
+            .collect();
+        std::fs::write(&path, crate::testing::mpf(&photo, &filed)).unwrap();
+        assert!(preview(&path).is_none());
+
+        filed.push((0x0001_0001, &own));
+        std::fs::write(&path, crate::testing::mpf(&photo, &filed)).unwrap();
+        let shown = crate::thumb::embedded(&path).unwrap();
+        assert_eq!(shown.dimensions(), (135, 202), "upright as the photo is");
+        assert!(
+            shown.get_pixel(60, 60).0[1] > 190,
+            "{:?}",
+            shown.get_pixel(60, 60)
+        );
+
+        // In its own profile where it names one, as in the photo's.
+        let p3 = moxcms::ColorProfile::new_display_p3().encode().unwrap();
+        let tagged = picture(202, 135, [0, 200, 0], Some(p3));
+        std::fs::write(
+            &path,
+            crate::testing::mpf(&photo, &[(0x0001_0002, &tagged)]),
+        )
+        .unwrap();
+        let tagged = crate::thumb::embedded(&path).unwrap();
+        assert!(tagged.get_pixel(60, 60).0[1] > shown.get_pixel(60, 60).0[1] + 3);
+
+        std::fs::write(&path, photo).unwrap();
+        assert!(preview(&path).is_none(), "a photo without any");
     }
 
     #[test]
