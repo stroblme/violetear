@@ -146,6 +146,10 @@ impl Toasts {
         toast.append(
             &gtk::Label::builder()
                 .label(title)
+                // A second line before it is cut, a line break of its own shown as a sign.
+                .wrap(true)
+                .wrap_mode(gtk::pango::WrapMode::WordChar)
+                .lines(2)
                 .ellipsize(gtk::pango::EllipsizeMode::End)
                 .single_line_mode(true)
                 .xalign(0.0)

@@ -71,6 +71,14 @@ async fn connect(window: &Rc<Window>, fake: &Fake) -> Rc<Camera> {
     camera
 }
 
+/// Fail `drill` where the tab as it stands takes more than a window of 360 px has.
+fn fits(drill: &str, camera: &Camera) {
+    let needs = camera.page.measure(gtk::Orientation::Horizontal, -1).0;
+    if needs > 360 {
+        fail(drill, &format!("the Camera tab needs {needs} px"));
+    }
+}
+
 /// Close the Camera tab and wait for its session to close on `fake`.
 async fn close(window: &Rc<Window>, camera: &Camera, fake: &Fake) {
     window.close_tab(&camera.page);
@@ -665,13 +673,15 @@ async fn wifi_drill(weak: std::rc::Weak<Window>, root: PathBuf, picture: Option<
     fake.mute();
     Dialog::offer(OTHER_KEY);
     let never = "the session never ended with its camera";
-    let reconnect = soon(&win, 10, "camera-wifi", never, || {
+    let (camera, reconnect) = soon(&win, 10, "camera-wifi", never, || {
         let camera = window.camera.borrow().clone()?;
-        (descendants(camera.page.upcast_ref()).into_iter())
+        let button = (descendants(camera.page.upcast_ref()).into_iter())
             .filter_map(|w| w.downcast::<gtk::Button>().ok())
-            .find(|b| b.is_mapped() && b.label().as_deref() == Some("_Reconnect"))
+            .find(|b| b.is_mapped() && b.label().as_deref() == Some("_Reconnect"))?;
+        Some((camera, button))
     })
     .await;
+    fits("camera-wifi", &camera);
     reconnect.emit_clicked();
     let never = "Reconnect never showed the page of a changed key";
     let (dialog, print) = soon(&win, 10, "camera-wifi", never, || {
@@ -1039,6 +1049,7 @@ async fn settings(window: &Rc<Window>, camera: &Rc<Camera>, fake: &Fake, picture
     let win = window.window.downgrade();
     let never = "the strip never showed the camera's settings";
     soon(&win, 10, "camera", never, || camera.dial(ISO)).await;
+    fits("camera", camera);
     let asked = Instant::now();
     if !camera.pick(ISO, 400) {
         fail("camera", "ISO 400 is not among the strip's choices");

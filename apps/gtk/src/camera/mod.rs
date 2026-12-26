@@ -139,7 +139,7 @@ pub struct Camera {
     frame: RefCell<Arc<Mutex<Option<Live>>>>,
     /// The strip of settings under the stage, its place, which goes with the live view while FTP
     /// Transfer is on, and its settings.
-    settings: gtk::Box,
+    settings: gtk::ScrolledWindow,
     under: adw::Bin,
     dials: Vec<Rc<Dial>>,
     strip: gtk::Box,
@@ -255,9 +255,11 @@ impl Camera {
             .action_name("win.camera-wifi")
             .css_classes(["pill"])
             .build();
-        let choices = gtk::Box::builder()
-            .spacing(12)
-            .halign(gtk::Align::Center)
+        // One under the other where the window is too narrow for both.
+        let choices = adw::WrapBox::builder()
+            .child_spacing(12)
+            .line_spacing(12)
+            .align(0.5)
             .build();
         choices.append(&retry);
         choices.append(&wifi_button);
@@ -287,12 +289,17 @@ impl Camera {
         stage.add_named(&last, Some("last"));
         stage.add_named(&live_view, Some("live"));
         stage.add_named(&ftp.page, Some("ftp"));
-        let settings = gtk::Box::builder()
+        let row = gtk::Box::builder()
             .spacing(18)
             .halign(gtk::Align::Center)
             .margin_start(12)
             .margin_end(12)
             .margin_bottom(6)
+            .build();
+        // Sideways, as a second line would take its height from the live view.
+        let settings = gtk::ScrolledWindow::builder()
+            .vscrollbar_policy(gtk::PolicyType::Never)
+            .child(&row)
             .visible(false)
             .build();
         let dials: Vec<Rc<Dial>> = (SETTINGS.iter())
@@ -308,7 +315,7 @@ impl Camera {
                 );
                 item.append(&dropdown);
                 item.append(&spinner);
-                settings.append(&item);
+                row.append(&item);
                 Rc::new(Dial {
                     code,
                     name,

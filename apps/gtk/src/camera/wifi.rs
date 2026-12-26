@@ -120,7 +120,11 @@ pub fn ask(window: &Rc<Window>) -> Rc<Dialog> {
     form.add(&user);
     form.add(&password);
     form.add(&remember);
+    // Compared letter by letter, so a line ends in no hyphen of Pango's.
+    let plain = gtk::pango::AttrList::new();
+    plain.insert(gtk::pango::AttrInt::new_insert_hyphens(false));
     let print = gtk::Label::builder()
+        .attributes(&plain)
         .wrap(true)
         .wrap_mode(gtk::pango::WrapMode::Char)
         .selectable(true)
