@@ -8,6 +8,7 @@
 # colibri-cli. `test` and `clippy` take the whole workspace, so `check` covers both.
 
 APP_ID    := io.github.stroblme.Colibri
+VERSION   := $(shell sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml)
 CARGO     ?= cargo
 PROFILE   ?= release
 # Installs into the user's home by default, so `make install` never needs sudo and the app still
@@ -61,7 +62,7 @@ ANDROID_NDK_HOME ?= $(firstword $(wildcard $(HOME)/Android/Sdk/ndk/*))
 READELF ?= $(ANDROID_NDK_HOME)/toolchains/llvm/prebuilt/linux-x86_64/bin/llvm-readelf
 
 .DEFAULT_GOAL := all
-.PHONY: all core gtk gtk-bench cli dist server requirements install-requirements install uninstall icons world \
+.PHONY: all core gtk gtk-bench cli dist server requirements install-requirements install uninstall pkgroot deb rpm icons world \
         run test fmt fmt-check clippy check validate xvfb smoke drills shot library help android-tools android bindings apk apk-release android-test android-check
 
 ## all: build everything, core plus the desktop app and colibri-cli
@@ -223,6 +224,66 @@ ifndef DESTDIR
 	-@update-desktop-database $(DATADIR)/applications 2>/dev/null
 endif
 	@echo "Uninstalled from $(DESTDIR)$(PREFIX)"
+
+# What a .deb or .rpm packs: the files `install` puts under /usr, with both servers required, the
+# sums of each being the last file `make server` writes. `build-aux/native-package.sh` builds
+# either one in a container of the distribution it is for.
+PKGROOT = $(abspath $(DIST_DIR))/pkgroot
+pkgroot: dist
+	@for arch in $(SERVER_ARCHES); do test -f $(call SERVER_BIN,$$arch).xz.sha256 || \
+		{ echo "missing $(call SERVER_BIN,$$arch).xz.sha256: run make server first"; exit 1; }; done
+	rm -rf $(PKGROOT) $(PKGROOT)-debug
+	@# The umask a package's folders have, whatever the caller's. The symbols `install` split off go
+	@# into a package of their own.
+	umask 022 && $(MAKE) --no-print-directory install DESTDIR=$(PKGROOT) PREFIX=/usr && \
+		mkdir -p $(PKGROOT)-debug/usr/lib && mv $(PKGROOT)/usr/lib/debug $(PKGROOT)-debug/usr/lib/
+
+DEB_ARCH    = $(shell dpkg --print-architecture)
+MAINTAINER := Melvin Strobl <stroblme@users.noreply.github.com>
+## deb: package the app and its symbols as two .debs in target/dist, for the Debian or Ubuntu it is built on
+#
+# dpkg-shlibdeps names the package behind each library the binaries link, reading the version
+# floors from this system's symbol files. It wants a source tree's debian/control, so it gets an
+# empty one of its own. The servers are static and need nothing.
+deb: pkgroot
+	install -Dm644 LICENSE $(PKGROOT)/usr/share/doc/colibri/copyright
+	rm -rf $(DIST_DIR)/deb && mkdir -p $(DIST_DIR)/deb/debian $(PKGROOT)/DEBIAN
+	touch $(DIST_DIR)/deb/debian/control
+	cd $(DIST_DIR)/deb && dpkg-shlibdeps -O $(PKGROOT)/usr/bin/colibri $(PKGROOT)/usr/bin/colibri-cli \
+		| sed 's/^shlibs:Depends=//' > depends
+	@# What no linked library names. GStreamer ends the app at its first video without playbin3, from
+	@# plugins-base, and each of the rest serves one feature: plugins-good and libav read a camera's
+	@# videos, ssh reaches a library on a host and a camera over Wi-Fi, ca-certificates Nextcloud
+	@# and the content search's model, tzdata names Geotag's time zones, and gvfs mounts a camera
+	@# to import from. dpkg-deb leaves Installed-Size to the control file, so it is the tree's
+	@# size on disk in KiB, DEBIAN left out.
+	printf '%s\n' "Package: colibri" "Version: $(VERSION)" "Architecture: $(DEB_ARCH)" \
+		"Installed-Size: $$(du -sk --exclude=DEBIAN $(PKGROOT) | cut -f1)" \
+		"Maintainer: $(MAINTAINER)" \
+		"Depends: $$(cat $(DIST_DIR)/deb/depends), gstreamer1.0-plugins-base" \
+		"Recommends: gstreamer1.0-plugins-good, gstreamer1.0-libav, openssh-client, ca-certificates, tzdata, gvfs-backends, gvfs-fuse" \
+		"Section: graphics" "Priority: optional" \
+		"Homepage: https://github.com/stroblme/colibri" "Description: Photo manager and light editor" \
+		> $(PKGROOT)/DEBIAN/control
+	dpkg-deb --root-owner-group --build $(PKGROOT) $(DIST_DIR)/colibri_$(VERSION)_$(DEB_ARCH).deb
+	@# The symbols as debhelper makes a -dbgsym package: by build id, for this exact build, with
+	@# the main package's doc folder as its own.
+	umask 022 && mkdir -p $(PKGROOT)-debug/DEBIAN $(PKGROOT)-debug/usr/share/doc
+	ln -sfn colibri $(PKGROOT)-debug/usr/share/doc/colibri-dbgsym
+	printf '%s\n' "Package: colibri-dbgsym" "Source: colibri" "Version: $(VERSION)" \
+		"Architecture: $(DEB_ARCH)" \
+		"Installed-Size: $$(du -sk --exclude=DEBIAN $(PKGROOT)-debug | cut -f1)" \
+		"Maintainer: $(MAINTAINER)" "Depends: colibri (= $(VERSION))" \
+		"Section: debug" "Priority: optional" "Auto-Built-Package: debug-symbols" \
+		"Build-Ids: $$(cd $(PKGROOT)-debug/usr/lib/debug/.build-id && echo */*.debug | sed 's|/||g; s|\.debug||g')" \
+		"Description: debug symbols for colibri" > $(PKGROOT)-debug/DEBIAN/control
+	dpkg-deb --root-owner-group --build $(PKGROOT)-debug \
+		$(DIST_DIR)/colibri-dbgsym_$(VERSION)_$(DEB_ARCH).deb
+
+## rpm: package the app and its symbols as two .rpms in target/dist/rpm, for the Fedora or openSUSE it is built on
+rpm: pkgroot
+	rpmbuild -bb --define "_topdir $(abspath $(DIST_DIR))/rpm" --define "ver $(VERSION)" \
+		--define "pkgroot $(PKGROOT)" build-aux/colibri.spec
 
 ## icons: regenerate the installed icons from data/icons/logo.svg (needs inkscape)
 icons:
