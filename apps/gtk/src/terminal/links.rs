@@ -368,29 +368,23 @@ fn open(term: &Term, found: &Found) {
 /// Open the photo at `rel` in the loupe as `pick_photo` does, and where the grid's answer does
 /// not list it yet, as a file the shell has just written before the watcher brings it in, once a
 /// later answer lists it, waiting up to 5 s.
-///
-/// ponytail: looks at the grid's answer every 100 ms, as an answer that only puts the photo in a
-/// closed stack leaves the grid's cells as they were and tells nothing.
 fn open_photo(window: &Rc<Window>, rel: &str) {
     window.pick_photo(rel, true);
-    let (weak, wanted, looks) = (Rc::downgrade(window), rel.to_string(), Cell::new(0));
-    glib::timeout_add_local(Duration::from_millis(100), move || {
-        let Some(window) = weak.upgrade() else {
-            return glib::ControlFlow::Break;
-        };
-        looks.set(looks.get() + 1);
-        if shows(&window, &wanted) {
-            return glib::ControlFlow::Break;
+    let (weak, rel) = (Rc::downgrade(window), rel.to_string());
+    let listed = async move {
+        while let Some(window) = weak.upgrade().filter(|w| !shows(w, &rel)) {
+            let Some(grid) = window.grid() else {
+                return;
+            };
+            if grid.reveal(&rel).is_some() {
+                return window.pick_photo(&rel, true);
+            }
+            let answer = grid.next_answer();
+            drop((window, grid));
+            answer.await;
         }
-        if window.grid().and_then(|g| g.reveal(&wanted)).is_some() {
-            window.pick_photo(&wanted, true);
-            return glib::ControlFlow::Break;
-        }
-        match looks.get() < 50 {
-            true => glib::ControlFlow::Continue,
-            false => glib::ControlFlow::Break,
-        }
-    });
+    };
+    glib::spawn_future_local(glib::future_with_timeout(Duration::from_secs(5), listed));
 }
 
 /// Whether the loupe is in front with the photo at `rel`.

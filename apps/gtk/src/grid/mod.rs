@@ -41,6 +41,7 @@ use colibri_core::query::by_content;
 use colibri_core::stack::Stack;
 use colibri_core::{Exif, Kind, Meta, Photo, Query};
 use colibri_dav::Coming;
+use futures_channel::oneshot;
 use gtk::{gdk, gio, glib};
 use std::cell::{Cell, RefCell};
 use std::collections::{HashMap, HashSet};
@@ -143,6 +144,9 @@ pub struct Grid {
     /// What to do once the answer to the query numbered with it has landed, as the Folders pane
     /// picks a photo the grid did not list.
     then: RefCell<Option<(u64, Then)>>,
+    /// Dropped as the next answer is laid out, which wakes who waits for it
+    /// ([`Grid::next_answer`]).
+    next: RefCell<Vec<oneshot::Sender<()>>>,
     window: Weak<Window>,
 }
 
@@ -281,6 +285,7 @@ impl Grid {
             partners: RefCell::default(),
             renamed: RefCell::default(),
             then: RefCell::default(),
+            next: RefCell::default(),
             window: Rc::downgrade(window),
         });
         grid.connect(window, &scroller);
@@ -778,6 +783,7 @@ impl Grid {
 
     /// Run what waited for the answer to query `ticket`, once it is laid out.
     fn landed(&self, ticket: u64) {
+        self.next.take();
         let due = (self.then.borrow().as_ref()).is_some_and(|(asked, _)| ticket >= *asked);
         if let Some((_, then)) = self.then.take().filter(|_| due) {
             then();
@@ -791,6 +797,15 @@ impl Grid {
             false => {
                 self.then.replace(Some((self.ticket.get(), Box::new(then))));
             }
+        }
+    }
+
+    /// Wait until the grid lays an answer out again, whatever that changes.
+    pub fn next_answer(&self) -> impl Future<Output = ()> + use<> {
+        let (tx, rx) = oneshot::channel();
+        self.next.borrow_mut().push(tx);
+        async move {
+            let _ = rx.await;
         }
     }
 
