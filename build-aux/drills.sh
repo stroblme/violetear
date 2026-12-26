@@ -126,7 +126,7 @@ drill_content() {
 }
 
 drill_shows() {
-	expect 'bench shows preferences' "a search by content was not offered or found the photos in another order than the closest first, or a photo that landed never came into it, or an empty page never said why" \
+	expect 'bench shows preferences' "a search by content was not offered or found the photos in another order than the closest first, or a photo that landed never came into it or closed an opened stack, or an empty page never said why or said it too soon" \
 		on_copy COLIBRI_BENCH_SHOWS=1
 }
 

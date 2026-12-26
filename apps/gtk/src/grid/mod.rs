@@ -846,6 +846,11 @@ impl Grid {
                 let why = library.and_then(|l| l.unoffered("win.search-content"));
                 ("No Search by Content", why.unwrap_or_default())
             }
+            (Some(State::Unattached), _) => {
+                let why = window.and_then(|w| content::unattached(&w));
+                let why = glib::markup_escape_text(&why.unwrap_or_default());
+                return ("No Search by Content", why.into());
+            }
             (Some(State::Downloading), _) => {
                 ("No Results Yet", "The search model is still downloading")
             }

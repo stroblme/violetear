@@ -33,9 +33,12 @@
 //!   offer was reached by Down, Up and Tab and pressed, `landed` with a photo that came since,
 //!   `album` as a smart album, `timeline` after a span of it was picked, `map` with the places of
 //!   what it finds, of none while it is off and again, `waiting` and `nothing` with the empty page
-//!   while the pass has photos left and none, `command` by the palette's command, `elsewhere` for a
-//!   library over WebDAV, `off again` and `preferences`. It exits 1 where the stack among the
-//!   results is out of place or shows another shot than its closest, or the keyboard, the
+//!   while the pass has photos left and none, `blank` for a `shows:` without words yet, `command`
+//!   by the palette's command, `opened` and `closer` with a stack opened that a closer shot of it
+//!   then heads, `elsewhere` for a library over WebDAV, `looked` with how many photos were left as
+//!   the page first said that none match, after some landed while it was off, `unattached` for a
+//!   store in whose place a folder lies, `off again` and `preferences`. It exits 1 where the stack
+//!   among the results is out of place or shows another shot than its closest, or the keyboard, the
 //!   selection, the loupe's steps or the toasts are not as each leg leaves them.
 //!   With a number of photos and no folder it makes a library of as many with a random vector each
 //!   and prints `bench shows <first|next|again|name> photos=<n> found=<k> last-key=<ms> load=<load>`,

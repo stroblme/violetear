@@ -20,6 +20,8 @@ use colibri_core::query::Term;
 use colibri_dav::download::{File, download};
 use gtk::glib;
 use std::cell::{Cell, OnceCell, RefCell};
+use std::collections::HashMap;
+use std::path::PathBuf;
 use std::rc::Rc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
@@ -97,6 +99,8 @@ pub enum State {
     Downloading,
     /// The model is being opened for it ([`share`]), after which the window looks again.
     Opening,
+    /// The store of its photos' vectors did not attach ([`unattached`]).
+    Unattached,
     On,
 }
 
@@ -113,12 +117,21 @@ pub fn state(window: &Window) -> State {
         State::Off
     } else if fetching.sharing.get() > 0 {
         State::Opening
+    } else if unattached(window).is_some() {
+        State::Unattached
     } else if opened() {
         State::On
     } else {
         // Its files are there and do not open, which the log says.
         State::Off
     }
+}
+
+/// Why the store of the vectors of the library of `window` did not attach, `None` where it did.
+pub fn unattached(window: &Window) -> Option<String> {
+    let library = window.library()?;
+    let root = library.local()?.root();
+    window.shell.fetching.unattached.borrow().get(root).cloned()
 }
 
 /// Whether `query` asks for what the photos show, or leaves it out, which only content search
@@ -142,6 +155,9 @@ pub struct Fetching {
     thread: OnceCell<Serial>,
     /// How many times [`share`] is at work.
     sharing: Cell<usize>,
+    /// Why the store of vectors did not attach, by the root of each library it did not to as
+    /// [`share`] last gave them the model.
+    unattached: RefCell<HashMap<PathBuf, String>>,
     /// The model while content search is on, which that thread alone changes.
     model: Arc<Mutex<Option<Arc<content::Model>>>>,
 }
@@ -196,19 +212,23 @@ pub fn share(shell: &Rc<Shell>) {
                 .inspect_err(|e| tracing::warn!("Cannot open the search model: {e}"))
                 .ok();
         }
+        let mut unattached = HashMap::new();
         for library in open.iter().filter_map(|open| open.local()) {
             if let Err(e) = library.set_content(model.clone()) {
-                let root = library.root().display();
-                tracing::warn!("Cannot search {root} by content: {e}");
+                let root = library.root();
+                tracing::warn!("Cannot search {} by content: {e}", root.display());
+                unattached.insert(root.to_path_buf(), e.to_string());
             }
         }
+        unattached
     };
     let thread = shell.fetching.thread();
     shell.fetching.sharing.update(|n| n + 1);
     let shell = Rc::downgrade(shell);
     glib::spawn_future_local(async move {
-        thread.run(work).await;
+        let unattached = thread.run(work).await.unwrap_or_default();
         if let Some(shell) = shell.upgrade() {
+            shell.fetching.unattached.replace(unattached);
             shell.fetching.sharing.update(|n| n - 1);
             shell.refresh_prefs();
         }

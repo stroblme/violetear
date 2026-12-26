@@ -443,6 +443,29 @@ async fn legs(window: &Rc<Window>, dav: &Dav, shots: Option<PathBuf>) {
         left == Some(0),
     );
 
+    // Its store does not attach, which the page says and no toast.
+    switch_off(&window.shell);
+    wait(500).await;
+    let release = std::env::temp_dir().join("release");
+    let id = content::Model::open(&release).map(|model| model.id().to_string());
+    let store = content_path_in(&paths::cache_dir(), &id.unwrap_or_default());
+    only_in_tmp("shows", &store);
+    for file in ["", "-wal", "-shm"] {
+        let _ = std::fs::remove_file(format!("{}{file}", store.display()));
+    }
+    let made = std::fs::create_dir(&store);
+    made.unwrap_or_else(|e| fail("shows", &format!("cannot stand in the store's way: {e}")));
+    switch_on(window);
+    for search in [SEARCH, r#"shows:"zebra""#] {
+        grid.search.set_text(search);
+        empty("unattached", "No Search by Content", false).await;
+    }
+    picture("unattached").await;
+    let _ = WidgetExt::activate_action(&window.window, "win.map", None);
+    located("the map kept its places", 0).await;
+    expect("a toast said it as well", !window.toasts.up());
+    window.back_to_grid();
+
     switch_off(&window.shell);
     empty("off again", "Search by Content Is Off", true).await;
     expect("it was not off", state(window) == State::Off);
