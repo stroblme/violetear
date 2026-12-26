@@ -34,6 +34,7 @@ import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import io.github.stroblme.colibri.Cell
+import io.github.stroblme.colibri.closest
 import java.time.format.FormatStyle
 import kotlin.math.roundToInt
 import kotlinx.coroutines.delay
@@ -46,7 +47,7 @@ private const val RESTS = 1_200L
 
 /**
  * The thumb at the right edge of [grid], there while it scrolls and a moment longer. A drag takes
- * it through all [cells] with the day it is at beside it. They start at [tops], and
+ * it through all [cells] with the day it is at beside it, but for the closest matches. They start at [tops], and
  * [height] of them show above the [foot] the pill takes.
  */
 @Composable
@@ -96,7 +97,7 @@ internal fun BoxScope.Scroller(cells: List<Cell>, grid: LazyGridState, tops: Int
                 modifier = Modifier.padding(end = 4.dp).size(8.dp, Thumb),
             ) {}
             val seen by animateFloatAsState(if (held != null) 1f else 0f, moves())
-            if (seen > 0f) {
+            if (seen > 0f && !cells.closest) {
                 val day by remember(cells, tops) { derivedStateOf { cells.day(tops.at((now() / track * far).roundToInt())) } }
                 Text(
                     title(day, FormatStyle.MEDIUM),

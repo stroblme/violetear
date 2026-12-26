@@ -19,13 +19,17 @@ import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.ColumnScope
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.isImeVisible
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.text.input.TextFieldLineLimits
 import androidx.compose.foundation.text.input.TextFieldState
+import androidx.compose.material3.BottomSheetDefaults
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -48,6 +52,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.MotionDurationScale
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.selected
@@ -108,14 +113,21 @@ internal fun <T> Bars(what: T, kind: (T) -> Any, content: @Composable (T) -> Uni
 internal fun Unfolds(shown: Boolean, modifier: Modifier = Modifier, content: @Composable () -> Unit) =
     AnimatedVisibility(shown, modifier, expandVertically(moves()) + fadeIn(moves()), shrinkVertically(moves()) + fadeOut(moves())) { content() }
 
+/** Whether the screen is as low as that of a phone held sideways. */
+@Composable
+internal fun low(): Boolean = LocalConfiguration.current.screenHeightDp < 480
+
 /** A panel from the foot of the screen, whose [content] leaves with what was picked, which is done at once as the panel slides off. */
-@OptIn(ExperimentalMaterial3Api::class)
+@OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
 @Composable
 internal fun Panel(onClose: () -> Unit, content: @Composable ColumnScope.(leave: (then: () -> Unit) -> Unit) -> Unit) {
     val sheet = rememberModalBottomSheetState(skipPartiallyExpanded = true)
     val scope = rememberCoroutineScope()
     var left by remember { mutableStateOf(false) }
-    ModalBottomSheet(onDismissRequest = onClose, sheetState = sheet) {
+    val low = low()
+    // The keyboard leaves a phone held sideways room for one field and no more.
+    val handle = @Composable { if (!low || !WindowInsets.isImeVisible) BottomSheetDefaults.DragHandle() }
+    ModalBottomSheet(onDismissRequest = onClose, sheetState = sheet, dragHandle = handle) {
         content { then ->
             if (left) return@content
             left = true

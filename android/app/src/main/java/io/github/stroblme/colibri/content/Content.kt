@@ -104,6 +104,12 @@ object Content {
     /** Take in the files that came and say how it stands by now. */
     suspend fun settle() = withContext(Dispatchers.IO) { work.withLock { look() } }
 
+    /** Load the part that reads a search's words, as its field opens. */
+    fun loadText() = scope.launch { runCatching { model.value?.loadText() }.onFailure { Log.w(Native.TAG, "Cannot load the search model", it) } }
+
+    /** Let go of it as the app leaves the front. */
+    fun unloadText() = scope.launch { runCatching { model.value?.unloadText() } }
+
     private fun start() {
         prefs.edit { clear().putBoolean(ON, true) }
         runCatching { for (file in files()) if (!file.there) fetch(file) }.onFailure { end(withheld() ?: it) }

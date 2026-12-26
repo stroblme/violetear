@@ -49,10 +49,16 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.semantics.LiveRegionMode
+import androidx.compose.ui.semantics.liveRegion
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import io.github.stroblme.colibri.LibraryModel
 import io.github.stroblme.colibri.LibraryState
 import io.github.stroblme.colibri.R
+import io.github.stroblme.colibri.content.Content
+import io.github.stroblme.colibri.content.Standing
 import io.github.stroblme.colibri.ffi.Flag
 import io.github.stroblme.colibri.ffi.PhotoRow
 import io.github.stroblme.colibri.photos
@@ -161,10 +167,10 @@ fun LibraryScreen(model: LibraryModel, settings: Boolean, onSettings: (Boolean) 
                             } ?: ScreenBar(File(state.root.orEmpty()).name, "Libraries and settings", onOpen = { switching = true })
                             // The room is kept when the bar goes, so the grid does not move as a walk ends.
                             Box(Modifier.fillMaxWidth().height(4.dp)) {
-                                if (state.opening || state.walking) LinearProgressIndicator(Modifier.fillMaxWidth())
+                                if (state.opening || state.walking || state.searching) LinearProgressIndicator(Modifier.fillMaxWidth())
                             }
                             if (state.photos.isEmpty()) {
-                                Nothing(state)
+                                Nothing(state, onSettings = { onSettings(true) })
                             } else {
                                 Grid(
                                     state = state,
@@ -274,18 +280,24 @@ private fun Command(icon: Int, name: String, stands: String? = null, onClick: ()
 /** The room the bars and the pill take at most at the foot of the screen, over the system's own. */
 val BarRoom = 112.dp
 
-/** What stands where no photo is, a failure's reason and never that there are none. */
+/** What stands where no photo is, a failure's reason and never that there are none, or the way to the switch a search needs. */
 @Composable
-private fun Nothing(state: LibraryState) = Box(Modifier.fillMaxSize().padding(Gutter), contentAlignment = Alignment.Center) {
+private fun Nothing(state: LibraryState, onSettings: () -> Unit) = Column(Modifier.fillMaxSize().padding(Gutter), Arrangement.Center, Alignment.CenterHorizontally) {
+    val standing by Content.standing.collectAsState()
     Text(
         state.problem ?: when {
+            state.searching -> "Searching…"
+            state.off -> if (standing is Standing.Coming) "The search model is still downloading" else "Search by Content is off"
             state.narrowed != null -> "No results"
             state.opening || state.walking -> "Looking for photos…"
             else -> "No photos"
         },
+        Modifier.semantics { liveRegion = LiveRegionMode.Polite },
+        textAlign = TextAlign.Center,
         style = MaterialTheme.typography.bodyMedium,
         color = MaterialTheme.colorScheme.onSurfaceVariant,
     )
+    if (state.off) TextButton(onSettings) { Text("Settings") }
 }
 
 /** What a selection offers, at the foot of the screen in place of the pill. */

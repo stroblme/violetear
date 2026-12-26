@@ -15,7 +15,11 @@ data class LibraryState(
     val gone: Boolean = false,
     /** What Browse narrowed the photos to, `null` for the whole library. */
     val narrowed: Narrowed? = null,
-    /** The photos, newest first, the undated last. */
+    /** [narrowed] is a search by content whose words are being worked out, with no photo listed yet. */
+    val searching: Boolean = false,
+    /** [narrowed] is a search by content while that is off. */
+    val off: Boolean = false,
+    /** The photos, newest first, the undated last, or the closest match first. */
     val photos: List<PhotoRow> = emptyList(),
     /** [photos] as the grid lays them out. */
     val cells: List<Cell> = emptyList(),
@@ -30,15 +34,21 @@ data class Narrowed(val title: String, val query: String)
 
 /** What the grid shows in one place, a capture day's header or a photo. */
 sealed interface Cell {
-    /** [day] as `YYYY-MM-DD`, `null` over the photos with no capture time. */
+    /** [day] as `YYYY-MM-DD`, `null` over the photos with no capture time, or [CLOSEST]. */
     data class Day(val day: String?) : Cell
 
     /** The photo [at] its place among the photos listed. */
     data class Photo(val at: Int) : Cell
 }
 
-/** [photos], newest first as the core lists them, each day's under its header. */
-internal fun cells(photos: List<PhotoRow>): List<Cell> = cells(photos, PhotoRow::day)
+/** Stands for a day over photos that come the closest match first, whose own days say nothing of the order. */
+const val CLOSEST = "Closest matches"
+
+/** Whether these list the [CLOSEST] matches. */
+internal val List<Cell>.closest: Boolean get() = (firstOrNull() as? Cell.Day)?.day == CLOSEST
+
+/** [photos], newest first as the core lists them, each day's under its header, or the [closest] first under one. */
+internal fun cells(photos: List<PhotoRow>, closest: Boolean = false): List<Cell> = cells(photos) { if (closest) CLOSEST else it.day }
 
 /** [photos] in the order they come, those of one [day] after another under its header. */
 internal fun <T> cells(photos: List<T>, day: (T) -> String?): List<Cell> = buildList(photos.size + photos.size / 8) {

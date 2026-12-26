@@ -19,15 +19,18 @@ import io.github.stroblme.colibri.ffi.PhotoEditor
 import io.github.stroblme.colibri.ffi.PhotoLibrary
 import io.github.stroblme.colibri.ffi.PhotoRow
 import io.github.stroblme.colibri.ffi.Tag
+import io.github.stroblme.colibri.ffi.ranks
 import java.io.File
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.drop
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
@@ -187,14 +190,26 @@ class LibraryModel(app: Application) : AndroidViewModel(app) {
         // only the days on screen, once a library is far larger than 5,000 photos.
         val narrowed = withContext(Dispatchers.Main.immediate) { asked }
         val rows = runCatching { withContext(Dispatchers.IO) { l.photos(narrowed?.query.orEmpty()) } }.getOrElse {
-            val why = logged("Cannot list the photos", it)
-            publishFor(l) { s -> if (s.photos.isEmpty()) s.copy(problem = why) else s }
+            val off = it is ColibriException.ContentOff
+            val why = if (off) null else logged("Cannot list the photos", it)
+            publishFor(l) { s ->
+                when {
+                    // What was listed before is not what was asked for.
+                    off && asked == narrowed -> s.copy(narrowed = narrowed, searching = false, off = true, photos = emptyList(), cells = emptyList(), problem = null)
+                    s.photos.isEmpty() -> s.copy(searching = false, problem = why)
+                    else -> s
+                }
+            }
             return@withLock
         }
-        val cells = withContext(Dispatchers.Default) { cells(rows) }
+        val closest = narrowed?.byContent() == true
+        val cells = withContext(Dispatchers.Default) { cells(rows, closest) }
+        val left = if (closest && rows.isEmpty()) indexed()?.waiting?.toInt() ?: 0 else 0
         publishFor(l) {
             // Another choice was made meanwhile, whose own listing waits for this one.
-            if (asked != narrowed) it else edited(it.copy(narrowed = narrowed, photos = rows, cells = cells, problem = if (it.gone) it.problem else null))
+            if (asked != narrowed) return@publishFor it
+            val problem = if (it.gone) it.problem else if (left > 0) "No results yet, ${photos(left)} not indexed" else null
+            edited(it.copy(narrowed = narrowed, searching = false, off = false, photos = rows, cells = cells, problem = problem))
         }
     }
 
@@ -204,7 +219,7 @@ class LibraryModel(app: Application) : AndroidViewModel(app) {
         val photos = state.photos.mapNotNull { photo ->
             pending.fold<Edit, PhotoRow?>(photo) { p, edit -> if (p != null && p.rel in edit.rels) edit.change(p) else p }
         }
-        return state.copy(photos = photos, cells = if (photos.size == state.photos.size) state.cells else cells(photos))
+        return state.copy(photos = photos, cells = if (photos.size == state.photos.size) state.cells else cells(photos, state.cells.closest))
     }
 
     /** A walk of [l] ended, so the bar goes, unless a return asked for another meanwhile. */
@@ -253,14 +268,29 @@ class LibraryModel(app: Application) : AndroidViewModel(app) {
     fun narrow(to: Narrowed?) {
         val l = library ?: return
         asked = to
-        viewModelScope.launch { relist(l) }
+        // Its words may take seconds, where any other search is listed at once.
+        if (to?.byContent() == true) {
+            _state.update { it.copy(narrowed = to, searching = true, off = false, photos = emptyList(), cells = emptyList(), problem = null) }
+        }
+        viewModelScope.launch {
+            // The seconds its model may take to load are waited for here, so another choice is listed meanwhile.
+            if (to?.byContent() == true) Content.loadText().join()
+            relist(l)
+        }
     }
 
-    /** Have [l] search by content with [model], or with `null` no more. */
+    /** Have [l] search by content with [model], or with `null` no more, and look again where such a search is what shows. */
     private suspend fun equip(l: PhotoLibrary, model: ContentModel?) {
         withContext(Dispatchers.IO) { runCatching { l.setContent(model) } }
             // Neither a library nor a model let go of meanwhile is worth a word.
             .onFailure { if (it is ColibriException) fail("Cannot search by content", it) }
+        if (withContext(Dispatchers.Main.immediate) { _state.value.off || asked?.byContent() == true }) relist(l)
+    }
+
+    /** List the closest matches again as the job looks at more photos, for as long as this runs. */
+    suspend fun followIndex() = Content.looked.drop(1).collect {
+        library?.let { if (asked?.byContent() == true) relist(it) }
+        delay(3_000)
     }
 
     /** How far the library open is indexed for Search by Content, `null` while that is off. */
@@ -469,6 +499,9 @@ class LibraryModel(app: Application) : AndroidViewModel(app) {
  * survives and stays out of cloud backups.
  */
 internal fun indexFolder(context: Context): String = File(context.noBackupFilesDir, "cache").path
+
+/** Whether this lists the closest matches first. */
+internal fun Narrowed.byContent(): Boolean = ranks(query)
 
 /** Whether the app may read every folder of shared storage, which a library needs. */
 internal fun hasAllFiles(): Boolean = Environment.isExternalStorageManager()

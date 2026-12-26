@@ -8,6 +8,7 @@ import io.github.stroblme.colibri.ui.at
 import io.github.stroblme.colibri.ui.day
 import io.github.stroblme.colibri.ui.moved
 import io.github.stroblme.colibri.ui.theme
+import io.github.stroblme.colibri.ui.title
 import io.github.stroblme.colibri.ui.tops
 import io.github.stroblme.colibri.ui.under
 import org.junit.Assert.assertEquals
@@ -36,6 +37,14 @@ class DaysTest {
             ),
             cells(photos),
         )
+    }
+
+    @Test
+    fun `the closest matches come in their order under one heading that is no day`() {
+        val cells = cells(listOf(row("a.jpg", "2025-08-01"), row("b.jpg"), row("c.jpg", "2026-12-23")), closest = true)
+        assertEquals(listOf(Cell.Day(CLOSEST), Cell.Photo(0), Cell.Photo(1), Cell.Photo(2)), cells)
+        assertEquals("Closest matches", title(CLOSEST))
+        assertEquals(listOf(true, false, false), listOf(cells, cells(listOf(row("b.jpg"))), emptyList()).map { it.closest })
     }
 
     @Test

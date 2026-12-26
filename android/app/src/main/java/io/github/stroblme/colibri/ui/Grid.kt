@@ -68,6 +68,7 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
+import io.github.stroblme.colibri.CLOSEST
 import io.github.stroblme.colibri.Cell
 import io.github.stroblme.colibri.LibraryState
 import io.github.stroblme.colibri.Pictures
@@ -403,6 +404,6 @@ internal fun said(photo: PhotoRow): List<String> = listOfNotNull(
     "video".takeIf { photo.mark == Mark.VIDEO },
 )
 
-/** A capture day as the phone's locale writes a date in [style], or what stands for none. */
+/** A capture day as the phone's locale writes a date in [style], or what stands for none or in its place. */
 fun title(day: String?, style: FormatStyle = FormatStyle.FULL): String =
-    day?.let { LocalDate.parse(it).format(DateTimeFormatter.ofLocalizedDate(style)) } ?: "No capture date"
+    if (day == CLOSEST) day else day?.let { LocalDate.parse(it).format(DateTimeFormatter.ofLocalizedDate(style)) } ?: "No capture date"

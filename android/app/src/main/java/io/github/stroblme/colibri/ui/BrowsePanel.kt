@@ -14,6 +14,7 @@ import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.isImeVisible
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
@@ -25,6 +26,7 @@ import androidx.compose.material3.SuggestionChip
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -41,6 +43,9 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import io.github.stroblme.colibri.LibraryModel
 import io.github.stroblme.colibri.Narrowed
+import io.github.stroblme.colibri.content.Content
+import io.github.stroblme.colibri.content.Standing
+import io.github.stroblme.colibri.ffi.contentOffer
 import io.github.stroblme.colibri.photos
 import java.time.Year
 
@@ -70,12 +75,21 @@ fun BrowsePanel(model: LibraryModel, now: Narrowed?, onClose: () -> Unit, onPick
         val typing = WindowInsets.isImeVisible
         // Back takes the keyboard alone, and the list comes back with it.
         LaunchedEffect(typing) { if (!typing) focus.clearFocus() }
+        val typed = query.text.toString()
+        val standing by Content.standing.collectAsState()
+        val offer = remember(typed, standing) { if (standing == Standing.On) contentOffer(typed) else null }
+        val low = low()
+        // Its query is the title, as of one typed, so the words are there to be changed.
+        val offered = @Composable { modifier: Modifier -> if (offer != null) Chip("Photos That Show “${offer.words}”", modifier, TextOverflow.Ellipsis) { pick(Narrowed(offer.query, offer.query)) } }
         Column(Modifier.imePadding()) {
             val room = Modifier.weight(1f, fill = false).fillMaxWidth().animateContentSize(moves(), Alignment.BottomStart)
             Box(room) {
                 if (searching) {
                     val high = with(LocalDensity.current) { listed.toDp() }
-                    Pills(pills(Year.now().value, tags.orEmpty()), Modifier.heightIn(min = high)) { pick(it.joined(query.text.toString())) }
+                    Column(Modifier.heightIn(min = high)) {
+                        if (!low) offered(Modifier.padding(horizontal = Gutter))
+                        Pills(pills(Year.now().value, tags.orEmpty())) { pick(it.joined(typed)) }
+                    }
                 } else Column(Modifier.onSizeChanged { listed = it.height }) {
                     LazyColumn(Modifier.weight(1f, fill = false).fillMaxWidth()) {
                         when (page) {
@@ -97,8 +111,16 @@ fun BrowsePanel(model: LibraryModel, now: Narrowed?, onClose: () -> Unit, onPick
                     }
                 }
             }
-            Field(query, "Search", Modifier.onFocusChanged { searching = it.isFocused }) { typed ->
-                typed.trim().let { if (it.isNotEmpty()) pick(Narrowed(it, it)) }
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Field(query, "Search", Modifier.weight(1f).onFocusChanged {
+                    searching = it.isFocused
+                    // Seconds of a first search, which typing its words takes too.
+                    if (it.isFocused) Content.loadText()
+                }) { typed ->
+                    typed.trim().let { if (it.isNotEmpty()) pick(Narrowed(it, it)) }
+                }
+                // The keyboard leaves it no room over the field there.
+                if (low && searching) offered(Modifier.padding(end = Gutter).widthIn(max = 280.dp))
             }
         }
     }
@@ -106,16 +128,18 @@ fun BrowsePanel(model: LibraryModel, now: Narrowed?, onClose: () -> Unit, onPick
 
 /** [groups] of searches, which scroll where the keyboard leaves them little room. */
 @Composable
-private fun Pills(groups: List<List<Narrowed>>, modifier: Modifier, onPick: (Narrowed) -> Unit) =
-    Column(modifier.verticalScroll(rememberScrollState()).padding(start = Gutter, end = Gutter, bottom = 8.dp)) {
+private fun Pills(groups: List<List<Narrowed>>, onPick: (Narrowed) -> Unit) =
+    Column(Modifier.verticalScroll(rememberScrollState()).padding(start = Gutter, end = Gutter, bottom = 8.dp)) {
         for (pills in groups) {
             FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                for (pill in pills) {
-                    SuggestionChip({ onPick(pill) }, label = { Text(pill.title, maxLines = 1, overflow = TextOverflow.MiddleEllipsis) })
-                }
+                for (pill in pills) Chip(pill.title) { onPick(pill) }
             }
         }
     }
+
+@Composable
+private fun Chip(title: String, modifier: Modifier = Modifier, cut: TextOverflow = TextOverflow.MiddleEllipsis, onClick: () -> Unit) =
+    SuggestionChip(onClick, label = { Text(title, maxLines = 1, overflow = cut) }, modifier)
 
 /**
  * The searches to tap, alike ones together, in the core's query language, with the most used of

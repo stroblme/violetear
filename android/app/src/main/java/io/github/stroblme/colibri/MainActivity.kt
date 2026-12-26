@@ -43,6 +43,7 @@ class MainActivity : ComponentActivity() {
         if (savedInstanceState == null) ask(intent)
         lifecycleScope.launch {
             repeatOnLifecycle(Lifecycle.State.STARTED) {
+                launch { model.followIndex() }
                 Content.follow()
             }
         }
@@ -88,6 +89,11 @@ class MainActivity : ComponentActivity() {
         // Nothing reaches an unwatched library by itself, so this is where it catches up with
         // whatever another app did while this one was in the background.
         model.rescan()
+    }
+
+    override fun onStop() {
+        super.onStop()
+        Content.unloadText()
     }
 
     companion object {
