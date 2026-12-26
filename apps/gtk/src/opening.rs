@@ -170,7 +170,6 @@ impl Window {
     }
 
     /// Whether a question about what the window gives up waits for its answer.
-    #[cfg(feature = "bench")]
     pub(crate) fn asks(&self) -> bool {
         self.giving_up.borrow().strong_count() > 0 || crate::terminal::asks(self)
     }
@@ -285,7 +284,8 @@ impl Window {
     /// [`Window::replace`] asks for that or none is open, else in a window of its own, and make
     /// it the newest recent library and the one reopened at startup. A connection that lands
     /// once another window has opened the library is let go and that window raised. One that lands
-    /// here first asks about what it ends ([`Self::give_up`]) and is let go by a Cancel.
+    /// here first asks about what it ends ([`Self::give_up`]) and is let go by a Cancel, or with a
+    /// toast where the window asks something already.
     pub(crate) fn show_source(
         self: &Rc<Self>,
         source: Source,
@@ -300,6 +300,10 @@ impl Window {
         }
         // Not left behind by a Cancel, for the next library to land.
         self.replace.set(false);
+        if self.asks() {
+            let name = source.name();
+            return self.toast(&format!("Cannot open {name} while a question is open"));
+        }
         let land = move |window: &Rc<Self>| {
             window.replace.set(true);
             window.land(source, events);

@@ -445,12 +445,31 @@ async fn leave(window: &Rc<Window>) {
     if shell(window, Some(31)).await.is_none() {
         return fail(window, "the second sleep never ran");
     }
-    // A library elsewhere asks as its connection lands, whatever started while it was made.
+    // A library elsewhere that lands while the window asks is let go with a word.
     let served = Dav::start(&root, true);
     let address = served.url.trim_end_matches('/');
+    window.window.close();
+    let Some(closing_again) = question(window).await else {
+        return fail(window, "the window closing again never asked");
+    };
     if !land(window, &served).await {
         return fail(window, "the test server never served the library");
     }
+    let within = super::sidebar::descendants(window.toasts.widget().upcast_ref());
+    let mut labels = (within.iter()).filter_map(|w| w.downcast_ref::<gtk::Label>());
+    let told = labels.any(|l| l.label().starts_with("Cannot open "));
+    answer(&closing_again, "cancel");
+    let through = settled(window).await.is_some();
+    let kept = (window.terminals().len(), window.library().is_some());
+    println!(
+        "bench shell let-go told={told} kept={} library={}",
+        kept.0, kept.1
+    );
+    if !(told && through) || kept != (2, false) {
+        return fail(window, "a library that landed over a question went unsaid");
+    }
+    // One asks as its connection lands, whatever started while it was made.
+    land(window, &served).await;
     let landing = asked(window, "cancel").await;
     let kept = (window.terminals().len(), window.library().is_some());
     println!(

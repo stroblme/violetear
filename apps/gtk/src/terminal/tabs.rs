@@ -227,7 +227,6 @@ pub fn end_all(window: &Window) {
 }
 
 /// Whether `window` is asking about its shells ([`leave`]).
-#[cfg(feature = "bench")]
 pub fn asks(window: &Window) -> bool {
     window.terminals.asking.get()
 }
