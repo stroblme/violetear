@@ -26,7 +26,7 @@ REPO = Path(__file__).resolve().parent.parent
 TARGETS = ["aarch64-linux-android", "x86_64-linux-android"]
 TEXT = re.compile(r"(licen[cs]e|copying|notice|unlicense|al2\.0|lgpl2\.1)[^/]*$", re.I)
 
-# What GTK calls the licences of the shared credits, and what the one it has no name for is under.
+# What GTK calls the licences of the shared credits, and what those the desktop words itself are under.
 GTK = {
     "Gpl30": "GPL-3.0-or-later",
     "Lgpl21": "LGPL-2.1-or-later",
@@ -34,9 +34,9 @@ GTK = {
     "Lgpl30": "LGPL-3.0-or-later",
     "Apache20": "Apache-2.0",
 }
-CUSTOM = {"LensFun Lens Database": "CC-BY-SA-3.0"}
+CUSTOM = {"LensFun Lens Database": "CC-BY-SA-3.0", "SigLIP 2": "Apache-2.0"}
 # The shared credits of what the desktop alone has.
-DESKTOP = {"SigLIP 2", "Map"}
+DESKTOP = {"Map"}
 # The project behind each Maven group, Apache-2.0 by the POMs of them all. JNA's own is a choice.
 ANDROID = {
     "androidx": ("AndroidX", "https://developer.android.com/jetpack/androidx"),
@@ -168,7 +168,7 @@ def main(out, artifacts):
             credited.add(key)
             rows.append(("", title, linked[key][0], address(*key), credit, linked[key][2]))
         else:
-            # Ported into colibri, so its source is there, but for the one that says where it is from.
+            # Ported into colibri, so its source is there, but for those that say where they are from.
             named = (CUSTOM[title], "") if licence == "Custom" else (GTK[licence], repository)
             rows.append(("", title, *named, credit, []))
     fonts = REPO / "crates/core/fonts/LICENSE"
