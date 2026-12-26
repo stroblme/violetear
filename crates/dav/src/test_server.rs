@@ -50,6 +50,17 @@ impl Request {
     }
 }
 
+/// How a server tells its files' versions apart.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Etags {
+    /// As Nextcloud does.
+    Strong,
+    /// `W/"…"`, which its `If-Match` never matches, as RFC 9110 has it.
+    Weak,
+    /// Not at all.
+    None,
+}
+
 pub struct Dav {
     /// The library's root, as a client is given it.
     pub url: String,
@@ -74,6 +85,9 @@ struct Shared {
     slow: Mutex<Duration>,
     /// How much of each body is sent, and how long the connection then stays open.
     cut: Mutex<Option<(usize, Duration)>>,
+    etags: Mutex<Etags>,
+    /// The kind its previews say they are.
+    previews: Mutex<&'static str>,
 }
 
 impl Dav {
@@ -96,6 +110,8 @@ impl Dav {
             polls: Mutex::default(),
             slow: Mutex::default(),
             cut: Mutex::default(),
+            etags: Mutex::new(Etags::Strong),
+            previews: Mutex::new("image/jpeg"),
         });
         let serving = shared.clone();
         // It ends with the test's process.
@@ -143,6 +159,16 @@ impl Dav {
     /// link that breaks off or falls silent does, or with `None` whole ones again.
     pub fn cut(&self, after: Option<(usize, Duration)>) {
         *self.shared.cut.lock().unwrap() = after;
+    }
+
+    /// Tell the files' versions apart by `etags` from now on.
+    pub fn etags(&self, etags: Etags) {
+        *self.shared.etags.lock().unwrap() = etags;
+    }
+
+    /// Say from now on that its previews are of `kind`, as `image/avif`.
+    pub fn preview_as(&self, kind: &'static str) {
+        *self.shared.previews.lock().unwrap() = kind;
     }
 
     /// Change the file at `rel` right after its next `GET`, as another tool would.
@@ -243,7 +269,11 @@ fn respond(shared: &Shared, request: &Request, body: &[u8]) -> Answer {
     match request.method.as_str() {
         "PROPFIND" => propfind(shared, rel, request.header("depth") == Some("1")),
         "GET" => get(shared, rel, &file, request),
-        "PUT" => put(&file, request, body),
+        "HEAD" => {
+            let (status, headers, _) = get(shared, rel, &file, request);
+            (status, headers, Vec::new())
+        }
+        "PUT" => put(shared, &file, request, body),
         "DELETE" if file.is_file() => {
             std::fs::remove_file(&file).unwrap();
             (204, Vec::new(), Vec::new())
@@ -261,6 +291,27 @@ fn etag(path: &Path) -> String {
         ino,
     } = Etag::of(path).unwrap();
     format!("\"{mtime_ns:x}-{size:x}-{ino:x}\"")
+}
+
+/// The etag `strong` as the server sends it.
+fn sent(shared: &Shared, strong: String) -> Option<String> {
+    match *shared.etags.lock().unwrap() {
+        Etags::Strong => Some(strong),
+        Etags::Weak => Some(format!("W/{strong}")),
+        Etags::None => None,
+    }
+}
+
+/// Whether an `If-Match` of `asked` lets the request at the file `path` through.
+fn matches(shared: &Shared, path: &Path, asked: &str) -> bool {
+    *shared.etags.lock().unwrap() == Etags::Strong && etag(path) == asked
+}
+
+/// When a file was last changed, as HTTP dates it.
+fn modified(path: &Path) -> String {
+    let at = std::fs::metadata(path).unwrap().modified().unwrap();
+    let at = chrono::DateTime::<chrono::Utc>::from(at);
+    at.format("%a, %d %b %Y %H:%M:%S GMT").to_string()
 }
 
 /// A folder's etag: Nextcloud's moves with anything below it, a plain server's with the folder's
@@ -318,8 +369,8 @@ fn propfind(shared: &Shared, rel: &str, children: bool) -> Answer {
             }
             false => (etag(&path), ""),
         };
-        let modified = chrono::DateTime::<chrono::Utc>::from(meta.modified().unwrap());
-        let modified = modified.format("%a, %d %b %Y %H:%M:%S GMT");
+        let tag = sent(shared, tag).map(|tag| format!("<d:getetag>{tag}</d:getetag>"));
+        let (tag, modified) = (tag.unwrap_or_default(), modified(&path));
         let length = match meta.is_dir() {
             true => String::new(),
             false => format!("<d:getcontentlength>{}</d:getcontentlength>", meta.len()),
@@ -329,7 +380,7 @@ fn propfind(shared: &Shared, rel: &str, children: bool) -> Answer {
             false => String::new(),
         };
         xml += &format!(
-            "<d:response><d:href>{href}</d:href><d:propstat><d:prop><d:getetag>{tag}</d:getetag>\
+            "<d:response><d:href>{href}</d:href><d:propstat><d:prop>{tag}\
              <d:getlastmodified>{modified}</d:getlastmodified>{length}<d:resourcetype>{kind}</d:resourcetype>\
              {fileid}</d:prop><d:status>HTTP/1.1 200 OK</d:status></d:propstat>"
         );
@@ -350,10 +401,11 @@ fn get(shared: &Shared, rel: &str, file: &Path, request: &Request) -> Answer {
     if !file.is_file() {
         return (404, Vec::new(), Vec::new());
     }
-    let tag = etag(file);
-    if request.header("if-match").is_some_and(|m| m != tag) {
+    if (request.header("if-match")).is_some_and(|asked| !matches(shared, file, asked)) {
         return (412, Vec::new(), Vec::new());
     }
+    let mut headers = vec![("Last-Modified", modified(file))];
+    headers.extend(sent(shared, etag(file)).map(|tag| ("ETag", tag)));
     let bytes = std::fs::read(file).unwrap();
     let mut meddled = shared.meddled.lock().unwrap();
     if meddled.as_deref() == Some(rel) {
@@ -362,14 +414,12 @@ fn get(shared: &Shared, rel: &str, file: &Path, request: &Request) -> Answer {
         changed.extend_from_slice(b"<!-- meddled -->\n");
         std::fs::write(file, changed).unwrap();
     }
-    let headers = vec![("ETag", tag)];
     let range = (request.header("range"))
         .and_then(|r| r.strip_prefix("bytes=")?.split_once('-'))
         .and_then(|(at, last)| Some((at.parse::<usize>().ok()?, last.parse::<usize>().ok()?)));
     match range {
         Some((at, last)) => {
             let end = (last + 1).min(bytes.len());
-            let mut headers = headers;
             let range = format!("bytes {at}-{}/{}", end - 1, bytes.len());
             headers.push(("Content-Range", range));
             (206, headers, bytes[at..end].to_vec())
@@ -378,10 +428,10 @@ fn get(shared: &Shared, rel: &str, file: &Path, request: &Request) -> Answer {
     }
 }
 
-fn put(file: &Path, request: &Request, body: &[u8]) -> Answer {
+fn put(shared: &Shared, file: &Path, request: &Request, body: &[u8]) -> Answer {
     let there = file.is_file();
     let refused = match (request.header("if-match"), request.header("if-none-match")) {
-        (Some(tag), _) => !there || etag(file) != tag,
+        (Some(asked), _) => !there || !matches(shared, file, asked),
         (None, Some("*")) => there,
         _ => false,
     };
@@ -394,7 +444,8 @@ fn put(file: &Path, request: &Request, body: &[u8]) -> Answer {
     // In place, so the file keeps its inode and its fileid, as Nextcloud keeps a file's id.
     std::fs::write(file, body).unwrap();
     let status = if there { 204 } else { 201 };
-    (status, vec![("ETag", etag(file))], Vec::new())
+    let tag = sent(shared, etag(file)).map(|tag| ("ETag", tag));
+    (status, tag.into_iter().collect(), Vec::new())
 }
 
 /// The photo itself as its preview, for a JPEG, and none of any other file, as Nextcloud without
@@ -410,7 +461,8 @@ fn preview(shared: &Shared, query: &str) -> Answer {
                 .extension()
                 .is_some_and(|e| e.eq_ignore_ascii_case("jpg")) =>
         {
-            let kind = ("Content-Type", "image/jpeg".to_string());
+            let kind = shared.previews.lock().unwrap().to_string();
+            let kind = ("Content-Type", kind);
             (200, vec![kind], std::fs::read(path).unwrap())
         }
         _ => (404, Vec::new(), Vec::new()),

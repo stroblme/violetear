@@ -8,7 +8,7 @@ use colibri_api::Error;
 use colibri_core::testing::{generate, wait};
 use colibri_core::{Event, Flag, Label, Library, Meta, Query, sidecar};
 
-use crate::test_server::Dav;
+use crate::test_server::{Dav, Etags};
 use crate::{Coming, DavLibrary};
 
 /// What two libraries should agree on of each photo, the mtime aside, which WebDAV counts in
@@ -170,6 +170,15 @@ fn a_library_is_walked_rated_and_fetched_over_webdav() {
     assert_eq!(dav.requests().len(), 0);
     assert!(library.read("../outside.jpg").is_err());
 
+    // A preview of a kind colibri does not decode counts as none, asked for once.
+    dav.preview_as("image/avif");
+    let rel = "2025/2025-08 Alps/IMG_0104.JPG";
+    let made = library.thumbnail(rel, 256).unwrap();
+    assert_eq!(made.extension().unwrap(), "png");
+    dav.forget();
+    assert_eq!(library.thumbnail(rel, 256).unwrap(), made);
+    assert_eq!(dav.requests().len(), 0);
+
     // Nextcloud keeps what is deleted in its trash bin, and a RAW goes with its sidecar and the
     // Lightroom sidecar that names it, which the walk the delete asks for finds gone.
     assert!(library.keeps_deleted());
@@ -320,6 +329,125 @@ fn a_plain_server_is_listed_whole_and_thumbnailed_here() {
     );
 }
 
+/// A server that sends weak etags or none lists and hands out its photos with their sidecars. A
+/// read checks what the answer says of itself, and a sidecar is never written over blindly, nor
+/// one of a RAW's two written where the other is refused.
+#[test]
+fn a_server_without_strong_etags_is_read_and_not_written_over() {
+    for etags in [Etags::Weak, Etags::None] {
+        let scratch = tempfile::tempdir_in("/tmp").unwrap();
+        let at = |rel: &str| scratch.path().join(rel);
+        let root = at("library");
+        if !generate(&root) {
+            return;
+        }
+        let raw = "2025/2025-08 Alps/IMG_0102.CR3";
+        let own = root.join(format!("{raw}.xmp"));
+        let lightroom = root.join("2025/2025-08 Alps/IMG_0102.xmp");
+        std::fs::rename(&own, &lightroom).unwrap();
+        let dav = Dav::start(&root, false);
+        dav.etags(etags);
+        let (library, events) =
+            DavLibrary::open_with(&dav.url, "test", "secret", &at("cache"), HOUR).unwrap();
+        wait(&events, |e| *e == Event::Walked);
+        let (local, local_events) = Library::open_at(&root, &at("local")).unwrap();
+        wait(&local_events, |e| *e == Event::Walked);
+        let all = Query::default();
+        let photos = library.photos_under("", &all).unwrap();
+        let here = local.photos_under("", &all).unwrap();
+        assert_eq!(seen(photos.clone()), seen(here), "{etags:?}");
+
+        // Opened, and once cached asked for no more.
+        let rel = "2026/2026-01 Family/IMG_0302.JPG";
+        let (copy, _) = library.read(rel).unwrap();
+        let there = std::fs::read(root.join(rel)).unwrap();
+        assert_eq!(std::fs::read(&copy).unwrap(), there);
+        dav.forget();
+        assert_eq!(library.read(rel).unwrap().0, copy);
+        assert_eq!(dav.requests().len(), 0);
+
+        // One that changed since the walk is refused, whether its time or its length alone tells.
+        let refused = |rel: &str| {
+            let refused = library.read(rel);
+            let said = refused
+                .as_ref()
+                .map_or_else(|e| e.to_string(), |_| String::new());
+            assert!(said.contains("changed on the server"), "{refused:?}");
+        };
+        let change = |rel: &str, bytes: &[u8], later: u64| {
+            let was = std::fs::metadata(root.join(rel)).unwrap().modified();
+            std::fs::write(root.join(rel), bytes).unwrap();
+            let file = std::fs::File::options().write(true).open(root.join(rel));
+            let at = was.unwrap() + Duration::from_secs(later);
+            file.unwrap().set_modified(at).unwrap();
+        };
+        let (older, longer) = ("Scans/postcard-1.png", "2025/2025-08 Alps/IMG_0101.JPG");
+        change(older, &std::fs::read(root.join(older)).unwrap(), 5);
+        refused(older);
+        change(longer, &[&there[..], b"more"].concat(), 0);
+        refused(longer);
+
+        // A sidecar there is not written over, and the RAW gets none of its own beside it.
+        let before = [sidecar::path_for(&root.join(rel)), lightroom.clone()];
+        let bytes = || before.clone().map(|path| std::fs::read(path).unwrap());
+        let kept = bytes();
+        let rated = Meta {
+            rating: Some(2),
+            ..Meta::default()
+        };
+        dav.forget();
+        for rel in [rel, raw] {
+            let refused = library.set_meta(rel, &rated).unwrap_err().to_string();
+            assert!(refused.contains("written over safely"), "{refused}");
+        }
+        assert!(dav.requests().iter().all(|r| r.method != "PUT"));
+        assert!(bytes() == kept && !own.exists());
+        // Where there is none, a new one is.
+        let bare = (photos.iter())
+            .find(|p| p.rel.ends_with(".JPG") && !sidecar::path_for(&root.join(&p.rel)).exists())
+            .unwrap();
+        library.set_meta(&bare.rel, &rated).unwrap();
+        let written = sidecar::read(&root.join(&bare.rel)).unwrap();
+        assert_eq!(written.rating, Some(2));
+        let gone = library.delete(&[raw.to_string()]).unwrap();
+        assert!(gone.iter().all(|(_, gone)| gone.is_ok()) && !lightroom.exists());
+    }
+}
+
+/// A library dropped while a walk reads its photos ends the walk with the requests under way, and
+/// the walk of the next one brings in the rest.
+#[test]
+fn a_dropped_library_ends_its_walk() {
+    let scratch = tempfile::tempdir_in("/tmp").unwrap();
+    let root = scratch.path().join("library");
+    if !generate(&root) {
+        return;
+    }
+    let dav = Dav::start(&root, true);
+    let cache = scratch.path().join("cache");
+    let open = || DavLibrary::open_with(&dav.url, "test", "secret", &cache, HOUR).unwrap();
+    dav.slow(Duration::from_millis(200));
+    let (library, events) = open();
+    wait(&events, |e| *e == Event::Folders);
+    dav.forget();
+    drop(library);
+    let photos = files(&root)
+        .iter()
+        .filter(|f| colibri_core::Kind::of(f).is_some())
+        .count();
+    let asked = dav.requests().len();
+    assert!(asked < photos / 2, "{asked} requests for {photos} photos");
+    dav.slow(Duration::ZERO);
+    assert!(
+        !events.iter().any(|e| e == Event::Walked),
+        "it never landed"
+    );
+    let (library, events) = open();
+    wait(&events, |e| *e == Event::Walked);
+    let all = library.photos_under("", &Query::default()).unwrap();
+    assert_eq!(all.len(), photos);
+}
+
 /// Every file under `dir`.
 fn files(dir: &Path) -> Vec<std::path::PathBuf> {
     let mut found = Vec::new();
@@ -355,6 +483,31 @@ fn an_older_index_reads_each_file_again_in_a_few_parts() {
     ]
     .concat();
     write("MVI_2.MP4", &[media.repeat(9), clip].concat()).unwrap();
+    // A TIFF as libtiff writes one, its directory behind its image, and a PNG without EXIF.
+    let image = 8u32 + (2 << 20);
+    let taken = b"2025:08:03 06:43:56\0";
+    let entry = [
+        &[0x32, 1, 2, 0][..],
+        &20u32.to_le_bytes(),
+        &(image + 18).to_le_bytes(),
+    ];
+    let tiff = [
+        &b"II*\0"[..],
+        &image.to_le_bytes(),
+        &vec![0; 2 << 20],
+        b"\x01\0",
+        &entry.concat(),
+        &[0; 4],
+        taken,
+    ];
+    write("SCAN_1.TIF", &tiff.concat()).unwrap();
+    let png = [
+        &b"\x89PNG\r\n\x1a\n\0\0\0\x0dIHDR\0\0\0\x01\0\0\0\x01\x08\x02\0\0\0crc."[..],
+        &(100u32 << 10).to_be_bytes(),
+        b"IDAT",
+        &[0; 100 << 10],
+    ];
+    write("SCAN_2.PNG", &png.concat()).unwrap();
     let dav = Dav::start(&root, true);
     let cache = scratch.path().join("cache");
     let open = || {
@@ -381,7 +534,9 @@ fn an_older_index_reads_each_file_again_in_a_few_parts() {
             ("a/DSC00001.HIF", false),
             ("a/IMG_1.CR3", true),
             ("a/MVI_1.MP4", true),
-            ("a/MVI_2.MP4", false)
+            ("a/MVI_2.MP4", false),
+            ("a/SCAN_1.TIF", true),
+            ("a/SCAN_2.PNG", false)
         ]
     );
     let requests = dav.requests();
@@ -399,6 +554,9 @@ fn an_older_index_reads_each_file_again_in_a_few_parts() {
         ["bytes=0-65535".to_string(), format!("bytes={movie}-{last}")]
     );
     assert_eq!(read("MVI_2.MP4").len(), crate::walk::PARTS);
+    let directory = format!("bytes={image}-{}", image + 37);
+    assert_eq!(read("SCAN_1.TIF"), ["bytes=0-65535", &directory]);
+    assert_eq!(read("SCAN_2.PNG"), ["bytes=0-65535"], "its head tells");
     dav.forget();
     assert!(library.walk().unwrap().is_none());
     assert_eq!(dav.requests().len(), 1);

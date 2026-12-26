@@ -8,7 +8,7 @@
 mod dimensions;
 
 use std::fs::File;
-use std::io::{BufRead, BufReader, Cursor, Read, Seek};
+use std::io::{BufRead, BufReader, Cursor, Read, Seek, SeekFrom};
 use std::ops::Range;
 use std::path::Path;
 
@@ -21,6 +21,9 @@ use crate::{Error, Result, raw, video};
 /// How much of a TIFF is read first, since a raw keeps its EXIF near the start of tens of
 /// megabytes and the crate reads a whole TIFF into memory.
 const TIFF_HEAD: u64 = 1 << 20;
+
+/// The longest value [`read_tiff`] reads, well past a camera's or a lens's name.
+const LONGEST: usize = 4 << 10;
 
 /// The EXIF `path` embeds, the default for a file with none, with the size its header declares
 /// wherever the EXIF does not say.
@@ -58,7 +61,7 @@ pub fn read(path: &Path) -> Result<Exif> {
 ///
 /// A TIFF's directories lie anywhere in it, and the crate reads what it finds of them without
 /// saying it missed some, so a TIFF head shorter than the core's own read of a TIFF counts as cut
-/// short.
+/// short, and [`read_tiff`] reads the rest.
 pub fn read_head(head: &[u8]) -> (Exif, bool) {
     let tiff = matches!(head.get(..4), Some(b"II*\0" | b"MM\0*"));
     let short_tiff = tiff && (head.len() as u64) < TIFF_HEAD;
@@ -70,7 +73,7 @@ pub fn read_head(head: &[u8]) -> (Exif, bool) {
         Err(e) => raw::head(head).unwrap_or_else(|| {
             use ::exif::Error::{InvalidFormat, NotFound};
             let whole = matches!(e, NotFound(_) | InvalidFormat("Unknown image format"));
-            (Exif::default(), !whole)
+            (Exif::default(), !whole && !shows_none(head))
         }),
     };
     if out.width == 0 || out.height == 0 {
@@ -84,6 +87,94 @@ pub fn read_head(head: &[u8]) -> (Exif, bool) {
 pub(crate) fn fraction(file: impl Read + Seek) -> Option<String> {
     let exif = parse(&mut BufReader::new(file)).ok()?;
     text(&exif, Tag::SubSecTimeOriginal).filter(|digits| !digits.trim_matches('0').is_empty())
+}
+
+/// Whether `head` reaches the image data of a JPEG, a PNG or a WebP without an EXIF to read, which
+/// stands before it: a JPEG's scan, a PNG's first `IDAT`, and a WebP's first chunk where that is
+/// the image itself or its flags name no EXIF.
+///
+/// The PNG extension of 2017 let `eXIf` follow the image data as well, and one that does is
+/// missed here, as the PNG standard has since put it before.
+fn shows_none(head: &[u8]) -> bool {
+    let u32_at = |at: usize| Some(u32::from_be_bytes(head.get(at..at + 4)?.try_into().ok()?));
+    let reaches = || match head {
+        [0xFF, 0xD8, ..] => {
+            let mut at = 2;
+            loop {
+                match *head.get(at..at + 4)? {
+                    [0xFF, 0xDA, ..] => return Some(true),
+                    [0xFF, _, hi, lo] => at += 2 + usize::from(u16::from_be_bytes([hi, lo])),
+                    _ => return Some(false),
+                }
+            }
+        }
+        [0x89, b'P', b'N', b'G', ..] => {
+            let mut at = 8;
+            while head.get(at + 4..at + 8)? != b"IDAT" {
+                // Its length, its name and its checksum around its data.
+                at = at.checked_add(12 + u32_at(at)? as usize)?;
+            }
+            Some(true)
+        }
+        [
+            b'R',
+            b'I',
+            b'F',
+            b'F',
+            _,
+            _,
+            _,
+            _,
+            b'W',
+            b'E',
+            b'B',
+            b'P',
+            chunk @ ..,
+        ] => Some(match chunk.get(..9)? {
+            [b'V', b'P', b'8', b'X', _, _, _, _, flags] => flags & 0x08 == 0,
+            chunk => matches!(&chunk[..4], b"VP8 " | b"VP8L"),
+        }),
+        _ => None,
+    };
+    reaches().unwrap_or(false)
+}
+
+/// What the TIFF `file` embeds as [`read`] reads it from the whole file, reading no more of it
+/// than its directories and their short values wherever they lie, as over a network. `None` for a
+/// file that is no TIFF or whose first directory does not read.
+pub fn read_tiff(file: &mut (impl Read + Seek)) -> Option<Exif> {
+    let mut reader = Reader::new();
+    reader.continue_on_error(true);
+    let exif = (reader.read_raw(directories(file)?))
+        .or_else(|e| e.distill_partial_result(|errors| tracing::debug!("EXIF: {errors:?}")))
+        .ok()?;
+    let mut out = fill(&exif);
+    if out.width == 0 || out.height == 0 {
+        (out.width, out.height) = dimensions::read(file).unwrap_or_default();
+    }
+    Some(out)
+}
+
+/// The directories [`fill`] reads of the TIFF `file`, its first, the Exif's and the GPS's, as a
+/// small TIFF of their own. A value longer than [`LONGEST`], as a maker note or the offsets of the
+/// image's strips, stays behind, and so does one that does not read.
+fn directories(file: &mut (impl Read + Seek)) -> Option<Vec<u8>> {
+    let mut read = |at: usize, len: usize| {
+        let mut bytes = vec![0; len];
+        file.seek(SeekFrom::Start(at as u64)).ok()?;
+        file.read_exact(&mut bytes).ok()?;
+        Some(bytes)
+    };
+    let mut tiff = Tiff::new(read(0, 8)?)?;
+    let first = tiff.take_in(4, &mut read)?;
+    for at in first.step_by(12) {
+        if matches!(tiff.u16_at(at), Some(0x8769 | 0x8825))
+            && tiff.take_in(at + 8, &mut read).is_none()
+        {
+            tiff.bytes[at..at + 12].fill(0);
+        }
+    }
+    Some(tiff.bytes)
 }
 
 /// The EXIF in `file`, from the head of a TIFF where that holds all of it.
@@ -400,6 +491,46 @@ impl Tiff {
         (self.entries(ifd)?.step_by(12)).find(|&at| self.u16_at(at) == Some(tag))
     }
 
+    /// Append the directory that the offset at `pointer` names in the file `read` reads, and its
+    /// values that lie apart from it, and point there. Answers where its entries now are. One left
+    /// behind is zeroed, an entry of no tag and no type, which the crate passes over.
+    fn take_in(
+        &mut self,
+        pointer: usize,
+        read: &mut impl FnMut(usize, usize) -> Option<Vec<u8>>,
+    ) -> Option<Range<usize>> {
+        let (from, ifd) = (self.u32_at(pointer)?, self.bytes.len());
+        self.bytes.extend(read(from, 2)?);
+        let entries = read(from.checked_add(2)?, 12 * self.u16_at(ifd)?)?;
+        self.bytes.extend(entries);
+        // No directory follows it.
+        self.bytes.extend([0; 4]);
+        let entries = self.entries(ifd)?;
+        let mut apart = Vec::new();
+        for at in entries.clone().step_by(12) {
+            // The directory of the interoperability tags, which nothing here reads.
+            let unread = self.u16_at(at)? == 0xA005;
+            match self.value_len(at) {
+                Some(5..=LONGEST) if !unread => apart.push((self.u32_at(at + 8)?, at)),
+                Some(0..=4) if !unread => {}
+                _ => self.bytes[at..at + 12].fill(0),
+            }
+        }
+        // In the file's order, so values that lie together cost one read over a network.
+        apart.sort_unstable();
+        for (from, at) in apart {
+            match read(from, self.value_len(at)?) {
+                Some(value) => {
+                    self.set::<4>(at + 8, self.bytes.len() as u32)?;
+                    self.bytes.extend(value);
+                }
+                None => self.bytes[at..at + 12].fill(0),
+            }
+        }
+        self.set::<4>(pointer, ifd as u32)?;
+        Some(entries)
+    }
+
     /// Zero the directory at `ifd` and every value it holds apart from it.
     fn clear(&mut self, ifd: usize) -> Option<()> {
         let entries = self.entries(ifd)?;
@@ -411,16 +542,22 @@ impl Tiff {
         Some(())
     }
 
-    /// Zero the value of the entry at `at` where it lies apart from the entry, as a value over
-    /// four bytes does, at the offset the entry holds.
-    fn clear_value(&mut self, at: usize) -> Option<()> {
-        let bytes = match self.u16_at(at + 2)? {
+    /// How many bytes the value of the entry at `at` takes, `None` for one of no known type.
+    fn value_len(&self, at: usize) -> Option<usize> {
+        let unit = match self.u16_at(at + 2)? {
             1 | 2 | 6 | 7 => 1,
             3 | 8 => 2,
             4 | 9 | 11 => 4,
             5 | 10 | 12 => 8,
             _ => return None,
-        } * self.u32_at(at + 4)?;
+        };
+        self.u32_at(at + 4)?.checked_mul(unit)
+    }
+
+    /// Zero the value of the entry at `at` where it lies apart from the entry, as a value over
+    /// four bytes does, at the offset the entry holds.
+    fn clear_value(&mut self, at: usize) -> Option<()> {
+        let bytes = self.value_len(at)?;
         if bytes > 4 {
             let value = self.u32_at(at + 8)?;
             self.bytes.get_mut(value..value + bytes)?.fill(0);
@@ -529,6 +666,102 @@ mod tests {
         assert!(
             !read_head(b"GIF89a\x10\0\x10\0").1,
             "a format the crate does not parse is never cut short"
+        );
+    }
+
+    /// The head of a photo without EXIF says so once it reaches the image data, which no more of
+    /// the file is then read for, while one that ends before it does not.
+    #[test]
+    fn a_head_that_reaches_the_image_data_without_exif_was_not_cut_short() {
+        let jpeg = b"\xFF\xD8\xFF\xDB\0\x04\0\0\xFF\xC0\0\x0b\x08\x07\xd0\x0b\xb8\x01\0\0\0\xFF\xDA\0\x02\x11";
+        let png = [
+            &b"\x89PNG\r\n\x1a\n\0\0\0\x0dIHDR\0\0\x0b\xb8\0\0\x07\xd0\x08\x02\0\0\0crc."[..],
+            b"\0\0\0\x03tEXta\0bcrc.\0\x01\0\0IDAT\0",
+        ]
+        .concat();
+        let size = |head: &[u8]| {
+            let (exif, short) = read_head(head);
+            (exif.width, exif.height, short)
+        };
+        assert_eq!(size(jpeg), (3000, 2000, false));
+        assert_eq!(size(&jpeg[..jpeg.len() - 6]), (3000, 2000, true));
+        assert_eq!(size(&png), (3000, 2000, false));
+        assert_eq!(size(&png[..png.len() - 6]), (3000, 2000, true));
+        let webp = |chunk: &[u8]| {
+            read_head(&[b"RIFF\0\0\x10\0WEBP", chunk, b"\x0a\0\0\0\0\0\0\0"].concat()).1
+        };
+        assert!(!webp(b"VP8 ") && !webp(b"VP8L"));
+        assert!(!webp(b"VP8X\x0a\0\0\0\x10"), "its flags name no EXIF");
+        assert!(webp(b"VP8X\x0a\0\0\0\x08"), "the EXIF follows the image");
+    }
+
+    /// A TIFF with its directories behind its image, as libtiff writes one, reads as the whole
+    /// file does from a few short reads, and a maker note among them is not read.
+    #[test]
+    fn a_tiffs_directories_are_read_wherever_they_lie() {
+        /// A file that counts what is read of it.
+        struct Counted(Cursor<Vec<u8>>, usize);
+        impl Read for Counted {
+            fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+                let n = self.0.read(buf)?;
+                self.1 += n;
+                Ok(n)
+            }
+        }
+        impl Seek for Counted {
+            fn seek(&mut self, to: SeekFrom) -> std::io::Result<u64> {
+                self.0.seek(to)
+            }
+        }
+        let jpeg = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/IMG_0104.JPG");
+        let mut jpeg = BufReader::new(File::open(jpeg).unwrap());
+        let mut fields = parse(&mut jpeg)
+            .unwrap()
+            .fields()
+            .cloned()
+            .collect::<Vec<_>>();
+        fields.push(::exif::Field {
+            tag: Tag::MakerNote,
+            ifd_num: In::PRIMARY,
+            value: Value::Undefined(vec![7; 100_000], 0),
+        });
+        for little in [true, false] {
+            let mut writer = ::exif::experimental::Writer::new();
+            fields.iter().for_each(|f| writer.push_field(f));
+            let mut tiff = Cursor::new(Vec::new());
+            writer.write(&mut tiff, little).unwrap();
+            let tiff = tiff.into_inner();
+            // Moved behind two megabytes of image, every offset with it.
+            let mut far = Tiff::new([&tiff[..8], &vec![9; 2 << 20], &tiff[8..]].concat()).unwrap();
+            let moved = |far: &mut Tiff, at: usize| {
+                let to = far.u32_at(at).unwrap() + (2 << 20);
+                far.set::<4>(at, to as u32).unwrap();
+                to
+            };
+            let mut directories = vec![moved(&mut far, 4)];
+            while let Some(ifd) = directories.pop() {
+                for at in far.entries(ifd).unwrap().step_by(12) {
+                    if matches!(far.u16_at(at), Some(0x8769 | 0x8825 | 0xA005)) {
+                        directories.push(moved(&mut far, at + 8));
+                    } else if far.value_len(at).unwrap() > 4 {
+                        moved(&mut far, at + 8);
+                    }
+                }
+            }
+            let dir = tempfile::tempdir().unwrap();
+            let path = dir.path().join("scan.tif");
+            std::fs::write(&path, &far.bytes).unwrap();
+            let whole = read(&path).unwrap();
+            assert_eq!(whole.model, "Canon EOS R6");
+            assert!(whole.gps.is_some() && whole.taken.is_some());
+            let mut counted = Counted(Cursor::new(far.bytes), 0);
+            assert_eq!(read_tiff(&mut counted), Some(whole));
+            assert!(counted.1 < 2000, "{} bytes read", counted.1);
+        }
+        assert_eq!(read_tiff(&mut Cursor::new(b"II*\0\xff\xff\xff\xff")), None);
+        assert_eq!(
+            read_tiff(&mut Cursor::new(b"\xFF\xD8\xFF\xDA\0\0\0\0")),
+            None
         );
     }
 

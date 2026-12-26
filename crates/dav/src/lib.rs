@@ -180,7 +180,7 @@ impl DavLibrary {
         if self.index().photo_at(rel)?.is_none() {
             return Err(colibri_core::Error::NotFound(rel.to_string()).into());
         }
-        let sidecars = Sidecars::new(&self.server, None);
+        let sidecars = Sidecars::to_write(&self.server);
         sidecar::write_to(Path::new(rel), meta, &sidecars)?;
         // The new etags go in with the row, so the walk that lists the folder for this write
         // finds the photo up to date.
@@ -197,7 +197,7 @@ impl DavLibrary {
         if self.index().photo_at(rel)?.is_none() {
             return Err(colibri_core::Error::NotFound(rel.to_string()).into());
         }
-        let sidecars = Sidecars::new(&self.server, None);
+        let sidecars = Sidecars::to_write(&self.server);
         let meta = sidecar::change_in(Path::new(rel), before, after, &sidecars)?;
         let stamp = sidecars.stamp(Path::new(rel));
         let mut index = self.index();
@@ -308,7 +308,9 @@ impl DavLibrary {
         let photo = self.index().photo_at(rel)?;
         let photo = photo.ok_or_else(|| colibri_core::Error::NotFound(rel.to_string()))?;
         let name = transfer::named(format!("{rel}\0{etag}").as_bytes(), Path::new(rel));
-        let copy = (self.cache).get(&name, |into| self.server.download(rel, &etag, into))?;
+        let listed = (photo.size, photo.mtime_ns);
+        let copy =
+            (self.cache).get(&name, |into| self.server.download(rel, &etag, listed, into))?;
         let ino = u64::from_le_bytes(walk::hash8(etag.as_bytes()));
         Ok((
             copy,
@@ -364,8 +366,10 @@ pub fn list_folders(url: &str, login: &str, password: &str) -> Result<Vec<String
 
 impl Drop for DavLibrary {
     /// Stop the worker and wait for it, so nothing writes the index once the library is gone. A
-    /// walk in progress runs to its end first.
+    /// walk in progress ends with the requests it has in flight, and the next one goes on from
+    /// what it wrote.
     fn drop(&mut self) {
+        self.server.stop();
         self.stop.take();
         if let Some(worker) = self.worker.take() {
             let _ = worker.join();
@@ -402,6 +406,7 @@ fn work(
                 }
                 first = false;
             }
+            Err(_) if server.stopped() => return Ok(()),
             Err(e @ (Error::Refused(_) | Error::Login(_))) => return Err(e),
             Err(e) => tracing::warn!("walking {}: {e}", server.base),
         }

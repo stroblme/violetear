@@ -7,6 +7,7 @@
 
 use std::io::{Read, Write};
 use std::net::IpAddr;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, OnceLock};
 use std::time::Duration;
 
@@ -71,13 +72,24 @@ pub(crate) struct Entry {
 impl Entry {
     /// What tells the file changed: its etag, or where the server sends none its size and mtime.
     pub fn tag(&self) -> String {
-        (self.etag.clone()).unwrap_or_else(|| format!("{}:{}", self.size, self.mtime_ns))
+        (self.etag.clone()).unwrap_or_else(|| untagged(self.size, self.mtime_ns))
     }
 
     /// The last part of the path.
     pub fn name(&self) -> &str {
         self.rel.rsplit('/').next().unwrap_or(&self.rel)
     }
+}
+
+/// The [`Entry::tag`] of a file whose server sends no etag.
+fn untagged(size: u64, mtime_ns: i64) -> String {
+    format!("{size}:{mtime_ns}")
+}
+
+/// Whether `etag` stands for the file's very bytes, the only kind `If-Match` has to match (RFC
+/// 9110), where a weak one, `W/"…"`, stands for any bytes the server takes for as good.
+fn strong(etag: &str) -> bool {
+    etag.starts_with('"')
 }
 
 /// The kinds of image a Nextcloud preview comes as, and the extension its copy takes, which the
@@ -103,6 +115,8 @@ pub(crate) struct Server {
     previews: Option<String>,
     /// The host, as errors name it.
     host: String,
+    /// Set as the library goes, so a walk under way ends at its next request.
+    stopped: AtomicBool,
 }
 
 impl Server {
@@ -156,7 +170,17 @@ impl Server {
             base_path,
             previews,
             host: host.to_string(),
+            stopped: AtomicBool::new(false),
         })
+    }
+
+    /// Send nothing from now on, each request failing as on a link that broke off.
+    pub fn stop(&self) {
+        self.stopped.store(true, Ordering::Relaxed);
+    }
+
+    pub fn stopped(&self) -> bool {
+        self.stopped.load(Ordering::Relaxed)
     }
 
     /// The entries of the folder `dir`, itself among them, and with `depth` 1 those directly in
@@ -199,19 +223,15 @@ impl Server {
         Ok(part)
     }
 
-    /// The file at `rel` and the etag it was sent at, `None` where nothing is there.
+    /// The file at `rel` and the etag it was sent at, empty where the server sends none, or `None`
+    /// where nothing is there.
     pub fn load(&self, rel: &str) -> Result<Option<(Vec<u8>, String)>> {
         let request = self.request("GET", &self.url(rel)).body(());
         let mut response = match self.send(rel, request) {
             Err(Error::Core(colibri_core::Error::NotFound(_))) => return Ok(None),
             sent => sent?,
         };
-        let etag = etag_of(&response, "etag").ok_or_else(|| {
-            Error::Remote(format!(
-                "{} sends {rel} without an etag, so it cannot be written over safely",
-                self.host
-            ))
-        })?;
+        let etag = etag_of(&response, "etag").unwrap_or_default();
         let bytes = response
             .body_mut()
             .read_to_vec()
@@ -219,20 +239,76 @@ impl Server {
         Ok(Some((bytes, etag)))
     }
 
-    /// Write the file at `rel` into `into`, refused where it is no longer at `etag`.
-    pub fn download(&self, rel: &str, etag: &str, into: &mut impl Write) -> Result<()> {
-        let request = (self.request("GET", &self.url(rel)))
-            .header("If-Match", etag)
-            .body(());
-        let mut response = match self.send(rel, request) {
-            Err(Error::Core(colibri_core::Error::ChangedOnDisk { .. })) => {
-                return Err(Error::Remote(format!(
-                    "{rel} changed on the server since the library last looked"
-                )));
+    /// Refuse the file at `rel`, loaded at `etag`, where the server gives nothing a write over it
+    /// could be gated on: no etag, or a weak one that `If-Match` never matches there, though some
+    /// servers match it.
+    pub fn gates(&self, rel: &str, etag: &str) -> Result<()> {
+        let kind = match etag {
+            "" => "an etag",
+            etag if strong(etag) => return Ok(()),
+            etag => {
+                let asked = (self.request("HEAD", &self.url(rel)))
+                    .header("If-Match", etag)
+                    .body(());
+                match self.send(rel, asked) {
+                    Err(Error::Core(colibri_core::Error::ChangedOnDisk { .. })) => "a strong etag",
+                    asked => return asked.map(|_| ()),
+                }
             }
+        };
+        Err(Error::Remote(format!(
+            "{} sends {rel} without {kind}, so it cannot be written over safely",
+            self.host
+        )))
+    }
+
+    /// Write the file at `rel` into `into`, refused where it is no longer the one the walk listed
+    /// at `tag` ([`Entry::tag`]), of `size` bytes and last changed at `mtime_ns`.
+    ///
+    /// Only a strong etag lets the request itself ask for that file. Without one the answer is
+    /// held against the listing by its own etag, else by its `Last-Modified`, and by its length,
+    /// as far as the server says them. What stays open is a file changed since the listing under
+    /// the same weak etag, or within the same second to the same length, which is then kept as the
+    /// one listed.
+    pub fn download(
+        &self,
+        rel: &str,
+        tag: &str,
+        (size, mtime_ns): (u64, i64),
+        into: &mut impl Write,
+    ) -> Result<()> {
+        let changed = || {
+            Error::Remote(format!(
+                "{rel} changed on the server since the library last looked"
+            ))
+        };
+        let mut request = self.request("GET", &self.url(rel));
+        if strong(tag) {
+            request = request.header("If-Match", tag);
+        }
+        let mut response = match self.send(rel, request.body(())) {
+            Err(Error::Core(colibri_core::Error::ChangedOnDisk { .. })) => return Err(changed()),
             sent => sent?,
         };
-        std::io::copy(&mut response.body_mut().as_reader(), into).map_err(|e| self.lost(e))?;
+        if !strong(tag) {
+            let opaque = |etag: &str| etag.trim_start_matches("W/").trim_matches('"').to_string();
+            let listed = Some(tag).filter(|tag| *tag != untagged(size, mtime_ns));
+            let modified = (response.headers().get("last-modified"))
+                .and_then(|m| Some(seconds(m.to_str().ok()?)).filter(|m| *m != 0));
+            let same = match listed.zip(etag_of(&response, "etag")) {
+                Some((listed, sent)) => opaque(listed) == opaque(&sent),
+                None => mtime_ns == 0 || modified.is_none_or(|m| m == mtime_ns),
+            };
+            if !same {
+                return Err(changed());
+            }
+        }
+        let read = std::io::copy(&mut response.body_mut().as_reader(), into);
+        let read = read.map_err(|e| self.lost(e))?;
+        // A listing that leaves the length out reads as 0.
+        if !strong(tag) && size != 0 && read != size {
+            return Err(changed());
+        }
         Ok(())
     }
 
@@ -282,9 +358,10 @@ impl Server {
 
     /// Write Nextcloud's preview of the file `fileid`, `edge` pixels at most either way, into
     /// `into`, and answer the extension of its kind among [`PREVIEWS`], or `None` where the server
-    /// says with a 404 that it makes none, as for a format it has no provider for. A plain WebDAV
-    /// server, which has no previews, and an answer of no such kind, as a login page some proxy
-    /// sends, are refused as [`colibri_core::Error::NotFound`].
+    /// says with a 404 that it makes none, as for a format it has no provider for, or sends an
+    /// image of a kind colibri does not decode. A plain WebDAV server, which has no previews, and
+    /// an answer that is no image, as a login page some proxy sends, are refused as
+    /// [`colibri_core::Error::NotFound`].
     pub fn preview(
         &self,
         fileid: i64,
@@ -308,7 +385,10 @@ impl Server {
             .and_then(|k| k.to_str().ok())
             .and_then(|k| k.split(';').next());
         let Some((_, ext)) = PREVIEWS.iter().find(|(of, _)| Some(*of) == kind) else {
-            return Err(none());
+            return match kind {
+                Some(kind) if kind.starts_with("image/") => Ok(None),
+                _ => Err(none()),
+            };
         };
         std::io::copy(&mut response.body_mut().as_reader(), into).map_err(|e| self.lost(e))?;
         Ok(Some(ext))
@@ -334,6 +414,9 @@ impl Server {
         request: http::Result<http::Request<impl AsSendBody>>,
     ) -> Result<Response<Body>> {
         let request = request.map_err(|e| Error::Protocol(format!("a request for {what}: {e}")))?;
+        if self.stopped() {
+            return Err(self.lost("the library was closed"));
+        }
         let response = self.agent.run(request).map_err(|e| self.lost(e))?;
         match response.status().as_u16() {
             200..=299 => Ok(response),
@@ -424,6 +507,12 @@ fn etag_of(response: &Response<Body>, header: &str) -> Option<String> {
     Some(value.to_string()).filter(|v| !v.is_empty())
 }
 
+/// The time an HTTP date names, in whole seconds counted as nanoseconds, or 0 for none.
+fn seconds(date: &str) -> i64 {
+    chrono::DateTime::parse_from_rfc2822(date)
+        .map_or(0, |t| t.timestamp().saturating_mul(1_000_000_000))
+}
+
 /// The entries of a `multistatus` listing whose hrefs lie under `base_path`, each property read
 /// from a `propstat` whose status is 200, since a server answers one it does not know as 404.
 fn listing(text: &str, base_path: &str) -> Result<Vec<Entry>> {
@@ -465,8 +554,7 @@ fn listing(text: &str, base_path: &str) -> Result<Vec<Entry>> {
                 match (prop.tag_name().namespace(), prop.tag_name().name()) {
                     (Some(DAV), "getetag") => entry.etag = Some(text.to_string()),
                     (Some(DAV), "getlastmodified") => {
-                        entry.mtime_ns = chrono::DateTime::parse_from_rfc2822(text)
-                            .map_or(0, |t| t.timestamp().saturating_mul(1_000_000_000));
+                        entry.mtime_ns = seconds(text);
                     }
                     (Some(DAV), "getcontentlength") => entry.size = text.parse().unwrap_or(0),
                     (Some(DAV), "resourcetype") => {

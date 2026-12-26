@@ -44,12 +44,13 @@ pub(crate) const BATCH: usize = 4 * SESSIONS;
 /// The bytes of a photo its EXIF is first read from, a JPEG's largest APP1 segment.
 const HEAD: u64 = 64 << 10;
 
-/// The bytes read where the head ended inside its metadata, as much as the core reads of a TIFF.
+/// The bytes read where the head ended inside its metadata, but for a TIFF, whose directories are
+/// read wherever they lie.
 const GROWN: u64 = 1 << 20;
 
-/// The parts of [`HEAD`] bytes a video is read in at most, half a megabyte of it. Its head, its
-/// movie box, what lies after a long track in that and a camera's own box behind it take four or
-/// five, and one whose movie box they do not reach stays undated.
+/// The parts of [`HEAD`] bytes a video or a TIFF is read in at most, half a megabyte of it. A
+/// video's head, its movie box, what lies after a long track in that and a camera's own box behind
+/// it take four or five, and one whose movie box they do not reach stays undated.
 pub(crate) const PARTS: usize = 8;
 
 /// What a walk wrote, as it told it: the photos whose rows it wrote, read first, and those whose
@@ -389,30 +390,32 @@ fn read(server: &Server, photo: &Found) -> Result<Option<(Exif, Meta)>> {
     Ok(Some((exif, meta)))
 }
 
-/// The EXIF of the file at `rel`, `size` bytes long, from a ranged read of its head grown once
-/// where that ended inside its metadata.
+/// The EXIF of the file at `rel`, `size` bytes long, from a ranged read of its head, grown once
+/// where that ended inside its metadata, or for a TIFF from where its directories lie.
 fn head(server: &Server, rel: &str, size: u64) -> Result<Exif> {
-    match exif::read_head(&server.part(rel, 0, HEAD)?) {
-        (_, true) if size > HEAD => Ok(exif::read_head(&server.part(rel, 0, GROWN)?).0),
-        (exif, _) => Ok(exif),
+    let first = server.part(rel, 0, HEAD)?;
+    let (exif, cut) = exif::read_head(&first);
+    if !cut || size <= HEAD {
+        return Ok(exif);
+    }
+    let mut parts = Parts::new(server, rel, size);
+    parts.read.push((0, first));
+    let tiff = exif::read_tiff(&mut parts);
+    match (parts.failed, tiff) {
+        (Some(e), _) => Err(e),
+        (None, Some(exif)) => Ok(exif),
+        (None, None) => Ok(exif::read_head(&server.part(rel, 0, GROWN)?).0),
     }
 }
 
 /// What the video at `rel`, `size` bytes long, says of itself, from [`PARTS`] ranged reads at most.
 fn filmed(server: &Server, rel: &str, size: u64) -> Result<Exif> {
-    let mut parts = Parts {
-        server,
-        rel,
-        size,
-        at: 0,
-        read: Vec::new(),
-        failed: None,
-    };
+    let mut parts = Parts::new(server, rel, size);
     let exif = video::read(&mut parts);
     parts.failed.map_or(Ok(exif), Err)
 }
 
-/// A video on the server, read where the core seeks in it, [`HEAD`] bytes at a time.
+/// A video or a TIFF on the server, read where the core seeks in it, [`HEAD`] bytes at a time.
 struct Parts<'a> {
     server: &'a Server,
     rel: &'a str,
@@ -420,11 +423,22 @@ struct Parts<'a> {
     at: u64,
     /// Each part read, by where it starts.
     read: Vec<(u64, Vec<u8>)>,
-    /// Why the server sent no part, which the core takes for the video's end.
+    /// Why the server sent no part, which the core takes for the file's end.
     failed: Option<Error>,
 }
 
-impl Parts<'_> {
+impl<'a> Parts<'a> {
+    fn new(server: &'a Server, rel: &'a str, size: u64) -> Parts<'a> {
+        Parts {
+            server,
+            rel,
+            size,
+            at: 0,
+            read: Vec::new(),
+            failed: None,
+        }
+    }
+
     /// What the parts read hold from where the core reads on.
     fn held(&self) -> Option<&[u8]> {
         self.read.iter().find_map(|(start, part)| {
@@ -470,11 +484,15 @@ pub(crate) struct Sidecars<'a> {
     server: &'a Server,
     /// The names in the photo's folder, from the walk's listing or listed where needed.
     names: OnceLock<Vec<OsString>>,
+    /// Whether what is loaded is about to be written over, so a file the server gives no gate for
+    /// is refused as it is loaded, before the other sidecar is written.
+    writes: bool,
     /// The etag each file was last loaded or written at.
     tags: RefCell<HashMap<PathBuf, String>>,
 }
 
 impl<'a> Sidecars<'a> {
+    /// The sidecars of a photo in a folder of `names`, where they are known, to read them.
     pub fn new(server: &'a Server, names: Option<Vec<OsString>>) -> Sidecars<'a> {
         let known = OnceLock::new();
         if let Some(names) = names {
@@ -483,7 +501,16 @@ impl<'a> Sidecars<'a> {
         Sidecars {
             server,
             names: known,
+            writes: false,
             tags: RefCell::default(),
+        }
+    }
+
+    /// Those of a photo about to be rated or edited.
+    pub fn to_write(server: &'a Server) -> Sidecars<'a> {
+        Sidecars {
+            writes: true,
+            ..Sidecars::new(server, None)
         }
     }
 
@@ -510,6 +537,9 @@ impl Store for Sidecars<'_> {
         }
         let loaded = self.server.load(&rel(path)).map_err(to_core)?;
         if let Some((_, etag)) = &loaded {
+            if self.writes {
+                self.server.gates(&rel(path), etag).map_err(to_core)?;
+            }
             self.tags
                 .borrow_mut()
                 .insert(path.to_path_buf(), etag.clone());
