@@ -58,6 +58,9 @@ pub enum Error {
     /// The link to the camera failed, its USB or its network.
     #[error("{0}")]
     Link(String),
+    /// The camera at the address offers another SSH key than the one trusted for it.
+    #[error("the camera’s key is not the one trusted")]
+    Key,
     /// Another program holds the camera's interface.
     #[error("another program holds the camera, as GNOME holds a camera it mounted")]
     Busy,

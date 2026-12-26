@@ -21,6 +21,9 @@ use std::time::Duration;
 /// What tells colibri's askpass where to fetch the password from ([`answer`]).
 pub const ASKPASS_SOCKET: &str = "COLIBRI_ASKPASS_SOCKET";
 
+/// What ssh logs last where the camera's key is not the one it was told to trust.
+const REFUSED: &str = "Host key verification failed.";
+
 /// The key types asked of the camera, in the order one is taken where it offers several, the
 /// a7C II's ECDSA first.
 const KEY_TYPES: [&str; 3] = ["ecdsa", "ssh-ed25519", "ssh-rsa"];
@@ -43,7 +46,8 @@ impl Forward {
     /// ("<type> <base64>", as [`scan`] answers), and forward a free local port to its PTP/IP, with
     /// `options` for ssh after colibri's own. `askpass` is a program that answers ssh's prompt
     /// through [`answer`]. This returns once the port is forwarded, as `-f` puts ssh in the
-    /// background only then, or with the last line ssh logged where it gave up.
+    /// background only then, or with the last line ssh logged where it gave up, [`Error::Key`] for
+    /// another key than `key`.
     pub fn open(
         host: &str,
         user: &str,
@@ -114,6 +118,9 @@ impl Forward {
         if !status.success() {
             let logged = std::fs::read_to_string(&log).unwrap_or_default();
             let said = (logged.lines().map(str::trim)).rfind(|l| !l.is_empty());
+            if said == Some(REFUSED) {
+                return Err(Error::Key);
+            }
             let said = said.map_or_else(|| format!("ssh ended with {status}"), String::from);
             return Err(Error::Link(said));
         }
@@ -259,6 +266,14 @@ pub fn keep(known: &str, host: &str, key: &str) -> String {
     format!("{}{host} {key}\n", forget(known, host))
 }
 
+/// `known` without the keys trusted for hosts that are none of `hosts`.
+pub fn only(known: &str, hosts: &[&str]) -> String {
+    (known.lines())
+        .filter(|line| key_of(line).is_none_or(|(on, _)| on.split(',').any(|h| hosts.contains(&h))))
+        .map(|line| format!("{line}\n"))
+        .collect()
+}
+
 /// `known` without the keys trusted for `host`.
 pub fn forget(known: &str, host: &str) -> String {
     (known.lines())
@@ -313,6 +328,26 @@ mod tests {
             Trust::Changed(OTHER_FINGERPRINT.into())
         );
         assert_eq!(forget(&known, host), "# colibri\n10.0.0.1 ssh-rsa AAAA\n");
+        let known = only(&known, &[host, "192.168.1.21"]);
+        assert_eq!(known, format!("# colibri\n{host} {OTHER}\n"));
+    }
+
+    #[test]
+    fn a_key_other_than_the_one_trusted_stops_the_login_as_that() {
+        use crate::stand_in::{PASSWORD, StandIn, USER};
+        let server = StandIn::start(crate::Fake::new(Vec::new()), 0).unwrap();
+        let trusted = server.key();
+        server.new_key();
+        // Without the configuration of whoever runs the tests.
+        let options = ["-F", "none", "-p", &server.addr.port().to_string()].map(String::from);
+        let askpass = Path::new("/bin/false");
+        let opened = Forward::open("127.0.0.1", USER, &trusted, PASSWORD, askpass, &options);
+        assert!(matches!(opened, Err(Error::Key)));
+        let seen = server.seen();
+        assert!(
+            !seen.iter().any(|seen| seen.starts_with("user")),
+            "{seen:?}"
+        );
     }
 
     /// The test holds the forward in a process of its own, this one again, and kills that.

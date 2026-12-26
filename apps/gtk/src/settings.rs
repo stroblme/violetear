@@ -440,9 +440,7 @@ fn cameras_group(rows: &Rc<Rows>) -> adw::PreferencesGroup {
                 glib::spawn_future_local(async move {
                     let dialog = dialog.and_downcast::<adw::PreferencesDialog>();
                     if let (Err(e), Some(dialog)) = (forgetting.await, dialog) {
-                        let said = format!("Cannot forget the camera: {e}");
-                        dialog
-                            .add_toast(adw::Toast::builder().use_markup(false).title(said).build());
+                        dialog.add_toast(crate::camera::wifi::toast(&e));
                     }
                 });
             });

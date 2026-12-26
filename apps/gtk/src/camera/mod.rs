@@ -28,6 +28,7 @@ use point::Live;
 use std::cell::{Cell, RefCell};
 use std::path::{Path, PathBuf};
 use std::rc::{Rc, Weak};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, mpsc};
 use std::time::{Duration, Instant};
 
@@ -123,6 +124,8 @@ pub struct Camera {
     /// What the last session over Wi-Fi logged in with, which Reconnect logs in with again, none
     /// for a session on USB.
     wifi: RefCell<Option<wifi::Login>>,
+    /// Whether the camera offered another key than the one trusted as that login was made again.
+    other_key: RefCell<Arc<AtomicBool>>,
     /// The last shot, which the stage shows once one landed where no live view comes.
     last: gtk::Picture,
     /// The live view, which the stage shows once its first frame came.
@@ -406,6 +409,7 @@ impl Camera {
             ready: RefCell::default(),
             session: Cell::new(0),
             looking: Cell::new(false),
+            other_key: RefCell::default(),
             done: RefCell::default(),
             ftp,
             landed: Cell::new(0),
@@ -633,10 +637,15 @@ impl Camera {
         let Some(login) = self.wifi.borrow().clone() else {
             return;
         };
+        let other_key = Arc::<AtomicBool>::default();
+        self.other_key.replace(other_key.clone());
         self.start(move || {
             let forward = match forward {
                 Some(forward) => forward,
-                None => login.open()?,
+                None => login.open().inspect_err(|e| {
+                    let other = matches!(e, colibri_camera::Error::Key);
+                    other_key.store(other, Ordering::Relaxed);
+                })?,
             };
             Ok(Box::new(colibri_camera::PtpIp::through(
                 forward, "colibri",
@@ -939,8 +948,14 @@ impl Camera {
             false => why,
         };
         self.say("No Camera", &why, false);
-        if let Some(window) = self.window.upgrade() {
-            window.sync_front();
+        let Some(window) = self.window.upgrade() else {
+            return;
+        };
+        window.sync_front();
+        // Only the key's page tells what that means and trusts another one.
+        let login = self.wifi.borrow().clone();
+        if let Some(login) = login.filter(|_| self.other_key.take().load(Ordering::Relaxed)) {
+            wifi::ask_again(&window, &login);
         }
     }
 

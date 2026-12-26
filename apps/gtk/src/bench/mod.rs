@@ -647,24 +647,30 @@
 //!   Transfer's page took the live view's place with no button to connect and gave it back, Camera
 //!   left it alone while a file came in, and each tab's close closed its session.
 //! - `COLIBRI_BENCH_CAMERA_WIFI=1` (or `<file.png>` for a picture of the Camera tab connected over
-//!   Wi-Fi, and `<file>.{empty,changed,mac,fingerprint,forget,said}.png` of the dialog) with a
-//!   folder inside `/tmp`: has the camera crate's fake PTP/IP responder stand in for every camera's
-//!   SSH forward, with a made-up key, and writes another key for `changed.invalid` into colibri's
-//!   known_hosts. Connect over Wi-Fi… to
-//!   `changed.invalid` prints `bench camera-wifi changed fingerprint=<fingerprint>` once the dialog
-//!   stopped at the changed key, and to `AC-89-95-12-34-56` with Remember off `bench camera-wifi
-//!   compare fingerprint=<fingerprint>` once it shows the key's fingerprint to compare. Trust and
-//!   Connect prints `bench camera-wifi connected <ms>` once the Camera tab's session is up over
-//!   PTP/IP, and Shoot `bench camera-wifi shot <rel>`, then `bench camera-wifi kept
-//!   cameras=ac:89:95:12:34:56 key=true` and `bench camera-wifi closed session=closed` once closing
-//!   the tab closed the session. The dialog opened again stops at another key kept for that camera
-//!   and prints `bench camera-wifi said "<why>" in-view=true` with the camera listed, and a click on
-//!   the trash button of its row prints `bench camera-wifi forgot cameras=0 key=false
-//!   listed=false`, after which Connect shows the fingerprint to compare again. It exits 1 where
-//!   Connect was offered at the changed key, the fingerprint is not the made-up key's, the shot did
-//!   not take `2025/2025-08-03/DSC00001.JPG`, the config or known_hosts did not keep the camera or
-//!   kept it once forgotten, what the dialog says was out of view, or it did not say that the
-//!   password stays in the keyring, which the private bus lacks.
+//!   Wi-Fi, and `<file>.{empty,changed,mac,fingerprint,forget,said,reconnect,stays}.png` of the
+//!   dialog) with a folder inside `/tmp`: has the camera crate's fake PTP/IP responder stand in for
+//!   every camera's SSH forward, with a made-up key, and writes another key for `changed.invalid`
+//!   into colibri's known_hosts. The camera remembered by an IP address while Connect over Wi-Fi…
+//!   is open prints `bench camera-wifi followed listed=true` once the dialog lists it. Connect over
+//!   Wi-Fi… to `changed.invalid` prints `bench camera-wifi changed fingerprint=<fingerprint>` once
+//!   the dialog stopped at the changed key, and to `AC-89-95-12-34-56` with Remember off `bench
+//!   camera-wifi compare fingerprint=<fingerprint>` once it shows the key's fingerprint to compare.
+//!   Trust and Connect prints `bench camera-wifi connected <ms>` once the Camera tab's session is
+//!   up over PTP/IP, and Shoot `bench camera-wifi shot <rel>`, then `bench camera-wifi kept
+//!   cameras=ac:89:95:12:34:56 key=true` and `bench camera-wifi once keys=1`, the IP address and
+//!   `changed.invalid`, which has no table, gone, and `bench camera-wifi closed session=closed`
+//!   once closing the tab closed the session. The dialog opened again stops at another key kept for
+//!   that camera and prints `bench camera-wifi said "<why>" in-view=true` with the camera listed,
+//!   and a click on the trash button of its row prints `bench camera-wifi forgot cameras=0
+//!   key=false listed=false`, after which Connect shows the fingerprint to compare again. Connected
+//!   once more, the camera drops and offers another key, and Reconnect prints `bench camera-wifi
+//!   reconnect changed fingerprint=<fingerprint> trusts=false` once it stopped at that key's page.
+//!   A click on the trash button prints `bench camera-wifi stays cameras=1 said="<why>"` while the
+//!   key cannot be taken out and `bench camera-wifi forgotten cameras=0` once it can. It exits 1
+//!   where Connect was offered at the changed key, the fingerprint is not the made-up key's, the
+//!   shot did not take `2025/2025-08-03/DSC00001.JPG`, the config or known_hosts did not keep the
+//!   camera or kept it once forgotten, what the dialog says was out of view, or it did not say that
+//!   the password stays in the keyring, which the private bus lacks.
 //! - `COLIBRI_BENCH_CAMERA_WAITING=1` (or `<file.png>` for
 //!   `<file>.{waiting,again,cancel-tab,gone,cancel-window,cancel-library,landed,discard}.png`) with
 //!   a folder inside `/tmp`: puts a plain file where the import template's folder would be made,

@@ -11,7 +11,8 @@ use crate::camera::wifi::{Dialog, STAND_IN_KEY};
 use crate::camera::{Camera, PENDING};
 use crate::window::Window;
 use adw::prelude::*;
-use colibri_camera::{EXPOSURE_BIAS, F_NUMBER, Fake, ISO, SHUTTER_SPEED};
+use colibri_camera::{EXPOSURE_BIAS, F_NUMBER, Fake, ISO, SHUTTER_SPEED, ssh};
+use colibri_core::config::WifiCamera;
 use gtk::glib;
 use std::cell::Cell;
 use std::net::{Ipv4Addr, SocketAddr, TcpStream};
@@ -463,6 +464,8 @@ const OTHER_KEY: &str =
 /// the fake camera over PTP/IP in the Camera tab and shoots once, keeping the camera and its key
 /// but no password, and close the tab. The dialog opened again then stops at another key kept for
 /// that camera until a click on its row's button forgets it, and shows the fingerprint to compare.
+/// Connected again, the camera drops and offers another key, at which Reconnect stops on the key's
+/// page, and a key that cannot be taken out of colibri's known_hosts keeps its camera.
 pub fn wifi(window: &Rc<Window>, picture: Option<PathBuf>) {
     let started = Cell::new(false);
     after_paint(window, move |window| {
@@ -504,6 +507,23 @@ async fn wifi_drill(weak: std::rc::Weak<Window>, root: PathBuf, picture: Option<
     };
     let dialog = crate::camera::wifi::ask(&window);
     picture_of("empty").await;
+    // The camera of the MAC address below, remembered by its IP address in another window.
+    let by_ip = "192.0.2.20";
+    window.shell.update(|c| {
+        c.cameras.push(WifiCamera {
+            address: by_ip.into(),
+            user: "drill".into(),
+            fingerprint: ssh::fingerprint(STAND_IN_KEY).unwrap_or_default(),
+        })
+    });
+    let kept = std::fs::read_to_string(&known).unwrap_or_default();
+    std::fs::write(&known, format!("{kept}{by_ip} {STAND_IN_KEY}\n"))
+        .unwrap_or_else(|e| failed(&e.to_string()));
+    let listed = remove_of(&dialog).is_some();
+    println!("bench camera-wifi followed listed={listed}");
+    if !listed {
+        failed("the dialog never listed a camera remembered while it is open");
+    }
 
     dialog.fill("changed.invalid", "drill", "drill password", false);
     if !dialog.press() {
@@ -537,7 +557,7 @@ async fn wifi_drill(weak: std::rc::Weak<Window>, root: PathBuf, picture: Option<
     })
     .await;
     println!("bench camera-wifi compare fingerprint={print}");
-    if Some(print) != colibri_camera::ssh::fingerprint(STAND_IN_KEY) {
+    if Some(print) != ssh::fingerprint(STAND_IN_KEY) {
         failed("the dialog showed another fingerprint than the camera's key has");
     }
     picture_of("fingerprint").await;
@@ -547,10 +567,7 @@ async fn wifi_drill(weak: std::rc::Weak<Window>, root: PathBuf, picture: Option<
         failed("Trust and Connect was not offered");
     }
     let never = "the fake camera never connected over Wi-Fi";
-    let camera = soon(&win, 10, "camera-wifi", never, || {
-        (window.camera.borrow().clone()).filter(|c| c.ready())
-    })
-    .await;
+    let camera = soon(&win, 10, "camera-wifi", never, || camera_of(&window)).await;
     println!("bench camera-wifi connected {:.0}", ms(asked));
     WidgetExt::activate_action(&window.window, "win.shoot", None)
         .unwrap_or_else(|_| failed("Shoot was not offered"));
@@ -574,6 +591,11 @@ async fn wifi_drill(weak: std::rc::Weak<Window>, root: PathBuf, picture: Option<
     );
     if cameras != [MAC] || !key {
         failed("the camera or its key was not kept");
+    }
+    let trusted = std::fs::read_to_string(&known).unwrap_or_default();
+    println!("bench camera-wifi once keys={}", trusted.lines().count());
+    if trusted.lines().count() != 1 {
+        failed("the camera's other address or an address with no table kept its key");
     }
     if let Some(picture) = &picture {
         until(&win, || camera.shown().then_some(())).await;
@@ -603,16 +625,17 @@ async fn wifi_drill(weak: std::rc::Weak<Window>, root: PathBuf, picture: Option<
     if !in_view {
         failed("why the dialog stopped was out of view with a camera remembered");
     }
-    let remove = (descendants(dialog.remembered().upcast_ref()).into_iter())
-        .find(|w| w.tooltip_text().as_deref() == Some("Remove"))
-        .and_then(|w| w.compute_bounds(&window.window));
-    let Some(at) = remove.map(|b| b.center()) else {
-        failed("the remembered camera has no button that forgets it");
+    let remove = async |dialog: &Dialog| {
+        let button = remove_of(dialog).and_then(|w| w.compute_bounds(&window.window));
+        let Some(at) = button.map(|b| b.center()) else {
+            failed("the remembered camera has no button that forgets it");
+        };
+        // The window's frame lies between the window and its surface.
+        let (dx, dy) = window.window.surface_transform();
+        let (x, y) = (f64::from(at.x()) + dx, f64::from(at.y()) + dy);
+        xtest(&format!("move {x:.0} {y:.0}; down; up")).await;
     };
-    // The window's frame lies between the window and its surface.
-    let (dx, dy) = window.window.surface_transform();
-    let (x, y) = (f64::from(at.x()) + dx, f64::from(at.y()) + dy);
-    xtest(&format!("move {x:.0} {y:.0}; down; up")).await;
+    remove(&dialog).await;
     // The private bus has no keyring, while the row, were it activated, would say it cannot read
     // the password.
     let never = "the dialog never said that the forgotten camera's password stays in the keyring";
@@ -632,7 +655,81 @@ async fn wifi_drill(weak: std::rc::Weak<Window>, root: PathBuf, picture: Option<
     let never = "the forgotten camera's fingerprint to compare never showed";
     let compare = || matches!(dialog.state(), (Some(_), false, _)).then_some(());
     soon(&win, 10, "camera-wifi", never, compare).await;
+
+    // Connected, dropped and reset, the camera offers another key as Reconnect logs in again.
+    let addr = colibri_camera::serve_ptpip(fake.clone()).unwrap_or_else(|e| failed(&e.to_string()));
+    Dialog::stand_in(addr.port());
+    dialog.press();
+    let never = "the forgotten camera never connected again";
+    soon(&win, 10, "camera-wifi", never, || camera_of(&window)).await;
+    fake.mute();
+    Dialog::offer(OTHER_KEY);
+    let never = "the session never ended with its camera";
+    let reconnect = soon(&win, 10, "camera-wifi", never, || {
+        let camera = window.camera.borrow().clone()?;
+        (descendants(camera.page.upcast_ref()).into_iter())
+            .filter_map(|w| w.downcast::<gtk::Button>().ok())
+            .find(|b| b.is_mapped() && b.label().as_deref() == Some("_Reconnect"))
+    })
+    .await;
+    reconnect.emit_clicked();
+    let never = "Reconnect never showed the page of a changed key";
+    let (dialog, print) = soon(&win, 10, "camera-wifi", never, || {
+        let dialog = window.wifi.borrow().upgrade()?;
+        let (print, changed, _) = dialog.state();
+        print.filter(|_| changed).map(|print| (dialog, print))
+    })
+    .await;
+    let trusts = dialog.press();
+    println!("bench camera-wifi reconnect changed fingerprint={print} trusts={trusts}");
+    if Some(print) != ssh::fingerprint(OTHER_KEY) || trusts || camera_of(&window).is_some() {
+        failed("Reconnect took a changed key or showed another one's fingerprint");
+    }
+    picture_of("reconnect").await;
+
+    // A key that cannot be taken out keeps its camera, to be forgotten again.
+    dialog.back();
+    glib::timeout_future(Duration::from_millis(600)).await;
+    let cameras = || window.shell.config.borrow().cameras.len();
+    std::fs::remove_file(&known)
+        .and_then(|()| std::fs::create_dir(&known))
+        .unwrap_or_else(|e| failed(&e.to_string()));
+    remove(&dialog).await;
+    let never = "no toast said that the camera's key stays";
+    let said = soon(&win, 10, "camera-wifi", never, || {
+        let open = window.window.visible_dialog()?;
+        (descendants(open.upcast_ref()).iter())
+            .filter_map(|w| w.downcast_ref::<gtk::Label>())
+            .map(|label| label.label().to_string())
+            .find(|text| text.starts_with("Cannot forget the camera’s key: "))
+    })
+    .await;
+    println!(
+        "bench camera-wifi stays cameras={} said={said:?}",
+        cameras()
+    );
+    if cameras() != 1 || remove_of(&dialog).is_none() {
+        failed("a camera whose key stays lost its table or its row");
+    }
+    picture_of("stays").await;
+    std::fs::remove_dir(&known).unwrap_or_else(|e| failed(&e.to_string()));
+    remove(&dialog).await;
+    let never = "the camera was never forgotten once its key could be";
+    let forgotten = || (cameras() == 0 && remove_of(&dialog).is_none()).then_some(());
+    soon(&win, 10, "camera-wifi", never, forgotten).await;
+    println!("bench camera-wifi forgotten cameras={}", cameras());
     quit(&win);
+}
+
+/// The Camera tab's session, once it is up.
+fn camera_of(window: &Window) -> Option<Rc<Camera>> {
+    window.camera.borrow().clone().filter(|c| c.ready())
+}
+
+/// The button that forgets the first camera `dialog` lists.
+fn remove_of(dialog: &Dialog) -> Option<gtk::Widget> {
+    (descendants(dialog.remembered().upcast_ref()).into_iter())
+        .find(|w| w.tooltip_text().as_deref() == Some("Remove"))
 }
 
 /// Turn the FTP receiver on at any free port, whose page takes the live view's place, and have

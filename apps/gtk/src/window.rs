@@ -29,7 +29,7 @@ use gtk::{gdk, glib};
 use std::cell::{Cell, OnceCell, RefCell};
 use std::collections::HashSet;
 use std::path::Path;
-use std::rc::Rc;
+use std::rc::{Rc, Weak};
 use std::sync::Arc;
 use std::time::Instant;
 
@@ -135,6 +135,8 @@ pub struct Window {
     pub(crate) map: RefCell<Option<Rc<crate::map::Map>>>,
     /// The Camera tab, made at its first opening and reused (`camera/`).
     pub(crate) camera: RefCell<Option<Rc<crate::camera::Camera>>>,
+    /// The Connect over Wi-Fi… dialog while it is open, which follows the cameras remembered.
+    pub(crate) wifi: RefCell<Weak<crate::camera::wifi::Dialog>>,
     /// The sidecar writes, one after another (`cull::write`).
     pub(crate) writes: Serial,
     /// The culling and metadata writes Undo and Redo walk outside the loupe (`history.rs`).
@@ -352,6 +354,7 @@ impl Window {
             batches: Cell::new(0),
             map: RefCell::default(),
             camera: RefCell::default(),
+            wifi: RefCell::default(),
             writes,
             history: History::default(),
             palette,
@@ -472,6 +475,11 @@ impl Window {
         }
         if old.stacks != new.stacks {
             self.stacks.set_active(new.stacks);
+        }
+        if old.cameras != new.cameras
+            && let Some(dialog) = self.wifi.borrow().upgrade()
+        {
+            dialog.list(&new.cameras);
         }
         if old.grid_size != new.grid_size {
             let at = grid::nearest(f64::from(new.grid_size));

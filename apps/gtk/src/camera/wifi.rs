@@ -13,7 +13,8 @@
 //! A camera logged in to is kept app-wide (user decision 2026-12-19), its address, user and
 //! fingerprint in the config's `[[camera]]` tables and its key in a known_hosts file of colibri's
 //! own, against which a later key is checked, and with Remember on its password in the keyring as
-//! Nextcloud's app passwords are.
+//! Nextcloud's app passwords are. Its key tells it whatever address it is named by, so it is kept
+//! once.
 
 use crate::keyring;
 use crate::shell::Shell;
@@ -46,6 +47,8 @@ pub struct Login {
     pub password: String,
     /// The camera's key the user trusted, "<type> <base64>".
     pub key: String,
+    /// Whether the keyring keeps the password.
+    pub remember: bool,
 }
 
 impl Login {
@@ -53,7 +56,10 @@ impl Login {
     pub fn open(&self) -> colibri_camera::Result<Forward> {
         #[cfg(feature = "bench")]
         if let Some(port) = stand_in() {
-            return Ok(Forward::stand_in(port));
+            return match self.key == offered() {
+                true => Ok(Forward::stand_in(port)),
+                false => Err(colibri_camera::Error::Key),
+            };
         }
         let askpass = std::env::current_exe()
             .map_err(|e| colibri_camera::Error::Link(format!("cannot find colibri itself: {e}")))?;
@@ -66,9 +72,11 @@ impl Login {
 pub struct Dialog {
     window: Weak<Window>,
     dialog: adw::Dialog,
+    toasts: adw::ToastOverlay,
     nav: adw::NavigationView,
-    /// The cameras logged in to before, hidden while there is none.
+    /// The cameras logged in to before, hidden while there is none, and each with its row.
     remembered: adw::PreferencesGroup,
+    cameras: RefCell<Vec<(WifiCamera, adw::ActionRow)>>,
     form: adw::PreferencesGroup,
     address: adw::EntryRow,
     user: adw::EntryRow,
@@ -155,10 +163,8 @@ pub fn ask(window: &Rc<Window>) -> Rc<Dialog> {
     let go = adw::PreferencesGroup::new();
     go.add(&connect);
     let page = adw::PreferencesPage::new();
-    let cameras = window.shell.config.borrow().cameras.clone();
     let remembered = adw::PreferencesGroup::builder()
         .title("Remembered Cameras")
-        .visible(!cameras.is_empty())
         .build();
     page.add(&remembered);
     page.add(&form);
@@ -168,17 +174,21 @@ pub fn ask(window: &Rc<Window>) -> Rc<Dialog> {
     let body = adw::ToolbarView::builder().content(&page).build();
     body.add_bottom_bar(&adw::Clamp::builder().child(&status).build());
     nav.add(&self::page("Connect over Wi-Fi", "form", &body));
+    let toasts = adw::ToastOverlay::new();
+    toasts.set_child(Some(&nav));
     let dialog = adw::Dialog::builder()
         .title("Connect over Wi-Fi")
         .content_width(480)
         .content_height(660)
-        .child(&nav)
+        .child(&toasts)
         .build();
     let this = Rc::new(Dialog {
         window: Rc::downgrade(window),
         dialog,
+        toasts,
         nav,
         remembered,
+        cameras: RefCell::default(),
         form,
         address,
         user,
@@ -197,31 +207,7 @@ pub fn ask(window: &Rc<Window>) -> Rc<Dialog> {
         refused: RefCell::default(),
         busy: Cell::new(false),
     });
-    for camera in cameras {
-        let row = named_row(&camera.address, &camera.user);
-        row.set_activatable(true);
-        let remove = gtk::Button::builder()
-            .icon_name("user-trash-symbolic")
-            .tooltip_text("Remove")
-            .valign(gtk::Align::Center)
-            .css_classes(["flat"])
-            .build();
-        let (weak, gone, named) = (Rc::downgrade(&this), row.downgrade(), camera.clone());
-        remove.connect_clicked(move |_| {
-            if let (Some(this), Some(row)) = (weak.upgrade(), gone.upgrade()) {
-                this.forget(&row, &named);
-            }
-        });
-        row.add_suffix(&remove);
-        row.add_suffix(&gtk::Image::from_icon_name("go-next-symbolic"));
-        let weak = Rc::downgrade(&this);
-        row.connect_activated(move |_| {
-            if let Some(this) = weak.upgrade().filter(|t| !t.busy.get()) {
-                this.reuse(camera.clone());
-            }
-        });
-        this.remembered.add(&row);
-    }
+    this.list(&window.shell.config.borrow().cameras);
     for row in [
         this.address.upcast_ref::<adw::EntryRow>(),
         &this.user,
@@ -264,10 +250,76 @@ pub fn ask(window: &Rc<Window>) -> Rc<Dialog> {
     let kept = RefCell::new(Some(this.clone()));
     this.dialog.connect_closed(move |_| drop(kept.take()));
     this.dialog.present(Some(&window.window));
+    window.wifi.replace(Rc::downgrade(&this));
     this
 }
 
+/// Connect over Wi-Fi… as `login` says, the key its camera offers now being another than its own,
+/// which stops at the key's page as any key not trusted does.
+pub(super) fn ask_again(window: &Rc<Window>, login: &Login) {
+    let dialog = ask(window);
+    dialog.fill(&login.address, &login.user, &login.password, login.remember);
+    dialog.go();
+}
+
 impl Dialog {
+    /// List `cameras` as those remembered, here or in another window, and let go of what this dialog
+    /// holds of the key of one forgotten, so that Connect shows the fingerprint to compare again,
+    /// even where it changed.
+    pub(crate) fn list(self: &Rc<Self>, cameras: &[WifiCamera]) {
+        let rows = cameras.iter().map(|camera| self.row(camera)).collect();
+        for (before, row) in self.cameras.replace(rows) {
+            self.remembered.remove(&row);
+            if cameras.iter().any(|c| c.address == before.address) {
+                continue;
+            }
+            for kept in [&self.shown, &self.trusted] {
+                kept.borrow_mut().take_if(|(a, _)| *a == before.address);
+            }
+            (self.refused.borrow_mut()).take_if(|a| *a == before.address);
+        }
+        for (_, row) in self.cameras.borrow().iter() {
+            self.remembered.add(row);
+        }
+        self.remembered.set_visible(!cameras.is_empty());
+        self.sync();
+    }
+
+    /// The row of `camera`, which connects to it, with a button that forgets it.
+    fn row(self: &Rc<Self>, camera: &WifiCamera) -> (WifiCamera, adw::ActionRow) {
+        let row = named_row(&camera.address, &camera.user);
+        row.set_activatable(true);
+        let remove = gtk::Button::builder()
+            .icon_name("user-trash-symbolic")
+            .tooltip_text("Remove")
+            .valign(gtk::Align::Center)
+            .css_classes(["flat"])
+            .build();
+        let (weak, named) = (Rc::downgrade(self), camera.clone());
+        remove.connect_clicked(move |_| {
+            if let Some(this) = weak.upgrade() {
+                this.forget(&named);
+            }
+        });
+        row.add_suffix(&remove);
+        row.add_suffix(&gtk::Image::from_icon_name("go-next-symbolic"));
+        let (weak, named) = (Rc::downgrade(self), camera.clone());
+        row.connect_activated(move |_| {
+            if let Some(this) = weak.upgrade().filter(|t| !t.busy.get()) {
+                this.reuse(named.clone());
+            }
+        });
+        (camera.clone(), row)
+    }
+
+    /// Fill the rows as typing does, and set Remember.
+    pub(crate) fn fill(&self, address: &str, user: &str, password: &str, remember: bool) {
+        self.address.set_text(address);
+        self.user.set_text(user);
+        self.password.set_text(password);
+        self.remember.set_active(remember);
+    }
+
     /// Take an edit: another address has its key read again, and Connect is offered once the
     /// rows read.
     fn edited(&self) {
@@ -356,27 +408,22 @@ impl Dialog {
         });
     }
 
-    /// Forget `camera`, taking its `row` off (user decision 2026-12-23), and what this dialog holds
-    /// of its key, so that Connect shows the fingerprint to compare again, even where it changed.
-    fn forget(self: &Rc<Self>, row: &adw::ActionRow, camera: &WifiCamera) {
+    /// Forget `camera`, whose row goes with its table ([`Self::list`], user decision 2026-12-23).
+    fn forget(self: &Rc<Self>, camera: &WifiCamera) {
         let Some(window) = self.window.upgrade() else {
             return;
         };
-        let forgetting = forget(&window.shell, camera);
-        self.remembered.remove(row);
-        self.remembered
-            .set_visible(self.remembered.row(0).is_some());
-        for kept in [&self.shown, &self.trusted] {
-            kept.borrow_mut().take_if(|(a, _)| *a == camera.address);
-        }
-        (self.refused.borrow_mut()).take_if(|a| *a == camera.address);
         self.say("", false);
-        self.sync();
+        let forgetting = forget(&window.shell, camera);
+        let stays = window.shell.config.borrow().cameras.contains(camera);
         let weak = Rc::downgrade(self);
         glib::spawn_future_local(async move {
-            // Only said, as Connect may be under way again by now.
             if let (Err(e), Some(this)) = (forgetting.await, weak.upgrade()) {
-                this.say(&format!("Cannot forget the camera: {e}"), true);
+                match stays {
+                    true => this.toasts.add_toast(toast(&e)),
+                    // Only said, as Connect may be under way again by now.
+                    false => this.say(&e, true),
+                }
             }
         });
     }
@@ -389,6 +436,7 @@ impl Dialog {
             user: self.user.text().trim().to_string(),
             password: self.password.text().to_string(),
             key: String::new(),
+            remember: self.remember.is_active(),
         };
         let trusted = (self.shown.take()).or_else(|| self.trusted.borrow().clone());
         match trusted.filter(|(address, _)| *address == login.address) {
@@ -418,7 +466,11 @@ impl Dialog {
                 }
                 None => return this.failed("Cannot read the camera’s key: its worker stopped"),
             };
-            match ssh::trust(&known(&known_hosts()), &login.address, &key) {
+            let known = match known(&known_hosts()) {
+                Ok(known) => known,
+                Err(e) => return this.failed(&format!("Cannot read colibri’s known_hosts: {e}")),
+            };
+            match ssh::trust(&known, &login.address, &key) {
                 Trust::Known => this.log_in(Login { key, ..login }),
                 Trust::New => this.compare(login.address, key),
                 Trust::Changed(before) => this.refuse(login.address, &key, &before),
@@ -486,7 +538,7 @@ impl Dialog {
                     let Some(window) = this.window.upgrade() else {
                         return;
                     };
-                    remember(&window, &login, this.remember.is_active());
+                    remember(&window, &login);
                     super::open_wifi(&window, forward, login);
                 }
                 Some(Err(e)) => this.failed(&format!("Cannot log in to the camera at {at}: {e}")),
@@ -508,30 +560,33 @@ fn page(title: &str, tag: &str, content: &impl IsA<gtk::Widget>) -> adw::Navigat
 }
 
 /// Remember the camera `login` logged in to: its address, user and fingerprint in the config, its
-/// key in colibri's known_hosts and, with `password` set as Remember is, its password in the
-/// keyring, a keyring that refuses it saying so once while the session goes on.
-fn remember(window: &Rc<Window>, login: &Login, password: bool) {
+/// key in colibri's known_hosts and, as `login` says, its password in the keyring, a keyring that
+/// refuses it saying so once while the session goes on. What was kept of it under another address
+/// goes.
+fn remember(window: &Rc<Window>, login: &Login) {
     let camera = WifiCamera {
         address: login.address.clone(),
         user: login.user.clone(),
         fingerprint: ssh::fingerprint(&login.key).unwrap_or_default(),
     };
-    let mut before = None;
+    let mut before = Vec::new();
     window.shell.update(|c| before = remembered(c, camera));
     let kept = rewrite(&known_hosts(), |known| {
-        ssh::keep(known, &login.address, &login.key)
+        ssh::keep(&listed(&window.shell, known), &login.address, &login.key)
     });
     if let Err(e) = kept {
         window.toast(&format!("Cannot keep the camera’s key: {e}"));
     }
-    if !password {
-        return;
-    }
     let (weak, login) = (Rc::downgrade(window), login.clone());
     glib::spawn_future_local(async move {
-        // The password of the user the camera had before, as a reset camera shows another.
-        if let Some(before) = before.filter(|b| b.user != login.user) {
-            let _ = keyring::forget(&before.address, &before.user).await;
+        // The passwords no table names any more, as of the user a camera had before it was reset.
+        for camera in before {
+            if (&camera.address, &camera.user) != (&login.address, &login.user) {
+                let _ = keyring::forget(&camera.address, &camera.user).await;
+            }
+        }
+        if !login.remember {
+            return;
         }
         let kept = keyring::store(&login.address, &login.user, &login.password).await;
         if let (Err(e), Some(window)) = (kept, weak.upgrade()) {
@@ -542,36 +597,61 @@ fn remember(window: &Rc<Window>, login: &Login, password: bool) {
     });
 }
 
-/// Keep `camera` among the config's cameras in place of the one at its address, answering that
-/// one.
-fn remembered(config: &mut Config, camera: WifiCamera) -> Option<WifiCamera> {
-    match config
-        .cameras
-        .iter_mut()
-        .find(|c| c.address == camera.address)
-    {
-        Some(kept) => Some(std::mem::replace(kept, camera)),
-        None => {
-            config.cameras.push(camera);
-            None
-        }
-    }
+/// Keep `camera` among the config's cameras in place of those at its address or of its key, which
+/// are the same camera, answering them.
+fn remembered(config: &mut Config, camera: WifiCamera) -> Vec<WifiCamera> {
+    let same = |c: &WifiCamera| {
+        c.address == camera.address
+            || (!c.fingerprint.is_empty() && c.fingerprint == camera.fingerprint)
+    };
+    let cameras = &mut config.cameras;
+    let at = cameras.iter().position(same).unwrap_or(cameras.len());
+    let before = cameras.extract_if(.., |c| same(c)).collect();
+    cameras.insert(at, camera);
+    before
 }
 
-/// Forget `camera`: its table in the config and its key at once, and its password in the keyring
-/// as the answer is awaited, which says why where it failed.
+/// `known`, the text of colibri's known_hosts, without the keys of cameras no longer in the config,
+/// as one whose table was removed by hand.
+fn listed(shell: &Shell, known: &str) -> String {
+    let config = shell.config.borrow();
+    let cameras: Vec<&str> = config.cameras.iter().map(|c| c.address.as_str()).collect();
+    ssh::only(known, &cameras)
+}
+
+/// Forget `camera`: its key and its table in the config at once, and its password in the keyring
+/// as the answer is awaited, which says why where it failed. A key that stays keeps the table, so
+/// that the camera can be forgotten again.
 pub fn forget(
     shell: &Rc<Shell>,
     camera: &WifiCamera,
 ) -> impl std::future::Future<Output = Result<(), String>> + use<> {
-    shell.update(|c| c.cameras.retain(|k| k.address != camera.address));
-    let unkept = rewrite(&known_hosts(), |known| ssh::forget(known, &camera.address));
+    let unkept = rewrite(&known_hosts(), |known| {
+        ssh::forget(&listed(shell, known), &camera.address)
+    });
+    if unkept.is_ok() {
+        shell.update(|c| c.cameras.retain(|k| k.address != camera.address));
+    }
     let (address, user) = (camera.address.clone(), camera.user.clone());
     async move {
-        unkept.map_err(|e| format!("its key stays in colibri’s known_hosts: {e}"))?;
-        (keyring::forget(&address, &user).await)
-            .map_err(|e| format!("its password stays in the keyring: {e}"))
+        unkept.map_err(|e| format!("Cannot forget the camera’s key: {e}"))?;
+        (keyring::forget(&address, &user).await).map_err(|e| {
+            format!("Cannot forget the camera: its password stays in the keyring: {e}")
+        })
     }
+}
+
+/// A dialog's toast that says `why` on two lines, as many as fit it, since a plain one cuts it off
+/// before its reason.
+pub fn toast(why: &str) -> adw::Toast {
+    let label = gtk::Label::builder()
+        .label(why)
+        .wrap(true)
+        .lines(2)
+        .ellipsize(gtk::pango::EllipsizeMode::End)
+        .css_classes(["heading"])
+        .build();
+    adw::Toast::builder().custom_title(&label).build()
 }
 
 /// colibri's own known_hosts, the keys of the cameras logged in to, in its state directory and never
@@ -581,13 +661,16 @@ fn known_hosts() -> PathBuf {
 }
 
 /// What the known_hosts at `path` holds, nothing where it is not there yet.
-fn known(path: &Path) -> String {
-    std::fs::read_to_string(path).unwrap_or_default()
+fn known(path: &Path) -> std::io::Result<String> {
+    match std::fs::read_to_string(path) {
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(String::new()),
+        read => read,
+    }
 }
 
 /// Write the known_hosts at `path` as `change` makes it of what it holds.
 fn rewrite(path: &Path, change: impl FnOnce(&str) -> String) -> Result<(), String> {
-    let text = change(&known(path));
+    let text = change(&known(path).map_err(|e| e.to_string())?);
     if let Some(dir) = path.parent() {
         std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
     }
@@ -599,7 +682,7 @@ fn rewrite(path: &Path, change: impl FnOnce(&str) -> String) -> Result<(), Strin
 fn scan(address: &str) -> colibri_camera::Result<String> {
     #[cfg(feature = "bench")]
     if stand_in().is_some() {
-        return Ok(STAND_IN_KEY.to_string());
+        return Ok(offered().to_string());
     }
     colibri_camera::ssh::scan(&colibri_camera::mac::reach(address)?)
 }
@@ -609,9 +692,18 @@ fn scan(address: &str) -> colibri_camera::Result<String> {
 #[cfg(feature = "bench")]
 static STAND_IN: std::sync::atomic::AtomicU16 = std::sync::atomic::AtomicU16::new(0);
 
-/// The key every camera offers while a drill stands in for them, made up for it.
+/// The key every camera offers while a drill stands in for them, made up for it, until
+/// [`Dialog::offer`] has them offer another.
 #[cfg(feature = "bench")]
 pub(crate) const STAND_IN_KEY: &str = "ecdsa-sha2-nistp256 AAAAE2VjZHNhLXNoYTItbmlzdHAyNTYAAAAIbmlzdHAyNTYAAABBBEElpoDN5Ce138+ds5SOxqD/C3LYIkzib7XkTYf/M8CmEOGKb4RJHsYZYZz7O4gEr1mEORWHbCXHEOuO8znqLfI=";
+
+#[cfg(feature = "bench")]
+static OFFERED: std::sync::Mutex<&str> = std::sync::Mutex::new(STAND_IN_KEY);
+
+#[cfg(feature = "bench")]
+fn offered() -> &'static str {
+    *OFFERED.lock().unwrap_or_else(|e| e.into_inner())
+}
 
 #[cfg(feature = "bench")]
 fn stand_in() -> Option<u16> {
@@ -625,12 +717,9 @@ impl Dialog {
         STAND_IN.store(port, std::sync::atomic::Ordering::Relaxed);
     }
 
-    /// Fill the rows as typing does, and set Remember.
-    pub(crate) fn fill(&self, address: &str, user: &str, password: &str, remember: bool) {
-        self.address.set_text(address);
-        self.user.set_text(user);
-        self.password.set_text(password);
-        self.remember.set_active(remember);
+    /// Have every camera offer `key` from now on, as one that was reset does.
+    pub(crate) fn offer(key: &'static str) {
+        *OFFERED.lock().unwrap_or_else(|e| e.into_inner()) = key;
     }
 
     /// Press what the page shown offers, Trust and Connect on the key's page and Connect on the
@@ -691,19 +780,32 @@ mod tests {
     /// A key made up for the tests, as the drill's is.
     const KEY: &str = "ecdsa-sha2-nistp256 AAAAE2VjZHNhLXNoYTItbmlzdHAyNTYAAAAIbmlzdHAyNTYAAABBBEElpoDN5Ce138+ds5SOxqD/C3LYIkzib7XkTYf/M8CmEOGKb4RJHsYZYZz7O4gEr1mEORWHbCXHEOuO8znqLfI=";
 
-    /// A camera is remembered by its address, a reset one showing another user in place of the
-    /// first, as a Nextcloud account is kept once.
+    /// A reset camera shows another user and key at its address, and one named by its MAC address
+    /// after its IP address the same key.
     #[test]
-    fn a_camera_is_remembered_once_by_its_address() {
-        let camera = |user: &str| WifiCamera {
-            address: "192.168.1.20".to_string(),
+    fn a_camera_is_remembered_once_by_its_address_and_its_key() {
+        let camera = |address: &str, user: &str, key: &str| WifiCamera {
+            address: address.to_string(),
             user: user.to_string(),
-            fingerprint: "SHA256:Ny5qNrDmZtx3ppDoC3wxqN9oHpaOd2/R1zk9bbFIXJA".to_string(),
+            fingerprint: key.to_string(),
         };
         let mut config = Config::default();
-        assert_eq!(remembered(&mut config, camera("a")), None);
-        assert_eq!(remembered(&mut config, camera("b")), Some(camera("a")));
-        assert_eq!(config.cameras, [camera("b")]);
+        let mut keep = |camera| {
+            let before = remembered(&mut config, camera);
+            (before, config.cameras.clone())
+        };
+        let (ip, mac) = ("192.168.1.20", "ac:89:95:12:34:56");
+        // One whose key was never read is only its address.
+        let (first, other) = (camera(ip, "a", "one"), camera("10.0.0.5", "a", ""));
+        assert_eq!(keep(first.clone()), (vec![], vec![first.clone()]));
+        assert_eq!(keep(other.clone()).0, []);
+        let reset = camera(ip, "b", "two");
+        let both = vec![reset.clone(), other.clone()];
+        assert_eq!(keep(reset.clone()), (vec![first], both));
+        let renamed = camera(mac, "b", "two");
+        let both = vec![renamed.clone(), other];
+        assert_eq!(keep(renamed.clone()), (vec![reset], both.clone()));
+        assert_eq!(keep(renamed.clone()), (vec![renamed], both));
     }
 
     /// The key confirmed at first use is kept in a known_hosts file made for it, the same key is
@@ -715,15 +817,17 @@ mod tests {
         let (host, key) = ("192.168.1.20", KEY);
         let other =
             "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIA/fjEgkp6yM1eaLSa5vsFBwyIT5DJLgiM9fAqrJziY4";
-        assert_eq!(ssh::trust(&known(&path), host, key), Trust::New);
+        let trust = |key| ssh::trust(&known(&path).unwrap(), host, key);
+        assert_eq!(trust(key), Trust::New);
         rewrite(&path, |known| ssh::keep(known, host, key)).unwrap();
-        assert_eq!(ssh::trust(&known(&path), host, key), Trust::Known);
+        assert_eq!(trust(key), Trust::Known);
         let before = ssh::fingerprint(key).unwrap();
-        assert_eq!(
-            ssh::trust(&known(&path), host, other),
-            Trust::Changed(before)
-        );
+        assert_eq!(trust(other), Trust::Changed(before));
         rewrite(&path, |known| ssh::forget(known, host)).unwrap();
-        assert_eq!(ssh::trust(&known(&path), host, key), Trust::New);
+        assert_eq!(trust(key), Trust::New);
+        // One that does not read is never taken for one that trusts nothing, nor written over.
+        std::fs::write(&path, [0xff]).unwrap();
+        assert!(known(&path).is_err() && rewrite(&path, str::to_string).is_err());
+        assert_eq!(std::fs::read(&path).unwrap(), [0xff]);
     }
 }
