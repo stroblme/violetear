@@ -54,6 +54,9 @@ impl Window {
         }
         self.palette.heard(&event);
         if let Event::Removed(rel) = &event {
+        if let Event::Changed(rel) | Event::Removed(rel) = &event {
+            self.folders.heard(rel);
+        }
             // A photo renamed and then removed before the index heard of either goes by its old
             // name alone.
             let renamed = self.grid().and_then(|g| g.renamed_from(rel));

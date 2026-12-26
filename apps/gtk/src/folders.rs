@@ -17,7 +17,7 @@
 //! already, dimmed until its photo lands, so its folder's rows keep their places as the walk goes
 //! on.
 
-use crate::grid::changed_span;
+use crate::grid::{changed_runs, changed_span};
 use crate::source::Source;
 use crate::window::Window;
 use crate::{badges, menu};
@@ -56,6 +56,8 @@ struct State {
     /// The photos of each folder listed so far, in their natural order (`order::natural`), after
     /// its folders in its rows.
     photos: RefCell<HashMap<String, Vec<String>>>,
+    /// The photos renamed a moment ago, whose new names a listing before the watcher's news lacks.
+    renamed: RefCell<Renamed>,
     /// The number of the newest listing asked of each folder, so only that one lands.
     asked: RefCell<HashMap<String, u64>>,
     tickets: Cell<u64>,
@@ -216,7 +218,8 @@ impl State {
                 return;
             }
             match listed {
-                Ok((rels, waiting)) => {
+                Ok((mut rels, waiting)) => {
+                    state.renamed.borrow().name(&mut rels);
                     state.wait_for(&folder, waiting);
                     state.fill(folder, rels, ticket)
                 }
@@ -363,6 +366,7 @@ impl Folders {
         self.state.folders.borrow_mut().clear();
         self.state.children.borrow_mut().clear();
         self.state.photos.borrow_mut().clear();
+        self.state.renamed.take();
         self.state.asked.borrow_mut().clear();
         self.state.stores.borrow_mut().clear();
         self.state.waiting.borrow_mut().clear();
@@ -486,6 +490,8 @@ impl Folders {
             }
         }
         drop(new);
+        // The listings asked from here on hold what the library's news named so far.
+        (self.state.renamed.borrow_mut().0).retain(|_, (_, heard)| !*heard);
         // A folder that went takes its photos along, and one closed is listed as it opens.
         let gone: Vec<String> = (self.state.photos.borrow().keys())
             .filter(|rel| !self.state.is_folder(rel))
@@ -512,16 +518,15 @@ impl Folders {
         let old = self.state.photos.borrow_mut().remove(folder);
         let first = old.is_none();
         let mut now = old.unwrap_or_default();
-        let span = toward(&now, rels);
-        if let Some((at, removed, added)) = span {
+        let runs = toward(&now, rels);
+        for &(at, removed, added) in &runs {
             now.splice(at..at + removed, rels[at..at + added].iter().cloned());
         }
         let done = now.len() == rels.len();
         (self.state.photos.borrow_mut()).insert(folder.to_string(), now);
-        let store = self.state.stores.borrow().get(folder).cloned();
-        match (store, span) {
-            (Some(store), Some((at, removed, added))) => {
-                let offset = listed(&self.state.children.borrow(), folder).len();
+        if let Some(store) = self.state.stores.borrow().get(folder).cloned() {
+            let offset = listed(&self.state.children.borrow(), folder).len();
+            for &(at, removed, added) in &runs {
                 let rows: Vec<gtk::StringObject> = (rels[at..at + added].iter())
                     .map(|rel| gtk::StringObject::new(rel))
                     .collect();
@@ -529,8 +534,9 @@ impl Folders {
             }
             // A folder found empty at its first listing changes no row, so its rows are told
             // anyway, which takes its arrow away.
-            (Some(store), None) if first && store.n_items() == 0 => store.items_changed(0, 0, 0),
-            _ => {}
+            if runs.is_empty() && first && store.n_items() == 0 {
+                store.items_changed(0, 0, 0);
+            }
         }
         let unselected =
             (self.selection()).is_some_and(|s| s.selected() == gtk::INVALID_LIST_POSITION);
@@ -540,10 +546,16 @@ impl Folders {
         done
     }
 
+    /// The library's news names the photo at `rel`, as it does the old name of one renamed.
+    pub fn heard(&self, rel: &str) {
+        self.state.renamed.borrow_mut().heard(rel);
+    }
+
     /// Give the photos `moves` renamed, each `(from, to)` within its folder, their new names in
     /// the rows at once, as the grid does, where their folder's photos are listed, as the index
     /// answers with them only after the watcher's news. A listing asked before never lands.
     pub fn rename(&self, moves: &[(String, String)]) {
+        self.state.renamed.borrow_mut().rename(moves);
         let named: HashMap<&str, &str> = (moves.iter())
             .map(|(from, to)| (from.as_str(), to.as_str()))
             .collect();
@@ -719,21 +731,75 @@ fn row_at(view: &gtk::ListView, x: f64, y: f64) -> Option<gtk::TreeListRow> {
     }
 }
 
-/// The step from the rows `old` toward `new`, as its start, the rows it removes and the rows of
-/// `new` it adds from there, which leaves rows in `new`'s order. A step that only adds rows takes
-/// at most [`CHUNK`] in, while one that removes rows takes its whole span, so a row that stays
-/// never leaves for a while. `None` where they are equal.
-fn toward(old: &[String], new: &[String]) -> Option<(usize, usize, usize)> {
-    let (at, removed, added) = changed_span(old, new)?;
-    Some((
-        at,
-        removed,
-        if removed == 0 {
-            added.min(CHUNK)
-        } else {
-            added
-        },
-    ))
+/// The photos renamed that the index may still answer with under their old names, each old name
+/// with the new one its row has, and whether the library's news has named the old one since.
+#[derive(Default)]
+struct Renamed(HashMap<String, (String, bool)>);
+
+impl Renamed {
+    /// Wait for the new names `moves`, each `(from, to)`, give. A swap leaves the names there are
+    /// as they were and a shift changes the first and the last of them alone, so only a name that
+    /// went is waited out, for the one that came in its place.
+    fn rename(&mut self, moves: &[(String, String)]) {
+        let next: HashMap<&String, &String> = moves.iter().map(|(from, to)| (from, to)).collect();
+        let taken: HashSet<&String> = moves.iter().map(|(_, to)| to).collect();
+        let went: HashMap<&String, &String> = (moves.iter())
+            .filter(|(from, _)| !taken.contains(from))
+            .map(|(from, to)| {
+                let mut to = to;
+                while let Some(on) = next.get(to) {
+                    to = on;
+                }
+                (from, to)
+            })
+            .collect();
+        // Renamed again before the index heard of the first time.
+        for (to, _) in self.0.values_mut() {
+            if let Some(on) = went.get(&*to) {
+                to.clone_from(on);
+            }
+        }
+        let went = went.into_iter();
+        self.0
+            .extend(went.map(|(from, to)| (from.clone(), (to.clone(), false))));
+        // An undo gives a name back.
+        self.0.retain(|from, (to, _)| from != to);
+    }
+
+    /// The library's news names the photo at `rel`, so the index holds what is there by now.
+    fn heard(&mut self, rel: &str) {
+        if let Some((_, heard)) = self.0.get_mut(rel) {
+            *heard = true;
+        }
+    }
+
+    /// Give the photos `rels`, a listing in its natural order, the new names it lacks.
+    fn name(&self, rels: &mut [String]) {
+        let listed: HashSet<&String> = rels.iter().collect();
+        let late: Vec<usize> = (0..rels.len())
+            .filter(|&at| (self.0.get(&rels[at])).is_some_and(|(to, _)| !listed.contains(to)))
+            .collect();
+        if late.is_empty() {
+            return;
+        }
+        for at in late {
+            rels[at] = self.0[&rels[at]].0.clone();
+        }
+        rels.sort_unstable_by(|a, b| natural(a, b));
+    }
+}
+
+/// The runs that bring the rows `old` toward `new`, in order, each as its start, the rows it
+/// removes and the rows of `new` it adds from there, which leaves rows in `new`'s order. Rows that
+/// only come in one place come at most [`CHUNK`] at a time, while a step that removes rows is the
+/// whole of it, so a row that stays never leaves for a while, and leaves the rows between its runs
+/// alone. None where they are equal.
+fn toward(old: &[String], new: &[String]) -> Vec<(usize, usize, usize)> {
+    match changed_span(old, new) {
+        None => Vec::new(),
+        Some((at, 0, added)) => vec![(at, 0, added.min(CHUNK))],
+        Some(span) => changed_runs(old, new).unwrap_or_else(|| vec![span]),
+    }
 }
 
 /// The entries `lists` holds for `folder`, none where it holds no entry.
@@ -957,7 +1023,7 @@ mod tests {
     fn a_long_listing_comes_in_chunks() {
         let new: Vec<String> = (0..2 * CHUNK + 1).map(|n| format!("{n:04}")).collect();
         let (mut rows, mut steps) = (Vec::new(), 0);
-        while let Some((at, removed, added)) = toward(&rows, &new) {
+        while let [(at, removed, added)] = toward(&rows, &new)[..] {
             assert!(added <= CHUNK);
             rows.splice(at..at + removed, new[at..at + added].iter().cloned());
             assert!(rows.is_sorted() && rows.iter().all(|row| new.contains(row)));
@@ -969,7 +1035,46 @@ mod tests {
     #[test]
     fn a_listing_that_removes_rows_lands_whole() {
         let old: Vec<String> = (0..3 * CHUNK).map(|n| format!("a{n:04}")).collect();
-        let new: Vec<String> = (0..3 * CHUNK).map(|n| format!("b{n:04}")).collect();
-        assert_eq!(toward(&old, &new), Some((0, 3 * CHUNK, 3 * CHUNK)));
+        let mut new: Vec<String> = (0..3 * CHUNK).map(|n| format!("b{n:04}")).collect();
+        assert_eq!(toward(&old, &new), [(0, 3 * CHUNK, 3 * CHUNK)]);
+        // A row renamed to the end leaves those between its two places alone.
+        new.clone_from(&old);
+        new.remove(1);
+        new.push("z".to_string());
+        assert_eq!(toward(&old, &new), [(1, 1, 0), (3 * CHUNK - 1, 0, 1)]);
+    }
+
+    /// A listing the index answers before it hears of the renames has the new names, whether a
+    /// photo moved on into another's name, was renamed twice or back, and one after it stays as it
+    /// is.
+    #[test]
+    fn a_listing_before_the_news_of_a_rename_has_the_new_names() {
+        let mut renamed = Renamed::default();
+        let rename = |renamed: &mut Renamed, moves: &[(&str, &str)]| {
+            let own = |(from, to): &(&str, &str)| (from.to_string(), to.to_string());
+            renamed.rename(&moves.iter().map(own).collect::<Vec<_>>());
+        };
+        let named = |renamed: &Renamed, rels: &[&str]| {
+            let mut rels: Vec<String> = rels.iter().map(|rel| rel.to_string()).collect();
+            renamed.name(&mut rels);
+            rels.join("")
+        };
+        // 1 to 2 and 2 to 3, so 1 alone went and 3 alone came, and 4 and 5 swapped.
+        rename(
+            &mut renamed,
+            &[("1", "2"), ("2", "3"), ("4", "5"), ("5", "4")],
+        );
+        assert_eq!(named(&renamed, &["1", "2", "4", "5"]), "2345");
+        assert_eq!(named(&renamed, &["2", "3", "4", "5"]), "2345");
+        rename(&mut renamed, &[("3", "9")]);
+        assert_eq!(named(&renamed, &["1", "2", "4", "5"]), "2459");
+        rename(&mut renamed, &[("9", "1")]);
+        assert_eq!(named(&renamed, &["1", "2", "4", "5"]), "1245");
+        // Another photo under the old name, which the library's news names.
+        rename(&mut renamed, &[("5", "7")]);
+        assert_eq!(named(&renamed, &["1", "5"]), "17");
+        renamed.heard("5");
+        renamed.0.retain(|_, (_, heard)| !*heard);
+        assert_eq!(named(&renamed, &["1", "5"]), "15");
     }
 }

@@ -1252,7 +1252,7 @@ const MAX_RUNS: usize = 64;
 /// The runs where `old` and `new` differ, each as its start in `new`, the rows it removes and the
 /// rows it adds, so splicing them in order brings `old` to `new` and leaves the rows between them
 /// alone. `None` where a row both hold has moved, or past [`MAX_RUNS`].
-fn changed_runs<T: Eq + Hash>(old: &[T], new: &[T]) -> Option<Vec<(usize, usize, usize)>> {
+pub fn changed_runs<T: Eq + Hash>(old: &[T], new: &[T]) -> Option<Vec<(usize, usize, usize)>> {
     let (in_old, in_new): (HashSet<&T>, HashSet<&T>) = (old.iter().collect(), new.iter().collect());
     let (mut i, mut j, mut runs) = (0, 0, Vec::new());
     loop {
