@@ -974,6 +974,7 @@ It follows the [GNOME Human Interface Guidelines](https://developer.gnome.org/hi
   Compare and survey keep such a photo meanwhile although the grid lists it no more, and compare keeps the one beside it too.
 - The tools draw over the photo in the engine's own normalised points, so nothing is kept in screen pixels once a drag ends.
   The crop tool (`R`) shows the photo uncropped under its rectangle, thirds and handles, held to an aspect when one is picked, and a line drawn with the straighten tool, or with Ctrl in the crop tool, is made level or upright.
+  A picked aspect is fitted inside the photo as that tool shows it, so under a keystone or a straighten it can come out a little smaller than the warped photo would allow, which stays so because the view would otherwise have to grow past the photo (user decision 2026-12-26).
   Heal (`Q`), clone and red-eye place a disc by click, a spot's source beside it, a drag moves the disc or its source, `[` and `]` size it and Delete removes the one picked.
 - The loupe and each side of compare are one photo view (`viewer.rs`), and the loupe, compare and survey each decode through a store of their own (`decodes.rs`), told of each decode as it lands.
   A store lets go of the decodes of the photos its view has left, so one that has not started never starts and one running is dropped as it lands, and stepping fast never waits behind photos stepped past.
