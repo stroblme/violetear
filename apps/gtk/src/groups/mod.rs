@@ -15,6 +15,7 @@ use crate::analysis;
 use crate::cull::{self, Edit};
 use crate::grid::thumbs::Thumbs;
 use crate::item::Item;
+use crate::statusbar::Operation;
 use crate::tile::Tile;
 use crate::views::Front;
 use crate::window::Window;
@@ -106,6 +107,9 @@ pub struct Groups {
     /// Whether the newest find is on its way, and whether the library changed since it was asked,
     /// so it looks again once it lands.
     running: Cell<bool>,
+    /// The operation bar's hold while a find runs over groups shown, which says it in place of the
+    /// spinner's page.
+    busy: RefCell<Option<Operation>>,
     again: Cell<bool>,
     window: Weak<Window>,
 }
@@ -163,6 +167,7 @@ impl Groups {
             heard: Cell::new(0),
             counted: Cell::new(0),
             running: Cell::new(false),
+            busy: RefCell::default(),
             again: Cell::new(false),
             window: Rc::downgrade(window),
         });
@@ -301,9 +306,11 @@ impl Groups {
         self.running.set(true);
         self.heard.set(window.batches.get());
         let asked = window.grid().map_or(0, |g| g.ticket());
-        if self.store.n_items() == 0 {
+        let shown = self.store.n_items() > 0;
+        if !shown {
             self.stack.set_visible_child_name("busy");
         }
+        self.busy.replace(shown.then(|| window.busy.start()));
         let distance = window.shell.config.borrow().similar_distance;
         // Similar photos also move with the distance and with each batch the analysis pass measures.
         let salt = (find == Find::Similar).then_some((distance, self.heard.get()));
@@ -337,6 +344,7 @@ impl Groups {
                 return;
             };
             groups.running.set(false);
+            groups.busy.take();
             match found {
                 Some(Ok((read, found, shown, partners))) => {
                     groups.last.replace(Some((read, found)));
@@ -666,6 +674,7 @@ impl Groups {
         self.last.take();
         self.ticket.set(self.ticket.get() + 1);
         self.running.set(false);
+        self.busy.take();
         self.again.set(false);
     }
 
