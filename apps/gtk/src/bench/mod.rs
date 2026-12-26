@@ -332,10 +332,10 @@
 //!   while Stop shows.
 //! - `COLIBRI_BENCH_BATCH_STOP=1` with a folder inside `/tmp` of a thousand photos or more: saves
 //!   them all through the batch dialog twice, once stopped by its Cancel and once by the palette's
-//!   Stop with the dialog left by Escape, and prints `bench batch-stop <cancel|palette>
-//!   offered=<bool> listed=<bool> stopped=<bool>`, whether the operation bar and the palette go on
-//!   offering Stop once it was asked for and whether photos were left unsaved. It exits 1 unless
-//!   they are `false`, `false` and `true`.
+//!   Stop with the dialog left by Escape after an Enter that does nothing, and prints `bench
+//!   batch-stop <cancel|palette> offered=<bool> listed=<bool> stopped=<bool>`, whether the
+//!   operation bar and the palette go on offering Stop once it was asked for and whether photos
+//!   were left unsaved. It exits 1 unless they are `false`, `false` and `true`.
 //! - `COLIBRI_BENCH_MAP=1` with a folder inside `/tmp`: places four photos of the Family folder in
 //!   Zürich through the core, opens the map on the whole library, and prints `bench map fitted
 //!   zoom=<z> markers=<n> clusters=<m> photos=<p> located=<l> tiles=drawn` once it has fitted every

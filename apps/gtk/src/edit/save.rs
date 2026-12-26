@@ -282,8 +282,8 @@ pub async fn overwrite_now(window: &Rc<Window>, item: &Item) -> Result<(), Strin
 
 /// Ask for adjustments, an export preset and a folder, then lay the adjustments onto each photo
 /// selected in the grid and save them all there as the rows say, showing how far it got. Its
-/// Cancel turns to Close as the batch starts, which leaves it saving with the window's operation
-/// bar counting. The answer is the dialog's rows and its Save button, which the preset export
+/// Cancel then stops the batch, while Escape leaves it saving with the window's operation bar
+/// counting. The answer is the dialog's rows and its Save button, which the preset export
 /// drill presses.
 pub fn batch(window: &Rc<Window>) -> Option<(Rc<Output>, gtk::Button)> {
     let items = window.grid().map(|g| g.selected()).unwrap_or_default();
@@ -324,6 +324,7 @@ pub fn batch(window: &Rc<Window>) -> Option<(Rc<Output>, gtk::Button)> {
     let output = Output::new(window, folder, Target::Batch(sources.clone()), &save);
     output.add_to(&page);
     let progress = gtk::ProgressBar::builder()
+        .focusable(true)
         .show_text(true)
         .margin_start(12)
         .margin_end(12)
@@ -336,8 +337,6 @@ pub fn batch(window: &Rc<Window>) -> Option<(Rc<Output>, gtk::Button)> {
     save.connect_clicked(glib::clone!(
         #[weak]
         dialog,
-        #[weak]
-        page,
         move |save| {
             let Some(window) = weak.upgrade() else {
                 return;
@@ -357,14 +356,15 @@ pub fn batch(window: &Rc<Window>) -> Option<(Rc<Output>, gtk::Button)> {
             let folder = form.folder.borrow().clone();
             form.remember();
             save.set_sensitive(false);
-            // The progress stays readable while every row waits.
-            let mut row = page.first_child();
-            while let Some(child) = row {
-                row = child.next_sibling();
-                child.set_sensitive(false);
-            }
+            // The progress stays readable while every row over it waits.
             progress_group.set_visible(true);
-            progress_group.set_sensitive(true);
+            let mut row = progress_group.prev_sibling();
+            while let Some(child) = row {
+                child.set_sensitive(false);
+                row = child.prev_sibling();
+            }
+            // From Save, whose keyboard would go to Cancel, where Enter stops the batch.
+            progress.grab_focus();
             progress.set_text(Some(&format!("0 of {n}")));
             let busy = run_batch(
                 &window,

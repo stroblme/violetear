@@ -329,7 +329,7 @@ drill_stop() {
 }
 
 drill_batch_stop() {
-	expect 'bench batch-stop palette offered=false listed=false stopped=true' "the batch dialog's Cancel or Stop in the palette never stopped the batch, or Stop was still offered after it" \
+	expect 'bench batch-stop palette offered=false listed=false stopped=true' "the batch dialog's Cancel or Stop in the palette never stopped the batch, Enter in the dialog did or Escape never closed it, or Stop was still offered after it" \
 		on_bulk COLIBRI_BENCH_BATCH_STOP=1
 }
 

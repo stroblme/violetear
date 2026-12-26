@@ -766,8 +766,9 @@ thread_local! {
 }
 
 /// `COLIBRI_BENCH_BATCH_STOP`, on a library of thousands of photos: save them all through the
-/// batch dialog and stop that by its Cancel, then again by Stop in the palette after Escape left
-/// the dialog, and print whether the operation bar and the palette still offered Stop right after.
+/// batch dialog and stop that by its Cancel, then again by Stop in the palette after Enter did
+/// nothing and Escape left the dialog, and print whether the operation bar and the palette still
+/// offered Stop right after.
 pub fn batch_stop(window: &Rc<Window>) {
     let (window, win) = (window.clone(), window.window.downgrade());
     // The photos are links of one, a single stack otherwise.
@@ -785,6 +786,8 @@ pub fn batch_stop(window: &Rc<Window>) {
             let folder = root.with_file_name(way);
             let _ = std::fs::create_dir_all(&folder);
             output.folder.replace(folder);
+            // The keyboard on the button, as a click leaves it.
+            save.grab_focus();
             save.emit_clicked();
             let shown = || window.busy.stop_shown().then_some(());
             soon(&win, 10, "batch-stop", "Stop never showed", shown).await;
@@ -798,7 +801,11 @@ pub fn batch_stop(window: &Rc<Window>) {
                     .find(|b| b.label().as_deref() == Some("_Cancel"));
                 cancel.inspect(|cancel| cancel.emit_clicked());
             } else {
-                dialog.close();
+                super::loupe::xtest("move 550 192; focus; key Return; key Escape; sleep 0.5").await;
+                if window.window.visible_dialog().is_some() || !window.busy.stop_shown() {
+                    let why = "Escape did not leave the batch saving, or Enter stopped it";
+                    fail("batch-stop", why);
+                }
             }
             // The batch closes a dialog still there as it ends.
             drop((dialog, output, save));
