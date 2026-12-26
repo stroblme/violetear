@@ -30,6 +30,10 @@ tempfile.workspace = true
 russh = { workspace = true, optional = true }
 tokio = { workspace = true, optional = true }
 
+# To read nusb's watch for cameras plugged in, a stream that nusb has for no phone.
+[target.'cfg(target_os = "linux")'.dependencies]
+futures-core = "0.3"
+
 [dev-dependencies]
 # Itself, which gives its tests and examples the features and no build of the desktop.
 colibri-camera = { workspace = true, features = ["fake", "login"] }

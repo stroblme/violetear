@@ -61,11 +61,43 @@ pub fn find() -> Result<Vec<Found>> {
     Ok(found)
 }
 
+/// The device node udev gives a USB device, by which gvfs names a camera it mounted.
+fn node(info: &nusb::DeviceInfo) -> String {
+    let (bus, address) = (info.bus_id(), info.device_address());
+    format!("/dev/bus/usb/{bus:0>3}/{address:03}")
+}
+
+/// The Sony devices plugged in from now on, as udev tells of each, so that nothing is asked of the
+/// bus or a camera meanwhile.
+#[cfg(target_os = "linux")]
+pub struct Plugged(nusb::hotplug::HotplugWatch);
+
+#[cfg(target_os = "linux")]
+impl Plugged {
+    pub fn watch() -> Result<Plugged> {
+        nusb::watch_devices().map(Plugged).map_err(usb)
+    }
+
+    /// The device node of the next one, a camera or not, which [`find`] tells a moment later, as
+    /// its interfaces may still be missing.
+    pub async fn next(&mut self) -> Option<String> {
+        use futures_core::Stream as _;
+        loop {
+            let mut watch = std::pin::Pin::new(&mut self.0);
+            match std::future::poll_fn(|cx| watch.as_mut().poll_next(cx)).await? {
+                nusb::hotplug::HotplugEvent::Connected(info) if info.vendor_id() == SONY => {
+                    return Some(node(&info));
+                }
+                _ => {}
+            }
+        }
+    }
+}
+
 impl Found {
     /// The device node udev gives it, by which gvfs names a camera it mounted.
     pub fn device(&self) -> String {
-        let (bus, address) = (self.info.bus_id(), self.info.device_address());
-        format!("/dev/bus/usb/{bus:0>3}/{address:03}")
+        node(&self.info)
     }
 
     /// Claim its still-image interface for PTP.

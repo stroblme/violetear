@@ -47,6 +47,8 @@ pub use ptpip::PtpIp;
 pub use ptpip::serve as serve_ptpip;
 pub use settings::{EXPOSURE_BIAS, F_NUMBER, FOCUS_MODE, ISO, SETTINGS, SHUTTER_SPEED, label};
 pub use ssh::Forward;
+#[cfg(target_os = "linux")]
+pub use usb::Plugged;
 #[cfg(not(target_os = "android"))]
 pub use usb::{Found, Usb, find};
 

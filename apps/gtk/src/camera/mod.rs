@@ -1316,19 +1316,24 @@ fn descendant<T: IsA<gtk::Widget>>(widget: &gtk::Widget) -> Option<T> {
     None
 }
 
-/// Let go of the mount gvfs made of the camera at `device`, so its interface is free.
-async fn unmount(device: &str) {
-    for mount in gio::VolumeMonitor::get().mounts() {
+/// The mount gvfs made of the camera at `device`.
+pub(crate) fn mount_of(device: &str) -> Option<gio::Mount> {
+    (crate::import::mounts().mounts().into_iter()).find(|mount| {
         let of = mount.volume().and_then(|v| v.identifier("unix-device"));
         let gphoto2 = mount.root().uri_scheme().as_deref() == Some("gphoto2");
-        if gphoto2 && of.as_deref() == Some(device) {
-            let none = gio::MountOperation::NONE;
-            if let Err(e) = mount
-                .unmount_with_operation_future(gio::MountUnmountFlags::NONE, none)
-                .await
-            {
-                tracing::warn!("cannot let go of gvfs's mount of the camera: {e}");
-            }
+        gphoto2 && of.as_deref() == Some(device)
+    })
+}
+
+/// Let go of the mount gvfs made of the camera at `device`, so its interface is free.
+async fn unmount(device: &str) {
+    if let Some(mount) = mount_of(device) {
+        let none = gio::MountOperation::NONE;
+        if let Err(e) = mount
+            .unmount_with_operation_future(gio::MountUnmountFlags::NONE, none)
+            .await
+        {
+            tracing::warn!("cannot let go of gvfs's mount of the camera: {e}");
         }
     }
 }

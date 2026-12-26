@@ -850,6 +850,7 @@ dependencies = [
  "base64",
  "chrono",
  "colibri-camera",
+ "futures-core",
  "image",
  "nusb",
  "russh",
