@@ -8,6 +8,7 @@
 //! worker as it is typed. Each save is planned so, and the dialog's button reads Overwrite where
 //! it would write over a file, which only that plan lets it do.
 
+use super::save::numbered;
 use crate::start::{abbreviate, named_row};
 use crate::window::Window;
 use crate::work::{Later, off_thread};
@@ -18,7 +19,7 @@ use colibri_core::export::{
 };
 use gtk::{gdk, gio, glib};
 use std::cell::{Cell, RefCell};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::rc::{Rc, Weak};
 use std::time::Duration;
 
@@ -44,7 +45,7 @@ const SETTLE: Duration = Duration::from_millis(200);
 fn preset_file(window: &Window) -> Option<PathBuf> {
     let library = window.library().filter(|_| !window.loose.get())?;
     Some(crate::palette::state_file(
-        std::path::Path::new(&library.address()),
+        Path::new(&library.address()),
         "export-preset",
     ))
 }
@@ -239,6 +240,10 @@ impl Output {
             window: Rc::downgrade(window),
         });
         output.fill_presets(remembered(window).as_deref());
+        if let Target::One(name, Some(source)) = &output.target {
+            let text = format!("{name}{}", output.numbered(source));
+            output.name.set_text(&text);
+        }
         output.connect(window, &keep);
         output.plan();
         output
@@ -427,6 +432,13 @@ impl Output {
         )
     }
 
+    /// What follows the name of the photo at `source` in the one the save starts at
+    /// ([`numbered`]).
+    fn numbered(&self, source: &Path) -> String {
+        let (folder, _, ext) = self.wanted();
+        numbered(source, &folder, ext)
+    }
+
     /// The preset picked, `None` for None.
     fn chosen(&self) -> Option<ExportPreset> {
         let at = self.preset.selected().checked_sub(1)? as usize;
@@ -510,8 +522,16 @@ impl Output {
         let [r, g, b] = mark.color.map(|v| f32::from(v) / 255.0);
         self.color.set_rgba(&gdk::RGBA::new(r, g, b, 1.0));
         self.mark_shape.set((mark.size, mark.margin));
-        if let Target::Batch(_) = self.target {
-            self.name.set_text(&preset.template);
+        if let Target::Batch(sources) = &self.target {
+            let mut template = preset.template;
+            // Named after itself alone, a photo beside itself would be saved over itself.
+            if template == ExportOptions::default().template {
+                template += &sources
+                    .first()
+                    .map(|s| self.numbered(s))
+                    .unwrap_or_default();
+            }
+            self.name.set_text(&template);
         }
     }
 

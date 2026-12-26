@@ -102,6 +102,34 @@ fn carry(dest: &Path, meta: Meta, what: Metadata) -> colibri_core::Result<()> {
     sidecar::write(dest, &meta)
 }
 
+/// The folder the photo at `source` is saved into until another is picked, `edited` beside it, or
+/// its own where that is an `edited` already, as the phone saves a copy edited again.
+fn beside(source: &Path) -> PathBuf {
+    let folder = source.parent().unwrap_or(source);
+    match folder.ends_with(EDITED) {
+        true => folder.to_path_buf(),
+        false => folder.join(EDITED),
+    }
+}
+
+/// What follows the photo's own name in the one a save of `source` into `folder` with the
+/// extension `ext` starts at: nothing, but in the photo's own folder the first of nothing, `-1`,
+/// `-2` … that no file there has, as the phone names a copy, since a save never writes a photo
+/// over itself.
+pub(super) fn numbered(source: &Path, folder: &Path, ext: &str) -> String {
+    if source.parent() != Some(folder) {
+        return String::new();
+    }
+    let stem = source.file_stem().unwrap_or_default().to_string_lossy();
+    let mut after = String::new();
+    let mut n = 0;
+    while export::taken(&folder.join(format!("{stem}{after}.{ext}"))) {
+        n += 1;
+        after = format!("-{n}");
+    }
+    after
+}
+
 /// Ask where to save the edited photo, or the one photo in front where none is edited, and as
 /// what, then save it there.
 pub fn save_as(window: &Rc<Window>) {
@@ -119,7 +147,7 @@ pub fn save_as(window: &Rc<Window>) {
     // A photo saves into `edited` beside it, and one elsewhere into the Pictures folder here,
     // until another is picked.
     let here = match local {
-        Some(_) => source.parent().map(|p| p.join(EDITED)).unwrap_or_default(),
+        Some(_) => beside(&source),
         None => {
             glib::user_special_dir(glib::UserDirectory::Pictures).unwrap_or_else(glib::home_dir)
         }
@@ -269,8 +297,7 @@ pub fn batch(window: &Rc<Window>) -> Option<(Rc<Output>, gtk::Button)> {
     }
     let root = window.library()?.local()?.root().to_path_buf();
     let first = root.join(items[0].rel());
-    let here = first.parent().map(|p| p.join(EDITED)).unwrap_or_default();
-    let folder = window.edit.folder.borrow().clone().unwrap_or(here);
+    let folder = (window.edit.folder.borrow().clone()).unwrap_or_else(|| beside(&first));
     let n = items.len();
     let title = match n {
         1 => "Apply a Preset to One Photo".to_string(),
@@ -490,5 +517,26 @@ mod tests {
         let outside = tempfile::tempdir().unwrap();
         assert_eq!(made_in(root, &outside.path().join(EDITED)), None);
         assert_eq!(made_in(root, root), None);
+    }
+
+    /// A save edited again goes beside itself, under the next name no file there has.
+    #[test]
+    fn a_photo_in_an_edited_folder_is_saved_beside_itself() {
+        let root = tempfile::tempdir().unwrap();
+        let (photo, folder) = (root.path().join("a.jpg"), root.path().join(EDITED));
+        assert_eq!(beside(&photo), folder);
+        std::fs::create_dir(&folder).unwrap();
+        let saved = folder.join("a.jpg");
+        std::fs::write(&saved, "x").unwrap();
+        assert_eq!(
+            numbered(&photo, &folder, "jpg"),
+            "",
+            "the button asks to overwrite"
+        );
+        assert_eq!(beside(&saved), folder);
+        assert_eq!(numbered(&saved, &folder, "jpg"), "-1");
+        assert_eq!(numbered(&saved, &folder, "png"), "");
+        std::fs::write(folder.join("a-1.jpg"), "x").unwrap();
+        assert_eq!(numbered(&saved, &folder, "jpg"), "-2");
     }
 }
