@@ -275,14 +275,17 @@ It follows the [GNOME Human Interface Guidelines](https://developer.gnome.org/hi
   Its matrices are scaled so that Rec.2020's white has no colour at all in Oklab, and a pixel whose channels end within a rounding of each other is written as one value, so a photo without colour comes out with red, green and blue equal in every pixel.
   Each band of a pixel stage works with its own copy of the stage's closure, since with a shared one the compiler reads its tables again after every pixel's write, which made the colour stage three times as slow.
 - **Lens correction** comes first and looks the photo's profile up in LensFun's database by the camera and lens its EXIF names, through the `lensfun` crate, a pure-Rust port (LGPL-3.0) that bundles the database (CC-BY-SA 3.0) into the binary.
-  A compact or a phone that names no lens, or one LensFun does not know, gets the only one LensFun holds on the mount of its body alone, which darktable does too, while a phone's other cameras, which share its name, get none, as their focal length differs.
+  A compact or a phone that names no lens, or one LensFun does not know, gets the one LensFun holds on the mount of its body alone, which darktable does too, while a phone's other cameras, which share its name, get none, as their focal length differs.
+  Where that mount holds a converter, a macro distance or another profile of the lens beside it, as for 75 cameras, it is the one LensFun labels as the fixed lens, the camera's own by itself, where darktable takes the shortest name.
+  The Sony F707, F717, S75 and S85 get none, as all four call themselves Cybershot and lie on two mounts (2026-12-26).
+  A profile whose name says it was measured on CHDK's DNGs corrects a RAW alone, which 17 cameras have, and the 11 of them that have no other get none for a JPEG.
   The only lens LensFun holds for the Galaxy S7 edge and the Note 8 is one to clip on, which its name alone tells, as photos through it have the phone's own focal length, so they get none.
   LensFun refuses a lens calibrated on a sensor more than 4 % smaller than the camera's, which leaves the IXUS 95 IS, the CX7525 and the D-Lux 3 without theirs, as in darktable.
   A focal length beyond the profile's calibrated ones takes the nearest of them.
   Each output pixel finds its source through the distortion model for green and the TCA model from there for red and blue, takes the vignetting gain of that point and is sampled with Catmull-Rom bicubic interpolation.
   A photo without any colour is left out of the TCA correction, as darktable leaves a monochrome one, since moving its red and blue would only make fringes, and a part of a photo goes by the whole photo there.
   The vignetting is corrected for the distance to the subject that the EXIF states, held to the ones the lens was calibrated at, and for 1000 m where it states none or LensFun finds no calibration near it.
-  That distance is read from the file as a photo is first rendered, so the index holds none.
+  That distance comes with the photo's decode, from the EXIF it holds already, so the index holds none and a library elsewhere is not asked for the file again.
   A photo with transparency has its colours weighted by their alpha there, the premultiplied alpha of Porter and Duff, so what a pixel that shows nothing holds never fringes its neighbours, and an opaque photo is spared it.
   The source points are worked out on a grid of 8 pixels and interpolated in between, and the photo is scaled about its centre until its border lands inside the source, the best fit darktable's auto scale finds.
   No lens of the database states a centre or a rotation of its own, so the photo's centre stands for the lens's, and a test fails once one states a centre.
@@ -316,6 +319,7 @@ It follows the [GNOME Human Interface Guidelines](https://developer.gnome.org/hi
   A save keeps no stage's output and runs the stages in place on the whole photo.
 - **A part of the photo** renders through the same stages, as darktable's full-resolution preview does (`Pipeline::part`), each stage told where its pixels lie in the whole photo, so the lens's centre, the spots and the detail stages' radii are the whole photo's.
   It takes the lens profile that the preview's pipeline found, so lens correction turned on while zoomed corrects the part too.
+  Whether the photo has no colour is found once, as it is decoded whole, since that reads every pixel of a grey one, which each new part of 24 MP spent about 13 ms on before.
   Its input is the part of the whole decode that the stages read, widened from the output's part back through the geometry, sharpening, noise reduction, the spots under it with their sources and the lens's distortion, and the part renders as the whole photo would, cut to it, which a test pins down.
   On a synthetic 24 MP photo a 1400 × 900 part at 100 % took 100 ms to cut and first render with the colour stages and 360 ms with lens correction and every detail stage on, and an exposure move 33 ms and 76 ms after, on AMCOMP at a load of 5 (2026-12-18).
 - **Adjustments** (`Params`) are plain data with serde, each slider from −1 to 1 and exposure in EV, so a preset is their TOML, an older preset reads with defaults for what it lacks and a newer one's unknown key is passed over, since a config that did not parse would be moved aside whole.
@@ -402,6 +406,8 @@ It follows the [GNOME Human Interface Guidelines](https://developer.gnome.org/hi
   The drills draw the same world, and the map drill fails unless the fitted view's tiles are asked of the bundled source, which answers at once, so libshumate 1.7's `map-loaded` may come before the drill could hear it.
 - **Decoding** reads JPEG, PNG, TIFF, WebP and the first frame of a GIF through `image` in the core, with no system C library, so the remote `colibri-cli` decodes the same way.
   Each photo is turned upright by its EXIF orientation and converted by `moxcms` from its embedded ICC profile, or from sRGB without one, into linear Rec.2020 f32 that keeps values outside 0–1.
+  A JPEG without a profile whose EXIF names Adobe RGB, by the `R03` of DCF's option files in its InteroperabilityIndex, is read in that space and saved with its profile, while an uncalibrated ColorSpace without an index names none and stays sRGB, as in darktable.
+  The colour of a matrix profile is the sum of what its three channels add, so an 8-bit photo converts through a table of what each level adds, in about 6 ns a pixel where moxcms's exact way takes 58 to 92 on AMCOMP at a load of 32 (2026-12-27), and one whose profile holds a table of colours goes that way still.
   A PNG's colour space comes from its cICP, iCCP, sRGB or gAMA with cHRM, in the order the PNG specification ranks them, while a cICP of a transfer moxcms has no curve for, as PQ's or HLG's, is passed over.
   A grey photo converts through its grey profile, and a CMYK JPEG or TIFF through its CMYK profile into 16-bit Rec.2020, its ink read past `image`, which turns CMYK into RGB by a formula of its own.
   An sRGB profile whose curve is stored as samples, as older embedded ones are, converts as moxcms's parametric sRGB, since moxcms would take samples through tables over 1 % off in the shadows.
@@ -451,11 +457,15 @@ It follows the [GNOME Human Interface Guidelines](https://developer.gnome.org/hi
   On a 2048 px preview it takes 13 to 26 ms of processor time over all threads, and 50 where half the colours lie outside, which the conversion's rounding, a library call before, gave back, so the conversion took 12 to 15 ms where it had taken 14 to 15, on AMCOMP at a load of 11 (2026-12-26).
 - **Thumbnails** live in the freedesktop thumbnail cache (`~/.cache/thumbnails`) that GNOME Files and Loupe share, named by the MD5 of the photo's URI escaped as GLib escapes it.
   A thumbnail is valid while its `Thumb::URI` and `Thumb::MTime` match the photo, and its `Thumb::Size` too where it has one, so one another app made is used as it is.
-  A new one is written to a temp file renamed into place, at the spec's smallest size that holds the requested edge, in sRGB through moxcms's fast 8-bit path, which clips a colour outside it.
+  A new one is written to a temp file renamed into place, at the spec's smallest size that holds the requested edge, in sRGB.
+  A photo in sRGB and a grey one go there through moxcms's fast 8-bit path, and a colour photo in any other space through linear light, so that its thumbnail shows what the loupe does where that path would clip a colour outside sRGB.
+  A 24 MP JPEG in Display P3 or Adobe RGB takes 6 % longer for it at 1024 px, 0.47 s in place of 0.44 on one thread, and 1 % at 256 px, on AMCOMP at a load of 32 to 39 (2026-12-27).
   A batch makes one file per core on threads of its own, apart from the global pool the engine renders on, so a slider's render never waits behind a batch.
   Where a quarter of the available memory holds fewer whole photos of 100 MB than there are cores, it makes only that many at once, which a phone needs and a desktop rarely meets.
-  A RAW's is made from its embedded picture or its development, and for a RAW or a video a larger one the cache holds stands in, the nearest first, while a smaller one stands in for a video alone, in the grid until one is made at the size its cells ask for.
-  A RAW the cache holds a smaller one of gets its own at the size asked for, with the smaller one told first so a cell shows it meanwhile, and keeps the smaller one where the RAW holds no larger picture.
+  A RAW's is made from its embedded picture, or from its development where it holds none or one that only fills a smaller of the spec's sizes, as the 128 × 96 one of a CHDK dump does, unless the development fails or comes out smaller still.
+  Of 186 CC0 RAWs that develops 13 for the size of 256 px, 25 for 512 and 30 for 1024, in 6 to 740 ms each, and none whose picture is 640 px or longer (2026-12-26).
+  For a RAW or a video a larger one the cache holds stands in, the nearest first, while a smaller one stands in for a video alone, in the grid until one is made at the size its cells ask for.
+  A RAW the cache holds a smaller one of gets its own at the size asked for, with the smaller one told first so a cell shows it meanwhile, and keeps the smaller one where the RAW holds no larger picture and does not develop.
   One that holds no picture is therefore developed again as a zoom of the grid reaches the next size.
   A video's is its first frame, or the one a third in where the first is plain, as of a clip that fades in, and plain is a frame whose colours each vary no more than GNOME's video thumbnailer calls boring (`thumb::plain`).
   The app draws it from a muted `GtkMediaFile` that is never shown, through GTK's own GStreamer, and hands it to the core to write (`thumb::store`), since the core links no GStreamer and the system's thumbnailers would need bubblewrap.
