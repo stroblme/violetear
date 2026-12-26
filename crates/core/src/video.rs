@@ -194,7 +194,10 @@ fn spelled(text: &str) -> Option<NaiveDateTime> {
 
 /// The boxes in `within` by their kind and where their bodies lie, up to one that does not fit or
 /// the first fragment of a movie in fragments, which hold its media alone, one behind the other.
-fn boxes(file: &mut (impl Read + Seek), within: Range<u64>) -> Vec<([u8; 4], Range<u64>)> {
+pub(crate) fn boxes(
+    file: &mut (impl Read + Seek),
+    within: Range<u64>,
+) -> Vec<([u8; 4], Range<u64>)> {
     let mut found = Vec::new();
     let mut at = within.start;
     while at < within.end
@@ -210,13 +213,13 @@ fn boxes(file: &mut (impl Read + Seek), within: Range<u64>) -> Vec<([u8; 4], Ran
 }
 
 /// The body of the first of `boxes` of `kind`.
-fn named(boxes: &[([u8; 4], Range<u64>)], kind: &[u8; 4]) -> Option<Range<u64>> {
+pub(crate) fn named(boxes: &[([u8; 4], Range<u64>)], kind: &[u8; 4]) -> Option<Range<u64>> {
     let (_, body) = boxes.iter().find(|(k, _)| k == kind)?;
     Some(body.clone())
 }
 
 /// The bytes of `body`, `None` for one longer than [`LONGEST`].
-fn whole(file: &mut (impl Read + Seek), body: Range<u64>) -> Option<Vec<u8>> {
+pub(crate) fn whole(file: &mut (impl Read + Seek), body: Range<u64>) -> Option<Vec<u8>> {
     let len = Some(body.end - body.start).filter(|len| *len <= LONGEST)?;
     let mut bytes = vec![0; len as usize];
     file.seek(SeekFrom::Start(body.start)).ok()?;

@@ -3,6 +3,8 @@
 
 use std::io::{Read, Seek, SeekFrom};
 
+use crate::video::{boxes, named, whole};
+
 /// The width and height the PNG, JPEG, GIF, WebP or TIFF in `file` declares, as stored (before
 /// any EXIF turn), or `None` for any other file and one cut short of its header.
 pub fn read(file: &mut (impl Read + Seek)) -> Option<(u32, u32)> {
@@ -29,6 +31,60 @@ pub fn read(file: &mut (impl Read + Seek)) -> Option<(u32, u32)> {
         [b'M', b'M', 0, 42] => tiff(file, true),
         _ => None,
     }
+}
+
+/// The size the primary picture of the HEIF or the AVIF in `file` is shown at, its `ispe` turned
+/// as its `irot` says (ISO/IEC 23008-12), or `None` for any other file.
+// ponytail: a `clap`, which crops it, is passed over, and its two fractions are the upgrade.
+pub fn heif(file: &mut (impl Read + Seek)) -> Option<(u32, u32)> {
+    if &bytes::<8>(file, 0)?[4..] != b"ftyp" {
+        return None;
+    }
+    let end = file.seek(SeekFrom::End(0)).ok()?;
+    let meta = named(&boxes(file, 0..end), b"meta")?;
+    let meta = boxes(file, meta.start + 4..meta.end);
+    let primary = whole(file, named(&meta, b"pitm")?)?;
+    let mut primary = &primary[..];
+    let wide = number(&mut primary, 4)? >> 24 != 0;
+    let primary = number(&mut primary, if wide { 4 } else { 2 })?;
+    let iprp = boxes(file, named(&meta, b"iprp")?);
+    let properties = boxes(file, named(&iprp, b"ipco")?);
+    let (mut size, mut turned) = (None, false);
+    for (_, of) in iprp.iter().filter(|(kind, _)| kind == b"ipma") {
+        let of = whole(file, of.clone())?;
+        let mut of = &of[..];
+        let head = number(&mut of, 4)?;
+        let (wide, long) = (head >> 24 != 0, head & 1 != 0);
+        for _ in 0..number(&mut of, 4)? {
+            let item = number(&mut of, if wide { 4 } else { 2 })?;
+            for _ in 0..number(&mut of, 1)? {
+                // Counted from one, behind a bit that says a reader must know it.
+                let at = match long {
+                    true => number(&mut of, 2)? & 0x7FFF,
+                    false => number(&mut of, 1)? & 0x7F,
+                };
+                let property = (at.checked_sub(1)).and_then(|at| properties.get(at as usize));
+                let Some((kind, body)) = property.filter(|_| item == primary) else {
+                    continue;
+                };
+                if kind == b"ispe" {
+                    let sides = bytes::<8>(file, body.start + 4)?;
+                    let mut sides = &sides[..];
+                    size = Some((number(&mut sides, 4)?, number(&mut sides, 4)?));
+                } else if kind == b"irot" {
+                    turned = bytes::<1>(file, body.start)?[0] & 1 != 0;
+                }
+            }
+        }
+    }
+    size.map(|(w, h)| if turned { (h, w) } else { (w, h) })
+}
+
+/// The big-endian number in the first `n` of `bytes`, at most four, which it takes off them.
+fn number(bytes: &mut &[u8], n: usize) -> Option<u32> {
+    let (number, rest) = bytes.split_at_checked(n)?;
+    *bytes = rest;
+    Some(number.iter().fold(0, |sum, b| sum << 8 | u32::from(*b)))
 }
 
 /// A JPEG's frame header (SOF0 to SOF15), the segment before its image data that says its size.

@@ -49,9 +49,7 @@ pub fn read(path: &Path) -> Result<Exif> {
             Exif::default()
         }
     };
-    if out.width == 0 || out.height == 0 {
-        (out.width, out.height) = dimensions::read(&mut file).unwrap_or_default();
-    }
+    size(&mut out, &mut file);
     Ok(out)
 }
 
@@ -76,10 +74,18 @@ pub fn read_head(head: &[u8]) -> (Exif, bool) {
             (Exif::default(), !whole && !shows_none(head))
         }),
     };
-    if out.width == 0 || out.height == 0 {
-        (out.width, out.height) = dimensions::read(&mut Cursor::new(head)).unwrap_or_default();
-    }
+    size(&mut out, &mut Cursor::new(head));
     (out, cut)
+}
+
+/// Give `exif` the size the header of `file` declares wherever it says none itself, and a HEIF's
+/// and an AVIF's always, which the file turns upright and not its EXIF (ISO/IEC 23008-12).
+fn size(exif: &mut Exif, file: &mut (impl Read + Seek)) {
+    if let Some((width, height)) = dimensions::heif(file) {
+        (exif.width, exif.height, exif.orientation) = (width, height, 1);
+    } else if exif.width == 0 || exif.height == 0 {
+        (exif.width, exif.height) = dimensions::read(file).unwrap_or_default();
+    }
 }
 
 /// The fraction of its second a photo was taken in, as its camera writes the digits, and `None`
@@ -149,9 +155,7 @@ pub fn read_tiff(file: &mut (impl Read + Seek)) -> Option<Exif> {
         .or_else(|e| e.distill_partial_result(|errors| tracing::debug!("EXIF: {errors:?}")))
         .ok()?;
     let mut out = fill(&exif);
-    if out.width == 0 || out.height == 0 {
-        (out.width, out.height) = dimensions::read(file).unwrap_or_default();
-    }
+    size(&mut out, file);
     Some(out)
 }
 
@@ -801,6 +805,27 @@ mod tests {
         assert_eq!(read_head(&bytes[..64 << 10]), (whole, false));
         let unknown = [b"FUJIFILMCCD-RAW ", &[0; 100][..]].concat();
         assert_eq!(read_head(&unknown), (Exif::default(), false));
+    }
+
+    /// A HEIF and an AVIF say the size they are shown at, their own turn done, from the head as
+    /// from the file.
+    #[test]
+    fn a_heifs_size_is_its_primary_pictures_turned_as_it_says() {
+        let dir = tempfile::tempdir().unwrap();
+        for (name, brand, quarters, size) in [
+            ("IMG_1.HEIC", b"heic", 0, (4032, 3024)),
+            ("IMG_2.HEIC", b"heic", 3, (3024, 4032)),
+            ("IMG_3.avif", b"avif", 2, (4032, 3024)),
+        ] {
+            let path = dir.path().join(name);
+            let bytes = crate::testing::heif(brand, quarters);
+            std::fs::write(&path, &bytes).unwrap();
+            let whole = read(&path).unwrap();
+            let shown = (whole.width, whole.height);
+            assert_eq!((shown, whole.orientation), (size, 1), "{name}");
+            assert_eq!(read_head(&bytes[..64 << 10]).0, whole, "{name}");
+            assert_eq!(read_head(&bytes[..150]).0, Exif::default(), "{name}");
+        }
     }
 
     /// A video says when it was filmed and where, and lies upright, whatever its extension's case.

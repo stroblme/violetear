@@ -280,6 +280,32 @@ pub fn orf(taken: &str) -> Vec<u8> {
     out
 }
 
+/// A HEIF, or an AVIF where `brand` says so, without a picture in it, whose primary item is
+/// 4032 × 3024 and shown turned by `quarters` of a turn, beside a thumbnail that is not.
+pub fn heif(brand: &[u8; 4], quarters: u8) -> Vec<u8> {
+    let boxed = crate::raw::boxed;
+    let size = |w: u32, h: u32| boxed(b"ispe", &[&[0; 4], &w.to_be_bytes(), &h.to_be_bytes()]);
+    let turn = boxed(b"irot", &[&[quarters]]);
+    let properties = boxed(b"ipco", &[&size(320, 240), &turn, &size(4032, 3024)]);
+    // The items by their number, each with how many properties it has and which, a must marked.
+    let of = boxed(
+        b"ipma",
+        &[&[0; 4], &[0, 0, 0, 2, 0, 1, 1, 1, 0, 7, 2, 3, 0x82]],
+    );
+    let meta = [
+        &[0; 4][..],
+        &boxed(b"hdlr", &[&[0; 8], b"pict", &[0; 13]]),
+        &boxed(b"pitm", &[&[0, 0, 0, 0, 0, 7]]),
+        &boxed(b"iprp", &[&properties, &of]),
+    ];
+    [
+        boxed(b"ftyp", &[brand, &[0; 4], b"mif1", brand]),
+        boxed(b"meta", &meta),
+        boxed(b"mdat", &[&[0; 80 << 10]]),
+    ]
+    .concat()
+}
+
 /// A video as a phone writes one, its movie box after a megabyte of media, filmed at `created` as
 /// a movie box counts it, in seconds since 1904 in UTC, 1920 × 1080 on its side, with `said` as
 /// the boxes that say the rest.
