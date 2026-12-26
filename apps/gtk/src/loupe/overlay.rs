@@ -3,14 +3,14 @@
 //!
 //! Every point is the engine's own, so nothing here is in screen pixels once a drag ends. The
 //! crop is normalised to the turned frame, which the crop tool shows uncropped, where a warp
-//! leaves the largest rectangle inside the photo (`crop::region`). Discs sit on the source,
-//! normalised to its width and height with radii in its short edge, and reach the screen through
-//! `geometry::from_source` and back through `geometry::to_source`.
+//! leaves the largest rectangle inside the photo (`crop::region`). Discs sit on the photo as it
+//! was shot, normalised to its width and height with radii in its short edge, and reach the screen
+//! through the lens correction and `geometry::from_source`.
 
 use super::Loupe;
 use super::stage::{Grab, MIN_CROP, Stage, cursor, levelling, stroke};
 use crate::decodes::Shown;
-use colibri_core::develop::{Disc, Params, Spot, SpotKind, crop};
+use colibri_core::develop::{Disc, LensCorrection, Params, Spot, SpotKind, crop};
 use gtk::prelude::*;
 use gtk::{cairo, gdk};
 use std::cell::{Cell, RefCell};
@@ -332,12 +332,19 @@ impl Loupe {
         Some([x + (pw - w) / 2.0, y + (ph - h) / 2.0, w, h])
     }
 
-    /// Where the drawing goes: the photo's place in the area, the preview's size and the
-    /// geometry of what is shown.
+    /// Where the drawing goes: the photo's place in the area, the preview's size, and the lens
+    /// correction and the geometry of what is shown.
     fn stage(&self) -> Option<Stage> {
+        let (width, height) = self.source_size()?;
         Some(Stage {
             rect: self.image_rect()?,
-            size: self.source_size()?,
+            size: (width, height),
+            lens: LensCorrection::new(
+                &self.params().lens,
+                self.lens_profile().as_ref(),
+                width,
+                height,
+            ),
             geometry: self.shown_geometry(),
         })
     }

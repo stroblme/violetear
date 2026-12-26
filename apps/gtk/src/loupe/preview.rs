@@ -265,8 +265,8 @@ pub(super) struct Rendered {
     pub(super) rel: String,
     pub(super) texture: gdk::Texture,
     geometry: Geometry,
-    /// The photo's lens in LensFun, which the part in view is corrected with too.
-    pub(super) profile: Option<LensProfile>,
+    /// The photo's lens in LensFun.
+    profile: Option<LensProfile>,
 }
 
 /// The loupe's side of the renders.
@@ -514,6 +514,14 @@ impl Loupe {
             more: false,
             pixels: None,
         })
+    }
+
+    /// The photo shown's lens in LensFun, once a render has found it, which the part in view is
+    /// corrected with and the tools draw through.
+    pub(super) fn lens_profile(&self) -> Option<LensProfile> {
+        let rendered = self.preview.rendered.borrow();
+        let rel = self.item()?.rel();
+        rendered.as_ref().filter(|r| r.rel == rel)?.profile.clone()
     }
 
     /// The geometry of what the picture shows, which the tools draw through.

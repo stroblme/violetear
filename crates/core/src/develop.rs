@@ -51,7 +51,7 @@ pub use detail::Detail;
 pub use geometry::Geometry;
 pub use histogram::Histogram;
 pub use history::History;
-pub use lens::{Lens, LensInfo, Profile as LensProfile};
+pub use lens::{Correction as LensCorrection, Lens, LensInfo, Profile as LensProfile};
 pub use looks::{Look, looks};
 pub use retouch::{Disc, Retouch, Spot, SpotKind};
 pub(crate) use scene::REC2020_TO_XYZ;
@@ -288,7 +288,10 @@ impl Stage {
                 Some(src) => lens::apply(&params.lens, lens, frame, src, dst),
                 None => lens::apply(&params.lens, lens, frame, &std::mem::take(dst), dst),
             },
-            Stage::Retouch => retouch::apply(&params.retouch, frame, dst),
+            Stage::Retouch => {
+                let placed = lens::placed(&params.retouch, &params.lens, lens, frame.size);
+                retouch::apply(&placed, frame, dst);
+            }
             Stage::Denoise => detail::denoise(&params.detail, short, src, dst, planes),
             Stage::Scene => map(data, &mut dst.data, scene::prepare(params)),
             Stage::Tone => map(data, &mut dst.data, tone::prepare(params.tone)),
@@ -348,7 +351,8 @@ fn reach(
         rect = grow(rect, detail::denoise_reach(&params.detail, short) + 1);
     }
     if !params.retouch.is_identity() {
-        rect = retouch::reach(&params.retouch, size, rect);
+        let placed = lens::placed(&params.retouch, &params.lens, profile, size);
+        rect = retouch::reach(&placed, size, rect);
     }
     if !params.lens.is_identity(profile) {
         rect = lens::reach(&params.lens, profile, size, rect);
@@ -1400,6 +1404,40 @@ mod tests {
                     }
                 }
             }
+        }
+    }
+
+    /// A dark dot near a corner, which lens correction moves by more than its size, stays under the
+    /// spot that hides it whatever the lens corrects, in a preview, a part and a save.
+    #[test]
+    fn a_spot_stays_on_its_content_as_lens_correction_goes_on() {
+        let photo = paint(1200, 800, |x, y| {
+            let dot = (x as f32 - 96.0).hypot(y as f32 - 80.0) < 4.0;
+            [if dot { 0.0 } else { 0.5 }; 3]
+        });
+        let canon = lens::tests::canon();
+        let dots = |image: &Rgba32F| image.data.iter().filter(|v| **v < 0.4).count();
+        for distortion in [false, true] {
+            let mut params = Params::default();
+            params.lens.enabled = true;
+            params.lens.distortion = distortion;
+            let mut preview = Pipeline::new(photo.clone()).with_lens(canon.clone());
+            assert!(dots(preview.render(&params)) > 0, "the dot is in view");
+            params.retouch.spots.push(Spot {
+                kind: SpotKind::Clone,
+                dst: Disc {
+                    centre: [96.5 / 1200.0, 80.5 / 800.0],
+                    radius: 7.0 / 800.0,
+                },
+                src: [0.2, 0.1],
+            });
+            assert_eq!(dots(preview.render(&params)), 0);
+            let (profile, out) = (lens::find(&canon), [0, 0, 300, 200]);
+            let mut part = Pipeline::part(&photo, 1.0, profile, &params, out).unwrap();
+            assert_eq!(dots(part.render(&params)), 0);
+            let mut saved = photo.clone();
+            apply(&mut saved, &params, &canon);
+            assert_eq!(dots(&saved), 0);
         }
     }
 

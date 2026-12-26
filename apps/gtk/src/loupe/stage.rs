@@ -4,7 +4,7 @@
 use super::overlay::Tool;
 use colibri_core::develop::crop::{self, Edges};
 use colibri_core::develop::geometry::{self, Crop};
-use colibri_core::develop::{Geometry, Params, Spot};
+use colibri_core::develop::{Geometry, LensCorrection, Params, Spot};
 use gtk::cairo;
 
 /// The cursor over what a press would take.
@@ -61,11 +61,12 @@ pub(super) fn levelling(dx: f64, dy: f64) -> f32 {
     angle as f32
 }
 
-/// What the tools draw through: the photo's place in the area, the preview's size and the
-/// geometry of what is shown.
+/// What the tools draw through: the photo's place in the area, the preview's size, and the lens
+/// correction and the geometry of what is shown.
 pub(super) struct Stage {
     pub rect: [f64; 4],
     pub size: (u32, u32),
+    pub lens: LensCorrection,
     pub geometry: Geometry,
 }
 
@@ -88,12 +89,14 @@ impl Stage {
             return None;
         }
         let (w, h) = self.size;
-        Some(geometry::to_source(w, h, &self.geometry, point))
+        let corrected = geometry::to_source(w, h, &self.geometry, point);
+        Some(self.lens.to_shot(corrected))
     }
 
     pub fn source_to_area(&self, point: [f32; 2]) -> (f64, f64) {
         let (w, h) = self.size;
-        self.output_to_area(geometry::from_source(w, h, &self.geometry, point))
+        let corrected = self.lens.from_shot(point);
+        self.output_to_area(geometry::from_source(w, h, &self.geometry, corrected))
     }
 
     /// A radius in the source's short edge as the area's pixels at the source's `centre`, the
@@ -290,6 +293,8 @@ pub(super) fn stroke(cr: &cairo::Context, width: f64, colour: Option<[f64; 3]>) 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::loupe::split::tests::case;
+    use colibri_core::develop::{Lens, Pipeline};
 
     #[test]
     fn a_line_is_levelled_by_the_angle_it_is_off() {
@@ -301,6 +306,26 @@ mod tests {
         assert!((levelling(5.0, 100.0) + 2.862).abs() < 1e-3, "near upright");
     }
 
+    /// A disc near a corner is drawn where lens correction puts its content, and a press there
+    /// takes that content.
+    #[test]
+    fn a_disc_is_drawn_where_the_lens_correction_puts_its_content() {
+        let (photo, lens, [distortion, _]) = case();
+        let pipeline = Pipeline::new((*photo).clone()).with_lens(lens);
+        let stage = |lens: &Lens| Stage {
+            rect: [0.0, 0.0, 600.0, 400.0],
+            size: (600, 400),
+            lens: LensCorrection::new(lens, pipeline.lens_profile(), 600, 400),
+            geometry: Geometry::default(),
+        };
+        let (shot, corrected) = (stage(&Lens::default()), stage(&distortion.lens));
+        let point = [0.06, 0.08];
+        let (a, b) = (shot.source_to_area(point), corrected.source_to_area(point));
+        assert!((a.0 - b.0).hypot(a.1 - b.1) > 5.0, "{a:?} {b:?}");
+        let [x, y] = corrected.area_to_source(b).unwrap();
+        assert!((x - point[0]).hypot(y - point[1]) < 1e-4, "{x} {y}");
+    }
+
     /// A disc's radius on screen is the photo's scale where it lies, which a keystone changes
     /// away from the centre.
     #[test]
@@ -308,6 +333,7 @@ mod tests {
         let flat = Stage {
             rect: [0.0, 0.0, 600.0, 400.0],
             size: (600, 400),
+            lens: LensCorrection::new(&Lens::default(), None, 600, 400),
             geometry: Geometry::default(),
         };
         assert!((flat.radius([0.2, 0.3], 0.05) - 20.0).abs() < 1e-3);

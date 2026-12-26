@@ -212,13 +212,12 @@ impl Loupe {
         state.last.replace(asked);
         let seq = state.asked.get() + 1;
         state.asked.set(seq);
-        let profile = (self.preview.rendered.borrow().as_ref()).and_then(|r| r.profile.clone());
         let kind = self.item().map_or(Kind::Image, |i| i.photo().kind);
         let part = [x0 / fw, y0 / fh, x1 / fw, y1 / fh];
         self.preview.put_part(Ask::Render(Box::new(Job {
             rel,
             whole,
-            profile,
+            profile: self.lens_profile(),
             kind,
             params,
             scale,

@@ -15,10 +15,11 @@
 //! takes the photo's centre for the lens's, as LensFun's database holds no lens that states
 //! another one or a rotation, which a test tells of once one does.
 //!
-//! The stage comes first, so the retouching's spots lie in the corrected photo's coordinates.
-//! Turning the correction on or off after placing spots moves the content under them by the
-//! distortion, a few pixels near the corners.
+//! The stage comes first, while the retouching's spots lie on the photo as it was shot, so
+//! [`placed`] takes each to where the correction puts its content, and turning the correction on
+//! or off leaves every spot on what it was placed on.
 
+use std::borrow::Cow;
 use std::path::Path;
 use std::sync::OnceLock;
 
@@ -26,7 +27,7 @@ use rayon::prelude::*;
 use serde::{Deserialize, Serialize};
 
 use super::geometry::{bicubic, catmull_rom, index, taps};
-use super::{Frame, Rgba32F};
+use super::{Disc, Frame, Retouch, Rgba32F};
 use crate::photo::Exif;
 
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
@@ -209,7 +210,6 @@ pub(super) fn apply(
     src: &Rgba32F,
     dst: &mut Rgba32F,
 ) {
-    let profile = profile.filter(|_| lens.corrects());
     let (width, height) = frame.size;
     Correction::new(lens, profile, width, height).run(src, dst, frame);
 }
@@ -223,7 +223,6 @@ pub(super) fn reach(
     (width, height): (u32, u32),
     rect: [i64; 4],
 ) -> [i64; 4] {
-    let profile = profile.filter(|_| lens.corrects());
     let correction = Correction::new(lens, profile, width, height);
     if !(correction.distortion || correction.tca) {
         return rect;
@@ -250,9 +249,31 @@ pub(super) fn reach(
     ]
 }
 
+/// `retouch`, whose spots lie on the photo as it was shot, with each where `lens` and its `profile`
+/// put its content in the corrected photo of `size`.
+pub(super) fn placed<'a>(
+    retouch: &'a Retouch,
+    lens: &Lens,
+    profile: Option<&Profile>,
+    (width, height): (u32, u32),
+) -> Cow<'a, Retouch> {
+    let correction = Correction::new(lens, profile, width, height);
+    if !correction.distortion || retouch.is_identity() {
+        return Cow::Borrowed(retouch);
+    }
+    let mut placed = retouch.clone();
+    let place = |disc: &mut Disc| *disc = correction.disc_from_shot(*disc);
+    for spot in &mut placed.spots {
+        place(&mut spot.dst);
+        spot.src = correction.from_shot(spot.src);
+    }
+    placed.red_eye.iter_mut().for_each(place);
+    Cow::Owned(placed)
+}
+
 /// The corrections set up for a photo's size, those of its profile that LensFun holds
 /// calibrations for and the manual vignetting.
-struct Correction {
+pub struct Correction {
     modifier: Option<lensfun::Modifier>,
     distortion: bool,
     tca: bool,
@@ -270,7 +291,8 @@ const BORDER: usize = 64;
 const CELL: usize = 8;
 
 impl Correction {
-    fn new(lens: &Lens, profile: Option<&Profile>, width: u32, height: u32) -> Correction {
+    /// What `lens` corrects of a `width` × `height` photo whose lens resolved to `profile`.
+    pub fn new(lens: &Lens, profile: Option<&Profile>, width: u32, height: u32) -> Correction {
         let mut correction = Correction {
             modifier: None,
             distortion: false,
@@ -281,7 +303,7 @@ impl Correction {
             // LensFun's pixel coordinates put pixel centres at whole numbers.
             centre: [(width as f32 - 1.0) / 2.0, (height as f32 - 1.0) / 2.0],
         };
-        if let Some(p) = profile {
+        if let Some(p) = profile.filter(|_| lens.corrects()) {
             // LensFun's `reverse` set false corrects the photo and true imitates the lens, which the
             // tests below pin down.
             let at = |focal| lensfun::Modifier::new(p.lens, focal, p.crop, width, height, false);
@@ -342,6 +364,60 @@ impl Correction {
             m.apply_geometry_distortion(p[0], p[1], 1, 1, &mut out);
         }
         out
+    }
+
+    /// The corrected photo's `point`, normalised, as it lies in the photo as it was shot.
+    pub fn to_shot(&self, point: [f32; 2]) -> [f32; 2] {
+        // A pixel's centre is a half in from its corner, and LensFun's whole number.
+        let [w, h] = self.centre.map(|c| 2.0 * c + 1.0);
+        let s = self.sources(point[0] * w - 0.5, point[1] * h - 0.5);
+        [(s[2] + 0.5) / w, (s[3] + 0.5) / h]
+    }
+
+    /// The other way round, by halving how far out along its line from the centre the point can
+    /// lie, up to the frame's edge, since a model may turn back beyond it. A point that the
+    /// correction pushes out of the frame is looked for from there on.
+    pub fn from_shot(&self, point: [f32; 2]) -> [f32; 2] {
+        if !self.distortion {
+            return point;
+        }
+        let [dx, dy] = point.map(|v| v - 0.5);
+        let along = |t: f32| [0.5 + t * dx, 0.5 + t * dy];
+        let falls_short = |t: f32| {
+            let [x, y] = self.to_shot(along(t));
+            (x - 0.5).hypot(y - 0.5) < dx.hypot(dy)
+        };
+        // With a pixel to spare, so a point on the edge counts as inside.
+        let edge = 0.501 / dx.abs().max(dy.abs()).max(1e-6);
+        let (mut near, mut far) = match falls_short(edge) {
+            true => (edge, 2.0 * edge),
+            false => (0.0, edge),
+        };
+        for _ in 0..24 {
+            let t = (near + far) / 2.0;
+            match falls_short(t) {
+                true => near = t,
+                false => far = t,
+            }
+        }
+        along(far)
+    }
+
+    /// `disc` of the photo as it was shot in the corrected photo, as large as the mean of its reach
+    /// across and down there.
+    fn disc_from_shot(&self, Disc { centre, radius }: Disc) -> Disc {
+        let [w, h] = self.centre.map(|c| 2.0 * c + 1.0);
+        let short = w.min(h);
+        let at = self.from_shot(centre);
+        let reach = |[dx, dy]: [f32; 2]| {
+            let [x, y] = self.from_shot([centre[0] + dx / w, centre[1] + dy / h]);
+            ((x - at[0]) * w).hypot((y - at[1]) * h) / short
+        };
+        let r = radius * short;
+        Disc {
+            centre: at,
+            radius: (reach([r, 0.0]) * reach([0.0, r])).sqrt(),
+        }
     }
 
     /// For the output pixel at `(x, y)`, the source points of red, green and blue, and the gain
@@ -627,6 +703,43 @@ pub(super) mod tests {
         };
         assert!(corner(DISTANCE) > 1.05, "{}", corner(DISTANCE));
         assert_eq!(corner(30.0), corner(DISTANCE));
+    }
+
+    /// Every lens of the database puts a point of the corrected photo back where it was, its corners
+    /// included, to a fiftieth of a pixel, and keeps a point of the shot that it pushes out of the
+    /// frame out of it. The two circular fisheyes hold no picture out there.
+    #[test]
+    fn a_point_comes_back_from_the_shot_where_it_was() {
+        let lens = Lens {
+            enabled: true,
+            ..Lens::default()
+        };
+        let off = |a: [f32; 2], b: [f32; 2]| 2048.0 * (a[0] - b[0]).hypot(a[1] - b[1]);
+        let all = database().unwrap().lenses.iter();
+        for l in all.filter(|l| !l.model.to_lowercase().contains("circular")) {
+            for c in &l.calib_distortion {
+                let profile = Profile {
+                    lens: l,
+                    crop: l.crop_factor,
+                    focal: c.focal,
+                    aperture: None,
+                    distance: DISTANCE,
+                };
+                let correction = Correction::new(&lens, Some(&profile), 2048, 1365);
+                for p in [[0.0, 0.0], [1.0, 0.5], [0.5, 0.0], [0.7, 0.4]] {
+                    let back = correction.from_shot(correction.to_shot(p));
+                    assert!(off(p, back) < 0.02, "{}: {p:?} {back:?}", l.model);
+                    let at = correction.from_shot(p);
+                    let inside = at.iter().all(|v| (0.0..=1.0).contains(v));
+                    let shot = correction.to_shot(at);
+                    assert!(
+                        !inside || off(p, shot) < 0.02,
+                        "{}: {p:?} {shot:?}",
+                        l.model
+                    );
+                }
+            }
+        }
     }
 
     /// The auto scale and the manual vignetting take the photo's centre for the lens's.
