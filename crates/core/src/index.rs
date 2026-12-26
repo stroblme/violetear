@@ -32,9 +32,9 @@ pub use vectors::{Vector, content_path_in, put_hash, put_vector};
 /// stays is never read again: an index of another version is deleted and built anew. 6 read the
 /// EXIF of the RAWs kamadak-exif cannot read through rawler, 7 came with RAW development, 8
 /// reads when a video was filmed, 9 the copyright notice, 10 measures the RAWs that hold no
-/// preview, and 11 reads when an MKV, a WebM and an AVI were filmed, names a RAW's camera as its
-/// file does and reads the size of a HEIF, an AVIF and a RAW.
-const SCHEMA_VERSION: i64 = 11;
+/// preview, 11 reads when an MKV, a WebM and an AVI were filmed, names a RAW's camera as its file
+/// does and reads the size of a HEIF, an AVIF and a RAW, and 12 keeps when a photo counts as taken.
+const SCHEMA_VERSION: i64 = 12;
 
 const SCHEMA: &str = r#"
 -- Every folder the walk kept, the root being ''.
@@ -52,6 +52,10 @@ CREATE TABLE photos(
     xmp_mtime_ns INTEGER,
     -- Milliseconds since 1970 as if the capture time were UTC, since EXIF names no zone.
     taken        INTEGER,
+    -- When it counts as taken in a listing, a search and the timeline: `taken`, or where that is
+    -- NULL, as for a RAW of a camera rawler does not know, the earliest of its partners', the
+    -- files of its folder that share its stem (`date_partners`).
+    dated        INTEGER,
     -- Seconds east of UTC the capture time was in, NULL where the file names no zone.
     zone         INTEGER,
     make         TEXT NOT NULL,
@@ -95,8 +99,8 @@ CREATE TABLE photos(
 );
 CREATE TABLE tags(photo INTEGER NOT NULL, tag TEXT NOT NULL);
 -- A folder's photos in the order they are shown, and the two filters a search narrows most by.
-CREATE INDEX photos_folder ON photos(folder, taken, name);
-CREATE INDEX photos_taken  ON photos(taken);
+CREATE INDEX photos_folder ON photos(folder, dated, name);
+CREATE INDEX photos_dated  ON photos(dated, name, folder);
 CREATE INDEX photos_rating ON photos(rating);
 CREATE INDEX tags_photo    ON tags(photo);
 -- What the analysis pass has yet to measure, the rendered photos alone since RAW and video have
@@ -117,16 +121,10 @@ const WIDTH: usize = 29;
 /// The condition that a row has a place, from its sidecar or its EXIF.
 const LOCATED: &str = "(xmp_lat IS NOT NULL OR lat IS NOT NULL)";
 
-/// When a photo counts as taken in a listing, a search and the timeline: its own capture time, or
-/// where it has none, as a RAW of a camera rawler does not know, the earliest of its partners, the
-/// files of its folder that share its stem. [`Exif::taken`] stays its own, so none of this is
-/// written anywhere.
-///
-/// Cut to its last dot, a path is its stem's, and all that begin with one lie together in `rel`.
-const TAKEN: &str = "IFNULL(taken, (SELECT min(p.taken) FROM photos AS p, \
-         (SELECT rtrim(photos.rel, replace(photos.rel, '.', '')) AS stem) \
-     WHERE p.rel >= stem AND p.rel < substr(stem, 1, length(stem) - 1) || '/' \
-         AND rtrim(p.rel, replace(p.rel, '.', '')) = stem))";
+/// The condition that a row's file has the stem `?1`, a path up to its last dot. All whose paths begin
+/// with one lie together in `rel`, and another dot after it is another stem's.
+const OF_STEM: &str = "rel > ?1 || '.' AND rel < ?1 || '/' \
+     AND instr(substr(rel, length(?1) + 2), '.') = 0";
 
 /// How many photos were taken on each day, for a timeline by year, month and day.
 #[derive(Debug, Clone, PartialEq, Eq, Default, serde::Serialize, serde::Deserialize)]
@@ -284,10 +282,8 @@ impl Index {
     /// tagged with its words come before that and then the closest to them, to all of them together
     /// where there are several.
     pub fn photos(&self, folder: &str, below: bool, q: &Query) -> Result<Vec<Photo>> {
-        let (cond, values, closest) = self.scope(folder, below, q)?;
-        let sql = format!(
-            "SELECT {COLUMNS} FROM photos WHERE {cond} ORDER BY {closest}{TAKEN}, name, folder"
-        );
+        let (cond, values, order) = self.scope(folder, below, q)?;
+        let sql = format!("SELECT {COLUMNS} FROM photos WHERE {cond} ORDER BY {order}");
         let mut stmt = self.conn.prepare_cached(&sql)?;
         let rows = stmt.query_map(rusqlite::params_from_iter(values), photo)?;
         Ok(rows.collect::<rusqlite::Result<_>>()?)
@@ -302,16 +298,15 @@ impl Index {
         // One transaction, as each statement outside of one locks the file anew, which takes twice
         // as long as looking up a pair.
         let _read = self.conn.unchecked_transaction()?;
-        let (cond, values, closest) = self.scope("", true, q)?;
+        let (cond, values, order) = self.scope("", true, q)?;
         let mut stmt = self.conn.prepare_cached(&format!(
-            "SELECT rel FROM photos WHERE {cond} ORDER BY {closest}{TAKEN}, name, folder"
+            "SELECT rel FROM photos WHERE {cond} ORDER BY {order}"
         ))?;
         let found = stmt.query_map(rusqlite::params_from_iter(values), |r| r.get(0))?;
         let found: Vec<String> = found.collect::<rusqlite::Result<_>>()?;
-        let mut stmt = self.conn.prepare_cached(
-            "SELECT rel, kind, size, mtime_ns, taken, rating, flag FROM photos
-             WHERE rel > ?1 || '.' AND rel < ?1 || '/'",
-        )?;
+        let mut stmt = self.conn.prepare_cached(&format!(
+            "SELECT rel, kind, size, mtime_ns, taken, rating, flag FROM photos WHERE {OF_STEM}"
+        ))?;
         let mut seen = HashSet::new();
         let mut pairs = Vec::new();
         for rel in &found {
@@ -337,13 +332,11 @@ impl Index {
                 })
             })?;
             let mut photos: Vec<Photo> = files.collect::<rusqlite::Result<_>>()?;
-            // `a.b.jpg` lies among the files of `a` too.
-            photos.retain(|p| stem(&p.rel) == stem(rel));
             let first = photos.iter().filter_map(|p| p.exif.taken).min();
             photos.sort_by_key(|p| (p.kind != Kind::Image, p.exif.taken.or(first)));
             pairs.push(Stack { photos });
         }
-        if closest.is_empty() {
+        if !crate::query::ranks(q) {
             // The file found may be from another time than the top.
             pairs.sort_by_key(|pair| pair.photos.iter().find_map(|p| p.exif.taken));
         }
@@ -354,7 +347,7 @@ impl Index {
     /// being the whole library.
     pub fn timeline(&self, folder: &str, q: &Query) -> Result<Timeline> {
         let (cond, values, _) = self.scope(folder, true, q)?;
-        let sql = format!("SELECT {TAKEN} FROM photos WHERE {cond}");
+        let sql = format!("SELECT dated FROM photos WHERE {cond}");
         let mut stmt = self.conn.prepare_cached(&sql)?;
         let rows = stmt.query_map(rusqlite::params_from_iter(values), |r| r.get(0))?;
         let rows: Vec<Option<i64>> = rows.collect::<rusqlite::Result<_>>()?;
@@ -379,7 +372,7 @@ impl Index {
                  highlights > {clipped} OR brightness > {bright} AS over,
                  shadows > {clipped} OR brightness < {dark} AS under
              FROM photos WHERE {cond} AND analysed_mtime_ns = mtime_ns AND (blurred OR over OR under)
-             ORDER BY {TAKEN}, name, folder"
+             ORDER BY +dated, name, folder"
         );
         let mut stmt = self.conn.prepare_cached(&sql)?;
         let rows = stmt.query_map(rusqlite::params_from_iter(values), |r| {
@@ -411,7 +404,9 @@ impl Index {
     /// files are of one size pass for each other.
     pub fn holds(&self, size: u64, taken: i64) -> Result<bool> {
         let mut stmt = self.conn.prepare_cached(
-            "SELECT EXISTS(SELECT 1 FROM photos WHERE size = ?1 AND taken BETWEEN ?2 AND ?3)",
+            // `dated` has the index, and is no time of the file's own where it is a partner's.
+            "SELECT EXISTS(SELECT 1 FROM photos
+                 WHERE size = ?1 AND dated BETWEEN ?2 AND ?3 AND dated = taken)",
         )?;
         let second = taken - taken.rem_euclid(1000);
         let around = [second.saturating_sub(1000), second.saturating_add(1000)];
@@ -424,7 +419,7 @@ impl Index {
         let (cond, values, _) = self.scope(folder, true, q)?;
         let sql = format!(
             "SELECT rel, IFNULL(xmp_lat, lat), IFNULL(xmp_lon, lon) FROM photos
-             WHERE {cond} AND {LOCATED} ORDER BY {TAKEN}, name, folder"
+             WHERE {cond} AND {LOCATED} ORDER BY +dated, name, folder"
         );
         let mut stmt = self.conn.prepare_cached(&sql)?;
         let rows = stmt.query_map(rusqlite::params_from_iter(values), |r| {
@@ -600,8 +595,11 @@ impl Index {
     }
 
     /// The condition that a row lies in `folder`, or with `below` in any folder under it too, and
-    /// that `q` matches, with the values of its `?1` (the folder), `?2`…, and what an `ORDER BY` of
-    /// them begins with ([`filter::condition`]).
+    /// that `q` matches, with the values of its `?1` (the folder), `?2`…, and what to order
+    /// them by, the closest first where `q` ranks them ([`filter::condition`]).
+    ///
+    /// All photos are read fastest in the order of `photos_dated`. What a search finds is sorted, as
+    /// the index would have every row looked up for the few it keeps, and a `+` keeps SQLite off it.
     fn scope(&self, folder: &str, below: bool, q: &Query) -> Result<(String, Vec<Value>, String)> {
         let (cond, mut values, closest) = filter::condition(q, self.words.as_deref(), &self.conn)?;
         let place = match below {
@@ -610,7 +608,9 @@ impl Index {
         };
         // The condition's own `?`s are numbered after the folder's `?1`.
         values.insert(0, folder.to_string().into());
-        Ok((format!("{place} AND {cond}"), values, closest))
+        let sorted = if *q == Query::default() { "" } else { "+" };
+        let order = format!("{closest}{sorted}dated, name, folder");
+        Ok((format!("{place} AND {cond}"), values, order))
     }
 
     /// Begin a write transaction that takes the write lock at once, so contention waits under the
@@ -646,15 +646,31 @@ fn counted(dates: impl Iterator<Item = Option<NaiveDate>>) -> Timeline {
 
 /// Write the row of `file`, read as `exif` and `meta`, over any row it had.
 pub fn put(tx: &Transaction, file: &File, exif: &Exif, meta: &Meta) -> Result<()> {
-    let (folder, name) = file.rel.rsplit_once('/').unwrap_or(("", &file.rel));
-    let id: i64 = tx
-        .prepare_cached(
-            "INSERT INTO photos(rel, folder, name, kind, size, mtime_ns, ino, xmp_mtime_ns, taken,
+    put_all(tx, &[(file, exif, meta)])
+}
+
+/// Write the rows of `files`, as [`put`] writes one, in less time than one at a time takes. Partners
+/// date each other as they are written, and one read finds those whose partners lie elsewhere.
+pub fn put_all(tx: &Transaction, files: &[(&File, &Exif, &Meta)]) -> Result<()> {
+    // When the earliest of each stem's files here was taken.
+    let mut first: HashMap<&str, Option<NaiveDateTime>> = HashMap::new();
+    for (file, exif, _) in files {
+        let first = first.entry(stem(&file.rel)).or_default();
+        *first = (*first).into_iter().chain(exif.taken).min();
+    }
+    // Which rows there are, the files of a stem lying between `<stem>.` and `<stem>/`.
+    let from = first.keys().map(|stem| format!("{stem}.")).min();
+    let to = first.keys().map(|stem| format!("{stem}/")).max();
+    let mut there = tx.prepare_cached("SELECT rel FROM photos WHERE rel > ?1 AND rel < ?2")?;
+    let there: HashSet<String> =
+        (there.query_map([from, to], |r| r.get(0))?).collect::<rusqlite::Result<_>>()?;
+    let mut insert = tx.prepare_cached(
+        "INSERT INTO photos(rel, folder, name, kind, size, mtime_ns, ino, xmp_mtime_ns, taken,
              make, model, lens, focal_mm, aperture, exposure_s, iso, lat, lon, orientation, width,
              height, rating, flag, label, caption, title, zone, xmp_lat, xmp_lon, xmp_ele,
-             copyright, xmp_copyright)
+             copyright, xmp_copyright, dated)
          VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18,
-             ?19, ?20, ?21, ?22, ?23, ?24, ?25, ?26, ?27, ?28, ?29, ?30, ?31, ?32)
+             ?19, ?20, ?21, ?22, ?23, ?24, ?25, ?26, ?27, ?28, ?29, ?30, ?31, ?32, ?33)
          ON CONFLICT(rel) DO UPDATE SET kind = excluded.kind, size = excluded.size,
              mtime_ns = excluded.mtime_ns, ino = excluded.ino,
              xmp_mtime_ns = excluded.xmp_mtime_ns, taken = excluded.taken,
@@ -666,49 +682,75 @@ pub fn put(tx: &Transaction, file: &File, exif: &Exif, meta: &Meta) -> Result<()
              label = excluded.label, caption = excluded.caption, title = excluded.title,
              zone = excluded.zone, xmp_lat = excluded.xmp_lat, xmp_lon = excluded.xmp_lon,
              xmp_ele = excluded.xmp_ele, copyright = excluded.copyright,
-             xmp_copyright = excluded.xmp_copyright,
+             xmp_copyright = excluded.xmp_copyright, dated = excluded.dated,
              blake3 = CASE WHEN size = excluded.size AND mtime_ns = excluded.mtime_ns
-                 THEN blake3 END
-         RETURNING id",
-        )?
-        .query_row(
-            params![
-                file.rel,
-                folder,
-                name,
-                kind_code(file.kind),
-                file.stat.size as i64,
-                file.stat.mtime_ns,
-                file.ino as i64,
-                file.stat.xmp_mtime_ns,
-                exif.taken.map(|t| t.and_utc().timestamp_millis()),
-                exif.make,
-                exif.model,
-                exif.lens,
-                exif.focal_mm.map(f64::from),
-                exif.aperture.map(f64::from),
-                exif.exposure_s.map(f64::from),
-                exif.iso,
-                exif.gps.map(|g| g.0),
-                exif.gps.map(|g| g.1),
-                exif.orientation,
-                exif.width,
-                exif.height,
-                meta.rating.unwrap_or(0),
-                flag_code(meta.flag),
-                meta.label.map(label_code),
-                meta.caption,
-                meta.title,
-                exif.zone.map(|z| z.local_minus_utc()),
-                meta.gps.map(|g| g.lat),
-                meta.gps.map(|g| g.lon),
-                meta.gps.and_then(|g| g.ele),
-                exif.copyright,
-                meta.copyright,
-            ],
-            |r| r.get(0),
-        )?;
-    put_tags(tx, id, &meta.tags)
+                 THEN blake3 END",
+    )?;
+    for (file, exif, meta) in files {
+        let (folder, name) = file.rel.rsplit_once('/').unwrap_or(("", &file.rel));
+        let dated = exif.taken.or(first[stem(&file.rel)]);
+        let millis = |at: NaiveDateTime| at.and_utc().timestamp_millis();
+        insert.execute(params![
+            file.rel,
+            folder,
+            name,
+            kind_code(file.kind),
+            file.stat.size as i64,
+            file.stat.mtime_ns,
+            file.ino as i64,
+            file.stat.xmp_mtime_ns,
+            exif.taken.map(millis),
+            exif.make,
+            exif.model,
+            exif.lens,
+            exif.focal_mm.map(f64::from),
+            exif.aperture.map(f64::from),
+            exif.exposure_s.map(f64::from),
+            exif.iso,
+            exif.gps.map(|g| g.0),
+            exif.gps.map(|g| g.1),
+            exif.orientation,
+            exif.width,
+            exif.height,
+            meta.rating.unwrap_or(0),
+            flag_code(meta.flag),
+            meta.label.map(label_code),
+            meta.caption,
+            meta.title,
+            exif.zone.map(|z| z.local_minus_utc()),
+            meta.gps.map(|g| g.lat),
+            meta.gps.map(|g| g.lon),
+            meta.gps.and_then(|g| g.ele),
+            exif.copyright,
+            meta.copyright,
+            dated.map(millis),
+        ])?;
+        if there.contains(&file.rel) || !meta.tags.is_empty() {
+            // Not by a `RETURNING id`, which nearly doubles the time all rows take to write.
+            let id = tx
+                .prepare_cached("SELECT id FROM photos WHERE rel = ?1")?
+                .query_row([&file.rel], |r| r.get(0))?;
+            put_tags(tx, id, &meta.tags)?;
+        }
+    }
+    let here: HashSet<&str> = files.iter().map(|(file, ..)| file.rel.as_str()).collect();
+    let others: HashSet<&str> = (there.iter())
+        .filter(|rel| !here.contains(rel.as_str()))
+        .map(|rel| stem(rel))
+        .filter(|stem| first.contains_key(stem))
+        .collect();
+    (others.into_iter()).try_for_each(|stem| date_partners(tx, stem))
+}
+
+/// Have the files of `stem` that have no capture time of their own count as taken when the earliest
+/// of the others was.
+fn date_partners(tx: &Transaction, stem: &str) -> Result<()> {
+    tx.prepare_cached(&format!(
+        "UPDATE photos SET dated = (SELECT min(taken) FROM photos WHERE {OF_STEM})
+         WHERE {OF_STEM} AND taken IS NULL"
+    ))?
+    .execute([stem])?;
+    Ok(())
 }
 
 /// Write what the analysis pass `measured` of the photo `id`, its file at `mtime_ns`, `None` for
@@ -741,7 +783,7 @@ pub fn remove(tx: &Transaction, rel: &str) -> Result<()> {
         .execute([rel])?;
     tx.prepare_cached("DELETE FROM photos WHERE rel = ?1")?
         .execute([rel])?;
-    Ok(())
+    date_partners(tx, stem(rel))
 }
 
 /// Record that the folder `rel` is there, or with `there` false that it is gone.
@@ -947,10 +989,9 @@ impl From<rusqlite::Error> for Error {
 pub(crate) mod tests {
     use super::*;
 
-    /// Write a row for a photo at `rel` with `exif`, of the kind its extension names, as a walk
-    /// would have read it.
-    pub(crate) fn put_image(index: &mut Index, rel: &str, exif: &Exif) {
-        let file = File {
+    /// A photo at `rel` of the kind its extension names, as a walk finds it.
+    fn file(rel: &str) -> File {
+        File {
             rel: rel.to_string(),
             kind: Kind::of(Path::new(rel)).unwrap_or(Kind::Image),
             stat: Stat {
@@ -959,9 +1000,13 @@ pub(crate) mod tests {
                 xmp_mtime_ns: None,
             },
             ino: 1,
-        };
+        }
+    }
+
+    /// Write a row for a photo at `rel` with `exif`, as a walk would have read it.
+    pub(crate) fn put_image(index: &mut Index, rel: &str, exif: &Exif) {
         let tx = index.write_tx().unwrap();
-        put(&tx, &file, exif, &Meta::default()).unwrap();
+        put(&tx, &file(rel), exif, &Meta::default()).unwrap();
         tx.commit().unwrap();
     }
 
@@ -1002,49 +1047,105 @@ pub(crate) mod tests {
         assert_eq!((count("taken:none"), count("-taken:none")), (1, 4));
     }
 
-    /// Times the timeline's count of 50,000 photos, half of them CR3s beside their JPEGs, and
-    /// the stacks worked out from every photo, as the timeline counts them while stacks show.
+    /// Times what the views ask of 50,000 photos, CR3s beside their JPEGs, once with no time of
+    /// their own and once with one, the best of five runs each.
     #[test]
     #[ignore = "a timing, run with --release --ignored --nocapture"]
-    fn timeline_of_50000_photos() {
-        let cache = tempfile::tempdir().unwrap();
-        let mut index = Index::open_at(&cache.path().join("i.db")).unwrap();
+    fn listings_of_50000_photos() {
         let start = NaiveDateTime::parse_from_str("2025-01-01 00:00", "%Y-%m-%d %H:%M").unwrap();
-        let tx = index.write_tx().unwrap();
-        for i in 0..25_000 {
-            for (ext, kind) in [("JPG", Kind::Image), ("CR3", Kind::Raw)] {
-                let file = File {
-                    rel: format!("{}/IMG_{i:05}.{ext}", i / 500),
-                    kind,
-                    stat: Stat {
-                        size: 1,
-                        mtime_ns: 1,
-                        xmp_mtime_ns: None,
-                    },
-                    ino: 1,
-                };
-                let exif = Exif {
-                    taken: (kind == Kind::Image).then(|| start + chrono::Duration::seconds(i * 97)),
-                    model: "R6".to_string(),
-                    ..Default::default()
-                };
-                put(&tx, &file, &exif, &Meta::default()).unwrap();
+        for undated in [25_000, 0] {
+            let cache = tempfile::tempdir().unwrap();
+            #[cfg(feature = "content")]
+            let mut index = vectors::tests::open(cache.path(), "i.db");
+            #[cfg(not(feature = "content"))]
+            let mut index = Index::open_at(&cache.path().join("i.db")).unwrap();
+            let bench = |what: &str, work: &dyn Fn() -> usize| {
+                let runs = (0..5).map(|_| {
+                    let started = std::time::Instant::now();
+                    let found = work();
+                    (started.elapsed(), found)
+                });
+                let (took, found) = runs.min().unwrap();
+                let ms = took.as_secs_f64() * 1000.0;
+                println!("bench index undated={undated} {what} {ms:.1} ms found={found}");
+            };
+            let mut files = Vec::new();
+            for i in 0..25_000 {
+                for (ext, kind) in [("CR3", Kind::Raw), ("JPG", Kind::Image)] {
+                    let file = File {
+                        rel: format!("2025/trip {:02}/IMG_{i:05}.{ext}", i / 500),
+                        kind,
+                        stat: Stat {
+                            size: 1,
+                            mtime_ns: 1,
+                            xmp_mtime_ns: None,
+                        },
+                        ino: 1,
+                    };
+                    let dated = kind == Kind::Image || undated == 0;
+                    let exif = Exif {
+                        taken: dated.then(|| start + chrono::Duration::seconds(i * 97)),
+                        make: "Canon".to_string(),
+                        model: "Canon EOS R6".to_string(),
+                        lens: "RF24-105mm F4 L IS USM".to_string(),
+                        gps: (i % 10 == 0).then_some((46.0, 7.0)),
+                        ..Default::default()
+                    };
+                    files.push((file, exif));
+                }
             }
+            // In a walk's batches.
+            let (started, meta) = (std::time::Instant::now(), Meta::default());
+            for batch in files.chunks(256) {
+                let tx = index.write_tx().unwrap();
+                let batch: Vec<_> = batch.iter().map(|(f, exif)| (f, exif, &meta)).collect();
+                put_all(&tx, &batch).unwrap();
+                tx.commit().unwrap();
+            }
+            let wrote = started.elapsed().as_secs_f64() * 1000.0;
+            println!("bench index undated={undated} written {wrote:.0} ms");
+            let tx = index.write_tx().unwrap();
+            // One photo in fifty is blurred.
+            tx.execute(
+                "UPDATE photos SET analysed_mtime_ns = 1, phash = id, sharpness = 0.5, highlights = 0,
+                 shadows = 0, brightness = 0.5 WHERE kind = 0 AND id % 100 = 0",
+                [],
+            )
+            .unwrap();
+            tx.commit().unwrap();
+            let all = Query::default();
+            bench("photos", &|| index.photos("", true, &all).unwrap().len());
+            bench("folder", &|| {
+                index.photos("2025/trip 07", false, &all).unwrap().len()
+            });
+            bench("pairs", &|| index.pairs(&all).unwrap().len());
+            bench("days", &|| index.timeline("", &all).unwrap().days.len());
+            bench("located", &|| index.located("", &all).unwrap().len());
+            for q in ["taken:2025-01-10", "taken:2025", "taken:none", "IMG_0123"] {
+                let query = Query::parse(q);
+                bench(q, &|| index.photos("", true, &query).unwrap().len());
+            }
+            bench("suspects", &|| {
+                let limits = Thresholds::default();
+                index.suspects("", &all, &limits).unwrap().len()
+            });
+            #[cfg(feature = "content")]
+            bench("owed", &|| index.owed().unwrap().len());
+            // These go by a file's own time.
+            bench("holds", &|| {
+                let first = start.and_utc().timestamp_millis();
+                let shots = (0..100).map(|i| index.holds(1, first + i * 97_000).unwrap());
+                shots.filter(|held| *held).count()
+            });
+            bench("same size", &|| index.same_size().unwrap().len());
+            bench("hashes", &|| index.hashes(&all).unwrap().len());
+            bench("stacks", &|| {
+                let photos = index.photos("", true, &all).unwrap();
+                let stacks = crate::stack::stacks(photos, std::time::Duration::from_secs(1));
+                Timeline::of_stacks(&stacks);
+                stacks.len()
+            });
         }
-        tx.commit().unwrap();
-        let started = std::time::Instant::now();
-        let counted = index.timeline("", &Query::default()).unwrap();
-        let counted_ms = started.elapsed().as_secs_f64() * 1000.0;
-        let started = std::time::Instant::now();
-        let photos = index.photos("", true, &Query::default()).unwrap();
-        let stacks = crate::stack::stacks(photos, std::time::Duration::from_secs(1));
-        Timeline::of_stacks(&stacks);
-        let stacked_ms = started.elapsed().as_secs_f64() * 1000.0;
-        println!(
-            "bench timeline 50000 photos counted {counted_ms:.0} ms undated={} stacked {stacked_ms:.0} ms stacks={}",
-            counted.undated,
-            stacks.len()
-        );
     }
 
     /// A CR3 without a time of its own counts, is found and is sorted by its JPEG's, and while
@@ -1082,6 +1183,59 @@ pub(crate) mod tests {
         let stacks = crate::stack::stacks(photos, std::time::Duration::from_secs(1));
         let stacked = Timeline::of_stacks(&stacks);
         assert_eq!((stacked.days, stacked.undated), (vec![(day, 2)], 1));
+    }
+
+    /// When a photo counts as taken, worked out from the other rows and not kept with its own.
+    const TAKEN: &str = "IFNULL(taken, (SELECT min(p.taken) FROM photos AS p, \
+             (SELECT rtrim(photos.rel, replace(photos.rel, '.', '')) AS stem) \
+         WHERE p.rel >= stem AND p.rel < substr(stem, 1, length(stem) - 1) || '/' \
+             AND rtrim(p.rel, replace(p.rel, '.', '')) = stem))";
+
+    /// Files of a few stems, some of which only begin like another, come, change their time or lose
+    /// it, go and are renamed, each write seen to leave every row counting as taken when it should.
+    #[test]
+    fn a_photo_counts_as_taken_when_its_partners_say_after_every_write() {
+        let cache = tempfile::tempdir().unwrap();
+        let mut index = Index::open_at(&cache.path().join("i.db")).unwrap();
+        let stems = ["a/1", "a/10", "a/1.b", "a.1/1", "b/1", "1"];
+        let exts = ["CR3", "JPG", "MOV"];
+        let mut random = 1_u64;
+        let mut pick = |n: usize| {
+            random = random
+                .wrapping_mul(6_364_136_223_846_793_005)
+                .wrapping_add(1);
+            (random >> 33) as usize % n
+        };
+        let mut borrowed = 0;
+        for step in 0..3000 {
+            let tx = index.write_tx().unwrap();
+            let what = pick(4);
+            if what > 1 {
+                remove(&tx, &format!("{}.{}", stems[pick(6)], exts[pick(3)])).unwrap();
+            }
+            // Edits, new photos or the new name of the one removed, half of them undated.
+            let mut files = BTreeMap::new();
+            for _ in 0..[1, 4, 0, 1][what] {
+                let rel = format!("{}.{}", stems[pick(6)], exts[pick(3)]);
+                let taken = pick(2).checked_sub(1).map(|_| 1000 * pick(9) as i64);
+                let exif = Exif {
+                    taken: taken.and_then(super::taken),
+                    ..Default::default()
+                };
+                files.insert(rel.clone(), (file(&rel), exif));
+            }
+            let meta = Meta::default();
+            let files: Vec<_> = files.values().map(|(f, exif)| (f, exif, &meta)).collect();
+            put_all(&tx, &files).unwrap();
+            tx.commit().unwrap();
+            let count = |cond: &str| -> i64 {
+                let sql = format!("SELECT count(*) FROM photos WHERE {cond}");
+                index.conn.query_row(&sql, [], |r| r.get(0)).unwrap()
+            };
+            assert_eq!(count(&format!("dated IS NOT {TAKEN}")), 0, "step {step}");
+            borrowed += count("dated IS NOT taken");
+        }
+        assert!(borrowed > 1000);
     }
 
     #[test]

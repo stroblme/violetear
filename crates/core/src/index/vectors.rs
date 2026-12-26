@@ -12,9 +12,9 @@ use std::path::{Path, PathBuf};
 use rusqlite::functions::FunctionFlags;
 use rusqlite::{Connection, ErrorCode, Transaction, params};
 
-use super::{Index, delete_db, lock_folder, stem};
 #[cfg(feature = "content")]
-use super::{Lacking, TAKEN};
+use super::Lacking;
+use super::{Index, delete_db, lock_folder, stem};
 use crate::{Error, Result};
 
 /// What the model makes of a photo or of words, in bytes scaled so that the largest value either way
@@ -145,7 +145,7 @@ impl Index {
     #[cfg(feature = "content")]
     pub(crate) fn owed(&self) -> Result<Vec<Lacking>> {
         self.lacking_by(&format!(
-            "SELECT id, rel, mtime_ns, 0, 1 FROM photos WHERE {} ORDER BY {TAKEN} DESC, mtime_ns DESC",
+            "SELECT id, rel, mtime_ns, 0, 1 FROM photos WHERE {} ORDER BY +dated DESC, mtime_ns DESC",
             pending()
         ))
     }

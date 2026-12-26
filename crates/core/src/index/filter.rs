@@ -9,7 +9,7 @@ use rusqlite::Connection;
 use rusqlite::types::Value;
 
 use super::vectors::{HASH, Words, bytes, shifted, tagged};
-use super::{TAKEN, flag_code, kind_code, label_code};
+use super::{flag_code, kind_code, label_code};
 use crate::query::{Query, Term};
 use crate::{Error, Result};
 
@@ -80,12 +80,12 @@ pub(super) fn condition(
                 };
                 let after = days.end().succ_opt().unwrap_or(*days.end());
                 format!(
-                    "{TAKEN} BETWEEN {} AND {} - 1",
+                    "dated BETWEEN {} AND {} - 1",
                     param(ms(*days.start())),
                     param(ms(after))
                 )
             }
-            Term::Undated => format!("{TAKEN} IS NULL"),
+            Term::Undated => "dated IS NULL".to_string(),
             Term::Camera(camera) => {
                 let p = param(camera.to_lowercase().into());
                 format!("instr(fold(make), {p}) OR instr(fold(model), {p})")

@@ -231,9 +231,10 @@ fn write(
             return Err(Error::Cancelled);
         }
         let tx = index.write_tx()?;
-        for (file, (exif, meta)) in batch.iter().zip(&read) {
-            index::put(&tx, file, exif, meta)?;
-        }
+        let files: Vec<_> = (batch.iter().zip(&read))
+            .map(|(file, (exif, meta))| (file, exif, meta))
+            .collect();
+        index::put_all(&tx, &files)?;
         tx.commit()?;
     }
     Ok(())
