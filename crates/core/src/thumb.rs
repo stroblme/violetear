@@ -50,44 +50,54 @@ pub fn size_for(edge_px: u32) -> u32 {
 ///
 /// It is the spec's smallest size that holds `edge_px` × `edge_px`, 1024 at most, and a smaller
 /// photo is never grown. A RAW's is made of its largest embedded picture or its development
-/// ([`pixels`]), and colibri makes none for a video, so for those one another app made at another
-/// size stands in first, the nearest larger first. A photo that does not decode is noted as failed,
-/// and a note that still stands for it fails at once.
+/// ([`pixels`]), and colibri makes none for a video, so for those one another app made at a larger
+/// size stands in, and for a video or for a RAW that holds no larger picture a smaller one too. A
+/// photo that does not decode is noted as failed, and a note that still stands for it fails at
+/// once.
 pub fn thumbnail(root: &Path, path: &Path, edge_px: u32) -> Result<PathBuf> {
-    let Entry {
-        path,
-        at,
-        name,
-        keys,
-    } = Entry::of(path, edge_px)?;
-    let (folder, edge) = SIZES[at];
-    let thumb = root.join(folder).join(&name);
-    if valid(&thumb, &keys) {
-        return Ok(thumb);
-    }
-    if matches!(Kind::of(&path), Some(Kind::Raw | Kind::Video)) {
-        let others = SIZES[at + 1..].iter().chain(SIZES[..at].iter().rev());
-        let made =
-            (others.map(|(folder, _)| root.join(folder).join(&name))).find(|t| valid(t, &keys));
-        if let Some(made) = made {
-            return Ok(made);
-        }
-    }
-    let failed = root.join(FAILED).join(&name);
-    if valid(&failed, &keys) {
-        let why = format!("{}: no thumbnail could be made of it", path.display());
+    let entry = Entry::of(path, edge_px)?;
+    let kind = Kind::of(&entry.path);
+    let smaller = match entry.cached(root) {
+        Some((held, holds)) if holds || kind == Some(Kind::Video) => return Ok(held),
+        smaller => smaller.and_then(|(held, _)| std::fs::read(held).ok()),
+    };
+    let failed = root.join(FAILED).join(&entry.name);
+    if smaller.is_none() && valid(&failed, &entry.keys) {
+        let why = format!("{}: no thumbnail could be made of it", entry.path.display());
         return Err(Error::Thumb(why));
     }
-    match render(&path, edge, &keys) {
-        Ok(png) => save(&thumb, &png)?,
+    let (folder, edge) = SIZES[entry.at];
+    let png = match (render(&entry.path, edge, &entry.keys), smaller) {
+        (Ok(png), None) => png,
+        (Ok(png), Some(smaller)) if longest(&png) > longest(&smaller) => png,
+        // Kept at the size asked for too, so the RAW is not read again for it.
+        (_, Some(smaller)) => smaller,
         // A video is for GTK's media to try, and a file that did not open may open later.
-        Err(e @ (Error::Decode(_) | Error::Thumb(_))) if Kind::of(&path) != Some(Kind::Video) => {
-            note(&failed, &keys);
+        (Err(e), None) => {
+            if matches!(e, Error::Decode(_) | Error::Thumb(_)) && kind != Some(Kind::Video) {
+                note(&failed, &entry.keys);
+            }
             return Err(e);
         }
-        Err(e) => return Err(e),
-    }
+    };
+    let thumb = root.join(folder).join(&entry.name);
+    save(&thumb, &png)?;
     Ok(thumb)
+}
+
+/// The thumbnail the cache at `root` holds of the RAW at `path` at a smaller size than `edge_px`
+/// asks for, which stands in while the one asked for is made.
+fn smaller(root: &Path, path: &Path, edge_px: u32) -> Option<PathBuf> {
+    let raw = Kind::of(path) == Some(Kind::Raw);
+    let (held, holds) = Entry::of(path, edge_px).ok()?.cached(root)?;
+    (raw && !holds).then_some(held)
+}
+
+/// The longest side of `png`, which its header opens with.
+fn longest(png: &[u8]) -> u32 {
+    let side =
+        |at| (png.get(at..at + 4)).and_then(|side| Some(u32::from_be_bytes(side.try_into().ok()?)));
+    side(16).max(side(20)).unwrap_or(0)
 }
 
 /// Note in the cache at `root` that no thumbnail of `path` could be made outside the core, as of
@@ -172,6 +182,17 @@ impl Entry {
             keys,
         })
     }
+
+    /// The thumbnail the cache at `root` holds of it, and whether that is no smaller than the one
+    /// asked for. One of another size will do only for a RAW or a video, the nearest larger first.
+    fn cached(&self, root: &Path) -> Option<(PathBuf, bool)> {
+        let any = matches!(Kind::of(&self.path), Some(Kind::Raw | Kind::Video));
+        (self.at..SIZES.len())
+            .chain((0..self.at).rev())
+            .take(if any { SIZES.len() } else { 1 })
+            .map(|at| (root.join(SIZES[at].0).join(&self.name), at >= self.at))
+            .find(|(thumb, _)| valid(thumb, &self.keys))
+    }
 }
 
 /// [`thumbnail`] for each of `paths`, one file per core where memory allows, handing each result to
@@ -188,8 +209,8 @@ pub fn thumbnails(
 /// [`thumbnails`] on threads of their own, one a core, apart from the global pool the editing
 /// engine renders on, so a render never waits behind a batch. Each photo `wanted` no longer wants
 /// as its turn comes is left out and told [`Error::Cancelled`], so a grid that moves on drops
-/// the photos it no longer shows. Where memory is short fewer photos than cores are made at once
-/// ([`at_once`]).
+/// the photos it no longer shows. A RAW the cache holds at a smaller size is told that one first, as
+/// its turn comes. Where memory is short fewer photos than cores are made at once ([`at_once`]).
 pub fn thumbnails_while(
     root: &Path,
     paths: &[PathBuf],
@@ -200,7 +221,12 @@ pub fn thumbnails_while(
     let cores = std::thread::available_parallelism().map_or(1, |n| n.get());
     let most = at_once(available_memory(), cores);
     capped(paths, most, |path| match wanted(path) {
-        true => done(path, thumbnail(root, path, edge_px)),
+        true => {
+            if let Some(held) = smaller(root, path, edge_px) {
+                done(path, Ok(held));
+            }
+            done(path, thumbnail(root, path, edge_px));
+        }
         false => done(path, Err(Error::Cancelled)),
     });
 }
@@ -581,6 +607,27 @@ mod tests {
         );
         let thumb = thumbnail(&root, &bare, 168).unwrap();
         assert_eq!(image::image_dimensions(&thumb).unwrap(), (170, 256));
+
+        // A larger size is made of what the RAW holds, the one the cache holds told meanwhile.
+        let told = Mutex::new(Vec::new());
+        thumbnails(&root, std::slice::from_ref(&raw), 300, |_, made| {
+            let size = image::image_dimensions(made.unwrap()).unwrap();
+            told.lock().unwrap().push(size);
+        });
+        assert_eq!(told.into_inner().unwrap(), [(170, 256), (341, 512)]);
+        // Another app's stays where the RAW holds no larger picture.
+        let small = dir.path().join("IMG_0106.DNG");
+        let mut preview = std::io::Cursor::new(Vec::new());
+        (image::RgbImage::new(60, 40).write_to(&mut preview, image::ImageFormat::Jpeg)).unwrap();
+        let dng = crate::testing::dng(preview.get_ref(), 1, "2025:08:03 06:43:56");
+        std::fs::write(&small, dng).unwrap();
+        let keys = Entry::of(&small, 0).unwrap().keys;
+        let theirs = encode(&small, &image::RgbaImage::new(128, 85), &keys).unwrap();
+        let name = Entry::of(&small, 0).unwrap().name;
+        save(&root.join("normal").join(name), &theirs).unwrap();
+        let thumb = thumbnail(&root, &small, 300).unwrap();
+        assert!(thumb.starts_with(root.join("x-large")));
+        assert_eq!(std::fs::read(thumb).unwrap(), theirs);
 
         let placeholder = dir.path().join("IMG_0102.CR3");
         std::fs::write(&placeholder, b"").unwrap();

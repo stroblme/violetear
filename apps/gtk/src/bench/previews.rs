@@ -27,10 +27,11 @@ const NO_CLIP: &str = "PXL_20260101_154500000.mp4";
 
 /// `COLIBRI_BENCH_RAW`: write a DNG of `IMG_0106.JPG` beside it, show the Alps folder with every
 /// photo on its own and print `bench raw cell thumbnail=<w>x<h> placeholder=missing` once the
-/// DNG's cell shows its preview and the zero-byte CR3's the broken-image sign. Then open the DNG
-/// in the loupe and print `bench raw loupe developed=<w>x<h> full=<w>x<h> colours=true` once it
-/// shows the development at half size, the RAW's whole size counted, in the colours of the JPEG
-/// it recorded one EV up. Then edit it ([`edit_raw`]), and print `bench raw bare cell=true
+/// DNG's cell shows its preview and the zero-byte CR3's the broken-image sign. Zoom the grid in and
+/// print `bench raw zoomed thumbnail=<w>x<h>` once the DNG's thumbnail has grown with its cell.
+/// Then open the DNG in the loupe and print `bench raw loupe developed=<w>x<h> full=<w>x<h>
+/// colours=true` once it shows the development at half size, the RAW's whole size counted, in the
+/// colours of the JPEG it recorded one EV up. Then edit it ([`edit_raw`]), and print `bench raw bare cell=true
 /// developed=<w>x<h> full=<w>x<h>` once a DNG that holds no preview shows its development in its
 /// cell and the loupe. A folder in place of `1` takes pictures of the grid, the loupe and the Edit
 /// pane into it.
@@ -70,6 +71,19 @@ pub fn raw(window: &Rc<Window>, shots: PathBuf) {
             cell.0, cell.1
         );
         picture(&window, &shots, "raw-grid.png").await;
+
+        let size = window.shell.config.borrow().grid_size;
+        window.size_grid(384);
+        let why = "the zoomed DNG's cell never showed its preview at the size it draws";
+        let zoomed = soon(&win, 20, "raw", why, || {
+            let grid = window.grid()?;
+            let thumbnail = grid.items().find(|i| i.rel().ends_with(DNG))?.thumbnail()?;
+            let size = (thumbnail.width(), thumbnail.height());
+            (size.0 > cell.0).then_some(size)
+        })
+        .await;
+        println!("bench raw zoomed thumbnail={}x{}", zoomed.0, zoomed.1);
+        window.size_grid(size);
 
         let at = (window.grid()).and_then(|grid| grid.items().position(|i| i.rel().ends_with(DNG)));
         window.open_loupe(at.unwrap_or_else(|| fail("raw", "the grid lost the DNG")) as u32);

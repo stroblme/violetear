@@ -182,6 +182,21 @@ fn a_library_is_read_rated_and_fetched_over_the_wire() {
     library.thumbnails(&batch, 256, |_| true, |_, _| ());
     assert_eq!(fetched(), after + 1);
 
+    // A RAW the host holds a smaller thumbnail of ends at the size asked for.
+    let raw = "2025/2025-08 Alps/IMG_0106.DNG".to_string();
+    let jpeg = std::fs::read(root.join("2025/2025-08 Alps/IMG_0106.JPG")).unwrap();
+    let dng = colibri_core::testing::dng(&jpeg, 1, "2025:08:03 06:43:56");
+    std::fs::write(root.join(&raw), dng).unwrap();
+    let width = |png: crate::Result<std::path::PathBuf>| {
+        let png = std::fs::read(png.unwrap()).unwrap();
+        u32::from_be_bytes(png[16..20].try_into().unwrap())
+    };
+    assert_eq!(width(library.thumbnail(&raw, 256)), 256);
+    let last = std::sync::Mutex::new(0);
+    let told = |_: &str, png| *last.lock().unwrap() = width(png);
+    library.thumbnails(&[raw], 512, |_| true, told);
+    assert_eq!(last.into_inner().unwrap(), 512);
+
     // The duplicates are found on the host, the copy beside its photo among them.
     let groups = library.duplicates().unwrap();
     assert!(

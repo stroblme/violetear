@@ -903,7 +903,7 @@ impl Camera {
         let mut thumbs = crate::grid::thumbs::read(source.clone(), vec![rel.clone()], THUMB);
         let tile = picture.downgrade();
         glib::spawn_future_local(async move {
-            if let (Ok((_, texture)), Some(picture)) = (thumbs.recv().await, tile.upgrade()) {
+            while let (Ok((_, texture)), Some(picture)) = (thumbs.recv().await, tile.upgrade()) {
                 picture.set_paintable(texture.as_ref());
             }
         });
@@ -911,9 +911,10 @@ impl Camera {
         let mut thumbs = crate::grid::thumbs::read(source, vec![rel], STAGE);
         let (weak, nth) = (Rc::downgrade(self), self.landed.get());
         glib::spawn_future_local(async move {
-            let texture = thumbs.recv().await;
-            let camera = weak.upgrade().filter(|c| c.landed.get() == nth);
-            if let (Ok((_, texture)), Some(camera)) = (texture, camera) {
+            while let Ok((_, texture)) = thumbs.recv().await {
+                let Some(camera) = weak.upgrade().filter(|c| c.landed.get() == nth) else {
+                    return;
+                };
                 camera.last.set_paintable(texture.as_ref());
             }
         });

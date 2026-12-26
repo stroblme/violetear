@@ -261,7 +261,8 @@ impl RemoteLibrary {
     }
 
     /// The local copies of the thumbnails of the photos at `rels`, as [`thumbnail`](Self::thumbnail)
-    /// makes each, told to `made` as each lands. A batch costs one call, whose answer names each
+    /// makes each, told to `made` as each lands, a RAW's twice where a smaller one stands in first.
+    /// A batch costs one call, whose answer names each
     /// thumbnail as the host has it ready, and the copies the cache lacks come in waves, each one
     /// `tar` of what has been named since the last began. A host whose thumbnails were made names
     /// them all at once, so they come in one wave. A photo `wanted` no longer wants as its wave
@@ -281,6 +282,8 @@ impl RemoteLibrary {
                     let mut wave = vec![first];
                     // What comes close behind goes along.
                     while let Ok(next) = waves.recv_timeout(BEHIND) {
+                        // A RAW's own size in place of the smaller one that stood in for it.
+                        wave.retain(|(at, _)| *at != next.0);
                         wave.push(next);
                     }
                     wave.retain(|(at, _)| {
@@ -303,7 +306,7 @@ impl RemoteLibrary {
                 json!([rels, edge_px]),
                 |item: Result<(usize, Result<Bytes>)>| {
                     let (at, bytes) = match item {
-                        Ok(item) if item.0 < rels.len() && !answered[item.0] => item,
+                        Ok(item) if item.0 < rels.len() => item,
                         _ => return,
                     };
                     answered[at] = true;

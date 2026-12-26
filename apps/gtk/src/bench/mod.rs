@@ -692,7 +692,8 @@
 //! - `COLIBRI_BENCH_RAW=1` (or a folder for pictures of the grid and the loupe) with a folder
 //!   inside `/tmp`: writes a DNG of `IMG_0106.JPG` beside it, shows the Alps folder with every
 //!   photo on its own and prints `bench raw cell thumbnail=<w>x<h> placeholder=missing` once the
-//!   DNG's cell shows its preview and the zero-byte `IMG_0102.CR3` the broken-image sign, then
+//!   DNG's cell shows its preview and the zero-byte `IMG_0102.CR3` the broken-image sign, `bench
+//!   raw zoomed thumbnail=512x341` once a zoom of the grid has grown the DNG's thumbnail, then
 //!   `bench raw loupe shown=600x400 full=600x400 editable=false` once the loupe shows the DNG's
 //!   preview, exiting 1 where it shows another size or offers the RAW to the editor, and last
 //!   `bench raw bare cell=true developed=300x200 full=600x400` for a DNG that holds no preview

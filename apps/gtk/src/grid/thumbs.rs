@@ -253,7 +253,8 @@ impl Thumbs {
 }
 
 /// Read the thumbnails of `rels` at `edge` pixels from `source` on a worker, each sent with its
-/// path as it lands, `None` for a photo that has none.
+/// path as it lands, `None` for a photo that has none. A RAW lands twice where the cache holds a
+/// smaller one, which comes first.
 pub fn read(
     source: Arc<Source>,
     rels: Vec<String>,
