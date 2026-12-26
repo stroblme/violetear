@@ -609,6 +609,13 @@
 //!   writes into `<dir>` a picture of each window once a folder opened in the second, of the two
 //!   loupes side by side, of the window with no library once it stepped and once it shows the
 //!   photo that landed, and of a fanned cluster.
+//! - `COLIBRI_BENCH_CHROME=1` with a folder inside `/tmp`: drags the sidebar's divider and prints
+//!   `bench chrome dragged width=<px> dragging=<bool>`, whether the divider showed that it was held,
+//!   double-clicks it and prints `bench chrome reset width=<px>`, then splits the main column and
+//!   prints `bench chrome divider=<beside|stacked> dragged=<px> dragging=<bool> reset=<px>`, how
+//!   far from the middle a drag and a double-click leave the divider between two panes. It exits 1
+//!   where any of them is off. A value that is no `1` names a folder for pictures of the divider
+//!   held and of each layout, light and dark (`chrome.rs`).
 //! - `COLIBRI_BENCH_PANES=1` with a folder inside `/tmp`: opens the loupe, presses `Ctrl+\`, Right and `4` through
 //!   `build-aux/xtest.py` and prints `bench panes split panes=2 loupes=2 left=<rel> right=<rel>
 //!   current=<rel>` once the second loupe shows the next photo, then clicks into the first pane and
@@ -737,6 +744,7 @@
 //!   from the cache, has had one made too (`previews.rs`).
 
 mod camera;
+mod chrome;
 mod commands;
 mod content;
 mod dialogs;
@@ -969,6 +977,9 @@ pub fn install_bench_hooks(window: &Rc<Window>) {
     }
     if std::env::var_os("COLIBRI_BENCH_PANES").is_some() {
         windows::panes(window);
+    }
+    if let Some(shots) = shot("COLIBRI_BENCH_CHROME") {
+        chrome::chrome(window, shots);
     }
     if std::env::var_os("COLIBRI_BENCH_RECENT").is_some() {
         commands::recent(window);

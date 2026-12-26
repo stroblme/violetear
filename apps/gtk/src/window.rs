@@ -299,6 +299,16 @@ impl Window {
             .content(toasts.widget())
             .build();
         install_collapse(&window, &split, &sidebar_column);
+        // Back to where each divider starts, the sidebar's at its default width and one between
+        // two panes in the middle.
+        let sidebar = split.downgrade();
+        crate::paned::watch(window.upcast_ref(), move |paned| {
+            paned.set_position(match paned.orientation() {
+                _ if sidebar.upgrade().as_ref() == Some(paned) => SIDEBAR_WIDTH,
+                gtk::Orientation::Vertical => paned.height() / 2,
+                _ => paned.width() / 2,
+            });
+        });
         crate::source::set_hidden(&shell.config.borrow().libraries);
         colibri_api::transfer::set_limit_gib(shell.config.borrow().remote_cache_gib);
         let writes = Serial::new("colibri-writes");
@@ -692,6 +702,8 @@ fn install_collapse(
 /// where the window's would band against it. A divider under the pointer takes the accent colour
 /// without changing size, so it says it can be dragged before it is. `box-shadow: none` is what
 /// makes that visible at all, as Adwaita draws the line as an inset shadow covering the handle.
+/// One being dragged is 3 px wide and keeps a colour once the pointer has left it at its end, its
+/// rule standing before the hover's, which colours it until then.
 /// The toasts' pile spaces them itself, so each toast drops Adwaita's margin. The toggles and
 /// buttons of a sidebar row marked `.colibri-compact` take a narrow padding and no minimum width,
 /// which shows only where the sidebar is too narrow to stretch them past it, and a compact flow
@@ -706,6 +718,8 @@ pub fn install_css() {
            .colibri-flat > revealer > box, .colibri-flat > revealer > box:backdrop {{ \
            background-color: var(--view-bg-color); }} \
          .colibri-flat > revealer > box {{ box-shadow: none; }} \
+         paned.dragging > separator {{ min-width: 3px; min-height: 3px; \
+           background-color: var(--border-color); }} \
          paned > separator:hover {{ box-shadow: none; background-color: var(--accent-bg-color); }} \
          .colibri-toasts toast {{ margin: 0; }} \
          .colibri-compact > toggle, .colibri-compact > button, \

@@ -418,6 +418,11 @@ drill_panes() {
 		on_copy COLIBRI_BENCH_PANES=1
 }
 
+drill_chrome() {
+	expect 'bench chrome divider=stacked ' "the sidebar's divider or one between two panes never followed a drag, showed it or went back to its default on a double-click" \
+		on_copy COLIBRI_BENCH_CHROME=1
+}
+
 drill_split() {
 	expect 'bench split header clicks=off,on grid=hidden' "Y never showed the original left of the divider and the edit right of it, the divider did not follow a drag, \\ did not toggle on a tap and show the original only while held, or the header's Before and After did not turn the split view off and on or stayed with the grid in front" \
 		on_copy COLIBRI_BENCH_SPLIT=1

@@ -48,6 +48,7 @@ mod moves;
 mod nextcloud;
 mod opening;
 mod palette;
+mod paned;
 mod panes;
 mod place;
 mod print;
