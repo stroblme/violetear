@@ -269,6 +269,8 @@ impl Compare {
         self.ahead();
         if let Some(window) = self.window.upgrade() {
             window.sync_info();
+            // The library's news left out a photo of the pool that no side showed.
+            window.refresh_unlisted();
         }
     }
 

@@ -17,8 +17,9 @@ use std::rc::Rc;
 /// `COLIBRI_BENCH_GONE`, with a library inside `/tmp`: opens compare on two photos of a folder and
 /// survey on three more and turns the grid in front to another folder. It prints `bench gone
 /// changed compare=4 survey=4` once a photo of each that another tool saved over and rated is
-/// decoded again and shows its stars, compare at the zoom it had, and then `bench gone <leg>
-/// compare=<select>,<candidate> survey=<names>`, `renamed` once both follow renames, the photos
+/// decoded again and shows its stars, compare at the zoom it had, `bench gone stepped was=<stars>
+/// compare=5` once compare steps to a photo rated meanwhile that no view showed, and then `bench
+/// gone <leg> compare=<select>,<candidate> survey=<names>`, `renamed` once both follow renames, the photos
 /// compare has yet to step to among them, and `removed` once compare stepped past the photos
 /// another tool removed and survey dropped its tile. With the grid on their folder a photo gone
 /// for a moment stays, `saved`, and so does one with edits not saved, `unsaved`, until they are
@@ -91,6 +92,12 @@ pub fn gone(window: &Rc<Window>) {
         let view = compare.sides();
         window.grid_with(None);
         listed(&win, &window, OTHER, 14).await;
+        // One of compare's photos that no view shows yet, before the news the others are waited for.
+        let mut stepped = order[10].meta();
+        stepped.set_rating(5);
+        if let Err(e) = colibri_core::sidecar::write(&root.join(order[10].rel()), &stepped) {
+            fail("gone", &e.to_string());
+        }
         let rated = [&order[11], &order[13]];
         // Each as the other, so the photos before them keep their places in the folder's order.
         let mut files = rated.map(|item| read(&root.join(item.rel())));
@@ -127,6 +134,20 @@ pub fn gone(window: &Rc<Window>) {
         })
         .await;
         println!("bench gone changed compare=4 survey=4");
+        // No more news comes, so only the step itself can ask for the photo it shows.
+        glib::timeout_future(PAST).await;
+        let behind = order[10].meta().rating;
+        while compare.shown().get(1) != Some(&order[10]) {
+            if !compare.press(gtk::gdk::Key::Left, gtk::gdk::ModifierType::empty()) {
+                fail("gone", "compare never stepped");
+            }
+        }
+        let why = "a photo compare stepped to kept its old stars";
+        soon(&win, 10, "gone", why, || {
+            (order[10].meta().rating == Some(5)).then_some(())
+        })
+        .await;
+        println!("bench gone stepped was={behind:?} compare=5");
         window.grid_with(None);
         listed(&win, &window, FOLDER, 14).await;
 

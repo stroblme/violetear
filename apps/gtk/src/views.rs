@@ -266,8 +266,9 @@ impl Window {
     }
 
     /// Ask again for the photos the loupes, compare and survey show that the grid does not list,
-    /// whose answers leave them as they were, so those that changed show it as the grid's do.
-    fn refresh_unlisted(self: &Rc<Self>) {
+    /// whose answers leave them as they were, so those that changed show it as the grid's do. It
+    /// goes with the library's news and as compare shows a photo.
+    pub(crate) fn refresh_unlisted(self: &Rc<Self>) {
         let Some(grid) = self.grid() else {
             return;
         };

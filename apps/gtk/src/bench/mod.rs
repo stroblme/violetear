@@ -527,7 +527,8 @@
 //!   removed too (`loupes.rs`).
 //! - `COLIBRI_BENCH_GONE=1` with a folder inside `/tmp`: opens compare and survey behind the grid's
 //!   tab, prints `bench gone changed compare=4 survey=4` once both reloaded a photo saved over and
-//!   show the stars it got while the grid lists another folder, and then `bench gone <leg>
+//!   show the stars it got while the grid lists another folder, `bench gone stepped was=<stars>
+//!   compare=5` once compare stepped to a photo rated meanwhile, and then `bench gone <leg>
 //!   compare=<select>,<candidate> survey=<names>` for `renamed`, once both follow renames while the
 //!   grid lists another folder, `removed` once another tool removed photos there, `saved` for a
 //!   photo that was gone for a moment and `unsaved` for one with edits not saved, which both keep,
