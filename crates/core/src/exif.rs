@@ -18,11 +18,11 @@ use chrono::{FixedOffset, NaiveDateTime};
 use crate::photo::{Exif, Kind};
 use crate::{Error, Result, raw, video};
 
-/// How much of a TIFF is read first, since a raw keeps its EXIF near the start of tens of
-/// megabytes and the crate reads a whole TIFF into memory.
+/// How much of a TIFF a save reads first of its fields, since the crate reads a whole TIFF into
+/// memory.
 const TIFF_HEAD: u64 = 1 << 20;
 
-/// The longest value [`read_tiff`] reads, well past a camera's or a lens's name.
+/// The longest value read of a TIFF, well past a camera's or a lens's name.
 const LONGEST: usize = 4 << 10;
 
 /// The EXIF `path` embeds, the default for a file with none, with the size its header declares
@@ -57,14 +57,12 @@ pub fn read(path: &Path) -> Result<Exif> {
 /// whether the head may have ended inside its metadata, so that more of the file may read more,
 /// as a library over WebDAV reads a photo from a ranged request.
 ///
-/// A TIFF's directories lie anywhere in it, and the crate reads what it finds of them without
-/// saying it missed some, so a TIFF head shorter than the core's own read of a TIFF counts as cut
-/// short, and [`read_tiff`] reads the rest.
+/// A TIFF's directories lie anywhere in it, so its head always counts as cut short, and
+/// [`read_tiff`] reads the rest.
 pub fn read_head(head: &[u8]) -> (Exif, bool) {
     let tiff = matches!(head.get(..4), Some(b"II*\0" | b"MM\0*"));
-    let short_tiff = tiff && (head.len() as u64) < TIFF_HEAD;
     let (mut out, cut) = match parse(&mut Cursor::new(head)) {
-        Ok(exif) => (fill(&exif), short_tiff),
+        Ok(exif) => (fill(&exif), tiff),
         // The crate says a container ended without EXIF as `NotFound`, and one it does not
         // parse, as a GIF, by that message, while one cut short, as a head is, or broken fails
         // with any other error.
@@ -149,12 +147,7 @@ fn shows_none(head: &[u8]) -> bool {
 /// than its directories and their short values wherever they lie, as over a network. `None` for a
 /// file that is no TIFF or whose first directory does not read.
 pub fn read_tiff(file: &mut (impl Read + Seek)) -> Option<Exif> {
-    let mut reader = Reader::new();
-    reader.continue_on_error(true);
-    let exif = (reader.read_raw(directories(file)?))
-        .or_else(|e| e.distill_partial_result(|errors| tracing::debug!("EXIF: {errors:?}")))
-        .ok()?;
-    let mut out = fill(&exif);
+    let mut out = fill(&parse_tiff(file)?);
     size(&mut out, file);
     Some(out)
 }
@@ -181,20 +174,30 @@ fn directories(file: &mut (impl Read + Seek)) -> Option<Vec<u8>> {
     Some(tiff.bytes)
 }
 
-/// The EXIF in `file`, from the head of a TIFF where that holds all of it.
+/// The EXIF in `file`, a TIFF's from its [`directories`] alone.
 fn parse(file: &mut (impl BufRead + Seek)) -> Result<::exif::Exif, ::exif::Error> {
-    let mut reader = Reader::new();
-    // A damaged entry costs only itself.
-    reader.continue_on_error(true);
-    if matches!(file.fill_buf()?.get(..4), Some(b"II*\0" | b"MM\0*")) {
-        let mut head = Vec::new();
-        file.by_ref().take(TIFF_HEAD).read_to_end(&mut head)?;
-        if let Ok(exif) = reader.read_raw(head) {
-            return Ok(exif);
-        }
-        file.rewind()?;
+    if let Some(exif) = parse_tiff(file) {
+        return Ok(exif);
     }
-    reader.read_from_container(file).or_else(|e| {
+    file.rewind()?;
+    in_part(reader().read_from_container(file))
+}
+
+/// The EXIF in the [`directories`] of the TIFF `file`, `None` where they do not read.
+fn parse_tiff(file: &mut (impl Read + Seek)) -> Option<::exif::Exif> {
+    in_part(reader().read_raw(directories(file)?)).ok()
+}
+
+/// A reader of EXIF whose damaged entry costs only itself.
+fn reader() -> Reader {
+    let mut reader = Reader::new();
+    reader.continue_on_error(true);
+    reader
+}
+
+/// What was `read` of EXIF with damaged entries.
+fn in_part(read: Result<::exif::Exif, ::exif::Error>) -> Result<::exif::Exif, ::exif::Error> {
+    read.or_else(|e| {
         e.distill_partial_result(|errors| tracing::debug!("EXIF read in part: {errors:?}"))
     })
 }
@@ -366,8 +369,13 @@ pub(crate) fn tiff_fields(tiff: &[u8]) -> Vec<(u16, u16, u16, Vec<u8>)> {
 /// beside the IPTC-IIM datasets of its tag 33723 as the file holds them, which Photoshop writes
 /// as LONGs padded with zeros. Each is `None` where it holds none.
 pub(crate) fn of_tiff(path: &Path) -> (Option<Vec<u8>>, Option<Vec<u8>>) {
-    let Some(exif) = (File::open(path).ok()).and_then(|f| parse(&mut BufReader::new(f)).ok())
-    else {
+    let read = |most: u64| {
+        let mut bytes = Vec::new();
+        (File::open(path).ok()?.take(most).read_to_end(&mut bytes)).ok()?;
+        Some(reader().read_raw(bytes))
+    };
+    let whole = || in_part(read(u64::MAX)?).ok();
+    let Some(exif) = read(TIFF_HEAD).and_then(Result::ok).or_else(whole) else {
         return (None, None);
     };
     let iptc = (exif.fields())
@@ -699,8 +707,8 @@ mod tests {
         assert!(webp(b"VP8X\x0a\0\0\0\x08"), "the EXIF follows the image");
     }
 
-    /// A TIFF with its directories behind its image, as libtiff writes one, reads as the whole
-    /// file does from a few short reads, and a maker note among them is not read.
+    /// A TIFF with its directories behind its image, as libtiff writes one, reads from a few short
+    /// reads, over WebDAV as on the disk, and a maker note among them is not read.
     #[test]
     fn a_tiffs_directories_are_read_wherever_they_lie() {
         /// A file that counts what is read of it.
@@ -761,6 +769,12 @@ mod tests {
             let mut counted = Counted(Cursor::new(far.bytes), 0);
             assert_eq!(read_tiff(&mut counted), Some(whole));
             assert!(counted.1 < 2000, "{} bytes read", counted.1);
+            // As a photo on the disk is, 8 KiB at a time.
+            let mut file = BufReader::new(Counted(counted.0, 0));
+            file.rewind().unwrap();
+            assert_eq!(fill(&parse(&mut file).unwrap()).model, "Canon EOS R6");
+            let counted = file.into_inner().1;
+            assert!(counted < 200_000, "{counted} bytes read");
         }
         assert_eq!(read_tiff(&mut Cursor::new(b"II*\0\xff\xff\xff\xff")), None);
         assert_eq!(
