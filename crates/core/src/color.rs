@@ -346,11 +346,10 @@ fn options(precise: bool) -> TransformOptions {
 /// sRGB profile whose curve is stored as samples gets by [`parametric`]. Any other sampled curve
 /// goes through tables, about 1.5 % off in deep shadows.
 pub(crate) fn to_linear(image: &DynamicImage, icc: &mut Option<Vec<u8>>) -> Vec<f32> {
-    let unit8 = |v: u8| f32::from(v) / 255.0;
     let unit16 = |v: u16| f32::from(v) / 65535.0;
     match image {
-        DynamicImage::ImageRgb8(i) => linear(i, Layout::Rgb, icc, unit8),
-        DynamicImage::ImageRgba8(i) => linear(i, Layout::Rgba, icc, unit8),
+        DynamicImage::ImageRgb8(i) => linear8(i, Layout::Rgb, icc),
+        DynamicImage::ImageRgba8(i) => linear8(i, Layout::Rgba, icc),
         DynamicImage::ImageRgb16(i) => linear(i, Layout::Rgb, icc, unit16),
         DynamicImage::ImageRgba16(i) => linear(i, Layout::Rgba, icc, unit16),
         DynamicImage::ImageRgb32F(i) => linear(i, Layout::Rgb, icc, |v| v),
@@ -358,6 +357,48 @@ pub(crate) fn to_linear(image: &DynamicImage, icc: &mut Option<Vec<u8>>) -> Vec<
         // Grey, which photos rarely are, as RGBA first.
         grey => to_linear(&DynamicImage::ImageRgba32F(grey.to_rgba32f()), icc),
     }
+}
+
+fn unit8(v: u8) -> f32 {
+    f32::from(v) / 255.0
+}
+
+/// 8-bit `samples` as [`linear`] converts them, which takes a power for each and so 58 to 92 ns a
+/// pixel, in about 6. A matrix profile's colour is the sum of what its three channels add, so
+/// [`linear`] says once what each of their levels adds. Where those do not add up to its colours,
+/// as under a profile that holds a table of them, it converts every pixel.
+fn linear8(samples: &[u8], layout: Layout, icc: &mut Option<Vec<u8>>) -> Vec<f32> {
+    // Each level of each channel alone, then a grid of colours to check their sums on.
+    let level = |i: usize| from_fn(|c| if i / 256 == c { i as u8 } else { 0 });
+    let grid = |i: usize| [i / 81, i / 9 % 9, i % 9].map(|v| (v * 255 / 8) as u8);
+    let colours: Vec<[u8; 3]> = (0..768).map(level).chain((0..729).map(grid)).collect();
+    let light = linear(colours.as_flattened(), Layout::Rgb, icc, unit8);
+    let light = light.as_chunks::<4>().0;
+    let (red, green, blue) = (&light[..256], &light[256..512], &light[512..768]);
+    let sum = |r: u8, g: u8, b: u8| -> [f32; 4] {
+        let (r, g, b) = (&red[r as usize], &green[g as usize], &blue[b as usize]);
+        // Each holds what the other two add at 0, and an alpha of 1.
+        from_fn(|i| r[i] + g[i] + b[i] - 2.0 * red[0][i])
+    };
+    let near = |a: &[f32; 4], b: &[f32; 4]| a.iter().zip(b).all(|(a, b)| (a - b).abs() < 1e-5);
+    let mut checked = colours.iter().zip(light).skip(768);
+    if !checked.all(|(&[r, g, b], light)| near(&sum(r, g, b), light)) {
+        return linear(samples, layout, icc, unit8);
+    }
+    let channels = layout.channels();
+    let mut out = vec![0.0; samples.len() / channels * 4];
+    out.par_chunks_mut(BAND)
+        .zip(samples.par_chunks(BAND / 4 * channels))
+        .for_each(|(out, samples)| {
+            let out = out.as_chunks_mut::<4>().0.iter_mut();
+            for (out, px) in out.zip(samples.chunks_exact(channels)) {
+                *out = sum(px[0], px[1], px[2]);
+                if let Some(&alpha) = px.get(3) {
+                    out[3] = unit8(alpha);
+                }
+            }
+        });
+    out
 }
 
 /// `samples`, RGB or RGBA as `layout` says, converted a band of pixels per rayon task, each
@@ -549,6 +590,47 @@ fn encode<T: Copy + Default + Send>(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use moxcms::{LutDataType, LutStore, LutType, LutWarehouse, Matrix3d};
+
+    /// An 8-bit photo reads through its channels' tables as it does pixel by pixel, and so does one
+    /// whose profile holds a table of colours, here one that darkens every colour but the pure
+    /// ones, which no table for each channel can say.
+    #[test]
+    fn an_8_bit_photo_reads_through_tables_as_it_does_without_them() {
+        let mut tabled = ColorProfile::new_display_p3();
+        let corner = |i: u16| [i / 4, i / 2 % 2, i % 2];
+        let xyz = |i: u16| corner(i).map(|v| v * 0x4000 / corner(i).iter().sum::<u16>().max(1));
+        tabled.lut_a_to_b_perceptual = Some(LutWarehouse::Lut(LutDataType {
+            num_input_channels: 3,
+            num_output_channels: 3,
+            num_clut_grid_points: 2,
+            matrix: Matrix3d::IDENTITY,
+            num_input_table_entries: 2,
+            num_output_table_entries: 2,
+            input_table: LutStore::Store16([0, u16::MAX].repeat(3)),
+            clut_table: LutStore::Store16((0..8).flat_map(xyz).collect()),
+            output_table: LutStore::Store16([0, u16::MAX].repeat(3)),
+            lut_type: LutType::Lut16,
+        }));
+        let level = |i: u32| (i.wrapping_mul(2_654_435_761) >> 24) as u8;
+        let colours: Vec<u8> = (0..4 * 4096).map(level).collect();
+        for profile in [
+            ColorProfile::new_srgb(),
+            ColorProfile::new_display_p3(),
+            ColorProfile::new_adobe_rgb(),
+            ColorProfile::new_pro_photo_rgb(),
+            tabled,
+        ] {
+            let icc = Some(profile.encode().unwrap());
+            for layout in [Layout::Rgb, Layout::Rgba] {
+                let samples = &colours[..4096 * layout.channels()];
+                let tables = linear8(samples, layout, &mut icc.clone());
+                let exact = linear(samples, layout, &mut icc.clone(), unit8);
+                assert_eq!(tables.len(), exact.len());
+                assert!(tables.iter().zip(&exact).all(|(a, b)| (a - b).abs() < 1e-6));
+            }
+        }
+    }
 
     /// A colour outside a space lands on its edge in its own hue, in a save and on the screen
     /// alike, one over white among them, a deep blue stays blue, and a colour inside keeps its
