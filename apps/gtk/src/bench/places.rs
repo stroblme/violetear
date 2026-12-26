@@ -406,11 +406,15 @@ pub fn geotag(window: &Rc<Window>) {
                 let (weak, seen) = (Rc::downgrade(window), scrolled.clone());
                 glib::spawn_future_local(async move {
                     if let Some(window) = weak.upgrade() {
-                        seen.replace(Some(scroll_over(&window, &spins).await));
+                        let scrolled = scroll_over(&window, &spins).await;
+                        narrow(&window, &spins[0]).await;
+                        seen.replace(Some(scrolled));
                     }
                 });
                 step = 20;
             }
+            // Planned again since the window was narrow.
+            20 if dialog.as_ref().is_some_and(|d| d.counts().is_none()) => return false,
             20 => {
                 let Some(seen) = scrolled.take() else {
                     return false;
@@ -536,6 +540,25 @@ async fn scroll_over(window: &Window, spins: &[gtk::SpinButton]) -> Vec<Scrolled
         seen.push((over, value, spin.value(), top, page.vadjustment().value()));
     }
     seen
+}
+
+/// Print what the Geotag dialog's page, which holds `spin`, needs of a window of 360 px and what
+/// it has there, and fail where that is less.
+async fn narrow(window: &Window, spin: &gtk::SpinButton) {
+    let (width, height) = (window.window.width(), window.window.height());
+    super::loupe::xtest("move 200 5; resize 360 760; sleep 0.8").await;
+    let page = (spin.ancestor(gtk::ScrolledWindow::static_type()))
+        .and_downcast::<gtk::ScrolledWindow>()
+        .and_then(|page| Some((page.child()?, page.width())));
+    let Some((page, has)) = page else {
+        super::fail("geotag", "the dialog has no page");
+    };
+    let needs = page.measure(gtk::Orientation::Horizontal, -1).0;
+    println!("bench geotag narrow needs={needs} has={has}");
+    if needs > has || has > 360 {
+        super::fail("geotag", "the dialog does not fit a window of 360 px");
+    }
+    super::loupe::xtest(&format!("resize {width} {height}; sleep 0.5")).await;
 }
 
 /// A GPX track heading east from Zürich a minute a point, or with `sparse` across the

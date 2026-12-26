@@ -30,8 +30,12 @@ use std::rc::{Rc, Weak};
 
 /// How long the changes pause before the preview is planned again.
 const SETTLE: std::time::Duration = std::time::Duration::from_millis(200);
-/// The small map's size.
+/// The small map's least size, and its least width in a dialog too narrow for that.
 const MAP_SIZE: (i32, i32) = (520, 200);
+const NARROW_MAP: i32 = 300;
+/// The narrowest dialog, in pixels, that takes the small map at its width and the clock's row on
+/// one line.
+const WIDE: f64 = 544.0;
 /// The most track points drawn and photos dotted on the small map, which a long track or a
 /// large folder thins out evenly.
 const DRAWN: usize = 2000;
@@ -173,6 +177,8 @@ impl Geotag {
             .subtitle("Negative where it ran behind")
             .build();
         let fields = gtk::Box::new(gtk::Orientation::Horizontal, 4);
+        fields.set_margin_top(6);
+        fields.set_margin_bottom(6);
         for (i, field) in [&hours, &minutes, &seconds].into_iter().enumerate() {
             if i > 0 {
                 fields.append(&gtk::Label::new(Some(":")));
@@ -267,9 +273,24 @@ impl Geotag {
             .title("Geotag From GPX")
             .content_width(600)
             .content_height(720)
+            // The least a dialog with a breakpoint has to name.
+            .width_request(NARROW_MAP)
+            .height_request(MAP_SIZE.1)
             .child(&view)
             .default_widget(&apply)
             .build();
+        // Narrower, the map gives way and the spin buttons stand upright, as GNOME Clocks has them.
+        let narrow = adw::Breakpoint::new(adw::BreakpointCondition::new_length(
+            adw::BreakpointConditionLengthType::MaxWidth,
+            WIDE - 1.0,
+            adw::LengthUnit::Px,
+        ));
+        narrow.add_setter(&map, "width-request", Some(&NARROW_MAP.to_value()));
+        for field in [&hours, &minutes, &seconds] {
+            let upright = gtk::Orientation::Vertical.to_value();
+            narrow.add_setter(field, "orientation", Some(&upright));
+        }
+        dialog.add_breakpoint(narrow);
 
         let geotag = Rc::new(Geotag {
             dialog,
@@ -333,6 +354,14 @@ impl Geotag {
         let again = replan.clone();
         geotag.zone.connect_selected_notify(move |_| again());
         geotag.replace.connect_active_notify(move |_| replan());
+        // The line and the dots are drawn for one view of the map.
+        let weak = Rc::downgrade(&geotag);
+        geotag.map.connect_width_request_notify(move |_| {
+            if let Some(geotag) = weak.upgrade() {
+                geotag.fit();
+                geotag.replan();
+            }
+        });
         geotag
     }
 
@@ -415,19 +444,25 @@ impl Geotag {
         };
         self.file
             .set_subtitle(&format!("{} to {}, {points}", at(first), at(last)));
-        let places: Vec<(f64, f64)> = track.iter().map(|p| (p.gps.lat, p.gps.lon)).collect();
-        let size = (f64::from(MAP_SIZE.0), f64::from(MAP_SIZE.1));
-        if let Some((lat, lon, zoom)) = crate::map::fit(&places, size.0, size.1, crate::map::CLOSE)
-        {
-            crate::map::jump(&self.map, lat, lon, zoom);
-        }
         // The track's own default, which a sparse logger raises.
         let gap = geotag::gap(&track).num_seconds() as f64 / 60.0;
         self.gap
             .set_value(gap.ceil().min(self.gap.adjustment().upper()));
         self.track.replace(track);
+        self.fit();
         self.preview.set_visible(true);
         self.replan();
+    }
+
+    /// Have the small map show the whole track.
+    fn fit(&self) {
+        let (width, height) = self.map.size_request();
+        let track = self.track.borrow();
+        let places: Vec<(f64, f64)> = track.iter().map(|p| (p.gps.lat, p.gps.lon)).collect();
+        let fitted = crate::map::fit(&places, width.into(), height.into(), crate::map::CLOSE);
+        if let Some((lat, lon, zoom)) = fitted {
+            crate::map::jump(&self.map, lat, lon, zoom);
+        }
     }
 
     /// The time zone picked.
@@ -527,7 +562,7 @@ impl Geotag {
         // One marker on the preview's middle, as libshumate's path layer ends at the antimeridian.
         let course = course(&places, (lat, lon), viewport.zoom_level());
         let marker = shumate::Marker::builder()
-            .child(&line(course))
+            .child(&line(course, self.map.size_request()))
             .latitude(lat)
             .longitude(lon)
             .can_target(false)
@@ -722,11 +757,12 @@ fn course(places: &[(f64, f64)], middle: (f64, f64), zoom: f64) -> Vec<(f64, f64
 }
 
 /// The line through `points`, in pixels from the middle of the area it is drawn on, which is just
-/// short of the preview, as libshumate hides a marker as tall or as wide as its map.
-fn line(points: Vec<(f64, f64)>) -> gtk::DrawingArea {
+/// short of `size`, the least the preview has, as libshumate hides a marker as tall or as wide as
+/// its map.
+fn line(points: Vec<(f64, f64)>, (width, height): (i32, i32)) -> gtk::DrawingArea {
     let area = gtk::DrawingArea::builder()
-        .content_width(MAP_SIZE.0 - 2)
-        .content_height(MAP_SIZE.1 - 2)
+        .content_width(width - 2)
+        .content_height(height - 2)
         .build();
     area.set_draw_func(move |_, cr, w, h| {
         cr.set_source_color(&adw::StyleManager::default().accent_color_rgba());
