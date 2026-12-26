@@ -328,6 +328,11 @@ drill_stop() {
 		env COLIBRI_BENCH_STOP=1 timeout 60 "$colibri"
 }
 
+drill_batch_stop() {
+	expect 'bench batch-stop palette offered=false listed=false stopped=true' "the batch dialog's Cancel or Stop in the palette never stopped the batch, or Stop was still offered after it" \
+		on_bulk COLIBRI_BENCH_BATCH_STOP=1
+}
+
 drill_map() {
 	expect 'bench map zoom=13 markers=' "the map never clustered the located photos" \
 		on_copy COLIBRI_BENCH_MAP=1

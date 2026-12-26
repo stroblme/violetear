@@ -2,7 +2,7 @@
 //! tools after, a save of an edited photo, and a batch saved with an export preset.
 
 use super::dialogs::poll;
-use super::{WALKED, after_paint, fail, ms, only_in_tmp, quit, shot};
+use super::{WALKED, after_paint, fail, ms, only_in_tmp, quit, shot, soon};
 use crate::edit::save;
 use crate::loupe::{Loupe, Tool};
 use crate::window::Window;
@@ -763,6 +763,69 @@ fn save_again(window: &Rc<Window>, shot: Option<&Path>) {
 thread_local! {
     /// Whether Save as Preset… of the preset export drill's second launch has closed again.
     static SAVED_AGAIN: Cell<bool> = const { Cell::new(false) };
+}
+
+/// `COLIBRI_BENCH_BATCH_STOP`, on a library of thousands of photos: save them all through the
+/// batch dialog and stop that by its Cancel, then again by Stop in the palette after Escape left
+/// the dialog, and print whether the operation bar and the palette still offered Stop right after.
+pub fn batch_stop(window: &Rc<Window>) {
+    let (window, win) = (window.clone(), window.window.downgrade());
+    // The photos are links of one, a single stack otherwise.
+    window.stacks.set_active(false);
+    glib::spawn_future_local(async move {
+        let root = super::until(&win, || super::ready(&window, 1000, "batch-stop")).await;
+        for way in ["cancel", "palette"] {
+            let Some(grid) = window.grid() else {
+                fail("batch-stop", "the window shows no grid");
+            };
+            grid.select_items(&grid.items().collect::<Vec<_>>());
+            let Some((output, save)) = save::batch(&window) else {
+                fail("batch-stop", "the batch dialog did not open");
+            };
+            let folder = root.with_file_name(way);
+            let _ = std::fs::create_dir_all(&folder);
+            output.folder.replace(folder);
+            save.emit_clicked();
+            let shown = || window.busy.stop_shown().then_some(());
+            soon(&win, 10, "batch-stop", "Stop never showed", shown).await;
+            let dialog = save.ancestor(adw::Dialog::static_type());
+            let Some(dialog) = dialog.and_downcast::<adw::Dialog>() else {
+                fail("batch-stop", "the batch dialog went while it saved");
+            };
+            if way == "cancel" {
+                let cancel = (super::sidebar::descendants(dialog.upcast_ref()).into_iter())
+                    .filter_map(|w| w.downcast::<gtk::Button>().ok())
+                    .find(|b| b.label().as_deref() == Some("_Cancel"));
+                cancel.inspect(|cancel| cancel.emit_clicked());
+            } else {
+                dialog.close();
+            }
+            // The batch closes a dialog still there as it ends.
+            drop((dialog, output, save));
+            if way == "palette" {
+                let palette = crate::palette::open(&window, crate::palette::Mode::Commands);
+                palette.type_query("Stop");
+                glib::timeout_future(std::time::Duration::from_millis(400)).await;
+                super::loupe::xtest("move 550 192; focus; key Return; sleep 0.2").await;
+            }
+            let offered = window.busy.stop_shown();
+            window.sync_front();
+            let listed = window.listed("win.stop");
+            let saved = || EXPORTED.take();
+            let results = soon(&win, 50, "batch-stop", "the batch never ended", saved).await;
+            let stopped = results.iter().any(|r| r.is_err());
+            println!("bench batch-stop {way} offered={offered} listed={listed} stopped={stopped}");
+            if offered || listed || !stopped {
+                fail(
+                    "batch-stop",
+                    "Stop was offered once asked for or stopped nothing",
+                );
+            }
+            let closed = || window.window.visible_dialog().is_none().then_some(());
+            soon(&win, 5, "batch-stop", "a dialog never closed", closed).await;
+        }
+        quit(&win);
+    });
 }
 
 /// `COLIBRI_BENCH_BUSY`: hold the window's operation bar as a work does once the window has

@@ -68,6 +68,8 @@ pub const ACTIONS: &[(&str, &str, &[&str])] = &[
     ("win.save-as", "Save As…", &["<Primary><Shift>s"]),
     ("win.overwrite", "Overwrite Original…", &[]),
     ("win.batch", "Apply a Preset to the Selection…", &[]),
+    // The operation bar's, while it shows.
+    ("win.stop", "Stop", &[]),
     // `M` alone in the grid, which a chord here would take from the search entry.
     ("win.map", "Map", &[]),
     ("win.show-on-map", "Show on Map", &[]),
@@ -301,6 +303,7 @@ fn run(window: &Rc<Window>, name: &str, target: Option<&glib::Variant>) {
         "save-as" => edit::save::save_as(window),
         "overwrite" => edit::save::overwrite(window),
         "batch" => drop(edit::save::batch(window)),
+        "stop" => window.busy.halt(),
         "map" => crate::map::open(window),
         "show-on-map" => {
             if let Some((lat, lon)) = current().iter().find_map(|i| i.photo().exif.gps) {
@@ -499,6 +502,8 @@ struct Facts {
     zoom: Zoom,
     /// Whether the Camera tab's session is up, which Shoot needs.
     shooting: bool,
+    /// Whether the operation bar offers Stop.
+    stoppable: bool,
 }
 
 /// What the view in front zooms.
@@ -535,6 +540,7 @@ impl Facts {
             editing: window.edit.item().is_some(),
             zoom,
             shooting: (window.camera.borrow().as_ref()).is_some_and(|c| c.ready()),
+            stoppable: window.busy.stop_shown(),
         }
     }
 
@@ -574,6 +580,7 @@ impl Facts {
             "win.survey" => grid && self.selected > 1 && self.front != Front::Survey,
             "win.open-photo" => any && self.front != Front::Loupe,
             "win.batch" => grid && !one && self.selected > 0,
+            "win.stop" => self.stoppable,
             "win.geotag" => grid && !one && self.library,
             "win.slideshow" => grid && self.library,
             "win.show-on-map" => {
@@ -1093,6 +1100,7 @@ mod tests {
             editing: false,
             zoom: Zoom::None,
             shooting: false,
+            stoppable: false,
         }
     }
 

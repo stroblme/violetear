@@ -239,12 +239,10 @@ impl Progress {
             stoppable: RefCell::default(),
         });
         let weak = Rc::downgrade(&progress);
-        progress.stop.connect_clicked(move |button| {
-            let hold = weak.upgrade().and_then(|p| p.stoppable.borrow().upgrade());
-            if let Some(stop) = hold.and_then(|hold| hold.stop.take()) {
-                stop();
+        progress.stop.connect_clicked(move |_| {
+            if let Some(progress) = weak.upgrade() {
+                progress.halt();
             }
-            button.set_visible(false);
         });
         progress
     }
@@ -334,8 +332,15 @@ impl Progress {
         self.stop.set_visible(offered);
     }
 
-    /// Whether Stop shows, for the drills.
-    #[cfg(feature = "bench")]
+    /// Stop the latest work that can be stopped, as Stop and its command in the palette do.
+    pub fn halt(&self) {
+        let hold = self.stoppable.borrow().upgrade();
+        if let Some(hold) = hold {
+            hold.halt();
+        }
+    }
+
+    /// Whether Stop shows, which is when its command applies.
     pub fn stop_shown(&self) -> bool {
         self.stop.is_visible()
     }
@@ -369,9 +374,22 @@ impl Hold {
         self.progress.put(self.fraction.get());
         self.progress.offer_stop();
     }
+
+    /// Stop the work, once, and offer that no more.
+    fn halt(&self) {
+        if let Some(stop) = self.stop.take() {
+            stop();
+        }
+        self.progress.offer_stop();
+    }
 }
 
 impl Operation {
+    /// Stop the work as Stop does, for another button that stops it too.
+    pub fn halt(&self) {
+        self.0.halt();
+    }
+
     /// Offer Stop beside the bar while the work holds it up, which calls `stop` once.
     pub fn stoppable(&self, stop: impl Fn() + 'static) {
         self.0.stop.replace(Some(Box::new(stop)));

@@ -12,6 +12,7 @@
 
 use super::export::{Output, Target};
 use crate::item::Item;
+use crate::statusbar::Operation;
 use crate::window::{Window, name_of};
 use crate::work::off_thread;
 use adw::prelude::*;
@@ -20,7 +21,7 @@ use colibri_core::export::{self, ExportOptions, Format, Metadata};
 use colibri_core::{Kind, Meta, sidecar};
 use gtk::glib;
 use std::path::{Path, PathBuf};
-use std::rc::Rc;
+use std::rc::{Rc, Weak};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 
@@ -365,7 +366,7 @@ pub fn batch(window: &Rc<Window>) -> Option<(Rc<Output>, gtk::Button)> {
             progress_group.set_visible(true);
             progress_group.set_sensitive(true);
             progress.set_text(Some(&format!("0 of {n}")));
-            let stop = run_batch(
+            let busy = run_batch(
                 &window,
                 &dialog,
                 &progress,
@@ -376,7 +377,11 @@ pub fn batch(window: &Rc<Window>) -> Option<(Rc<Output>, gtk::Button)> {
             );
             // Cancel goes on closing the dialog, and stops the batch once the photos in flight
             // are saved, while Escape leaves it saving.
-            cancel.connect_clicked(move |_| stop.store(true, Ordering::Relaxed));
+            cancel.connect_clicked(move |_| {
+                if let Some(busy) = busy.upgrade() {
+                    busy.halt();
+                }
+            });
         }
     ));
     dialog.present(Some(&window.window));
@@ -385,8 +390,8 @@ pub fn batch(window: &Rc<Window>) -> Option<(Rc<Output>, gtk::Button)> {
 
 /// Save `sources` with `params`, or each at its baseline without, into `folder` off the main thread, the dialog's bar and the
 /// window's operation bar counting them, then close `dialog` and say how it went. The answer is
-/// the flag that stops the batch once the photos in flight are saved, which the operation bar's
-/// Stop sets too.
+/// its hold on the operation bar until it ends, which stops it once the photos in flight are
+/// saved.
 fn run_batch(
     window: &Rc<Window>,
     dialog: &adw::Dialog,
@@ -395,7 +400,7 @@ fn run_batch(
     params: Option<Params>,
     folder: PathBuf,
     opts: ExportOptions,
-) -> Arc<AtomicBool> {
+) -> Weak<Operation> {
     let stop = Arc::new(AtomicBool::new(false));
     let n = sources.len();
     let hid = hide_new(window, &folder);
@@ -406,7 +411,8 @@ fn run_batch(
         stop,
         move || stop.store(true, Ordering::Relaxed)
     ));
-    let filled = Rc::downgrade(&busy);
+    let held = Rc::downgrade(&busy);
+    let filled = held.clone();
     glib::spawn_future_local(async move {
         while let Ok(done) = rx.recv().await {
             let fraction = done as f64 / n as f64;
@@ -419,7 +425,7 @@ fn run_batch(
             }
         }
     });
-    let (weak, dialog, stopping) = (Rc::downgrade(window), dialog.downgrade(), stop.clone());
+    let (weak, dialog, stopping) = (Rc::downgrade(window), dialog.downgrade(), stop);
     glib::spawn_future_local(async move {
         let to = folder.clone();
         let results = off_thread("batch", move || {
@@ -464,7 +470,7 @@ fn run_batch(
         };
         window.toast(&said);
     });
-    stop
+    held
 }
 
 /// A dialog titled `title` with Cancel and an `action` button in its header over a page, and
