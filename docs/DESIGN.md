@@ -444,7 +444,7 @@ It follows the [GNOME Human Interface Guidelines](https://developer.gnome.org/hi
   A new one is written to a temp file renamed into place, at the spec's smallest size that holds the requested edge, in sRGB through moxcms's fast 8-bit path, which clips a colour outside it.
   A batch makes one file per core on threads of its own, apart from the global pool the engine renders on, so a slider's render never waits behind a batch.
   Where a quarter of the available memory holds fewer whole photos of 100 MB than there are cores, it makes only that many at once, which a phone needs and a desktop rarely meets.
-  A RAW's is made from its embedded picture or its development, and for a RAW or a video a larger one the cache holds stands in, the nearest first, while a smaller one stands in for a video alone.
+  A RAW's is made from its embedded picture or its development, and for a RAW or a video a larger one the cache holds stands in, the nearest first, while a smaller one stands in for a video alone, in the grid until one is made at the size its cells ask for.
   A RAW the cache holds a smaller one of gets its own at the size asked for, with the smaller one told first so a cell shows it meanwhile, and keeps the smaller one where the RAW holds no larger picture.
   One that holds no picture is therefore developed again as a zoom of the grid reaches the next size.
   A video's is its first frame, or the one a third in where the first is plain, as of a clip that fades in, and plain is a frame whose colours each vary no more than GNOME's video thumbnailer calls boring (`thumb::plain`).
@@ -893,7 +893,7 @@ It follows the [GNOME Human Interface Guidelines](https://developer.gnome.org/hi
   GTK keeps the cell at the top of the view in place as cells land above it, so a grid scrolled to its top stays there while places are held, where it would otherwise follow a held place down.
   The last 256 photos scrolled away keep theirs, a quarter as many at the x-large size, so scrolling back is instant while the memory stays bounded.
 - Ctrl+scroll, a pinch, `Ctrl+plus` and `Ctrl+minus` over the grid and the status bar's slider step the square through 96, 128, 168, 224, 296 and 384 px, a choice the config keeps as `grid_size`, so every window follows it (user decision 2026-12-19).
-  A step scales the thumbnails the cells hold in its first frame, and where a cell outgrows the cache's size it holds, normal 128, large 256 or x-large 512 px at the display's scale, it asks for the next one, while a video keeps the size the cache holds of it (Architecture).
+  A step scales the thumbnails the cells hold in its first frame, and where a cell outgrows the cache's size it holds, normal 128, large 256 or x-large 512 px at the display's scale, it asks for the next one, which for a video is made of its frame with the smaller one there until it lands (Architecture).
   On AMCOMP at a load of 7 to 9 (2026-12-19) a step drew its first frame in 10 to 30 ms on the generated library, and the step to 296 px, the first past the large size, showed its sharp thumbnails 165 to 246 ms after the step, each made anew in a cold cache.
 - The column limit follows the width from an idle, as GTK drops a relayout asked for while it lays the grid out, which left a widened grid on its old columns until a photo was selected.
 - Selection is multiple, with rubber-band, Shift and Ctrl, and the first photo is selected whenever an answer leaves none selected, so the culling keys always have one, while a selection `Ctrl+Shift+A` emptied stays empty as long as the grid shows any of the same photos.
@@ -913,8 +913,14 @@ It follows the [GNOME Human Interface Guidelines](https://developer.gnome.org/hi
 - One photo fitted to the tab until zoomed, decoded on a worker at the monitor's size (`decode::decode_scaled`), converted for the screen (`color::to_srgb8`) and shown as a `GdkMemoryTexture` in a `GtkPicture`.
   The two photos after it in the direction of the last step and the one behind it are decoded ahead, so a step lands at once, while a turn back lets go of what lay the other way (user decision 2026-12-19).
   The loupe holds those four previews at most, each about 87 MB at 2560 pixels with the linear copy the editor renders from beside its texture.
-- A photo still decoding shows the thumbnail the grid holds of it blurred where the photo will be drawn, at the zoom a step kept or fitted, and the blur fades away as the photo lands, so the loupe never sits blank on a large photo (user decision 2026-12-19).
-  A photo whose thumbnail the grid does not hold, and an edited one, which never shows as it was, wait blank and then with the spinner as before.
+- A photo still decoding shows a stand-in where the photo will be drawn, to the pixel, at the zoom a step kept or fitted to the view as it is resized, so the loupe never sits blank on a large photo (`standin.rs`, user decision 2026-12-19).
+  A camera's JPEG shows the preview filed behind it (MPF, CIPA DC-007, 1616 × 1080 from an a7C II) as sharp as that is, turned upright and in its own colour profile or else the photo's, which a worker reads beside the decode (`decode::preview`) and which takes the place of a blurred thumbnail at once.
+  Until that is read, and for a photo without one, the thumbnail the grid holds stands in, or else the one in the cache, which the same worker reads and never makes, drawn with a blur that fades away as the photo lands.
+  A preview whose shape differs from the photo's by more than a hundredth is passed over, and so is a panorama's shot, a depth map or a gain map, which the file's index names as such.
+  On eight cores of AMCOMP at a load of 13 to 31 (2026-12-26) a 24 or 33 MP JPEG opened with such a preview is clear after 0.05 to 0.2 s and one without shows its thumbnail from the cache after 0.1 s, where the view was blurred or blank for 0.7 to 1.5 s.
+  The decode lands as soon as without a stand-in, after 0.93 s at the median of 64 openings each, though cairo, which the drills draw with, takes 79 ms in place of 13 ms to paint the first frame of a photo that fades out of a blur.
+  In a library elsewhere only what this machine holds already stands in and nothing is fetched for it, which over ssh is the grid's thumbnail alone, since the cache names its copies there by what only the host knows of a file.
+  A photo with none of them, and an edited one, which never shows as it was, wait blank and then with the spinner.
 - A RAW shows its development as the engine renders it, since even an untouched RAW is rendered from its baseline, and its embedded picture stands in sharp after the thumbnail's blur until the development lands (user decision 2026-12-19).
   The loupe's store develops each RAW once its embedded picture has landed, a decode queued as any other, so the RAWs decoded ahead are developed too.
   One that holds no picture lands developed, so it is developed once, and the thumbnail's blur stands in for it until then.
@@ -960,6 +966,7 @@ It follows the [GNOME Human Interface Guidelines](https://developer.gnome.org/hi
 - The loupe and each side of compare are one photo view (`viewer.rs`), and the loupe, compare and survey each decode through a store of their own (`decodes.rs`), told of each decode as it lands.
   A store lets go of the decodes of the photos its view has left, so one that has not started never starts and one running is dropped as it lands, and stepping fast never waits behind photos stepped past.
   It runs three decodes at once and queues the rest in the order asked, as each holds its photo's whole pixels while it reads them, about 100 MB for a 33 MP JPEG.
+  Leaving the cores to the photo in front until it is sharp was measured and not taken, since on eight cores of AMCOMP at a load of 29 to 34 (2026-12-26) a 24 MP JPEG opened turned sharp in 0.9 to 1 s in place of 1 to 1.1 s, while of the steps at 400 ms one in ten was sharp before the next in place of nine in ten.
 - A video plays in place of the photo view in a `GtkVideo` with its controls, through GTK's own GStreamer backend, and starts muted as it is shown, whether a step, a cull with Auto Advance or the grid brought it there (user decision 2026-12-17).
   Unmuting one, by its volume button or `V`, holds for the rest of the session with the volume it was left at, and Play Videos Automatically (Preferences, `autoplay_videos` in the config, on by default) turned off leaves each video paused on its first frame for Space.
   The video never takes the keyboard, so the arrows still step and the culling keys and the Info pane work on it as on a photo, while the loupe hands it the keys of its own, Space playing and pausing it, `,` and `.` seeking five seconds back and forward, Up and Down turning its volume a tenth and `V` muting and unmuting it.
@@ -972,6 +979,7 @@ It follows the [GNOME Human Interface Guidelines](https://developer.gnome.org/hi
 
 - `C` in the grid or the loupe shows two photos side by side, as Lightroom's Compare view does, the select on the left and the candidate on the right, each over its name, stars, label and flag.
   With two or more photos selected the candidate steps through the rest of the selection, and with one it steps through the folder from the photo after it.
+  Each side shows a stand-in until its photo lands, as the loupe does (Loupe), an edited photo's too, since compare shows each photo as its file is, but no video's, which lands as a small frame of it.
 - `C` in the duplicates or similar photos tab compares in place, the active photo with the rest of its group, and in the quality tab the selected suspects, or the one selected with the rest of the suspects as the grid takes its folder (user decision 2026-12-16).
   Compare then steps through a list of its own, which follows the tab as it lists its photos again, taking in the group's new photos or dropping those the tab no longer lists.
   Opened from the grid or the loupe it follows the grid's photos as it lists them again, or the selection's photos it still lists where it opened on a selection, and stays as it is where they hold neither side, as after a side's Open showed another folder.
@@ -1481,7 +1489,7 @@ It follows the [GNOME Human Interface Guidelines](https://developer.gnome.org/hi
 ### Loading
 
 - A photo's view is up at once and blank, and once its decode has taken 160 ms it shows a centred 32 px `AdwSpinner` and nothing else until the photo lands or says why it cannot be shown, as accent's Loading has it (`loading.rs`).
-  The loupe shows a photo's thumbnail blurred in its place instead where the grid holds one, with no spinner, as the blurred thumbnail is already the photo, only softer (Loupe).
+  The loupe and compare show a stand-in in the photo's place instead where there is one, with no spinner, as it is already the photo, only softer (Loupe).
   It crossfades from the spinner to the photo, so a photo decoded ahead, or within 160 ms, never shows one.
 - The loupe, each side of compare and each tile of survey wait so, each photo with a wait of its own, which a step to another photo ends.
 - A zoom past the preview keeps the preview up while the photo is decoded whole, with no spinner over it, since a centred one would hide the very part being zoomed into, while the preview enlarged is already the photo, only softer, and the small one the top right corner had drew the eye to no purpose (user decision 2026-12-22).
