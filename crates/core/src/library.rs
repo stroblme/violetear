@@ -336,6 +336,12 @@ impl Library {
         Ok(self.index().lacking()?.len())
     }
 
+    /// How many photos get a vector, a RAW as one with its rendered file and a video none, and how
+    /// many of them still wait for it, [`Error::ContentOff`] without content search.
+    pub fn vector_counts(&self) -> Result<(usize, usize)> {
+        self.index().vector_counts()
+    }
+
     /// Each photo in `folder` and every folder below it that `q` matches and that has a place,
     /// as its path, latitude and longitude, for a map. A sidecar's place goes before the EXIF's.
     pub fn located(&self, folder: &str, q: &Query) -> Result<Vec<(String, f64, f64)>> {

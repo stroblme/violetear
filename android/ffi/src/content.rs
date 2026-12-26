@@ -8,6 +8,7 @@ use std::path::Path;
 use std::sync::{Arc, Mutex, Weak};
 
 use colibri_core::content::{MODEL, Model};
+use colibri_core::query::{self, Query};
 use colibri_tether::lock;
 
 use crate::Answer;
@@ -45,6 +46,38 @@ pub fn model_files(dir: String) -> Vec<ModelFile> {
 #[uniffi::export]
 pub fn keep_model_file(fetched: String, name: String) -> Answer<()> {
     Ok(MODEL.keep(Path::new(&fetched), &name)?)
+}
+
+/// Plain words of a search as a search for what photos show, for a button that offers it.
+#[derive(Debug, PartialEq, Eq, uniffi::Record)]
+pub struct ContentOffer {
+    /// The words, as Photos That Show “dog on a beach” names them.
+    pub words: String,
+    /// The search the button turns the one typed into, which keeps its qualifiers.
+    pub query: String,
+}
+
+/// What to offer for the search `typed`, `None` where it has no plain words.
+#[uniffi::export]
+pub fn content_offer(typed: String) -> Option<ContentOffer> {
+    let (words, query) = query::by_content(&typed)?;
+    Some(ContentOffer { words, query })
+}
+
+/// Whether [`PhotoLibrary::photos`](crate::PhotoLibrary::photos) lists what `query` finds with the
+/// closest match first, so days say nothing of the order.
+#[uniffi::export]
+pub fn ranks(query: String) -> bool {
+    query::ranks(&Query::parse(&query))
+}
+
+/// How far a library's photos have their vectors.
+#[derive(Debug, PartialEq, Eq, uniffi::Record)]
+pub struct ContentCount {
+    /// The photos that get one, a RAW+JPEG pair once and a video never.
+    pub photos: u32,
+    /// Those of them that still wait for it.
+    pub waiting: u32,
 }
 
 /// Content search's model, for every library. Each part of it loads once it is needed.

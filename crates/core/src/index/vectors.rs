@@ -22,12 +22,16 @@ pub type Vector = [i8; 768];
 /// What makes the vector of a search's words.
 pub(super) type Words = dyn Fn(&str) -> Result<Vector> + Send + Sync;
 
-/// The photos the analysis pass has yet to make a vector of: the rendered ones and the RAWs without
-/// a rendered partner, a file of the same folder and stem, whose file's hash is unknown or has
-/// nothing in the store.
-pub(super) const PENDING: &str = "(kind = 0 OR kind = 1
-         AND stem(rel) NOT IN (SELECT stem(rel) FROM photos WHERE kind = 0))
-     AND NOT EXISTS (SELECT 1 FROM content.vectors WHERE hash = photos.blake3)";
+/// The photos that get a vector: the rendered ones and the RAWs without a rendered partner, a file
+/// of the same folder and stem.
+const OWN: &str = "(kind = 0 OR kind = 1
+         AND stem(rel) NOT IN (SELECT stem(rel) FROM photos WHERE kind = 0))";
+
+/// Those of them that no pass has made one of yet, whose file's hash is unknown or has nothing in
+/// the store.
+pub(super) fn pending() -> String {
+    format!("{OWN} AND NOT EXISTS (SELECT 1 FROM content.vectors WHERE hash = photos.blake3)")
+}
 
 /// The hash of the file whose vector a photo is searched by, its own or, for a RAW beside its
 /// rendered partner, which gets no vector, the partner's, so a pair is found whole. The files of its
@@ -137,6 +141,21 @@ impl Index {
             self.conn.execute("DETACH content", [])?;
         }
         Ok(())
+    }
+
+    /// How many photos get a vector and how many of them have yet to, [`Error::ContentOff`] without
+    /// a store.
+    pub(crate) fn vector_counts(&self) -> Result<(usize, usize)> {
+        if self.words.is_none() {
+            return Err(Error::ContentOff);
+        }
+        let sql = format!(
+            "SELECT count(*), count(*) FILTER (WHERE {}) FROM photos WHERE {OWN}",
+            pending()
+        );
+        let mut stmt = self.conn.prepare_cached(&sql)?;
+        let count = |r: &rusqlite::Row, at| r.get::<_, i64>(at).map(|n| n as usize);
+        Ok(stmt.query_row([], |r| Ok((count(r, 0)?, count(r, 1)?)))?)
     }
 
     /// Whether the store knows the file of `hash`, by its vector or as one that does not decode, so
@@ -405,9 +424,11 @@ pub(super) mod tests {
             "b/IMG_2.jpg",
         ];
         assert_eq!(pending(&index), owed);
+        assert_eq!(index.vector_counts(), Ok((6, 6)));
         // One that does not decode is not tried again.
         pass(&mut index, "a/IMG_1.JPG", b"damaged", None);
         assert_eq!(pending(&index), owed[1..]);
+        assert_eq!(index.vector_counts(), Ok((6, 5)));
 
         // A file written meanwhile is another photo.
         let Lacking { id, mtime_ns, .. } = without_vector(&index).remove(0);
@@ -591,6 +612,7 @@ pub(super) mod tests {
     #[test]
     fn shows_fails_as_its_own_error_with_content_search_off() {
         let index = Index::open_at(Path::new(":memory:")).unwrap();
+        assert_eq!(index.vector_counts(), Err(Error::ContentOff));
         for q in ["shows:red", "-shows:red rating:5"].map(Query::parse) {
             assert_eq!(index.photos("", true, &q), Err(Error::ContentOff));
             assert_eq!(index.timeline("", &q), Err(Error::ContentOff));
@@ -646,7 +668,8 @@ pub(super) mod tests {
     }
 
     /// Times the list of what the analysis pass has left once 50,000 photos have their measures and
-    /// vectors, each rendered photo alone or half of them RAWs beside their JPEGs.
+    /// vectors, and the count of them, each rendered photo alone or half of them RAWs beside their
+    /// JPEGs.
     #[test]
     #[ignore = "a timing, run with --release --ignored --nocapture"]
     fn lacking_of_50000_photos() {
@@ -654,13 +677,17 @@ pub(super) mod tests {
             let cache = tempfile::tempdir().unwrap();
             let mut index = open(cache.path(), "a.db");
             fill(&mut index, exts, photos);
-            let ms = (0..5).map(|_| {
-                let started = std::time::Instant::now();
-                assert!(index.lacking().unwrap().is_empty());
-                started.elapsed().as_secs_f64() * 1000.0
-            });
-            let best = ms.fold(f64::MAX, f64::min);
-            println!("bench lacking {exts:?} {best:.1} ms");
+            let best = |run: &dyn Fn() -> bool| {
+                let ms = (0..5).map(|_| {
+                    let started = std::time::Instant::now();
+                    assert!(run());
+                    started.elapsed().as_secs_f64() * 1000.0
+                });
+                ms.fold(f64::MAX, f64::min)
+            };
+            let lacking = best(&|| index.lacking().unwrap().is_empty());
+            let counts = best(&|| index.vector_counts() == Ok((photos, 0)));
+            println!("bench lacking {exts:?} {lacking:.1} ms, counts {counts:.1} ms");
         }
     }
 

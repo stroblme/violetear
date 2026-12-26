@@ -12,13 +12,15 @@ mod edit;
 
 use std::collections::BTreeMap;
 use std::path::Path;
-use std::sync::Mutex;
 use std::sync::mpsc::{Receiver, RecvTimeoutError};
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use colibri_core::photo::{Flag, Kind, Meta, Photo};
-use colibri_core::query::Query;
+use colibri_core::query::{self, Query};
 use colibri_core::{library, motion, share, stack, thumb, trash};
+
+use crate::content::{ContentCount, ContentModel};
 
 uniffi::setup_scaffolding!();
 
@@ -63,6 +65,9 @@ fn log_to_logcat() {
 pub enum ColibriError {
     #[error("{reason}")]
     Failed { reason: String },
+    /// A `shows:` was asked of a library that has no [`ContentModel`].
+    #[error("content search is off for this library")]
+    ContentOff,
 }
 
 impl From<colibri_camera::Error> for ColibriError {
@@ -75,8 +80,11 @@ impl From<colibri_camera::Error> for ColibriError {
 
 impl From<colibri_core::Error> for ColibriError {
     fn from(e: colibri_core::Error) -> Self {
-        ColibriError::Failed {
-            reason: e.to_string(),
+        match e {
+            colibri_core::Error::ContentOff => ColibriError::ContentOff,
+            e => ColibriError::Failed {
+                reason: e.to_string(),
+            },
         }
     }
 }
@@ -307,14 +315,37 @@ impl PhotoLibrary {
     }
 
     /// The photos `query` finds in the whole library, in the desktop's query language, every one
-    /// for `""`, newest first, those with no capture time last.
+    /// for `""`, newest first, those with no capture time last. One that [`ranks`](content::ranks)
+    /// comes with the closest match first, whatever the days, and fails as
+    /// [`ColibriError::ContentOff`] without a model.
     pub fn photos(&self, query: String) -> Answer<Vec<PhotoRow>> {
-        let photos = self.inner.photos_under("", &Query::parse(&query))?;
+        let query = Query::parse(&query);
+        let photos = self.inner.photos_under("", &query)?;
+        if query::ranks(&query) {
+            let pairs = stack::closest_partners(photos).into_iter();
+            return Ok(pairs.map(PhotoRow::of).collect());
+        }
         let pairs = stack::partners(photos).into_iter().rev();
         let mut rows: Vec<PhotoRow> = pairs.map(PhotoRow::of).collect();
         // A file without a time stands by its partner's, though the query may not match that one.
         rows.sort_by(|a, b| b.day.cmp(&a.day));
         Ok(rows)
+    }
+
+    /// Have a `shows:` answered with `model` from now on, or with `None` fail again. The vectors are
+    /// those the index has.
+    pub fn set_content(&self, model: Option<Arc<ContentModel>>) -> Answer<()> {
+        Ok(self.inner.set_content(model.map(|model| model.0.clone()))?)
+    }
+
+    /// How far the library's photos have their vectors, from the index alone, about 0.1 s for 50,000
+    /// photos on a desktop. It fails as a `shows:` does without a model.
+    pub fn content_count(&self) -> Answer<ContentCount> {
+        let (photos, waiting) = self.inner.vector_counts()?;
+        Ok(ContentCount {
+            photos: photos as u32,
+            waiting: waiting as u32,
+        })
     }
 
     /// The library's folders by their paths, without its root.

@@ -437,15 +437,20 @@ impl Index {
     // burst of news.
     pub(crate) fn lacking(&self) -> Result<Vec<Lacking>> {
         let (vector, lacking) = match self.words {
-            Some(_) => (
-                vectors::PENDING,
-                format!("({UNMEASURED}) OR ({})", vectors::PENDING),
-            ),
-            None => ("0", UNMEASURED.to_string()),
+            Some(_) => {
+                let pending = vectors::pending();
+                (pending.clone(), format!("({UNMEASURED}) OR ({pending})"))
+            }
+            None => ("0".to_string(), UNMEASURED.to_string()),
         };
-        let sql =
-            format!("SELECT id, rel, mtime_ns, {UNMEASURED}, {vector} FROM photos WHERE {lacking}");
-        let mut stmt = self.conn.prepare_cached(&sql)?;
+        self.lacking_by(&format!(
+            "SELECT id, rel, mtime_ns, {UNMEASURED}, {vector} FROM photos WHERE {lacking}"
+        ))
+    }
+
+    /// What `sql` selects of each photo, as [`Lacking`] has it.
+    fn lacking_by(&self, sql: &str) -> Result<Vec<Lacking>> {
+        let mut stmt = self.conn.prepare_cached(sql)?;
         let rows = stmt.query_map([], |r| {
             Ok(Lacking {
                 id: r.get(0)?,

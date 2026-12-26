@@ -31,7 +31,21 @@ impl Stack {
 /// `photos`, in capture order as the index returns them, with partners alone stacked, each stack
 /// where its rendered file is, as the phone shows a RAW+JPEG pair.
 pub fn partners(photos: Vec<Photo>) -> Vec<Stack> {
-    // Each photo's place in `photos`, which a stack takes from its top.
+    let mut pairs = paired(photos);
+    // A CR3 reads no capture time, so a pair sits where its rendered file does.
+    pairs.sort_by_key(|pair| pair[0].0);
+    unplaced(pairs)
+}
+
+/// `photos`, the closest first as the index returns a search by content, with partners alone
+/// stacked, each stack where its closest file is.
+pub fn closest_partners(photos: Vec<Photo>) -> Vec<Stack> {
+    unplaced(paired(photos))
+}
+
+/// `photos` with the partners of each together, its rendered file first, and each photo's place in
+/// `photos` beside it, in the order of the first of each to come.
+fn paired(photos: Vec<Photo>) -> Vec<Vec<(usize, Photo)>> {
     let mut pairs: Vec<Vec<(usize, Photo)>> = Vec::new();
     let mut by_stem: HashMap<(String, String), usize> = HashMap::new();
     for (at, photo) in photos.into_iter().enumerate() {
@@ -51,8 +65,10 @@ pub fn partners(photos: Vec<Photo>) -> Vec<Stack> {
             pair[..=rendered].rotate_right(1);
         }
     }
-    // A CR3 reads no capture time, so a pair sits where its rendered file does.
-    pairs.sort_by_key(|pair| pair[0].0);
+    pairs
+}
+
+fn unplaced(pairs: Vec<Vec<(usize, Photo)>>) -> Vec<Stack> {
     (pairs.into_iter())
         .map(|pair| Stack {
             photos: pair.into_iter().map(|(_, photo)| photo).collect(),
@@ -211,12 +227,24 @@ mod tests {
             photo("Alps/IMG_0103.JPG", "R6", Some("10:00:02")),
             photo("Alps/IMG_0101.JPG", "R6", Some("10:00:00")),
         ];
-        let stacks = closest(photos, Duration::from_secs(1));
-        let rels: Vec<Vec<&str>> = (stacks.iter())
-            .map(|s| s.photos.iter().map(|p| p.rel.as_str()).collect())
-            .collect();
+        let rels = |stacks: &[Stack]| -> Vec<Vec<String>> {
+            (stacks.iter())
+                .map(|s| s.photos.iter().map(|p| p.rel.clone()).collect())
+                .collect()
+        };
+        // Without its bursts each pair alone stands where its closest file does.
         assert_eq!(
-            rels,
+            rels(&closest_partners(photos.clone())),
+            [
+                vec!["Alps/late.JPG"],
+                vec!["Alps/IMG_0102.JPG", "Alps/IMG_0102.CR3"],
+                vec!["Alps/early.JPG"],
+                vec!["Alps/IMG_0103.JPG"],
+                vec!["Alps/IMG_0101.JPG"],
+            ]
+        );
+        assert_eq!(
+            rels(&closest(photos, Duration::from_secs(1))),
             [
                 vec!["Alps/late.JPG"],
                 vec![
