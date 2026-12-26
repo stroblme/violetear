@@ -20,7 +20,8 @@ use chrono::{FixedOffset, NaiveDateTime};
 use image::metadata::Orientation;
 use image::{DynamicImage, Rgba32FImage};
 use rawler::decoders::{Decoder, RawDecodeParams, RawMetadata};
-use rawler::formats::tiff::Rational;
+use rawler::formats::tiff::reader::TiffReader as _;
+use rawler::formats::tiff::{GenericTiffReader, IFD, Rational};
 use rawler::imgop::sensor::xtrans::markesteijn::XTransMarkesteijnDemosaic;
 use rawler::imgop::sensor::{Demosaic, SensorType};
 use rawler::imgop::{Dim2, Point, Rect};
@@ -28,6 +29,7 @@ use rawler::lens::LensDescription;
 use rawler::pixarray::PixF32;
 use rawler::rawimage::RawPhotometricInterpretation;
 use rawler::rawsource::RawSource;
+use rawler::tags::TiffCommonTag;
 use rawler::{RawImage, RawImageData};
 use rayon::prelude::*;
 
@@ -108,7 +110,12 @@ pub(crate) fn develop(path: &Path, half: bool) -> Result<Decoded> {
     let developed = catch_unwind(AssertUnwindSafe(|| {
         let decoder = rawler::get_decoder(&file).map_err(|e| e.to_string())?;
         let params = RawDecodeParams::default();
-        let raw = (decoder.raw_image(&file, &params, false)).map_err(|e| e.to_string())?;
+        let mut raw = (decoder.raw_image(&file, &params, false)).map_err(|e| e.to_string())?;
+        if raw.wb_coeffs[0].is_nan()
+            && let Some(wb) = kodak_balance(&file)
+        {
+            raw.wb_coeffs = wb;
+        }
         let meta = decoder.raw_metadata(&file, &params).ok();
         // The metadata's, as the embedded preview is turned by.
         let orientation = (meta.as_ref())
@@ -146,9 +153,9 @@ fn developed(mut raw: RawImage, half: bool) -> std::result::Result<(Rgba32F, (u3
     if raw.fuji_rotation_width.is_some() {
         return Err("its sensor is turned by 45°, which is not developed yet".to_string());
     }
-    let lifted = camera_to_rec2020(&raw)?.map(|row| row.map(|v| v * LIFT));
-    let m = develop::to_f32(&lifted);
-    let wb = white_balance(raw.wb_coeffs);
+    let (matrix, daylight) = camera_to_rec2020(&raw)?;
+    let m = develop::to_f32(&matrix.map(|row| row.map(|v| v * LIFT)));
+    let wb = white_balance(raw.wb_coeffs, daylight);
     raw.apply_scaling().map_err(|e| e.to_string())?;
     let (width, height) = (raw.width, raw.height);
     let mut data = match std::mem::replace(&mut raw.data, RawImageData::Float(Vec::new())) {
@@ -263,14 +270,31 @@ fn rgba(rgb: &[[f32; 3]], stride: usize, crop: Rect, m: &[[f32; 3]; 3]) -> Rgba3
 
 /// The camera's white balance as shot from rawler's `coeffs`, red, green, blue and a fourth
 /// colour, as a gain each of red, green and blue, the least of them 1 so the sensor's white stays
-/// at 1, and none where the file names none.
-fn white_balance(coeffs: [f32; 4]) -> [f32; 3] {
+/// at 1. A file that names none, as a CHDK dump of a PowerShot's sensor, takes the gains of
+/// `daylight`, as in dcraw.
+fn white_balance(coeffs: [f32; 4], daylight: [f32; 3]) -> [f32; 3] {
     let [r, g, b, _] = coeffs;
-    let least = r.min(g).min(b);
-    match [r, g, b].iter().all(|v| v.is_finite()) && least > 0.0 {
-        true => [r, g, b].map(|v| v / least),
-        false => [1.0; 3],
-    }
+    let gains = match [r, g, b].iter().all(|v| v.is_finite() && *v > 0.0) {
+        true => [r, g, b],
+        false => daylight,
+    };
+    let least = gains[0].min(gains[1]).min(gains[2]);
+    gains.map(|v| v / least)
+}
+
+/// The white balance of the Kodak DCR in `file`, which rawler reads only where Kodak's software
+/// wrote one, so four of five samples come without. The camera notes the preset it was set to and
+/// a level each of red, green and blue for every preset, as dcraw reads them.
+fn kodak_balance(file: &RawSource) -> Option<[f32; 4]> {
+    const PRESET: u16 = 1020;
+    const LEVELS: u16 = 2120;
+    let tiff = GenericTiffReader::new_with_buffer(file.buf(), 0, 0, None).ok()?;
+    let at = (tiff.root_ifd().get_entry(TiffCommonTag::KodakIFD)?).force_u32(0);
+    let notes = IFD::new(&mut file.reader(), at, 0, 0, tiff.get_endian(), &[]).ok()?;
+    let preset = notes.get_entry(PRESET)?.force_u16(0);
+    let levels = notes.get_entry(LEVELS.checked_add(preset)?)?;
+    let [r, g, b] = [0, 1, 2].map(|c| 2048.0 / levels.force_f32(c));
+    Some([r, g, b, f32::NAN])
 }
 
 /// Multiply each photosite of `cfa`, `width` a row, by the gain of its colour, which `color`
@@ -295,7 +319,8 @@ fn balance(
 /// The matrix from the camera's white-balanced colours to linear Rec.2020, from its D65 colour
 /// matrix, or another illuminant's adapted to D65 by Bradford, as rawler and dcraw build it: XYZ
 /// to camera times Rec.2020 to XYZ, each row scaled to sum to one so white stays white, inverted.
-fn camera_to_rec2020(raw: &RawImage) -> std::result::Result<develop::Mat, String> {
+/// Beside it the gains that balance the camera for daylight, one over what each row summed to.
+fn camera_to_rec2020(raw: &RawImage) -> std::result::Result<(develop::Mat, [f32; 3]), String> {
     use rawler::imgop::xyz::Illuminant;
     let (illuminant, matrix) = (raw.color_matrix_find_first([
         Illuminant::D65,
@@ -320,16 +345,16 @@ fn camera_to_rec2020(raw: &RawImage) -> std::result::Result<develop::Mat, String
         );
     }
     let xyz_to_cam = xyz_to_cam.map(|row| row.map(f64::from));
-    let rgb_to_cam = develop::mul(&xyz_to_cam, &develop::REC2020_TO_XYZ)
-        .map(|row| row.map(|v| v / row.iter().sum::<f64>()));
-    Ok(develop::inverse(&rgb_to_cam))
+    let rgb_to_cam = develop::mul(&xyz_to_cam, &develop::REC2020_TO_XYZ);
+    let white = rgb_to_cam.map(|row| row.iter().sum::<f64>());
+    let scaled = [0, 1, 2].map(|r| rgb_to_cam[r].map(|v| v / white[r]));
+    Ok((develop::inverse(&scaled), white.map(|v| 1.0 / v as f32)))
 }
 
 /// The EXIF of the RAW `meta` describes, as a TIFF structure a save carries along, upright as the
 /// developed pixels are, with the camera's make and model as its file names them.
 fn exif_of(meta: &RawMetadata, raw: &RawImage) -> Option<Vec<u8>> {
     use rawler::formats::tiff::{DirectoryWriter, TiffWriter};
-    use rawler::tags::TiffCommonTag;
     let mut meta = meta.clone();
     meta.exif.orientation = Some(1);
     let mut out = std::io::Cursor::new(Vec::new());
@@ -665,15 +690,48 @@ mod tests {
         balance(
             &mut cfa,
             2,
-            white_balance([2.0, 1.0, 1.5, f32::NAN]),
+            white_balance([2.0, 1.0, 1.5, f32::NAN], [1.0; 3]),
             |r, c| r + c,
         );
         assert_eq!(cfa, [0.5, 1.0, 1.0, 1.0]);
-        let wb = white_balance([1.6, 2.0, 2.4, f32::NAN]);
+        let wb = white_balance([1.6, 2.0, 2.4, f32::NAN], [1.0; 3]);
         assert_eq!(wb, [1.0, 1.25, 1.5]);
+        let unnamed = white_balance([f32::NAN; 4], [3.0, 1.5, 2.25]);
+        assert_eq!(unnamed, [2.0, 1.0, 1.5], "daylight's");
         let mut blown = [1.0; 4];
         balance(&mut blown, 2, wb, |r, c| r + c);
         assert_eq!(blown, [1.0; 4]);
+    }
+
+    /// A Kodak's directory of notes as its DCRs hold it, set to its second preset.
+    #[test]
+    fn a_kodaks_white_balance_is_its_presets() {
+        let entry = |tag: u16, ty: u16, count: u32, value: u32| {
+            [
+                &tag.to_be_bytes()[..],
+                &ty.to_be_bytes(),
+                &count.to_be_bytes(),
+                &value.to_be_bytes(),
+            ]
+            .concat()
+        };
+        let levels = |rgb: [u32; 3]| rgb.map(|v| [v.to_be_bytes(), 1u32.to_be_bytes()]).concat();
+        let file = [
+            &b"MM\0*\0\0\0\x08\0\x01"[..],
+            &entry(0x8290, 4, 1, 26),
+            &[0; 4],
+            &[0, 3],
+            &entry(1020, 3, 1, 1 << 16),
+            &entry(2120, 5, 3, 68),
+            &entry(2121, 5, 3, 92),
+            &[0; 4],
+            &levels([1, 1, 1]).concat(),
+            &levels([1024, 2048, 1365]).concat(),
+        ]
+        .concat();
+        let wb = kodak_balance(&RawSource::new_from_slice(&file)).unwrap();
+        assert_eq!((wb[0], wb[1]), (2.0, 1.0));
+        assert!((wb[2] - 1.5).abs() < 1e-2);
     }
 
     /// rawler names the generator's camera by its clean model, where kamadak-exif reads the
