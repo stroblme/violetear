@@ -949,8 +949,7 @@ async fn live(window: &Rc<Window>, camera: &Rc<Camera>, fake: &Fake) {
     let ticker = glib::timeout_add_local(Duration::from_millis(2), {
         let (last, stall) = (last.clone(), stall.clone());
         move || {
-            let gap = last.replace(Instant::now()).elapsed().as_secs_f64() * 1000.0;
-            stall.set(stall.get().max(gap));
+            stall.set(stall.get().max(ms(last.replace(Instant::now()))));
             glib::ControlFlow::Continue
         }
     });
