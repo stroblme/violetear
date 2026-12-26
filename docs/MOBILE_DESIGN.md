@@ -204,7 +204,7 @@ Around that sit a gallery over a library folder, a remote control for the camera
   A write that fails is said and the photo listed as it is, and a listing read before the write never puts the old rating back, since the change stays laid over it until it is written.
 - **Share** asks for each share whether the photo goes as it is or without its place, since the index does not know of a place in an embedded XMP packet.
   A copy without its place is a JPEG whose picture is the original's byte for byte and whose EXIF, XMP and IPTC are what an export without GPS leaves.
-  The maker note, the segments only a maker reads, a comment and whatever follows the picture go too, a motion photo's video among them, since any of them may hold a place.
+  The maker note, the segments only a maker reads, a comment and whatever follows the picture go too, a motion photo's video among them, since any of them may hold a place, and the copy no longer says that it is a motion photo.
   Another format is refused with a sentence, and the copies lie in the cache folder for a day.
 - **Delete** asks once and moves the photos to Android's own trash, which keeps them for 30 days.
   The app marks the file's MediaStore entry as trashed, which access to all files allows without Android asking, so the app's own question is the only one.
@@ -348,7 +348,6 @@ Around that sit a gallery over a library folder, a remote control for the camera
 ## What is not here yet
 
 - Movies, HEIF originals and a second card in the camera are not reached from the phone.
-- A video has no capture day, since the core reads none from it, so videos come last in the library.
 
 ## Thanks
 

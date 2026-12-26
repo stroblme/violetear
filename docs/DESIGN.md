@@ -18,7 +18,7 @@ It follows the [GNOME Human Interface Guidelines](https://developer.gnome.org/hi
 - The **stack** is GTK4 + libadwaita in Rust on Linux, with one core crate under the app and the command line.
   Code comes over from accent by copying and adapting it, and no crate is shared between the two.
 - The **crates** are `crates/core` (`colibri-core`), which holds no UI types, `crates/api` (`colibri-api`), a library on a host over ssh, `crates/dav` (`colibri-dav`), a library on Nextcloud or another WebDAV server, `crates/camera` (`colibri-camera`), a Sony camera tethered over USB or Wi-Fi and its shots taken over FTP, `crates/tether` (`colibri-tether`), the loop of a tethered session and the landing of its shots, `apps/gtk` (`colibri`), the desktop app, `apps/cli` (`colibri-cli`), the command line, and `android/ffi` (`colibri-android`), the core and the camera's session behind UniFFI for the Android app, whose design [MOBILE_DESIGN.md](MOBILE_DESIGN.md) records and which `make apk` builds.
-  The core's modules are the library and its worker (`library`), the photo types (`photo`), sidecars (`sidecar`), embedded EXIF (`exif`), a RAW's development, its embedded preview and the EXIF of one `exif` cannot read (`raw`), pixels (`decode`), colour conversion (`color`), the editing engine (`develop`), saves of an edit and export presets (`export`), a JPEG's copy without its place (`share`), geotagging from a GPX track (`geotag`), a photo rendered for a printed page (`print`), imports (`import`), batch renames and their name templates (`rename`), thumbnails (`thumb`), searches (`query`), the palette's fuzzy matching (`fuzzy`), stacks (`stack`), the clip in a motion photo (`motion`), what deleting photos takes and a delete for good on a host (`trash`), duplicates and similar photos (`similar`), the quality scan (`quality`), safe saves (`fs`), colibri's own directories (`paths`) and the config (`config`).
+  The core's modules are the library and its worker (`library`), the photo types (`photo`), sidecars (`sidecar`), embedded EXIF (`exif`), when and where a video was filmed (`video`), a RAW's development, its embedded preview and the EXIF of one `exif` cannot read (`raw`), pixels (`decode`), colour conversion (`color`), the editing engine (`develop`), saves of an edit and export presets (`export`), a JPEG's copy without its place (`share`), geotagging from a GPX track (`geotag`), a photo rendered for a printed page (`print`), imports (`import`), batch renames and their name templates (`rename`), thumbnails (`thumb`), searches (`query`), the palette's fuzzy matching (`fuzzy`), stacks (`stack`), the clip in a motion photo (`motion`), what deleting photos takes and a delete for good on a host (`trash`), duplicates and similar photos (`similar`), the quality scan (`quality`), safe saves (`fs`), colibri's own directories (`paths`) and the config (`config`).
 - **Errors** are one enum in the core whose messages read as the end of "Cannot <what>: <why>", their context formatted where they are made.
   Callers match on the kind and never on a message.
 - **Plain files and sidecars are the truth.**
@@ -121,11 +121,19 @@ It follows the [GNOME Human Interface Guidelines](https://developer.gnome.org/hi
   Restore Defaults keeps them.
 - **Stacks** (`stack`) are worked out from the photos a query returns each time it runs, so nothing about them is stored and a stack holds only what the query matched.
   Partners stack first under their rendered file, the JPEG of a RAW+JPEG pair, and sit where it does, so a RAW without a capture time of its own sits beside its JPEG, and the phone's grid stops there (`stack::partners`).
-  A burst then chains the stacks of one folder and one camera whose tops were taken at most `burst_gap_s` apart, a second by default, its first shot on top.
+  A burst then chains the stacks of one folder and one camera whose tops were taken at most `burst_gap_s` apart, a second by default, its first shot on top, and a video joins none.
   A search by content stacks its photos the same way and then puts each stack where its closest photo stands, with that photo or the rendered file beside it on top (`stack::closest`).
+- **A video's capture time** (`video`) comes from the boxes of an MP4, MOV, M4V or 3GP, by a small reader of colibri's own that seeks from box to box and never reads the media.
+  A local time stated with its zone goes first and its wall clock stands as it is, an iPhone's `com.apple.quicktime.creationdate` or the `CreationDate` in the XML a Sony camera adds.
+  Else the movie box's creation time counts, which is in UTC and is put on this machine's clock as it stood at that date, or on the host's in a library over ssh.
+  A time of 0, before 1990 or after tomorrow is none, since such a clock was never set.
+  A camera that writes its own local time there leaves its videos off by the zone, since nothing in the file says so.
+  The upright size, the camera and the place come from the same boxes, while an MKV, a WebM and an AVI say none of it yet and stay undated.
 - **The timeline** counts the photos a query matches on each day of their capture time, the undated apart, and sums the days into months and years.
-  A file with no capture time of its own, as a RAW of a camera rawler does not know reads none, counts on its partner's day, the earliest of the files of its folder that share its stem.
-  While the grid shows stacks the window counts the stacks of the whole library instead, each once on the day of its first photo with a capture time (user decision 2026-12-16), which reads every photo at each burst of news, about 270 ms for 50,000 photos against 47 ms for the index's own count, so the timeline counts one burst at a time.
+  A file with no capture time of its own, as a RAW of a camera rawler does not know reads none, takes its partner's, the earliest of the files of its folder that share its stem.
+  Every listing sorts by that time and `taken:` searches by it, so a span lists what it counts, while the file's own time stays unsaid in all that colibri writes.
+  The index looks the partner up as it answers, at about 3 µs for each such file.
+  While the grid shows stacks the window counts the stacks of the whole library instead, each once on the day of its first photo with a capture time (user decision 2026-12-16), which reads every photo at each burst of news, about 340 ms for 50,000 photos against 100 ms for the index's own count, half of them without a time, so the timeline counts one burst at a time.
   A library on a host over ssh counts every file all the same, since its stacks would fetch every photo's row at each burst.
 - **Duplicates** (`similar`) are files whose blake3 hashes match, and only files that share their size with another are read, an empty placeholder never.
   The index keeps each hash in the file's row until a walk writes the row again for another size or mtime, so a find reads only the files new or changed since the last, 6 ms for 2,000 files of 1 MiB found again where reading them took 190 ms.
@@ -221,7 +229,7 @@ It follows the [GNOME Human Interface Guidelines](https://developer.gnome.org/hi
   A library whose root is gone, as on a drive since unplugged, is refused before anything is copied, since the copies would make its folders afresh under the mount point.
 - **Name templates** are text with tokens in braces, `{name}`, `{ext}`, `{year}`, `{month}`, `{day}`, `{hour}`, `{minute}`, `{second}`, `{camera}` and `{seq}` or `{seq:N}`, as in `{year}/{year}-{month}-{day}/{camera}_{seq:4}`.
   A template names a file up to its extension, which every file keeps, so a RAW+JPEG pair stays a pair and its sidecars keep finding it.
-  The capture time comes from EXIF or else the mtime, read once for a group, its rendered file's first, so a RAW takes its JPEG's, and `{seq}` counts the batch in capture order, or a tethered session's shots from the first free number.
+  The capture time comes from EXIF or a video's boxes, or else the mtime, read once for a group, its rendered file's first, so a RAW takes its JPEG's, and `{seq}` counts the batch in capture order, or a tethered session's shots from the first free number.
   An unknown token is refused, and so is a name with an empty part or one starting with a dot, which covers an empty, absolute or `..` path.
 - **Batch rename** (`rename`) names the selected photos in their folders by a template without `/`, each with its partners and every sidecar, Lightroom's under the RAW's new stem.
   Its plan lists each conflict before anything moves, a stem photos of two stems would share or a name held by a file that stays, its sidecars' names included, a stem a photo that stays holds, which would stack the two, and a `<stem>.xmp` two RAWs would share.
@@ -336,7 +344,7 @@ It follows the [GNOME Human Interface Guidelines](https://developer.gnome.org/hi
   The template's tokens are import's, so `{seq}` counts the batch in capture order and its `/` makes folders under the destination.
   JPEGs are written by jpeg-encoder, which is based in part on the work of the Independent JPEG Group.
 - **Geotagging** (`geotag`) places photos by the `trkpt`s of a GPX 1.0 or 1.1 track, read by their local name with their `time` and `ele`.
-  A capture time names no zone, so it is read in the zone its `OffsetTimeOriginal` names, else at the offset a zone the user gives had at that time, less how far the camera's clock ran ahead.
+  A capture time names no zone, so it is read in the zone its `OffsetTimeOriginal` or a video names, else at the offset a zone the user gives had at that time, less how far the camera's clock ran ahead.
   Between two points at most the largest gap apart the place is interpolated linearly, as darktable does, and across the antimeridian where that way is the shorter, while across a longer gap, where the logger paused or lost its signal, the nearest point stands if it lies within the largest gap.
   The largest gap is twice the track's usual spacing, the lower median of the spacings of its points, and never under five minutes (`geotag::gap`), so a logger sampling every ten minutes still places the photos between its points while a pause of more than one missed point leaves them.
   A plan comes first and writes nothing, and `Library::geotag` then writes each place through `edit_meta`, leaving a photo that has a place already unless asked, and goes on past a photo it cannot write, answering what it wrote and what failed.
@@ -367,7 +375,9 @@ It follows the [GNOME Human Interface Guidelines](https://developer.gnome.org/hi
 - **A RAW's embedded picture** (`raw`) is its thumbnail and stands in for its development in the loupe, the full-size one where it holds one, else its preview, else its thumbnail, turned by the RAW's own orientation and read through `rawler` (pure Rust, LGPL-2.1, user decision 2026-12-17), which develops it too.
   rawler reads the previews of ARW, SR2, CR2, CR3, DNG, NEF, NRW, PEF, RAF, RW2 and Hasselblad's 3FR and of no other format yet, an ORF among them, and gives a camera it does not know no decoder, so such a RAW keeps the broken-image sign.
   Its capture time, camera, lens, exposure, place and orientation come through rawler too where `kamadak-exif` reads none, as of a CR3, RAF, ORF or RW2, with the camera named as rawler cleans it, `Sony` for `SONY` and `EOS R6` beside the make `Canon`.
-  rawler maps a file with `MAP_POPULATE`, which reads all of it, so colibri hands it the file's first 8 MiB and the whole file only where those fail, as a CR3's metadata does, part of which lies at its end, while a head padded with zeros would decode a preview cut short as if it were whole.
+  rawler maps a file with `MAP_POPULATE`, which reads all of it, so colibri hands it the file's first 8 MiB and the whole file only where those fail, while a head padded with zeros would decode a preview cut short as if it were whole.
+  Part of a CR3's metadata lies at its end, where rawler finds the focal length and aperture that tell lenses of one number apart, so its EXIF comes from its first 64 KiB where those name one lens that both fit, and from the whole file elsewhere.
+  Of 29 samples from raw.pixls.us 23 read from the head, in under 3 ms in place of 7 to 28, and all 29 read as the whole file does.
 - **A RAW is developed** (`raw::develop`) through rawler into linear Rec.2020, at half its size for a screen's preview and whole for a part at 100 %, a save, an export and a print.
   Its photosites are scaled from the black to the white level and multiplied by the camera's white balance as shot, the gains divided by the least so the sensor's white stays at one, and each is clipped there, so a highlight past the sensor's white comes out white and not magenta.
   A demosaic then fills in the colours each photosite lacks, RCD ported from darktable whole, where rawler's PPG left false colour along fine branches, and the mean of each colour of a 2 × 2 block at half size.
@@ -633,9 +643,12 @@ It follows the [GNOME Human Interface Guidelines](https://developer.gnome.org/hi
   A login password in place of the app password made each request several times slower, the first walk taking 15 s, a reopen 1.2 s and a preview 0.6 s.
 - **A photo's EXIF** comes from a ranged `GET` of its first 64 KiB, a JPEG's largest APP1 segment, grown once to 1 MiB where the head ended inside its metadata (`exif::read_head`).
   A TIFF counts as cut short under 1 MiB, the core's own first read of one, since its directories may lie anywhere in it, and a TIFF whose EXIF lies past that reads none over WebDAV.
-  A JPEG, PNG or WebP without EXIF costs the grown read too, as the EXIF crate looks for it up to the file's end, while a format the crate does not parse, as a RAF, never does.
-  A CR3's comes through rawler from the same 64 KiB, as Canon's box of it ended within the first 41 KB in 45 samples of 26 cameras.
-  Sidecars are fetched whole, and a video or an empty placeholder is not read, as the core reads nothing from either.
+  A JPEG, PNG or WebP without EXIF costs the grown read too, as the EXIF crate looks for it up to the file's end, while a format neither it nor rawler parses never does.
+  A CR3's, a RAF's, an ORF's and an RW2's come through rawler from the same 64 KiB, as Canon's box of it ended within the first 41 KB in 45 samples of 26 cameras, and 32 KiB held it in 67 samples of the other three.
+  An ORF's maker note also holds a preview of up to 2 MiB, so zeros stand for what follows its head.
+  A CR3's lens may then read as the camera named it or not at all where only the file's end tells it apart, as in two of 29 samples.
+  A video is read in parts of 64 KiB where its boxes lie, eight at most, so one whose movie box they do not reach stays undated, and one whose stated time lies past them takes the movie box's.
+  Sidecars are fetched whole, and an empty placeholder is not read.
 - **Watching** has no inotify to go by, so the worker walks again every 30 s (`POLL`), as often as the Nextcloud desktop client asks, and at once after a delete, and finds the root's etag unmoved at the cost of one request.
   A walk that listed anything reports each row it wrote as `Event::Changed` or `Event::Removed` as it writes it, and then `Event::Walked`, while one that found the root's etag unmoved says nothing.
   A walk whose link broke off is tried again at the next poll, since a link that drops for a while comes back, while a login the server refuses ends the worker with `Event::WorkerGone`.
@@ -738,7 +751,6 @@ It follows the [GNOME Human Interface Guidelines](https://developer.gnome.org/hi
   A deleted album comes back from the toast's Undo, and every change goes through the shell into `config.toml`, so a hand edit of the file shows in the list too.
 - Timeline is a `GtkListView` over a `GtkTreeListModel` of years, their months and their days with each one's count, the undated last under No Date, which searches `taken:none`.
   It counts the photos as the grid shows them, a stack once while stacks show and every file on its own while they do not, a RAW without a capture time of its own on its JPEG's day, and counts again as the Stacks toggle moves (user decision 2026-12-16) or the burst gap changes.
-  A search for a span still reads each file's own capture time, so with stacks off such a RAW counts in its JPEG's span but lists under No Date.
   Each row's key is its span as `taken:` reads it, and each span's children are a store of their own, spliced as the counts change, so a row that stays keeps its expansion and only its count moves.
   The months and days are named in the user's language as GLib's `g_date_time_format` names them, a month in the form it takes alone (`%OB`).
   A click picks its row on its release and opens or closes a year or a month, as a folder's row in the Folders pane, and a double click leaves it as its first click did.
