@@ -59,6 +59,7 @@ mod shell;
 mod sidebar;
 mod slideshow;
 mod source;
+mod standin;
 mod start;
 mod statusbar;
 mod suggest;

@@ -449,7 +449,8 @@ async fn stand_in(window: &Rc<Window>, images: &[(u32, String)], after: u32, sho
     }
     let start = Instant::now();
     window.open_loupe(at);
-    let standing = picture.paintable().as_ref() == Some(thumbnail.upcast_ref())
+    let standing = picture.paintable().is_some()
+        && viewer.standing().as_ref() == Some(&thumbnail)
         && picture.has_css_class("colibri-blurred")
         && viewer.page.visible_child_name().as_deref() == Some("photo");
     if !standing {
@@ -491,6 +492,86 @@ async fn stand_in(window: &Rc<Window>, images: &[(u32, String)], after: u32, sho
             "the stand-in showed the spinner or kept its blur",
         );
     }
+}
+
+/// The large photo opened with its decode held back and the window made smaller meanwhile, whose
+/// stand-in follows the view, and then two photos compared and the candidate stepped on twice at
+/// 200 %. Each photo lands in its stand-in's place, printed as `bench loading resized
+/// photo=<w>x<h>` and `bench loading compared photo=<w>x<h> zoomed=<w>x<h>`.
+async fn in_place(window: &Rc<Window>, large: &str) {
+    let (Some(grid), Some(loupe), Some(compare)) = (
+        window.grid(),
+        window.loupe(),
+        window.compare.borrow().clone(),
+    ) else {
+        fail("loading", "no grid, loupe or compare");
+    };
+    let win = &window.window;
+    let Some(item) = grid.items().find(|i| i.rel() == large) else {
+        fail("loading", "the grid lost the large photo");
+    };
+    window.grid_with(Some(&item));
+    soon(|| item.thumbnail()).await;
+    let size = (win.width(), win.height());
+    let before = loupe.viewer().room();
+    loupe.show(&item);
+    window.bring_child(&loupe.page);
+    win.set_default_size(size.0 - 200, size.1 - 150);
+    let (w, h) = lands_in_place(&[loupe.viewer()]).await;
+    let resized = loupe.viewer().room() != before;
+    win.set_default_size(size.0, size.1);
+    println!("bench loading resized photo={w:.0}x{h:.0}");
+    if !resized {
+        fail("loading", "the window kept its size");
+    }
+
+    // Those the drill took no thumbnail from.
+    let items: Vec<_> = grid.items().collect();
+    let held = |item: &crate::item::Item| {
+        item.photo().kind == colibri_core::Kind::Image && item.thumbnail().is_some()
+    };
+    let Some(four) = items.windows(4).find(|four| four.iter().all(held)) else {
+        fail("loading", "the grid holds no run of four images");
+    };
+    window.grid_with(Some(&four[0]));
+    crate::compare::open(window);
+    let (w, h) = lands_in_place(&compare.viewers()).await;
+    compare.set_zoom(Some(2.0));
+    // To the one after the one decoded ahead.
+    for _ in 0..2 {
+        compare.press(gtk::gdk::Key::Right, gtk::gdk::ModifierType::empty());
+    }
+    let (zw, zh) = lands_in_place(&compare.viewers()[1..]).await;
+    println!("bench loading compared photo={w:.0}x{h:.0} zoomed={zw:.0}x{zh:.0}");
+}
+
+/// Wait until the photo of each of `viewers` has landed, exiting 1 unless each is drawn where its
+/// stand-in was last, to half a pixel. Answers the size the last one is drawn at.
+async fn lands_in_place(viewers: &[&crate::viewer::Viewer]) -> (f64, f64) {
+    let stood = std::cell::RefCell::new(vec![None; viewers.len()]);
+    soon(|| {
+        for (viewer, stood) in viewers.iter().zip(stood.borrow_mut().iter_mut()) {
+            if viewer.standing().is_some() {
+                *stood = viewer.placed();
+            }
+        }
+        (viewers.iter().all(|v| v.zoom_now().is_some())).then_some(())
+    })
+    .await;
+    // Laid out with the photo in it.
+    glib::timeout_future(Duration::from_millis(100)).await;
+    let landed: Vec<_> = viewers.iter().map(|v| v.placed()).collect();
+    let near = |a: (f64, f64), b: (f64, f64)| (a.0 - b.0).abs() < 0.5 && (a.1 - b.1).abs() < 0.5;
+    for (stood, landed) in stood.borrow().iter().zip(&landed) {
+        match (stood, landed) {
+            (Some([at, size]), Some([a, s])) if near(*at, *a) && near(*size, *s) => {}
+            _ => fail(
+                "loading",
+                &format!("a photo landed at {landed:?} with its stand-in at {stood:?}"),
+            ),
+        }
+    }
+    landed[landed.len() - 1].map_or((0.0, 0.0), |[_, size]| size)
 }
 
 /// The photos decoded ahead: stepped on and then back in a run of images, the loupe holds the
@@ -648,10 +729,10 @@ pub fn loading(window: &Rc<Window>, shot: PathBuf) {
         stand_in(&window, &images, slow, &shot).await;
         // The large photo past its preview: the preview stays up, with no spinner over it, while
         // it is decoded whole.
-        let Some(&(large, _)) = images.iter().find(|(_, rel)| rel.ends_with(LARGE)) else {
+        let Some((large, large_rel)) = images.iter().find(|(_, rel)| rel.ends_with(LARGE)) else {
             fail("loading", "the library holds no large photo");
         };
-        window.open_loupe(large);
+        window.open_loupe(*large);
         soon(|| (!viewer.spinning() && viewer.zoom_now().is_some()).then_some(())).await;
         let preview = viewer
             .picture()
@@ -684,6 +765,7 @@ pub fn loading(window: &Rc<Window>, shot: PathBuf) {
         stepped_fast(&window).await;
         ahead(&window).await;
         edited(&window, &shot).await;
+        in_place(&window, large_rel).await;
         // Three photos in survey, which decodes its own.
         let (Some(grid), Some(survey)) = (window.grid(), window.survey.borrow().clone()) else {
             fail("loading", "no survey");

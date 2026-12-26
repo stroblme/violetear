@@ -448,7 +448,10 @@
 //!   the decodes of photos stepped past let go of before they started, what the loupe holds after
 //!   a step on and one back as `bench loading ahead on=-1,0,1,2 back=-2,-1,0,1`, by place from the
 //!   photo shown, an edited photo with its
-//!   render held back too as `bench loading edited spinner-at=<ms> landed=<ms>`, and three photos
+//!   render held back too as `bench loading edited spinner-at=<ms> landed=<ms>`, the large photo
+//!   with the window made smaller during its decode as `bench loading resized photo=<w>x<h>`, two
+//!   photos compared and the candidate stepped on at 200 % as `bench loading compared
+//!   photo=<w>x<h> zoomed=<w>x<h>`, each landed where its stand-in was, and three photos
 //!   in survey as `bench loading survey spinner-at=<ms> painted=<ms>`. It exits 1 where the quick
 //!   photo showed a spinner or a slow one showed none, or showed it before 160 ms, where the
 //!   stand-in or the zoom past the preview showed one, where no decode of a photo stepped past was

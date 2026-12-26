@@ -20,6 +20,7 @@ use crate::views::Front;
 use crate::window::Window;
 use crate::{cull, fade, menu};
 use adw::prelude::*;
+use colibri_core::Kind;
 use gtk::{gdk, gio, glib};
 use std::cell::{Cell, RefCell};
 use std::collections::HashSet;
@@ -173,6 +174,10 @@ impl Compare {
                     compare.follow(i);
                 }
             });
+            // Its photos show as their files are, edited or not, while a video lands as a thumbnail
+            // of its frame, in no size that is known before.
+            side.viewer
+                .on_stand_in(|item| item.photo().kind != Kind::Video);
             let weak = Rc::downgrade(self);
             side.viewer.on_shown(move || {
                 if let Some(compare) = weak.upgrade() {
@@ -648,6 +653,12 @@ impl Compare {
             let viewer = &self.sides[i].viewer;
             (viewer.zoom_now(), viewer.centre())
         })
+    }
+
+    /// The views of the select and the candidate, for `COLIBRI_BENCH_LOADING`.
+    #[cfg(feature = "bench")]
+    pub fn viewers(&self) -> [&Viewer; 2] {
+        [SELECT, CANDIDATE].map(|i| &*self.sides[i].viewer)
     }
 
     /// The size of a side's view, which both share.

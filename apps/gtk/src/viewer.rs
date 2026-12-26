@@ -8,13 +8,14 @@
 //! place of the decode (`on_show_as`), as the loupe shows an edit.
 //!
 //! A decode that takes a moment shows a spinner in the photo's place (`loading.rs`), while a whole
-//! decode for a zoom keeps the preview up as it is. Where the owner wants it, as the loupe does, a
-//! photo still decoding shows its thumbnail blurred in its place instead, and the blur fades away
-//! as the decode lands.
+//! decode for a zoom keeps the preview up as it is. Where the owner wants it, as the loupe and
+//! compare do, a photo still decoding shows its thumbnail blurred in its place instead
+//! (`standin.rs`), and the blur fades away as the decode lands.
 
 use crate::decodes::{self, Decodes, Shown};
 use crate::item::Item;
 use crate::loading::{self, Wait};
+use crate::standin::StandIn;
 use crate::tile::set_class;
 use crate::zoom::{self, stepped_zoom};
 use adw::prelude::*;
@@ -72,9 +73,8 @@ pub struct Viewer {
     show_as: RefCell<Option<ShowAs>>,
     /// Which photos may show a stand-in while they decode, none unless the owner says.
     stand_ins: RefCell<Option<StandIns>>,
-    /// What stands in for the photo until its decode lands: its thumbnail and its upright size
-    /// in its file.
-    stand_in: RefCell<Option<(gdk::Texture, (i32, i32))>>,
+    /// What stands in for the photo until its decode lands.
+    stand_in: RefCell<Option<StandIn>>,
     /// The widgets drawn over parts of the photo, each with its part as fractions of the photo's
     /// width and height, `[left, top, right, bottom]`, shown only while it has one and the photo
     /// is zoomed.
@@ -323,51 +323,39 @@ impl Viewer {
     }
 
     /// What stands in for `item` while it decodes, where the owner wants one: the thumbnail the
-    /// grid holds of it, with the size its file gives.
-    fn stand_in_of(&self, item: &Item) -> Option<(gdk::Texture, (i32, i32))> {
+    /// grid holds of it.
+    fn stand_in_of(&self, item: &Item) -> Option<StandIn> {
         let wanted = self.stand_ins.borrow();
         let wanted = wanted.as_ref().is_some_and(|wanted| wanted(item));
-        let full = decodes::upright(&item.photo().exif).filter(|_| wanted)?;
-        Some((item.thumbnail()?, full))
+        let thumbnail = item.thumbnail().filter(|_| wanted)?;
+        StandIn::new(item, &thumbnail, self.edge())
     }
 
-    /// Draw the stand-in blurred where the photo will be drawn: at the zoom a step kept, around
-    /// its point, else as large as its preview will be fitted, or filling the view while that is
-    /// not laid out yet.
-    ///
-    /// ponytail: drawn for the view as it is, so a view resized while the decode runs keeps the
-    /// stand-in at its old size until the photo lands.
+    /// Draw the stand-in where the photo will be drawn, fitted as its preview will be, or at the
+    /// zoom a step kept, around its point.
     fn draw_stand_in(&self) {
-        let Some((texture, full)) = self.stand_in.borrow().clone() else {
+        let stand_in = self.stand_in.borrow();
+        let Some(stand_in) = stand_in.as_ref() else {
             return;
         };
         set_class(&self.picture, BLURRED, true);
-        self.picture.set_paintable(Some(&texture));
-        let next = self.next.get();
-        let long = f64::from(full.0.max(full.1).max(1));
-        let shrunk = (f64::from(self.edge()) / long).min(1.0);
-        let preview = (f64::from(full.0) * shrunk, f64::from(full.1) * shrunk);
-        let zoom = match next {
-            Some((zoom, _)) => Some(zoom),
-            None => self.fit_of(preview, full),
+        self.picture.set_paintable(Some(&stand_in.paintable));
+        let fit = self.fit_of(stand_in.size, stand_in.full);
+        let kept =
+            (self.next.get()).and_then(|(zoom, centre)| Some((zoom::held(zoom, fit)?, centre)));
+        let Some((zoom, centre)) = kept else {
+            return self.lay_fitted();
         };
-        let Some(zoom) = zoom.filter(|z| *z > 0.0) else {
-            self.picture.set_content_fit(gtk::ContentFit::Contain);
-            self.sizer.set_halign(gtk::Align::Fill);
-            self.sizer.set_valign(gtk::Align::Fill);
-            self.sizer.set_size_request(-1, -1);
-            return;
-        };
-        let size = self.lay_zoomed(full, zoom);
+        let size = self.lay_zoomed(stand_in.full, zoom);
         let length = (f64::from(size.0), f64::from(size.1));
-        let middle = (
-            f64::from(self.scroller.width()) / 2.0,
-            f64::from(self.scroller.height()) / 2.0,
-        );
-        zoom::keep_under(&self.scroller, length, size, middle);
-        if let Some((_, centre)) = next {
-            self.set_centre(centre.map(Some));
-        }
+        zoom::keep_under(&self.scroller, length, size, self.middle());
+        self.set_centre(centre.map(Some));
+    }
+
+    /// The middle of the view.
+    fn middle(&self) -> (f64, f64) {
+        let (w, h) = (self.scroller.width(), self.scroller.height());
+        (f64::from(w) / 2.0, f64::from(h) / 2.0)
     }
 
     /// Put the spinner up in the photo's place once the wait has taken a moment.
@@ -553,10 +541,7 @@ impl Viewer {
         let zoom = zoom.and_then(|zoom| zoom::held(zoom, self.fit()));
         self.zoom.set(zoom);
         let Some(zoom) = zoom else {
-            self.picture.set_content_fit(gtk::ContentFit::ScaleDown);
-            self.sizer.set_halign(gtk::Align::Fill);
-            self.sizer.set_valign(gtk::Align::Fill);
-            self.sizer.set_size_request(-1, -1);
+            self.lay_fitted();
             self.drawn.set(None);
             self.lay_on_photo();
             return;
@@ -569,11 +554,8 @@ impl Viewer {
         });
         self.drawn.set(Some(size));
         self.lay_on_photo();
-        let middle = (
-            f64::from(self.scroller.width()) / 2.0,
-            f64::from(self.scroller.height()) / 2.0,
-        );
-        zoom::keep_under(&self.scroller, was, size, at.unwrap_or(middle));
+        let at = at.unwrap_or_else(|| self.middle());
+        zoom::keep_under(&self.scroller, was, size, at);
         if let Some((_, centre)) = next {
             self.set_centre(centre.map(Some));
         }
@@ -583,6 +565,14 @@ impl Viewer {
         {
             self.decodes.decode_whole(&item);
         }
+    }
+
+    /// Lay the picture out over the view, which it follows, never enlarged.
+    fn lay_fitted(&self) {
+        self.picture.set_content_fit(gtk::ContentFit::ScaleDown);
+        self.sizer.set_halign(gtk::Align::Fill);
+        self.sizer.set_valign(gtk::Align::Fill);
+        self.sizer.set_size_request(-1, -1);
     }
 
     /// Lay the picture out at `zoom` of a photo `full` pixels large in its file, answering the
@@ -631,8 +621,11 @@ impl Viewer {
         }
     }
 
-    /// Draw the photo at `view`'s zoom around its centre.
+    /// Draw the photo at `view`'s zoom around its centre, or its stand-in until it lands there.
     pub fn set_view(&self, (zoom, centre): View) {
+        if self.shown().is_none() {
+            (self.next).set(zoom.map(|zoom| (zoom, centre.map(|c| c.unwrap_or(0.5)))));
+        }
         self.set_zoom(zoom, None);
         self.set_centre(centre);
     }
@@ -676,18 +669,27 @@ impl Viewer {
         self.pointer.get()
     }
 
+    /// The picture that stands in for the photo, for `COLIBRI_BENCH_LOADING`.
+    #[cfg(feature = "bench")]
+    pub fn standing(&self) -> Option<gdk::Texture> {
+        self.stand_in.borrow().as_ref().map(|s| s.texture.clone())
+    }
+
     /// The point of the photo under the pointer, as fractions of its width and height, the size
     /// the photo is drawn at and the size of the view, for `COLIBRI_BENCH_ZOOM`.
     #[cfg(feature = "bench")]
     pub fn under_pointer(&self) -> Option<[(f64, f64); 3]> {
         let (x, y) = self.pointer.get()?;
-        let point = gtk::graphene::Point::new(x as f32, y as f32);
-        let at = self.stage.compute_point(&self.picture, &point)?;
+        let [(x0, y0), (dw, dh)] = self.placed()?;
+        Some([((x - x0) / dw, (y - y0) / dh), (dw, dh), self.room()])
+    }
+
+    /// The corner of the photo, or of its stand-in, in the view and the size it is drawn at.
+    #[cfg(feature = "bench")]
+    pub fn placed(&self) -> Option<[(f64, f64); 2]> {
         let paintable = self.picture.paintable()?;
-        let (w, h) = (
-            f64::from(self.picture.width()),
-            f64::from(self.picture.height()),
-        );
+        let bounds = self.picture.compute_bounds(&self.stage)?;
+        let (w, h) = (f64::from(bounds.width()), f64::from(bounds.height()));
         let (pw, ph) = (
             f64::from(paintable.intrinsic_width()),
             f64::from(paintable.intrinsic_height()),
@@ -701,15 +703,11 @@ impl Viewer {
             }
         };
         let (dw, dh) = (pw * sx, ph * sy);
-        let (x0, y0) = ((w - dw) / 2.0, (h - dh) / 2.0);
-        Some([
-            ((f64::from(at.x()) - x0) / dw, (f64::from(at.y()) - y0) / dh),
-            (dw, dh),
-            (
-                f64::from(self.scroller.width()),
-                f64::from(self.scroller.height()),
-            ),
-        ])
+        let corner = (
+            f64::from(bounds.x()) + (w - dw) / 2.0,
+            f64::from(bounds.y()) + (h - dh) / 2.0,
+        );
+        Some([corner, (dw, dh)])
     }
 
     /// The size of the view, for `COLIBRI_BENCH_COMPARE`.
