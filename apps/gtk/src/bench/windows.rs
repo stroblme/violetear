@@ -152,6 +152,56 @@ fn spawn_with(path: &std::path::Path) {
     }
 }
 
+/// `COLIBRI_BENCH_START` (or `<file.png>` for a picture of each width, as `<file>.<width>.png`),
+/// on a launch with no library: the start page in a window of 360 px and of 1100 px with its
+/// frame, printed as `bench start width=<px> needs=<px> elsewhere=<beside|wrapped>`, how much it
+/// needs and how its buttons of a library elsewhere stand. It exits 1 where the page needs more
+/// than the window has or a wide one wraps.
+pub fn start(window: &Rc<Window>, shot: Option<std::path::PathBuf>) {
+    let (window, win) = (window.clone(), window.window.downgrade());
+    glib::spawn_future_local(async move {
+        for name in ["Photos", "Archive"] {
+            let library = std::path::Path::new("/tmp").join(name);
+            window.shell.update(|c| c.touch_library(&library));
+        }
+        for width in [360, 1100] {
+            xtest(&format!(
+                "move 5 5; sleep 0.5; resize {width} 700; sleep 0.8"
+            ))
+            .await;
+            let page = window.column.visible_child().unwrap_or_else(|| {
+                fail("start", "the window shows no page");
+            });
+            let needs = page.measure(gtk::Orientation::Horizontal, -1).0;
+            let top = |action: &str| {
+                super::sidebar::descendants(&page)
+                    .into_iter()
+                    .filter_map(|w| w.downcast::<gtk::Button>().ok())
+                    .find(|b| b.action_name().as_deref() == Some(action))
+                    .and_then(|b| b.compute_bounds(&window.window))
+                    .map(|b| b.y())
+            };
+            let beside = top("win.open-remote") == top("win.nextcloud");
+            let stand = if beside { "beside" } else { "wrapped" };
+            let is = window.window.width();
+            println!("bench start width={is} needs={needs} elsewhere={stand}");
+            if let Some(shot) = &shot {
+                let path = shot.with_extension(format!("{width}.png"));
+                while !super::shot(&window.window, &path) {
+                    super::tree::next_frame(&window).await;
+                }
+            }
+            if is > width || needs > is || beside != (width > 360) {
+                fail(
+                    "start",
+                    "the start page does not fit, or wraps in a wide window",
+                );
+            }
+        }
+        super::quit(&win);
+    });
+}
+
 /// `COLIBRI_BENCH_SINGLE`, on a launch that named a photo of the generated library's copy: the
 /// photo in the loupe of a window with no library, which offers no view of a whole library, steps
 /// on to the next photo of its folder and rates it into its sidecar, then a second launch on a

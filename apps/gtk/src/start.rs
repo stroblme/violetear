@@ -8,8 +8,9 @@ use adw::prelude::*;
 use std::path::{Path, PathBuf};
 use std::rc::Weak;
 
-/// Keeps the button and the recent list a readable column instead of the window's full width.
-const COLUMN_WIDTH: i32 = 360;
+/// Keeps the recent list a readable column instead of the window's full width, about as wide as
+/// the two buttons side by side over it.
+const COLUMN_WIDTH: i32 = 480;
 
 /// The status page, and the list of recent folders in it, which [`fill`] fills.
 pub fn page() -> (adw::StatusPage, gtk::ListBox) {
@@ -34,17 +35,20 @@ pub fn page() -> (adw::StatusPage, gtk::ListBox) {
         .build();
     here.append(&open);
     here.append(&file);
-    let elsewhere = gtk::Box::builder()
-        .spacing(12)
-        .halign(gtk::Align::Center)
-        .homogeneous(true)
+    // As wide as each other side by side, and one over the other where the window is too narrow.
+    let elsewhere = adw::WrapBox::builder()
+        .child_spacing(12)
+        .line_spacing(12)
+        .align(0.5)
         .build();
+    let width = gtk::SizeGroup::new(gtk::SizeGroupMode::Horizontal);
     for action in ["win.open-remote", "win.nextcloud"] {
         let button = gtk::Button::builder()
             .label(label_of(action))
             .action_name(action)
             .build();
         button.add_css_class("pill");
+        width.add_widget(&button);
         elsewhere.append(&button);
     }
     let buttons = gtk::Box::new(gtk::Orientation::Vertical, 12);
@@ -65,16 +69,16 @@ pub fn page() -> (adw::StatusPage, gtk::ListBox) {
     recent.append(&list);
     let column = gtk::Box::new(gtk::Orientation::Vertical, 36);
     column.append(&buttons);
-    column.append(&recent);
+    column.append(
+        &adw::Clamp::builder()
+            .maximum_size(COLUMN_WIDTH)
+            .child(&recent)
+            .build(),
+    );
     let page = adw::StatusPage::builder()
         .icon_name("folder-pictures-symbolic")
         .title("No Library Open")
-        .child(
-            &adw::Clamp::builder()
-                .maximum_size(COLUMN_WIDTH)
-                .child(&column)
-                .build(),
-        )
+        .child(&column)
         .build();
     (page, list)
 }
@@ -87,7 +91,7 @@ pub fn fill(list: &gtk::ListBox, recent: &[PathBuf], window: &Weak<Window>) {
     for path in recent {
         list.append(&row(path, window));
     }
-    if let Some(section) = list.parent() {
+    if let Some(section) = list.ancestor(adw::Clamp::static_type()) {
         section.set_visible(!recent.is_empty());
     }
 }

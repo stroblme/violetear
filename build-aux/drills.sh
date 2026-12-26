@@ -372,6 +372,11 @@ drill_loupes() {
 		on_copy COLIBRI_BENCH_LOUPES=1
 }
 
+drill_start() {
+	expect 'bench start width=.* elsewhere=beside' "the start page never fit a window of 360 px or wrapped its buttons in a wide one" \
+		env COLIBRI_BENCH_START=1 timeout 60 "$colibri"
+}
+
 # The ssh ahead in PATH answers nothing, so the connection stays on its way and reaches no host.
 drill_connecting() {
 	expect 'bench connecting again=1' "a second pick of a library on a host while it connects started a second connection, or one cancelled could not be asked for again" \

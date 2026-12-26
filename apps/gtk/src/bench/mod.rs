@@ -543,6 +543,11 @@
 //!   second loupe and removes it, and prints `bench single removed=<rel> shown=<rel>,<rel>
 //!   title=<rel>` once both have stepped on. It exits 1 where the window offers a view of a whole
 //!   library or a photo of its folder opens elsewhere.
+//! - `COLIBRI_BENCH_START=1` (or `<file.png>` for a picture of each width, as
+//!   `<file>.<width>.png`): shows the start page with two recent libraries in a window of 360 px
+//!   and of 1100 px and prints `bench start width=<px> needs=<px> elsewhere=<beside|wrapped>`,
+//!   the least the page needs and how the buttons of a library elsewhere stand, exiting 1 where
+//!   it needs more than the window has or a wide one wraps (`windows.rs`).
 //! - `COLIBRI_BENCH_CONNECTING=1` with a folder and an `ssh` in `PATH` that never answers: picks a
 //!   library on a host in Open Recent, again from a second window and again in the first, and
 //!   prints `bench connecting windows=1 dialogs=1` where one connection alone is on its way, then
@@ -798,6 +803,9 @@ pub fn install_bench_hooks(window: &Rc<Window>) {
     }
     if std::env::var_os("COLIBRI_BENCH_LOUPES").is_some() {
         loupes::loupes(window);
+    }
+    if let Some(shot) = shot("COLIBRI_BENCH_START") {
+        windows::start(window, shot);
     }
     if std::env::var_os("COLIBRI_BENCH_CONNECTING").is_some() {
         remote::connecting(window);
