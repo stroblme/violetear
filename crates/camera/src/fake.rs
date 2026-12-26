@@ -109,6 +109,8 @@ struct State {
     /// When the last live-view frame was handed over, and how many were.
     frame_at: Option<Instant>,
     frames: u32,
+    /// How many live-view frames it still fails.
+    refused: u32,
     /// What the last read of the settings said `ObjectInMemory` was, and the live-view frames
     /// asked for since while it said a file waits.
     reported: u16,
@@ -165,6 +167,7 @@ impl Fake {
             held: false,
             frame_at: None,
             frames: 0,
+            refused: 0,
             reported: 0,
             busy: 0,
             card: Vec::new(),
@@ -256,6 +259,11 @@ impl Fake {
     /// Hold the settings written from now on until let go, as a busy body does, or let them go.
     pub fn hold(&self, held: bool) {
         self.state().held = held;
+    }
+
+    /// Fail the next `n` live-view frames, as a camera that is busy may.
+    pub fn refuse_frames(&self, n: u32) {
+        self.state().refused = n;
     }
 
     /// How many live-view frames were handed over.
@@ -664,6 +672,10 @@ impl State {
                 };
                 match command.code {
                     ptp::GET_OBJECT_INFO => (Some(info.pack()), ptp::OK),
+                    _ if self.refused > 0 => {
+                        self.refused -= 1;
+                        (None, GENERAL_ERROR)
+                    }
                     _ if self.frame_at.is_some_and(|at| at.elapsed() < FRAME) => {
                         (None, ptp::ACCESS_DENIED)
                     }

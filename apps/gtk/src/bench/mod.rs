@@ -620,7 +620,9 @@
 //!   camera's own AF frame is back. Then it picks ISO 400 in the strip, printing `bench camera set
 //!   ISO=400 pending=true applied <ms>` once the fake camera reports it, then ISO 800 and ISO 400
 //!   again while the camera holds it, printing `bench camera repicked ISO=400 held=true kept=800`
-//!   once that pick's own timer gave up on it, and turns the camera's shutter dial and gives it a
+//!   once that pick's own timer gave up on it, then ISO 800 taken back for ISO 400 before the camera
+//!   reports it, printing `bench camera taken-back Some(("400", false))` twenty live-view frames
+//!   later, and turns the camera's shutter dial and gives it a
 //!   lens of other apertures, then opens the shutter speed's dropdown, printing `bench camera
 //!   opened shutter row=<selected> rows=<listed> in-view=true` once its list, longer than it shows,
 //!   shows the speed selected, and `bench camera followed shutter=1/250 aperture=<label>

@@ -923,6 +923,24 @@ async fn settings(window: &Rc<Window>, camera: &Rc<Camera>, fake: &Fake, picture
         );
     }
     repick(&win, camera, fake, asked).await;
+    // ISO 800 picked and taken back before the camera reports it.
+    fake.hold(true);
+    camera.pick(ISO, 800);
+    camera.pick(ISO, 400);
+    fake.hold(false);
+    let from = fake.frames();
+    let never = "the live view stopped after a pick was taken back";
+    soon(&win, 10, "camera", never, || {
+        (fake.frames() > from + 20).then_some(())
+    })
+    .await;
+    let ended = camera
+        .dial(ISO)
+        .map(|(label, pending, ..)| (label, pending));
+    println!("bench camera taken-back {ended:?}");
+    if ended != Some(("400".into(), false)) {
+        fail("camera", "the camera did not end at the value picked last");
+    }
     fake.change(SHUTTER_SPEED, 0x1_00fa);
     fake.choices(F_NUMBER, &APERTURES);
     let followed = || {

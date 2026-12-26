@@ -238,6 +238,28 @@ fn run(
     told.into_inner().unwrap()
 }
 
+#[test]
+fn a_live_view_goes_on_a_second_after_each_frame_the_camera_failed_which_is_told_once() {
+    let landing = Mutex::new(Landing::new(PathBuf::new(), String::new()));
+    let fake = Fake::new(PHOTO.to_vec());
+    fake.refuse_frames(2);
+    let turns = Mutex::new(Vec::new());
+    let told = run(&fake, &landing, &Slot::default(), |news, ask| {
+        match news {
+            News::Connected(_) => ask.send(Command::Live(true)).unwrap(),
+            News::Stalled | News::Frame => lock(&turns).push(Instant::now()),
+            _ => {}
+        }
+        matches!(news, News::Frame)
+    });
+    let turns = turns.into_inner().unwrap();
+    assert_eq!(turns.len(), 3, "two frames failed and one came");
+    assert!(turns.windows(2).all(|two| two[1] - two[0] >= STALLED));
+    let notes = told.iter().filter(|news| matches!(news, News::Note(_)));
+    assert_eq!(notes.count(), 1);
+    assert!(matches!(told.last(), Some(News::Ended(None))));
+}
+
 /// The parameters of every request of `code` the camera was sent, in order.
 fn asked_of(fake: &Fake, code: u16) -> Vec<Vec<u32>> {
     let number = |bytes: &[u8]| u32::from_le_bytes(bytes.try_into().unwrap());
