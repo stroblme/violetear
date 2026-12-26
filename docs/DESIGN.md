@@ -319,6 +319,7 @@ It follows the [GNOME Human Interface Guidelines](https://developer.gnome.org/hi
   It darkens a quarter of the way and by 0.5 EV at most, so snow stays light (user decision 2026-12-25).
   White is where a rendered photo clips, and the 3 % left above it let a dim room with a few lamps still be brightened, where 1 % held it back and 5 % bleached a lit wall at night.
   Over 40 public photos of different light it moves between −0.45 and +1.50 EV, where the whole way went from −1.81 to +4.00.
+  Over 45 public RAWs of twelve makers it moves between −0.29 and +1.45 EV, and it brightens none with more than 3 % of its pixels past white (2026-12-26).
 - **Looks** are six built-in presets, Black & White, Warm, Cool, Vivid, Matte and Vintage, each a function that sets only its own colour and tone fields.
   Applying one therefore keeps the photo's lens correction, retouching, detail and geometry, and a second look sets its fields over the first's.
 - **A save** (`export`) decodes the whole photo again, or develops a RAW whole, reads its lens from the EXIF when lens correction is on, renders it at the size its crop leaves and writes it through the safe save as an 8-bit 4:2:0 JPEG, a 16-bit PNG or a 16-bit TIFF.
@@ -398,8 +399,7 @@ It follows the [GNOME Human Interface Guidelines](https://developer.gnome.org/hi
   A RAW whose camera rawler does not know, a Sigma X3F and the SRF of a Sony F828 neither hold a picture it reads nor develop, so they keep the broken-image sign.
   Such a thumbnail took 0.6 s and up to 270 MB for an ORF of up to 20 MP, and 2.7 s and up to 1 GB for a high-resolution shot of 50 to 80 MP, measured over 86 samples from raw.pixls.us on AMCOMP at a load of 17 (2026-12-26), while a RAW that holds a picture costs what it did.
   The developments that run at once take a quarter of the available memory at most, each counted at 18 bytes for every byte of its RAW, the most measured of any but the smallest, so in a grid of them the others wait their turn (`thumb::in_turn`).
-  The `.desktop` file names a RAW format only where every sample of it shows, so it names DCR and ORF, of whose 86 samples three come out in false colours, but not CRW, MRW, SRF, X3F or the `.raw` of several makers.
-  KDC stays out as well, since three of its four samples come out in false colours.
+  The `.desktop` file names a RAW format only where every sample of it shows, so it names DCR, KDC and ORF, but not CRW, MRW, SRF, X3F or the `.raw` of several makers.
   Its capture time, camera, lens, exposure, place and orientation come through rawler too where `kamadak-exif` reads none, as of a CR3, RAF, ORF or RW2, while the camera goes by the name the file itself holds, `Canon EOS R6` where rawler cleans it to `EOS R6`, so a RAW alone goes with the bursts, the stacks and the `{camera}` of its JPEG.
   Its size is the one it develops into, which a DNG's header, a CR2's EXIF and a CR3's own box state.
   For the others rawler works it out without a photosite read, from the bytes it reads the EXIF from where those suffice, else from the file's first and last half megabyte with zeros between them, or from its first 8 MiB and its last megabyte.
@@ -409,14 +409,20 @@ It follows the [GNOME Human Interface Guidelines](https://developer.gnome.org/hi
   Part of a CR3's metadata lies at its end, where rawler finds the focal length and aperture that tell lenses of one number apart, so its EXIF comes from its first 64 KiB where those name one lens that both fit, and from the whole file elsewhere.
   Of 29 samples from raw.pixls.us 23 read from the head, in under 3 ms in place of 7 to 28, and all 29 read as the whole file does.
 - **A RAW is developed** (`raw::develop`) through rawler into linear Rec.2020, at half its size for a screen's preview and whole for a part at 100 %, a save, an export and a print.
-  Its photosites are scaled from the black to the white level and multiplied by the camera's white balance as shot, the gains divided by the least so the sensor's white stays at one, and each is clipped there, so a highlight past the sensor's white comes out white and not magenta.
-  rawler reads the white balance of a Kodak DCR only where Kodak's software wrote one, so elsewhere colibri takes the levels the camera notes for the preset it was set to, as dcraw does.
+  Its photosites are scaled from the black to the white level and multiplied by the camera's white balance as shot, the gains divided by the least so the sensor's white stays at one.
+  A blown photosite is then rebuilt from the other colours about it and the tint of what lies around the blown spot (`raw::highlights`), darktable's inpaint opposed (GPL-3.0-or-later) ported with its copyright lines, so a cloud shows its structure again and a lamp keeps its colour.
+  Where all three colours near the sensor's white colibri takes them to one white, since its roll-off keeps a hue that darktable's tone mapping bleaches.
+  Blown starts at 98.7 % of white as in darktable, so a sensor that saturates a little below the level its file names is caught too, and a photo with nothing blown passes the step unchanged.
+  The step took 0.1 s more of a 24 MP ARW with 1 % of it blown at half size and nothing measurable of a 33 MP one with nothing blown, on AMCOMP at a load of 26 to 33 (2026-12-26).
+  rawler reads the white balance of a Kodak DCR only where Kodak's software wrote one and a KDC's from a place not every camera keeps it in, so there colibri takes the levels the camera notes for the preset it was set to, as dcraw does.
+  The mosaic of a KDC or an ORF is the one its EXIF names, since rawler has that of a Z981, an E-10 and Olympus's high-resolution shots wrong.
   A RAW that names no white balance at all, as a CHDK dump of a PowerShot's sensor, is balanced for daylight by the camera's colour matrix, which dcraw does too, since without any it came out green.
   A demosaic then fills in the colours each photosite lacks, RCD ported from darktable whole, where rawler's PPG left false colour along fine branches, and the mean of each colour of a 2 × 2 block at half size.
   An X-Trans sensor takes rawler's Markesteijn whole and the mean of a 3 × 3 block at a third, which took a 40 MP preview from 6.8 s to 1.4 s.
-  The camera's D65 colour matrix, or another illuminant's adapted to D65 by Bradford, takes the colours through XYZ into Rec.2020 as dcraw builds it, so white stays white, and the development lies one EV up (user decision 2026-12-19) with nothing else clipped or toned.
+  The camera's D65 colour matrix, or another illuminant's adapted to D65 by Bradford, takes the colours through XYZ into Rec.2020 as dcraw builds it, so white stays white, and the development lies one EV up (user decision 2026-12-19) with nothing clipped or toned.
   The white balance sliders therefore start at the camera's, and a save carries the RAW's EXIF, written anew by rawler with the photo upright, and its sidecar, Lightroom's where it has none of its own.
-  A linear DNG, a 4-colour or a monochrome sensor and Fuji's 45° SuperCCD are not developed and keep their embedded picture.
+  A linear DNG, as a phone's ProRAW or Lightroom's denoised one, and the small RAWs of Nikon and Sony hold all three colours of a pixel and need no demosaic, a lossy DNG's curve is undone first, and a monochrome sensor develops into greys.
+  A 4-colour sensor, Fuji's 45° SuperCCD, Canon's sRAW, a Sigma's linear DNG and one whose lossless JPEG restarts, as a Galaxy S22 Ultra's, are not developed and keep their embedded picture.
   On AMCOMP at a load of 35 (2026-12-19) the first edit preview of a 24 MP ARW took 0.6 s and of a 33 MP a7C II's 0.7 s, a part at 100 % 1.1 and 1.3 s and a JPEG save 2.1 and 2.6 s, where the embedded picture had shown in 0.2 s at 1616 pixels and nothing sharper.
 - **Display output** goes back from linear Rec.2020 to sRGB, in 8 bits through moxcms's fast tables for the screen and exactly in 8 or 16 bits for a save.
 - **Thumbnails** live in the freedesktop thumbnail cache (`~/.cache/thumbnails`) that GNOME Files and Loupe share, named by the MD5 of the photo's URI escaped as GLib escapes it.
@@ -1280,6 +1286,8 @@ It follows the [GNOME Human Interface Guidelines](https://developer.gnome.org/hi
 - Space pauses and says so, Left and Right step and wrap around, and Escape or the close button ends it.
   The pointer and the close button show while the pointer moves and hide once it has been still for 2 s.
 - Each photo is decoded at the monitor's size on a worker with its edits rendered through the engine, so an edited photo shows as the loupe shows it, and the photos either side of the one shown are decoded while it shows.
+  A RAW shows its development and never its embedded picture first, which would change its colours in the middle of a slide.
+  The slowest of ten slides took 2.0 s to land on eight cores of AMCOMP at a load of 57 (2026-12-26), so at the default interval each is ready by its turn.
   A turn whose photo is not decoded yet waits for it, which the slideshow drill counts.
 - Videos are left out, which the first photo says, and a photo that cannot be shown takes its turn on black with the reason.
 
