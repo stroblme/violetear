@@ -611,8 +611,9 @@ impl Window {
     /// would do nothing, so a menu hides it, the palette leaves it out and its chord goes on to
     /// the widget with the keyboard, as accent's `sync_applicable` does. Undo and Redo show as a
     /// pair while the view in front has a history, the empty one greyed so neither moves under
-    /// the pointer, Before and After while a photo is edited and differs from its baseline, and the
-    /// status bar shows the view's zoom.
+    /// the pointer, and with any photo the Edit pane takes in the loupe, its decode on its way
+    /// too, so its first edit moves nothing in the header. Before and After shows while a photo is
+    /// edited and differs from its baseline, and the status bar shows the view's zoom.
     pub(crate) fn sync_front(&self) {
         let facts = Facts::of(self);
         let library = self.library();
@@ -632,11 +633,12 @@ impl Window {
         }
         let (undo, redo) = facts.history;
         let edits = facts.front == Front::Loupe;
+        let editable = edits && (facts.current.iter()).any(|i| decode::decodes(i.rel().as_ref()));
         for (button, action, walks) in [
             (&self.undo, "win.undo", undo),
             (&self.redo, "win.redo", redo),
         ] {
-            button.set_visible(undo || redo);
+            button.set_visible(undo || redo || editable);
             button.set_sensitive(walks);
             let label = label_of(action);
             button.set_tooltip_text(Some(&match edits {

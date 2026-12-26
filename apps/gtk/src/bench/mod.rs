@@ -479,16 +479,18 @@
 //!   opens `DSCF0401.JPG` in the loupe with the Edit pane in front, turns the wheel over a slider
 //!   and over the crop's aspect with every section open and prints `bench sidebar scroll
 //!   slider=kept pane=moved aspect=kept controllers=0` once the pane alone scrolled, presses `Y`
-//!   through `build-aux/xtest.py`, and prints `bench split unedited toggle=hidden y=off
-//!   edited=true` once raising its exposure a stop has shown the header's Before and After, while
-//!   `Y` before it turned nothing on. Then it presses `Y` again and prints `bench split on
+//!   through `build-aux/xtest.py`, and prints `bench split pair greyed=true` where Undo and Redo
+//!   stood greyed in the header before the first edit, and `bench split unedited toggle=hidden
+//!   y=off edited=true` once raising its exposure a stop has shown the header's Before and After,
+//!   while `Y` before it turned nothing on. Then it presses `Y` again and prints `bench split on
 //!   left=<a>-><b> right=<a>-><b> header=true` once the left of the divider shows the original
 //!   and the right the edit, `bench split dragged at=0.75` once a drag moved the divider a quarter
 //!   of the photo,
 //!   `bench split backslash tap=on,off hold=on,off` once two taps of `\` turned the original on
-//!   and off and a hold showed it only while held, and `bench split header clicks=off,on
+//!   and off and a hold showed it only while held, `bench split header clicks=off,on
 //!   grid=hidden` once two clicks on the header's Before and After turned the split view off and
-//!   on and the grid in front hid it (`split.rs`).
+//!   on and the grid in front hid it, and `bench split slow pair=shown` where Undo and Redo stayed
+//!   in the header while the next photo was decoded (`split.rs`).
 //! - `COLIBRI_BENCH_RELOAD=1` (or `<file.png>` for a picture of the banner) with a folder inside
 //!   `/tmp`: opens `DSCF0401.JPG` in the loupe, raises its exposure a stop and writes another
 //!   photo over its file, and prints `bench reload asked` once the banner asks, `bench reload kept

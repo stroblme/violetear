@@ -17,15 +17,16 @@ use std::time::Duration;
 /// `COLIBRI_BENCH_SPLIT`: opens the large photo with the Edit pane in front, scrolls over its
 /// controls (`sidebar::scroll`) and presses `Y`, then prints `bench split unedited toggle=hidden
 /// y=off edited=true` once raising its exposure a stop has shown the header's Before and After,
-/// with a picture of the header without it at `<shot>.unedited.png` unless `shot` is `1`, and
-/// presses `Y` again, then prints `bench split on left=<before>-><after> right=<before>-><after>
-/// header=<toggle>`, each side's mean level at a quarter and three quarters across, once the left
-/// shows the original, darker, and the right the edit as it was. It drags the divider a quarter
-/// of the photo to the right, `bench split dragged at=<fraction>`, with a picture at `shot`
-/// unless it is `1`, taps `\` twice and holds it, `bench split backslash tap=on,off
+/// with a picture of the header without it at `<shot>.unedited.png` and with it at
+/// `<shot>.edited.png` unless `shot` is `1`, `bench split pair greyed=true` where Undo and Redo
+/// stood there greyed before that edit, and presses `Y` again, then prints `bench split on
+/// left=<before>-><after> right=<before>-><after> header=<toggle>`, each side's mean level at a
+/// quarter and three quarters across, once the left shows the original, darker, and the right the
+/// edit as it was. It drags the divider a quarter of the photo to the right, `bench split dragged
+/// at=<fraction>`, with a picture at `shot` unless it is `1`, taps `\` twice and holds it, `bench split backslash tap=on,off
 /// hold=on,off`, what each showed during and after, and last clicks the header's Before and
-/// After twice and goes back to the grid, `bench split header clicks=off,on grid=hidden`. It
-/// exits 1 otherwise.
+/// After twice and goes back to the grid, `bench split header clicks=off,on grid=hidden`, and
+/// opens another photo ([`slow_step`]). It exits 1 otherwise.
 pub fn split(window: &Rc<Window>, shot: Option<PathBuf>) {
     let (weak, win) = (Rc::downgrade(window), window.window.downgrade());
     glib::spawn_future_local(async move {
@@ -54,9 +55,21 @@ pub fn split(window: &Rc<Window>, shot: Option<PathBuf>) {
             next_frame(&window).await;
             super::shot(&window.window, &path.with_extension("unedited.png"));
         }
+        let greyed = [&window.undo, &window.redo].map(|b| b.is_visible() && !b.is_sensitive());
         window.edit.change("exposure", |p| p.exposure = 1.0);
         window.edit.end_step();
         let edit = rendered(&win, &loupe).await;
+        println!("bench split pair greyed={}", greyed == [true; 2]);
+        if greyed != [true; 2] {
+            fail(
+                "split",
+                "Undo and Redo came with the first edit, which moves the header under a drag",
+            );
+        }
+        if let Some(path) = &shot {
+            next_frame(&window).await;
+            super::shot(&window.window, &path.with_extension("edited.png"));
+        }
         println!(
             "bench split unedited {unedited} edited={}",
             toggle.is_visible()
@@ -124,6 +137,7 @@ pub fn split(window: &Rc<Window>, shot: Option<PathBuf>) {
             fail("split", &said);
         }
         header_clicks(&window, &loupe).await;
+        slow_step(&win, &window).await;
         quit(&win);
     });
 }
@@ -165,6 +179,29 @@ async fn header_clicks(window: &Rc<Window>, loupe: &Rc<Loupe>) {
     println!("bench split header {said}");
     if said != "clicks=off,on grid=hidden" {
         fail("split", &said);
+    }
+}
+
+/// The header holds still while a photo opened from the grid is decoded, before the Edit pane
+/// takes it: prints `bench split slow pair=shown`.
+async fn slow_step(win: &glib::WeakRef<adw::ApplicationWindow>, window: &Rc<Window>) {
+    crate::decodes::DELAY_MS.store(500, std::sync::atomic::Ordering::Relaxed);
+    let jpeg = (window.grid()).and_then(|g| g.items().position(|i| i.rel().ends_with(".JPG")));
+    window.open_loupe(jpeg.unwrap_or_default() as u32);
+    if window.edit.item().is_some() {
+        fail("split", "the Edit pane had the photo before its decode");
+    }
+    let mut shown = window.undo.is_visible();
+    let why = "the Edit pane never took the photo decoded slowly";
+    soon(win, 10, "split", why, || window.edit.item().map(drop)).await;
+    shown &= window.undo.is_visible();
+    crate::decodes::DELAY_MS.store(0, std::sync::atomic::Ordering::Relaxed);
+    println!(
+        "bench split slow pair={}",
+        if shown { "shown" } else { "hidden" }
+    );
+    if !shown {
+        fail("split", "Undo and Redo went from the header at a slow step");
     }
 }
 
