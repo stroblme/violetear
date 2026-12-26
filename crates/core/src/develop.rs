@@ -109,18 +109,32 @@ impl Params {
         params
     }
 
-    /// The adjustments as the stages take them for a RAW's development where `raw` says, its
+    /// The adjustments as the stages take them. A RAW's development, where `raw` says, has its
     /// display roll-off a full depth deeper than its slider says, since its highlights pass white
-    /// (user decision 2026-12-19).
-    fn rendered(&self, raw: bool) -> Cow<'_, Params> {
-        match raw {
-            true => Cow::Owned(Params {
-                rolloff: self.rolloff + 1.0,
-                ..self.clone()
-            }),
-            false => Cow::Borrowed(self),
+    /// (user decision 2026-12-19). A photo without colour, where `grey` says, keeps its red and
+    /// blue where they are, as darktable leaves a monochrome one's (`src/iop/lens.cc`), since the
+    /// fringes they mend went with the colour and moving them would make new ones.
+    fn rendered(&self, raw: bool, grey: bool) -> Cow<'_, Params> {
+        if !raw && !(grey && self.lens.tca) {
+            return Cow::Borrowed(self);
         }
+        let mut params = self.clone();
+        params.rolloff += f32::from(raw);
+        params.lens.tca &= !grey;
+        Cow::Owned(params)
     }
+}
+
+/// Whether no pixel of `pixels` has a colour, to within a thousandth of its light, which a colour
+/// profile's rounding stays under and the least colour of an 8-bit file passes but on black. The
+/// first pixel with one ends the search, so only a grey photo is read whole.
+fn is_grey(pixels: &Rgba32F) -> bool {
+    pixels.data.par_chunks(BAND).all(|band| {
+        band.as_chunks::<4>().0.iter().all(|&[r, g, b, _]| {
+            let (low, high) = (r.min(g).min(b), r.max(g).max(b));
+            high - low <= 1e-3 * high.max(0.02)
+        })
+    })
 }
 
 /// A shift of the photo's white, relative to how it was taken.
@@ -428,7 +442,8 @@ pub(crate) fn render(source: &Path, params: &Params) -> Result<Decoded> {
         false => LensInfo::default(),
     };
     let raw = Kind::of(source) == Some(Kind::Raw);
-    apply(&mut decoded.pixels, &params.rendered(raw), &lens);
+    let grey = params.lens.enabled && is_grey(&decoded.pixels);
+    apply(&mut decoded.pixels, &params.rendered(raw, grey), &lens);
     Ok(decoded)
 }
 
@@ -466,6 +481,8 @@ pub struct Pipeline {
     scale: f32,
     /// Whether `input` is a RAW's development, whose display roll-off starts a full depth down.
     raw: bool,
+    /// Whether the whole photo, of which `input` may be a part, has no colour.
+    grey: bool,
     lens: LensInfo,
     /// `lens`'s profile, looked up the first time lens correction is on.
     profile: OnceLock<Option<lens::Profile>>,
@@ -486,6 +503,7 @@ impl Pipeline {
         Pipeline {
             frame: Frame::of(&input),
             scale: 1.0,
+            grey: is_grey(&input),
             input,
             raw: false,
             lens: LensInfo::default(),
@@ -534,6 +552,7 @@ impl Pipeline {
         let rect = reach(params, profile.as_ref(), size, out);
         let input = cut(whole, scale, rect)?;
         let mut pipeline = Pipeline::new(input).with_lens(lens);
+        pipeline.grey = pipeline.grey && is_grey(whole);
         let _ = pipeline.profile.set(profile);
         pipeline.frame = Frame {
             size,
@@ -578,7 +597,7 @@ impl Pipeline {
     /// The photo with `params` applied, re-running only the stages from the first one whose
     /// adjustments changed since the last render.
     pub fn render(&mut self, params: &Params) -> &Rgba32F {
-        let params = &*params.rendered(self.raw);
+        let params = &*params.rendered(self.raw, self.grey);
         // Looked up once lens correction is on, and known from then on.
         let profile = match params.lens.enabled {
             true => self.profile.get_or_init(|| lens::find(&self.lens)).as_ref(),
@@ -1212,6 +1231,91 @@ mod tests {
                 "{name}: the edge stays soft, {soft} pixels of it"
             );
         }
+    }
+
+    /// Every 8-bit level of grey counts as none in sRGB and the wide spaces, whatever their
+    /// profiles' rounding makes of it, and one level of difference as a colour.
+    #[test]
+    fn a_colour_profile_leaves_a_grey_photo_grey() {
+        use moxcms::ColorProfile;
+        for profile in [
+            ColorProfile::new_srgb(),
+            ColorProfile::new_adobe_rgb(),
+            ColorProfile::new_display_p3(),
+            ColorProfile::new_pro_photo_rgb(),
+        ] {
+            let read = |blue: u8| {
+                let levels = image::RgbImage::from_fn(255, 1, |x, _| {
+                    image::Rgb([x as u8, x as u8, x as u8 + blue])
+                });
+                Rgba32F {
+                    width: 255,
+                    height: 1,
+                    data: crate::color::to_linear(
+                        &levels.into(),
+                        &mut Some(profile.encode().unwrap()),
+                    ),
+                }
+            };
+            assert!(is_grey(&read(0)));
+            let coloured = |px: &[f32; 4]| {
+                !is_grey(&Rgba32F {
+                    width: 1,
+                    height: 1,
+                    data: px.to_vec(),
+                })
+            };
+            let pixels = read(1);
+            // A single level of blue on black is as dark as a wide space's rounding.
+            let mut lit = pixels.data.as_chunks::<4>().0.iter().skip(2);
+            assert_eq!(lit.find(|px| !coloured(px)), None);
+        }
+    }
+
+    /// A line chart without colour keeps red, green and blue equal under a lens whose profile moves
+    /// red and blue, while a grey area of a colour photo has them moved, by the whole photo and by a
+    /// part that holds no colour itself.
+    #[test]
+    fn only_a_photo_without_colour_is_spared_the_tca_correction() {
+        let chart = |colour: f32| {
+            paint(600, 400, |x, y| {
+                let line = f32::from(u8::from((x + y) / 4 % 2 == 0)) * 0.8 + 0.1;
+                match x < 40 {
+                    true => [line, line, line * colour],
+                    false => [line; 3],
+                }
+            })
+        };
+        let canon = LensInfo {
+            make: "Canon".into(),
+            model: "Canon EOS R6".into(),
+            lens: "RF24-105mm F4 L IS USM".into(),
+            focal_mm: Some(24.0),
+            aperture: Some(4.0),
+        };
+        let mut params = Params::default();
+        params.lens.enabled = true;
+        let fringed = |image: &Rgba32F, from: u32| {
+            (image.data.as_chunks::<4>().0.iter().enumerate())
+                .filter(|(i, _)| *i as u32 % image.width >= from)
+                .filter(|(_, p)| (p[0] - p[1]).abs().max((p[2] - p[1]).abs()) > 1e-3)
+                .count()
+        };
+        let render = |image: Rgba32F| {
+            let mut pipeline = Pipeline::new(image).with_lens(canon.clone());
+            pipeline.render(&params).clone()
+        };
+        assert_eq!(fringed(&render(chart(1.0)), 0), 0);
+        assert!(fringed(&render(chart(0.5)), 100) > 1000);
+
+        let part = |whole: &Rgba32F| {
+            let out = [400, 200, 190, 190];
+            let mut part = Pipeline::part(whole, 1.0, canon.clone(), &params, out).unwrap();
+            assert!(is_grey(&part.input), "the part holds no colour itself");
+            fringed(part.render(&params), 0)
+        };
+        assert_eq!(part(&chart(1.0)), 0);
+        assert!(part(&chart(0.5)) > 1000);
     }
 
     /// A preview shrunk with Lanczos3 holds negatives and values above 1 at hard edges.
