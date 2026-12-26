@@ -132,6 +132,10 @@ pub(crate) fn walk(
     }
 
     write(index, root, &changed, &removed, stop)?;
+    if dir.is_empty() {
+        // Every photo has its row. One that fails, as on a busy index, is made up for by the next.
+        let _ = index.connection().execute("DELETE FROM hashed", []);
+    }
     Ok(Walked {
         changed: changed.into_iter().map(|f| f.rel).collect(),
         removed,

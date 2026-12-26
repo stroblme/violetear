@@ -2,8 +2,9 @@
 //!
 //! It is a disposable cache, as accent's is. An index of another schema version, or a file SQLite
 //! cannot read, is deleted and built anew by the next walk, which costs the same however large
-//! the file is. Every write is `BEGIN IMMEDIATE` ([`Index::write_tx`]), so a second writer waits
-//! under the busy timeout and never fails at once with "database is locked".
+//! the file is and takes over the hashes the old one kept. Every write is `BEGIN IMMEDIATE`
+//! ([`Index::write_tx`]), so a second writer waits under the busy timeout and never fails at once
+//! with "database is locked".
 
 mod filter;
 #[cfg(feature = "content")]
@@ -98,6 +99,14 @@ CREATE TABLE photos(
     blake3       BLOB
 );
 CREATE TABLE tags(photo INTEGER NOT NULL, tag TEXT NOT NULL);
+-- The hashes that the index of another schema version kept, for `put` to give the photos whose files
+-- are still what it hashed, so no pass has to read them again. Empty after a whole walk.
+CREATE TABLE hashed(
+    rel          TEXT PRIMARY KEY,
+    size         INTEGER NOT NULL,
+    mtime_ns     INTEGER NOT NULL,
+    blake3       BLOB NOT NULL
+) WITHOUT ROWID;
 -- A folder's photos in the order they are shown, and the two filters a search narrows most by.
 CREATE INDEX photos_folder ON photos(folder, dated, name);
 CREATE INDEX photos_dated  ON photos(dated, name, folder);
@@ -217,8 +226,10 @@ impl Index {
     pub fn open_at(db: &Path) -> Result<Index> {
         let failed = |e: rusqlite::Error| Error::Library(format!("{}: {e}", db.display()));
         let making = lock_folder(db)?;
+        let mut hashed = Vec::new();
         if let Some(why) = unusable(db) {
             tracing::info!("{}: {why}, building a new index", db.display());
+            hashed = hashes_in(db).unwrap_or_default();
             delete_db(db)?;
         }
         let mut conn = Connection::open(db).map_err(failed)?;
@@ -248,6 +259,12 @@ impl Index {
         if version(&tx).map_err(failed)? != SCHEMA_VERSION {
             tx.execute_batch(SCHEMA).map_err(failed)?;
             tx.pragma_update(None, "user_version", SCHEMA_VERSION)
+                .map_err(failed)?;
+        }
+        // Outside of that, as a second opener may have made the tables.
+        for file in hashed {
+            tx.prepare_cached("INSERT OR IGNORE INTO hashed VALUES (?1, ?2, ?3, ?4)")
+                .and_then(|mut insert| insert.execute(file))
                 .map_err(failed)?;
         }
         tx.commit().map_err(failed)?;
@@ -668,9 +685,10 @@ pub fn put_all(tx: &Transaction, files: &[(&File, &Exif, &Meta)]) -> Result<()> 
         "INSERT INTO photos(rel, folder, name, kind, size, mtime_ns, ino, xmp_mtime_ns, taken,
              make, model, lens, focal_mm, aperture, exposure_s, iso, lat, lon, orientation, width,
              height, rating, flag, label, caption, title, zone, xmp_lat, xmp_lon, xmp_ele,
-             copyright, xmp_copyright, dated)
+             copyright, xmp_copyright, dated, blake3)
          VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18,
-             ?19, ?20, ?21, ?22, ?23, ?24, ?25, ?26, ?27, ?28, ?29, ?30, ?31, ?32, ?33)
+             ?19, ?20, ?21, ?22, ?23, ?24, ?25, ?26, ?27, ?28, ?29, ?30, ?31, ?32, ?33,
+             (SELECT blake3 FROM hashed WHERE rel = ?1 AND size = ?5 AND mtime_ns = ?6))
          ON CONFLICT(rel) DO UPDATE SET kind = excluded.kind, size = excluded.size,
              mtime_ns = excluded.mtime_ns, ino = excluded.ino,
              xmp_mtime_ns = excluded.xmp_mtime_ns, taken = excluded.taken,
@@ -850,6 +868,17 @@ fn unusable(db: &Path) -> Option<String> {
             Err(e) => Some(format!("it does not read ({e})")),
         },
     }
+}
+
+/// A photo's path, size, mtime and blake3 hash.
+type Hashed = (String, i64, i64, Vec<u8>);
+
+/// Every photo that the index at `db`, of any schema version, keeps a hash of.
+fn hashes_in(db: &Path) -> rusqlite::Result<Vec<Hashed>> {
+    Connection::open(db)?
+        .prepare("SELECT rel, size, mtime_ns, blake3 FROM photos WHERE blake3 IS NOT NULL")?
+        .query_map([], |r| r.try_into())?
+        .collect()
 }
 
 fn version(conn: &Connection) -> rusqlite::Result<i64> {

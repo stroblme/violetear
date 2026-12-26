@@ -3,9 +3,10 @@
 //! It is one table for all libraries, a file's blake3 hash and the vector the model made of it, in
 //! a file of its own for each model that every index searching by content attaches. A photo finds
 //! its vector through `photos.blake3` alone, so the vector outlives a rename and an index rebuilt
-//! for its schema. Both leave that column NULL until the analysis pass has hashed the file again,
-//! which then finds the vector ([`Index::has_vector`]) and does not make it again. Beside them lie
-//! the vectors of the words tags are suggested by (`suggest`).
+//! for its schema. The rebuilt one takes the hashes over, while a rename leaves that column NULL
+//! until the analysis pass has hashed the file again, which then finds the vector
+//! ([`Index::has_vector`]) and does not make it again. Beside them lie the vectors of the words
+//! tags are suggested by (`suggest`).
 
 use std::path::{Path, PathBuf};
 
@@ -405,6 +406,47 @@ pub(super) mod tests {
             assert!(!pass(&mut index, "c.jpg", b"photo", None), "{name}");
             assert_eq!(pending(&index), [""; 0]);
         }
+    }
+
+    /// The hashes come over to the index a new schema builds, though its first walk is stopped, but not
+    /// that of a file changed since.
+    #[test]
+    fn an_index_rebuilt_for_its_schema_finds_the_vectors_once_walked() {
+        let (cache, root) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+        for name in ["kept.jpg", "moved.jpg"] {
+            std::fs::write(root.path().join(name), name).unwrap();
+        }
+        let walk = |index: &mut Index, stop: bool| {
+            let stop = std::sync::atomic::AtomicBool::new(stop);
+            crate::walk::walk(index, root.path(), "", &mut |_| {}, &stop).is_ok()
+        };
+        let mut index = open(cache.path(), "a.db");
+        assert!(walk(&mut index, false));
+        for name in ["kept.jpg", "moved.jpg"] {
+            pass(
+                &mut index,
+                name,
+                name.as_bytes(),
+                Some(&colour([127, 0, 0])),
+            );
+        }
+        (index.conn)
+            .pragma_update(None, "user_version", SCHEMA_VERSION - 1)
+            .unwrap();
+        drop(index);
+        let moved = std::fs::File::open(root.path().join("moved.jpg")).unwrap();
+        moved.set_modified(std::time::UNIX_EPOCH).unwrap();
+
+        assert!(!walk(&mut open(cache.path(), "a.db"), true));
+        let mut index = open(cache.path(), "a.db");
+        assert!(walk(&mut index, false));
+        assert_eq!(pending(&index), ["moved.jpg"]);
+        let found = index.photos("", true, &Query::parse("shows:red")).unwrap();
+        let found: Vec<&str> = found.iter().map(|p| p.rel.as_str()).collect();
+        assert_eq!(found, ["kept.jpg"]);
+        let count = "SELECT count(*) FROM hashed";
+        let left: i64 = index.conn.query_row(count, [], |r| r.get(0)).unwrap();
+        assert_eq!(left, 0);
     }
 
     #[test]
