@@ -11,9 +11,10 @@
 //! is cut at the frame's edges and shrunk about its centre until it fits inside the warped photo.
 //!
 //! A warp is sampled with Catmull-Rom bicubic interpolation in linear light, which passes through
-//! the samples and softens a small straighten less than bilinear does, at 16 taps a pixel. Alpha
-//! is interpolated bilinearly, which never overshoots and keeps an opaque photo exactly opaque.
-//! Without a warp the output is a plain copy of whole pixels.
+//! the samples and softens a small straighten less than bilinear does, at 16 taps a pixel. Colours
+//! are weighted by their alpha where a photo has any (Porter and Duff's premultiplied alpha), so
+//! what a pixel that shows nothing holds never fringes its neighbours. Without a warp the output
+//! is a plain copy of whole pixels.
 //!
 //! Points are normalised, 0 to 1 across each axis, so an edit made on a preview applies to the
 //! whole photo unchanged.
@@ -187,7 +188,7 @@ pub fn from_source(width: u32, height: u32, geometry: &Geometry, point: [f32; 2]
 pub(super) fn apply(geometry: &Geometry, frame: &Frame, src: &Rgba32F, dst: &mut Rgba32F) {
     let plan = plan(frame.size.0, frame.size.1, geometry);
     let out = frame.out.unwrap_or([0, 0, plan.size.0, plan.size.1]);
-    resample(src, &plan, geometry.warps(), frame.at, out, dst);
+    resample(src, &plan, geometry.warps(), frame, out, dst);
 }
 
 /// `geometry` applied to `image` in place, the part `frame` says of its photo. A crop alone moves
@@ -498,14 +499,14 @@ fn project(m: &Mat, [x, y]: [f64; 2]) -> [f64; 2] {
     [u / w, v / w]
 }
 
-/// `src`, which lies at `at` in the source, sampled for each pixel of the part `out` of the output
-/// `plan` describes, with bicubic interpolation where it `warps`, else the nearest pixel, which
-/// then sits exactly under each output pixel.
+/// `src`, the part `frame` says of its photo, sampled for each pixel of the part `out` of the
+/// output `plan` describes, with bicubic interpolation where it `warps`, else the nearest pixel,
+/// which then sits exactly under each output pixel.
 fn resample(
     src: &Rgba32F,
     plan: &Plan,
     warps: bool,
-    at: (u32, u32),
+    &Frame { at, opaque, .. }: &Frame,
     [ox, oy, width, height]: [u32; 4],
     dst: &mut Rgba32F,
 ) {
@@ -532,12 +533,8 @@ fn resample(
                     continue;
                 }
                 let (x0, y0) = (u.floor(), v.floor());
-                let (tx, ty) = ((u - x0) as f32, (v - y0) as f32);
-                let (x0, y0) = (x0 as isize, y0 as isize);
-                let rgb = bicubic(&src.data, (sw, sh), (x0, y0), [tx, ty]);
-                let lerp = |a: f32, b: f32, t: f32| a + t * (b - a);
-                let alpha = |y: isize| lerp(pixel(x0, y)[3], pixel(x0 + 1, y)[3], tx);
-                *out = [rgb[0], rgb[1], rgb[2], lerp(alpha(y0), alpha(y0 + 1), ty)];
+                let t = [(u - x0) as f32, (v - y0) as f32];
+                *out = bicubic(&src.data, (sw, sh), (x0 as isize, y0 as isize), t, opaque);
             }
         });
 }
@@ -567,17 +564,40 @@ pub(super) fn taps((w, h): (isize, isize), (x, y): (isize, isize)) -> ([usize; 4
 
 /// `data`, a `w` × `h` photo, by Catmull-Rom over the 4 × 4 pixels around the point `t` of the way
 /// from pixel `(x, y)` to the next along each axis, which lens correction and the warp both
-/// sample with.
+/// sample with. Unless the photo is `opaque` its colours are weighted by their alpha.
 #[inline]
 pub(super) fn bicubic(
     data: &[f32],
     size: (isize, isize),
     at: (isize, isize),
     t: [f32; 2],
+    opaque: bool,
 ) -> [f32; 4] {
     let (wx, wy) = (catmull_rom(t[0]), catmull_rom(t[1]));
     let (xs, rows) = taps(size, at);
     let mut sum = [0.0; 4];
+    if !opaque {
+        for (row, wy) in rows.iter().zip(wy) {
+            for (x, wx) in xs.iter().zip(wx) {
+                let w = wy * wx * data[row + x + 3];
+                for c in 0..3 {
+                    sum[c] += w * data[row + x + c];
+                }
+                sum[3] += w;
+            }
+        }
+        // Where hardly anything shows the weights' negative lobes leave no colour to divide out.
+        let alpha = sum[3];
+        return match alpha > 1e-3 {
+            true => [
+                sum[0] / alpha,
+                sum[1] / alpha,
+                sum[2] / alpha,
+                alpha.min(1.0),
+            ],
+            false => [0.0; 4],
+        };
+    }
     for (row, wy) in rows.iter().zip(wy) {
         for (x, wx) in xs.iter().zip(wx) {
             let p = &data[row + x..row + x + 4];
@@ -586,6 +606,7 @@ pub(super) fn bicubic(
             }
         }
     }
+    sum[3] = 1.0;
     sum
 }
 
@@ -786,7 +807,8 @@ mod tests {
         ] {
             assert_eq!(frame_size(7, 5, &g), (7, 5));
             let mut out = Rgba32F::default();
-            resample(&src, &plan(7, 5, &g), true, (0, 0), [0, 0, 7, 5], &mut out);
+            let (plan, frame) = (plan(7, 5, &g), Frame::of(&src));
+            resample(&src, &plan, true, &frame, [0, 0, 7, 5], &mut out);
             assert_eq!(out, src);
         }
     }

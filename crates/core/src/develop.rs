@@ -291,13 +291,15 @@ impl Stage {
 }
 
 /// Where the pixels a stage works on lie in their photo: the whole photo's size, the top left
-/// corner of the part held, both in the part's pixels, and the part of the output to render,
-/// `[x, y, width, height]`, `None` for all of it.
+/// corner of the part held, both in the part's pixels, the part of the output to render, `[x, y,
+/// width, height]`, `None` for all of it, and whether every pixel held is opaque, which spares a
+/// resampling the weighing by alpha.
 #[derive(Debug, Clone, Copy, PartialEq)]
 struct Frame {
     size: (u32, u32),
     at: (u32, u32),
     out: Option<[u32; 4]>,
+    opaque: bool,
 }
 
 impl Frame {
@@ -307,6 +309,8 @@ impl Frame {
             size: (pixels.width, pixels.height),
             at: (0, 0),
             out: None,
+            opaque: (pixels.data.par_chunks(BAND))
+                .all(|band| band.as_chunks::<4>().0.iter().all(|p| p[3] >= 1.0)),
         }
     }
 }
@@ -439,8 +443,9 @@ pub fn read_lens_database() {
 fn apply(pixels: &mut Rgba32F, params: &Params, lens: &LensInfo) {
     let profile = params.lens.enabled.then(|| lens::find(lens)).flatten();
     let mut planes = detail::Planes::default();
+    // Only geometry, the last, changes the size, and an opaque photo stays opaque throughout.
+    let frame = Frame::of(pixels);
     for stage in STAGES {
-        let frame = Frame::of(pixels);
         if !stage.is_identity(params, profile.as_ref(), &frame) {
             stage.run(params, profile.as_ref(), &frame, None, pixels, &mut planes);
         }
@@ -534,6 +539,7 @@ impl Pipeline {
             size,
             at: (rect[0] as u32, rect[1] as u32),
             out: Some(out),
+            ..pipeline.frame
         };
         pipeline.scale = scale;
         Ok(pipeline)
@@ -1148,6 +1154,63 @@ mod tests {
                 let mut pipeline = Pipeline::new(input.clone()).with_lens(canon.clone());
                 assert_eq!(&pixels, pipeline.render(params));
             }
+        }
+    }
+
+    /// A resampling keeps the colour of a shape on a transparent ground up to its very edge,
+    /// whatever the pixels that show nothing hold.
+    #[test]
+    fn a_transparent_ground_leaves_no_fringe() {
+        let ink = [0.8, 0.3, 0.1];
+        let mut input = paint(300, 200, |_, _| ink);
+        for (i, px) in input.data.as_chunks_mut::<4>().0.iter_mut().enumerate() {
+            let (x, y) = ((i % 300) as f32 - 60.0, (i / 300) as f32 - 50.0);
+            // A soft edge of two pixels, black where nothing shows.
+            let alpha = (40.0 - x.hypot(y)).clamp(0.0, 2.0) / 2.0;
+            let [r, g, b] = if alpha > 0.0 { ink } else { [0.0; 3] };
+            *px = [r, g, b, alpha];
+        }
+        let canon = LensInfo {
+            make: "Canon".into(),
+            model: "Canon EOS R6".into(),
+            lens: "RF24-105mm F4 L IS USM".into(),
+            focal_mm: Some(24.0),
+            aperture: Some(4.0),
+        };
+        let lens = |tca| Params {
+            lens: Lens {
+                enabled: true,
+                vignetting: false,
+                tca,
+                ..Lens::default()
+            },
+            ..Params::default()
+        };
+        let straightened = Params {
+            geometry: Geometry {
+                straighten: 3.0,
+                ..Geometry::default()
+            },
+            ..Params::default()
+        };
+        for (name, params) in [
+            ("lens", lens(false)),
+            ("lens with TCA", lens(true)),
+            ("straighten", straightened),
+        ] {
+            let mut pipeline = Pipeline::new(input.clone()).with_lens(canon.clone());
+            let out = pipeline.render(&params);
+            let mut soft = 0;
+            for px in out.data.as_chunks::<4>().0.iter().filter(|p| p[3] > 0.01) {
+                soft += i32::from(px[3] < 0.99);
+                for c in 0..3 {
+                    assert!((px[c] - ink[c]).abs() < 1e-3, "{name}: {px:?}");
+                }
+            }
+            assert!(
+                soft > 200,
+                "{name}: the edge stays soft, {soft} pixels of it"
+            );
         }
     }
 

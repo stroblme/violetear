@@ -145,7 +145,7 @@ pub(super) fn apply(
 ) {
     let profile = profile.filter(|_| lens.corrects());
     let (width, height) = frame.size;
-    Correction::new(lens, profile, width, height).run(src, dst, frame.at);
+    Correction::new(lens, profile, width, height).run(src, dst, frame);
 }
 
 /// The part `[x0, y0, x1, y1]` of a photo of `size` that holds the corrected photo's part `rect`
@@ -282,13 +282,13 @@ impl Correction {
         out
     }
 
-    /// `src`, which lies at `at` in its photo, corrected into `dst`. The source points and gains
+    /// `src`, the part `frame` says of its photo, corrected into `dst`. The source points and gains
     /// are worked out on a grid of `CELL` pixels of the photo and interpolated bilinearly in
     /// between, which the smooth lens models allow within a thousandth of a pixel at 24 MP, so a
     /// part takes the points the whole photo does. Without distortion or TCA each pixel keeps
     /// its place and takes only its gain.
-    fn run(&self, src: &Rgba32F, dst: &mut Rgba32F, (ax, ay): (u32, u32)) {
-        let (ax, ay) = (ax as usize, ay as usize);
+    fn run(&self, src: &Rgba32F, dst: &mut Rgba32F, &Frame { at, opaque, .. }: &Frame) {
+        let (ax, ay) = (at.0 as usize, at.1 as usize);
         let (gx, gy) = (ax / CELL, ay / CELL);
         let columns = (ax + src.width as usize) / CELL + 2 - gx;
         let rows = (ay + src.height as usize) / CELL + 2 - gy;
@@ -322,23 +322,15 @@ impl Correction {
                     let top = mix(cell(i, j), cell(i + 1, j), tx);
                     let s = mix(top, mix(cell(i, j + 1), cell(i + 1, j + 1), tx), ty);
                     let points = [0, 1, 2].map(|c| [s[2 * c], s[2 * c + 1]]);
-                    let rgb = if self.tca {
-                        bicubic3(data, (w, h), points)
+                    let [r, g, b, a] = if self.tca {
+                        bicubic3(data, (w, h), points, opaque)
                     } else if warps {
-                        let [r, g, b, _] = sample(data, (w, h), points[1]);
-                        [r, g, b]
+                        sample(data, (w, h), points[1], opaque)
                     } else {
                         let i = index(w, h, x as isize, y as isize);
-                        [data[i], data[i + 1], data[i + 2]]
+                        [data[i], data[i + 1], data[i + 2], data[i + 3]]
                     };
-                    // Alpha from the nearest pixel, which keeps an opaque photo opaque.
-                    let nearest = index(w, h, s[2].round() as isize, s[3].round() as isize);
-                    *out = [
-                        rgb[0] * s[6],
-                        rgb[1] * s[6],
-                        rgb[2] * s[6],
-                        data[nearest + 3],
-                    ];
+                    *out = [r * s[6], g * s[6], b * s[6], a];
                 }
             });
     }
@@ -349,19 +341,22 @@ fn mix(a: [f32; 7], b: [f32; 7], t: f32) -> [f32; 7] {
 }
 
 /// `data`, a `w` × `h` photo, at the point `[u, v]`, by Catmull-Rom over the 4 × 4 pixels around
-/// it.
-fn sample(data: &[f32], size: (isize, isize), [u, v]: [f32; 2]) -> [f32; 4] {
+/// it, its colours weighted by their alpha unless it is `opaque`.
+fn sample(data: &[f32], size: (isize, isize), [u, v]: [f32; 2], opaque: bool) -> [f32; 4] {
     let (fx, fy) = (u.floor(), v.floor());
-    bicubic(data, size, (fx as isize, fy as isize), [u - fx, v - fy])
+    let at = (fx as isize, fy as isize);
+    bicubic(data, size, at, [u - fx, v - fy], opaque)
 }
 
 /// `data`, a `w` × `h` photo, by Catmull-Rom over the 4 × 4 pixels around each of red's, green's
-/// and blue's `points` in turn, as [`sample`] takes each. The pixels are read once for all three
-/// where the points share them, as they do for four pixels in five on a preview of the RF 24-105.
-fn bicubic3(data: &[f32], size: (isize, isize), points: [[f32; 2]; 3]) -> [f32; 3] {
+/// and blue's `points` in turn, as [`sample`] takes each, and its alpha at green's. The pixels of
+/// an opaque photo are read once for all three where the points share them, as they do for four
+/// pixels in five on a preview of the RF 24-105.
+fn bicubic3(data: &[f32], size: (isize, isize), points: [[f32; 2]; 3], opaque: bool) -> [f32; 4] {
     let floors = points.map(|p| p.map(f32::floor));
-    if floors[1] != floors[0] || floors[2] != floors[0] {
-        return std::array::from_fn(|c| sample(data, size, points[c])[c]);
+    if !opaque || floors[1] != floors[0] || floors[2] != floors[0] {
+        let [r, g, b] = points.map(|p| sample(data, size, p, opaque));
+        return [r[0], g[1], b[2], g[3]];
     }
     let [fx, fy] = floors[0];
     // Each tap's weights for red, green and blue side by side, the fourth, alpha's, unused.
@@ -380,7 +375,7 @@ fn bicubic3(data: &[f32], size: (isize, isize), points: [[f32; 2]; 3]) -> [f32; 
             }
         }
     }
-    [sum[0], sum[1], sum[2]]
+    [sum[0], sum[1], sum[2], 1.0]
 }
 
 #[cfg(test)]
