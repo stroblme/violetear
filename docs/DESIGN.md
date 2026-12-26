@@ -460,17 +460,18 @@ It follows the [GNOME Human Interface Guidelines](https://developer.gnome.org/hi
   A data connection is taken only from the camera's own address.
   A file waits a second for its partner as a USB shot's does, and for as long as a file of its stem is still on its way, since a RAW over Wi-Fi takes seconds.
   An upload is written to a hidden temp file in the landing folder as it comes, so a large RAW never fills the memory, and the answer `226` goes out only once the file is synced and renamed to `.colibri-ftp-<time>-<name>`.
-  A file received that has not landed when the app ends, however it ends, lands the next time a receiver starts for that folder.
+  A file received that has not landed when the app ends, however it ends, lands the next time a library with its folder opens or a receiver starts for that folder.
   The answer cannot wait for the landing itself, since the camera sends a pair's RAW only after its JPEG was answered.
   Where the file cannot be written the camera gets `452` before the transfer or `451` after it, and `426` where the link broke off, so it counts the file as not sent, and a toast names a file that could not be written.
   An upload that breaks off takes its temp file with it, one a crash left goes with the walk's day-old temp files, and the walk and the watcher pass over both as over any hidden file.
   A data connection the camera closes in order half way reads as a whole file, since FTP's stream mode marks the end of a file in no other way.
-  It tells where a transfer stands twice a second at most, the files on their way with the bytes written of each, the rate over the last five seconds and how many files came whole.
+  It tells where a transfer stands twice a second at most, the files on their way with the bytes written of each, the rate over the last five seconds and how many shots came.
   The a7C II sends two files at once over two connections, a photo of 23 MB in about 33 s, and never says how large a file is or how many follow, so no percentage is known (2026-12-24).
   It leaves its connections open after its last file, so a transfer is over once nothing was on its way for three seconds, or at once where the last connection closes.
   FTPES waits for a certificate the camera trusts.
 - **PTP/IP** (`camera::ptpip`) carries the session USB carries, its transport framing each operation as PTP/IP packets and each answer back as a USB container, so the session never knows which link it runs on.
   With Access Authen. on the camera runs an SSH server that takes the user and password it shows by keyboard-interactive login, and the system `ssh` forwards a local port to the camera's PTP/IP as a master in the background (`camera::ssh`), which the link holds, so the forward ends with the session.
+  Should colibri be killed, the master ends by itself once nothing went through it for half a minute (`ControlPersist`), while PTP/IP's two connections keep it up for as long as a session stands.
   The camera crate's `wifi` example said go on the a7C II on 2026-12-19, with OpenSSH 7.9, an ECDSA key, keyboard-interactive login and aes128-ctr, the forward up in 1.3 s, PTP/IP in 121 ms, its 391 settings read in 30 ms and a live-view frame in 117 ms.
   The camera's key is read first through `ssh-keyscan`, so its fingerprint can be compared before anything is sent, and ssh then trusts that key alone from a known_hosts file of the forward's own with `StrictHostKeyChecking=yes`, so a key that changed after the scan still stops the login (user decision 2026-12-19).
   The password reaches colibri's askpass through a unix socket in a folder of the forward's that only the user may enter, so it never stands in a file or an environment variable, and a wrong one is not tried again (`NumberOfPasswordPrompts=1`).
@@ -523,6 +524,9 @@ It follows the [GNOME Human Interface Guidelines](https://developer.gnome.org/hi
   The fake camera holds a card as well, stays silent where a real one was seen to hang and fails the test on any other shape of the list.
 - **A tethered shot lands** (`import::land_shot`) in a folder of a library here, named by the import's template under it as an import names photos under the library, so the default template files it into a dated folder below.
   `{seq}` counts the session's shots from the first number that frees every file's name, its sidecars' and its stem, and a RAW+JPEG pair keeps one name (user decision 2026-12-17).
+  A RAW or a JPEG that comes alone after its partner landed, as over a slow network or after a restart, takes the partner's name beside it (`import::partner`).
+  The partner is the photo of the other kind that the same camera took in the same second and the same fraction of it, with no file of the newcomer's kind beside it yet.
+  Where one of the two tells no fraction, the camera's own name for the shot has to stand in the partner's name instead, so a RAW never joins another shot of a burst.
   Each file lands as an import's copy does, a synced temp file renamed in that never replaces, or an upload renamed into its place, and the watcher brings it into the grid as any new photo.
   A template that does not read lands the shot under the camera's own name with a toast.
   A shot that cannot land, as on a full disk or in a folder that is gone, which is not made afresh, takes back what it wrote and waits, since the camera holds it no more once it was read.
@@ -1153,7 +1157,7 @@ It follows the [GNOME Human Interface Guidelines](https://developer.gnome.org/hi
   While it is on the stage shows a page of its own in place of the live view, whose strip goes too (user decision 2026-12-24), since the camera does only one of the two at a time.
   The page gives what the camera's Server Setting asks for, this computer's address on the network its default route leaves by, the port, the user, the password, Secure Protocol off and Passive Mode on.
   It also says that a firewall has to let the ports in, which kept a first transfer from working, and that plain FTP sends the password and the photos unencrypted.
-  As the camera sends, the page turns to the files on their way with how much of each came, the rate of all and how many photos came so far, under a bar that only moves as the bytes do and shows no percentage.
+  As the camera sends, the page turns to the files on their way with how much of each came, the rate of all and how many photos came so far, a RAW+JPEG pair being one, under a bar that only moves as the bytes do and shows no percentage.
   A file that came stands until another takes its place, so nothing flickers between two, and at the end the page says how many photos came and shows the details again.
   Try Again, Reconnect and Connect over Wi-Fi… are not on it, as the camera answers none of them meanwhile, and the session stays up behind it.
   Turning the switch off brings back what the stage would show otherwise, the live view or why no camera is connected.
@@ -1171,17 +1175,24 @@ It follows the [GNOME Human Interface Guidelines](https://developer.gnome.org/hi
   It is found at an IP address anew each time the key is read or ssh logs in (`colibri_camera::mac`), so Reconnect finds a camera that came back at another address.
   The kernel's neighbour table (`/proc/net/arp`) names the address of a device this machine talked to lately, and where it names none that answers, one empty UDP datagram to each address of the networks this machine is on over Ethernet or Wi-Fi, a /24 around its own address at most, has the kernel ask each by ARP while the table is read again for two seconds.
   The table keeps an address for a while after its device left, so an address is taken only once the camera's SSH port answers or refuses there within a second, which only the camera holding that address now does, as a connection to an address the table names goes to the MAC it names.
+  An address that missed that second is tried once more before the search gives up, as a camera on a busy network can answer late.
   Where none is found the dialog says that the camera may be asleep or on another network, and the key is checked as for any address, since a MAC proves nothing about who answers.
 - Connect reads the camera's key, and on a first connection shows its SHA256 fingerprint on a page of its own to compare with the one under Access Authen. Info, going on only once Trust and Connect confirms it.
   A key other than the one trusted for that address stops there with a warning that names the fingerprint trusted before, and since a camera that was reset shows a new key, removing it in the dialog or in Preferences has the next Connect show the new fingerprint to compare.
   The dialog stays until ssh has logged in or says why it has not, as a wrong password, and then hands the forward to the tab, which runs the session over PTP/IP as over USB and says in its bar that the camera is connected over Wi-Fi.
   A link that drops ends the session with what dropped and Reconnect, which logs in again with what the dialog was given, while Camera looks on USB again.
+  Where the camera then offers another key, Reconnect opens the dialog at the page of that key, which stops or asks as it does for Connect.
 - A camera logged in to is kept app-wide, so every window and library sees it.
   Its address, user and fingerprint go into the config's `[[camera]]` tables and its key into a known_hosts file of colibri's own in the state directory, never `~/.ssh/known_hosts`, and Remember keeps its password in the keyring as Nextcloud's app passwords are kept, filed under colibri's id, its address and its user.
   A keyring that refuses the password says so once and the session goes on, and with Remember off the keyring is not asked.
+  A key is one camera's whatever address names it, so a camera remembered by its IP address and connected by its MAC address later is kept under the newer one alone, in the config, in known_hosts and in the keyring.
+  An open dialog lists the cameras as the config changes, so one remembered or forgotten in another window comes and goes there too.
+  A camera whose key cannot be taken out of known_hosts stays listed with a toast that says why, so that it can be forgotten again.
+  A key whose table was removed by hand goes the next time a camera is remembered or forgotten.
 - A banner over the stage says how many shots wait to land and why, with Try Again, and that the camera keeps further shots once they fill their memory.
-  A toast says why too as the first comes to wait and as a try fails again, since the tab may be behind another.
+  While the tab is behind another a toast says why as the first comes to wait and as a try fails again, and it goes once the tab comes to the front.
   Uploads that could not land count among them while FTP Transfer is on, and they lie in the folder, so turning it off loses none, and a toast says that such a one lands once it is on again.
+  Those left in a folder of the library land as the library opens too, by the same code and with the same toast for one that still cannot (`camera/ftp.rs`).
 - Closing the tab, or opening another library, ends the session, its forward over Wi-Fi and the FTP receiver on their threads, which land what the camera handed over and close the session on the camera, and a window that closes, or a library about to open, waits up to five seconds for that.
   With shots waiting in memory each first asks in an `AdwAlertDialog`, Discard Unsaved Shots?, whose default and close response is Cancel beside a destructive Discard, and Cancel keeps the tab with its shots.
   A shot that fails only as the session of a closed tab ends brings the tab back with it.
