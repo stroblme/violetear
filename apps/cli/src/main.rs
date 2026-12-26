@@ -137,6 +137,9 @@ struct Change {
     title: Option<String>,
     #[arg(long)]
     caption: Option<String>,
+    /// An empty one leaves the photo's own.
+    #[arg(long)]
+    copyright: Option<String>,
 }
 
 impl Change {
@@ -172,6 +175,9 @@ impl Change {
         }
         if let Some(caption) = &self.caption {
             meta.caption.clone_from(caption);
+        }
+        if let Some(copyright) = &self.copyright {
+            meta.copyright.clone_from(copyright);
         }
     }
 }
@@ -365,6 +371,8 @@ struct Row<'a> {
     tags: &'a [String],
     title: &'a str,
     caption: &'a str,
+    /// The sidecar's, else the photo's own.
+    copyright: &'a str,
 }
 
 fn print_photos(photos: &[Photo], json: bool) -> Result<()> {
@@ -379,10 +387,20 @@ fn print_photos(photos: &[Photo], json: bool) -> Result<()> {
             tags: &p.meta.tags,
             title: &p.meta.title,
             caption: &p.meta.caption,
+            copyright: p.copyright(),
         })
         .collect();
     let header = [
-        "PATH", "TAKEN", "CAMERA", "RATING", "FLAG", "LABEL", "TAGS", "TITLE", "CAPTION",
+        "PATH",
+        "TAKEN",
+        "CAMERA",
+        "RATING",
+        "FLAG",
+        "LABEL",
+        "TAGS",
+        "TITLE",
+        "CAPTION",
+        "COPYRIGHT",
     ];
     // A table leaves a field blank where it says nothing.
     let blank = |word: &str| if word == "none" { "" } else { word }.to_string();
@@ -400,6 +418,7 @@ fn print_photos(photos: &[Photo], json: bool) -> Result<()> {
             r.tags.join(", "),
             r.title.replace('\n', " "),
             r.caption.replace('\n', " "),
+            r.copyright.replace('\n', " "),
         ]
     })
 }

@@ -92,7 +92,11 @@ fn a_library_is_queried_tagged_and_edited() {
     // A table leaves out the titles and captions no photo has, and a pipe gets its lines whole.
     let table = String::from_utf8(scratch.run(&["query", library]).stdout).unwrap();
     let header = table.lines().next().unwrap();
-    assert!(header.ends_with("TAGS"), "{header}");
+    let blank = |column| !header.contains(column);
+    assert!(
+        header.contains("TAGS") && blank("TITLE") && blank("CAPTION"),
+        "{header}"
+    );
     assert!(table.lines().any(|line| line.chars().count() > 80));
 
     // A digiKam sidecar's rating, label and tags, of which a change keeps what it does not name.
@@ -100,11 +104,15 @@ fn a_library_is_queried_tagged_and_edited() {
     scratch.json(&[
         "meta", "set", library, rel, "--tag", "cli/test", "--title", "Ridge",
     ]);
+    scratch.json(&["meta", "set", library, rel, "--copyright", "© cli"]);
     scratch.json(&["meta", "set", library, rel, "--rating", "4"]);
     let meta = &scratch.json(&["meta", library, rel])[0];
     assert_eq!(meta["rating"], 4);
     assert_eq!(meta["label"], "yellow");
     assert_eq!(meta["title"], "Ridge");
+    assert_eq!(meta["copyright"], "© cli");
+    let table = String::from_utf8(scratch.run(&["meta", library, rel]).stdout).unwrap();
+    assert!(table.lines().next().unwrap().ends_with("COPYRIGHT"));
     assert_eq!(
         meta["tags"],
         serde_json::json!(["people/family", "cli/test"])
