@@ -42,6 +42,7 @@ It follows the [GNOME Human Interface Guidelines](https://developer.gnome.org/hi
   The others are read on a thread per core and written by the worker in transactions of 256 photos in walk order.
   Each stat is taken before its file is read, so a file changed meanwhile keeps a stale stat and is read again on the watcher's news of it.
   A link is followed as accent follows one, never into the library, a folder above the link, a kernel tree or a FUSE mount, and only once to each target.
+  A photo whose name, or that of a folder it lies in, is no UTF-8 gets no row, since the index and a host's link hold names in UTF-8, so the walk of an open counts such photos and says so once (`Event::Unnamed`).
 - **A walk reports what it wrote**, every row it wrote or deleted reaching the window as `Event::Changed` or `Event::Removed` before `Event::Walked`, since the watcher's news of the same change then finds the row up to date.
   A folder the watcher sees made or removed comes as `Event::Folders`, since an empty one has no photo to tell of it.
   A walk the watcher's news asks for, of a folder moved in or of the whole library after the kernel dropped news, says that it starts and ends with `Event::Walking`, which the first walk does not, as the window knows of that one already.
@@ -125,12 +126,13 @@ It follows the [GNOME Human Interface Guidelines](https://developer.gnome.org/hi
   Partners stack first under their rendered file, the JPEG of a RAW+JPEG pair, and sit where it does, so a RAW without a capture time of its own sits beside its JPEG, and the phone's grid stops there (`stack::partners`).
   A burst then chains the stacks of one folder and one camera whose tops were taken at most `burst_gap_s` apart, a second by default, its first shot on top, and a video joins none.
   A search by content stacks its photos the same way and then puts each stack where its closest photo stands, with that photo or the rendered file beside it on top (`stack::closest`), and the phone's grid does so with its pairs alone (`stack::closest_partners`).
-- **A video's capture time** (`video`) comes from the boxes of an MP4, MOV, M4V or 3GP, by a small reader of colibri's own that seeks from box to box and never reads the media.
+- **A video's capture time** (`video`) comes from the boxes of an MP4, MOV, M4V or 3GP, the `DateUTC` of an MKV or a WebM and the `IDIT` of an AVI, by a small reader of colibri's own that seeks from one to the next and never reads the media.
   A local time stated with its zone goes first and its wall clock stands as it is, an iPhone's `com.apple.quicktime.creationdate` or the `CreationDate` in the XML a Sony camera adds.
   Else the movie box's creation time counts, which is in UTC and is put on this machine's clock as it stood at that date, or on the host's in a library over ssh.
+  A `DateUTC` is in UTC and handled as a movie box's, while an `IDIT` is the camera's own clock, which names no zone, in one of the spellings ExifTool converts.
   A time of 0, before 1990 or after tomorrow is none, since such a clock was never set.
   A camera that writes its own local time there leaves its videos off by the zone, since nothing in the file says so.
-  The upright size, the camera and the place come from the same boxes, while an MKV, a WebM and an AVI say none of it yet and stay undated.
+  The upright size, the camera and the place come from the same boxes, while an MKV, a WebM and an AVI give their time alone.
 - **The timeline** counts the photos a query matches on each day of their capture time, the undated apart, and sums the days into months and years.
   A file with no capture time of its own, as a RAW of a camera rawler does not know reads none, takes its partner's, the earliest of the files of its folder that share its stem.
   Every listing sorts by that time and `taken:` searches by it, so a span lists what it counts, while the file's own time stays unsaid in all that colibri writes.
@@ -354,7 +356,7 @@ It follows the [GNOME Human Interface Guidelines](https://developer.gnome.org/hi
   A new file or sidecar never lands on one made during the render either.
   The photo and its sidecar are both written and synced, and the sidecar checked, before the photo lands (`fs::Staged`), so a sidecar another tool changed during the render, or one a full disk refuses, stops the save with both files as they were.
   Only a change between the two renames is left, and a new photo whose sidecar cannot follow then is taken away again.
-  A batch saves as many files at once as the available memory holds at the peak one takes, 37 bytes a pixel of its first photo, of a RAW its photosites, since its EXIF often names its thumbnail's size and its save peaked at 32 bytes a pixel of them, the most a 24 MP save took as measured, one with transparency, every detail stage and a straighten, and one per core at most.
+  A batch saves as many files at once as the available memory holds at the peak one takes, 37 bytes a pixel of its first photo, of a RAW its photosites, since its development holds the border its size leaves out and its save peaked at 32 bytes a pixel of them, the most a 24 MP save took as measured, one with transparency, every detail stage and a straighten, and one per core at most.
   Stopping it lets the files in flight finish, and the ones it never started say so.
   The phone asks `export::fits_memory` before each save, which refuses a photo by the same peak, since Android ends an app that takes more memory than there is.
   Each is named by a name template with the format's extension, `{name}` by default, and a name two sources share goes to the first.
@@ -389,6 +391,7 @@ It follows the [GNOME Human Interface Guidelines](https://developer.gnome.org/hi
   A screen preview is shrunk in the file's own colours before the conversion, as a thumbnail is, so a 24 MP JPEG's preview at 2048 px took 0.6 s and 113 MB at its peak where shrinking after the conversion took 1.2 s and 560 MB, on AMCOMP at a load of 11 (2026-12-19).
   The JPEG decoder took 0.54 s of it, and zune-jpeg offers no decode scaled in the DCT.
   HEIF, AVIF, JPEG XL and video are refused until each has a decoder of its own, while a RAW is developed.
+  A HEIF and an AVIF state their size all the same, the `ispe` of their primary picture turned as its `irot` says, and lie upright whatever their EXIF says, as the format asks of a reader.
 - **A RAW's embedded picture** (`raw`) is its thumbnail and stands in for its development in the loupe, the full-size one where it holds one, else its preview, else its thumbnail, turned by the RAW's own orientation and read through `rawler` (pure Rust, LGPL-2.1, user decision 2026-12-17), which develops it too.
   rawler reads the previews of ARW, SR2, CR2, CR3, DNG, NEF, NRW, PEF, RAF, RW2 and Hasselblad's 3FR and of no other format yet.
   A RAW that holds none it reads, as an ORF, is developed in its picture's place (`thumb::pixels`), at half its size for its thumbnail, the loupe, compare and survey, and whole for a zoom in compare.
@@ -397,7 +400,11 @@ It follows the [GNOME Human Interface Guidelines](https://developer.gnome.org/hi
   The developments that run at once take a quarter of the available memory at most, each counted at 18 bytes for every byte of its RAW, the most measured of any but the smallest, so in a grid of them the others wait their turn (`thumb::in_turn`).
   The `.desktop` file names a RAW format only where every sample of it shows, so it names DCR and ORF, of whose 86 samples three come out in false colours, but not CRW, MRW, SRF, X3F or the `.raw` of several makers.
   KDC stays out as well, since three of its four samples come out in false colours.
-  Its capture time, camera, lens, exposure, place and orientation come through rawler too where `kamadak-exif` reads none, as of a CR3, RAF, ORF or RW2, with the camera named as rawler cleans it, `Sony` for `SONY` and `EOS R6` beside the make `Canon`.
+  Its capture time, camera, lens, exposure, place and orientation come through rawler too where `kamadak-exif` reads none, as of a CR3, RAF, ORF or RW2, while the camera goes by the name the file itself holds, `Canon EOS R6` where rawler cleans it to `EOS R6`, so a RAW alone goes with the bursts, the stacks and the `{camera}` of its JPEG.
+  Its size is the one it develops into, which a DNG's header, a CR2's EXIF and a CR3's own box state.
+  For the others rawler works it out without a photosite read, from the bytes it reads the EXIF from where those suffice, else from the file's first and last half megabyte with zeros between them, or from its first 8 MiB and its last megabyte.
+  A camera rawler does not know leaves the size its header gives the sensor, and one that gives none leaves no size.
+  The EXIF of a TIFF and of a RAW built like one is read from its directories wherever they lie, about a quarter of a megabyte of a CR2 or a DNG, where it took the first megabyte or the whole file before.
   rawler maps a file with `MAP_POPULATE`, which reads all of it, so colibri hands it the file's first 8 MiB and the whole file only where those fail, while a head padded with zeros would decode a preview cut short as if it were whole.
   Part of a CR3's metadata lies at its end, where rawler finds the focal length and aperture that tell lenses of one number apart, so its EXIF comes from its first 64 KiB where those name one lens that both fit, and from the whole file elsewhere.
   Of 29 samples from raw.pixls.us 23 read from the head, in under 3 ms in place of 7 to 28, and all 29 read as the whole file does.
@@ -681,12 +688,13 @@ It follows the [GNOME Human Interface Guidelines](https://developer.gnome.org/hi
   A request alone took about as long as one of four at once did, so that server gained little from the four, and a first walk there costs about 0.13 s a photo.
   A login password in place of the app password made each request several times slower, the first walk taking 15 s, a reopen 1.2 s and a preview 0.6 s.
 - **A photo's EXIF** comes from a ranged `GET` of its first 64 KiB, a JPEG's largest APP1 segment, grown once to 1 MiB where the head ended inside its metadata (`exif::read_head`).
-  A TIFF's directories may lie anywhere in it, so they are read where its header and they point (`exif::read_tiff`), in parts of 64 KiB and eight at most, and one they do not reach falls back to that 1 MiB.
+  A TIFF's directories may lie anywhere in it, so they are read where its header and they point (`exif::read_tiff`), in parts of 64 KiB and 32 at most, and one they do not reach falls back to that 1 MiB.
   A JPEG, PNG or WebP whose head shows that it has no EXIF costs no second read, as a JPEG's scan and a PNG's image data come after it and a WebP's header says whether there is any, and neither does a format that neither the EXIF crate nor rawler parses.
   A CR3's, a RAF's, an ORF's and an RW2's come through rawler from the same 64 KiB, as Canon's box of it ended within the first 41 KB in 45 samples of 26 cameras, and 32 KiB held it in 67 samples of the other three.
   An ORF's maker note also holds a preview of up to 2 MiB, so zeros stand for what follows its head.
   A CR3's lens may then read as the camera named it or not at all where only the file's end tells it apart, as in two of 29 samples.
-  A video is read in parts of 64 KiB where its boxes lie, eight at most, so one whose movie box they do not reach stays undated, and one whose stated time lies past them takes the movie box's.
+  A RAW's size is known there too where its header or that head gives it, though a NEF's or a PEF's counts the few pixels of the sensor's border, the DSC-R1's SR2 states its preview's, and a RAF gives none.
+  A video is read in parts of 64 KiB where its boxes lie, 32 at most, which reach a stated time past the tables of many long tracks, and the first fragment of a fragmented movie ends the read.
   Sidecars are fetched whole, and an empty placeholder is not read.
 - **Watching** has no inotify to go by, so the worker walks again every 30 s (`POLL`), as often as the Nextcloud desktop client asks, and at once after a delete, and finds the root's etag unmoved at the cost of one request.
   A walk that listed anything reports each row it wrote as `Event::Changed` or `Event::Removed` as it writes it, and then `Event::Walked`, while one that found the root's etag unmoved says nothing.
@@ -1241,6 +1249,7 @@ It follows the [GNOME Human Interface Guidelines](https://developer.gnome.org/hi
   In a library over ssh the plan and the renames run on the host (Remote libraries), and over WebDAV Rename… is not offered.
 - The window's Undo or Redo of a rename that fails puts its step back where it was, and so does a toast's Undo of an earlier one, so the next one tries it again.
 - An open that put back a rename stopped on its way says so in a toast, "Undid a stopped rename of 3 photos".
+- An open whose walk left photos out for their names says how many in a toast, "Left out 3 photos without a UTF-8 name", and the log names them.
 - The grid's items take their new names the moment the renames land, the partners its closed stacks hide and the photos the other views show included, so the selection, the loupe, the tabs and the Info pane follow at once, and the loupe keeps what it decoded.
   A closed stack keeps its partners by its top's item, so a culling key on a renamed pair still reaches its RAW.
   A thumbnail or a decode still on its way reads the file under its old name, so it is asked for again under the new one as it lands.
