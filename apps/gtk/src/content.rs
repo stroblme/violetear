@@ -15,8 +15,8 @@ use crate::work::Serial;
 use adw::prelude::*;
 use colibri_core::Query;
 use colibri_core::config::Config;
-use colibri_core::content::{self, dir};
-use colibri_core::query::Term;
+use colibri_core::content::{self, MODEL, Release, dir};
+pub use colibri_core::query::{ranks, shows};
 use colibri_dav::download::{File, download};
 use gtk::glib;
 use std::cell::{Cell, OnceCell, RefCell};
@@ -26,42 +26,12 @@ use std::rc::Rc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 
-/// The model's files and the address they lie under.
-#[derive(Clone, Copy)]
-pub struct Model {
-    pub from: &'static str,
-    /// Each file's name, its size in bytes and its blake3 hash.
-    pub files: [(&'static str, u64, &'static str); 3],
-}
-
-/// SigLIP 2 B/32 as `build-aux/content-model.py` makes it, on a release of its own.
-const MODEL: Model = Model {
-    from: "https://github.com/stroblme/colibri/releases/download/content-model-1/",
-    files: [
-        (
-            "image.onnx",
-            91_424_672,
-            "83ffa1711679e6f67c3d24eba85e9ab554e05b308f5461fc9548e92a2c83d464",
-        ),
-        (
-            "text.onnx",
-            253_950_803,
-            "61d9daa983baf6c0f92401687f4dc8dad084a27a30c5f13f82b0c7178f43e7dc",
-        ),
-        (
-            "tokenizer.json",
-            34_368_699,
-            "b45dd8b732be10c307831f48efe3c0b64f1b7f5bb723d66e50aa9107f820d23e",
-        ),
-    ],
-};
-
 /// The model a drill fetches from a server of its own in place of [`MODEL`].
 #[cfg(feature = "bench")]
-pub static STAND_IN: std::sync::OnceLock<Model> = std::sync::OnceLock::new();
+pub static STAND_IN: std::sync::OnceLock<Release> = std::sync::OnceLock::new();
 
 /// The model to fetch.
-fn model() -> Model {
+fn model() -> Release {
     #[cfg(feature = "bench")]
     if let Some(model) = STAND_IN.get() {
         return *model;
@@ -69,24 +39,14 @@ fn model() -> Model {
     MODEL
 }
 
-impl Model {
-    fn bytes(&self) -> u64 {
-        self.files.iter().map(|(_, size, _)| size).sum()
-    }
-}
-
 /// How much the model downloads, as "380 MB".
 pub fn size() -> String {
     format!("{} MB", (MODEL.bytes() as f64 / 1e6).round())
 }
 
-/// Whether content search is on, which takes the model's files too, told by their sizes, as each
-/// took its name only once its hash fitted.
+/// Whether content search is on, which takes the model's files too.
 pub fn on(config: &Config) -> bool {
-    let there = |(name, size, _): &(&str, u64, &str)| {
-        std::fs::metadata(dir().join(name)).is_ok_and(|m| m.len() == *size)
-    };
-    config.content_search && model().files.iter().all(there)
+    config.content_search && model().there(&dir()) == [true; 3]
 }
 
 /// Whether a window's library can be searched by content.
@@ -132,17 +92,6 @@ pub fn unattached(window: &Window) -> Option<String> {
     let library = window.library()?;
     let root = library.local()?.root();
     window.shell.fetching.unattached.borrow().get(root).cloned()
-}
-
-/// Whether `query` asks for what the photos show, or leaves it out, which only content search
-/// answers.
-pub fn shows(query: &Query) -> bool {
-    (query.filters.iter()).any(|f| matches!(f.term, Term::Shows(_)))
-}
-
-/// Whether the index answers `query` with the closest match first and not in capture order.
-pub fn ranks(query: &Query) -> bool {
-    (query.filters.iter()).any(|f| !f.negated && matches!(f.term, Term::Shows(_)))
 }
 
 /// The download under way, and the model once it is there.

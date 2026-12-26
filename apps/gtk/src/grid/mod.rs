@@ -37,6 +37,7 @@ use crate::work::off_thread;
 use crate::{cull, menu};
 use adw::prelude::*;
 use colibri_api::Error;
+use colibri_core::query::by_content;
 use colibri_core::stack::Stack;
 use colibri_core::{Exif, Kind, Meta, Photo, Query};
 use colibri_dav::Coming;
@@ -393,7 +394,7 @@ impl Grid {
             let Some(grid) = grid.upgrade() else {
                 return;
             };
-            if let Some((_, search)) = offer::by_content(&grid.search.text()) {
+            if let Some((_, search)) = by_content(&grid.search.text()) {
                 grid.stack.set_visible_child_name("photos");
                 grid.view.grab_focus();
                 grid.set_search(&search);

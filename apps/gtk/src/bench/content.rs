@@ -4,7 +4,7 @@
 use super::loupe::xtest;
 use super::sidebar::descendants;
 use super::{fail, only_in_tmp, quit, shot, soon};
-use crate::content::{Model, STAND_IN};
+use crate::content::STAND_IN;
 use crate::window::Window;
 use adw::prelude::*;
 use colibri_core::config::Theme;
@@ -37,7 +37,7 @@ pub fn content(window: &Rc<Window>, shots: Option<PathBuf>) {
         (name, bytes.len() as u64, hash)
     });
     let from = Box::leak(format!("{}/release/", dav.origin).into_boxed_str());
-    let _ = STAND_IN.set(Model { from, files });
+    let _ = STAND_IN.set(content::Release { from, files });
     glib::spawn_future_local(steps(window.clone(), dav, shots));
 }
 

@@ -3,7 +3,7 @@
 
 use super::loupe::xtest;
 use super::{fail, ms, only_in_tmp, quit, ready, shot, soon};
-use crate::content::{Model, STAND_IN, State, state, switch_off, switch_on};
+use crate::content::{STAND_IN, State, state, switch_off, switch_on};
 use crate::item::Item;
 use crate::source::{Detached, Source};
 use crate::window::Window;
@@ -38,7 +38,7 @@ pub(super) fn stand_in(drill: &str) -> Dav {
         (name, bytes.len() as u64, hash)
     });
     let from = Box::leak(format!("{}/release/", dav.origin).into_boxed_str());
-    let _ = STAND_IN.set(Model { from, files });
+    let _ = STAND_IN.set(content::Release { from, files });
     dav
 }
 

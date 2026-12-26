@@ -34,6 +34,49 @@ const IDLE: Duration = Duration::from_secs(3 * 60);
 /// How many words asked for are kept with their vectors.
 const KEPT: usize = 16;
 
+/// The model's files and the address they lie under.
+#[derive(Clone, Copy)]
+pub struct Release {
+    pub from: &'static str,
+    /// Each file's name, its size in bytes and its blake3 hash.
+    pub files: [(&'static str, u64, &'static str); 3],
+}
+
+/// SigLIP 2 B/32 as `build-aux/content-model.py` makes it, on a release of its own.
+pub const MODEL: Release = Release {
+    from: "https://github.com/stroblme/colibri/releases/download/content-model-1/",
+    files: [
+        (
+            IMAGE,
+            91_424_672,
+            "83ffa1711679e6f67c3d24eba85e9ab554e05b308f5461fc9548e92a2c83d464",
+        ),
+        (
+            TEXT,
+            253_950_803,
+            "61d9daa983baf6c0f92401687f4dc8dad084a27a30c5f13f82b0c7178f43e7dc",
+        ),
+        (
+            TOKENIZER,
+            34_368_699,
+            "b45dd8b732be10c307831f48efe3c0b64f1b7f5bb723d66e50aa9107f820d23e",
+        ),
+    ],
+};
+
+impl Release {
+    pub fn bytes(&self) -> u64 {
+        self.files.iter().map(|(_, size, _)| size).sum()
+    }
+
+    /// Which of its files are in the folder `dir`, told by their sizes, as each took its name only
+    /// once its hash fitted.
+    pub fn there(&self, dir: &Path) -> [bool; 3] {
+        (self.files)
+            .map(|(name, size, _)| std::fs::metadata(dir.join(name)).is_ok_and(|m| m.len() == size))
+    }
+}
+
 /// Where the model's files lie once the window has downloaded them.
 pub fn dir() -> PathBuf {
     paths::cache_dir().join("content/model")
