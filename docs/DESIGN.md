@@ -599,6 +599,17 @@ It follows the [GNOME Human Interface Guidelines](https://developer.gnome.org/hi
   An upload whose content its folder holds already, told as an import tells a duplicate, is let go of, since the camera sends a file again where its link dropped before the answer, and a RAW that comes with such a JPEG lands beside the one found.
   In a folder of 5,000 photos that took about 10 ms a shot, and about 35 ms where all have one size, as uncompressed RAWs do, whose first 64 KiB each are read once, which took 4.5 s from a busy SSD (2026-12-24).
   A shot read over USB or PTP/IP is not compared, as the camera hands each over once, while a file fetched from its card is compared as an upload is.
+- **Packages** are a `.deb` and an `.rpm` (user decision 2026-12-26), which `make deb` and `make rpm` pack from what `make install` puts under `/usr`, with both servers required and the symbols in a package of their own.
+  The distribution's own tools name the libraries the binaries link, so a package is built on the distribution it is for, which `build-aux/native-package.sh` does in a container.
+  The script then installs it in a fresh container over an older version of itself, opens a generated library and takes the package away again, which has to leave no file behind.
+  The app draws on an Xvfb outside that container, so the photos, the map and a video's first frame come from what the package brought and from nothing a test tool added.
+  What the binaries need without linking it was found by leaving it out.
+  GStreamer ends the app at its first video without `playbin3`, and GTK's GL ends it at its start without `libGLESv2`, which Fedora's GTK does not name, so both are required.
+  Each recommended package serves one feature, the GStreamer plug-ins a phone's or a camera's videos, `ssh` a library on a host and a camera over Wi-Fi, the CA certificates Nextcloud and the content search's model, the time zones Geotag, and gvfs a camera to import from.
+  Debian and Ubuntu decode HEVC through FFmpeg, while Fedora and openSUSE ship no decoder for it, so its videos show no frame there.
+  libsoup comes in through libshumate and is asked for nothing, as the map is bundled, so no package names `glib-networking` as accent's do.
+  A Secret Service is not named either, as every desktop brings its own.
+  The `dist` profile builds no crate for size, as the tenth that would save slowed the Edit pane's renders, which its comment in `Cargo.toml` puts in numbers (2026-12-26).
 - Local masks and a GNOME Shell search provider are not planned.
 
 ## Command line
