@@ -243,8 +243,9 @@ It follows the [GNOME Human Interface Guidelines](https://developer.gnome.org/hi
   Its plan lists each conflict before anything moves, a stem photos of two stems would share or a name held by a file that stays, its sidecars' names included, a stem a photo that stays holds, which would stack the two, and a `<stem>.xmp` two RAWs would share.
   A run parks a file under a hidden temp name only where it moves onto a name a moving file leaves, and moves the rest straight to their new names, so a swap or a cycle lands, while a failure on the way puts everything back.
   Case is ignored in that test, since FAT and exFAT take a name in another case for the same file.
-  Its journal, `.colibri-rename-<pid>-<n>.journal` in the library's root, lists each move with its file's etag and lies there from before the first move until the last has landed or been put back (user decision 2026-12-15).
+  Its journal, `.colibri-rename-<pid>-<n>.journal` in the library's root or in the folder of a window with no library, lists each move with its file's etag and lies there from before the first move until the last has landed or been put back (user decision 2026-12-15).
   The next open plays back a journal whose process has gone, told by its pid and that process's start, and puts every file back where it was before the run, sidecars included, a parked one known by its name and one under its new name by its etag, before the walk lists them.
+  A window with no library plays back the one in its folder in the same way, while a library plays back those in its root alone, so one a stopped rename without a library left in a folder below it waits until a photo there is opened without a library again.
   The journal names the machine, its boot and the pid namespace the run had, since only there does `/proc` know its pid (user decision 2026-12-17).
   A journal of an earlier boot of this machine is played back at once, while one this `/proc` cannot see, another machine's or one from beside a Flatpak's sandbox, waits until its ctime is a day old, as a walk's leftover temp file does, and a journal from before the machine was kept counts as this machine's.
   A file whose old name was taken since stays under its new one, so nothing in sight is hidden, and the journal waits for a later open, while one that leads out of the library is never played.
@@ -851,7 +852,8 @@ It follows the [GNOME Human Interface Guidelines](https://developer.gnome.org/hi
   The badges and a stack's count sit on the corners of the photo as it is fitted into the square, so a landscape or a portrait carries them on itself and not on the empty band beside it.
   The photo itself takes the corner radius of the card it sits on, the 9 px libadwaita gives a grid's cell, here as in the duplicates and the quality view (user decision 2026-12-25).
   It is a `GtkPicture` whose margins leave it the shape the photo has in the square, so GTK clips it as it draws and no texture is made for it.
-  Each cell's card, which a selection highlights, keeps 3 px from its neighbours, as GNOME's file chooser does, so selected neighbours stand apart.
+  Each cell's card, which the hover, a selection and the keyboard's outline are drawn on, hugs the thumbnail in the middle of its cell, since `GtkGridView` spreads its columns over the width and Adwaita would draw them on the whole cell.
+  A click, the rubber band, the keyboard and a drop take the whole cell all the same, and cells keep 3 px between them, as GNOME's file chooser does, so selected neighbours stand apart.
 - Thumbnails come from the shared cache for the cells GTK keeps, about thirty rows around the view with the columns held to what fits the width, asked for in batches of a thread per core, or of 64 from a host over ssh, on a worker that makes their textures too, one batch at a time, so a fast scroll leaves what it passed behind.
   Each batch takes the cells nearest the middle of the view once GTK has laid them out, so a jump fills the view before the rows around it.
   A photo of the batch on its way whose cell lets it go is dropped as its turn comes, before it is made, fetched over WebDAV or copied in a host's wave, and asked for again once a cell shows it.
@@ -867,7 +869,7 @@ It follows the [GNOME Human Interface Guidelines](https://developer.gnome.org/hi
 - The column limit follows the width from an idle, as GTK drops a relayout asked for while it lays the grid out, which left a widened grid on its old columns until a photo was selected.
 - Selection is multiple, with rubber-band, Shift and Ctrl, and the first photo is selected whenever an answer leaves none selected, so the culling keys always have one, while a selection `Ctrl+Shift+A` emptied stays empty as long as the grid shows any of the same photos.
   Enter or a double-click opens the loupe.
-- A right click anywhere on a cell's card, its padding included, or the Menu key or Shift+F10, opens the photo's menu (Photo menu).
+- A right click anywhere on a cell, beside its card too, or the Menu key or Shift+F10, opens the photo's menu (Photo menu).
 - Stacks show as one cell each by default, the stack's top with its count on an `.osd` pill over the thumbnail's corner, and the header's Stacks toggle or `S` shows every photo on its own instead, a choice the config keeps as `stacks`, so every window follows it and the next start opens with it.
   A click on the count or Shift+S on the selection opens a stack in place, its photos after its top and every cell of it tinted, and closes it again.
   An opened stack stays open where another of its photos comes to its top, as one that lands closer to a search by content does.
@@ -1161,7 +1163,7 @@ It follows the [GNOME Human Interface Guidelines](https://developer.gnome.org/hi
 - Escape, Cancel, closing the window and quitting during a run all ask first in an `AdwAlertDialog`, Stop the Import?, whose default and close response is Keep Importing (user decisions 2026-12-15).
   From the dialog its Stop Import stops the copies on their way and closes the dialog once they have stopped and taken their temp files away, even where copies failed, and from the window its Stop and Close closes the window after the dialog.
   A window never closes under a dialog, since libadwaita turns its close into a close attempt of the dialog in front from within the window's `close-request`, so the dialog tells the two apart by whether that emission is running (`g_signal_get_invocation_hint`).
-  Edits not saved are asked about after Stop and Close and before the run stops, so their Cancel leaves the import running and the window open.
+  What the closing window asks about (Terminal) is asked after Stop and Close and before the run stops, so a Cancel there leaves the import running and the window open.
 - A toast says what was copied, skipped and failed, and the dialog closes, or stays with each failed photo listed with why in the plan's order and Close in place of Import.
 - The library's watcher sees the copies land, so the index is never told.
 
@@ -1258,6 +1260,7 @@ It follows the [GNOME Human Interface Guidelines](https://developer.gnome.org/hi
   The largest gap starts at the track's own as a track is read (Architecture).
   A scroll over the dialog's spin buttons scrolls the dialog and leaves their values as they are (user decision 2026-12-17).
 - The preview draws the track on a small map with the photos it places as dots, its line drawn by colibri as libshumate's ends at the antimeridian, counts the photos placed and lists each photo left with why, whether it has a place already, was taken outside the track or in a gap of it, or has no capture time.
+- In a dialog narrower than 544 px, as in a window of 360 px, the small map gives way down to 300 px with the track fitted to that, and the clock's spin buttons stand upright side by side, as GNOME Clocks has them.
 - Apply writes the places on the window's writer through `Library::geotag`, or in a library elsewhere through `edit_meta` photo by photo, and gives the grid's items their places at once, as Undo writes what changed from what an item holds.
   A toast says how many photos it placed, and how many could not be with why the first could not, and its Undo writes back the place each photo written held before.
 
@@ -1287,7 +1290,8 @@ It follows the [GNOME Human Interface Guidelines](https://developer.gnome.org/hi
 - Every shell is held by `colibri-cli hold` (Architecture) and reached through `colibri-cli attach` in the tab's pty, so Close Tab or the tab's × ends the shell, while closing the window or opening another library only lets go of it.
   Where a program runs in the shell, Close Tab first asks in an `AdwAlertDialog`, Close Terminal?, whose default and close response is Cancel beside a destructive Close, as accent asks before it ends a terminal editor.
   The window closing asks the same as Close Window?, and a library opening in it as Close Terminal? or Close Terminals?, where they would end a shell with a program running, one of no library or one that no holder holds, and the question names the program or counts the terminals.
-  It comes before the one about edits not saved, so a Cancel there keeps the edits as well.
+  It comes first, then the one about edits not saved and last the one about shots of the camera that cannot be saved, and nothing is given up before the last of them is answered, so a Cancel at any keeps the programs, the edits and the shots alike (`Window::give_up`).
+  A library elsewhere that connects to a window with no library asks only as it lands, since a program may start while it connects, and a Cancel then lets the connection go.
   Opening the library again puts each of its held shells back in a tab behind the one in front, oldest first and titled with the title it last set, then each shell the holder lost, as to a reboot, started again in the folder it last reported, and attaches it once it is first shown, so its screen is replayed at the size it keeps.
   A shell that the window of another colibri process shows stays there, and the tab of one that another terminal takes over closes with a toast.
   A shell of no library ends with its window or as a library opens, since nothing would attach it again.
@@ -1405,9 +1409,10 @@ It follows the [GNOME Human Interface Guidelines](https://developer.gnome.org/hi
 
 - `colibri photo.jpg`, a second launch's photo and Open File… (`win.open-file`), in the primary menu and on the start screen, open a photo in a window with no library, after accent's window without a vault, which shows it in the loupe while the arrows step through the other photos of its folder (user decision 2026-12-19).
 - Every photo named on the command line opens, as GNOME Files hands over the photos picked at once, those of one folder in one window on the first of them and those of each other folder in a window of their own, and the desktop file lists the image, RAW and video types colibri opens, so Files offers it for a photo (user decision 2026-12-19).
-- The folder's own photos, and none of its subfolders', are read from the folder into an index held in memory (`Library::loose`), so nothing but their sidecars is written to disk and the folder never becomes a library, a recent one or the one reopened at startup.
+- The folder's own photos, and none of its subfolders', are read from the folder into an index held in memory (`Library::loose`), so nothing but their sidecars and a rename's journal while it runs is written to disk and the folder never becomes a library, a recent one or the one reopened at startup.
   A watch of the folder alone, as the library's watcher watches each folder, brings in the photos another tool adds, removes or changes there as they land, and the photo in front reloads as it changes (user decision 2026-12-19).
-- The culling keys write sidecars as anywhere, and Edit and Save As work, while the views over a whole library are not offered, the grid with its search, the Folders and Library panes with the timeline, the map, Go to Photo, the duplicates and the quality scan, and neither are Import, Rename, Move to Trash, Geotag and the slideshow, which are offered in a library alone.
+- The culling keys write sidecars as anywhere, and Edit, Save As, Rename and Move to Trash work, a rename with its toast's Undo and a photo moved to the Trash with the step to the next one, while the views over a whole library are not offered, the grid with its search, the Folders and Library panes with the timeline, the map, Go to Photo, the duplicates and the quality scan, and neither are Import, Geotag and the slideshow, which are offered in a library alone.
+  A photo that a stopped rename had renamed opens under the name the opening put back.
   Escape in the loupe has no grid to go back to, closing its last tab closes the window, and the window is titled after the photo shown over its folder.
 - A photo of a library a window has open opens in that window's loupe instead, and one of the folder a window with no library shows opens there, while a photo of another folder gets a window of its own, the start screen's where one is up.
 
@@ -1434,6 +1439,7 @@ It follows the [GNOME Human Interface Guidelines](https://developer.gnome.org/hi
 
 - Toasts stand in a pile of our own at the bottom centre of the window (`toasts.rs`, accent's), the newest on top and three at most, since `AdwToastOverlay` shows one and queues the rest behind it.
   A toast too long for the window takes a second line before it is cut.
+  In a window so narrow that they would cover Shoot, they stand above the Camera tab's bar.
 - Each goes on its own timeout, held while the pointer is over it or it has the keyboard, and Escape takes the newest away.
 - A library whose worker has gone says so in a toast with Reopen, which opens it again with a new worker, while a host's lost link has the reconnect banner instead.
 
@@ -1451,7 +1457,7 @@ It follows the [GNOME Human Interface Guidelines](https://developer.gnome.org/hi
   It fades in once the work has taken 160 ms, fills where the work counts and pulses otherwise, and goes at once before the work's toast, each work holding it through an `Operation` that it drops as it ends.
   Save As and Overwrite Original pulse it, and a batch fills it by photos once its dialog is closed while it runs.
   The writes of a cull, an Info edit or a geotag pulse it too, as a delete does, and Move to Trash fills it by files.
-  The plan of a batch rename and a find over groups shown pulse it, printing fills it by pages, and the walk of a folder moved in or of the whole library again pulses it from its start to its end.
+  The plan of a batch rename, its run, its undo and redo and a find over groups shown pulse it, printing fills it by pages, and the walk of a folder moved in or of the whole library again pulses it from its start to its end.
   A work that starts while the bar is up for another comes up at once, so a work that takes over from another never has it go out between them.
   The analysis pass never touches it, as the status bar says how far that has got (Status bar).
 - A library holds the bar until its first walk has landed or its worker has gone, a Nextcloud folder from its connection, a library over ssh from once its dialog has connected it and a folder here from its opening, and meanwhile neither the grid nor the Folders pane says it is empty (user decisions 2026-12-17 and 2026-12-22).
