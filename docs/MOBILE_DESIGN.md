@@ -36,6 +36,8 @@ Around that sit a gallery over a library folder, a remote control for the camera
   Their corners are rounded by 8 dp, the smallest step of the theme's scale, in the card's grid too, and a selected one rounds both the accent and the photo on it (user decision 2026-12-25).
   Photos without a capture time come last under "No capture date".
 - A pinch goes from two to five tiles in a row, and the choice is kept.
+  The tiles grow and shrink with the fingers, a row takes one more or one fewer on the way, and what lies under the fingers stays there.
+  Once they lift, the grid goes on to the number that is nearer.
 - A RAW+JPEG pair is one tile, its JPEG, as the desktop's closed stack is, so its rating and its flag reach both sidecars, a share sends the JPEG and Delete takes both files.
   The shots of a burst stay apart, since the phone has nothing yet to open a burst with.
 - Stars, a flag and a RAW or video mark show on a tile only where they are set, in white on a veil of black that reads over any photo, and a rejected photo is dimmed too.
@@ -88,6 +90,7 @@ Around that sit a gallery over a library folder, a remote control for the camera
 - The bar at the foot says how many are selected and offers Share, Rate and Delete, in the same row a photo full screen has (user request 2026-12-24).
 - Rate is one star, filled and in the accent where the photo or every photo selected has a rating or a flag, and a tap opens the stars and the flags above the row, where the ones every photo has are lit.
   They stay open after a choice, so a wrong star is put right at once, and another tap on Rate closes them.
+- While photos are selected, each day's header bears a check on 48 dp that selects all of its photos, or lets go of them where all are selected.
 
 ### Photo
 
@@ -110,6 +113,19 @@ Around that sit a gallery over a library folder, a remote control for the camera
 - A motion photo plays its clip, silent and over and over, while a finger rests on it, and shows its still again as the finger lifts (user decision 2026-12-25).
   The clip lies where the still lies, zoomed as it is and cut to it where their proportions differ, and an iPhone's MOV beside its photo counts as one.
   The line under the name ends with "Motion", and a screen reader has an action that plays the clip.
+
+### Movement
+
+- A photo grows out of its tile as it opens and shrinks into the tile of the photo shown by then on Back, which the grid scrolls into sight first (user request 2026-12-24).
+  The square tile opens up to the whole photo on the way, so its crop never jumps, and the sharper picture lands in the very place of the tile's.
+  The back gesture moves the photo a part of the way, and it goes back up where the finger takes the gesture back.
+  A photo without a tile in sight fades, as the newest one beside the shutter does.
+- Whatever else a finger caused moves for 200 ms with Android's own easing.
+  A bar slides in at the foot, the stars and a video's seek bar unfold, a new page and a tool of the editor fade in, a selected tile draws back on its accent and a double tap zooms all the way.
+- What is picked in a panel is done at once, and the panel slides off it.
+- What no finger caused does not move, as the bar of a walk, a camera found and photos that land.
+  A grid that shows other photos does not either, once Browse narrowed it or some were deleted, since it keeps its place and its tiles are new ones.
+- Android's "Remove animations" switches all of this off, and a pinch then steps from one number of tiles to the next.
 
 ### Edit
 
@@ -183,7 +199,7 @@ Around that sit a gallery over a library folder, a remote control for the camera
 ### The camera's card
 
 - A button level with the shutter, across from the newest photo, opens the photos on the camera's card, JPEG only for now (user decision 2026-12-23), and Back returns to the live view, which is not fetched meanwhile.
-- They lie under their days as the library's do, newest first, five in a row of an upright phone, since a small preview has 160 pixels.
+- They lie under their days as the library's do, with its thumb to scroll by and its checks on the days, newest first, five in a row of an upright phone, since a small preview has 160 pixels.
   A pinch takes them apart and together as in the library (user request 2026-12-24), the number is kept apart from the library's, and the phone held sideways shows them about as large.
   A day shows once all of it is listed, so whatever comes later lands below what is in view, and the listing goes on two screens ahead of it.
 - A tile holds its room until its picture comes, cut to the photo where the camera filled it up with black.
@@ -191,6 +207,7 @@ Around that sit a gallery over a library folder, a remote control for the camera
 - An empty card is said in place of the grid, and a card that cannot be read in the session's words with Try again, which stand under the last photo where the listing broke off later.
 - A tap opens a photo on black and a long press selects as in the library, and the selection's bar says how many are picked and their size over Fetch.
   A finger that moves on selects a range as it does there, which leaves out a RAW alone.
+- "Select new" beside the title selects every photo listed so far that the library does not have, and is there only while there is one.
 - An opened photo shows its small preview at once and the large one in its very place as it comes, under a thin bar until then.
   It zooms as a photo of the library does (user request 2026-12-24), a second tap that moves included, though out of the preview alone, so the camera is asked for nothing larger and a zoom stays as the large one comes.
 - While a fetch runs, a line at the foot says which photo it is at, with a bar for all their bytes and Stop, and the notification says the same with its own Stop in place of Disconnect.
@@ -257,7 +274,13 @@ Around that sit a gallery over a library folder, a remote control for the camera
   That decoder turns nothing upright, so the app turns the part as `ImageDecoder` turns the whole photo, a JPEG and a WebP by their EXIF, a HEIC by its container alone and a PNG never.
   A photo it reads no part of, as an AVIF and on the emulator a HEIC stored higher than wide, is decoded whole for a zoom at 12 MP at most.
   Tiles are made four at a time off the main thread, one that left the screen before its turn is dropped, and 96 MB of them are kept in memory.
+  They are kept in the app's cache folder too, which Android may empty, by the photo's path, size and time, 200 MB at most with the longest unused going first, and nothing waits for them to be written.
+  A 33 MP JPEG's tile was back from there in 36 to 64 ms where the whole photo took 340 to 520 ms, medians on the emulator with the host at a load of 20 to 50 (2026-12-26).
+  Those of videos and of photos smaller than a tile are made again each time.
   The rows half a screen ahead are made while a frame has time left, and a picture that lands is only drawn, with nothing composed or laid out again.
+- **Movement** changes how layers are drawn and lays nothing out again where it can, and a photo's own page draws it all the way from its tile (`ui/Grow.kt`).
+  Compose's shared elements were tried first and took the UI thread a median of 62 ms a frame, where a scroll takes 20 and this takes 1 to 5, and they drew the page stretched on the way back (2026-12-26).
+  Two windows that move at once halve the frames of both, so a page under a panel that slides off changes in one frame.
 - **Videos** are played by Android's own `MediaPlayer`, which adds nothing to the app, on a view that stays clear until its first frame, so the picture below it shows until then.
   The file and its decoder are held only while the video is in front, and the phone's sound is asked for only while one is heard, so music goes on after it and a call pauses it.
   A motion photo's clip is played out of the photo's own file, whose place in it the core reads as the photo opens (`motion`), so neither the index nor the grid knows of it.
