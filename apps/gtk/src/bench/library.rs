@@ -506,7 +506,34 @@ pub fn similar(window: &Rc<Window>, shot: Option<PathBuf>) {
                     done.set(true);
                 });
             }
-            16 => return done.get(),
+            // A title left in its entry in the tab reaches the RAW beside it there, though the grid
+            // is in front by the time it is written.
+            16 => {
+                let Some(groups) = window.groups.borrow().clone().filter(|_| done.get()) else {
+                    return false;
+                };
+                done.set(false);
+                groups.activate(&PAIRED.replace(".JPG", "-r.JPG"));
+                window.info.type_title("typed");
+                window.grid_with(None);
+                let (writes, done) = (window.writes.clone(), done.clone());
+                glib::spawn_future_local(async move {
+                    writes.run(|| ()).await;
+                    let title =
+                        |rel: &str| sidecar::read(&root.join(rel)).unwrap_or_default().title;
+                    let jpeg = title(&PAIRED.replace(".JPG", "-r.JPG"));
+                    let raw = title(&RAW.replace(".CR3", "-r.CR3"));
+                    println!("bench similar typed jpeg={jpeg} raw={raw}");
+                    if [jpeg, raw] != ["typed", "typed"] {
+                        fail(
+                            "similar",
+                            "a title typed in the tab did not reach the partner",
+                        );
+                    }
+                    done.set(true);
+                });
+            }
+            17 => return done.get(),
             _ => return false,
         }
         step += 1;

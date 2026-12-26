@@ -226,12 +226,13 @@
 //!   presses End, and prints `bench similar more shown=<n>-><m> of=<k> right=<rel> end=<rel>`.
 //!   Then it copies `IMG_0102.JPG`, whose CR3 lies beside it, rates it 2 in the duplicates, turns
 //!   Edit RAW+JPEG Partners Together off and rates it 3, and prints `bench similar partners
-//!   jpeg=<n> raw=<n>` as the two sidecars read back. It exits 1 unless the copies are grouped with
-//!   their photo, the grid shares the tab's items, the tab follows the added copy keeping its
-//!   active photo and rating, Enter opens that photo, the exact copies are the one duplicate,
-//!   compare takes the group, follows it and goes back to the tab, Show 24 More shows the rest of
-//!   the group, which the arrows reach, and the first rating reached the CR3 and the second did
-//!   not.
+//!   jpeg=<n> raw=<n>` as the two sidecars read back. Once both are renamed it types a title there,
+//!   brings the grid to the front and prints `bench similar typed jpeg=<title> raw=<title>`. It
+//!   exits 1 unless the copies are grouped with their photo, the grid shares the tab's items, the
+//!   tab follows the added copy keeping its active photo and rating, Enter opens that photo, the
+//!   exact copies are the one duplicate, compare takes the group, follows it and goes back to the
+//!   tab, Show 24 More shows the rest of the group, which the arrows reach, and the first rating
+//!   reached the CR3 and the second did not, and the title reached it.
 //! - `COLIBRI_BENCH_QUALITY=1` (or `<file.png>` for a picture of the suspects) with a folder
 //!   inside `/tmp`: adds two copies of one photo blurred
 //!   by a Gaussian of σ 3 and of σ 5, waits for the analysis pass, lists the quality suspects of

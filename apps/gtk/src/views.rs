@@ -417,7 +417,7 @@ impl Window {
     /// Show the current photos in the Info pane, and the loupe's in the Edit pane while it is in
     /// front.
     pub(crate) fn sync_info(&self) {
-        self.info.set(self.current());
+        self.info.set(self.current(), crate::cull::view(self));
         self.sync_edit();
     }
 

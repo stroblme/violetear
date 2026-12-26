@@ -9,6 +9,7 @@ use crate::complete::Completion;
 use crate::cull::{self, Edit};
 use crate::item::Item;
 use crate::suggest::Suggested;
+use crate::views::Front;
 use crate::window::Window;
 use adw::prelude::*;
 use colibri_core::{Flag, Label, Meta, Photo};
@@ -78,6 +79,8 @@ pub struct Info {
     /// What the details grid shows, so photos with the same details rebuild nothing.
     facts: RefCell<Vec<Fact>>,
     items: RefCell<Vec<Item>>,
+    /// The view they are the current photos of, whose partners an edit of them reaches.
+    from: Cell<Front>,
     /// The same photos as a set, which tells a change of one of them from another photo's.
     shown: RefCell<HashSet<Item>>,
     /// Set while the controls are set from the photos, when what they would write is there.
@@ -223,6 +226,7 @@ impl Info {
             location,
             facts: RefCell::default(),
             items: RefCell::default(),
+            from: Cell::new(Front::Grid),
             shown: RefCell::default(),
             quiet: Cell::new(false),
             due: Cell::new(false),
@@ -303,14 +307,20 @@ impl Info {
         });
     }
 
-    /// Show `items`, writing an edit still in an entry to the photos it was made for first. The
-    /// same photos again change nothing, so an entry being typed into is left to its typing.
-    pub fn set(self: &Rc<Self>, items: Vec<Item>) {
-        if *self.items.borrow() == items {
+    /// Show `items` of the view `from`, writing an edit still in an entry to the photos it was made
+    /// for first, with the partners it reaches in the view it was made in. The same photos again
+    /// change nothing in the pane, so an entry being typed into is left to its typing.
+    pub fn set(self: &Rc<Self>, items: Vec<Item>, from: Front) {
+        let same = *self.items.borrow() == items;
+        if same && self.from.get() == from {
             return;
         }
         for field in FIELDS {
             self.commit(field);
+        }
+        self.from.set(from);
+        if same {
+            return;
         }
         self.shown.replace(items.iter().cloned().collect());
         self.items.replace(items);
@@ -321,6 +331,12 @@ impl Info {
     #[cfg(feature = "bench")]
     pub fn stars(&self) -> Option<String> {
         self.stars.active_name().map(String::from)
+    }
+
+    /// Put `text` into the Title entry as typing does, for the similar drill.
+    #[cfg(feature = "bench")]
+    pub fn type_title(&self, text: &str) {
+        self.texts[Field::Title as usize].row.set_text(text);
     }
 
     /// What the Tags entry says, as the tags drill reads it.
@@ -433,7 +449,7 @@ impl Info {
         let Some(window) = self.window.borrow().upgrade().filter(|_| !self.quiet.get()) else {
             return;
         };
-        let metas = cull::changed(&window, &self.items.borrow(), change);
+        let metas = cull::changed(&window, self.from.get(), &self.items.borrow(), change);
         cull::write(&window, metas);
     }
 

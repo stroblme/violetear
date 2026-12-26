@@ -92,7 +92,8 @@ pub fn key(window: &Rc<Window>, items: &[Item], key: gdk::Key, state: gdk::Modif
 /// how many there are, or with `counted` for any number by how many of them it changed, as a
 /// rejection the duplicate and quality views ask for.
 pub fn apply(window: &Rc<Window>, items: &[Item], edit: Edit, counted: bool) {
-    let before = store(window, changed(window, items, |meta| edit.apply(meta)));
+    let metas = changed(window, view(window), items, |meta| edit.apply(meta));
+    let before = store(window, metas);
     let n = match counted {
         true => (before.iter())
             .filter(|(item, _)| items.contains(item))
@@ -108,10 +109,15 @@ pub fn apply(window: &Rc<Window>, items: &[Item], edit: Edit, counted: bool) {
     }
 }
 
-/// `items` and the partners an edit of them reaches ([`with_partners`]), each with its meta as
-/// `change` leaves it.
-pub fn changed(window: &Window, items: &[Item], change: impl Fn(&mut Meta)) -> Vec<(Item, Meta)> {
-    let changed = with_partners(window, items).into_iter().map(|item| {
+/// `items` and the partners an edit of them made in the view `from` reaches ([`with_partners`]),
+/// each with its meta as `change` leaves it.
+pub fn changed(
+    window: &Window,
+    from: Front,
+    items: &[Item],
+    change: impl Fn(&mut Meta),
+) -> Vec<(Item, Meta)> {
+    let changed = with_partners(window, from, items).into_iter().map(|item| {
         let mut meta = item.meta();
         change(&mut meta);
         (item, meta)
@@ -141,14 +147,16 @@ fn reach(from: Front, on: bool) -> Reach {
     }
 }
 
-/// `items` with the partners an edit of them reaches ([`reach`]).
-// ponytail: an Info entry written as the pane moves on to another tab's photos goes by the tab
-// now in front.
-fn with_partners(window: &Window, items: &[Item]) -> Vec<Item> {
-    let from = match window.front() {
+/// The view an edit made now is made in, the tab compare was opened from while it is in front.
+pub fn view(window: &Window) -> Front {
+    match window.front() {
         Front::Compare => (window.compare.borrow().as_ref()).map_or(Front::Grid, |c| c.from()),
         front => front,
-    };
+    }
+}
+
+/// `items` with the partners an edit of them made in the view `from` reaches ([`reach`]).
+fn with_partners(window: &Window, from: Front, items: &[Item]) -> Vec<Item> {
     let partners = match reach(from, window.shell.config.borrow().cull_partners) {
         Reach::Stacks => return window.with_partners(items),
         Reach::Alone => return items.to_vec(),
