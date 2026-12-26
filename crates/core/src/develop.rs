@@ -441,11 +441,14 @@ fn map(src: Option<&[f32]>, dst: &mut [f32], pixel: impl Fn([f32; 3]) -> [f32; 3
 /// correction looks its profile up by the camera and lens the source's EXIF names.
 pub(crate) fn render(source: &Path, params: &Params) -> Result<Decoded> {
     let mut decoded = decode::decode(source)?;
+    let raw = Kind::of(source) == Some(Kind::Raw);
     let lens = match params.lens.enabled {
-        true => LensInfo::from(&crate::exif::read(source)?).at_distance(Some(source)),
+        true => LensInfo {
+            raw,
+            ..LensInfo::from(&crate::exif::read(source)?).at_distance(Some(source))
+        },
         false => LensInfo::default(),
     };
-    let raw = Kind::of(source) == Some(Kind::Raw);
     let grey = params.lens.enabled && is_grey(&decoded.pixels);
     apply(&mut decoded.pixels, &params.rendered(raw, grey), &lens);
     Ok(decoded)
@@ -525,6 +528,7 @@ impl Pipeline {
     pub fn with_raw(self, raw: bool) -> Pipeline {
         Pipeline {
             raw,
+            lens: LensInfo { raw, ..self.lens },
             params: None,
             ..self
         }
@@ -533,7 +537,10 @@ impl Pipeline {
     /// The pipeline with the lens the photo was taken with, which lens correction looks up.
     pub fn with_lens(self, lens: LensInfo) -> Pipeline {
         Pipeline {
-            lens,
+            lens: LensInfo {
+                raw: self.raw,
+                ..lens
+            },
             profile: OnceLock::new(),
             params: None,
             ..self

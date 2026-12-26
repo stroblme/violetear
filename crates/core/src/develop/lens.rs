@@ -76,6 +76,8 @@ pub struct LensInfo {
     /// How many metres away the subject was, which [`LensInfo::at_distance`] reads from the file,
     /// as the index holds none.
     pub distance_m: Option<f32>,
+    /// Whether the photo is a RAW, which a pipeline says of its own ([`super::Pipeline::with_raw`]).
+    pub raw: bool,
 }
 
 impl LensInfo {
@@ -97,6 +99,7 @@ impl From<&Exif> for LensInfo {
             focal_mm: exif.focal_mm,
             aperture: exif.aperture,
             distance_m: None,
+            raw: false,
         }
     }
 }
@@ -145,15 +148,13 @@ pub(super) fn find(info: &LensInfo) -> Option<Profile> {
         return None;
     }
     let database = database()?;
-    let camera = database
-        .find_cameras(Some(&info.make), &info.model)
-        .into_iter()
-        .next();
+    let cameras = database.find_cameras(Some(&info.make), &info.model);
+    let camera = cameras.first().copied();
     let named = match info.lens.as_str() {
         "" => None,
         name => database.find_lenses(camera, name).into_iter().next(),
     };
-    let lens = named.or_else(|| fixed_lens(database, camera?, info))?;
+    let lens = named.or_else(|| fixed_lens(database, &cameras, info))?;
     // A prime's focal length goes without saying, a zoom's does not.
     let prime = (lens.focal_min == lens.focal_max).then_some(lens.focal_min);
     Some(Profile {
@@ -165,25 +166,44 @@ pub(super) fn find(info: &LensInfo) -> Option<Profile> {
     })
 }
 
-/// The lens built into `camera`, a compact or a phone. LensFun gives such a camera a mount of its
-/// own, whose name starts in lower case, and only one lens on it leaves no doubt. The camera's name
-/// has to be the photo's to the letter, as the lookup also returns similar ones, and a lens
-/// calibrated at one focal length has to be the photo's, since a phone gives all its cameras one name.
+/// The lens built into the first of `cameras`, a compact or a phone. LensFun gives such a camera a
+/// mount of its own, whose name starts in lower case. The camera's name has to be the photo's to
+/// the letter, as the lookup also returns similar ones, and a name two different cameras share, as
+/// Sony's `CYBERSHOT`, says nothing. A lens calibrated at one focal length has to be the photo's,
+/// since a phone gives all its cameras one name.
+///
+/// Of several lenses on the mount only the one LensFun calls "fixed lens" and no more is the
+/// camera's own by itself, the others being it with a converter or close up. darktable takes the
+/// shortest name, which is the same one. The one measured on the DNGs that CHDK, a firmware for
+/// Canon's compacts, writes is for a RAW alone, and comes first there, since a JPEG of the same
+/// camera may have been corrected in it.
 ///
 /// A lens to clip onto a phone, as the only ones LensFun holds for the Galaxy S7 edge and the
 /// Note 8 are, is no built-in one. Its photos have the phone's own focal length, so only its name
 /// says so.
 fn fixed_lens<'a>(
     database: &'a lensfun::Database,
-    camera: &lensfun::Camera,
+    cameras: &[&lensfun::Camera],
     info: &LensInfo,
 ) -> Option<&'a lensfun::Lens> {
+    let named = |c: &&&lensfun::Camera| c.model.eq_ignore_ascii_case(&info.model);
+    let camera = cameras.first().filter(named)?;
     let own_mount = camera.mount.starts_with(|c: char| c.is_ascii_lowercase());
-    if !own_mount || !camera.model.eq_ignore_ascii_case(&info.model) {
+    if !own_mount || (cameras.iter().filter(named)).any(|c| c.mount != camera.mount) {
         return None;
     }
-    let [lens] = database.find_lenses(Some(camera), "")[..] else {
-        return None;
+    let (of_dng, others): (Vec<_>, Vec<_>) = (database.find_lenses(Some(camera), ""))
+        .into_iter()
+        .partition(|l| l.model.ends_with("with CHDK's DNG"));
+    let alone = |l: &&lensfun::Lens| {
+        l.model_localized
+            .get("en")
+            .is_some_and(|n| n == "fixed lens")
+    };
+    let lens = match (of_dng.first(), &others[..]) {
+        (Some(lens), _) if info.raw => lens,
+        (_, [lens]) => lens,
+        (_, several) => several.iter().copied().find(alone)?,
     };
     if lens.model.contains("wide angle lens") {
         return None;
@@ -670,6 +690,7 @@ pub(super) mod tests {
                 focal_mm: Some(100.0),
                 aperture: Some(2.8),
                 distance_m,
+                ..LensInfo::default()
             };
             let correction = Correction::new(&lens, find(&info).as_ref(), 6000, 4000);
             correction.sources(0.0, 0.0)[6]
@@ -822,54 +843,84 @@ pub(super) mod tests {
         assert_eq!(name("Canon", "Canon EOS R6", 24.0), None);
     }
 
-    /// Every camera of the database with a mount and a lens of its own gets that lens whether its
-    /// EXIF names none or one LensFun does not know, but for the two whose only lens is one to clip
-    /// on. The three whose lens was calibrated on a sensor more than 4 % smaller get none, as
+    /// Every camera of the database with a mount of its own gets its lens by itself, whether its
+    /// EXIF names none or one LensFun does not know, and a RAW the lens measured on CHDK's DNGs
+    /// where there is one.
+    ///
+    /// None goes to the two whose only lens is one to clip on, to the JPEGs of the eleven whose only
+    /// lens was measured on CHDK's DNGs, and to the four Sonys that all call themselves Cybershot.
+    /// The three whose lens was calibrated on a sensor more than 4 % smaller get none either, as
     /// LensFun's own rule for the crop factor has it, since the calibration says nothing of the
     /// corners a larger sensor sees.
     #[test]
-    fn a_fixed_lens_camera_gets_its_only_lens_whatever_its_exif_names() {
+    fn a_fixed_lens_camera_gets_its_own_lens_whatever_its_exif_names() {
         let database = database().unwrap();
-        let (mut found, mut without) = (0, Vec::new());
+        let (mut found, mut of_dng, mut without) = ([0; 2], 0, [vec![], vec![]]);
         for camera in &database.cameras {
             let own = (database.lenses.iter()).filter(|l| l.mounts.contains(&camera.mount));
             let own: Vec<_> = own.collect();
-            let [lens] = own[..] else { continue };
-            if !camera.mount.starts_with(|c: char| c.is_ascii_lowercase()) {
+            let built_in = camera.mount.starts_with(|c: char| c.is_ascii_lowercase());
+            let Some(first) = own.first().filter(|_| built_in) else {
                 continue;
-            }
-            let focal = (lens.calib_distortion.first().map(|c| c.focal))
-                .or(lens.calib_tca.first().map(|c| c.focal))
-                .or(lens.calib_vignetting.first().map(|c| c.focal));
-            let named = |name: &str| {
-                find(&LensInfo {
+            };
+            let focal = (first.calib_distortion.first().map(|c| c.focal))
+                .or(first.calib_tca.first().map(|c| c.focal))
+                .or(first.calib_vignetting.first().map(|c| c.focal));
+            let named = |name: &str, raw| {
+                let info = LensInfo {
                     make: camera.maker.clone(),
                     model: camera.model.clone(),
                     lens: name.into(),
                     focal_mm: focal,
+                    raw,
                     ..LensInfo::default()
-                })
-                .map(|p| p.lens.model.as_str())
+                };
+                find(&info).map(|p| p.lens.model.as_str())
             };
-            let got = [named(""), named("24-70mm F1.8-2.8")];
-            assert_eq!(got[0], got[1], "{}", camera.model);
-            match got[0] {
-                Some(got) => {
-                    assert_eq!(got, lens.model);
-                    found += 1;
+            for raw in [false, true] {
+                let got = named("", raw);
+                assert_eq!(got, named("24-70mm F1.8-2.8", raw), "{}", camera.model);
+                match got {
+                    Some(got) if got.contains(", with CHDK's DNG") => {
+                        assert!(raw, "{got}");
+                        of_dng += 1;
+                    }
+                    Some(got) => {
+                        assert!(!got.contains("compatibles, "), "{got}");
+                        found[usize::from(raw)] += 1;
+                    }
+                    None => without[usize::from(raw)].push(camera.model.as_str()),
                 }
-                None => without.push(camera.model.as_str()),
             }
         }
-        assert_eq!(found, 352);
+        assert_eq!((found, of_dng), ([412, 406], 17));
+        let any = [
+            "Canon DIGITAL IXUS 95 IS",
+            "Kodak CX7525 Zoom Digital Camera",
+            "D-Lux 3",
+            "SM-G935F",
+            "SM-N950U",
+            "Cybershot",
+            "Cybershot",
+            "Cybershot",
+            "Cybershot",
+        ];
+        assert_eq!(without[1], any);
+        without[0].retain(|model| !any.contains(model));
         assert_eq!(
-            without,
+            without[0],
             [
-                "Canon DIGITAL IXUS 95 IS",
-                "Kodak CX7525 Zoom Digital Camera",
-                "D-Lux 3",
-                "SM-G935F",
-                "SM-N950U",
+                "Canon PowerShot SX230 HS",
+                "Canon PowerShot SX240 HS",
+                "Canon PowerShot SX260 HS",
+                "Canon IXUS 220 HS",
+                "Canon PowerShot A4000 IS",
+                "Canon PowerShot SX160 IS",
+                "Canon PowerShot A495",
+                "Canon PowerShot A490",
+                "Canon PowerShot SX30 IS",
+                "Canon PowerShot SX700 HS",
+                "Canon PowerShot SX710 HS",
             ]
         );
     }
