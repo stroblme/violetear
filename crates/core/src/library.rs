@@ -321,6 +321,13 @@ impl Library {
         self.index().unanalysed_count()
     }
 
+    /// How many photos the analysis pass has yet to look at, for their measures and, with content
+    /// search on, their vectors, so a search by content that found none can say what it may have
+    /// missed.
+    pub fn unlooked(&self) -> Result<usize> {
+        Ok(self.index().lacking()?.len())
+    }
+
     /// Each photo in `folder` and every folder below it that `q` matches and that has a place,
     /// as its path, latitude and longitude, for a map. A sidecar's place goes before the EXIF's.
     pub fn located(&self, folder: &str, q: &Query) -> Result<Vec<(String, f64, f64)>> {

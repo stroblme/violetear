@@ -125,6 +125,9 @@ pub struct Grid {
     /// waits for it.
     finding: Cell<bool>,
     again: Cell<bool>,
+    /// How many photos the analysis pass had yet to look at as the last search by content found
+    /// none.
+    unlooked: Cell<usize>,
     /// The operation bar's hold until a new search by content has landed.
     busy: RefCell<Option<Operation>>,
     /// The tops of the stacks shown open.
@@ -271,6 +274,7 @@ impl Grid {
             shown: RefCell::default(),
             finding: Cell::new(false),
             again: Cell::new(false),
+            unlooked: Cell::new(0),
             busy: RefCell::default(),
             opened: RefCell::default(),
             revealed: RefCell::default(),
@@ -568,7 +572,13 @@ impl Grid {
                             .collect()
                     }),
                 };
-                stacks.map(|stacks| (stacks, coming))
+                let stacks = stacks?;
+                // As the pass tells of them only from its first batch on.
+                let unlooked = match library.local().filter(|_| shows && stacks.is_empty()) {
+                    Some(library) => library.unlooked()?,
+                    None => 0,
+                };
+                Ok((stacks, coming, unlooked))
             })
             .await;
             let Some(grid) = grid.upgrade() else {
@@ -589,7 +599,8 @@ impl Grid {
             // answer, which is shown until then.
             if grid.ticket.get() == ticket || shows && *grid.asked.borrow() == asked {
                 match found {
-                    Some(Ok((stacks, coming))) => {
+                    Some(Ok((stacks, coming, unlooked))) => {
+                        grid.unlooked.set(unlooked);
                         grid.land(&window, ticket, asked, stacks, &coming);
                     }
                     // It went off since it was asked.
@@ -824,7 +835,7 @@ impl Grid {
         let window = window.filter(|_| content::shows(&Query::parse(search)));
         let state = window.as_ref().map(|w| content::state(w));
         self.preferences.set_visible(state == Some(State::Off));
-        let left = window.as_ref().map_or(0, |w| w.unlooked());
+        let left = (window.as_ref()).map_or(0, |w| w.unlooked().max(self.unlooked.get()));
         let (title, why) = match (state, left) {
             (Some(State::Off), _) => ("Search by Content Is Off", ""),
             (Some(State::Never), _) => {

@@ -21,6 +21,8 @@ use std::rc::Rc;
 use std::time::{Duration, Instant};
 
 const SEARCH: &str = r#"shows:"red""#;
+/// A photo at a camera's size, which the pass takes longer to look at than a search to find none.
+const LARGE: &str = "2026/2026-05 Coast/DSCF0401.JPG";
 
 /// Have the switch fetch the stand-in for the model from a server that `drill` keeps.
 pub(super) fn stand_in(drill: &str) -> Dav {
@@ -401,6 +403,35 @@ async fn legs(window: &Rc<Window>, dav: &Dav, shots: Option<PathBuf>) {
     println!("bench shows elsewhere title=\"No Search by Content\" button=false");
     picture_of(&there, "elsewhere").await;
     there.window.close();
+
+    // Photos that landed while it was off have no vectors as it goes on, which the page says before
+    // the pass has told of its first batch.
+    switch_off(&window.shell);
+    let large = std::fs::read(root.join(LARGE));
+    let large = large.unwrap_or_else(|e| fail("shows", &format!("cannot read {LARGE}: {e}")));
+    for nth in 0..12 {
+        // Each a file of its own by its last byte, as the store knows a photo by its file's hash.
+        write(&format!("large_{nth}.jpg"), [&large[..], &[nth]].concat());
+    }
+    let why = "the pass never measured the photos that landed";
+    soon(&win, 20, "shows", why, || {
+        let there = library.photo("Colours/large_11.jpg").ok().flatten();
+        let measured = library.unanalysed().is_ok_and(|left| left == 0);
+        (there.is_some() && measured).then_some(())
+    })
+    .await;
+    grid.search.set_text(r#"shows:"zebra""#);
+    empty("off", "Search by Content Is Off", true).await;
+    switch_on(window);
+    while grid.empty().is_none_or(|(title, _)| title != "No Results") {
+        wait(2).await;
+    }
+    let left = library.local().and_then(|l| l.unlooked().ok());
+    println!("bench shows looked left={left:?}");
+    expect(
+        "the page said that nothing matches before every photo was looked at",
+        left == Some(0),
+    );
 
     switch_off(&window.shell);
     empty("off again", "Search by Content Is Off", true).await;
