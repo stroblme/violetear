@@ -75,6 +75,25 @@ impl Release {
         (self.files)
             .map(|(name, size, _)| std::fs::metadata(dir.join(name)).is_ok_and(|m| m.len() == size))
     }
+
+    /// Give the file fetched to `fetched` its `name` among these, in the folder it lies in, once its
+    /// size and its hash fit. One that is another than it should be is removed.
+    pub fn keep(&self, fetched: &Path, name: &str) -> Result<()> {
+        let failed = |e| Error::io(fetched.display(), e);
+        let mut files = self.files.into_iter();
+        let (name, size, hash) =
+            (files.find(|file| file.0 == name)).ok_or_else(|| Error::NotFound(name.to_string()))?;
+        let fits = std::fs::metadata(fetched).map_err(failed)?.len() == size
+            && similar::content(fetched)?.to_hex().as_str() == hash;
+        if !fits {
+            let _ = std::fs::remove_file(fetched);
+            let why = "the file that came is not the one expected";
+            return Err(Error::Io(why.to_string()));
+        }
+        // Whole on the disk before it has the name, by which and its size it is told from now on.
+        (std::fs::File::open(fetched).and_then(|file| file.sync_all())).map_err(failed)?;
+        std::fs::rename(fetched, fetched.with_file_name(name)).map_err(failed)
+    }
 }
 
 /// Where the model's files lie once the window has downloaded them.
@@ -196,6 +215,20 @@ impl Model {
         self.say(&part, &word.to_lowercase(), 1)
     }
 
+    /// Load the text part ahead of a search, as while its words are typed, and keep it as after one.
+    pub fn load_text(&self) -> Result<()> {
+        self.text_part(&mut lock(&self.words)).map(drop)
+    }
+
+    /// Let go of the text part before it was idle for long enough. The words kept stay.
+    pub fn unload_text(&self) {
+        let part = lock(&self.words).part.take();
+        if part.is_some() {
+            drop(part);
+            trim();
+        }
+    }
+
     /// The text part, loaded where it is not and kept for another [`IDLE`].
     fn text_part(&self, words: &mut Words) -> Result<Arc<TextPart>> {
         let part = match &words.part {
@@ -237,12 +270,28 @@ fn let_go(words: &Weak<Mutex<Words>>, idle: Duration) {
 }
 
 /// Hand the memory of a part let go of back to the system, of which glibc would keep some 200 MB of
-/// the tokenizer's many small pieces and 100 MB of the image part's for the process.
+/// the tokenizer's many small pieces and 100 MB of the image part's for the process. What Android's
+/// allocator would keep is unmeasured.
 fn trim() {
     // SAFETY: it takes no pointer and only hands unused pages back.
     #[cfg(target_env = "gnu")]
     unsafe {
         libc::malloc_trim(0);
+    }
+    // SAFETY: as above. The options are those of bionic's `malloc.h`, which the `libc` crate leaves
+    // out, and one the system does not know changes nothing and answers 0, as the first does before
+    // Android 14.
+    #[cfg(target_os = "android")]
+    unsafe {
+        use std::ffi::c_int;
+        unsafe extern "C" {
+            fn mallopt(option: c_int, value: c_int) -> c_int;
+        }
+        const M_PURGE: c_int = -101;
+        const M_PURGE_ALL: c_int = -104;
+        if mallopt(M_PURGE_ALL, 0) == 0 {
+            mallopt(M_PURGE, 0);
+        }
     }
 }
 
@@ -403,6 +452,37 @@ mod tests {
         assert!(!loaded(), "the words were kept");
         model.text("green").unwrap();
         assert!(loaded());
+        model.unload_text();
+        assert!(!loaded());
+        model.load_text().unwrap();
+        assert!(loaded(), "ahead of any words");
+    }
+
+    #[test]
+    fn a_fetched_file_takes_its_name_only_where_it_is_the_one_expected() {
+        let dir = tempfile::tempdir().unwrap();
+        let (right, wrong) = (b"the words' part", b"another's words");
+        let hash: &str = Box::leak(blake3::hash(right).to_hex().to_string().into_boxed_str());
+        let release = Release {
+            from: "",
+            files: [
+                (IMAGE, 1, ""),
+                (TEXT, right.len() as u64, hash),
+                (TOKENIZER, 1, ""),
+            ],
+        };
+        let fetched = dir.path().join("text.onnx.part");
+        for bytes in [&wrong[..], &right[1..]] {
+            std::fs::write(&fetched, bytes).unwrap();
+            let refused = release.keep(&fetched, TEXT).unwrap_err().to_string();
+            assert_eq!(refused, "the file that came is not the one expected");
+            assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 0);
+        }
+        std::fs::write(&fetched, right).unwrap();
+        release.keep(&fetched, TEXT).unwrap();
+        assert_eq!(std::fs::read(dir.path().join(TEXT)).unwrap(), right);
+        assert!(!fetched.exists());
+        assert_eq!(release.there(dir.path()), [false, true, false]);
     }
 
     #[test]

@@ -7,6 +7,7 @@
 //! [`Event::WorkerGone`].
 
 mod camera;
+mod content;
 mod edit;
 
 use std::collections::BTreeMap;
