@@ -419,14 +419,17 @@ It follows the [GNOME Human Interface Guidelines](https://developer.gnome.org/hi
   A photo or video no thumbnail could be made of is noted in the cache's `fail/colibri-<version>/` as the spec has it, an empty PNG with its URI and mtime, so it is not tried again until it changes, while one whose file did not open is tried again.
   The name ends in a count that goes up with a decoder that reads more files, so those noted before are tried once more (`thumb::FAILED`).
 - **Terminal shells are held** by `colibri-cli hold`, accent's holder, one process a user and machine that owns each shell's pty and a `vt100` model of its screen, and a tab reaches its shell through `colibri-cli attach <id>` in its own pty, as dtach does.
-  The holder starts on demand, leaves after its last shell, and keeps its socket and lock in `$TMPDIR/colibri-<uid>/`, so a run on a scratch `TMPDIR` never reaches the user's shells, and an app started with another `TMPDIR` reaches neither them nor their holder.
+  The holder starts on demand, leaves after its last shell, and keeps its socket and lock in `/tmp/colibri-<uid>/` whatever `TMPDIR` says, so every app of the user reaches the same shells.
+  `COLIBRI_HOLD_DIR` names another folder, which `headless.sh` sets, so a headless run never reaches the user's shells.
+  A holder that an older version still runs in a folder of `TMPDIR` is used until its last shell ends.
   An attach sends the shell's id, folder, owner and environment, and the holder starts the shell where it holds none of that id and otherwise replays its history, screen, title, the folder it last reported (OSC 7) and reporting modes, handing the shell to the newest terminal.
   A library's shells name its root as their owner, which `colibri-cli held` lists, and the window writes each down in `terminals/<id>` under the state directory with the folder it last reported, so a shell the holder lost starts again there.
+  The holder tells an attach each folder the shell reports, so where it dies under a tab the attach starts another, with a fresh shell in the last of them.
   At startup the shells written down for a library no longer among the recent ones are ended where no terminal shows them and forgotten, while a shell this state directory did not write down is left alone, and so is every shell while the config does not parse or lists no recent library.
 - **Drills** are `COLIBRI_BENCH_*` environment variables in a build with the gtk crate's `bench` feature, which a shipped build leaves out.
   They run headless under Xvfb on a private session bus with scratch XDG directories (`build-aux/headless.sh`), on a generated library only (`make library`).
   A web address the app opens there, as a Nextcloud sign-in does, is only noted in `$HEADLESS_DIR/opened`, since with no portal GIO would start the user's own browser on their profile.
-  A drill that opens a terminal ends its holder with `fuser -k` on the holder's lock in the scratch `TMPDIR`.
+  A drill that opens a terminal ends its holder with `fuser -k` on the holder's lock in `$COLIBRI_HOLD_DIR`.
 - **Tethering** (`crates/camera`) talks to a Sony Alpha through colibri's own PTP in Rust over `nusb`, with libgphoto2's Sony code as the reference, ported with its copyright lines (user decisions 2026-12-17).
   A session claims the camera's still-image interface and takes it over as Sony's remote, through the connect phases with the extended device info at protocol 3.00 between them, or 2 where the camera speaks no newer one, and puts the computer's settings before the camera's dials.
   A shot is a half and a full press of the shutter, held until the camera's focus indication says it found focus or none, or for three seconds at most where libgphoto2 holds it for one, since in a dark room the a7C II found focus later than that.
@@ -573,7 +576,8 @@ It follows the [GNOME Human Interface Guidelines](https://developer.gnome.org/hi
   The ranges are a copy of the Edit pane's, since the CLI links no GTK.
   A file's misspelt key is refused as well, while a preset's unknown key is passed over with a warning, as the app passes it over, since a newer colibri may have written it.
 - `serve` is the server a remote library uploads to its host (Remote libraries).
-- `hold`, `attach`, `kill` and `held` are the holder of the app's shells (Terminal), and `attach` exits with the shell's status, with 0 when another terminal takes the shell over and with 254 when it fails on its own account.
+- `hold`, `attach`, `kill` and `held` are the holder of the app's shells (Terminal), and `attach` exits with the shell's status, with 0 when its terminal closes, with 253 when another terminal takes the shell over and with 254 when it fails on its own account.
+  With `--unshown`, as a tab runs it, it leaves a shell that a terminal shows there and exits with 253 too.
 - Its tests run the binary on a copy of the drills' generated library in a temp dir, with the XDG folders inside it, and so do those of the remote and WebDAV crates.
   Only `make test` names that library, so a plain `cargo test` skips them and says so, where running the generator from the tests took 43.5 s for colibri-cli's after a core change.
 
@@ -670,8 +674,8 @@ It follows the [GNOME Human Interface Guidelines](https://developer.gnome.org/hi
   A request alone took about as long as one of four at once did, so that server gained little from the four, and a first walk there costs about 0.13 s a photo.
   A login password in place of the app password made each request several times slower, the first walk taking 15 s, a reopen 1.2 s and a preview 0.6 s.
 - **A photo's EXIF** comes from a ranged `GET` of its first 64 KiB, a JPEG's largest APP1 segment, grown once to 1 MiB where the head ended inside its metadata (`exif::read_head`).
-  A TIFF counts as cut short under 1 MiB, the core's own first read of one, since its directories may lie anywhere in it, and a TIFF whose EXIF lies past that reads none over WebDAV.
-  A JPEG, PNG or WebP without EXIF costs the grown read too, as the EXIF crate looks for it up to the file's end, while a format neither it nor rawler parses never does.
+  A TIFF's directories may lie anywhere in it, so they are read where its header and they point (`exif::read_tiff`), in parts of 64 KiB and eight at most, and one they do not reach falls back to that 1 MiB.
+  A JPEG, PNG or WebP whose head shows that it has no EXIF costs no second read, as a JPEG's scan and a PNG's image data come after it and a WebP's header says whether there is any, and neither does a format that neither the EXIF crate nor rawler parses.
   A CR3's, a RAF's, an ORF's and an RW2's come through rawler from the same 64 KiB, as Canon's box of it ended within the first 41 KB in 45 samples of 26 cameras, and 32 KiB held it in 67 samples of the other three.
   An ORF's maker note also holds a preview of up to 2 MiB, so zeros stand for what follows its head.
   A CR3's lens may then read as the camera named it or not at all where only the file's end tells it apart, as in two of 29 samples.
@@ -679,17 +683,20 @@ It follows the [GNOME Human Interface Guidelines](https://developer.gnome.org/hi
   Sidecars are fetched whole, and an empty placeholder is not read.
 - **Watching** has no inotify to go by, so the worker walks again every 30 s (`POLL`), as often as the Nextcloud desktop client asks, and at once after a delete, and finds the root's etag unmoved at the cost of one request.
   A walk that listed anything reports each row it wrote as `Event::Changed` or `Event::Removed` as it writes it, and then `Event::Walked`, while one that found the root's etag unmoved says nothing.
+  Dropping the library ends a walk with the requests it has in flight, and the next one goes on from what it wrote.
   A walk whose link broke off is tried again at the next poll, since a link that drops for a while comes back, while a login the server refuses ends the worker with `Event::WorkerGone`.
 - **Sidecars** are read and written by the core's own code through a store of the server's (`sidecar::Store`), so a RAW's `<stem>.xmp` is kept in step exactly as on disk.
   A sidecar is written with `If-Match` on the etag it was read at, or with `If-None-Match: *` where none was there, so one changed on the server meanwhile is refused with a 412, which surfaces as `ChangedOnDisk` as a local save's refusal does.
+  Only a strong etag has to match there (RFC 9110), so where the server sends none, or a weak one that `If-Match` never matches, a sidecar is not written over and the refusal says why, while a photo's first sidecar still lands.
   The etags the `PUT`s answer go into the row with the new metadata, so the walk that lists the folder for that write finds the photo up to date.
 - **Thumbnails** are Nextcloud's previews (`/index.php/core/preview?fileId=…&x=…&y=…&a=1`), asked for by the file's id from the walk.
   Where the server makes none, as a plain WebDAV server or Nextcloud without a provider for the format, the photo is fetched and its thumbnail made here (`thumb::png`), never into the shared `~/.cache/thumbnails`, whose keys name local files.
-  Nextcloud's 404 is kept as an empty copy in the cache under the preview's name, so a photo it makes no preview of is not asked for again at that etag, while an answer that is no image, as a proxy's login page, is not kept.
+  Nextcloud's 404 is kept as an empty copy in the cache under the preview's name, so a photo it makes no preview of is not asked for again at that etag, and so is a preview of a kind the core does not decode, while an answer that is no image, as a proxy's login page, is not kept.
 - **Bytes** go into colibri-api's etag cache in `~/.cache/colibri/dav/<hash of the address>/`, so the loupe and the editor decode a local copy.
   A copy is named by a hash of its path and of the etag the last walk read, a preview by the size asked for too, so a hit costs no request.
   A preview's copy takes the extension of the kind of image the server sent, JPEG, PNG, WebP or GIF, since the core's decoder goes by it, and is found again under each.
   A copy is fetched with `If-Match`, so its bytes are those its etag names, and a file changed on the server since the last walk is refused until the next poll has seen it.
+  Under a weak etag or none the answer's own etag, else its `Last-Modified`, and its length are held against the listing, so only a file changed under the same weak etag, or within the same second at the same length, passes for the one listed.
 - **Deleting** sends a `DELETE` for each photo, its own sidecar and a RAW's Lightroom sidecar where it names the RAW.
   Nextcloud moves what is deleted under the user's files into their trash bin while its files_trashbin app is on, as that app wraps every delete of the files' storage, so there the question offers to move the photos to Nextcloud's trash and the toast says they went there.
   The library reads `files.undelete` from the server's capabilities (`/ocs/v2.php/cloud/capabilities`) as it opens, and a plain WebDAV server, or one whose answer does not say so, deletes for good after a "Delete Permanently?" question.
@@ -903,7 +910,7 @@ It follows the [GNOME Human Interface Guidelines](https://developer.gnome.org/hi
   Compare and survey hear of a rename, a Move to Trash and a removal in the same way (`Window::step_on`).
   A photo of theirs that another tool saved over is decoded again at once, in compare at the zoom it has, with nothing asked first, as neither shows an edit.
   What each of the three holds is told from the file on disk by the store it decodes with (`Decodes::on_changed`).
-  A photo they show that the grid does not list is asked for again with the library's news, so it takes a changed rating too.
+  A photo they show that the grid does not list is asked for again with the library's news, and in compare as it is stepped to, so it takes a changed rating too.
   A photo another tool removes has each view that shows it step on as Move to Trash does (Deleting), in a window with no library too.
   A tool that saves by a rename over the file never leaves it missing by the time the library looks, and for one that takes the file away first the window waits a second and looks for the file again before its views step on.
   A photo with edits not saved stays until they are saved or dropped, so a file that goes never takes them along.
@@ -1266,8 +1273,11 @@ It follows the [GNOME Human Interface Guidelines](https://developer.gnome.org/hi
 - A `vte4::Terminal` in a tab, after accent's, so a user or an agent can work on the library's files beside the photos.
   New Terminal (`Ctrl+J`, `win.terminal`, the primary menu) opens one in front at the library root, or at home without a library, and Open in Terminal on a folder's row opens one in that folder, the keyboard on it either way.
 - Every shell is held by `colibri-cli hold` (Architecture) and reached through `colibri-cli attach` in the tab's pty, so Close Tab or the tab's × ends the shell, while closing the window or opening another library only lets go of it.
-  Where the holder lists a program running in the shell, Close Tab first asks in an `AdwAlertDialog`, Close Terminal?, whose default and close response is Cancel beside a destructive Close, as accent asks before it ends a terminal editor.
+  Where a program runs in the shell, Close Tab first asks in an `AdwAlertDialog`, Close Terminal?, whose default and close response is Cancel beside a destructive Close, as accent asks before it ends a terminal editor.
+  The window closing asks the same as Close Window?, and a library opening in it as Close Terminal? or Close Terminals?, where they would end a shell with a program running, one of no library or one that no holder holds, and the question names the program or counts the terminals.
+  It comes before the one about edits not saved, so a Cancel there keeps the edits as well.
   Opening the library again puts each of its held shells back in a tab behind the one in front, oldest first and titled with the title it last set, then each shell the holder lost, as to a reboot, started again in the folder it last reported, and attaches it once it is first shown, so its screen is replayed at the size it keeps.
+  A shell that the window of another colibri process shows stays there, and the tab of one that another terminal takes over closes with a toast.
   A shell of no library ends with its window or as a library opens, since nothing would attach it again.
 - The shell gets `COLIBRI_LIBRARY`, the library's root, and the app's own folder first on its `PATH`, so it runs the `colibri-cli` beside the app, an installation's or a build's in `target/`, and `colibri-cli query 'rating:>=4'` searches the library it was opened on.
   `COLIBRI_CLI` names that `colibri-cli` as well, for a script in a shell whose rc file builds `PATH` anew.
@@ -1372,7 +1382,7 @@ It follows the [GNOME Human Interface Guidelines](https://developer.gnome.org/hi
 - **What a library elsewhere does not offer** is turned off as it opens, so nothing fails late, and each item of the primary menu says why in its tooltip, set on the menu's own button for the item as a `GMenu` item holds none.
   A photo's menu hides it and the palette leaves it out, as any command that does not apply (Palette).
   Those are Import, Camera, Overwrite Original and Apply a Preset to the Selection, which work on this machine, and over WebDAV Batch Rename, Find Duplicates, which would download every photo, and Find Similar Photos and Find Blurred or Badly Exposed, whose analysis pass does not run there.
-- Save As saves a photo elsewhere from the copy the editor decoded into a folder here, the Pictures folder until another is picked, and writes the metadata the window holds into a sidecar of its own beside the file, since the copy has none beside it.
+- Save As saves a photo elsewhere from the copy the editor decoded into a folder here, the Pictures folder until another is picked, and writes the metadata the window holds, or its copyright alone, into a sidecar of its own beside the file, since the copy has none beside it.
   That sidecar holds colibri's own fields alone, so what another tool wrote into the original stays behind.
 - A video elsewhere shows as its thumbnail in the loupe, since playing it would fetch it whole into the cache.
 - The window's sidecar writes are awaited before it lets go of a library for another, so a write crossing a slow link is never cut off and the main loop never waits on it.
