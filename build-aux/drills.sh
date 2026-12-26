@@ -114,11 +114,13 @@ off_shell() {
 }
 
 # two_windows: two processes on one scratch copy and state, the second on a bus of its own, as the
-# single-instance app would open its library in the first.
+# single-instance app would open its library in the first, and a shell held for the library before
+# either, which the first lists and never shows.
 two_windows() {
 	sh -c 'cp -r "$0" "$HEADLESS_DIR/copy" && mkdir -p "$HEADLESS_DIR/home" && \
 		trap "fuser -k \"${COLIBRI_HOLD_DIR:?}/hold-1.lock\" >/dev/null 2>&1" EXIT && \
 		export SHELL=/bin/bash HOME="$HEADLESS_DIR/home" && \
+		"$(dirname "$1")/colibri-cli" attach --owner "$HEADLESS_DIR/copy" 00000000000000aa </dev/null >/dev/null && \
 		{ COLIBRI_BENCH_SHELL=shows timeout 60 "$1" "$HEADLESS_DIR/copy" & } && \
 		for i in $(seq 300); do [ -e "$HEADLESS_DIR/shown" ] && break; sleep 0.1; done; \
 		COLIBRI_BENCH_SHELL=beside dbus-run-session --config-file="$2/build-aux/headless-bus.conf" -- \
@@ -347,7 +349,7 @@ drill_shell_leave() {
 }
 
 drill_shell_beside() {
-	expect 'bench shell shows kept=true gone=true recorded=true' "a second window took the shell the first shows or a shell taken over was forgotten" \
+	expect 'bench shell shows kept=true gone=true recorded=true' "a second window took the shell the first shows or listed the one it has yet to show, or a shell taken over was forgotten" \
 		two_windows
 }
 

@@ -21,6 +21,7 @@ use crate::window::Window;
 use adw::prelude::*;
 use gtk::{gdk, gio, glib, pango};
 use std::cell::{Cell, RefCell};
+use std::fs::File;
 use std::path::{Path, PathBuf};
 use std::rc::{Rc, Weak};
 use vte4::{TerminalExt, TerminalExtManual};
@@ -51,6 +52,8 @@ pub struct Term {
     pid: Cell<Option<glib::Pid>>,
     links: links::Links,
     window: Weak<Window>,
+    /// What keeps another colibri process from listing the shell too ([`holder::claim`]).
+    _claim: Option<File>,
 }
 
 impl Term {
@@ -104,6 +107,7 @@ fn open(
     library: Option<PathBuf>,
     cwd: PathBuf,
     title: Option<&str>,
+    claim: Option<File>,
 ) -> Rc<Term> {
     let view = vte4::Terminal::new();
     view.set_scrollback_lines(SCROLLBACK);
@@ -149,6 +153,7 @@ fn open(
         pid: Cell::new(None),
         links: links::Links::default(),
         window: Rc::downgrade(window),
+        _claim: claim,
     });
     install_keys(&term);
     links::install(&term);

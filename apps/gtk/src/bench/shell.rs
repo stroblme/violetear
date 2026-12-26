@@ -687,9 +687,14 @@ async fn ends_with(window: &Rc<Window>, program: bool) {
     fail(window, "the window never closed");
 }
 
-/// The first of two windows on one library, which shows a shell while the second is there and
-/// keeps it, then lets it go to a terminal that takes it over, without forgetting it.
+/// The first of two windows on one library, which lists the shell held for it in a tab never shown
+/// and shows one of its own while the second is there and keeps both, then lets its own go to a
+/// terminal that takes it over, without forgetting it.
 async fn shows(window: &Rc<Window>) {
+    let held = until(Duration::from_secs(10), || window.terminals().pop());
+    if held.await.is_none() {
+        return fail(window, "the shell held for the library was never listed");
+    }
     let Some(term) = shell(window, Some(30)).await else {
         return fail(window, "the sleep never ran");
     };
@@ -701,7 +706,7 @@ async fn shows(window: &Rc<Window>) {
     if left.await.is_none() {
         return fail(window, "the second window never went");
     }
-    let kept = !term.text().trim().is_empty() && window.terminals().len() == 1;
+    let kept = !term.text().trim().is_empty() && window.terminals().len() == 2;
     let cli = std::env::current_exe().map(|app| app.with_file_name("colibri-cli"));
     let taken = cli.and_then(|cli| {
         (std::process::Command::new(cli).args(["attach", &term.id]))
@@ -710,7 +715,7 @@ async fn shows(window: &Rc<Window>) {
             .spawn()
     });
     let gone = until(Duration::from_secs(10), || {
-        window.terminals().is_empty().then_some(())
+        (window.terminals().len() == 1).then_some(())
     });
     let gone = gone.await.is_some();
     let record = colibri_core::paths::state_dir().join("terminals");
@@ -724,7 +729,8 @@ async fn shows(window: &Rc<Window>) {
     quit(&window.window.downgrade());
 }
 
-/// The second window, which leaves the shell the first shows there and starts one of its own.
+/// The second window, which leaves the shells the first shows and lists there and starts one of its
+/// own.
 async fn beside(window: &Rc<Window>) {
     // Longer than the second look at a shell shown elsewhere.
     glib::timeout_future(Duration::from_millis(2500)).await;
@@ -735,6 +741,9 @@ async fn beside(window: &Rc<Window>) {
     let listing = crate::terminal::held_listing();
     let attached = listing.matches(r#""attached":true"#).count();
     println!("bench shell beside listed={listed} attached={attached}");
+    if listed != 0 {
+        return fail(window, "the second window listed a shell of the first");
+    }
     quit(&window.window.downgrade());
 }
 

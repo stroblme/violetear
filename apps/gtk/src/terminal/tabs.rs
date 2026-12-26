@@ -10,6 +10,7 @@ use crate::window::Window;
 use crate::work::off_thread;
 use adw::prelude::*;
 use gtk::{gio, glib};
+use std::fs::{File, TryLockError};
 use std::path::{Path, PathBuf};
 use std::rc::{Rc, Weak};
 use vte4::TerminalExt;
@@ -29,7 +30,9 @@ impl Window {
         if open.is_some() && library.is_none() {
             self.toast("Shells run on this machine, so this one starts in your home folder");
         }
-        let term = wire(self, holder::new_id(), library.clone(), cwd.clone(), None);
+        let id = holder::new_id();
+        let claim = library.as_ref().and_then(|_| holder::claim(&id).ok());
+        let term = wire(self, id, library.clone(), cwd.clone(), None, claim);
         if let Some(root) = &library {
             holder::record(&term.id, root, &cwd);
         }
@@ -60,11 +63,12 @@ fn wire(
     library: Option<PathBuf>,
     cwd: PathBuf,
     title: Option<&str>,
+    claim: Option<File>,
 ) -> Rc<Term> {
     if holder::cli().is_none() && !window.terminals.told_unheld.replace(true) {
         window.toast("Shells end with their tab, as colibri-cli is not installed beside colibri");
     }
-    let term = open(window, id, library, cwd, title);
+    let term = open(window, id, library, cwd, title, claim);
     let weak = Rc::downgrade(window);
     start(&term, move |term, status| {
         let code = (status & 0x7f == 0).then_some((status >> 8) & 0xff);
@@ -301,10 +305,9 @@ pub fn let_go(window: &Window, root: Option<&Path>) {
 /// Attach again, each in a tab behind the one in front, the shells of the library at `root` that
 /// no tab shows yet: those the holder keeps, oldest first, then those written down that it lost,
 /// which start again in the folder they were last in. Each attaches once it is first shown, so
-/// its screen is replayed at the size it keeps. One that another terminal shows stays there, and
-/// is looked at a second time in case that was a window closed just now.
-// ponytail: a tab another window has yet to show holds no shell, so both windows then list it and
-// the one that shows it first gets it. A window would have to tell the holder what it lists.
+/// its screen is replayed at the size it keeps. One that another terminal shows or another colibri
+/// process lists ([`holder::claim`]) stays there, and is looked at a second time in case that was
+/// a window closed just now.
 pub fn reattach(window: &Rc<Window>, root: &Path) {
     let (weak, nth, root) = (
         Rc::downgrade(window),
@@ -326,14 +329,20 @@ pub fn reattach(window: &Rc<Window>, root: &Path) {
                 .filter(|r| r.root == root && !held.iter().any(|h| h.id == r.id))
                 .map(|r| (r.id, String::new(), r.dir))
                 .collect();
-            let elsewhere = held.iter().any(|h| h.attached && !listed(&h.id));
+            let mut elsewhere = held.iter().any(|h| h.attached && !listed(&h.id));
             let held =
                 (held.into_iter().filter(|h| !h.attached)).map(|h| (h.id, h.title, root.clone()));
             for (id, title, dir) in held.chain(lost) {
-                if !listed(&id) {
-                    let title = Some(title.as_str()).filter(|t| !t.is_empty());
-                    wire(&window, id, Some(root.clone()), dir, title);
+                if listed(&id) {
+                    continue;
                 }
+                let claim = holder::claim(&id);
+                if matches!(claim, Err(TryLockError::WouldBlock)) {
+                    elsewhere = true;
+                    continue;
+                }
+                let title = Some(title.as_str()).filter(|t| !t.is_empty());
+                wire(&window, id, Some(root.clone()), dir, title, claim.ok());
             }
             if !again || !elsewhere {
                 return;

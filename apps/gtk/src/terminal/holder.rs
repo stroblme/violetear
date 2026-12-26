@@ -3,6 +3,7 @@
 
 use gtk::glib;
 use std::ffi::OsString;
+use std::fs::{File, TryLockError};
 use std::os::unix::ffi::{OsStrExt, OsStringExt};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
@@ -171,6 +172,20 @@ pub(super) fn record(id: &str, root: &Path, dir: &Path) {
     if let Err(e) = written {
         tracing::warn!("Cannot write down the shell {id}: {e}");
     }
+}
+
+/// Claim shell `id` of a library for the window that lists it, for as long as the answer is kept,
+/// by a lock on its record, which goes with a process that died. It fails as
+/// [`TryLockError::WouldBlock`] where another colibri process lists it.
+// ponytail: known to processes on one state directory alone, as a second app of the user is. One
+// on another directory would have to tell the holder what it lists.
+pub(super) fn claim(id: &str) -> Result<File, TryLockError> {
+    let opened = std::fs::create_dir_all(records()).and_then(|()| {
+        let mut record = File::options();
+        record.create(true).append(true).open(records().join(id))
+    });
+    let record = opened.map_err(TryLockError::Error)?;
+    record.try_lock().map(|()| record)
 }
 
 /// Forget shell `id`, whose tab closed or whose shell ended.
