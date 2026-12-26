@@ -33,6 +33,10 @@ pub struct Query {
 #[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct Filter {
     pub negated: bool,
+    /// Whether a folder matches by its case too, as a hidden one does and a typed one does not. A
+    /// host's server of a version before leaves it unread and folds case.
+    #[serde(default)]
+    pub exact: bool,
     pub term: Term,
 }
 
@@ -74,8 +78,6 @@ impl Query {
     /// This query leaving out each of `hidden`, folders hidden from the grid, that lies below
     /// `folder`, with the folders inside it, as a listing of `folder` does, while one of them or a
     /// folder inside it lists its own photos.
-    // ponytail: through `-folder:`, which folds case, so a hidden `a/Edited` leaves out a sibling
-    // `a/edited` too; an exact match of its own if two such folders ever meet.
     pub fn hiding(mut self, hidden: &[String], folder: &str) -> Query {
         let below = |h: &str| match folder {
             "" => !h.is_empty(),
@@ -86,6 +88,7 @@ impl Query {
         self.filters
             .extend(hidden.iter().filter(|h| below(h)).map(|h| Filter {
                 negated: true,
+                exact: true,
                 term: Term::Folder(h.clone()),
             }));
         self
@@ -111,6 +114,7 @@ impl Query {
                 Some(Term::Text(t)) if t.is_empty() => {}
                 Some(term) => query.filters.push(Filter {
                     negated: token.negated,
+                    exact: false,
                     term,
                 }),
                 None if token.negated => words.push(format!("-{}", token.text)),
@@ -289,7 +293,11 @@ mod tests {
     fn only(negated: bool, term: Term) -> Query {
         Query {
             text: String::new(),
-            filters: vec![Filter { negated, term }],
+            filters: vec![Filter {
+                negated,
+                exact: false,
+                term,
+            }],
         }
     }
 

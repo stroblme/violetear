@@ -1042,7 +1042,7 @@ pub(crate) mod tests {
 
     /// A listing leaves out a hidden folder below it, with the folders inside that one, while the
     /// hidden folder itself or one inside it lists its own photos, and a folder that only begins
-    /// like the hidden one stays.
+    /// like the hidden one or differs from it by case stays, which a typed `folder:` finds too.
     #[test]
     fn a_listing_leaves_out_the_hidden_folders_below_it() {
         let cache = tempfile::tempdir().unwrap();
@@ -1053,6 +1053,7 @@ pub(crate) mod tests {
             "a/h/s/z.jpg",
             "a/h/t/w.jpg",
             "a/hh/v.jpg",
+            "a/H/u.jpg",
         ] {
             put_image(&mut index, rel, &Exif::default());
         }
@@ -1065,15 +1066,17 @@ pub(crate) mod tests {
             rels.sort();
             rels
         };
-        assert_eq!(listed(""), ["a/hh/v.jpg", "a/x.jpg"]);
-        assert_eq!(listed("a"), ["a/hh/v.jpg", "a/x.jpg"]);
+        assert_eq!(listed(""), ["a/H/u.jpg", "a/hh/v.jpg", "a/x.jpg"]);
+        assert_eq!(listed("a"), ["a/H/u.jpg", "a/hh/v.jpg", "a/x.jpg"]);
         assert_eq!(listed("a/h"), ["a/h/s/z.jpg", "a/h/y.jpg"]);
         assert_eq!(listed("a/h/s"), ["a/h/s/z.jpg"]);
         assert_eq!(listed("a/h/t"), ["a/h/t/w.jpg"]);
         let counted = index
             .timeline("", &Query::default().hiding(&hidden, ""))
             .unwrap();
-        assert_eq!(counted.undated, 2);
+        assert_eq!(counted.undated, 3);
+        let typed = index.photos("", true, &Query::parse("folder:A/h"));
+        assert_eq!(typed.unwrap().len(), 4);
     }
 
     #[test]
