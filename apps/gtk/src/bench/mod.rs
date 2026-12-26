@@ -668,17 +668,19 @@
 //! - `COLIBRI_BENCH_CAMERA_WAITING=1` (or `<file.png>` for
 //!   `<file>.{waiting,again,cancel-tab,gone,cancel-window,cancel-library,landed,discard}.png`) with
 //!   a folder inside `/tmp`: puts a plain file where the import template's folder would be made,
-//!   shoots one photo and a RAW+JPEG pair with the fake camera and prints `bench camera-waiting
-//!   said "<banner>"` once the tab's banner says that both wait and why. A real click on its Try
-//!   Again says again that they cannot be saved, a real Ctrl+W prints `bench camera-waiting tab
+//!   fires the fake camera's shutter behind the grid, which a toast says, and prints `bench
+//!   camera-waiting toast went <ms>` once the tab came to the front, whose banner says it. A
+//!   RAW+JPEG pair after it prints `bench camera-waiting said "<banner>"` once the banner says that
+//!   both wait and why. A real click on its Try Again keeps them and brings no toast, a real Ctrl+W
+//!   prints `bench camera-waiting tab
 //!   asked "<heading>" "<body>"`, and with the camera gone a real click on the window's close
 //!   button prints `bench camera-waiting window asked …` and opening the library again `bench
 //!   camera-waiting library asked …`, each answered with Cancel. With that file gone a click on Try
 //!   Again prints `bench camera-waiting landed
 //!   waited/tether_001.JPG,waited/tether_002.JPG,waited/tether_002.ARW`, and one more shot that
 //!   waits prints `bench camera-waiting discarded "<heading>" "<body>" landed=2 closed=true` once
-//!   Discard closed the tab. It exits 1 where a shot was lost, landed out of order or changed, or
-//!   nothing asked (`camera.rs`).
+//!   Discard closed the tab. It exits 1 where a shot was lost, landed out of order or changed, a
+//!   toast stood over the tab or nothing asked (`camera.rs`).
 //! - `COLIBRI_BENCH_RAW=1` (or a folder for pictures of the grid and the loupe) with a folder
 //!   inside `/tmp`: writes a DNG of `IMG_0106.JPG` beside it, shows the Alps folder with every
 //!   photo on its own and prints `bench raw cell thumbnail=<w>x<h> placeholder=missing` once the

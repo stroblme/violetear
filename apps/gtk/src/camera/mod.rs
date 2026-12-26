@@ -14,7 +14,7 @@ mod ftp;
 mod point;
 pub mod wifi;
 
-use crate::toasts::Toast;
+use crate::toasts::{Toast, Up};
 use crate::window::Window;
 use crate::work::off_thread;
 use adw::prelude::*;
@@ -148,6 +148,8 @@ pub struct Camera {
     landing: RefCell<Arc<Mutex<Landing>>>,
     /// How the shots it keeps stand, by its last try.
     waiting: RefCell<Waiting>,
+    /// The toast that says so, while it stands.
+    toast: RefCell<Weak<Up>>,
     /// Tells the tab the news of the session of that number.
     tell: UnboundedSender<(u64, News)>,
     /// The camera's name while a session is up.
@@ -397,6 +399,7 @@ impl Camera {
             commands: RefCell::default(),
             landing: RefCell::new(unlanded()),
             waiting: RefCell::default(),
+            toast: RefCell::default(),
             tell,
             ready: RefCell::default(),
             session: Cell::new(0),
@@ -449,6 +452,7 @@ impl Camera {
         camera.page.connect_map(move |_| {
             if let Some(camera) = weak.upgrade() {
                 camera.watch();
+                camera.hush();
             }
         });
         let weak = Rc::downgrade(&camera);
@@ -760,21 +764,32 @@ impl Camera {
     }
 
     /// Take how the shots that wait stand `now`, those `of` the session or the FTP receiver, with a
-    /// toast as the first comes to wait or a try fails again, since the tab may be behind another.
+    /// toast as the first comes to wait or a try fails again while the tab is behind another, whose
+    /// banner says it else.
     fn waits(self: &Rc<Self>, of: &RefCell<Waiting>, now: Waiting) {
         let (before, why) = (of.replace(now.clone()).shots, now.why);
         self.show_waiting();
         if let Some(window) = (self.window.upgrade())
             .filter(|_| now.shots > 0 && (before == 0 || now.shots <= before))
+            .filter(|_| !self.page.is_mapped())
         {
             let weak = Rc::downgrade(self);
-            window
-                .toasts
-                .add(Toast::new(&why).button("_Try Again", move || {
-                    if let Some(camera) = weak.upgrade() {
-                        camera.try_again();
-                    }
-                }));
+            let toast = Toast::new(&why).button("_Try Again", move || {
+                if let Some(camera) = weak.upgrade() {
+                    camera.try_again();
+                }
+            });
+            // In place of the one before.
+            self.hush();
+            self.toast.replace(window.toasts.add(toast));
+        }
+    }
+
+    /// Take the toast of the shots that wait away, as the tab comes to the front or the last one
+    /// landed.
+    fn hush(&self) {
+        if let (Some(window), Some(toast)) = (self.window.upgrade(), self.toast.take().upgrade()) {
+            window.toasts.dismiss(&toast);
         }
     }
 
@@ -782,7 +797,10 @@ impl Camera {
     fn show_waiting(&self) {
         let (session, ftp) = (self.waiting.borrow(), self.ftp.waiting.borrow());
         let shots = match session.shots + ftp.shots {
-            0 => return self.banner.set_revealed(false),
+            0 => {
+                self.hush();
+                return self.banner.set_revealed(false);
+            }
             1 => "1 shot waits".to_string(),
             n => format!("{n} shots wait"),
         };

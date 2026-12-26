@@ -296,12 +296,6 @@ async fn waiting_drill(weak: std::rc::Weak<Window>, root: PathBuf, picture: Opti
         (banner.is_revealed() && title.starts_with(start)).then_some(title)
     };
     let again = || within(banner.upcast_ref(), &|w| w.is::<gtk::Button>());
-    let toasted = || {
-        let toast = |w: &gtk::Widget| {
-            (w.downcast_ref::<gtk::Label>()).is_some_and(|l| l.label().starts_with("Cannot save"))
-        };
-        within(window.toasts.widget().upcast_ref(), &toast).is_some()
-    };
     let asked = async |answer: &str| {
         let never = "nothing asked before the shots were lost";
         let alert = soon(&win, 10, WAITING, never, || {
@@ -316,24 +310,37 @@ async fn waiting_drill(weak: std::rc::Weak<Window>, root: PathBuf, picture: Opti
         format!("{:?} {body:?}", heading.unwrap_or_default())
     };
 
-    shoot();
-    soon(&win, 10, WAITING, "the first shot never waited", || {
-        says("1 shot waits")
-    })
-    .await;
+    let grid = window
+        .grid()
+        .unwrap_or_else(|| failed("the library has no grid"));
+    window.bring_child(&grid.page);
+    // The camera's own shutter, as Shoot is offered in the tab alone.
+    fake.press();
+    let never = "no toast said behind the tab that the first shot cannot be saved";
+    let toasted = || (window.toasts.up() && says("1 shot waits").is_some()).then_some(());
+    soon(&win, 10, WAITING, never, toasted).await;
+    window.bring_child(&camera.page);
+    let hushed = || (camera.page.is_mapped() && !window.toasts.up()).then_some(());
+    let asked_at = Instant::now();
+    soon(&win, 10, WAITING, "the toast never went", hushed).await;
+    println!("bench camera-waiting toast went {:.0}", ms(asked_at));
+    // One stands for 5 s by itself.
+    if asked_at.elapsed() > Duration::from_secs(3) {
+        failed("the toast stood on over the tab whose banner says the same");
+    }
     fake.raw(true);
     shoot();
     let never = "the second shot never waited";
     let said = soon(&win, 10, WAITING, never, || says("2 shots wait")).await;
     println!("bench camera-waiting said {said:?}");
     picture_of("waiting").await;
-    let gone = || (!toasted()).then_some(());
-    soon(&win, 10, WAITING, "the toast never went", gone).await;
     click(again()).await;
-    let never = "Try Again never said that the shots still cannot be saved";
-    soon(&win, 10, WAITING, never, || toasted().then_some(())).await;
+    glib::timeout_future(Duration::from_millis(600)).await;
     if says("2 shots wait").is_none() {
         failed("a try in vain lost a shot");
+    }
+    if window.toasts.up() {
+        failed("a toast said over the tab what its banner says");
     }
     picture_of("again").await;
 

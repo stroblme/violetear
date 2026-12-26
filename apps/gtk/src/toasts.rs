@@ -7,7 +7,7 @@
 //! focus pauses expiry, and Escape dismisses the newest.
 
 use std::cell::{Cell, RefCell};
-use std::rc::Rc;
+use std::rc::{Rc, Weak};
 use std::time::Duration;
 
 use gtk::prelude::*;
@@ -50,7 +50,7 @@ pub struct Toasts {
 }
 
 /// A toast standing: its widget, and the timeout that takes it away unless something holds it.
-struct Up {
+pub struct Up {
     revealer: gtk::Revealer,
     seconds: u32,
     timer: RefCell<Option<glib::SourceId>>,
@@ -114,8 +114,8 @@ impl Toasts {
         !self.up.borrow().is_empty()
     }
 
-    /// Put `toast` on top of the pile.
-    pub fn add(self: &Rc<Self>, toast: Toast) {
+    /// Put `toast` on top of the pile, and answer it, for [`Self::dismiss`], while it stands.
+    pub fn add(self: &Rc<Self>, toast: Toast) -> Weak<Up> {
         let announcement = match &toast.button {
             Some((label, _)) => format!("{}. Action: {label}", toast.title),
             None => toast.title.clone(),
@@ -129,6 +129,7 @@ impl Toasts {
         self.start(&up);
         self.overlay
             .announce(&announcement, gtk::AccessibleAnnouncementPriority::Medium);
+        Rc::downgrade(&up)
     }
 
     /// Wire toast controls and expiry, pausing timeout while hovered or focused.
@@ -227,7 +228,8 @@ impl Toasts {
         up
     }
 
-    fn dismiss(&self, up: &Rc<Up>) {
+    /// Take `up` away before its time.
+    pub fn dismiss(&self, up: &Rc<Up>) {
         self.up
             .borrow_mut()
             .retain(|standing| !Rc::ptr_eq(standing, up));
