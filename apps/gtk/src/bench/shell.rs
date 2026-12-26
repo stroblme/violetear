@@ -13,15 +13,14 @@
 //! lock.
 //! `hold` runs the query as `open` does and stays, for a picture.
 //!
-//! The holder lives in `$TMPDIR/colibri-<uid>`, so the drill refuses a `TMPDIR` that is not the
-//! scratch one `build-aux/headless.sh` gives, and with it the user's own holder and shells.
+//! The holder lives in `$COLIBRI_HOLD_DIR`, so the drill refuses one that is not the scratch folder
+//! `build-aux/headless.sh` gives, and with it the user's own holder and shells.
 
 use super::{WALKED, ms, only_in_tmp, quit};
 use crate::terminal::Term;
 use crate::window::Window;
 use adw::prelude::*;
 use gtk::glib;
-use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::time::{Duration, Instant};
@@ -32,7 +31,7 @@ const RATED: &str = "DSCF0002.JPG";
 
 pub fn drill(window: &Rc<Window>, step: String) {
     let Some(lock) = scratch_lock() else {
-        eprintln!("bench shell refuses a TMPDIR outside build-aux/headless.sh's scratch directory");
+        eprintln!("bench shell refuses a holder outside build-aux/headless.sh's scratch directory");
         std::process::exit(1);
     };
     let window = window.clone();
@@ -53,14 +52,11 @@ pub fn drill(window: &Rc<Window>, step: String) {
     });
 }
 
-/// The holder's lock under the scratch `TMPDIR`, or `None` where `TMPDIR` is not inside
-/// `$HEADLESS_DIR`.
+/// The holder's lock in `$COLIBRI_HOLD_DIR`, or `None` where that is not inside `$HEADLESS_DIR`.
 fn scratch_lock() -> Option<PathBuf> {
-    let scratch = PathBuf::from(std::env::var_os("HEADLESS_DIR")?);
-    let tmp = std::env::temp_dir();
-    let uid = std::fs::metadata("/proc/self").ok()?.uid();
-    tmp.starts_with(&scratch)
-        .then(|| tmp.join(format!("colibri-{uid}/hold-1.lock")))
+    let hold = PathBuf::from(std::env::var_os("COLIBRI_HOLD_DIR")?);
+    hold.starts_with(std::env::var_os("HEADLESS_DIR")?)
+        .then(|| hold.join("hold-1.lock"))
 }
 
 async fn open(window: &Rc<Window>, hold: bool) {

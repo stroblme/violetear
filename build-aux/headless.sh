@@ -5,7 +5,9 @@
 # invocation forwards its arguments to whatever instance is already up and exits 0, which makes a
 # check pass while proving nothing. It starts no services, for the reasons headless-bus.conf gives.
 # The XDG dirs point at a scratch directory, so a check neither reads the user's config nor writes
-# a session, an index or thumbnails. TMPDIR too, where a unix socket's path has to stay short.
+# a session, an index or thumbnails. TMPDIR too, and COLIBRI_HOLD_DIR, the folder of the terminal's
+# holder, which a run without it would share with the user's own shells. A caller's value of either
+# is replaced.
 #
 # Usage: build-aux/headless.sh [VAR=value…] <command> [args…]
 # The command finds the scratch directory, which holds an empty library, in $HEADLESS_DIR.
@@ -33,6 +35,7 @@ printf "[Default Applications]\nx-scheme-handler/http=opened.desktop\nx-scheme-h
 	>"$dir/config/mimeapps.list"
 export HEADLESS_DIR="$dir" XDG_CONFIG_HOME="$dir/config" XDG_CACHE_HOME="$dir/cache" \
 	XDG_STATE_HOME="$dir/state" XDG_DATA_HOME="$dir/data" TMPDIR="$dir/tmp" \
+	COLIBRI_HOLD_DIR="$dir/hold" \
 	GSETTINGS_BACKEND=keyfile ADW_DISABLE_PORTAL=1 GVFS_REMOTE_VOLUME_MONITOR_IGNORE=1
 # GDK_BACKEND=x11 because DISPLAY alone leaves GTK on a Wayland session; cairo because llvmpipe,
 # Xvfb's GL, costs more CPU and memory; no a11y because the private bus has no registry;

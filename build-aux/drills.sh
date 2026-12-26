@@ -88,14 +88,28 @@ on_clip() {
 # on_shell: three launches on one scratch copy and state, a held shell's run, its reattach and its
 # start again after the holder ended before the third as a reboot ends it, with bash on a scratch
 # HOME, so the shell reads no rc file of the user's and writes no history of theirs. The trap ends
-# the holder by its lock in the scratch TMPDIR, whatever the drill did.
+# the holder by its lock in the launch's own COLIBRI_HOLD_DIR, whatever the drill did.
 on_shell() {
 	sh -c 'cp -r "$0" "$HEADLESS_DIR/copy" && mkdir -p "$HEADLESS_DIR/home" && \
-		trap "fuser -k \"$TMPDIR\"/colibri-*/hold-1.lock >/dev/null 2>&1" EXIT && \
+		trap "fuser -k \"${COLIBRI_HOLD_DIR:?}/hold-1.lock\" >/dev/null 2>&1" EXIT && \
 		for step in open back lost; do \
-			[ $step != lost ] || fuser -k "$TMPDIR"/colibri-*/hold-1.lock >/dev/null 2>&1; \
+			[ $step != lost ] || fuser -k "${COLIBRI_HOLD_DIR:?}/hold-1.lock" >/dev/null 2>&1; \
 			COLIBRI_BENCH_SHELL=$step SHELL=/bin/bash HOME="$HEADLESS_DIR/home" timeout 60 "$1" "$HEADLESS_DIR/copy" || exit 1; \
 		done' "$library" "$colibri"
+}
+
+# holds_apart: a shell held in this launch's scratch, which stands in for the user's, and a second
+# headless launch started beside it, which may neither list it nor end it and holds a shell of its
+# own. A socket path too long for a unix socket would leave that one unheld.
+holds_apart() {
+	cli=$(dirname "$colibri")/colibri-cli
+	export SHELL=/bin/sh HOME="$HEADLESS_DIR"
+	"$cli" attach users </dev/null >/dev/null
+	inside=$("$repo/build-aux/headless.sh" sh -c 'seen=$("$0" held | wc -l); "$0" kill users; \
+		"$0" attach own </dev/null >/dev/null; echo "seen=$seen own=$("$0" held | wc -l)"; "$0" kill own' "$cli")
+	sleep 2 # longer than a kill's grace
+	echo "bench holds-apart $inside kept=$("$cli" held | wc -l)"
+	"$cli" kill users
 }
 
 # elsewhere <VAR>: a launch that names no library on its command line, with the variable VAR
@@ -297,6 +311,11 @@ drill_geotag() {
 drill_shell() {
 	expect 'bench shell ended held=0 recorded=0 tabs=0' "the held shell never came back with its screen and folder or after its holder ended or never ended" \
 		on_shell
+}
+
+drill_holds_apart() {
+	expect 'bench holds-apart seen=0 own=1 kept=1' "a headless launch reached a holder outside its scratch directory or held no shell of its own" \
+		holds_apart
 }
 
 drill_remote() {

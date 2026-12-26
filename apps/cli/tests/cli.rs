@@ -2,7 +2,7 @@
 //! XDG folders inside that dir, so nothing outside it is read or written.
 
 use std::path::{Path, PathBuf};
-use std::process::{Command, Output};
+use std::process::{Command, Output, Stdio};
 
 use colibri_core::{Library, Query};
 
@@ -18,8 +18,8 @@ impl Scratch {
         self.0.path().join(rel)
     }
 
-    /// `colibri-cli` with `args`, its XDG folders inside the temp dir, outside any colibri
-    /// terminal's library.
+    /// `colibri-cli` with `args`, its XDG folders and its holder's inside the temp dir, outside
+    /// any colibri terminal's library.
     fn run(&self, args: &[&str]) -> Output {
         self.command(args).output().unwrap()
     }
@@ -34,6 +34,7 @@ impl Scratch {
         ] {
             command.env(var, self.path(var));
         }
+        command.env("COLIBRI_HOLD_DIR", self.path("hold"));
         command.env_remove("COLIBRI_LIBRARY").args(args);
         command
     }
@@ -323,4 +324,24 @@ fn serve_answers_on_stdout_and_ends_with_stdin() {
     assert!(scratch.path("XDG_CACHE_HOME/colibri/index").is_dir());
     drop(stdin);
     assert!(serve.wait().unwrap().success());
+}
+
+#[test]
+fn a_held_shell_is_found_by_its_holders_folder_and_not_by_tmpdir() {
+    let scratch = Scratch::new();
+    let held = |hold: &str, tmp: &str| {
+        let mut command = scratch.command(&["held"]);
+        command.env("COLIBRI_HOLD_DIR", scratch.path(hold));
+        command.env("TMPDIR", scratch.path(tmp));
+        scratch.json_of(command, &["held"]).len()
+    };
+    // The end of its stdin detaches it at once, and the shell stays.
+    let mut attach = scratch.command(&["attach", "one"]);
+    attach.env("SHELL", "/bin/sh").env("HOME", scratch.path(""));
+    assert!(attach.stdin(Stdio::null()).status().unwrap().success());
+    let (own, other) = (held("hold", "a tmp"), held("other", "a tmp"));
+    // Ended before anything can fail here, and the holder leaves with it.
+    scratch.run(&["kill", "one"]);
+    assert_eq!((own, other), (1, 0));
+    assert!(scratch.path("hold/hold-1.lock").exists());
 }

@@ -288,7 +288,7 @@
 //!   kept=<n>` once Close Tab has asked before ending its `sleep`, answers Close and prints
 //!   `bench shell ended held=<n> recorded=<n> tabs=<n>` as the holder and the state directory list
 //!   what is left, ending the holder with `fuser -k` on its lock. `hold` runs the query and stays, for a picture. It
-//!   refuses a `TMPDIR` outside the scratch directory, so it never reaches the user's holder.
+//!   refuses a `COLIBRI_HOLD_DIR` outside the scratch directory, so it never reaches the user's holder.
 
 //! - `COLIBRI_BENCH_PRESET_EXPORT=1` with a folder inside `/tmp`: gives `DSCF0401.JPG` and
 //!   `DSCF0402.JPG` a place in their sidecars, keeps an export preset of a JPEG at a long edge of
