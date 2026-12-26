@@ -810,6 +810,11 @@ impl Grid {
         self.renamed.borrow().get(photo)
     }
 
+    /// The name the photo renamed away from `old` has now, until an answer of the index names it so.
+    pub fn renamed_from(&self, old: &str) -> Option<String> {
+        self.renamed.borrow().0.get(old).map(Item::rel)
+    }
+
     /// The status page in place of the photos while there are none, saying why, but while a
     /// library is opening, whose photos are still on their way.
     fn show_empty(&self, empty: bool) {

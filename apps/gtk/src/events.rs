@@ -54,7 +54,12 @@ impl Window {
         }
         self.palette.heard(&event);
         if let Event::Removed(rel) = &event {
-            self.photo_removed(rel.clone());
+            // A photo renamed and then removed before the index heard of either goes by its old
+            // name alone.
+            let renamed = self.grid().and_then(|g| g.renamed_from(rel));
+            for rel in renamed.into_iter().chain([rel.clone()]) {
+                self.photo_removed(rel);
+            }
         }
         match event {
             Event::Walked | Event::Changed(_) | Event::Removed(_) | Event::Folders => {

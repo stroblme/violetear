@@ -169,14 +169,7 @@ pub fn gone(window: &Rc<Window>) {
             "renamed",
         )
         .await;
-        // Once the index has the new names, which its news of a removal goes by.
-        let why = "the library never heard of the photos renamed";
-        soon(&win, 10, "gone", why, || {
-            let library = window.library()?;
-            let has = |i: &Item| library.photo(&i.rel()).is_ok_and(|p| p.is_some());
-            (has(&order[1]) && has(&order[2])).then_some(())
-        })
-        .await;
+        // At once, so the index, which has yet to hear of the renames, tells of the old names alone.
         for item in [&order[1], &order[2], &order[6]] {
             remove(&root.join(item.rel()));
         }
