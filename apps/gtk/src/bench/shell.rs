@@ -21,9 +21,13 @@
 //! `build-aux/headless.sh` gives, and with it the user's own holder and shells.
 
 use super::{WALKED, ms, only_in_tmp, quit};
+use crate::source::{Detached, Source};
 use crate::terminal::Term;
 use crate::window::Window;
+use crate::work::off_thread;
 use adw::prelude::*;
+use colibri_dav::DavLibrary;
+use colibri_dav::test_server::Dav;
 use gtk::glib;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
@@ -419,9 +423,9 @@ async fn asked(window: &Window, response: &str) -> Option<String> {
     Some(said(&alert))
 }
 
-/// Shells of no library with a program in each, kept as Cancel answers the window closing and a
-/// library opening, and ended as Close answers. Without `colibri-cli` a library's shell ends with
-/// the window too, and Cancel then keeps the edits not saved beside it.
+/// Shells of no library with a program in each, kept as Cancel answers the window closing, a
+/// library elsewhere landing and one opening, and ended as Close answers. Without `colibri-cli` a
+/// library's shell ends with the window too, and Cancel then keeps the edits not saved beside it.
 async fn leave(window: &Rc<Window>) {
     let root = std::env::var_os("HEADLESS_DIR").map(|dir| PathBuf::from(dir).join("copy"));
     let root = root.unwrap_or_default();
@@ -433,6 +437,26 @@ async fn leave(window: &Rc<Window>) {
     let closing = asked(window, "cancel").await;
     if shell(window, Some(31)).await.is_none() {
         return fail(window, "the second sleep never ran");
+    }
+    // A library elsewhere asks as its connection lands, whatever started while it was made.
+    let served = Dav::start(&root, true);
+    let url = served.url.clone();
+    let connected = off_thread("dav", move || DavLibrary::open(&url, "test", "secret"));
+    let Some(Ok((library, events))) = connected.await else {
+        return fail(window, "the test server never served the library");
+    };
+    window.show_source(Source::Dav(Detached::new(library)), events);
+    let landing = asked(window, "cancel").await;
+    glib::timeout_future(Duration::from_millis(300)).await;
+    let kept = (window.terminals().len(), window.library().is_some());
+    println!(
+        "bench shell landing={landing:?} kept={} library={}",
+        kept.0, kept.1
+    );
+    if landing.as_deref() != Some("Close Terminals? This ends the programs in 2 terminals")
+        || kept != (2, false)
+    {
+        return fail(window, "a library elsewhere landed unasked over a program");
     }
     window.open(&root);
     let opening = asked(window, "cancel").await;

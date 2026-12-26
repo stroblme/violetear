@@ -81,7 +81,9 @@ impl Window {
     /// first frame already shows the library. Where [`Window::here`] asks for it in place of the
     /// library open, `go` waits until edits not saved are given up and the sidecar writes on
     /// their way have landed, awaited for a library elsewhere, whose writes cross a link. Wherever
-    /// the library lands here, a program running in a shell that ends for it is asked about first.
+    /// the library lands here, a program running in a shell that ends for it is asked about first,
+    /// though for one elsewhere where none is open only as it lands (`show_source`), as a program
+    /// may start while it connects.
     pub(crate) fn leave_for(
         self: &Rc<Self>,
         address: &str,
@@ -113,8 +115,10 @@ impl Window {
                 (true, _) => crate::terminal::leave(self, Some(address), |window| {
                     crate::camera::leave(window, go);
                 }),
-                (false, None) => crate::terminal::leave(self, Some(address), go),
-                (false, Some(_)) => go(self),
+                (false, None) if !crate::shell::elsewhere(address) => {
+                    crate::terminal::leave(self, Some(address), go)
+                }
+                (false, _) => go(self),
             }
             return false;
         }
@@ -240,8 +244,24 @@ impl Window {
     /// Show `source`, opened with its `events`, in place of the library before it where
     /// [`Window::replace`] asks for that or none is open, else in a window of its own, and make
     /// it the newest recent library and the one reopened at startup. A connection that lands
-    /// once another window has opened the library is let go and that window raised.
+    /// once another window has opened the library is let go and that window raised, and so is one
+    /// that lands where none is open, once a Cancel keeps a program in a shell that ends for it.
     pub(crate) fn show_source(
+        self: &Rc<Self>,
+        source: Source,
+        events: std::sync::mpsc::Receiver<colibri_core::Event>,
+    ) {
+        let address = source.address();
+        let lands = self.library().is_none() && self.shell.window_of(&address).is_none();
+        if lands && crate::shell::elsewhere(&address) {
+            let land = move |window: &Rc<Self>| window.land(source, events);
+            return crate::terminal::leave(self, Some(&address), land);
+        }
+        self.land(source, events);
+    }
+
+    /// [`Self::show_source`] with nothing left to ask.
+    fn land(
         self: &Rc<Self>,
         source: Source,
         events: std::sync::mpsc::Receiver<colibri_core::Event>,
