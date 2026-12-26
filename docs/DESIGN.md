@@ -476,6 +476,7 @@ It follows the [GNOME Human Interface Guidelines](https://developer.gnome.org/hi
   A web address the app opens there, as a Nextcloud sign-in does, is only noted in `$HEADLESS_DIR/opened`, since with no portal GIO would start the user's own browser on their profile.
   A drill that opens a terminal ends its holder with `fuser -k` on the holder's lock in `$COLIBRI_HOLD_DIR`.
 - **Tethering** (`crates/camera`) talks to a Sony Alpha through colibri's own PTP in Rust over `nusb`, with libgphoto2's Sony code as the reference, ported with its copyright lines (user decisions 2026-12-17).
+  A camera plugged in is heard of through nusb's hotplug watch, which waits for what udev announces, so the bus is never polled for one.
   A session claims the camera's still-image interface and takes it over as Sony's remote, through the connect phases with the extended device info at protocol 3.00 between them, or 2 where the camera speaks no newer one, and puts the computer's settings before the camera's dials.
   A shot is a half and a full press of the shutter, held until the camera's focus indication says it found focus or none, or for three seconds at most where libgphoto2 holds it for one, since in a dark room the a7C II found focus later than that.
   The indication reads 2 or 6 for focus and 3 for none, as Alpha-Fairy found it, a file the camera holds already counts as focus, and without focus the tab says so at once, since a camera that puts focus first fires nothing then.
@@ -533,6 +534,7 @@ It follows the [GNOME Human Interface Guidelines](https://developer.gnome.org/hi
 - **PTP/IP** (`camera::ptpip`) carries the session USB carries, its transport framing each operation as PTP/IP packets and each answer back as a USB container, so the session never knows which link it runs on.
   With Access Authen. on the camera runs an SSH server that takes the user and password it shows by keyboard-interactive login, and the system `ssh` forwards a local port to the camera's PTP/IP as a master in the background (`camera::ssh`), which the link holds, so the forward ends with the session.
   Should colibri be killed, the master ends by itself once nothing went through it for half a minute (`ControlPersist`), while PTP/IP's two connections keep it up for as long as a session stands.
+  The forward's folder it leaves in the temp dir goes as the user's next camera connects over Wi-Fi, since the kernel lets go of the lock held in it with the process that died.
   The camera crate's `wifi` example said go on the a7C II on 2026-12-19, with OpenSSH 7.9, an ECDSA key, keyboard-interactive login and aes128-ctr, the forward up in 1.3 s, PTP/IP in 121 ms, its 391 settings read in 30 ms and a live-view frame in 117 ms.
   The camera's key is read first through `ssh-keyscan`, so its fingerprint can be compared before anything is sent, and ssh then trusts that key alone from a known_hosts file of the forward's own with `StrictHostKeyChecking=yes`, so a key that changed after the scan still stops the login (user decision 2026-12-19).
   The password reaches colibri's askpass through a unix socket in a folder of the forward's that only the user may enter, so it never stands in a file or an environment variable, and a wrong one is not tried again (`NumberOfPasswordPrompts=1`).
@@ -1202,6 +1204,7 @@ It follows the [GNOME Human Interface Guidelines](https://developer.gnome.org/hi
   The row's folder button adds any folder, its `DCIM` taken where it is a card's root.
 - A card or a camera mounted while a library is open is offered in a toast with Import…, or listed in the dialog where it is open.
   A Sony camera in PC Remote mode holds nothing to import, told by its USB product id among those libgphoto2 lists for that mode, so its toast offers Open Camera in place of Import….
+  That toast comes as udev tells of the camera or as gvfs mounts it, whichever is first and once each time it is plugged in, and udev's word waits up to three seconds for gvfs's mount, which Open Camera lets go of.
 - The source is scanned on a worker, and the template entry, the config's `import_template`, is planned from that scan once typing pauses for 300 ms.
   One plan runs at a time, since a plan hashes every photo the library may hold already, and the scan keeps those hashes for the next.
 - Where the template names no file, why shows under the entry in the error colour.
@@ -1228,10 +1231,11 @@ It follows the [GNOME Human Interface Guidelines](https://developer.gnome.org/hi
   In a window too narrow for it the strip scrolls sideways, as a second line would take its height from the live view.
   A value picked shows beside a spinner until the camera reports it, since a setting can take seconds, and after five seconds the strip goes back to what the camera says with a toast.
   Only a setting's newest pick waits those five seconds, so a later pick or the camera taking the value ends an earlier one's wait, and the toast names both values, as "The camera kept Aperture at f/5.6 instead of f/5".
-  A dropdown pops its list up with the choice selected in view and the keyboard on it (user decision 2026-12-23), where GTK would leave the list at its top, so the strip scrolls the popup's own list there once the list has its size.
+  A dropdown pops its list up with the choice selected in its middle, as near as the list's ends allow, and the keyboard on it (user decision 2026-12-23), where GTK would leave the list at its top, so the strip scrolls the popup's own list there before its first frame is painted.
 - Under it the session's shots stand in a row as they land, the newest last and scrolled into view, and a click opens one in the loupe, while a new session starts a row of its own.
 - A bar at the bottom names the camera connected and says whether over Wi-Fi, shows the folder shots land in, the grid's when the tab first opens or another of the library chosen through its button, and holds Shoot (`F12`, Lightroom's key for it), which works while the camera is connected.
   It neither counts the shots nor names the last one's path (user decision 2026-12-23), since each tile of the row gives its path as a tooltip.
+  Where its texts would be cut to a letter or two, as in a narrow window, it takes a second line for Shoot, and since the length of a text decides nothing there, the live view keeps its height as the texts change.
   Focus (`Shift+F12`) presses the shutter halfway and holds it as Shoot does, and both say No focus in a toast at once where the camera found none.
 - A click on the live view focuses at that point (user decision 2026-12-23), as Focus does otherwise, while a click on the bars beside the image does nothing.
   The camera's AF frames stand over the live view as thin rectangles that follow each frame, white at first and green once a press of the shutter, here or on the camera, found focus, until one finds none or the point is cancelled.
@@ -1239,7 +1243,8 @@ It follows the [GNOME Human Interface Guidelines](https://developer.gnome.org/hi
   Of the clicks made while the camera still focuses only the newest counts, and a toast says where the camera is set to manual focus or takes no focus point right now.
 - FTP Transfer in the bar turns the FTP receiver on (user decision 2026-12-17), so the camera's Auto FTP Transfer sends each shot over the network with or without a camera on USB.
   While it is on the stage shows a page of its own in place of the live view, whose strip goes too (user decision 2026-12-24), since the camera does only one of the two at a time.
-  The page gives what the camera's Server Setting asks for, this computer's address on the network its default route leaves by, the port, the user, the password, Secure Protocol off and Passive Mode on.
+  The page gives what the camera's Server Setting asks for, this computer's address, the port, the user, the password, Secure Protocol off and Passive Mode on.
+  The address is that of the network this computer is on over Ethernet or Wi-Fi, also while a VPN holds the default route, and on several such networks each address stands there, the default route's first.
   It also says that a firewall has to let the ports in, which kept a first transfer from working, and that plain FTP sends the password and the photos unencrypted.
   As the camera sends, the page turns to the files on their way with how much of each came, the rate of all and how many photos came so far, a RAW+JPEG pair being one, under a bar that only moves as the bytes do and shows no percentage.
   A file that came stands until another takes its place, so nothing flickers between two, and at the end the page says how many photos came and shows the details again.
@@ -1247,7 +1252,7 @@ It follows the [GNOME Human Interface Guidelines](https://developer.gnome.org/hi
   Turning the switch off brings back what the stage would show otherwise, the live view or why no camera is connected.
   Camera and Connect over Wi-Fi… turn it off as well, but not while a file is coming in, which a toast says.
   The password is made once and kept in the keyring for the whole app (user decision 2026-12-24), so it is typed on the camera a single time.
-  A keyring that is missing or refuses says so once, and the password then lasts until colibri quits, while a failed lookup never writes over one the keyring may still hold.
+  A keyring that is missing, refuses or stays locked says so once, and the password then lasts until colibri quits, while a failed lookup never writes over one the keyring may still hold.
   Its shots land in the folder and by the template a USB session's do, `{seq}` counting from the first free number since the switch went on.
   A port another program holds turns the switch back off with a toast.
 - Connect over Wi-Fi…, in the palette and beside Try Again, opens a dialog for a camera on the network (user decisions 2026-12-19), which says to turn PC Remote on with Access Authen. on and to take the USB cable out, as the camera answers over Wi-Fi only then.
@@ -1258,6 +1263,7 @@ It follows the [GNOME Human Interface Guidelines](https://developer.gnome.org/hi
 - A MAC address, which Access Authen. Info shows, reads with colons or dashes in either case and names the camera in one form, lower case with colons (user decision 2026-12-23), so that the config, colibri's known_hosts and the keyring find it again.
   It is found at an IP address anew each time the key is read or ssh logs in (`colibri_camera::mac`), so Reconnect finds a camera that came back at another address.
   The kernel's neighbour table (`/proc/net/arp`) names the address of a device this machine talked to lately, and where it names none that answers, one empty UDP datagram to each address of the networks this machine is on over Ethernet or Wi-Fi, a /24 around its own address at most, has the kernel ask each by ARP while the table is read again for two seconds.
+  A network whose address a bridge holds is among them where a port of the bridge is such an Ethernet, while a VPN and the bridge of containers or virtual machines alone are not.
   The table keeps an address for a while after its device left, so an address is taken only once the camera's SSH port answers or refuses there within a second, which only the camera holding that address now does, as a connection to an address the table names goes to the MAC it names.
   An address that missed that second is tried once more before the search gives up, as a camera on a busy network can answer late.
   Where none is found the dialog says that the camera may be asleep or on another network, and the key is checked as for any address, since a MAC proves nothing about who answers.
@@ -1274,9 +1280,11 @@ It follows the [GNOME Human Interface Guidelines](https://developer.gnome.org/hi
   A camera whose key cannot be taken out of known_hosts stays listed with a toast that says why, so that it can be forgotten again.
   A key whose table was removed by hand goes the next time a camera is remembered or forgotten.
 - A banner over the stage says how many shots wait to land and why, with Try Again, and that the camera keeps further shots once they fill their memory.
+  While Try Again tries, for 0.8 s at least, it says that the shots are being saved and has no button, so a try that fails for the same reason is still seen to have been one.
   While the tab is behind another a toast says why as the first comes to wait and as a try fails again, and it goes once the tab comes to the front.
   Uploads that could not land count among them while FTP Transfer is on, and they lie in the folder, so turning it off loses none, and a toast says that such a one lands once it is on again.
   Those left in a folder of the library land as the library opens too, by the same code and with the same toast for one that still cannot (`camera/ftp.rs`).
+  So do those left on a drive that was unplugged, as it is mounted again while FTP Transfer is on.
 - Closing the tab, or opening another library, ends the session, its forward over Wi-Fi and the FTP receiver on their threads, which land what the camera handed over and close the session on the camera, and a window that closes, or a library about to open, waits up to five seconds for that.
   With shots waiting in memory each first asks in an `AdwAlertDialog`, Discard Unsaved Shots?, whose default and close response is Cancel beside a destructive Discard, and Cancel keeps the tab with its shots.
   A shot that fails only as the session of a closed tab ends brings the tab back with it.
@@ -1448,6 +1456,7 @@ It follows the [GNOME Human Interface Guidelines](https://developer.gnome.org/hi
   The keyring is asked only as a Nextcloud folder opens or an account signs in, the last library reopened at startup among them, and the drills pass their test password in directly, as no Secret Service answers on their private bus.
   A camera logged in to over Wi-Fi with Remember on keeps its password the same way, its address in place of the server and its user in place of the login, asked as it is picked in Connect over Wi-Fi… or logged in to (Camera).
   The one password a camera logs in to FTP Transfer with is kept the same way, `FTP Transfer` in place of the server, which no address can be, and asked as that first goes on after a start (user decision 2026-12-24).
+  A locked keyring is unlocked in the desktop's own prompt, which comes only as FTP Transfer is turned on or a remembered camera is picked, and a prompt dismissed counts as a keyring that refuses.
 - **What a library elsewhere does not offer** is turned off as it opens, so nothing fails late, and each item of the primary menu says why in its tooltip, set on the menu's own button for the item as a `GMenu` item holds none.
   A photo's menu hides it and the palette leaves it out, as any command that does not apply (Palette).
   Those are Import, Camera, Overwrite Original and Apply a Preset to the Selection, which work on this machine, and over WebDAV Batch Rename, Find Duplicates, which would download every photo, and Find Similar Photos and Find Blurred or Badly Exposed, whose analysis pass does not run there.
