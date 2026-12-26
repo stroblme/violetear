@@ -372,6 +372,13 @@ drill_loupes() {
 		on_copy COLIBRI_BENCH_LOUPES=1
 }
 
+# The ssh ahead in PATH answers nothing, so the connection stays on its way and reaches no host.
+drill_connecting() {
+	expect 'bench connecting again=1' "a second pick of a library on a host while it connects started a second connection, or one cancelled could not be asked for again" \
+		env COLIBRI_BENCH_CONNECTING=1 sh -c 'mkdir "$HEADLESS_DIR/bin" && printf "#!/bin/sh\nexec sleep 8\n" >"$HEADLESS_DIR/bin/ssh" && \
+			chmod +x "$HEADLESS_DIR/bin/ssh" && PATH="$HEADLESS_DIR/bin:$PATH" exec timeout 60 "$0" "$HEADLESS_DIR/library"' "$colibri"
+}
+
 drill_camera() {
 	expect 'bench camera closed session=closed' "the fake camera's live view or settings never reached the Camera tab, a click on the live view never focused there with its AF frame drawn in green, its button never cancelled that, one beside the image or one too many reached the camera, its shots never landed under the template's next free numbers, a pair split, or closing the tab never ended the session" \
 		on_copy COLIBRI_BENCH_CAMERA=1

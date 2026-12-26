@@ -8,9 +8,26 @@ use crate::window::{Window, name_of};
 use adw::prelude::*;
 use colibri_core::Library;
 use gtk::{gio, glib};
+use std::cell::RefCell;
 use std::path::Path;
 use std::rc::Rc;
 use std::sync::Arc;
+
+/// A library elsewhere on its way to a window for as long as this is held, so a second pick of it
+/// raises that window and connects no second time.
+pub(crate) struct Connecting {
+    all: Rc<RefCell<Vec<String>>>,
+    address: String,
+}
+
+impl Drop for Connecting {
+    fn drop(&mut self) {
+        let mut all = self.all.borrow_mut();
+        if let Some(at) = all.iter().position(|a| *a == self.address) {
+            all.remove(at);
+        }
+    }
+}
 
 impl Window {
     /// Open the library at `root`, dropping the one open before it, and make it the newest
@@ -41,36 +58,60 @@ impl Window {
         }
     }
 
-    /// Run `go` to open the library at `address`, unless another window has it open, which comes
-    /// up instead as one library never has two windows, this one going where it holds nothing
-    /// (accent's "one vault never has two windows"). A library opened from a window that has
+    /// Note that the library at `address` is on its way here, until the answer is dropped.
+    pub(crate) fn connecting_to(&self, address: &str) -> Connecting {
+        self.connecting.borrow_mut().push(address.to_string());
+        Connecting {
+            all: self.connecting.clone(),
+            address: address.to_string(),
+        }
+    }
+
+    /// Whether the library at `address` is on its way here.
+    pub(crate) fn awaits(&self, address: &str) -> bool {
+        self.connecting.borrow().iter().any(|a| a == address)
+    }
+
+    /// Run `go` to open the library at `address`, unless another window has it open or connects
+    /// to it, which comes up instead as one library never has two windows, this one going where
+    /// it holds nothing (accent's "one vault never has two windows"), or this one connects to it
+    /// already. The answer is whether such a window has it. A library opened from a window that has
     /// another lands in a window of its own (`show_source`), so `go` runs at once, and so it does
     /// for the same library, which keeps its edits, and where none is open, as at startup, so the
     /// first frame already shows the library. Where [`Window::here`] asks for it in place of the
     /// library open, `go` waits until edits not saved are given up and the sidecar writes on
     /// their way have landed, awaited for a library elsewhere, whose writes cross a link.
-    pub(crate) fn leave_for(self: &Rc<Self>, address: &str, go: impl Fn(&Rc<Self>) + 'static) {
-        if let Some(open) = self
-            .shell
-            .window_of(address)
-            .filter(|w| !Rc::ptr_eq(w, self))
-        {
+    pub(crate) fn leave_for(
+        self: &Rc<Self>,
+        address: &str,
+        go: impl Fn(&Rc<Self>) + 'static,
+    ) -> bool {
+        if self.awaits(address) {
+            return true;
+        }
+        let open = (self.shell.window_of(address)).filter(|w| !Rc::ptr_eq(w, self));
+        if let Some(open) = open.or_else(|| self.shell.window_awaiting(address)) {
             self.replace.set(false);
             open.window.present();
             if self.library().is_none() && self.tabs().n_pages() == 0 {
+                // A window that shows a dialog closes that alone.
+                if let Some(dialog) = self.window.visible_dialog() {
+                    dialog.force_close();
+                }
                 self.window.close();
             }
-            return;
+            return true;
         }
         let replace = self.here.get() && self.library().is_some() && !self.is_open(address);
         if !replace {
             // Whatever an ask before decided for a library that never landed.
             self.replace.set(false);
             // The same library opened again has its views made anew, the Camera tab's among them.
-            return match self.is_open(address) {
+            match self.is_open(address) {
                 true => crate::camera::leave(self, go),
                 false => go(self),
-            };
+            }
+            return false;
         }
         let go = Rc::new(go);
         let weak = Rc::downgrade(self);
@@ -88,6 +129,7 @@ impl Window {
                 });
             });
         });
+        false
     }
 
     /// Put `source`, the library open connected again, in its place with its `events`, keeping
@@ -171,8 +213,7 @@ impl Window {
     /// Show `source`, opened with its `events`, in place of the library before it where
     /// [`Window::replace`] asks for that or none is open, else in a window of its own, and make
     /// it the newest recent library and the one reopened at startup. A connection that lands
-    /// once another window has opened the library, as a second pick made while it connects, is
-    /// let go and that window raised.
+    /// once another window has opened the library is let go and that window raised.
     pub(crate) fn show_source(
         self: &Rc<Self>,
         source: Source,

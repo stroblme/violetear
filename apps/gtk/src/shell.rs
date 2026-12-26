@@ -221,6 +221,13 @@ impl Shell {
             .cloned()
     }
 
+    /// The window the library at `address`, one elsewhere, is on its way to.
+    pub(crate) fn window_awaiting(&self, address: &str) -> Option<Rc<Window>> {
+        (self.windows.borrow().iter())
+            .find(|w| w.awaits(address))
+            .cloned()
+    }
+
     /// A window for a library or a file opened from `from`: the start screen where one is up,
     /// which gives way to it as accent's does, else a new one.
     pub(crate) fn window_beside(self: &Rc<Self>, from: &Window) -> Option<Rc<Window>> {

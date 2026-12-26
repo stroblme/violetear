@@ -543,6 +543,10 @@
 //!   second loupe and removes it, and prints `bench single removed=<rel> shown=<rel>,<rel>
 //!   title=<rel>` once both have stepped on. It exits 1 where the window offers a view of a whole
 //!   library or a photo of its folder opens elsewhere.
+//! - `COLIBRI_BENCH_CONNECTING=1` with a folder and an `ssh` in `PATH` that never answers: picks a
+//!   library on a host in Open Recent, again from a second window and again in the first, and
+//!   prints `bench connecting windows=1 dialogs=1` where one connection alone is on its way, then
+//!   `bench connecting again=1` once the library is asked for again after a Cancel (`remote.rs`).
 //! - `COLIBRI_BENCH_SHOTS=<dir>` beside `COLIBRI_BENCH_WINDOWS`, `_PANES`, `_SINGLE` or `_MAP`
 //!   writes into `<dir>` a picture of each window once a folder opened in the second, of the two
 //!   loupes side by side, of the window with no library once it stepped and once it shows the
@@ -794,6 +798,9 @@ pub fn install_bench_hooks(window: &Rc<Window>) {
     }
     if std::env::var_os("COLIBRI_BENCH_LOUPES").is_some() {
         loupes::loupes(window);
+    }
+    if std::env::var_os("COLIBRI_BENCH_CONNECTING").is_some() {
+        remote::connecting(window);
     }
     let hold = |name: &str| std::env::var(name).ok().map(|v| v == "hold");
     if let Some(hold) = hold("COLIBRI_BENCH_VIDEO") {

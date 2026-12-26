@@ -251,6 +251,59 @@ async fn save_as(window: &Rc<Window>, name: &str, item: &Item, root: &Path) {
     );
 }
 
+/// `COLIBRI_BENCH_CONNECTING`, with a folder and an `ssh` in `PATH` that never answers: picks a
+/// library on a host from Open Recent, picks it again from a second window and in the first,
+/// and prints `bench connecting windows=1 dialogs=1` where the one connection stayed alone, the
+/// second window gone as it holds nothing, then `bench connecting again=1` once the connection
+/// cancelled is asked for again. It exits 1 otherwise.
+pub fn connecting(window: &Rc<Window>) {
+    const ADDRESS: &str = "ssh://nobody@host.invalid/photos";
+    let (window, win) = (window.clone(), window.window.downgrade());
+    glib::spawn_future_local(async move {
+        let why = "the library never opened";
+        soon(&win, 10, "connecting", why, || WALKED.get().then_some(())).await;
+        let shell = window.shell.clone();
+        let dialogs = || -> u32 {
+            let windows = shell.windows();
+            windows.iter().map(|w| w.window.dialogs().n_items()).sum()
+        };
+        let pause = || glib::timeout_future(Duration::from_millis(1500));
+        let _ = WidgetExt::activate_action(&window.window, "app.new-window", None);
+        shell.open_recent(&window, ADDRESS, false);
+        pause().await;
+        let second = shell.windows().get(1).cloned();
+        let Some(second) = second.filter(|_| dialogs() == 1) else {
+            fail("connecting", "no second window, or no dialog that connects");
+        };
+        shell.open_recent(&second, ADDRESS, false);
+        shell.open_recent(&window, ADDRESS, false);
+        pause().await;
+        let (windows, dialogs_now) = (shell.windows().len(), dialogs());
+        println!("bench connecting windows={windows} dialogs={dialogs_now}");
+        if (windows, dialogs_now) != (1, 1) {
+            fail("connecting", "a second pick started a second connection");
+        }
+        if let Some(dialog) = window.window.visible_dialog() {
+            dialog.close();
+        }
+        let why = "the dialog never closed";
+        soon(&win, 10, "connecting", why, || {
+            (dialogs() == 0).then_some(())
+        })
+        .await;
+        shell.open_recent(&window, ADDRESS, false);
+        pause().await;
+        println!("bench connecting again={}", dialogs());
+        if dialogs() != 1 {
+            fail(
+                "connecting",
+                "a cancelled connection kept its library from being asked for",
+            );
+        }
+        quit(&win);
+    });
+}
+
 /// Serve the library open through the test server and open Add Nextcloud Account… on it, which
 /// signs in through its login flow and lists its folders, left to the pointer for a picture.
 pub fn nextcloud(window: &Rc<Window>) {

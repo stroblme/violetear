@@ -70,7 +70,9 @@ pub fn open(window: &Rc<Window>, address: &str) {
     let (leaving, address) = (address, address.to_string());
     window.leave_for(leaving, move |window| {
         let (window, account, address) = (window.clone(), account.clone(), address.clone());
+        let connecting = window.connecting_to(&address);
         glib::spawn_future_local(async move {
+            let _connecting = connecting;
             let password = match keyring::lookup(&account.server, &account.login).await {
                 Ok(Some(password)) => password,
                 Ok(None) => return ask(&window, Some(&account.server), Some(&address)),

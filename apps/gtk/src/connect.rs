@@ -7,6 +7,7 @@
 //! put right in place. A connection still on its way as the dialog is cancelled is let go once
 //! it lands.
 
+use crate::opening::Connecting;
 use crate::source::{Detached, Source};
 use crate::window::Window;
 use crate::work::off_thread;
@@ -33,6 +34,8 @@ struct Connect {
     bar: gtk::ProgressBar,
     /// Whether a connection is on its way.
     busy: Cell<bool>,
+    /// The library that connection is of, so a second pick of it comes here.
+    connecting: RefCell<Option<Connecting>>,
     /// Whether the dialog has gone, so a connection landing after it is let go.
     closed: Cell<bool>,
 }
@@ -142,6 +145,7 @@ fn build(address: &str) -> Connect {
         step,
         bar,
         busy: Cell::new(false),
+        connecting: RefCell::default(),
         closed: Cell::new(false),
     }
 }
@@ -169,7 +173,8 @@ impl Connect {
     }
 
     /// Connect to the address on a worker, once the window has let go of edits not saved in the
-    /// library open, showing each step until it lands.
+    /// library open, showing each step until it lands, or close where a window has the library
+    /// open or connects to it.
     fn start(self: &Rc<Self>, window: &Rc<Window>) {
         let Ok(url) = self.url() else {
             return;
@@ -179,15 +184,21 @@ impl Connect {
         }
         let this = Rc::downgrade(self);
         let address = url.to_string();
-        window.leave_for(&address, move |window| {
+        let there = window.leave_for(&address, move |window| {
             if let Some(connect) = this.upgrade() {
                 connect.run(window, url.clone());
             }
         });
+        // It went with this window where that held nothing.
+        if there && window.window.visible_dialog().as_ref() == Some(&self.dialog) {
+            self.dialog.close();
+        }
     }
 
     fn run(self: &Rc<Self>, window: &Rc<Window>, url: Url) {
         self.busy.set(true);
+        self.connecting
+            .replace(Some(window.connecting_to(&url.to_string())));
         self.address.set_sensitive(false);
         self.connect.set_sensitive(false);
         self.say("");
@@ -250,6 +261,7 @@ impl Connect {
     /// Say why the connection failed and give the form back.
     fn failed(&self, why: &str) {
         self.busy.set(false);
+        self.connecting.take();
         self.progress.set_visible(false);
         self.address.set_sensitive(true);
         self.say(why);

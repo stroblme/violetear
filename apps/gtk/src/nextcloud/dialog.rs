@@ -475,7 +475,9 @@ impl Dialog {
         window.leave_for(&address.clone(), move |window| {
             let (window, account, address) = (window.clone(), account.clone(), address.clone());
             let (password, weak, failed) = (password.clone(), weak.clone(), failed.clone());
+            let connecting = window.connecting_to(&address);
             glib::spawn_future_local(async move {
+                let _connecting = connecting;
                 let server = account.server.clone();
                 let opened = open_on(&window, account, &address, password).await;
                 let Some(this) = weak.upgrade() else {
