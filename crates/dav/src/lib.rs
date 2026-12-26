@@ -151,6 +151,11 @@ impl DavLibrary {
         Ok(self.index().photos(folder, true, q)?)
     }
 
+    /// The paths alone of what [`photos_under`](Self::photos_under) finds in the whole library.
+    pub fn rels(&self, q: &Query) -> Result<Vec<String>> {
+        Ok(self.index().rels(q)?)
+    }
+
     /// How many photos `q` matches on each day, in `folder` and every folder below it, or with a
     /// `burst_gap` how many stacks they make.
     pub fn timeline(

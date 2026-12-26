@@ -662,6 +662,7 @@ fn dispatch(
         "tags" => ok(library.tags()),
         "photos" => ok(library.photos(&arg::<String>(p, 0)?, &arg(p, 1)?)),
         "photos_under" => ok(library.photos_under(&arg::<String>(p, 0)?, &arg(p, 1)?)),
+        "rels" => ok(library.rels(&arg(p, 0)?)),
         "timeline" => ok(library.timeline(&arg::<String>(p, 0)?, &arg(p, 1)?, arg(p, 2)?)),
         "located" => ok(library.located(&arg::<String>(p, 0)?, &arg(p, 1)?)),
         "quality_suspects" => {

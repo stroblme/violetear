@@ -16,7 +16,7 @@ use crate::window::Window;
 use crate::work::{Later, off_thread};
 use adw::prelude::*;
 use colibri_core::fuzzy::{self, Corpus};
-use colibri_core::{Event, Kind, Query};
+use colibri_core::{Event, Kind};
 use gtk::{gdk, gio, glib, pango};
 use std::cell::{Cell, RefCell};
 use std::collections::{HashMap, HashSet};
@@ -615,14 +615,11 @@ impl Palette {
         };
         let (weak, hidden) = (Rc::downgrade(self), window.hidden());
         glib::spawn_future_local(async move {
-            let found = off_thread("palette", move || {
-                library.photos_under("", &Query::default())
-            })
-            .await;
+            let found = off_thread("palette", move || library.rels()).await;
             let Some(Ok(photos)) = found else {
                 return;
             };
-            let photos = Rc::new(photos.into_iter().map(|p| p.rel).collect::<Vec<_>>());
+            let photos = Rc::new(photos);
             let Some(palette) = weak.upgrade() else {
                 return;
             };

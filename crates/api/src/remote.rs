@@ -183,6 +183,11 @@ impl RemoteLibrary {
         self.client.call("photos_under", json!([folder, q]))
     }
 
+    /// The paths alone of what [`photos_under`](Self::photos_under) finds in the whole library.
+    pub fn rels(&self, q: &Query) -> Result<Vec<String>> {
+        self.client.call("rels", json!([q]))
+    }
+
     /// How many photos `q` matches on each day, in `folder` and every folder below it, or with a
     /// `burst_gap` how many stacks they make.
     pub fn timeline(

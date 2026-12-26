@@ -298,6 +298,16 @@ impl Index {
         Ok(rows.collect::<rusqlite::Result<_>>()?)
     }
 
+    /// The paths of the photos of the whole library that `q` matches, in the order of
+    /// [`photos`](Self::photos).
+    pub fn rels(&self, q: &Query) -> Result<Vec<String>> {
+        let (cond, values, order) = self.scope("", true, q)?;
+        let sql = format!("SELECT rel FROM photos WHERE {cond} ORDER BY {order}");
+        let mut stmt = self.conn.prepare_cached(&sql)?;
+        let rows = stmt.query_map(rusqlite::params_from_iter(values), |r| r.get(0))?;
+        Ok(rows.collect::<rusqlite::Result<_>>()?)
+    }
+
     /// The photos of the whole library that `q` matches, each once with all its partners, whether
     /// `q` matches those too or not, its rendered file on top. They come by the capture time of their
     /// tops, the undated first, or with a `shows:` where [`photos`](Self::photos) has the closest file
@@ -307,12 +317,7 @@ impl Index {
         // One transaction, as each statement outside of one locks the file anew, which takes twice
         // as long as looking up a pair.
         let _read = self.conn.unchecked_transaction()?;
-        let (cond, values, order) = self.scope("", true, q)?;
-        let mut stmt = self.conn.prepare_cached(&format!(
-            "SELECT rel FROM photos WHERE {cond} ORDER BY {order}"
-        ))?;
-        let found = stmt.query_map(rusqlite::params_from_iter(values), |r| r.get(0))?;
-        let found: Vec<String> = found.collect::<rusqlite::Result<_>>()?;
+        let found = self.rels(q)?;
         let mut stmt = self.conn.prepare_cached(&format!(
             "SELECT rel, kind, size, mtime_ns, taken, rating, flag FROM photos WHERE {OF_STEM}"
         ))?;
@@ -1186,6 +1191,7 @@ pub(crate) mod tests {
             tx.commit().unwrap();
             let all = Query::default();
             bench("photos", &|| index.photos("", true, &all).unwrap().len());
+            bench("paths", &|| index.rels(&all).unwrap().len());
             bench("folder", &|| {
                 index.photos("2025/trip 07", false, &all).unwrap().len()
             });

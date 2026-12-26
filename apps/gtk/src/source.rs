@@ -166,6 +166,12 @@ impl Source {
         })
     }
 
+    /// The paths of the library's photos, as Go to Photo ranks and shows them.
+    pub fn rels(&self) -> Result<Vec<String>> {
+        let q = &self.hiding(&Query::default(), "");
+        each!(self, l => l.rels(q))
+    }
+
     /// How many photos `q` matches on each day, or with a `gap` how many of the stacks that
     /// [`stacks_under`](Self::stacks_under) makes of them.
     pub fn timeline(&self, folder: &str, q: &Query, gap: Option<Duration>) -> Result<Timeline> {

@@ -305,6 +305,11 @@ impl Library {
         self.index_for(q)?.photos(folder, true, q)
     }
 
+    /// The paths alone of what [`photos_under`](Self::photos_under) finds in the whole library.
+    pub fn rels(&self, q: &Query) -> Result<Vec<String>> {
+        self.index_for(q)?.rels(q)
+    }
+
     /// The photos of the whole library that `q` matches, each with all its partners as the phone
     /// lists it ([`Index::pairs`]).
     pub fn pairs(&self, q: &Query) -> Result<Vec<Stack>> {
