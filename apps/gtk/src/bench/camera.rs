@@ -342,7 +342,11 @@ async fn waiting_drill(weak: std::rc::Weak<Window>, root: PathBuf, picture: Opti
         let title = banner.title().to_string();
         (banner.is_revealed() && title.starts_with(start)).then_some(title)
     };
-    let again = || within(banner.upcast_ref(), &|w| w.is::<gtk::Button>());
+    let again = || {
+        within(banner.upcast_ref(), &|w| {
+            w.is::<gtk::Button>() && w.is_mapped()
+        })
+    };
     let asked = async |answer: &str| {
         let never = "nothing asked before the shots were lost";
         let alert = soon(&win, 10, WAITING, never, || {
@@ -382,10 +386,18 @@ async fn waiting_drill(weak: std::rc::Weak<Window>, root: PathBuf, picture: Opti
     println!("bench camera-waiting said {said:?}");
     picture_of("waiting").await;
     click(again()).await;
-    glib::timeout_future(Duration::from_millis(600)).await;
-    if says("2 shots wait").is_none() {
-        failed("a try in vain lost a shot");
-    }
+    let never = "the banner never said without its button that the shots are tried again";
+    let saving = || says("Saving 2 shots…").filter(|_| again().is_none());
+    soon(&win, 10, WAITING, never, saving).await;
+    let asked_at = Instant::now();
+    let never = "a try in vain lost a shot, or its banner never said why it failed again";
+    let failed_again = || says("2 shots wait").filter(|_| again().is_some());
+    let said_again = soon(&win, 10, WAITING, never, failed_again).await;
+    println!(
+        "bench camera-waiting saving again same={} {:.0}",
+        said_again == said,
+        ms(asked_at)
+    );
     if window.toasts.up() {
         failed("a toast said over the tab what its banner says");
     }

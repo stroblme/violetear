@@ -40,6 +40,9 @@ const THUMB: u32 = 128;
 const STAGE: u32 = 1024;
 /// How long a window that closes waits for its session to land what the camera handed over.
 const FINISH: Duration = Duration::from_secs(5);
+/// How long the banner says at least that the shots that wait are being saved, since a try that fails
+/// again is over before anyone sees it.
+const SAVING: Duration = Duration::from_millis(800);
 /// How long a camera another program still holds is waited for, ten times.
 const BUSY: Duration = Duration::from_millis(200);
 const NO_CAMERA: &str = "Connect a Sony Alpha by USB with its USB Connection Mode set to PC Remote";
@@ -153,6 +156,8 @@ pub struct Camera {
     landing: RefCell<Arc<Mutex<Landing>>>,
     /// How the shots it keeps stand, by its last try.
     waiting: RefCell<Waiting>,
+    /// Whether they are tried again as Try Again was pressed.
+    saving: Cell<bool>,
     /// The toast that says so, while it stands.
     toast: RefCell<Weak<Up>>,
     /// Tells the tab the news of the session of that number.
@@ -412,6 +417,7 @@ impl Camera {
             commands: RefCell::default(),
             landing: RefCell::new(unlanded()),
             waiting: RefCell::default(),
+            saving: Cell::new(false),
             toast: RefCell::default(),
             tell,
             ready: RefCell::default(),
@@ -812,14 +818,19 @@ impl Camera {
         }
     }
 
-    /// Say in the banner how many shots wait to land and why.
+    /// Say in the banner how many shots wait to land and why, or with no button that they are being
+    /// saved while they are tried again.
     fn show_waiting(&self) {
         let (session, ftp) = (self.waiting.borrow(), self.ftp.waiting.borrow());
+        let saving = self.saving.get();
+        (self.banner).set_button_label((!saving).then_some("_Try Again"));
         let shots = match session.shots + ftp.shots {
             0 => {
                 self.hush();
                 return self.banner.set_revealed(false);
             }
+            1 if saving => return self.banner.set_title("Saving 1 shot…"),
+            n if saving => return self.banner.set_title(&format!("Saving {n} shots…")),
             1 => "1 shot waits".to_string(),
             n => format!("{n} shots wait"),
         };
@@ -837,22 +848,35 @@ impl Camera {
         self.banner.set_revealed(true);
     }
 
-    /// Try to land the shots that wait again.
+    /// Try to land the shots that wait again, which the banner says for [`SAVING`] at least.
     fn try_again(self: &Rc<Self>) {
-        if let Some(root) = self.root() {
-            self.land_in(root.join(&*self.folder.borrow()));
-        }
+        let Some(root) = self.root() else {
+            return;
+        };
+        let tried = self.land_in(root.join(&*self.folder.borrow()));
+        self.saving.set(true);
+        self.show_waiting();
+        let weak = Rc::downgrade(self);
+        glib::spawn_future_local(async move {
+            glib::timeout_future(SAVING).await;
+            let _ = tried.await;
+            if let Some(camera) = weak.upgrade() {
+                camera.saving.set(false);
+                camera.show_waiting();
+            }
+        });
     }
 
-    /// Land the shots in `folder` from now on, those that wait first.
-    fn land_in(self: &Rc<Self>, folder: PathBuf) {
+    /// Land the shots in `folder` from now on, those that wait first, whose try is over with the
+    /// answer.
+    fn land_in(&self, folder: PathBuf) -> glib::JoinHandle<Option<()>> {
         self.ftp.move_to(&folder);
         let (landing, tell) = (self.landing.borrow().clone(), self.tell.clone());
         let nth = self.session.get();
         glib::spawn_future_local(off_thread("camera", move || {
             let say = |news| _ = tell.unbounded_send((nth, news));
             lock(&landing).move_to(folder, &say);
-        }));
+        }))
     }
 
     /// Show a shot that landed at the end of the strip and on the stage.
