@@ -48,15 +48,16 @@ impl Window {
         {
             crate::camera::land_left(self);
         }
-        // Nor does the analysis pass go on after its worker.
+        // Nor does the analysis pass or a walk go on after their worker.
         if matches!(event, Event::WorkerGone(_)) {
             self.count_batch(0, 0);
+            self.walking.take();
         }
         self.palette.heard(&event);
-        if let Event::Removed(rel) = &event {
         if let Event::Changed(rel) | Event::Removed(rel) = &event {
             self.folders.heard(rel);
         }
+        if let Event::Removed(rel) = &event {
             // A photo renamed and then removed before the index heard of either goes by its old
             // name alone.
             let renamed = self.grid().and_then(|g| g.renamed_from(rel));
@@ -68,6 +69,7 @@ impl Window {
             Event::Walked | Event::Changed(_) | Event::Removed(_) | Event::Folders => {
                 self.refresh_soon()
             }
+            Event::Walking(on) => drop(self.walking.replace(on.then(|| self.busy.start()))),
             // Hashes and quality scores, which the similar photos and quality views wait for.
             Event::Analysed {
                 measured,

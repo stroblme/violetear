@@ -172,8 +172,10 @@ impl Window {
         events: std::sync::mpsc::Receiver<colibri_core::Event>,
     ) {
         self.opened.set(self.opened.get() + 1);
-        // The pass of the library before never says it ended, as its events no longer land.
+        // The pass and the walk of the library before never say they ended, as its events no
+        // longer land.
         self.count_batch(0, 0);
+        self.walking.take();
         self.library.replace(Some(Arc::new(source)));
         events::start(self, events, self.opened.get());
         crate::content::share(&self.shell);

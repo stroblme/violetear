@@ -34,6 +34,9 @@ use no_content::{Model, Pass};
 pub enum Event {
     /// The walk over the whole library has finished.
     Walked,
+    /// The worker starts (`true`) or is done (`false`) walking folders the watcher's news has it
+    /// walk, the whole library or a folder moved in, which the open's own walk never says.
+    Walking(bool),
     /// A photo or its sidecar changed, or a photo appeared.
     Changed(String),
     Removed(String),
@@ -655,9 +658,14 @@ fn work(
         };
         let done = match msg {
             Msg::Stop => break,
-            Msg::News(News::Rescan) => worker.walk("").map(|()| {
-                let _ = events.send(Event::Walked);
-            }),
+            Msg::News(News::Rescan) => {
+                let _ = events.send(Event::Walking(true));
+                let walked = worker.walk("");
+                let _ = events.send(Event::Walking(false));
+                walked.map(|()| {
+                    let _ = events.send(Event::Walked);
+                })
+            }
             Msg::Rescan => {
                 let walked = worker.walk("");
                 if !matches!(walked, Err(Error::Cancelled)) {
@@ -665,7 +673,14 @@ fn work(
                 }
                 walked
             }
-            Msg::News(News::Paths(paths)) => worker.take(&paths),
+            Msg::News(News::Paths(paths)) => {
+                let mut walking = false;
+                let taken = worker.take(&paths, &mut walking);
+                if walking {
+                    let _ = events.send(Event::Walking(false));
+                }
+                taken
+            }
             Msg::Content(content) => worker.set_content(content),
         };
         unanalysed = true;
@@ -735,8 +750,9 @@ impl Worker<'_> {
     }
 
     /// Take in what the watcher says changed: a path that is or was a folder is walked, and a
-    /// photo or sidecar has its photo's row brought up to date.
-    fn take(&mut self, paths: &[PathBuf]) -> Result<()> {
+    /// photo or sidecar has its photo's row brought up to date. The first walk says that it starts
+    /// and sets `walking`.
+    fn take(&mut self, paths: &[PathBuf], walking: &mut bool) -> Result<()> {
         self.lacking = None;
         let mut photos = Vec::new();
         let mut seen = HashSet::new();
@@ -746,6 +762,9 @@ impl Worker<'_> {
                 continue;
             };
             if path.is_dir() || self.index.has_folder(&rel)? {
+                if !std::mem::replace(walking, true) {
+                    let _ = self.events.send(Event::Walking(true));
+                }
                 self.walk(&rel)?;
                 continue;
             }
@@ -1070,11 +1089,21 @@ mod tests {
         // An empty folder, which no photo's news tells of.
         let empty = || library.folders().unwrap().contains(&"Empty".to_string());
         fs::create_dir(path("Empty")).unwrap();
-        until(&events, &Event::Folders);
+        let heard = until(&events, &Event::Folders);
+        // Its walk says that it starts and ends.
+        assert!(heard.contains(&Event::Walking(true)), "{heard:?}");
+        assert_eq!(events.recv(), Ok(Event::Walking(false)));
         assert!(empty());
         fs::remove_dir(path("Empty")).unwrap();
         until(&events, &Event::Folders);
         assert!(!empty());
+        // So does the whole library's once the kernel dropped news.
+        library.inbox.send(Msg::News(News::Rescan)).unwrap();
+        let heard = until(&events, &Event::Walked);
+        assert!(
+            heard.ends_with(&[Event::Walking(true), Event::Walking(false), Event::Walked]),
+            "{heard:?}"
+        );
     }
 
     #[test]

@@ -86,6 +86,8 @@ pub struct Window {
     /// The operation bar's hold from opening a library until its first walk has landed,
     /// meanwhile the grid never says it is empty.
     pub(crate) loading: RefCell<Option<Operation>>,
+    /// Its hold while the worker walks folders again, as for one moved in.
+    pub(crate) walking: RefCell<Option<Operation>>,
     /// The analysis pass while it has photos left: when its first batch landed, the photos it has
     /// measured since it started and those left (`analysis.rs`).
     pub(crate) analysing: Cell<Option<(Instant, usize, usize)>>,
@@ -329,6 +331,7 @@ impl Window {
             status,
             busy,
             loading: RefCell::default(),
+            walking: RefCell::default(),
             analysing: Cell::default(),
             recent,
             toasts,

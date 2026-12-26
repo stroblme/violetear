@@ -11,6 +11,7 @@
 use crate::decodes;
 use crate::item::Item;
 use crate::source::Source;
+use crate::statusbar::Operation;
 use crate::window::Window;
 use crate::work::off_thread;
 use colibri_core::develop::{Params, geometry};
@@ -114,9 +115,20 @@ pub fn operation(
         std::mem::forget(tab.clone());
         Some(tab.upcast())
     });
+    // The operation bar fills by the pages drawn.
+    let busy: Rc<RefCell<Option<Operation>>> = Rc::default();
+    let (held, weak) = (busy.clone(), Rc::downgrade(window));
+    op.connect_begin_print(move |_, _| {
+        held.replace(weak.upgrade().map(|w| w.busy.start()));
+    });
+    let held = busy.clone();
+    op.connect_end_print(move |_, _| drop(held.take()));
     let (drawn, filled, failures) = (pages.clone(), fill.clone(), failed.clone());
     op.connect_draw_page(move |op, context, n| {
         if let Some(page) = drawn.get(n as usize) {
+            if let Some(busy) = &*busy.borrow() {
+                busy.fill(f64::from(n) / drawn.len() as f64);
+            }
             draw_page(op, context, page, filled.get(), &failures);
         }
     });

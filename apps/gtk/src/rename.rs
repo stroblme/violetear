@@ -187,15 +187,18 @@ impl Rename {
         });
     }
 
-    /// Plan the entry's text on a worker and show the newest plan as it lands.
+    /// Plan the entry's text on a worker, which the operation bar shows, and show the newest plan as
+    /// it lands.
     fn replan(self: &Rc<Self>) {
         let ticket = self.ticket.get() + 1;
         self.ticket.set(ticket);
         let (library, rels) = (self.library.clone(), self.rels.clone());
         let template = self.entry.text();
+        let busy = self.window.upgrade().map(|w| w.busy.start());
         let weak = Rc::downgrade(self);
         glib::spawn_future_local(async move {
             let planned = off_thread("rename", move || library.rename_plan(&rels, &template)).await;
+            drop(busy);
             if let Some(rename) = weak.upgrade().filter(|r| r.ticket.get() == ticket) {
                 match planned {
                     Some(Ok(plan)) => rename.show(plan),
