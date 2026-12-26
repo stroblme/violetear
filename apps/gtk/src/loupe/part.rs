@@ -75,21 +75,17 @@ pub(super) fn render(held: &mut Held, job: Box<Job>) -> Option<Frame> {
     });
     if !covers {
         *held = None;
-        let part = |lens: LensInfo, params: &Params| {
-            Pipeline::part(&job.whole, job.scale, lens, params, job.out)
+        let part = |params: &Params| {
+            Pipeline::part(&job.whole, job.scale, job.lens.clone(), params, job.out)
                 .inspect_err(|e| tracing::warn!("Cannot render the part in view: {e}"))
                 .ok()
                 .map(|part| part.with_raw(job.kind == Kind::Raw))
         };
         let before = match &original {
-            Some(params) => Some(part(LensInfo::default(), params)?),
+            Some(params) => Some(part(params)?),
             None => None,
         };
-        *held = Some((
-            Arc::downgrade(&job.whole),
-            part(job.lens, &job.params)?,
-            before,
-        ));
+        *held = Some((Arc::downgrade(&job.whole), part(&job.params)?, before));
     }
     let (_, edit, before) = held.as_mut()?;
     let out = edit.render(&job.params);
@@ -337,5 +333,32 @@ impl Loupe {
     #[cfg(feature = "bench")]
     pub fn part_settled(&self) -> bool {
         self.preview.part.floor.get() == self.preview.part.asked.get()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::loupe::split::tests::{case, pixels};
+
+    #[test]
+    fn the_original_side_of_a_part_is_corrected_for_the_lens_s_distortion() {
+        let (whole, lens, [distortion, edited]) = case();
+        let show = |params: &Params, split| {
+            let job = Job {
+                rel: String::new(),
+                whole: whole.clone(),
+                lens: lens.clone(),
+                kind: Kind::Image,
+                params: params.clone(),
+                scale: 1.0,
+                out: [20, 20, 200, 150],
+                part: [0.0, 0.0, 1.0, 1.0],
+                split,
+                seq: 0,
+            };
+            pixels(&render(&mut None, Box::new(job)).unwrap().texture)
+        };
+        assert!(show(&edited, Some(1.0)) == show(&distortion, None));
     }
 }

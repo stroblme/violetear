@@ -216,7 +216,7 @@ fn render(held: &mut Held, job: Box<Job>) -> Frame {
         *held = None;
         let raw = job.kind == Kind::Raw;
         let edit = Pipeline::new((*job.input).clone())
-            .with_lens(job.lens)
+            .with_lens(job.lens.clone())
             .with_raw(raw);
         let profile = edit.lens_profile().map(String::from);
         *held = Some(Pipelines {
@@ -237,8 +237,11 @@ fn render(held: &mut Held, job: Box<Job>) -> Frame {
     match job.split {
         Some(at) => {
             let raw = job.kind == Kind::Raw;
-            let original = (pipelines.original)
-                .get_or_insert_with(|| Pipeline::new((*job.input).clone()).with_raw(raw));
+            let original = pipelines.original.get_or_insert_with(|| {
+                Pipeline::new((*job.input).clone())
+                    .with_lens(job.lens.clone())
+                    .with_raw(raw)
+            });
             let before = color::to_srgb8(original.render(&split::original(&job.params, job.kind)));
             split::splice(&mut bytes, &before, width, (at * f64::from(width)).round());
         }
@@ -604,5 +607,29 @@ impl Loupe {
             size,
             self.preview.ms.get(),
         )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::loupe::split::tests::{case, pixels};
+
+    #[test]
+    fn the_original_side_of_a_preview_is_corrected_for_the_lens_s_distortion() {
+        let (input, lens, [distortion, edited]) = case();
+        let show = |params: &Params, split| {
+            let job = Job {
+                rel: String::new(),
+                input: input.clone(),
+                lens: lens.clone(),
+                kind: Kind::Image,
+                params: params.clone(),
+                split,
+                seq: 0,
+            };
+            pixels(&render(&mut None, Box::new(job)).texture)
+        };
+        assert!(show(&edited, Some(1.0)) == show(&distortion, None));
     }
 }

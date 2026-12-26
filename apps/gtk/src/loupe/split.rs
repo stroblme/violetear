@@ -3,13 +3,14 @@
 //! Before and After turns it on and off, and the divider stays where it was dragged while it is on.
 //!
 //! The render thread lays the two together in each render (`preview.rs`, `part.rs`), the
-//! original through the edit's geometry alone, so both halves line up with the same crop and
-//! rotation, and the divider is drawn over the photo with the tools (`overlay.rs`).
+//! original through the edit's geometry and its correction of the lens's distortion alone, so both
+//! halves line up everywhere, and the divider is drawn over the photo with the tools
+//! (`overlay.rs`).
 
 use super::Loupe;
 use super::stage::stroke;
 use colibri_core::Kind;
-use colibri_core::develop::Params;
+use colibri_core::develop::{Lens, Params};
 use gtk::prelude::*;
 use gtk::{cairo, graphene};
 use std::cell::Cell;
@@ -56,11 +57,17 @@ impl Split {
     }
 }
 
-/// What the original side shows of a photo of `kind` edited with `params`: its baseline with its
-/// geometry.
+/// What the original side shows of a photo of `kind` edited with `params`: its baseline with what
+/// of the edit moves the photo's content, its geometry and the lens's distortion.
 pub(super) fn original(params: &Params, kind: Kind) -> Params {
     Params {
         geometry: params.geometry,
+        lens: Lens {
+            tca: false,
+            vignetting: false,
+            manual_vignetting: 0.0,
+            ..params.lens
+        },
         ..Params::baseline(kind)
     }
 }
@@ -239,5 +246,63 @@ impl Loupe {
     #[cfg(feature = "bench")]
     pub fn before(&self) -> bool {
         self.preview.before.get()
+    }
+}
+
+#[cfg(test)]
+pub(super) mod tests {
+    use colibri_core::develop::{Lens, LensInfo, Params, Rgba32F};
+    use gtk::gdk;
+    use gtk::prelude::*;
+    use std::sync::Arc;
+
+    /// A photo of diagonal stripes with the RF 24-105 at 24 mm, an edit that corrects no more than
+    /// its distortion, and one that changes the light and the colours too. The original beside
+    /// the second is the photo as the first shows it.
+    pub fn case() -> (Arc<Rgba32F>, LensInfo, [Params; 2]) {
+        let (width, height) = (600, 400);
+        let stripe = |i: u32| ((i % width + i / width) / 8 % 2) as f32 * 0.5 + 0.1;
+        let photo = Rgba32F {
+            width,
+            height,
+            data: (0..width * height)
+                .flat_map(|i| [stripe(i), 0.3, 0.2, 1.0])
+                .collect(),
+        };
+        let lens = LensInfo {
+            make: "Canon".into(),
+            model: "Canon EOS R6".into(),
+            lens: "RF24-105mm F4 L IS USM".into(),
+            focal_mm: Some(24.0),
+            aperture: Some(4.0),
+        };
+        let corrected = Lens {
+            enabled: true,
+            ..Lens::default()
+        };
+        let distortion = Params {
+            lens: Lens {
+                tca: false,
+                vignetting: false,
+                ..corrected
+            },
+            ..Params::default()
+        };
+        let edited = Params {
+            lens: Lens {
+                manual_vignetting: 0.5,
+                ..corrected
+            },
+            exposure: 1.0,
+            ..Params::default()
+        };
+        (Arc::new(photo), lens, [distortion, edited])
+    }
+
+    pub fn pixels(texture: &gdk::Texture) -> Vec<u8> {
+        let stride = 4 * texture.width() as usize;
+        let mut pixels = vec![0; stride * texture.height() as usize];
+        texture.download(&mut pixels, stride);
+        pixels
     }
 }
