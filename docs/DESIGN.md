@@ -43,6 +43,8 @@ It follows the [GNOME Human Interface Guidelines](https://developer.gnome.org/hi
   The others are read on a thread per core and written by the worker in transactions of 256 photos in walk order.
   Each stat is taken before its file is read, so a file changed meanwhile keeps a stale stat and is read again on the watcher's news of it.
   A link is followed as accent follows one, never into the library, a folder above the link, a kernel tree or a FUSE mount, and only once to each target.
+  A photo shows once whatever file links to it lie in the library (user decision 2026-12-26), so a file link is left out where the walk lists its file itself or another link to that file comes first by its path, told by the file's device and inode, while a hard link stays a photo of its own.
+  That takes the whole library to tell, so a walk of a folder that holds a link and the watcher's news of one walk all of it, which a library without links never does.
   A photo whose name, or that of a folder it lies in, is no UTF-8 gets no row, since the index and a host's link hold names in UTF-8, so the walk of an open counts such photos and says so once (`Event::Unnamed`).
 - **A walk reports what it wrote**, every row it wrote or deleted reaching the window as `Event::Changed` or `Event::Removed` before `Event::Walked`, since the watcher's news of the same change then finds the row up to date.
   A folder the watcher sees made or removed comes as `Event::Folders`, since an empty one has no photo to tell of it.
@@ -609,6 +611,12 @@ It follows the [GNOME Human Interface Guidelines](https://developer.gnome.org/hi
   An upload whose content its folder holds already, told as an import tells a duplicate, is let go of, since the camera sends a file again where its link dropped before the answer, and a RAW that comes with such a JPEG lands beside the one found.
   In a folder of 5,000 photos that took about 10 ms a shot, and about 35 ms where all have one size, as uncompressed RAWs do, whose first 64 KiB each are read once, which took 4.5 s from a busy SSD (2026-12-24).
   A shot read over USB or PTP/IP is not compared, as the camera hands each over once, while a file fetched from its card is compared as an upload is.
+- **An original takes its small copy's place** (`import::other_size`), as an a7C II with its Remote Shoot Setting at 2M sends a JPEG of 1616 by 1080 at once and FTP Transfer the original later (user decision 2026-12-26).
+  It keeps the small copy's name and sidecar, so its rating, flag, label, tags, caption and place stay, and a RAW that comes with it lands beside it under the same name.
+  The two are of one shot as partners are, both JPEGs of one shape but for the camera's rounding to blocks of 16 pixels, and the small copy holds the EXIF thumbnail and the colour profile the original holds, which a save of colibri's drops and adds, so one edited and saved over stays and the original lands beside it.
+  The small copy goes to the Trash through GIO as a deleted photo does, and where the Trash refuses it, as GIO does on a `/tmp` of tmpfs, or on the phone, whose core has none, both stay as before.
+  A copy of it lies beside its name as `.colibri-small-<name>` until the original landed, so a landing that fails puts it back, one a crash cut short is finished by the shot's next landing, and a walk removes such a copy once it is a day old.
+  A small copy that comes after its original is let go of, and its partner lands beside the original.
 - **Packages** are a `.deb` and an `.rpm` (user decision 2026-12-26), which `make deb` and `make rpm` pack from what `make install` puts under `/usr`, with both servers required and the symbols in a package of their own.
   The distribution's own tools name the libraries the binaries link, so a package is built on the distribution it is for, which `build-aux/native-package.sh` does in a container.
   The script then installs it in a fresh container over an older version of itself, opens a generated library and takes the package away again, which has to leave no file behind.
@@ -1225,6 +1233,7 @@ It follows the [GNOME Human Interface Guidelines](https://developer.gnome.org/hi
 - Save As and the batch dialog share their rows (`edit/export.rs`), an export preset to start from, the format and a JPEG's quality, the size, what metadata goes along and a watermark's text, corner, opacity and colour.
   The size is the original's, a long or a short edge in pixels or a box to fit inside.
   A save with a preset picked is in sRGB, and one with None keeps the original's colour space.
+  Save As says so under the preset while one is picked for a photo in a space of its own (user decision 2026-12-26), as `export::own_space` reads it on a worker the way a save does, while the batch dialog says nothing, since the index holds no photo's space.
 - Picking an export preset fills the rows, which stay editable, and None puts back what a save does without one.
   Each dialog starts at the export preset the library's last save picked, kept for that library in the state directory beside its recent photos and not in the config, or at None where that preset has been deleted since (user decision 2026-12-22).
   Save as Preset… keeps the rows in the config's `export_preset` tables in place of one of the same name, and Delete asks first, since a toast's Undo would lie out of reach behind the dialog.
@@ -1266,6 +1275,7 @@ It follows the [GNOME Human Interface Guidelines](https://developer.gnome.org/hi
   Only a setting's newest pick waits those five seconds, so a later pick or the camera taking the value ends an earlier one's wait, and the toast names both values, as "The camera kept Aperture at f/5.6 instead of f/5".
   A dropdown pops its list up with the choice selected in its middle, as near as the list's ends allow, and the keyboard on it (user decision 2026-12-23), where GTK would leave the list at its top, so the strip scrolls the popup's own list there before its first frame is painted.
 - Under it the session's shots stand in a row as they land, the newest last and scrolled into view, and a click opens one in the loupe, while a new session starts a row of its own.
+  An original that took its small copy's place shows in that one's tile.
 - A bar at the bottom names the camera connected and says whether over Wi-Fi, shows the folder shots land in, the grid's when the tab first opens or another of the library chosen through its button, and holds Shoot (`F12`, Lightroom's key for it), which works while the camera is connected.
   It neither counts the shots nor names the last one's path (user decision 2026-12-23), since each tile of the row gives its path as a tooltip.
   Where its texts would be cut to a letter or two, as in a narrow window, it takes a second line for Shoot, and since the length of a text decides nothing there, the live view keeps its height as the texts change.
