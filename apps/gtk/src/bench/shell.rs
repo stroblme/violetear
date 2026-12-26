@@ -431,7 +431,8 @@ async fn settled(window: &Window) -> Option<()> {
 
 /// Shells of no library with a program in each, kept as Cancel answers the window closing, a
 /// library elsewhere landing and one opening, and ended as Close answers. Without `colibri-cli` a
-/// library's shell ends with the window too, and Cancel then keeps the edits not saved beside it.
+/// library's shell ends with the window too, and Cancel then keeps the edits not saved beside it,
+/// as the window closes and as a library elsewhere lands in place of the one open.
 async fn leave(window: &Rc<Window>) {
     let root = std::env::var_os("HEADLESS_DIR").map(|dir| PathBuf::from(dir).join("copy"));
     let root = root.unwrap_or_default();
@@ -446,12 +447,10 @@ async fn leave(window: &Rc<Window>) {
     }
     // A library elsewhere asks as its connection lands, whatever started while it was made.
     let served = Dav::start(&root, true);
-    let url = served.url.clone();
-    let connected = off_thread("dav", move || DavLibrary::open(&url, "test", "secret"));
-    let Some(Ok((library, events))) = connected.await else {
+    let address = served.url.trim_end_matches('/');
+    if !land(window, &served).await {
         return fail(window, "the test server never served the library");
-    };
-    window.show_source(Source::Dav(Detached::new(library)), events);
+    }
     let landing = asked(window, "cancel").await;
     let kept = (window.terminals().len(), window.library().is_some());
     println!(
@@ -514,9 +513,79 @@ async fn leave(window: &Rc<Window>) {
         if closing.as_deref() != Some("Close Window? This ends sleep 32") || edits != 1 {
             return fail(window, "a Cancel of the closing window lost an edit");
         }
+        let connects = connect_here(window, address);
+        land(window, &served).await;
+        let landing = asked(window, "cancel").await;
+        let kept = (window.edit.unsaved_count(), window.terminals().len());
+        let open = window.is_open(&root.display().to_string());
+        println!(
+            "bench shell in-place connects={connects} landing={landing:?} edits={} kept={} open={open}",
+            kept.0, kept.1
+        );
+        if !connects
+            || landing.as_deref() != Some("Close Terminal? This ends sleep 32")
+            || kept != (1, 1)
+            || !open
+        {
+            return fail(
+                window,
+                "a library elsewhere took another's place without asking, or its Cancel lost something",
+            );
+        }
         return give_up(window, &root).await;
     }
+    // With nothing to ask it takes the place at once, and the same one again once it may.
+    connect_here(window, address);
+    land(window, &served).await;
+    let landed = || window.is_open(address) && window.shell.windows().len() == 1;
+    let first = landed();
+    if shell(window, Some(33)).await.is_none() {
+        return fail(
+            window,
+            "the shell beside a library elsewhere never ran its sleep",
+        );
+    }
+    land(window, &served).await;
+    let again = asked(window, "close").await;
+    let ended = until(Duration::from_secs(5), || {
+        (crate::terminal::held_listing().is_empty()).then_some(())
+    });
+    let ended = ended.await.is_some() && window.terminals().is_empty();
+    println!(
+        "bench shell took first={first} again={again:?} ended={ended} open={}",
+        landed()
+    );
+    if !(first && ended && landed())
+        || again.as_deref() != Some("Close Terminal? This ends sleep 33")
+    {
+        return fail(
+            window,
+            "a library elsewhere never took the place it was given",
+        );
+    }
     quit(&window.window.downgrade());
+}
+
+/// Ask for the library at `address`, one elsewhere, in place of the one open, as Shift+Return
+/// does, and answer whether it connects at once.
+fn connect_here(window: &Rc<Window>, address: &str) -> bool {
+    let connects = Rc::new(std::cell::Cell::new(false));
+    let went = connects.clone();
+    window.here.set(true);
+    window.leave_for(address, move |_| went.set(true));
+    window.here.set(false);
+    connects.get()
+}
+
+/// Connect to the library `served` and hand it to `window` as a connection that lands does.
+async fn land(window: &Rc<Window>, served: &Dav) -> bool {
+    let url = served.url.clone();
+    let connected = off_thread("dav", move || DavLibrary::open(&url, "test", "secret"));
+    let Some(Ok((library, events))) = connected.await else {
+        return false;
+    };
+    window.show_source(Source::Dav(Detached::new(library)), events);
+    true
 }
 
 /// What a window asks as it closes over a program, an edit not saved and a shot that cannot be

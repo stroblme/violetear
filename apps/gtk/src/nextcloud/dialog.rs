@@ -459,7 +459,7 @@ impl Dialog {
         window.leave_for(&address.clone(), move |window| {
             let (window, account, address) = (window.clone(), account.clone(), address.clone());
             let (password, weak, from) = (password.clone(), weak.clone(), from.clone());
-            // Only here, as a question before it may be answered Cancel.
+            // Only here, as another window may have the library.
             if let Some((button, why)) = &from {
                 button.set_sensitive(false);
                 say(why, "");

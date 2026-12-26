@@ -172,9 +172,8 @@ impl Connect {
         self.why.set_visible(!why.is_empty());
     }
 
-    /// Connect to the address on a worker, once the window has let go of edits not saved in the
-    /// library open, showing each step until it lands, or close where a window has the library
-    /// open or connects to it.
+    /// Connect to the address on a worker, showing each step until it lands, or close where a
+    /// window has the library open or connects to it.
     fn start(self: &Rc<Self>, window: &Rc<Window>) {
         let Ok(url) = self.url() else {
             return;

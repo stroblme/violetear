@@ -79,12 +79,11 @@ impl Window {
     /// already. The answer is whether such a window has it. A library opened from a window that has
     /// another lands in a window of its own (`show_source`), so `go` runs at once, and so it does
     /// for the same library, which keeps its edits, and where none is open, as at startup, so the
-    /// first frame already shows the library. Where [`Window::here`] asks for it in place of the
-    /// library open, `go` waits until edits not saved are given up and the sidecar writes on
-    /// their way have landed, awaited for a library elsewhere, whose writes cross a link. Wherever
-    /// the library lands here, a program running in a shell that ends for it is asked about first,
-    /// though for one elsewhere where none is open only as it lands (`show_source`), as a program
-    /// may start while it connects.
+    /// first frame already shows the library, once a program in a shell that ends for it may.
+    /// Where [`Window::here`] asks for it in place of the library open, `go` waits until that and
+    /// the edits not saved are given up and the sidecar writes on their way have landed. For a
+    /// library elsewhere `go` always runs at once, as all of this comes as it lands
+    /// (`show_source`), since a program, an edit or a shot may come while it connects.
     pub(crate) fn leave_for(
         self: &Rc<Self>,
         address: &str,
@@ -107,6 +106,11 @@ impl Window {
             return true;
         }
         let replace = self.here.get() && self.library().is_some() && !self.is_open(address);
+        if crate::shell::elsewhere(address) {
+            self.replace.set(replace);
+            go(self);
+            return false;
+        }
         if !replace {
             // Whatever an ask before decided for a library that never landed.
             self.replace.set(false);
@@ -116,9 +120,7 @@ impl Window {
                 (true, _) => crate::terminal::leave(self, Some(address), |window| {
                     crate::camera::leave(window, go);
                 }),
-                (false, None) if !crate::shell::elsewhere(address) => {
-                    crate::terminal::leave(self, Some(address), go)
-                }
+                (false, None) => crate::terminal::leave(self, Some(address), go),
                 (false, _) => go(self),
             }
             return false;
@@ -282,20 +284,31 @@ impl Window {
     /// Show `source`, opened with its `events`, in place of the library before it where
     /// [`Window::replace`] asks for that or none is open, else in a window of its own, and make
     /// it the newest recent library and the one reopened at startup. A connection that lands
-    /// once another window has opened the library is let go and that window raised, and so is one
-    /// that lands where none is open, once a Cancel keeps a program in a shell that ends for it.
+    /// once another window has opened the library is let go and that window raised. One that lands
+    /// here first asks about what it ends ([`Self::give_up`]) and is let go by a Cancel.
     pub(crate) fn show_source(
         self: &Rc<Self>,
         source: Source,
         events: std::sync::mpsc::Receiver<colibri_core::Event>,
     ) {
         let address = source.address();
-        let lands = self.library().is_none() && self.shell.window_of(&address).is_none();
-        if lands && crate::shell::elsewhere(&address) {
-            let land = move |window: &Rc<Self>| window.land(source, events);
-            return crate::terminal::leave(self, Some(&address), land);
+        let same = self.is_open(&address);
+        let here = same || self.library().is_none() || self.replace.get();
+        let taken = !same && self.shell.window_of(&address).is_some();
+        if !crate::shell::elsewhere(&address) || !here || taken {
+            return self.land(source, events);
         }
-        self.land(source, events);
+        // Not left behind by a Cancel, for the next library to land.
+        self.replace.set(false);
+        let land = move |window: &Rc<Self>| {
+            window.replace.set(true);
+            window.land(source, events);
+        };
+        match same {
+            // Its edits stay, as the same library opened again keeps them.
+            true => crate::terminal::leave(self, Some(&address), land),
+            false => self.give_up(Some(&address), land),
+        }
     }
 
     /// [`Self::show_source`] with nothing left to ask.
