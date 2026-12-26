@@ -66,12 +66,14 @@ enum class Obstacle {
 /** What stands in the way of a search now, `null` where there is a network to look in. */
 suspend fun obstacle(): Obstacle? = withContext(Dispatchers.IO) {
     when {
-        // Android refuses the socket itself without the permission INTERNET, so nothing has to be sent to find out.
-        runCatching { DatagramSocket().close() }.isFailure -> Obstacle.Barred
+        barred() -> Obstacle.Barred
         around().isEmpty() -> Obstacle.Offline
         else -> null
     }
 }
+
+/** Whether Android refuses this app every connection. It refuses the socket itself without the permission INTERNET, so nothing has to be sent to find out. */
+internal fun barred(): Boolean = runCatching { DatagramSocket().close() }.isFailure
 
 /** The hosts [around] that take a connection where a camera does. They are sent nothing. */
 internal suspend fun answering(): List<String> = withContext(asking) {

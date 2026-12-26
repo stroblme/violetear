@@ -12,11 +12,16 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.lifecycleScope
+import androidx.lifecycle.repeatOnLifecycle
+import io.github.stroblme.colibri.content.Content
 import io.github.stroblme.colibri.ui.ColibriTheme
 import io.github.stroblme.colibri.ui.LibrariesScreen
 import io.github.stroblme.colibri.ui.LibraryScreen
 import io.github.stroblme.colibri.ui.Pages
 import io.github.stroblme.colibri.ui.SettingsScreen
+import kotlinx.coroutines.launch
 
 /** The Libraries screen, or the library open, or the settings over either. */
 class MainActivity : ComponentActivity() {
@@ -31,10 +36,16 @@ class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         Native.setUp()
+        Content.load(this)
         enableEdgeToEdge()
         // Before anything is drawn, so the Libraries screen does not flash up on the way to the library.
         model.start()
         if (savedInstanceState == null) ask(intent)
+        lifecycleScope.launch {
+            repeatOnLifecycle(Lifecycle.State.STARTED) {
+                Content.follow()
+            }
+        }
         setContent {
             ColibriTheme {
                 val state by model.state.collectAsState()
