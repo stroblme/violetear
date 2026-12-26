@@ -62,7 +62,7 @@ READELF ?= $(ANDROID_NDK_HOME)/toolchains/llvm/prebuilt/linux-x86_64/bin/llvm-re
 
 .DEFAULT_GOAL := all
 .PHONY: all core gtk gtk-bench cli dist server requirements install-requirements install uninstall icons world \
-        run test fmt fmt-check clippy check xvfb smoke drills shot library help android-tools android bindings apk apk-release android-test android-check
+        run test fmt fmt-check clippy check validate xvfb smoke drills shot library help android-tools android bindings apk apk-release android-test android-check
 
 ## all: build everything, core plus the desktop app and colibri-cli
 all: core gtk cli
@@ -263,6 +263,11 @@ clippy:
 
 ## check: the pre-flight gate
 check: fmt-check clippy test drills
+
+## validate: check the desktop file and the AppStream metainfo
+validate:
+	desktop-file-validate data/$(APP_ID).desktop
+	appstreamcli validate --no-net data/$(APP_ID).metainfo.xml
 
 ## library: generate the test library (LIBRARY=/tmp/<name> for a scratch copy a drill may write into)
 library:
