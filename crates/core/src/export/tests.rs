@@ -613,7 +613,8 @@ fn a_batch_never_writes_a_photo_over_itself() {
     let before = Etag::of(&source).unwrap();
     let refused = Err(Error::Itself(source.display().to_string()));
     let sources = [source.clone()];
-    assert_eq!(destinations(&sources, dir.path(), &opts)[0], refused);
+    let read = NameFields::default();
+    assert_eq!(destinations(&sources, &read, dir.path(), &opts)[0], refused);
     let go = AtomicBool::new(false);
     let results = export_batch(
         &sources,
@@ -1112,6 +1113,34 @@ fn a_batch_template_makes_folders_and_counts_in_capture_order() {
     let year = chrono::Local::now().format("%Y").to_string();
     assert_eq!(results[1], Ok(out.join("2025/trip_01.jpg")));
     assert_eq!(results[0], Ok(out.join(year).join("trip_02.jpg")));
+}
+
+/// A template tried after another names the photos by what the first one read of them.
+#[test]
+fn a_batch_reads_its_photos_once_for_every_template() {
+    let dir = tempfile::tempdir().unwrap();
+    let source = photo(dir.path());
+    let read = NameFields::default();
+    let named = |template: &str| {
+        let opts = ExportOptions {
+            template: template.into(),
+            ..ExportOptions::default()
+        };
+        destinations(
+            std::slice::from_ref(&source),
+            &read,
+            Path::new("/out"),
+            &opts,
+        )
+        .remove(0)
+    };
+    assert_eq!(named("{year}"), Ok("/out/2025.jpg".into()));
+    // Its EXIF gone, a second read would name it by its mtime and no camera.
+    std::fs::write(&source, b"no longer a photo").unwrap();
+    assert_eq!(
+        named("{year}-{camera}"),
+        Ok("/out/2025-Canon EOS R6.jpg".into())
+    );
 }
 
 /// A 24 MP JPEG export on the P-cores of a release build:

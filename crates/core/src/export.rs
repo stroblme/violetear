@@ -13,6 +13,7 @@ use std::io::{Cursor, Seek, Write};
 use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::{Mutex, PoisonError};
 
 use serde::{Deserialize, Serialize};
 use tiff::encoder::colortype::{ColorType, RGB16, RGBA16};
@@ -567,7 +568,7 @@ pub fn export_batch(
     cancel: &AtomicBool,
     progress: impl Fn(usize) + Sync,
 ) -> Vec<Result<PathBuf>> {
-    let dests = destinations(sources, dest_dir, opts);
+    let dests = destinations(sources, &NameFields::default(), dest_dir, opts);
     let save = |i: usize| {
         let taken = |dest| dests[..i].iter().any(|d| d.as_ref().ok() == Some(dest));
         match &dests[i] {
@@ -683,25 +684,39 @@ pub(crate) fn available_memory() -> Option<u64> {
     Some(kb * 1024)
 }
 
+/// What a batch's names are made from, each photo's name, capture time and camera, which
+/// [`destinations`] reads from the photos the first time and keeps, so planning a template as it is
+/// typed reads each photo's EXIF once.
+#[derive(Default)]
+pub struct NameFields(Mutex<Option<Vec<rename::Group>>>);
+
 /// Where each of `sources` goes in `dest_dir`, named as [`export_batch`] says. Partners, files of
 /// one folder that share a stem, are named alike, as an import names them, and a source that is
 /// gone fails alone, as its export would, as does one the name would save over itself, which a
-/// batch never does. A dialog shows what its template makes of a photo by it.
+/// batch never does. A dialog shows what its template makes of a photo by it, and keeps `read`.
 pub fn destinations(
     sources: &[PathBuf],
+    read: &NameFields,
     dest_dir: &Path,
     opts: &ExportOptions,
 ) -> Vec<Result<PathBuf>> {
-    let template = Template::parse(&opts.template);
-    let there = sources.iter().filter(|s| s.exists()).cloned().collect();
-    let (template, groups) = match template.and_then(|t| Ok((t, rename::groups(there)?))) {
+    // Held while they are read, so a plan asked for meanwhile waits for them.
+    let mut read = read.0.lock().unwrap_or_else(PoisonError::into_inner);
+    let planned = Template::parse(&opts.template).and_then(|template| {
+        if read.is_none() {
+            let there = sources.iter().filter(|s| s.exists()).cloned().collect();
+            *read = Some(rename::groups(there)?);
+        }
+        Ok((template, read.as_deref().unwrap_or_default()))
+    });
+    let (template, groups) = match planned {
         Ok(planned) => planned,
         Err(e) => return vec![Err(e); sources.len()],
     };
     let mut named = HashMap::new();
     for group in groups {
         let rel = template.render(&group.fields, opts.format.extensions()[0], 0);
-        named.extend(group.files.into_iter().map(|file| (file, rel.clone())));
+        named.extend(group.files.iter().map(|file| (file, rel.clone())));
     }
     (sources.iter())
         .map(|s| match named.get(s) {

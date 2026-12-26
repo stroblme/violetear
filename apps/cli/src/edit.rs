@@ -12,7 +12,7 @@ use clap::builder::PossibleValuesParser;
 use colibri_core::Kind;
 use colibri_core::config::{Config, ConfigFile};
 use colibri_core::develop::{Params, looks};
-use colibri_core::export::{self, ExportOptions, Format};
+use colibri_core::export::{self, ExportOptions, Format, NameFields};
 use serde::Serialize;
 use toml::Value;
 
@@ -154,7 +154,7 @@ pub fn run(args: &Args, json: bool) -> Result<ExitCode> {
 /// Refuse a batch into `out` that would save two of `files` as one file, or one of them over
 /// itself (`export::destinations`), before anything is saved.
 fn refuse_clashes(files: &[PathBuf], out: &Path, opts: &ExportOptions) -> Result<()> {
-    let dests = export::destinations(files, out, opts);
+    let dests = export::destinations(files, &NameFields::default(), out, opts);
     for (i, (file, dest)) in files.iter().zip(&dests).enumerate() {
         let dest = match dest {
             Ok(dest) => dest,

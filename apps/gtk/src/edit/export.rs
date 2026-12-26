@@ -15,12 +15,13 @@ use crate::work::{Later, off_thread};
 use adw::prelude::*;
 use colibri_core::Error;
 use colibri_core::export::{
-    self, Corner, ExportOptions, ExportPreset, Format, Metadata, Size, Watermark,
+    self, Corner, ExportOptions, ExportPreset, Format, Metadata, NameFields, Size, Watermark,
 };
 use gtk::{gdk, gio, glib};
 use std::cell::{Cell, RefCell};
 use std::path::{Path, PathBuf};
 use std::rc::{Rc, Weak};
+use std::sync::Arc;
 use std::time::Duration;
 
 /// The formats a save offers, as the format row lists them.
@@ -97,6 +98,9 @@ pub struct Output {
     save: gtk::Button,
     /// The newest plan landed, and whether its save would write over a file.
     planned: RefCell<Option<(Plan, bool)>>,
+    /// What the batch's names are made from, read by the first plan for all while the dialog is
+    /// open.
+    fields: Arc<NameFields>,
     /// The watermark's size and margin, kept from the preset picked, as no row edits them.
     mark_shape: Cell<(f32, f32)>,
     /// Counts the plans asked for, so only the newest lands.
@@ -234,6 +238,7 @@ impl Output {
             example,
             save: save.clone(),
             planned: RefCell::default(),
+            fields: Arc::default(),
             mark_shape: Cell::new((Watermark::default().size, Watermark::default().margin)),
             ticket: Cell::new(0),
             soon: Later::default(),
@@ -621,11 +626,12 @@ impl Output {
             Target::One(_, source) => (true, source.iter().cloned().collect()),
             Target::Batch(sources) => (false, sources.clone()),
         };
+        let fields = self.fields.clone();
         let weak = Rc::downgrade(self);
         glib::spawn_future_local(async move {
             let planned = off_thread("plan", move || {
                 let dests = match one {
-                    false => export::destinations(&sources, &folder, &opts),
+                    false => export::destinations(&sources, &fields, &folder, &opts),
                     true if name.is_empty() => Vec::new(),
                     true => {
                         let dest = folder.join(format!("{name}.{ext}"));
