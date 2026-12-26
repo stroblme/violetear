@@ -710,10 +710,10 @@ async fn ftp(
     soon(&win, 10, "camera", "the FTP upload never landed", landed).await;
     let took = ms(asked);
     let never = "the page never went back to the camera's settings after the transfer";
-    soon(&win, 10, "camera", never, || details("2 Photos Received")).await;
+    soon(&win, 10, "camera", never, || details("1 Photo Received")).await;
     picture_of("ftp-over").await;
     println!(
-        "bench camera ftp page sending={half},{whole} over=2 frames={}",
+        "bench camera ftp page sending={half},{whole} over=1 frames={}",
         camera.frames.get() - paused
     );
     // One on its way as the switch went on may still show.

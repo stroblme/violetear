@@ -631,7 +631,7 @@
 //!   from the tab, fires the camera's own shutter and shoots a RAW+JPEG pair, printing `bench
 //!   camera shot|fired|pair <names>` as each lands, and turns the FTP receiver on at any free port,
 //!   off again by asking for Camera and on again. A RAW+JPEG pair uploaded to it slowly over two
-//!   connections, as an a7C II does, prints `bench camera ftp page sending=4.0 MB,8.0 MB over=2
+//!   connections, as an a7C II does, prints `bench camera ftp page sending=4.0 MB,8.0 MB over=1
 //!   frames=<n>` once the page told of both files as they came and of the camera's settings after
 //!   them, with the live view's frames shown meanwhile, and `bench camera ftp <names>
 //!   replies=226,226 landed <ms>`, then `bench camera listed files=7` once the grid lists

@@ -15,7 +15,7 @@
 //! RAW only once its JPEG was answered and the two land under one name.
 
 use crate::{Pairs, stem};
-use std::collections::VecDeque;
+use std::collections::{HashSet, VecDeque};
 use std::fs::Permissions;
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::{IpAddr, Ipv4Addr, SocketAddr, TcpListener, TcpStream, UdpSocket};
@@ -98,7 +98,7 @@ pub struct Transfer {
     pub files: Vec<Sent>,
     /// How many bytes a second came of late, over every connection.
     pub rate: u64,
-    /// How many files came whole.
+    /// How many shots came, a RAW+JPEG pair being one.
     pub photos: usize,
     pub over: bool,
 }
@@ -119,7 +119,8 @@ struct Running {
     files: Vec<(Arc<File>, bool)>,
     /// Since when none is, once one was.
     quiet: Option<Instant>,
-    photos: usize,
+    /// The stems of the files that came whole, each a shot.
+    came: HashSet<String>,
     /// The bytes of the files no longer on their way.
     bytes: u64,
     /// When [`Receiver::stands`] looked at it within [`RATE`], and how many bytes had come by then.
@@ -273,10 +274,10 @@ impl Receiver {
                         *coming = false;
                     }
                     transfer.bytes += file.bytes();
-                    transfer.photos += usize::from(upload.is_some());
                     let none = transfer.coming().next().is_none();
                     transfer.quiet = none.then(Instant::now);
                     if let Some(upload) = upload {
+                        transfer.came.insert(stem(&upload.name));
                         self.held.push(upload.name.clone(), upload);
                     }
                 }
@@ -294,11 +295,11 @@ impl Receiver {
     }
 
     /// Where the transfer stands, once it changed and [`TOLD`] after it was looked at last, and at
-    /// its end how many photos came.
+    /// its end how many shots came.
     fn stands(&mut self) -> Option<Transfer> {
         let (running, now) = (self.transfer.as_mut()?, Instant::now());
         if self.logins == 0 || running.quiet.is_some_and(|since| now - since >= OVER) {
-            let photos = running.photos;
+            let photos = running.came.len();
             self.transfer = None;
             return Some(Transfer {
                 photos,
@@ -322,7 +323,7 @@ impl Receiver {
             files: running.files.iter().map(sent).collect(),
             // Nothing over no time is no number, and so 0.
             rate: ((bytes - before) as f64 / (now - since).as_secs_f64()) as u64,
-            photos: running.photos,
+            photos: running.came.len(),
             over: false,
         };
         let changed = running.told.replace(stands.clone()).as_ref() != Some(&stands);
@@ -868,7 +869,7 @@ mod tests {
         }
         let sending = [
             send(&[("DSC00001.JPG", PHOTO), ("DSC00003.JPG", b"a third photo")]),
-            send(&[("DSC00002.JPG", RAW)]),
+            send(&[("DSC00002.JPG", RAW), ("DSC00002.ARW", RAW)]),
         ];
         let (transfer, took) = told(&mut receiver);
         for sent in sending {
@@ -877,6 +878,7 @@ mod tests {
         for (name, size) in [
             ("DSC00001.JPG", PHOTO.len() as u64),
             ("DSC00002.JPG", 3000),
+            ("DSC00002.ARW", 3000),
             ("DSC00003.JPG", 13),
         ] {
             let files = transfer.iter().flat_map(|now| &now.files);
@@ -890,7 +892,7 @@ mod tests {
         let coming = |now: &Transfer| now.files.iter().filter(|f| f.coming).count();
         assert_eq!(transfer.iter().map(coming).max(), Some(2));
         assert!(transfer.iter().all(|now| now.files.len() <= 2));
-        assert_eq!(transfer.last().unwrap().photos, 3);
+        assert_eq!(transfer.last().unwrap().photos, 3, "the pair is one shot");
         assert!(took >= OVER, "over though the camera may go on");
         // Beside the first and the end.
         assert!(transfer.len() as u128 <= took.as_millis() / TOLD.as_millis() + 2);

@@ -206,7 +206,7 @@ impl Ftp {
         self.views.set_visible_child_name("details");
     }
 
-    /// Show how the camera's transfer stands, and at its end how many photos came.
+    /// Show how the camera's transfer stands, and at its end how many shots came.
     pub fn stands(&self, now: &Transfer) {
         if now.over {
             return self.wait(&match now.photos {
