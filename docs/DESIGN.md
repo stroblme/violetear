@@ -680,6 +680,7 @@ It follows the [GNOME Human Interface Guidelines](https://developer.gnome.org/hi
   The toggle is always visible, so a hidden sidebar comes back without the keyboard, and the main header takes the start window controls while the sidebar is hidden.
 - Undo and Redo sit left of the Stacks toggle, or of the primary menu while it is hidden, as a pair of buttons while the view in front has a history, the empty one greyed so neither moves under the pointer, as accent's do.
   In the loupe they walk the photo's edits (Undo and saving), and in every other view the window's history of culling and metadata writes (Culling), while a terminal in front has none.
+  With a photo in the loupe that can be edited they stand there from the start, both greyed until its first edit, so Before and After never moves under a slider's drag.
   A click leaves the keyboard on the photos, where `Ctrl+Z` and `Ctrl+Shift+Z` do the same.
 - Before and After sits left of Undo and Redo as an icon toggle while the Edit pane edits the photo in front, and shows and turns the split view of that loupe on and off as `Y` does, its tooltip naming it and its key (user decision 2026-12-19).
   It shows only while the photo differs from its baseline, or while the split view is on so it can be turned off, and `Y` with nothing to compare does nothing (user decision 2026-12-22).
@@ -854,6 +855,10 @@ It follows the [GNOME Human Interface Guidelines](https://developer.gnome.org/hi
 - A file another tool changed while the loupe holds its decode reloads at the zoom it has, and while its photo holds edits not saved a banner over the loupe asks first (`disk.rs`, user decision 2026-12-17).
   Reload decodes the new file and renders the same adjustments over it, and Keep Editing goes on with the old preview until the edit is saved or dropped, when the photo reloads, while a save meanwhile renders the file as it is on disk now with the edit, which the banner says.
   A photo's decode is stamped with its file's size and mtime, read as it is decoded, so the index's news of a change tells it apart from a rating, and an overwrite of ours is no news to ask about.
+- Every loupe of the window hears of its own photo, in front or not, so one in another pane or behind another tab reloads, takes a new name and steps on as the one in front does.
+  A photo another tool removes has each loupe that shows it step on as Move to Trash does (Deleting), in a window with no library too.
+  A tool that saves by a rename over the file never leaves it missing by the time the library looks, and for one that takes the file away first the loupe waits a second and looks for the file again before it steps on.
+  A photo with edits not saved stays until they are saved or dropped, so a file that goes never takes them along.
 - The tools draw over the photo in the engine's own normalised points, so nothing is kept in screen pixels once a drag ends.
   The crop tool (`R`) shows the photo uncropped under its rectangle, thirds and handles, held to an aspect when one is picked, and a line drawn with the straighten tool, or with Ctrl in the crop tool, is made level or upright.
   Heal (`Q`), clone and red-eye place a disc by click, a spot's source beside it, a drag moves the disc or its source, `[` and `]` size it and Delete removes the one picked.
@@ -893,7 +898,7 @@ It follows the [GNOME Human Interface Guidelines](https://developer.gnome.org/hi
   Each photo sits over its name and badges, decoded at the size its tile draws it, in whole steps of 256 pixels, and again as its tile grows past a step, and a reject is dimmed.
 - The arrows and a click move the active photo, which the culling keys act on and the Info pane shows, its photo outlined in the accent colour as it is drawn, or where it will be drawn while it is on its way.
 - `/` or the close button in each photo's corner drops it from the survey and from the grid's selection, and dropping the last one closes the tab.
-- Survey follows the grid's selection as it changes, while survey is in front or as it comes to the front again, keeping the active photo where it is still selected, so a survey of compare's photos stays until the selection changes, while an empty selection leaves it as it is.
+- Survey follows the grid's selection as it changes, while survey is in front or as it comes to the front again in whichever pane it stands, keeping the active photo where it is still selected, so a survey of compare's photos stays until the selection changes, while an empty selection leaves it as it is.
   It holds and decodes only the photos it shows, so a photo dropped lets go of its decode.
 - A right click on a photo makes it the active one and opens its menu (Photo menu).
 - Enter or a double-click opens the active photo in the loupe, and Escape goes back to the grid with the selection as it is.
@@ -983,7 +988,8 @@ It follows the [GNOME Human Interface Guidelines](https://developer.gnome.org/hi
   The duplicates and quality views show photos and not cells, so there a photo goes alone.
 - A file GIO cannot trash, as one on a system mount such as `/tmp` or in a sandbox without a trash portal, comes up in one "Delete Permanently?" question that says it cannot be undone, as accent's Delete does (user decision 2026-12-16), so such a photo is asked about twice.
 - The main column hears Delete once the view in front has let it by, in the grid, the loupe, compare, survey and the duplicates and quality views, so a text being typed into, a loupe tool and the Edit pane keep it for their own, removing a disc or a curve point and resetting a slider.
-- The loupe then shows the next photo, or the one before it at the end, and the grid selects the photo after the last one gone, as the watcher's news removes their rows.
+- Every loupe that shows a photo gone then shows the next one, or the one before it at the end, and the grid selects the photo after the last one gone, as the watcher's news removes their rows.
+  With no photo left the loupe in front gives way to the grid, while one behind it and one in a window with no library, which has no grid, keep the photo they decoded.
   Compare steps its candidate on, or makes the candidate the select where the select went, and survey drops their tiles.
 - A library elsewhere has no Trash of the desktop's, so there Delete asks one question, as accent's remote vault does.
   On a host or a plain WebDAV server, which keep no trash, it is "Delete Permanently?", while on a Nextcloud that keeps one it is "Move 3 Photos to Nextcloud's Trash?" (Nextcloud).
@@ -1044,6 +1050,7 @@ It follows the [GNOME Human Interface Guidelines](https://developer.gnome.org/hi
 - Closing the window, quitting and opening another library ask first in an `AdwAlertDialog` while edits are not saved.
 - Save As… (`Ctrl+Shift+S`) saves the loupe's photo, or the one photo in front with its edits where the loupe is not, asking for a name, a folder and how to save, and saves on a worker, and the photo then holds nothing unsaved until it changes again.
   It offers the photo's own name in a folder `edited` beside it, made by the first save, and a folder picked is offered from then on in its place.
+  A photo inside an `edited` folder is offered that folder itself, as on the phone, and in a photo's own folder its name comes with the first free `-1`, `-2` and so on, which a batch's template takes over from its first photo.
 - Where a file a save would write is there, or its sidecar, the dialog's button reads Overwrite and the save writes over both without asking.
   The save is planned on a worker for the folder, the name and the format the rows say, and only that plan lets it write over a file, so a click before the plan lands writes over nothing.
   Save As refuses a name and a folder that are the photo itself and says that Overwrite Original saves over it, while a batch plan names such a photo in the error colour and never writes it.
@@ -1148,7 +1155,7 @@ It follows the [GNOME Human Interface Guidelines](https://developer.gnome.org/hi
 - Rename waits while a conflict is listed, while no name changes and while the plan is on its way, and Enter in the entry presses it.
 - The renames run on the window's writer after the sidecar writes asked for before them, and a toast says "Renamed 3 photos" with Undo, which runs the plan back.
   In a library over ssh the plan and the renames run on the host (Remote libraries), and over WebDAV Rename… is not offered.
-- The window's Undo or Redo of a rename that fails puts its step back where it was, so the next one tries it again.
+- The window's Undo or Redo of a rename that fails puts its step back where it was, and so does a toast's Undo of an earlier one, so the next one tries it again.
 - An open that put back a rename stopped on its way says so in a toast, "Undid a stopped rename of 3 photos".
 - The grid's items take their new names the moment the renames land, the partners its closed stacks hide and the duplicates' and quality tabs' photos included, so the selection, the loupe, the tabs and the Info pane follow at once, and the loupe keeps what it decoded.
   A closed stack keeps its partners by its top's item, so a culling key on a renamed pair still reaches its RAW.
@@ -1267,9 +1274,10 @@ It follows the [GNOME Human Interface Guidelines](https://developer.gnome.org/hi
   Where another window has it open, that window comes up and the empty one goes, unless it holds a tab such as a terminal's.
   A folder found gone is said in the window it was picked in.
   A library elsewhere connects from the window it was asked from and gets its window once it has opened, so a connection that fails or is cancelled leaves none, and one that lands after another window has opened the library is let go and that window raised.
+  A library that is connecting already is never connected to twice, so a second pick of it raises the window that waits for it.
 - Shift+Return in Open Recent opens the library picked in place of the window's own, once edits not saved there are given up, as accent's does.
 - New Window (`app.new-window`) opens the start screen, as accent's does, from the palette, from the launcher's menu through the desktop file's `new-window` action and from `colibri --new-window`, and a second New Window presents the one start screen there is.
-- Open Folder… (`Ctrl+O`, `win.open-folder`) asks for a folder in `GtkFileDialog`, and the main column's empty state offers it as a pill button over Open Remote Library… and Add Nextcloud Account… and the recent libraries.
+- Open Folder… (`Ctrl+O`, `win.open-folder`) asks for a folder in `GtkFileDialog`, and the main column's empty state offers it as a pill button over Open Remote Library… and Add Nextcloud Account…, which stand one over the other in a narrow window, and the recent libraries.
 - Opening titles the window with the library's name over where it is, a folder from home, `host:/path` over ssh or a Nextcloud folder on its server, and makes it the newest recent library and the one reopened at startup.
 - The recent list keeps ten libraries, newest first, each removable, a folder by its path beside a folder's icon and a library elsewhere by its address, `ssh://host/path` or a Nextcloud folder's WebDAV address, beside a server's.
   A folder found gone shows dimmed until it is removed, while a library elsewhere is never looked for, since drawing the list would then reach the network.
