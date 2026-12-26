@@ -1036,10 +1036,10 @@ impl Grid {
         self.thumbs.late.get()
     }
 
-    /// How many photos the batch of thumbnails on its way holds, and how many photos batches
-    /// dropped as their cells let them go.
+    /// The photos of the batch of thumbnails on its way, and those batches dropped as their cells
+    /// let them go.
     #[cfg(feature = "bench")]
-    pub fn dropping(&self) -> (usize, usize) {
+    pub fn dropping(&self) -> [Vec<Item>; 2] {
         self.thumbs.dropping()
     }
 

@@ -114,7 +114,8 @@ async fn unselect(win: glib::WeakRef<adw::ApplicationWindow>, grid: Rc<Grid>) {
 /// way on to a quarter of the way down, so the cells let their photos go. It prints `bench grid
 /// dropped=<n> back=painted` once jumping back to the last photo painted its cells again, `n`
 /// counting the photos batches dropped, and exits 1 where none was dropped or the dropped photos
-/// never came back.
+/// never came back. Then it scrolls away from a batch and back before the photos' turns and prints
+/// `bench grid taken-back dropped=0`, exiting 1 where one waited for a batch of its own.
 async fn dropped(win: &glib::WeakRef<adw::ApplicationWindow>, grid: &Rc<Grid>) {
     use std::sync::atomic::Ordering;
     let jump = |at: u32| {
@@ -123,17 +124,17 @@ async fn dropped(win: &glib::WeakRef<adw::ApplicationWindow>, grid: &Rc<Grid>) {
         }
     };
     // The rows around the view the drill jumped to before load last.
-    let through = || (grid.dropping().0 == 0).then_some(());
+    let through = || grid.dropping()[0].is_empty().then_some(());
     soon(win, 30, "grid", "the earlier batches never ended", through).await;
-    let (last, before) = (grid.store.n_items() - 1, grid.dropping().1);
+    let (last, before) = (grid.store.n_items() - 1, grid.dropping()[1].len());
     crate::decodes::DELAY_MS.store(400, Ordering::Relaxed);
     jump(last);
-    let sent = || (grid.dropping().0 > 0).then_some(());
+    let sent = || (!grid.dropping()[0].is_empty()).then_some(());
     soon(win, 10, "grid", "the last photos' batch never went", sent).await;
     jump(last / 4);
     let why = "a batch whose cells let their photos go made them all the same";
     soon(win, 10, "grid", why, || {
-        (grid.dropping().1 > before).then_some(())
+        (grid.dropping()[1].len() > before).then_some(())
     })
     .await;
     crate::decodes::DELAY_MS.store(0, Ordering::Relaxed);
@@ -153,8 +154,47 @@ async fn dropped(win: &glib::WeakRef<adw::ApplicationWindow>, grid: &Rc<Grid>) {
     .await;
     println!(
         "bench grid dropped={} back=painted",
-        grid.dropping().1 - before
+        grid.dropping()[1].len() - before
     );
+
+    soon(win, 30, "grid", "the earlier batches never ended", through).await;
+    let before = grid.dropping()[1].len();
+    crate::decodes::DELAY_MS.store(1500, Ordering::Relaxed);
+    let Some(scroll) = grid.view.vadjustment() else {
+        fail("grid", "the grid does not scroll");
+    };
+    // Where no jump has been.
+    let there = scroll.upper() * 0.6;
+    scroll.set_value(there);
+    soon(win, 10, "grid", "a scroll's batch never went", sent).await;
+    let [mut batch, _] = grid.dropping();
+    for (to, shown) in [(0.0, false), (there, true)] {
+        scroll.set_value(to);
+        let bound = || {
+            let mut on = batch.iter().map(|i| i.is_shown());
+            (if shown {
+                on.any(|on| on)
+            } else {
+                on.all(|on| !on)
+            })
+            .then_some(())
+        };
+        soon(win, 5, "grid", "a scroll never reached the cells", bound).await;
+    }
+    batch.retain(|item| item.is_shown());
+    crate::decodes::DELAY_MS.store(0, Ordering::Relaxed);
+    let landed = || batch.iter().all(|i| i.thumbnail().is_some()).then_some(());
+    soon(win, 10, "grid", "a photo taken back never came", landed).await;
+    let dropped = (grid.dropping()[1][before..].iter())
+        .filter(|item| batch.contains(item))
+        .count();
+    println!("bench grid taken-back dropped={dropped}");
+    if dropped > 0 {
+        fail(
+            "grid",
+            "a photo taken back in time waited for another batch",
+        );
+    }
 }
 
 /// `COLIBRI_BENCH_RESIZE`: once the grid is painted, narrows the window to 1000 px and widens it

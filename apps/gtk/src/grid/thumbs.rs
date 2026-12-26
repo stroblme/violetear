@@ -5,10 +5,10 @@
 //! leaves the photos it passed behind once they are off screen. Each batch takes the cells nearest the middle of the
 //! view once a frame has laid them out, so a jump fills the view before the rows around it, which
 //! GTK binds first. Each texture is made on the worker too. A photo of the batch on its way whose
-//! cell lets it go is dropped as its turn comes and asked for again once a cell shows it. A photo
-//! no cell shows keeps its texture among the last [`KEEP`] such photos, so scrolling back is
-//! instant while the memory stays bounded. A video the cache holds no thumbnail of has one made of
-//! its frame (`frames.rs`).
+//! cell lets it go is dropped as its turn comes, unless a cell shows it again by then, and asked
+//! for again once a cell does. A photo no cell shows keeps its texture among the last [`KEEP`] such
+//! photos, so scrolling back is instant while the memory stays bounded. A video the cache holds no
+//! thumbnail of has one made of its frame (`frames.rs`).
 
 use super::frames;
 use crate::item::Item;
@@ -26,7 +26,7 @@ use std::rc::{Rc, Weak};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
-/// Set once no cell shows a photo of the batch on its way, which the worker reads before it makes
+/// Set while no cell shows a photo of the batch on its way, which the worker reads before it makes
 /// the photo's thumbnail.
 type Dropped = Arc<AtomicBool>;
 
@@ -53,9 +53,9 @@ pub struct Thumbs {
     /// drill counts.
     #[cfg(feature = "bench")]
     pub late: Cell<usize>,
-    /// How many photos a batch dropped as their cells let them go, which the grid drill counts.
+    /// The photos batches dropped as their cells let them go, for the grid drill.
     #[cfg(feature = "bench")]
-    pub dropped: Cell<usize>,
+    pub dropped: RefCell<Vec<Item>>,
 }
 
 impl Thumbs {
@@ -71,7 +71,7 @@ impl Thumbs {
             #[cfg(feature = "bench")]
             late: Cell::new(0),
             #[cfg(feature = "bench")]
-            dropped: Cell::new(0),
+            dropped: RefCell::default(),
         })
     }
 
@@ -82,6 +82,7 @@ impl Thumbs {
     /// The `cell` shows `item` now.
     pub fn bound(self: &Rc<Self>, item: &Item, cell: &impl IsA<gtk::Widget>) {
         item.shown(true);
+        self.drop_unshown(item);
         self.ask(item, Some(cell.upcast_ref()));
         self.frame(item);
     }
@@ -117,11 +118,7 @@ impl Thumbs {
     /// A cell no longer shows `item`.
     pub fn unbound(&self, item: &Item) {
         item.shown(false);
-        let sent = self.sent.borrow();
-        if let Some((_, dropped)) = sent.iter().find(|(i, _)| i == item && !i.is_shown()) {
-            dropped.store(true, Ordering::Relaxed);
-        }
-        drop(sent);
+        self.drop_unshown(item);
         if item.is_shown() || item.thumbnail().is_none() {
             return;
         }
@@ -132,6 +129,13 @@ impl Thumbs {
             if let Some(old) = kept.pop_front().filter(|old| !old.is_shown()) {
                 old.forget_thumbnail();
             }
+        }
+    }
+
+    /// Have the batch on its way drop `item` where no cell shows it as its turn comes.
+    fn drop_unshown(&self, item: &Item) {
+        if let Some((_, dropped)) = self.sent.borrow().iter().find(|(i, _)| i == item) {
+            dropped.store(!item.is_shown(), Ordering::Relaxed);
         }
     }
 
@@ -171,11 +175,11 @@ impl Thumbs {
         });
     }
 
-    /// How many photos the batch on its way holds, and how many photos batches dropped as their
-    /// cells let them go.
+    /// The photos of the batch on its way, and those batches dropped as their cells let them go.
     #[cfg(feature = "bench")]
-    pub fn dropping(&self) -> (usize, usize) {
-        (self.sent.borrow().len(), self.dropped.get())
+    pub fn dropping(&self) -> [Vec<Item>; 2] {
+        let sent = self.sent.borrow().iter().map(|(i, _)| i.clone()).collect();
+        [sent, self.dropped.borrow().clone()]
     }
 
     /// How many cells show a thumbnail once every cell shows its thumbnail or the sign that its
@@ -233,7 +237,7 @@ impl Thumbs {
         let flags: Vec<Dropped> = batch.iter().map(|_| Dropped::default()).collect();
         let sent = batch.iter().cloned().zip(flags.iter().cloned()).collect();
         self.sent.replace(sent);
-        let by_rel: Vec<(String, Dropped)> = rels.iter().cloned().zip(flags.clone()).collect();
+        let by_rel: Vec<(String, Dropped)> = rels.iter().cloned().zip(flags).collect();
         let wanted = move |rel: &str| {
             // A drill holds each photo back here, to let its cell go first.
             #[cfg(feature = "bench")]
@@ -245,7 +249,7 @@ impl Thumbs {
         let thumbs = Rc::downgrade(self);
         glib::spawn_future_local(async move {
             let mut again = Vec::new();
-            while let Ok((rel, texture)) = rx.recv().await {
+            while let Ok((rel, texture, dropped)) = rx.recv().await {
                 let Some(at) = asked.iter().position(|r| *r == rel) else {
                     continue;
                 };
@@ -267,12 +271,12 @@ impl Thumbs {
                         }
                     }
                     // Dropped as its cell let it go, so asked again once one shows it.
-                    None if flags[at].load(Ordering::Relaxed) => {
+                    None if dropped => {
                         item.ask(false);
                         again.push(item.clone());
                         #[cfg(feature = "bench")]
                         if let Some(thumbs) = thumbs.upgrade() {
-                            thumbs.dropped.set(thumbs.dropped.get() + 1);
+                            thumbs.dropped.borrow_mut().push(item.clone());
                         }
                     }
                     None => {
@@ -310,7 +314,7 @@ pub fn read(
         Rc::downgrade(window),
     );
     glib::spawn_future_local(async move {
-        while let Ok((rel, texture)) = landed.recv().await {
+        while let Ok((rel, texture, _)) = landed.recv().await {
             let missing = texture.is_none() && Kind::of(Path::new(&rel)) == Some(Kind::Video);
             let _ = tx.unbounded_send((rel.clone(), texture));
             let Some(window) = window.upgrade().filter(|_| missing) else {
@@ -330,20 +334,22 @@ pub fn read(
 }
 
 /// [`read`], dropping each photo that `wanted` no longer wants as its turn comes, which comes
-/// back as `None` too.
+/// back as `None` and `true`.
 fn read_while(
     source: Arc<Source>,
     rels: Vec<String>,
     edge: u32,
     wanted: impl Fn(&str) -> bool + Send + Sync + 'static,
-) -> UnboundedReceiver<(String, Option<gdk::Texture>)> {
+) -> UnboundedReceiver<(String, Option<gdk::Texture>, bool)> {
+    use colibri_api::Error::Core;
     let (tx, rx) = futures_channel::mpsc::unbounded();
     glib::spawn_future_local(off_thread("thumbnail", move || {
         source.thumbnails(&rels, edge, wanted, |rel, made| {
+            let dropped = matches!(made, Err(Core(colibri_core::Error::Cancelled)));
             let texture = made
                 .ok()
                 .and_then(|png| gdk::Texture::from_filename(png).ok());
-            let _ = tx.unbounded_send((rel.to_string(), texture));
+            let _ = tx.unbounded_send((rel.to_string(), texture, dropped));
         });
     }));
     rx

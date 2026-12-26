@@ -68,7 +68,9 @@
 //!   `Ctrl+Shift+A` and prints `bench grid unselected kept=true` once the next answer has landed
 //!   with none selected. Last, with each thumbnail held back 400 ms, it jumps to the last photo
 //!   and away again while that batch waits, and prints `bench grid dropped=<n> back=painted` once
-//!   the batch dropped the photos whose cells let them go and jumping back painted them (`grid.rs`).
+//!   the batch dropped the photos whose cells let them go and jumping back painted them, and
+//!   scrolls away and back within the 1.5 s a batch is held, `bench grid taken-back dropped=0`
+//!   (`grid.rs`).
 //! - `COLIBRI_BENCH_RESIZE=1` (or `<file.png>` for a picture after it) with a folder: once the
 //!   grid is painted, narrows the window to 1000 px and widens it to 1400 px through
 //!   `build-aux/xtest.py`, and prints `bench resize width=<w>-><w'> columns before=<n> after=<m>
