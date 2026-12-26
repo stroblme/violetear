@@ -18,7 +18,7 @@ use std::time::{Duration, Instant};
 /// How long the camera's SSH port has to answer at an address the table names.
 const ANSWER: Duration = Duration::from_secs(1);
 /// How long the table is read again after the datagrams went out, for the camera's ARP answer.
-const ASKED: Duration = Duration::from_secs(2);
+const ASKED: Duration = Duration::from_millis(if cfg!(test) { 200 } else { 2000 });
 
 /// `text` as a MAC address, six hex pairs between colons or dashes in either case, in the one form
 /// it is kept in, lower case between colons.
@@ -47,11 +47,24 @@ pub fn reach(address: &str) -> Result<String> {
 /// The address at which the device of `mac` answers on its SSH port, asking the networks this
 /// machine is on where the table names none.
 fn find(mac: &str) -> Option<Ipv4Addr> {
-    // The addresses tried, which an old entry does not cost again.
+    let named = || {
+        let table = std::fs::read_to_string("/proc/net/arp").unwrap_or_default();
+        listed(&table, mac)
+    };
+    seek(named, answers, ask)
+}
+
+/// The first of the addresses `named` that `answers`, `ask` having more of them named where none
+/// does. One that missed its wait, as a camera waking up may, is tried once more at the end.
+fn seek(
+    named: impl Fn() -> Vec<Ipv4Addr>,
+    mut answers: impl FnMut(Ipv4Addr) -> bool,
+    ask: impl FnOnce(),
+) -> Option<Ipv4Addr> {
+    // The addresses tried, which an old entry does not cost again while others are looked for.
     let mut tried = Vec::new();
     let mut answering = || {
-        let table = std::fs::read_to_string("/proc/net/arp").unwrap_or_default();
-        for ip in listed(&table, mac) {
+        for ip in named() {
             if !tried.contains(&ip) {
                 tried.push(ip);
                 if answers(ip) {
@@ -72,7 +85,7 @@ fn find(mac: &str) -> Option<Ipv4Addr> {
             return Some(ip);
         }
         if Instant::now() >= until {
-            return None;
+            return tried.into_iter().find(|&ip| answers(ip));
         }
     }
 }
@@ -178,6 +191,7 @@ fn around(own: Ipv4Addr, mask: Ipv4Addr) -> Vec<Ipv4Addr> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::cell::Cell;
 
     #[test]
     fn a_mac_reads_with_colons_or_dashes_in_either_case() {
@@ -218,6 +232,26 @@ IP address       HW type     Flags       HW address            Mask     Device
         assert_eq!(listed(table, "ac:89:95:12:34:5f"), found);
         assert!(listed(table, "00:00:00:00:00:00").is_empty());
         assert!(listed(table, "ac:89:95:12:34:60").is_empty());
+    }
+
+    #[test]
+    fn an_address_that_missed_its_wait_is_tried_once_more() {
+        let [first, second] = [20, 23].map(|last| Ipv4Addr::new(192, 168, 1, last));
+        // The second is named once the network was asked, and the try of this number is answered.
+        let seek = |answered: usize| {
+            let (asked, mut tries) = (Cell::new(false), Vec::new());
+            let named = || [first, second][..1 + usize::from(asked.get())].to_vec();
+            let answers = |ip| {
+                tries.push(ip);
+                tries.len() == answered
+            };
+            let found = seek(named, answers, || asked.set(true));
+            (found, asked.get(), tries)
+        };
+        assert_eq!(seek(1), (Some(first), false, vec![first]));
+        let twice = vec![first, second, first, second];
+        assert_eq!(seek(3), (Some(first), true, twice[..3].to_vec()));
+        assert_eq!(seek(5), (None, true, twice));
     }
 
     #[test]
