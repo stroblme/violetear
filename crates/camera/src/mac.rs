@@ -133,7 +133,7 @@ fn ask() {
 
 /// Each network this machine is on directly over Ethernet or Wi-Fi, as its own address there and
 /// the network's mask, from the kernel's routes, where one reached without a gateway has gateway 0.
-fn networks() -> Vec<(Ipv4Addr, Ipv4Addr)> {
+pub(crate) fn networks() -> Vec<(Ipv4Addr, Ipv4Addr)> {
     let routes = std::fs::read_to_string("/proc/net/route").unwrap_or_default();
     (routes.lines().skip(1))
         .filter_map(|line| {

@@ -84,11 +84,13 @@ impl Ftp {
             let name = gtk::Label::builder()
                 .label(name)
                 .xalign(1.0)
+                .valign(gtk::Align::BaselineFill)
                 .css_classes(["dimmed"])
                 .build();
             let value = gtk::Label::builder()
                 .selectable(true)
                 .xalign(0.0)
+                .valign(gtk::Align::BaselineFill)
                 .wrap(true)
                 .build();
             settings.attach(&name, 0, row, 1, 1);
@@ -185,9 +187,12 @@ impl Ftp {
 
     /// Show what the camera needs to reach the receiver on `port` with `secret`.
     fn show(&self, port: u16, secret: &str) {
-        let host = ftp::address().map(|ip| ip.to_string());
-        self.host
-            .set_label(host.as_deref().unwrap_or("this computer's address"));
+        // A line each, on a machine in several networks, of which the camera is on one.
+        let hosts: Vec<String> = ftp::addresses().iter().map(|ip| ip.to_string()).collect();
+        self.host.set_label(&match hosts.is_empty() {
+            true => "this computer's address".to_string(),
+            false => hosts.join("\n"),
+        });
         self.port.set_label(&port.to_string());
         self.password.set_label(secret);
         self.said.set_label(&format!(

@@ -359,16 +359,36 @@ pub fn password() -> std::io::Result<String> {
         .collect())
 }
 
-/// This machine's address on the network its default route leaves by, which a camera on that
-/// network reaches it at, found without sending anything.
-// ponytail: the default route's address alone, which on a machine in several networks, as one
-// with a VPN up, may not be the camera's; listing every interface's (getifaddrs) would cover it.
-pub fn address() -> Option<IpAddr> {
+/// The addresses a camera can reach this machine at, its own on each network it is on over Ethernet
+/// or Wi-Fi, the default route's first. A VPN's is left out, unless the machine is on no such
+/// network and its default route's is all there is to say.
+pub fn addresses() -> Vec<Ipv4Addr> {
+    let own = crate::mac::networks().into_iter().map(|(own, _)| own);
+    in_order(own.collect(), default_address())
+}
+
+/// The addresses `own` once each, `default` first where it is among them or there are none.
+fn in_order(own: Vec<Ipv4Addr>, default: Option<Ipv4Addr>) -> Vec<Ipv4Addr> {
+    let first = default.filter(|ip| own.is_empty() || own.contains(ip));
+    let mut all: Vec<Ipv4Addr> = Vec::new();
+    for ip in first.into_iter().chain(own) {
+        if !all.contains(&ip) {
+            all.push(ip);
+        }
+    }
+    all
+}
+
+/// This machine's address on the network its default route leaves by, found without sending
+/// anything.
+fn default_address() -> Option<Ipv4Addr> {
     let socket = UdpSocket::bind((Ipv4Addr::UNSPECIFIED, 0)).ok()?;
     // TEST-NET-1, which only picks the route.
     socket.connect((Ipv4Addr::new(192, 0, 2, 1), 9)).ok()?;
-    let ip = socket.local_addr().ok()?.ip();
-    (!ip.is_unspecified()).then_some(ip)
+    match socket.local_addr().ok()?.ip() {
+        IpAddr::V4(ip) => Some(ip).filter(|ip| !ip.is_unspecified()),
+        IpAddr::V6(_) => None,
+    }
 }
 
 /// Take connections until the receiver stops, each on a thread of its own.
@@ -950,6 +970,21 @@ mod tests {
         };
         assert!(note.contains("DSC00001.JPG"), "{note}");
         assert!(receiver.rest().is_empty());
+    }
+
+    #[test]
+    fn the_addresses_told_are_the_physical_networks_the_default_routes_first() {
+        let [wired, wifi, vpn] = [[192, 168, 1, 20], [10, 0, 0, 5], [10, 200, 0, 2]];
+        let [wired, wifi, vpn] = [wired, wifi, vpn].map(Ipv4Addr::from);
+        assert_eq!(in_order(vec![wired], Some(wired)), [wired]);
+        assert_eq!(in_order(vec![wired], Some(vpn)), [wired]);
+        // Two routes of one network name one address.
+        let both = vec![wired, wired, wifi];
+        assert_eq!(in_order(both.clone(), Some(wifi)), [wifi, wired]);
+        assert_eq!(in_order(both.clone(), Some(vpn)), [wired, wifi]);
+        assert_eq!(in_order(both, None), [wired, wifi]);
+        assert_eq!(in_order(vec![], Some(vpn)), [vpn]);
+        assert!(in_order(vec![], None).is_empty());
     }
 
     #[test]
