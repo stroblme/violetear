@@ -114,7 +114,9 @@ pub fn failed(root: &Path, path: &Path) -> bool {
 }
 
 /// Where colibri notes its failures under the cache's root, as the spec has each app note its own.
-const FAILED: &str = concat!("fail/colibri-", env!("CARGO_PKG_VERSION"));
+/// Raise the last number where a decoder comes to read files it could not, which are tried again
+/// then.
+const FAILED: &str = concat!("fail/colibri-", env!("CARGO_PKG_VERSION"), "-1");
 
 /// Note at `failed` that the photo `keys` name has no thumbnail, in an empty PNG holding them as
 /// the spec's failures do. A note that cannot be written only means the photo is tried again.

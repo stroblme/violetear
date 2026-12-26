@@ -31,8 +31,9 @@ pub use vectors::{Vector, content_path_in, put_hash, put_vector};
 /// Bump on any change to [`SCHEMA`], or to what a walk reads into a row, since a row whose stat
 /// stays is never read again: an index of another version is deleted and built anew. 6 read the
 /// EXIF of the RAWs kamadak-exif cannot read through rawler, 7 came with RAW development, 8
-/// reads when a video was filmed, and 9 the copyright notice.
-const SCHEMA_VERSION: i64 = 9;
+/// reads when a video was filmed, 9 the copyright notice, and 10 measures the RAWs that hold no
+/// preview.
+const SCHEMA_VERSION: i64 = 10;
 
 const SCHEMA: &str = r#"
 -- Every folder the walk kept, the root being ''.
