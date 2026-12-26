@@ -14,46 +14,35 @@ const COLUMN_WIDTH: i32 = 480;
 
 /// The status page, and the list of recent folders in it, which [`fill`] fills.
 pub fn page() -> (adw::StatusPage, gtk::ListBox) {
-    // The action, so the button, `Ctrl+O` and the primary menu open the one dialog.
-    let open = gtk::Button::builder()
-        .label(label_of("win.open-folder"))
-        .action_name("win.open-folder")
-        .halign(gtk::Align::Center)
-        .build();
-    // Added, as the builder's `css-classes` would replace the button's own.
-    open.add_css_class("pill");
-    open.add_css_class("suggested-action");
-    let file = gtk::Button::builder()
-        .label(label_of("win.open-file"))
-        .action_name("win.open-file")
-        .build();
-    file.add_css_class("pill");
-    let here = gtk::Box::builder()
-        .spacing(12)
-        .halign(gtk::Align::Center)
-        .homogeneous(true)
-        .build();
-    here.append(&open);
-    here.append(&file);
-    // As wide as each other side by side, and one over the other where the window is too narrow.
-    let elsewhere = adw::WrapBox::builder()
-        .child_spacing(12)
-        .line_spacing(12)
-        .align(0.5)
-        .build();
-    let width = gtk::SizeGroup::new(gtk::SizeGroupMode::Horizontal);
-    for action in ["win.open-remote", "win.nextcloud"] {
-        let button = gtk::Button::builder()
-            .label(label_of(action))
-            .action_name(action)
-            .build();
-        button.add_css_class("pill");
-        width.add_widget(&button);
-        elsewhere.append(&button);
-    }
     let buttons = gtk::Box::new(gtk::Orientation::Vertical, 12);
-    buttons.append(&here);
-    buttons.append(&elsewhere);
+    for pair in [
+        ["win.open-folder", "win.open-file"],
+        ["win.open-remote", "win.nextcloud"],
+    ] {
+        // As wide as each other side by side, and one over the other where the window is too
+        // narrow.
+        let line = adw::WrapBox::builder()
+            .child_spacing(12)
+            .line_spacing(12)
+            .align(0.5)
+            .build();
+        let width = gtk::SizeGroup::new(gtk::SizeGroupMode::Horizontal);
+        for action in pair {
+            // The action, so the button, its chord and the primary menu open the one dialog.
+            let button = gtk::Button::builder()
+                .label(label_of(action))
+                .action_name(action)
+                .build();
+            // Added, as the builder's `css-classes` would replace the button's own.
+            button.add_css_class("pill");
+            if action == "win.open-folder" {
+                button.add_css_class("suggested-action");
+            }
+            width.add_widget(&button);
+            line.append(&button);
+        }
+        buttons.append(&line);
+    }
     let list = gtk::ListBox::builder()
         .selection_mode(gtk::SelectionMode::None)
         .css_classes(["boxed-list"])

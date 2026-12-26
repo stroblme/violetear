@@ -343,10 +343,10 @@ fn screen(window: &Window, right: f32, at: (f32, f32)) -> (f32, f32) {
 }
 
 /// `COLIBRI_BENCH_START` (or `<file.png>` for a picture of each width, as `<file>.<width>.png`),
-/// on a launch with no library: the start page in a window of 360 px and of 1100 px with its
-/// frame, printed as `bench start width=<px> needs=<px> elsewhere=<beside|wrapped>`, how much it
-/// needs and how its buttons of a library elsewhere stand. It exits 1 where the page needs more
-/// than the window has or a wide one wraps.
+/// on a launch with no library: the start page in a window of 360 px, at Large Text too, and of
+/// 1100 px with its frame, printed as `bench start width=<px> needs=<px>
+/// elsewhere=<beside|wrapped>`, how much it needs and how its buttons of a library elsewhere stand.
+/// It exits 1 where the page needs more than the window has or a wide one wraps.
 pub fn start(window: &Rc<Window>, shot: Option<std::path::PathBuf>) {
     let (window, win) = (window.clone(), window.window.downgrade());
     glib::spawn_future_local(async move {
@@ -354,7 +354,10 @@ pub fn start(window: &Rc<Window>, shot: Option<std::path::PathBuf>) {
             let library = std::path::Path::new("/tmp").join(name);
             window.shell.update(|c| c.touch_library(&library));
         }
-        for width in [360, 1100] {
+        let settings = window.window.settings();
+        let dpi = settings.gtk_xft_dpi();
+        for (width, large) in [(360, false), (360, true), (1100, false)] {
+            settings.set_gtk_xft_dpi(if large { dpi * 5 / 4 } else { dpi });
             xtest(&format!(
                 "move 5 5; sleep 0.5; resize {width} 700; sleep 0.8"
             ))
@@ -376,7 +379,8 @@ pub fn start(window: &Rc<Window>, shot: Option<std::path::PathBuf>) {
             let is = window.window.width();
             println!("bench start width={is} needs={needs} elsewhere={stand}");
             if let Some(shot) = &shot {
-                let path = shot.with_extension(format!("{width}.png"));
+                let large = if large { "-large" } else { "" };
+                let path = shot.with_extension(format!("{width}{large}.png"));
                 while !super::shot(&window.window, &path) {
                     super::tree::next_frame(&window).await;
                 }

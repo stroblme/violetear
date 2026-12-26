@@ -454,7 +454,7 @@ drill_gone() {
 }
 
 drill_start() {
-	expect 'bench start width=.* elsewhere=beside' "the start page never fit a window of 360 px or wrapped its buttons in a wide one" \
+	expect 'bench start width=.* elsewhere=beside' "the start page never fit a window of 360 px, at Large Text too, or wrapped its buttons in a wide one" \
 		env COLIBRI_BENCH_START=1 timeout 60 "$colibri"
 }
 
