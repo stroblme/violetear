@@ -96,6 +96,12 @@ class Editing(val file: File, val editor: PhotoEditor) {
         crop = state.crop
     }
 
+    /** Put the crop back where the finger found it, which was the first of a pinch. */
+    fun letGo() {
+        change { letGo() }
+        crop = state.crop
+    }
+
     /**
      * Render each change for as long as this runs, and the looks while they are offered, or say
      * [onFail] why not. What changes during a render is taken up after it by its newest state

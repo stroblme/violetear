@@ -6,7 +6,6 @@ import androidx.compose.foundation.gestures.Orientation
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.gestures.awaitTouchSlopOrCancellation
-import androidx.compose.foundation.gestures.drag
 import androidx.compose.foundation.gestures.draggable
 import androidx.compose.foundation.gestures.rememberDraggableState
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -114,7 +113,10 @@ private fun handles(box: Rect, reach: Float): Modifier {
     return squares.fold(Modifier as Modifier) { all, square -> all.systemGestureExclusion { square } }
 }
 
-/** A finger that rests shows the original until it lifts, and one that moves first drags what it took of the crop. */
+/**
+ * A finger that rests shows the original until it lifts, and one that moves first drags what it
+ * took of the crop, unless a second one lands and makes it a pinch.
+ */
 private suspend fun PointerInputScope.touched(editing: Editing, reach: Float, photo: () -> Rect) = awaitEachGesture {
     val down = awaitFirstDown()
     val at = down.position - photo().topLeft
@@ -131,11 +133,12 @@ private suspend fun PointerInputScope.touched(editing: Editing, reach: Float, ph
         holds { editing.original = it }
     } else if (moved != null && held) {
         editing.drag(by)
-        drag(moved.id) {
-            by += it.positionChange()
-            it.consume()
+        do {
+            val finger = awaitPointerEvent().changes.singleOrNull() ?: return@awaitEachGesture editing.letGo()
+            by += finger.positionChange()
+            finger.consume()
             editing.drag(by)
-        }
+        } while (finger.pressed)
     }
     editing.change { lift() }
 }

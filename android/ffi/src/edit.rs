@@ -117,6 +117,8 @@ struct Grab {
     size: [f64; 2],
     /// How small the crop gets.
     least: f64,
+    /// The steps as the finger found them.
+    before: History,
 }
 
 /// A photo open in the editor. Every change answers the state after it at once, since none waits
@@ -281,6 +283,7 @@ impl PhotoEditor {
             size: [width, height].map(f64::from),
             // Two reaches, so its edges stay apart for the finger.
             least: 2.0 * near,
+            before: edit.history.clone(),
         });
         edit.grab.is_some()
     }
@@ -303,6 +306,17 @@ impl PhotoEditor {
             );
             edit.history
                 .change("crop", |p| self.crop_to(&mut p.geometry, crop));
+        }
+        self.state_of(&edit)
+    }
+
+    /// Put the crop and the steps back as [`grab`](Self::grab) found them, since the finger was
+    /// the first of a pinch. A [`drag`](Self::drag) back to nothing would let a crop grow that is
+    /// smaller than a finger can make it.
+    pub fn let_go(&self) -> EditState {
+        let mut edit = self.edit();
+        if let Some(grab) = edit.grab.take() {
+            edit.history = grab.before;
         }
         self.state_of(&edit)
     }
@@ -799,5 +813,23 @@ mod tests {
         assert!(editor.look_previews().is_none(), "a look replaces another");
         editor.auto(false);
         assert!(editor.look_previews().is_some());
+    }
+
+    /// A finger that dragged the crop and turns out to be the first of a pinch leaves the crop, the
+    /// steps to undo and what there was to redo as it found them.
+    #[test]
+    fn a_pinch_leaves_the_crop_as_the_first_finger_found_it() {
+        let (_dir, photo) = photo();
+        let editor = open(&photo).unwrap();
+        editor.aspect(2);
+        editor.mirror(true);
+        editor.undo();
+        let stood = (editor.state(), params(&editor));
+        assert!(editor.grab(200.0, 200.0, 400.0, 400.0, 24.0));
+        editor.drag(0.0, 5.0);
+        assert_ne!(params(&editor), stood.1);
+        assert_eq!((editor.let_go(), params(&editor)), stood);
+        assert_eq!(editor.lift(), stood.0, "the fingers lifted");
+        assert!(editor.redo().can_undo && !editor.state().can_redo);
     }
 }
