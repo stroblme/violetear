@@ -127,8 +127,8 @@ impl Params {
 
 /// Whether no pixel of `pixels` has a colour, to within a thousandth of its light, which a colour
 /// profile's rounding stays under and the least colour of an 8-bit file passes but on black. The
-/// first pixel with one ends the search, so only a grey photo is read whole.
-fn is_grey(pixels: &Rgba32F) -> bool {
+/// first pixel with one ends the search, so only a grey photo is read whole, 24 MP in about 13 ms.
+pub fn is_grey(pixels: &Rgba32F) -> bool {
     pixels.data.par_chunks(BAND).all(|band| {
         band.as_chunks::<4>().0.iter().all(|&[r, g, b, _]| {
             let (low, high) = (r.min(g).min(b), r.max(g).max(b));
@@ -508,10 +508,15 @@ pub struct Pipeline {
 impl Pipeline {
     /// A pipeline over `input`, the screen-sized preview or the whole photo.
     pub fn new(input: Rgba32F) -> Pipeline {
+        let grey = is_grey(&input);
+        Pipeline::over(input, grey)
+    }
+
+    fn over(input: Rgba32F, grey: bool) -> Pipeline {
         Pipeline {
             frame: Frame::of(&input),
             scale: 1.0,
-            grey: is_grey(&input),
+            grey,
             input,
             raw: false,
             lens: LensInfo::default(),
@@ -550,11 +555,13 @@ impl Pipeline {
 
     /// A pipeline over the part of `whole`, the photo at full size, that renders `out`, `[x, y,
     /// width, height]` of what `params` make of the photo shrunk by `scale`, as a zoom past the
-    /// preview shows the part in view, with the `profile` the preview's pipeline found. Its input
-    /// is what the stages read for that part, shrunk alike, so the part renders as the whole photo
-    /// would, cut to `out`.
+    /// preview shows the part in view, with the `profile` the preview's pipeline found and whether
+    /// `whole` [has no colour](is_grey), found once for all its parts. Its input is what the
+    /// stages read for that part, shrunk alike, so the part renders as the whole photo would, cut
+    /// to `out`.
     pub fn part(
         whole: &Rgba32F,
+        grey: bool,
         scale: f32,
         profile: Option<LensProfile>,
         params: &Params,
@@ -563,8 +570,7 @@ impl Pipeline {
         let size = scaled_size(whole.width, whole.height, scale);
         let rect = reach(params, profile.as_ref(), size, out);
         let input = cut(whole, scale, rect)?;
-        let mut pipeline = Pipeline::new(input);
-        pipeline.grey = pipeline.grey && is_grey(whole);
+        let mut pipeline = Pipeline::over(input, grey);
         let _ = pipeline.profile.set(profile);
         pipeline.frame = Frame {
             size,
@@ -955,7 +961,7 @@ mod tests {
             let shown = pipeline.render(params).clone();
             assert!(grey(&crate::color::to_srgb8(&shown)), "a preview, {name}");
             let out = [20, 2, 100, 4];
-            let mut part = Pipeline::part(input, 1.0, None, params, out).unwrap();
+            let mut part = Pipeline::part(input, is_grey(input), 1.0, None, params, out).unwrap();
             assert!(
                 grey(&crate::color::to_srgb8(part.render(params))),
                 "a part, {name}"
@@ -1304,7 +1310,9 @@ mod tests {
 
         let part = |whole: &Rgba32F| {
             let out = [400, 200, 190, 190];
-            let mut part = Pipeline::part(whole, 1.0, lens::find(&canon), &params, out).unwrap();
+            let mut part =
+                Pipeline::part(whole, is_grey(whole), 1.0, lens::find(&canon), &params, out)
+                    .unwrap();
             assert!(is_grey(&part.input), "the part holds no colour itself");
             fringed(part.render(&params), 0)
         };
@@ -1347,7 +1355,8 @@ mod tests {
         check_part(&large, &canon, &lens);
         // A part made while lens correction was off has the profile for when it goes on.
         let (off, all) = (Params::default(), [0, 0, 360, 240]);
-        let mut part = Pipeline::part(&input, 1.0, lens::find(&canon), &off, all).unwrap();
+        let mut part =
+            Pipeline::part(&input, is_grey(&input), 1.0, lens::find(&canon), &off, all).unwrap();
         assert!(part.covers(1.0, &lens, all) && part.render(&lens) != &input);
         // And noise reduction alone, whose boxes clarity's would hide.
         let denoise = Params {
@@ -1374,7 +1383,8 @@ mod tests {
         let small = decode::resized(ramp.clone(), 180, 120, false).unwrap();
         let whole = Pipeline::new(small).render(&straightened).clone();
         let out = [40, 30, 60, 40];
-        let mut part = Pipeline::part(&ramp, 0.5, None, &straightened, out).unwrap();
+        let mut part =
+            Pipeline::part(&ramp, is_grey(&ramp), 0.5, None, &straightened, out).unwrap();
         let got = part.render(&straightened);
         for row in 3..out[3] - 3 {
             for col in 3..out[2] - 3 {
@@ -1396,7 +1406,8 @@ mod tests {
         let rendered = whole.render(params).clone();
         let (fw, fh) = (rendered.width, rendered.height);
         for out in [[fw / 4, fh / 3, fw / 3, fh / 4], [0, 0, fw / 2, fh / 3]] {
-            let mut part = Pipeline::part(input, 1.0, lens::find(canon), params, out).unwrap();
+            let mut part =
+                Pipeline::part(input, is_grey(input), 1.0, lens::find(canon), params, out).unwrap();
             assert!(part.covers(1.0, params, out) && !part.covers(0.5, params, out));
             let got = part.render(params);
             let [x, y, w, h] = out;
@@ -1440,7 +1451,8 @@ mod tests {
             });
             assert_eq!(dots(preview.render(&params)), 0);
             let (profile, out) = (lens::find(&canon), [0, 0, 300, 200]);
-            let mut part = Pipeline::part(&photo, 1.0, profile, &params, out).unwrap();
+            let mut part =
+                Pipeline::part(&photo, is_grey(&photo), 1.0, profile, &params, out).unwrap();
             assert_eq!(dots(part.render(&params)), 0);
             let mut saved = photo.clone();
             apply(&mut saved, &params, &canon);
@@ -1659,7 +1671,9 @@ mod tests {
         for (name, params) in [("colour", &without), ("lens and detail", &everything)] {
             let out = [2000, 1300, 1400, 900];
             let start = Instant::now();
-            let mut part = Pipeline::part(&full, 1.0, lens::find(&canon), params, out).unwrap();
+            let mut part =
+                Pipeline::part(&full, is_grey(&full), 1.0, lens::find(&canon), params, out)
+                    .unwrap();
             part.render(params);
             let first = ms(start);
             let mut params = params.clone();
@@ -1811,7 +1825,9 @@ mod tests {
             apply(&mut pixels, &all, &canon);
             hash(&format!("{width} apply"), &pixels);
             let out = [width / 5, height / 4, width / 2, height / 3];
-            let mut part = Pipeline::part(&input, 1.0, lens::find(&canon), &all, out).unwrap();
+            let mut part =
+                Pipeline::part(&input, is_grey(&input), 1.0, lens::find(&canon), &all, out)
+                    .unwrap();
             hash(&format!("{width} part"), part.render(&all));
             part.render(&params);
             hash(&format!("{width} part moved"), part.render(&params));

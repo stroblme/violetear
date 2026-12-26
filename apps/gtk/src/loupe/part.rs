@@ -11,7 +11,9 @@
 use super::{Loupe, split};
 use crate::decodes::{Shown, srgb_texture};
 use crate::work::off_thread;
-use colibri_core::develop::{LensProfile, Params, Pipeline, Rgba32F, geometry, scaled_size};
+use colibri_core::develop::{
+    LensProfile, Params, Pipeline, Rgba32F, geometry, is_grey, scaled_size,
+};
 use colibri_core::{Kind, color, decode};
 use gtk::prelude::*;
 use gtk::{gdk, glib};
@@ -24,6 +26,8 @@ use std::time::Instant;
 pub(super) struct Job {
     rel: String,
     whole: Arc<Rgba32F>,
+    /// Whether the photo has no colour, which spares it the lens's colour fringes.
+    grey: bool,
     /// The photo's lens in LensFun, as the preview's pipeline found it.
     profile: Option<LensProfile>,
     /// The photo's kind, whose pipeline rolls a RAW's highlights off.
@@ -77,10 +81,17 @@ pub(super) fn render(held: &mut Held, job: Box<Job>) -> Option<Frame> {
     if !covers {
         *held = None;
         let part = |params: &Params| {
-            Pipeline::part(&job.whole, job.scale, job.profile.clone(), params, job.out)
-                .inspect_err(|e| tracing::warn!("Cannot render the part in view: {e}"))
-                .ok()
-                .map(|part| part.with_raw(job.kind == Kind::Raw))
+            Pipeline::part(
+                &job.whole,
+                job.grey,
+                job.scale,
+                job.profile.clone(),
+                params,
+                job.out,
+            )
+            .inspect_err(|e| tracing::warn!("Cannot render the part in view: {e}"))
+            .ok()
+            .map(|part| part.with_raw(job.kind == Kind::Raw))
         };
         let before = match &original {
             Some(params) => Some(part(params)?),
@@ -120,8 +131,9 @@ type Asked = (String, Params, f32, [u32; 4], Option<f64>);
 /// The loupe's side of the part.
 #[derive(Default)]
 pub(super) struct State {
-    /// The photo decoded whole, by its path, once a zoom past the preview asked for it.
-    whole: RefCell<Option<(String, Arc<Rgba32F>)>>,
+    /// The photo decoded whole, by its path, once a zoom past the preview asked for it, and
+    /// whether it has no colour, which its decode finds once for every part.
+    whole: RefCell<Option<(String, Arc<Rgba32F>, bool)>>,
     /// The path of the photo whose whole decode is on its way, or failed.
     decoding: RefCell<Option<String>>,
     /// What the last part was asked with, so the same again asks nothing.
@@ -147,7 +159,7 @@ pub(super) struct State {
 impl State {
     /// Keep the whole decode under its photo's new name.
     pub(super) fn renamed(&self, moves: &[(String, String)]) {
-        if let Some((rel, _)) = self.whole.borrow_mut().as_mut()
+        if let Some((rel, ..)) = self.whole.borrow_mut().as_mut()
             && let Some((_, to)) = moves.iter().find(|(from, _)| from == rel)
         {
             rel.clone_from(to);
@@ -190,9 +202,9 @@ impl Loupe {
         let state = &self.preview.part;
         state.active.set(true);
         let whole = (state.whole.borrow().as_ref())
-            .filter(|(r, _)| *r == rel)
-            .map(|(_, whole)| whole.clone());
-        let Some(whole) = whole else {
+            .filter(|(r, ..)| *r == rel)
+            .map(|(_, whole, grey)| (whole.clone(), *grey));
+        let Some((whole, grey)) = whole else {
             return self.decode_whole(&rel);
         };
         let Some(view) = self.viewer.in_view() else {
@@ -217,6 +229,7 @@ impl Loupe {
         self.preview.put_part(Ask::Render(Box::new(Job {
             rel,
             whole,
+            grey,
             profile: self.lens_profile(),
             kind,
             params,
@@ -264,7 +277,9 @@ impl Loupe {
             let path = asked.clone();
             let whole = off_thread("decode", move || {
                 let file = source.file(&path).ok()?;
-                decode::decode(&file).ok().map(|d| Arc::new(d.pixels))
+                let whole = decode::decode(&file).ok()?.pixels;
+                let grey = is_grey(&whole);
+                Some((Arc::new(whole), grey))
             })
             .await
             .flatten();
@@ -276,11 +291,11 @@ impl Loupe {
             if state.decoding.borrow().as_deref() != Some(&asked) {
                 return;
             }
-            let Some(whole) = whole else {
+            let Some((whole, grey)) = whole else {
                 return;
             };
             state.decoding.take();
-            state.whole.replace(Some((asked, whole)));
+            state.whole.replace(Some((asked, whole, grey)));
             loupe.want_part();
         });
     }
@@ -348,6 +363,7 @@ mod tests {
             let job = Job {
                 rel: String::new(),
                 whole: whole.clone(),
+                grey: false,
                 profile: pipeline.lens_profile().cloned(),
                 kind: Kind::Image,
                 params: params.clone(),
