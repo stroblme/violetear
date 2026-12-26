@@ -313,14 +313,19 @@ pub fn map(window: &Rc<Window>) {
                     std::process::exit(1);
                 }
                 map.focus_cluster();
-                press("key space; sleep 0.4".into(), &pressed);
-                step = 10;
+                press("key space".into(), &pressed);
+                (step, waited) = (10, 0);
             }
+            // Five seconds for the first marker's focus, polled every 20 ms.
             10 if pressed.get() => {
                 let Some(map) = window.map.borrow().clone() else {
                     return false;
                 };
                 first = map.fanned().and_then(|(_, at)| at);
+                waited += 1;
+                if first.is_none() && waited < 250 {
+                    return false;
+                }
                 press("key Right; sleep 0.3".into(), &pressed);
                 step = 11;
             }

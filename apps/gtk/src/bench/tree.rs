@@ -154,10 +154,9 @@ pub fn tree(window: &Rc<Window>, shot: PathBuf) {
         // The photo menu on the row picked, by the Menu key with the tree holding the keyboard.
         super::loupe::xtest("move 150 400; focus").await;
         window.folders.focus();
-        super::loupe::xtest("key Menu; sleep 0.4").await;
-        let Some(items) = window.folders.menu_open() else {
-            fail("tree", "the Menu key opened no menu on the photo's row");
-        };
+        super::loupe::xtest("key Menu").await;
+        let none = "the Menu key opened no menu on the photo's row";
+        let items = soon(&win, 10, "tree", none, || window.folders.menu_open()).await;
         println!("bench tree menu sections={items}");
         super::loupe::xtest("key Escape; sleep 0.2").await;
         // A folder's menu and the root's, by the Menu key on their rows, picked as a click picks
@@ -167,7 +166,9 @@ pub fn tree(window: &Rc<Window>, shot: PathBuf) {
             window.pick_folder(folder);
             window.folders.follow(folder);
             window.folders.focus();
-            super::loupe::xtest("key Menu; sleep 0.4").await;
+            super::loupe::xtest("key Menu").await;
+            let none = "the Menu key opened no menu on a folder's row";
+            soon(&win, 10, "tree", none, || window.folders.menu_open()).await;
             let labels = window.folders.menu_labels();
             menus.push(format!("{name}={}", labels.join(",")));
             super::loupe::xtest("key Escape; sleep 0.2").await;
