@@ -669,7 +669,7 @@ It follows the [GNOME Human Interface Guidelines](https://developer.gnome.org/hi
   The library's events come as `event` notifications, and a link lost unasked reaches the window as `Event::WorkerGone`, whose Reopen connects again.
   The window pings every 10 s, and a host that has been pinged ends after 90 s without a line, so a link that died without closing leaves no server behind.
   A call waits 30 s from the last byte either side read, so a long answer crossing a slow link is a busy link and not a lost one, and four threads answer on the host, so a thumbnail being made never holds up a query.
-- **The methods** are `hello`, `folders`, `tags`, `photos`, `photos_under`, `rels`, `timeline`, `located`, `quality_suspects`, `unanalysed`, `similar`, `duplicates`, `set_meta`, `edit_meta`, `rename_plan`, `rename_run`, `delete`, `thumbnail`, `thumbnails` and `read`, each answered by the `Library` method or the core function of its name, `rename::plan`, `rename::run` and `trash::delete` among them.
+- **The methods** are `hello`, `folders`, `tags`, `photos`, `photos_under`, `photos_at`, `rels`, `timeline`, `located`, `quality_suspects`, `unanalysed`, `similar`, `duplicates`, `set_meta`, `edit_meta`, `rename_plan`, `rename_run`, `delete`, `thumbnail`, `thumbnails` and `read`, each answered by the `Library` method or the core function of its name, `rename::plan`, `rename::run` and `trash::delete` among them.
   A method that may work longer than a call's deadline, as a first find of duplicates reading every file that shares its size, sends an empty part every 10 s meanwhile, so the window takes the link for a busy one.
   `RemoteLibrary` offers them as `Library` does, so the window can hold either behind one type, which works out the stacks from the answer of `photos_under` alike for both.
   Its `thumbnail` and `read` answer the path of a local copy, as `thumb::thumbnail` does, since the core decodes from a path.
@@ -778,7 +778,7 @@ It follows the [GNOME Human Interface Guidelines](https://developer.gnome.org/hi
   The loupe steps through that store, and `Window::current` names the photos the Info pane shows and the culling keys act on, the photo of the loupe or of the active side of compare or survey while that view is in front of the pane in front, the active photo of the duplicates or the selected suspects of the quality view while that tab is, and the grid's selection otherwise.
   The duplicate and quality views take the grid's item of each photo it holds and make one for the rest, which the grid takes in turn as it lists the photo, so a window holds one item a photo and a cull in a tab never writes what an edit in the grid has replaced.
   The photos of the loupes, compare and survey keep their items in the same way while the grid lists another folder, so a rename reaches them there.
-- A burst of the library's news is gathered for 200 ms, and the grid, the folders, the timeline and the open duplicates and quality tabs are then asked again on a worker, so a walk's thousands of changes cost a query every so often and never one each.
+- A burst of the library's news is gathered for 200 ms, and the grid, the folders, the timeline, an open quality tab and the duplicates tab in front are then asked again on a worker, so a walk's thousands of changes cost a query every so often and never one each.
 
 ### Header bars
 
@@ -916,7 +916,7 @@ It follows the [GNOME Human Interface Guidelines](https://developer.gnome.org/hi
   A click, the rubber band, the keyboard and a drop take the whole cell all the same, and cells keep 3 px between them, as GNOME's file chooser does, so selected neighbours stand apart.
 - Thumbnails come from the shared cache for the cells GTK keeps, about thirty rows around the view with the columns held to what fits the width, asked for in batches of a thread per core, or of 64 from a host over ssh, on a worker that makes their textures too, one batch at a time, so a fast scroll leaves what it passed behind.
   Each batch takes the cells nearest the middle of the view once GTK has laid them out, so a jump fills the view before the rows around it.
-  A photo of the batch on its way whose cell lets it go is dropped as its turn comes, before it is made, fetched over WebDAV or copied in a host's wave, and asked for again once a cell shows it.
+  A photo of the batch on its way whose cell lets it go is dropped as its turn comes, before it is made, fetched over WebDAV or copied in a host's wave, unless a cell shows it again by then, and is asked for again once one does.
   A cell is tinted until its thumbnail lands, and a photo without one (a RAW that neither holds a picture rawler reads nor develops, a video GTK's media shows no frame of, or a HEIC with no thumbnail GNOME made) shows the broken-image sign, a video's only until its frame lands.
 - While a walk over WebDAV reads the photos it has listed, a tinted cell after the photos holds the place of each one the folder will show, while nothing is searched, so the grid keeps its length as each lands and its last held place goes (user decision 2026-12-17).
   The places are a store of their own after the grid's under one selection, so no view steps onto one and a click neither selects nor opens it.
@@ -944,7 +944,7 @@ It follows the [GNOME Human Interface Guidelines](https://developer.gnome.org/hi
 - One photo fitted to the tab until zoomed, decoded on a worker at the monitor's size (`decode::decode_scaled`), converted for the screen (`color::to_srgb8`) and shown as a `GdkMemoryTexture` in a `GtkPicture`.
   The two photos after it in the direction of the last step and the one behind it are decoded ahead, so a step lands at once, while a turn back lets go of what lay the other way (user decision 2026-12-19).
   The loupe holds those four previews at most, each about 87 MB at 2560 pixels with the linear copy the editor renders from beside its texture.
-- A photo still decoding shows a stand-in where the photo will be drawn, to the pixel, at the zoom a step kept or fitted to the view as it is resized, so the loupe never sits blank on a large photo (`standin.rs`, user decision 2026-12-19).
+- A photo still decoding shows a stand-in where the photo will be drawn, to the pixel, at the zoom a step kept or fitted to the view, and as the view is resized too, so the loupe never sits blank on a large photo (`standin.rs`, user decision 2026-12-19).
   A camera's JPEG shows the preview filed behind it (MPF, CIPA DC-007, 1616 × 1080 from an a7C II) as sharp as that is, turned upright and in its own colour profile or else the photo's, which a worker reads beside the decode (`decode::preview`) and which takes the place of a blurred thumbnail at once.
   Until that is read, and for a photo without one, the thumbnail the grid holds stands in, or else the one in the cache, which the same worker reads and never makes, drawn with a blur that fades away as the photo lands.
   A preview whose shape differs from the photo's by more than a hundredth is passed over, and so is a panorama's shot, a depth map or a gain map, which the file's index names as such.
@@ -989,6 +989,7 @@ It follows the [GNOME Human Interface Guidelines](https://developer.gnome.org/hi
   A photo they show that the grid does not list is asked for again with the library's news, and in compare as it is stepped to, so it takes a changed rating too.
   A photo another tool removes has each view that shows it step on as Move to Trash does (Deleting), in a window with no library too.
   A tool that saves by a rename over the file never leaves it missing by the time the library looks, and for one that takes the file away first the window waits a second and looks for the file again before its views step on.
+  Where a rename of ours is asked for during that look, as an Undo that puts the file back, it looks once more.
   A photo with edits not saved stays until they are saved or dropped, so a file that goes never takes them along.
   Compare and survey keep such a photo meanwhile although the grid lists it no more, and compare keeps the one beside it too.
 - The tools draw over the photo in the engine's own normalised points, so nothing is kept in screen pixels once a drag ends.
@@ -1078,8 +1079,9 @@ It follows the [GNOME Human Interface Guidelines](https://developer.gnome.org/hi
   Enter or a double-click opens the active photo itself in the loupe, as the Folders pane opens a photo, its folder shown in the grid where the grid does not list it.
   A right click on a photo makes it the active one and opens its menu (Photo menu).
 - Reject All but the Best, the button over each group or `B` for the active photo's, keeps the group's highest rated photo, of those rated alike the largest file and of those alike in size the oldest, and rejects the rest through the culling's writes, with Undo in the toast (user decision 2026-12-15).
-- The groups are looked for again after each burst of the library's news, one find at a time, so news during a find asks once more as it lands, and only the rows from the first group that changed on are laid out again, the active photo kept where it is still listed.
-  A first find shows a spinner's page, and one over groups shown leaves them there and holds the operation bar.
+- The groups are looked for again after each burst of the library's news while the tab or compare opened from it is in front, and otherwise as it comes to the front, since each find lists the whole library.
+  One find runs at a time, so news during a find asks once more as it lands, and only the rows from the first group that changed on are laid out again, the active photo kept where it is still listed.
+  A first find shows a spinner's page, and one over groups shown leaves them there and holds the operation bar once it has photos to read.
   A find whose photos keep their paths, sizes and mtimes, as after a cull, which writes only sidecars, takes the last find's groups again without hashing or comparing anything, unless a similar find's distance changed or the analysis pass measured a batch since.
 - While the analysis pass still measures photos a banner counts them, and the similar photos are looked for again once it is done with a batch the last find did not see, since only a measured photo has a pHash, while duplicates need no pass.
 - A library without groups says so in an `AdwStatusPage`, and Escape goes back to the grid.
@@ -1449,7 +1451,7 @@ It follows the [GNOME Human Interface Guidelines](https://developer.gnome.org/hi
   A library that is connecting already is never connected to twice, so a second pick of it raises the window that waits for it.
 - Shift+Return or a click with Shift held in Open Recent opens the library picked in place of the window's own, once edits not saved there are given up, as accent's does.
 - New Window (`app.new-window`) opens the start screen, as accent's does, from the palette, from the launcher's menu through the desktop file's `new-window` action and from `colibri --new-window`, and a second New Window presents the one start screen there is.
-- Open Folder… (`Ctrl+O`, `win.open-folder`) asks for a folder in `GtkFileDialog`, and the main column's empty state offers it as a pill button over Open Remote Library… and Add Nextcloud Account…, which stand one over the other in a narrow window, and the recent libraries.
+- Open Folder… (`Ctrl+O`, `win.open-folder`) asks for a folder in `GtkFileDialog`, and the main column's empty state offers it as a pill button beside Open File…, over Open Remote Library… and Add Nextcloud Account… and the recent libraries, each pair one over the other where a window is too narrow for it.
 - Opening titles the window with the library's name over where it is, a folder from home, `host:/path` over ssh or a Nextcloud folder on its server, and makes it the newest recent library and the one reopened at startup.
 - The recent list keeps ten libraries, newest first, each removable, a folder by its path beside a folder's icon and a library elsewhere by its address, `ssh://host/path` or a Nextcloud folder's WebDAV address, beside a server's.
   A folder found gone shows dimmed until it is removed, while a library elsewhere is never looked for, since drawing the list would then reach the network.
@@ -1541,7 +1543,7 @@ It follows the [GNOME Human Interface Guidelines](https://developer.gnome.org/hi
   It fades in once the work has taken 160 ms, fills where the work counts and pulses otherwise, and goes at once before the work's toast, each work holding it through an `Operation` that it drops as it ends.
   Save As and Overwrite Original pulse it, and a batch fills it by photos once its dialog is closed while it runs.
   The writes of a cull, an Info edit or a geotag pulse it too, as a delete does, and Move to Trash fills it by files.
-  The plan of a batch rename, its run, its undo and redo and a find over groups shown pulse it, printing fills it by pages, and the walk of a folder moved in or of the whole library again pulses it from its start to its end.
+  The plan of a batch rename, its run, its undo and redo and a find that reads photos over groups shown pulse it, printing fills it by pages, and the walk of a folder moved in or of the whole library again pulses it from its start to its end.
   A work that starts while the bar is up for another comes up at once, so a work that takes over from another never has it go out between them.
   The analysis pass never touches it, as the status bar says how far that has got (Status bar).
 - A library holds the bar until its first walk has landed or its worker has gone, a Nextcloud folder from its connection, a library over ssh from once its dialog has connected it and a folder here from its opening, and meanwhile neither the grid nor the Folders pane says it is empty (user decisions 2026-12-17 and 2026-12-22).
