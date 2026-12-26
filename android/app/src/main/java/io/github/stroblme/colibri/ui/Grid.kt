@@ -9,6 +9,7 @@ import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.gestures.calculateZoom
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxScope
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.PaddingValues
@@ -22,13 +23,16 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.GridItemSpan
+import androidx.compose.foundation.lazy.grid.LazyGridScope
 import androidx.compose.foundation.lazy.grid.LazyGridState
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
-import androidx.compose.foundation.lazy.grid.items
+import androidx.compose.foundation.lazy.grid.itemsIndexed
 import androidx.compose.foundation.lazy.layout.LazyLayoutCacheWindow
+import androidx.compose.foundation.selection.triStateToggleable
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
+import androidx.compose.material3.TriStateCheckbox
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -41,6 +45,7 @@ import androidx.compose.runtime.snapshotFlow
 import androidx.compose.runtime.snapshots.Snapshot
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.RoundRect
@@ -57,9 +62,12 @@ import androidx.compose.ui.layout.onPlaced
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.state.ToggleableState
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
@@ -94,12 +102,10 @@ internal val Corner = 8.dp
 internal val Gap = 2.dp
 
 /**
- * [state]'s photos as square tiles under their capture days, scrolled as [grid] says and [way]
- * learns. A tap opens one, which [grow] takes out of its tile, or selects it while any is
- * [selected], which a long press starts, and a finger that goes on from there selects the photos it
- * passes.
+ * [state]'s photos under their capture days, scrolled as [grid] says and [way] learns. A tap opens
+ * one, which [grow] takes out of its tile, or selects it while any is [selected], which a long press
+ * starts, and a finger that goes on from there selects the photos it passes.
  */
-@OptIn(ExperimentalLayoutApi::class)
 @Composable
 internal fun Grid(
     state: LibraryState,
@@ -112,21 +118,68 @@ internal fun Grid(
     onSelect: (Set<String>) -> Unit,
 ) {
     val (columns, pinch) = rememberColumns(KEY, COLUMNS)
-    val (sweep, follow) = rememberSweep(grid, state.cells, state.photos, selected, onSelect) { it.rel }
     KeepPlace(state, grid)
+    Days(state.cells, state.photos, { it.rel }, grid, grow, columns, pinch, BarRoom, selected, onSelect, way = way) { photo, edge, rest ->
+        Tile(
+            photo,
+            state.root.orEmpty(),
+            edge,
+            grow,
+            pictures,
+            photo.rel in selected,
+            onTap = {
+                when {
+                    selected.isEmpty() -> {
+                        grow.begin(grid, photo.rel, shows(photo))
+                        onOpen(photo.rel)
+                    }
+                    photo.rel in selected -> onSelect(selected - photo.rel)
+                    else -> onSelect(selected + photo.rel)
+                }
+            },
+            onHold = rest,
+        )
+    }
+}
+
+/**
+ * [photos], each known by its [id], under their days as [cells] has them, [columns] to a row, with
+ * [room] below them for what floats there, a [scroller][Scroller] beside them and [tail] after them.
+ * While any is [selected], a check on each day selects those of it that it [selects] or lets go of
+ * them. A [tile] is told its edge in pixels and what to call as a finger rests on it.
+ */
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+internal fun <T, K : Any> Days(
+    cells: List<Cell>,
+    photos: List<T>,
+    id: (T) -> K,
+    grid: LazyGridState,
+    grow: Grow,
+    columns: Int,
+    pinch: Modifier,
+    room: Dp,
+    selected: Set<K>,
+    onSelect: (Set<K>) -> Unit,
+    selects: (T) -> Boolean = { true },
+    way: Way? = null,
+    tail: LazyGridScope.() -> Unit = {},
+    tile: @Composable (photo: T, edge: Int, rest: () -> Unit) -> Unit,
+) {
+    val (sweep, follow) = rememberSweep(grid, cells, photos, selected, onSelect) { photo -> id(photo).takeIf { selects(photo) } }
     BoxWithConstraints(Modifier.fillMaxSize().onPlaced { grow.area = it }.then(pinch)) {
         val edge = constraints.maxWidth / columns
-        val foot = WindowInsets.navigationBarsIgnoringVisibility.asPaddingValues().calculateBottomPadding() + BarRoom
+        val foot = WindowInsets.navigationBarsIgnoringVisibility.asPaddingValues().calculateBottomPadding() + room
         val (header, gap) = with(LocalDensity.current) { MaterialTheme.typography.labelMedium.lineHeight.roundToPx() + 32.dp.roundToPx() to Gap.roundToPx() }
-        val tops = remember(state.cells, columns, constraints.maxWidth, header) {
+        val tops = remember(cells, columns, constraints.maxWidth, header) {
             // The grid gives what a row's width leaves over to its first tiles, so its height is rounded up.
-            tops(state.cells, columns, header, (constraints.maxWidth - gap * (columns - 1) + columns - 1) / columns, gap)
+            tops(cells, columns, header, (constraints.maxWidth - gap * (columns - 1) + columns - 1) / columns, gap)
         }
         val slop = with(LocalDensity.current) { Slop.roundToPx() }
         LaunchedEffect(way, tops) {
             // Another list or other columns move the grid without a scroll.
-            way.from(grid.top(tops))
-            snapshotFlow { grid.top(tops) }.collect { way.to(it, slop) }
+            way?.from(grid.top(tops))
+            snapshotFlow { grid.top(tops) }.collect { way?.to(it, slop) }
         }
         LazyVerticalGrid(
             columns = GridCells.Fixed(columns),
@@ -137,42 +190,42 @@ internal fun Grid(
             horizontalArrangement = Arrangement.spacedBy(Gap),
             verticalArrangement = Arrangement.spacedBy(Gap),
         ) {
-            items(
-                state.cells,
-                key = { it.key(state.photos) },
-                span = { GridItemSpan(if (it is Cell.Day) maxLineSpan else 1) },
-                contentType = { it is Cell.Day },
-            ) { cell ->
+            itemsIndexed(
+                cells,
+                key = { _, cell -> cell.key(photos, id) },
+                span = { _, cell -> GridItemSpan(if (cell is Cell.Day) maxLineSpan else 1) },
+                contentType = { _, cell -> cell is Cell.Day },
+            ) { at, cell ->
                 when (cell) {
                     is Cell.Day -> Box(Modifier.height(with(LocalDensity.current) { header.toDp() }), contentAlignment = Alignment.BottomStart) {
-                        Caption(title(cell.day), Modifier.padding(start = Gutter, end = Gutter, bottom = 8.dp), maxLines = 1)
+                        Caption(title(cell.day), Modifier.padding(start = Gutter, end = 48.dp, bottom = 8.dp), maxLines = 1)
+                        if (selected.isNotEmpty()) DayCheck(cell.day, cells.under(at, sweep.keys), selected, onSelect)
                     }
-                    is Cell.Photo -> {
-                        val photo = state.photos[cell.at]
-                        Tile(
-                            photo,
-                            state.root.orEmpty(),
-                            edge,
-                            grow,
-                            pictures,
-                            photo.rel in selected,
-                            onTap = {
-                                when {
-                                    selected.isEmpty() -> {
-                                        grow.begin(grid, photo.rel, shows(photo))
-                                        onOpen(photo.rel)
-                                    }
-                                    photo.rel in selected -> onSelect(selected - photo.rel)
-                                    else -> onSelect(selected + photo.rel)
-                                }
-                            },
-                            onHold = { sweep.rest(photo.rel) },
-                        )
-                    }
+                    is Cell.Photo -> photos[cell.at].let { photo -> tile(photo, edge) { sweep.rest(id(photo)) } }
                 }
             }
+            tail()
         }
-        Scroller(state, grid, tops, constraints.maxHeight, with(LocalDensity.current) { foot.roundToPx() })
+        Scroller(cells, grid, tops, constraints.maxHeight, with(LocalDensity.current) { foot.roundToPx() })
+    }
+}
+
+/** The check that selects a [day]'s photos, known by [keys], or lets go of them where all are [selected]. */
+@Composable
+private fun <K : Any> BoxScope.DayCheck(day: String?, keys: List<K>, selected: Set<K>, onSelect: (Set<K>) -> Unit) {
+    if (keys.isEmpty()) return
+    val count = keys.count { it in selected }
+    val state = if (count == keys.size) ToggleableState.On else if (count > 0) ToggleableState.Indeterminate else ToggleableState.Off
+    Box(
+        Modifier.align(Alignment.BottomEnd)
+            .size(48.dp)
+            .clip(MaterialTheme.shapes.small)
+            .triStateToggleable(state, role = Role.Checkbox) { onSelect(if (state == ToggleableState.On) selected - keys.toSet() else selected + keys) }
+            .semantics { contentDescription = title(day) },
+        contentAlignment = Alignment.BottomCenter,
+    ) {
+        // On a line with the day.
+        TriStateCheckbox(state, onClick = null, Modifier.padding(bottom = 4.dp))
     }
 }
 
@@ -218,9 +271,9 @@ internal fun LazyGridState.top(tops: IntArray): Int =
     tops[firstVisibleItemIndex.coerceAtMost(tops.lastIndex)] + firstVisibleItemScrollOffset
 
 /** What the grid tells one place from another by, whatever else the list holds. */
-private fun Cell.key(photos: List<PhotoRow>): String = when (this) {
+private fun <T> Cell.key(photos: List<T>, id: (T) -> Any): Any = when (this) {
     is Cell.Day -> "day $day"
-    is Cell.Photo -> photos[at].rel
+    is Cell.Photo -> id(photos[at])
 }
 
 /** How much of [photo] its tile shows. */
@@ -247,9 +300,9 @@ private fun KeepPlace(state: LibraryState, grid: LazyGridState) {
 
 /** Where the cell [at] of [old] is in [now], the next photo there still is standing for a header or a photo gone. */
 internal fun moved(old: LibraryState, now: LibraryState, at: Int): Int? {
-    val cells = HashMap<String, Int>(now.cells.size)
-    now.cells.forEachIndexed { i, cell -> cells[cell.key(now.photos)] = i }
-    return (at until old.cells.size).firstNotNullOfOrNull { cells[old.cells[it].key(old.photos)] }
+    val cells = HashMap<Any, Int>(now.cells.size)
+    now.cells.forEachIndexed { i, cell -> cells[cell.key(now.photos, PhotoRow::rel)] = i }
+    return (at until old.cells.size).firstNotNullOfOrNull { cells[old.cells[it].key(old.photos, PhotoRow::rel)] }
 }
 
 /** One photo's tile, its picture cropped to a square under what is set on it. */

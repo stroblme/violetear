@@ -9,6 +9,7 @@ import io.github.stroblme.colibri.ui.day
 import io.github.stroblme.colibri.ui.moved
 import io.github.stroblme.colibri.ui.theme
 import io.github.stroblme.colibri.ui.tops
+import io.github.stroblme.colibri.ui.under
 import org.junit.Assert.assertEquals
 import org.junit.Test
 
@@ -56,7 +57,14 @@ class DaysTest {
         val tops = tops(state.cells, 2, header = 40, row = 100, gap = 2)
         assertEquals(listOf(0, 42, 42, 144, 246, 288, 388), tops.toList())
         assertEquals("a row's first tile", 1, tops.at(143))
-        assertEquals(listOf("2026-12-23", "2026-12-23", "2025-08-01", "2025-08-01"), listOf(0, 245, 246, 9_999).map { state.day(tops.at(it)) })
+        assertEquals(listOf("2026-12-23", "2026-12-23", "2025-08-01", "2025-08-01"), listOf(0, 245, 246, 9_999).map { state.cells.day(tops.at(it)) })
+    }
+
+    @Test
+    fun `a day's check has the photos under its header that can be selected`() {
+        val cells = cells(listOf("23", "23", "23", "22", "21")) { it }
+        val keys = listOf("a", null, "c", null, "e")
+        assertEquals(listOf(listOf("a", "c"), emptyList(), listOf("e")), listOf(0, 4, 6).map { cells.under(it, keys) })
     }
 
     @Test

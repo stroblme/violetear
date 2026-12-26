@@ -11,27 +11,21 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
-import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.WindowInsets
-import androidx.compose.foundation.layout.asPaddingValues
 import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
-import androidx.compose.foundation.layout.navigationBarsIgnoringVisibility
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsIgnoringVisibility
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.windowInsetsPadding
-import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.GridItemSpan
 import androidx.compose.foundation.lazy.grid.LazyGridState
-import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
-import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.foundation.lazy.grid.rememberLazyGridState
 import androidx.compose.foundation.pager.HorizontalPager
 import androidx.compose.foundation.pager.rememberPagerState
@@ -60,7 +54,6 @@ import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.asImageBitmap
-import androidx.compose.ui.layout.onPlaced
 import androidx.compose.ui.platform.LocalWindowInfo
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.semantics.contentDescription
@@ -112,8 +105,9 @@ fun CardScreen(state: RemoteState, model: LibraryModel, snackbar: SnackbarHostSt
     val grow = remember { Grow() }
     // The numbers name other photos once the card is opened anew.
     var open by remember(card.opened) { mutableStateOf<UInt?>(null) }
-    var selected by remember(card.opened) { mutableStateOf(emptySet<UInt>()) }
-    val chosen = remember(card.shots, selected) { card.shots.filter { it.number in selected } }
+    var selected by remember(card.opened) { mutableStateOf(emptySet<Int>()) }
+    val chosen = remember(card.shots, selected) { card.shots.filter { it.id in selected } }
+    val new = remember(card.shots) { card.shots.filter { it.jpeg != null && !it.held } }
     val opened = open?.let { number -> card.shots.indexOfFirst { it.number == number } }?.takeIf { it >= 0 }
 
     DisposableEffect(Unit) {
@@ -153,7 +147,10 @@ fun CardScreen(state: RemoteState, model: LibraryModel, snackbar: SnackbarHostSt
         Box(Modifier.fillMaxSize()) {
             // As in the library, so the grid does not move under a photo.
             Column(Modifier.fillMaxSize().windowInsetsPadding(WindowInsets.statusBarsIgnoringVisibility)) {
-                ScreenBar("Photos on the card") { Action(R.drawable.ic_close, "Close", onClick = onClose) }
+                ScreenBar("Photos on the card") {
+                    if (new.isNotEmpty()) TextButton({ selected += new.map { it.id } }, Modifier.heightIn(min = 48.dp)) { Text("Select new") }
+                    Action(R.drawable.ic_close, "Close", onClick = onClose)
+                }
                 // Only where whoever looks waits for it, and its room stays.
                 Box(Modifier.fillMaxWidth().height(4.dp)) {
                     if (card.listing && (card.cells.isEmpty() || !grid.canScrollForward)) LinearProgressIndicator(Modifier.fillMaxWidth())
@@ -181,7 +178,7 @@ fun CardScreen(state: RemoteState, model: LibraryModel, snackbar: SnackbarHostSt
     if (opened != null) {
         CardPhoto(state, card.shots, opened, grow, snackbar, onShow = { open = it }, onClose = { open = null }) { at ->
             grid.show(card.cells, at)
-            card.shots[at].let { grow.aim(grid, it.number.toInt(), shows(it)) }
+            card.shots[at].let { grow.aim(grid, it.id, shows(it)) }
         }
     }
 }
@@ -190,61 +187,53 @@ fun CardScreen(state: RemoteState, model: LibraryModel, snackbar: SnackbarHostSt
  * [card]'s photos as the library's grid shows its own. A tap opens one, which [grow] takes out of its
  * tile, or picks it while any is [selected], which a long press starts, and a finger that goes on from there picks the JPEGs it passes.
  */
-@OptIn(ExperimentalLayoutApi::class)
 @Composable
-private fun CardGrid(card: Card, grid: LazyGridState, grow: Grow, selected: Set<UInt>, onOpen: (UInt) -> Unit, onSelect: (Set<UInt>) -> Unit) {
+private fun CardGrid(card: Card, grid: LazyGridState, grow: Grow, selected: Set<Int>, onOpen: (UInt) -> Unit, onSelect: (Set<Int>) -> Unit) {
     val (columns, pinch) = rememberColumns(KEY, COLUMNS)
-    val (sweep, follow) = rememberSweep(grid, card.cells, card.shots, selected, onSelect) { shot -> shot.number.takeIf { shot.jpeg != null } }
     // As large held sideways as upright.
     val across = LocalWindowInfo.current.containerSize.run { (columns * width.toFloat() / minOf(width, height)).roundToInt() }
-    LazyVerticalGrid(
-        columns = GridCells.Fixed(across),
-        modifier = pinch.fillMaxSize().onPlaced { grow.area = it }.then(follow),
-        state = grid,
-        contentPadding = PaddingValues(bottom = WindowInsets.navigationBarsIgnoringVisibility.asPaddingValues().calculateBottomPadding() + FootRoom),
-        cacheWindow = Ahead,
-        horizontalArrangement = Arrangement.spacedBy(Gap),
-        verticalArrangement = Arrangement.spacedBy(Gap),
-    ) {
-        items(
-            card.cells,
-            key = { if (it is Cell.Photo) card.shots[it.at].number.toInt() else (it as Cell.Day).day.orEmpty() },
-            span = { GridItemSpan(if (it is Cell.Day) maxLineSpan else 1) },
-            contentType = { it is Cell.Day },
-        ) { cell ->
-            when (cell) {
-                is Cell.Day -> Caption(title(cell.day), Modifier.padding(start = Gutter, end = Gutter, top = 24.dp, bottom = 8.dp), maxLines = 1)
-                is Cell.Photo -> {
-                    val shot = card.shots[cell.at]
-                    CardTile(
-                        shot,
-                        grow,
-                        shot.number in selected,
-                        onTap = {
-                            when {
-                                selected.isEmpty() -> {
-                                    grow.begin(grid, shot.number.toInt(), shows(shot))
-                                    onOpen(shot.number)
-                                }
-                                shot.jpeg == null -> Remote.said(ONLY_JPEG)
-                                shot.number in selected -> onSelect(selected - shot.number)
-                                else -> onSelect(selected + shot.number)
-                            }
-                        },
-                        onHold = { if (shot.jpeg == null) Remote.said(ONLY_JPEG) else sweep.rest(shot.number) },
-                    )
+    Days(
+        card.cells,
+        card.shots,
+        { it.id },
+        grid,
+        grow,
+        across,
+        pinch,
+        FootRoom,
+        selected,
+        onSelect,
+        selects = { it.jpeg != null },
+        tail = { card.problem?.let { item(span = { GridItemSpan(maxLineSpan) }) { Problem(it) } } },
+    ) { shot, _, rest ->
+        CardTile(
+            shot,
+            grow,
+            shot.id in selected,
+            onTap = {
+                when {
+                    selected.isEmpty() -> {
+                        grow.begin(grid, shot.id, shows(shot))
+                        onOpen(shot.number)
+                    }
+                    shot.jpeg == null -> Remote.said(ONLY_JPEG)
+                    shot.id in selected -> onSelect(selected - shot.id)
+                    else -> onSelect(selected + shot.id)
                 }
-            }
-        }
-        card.problem?.let { item(span = { GridItemSpan(maxLineSpan) }) { Problem(it) } }
+            },
+            onHold = { if (shot.jpeg == null) Remote.said(ONLY_JPEG) else rest() },
+        )
     }
 }
+
+/** What a grid knows a photo by, its number as one Android can keep. */
+private val CardShot.id get() = number.toInt()
 
 /** One photo's tile, whose picture is drawn as it comes, with nothing laid out again. */
 @Composable
 private fun CardTile(shot: CardShot, grow: Grow, selected: Boolean, onTap: () -> Unit, onHold: () -> Unit) = Box(
     Modifier.aspectRatio(1f)
-        .tile(grow, shot.number.toInt(), MaterialTheme.shapes.extraSmall)
+        .tile(grow, shot.id, MaterialTheme.shapes.extraSmall)
         .background(if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outlineVariant)
         .drawBehind { Remote.preview(shot)?.let { cropped(it, selected, shows(shot)) } }
         .combinedClickable(onLongClick = onHold, onLongClickLabel = "Select", onClick = onTap)

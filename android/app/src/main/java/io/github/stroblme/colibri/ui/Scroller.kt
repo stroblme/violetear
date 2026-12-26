@@ -32,7 +32,6 @@ import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import io.github.stroblme.colibri.Cell
-import io.github.stroblme.colibri.LibraryState
 import java.time.format.FormatStyle
 import kotlin.math.roundToInt
 import kotlinx.coroutines.delay
@@ -45,11 +44,11 @@ private const val RESTS = 1_200L
 
 /**
  * The thumb at the right edge of [grid], there while it scrolls and a moment longer. A drag takes
- * it through all of [state] with the day it is at beside it. The cells start at [tops], and
+ * it through all [cells] with the day it is at beside it. They start at [tops], and
  * [height] of them show above the [foot] the pill takes.
  */
 @Composable
-fun BoxScope.Scroller(state: LibraryState, grid: LazyGridState, tops: IntArray, height: Int, foot: Int) {
+internal fun BoxScope.Scroller(cells: List<Cell>, grid: LazyGridState, tops: IntArray, height: Int, foot: Int) {
     val track = height - foot - with(LocalDensity.current) { Thumb.roundToPx() }
     val far = tops.last() - (height - foot)
     if (track <= 0 || far <= 0) return
@@ -95,7 +94,7 @@ fun BoxScope.Scroller(state: LibraryState, grid: LazyGridState, tops: IntArray, 
                 modifier = Modifier.padding(end = 4.dp).size(8.dp, Thumb),
             ) {}
             if (held != null) {
-                val day by remember(state, tops) { derivedStateOf { state.day(tops.at((now() / track * far).roundToInt())) } }
+                val day by remember(cells, tops) { derivedStateOf { cells.day(tops.at((now() / track * far).roundToInt())) } }
                 Text(
                     title(day, FormatStyle.MEDIUM),
                     style = MaterialTheme.typography.titleMedium,
@@ -113,10 +112,11 @@ fun BoxScope.Scroller(state: LibraryState, grid: LazyGridState, tops: IntArray, 
 }
 
 /** The capture day the cell [at] is under. */
-internal fun LibraryState.day(at: Int): String? = when (val cell = cells[at]) {
-    is Cell.Day -> cell.day
-    is Cell.Photo -> photos[cell.at].day
-}
+internal fun List<Cell>.day(at: Int): String? = (at downTo 0).firstNotNullOf { this[it] as? Cell.Day }.day
+
+/** What can be selected of the day whose header is the cell [at], every photo's key being among [keys] where it can be. */
+internal fun <K : Any> List<Cell>.under(at: Int, keys: List<K?>): List<K> =
+    subList(at + 1, size).takeWhile { it is Cell.Photo }.mapNotNull { keys[(it as Cell.Photo).at] }
 
 /**
  * How far down each of [cells] starts in a grid of [columns], a day's header [header] high, a row
