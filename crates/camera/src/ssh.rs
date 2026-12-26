@@ -11,8 +11,9 @@
 
 use crate::ptpip::PORT;
 use crate::{Error, Result};
+use std::fs::File;
 use std::io::{Read, Write};
-use std::os::unix::fs::DirBuilderExt;
+use std::os::unix::fs::{DirBuilderExt, MetadataExt};
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, ExitStatus, Stdio};
@@ -23,6 +24,11 @@ pub const ASKPASS_SOCKET: &str = "COLIBRI_ASKPASS_SOCKET";
 
 /// What ssh logs last where the camera's key is not the one it was told to trust.
 const REFUSED: &str = "Host key verification failed.";
+
+/// What a forward's folder is named by, before its local port, and the file in it whose lock says
+/// that its colibri runs.
+const FOLDER: &str = "colibri-camera-";
+const LOCK: &str = "lock";
 
 /// The key types asked of the camera, in the order one is taken where it offers several, the
 /// a7C II's ECDSA first.
@@ -37,8 +43,9 @@ const IDLE: Duration = Duration::from_secs(if cfg!(test) { 2 } else { 30 });
 pub struct Forward {
     /// The local port, on 127.0.0.1.
     pub port: u16,
-    /// The camera's address and the forward's folder, none for a stand-in.
-    master: Option<(String, PathBuf)>,
+    /// The camera's address, and the forward's folder with the lock that claims it ([`claim`]), none
+    /// for a stand-in.
+    master: Option<(String, PathBuf, File)>,
 }
 
 impl Forward {
@@ -64,15 +71,18 @@ impl Forward {
         }
         let free = std::net::TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, 0));
         let port = (free.and_then(|l| l.local_addr())).map_err(link)?.port();
+        let temp = std::env::temp_dir();
+        remove_left(&temp);
         // Only this user may enter it, and dropping the forward removes it.
-        let dir = std::env::temp_dir().join(format!("colibri-camera-{port}"));
+        let dir = temp.join(format!("{FOLDER}{port}"));
         std::fs::DirBuilder::new()
             .mode(0o700)
             .create(&dir)
             .map_err(link)?;
+        let claimed = claim(&dir).map_err(link)?;
         let forward = Forward {
             port,
-            master: Some((host.to_string(), dir.clone())),
+            master: Some((host.to_string(), dir.clone(), claimed)),
         };
         let known = dir.join("known_hosts");
         std::fs::write(&known, format!("{host} {key}\n")).map_err(link)?;
@@ -128,6 +138,33 @@ impl Forward {
     }
 }
 
+/// Claim a forward's folder `dir` for as long as the answer is kept, by a lock on a file in it, which
+/// goes with a process that died, as the one on a shell's record does. The file takes its name once
+/// it is locked, so a folder being made is never taken for one left.
+fn claim(dir: &Path) -> std::io::Result<File> {
+    let made = dir.join("claim");
+    let file = File::create_new(&made)?;
+    file.lock()?;
+    std::fs::rename(made, dir.join(LOCK))?;
+    Ok(file)
+}
+
+/// Remove the folders this user's forwards left in `temp` as their colibri was killed, whose lock
+/// nobody holds any more.
+fn remove_left(temp: &Path) {
+    // Another user's could hold anything under the name of a lock.
+    let Ok(own) = std::fs::metadata("/proc/self").map(|own| own.uid()) else {
+        return;
+    };
+    for entry in std::fs::read_dir(temp).into_iter().flatten().flatten() {
+        let named = entry.file_name().to_string_lossy().starts_with(FOLDER);
+        let left = || File::open(entry.path().join(LOCK)).is_ok_and(|lock| lock.try_lock().is_ok());
+        if named && entry.metadata().is_ok_and(|of| of.uid() == own) && left() {
+            let _ = std::fs::remove_dir_all(entry.path());
+        }
+    }
+}
+
 /// Hand `password` to each askpass that asks at `listener` until `ssh` exits, which with `-f` is
 /// once it is logged in and in the background, or once it gave up.
 fn hand_out(
@@ -148,7 +185,7 @@ fn hand_out(
 
 impl Drop for Forward {
     fn drop(&mut self) {
-        let Some((host, dir)) = &self.master else {
+        let Some((host, dir, _)) = &self.master else {
             return;
         };
         let _ = Command::new("ssh")
@@ -352,7 +389,7 @@ mod tests {
 
     /// The test holds the forward in a process of its own, this one again, and kills that.
     #[test]
-    fn a_master_in_use_stays_and_ends_soon_after_its_app_was_killed() {
+    fn a_master_in_use_stays_and_ends_soon_after_its_app_was_killed_whose_folder_goes() {
         use crate::stand_in::{PASSWORD, StandIn, USER};
         const HELD: &str = "COLIBRI_TEST_HELD";
         if let Ok(held) = std::env::var(HELD) {
@@ -404,12 +441,23 @@ mod tests {
                 std::thread::sleep(Duration::from_millis(10));
             }
         };
+        // The forward's folder, beside one just made that nobody claimed yet.
+        let unclaimed = dir.path().join(format!("{FOLDER}0"));
+        std::fs::create_dir(&unclaimed).unwrap();
+        let folders = || {
+            remove_left(dir.path());
+            let entries = std::fs::read_dir(dir.path()).unwrap().flatten();
+            entries.filter(|e| e.path().is_dir()).count()
+        };
         until(&format!("localhost:{PORT}"));
         std::thread::sleep(2 * IDLE);
-        let left = sees("gone");
+        let (left, held) = (sees("gone"), folders());
         app.kill().unwrap();
         app.wait().unwrap();
         assert!(!left, "a master in use ended");
+        assert_eq!(held, 2, "a folder in use went");
+        assert_eq!(folders(), 1, "the folder of the app killed stayed");
+        assert!(unclaimed.exists());
         until("gone");
     }
 
