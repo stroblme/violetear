@@ -3,9 +3,10 @@
 
 use std::path::Path;
 
+use crate::Result;
+use crate::color::Space;
 use crate::decode;
 use crate::develop::{self, Params};
-use crate::{Result, color};
 
 /// A page's photo, straight sRGB RGBA8 converted exactly, row by row from the top left.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -26,7 +27,7 @@ pub fn render(source: &Path, params: &Params, page: (u32, u32), fill: bool) -> R
     Ok(Printed {
         width: pixels.width,
         height: pixels.height,
-        rgba: color::to_srgb8_exact(&pixels),
+        rgba: Space::srgb().rgba8(&pixels),
     })
 }
 

@@ -932,11 +932,11 @@ mod tests {
             let mut saved = input.clone();
             apply(&mut saved, params, &LensInfo::default());
             assert!(
-                grey(&crate::color::to_srgb8_exact(&saved)),
+                grey(&crate::color::Space::srgb().rgba8(&saved)),
                 "an 8-bit save, {name}"
             );
             assert!(
-                grey16(&crate::color::to_srgb16(&saved)),
+                grey16(&crate::color::Space::srgb().rgba16(&saved)),
                 "a 16-bit save, {name}"
             );
         }

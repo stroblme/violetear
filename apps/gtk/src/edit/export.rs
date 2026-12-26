@@ -411,10 +411,12 @@ impl Output {
         }
     }
 
-    /// The options the rows save with, writing over files only where the newest plan, made for
+    /// The options the rows save with, in sRGB where an export preset is picked and in the
+    /// original's own space otherwise, writing over files only where the newest plan, made for
     /// the folder, name and format the rows say now, found the save would.
     pub fn options(&self) -> ExportOptions {
         let mut opts = self.preset("").options();
+        opts.srgb = self.chosen().is_some();
         opts.overwrite =
             matches!(&*self.planned.borrow(), Some((plan, true)) if *plan == self.wanted());
         opts

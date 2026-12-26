@@ -39,7 +39,7 @@ fn a_jpeg_saves_with_the_srgb_profile_the_exif_and_the_sidecar() {
     // Turned upright as decoding turned it, so the EXIF says upright too.
     let (icc, size) = icc_and_size(&dest);
     assert_eq!(size, (400, 600));
-    assert_eq!(icc, Some(srgb_profile()));
+    assert_eq!(icc, Some(color::srgb_profile()));
     let exif = crate::exif::read(&dest).unwrap();
     assert_eq!(
         (exif.make.as_str(), exif.model.as_str()),
@@ -772,6 +772,10 @@ fn the_carried_exif_says_what_the_save_holds() {
     let size = [Tag::ImageWidth, Tag::PixelXDimension, Tag::PixelYDimension].map(uint);
     assert_eq!(size, [Some(30), Some(30), Some(20)]);
     assert_eq!(uint(Tag::ColorSpace), Some(1));
+    let wide = crate::exif::fitted(decode::read(&source).unwrap().exif.unwrap(), 30, 20, 0xFFFF);
+    let wide = ::exif::Reader::new().read_raw(wide.unwrap()).unwrap();
+    let space = wide.get_field(Tag::ColorSpace, In::PRIMARY).unwrap();
+    assert_eq!(space.value.get_uint(0), Some(0xFFFF));
     assert!(exif.get_field(Tag::Make, In::PRIMARY).is_some());
     assert!(exif.fields().all(|f| f.ifd_num == In::PRIMARY));
     let bytes = std::fs::read(&dest).unwrap();
@@ -1187,6 +1191,88 @@ fn a_batch_reads_its_photos_once_for_every_template() {
         named("{year}-{camera}"),
         Ok("/out/2025-Canon EOS R6.jpg".into())
     );
+}
+
+/// A picture with colours past sRGB in `profile`'s space, as a JPEG of quality 90 tagged with it.
+fn wide_jpeg(path: &Path, profile: &moxcms::ColorProfile) -> Vec<u8> {
+    let icc = profile.encode().unwrap();
+    let rgb: Vec<u8> = (0..96 * 64)
+        .flat_map(|i| [(i % 96) as u8 * 2, 255 - (i / 96) as u8 * 3, 10])
+        .collect();
+    std::fs::write(path, as_jpeg(&rgb, (96, 64), &icc)).unwrap();
+    icc
+}
+
+/// `rgb` as a save encodes a JPEG of quality 90, tagged with `icc`.
+fn as_jpeg(rgb: &[u8], (w, h): (u16, u16), icc: &[u8]) -> Vec<u8> {
+    let mut jpeg = Vec::new();
+    let mut encoder = jpeg_encoder::Encoder::new(&mut jpeg, 90);
+    encoder.set_sampling_factor(jpeg_encoder::SamplingFactor::R_4_2_0);
+    encoder.add_icc_profile(icc).unwrap();
+    (encoder.encode(rgb, w, h, jpeg_encoder::ColorType::Rgb)).unwrap();
+    jpeg
+}
+
+/// A save of a photo in a space of its own keeps it, tagged with the very profile, so an unedited
+/// one loses what a second JPEG loses and no colour, while an export preset's is in sRGB.
+#[test]
+fn a_save_keeps_the_space_of_its_original() {
+    let dir = tempfile::tempdir().unwrap();
+    let [source, dest] = ["wide.jpg", "out.jpg"].map(|name| dir.path().join(name));
+    let pixels = |path: &Path| image::open(path).unwrap().into_rgb8().into_raw();
+    for profile in [
+        moxcms::ColorProfile::new_display_p3(),
+        moxcms::ColorProfile::new_adobe_rgb(),
+    ] {
+        let icc = wide_jpeg(&source, &profile);
+        let mut opts = ExportOptions {
+            overwrite: true,
+            ..ExportOptions::default()
+        };
+        export(&source, &Params::default(), &dest, &opts).unwrap();
+        assert_eq!(icc_and_size(&dest).0, Some(icc.clone()));
+        let again = dir.path().join("again.jpg");
+        std::fs::write(&again, as_jpeg(&pixels(&source), (96, 64), &icc)).unwrap();
+        assert!(
+            pixels(&dest) == pixels(&again),
+            "a second JPEG's loss alone"
+        );
+
+        opts.srgb = true;
+        export(&source, &Params::default(), &dest, &opts).unwrap();
+        assert_eq!(icc_and_size(&dest).0, Some(color::srgb_profile()));
+    }
+}
+
+/// An edited photo shows the same on an sRGB screen once saved in its own space.
+#[test]
+fn a_save_in_its_own_space_shows_as_the_edit_did() {
+    let dir = tempfile::tempdir().unwrap();
+    let source = dir.path().join("wide.jpg");
+    let params = Params {
+        exposure: -0.4,
+        ..Params::default()
+    };
+    let opts = ExportOptions {
+        format: Format::Png,
+        overwrite: true,
+        ..ExportOptions::default()
+    };
+    for profile in [
+        moxcms::ColorProfile::new_display_p3(),
+        moxcms::ColorProfile::new_adobe_rgb(),
+        moxcms::ColorProfile::new_pro_photo_rgb(),
+    ] {
+        wide_jpeg(&source, &profile);
+        let dest = dir.path().join("out.png");
+        export(&source, &params, &dest, &opts).unwrap();
+        let before = color::to_srgb8(&develop::render(&source, &params).unwrap().pixels);
+        let after = color::to_srgb8(&decode::decode(&dest).unwrap().pixels);
+        let most = (before.iter().zip(&after))
+            .map(|(a, b)| a.abs_diff(*b))
+            .max();
+        assert!(most <= Some(1), "{most:?} levels apart");
+    }
 }
 
 /// A 24 MP JPEG export on the P-cores of a release build:

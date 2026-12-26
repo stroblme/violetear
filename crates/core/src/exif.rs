@@ -302,11 +302,12 @@ pub(crate) fn without_maker_note(tiff: Vec<u8>) -> Option<Vec<u8>> {
     Some(tiff.bytes)
 }
 
-/// Raw EXIF that says what a save of `width` × `height` sRGB pixels holds: its `ImageWidth`,
-/// `ImageLength`, `PixelXDimension`, `PixelYDimension` and `ColorSpace` set where it has them, and
-/// its IFD1 thumbnail, which shows the photo before its edits, crop and watermark, gone with its
-/// bytes. `None` for EXIF whose directories do not read, which a save then leaves out whole.
-pub(crate) fn fitted(tiff: Vec<u8>, width: u32, height: u32) -> Option<Vec<u8>> {
+/// Raw EXIF that says what a save of `width` × `height` pixels in the EXIF's `color_space` holds:
+/// its `ImageWidth`, `ImageLength`, `PixelXDimension`, `PixelYDimension` and `ColorSpace` set where
+/// it has them, and its IFD1 thumbnail, which shows the photo before its edits, crop and watermark,
+/// gone with its bytes. `None` for EXIF whose directories do not read, which a save then leaves out
+/// whole.
+pub(crate) fn fitted(tiff: Vec<u8>, width: u32, height: u32, color_space: u32) -> Option<Vec<u8>> {
     let mut tiff = Tiff::new(tiff)?;
     let ifd0 = tiff.u32_at(4)?;
     let next = tiff.entries(ifd0)?.end;
@@ -336,12 +337,12 @@ pub(crate) fn fitted(tiff: Vec<u8>, width: u32, height: u32) -> Option<Vec<u8>> 
         [
             (exif, 0xA002, width),
             (exif, 0xA003, height),
-            (exif, 0xA001, 1),
+            (exif, 0xA001, color_space),
         ]
     }));
     for (ifd, tag, value) in sizes {
         if let Some(at) = tiff.find(ifd, tag) {
-            // A LONG, as the size may outgrow a SHORT, but for ColorSpace, a SHORT with 1 for sRGB.
+            // A LONG, as the size may outgrow a SHORT, but for ColorSpace, a SHORT.
             let short = tag == 0xA001;
             tiff.set::<2>(at + 2, if short { 3 } else { 4 })?;
             tiff.set::<4>(at + 4, 1)?;

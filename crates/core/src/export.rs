@@ -1,10 +1,11 @@
 //! Saving an edit, the photo decoded whole, rendered, resized, watermarked, encoded and written
 //! beside its sidecar.
 //!
-//! The output is sRGB in this slice, converted exactly from linear Rec.2020 through moxcms and
-//! tagged with moxcms's own sRGB profile. It carries the original's EXIF along, its Orientation
-//! upright as the pixels already are, its size and colour space theirs and its thumbnail left out,
-//! and its own XMP and IPTC where the format has a place for them. JPEGs are written by
+//! The output is in the original's colour space, tagged with its profile, where that is one made to
+//! see photos in, and else in sRGB, as an export preset's always is, converted exactly from linear
+//! Rec.2020 through moxcms. It carries the original's EXIF along, its Orientation upright as the
+//! pixels already are, its size and colour space theirs and its thumbnail left out, and its own XMP
+//! and IPTC where the format has a place for them. JPEGs are written by
 //! jpeg-encoder, which is based in part on the work of the Independent JPEG Group. A watermark is
 //! set in DejaVu Sans Bold, whose licence lies beside it in `fonts/`.
 
@@ -20,11 +21,12 @@ use tiff::encoder::colortype::{ColorType, RGB16, RGBA16};
 use tiff::encoder::{DirectoryEncoder, TiffKind};
 use tiff::tags::{ExtraSamples, Tag, Type};
 
+use crate::color::{self, Space};
 use crate::decode::{self, Rgba32F};
 use crate::develop::{self, Params};
 use crate::fs::Etag;
 use crate::rename::{self, Template};
-use crate::{Error, Kind, Result, color, sidecar};
+use crate::{Error, Kind, Result, sidecar};
 
 /// The watermark's typeface, DejaVu Sans Bold 2.37, under the Bitstream Vera licence.
 const FONT: &[u8] = include_bytes!("../fonts/DejaVuSans-Bold.ttf");
@@ -190,7 +192,7 @@ pub struct ExportPreset {
 }
 
 impl ExportPreset {
-    /// The options this preset saves with, writing over nothing.
+    /// The options this preset saves with, in sRGB and writing over nothing.
     pub fn options(&self) -> ExportOptions {
         ExportOptions {
             format: self.format,
@@ -198,6 +200,7 @@ impl ExportPreset {
             template: self.template.clone(),
             watermark: self.watermark.clone(),
             metadata: self.metadata,
+            srgb: true,
             ..ExportOptions::default()
         }
     }
@@ -241,6 +244,9 @@ pub struct ExportOptions {
     pub template: String,
     pub watermark: Option<Watermark>,
     pub metadata: Metadata,
+    /// Whether the save is in sRGB whatever the original is in, as an export preset's is, made to
+    /// be handed on, and not in the original's own space.
+    pub srgb: bool,
 }
 
 impl Default for ExportOptions {
@@ -254,6 +260,7 @@ impl Default for ExportOptions {
             template: name_template(),
             watermark: None,
             metadata: Metadata::All,
+            srgb: false,
         }
     }
 }
@@ -294,6 +301,9 @@ pub fn export(source: &Path, params: &Params, dest: &Path, opts: &ExportOptions)
     let beside = sidecar_beside(source, opts.metadata, same)?;
 
     let decoded = develop::render(source, params)?;
+    let own = decoded.icc.filter(|_| !opts.srgb).and_then(Space::of);
+    // EXIF names sRGB alone, and anything else as uncalibrated.
+    let color_space = if own.is_some() { 0xFFFF } else { 1 };
     let mut pixels = decoded.pixels;
     if let Some(size) = opts.size {
         pixels = resized(pixels, size)?;
@@ -309,12 +319,14 @@ pub fn export(source: &Path, params: &Params, dest: &Path, opts: &ExportOptions)
             .and_then(crate::exif::without_maker_note),
         Metadata::CopyrightOnly => exif.as_deref().and_then(crate::exif::copyright_only),
     };
-    let exif = exif.and_then(|exif| crate::exif::fitted(exif, pixels.width, pixels.height));
+    let exif =
+        exif.and_then(|exif| crate::exif::fitted(exif, pixels.width, pixels.height, color_space));
     // A packet that cannot be stripped as `metadata` asks is left out whole.
     let xmp = (decoded.xmp).and_then(|xmp| carried_xmp(source, &xmp, opts.metadata).ok().flatten());
     let iptc = (decoded.iptc).and_then(|iim| carried_iptc(&iim, opts.metadata));
     let embedded = [exif.as_deref(), xmp.as_deref(), iptc.as_deref()];
-    let bytes = encode(pixels, embedded, opts.format)
+    let space = own.unwrap_or_else(Space::srgb);
+    let bytes = encode(pixels, &space, embedded, opts.format)
         .map_err(|e| Error::Encode(format!("{}: {e}", dest.display())))?;
     write_both(dest, &bytes, expected, beside, sidecar_expected, same)
 }
@@ -848,16 +860,17 @@ fn etag(path: &Path) -> Result<Option<Etag>> {
     }
 }
 
-/// `pixels` in sRGB as `format`, tagged with the sRGB profile and carrying the raw EXIF, the XMP
-/// and the IPTC-IIM `embedded` holds, each where the format has a place for it. The linear pixels
+/// `pixels` in `space` as `format`, tagged with its profile and carrying the raw EXIF, the XMP and
+/// the IPTC-IIM `embedded` holds, each where the format has a place for it. The linear pixels
 /// are dropped once quantised, before the encoder's own buffers grow.
 fn encode(
     pixels: Rgba32F,
+    space: &Space,
     embedded: [Option<&[u8]>; 3],
     format: Format,
 ) -> Result<Vec<u8>, String> {
     let [exif, xmp, iptc] = embedded;
-    let icc = srgb_profile();
+    let icc = &space.icc;
     let (width, height) = (pixels.width, pixels.height);
     let mut out = Vec::new();
     match format {
@@ -871,7 +884,7 @@ fn encode(
             let mut encoder = jpeg_encoder::Encoder::new(&mut out, quality.clamp(1, 100));
             // jpeg-encoder's own default turns to 4:4:4 from quality 90.
             encoder.set_sampling_factor(jpeg_encoder::SamplingFactor::R_4_2_0);
-            encoder.add_icc_profile(&icc).map_err(failed)?;
+            encoder.add_icc_profile(icc).map_err(failed)?;
             // Each is one segment of under 64 KiB, which a PNG's or TIFF's can outgrow, and the
             // photo is then saved without it.
             let segments = [
@@ -901,7 +914,7 @@ fn encode(
                     *c = *c * a + (1.0 - a);
                 }
             }
-            let rgba = color::to_srgb8_exact(&pixels);
+            let rgba = space.rgba8(&pixels);
             drop(pixels);
             encoder
                 .encode(&rgba, w, h, jpeg_encoder::ColorType::Rgba)
@@ -909,7 +922,7 @@ fn encode(
         }
         Format::Png | Format::Tiff => {
             let opaque = pixels.data.as_chunks::<4>().0.iter().all(|p| p[3] >= 1.0);
-            let rgba = color::to_srgb16(&pixels);
+            let rgba = space.rgba16(&pixels);
             drop(pixels);
             let samples: Vec<u16> = match opaque {
                 true => {
@@ -923,11 +936,11 @@ fn encode(
             };
             let size = (width, height);
             match (format, opaque) {
-                (Format::Png, _) => encode_png(&mut out, size, &samples, opaque, &icc, exif, xmp)
+                (Format::Png, _) => encode_png(&mut out, size, &samples, opaque, icc, exif, xmp)
                     .map_err(|e| e.to_string()),
-                (_, true) => encode_tiff::<RGB16>(&mut out, size, &samples, &icc, embedded)
+                (_, true) => encode_tiff::<RGB16>(&mut out, size, &samples, icc, embedded)
                     .map_err(|e| e.to_string()),
-                (_, false) => encode_tiff::<RGBA16>(&mut out, size, &samples, &icc, embedded)
+                (_, false) => encode_tiff::<RGBA16>(&mut out, size, &samples, icc, embedded)
                     .map_err(|e| e.to_string()),
             }?;
         }
@@ -935,36 +948,7 @@ fn encode(
     Ok(out)
 }
 
-/// moxcms's sRGB profile as libpng accepts it, its PCS illuminant exactly the D50 libpng compares
-/// with and each tag starting on a multiple of four bytes, where moxcms writes its own D50 and
-/// lets a tag follow a description of odd length.
-///
-/// Its creation date is the day colibri first wrote it, 2026-12-19, where moxcms stamps the time
-/// of the save, which the profile never meant, so two saves of one edit compare equal byte for
-/// byte.
-fn srgb_profile() -> Vec<u8> {
-    let icc = (moxcms::ColorProfile::new_srgb().encode()).expect("moxcms encodes its own sRGB");
-    let be = |at: usize| u32::from_be_bytes(icc[at..at + 4].try_into().unwrap()) as usize;
-    let count = be(128);
-    let mut out = icc[..132 + 12 * count].to_vec();
-    for entry in (132..).step_by(12).take(count) {
-        let (at, len) = (be(entry + 4), be(entry + 8));
-        out.resize(out.len().next_multiple_of(4), 0);
-        let start = (out.len() as u32).to_be_bytes();
-        out[entry + 4..entry + 8].copy_from_slice(&start);
-        out.extend_from_slice(&icc[at..at + len]);
-    }
-    out.resize(out.len().next_multiple_of(4), 0);
-    let len = (out.len() as u32).to_be_bytes();
-    out[..4].copy_from_slice(&len);
-    // Year, month, day, hours, minutes and seconds, each a big-endian u16.
-    out[24..36].copy_from_slice(&[0x07, 0xEA, 0, 12, 0, 19, 0, 0, 0, 0, 0, 0]);
-    // ICC.1's D50, 0.9642, 1 and 0.8249 in s15Fixed16.
-    out[68..80].copy_from_slice(&[0, 0, 0xF6, 0xD6, 0, 1, 0, 0, 0, 0, 0xD3, 0x2D]);
-    out
-}
-
-/// `samples`, sRGB in 16 bits and three a pixel where `opaque` or else four, as a PNG tagged with
+/// `samples`, 16 bits each and three a pixel where `opaque` or else four, as a PNG tagged with
 /// `icc` and carrying `exif` and `xmp`, the latter uncompressed under XMP's own key as its
 /// specification asks. A PNG has no standard place for IPTC-IIM.
 fn encode_png(
@@ -997,7 +981,7 @@ fn encode_png(
     writer.finish()
 }
 
-/// `samples`, sRGB in 16 bits, as a TIFF tagged with `icc` and carrying the fields of the raw EXIF
+/// `samples`, 16 bits each, as a TIFF tagged with `icc` and carrying the fields of the raw EXIF
 /// `embedded` holds, its XMP and its IPTC-IIM, any alpha unassociated as the engine keeps it. It
 /// is compressed by Deflate after a horizontal predictor, Photoshop's ZIP with prediction, which
 /// loses nothing, which every TIFF reader decodes and which turns a photo's smooth gradients into
