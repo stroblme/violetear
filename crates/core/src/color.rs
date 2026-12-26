@@ -402,7 +402,11 @@ pub(crate) fn srgb8_to_linear(rgb: [u8; 3]) -> [f32; 3] {
 
 /// `pixels` for an sRGB display, straight RGBA8, colours outside sRGB clipped.
 pub fn to_srgb8(pixels: &Rgba32F) -> Vec<u8> {
-    encode(pixels, &Space::srgb(), false, |v| (v * 255.0).round() as u8)
+    // `f32::round` is a library call on plain x86-64 and took a third of a preview's conversion,
+    // where the largest float under a half added before the cut rounds each value alike.
+    encode(pixels, &Space::srgb(), false, |v| {
+        (v * 255.0 + 0.5f32.next_down()) as u8
+    })
 }
 
 /// How far a colour's channels may lie apart in linear light and still count as none, as a share
