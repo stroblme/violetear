@@ -20,6 +20,11 @@ thread_local! {
     static MOUNTS: OnceCell<gio::VolumeMonitor> = const { OnceCell::new() };
 }
 
+/// GIO's volume monitor, which tells of the mounts that come and go.
+pub(crate) fn mounts() -> gio::VolumeMonitor {
+    MOUNTS.with(|m| m.get_or_init(gio::VolumeMonitor::get).clone())
+}
+
 /// A place a dialog may import from, before it is looked at.
 pub(super) struct Candidate {
     pub name: String,
@@ -46,8 +51,7 @@ pub(super) struct Source {
 
 /// The cards and cameras mounted now, not looked at yet.
 pub(super) fn mounted() -> Vec<Candidate> {
-    let mounts = MOUNTS.with(|m| m.get_or_init(gio::VolumeMonitor::get).mounts());
-    mounts.iter().filter_map(candidate).collect()
+    mounts().mounts().iter().filter_map(candidate).collect()
 }
 
 /// Offer an import in a toast whenever a card or a camera is mounted while a library is open, or
@@ -56,8 +60,7 @@ pub(super) fn mounted() -> Vec<Candidate> {
 pub fn watch(window: &Rc<Window>) {
     let weak = Rc::downgrade(window);
     glib::idle_add_local_once(move || {
-        let monitor = MOUNTS.with(|m| m.get_or_init(gio::VolumeMonitor::get).clone());
-        monitor.connect_mount_added(move |_, mount| {
+        mounts().connect_mount_added(move |_, mount| {
             if let (Some(window), Some(found)) = (weak.upgrade(), candidate(mount)) {
                 // The device node gvfs names a camera's mount by.
                 let device = mount.volume().and_then(|v| v.identifier("unix-device"));

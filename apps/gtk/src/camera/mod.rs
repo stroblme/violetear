@@ -498,6 +498,7 @@ impl Camera {
                 camera.pick_folder();
             }
         });
+        camera.follow_drives();
         let weak = Rc::downgrade(&camera);
         camera.ftp.switch.connect_toggled(move |switch| {
             if let Some(camera) = weak.upgrade() {

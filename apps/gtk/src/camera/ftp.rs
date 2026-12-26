@@ -12,7 +12,7 @@ use crate::work::off_thread;
 use adw::prelude::*;
 use colibri_camera::ftp::{self, Receiver, Sent, Transfer};
 use colibri_tether::{Landing, News, Waiting, photo, take};
-use gtk::glib;
+use gtk::{gio, glib};
 use std::cell::{Cell, RefCell};
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
@@ -304,6 +304,23 @@ impl Camera {
     pub(crate) fn receiving(&self) -> Option<PathBuf> {
         let folder = self.root()?.join(&*self.folder.borrow());
         self.ftp.on().then_some(folder)
+    }
+
+    /// Have the receiver look at its folder as the drive that holds it goes, which lets go of the
+    /// uploads that wait on it, and as it comes back, which lands them as those of a folder it goes
+    /// on for.
+    pub(super) fn follow_drives(self: &Rc<Self>) {
+        let weak = Rc::downgrade(self);
+        let look = move |_: &gio::VolumeMonitor, mount: &gio::Mount| {
+            let folder = weak.upgrade().and_then(|camera| camera.receiving());
+            let on =
+                |folder: &PathBuf| mount.root().path().is_some_and(|at| folder.starts_with(at));
+            if let (Some(camera), Some(folder)) = (weak.upgrade(), folder.filter(on)) {
+                camera.ftp.move_to(&folder);
+            }
+        };
+        crate::import::mounts().connect_mount_removed(look.clone());
+        crate::import::mounts().connect_mount_added(look);
     }
 
     /// Start or stop the FTP receiver, as its switch turns, once its password is known.

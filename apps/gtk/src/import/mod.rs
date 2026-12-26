@@ -9,6 +9,7 @@
 
 mod sources;
 
+pub(crate) use sources::mounts;
 pub use sources::watch;
 
 use crate::moves::{self, Row};

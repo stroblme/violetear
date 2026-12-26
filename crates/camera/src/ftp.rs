@@ -63,7 +63,8 @@ pub struct Receiver {
     pub port: u16,
     stop: Arc<AtomicBool>,
     news: mpsc::Receiver<News>,
-    /// The folder uploads are written to, and every one that was, whose uploads are all known.
+    /// The folder uploads are written to, and every one that was and is still there, whose uploads
+    /// are all known.
     folder: Arc<Mutex<PathBuf>>,
     folders: Vec<PathBuf>,
     held: Pairs<Upload>,
@@ -224,9 +225,12 @@ impl Receiver {
         Ok(receiver)
     }
 
-    /// Write uploads to `folder` from now on, and hand over those a receiver left there.
+    /// Write uploads to `folder` from now on, and hand over those a receiver left there, or this one
+    /// where the folder was gone as this was last asked, as on a drive unplugged and plugged in
+    /// again.
     pub fn move_to(&mut self, folder: &Path) {
-        if !self.folders.iter().any(|f| f == folder) {
+        self.folders.retain(|f| f.is_dir());
+        if folder.is_dir() && !self.folders.iter().any(|f| f == folder) {
             self.folders.push(folder.to_path_buf());
             for upload in left_in(folder) {
                 self.held.push(upload.name.clone(), upload);
@@ -985,6 +989,33 @@ mod tests {
         assert_eq!(in_order(both, None), [wired, wifi]);
         assert_eq!(in_order(vec![], Some(vpn)), [vpn]);
         assert!(in_order(vec![], None).is_empty());
+    }
+
+    #[test]
+    fn an_upload_on_a_drive_that_comes_back_is_handed_over_again() {
+        let drive = tempfile::tempdir().unwrap();
+        let (folder, away) = (drive.path().join("shots"), drive.path().join("away"));
+        std::fs::create_dir(&folder).unwrap();
+        let mut receiver = Receiver::start(0, "k3m9xq2p7w", photo, &folder).unwrap();
+        let addr = SocketAddr::from((Ipv4Addr::LOCALHOST, receiver.port));
+        upload(
+            addr,
+            "k3m9xq2p7w",
+            &[("DSC00001.JPG", PHOTO)],
+            Duration::ZERO,
+        )
+        .unwrap();
+        // It could not land, and whoever holds it tries again.
+        let (shot, _) = next_shot(&mut receiver);
+        receiver.move_to(&folder);
+        assert!(receiver.rest().is_empty(), "a shot was handed over twice");
+        // Whoever holds it lets go of it while the drive is away.
+        std::fs::rename(&folder, &away).unwrap();
+        receiver.move_to(&folder);
+        assert!(receiver.rest().is_empty());
+        std::fs::rename(&away, &folder).unwrap();
+        receiver.move_to(&folder);
+        assert_eq!(receiver.rest(), [shot]);
     }
 
     #[test]
