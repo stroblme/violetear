@@ -49,11 +49,11 @@ pub fn size_for(edge_px: u32) -> u32 {
 /// made first unless a valid one is there, by colibri or another app.
 ///
 /// It is the spec's smallest size that holds `edge_px` × `edge_px`, 1024 at most, and a smaller
-/// photo is never grown. A RAW's is made of its largest embedded picture or its development
-/// ([`pixels`]), and colibri makes none for a video, so for those one another app made at a larger
-/// size stands in, and for a video or for a RAW that holds no larger picture a smaller one too. A
-/// photo that does not decode is noted as failed, and a note that still stands for it fails at
-/// once.
+/// photo is never grown. A RAW's is made of its largest embedded picture ([`pixels`]), or of its
+/// development where it holds none or too small a one, and colibri makes none for a video, so for
+/// those one another app made at a larger size stands in, and for a video or for a RAW that holds
+/// no larger picture a smaller one too. A photo that does not decode is noted as failed, and a
+/// note that still stands for it fails at once.
 pub fn thumbnail(root: &Path, path: &Path, edge_px: u32) -> Result<PathBuf> {
     let entry = Entry::of(path, edge_px)?;
     let kind = Kind::of(&entry.path);
@@ -322,7 +322,8 @@ fn valid(thumb: &Path, keys: &[(&str, String)]) -> bool {
     )
 }
 
-/// A PNG of `path` in sRGB no longer than `edge` either way, holding `keys` as tEXt chunks.
+/// A PNG of `path` in sRGB no longer than `edge` either way, holding `keys` as tEXt chunks. A RAW
+/// whose embedded picture is too small for it is developed in its place where that gives no less.
 fn render(path: &Path, edge: u32, keys: &[(&str, String)]) -> Result<Vec<u8>> {
     if Kind::of(path) == Some(Kind::Video) {
         let why = format!(
@@ -331,7 +332,17 @@ fn render(path: &Path, edge: u32, keys: &[(&str, String)]) -> Result<Vec<u8>> {
         );
         return Err(Error::Thumb(why));
     }
-    encode(path, &pixels(path, edge)?.rgba, keys)
+    let shown = pixels(path, edge)?;
+    let longest = |(width, height): (u32, u32)| width.max(height);
+    // Too small is an embedded picture that would be filed at a smaller size than the one asked
+    // for, as each edge that asks for this one is larger than it, or that fits the smallest, as the
+    // 128 × 96 CHDK draws without a white balance. A larger one spares the development.
+    let embedded = Kind::of(path) == Some(Kind::Raw) && shown.developed.is_none();
+    let small = embedded && at(longest(shown.whole)) < at(edge).max(1);
+    let own = small.then(|| developed(path, edge).ok()).flatten();
+    let made = |picture: &Picture| longest(picture.rgba.dimensions());
+    let own = own.filter(|own| made(own) >= made(&shown));
+    encode(path, &own.unwrap_or(shown).rgba, keys)
 }
 
 /// A PNG of `path`'s `rgba`, holding `keys` as tEXt chunks.
@@ -688,6 +699,29 @@ mod tests {
         let thumb = thumbnail(&root, &small, 300).unwrap();
         assert!(thumb.starts_with(root.join("x-large")));
         assert_eq!(std::fs::read(thumb).unwrap(), theirs);
+
+        // A picture as small as CHDK's gives way to the development at every size, and one that
+        // fits the size below the one asked for at that size alone.
+        let whole = std::fs::read(&jpeg).unwrap();
+        let held = |(w, h): (u32, u32), name: &str| {
+            let grey = image::RgbImage::from_pixel(w, h, image::Rgb([128; 3]));
+            let mut small = std::io::Cursor::new(Vec::new());
+            grey.write_to(&mut small, image::ImageFormat::Jpeg).unwrap();
+            let (sensor, taken) = (crate::testing::Sensor::Rggb, "2025:08:03 06:43:56");
+            let dng = crate::testing::dng_showing(sensor, &whole, small.get_ref(), 1, taken);
+            let path = dir.path().join(name);
+            std::fs::write(&path, dng).unwrap();
+            [128, 256, 512].map(|edge| {
+                let png = render(&path, edge, &[]).unwrap();
+                let rgb = image::load_from_memory(&png).unwrap().into_rgb8();
+                let grey = rgb.get_pixel(rgb.width() / 2, rgb.height() / 2);
+                (longest(&png), grey.0.iter().all(|v| v.abs_diff(128) < 3))
+            })
+        };
+        let chdk = held((128, 96), "IMG_0107.DNG");
+        assert_eq!(chdk, [(128, false), (256, false), (300, false)]);
+        let usable = held((160, 120), "IMG_0108.DNG");
+        assert_eq!(usable, [(128, true), (160, true), (300, false)]);
 
         let placeholder = dir.path().join("IMG_0102.CR3");
         std::fs::write(&placeholder, b"").unwrap();

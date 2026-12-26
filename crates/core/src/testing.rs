@@ -152,9 +152,19 @@ pub enum Sensor {
 
 /// [`dng`]'s DNG with the raw of `sensor`.
 pub fn dng_of(sensor: Sensor, preview: &[u8], orientation: u16, taken: &str) -> Vec<u8> {
-    let rgb = image::load_from_memory(preview)
-        .expect("a JPEG")
-        .into_rgb8();
+    dng_showing(sensor, preview, preview, orientation, taken)
+}
+
+/// [`dng_of`]'s DNG with the raw of the JPEG `photo` and another, `preview`, as its picture.
+pub fn dng_showing(
+    sensor: Sensor,
+    photo: &[u8],
+    preview: &[u8],
+    orientation: u16,
+    taken: &str,
+) -> Vec<u8> {
+    let read = |jpeg| image::load_from_memory(jpeg).expect("a JPEG").into_rgb8();
+    let (rgb, own) = (read(photo), read(preview).dimensions());
     let (width, height) = rgb.dimensions();
     let mut out = b"II*\0\0\0\0\0".to_vec();
     let raw = out.len() as u32;
@@ -202,15 +212,15 @@ pub fn dng_of(sensor: Sensor, preview: &[u8], orientation: u16, taken: &str) -> 
         &mut out,
         vec![
             long(0x00FE, 1),
-            long(0x0100, width),
-            long(0x0101, height),
+            long(0x0100, own.0),
+            long(0x0101, own.1),
             short(0x0102, &[8, 8, 8]),
             // JPEG in YCbCr.
             short(0x0103, &[7]),
             short(0x0106, &[6]),
             long(0x0111, jpeg),
             short(0x0115, &[3]),
-            long(0x0116, height),
+            long(0x0116, own.1),
             long(0x0117, preview.len() as u32),
         ],
     );
