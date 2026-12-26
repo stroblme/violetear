@@ -34,8 +34,12 @@ lto = "thin"
 codegen-units = 1
 
 # What `make install` ships, built with full LTO as accent ships, while every build a developer
-# checks with stays on release, since full LTO lengthened accent's build by about half. Nothing
-# was measured for colibri yet, so no crate is built for size here.
+# checks with stays on release, since full LTO lengthened accent's build by about half. No crate is
+# built for size here, as none was worth it (2026-12-26). The crates accent has at "s" took 0.4 %
+# off the app's 47.3 MB. Every crate that touches no photo at "s", colibri's own but the core among
+# them, took 11.9 % off it, but the Edit pane's first render then took 47 % longer and its noise
+# reduction 24 %, at the median of 20 pairs of drill runs. With colibri's own crates left at -O3
+# the renders were as fast as before, but the gain fell to 5.7 %.
 [profile.dist]
 inherits = "release"
 lto = "fat"
