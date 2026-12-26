@@ -141,11 +141,7 @@ private fun Pills(groups: List<List<Narrowed>>, onPick: (Narrowed) -> Unit) =
 private fun Chip(title: String, modifier: Modifier = Modifier, cut: TextOverflow = TextOverflow.MiddleEllipsis, onClick: () -> Unit) =
     SuggestionChip(onClick, label = { Text(title, maxLines = 1, overflow = cut) }, modifier)
 
-/**
- * The searches to tap, alike ones together, in the core's query language, with the most used of
- * [tags]. RAW is none of them, as `kind:raw` lists the RAW of a pair without its JPEG, which a
- * rating or the trash would then miss.
- */
+/** The searches to tap, alike ones together, in the core's query language, with the most used of [tags]. */
 internal fun pills(year: Int, tags: List<Pair<String, Int>>): List<List<Narrowed>> = listOf(
     listOf(
         Narrowed("★ 5", "rating:5"),
@@ -154,7 +150,7 @@ internal fun pills(year: Int, tags: List<Pair<String, Int>>): List<List<Narrowed
         Narrowed("Unrated", "rating:0"),
     ),
     listOf(Narrowed("Picked", "flag:pick"), Narrowed("Rejected", "flag:reject")),
-    listOf(Narrowed("Videos", "kind:video")),
+    listOf(Narrowed("RAW", "kind:raw"), Narrowed("Videos", "kind:video")),
     listOf(
         Narrowed("Last 7 days", "taken:last-7-days"),
         Narrowed("Last 30 days", "taken:last-30-days"),

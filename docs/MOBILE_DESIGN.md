@@ -177,7 +177,6 @@ Around that sit a gallery over a library folder, a remote control for the camera
 - Such a search has its closest match first under the one heading "Closest matches", since days say nothing of its order, so the scroller names no day and the photo steps in the same order.
   Until its words are worked out, the bar of a walk runs and "Searching…" stands in place of the grid.
   Where it finds nothing it says how many photos are not indexed yet, and while the switch is off it offers Settings.
-- RAW is not among them, since `kind:raw` lists the RAW of a pair without its JPEG, so a rating or Delete would miss the JPEG.
 
 ### Camera
 
