@@ -27,6 +27,8 @@ struct Step {
 pub struct History {
     done: RefCell<Vec<Step>>,
     undone: RefCell<Vec<Step>>,
+    /// The steps a toast undid before others, with no redo, kept in case that undo fails.
+    aside: RefCell<Vec<Step>>,
     /// The id the next step gets.
     next: Cell<u64>,
 }
@@ -42,6 +44,7 @@ impl History {
         let id = self.next.get();
         self.next.set(id + 1);
         self.undone.borrow_mut().clear();
+        self.aside.borrow_mut().clear();
         let mut done = self.done.borrow_mut();
         done.push(Step {
             id,
@@ -62,10 +65,27 @@ impl History {
         )
     }
 
+    /// Take the step `id`, made before others, out of the steps to undo, and answer its undo.
+    fn take(&self, id: u64) -> Option<Walk> {
+        let mut done = self.done.borrow_mut();
+        let at = done.iter().position(|s| s.id == id)?;
+        let step = done.remove(at);
+        let undo = step.undo.clone();
+        self.aside.borrow_mut().push(step);
+        Some(undo)
+    }
+
     /// Put the step `id` back where it was before a walk whose writes failed, an undo with `undo`
     /// true and a redo with it false, so the next walk that way tries it again. A step a newer one
     /// dropped meanwhile stays gone.
     fn failed(&self, id: u64, undo: bool) {
+        let mut aside = self.aside.borrow_mut();
+        if let Some(at) = aside.iter().position(|s| s.id == id) {
+            let mut done = self.done.borrow_mut();
+            // Before the steps made after it.
+            let place = done.partition_point(|s| s.id < id);
+            return done.insert(place, aside.remove(at));
+        }
         let (from, to) = match undo {
             true => (&self.undone, &self.done),
             false => (&self.done, &self.undone),
@@ -80,6 +100,7 @@ impl History {
     pub fn clear(&self) {
         self.done.borrow_mut().clear();
         self.undone.borrow_mut().clear();
+        self.aside.borrow_mut().clear();
     }
 }
 
@@ -130,13 +151,10 @@ impl Window {
         if last == Some(id) {
             return self.walk_history(true);
         }
-        let mut done = self.history.done.borrow_mut();
-        let Some(at) = done.iter().position(|s| s.id == id) else {
+        let Some(undo) = self.history.take(id) else {
             return;
         };
-        let step = done.remove(at);
-        drop(done);
-        (step.undo)(self);
+        undo(self);
         self.sync_front();
     }
 
@@ -183,5 +201,19 @@ mod tests {
         assert_eq!(history.can(), (true, false));
         history.failed(id, false);
         assert_eq!(history.can(), (false, true));
+    }
+
+    /// A toast's Undo of a step made before others, whose writes fail, puts the step back among
+    /// them, and one that lands leaves nothing to redo.
+    #[test]
+    fn a_failed_undo_of_an_earlier_step_puts_it_back_before_the_later_ones() {
+        let history = History::default();
+        let ids: Vec<u64> = (0..3).map(|_| history.push(|_| {}, |_| {})).collect();
+        let done = || -> Vec<u64> { history.done.borrow().iter().map(|s| s.id).collect() };
+        assert!(history.take(ids[1]).is_some());
+        assert_eq!(done(), [ids[0], ids[2]]);
+        assert_eq!(history.can(), (true, false), "it has no redo");
+        history.failed(ids[1], true);
+        assert_eq!(done(), ids);
     }
 }
