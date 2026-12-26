@@ -13,6 +13,9 @@
 //! edge-preserving filter that costs the same at any radius and never reverses a gradient, as a
 //! bilateral filter can. Colour noise reduction runs the same filter on a and b over a larger box,
 //! guided by lightness, so colour blotches are smoothed without bleeding across the photo's edges.
+//! What that takes away goes through the local statistics filter of Lee (IEEE PAMI 1980), which
+//! gives back the share of its mean square above the noise's, so two colours of one lightness do
+//! not bleed into each other either.
 //!
 //! Sharpening is darktable's sharpen module, an unsharp mask on lightness alone. The detail,
 //! lightness less its Gaussian blur, loses the threshold from its size and comes back amplified.
@@ -94,6 +97,9 @@ const LUMA_RADIUS: f32 = 0.000_8;
 const CHROMA_RADIUS: f32 = 0.004;
 /// The lightness variance above which the colour filter takes a box for an edge.
 const CHROMA_EPS: f32 = 1e-4;
+/// The variance in a or b above which the colour filter gives back what it took away. It is that
+/// of noise of 5 % in R, G and B, so stronger noise is smoothed only in part.
+const CHROMA_NOISE: f32 = 7e-4;
 /// How many times the detail full sharpening adds back.
 const SHARPEN: f32 = 2.0;
 /// The detail in Oklab lightness that the full threshold leaves unsharpened.
@@ -304,6 +310,14 @@ fn filter_noise(
         (offset.par_iter_mut().zip(&*fit))
             .zip(&*l)
             .for_each(|((o, f), l)| *o += f * l);
+        // What that leaves of the plane is noise where its mean square over the box is within
+        // `CHROMA_NOISE`, and above it an edge in colour, whose share comes back.
+        box_mean(|i| (plane[i] - offset[i]).powi(2), width, r, rows, fit);
+        (offset.par_iter_mut().zip(&*fit))
+            .zip(&*plane)
+            .for_each(|((o, left), v)| {
+                *o += (1.0 - CHROMA_NOISE / left.max(CHROMA_NOISE)) * (v - *o);
+            });
         match planes.keep {
             true => smoothed.push(offset),
             false => {
@@ -403,10 +417,12 @@ pub(super) fn sharpen(
 }
 
 /// How far noise reduction reads around a pixel, on a photo whose short edge is `short` pixels: a
-/// guided filter's two boxes, the colour's guided by the lightness already filtered.
+/// guided filter's two boxes, the colour's guided by the lightness already filtered and followed by
+/// a third box over what it leaves.
 pub(super) fn denoise_reach(detail: &Detail, short: f32) -> i64 {
-    let boxes = |on: bool, r: f32| if on { 2 * radius(r, short) } else { 0 };
-    (boxes(detail.luma_nr > 0.0, LUMA_RADIUS) + boxes(detail.chroma_nr > 0.0, CHROMA_RADIUS)) as i64
+    let boxes = |on: bool, n: usize, r: f32| if on { n * radius(r, short) } else { 0 };
+    let luma = boxes(detail.luma_nr > 0.0, 2, LUMA_RADIUS);
+    (luma + boxes(detail.chroma_nr > 0.0, 3, CHROMA_RADIUS)) as i64
 }
 
 /// How far sharpening and clarity read around a pixel, on a photo whose short edge is `short`
@@ -697,6 +713,39 @@ mod tests {
         // The pixels either side of the edge keep 90 % of the step between the halves.
         let (left, right) = (stats(&out, 199..200, 1).0, stats(&out, 200..201, 1).0);
         assert!(right - left > 0.36, "{left} to {right}");
+    }
+
+    /// Two colours of one lightness, a red and a green, each with noise in colour, and a stripe
+    /// narrower than the filter's box.
+    #[test]
+    fn colour_noise_reduction_keeps_an_edge_between_colours_of_equal_lightness() {
+        let oklab = Oklab::new();
+        let red = |x: u32| x < 200 || (300..306).contains(&x);
+        let image = paint(400, 2000, |x, y| {
+            let a = if red(x) { 0.1 } else { -0.1 };
+            oklab.rgb([0.6, a + 0.03 * noise(x, y, 1), 0.05 + 0.03 * noise(x, y, 2)])
+        });
+        let mut out = image.clone();
+        let detail = Detail {
+            chroma_nr: 1.0,
+            ..Detail::default()
+        };
+        denoise(&detail, 2000.0, None, &mut out, &mut Planes::default());
+        let a = |x: usize| {
+            let pixels = out.data.as_chunks::<4>().0.iter().skip(x).step_by(400);
+            let sum: f32 = pixels.map(|p| oklab.lab([p[0], p[1], p[2]])[1]).sum();
+            sum / 2000.0
+        };
+        for x in [100, 199, 303] {
+            assert!((a(x) - 0.1).abs() < 0.02, "{x}: {}", a(x));
+        }
+        for x in [200, 201, 299, 306] {
+            assert!((a(x) + 0.1).abs() < 0.02, "{x}: {}", a(x));
+        }
+        for c in [0, 1, 2] {
+            let (before, after) = (stats(&image, 40..160, c), stats(&out, 40..160, c));
+            assert!(after.1 < 0.25 * before.1, "{c}: {after:?} from {before:?}");
+        }
     }
 
     #[test]
