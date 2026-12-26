@@ -94,6 +94,9 @@ const SIDECAR_FOR: Prop = Prop(PHOTOSHOP, "photoshop", "SidecarForExtension");
 const IPTC_CORE: &str = "http://iptc.org/std/Iptc4xmpCore/1.0/xmlns/";
 const IPTC_EXT: &str = "http://iptc.org/std/Iptc4xmpExt/2008-02-29/";
 const TIFF: &str = "http://ns.adobe.com/tiff/1.0/";
+/// The notice under the name the EXIF's has in XMP, which digiKam writes beside `dc:rights` and
+/// reads where that one is missing.
+const TIFF_COPYRIGHT: Prop = Prop(TIFF, "tiff", "Copyright");
 /// Camera Raw's settings, the edits Lightroom and Photoshop keep in a sidecar.
 const CAMERA_RAW: &str = "http://ns.adobe.com/camera-raw-settings/1.0/";
 /// What no longer holds of a photo rendered upright in sRGB at another size, each a namespace and
@@ -318,6 +321,9 @@ pub fn merged(now: &Meta, before: &Meta, after: &Meta) -> Meta {
     if before.caption != after.caption {
         meta.caption.clone_from(&after.caption);
     }
+    if before.copyright != after.copyright {
+        meta.copyright.clone_from(&after.copyright);
+    }
     if before.gps != after.gps {
         meta.gps = after.gps;
     }
@@ -496,6 +502,11 @@ fn edit(path: &Path, bytes: &[u8], meta: &Meta) -> Result<Option<String>> {
     if old.caption != new.caption {
         xmp.set(DESCRIPTION, alt(xmp.find(DESCRIPTION), &new.caption), true);
     }
+    if old.copyright != new.copyright {
+        let rights = alt(notice(&xmp), &new.copyright);
+        xmp.set(TIFF_COPYRIGHT, rights.clone(), false);
+        xmp.set(RIGHTS, rights, true);
+    }
     if old.gps != new.gps {
         let gps = new.gps;
         let place = |g: Option<String>| g.map(Value::Text);
@@ -587,8 +598,14 @@ fn fields(xmp: &Xmp) -> Meta {
         tags,
         title: alt_text(TITLE),
         caption: alt_text(DESCRIPTION),
+        copyright: notice(xmp).map(alt_default).unwrap_or_default(),
         gps: gps.map(quantized),
     }
+}
+
+/// The copyright notice, from the first property that holds it in digiKam's order.
+fn notice<'a, 'input>(xmp: &Xmp<'a, 'input>) -> Option<Found<'a, 'input>> {
+    xmp.find(RIGHTS).or_else(|| xmp.find(TIFF_COPYRIGHT))
 }
 
 /// `meta` as a sidecar can hold it: stars past 5 clamped, stars hidden under a reject, since
@@ -847,6 +864,7 @@ mod tests {
                 "lightroom.xmp",
                 Meta {
                     tags: tags(&["Label A", "Label B", "Label C"]),
+                    copyright: "Copyright Name".into(),
                     ..Meta::default()
                 },
             ),
@@ -855,6 +873,7 @@ mod tests {
                 Meta {
                     rating: Some(1),
                     tags: tags(&["test1", "&-&amp;-&"]),
+                    copyright: "© Copyright Phil Harvey".into(),
                     ..Meta::default()
                 },
             ),
@@ -955,6 +974,40 @@ mod tests {
         assert_eq!(read(&bare).unwrap(), meta);
     }
 
+    /// digiKam writes the notice as `tiff:Copyright` too, which would come back once the first is
+    /// emptied, and Photoshop's holds it in French beside the default.
+    #[test]
+    fn a_copyright_keeps_its_languages_and_takes_digikams_alias_along() {
+        let (_dir, photo) = photo_with("photoshop.xmp");
+        let set = |copyright: &str| {
+            let meta = Meta {
+                copyright: copyright.into(),
+                ..read(&photo).unwrap()
+            };
+            write(&photo, &meta).unwrap();
+            assert_eq!(read(&photo).unwrap(), meta);
+            sidecar_text(&photo)
+        };
+        let text = set("© Jane Doe");
+        assert!(text.contains("Droit"), "{text}");
+        assert!(!text.contains("Copyright Phil Harvey"), "{text}");
+
+        let digikam = TEMPLATE.replace(
+            r#"<rdf:Description rdf:about=""/>"#,
+            r#"<rdf:Description xmlns:tiff="http://ns.adobe.com/tiff/1.0/"><tiff:Copyright><rdf:Alt><rdf:li xml:lang="x-default">Old</rdf:li><rdf:li xml:lang="de">Alt</rdf:li></rdf:Alt></tiff:Copyright></rdf:Description>"#,
+        );
+        std::fs::write(path_for(&photo), digikam).unwrap();
+        assert_eq!(read(&photo).unwrap().copyright, "Old");
+        let text = set("© Jane Doe");
+        assert_eq!(text.matches("© Jane Doe").count(), 2, "{text}");
+        assert_eq!(text.matches(">Alt<").count(), 2, "{text}");
+        let text = set("");
+        assert!(
+            !text.contains("rights") && !text.contains("Copyright"),
+            "{text}"
+        );
+    }
+
     #[test]
     fn rights_only_keeps_the_copyright_alone() {
         let path = Path::new("photo.jpg.xmp");
@@ -1030,6 +1083,7 @@ mod tests {
             tags: tags(&["places/beach", "trips"]),
             title: "Dune".into(),
             caption: "At low tide".into(),
+            copyright: "© Jane Doe".into(),
             gps: None,
         };
         let owned = [
@@ -1047,6 +1101,7 @@ mod tests {
             "dc:subject",
             "dc:title",
             "dc:description",
+            "dc:rights",
         ];
         for name in [
             "darktable.xmp",

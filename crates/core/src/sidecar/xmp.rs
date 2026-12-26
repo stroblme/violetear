@@ -18,6 +18,7 @@ pub struct Prop(pub &'static str, pub &'static str, pub &'static str);
 pub type Item = (Option<String>, String);
 
 /// A value to write: a simple property's text, or an `rdf:Bag`, `rdf:Seq` or `rdf:Alt` of items.
+#[derive(Clone)]
 pub enum Value {
     Text(String),
     Array(&'static str, Vec<Item>),

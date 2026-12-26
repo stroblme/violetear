@@ -258,6 +258,10 @@ fn exif(
     meta.set_tag(ExifTag::Make(make.to_string()));
     meta.set_tag(ExifTag::Model(model.to_string()));
     meta.set_tag(ExifTag::LensModel(lens.to_string()));
+    // As a camera told its owner's name writes it.
+    if make == FUJI.0 {
+        meta.set_tag(ExifTag::Copyright("Jane Doe".to_string()));
+    }
     meta.set_tag(ExifTag::DateTimeOriginal(
         taken.format("%Y:%m:%d %H:%M:%S").to_string(),
     ));

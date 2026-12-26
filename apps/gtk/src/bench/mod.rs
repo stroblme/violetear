@@ -224,11 +224,12 @@
 //!   presses End, and prints `bench similar more shown=<n>-><m> of=<k> right=<rel> end=<rel>`.
 //!   Then it copies `IMG_0102.JPG`, whose CR3 lies beside it, rates it 2 in the duplicates, turns
 //!   Edit RAW+JPEG Partners Together off and rates it 3, and prints `bench similar partners
-//!   jpeg=<n> raw=<n>` as the two sidecars read back. It exits 1 unless the copies are grouped with their photo, the grid shares the tab's items,
-//!   the tab follows the added copy keeping its active photo and rating, Enter opens that photo,
-//!   the exact copies are the one duplicate, compare takes the group, follows it and goes back to
-//!   the tab, Show 24 More shows the rest of the group, which the arrows reach, and the first
-//!   rating reached the CR3 and the second did not.
+//!   jpeg=<n> raw=<n>` as the two sidecars read back. It exits 1 unless the copies are grouped with
+//!   their photo, the grid shares the tab's items, the tab follows the added copy keeping its
+//!   active photo and rating, Enter opens that photo, the exact copies are the one duplicate,
+//!   compare takes the group, follows it and goes back to the tab, Show 24 More shows the rest of
+//!   the group, which the arrows reach, and the first rating reached the CR3 and the second did
+//!   not.
 //! - `COLIBRI_BENCH_QUALITY=1` (or `<file.png>` for a picture of the suspects) with a folder
 //!   inside `/tmp`: adds two copies of one photo blurred
 //!   by a Gaussian of σ 3 and of σ 5, waits for the analysis pass, lists the quality suspects of
@@ -388,9 +389,11 @@
 //!   back each time, and exits 1 unless the stars and the header's Undo and Redo follow. Then
 //!   with the Info pane in front on two photos it presses `5`, printing `bench undo info
 //!   stars=5` once the pane shows it, writes the second one's sidecar beside colibri, printing
-//!   `bench undo info mixed=true` once the pane follows the index's news, types a Title and a
-//!   Caption on the first photo and selects the second, printing `bench undo info typed=true` where
-//!   each keeps its own, and presses Tab in the Tags entry, printing `bench undo tab
+//!   `bench undo info mixed=true` once the pane follows the index's news, types a Title, a
+//!   Caption and a Copyright on the first photo and selects the second, printing `bench undo info
+//!   typed=true` where each keeps its own, empties a Copyright given to a photo with one in its
+//!   EXIF and undoes both, printing `bench undo info copyright=<text>` where the photo's own shows
+//!   again, and presses Tab in the Tags entry, printing `bench undo tab
 //!   focus=<widget>`, and exits 1 where Tab stopped on a details value. It writes, so it refuses a
 //!   library outside `/tmp`.
 //! - `COLIBRI_BENCH_OPEN=<map|seam|info|geotag|geotag-seam|export|nextcloud>` with a folder inside

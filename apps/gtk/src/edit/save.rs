@@ -92,7 +92,7 @@ fn hidden_said(window: &Rc<Window>, hid: Option<String>, folder: &Path) -> &'sta
 }
 
 /// Write `meta` into a sidecar beside the saved file `dest`, without its place for `NoGps` and
-/// not at all for the copyright alone, which a sidecar of colibri's own does not hold.
+/// not at all for the copyright alone, which is the photo's own notice in the file.
 fn carry(dest: &Path, meta: Meta, what: Metadata) -> colibri_core::Result<()> {
     let meta = match what {
         Metadata::All => meta,

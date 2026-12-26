@@ -44,7 +44,11 @@ enum Field {
     Title,
     Caption,
     Tags,
+    Copyright,
 }
+
+/// The fields in the order they stand in, which is that of [`Info::texts`].
+const FIELDS: [Field; 4] = [Field::Title, Field::Caption, Field::Tags, Field::Copyright];
 
 /// An entry and what it last showed, which tells an edit from the photos' own value.
 struct Text {
@@ -62,7 +66,7 @@ pub struct Info {
     stars: adw::ToggleGroup,
     flag: adw::ToggleGroup,
     label: adw::ToggleGroup,
-    texts: [Text; 3],
+    texts: [Text; 4],
     /// Tags to add by a press, under the Tags entry (`suggest.rs`).
     pub suggested: Rc<Suggested>,
     details: gtk::Grid,
@@ -124,7 +128,7 @@ impl Info {
                 .tooltip(capitalized(name))
                 .build()
         })));
-        let texts = ["Title", "Caption", "Tags"].map(|title| {
+        let texts = ["Title", "Caption", "Tags", "Copyright"].map(|title| {
             let mixed = gtk::Label::builder()
                 .label("Mixed")
                 .css_classes(["dimmed"])
@@ -139,12 +143,16 @@ impl Info {
             }
         });
         // Straight on the pane, as its other controls are.
-        let list = gtk::ListBox::builder()
-            .selection_mode(gtk::SelectionMode::None)
-            .build();
-        for text in &texts {
-            list.append(&text.row);
-        }
+        let list = |texts: &[Text]| {
+            let list = gtk::ListBox::builder()
+                .selection_mode(gtk::SelectionMode::None)
+                .build();
+            for text in texts {
+                list.append(&text.row);
+            }
+            list
+        };
+        let (described, rights) = texts.split_at(Field::Copyright as usize);
         let details = gtk::Grid::builder()
             .column_spacing(12)
             .row_spacing(6)
@@ -165,9 +173,13 @@ impl Info {
             column.append(group);
         }
         column.append(&group_heading("Description", 12));
-        column.append(&list);
+        // Close together, so Copyright stands under Tags as Tags under Caption with none suggested.
+        let entries = gtk::Box::new(gtk::Orientation::Vertical, 0);
+        entries.append(&list(described));
         let suggested = Suggested::new(&texts[Field::Tags as usize].row);
-        column.append(&suggested.root);
+        entries.append(&suggested.root);
+        entries.append(&list(rights));
+        column.append(&entries);
         let weak = Rc::downgrade(&suggested);
         column.connect_map(move |_| {
             if let Some(suggested) = weak.upgrade() {
@@ -256,11 +268,7 @@ impl Info {
             let label = LABELS.into_iter().find(|l| l.name() == name);
             info.edit(|meta| meta.label = label);
         });
-        for (text, field) in self
-            .texts
-            .iter()
-            .zip([Field::Title, Field::Caption, Field::Tags])
-        {
+        for (text, field) in self.texts.iter().zip(FIELDS) {
             let weak = Rc::downgrade(self);
             text.row.connect_entry_activated(move |_| {
                 if let Some(info) = weak.upgrade() {
@@ -284,7 +292,7 @@ impl Info {
         if *self.items.borrow() == items {
             return;
         }
-        for field in [Field::Title, Field::Caption, Field::Tags] {
+        for field in FIELDS {
             self.commit(field);
         }
         self.shown.replace(items.iter().cloned().collect());
@@ -362,22 +370,27 @@ impl Info {
             shared(&items, |p| p.meta.title.clone()),
             shared(&items, |p| p.meta.caption.clone()),
             shared(&items, |p| p.meta.tags.clone()).map(|tags| tags.join(", ")),
+            shared(&items, |p| p.copyright().to_string()),
         ];
         let tags = |text: &str| HashSet::<String>::from_iter(tags_in(text));
-        for (text, value) in self.texts.iter().zip(values) {
+        for ((text, value), field) in self.texts.iter().zip(values).zip(FIELDS) {
             let mixed = value.is_none();
             // Tags the photos do not all have are left out, and stay on each as it is.
-            let value = match (&value, text.row.title().as_str()) {
-                (None, "Tags") => common_tags(&items).join(", "),
-                _ => value.unwrap_or_default(),
+            let value = match (value, field) {
+                (None, Field::Tags) => common_tags(&items).join(", "),
+                (value, _) => value.unwrap_or_default(),
             };
             let (now, flags) = (text.row.text(), text.row.state_flags());
             let focused = flags.contains(gtk::StateFlags::FOCUS_WITHIN);
-            // The Tags entry alone follows with the keyboard in it, as a suggestion adds to it, but
-            // not over what is typed or for the same tags in another order.
-            let follows = text.row.title() == "Tags"
-                && now.trim() == text.shown.borrow().as_str()
-                && tags(&now) != tags(&value);
+            // The Tags entry follows with the keyboard in it, as a suggestion adds to it, and the
+            // Copyright entry, as an emptied one shows the photo's own again, but neither over what
+            // is typed, nor for the same tags in another order.
+            let follows = now.trim() == text.shown.borrow().as_str()
+                && match field {
+                    Field::Tags => tags(&now) != tags(&value),
+                    Field::Copyright => now != value,
+                    Field::Title | Field::Caption => false,
+                };
             if focused && !others && !follows {
                 continue;
             }
@@ -440,6 +453,11 @@ impl Info {
                         .collect();
                     meta.tags.extend(added);
                 });
+            }
+            Field::Copyright => {
+                self.edit(|meta| meta.copyright.clone_from(&now));
+                // Nothing may have changed, and the photo's own notice still has to come back.
+                self.refresh(false);
             }
         }
     }

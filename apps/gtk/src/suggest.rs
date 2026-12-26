@@ -41,6 +41,8 @@ impl Suggested {
         let root = adw::WrapBox::builder()
             .css_classes(["colibri-compact"])
             .child_spacing(6)
+            .margin_top(6)
+            .margin_bottom(6)
             .visible(false)
             .build();
         Rc::new(Suggested {

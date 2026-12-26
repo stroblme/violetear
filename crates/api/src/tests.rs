@@ -280,10 +280,11 @@ fn a_photo_crosses_the_wire_whole() {
     let mut photo: colibri_core::Photo = serde_json::from_value(serde_json::json!({
         "rel": "a/b.jpg", "kind": "Image", "size": 1, "mtime_ns": 2,
         "exif": {"taken": "2026-05-01T06:15:00", "zone": 7200, "make": "Canon", "model": "R6",
-                 "lens": "", "focal_mm": 24.0, "aperture": 4.0, "exposure_s": 0.004, "iso": 100,
-                 "gps": [46.123456789, 7.1], "orientation": 6, "width": 600, "height": 400},
+                 "lens": "", "copyright": "d", "focal_mm": 24.0, "aperture": 4.0,
+                 "exposure_s": 0.004, "iso": 100, "gps": [46.123456789, 7.1],
+                 "orientation": 6, "width": 600, "height": 400},
         "meta": {"rating": 3, "flag": "Pick", "label": "Red", "tags": ["a/b"], "caption": "c",
-                 "title": "t", "gps": {"lat": 0.1, "lon": 0.2, "ele": null}},
+                 "title": "t", "copyright": "e", "gps": {"lat": 0.1, "lon": 0.2, "ele": null}},
     }))
     .unwrap();
     photo.exif.gps = Some((46.0 + 1.0 / 3.0, 7.0 + 0.1));

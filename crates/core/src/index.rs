@@ -30,9 +30,9 @@ pub use vectors::{Vector, content_path_in, put_hash, put_vector};
 
 /// Bump on any change to [`SCHEMA`], or to what a walk reads into a row, since a row whose stat
 /// stays is never read again: an index of another version is deleted and built anew. 6 read the
-/// EXIF of the RAWs kamadak-exif cannot read through rawler, 7 came with RAW development, and 8
-/// reads when a video was filmed.
-const SCHEMA_VERSION: i64 = 8;
+/// EXIF of the RAWs kamadak-exif cannot read through rawler, 7 came with RAW development, 8
+/// reads when a video was filmed, and 9 the copyright notice.
+const SCHEMA_VERSION: i64 = 9;
 
 const SCHEMA: &str = r#"
 -- Every folder the walk kept, the root being ''.
@@ -74,6 +74,9 @@ CREATE TABLE photos(
     label        INTEGER,
     caption      TEXT NOT NULL,
     title        TEXT NOT NULL,
+    -- The EXIF's notice and the sidecar's, each on its own, so an emptied one shows the other.
+    copyright     TEXT NOT NULL,
+    xmp_copyright TEXT NOT NULL,
     -- The analysis pass's (`quality`): the mtime of the file it measured, NULL until it has, and
     -- what it measured, NULL for a file it could not decode. A photo whose mtime has moved on is
     -- measured again, and its old measures are not read meanwhile.
@@ -106,8 +109,8 @@ const COLUMNS: &str = "rel, kind, size, mtime_ns, taken, make, model, lens, foca
      exposure_s, iso, IFNULL(xmp_lat, lat), IFNULL(xmp_lon, lon), orientation, width, height, \
      rating, flag, label, caption, title, \
      (SELECT group_concat(tag, char(31)) FROM tags WHERE photo = photos.id), \
-     zone, xmp_lat, xmp_lon, xmp_ele";
-const WIDTH: usize = 27;
+     zone, xmp_lat, xmp_lon, xmp_ele, copyright, xmp_copyright";
+const WIDTH: usize = 29;
 
 /// The condition that a row has a place, from its sidecar or its EXIF.
 const LOCATED: &str = "(xmp_lat IS NOT NULL OR lat IS NOT NULL)";
@@ -497,7 +500,8 @@ impl Index {
         let id: Option<i64> = tx
             .query_row(
                 "UPDATE photos SET xmp_mtime_ns = ?2, rating = ?3, flag = ?4, label = ?5,
-                 caption = ?6, title = ?7, xmp_lat = ?8, xmp_lon = ?9, xmp_ele = ?10
+                 caption = ?6, title = ?7, xmp_lat = ?8, xmp_lon = ?9, xmp_ele = ?10,
+                 xmp_copyright = ?11
                  WHERE rel = ?1 RETURNING id",
                 params![
                     rel,
@@ -510,6 +514,7 @@ impl Index {
                     meta.gps.map(|g| g.lat),
                     meta.gps.map(|g| g.lon),
                     meta.gps.and_then(|g| g.ele),
+                    meta.copyright,
                 ],
                 |r| r.get(0),
             )
@@ -573,9 +578,10 @@ pub fn put(tx: &Transaction, file: &File, exif: &Exif, meta: &Meta) -> Result<()
         .prepare_cached(
             "INSERT INTO photos(rel, folder, name, kind, size, mtime_ns, ino, xmp_mtime_ns, taken,
              make, model, lens, focal_mm, aperture, exposure_s, iso, lat, lon, orientation, width,
-             height, rating, flag, label, caption, title, zone, xmp_lat, xmp_lon, xmp_ele)
+             height, rating, flag, label, caption, title, zone, xmp_lat, xmp_lon, xmp_ele,
+             copyright, xmp_copyright)
          VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18,
-             ?19, ?20, ?21, ?22, ?23, ?24, ?25, ?26, ?27, ?28, ?29, ?30)
+             ?19, ?20, ?21, ?22, ?23, ?24, ?25, ?26, ?27, ?28, ?29, ?30, ?31, ?32)
          ON CONFLICT(rel) DO UPDATE SET kind = excluded.kind, size = excluded.size,
              mtime_ns = excluded.mtime_ns, ino = excluded.ino,
              xmp_mtime_ns = excluded.xmp_mtime_ns, taken = excluded.taken,
@@ -586,7 +592,8 @@ pub fn put(tx: &Transaction, file: &File, exif: &Exif, meta: &Meta) -> Result<()
              height = excluded.height, rating = excluded.rating, flag = excluded.flag,
              label = excluded.label, caption = excluded.caption, title = excluded.title,
              zone = excluded.zone, xmp_lat = excluded.xmp_lat, xmp_lon = excluded.xmp_lon,
-             xmp_ele = excluded.xmp_ele,
+             xmp_ele = excluded.xmp_ele, copyright = excluded.copyright,
+             xmp_copyright = excluded.xmp_copyright,
              blake3 = CASE WHEN size = excluded.size AND mtime_ns = excluded.mtime_ns
                  THEN blake3 END
          RETURNING id",
@@ -623,6 +630,8 @@ pub fn put(tx: &Transaction, file: &File, exif: &Exif, meta: &Meta) -> Result<()
                 meta.gps.map(|g| g.lat),
                 meta.gps.map(|g| g.lon),
                 meta.gps.and_then(|g| g.ele),
+                exif.copyright,
+                meta.copyright,
             ],
             |r| r.get(0),
         )?;
@@ -764,6 +773,7 @@ fn photo(r: &rusqlite::Row) -> rusqlite::Result<Photo> {
             make: r.get(5)?,
             model: r.get(6)?,
             lens: r.get(7)?,
+            copyright: r.get(27)?,
             focal_mm: real(8)?,
             aperture: real(9)?,
             exposure_s: real(10)?,
@@ -781,6 +791,7 @@ fn photo(r: &rusqlite::Row) -> rusqlite::Result<Photo> {
             tags: tags.map_or_else(Vec::new, |t| t.split('\u{1f}').map(String::from).collect()),
             caption: r.get(20)?,
             title: r.get(21)?,
+            copyright: r.get(28)?,
             gps: xmp_lat.zip(xmp_lon).map(|(lat, lon)| Gps {
                 lat,
                 lon,
@@ -1103,6 +1114,26 @@ pub(crate) mod tests {
             });
             // None made it anew under another.
             assert_eq!(Index::open_at(db).unwrap().folders().unwrap().len(), 8);
+        }
+    }
+
+    #[test]
+    fn a_sidecars_copyright_goes_before_the_exifs_which_shows_again_without_it() {
+        let cache = tempfile::tempdir().unwrap();
+        let mut index = Index::open_at(&cache.path().join("i.db")).unwrap();
+        let exif = Exif {
+            copyright: "camera".to_string(),
+            ..Default::default()
+        };
+        put_image(&mut index, "a.jpg", &exif);
+        for (sidecars, shown) in [("", "camera"), ("mine", "mine"), ("", "camera")] {
+            let meta = Meta {
+                copyright: sidecars.to_string(),
+                ..Default::default()
+            };
+            index.set_meta("a.jpg", &meta, None).unwrap();
+            let photo = &index.photos("", true, &Query::default()).unwrap()[0];
+            assert_eq!(photo.copyright(), shown);
         }
     }
 

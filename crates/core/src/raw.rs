@@ -531,6 +531,7 @@ fn fill(meta: &RawMetadata) -> Exif {
         make: meta.make.trim().to_string(),
         model: meta.model.trim().to_string(),
         lens: lens.trim().to_string(),
+        copyright: exif.copyright.clone().unwrap_or_default(),
         focal_mm: real(exif.focal_length),
         aperture: real(exif.fnumber),
         exposure_s: real(exif.exposure_time),
@@ -559,6 +560,7 @@ mod tests {
             exif: rawler::exif::Exif {
                 modify_date: Some("2025:08:03 06:43:56".into()),
                 offset_time: Some("+02:00".into()),
+                copyright: Some("Jane Doe".into()),
                 fnumber: Some(r(28, 10)),
                 exposure_time: Some(r(1, 0)),
                 recommended_exposure_index: Some(800),
@@ -583,6 +585,7 @@ mod tests {
         assert_eq!((exif.aperture, exif.exposure_s), (Some(2.8), None));
         assert_eq!((exif.iso, exif.orientation), (Some(800), 6));
         assert_eq!(exif.camera(), "Sony ILCE-7CM2");
+        assert_eq!(exif.copyright, "Jane Doe");
         let (lat, lon) = exif.gps.unwrap();
         assert!((lat + 33.86).abs() < 1e-9 && (lon - 151.2).abs() < 1e-9);
         // A CR3 without a fix still hands out a GPS directory, which is no place.

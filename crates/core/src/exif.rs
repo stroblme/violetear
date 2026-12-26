@@ -127,6 +127,7 @@ fn fill(exif: &::exif::Exif) -> Exif {
         make: text(exif, Tag::Make).unwrap_or_default(),
         model: text(exif, Tag::Model).unwrap_or_default(),
         lens: text(exif, Tag::LensModel).unwrap_or_default(),
+        copyright: text(exif, Tag::Copyright).unwrap_or_default(),
         focal_mm: real(Tag::FocalLength),
         aperture: real(Tag::FNumber),
         exposure_s: real(Tag::ExposureTime),
@@ -487,6 +488,7 @@ mod tests {
                 make: "Canon".into(),
                 model: "Canon EOS R6".into(),
                 lens: "RF24-105mm F4 L IS USM".into(),
+                copyright: String::new(),
                 focal_mm: Some(7.0),
                 aperture: Some(4.0),
                 exposure_s: Some(0.001),
@@ -590,7 +592,7 @@ mod tests {
         writer.write(&mut tiff, true).unwrap();
         let kept = copyright_only(&tiff.into_inner()).unwrap();
         let kept = Reader::new().read_raw(kept).unwrap();
-        assert_eq!(text(&kept, Tag::Copyright).as_deref(), Some("Jane Doe"));
+        assert_eq!(fill(&kept).copyright, "Jane Doe");
         assert_eq!(kept.fields().count(), 1);
     }
 

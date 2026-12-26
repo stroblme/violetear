@@ -110,6 +110,9 @@ pub struct Meta {
     pub tags: Vec<String>,
     pub caption: String,
     pub title: String,
+    /// The sidecar's copyright notice, which goes before the one the photo's EXIF holds
+    /// ([`Photo::copyright`]).
+    pub copyright: String,
     /// The sidecar's place, which goes before the one the photo's EXIF holds.
     pub gps: Option<Gps>,
 }
@@ -144,6 +147,8 @@ pub struct Exif {
     pub make: String,
     pub model: String,
     pub lens: String,
+    /// The copyright notice.
+    pub copyright: String,
     pub focal_mm: Option<f32>,
     pub aperture: Option<f32>,
     pub exposure_s: Option<f32>,
@@ -178,6 +183,16 @@ pub struct Photo {
     pub mtime_ns: i64,
     pub exif: Exif,
     pub meta: Meta,
+}
+
+impl Photo {
+    /// The photo's copyright notice, its sidecar's or, where that holds none, its EXIF's.
+    pub fn copyright(&self) -> &str {
+        match self.meta.copyright.as_str() {
+            "" => &self.exif.copyright,
+            notice => notice,
+        }
+    }
 }
 
 /// A zone as its seconds east of UTC, since chrono gives `FixedOffset` no serde of its own.

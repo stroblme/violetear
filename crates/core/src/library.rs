@@ -1084,6 +1084,7 @@ mod tests {
             label: Some(crate::Label::Red),
             tags: vec!["Places/Alps".to_string()],
             caption: "Über the ridge".to_string(),
+            copyright: "© Jane Doe".to_string(),
             ..Default::default()
         };
         library.set_meta(rel, &meta).unwrap();
