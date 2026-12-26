@@ -120,8 +120,9 @@
 //!   three photos in the Folders pane, renames the photos by `trip-{seq:2}` through the Rename
 //!   dialog and, once the watcher has brought their new names into the grid, prints the
 //!   selection's names as `bench rename renamed <names> tree=<bool>`, where `tree` says whether
-//!   the Folders pane had the new names as the rename landed. Then it runs the toast's Undo and
-//!   prints `bench rename undone <names>` the same way, and exits 1 unless the selection followed
+//!   the Folders pane had the new names as the rename landed. Then it runs the toast's Undo with
+//!   the writer held for a second, prints `bench rename waiting bar=pulse` once the operation bar
+//!   shows it, exiting 1 where it does not, and prints `bench rename undone <names>` the same way, and exits 1 unless the selection followed
 //!   both and the Folders pane the rename. Then it renames the loupe's photo by `{name}-x` while
 //!   its decode is on its way and prints `bench rename decoded <name>` once the loupe shows it
 //!   under its new name. Its undo, refused by a file at the old name, prints `bench rename

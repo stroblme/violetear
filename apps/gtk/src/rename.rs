@@ -407,7 +407,7 @@ pub fn renamed(made: &Made, followed: u64, rel: &str) -> String {
 /// have the views follow and say so in a toast. A new rename is a step of the window's history
 /// too, whose Undo the toast offers. Answers the plan that runs the renames back, `None` where
 /// they failed, which a toast says too. The writer has them from the call on, so a write asked for
-/// next comes after them.
+/// next comes after them, and the operation bar shows until they have landed.
 fn run(window: &Rc<Window>, plan: Plan, how: Run) -> impl Future<Output = Option<Plan>> + use<> {
     let moves: Vec<(String, String)> = (plan.moves.iter())
         .map(|m| (m.from.clone(), m.to.clone()))
@@ -426,8 +426,12 @@ fn run(window: &Rc<Window>, plan: Plan, how: Run) -> impl Future<Output = Option
             ran
         })
     });
-    let window = window.clone();
-    async move { land(&window, ran?.await, &moves, n, how) }
+    let (window, busy) = (window.clone(), window.busy.start());
+    async move {
+        let ran = ran?.await;
+        drop(busy);
+        land(&window, ran, &moves, n, how)
+    }
 }
 
 /// Have the views follow `moves`, the renames of the `n`th run asked for, as `ran` says whether

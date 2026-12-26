@@ -222,6 +222,8 @@ pub fn rename(window: &Rc<Window>) {
     let mut active = String::new();
     // The grid's photos before the library opens again, which the new grid takes the place of.
     let mut earlier: Option<glib::WeakRef<gtk::GridView>> = None;
+    // When the undo was asked for.
+    let mut waited = Instant::now();
     // Whether the rating asked for during the undo has landed.
     let rated = Rc::new(Cell::new(false));
     poll(window, move |window| {
@@ -287,8 +289,27 @@ pub fn rename(window: &Rc<Window>) {
                         std::process::exit(1);
                     }
                     HEARD.with_borrow_mut(HashSet::clear);
+                    // The writer is held, so the undo waits on it for longer than the operation
+                    // bar takes to come up.
+                    drop(
+                        window
+                            .writes
+                            .run(|| std::thread::sleep(Duration::from_secs(1))),
+                    );
                     if let Some(undo) = UNDO.take() {
                         crate::rename::undo(window, undo);
+                    }
+                    waited = Instant::now();
+                    step = 23;
+                }
+            }
+            23 => {
+                let bar = window.busy.shown();
+                if bar != "off" || waited.elapsed().as_millis() > 800 {
+                    println!("bench rename waiting bar={bar}");
+                    if bar != "pulse" {
+                        eprintln!("bench rename: no operation bar while the undo waited");
+                        std::process::exit(1);
                     }
                     // Asked for under the new names while the undo is on its way.
                     let four = crate::cull::Edit::Stars(4);
