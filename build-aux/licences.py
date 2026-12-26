@@ -36,7 +36,7 @@ GTK = {
 }
 CUSTOM = {"LensFun Lens Database": "CC-BY-SA-3.0"}
 # The shared credits of what the desktop alone has.
-DESKTOP = {"SigLIP 2", "RTen", "tokenizers", "Map"}
+DESKTOP = {"SigLIP 2", "Map"}
 # The project behind each Maven group, Apache-2.0 by the POMs of them all. JNA's own is a choice.
 ANDROID = {
     "androidx": ("AndroidX", "https://developer.android.com/jetpack/androidx"),
@@ -154,6 +154,7 @@ def main(out, artifacts):
         "GPL-3.0-or-later": read(REPO / "LICENSE"),
         "LGPL-2.1-or-later": linked[by_name["rawler"]][2][0],
         "Apache-2.0": apache,
+        "MIT": read(Path(output("rustc", "--print", "sysroot").strip()) / "share/doc/rust/licenses/MIT.txt"),
         "MPL-2.0": linked[by_name["nucleo-matcher"]][2][0],
     }
 
@@ -186,8 +187,8 @@ def main(out, artifacts):
     (out / "licences").mkdir(parents=True)
     kept, index = {}, []
     for part, name, licence, home, credit, texts in sorted(rows, key=lambda row: (row[0], row[1] != "Colibri", row[1].lower())):
-        if not texts and licence in whole:
-            texts = [whole[licence]]
+        # Of a choice the text of one does.
+        texts = texts or [whole[one] for one in licence.split(" OR ") if one in whole][:1]
         # The shortest first, which is the one with a name in it.
         numbers = [str(kept.setdefault(flowed(text), len(kept))) for text in sorted(set(texts), key=lambda text: (len(text), text))]
         assert numbers or credit and ("<a " in credit or licence == "Public domain"), f"{name} has no text of {licence}"

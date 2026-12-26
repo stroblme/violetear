@@ -25,7 +25,8 @@ required-features = ["cli"]
 cli = ["uniffi/cli"]
 
 [dependencies]
-colibri-core.workspace = true
+# With content search's model, 3.8 MB of the arm64 library.
+colibri-core = { workspace = true, features = ["content"] }
 # The camera over Wi-Fi, logged in to through russh, as a phone has no `ssh`.
 colibri-camera = { workspace = true, features = ["login"] }
 colibri-tether.workspace = true

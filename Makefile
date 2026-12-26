@@ -305,6 +305,8 @@ android:
 	@command -v cargo-ndk >/dev/null || { echo "cargo-ndk is missing: run 'make android-tools'"; exit 1; }
 	$(CARGO) ndk $(foreach abi,$(ANDROID_ABIS),-t $(abi)) -o $(JNI_LIBS) \
 		build $(ANDROID_PROFILE_FLAG) -p colibri-android
+	@# RTen names itself a shared library too, so cargo-ndk copies one that nothing loads.
+	rm -f $(JNI_LIBS)/*/librten-*.so
 
 ## bindings: generate the Kotlin bindings from a host build of the FFI crate
 bindings:
