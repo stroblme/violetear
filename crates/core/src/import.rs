@@ -317,6 +317,7 @@ pub enum Held {
 /// An upload or a file of the card whose content the folder it would land in holds already, as one a
 /// camera sends again after its link dropped before the answer, is let go of, and its partner lands
 /// beside the photo found where it can. `hashes` keeps what was read for that, for the next shots.
+/// A file that comes alone lands beside its [`partner`], which landed before it.
 pub fn land_shot(
     folder: &Path,
     template: &str,
@@ -341,6 +342,7 @@ pub fn land_shot(
         };
         Some((exif.taken?, exif.model))
     });
+    let told = exif.is_some();
     let (taken, model) =
         exif.unwrap_or_else(|| (chrono::Local::now().naive_local(), String::new()));
     let fields = Fields {
@@ -371,6 +373,8 @@ pub fn land_shot(
         if copy.is_some() {
             again.push(name.as_str());
             found = copy;
+        } else if told && files.len() == 1 {
+            found = partner(&mut folders.listed, &dest, held, &fields)?;
         }
     }
     let (again, files): (Vec<_>, Vec<_>) =
@@ -388,8 +392,55 @@ pub fn land_shot(
     Ok(landed)
 }
 
+/// The photo of the shot `fields` describes that landed before the one `held` holds came, as a RAW
+/// the camera sent late has a JPEG: in `dest`'s folder, of the other kind, with no file of `dest`'s
+/// extension beside it, and taken by the same camera at the same time.
+///
+/// A burst has several shots within the second EXIF tells, so the fraction of it has to agree too.
+/// Where one of the two tells none, the camera's name for the shot does, if `dest` holds it.
+// ponytail: under a template without {name} each such photo of the folder has its EXIF read, so
+// remember what landed if a folder of lone photos ever holds a shot up.
+fn partner(
+    listed: &mut Listings,
+    dest: &Path,
+    held: &Held,
+    fields: &Fields,
+) -> Result<Option<PathBuf>> {
+    let other = match Kind::of(dest) {
+        Some(Kind::Image) => Kind::Raw,
+        Some(Kind::Raw) => Kind::Image,
+        _ => return Ok(None),
+    };
+    let (dir, ext) = (dest.parent().unwrap_or(dest), ext(dest));
+    // The camera's names are all of one length, so none holds another.
+    let named = stem(dest).contains(&fields.name);
+    let listing = listed.listing(dir)?;
+    let mut alone: Vec<PathBuf> = (listing.keys())
+        .map(Path::new)
+        // A hidden one is an upload that has not landed.
+        .filter(|there| Kind::of(there) == Some(other) && !stem(there).starts_with('.'))
+        .filter(|there| !named || stem(there).contains(&fields.name))
+        .filter(|there| !listing.contains_key(&format!("{}.{ext}", stem(there))))
+        .map(|there| dir.join(there))
+        .collect();
+    alone.sort();
+    let open = |path: &Path| std::fs::File::open(path).ok();
+    let fraction = match held {
+        Held::Bytes(bytes) | Held::Fetched(bytes) => exif::fraction(std::io::Cursor::new(bytes)),
+        Held::File(path) => open(path).and_then(exif::fraction),
+    };
+    Ok(alone.into_iter().find(|there| {
+        let same = exif::read(there)
+            .is_ok_and(|exif| exif.taken == Some(fields.taken) && exif.model == fields.camera);
+        same && match (&fraction, open(there).and_then(exif::fraction)) {
+            (Some(ours), Some(its)) => *ours == its,
+            _ => named,
+        }
+    }))
+}
+
 /// The names of `files` beside `found`, the photo in the library that one of their shot is a copy
-/// of, where they are free.
+/// of or the [`partner`] of, where they are free.
 fn beside(
     listed: &mut Listings,
     files: &[&(String, Held)],
@@ -773,6 +824,78 @@ mod tests {
         )
         .unwrap();
         assert_eq!(landed, [folder.join("2025/DSC00001-1.JPG")]);
+    }
+
+    /// A photo of an a7C II taken in `second` and `fraction` of it, as its EXIF says.
+    fn shot(name: &str, second: &str, fraction: &str) -> (String, Held) {
+        use ::exif::{Field, In, Tag, Value, experimental::Writer};
+        let fields = [
+            (Tag::Model, "ILCE-7CM2"),
+            (Tag::DateTimeOriginal, &format!("2025:08:03 06:43:{second}")),
+            (Tag::SubSecTimeOriginal, fraction),
+        ]
+        .map(|(tag, text)| Field {
+            tag,
+            ifd_num: In::PRIMARY,
+            value: Value::Ascii(vec![text.into()]),
+        });
+        let mut writer = Writer::new();
+        fields.iter().for_each(|field| writer.push_field(field));
+        let mut tiff = std::io::Cursor::new(Vec::new());
+        writer.write(&mut tiff, false).unwrap();
+        let tiff = tiff.into_inner();
+        let bytes = match Kind::of(Path::new(name)) {
+            Some(Kind::Raw) => tiff,
+            _ => {
+                let length = (tiff.len() as u16 + 8).to_be_bytes();
+                let head = [b"\xff\xd8\xff\xe1", &length[..], b"Exif\0\0"].concat();
+                [&head, &tiff[..], b"\xff\xd9"].concat()
+            }
+        };
+        (name.into(), Held::Bytes(bytes))
+    }
+
+    #[test]
+    fn a_file_that_comes_after_its_partner_landed_joins_it_and_no_other_shot() {
+        let tmp = tempfile::tempdir().unwrap();
+        let folder = tmp.path();
+        for (template, name, second, fraction, expected) in [
+            ("{name}", "DSC00001.JPG", "56", "250", "DSC00001.JPG"),
+            ("{name}", "DSC00001.ARW", "56", "250", "DSC00001.ARW"),
+            // The camera's counter came round, and the RAW is first.
+            ("{name}", "DSC00001.ARW", "57", "", "DSC00001-1.ARW"),
+            ("{name}", "DSC00001.JPG", "57", "", "DSC00001-1.JPG"),
+            ("{name}", "DSC00001.JPG", "58", "", "DSC00001-2.JPG"),
+            ("{name}", "DSC00001.ARW", "59", "", "DSC00001-3.ARW"),
+            ("{name}", "DSC00002.JPG", "59", "", "DSC00002.JPG"),
+            // A burst whose files do not hold the camera's names.
+            ("a/{seq:3}", "DSC00005.JPG", "00", "100", "a/001.JPG"),
+            ("a/{seq:3}", "DSC00006.ARW", "00", "200", "a/002.ARW"),
+            ("a/{seq:3}", "DSC00006.JPG", "00", "200", "a/002.JPG"),
+            ("a/{seq:3}", "DSC00005.ARW", "00", "100", "a/001.ARW"),
+            // One of a camera that tells no fraction.
+            ("b/{seq:3}", "DSC00005.JPG", "00", "00", "b/001.JPG"),
+            ("b/{seq:3}", "DSC00006.ARW", "00", "00", "b/002.ARW"),
+            (
+                "b/{seq}_{name}",
+                "DSC00007.JPG",
+                "00",
+                "00",
+                "b/1_DSC00007.JPG",
+            ),
+            (
+                "b/{seq}_{name}",
+                "DSC00007.ARW",
+                "00",
+                "00",
+                "b/1_DSC00007.ARW",
+            ),
+        ] {
+            // Each by a session of its own, as after a restart.
+            let file = [shot(name, second, fraction)];
+            let landed = land_shot(folder, template, &file, "", &mut 1, &Mutex::default());
+            assert_eq!(landed.unwrap(), [folder.join(expected)]);
+        }
     }
 
     #[test]

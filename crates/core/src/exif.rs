@@ -8,7 +8,7 @@
 mod dimensions;
 
 use std::fs::File;
-use std::io::{BufRead, BufReader, Cursor, Read as _, Seek};
+use std::io::{BufRead, BufReader, Cursor, Read, Seek};
 use std::ops::Range;
 use std::path::Path;
 
@@ -77,6 +77,13 @@ pub fn read_head(head: &[u8]) -> (Exif, bool) {
         (out.width, out.height) = dimensions::read(&mut Cursor::new(head)).unwrap_or_default();
     }
     (out, cut)
+}
+
+/// The fraction of its second a photo was taken in, as its camera writes the digits, and `None`
+/// for only zeros too, which a camera writes that does not know it.
+pub(crate) fn fraction(file: impl Read + Seek) -> Option<String> {
+    let exif = parse(&mut BufReader::new(file)).ok()?;
+    text(&exif, Tag::SubSecTimeOriginal).filter(|digits| !digits.trim_matches('0').is_empty())
 }
 
 /// The EXIF in `file`, from the head of a TIFF where that holds all of it.
