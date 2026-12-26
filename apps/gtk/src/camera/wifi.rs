@@ -393,6 +393,7 @@ impl Dialog {
         self.working(Some("Reading the password from the keyring…"));
         let weak = Rc::downgrade(self);
         glib::spawn_future_local(async move {
+            keyring::unlock().await;
             let found = keyring::lookup(&camera.address, &camera.user).await;
             let Some(this) = weak.upgrade() else {
                 return;

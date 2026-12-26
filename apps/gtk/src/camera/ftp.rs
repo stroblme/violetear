@@ -320,6 +320,7 @@ impl Camera {
         }
         let weak = Rc::downgrade(self);
         glib::spawn_future_local(async move {
+            keyring::unlock().await;
             let kept = keyring::lookup(KEPT, ftp::USER).await;
             // Unless the switch went off meanwhile, as it does where the tab or the library goes, or
             // came on again and got its answer first.

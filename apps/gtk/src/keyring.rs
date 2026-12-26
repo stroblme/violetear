@@ -12,6 +12,9 @@
 //!
 //! The one password a camera logs in to FTP Transfer with is kept the same way (user decision
 //! 2026-12-24), `FTP Transfer` standing for the server, asked as that first goes on.
+//!
+//! A locked keyring is unlocked only where a press just asked for a camera's password
+//! ([`unlock`]), so nothing prompts as colibri starts.
 
 /// What each item is filed under beside the account, so colibri finds only its own.
 const APPLICATION: &str = "io.github.stroblme.Colibri";
@@ -31,6 +34,15 @@ pub async fn store(server: &str, login: &str, password: &str) -> Result<(), Stri
     (keyring.create_item(&label, &attributes(server, login), password, true))
         .await
         .map_err(|e| e.to_string())
+}
+
+/// Have the desktop ask to unlock the keyring where it is locked, and wait for the answer. One that
+/// stays locked, or is not there, says so to whoever asks it for a password next.
+pub async fn unlock() {
+    let unlocked = async { oo7::Keyring::new().await?.unlock().await };
+    if let Err(e) = unlocked.await {
+        tracing::info!("the keyring stays locked: {e}");
+    }
 }
 
 /// The app password of `login` on `server`, `None` where none is kept.
