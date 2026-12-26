@@ -32,7 +32,8 @@ pub struct Decoded {
     /// The photo's upright size whole, which a decode shrunk for the screen is smaller than.
     pub size: (u32, u32),
     /// The profile the file's pixels are in, its embedded ICC profile, one made of a PNG's cICP or
-    /// gAMA, or Rec.2020's for CMYK ink converted into it, `None` for a file read as sRGB.
+    /// gAMA, Adobe RGB's for a JPEG whose EXIF alone names it, or Rec.2020's for CMYK ink converted
+    /// into it, `None` for a file read as sRGB.
     pub icc: Option<Vec<u8>>,
     /// The file's raw EXIF, a TIFF structure, its Orientation reset to upright as the pixels are.
     pub exif: Option<Vec<u8>>,
@@ -163,6 +164,9 @@ pub(crate) fn read(path: &Path) -> Result<Source> {
         icc = color::png_profile(&png_info(path)?, icc);
     }
     let mut exif = decoder.exif_metadata().map_err(failed)?;
+    if jpeg {
+        icc = jpeg_profile(icc, exif.as_ref());
+    }
     // Only a save reads these, so one that does not read costs only itself. A PNG's decoder hands
     // out its IPTC as ImageMagick's text profile, which is left out.
     let xmp = decoder.xmp_metadata().ok().flatten();
@@ -274,8 +278,16 @@ fn jpeg_of(bytes: Vec<u8>) -> Option<Jpeg> {
     let mut decoder = JpegDecoder::new(Cursor::new(bytes)).ok()?;
     let icc = decoder.icc_profile().ok()?;
     let exif = decoder.exif_metadata().ok()?;
+    let icc = jpeg_profile(icc, exif.as_ref());
     let turned = exif.and_then(|exif| Orientation::from_exif_chunk(&exif));
     Some((decoder, icc, turned))
+}
+
+/// The profile of a JPEG, its own `icc`, else Adobe RGB's where its `exif` names that space, as a
+/// camera set to it writes its photos without a profile.
+fn jpeg_profile(icc: Option<Vec<u8>>, exif: Option<&Vec<u8>>) -> Option<Vec<u8>> {
+    let adobe = || crate::exif::in_adobe_rgb(exif?.clone()).then(color::adobe_rgb_profile);
+    icc.or_else(adobe)
 }
 
 /// A PNG's chunks up to its pixels, which say what colour space they are in and which `image`
@@ -573,6 +585,90 @@ mod tests {
 
         std::fs::write(&path, photo).unwrap();
         assert!(preview(&path).is_none(), "a photo without any");
+    }
+
+    /// EXIF with `space` as its ColorSpace and `index` as its InteroperabilityIndex.
+    fn dcf(space: u16, index: &[u8; 4]) -> Vec<u8> {
+        let mut out = b"MM\0\x2a\0\0\0\x08".to_vec();
+        // The Exif directory at 26, the interoperability one at 56, a count of 1 for each.
+        for (tag, ty, count, value, last) in [
+            (0x8769u16, 4u16, 1u32, 26u32.to_be_bytes(), true),
+            (0xA001, 3, 1, (u32::from(space) << 16).to_be_bytes(), false),
+            (0xA005, 4, 1, 56u32.to_be_bytes(), true),
+            (0x0001, 2, 4, *index, true),
+        ] {
+            match tag {
+                0xA005 => {}
+                0xA001 => out.extend(2u16.to_be_bytes()),
+                _ => out.extend(1u16.to_be_bytes()),
+            }
+            out.extend(tag.to_be_bytes());
+            out.extend(ty.to_be_bytes());
+            out.extend(count.to_be_bytes());
+            out.extend(value);
+            if last {
+                out.extend([0; 4]);
+            }
+        }
+        out
+    }
+
+    /// Only the index of DCF's option files makes a JPEG without a profile Adobe RGB, whatever it is
+    /// called, in the photo, in the preview filed after it, in the thumbnail and in a save.
+    #[test]
+    fn a_jpeg_whose_exif_alone_names_adobe_rgb_is_read_and_saved_in_it() {
+        let dir = tempfile::tempdir().unwrap();
+        let red = [200, 40, 40].repeat(48 * 32);
+        let written = |name: &str, exif: Option<Vec<u8>>, icc: Option<Vec<u8>>| {
+            let path = dir.path().join(name);
+            let mut out = Vec::new();
+            let mut encoder = JpegEncoder::new_with_quality(&mut out, 100);
+            if let Some(exif) = exif {
+                encoder.set_exif_metadata(exif).unwrap();
+            }
+            if let Some(icc) = icc {
+                encoder.set_icc_profile(icc).unwrap();
+            }
+            encoder
+                .write_image(&red, 48, 32, ExtendedColorType::Rgb8)
+                .unwrap();
+            std::fs::write(&path, out).unwrap();
+            path
+        };
+        let adobe = moxcms::ColorProfile::new_adobe_rgb().encode().unwrap();
+        let tagged = decode(&written("tagged.jpg", None, Some(adobe))).unwrap();
+        let camera = written("IMG_1.JPG", Some(dcf(0xFFFF, b"R03\0")), None);
+        let decoded = decode(&camera).unwrap();
+        assert!(decoded.pixels == tagged.pixels);
+
+        let plain = decode(&written("plain.jpg", None, None)).unwrap();
+        assert!(decoded.pixels.data[0] > 1.1 * plain.pixels.data[0]);
+        let srgb = color::srgb_profile();
+        for (exif, icc) in [
+            (dcf(0xFFFF, b"R98\0"), None),
+            (dcf(0xFFFF, b"\0\0\0\0"), None),
+            (dcf(1, b"R03\0"), None),
+            (dcf(0xFFFF, b"R03\0"), Some(srgb)),
+        ] {
+            let got = decode(&written("_DSC0001.JPG", Some(exif), icc.clone())).unwrap();
+            let near = |(a, b): (&f32, &f32)| (a - b).abs() < 1e-3;
+            assert!((got.pixels.data.iter().zip(&plain.pixels.data)).all(near));
+            assert_eq!(got.icc, icc);
+        }
+
+        let shown = crate::thumb::pixels(&camera, 64).unwrap().rgba;
+        let photo = std::fs::read(&camera).unwrap();
+        let bare = std::fs::read(dir.path().join("plain.jpg")).unwrap();
+        let filed = crate::testing::mpf(&photo, &[(0x0001_0002, &bare)]);
+        std::fs::write(&camera, filed).unwrap();
+        assert!(crate::thumb::embedded(&camera).unwrap() == shown);
+
+        let saved = dir.path().join("saved.jpg");
+        let opts = crate::export::ExportOptions::default();
+        crate::export::export(&camera, &Default::default(), &saved, &opts).unwrap();
+        let saved = decode(&saved).unwrap();
+        assert_eq!(saved.icc, decoded.icc);
+        assert!((saved.pixels.data[0] - decoded.pixels.data[0]).abs() < 0.01);
     }
 
     #[test]

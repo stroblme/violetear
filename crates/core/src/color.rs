@@ -116,6 +116,12 @@ pub(crate) fn srgb_profile() -> Vec<u8> {
     encoded(&ColorProfile::new_srgb()).expect("moxcms encodes its own sRGB")
 }
 
+/// moxcms's Adobe RGB (1998) profile, which stands for the one a JPEG lacks whose EXIF alone names
+/// that space.
+pub(crate) fn adobe_rgb_profile() -> Vec<u8> {
+    encoded(&ColorProfile::new_adobe_rgb()).expect("moxcms encodes its own Adobe RGB")
+}
+
 /// The space a save is written in and the profile that tags it.
 pub(crate) struct Space {
     /// What moxcms converts into, sRGB or a space's linear light, which `curve` then encodes.

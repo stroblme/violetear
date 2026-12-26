@@ -114,6 +114,17 @@ pub(crate) fn subject_distance(path: &Path) -> Option<f32> {
     (metres > 0.0).then_some(metres)
 }
 
+/// Whether raw EXIF, a TIFF structure, says its photo is in Adobe RGB, which has no `ColorSpace`
+/// of its own and goes by the `R03` of DCF's option files in `InteroperabilityIndex`. One beside a
+/// `ColorSpace` of sRGB is what a program that converted the photo left behind. Uncalibrated
+/// without an index names no space, so it stays sRGB, as in darktable (`dt_exif_get_color_space`).
+pub(crate) fn in_adobe_rgb(tiff: Vec<u8>) -> bool {
+    in_part(reader().read_raw(tiff)).is_ok_and(|exif| {
+        text(&exif, Tag::InteroperabilityIndex).as_deref() == Some("R03")
+            && value(&exif, Tag::ColorSpace).and_then(|v| v.get_uint(0)) != Some(1)
+    })
+}
+
 /// Whether `head` reaches the image data of a JPEG, a PNG or a WebP without an EXIF to read, which
 /// stands before it: a JPEG's scan, a PNG's first `IDAT`, and a WebP's first chunk where that is
 /// the image itself or its flags name no EXIF.
