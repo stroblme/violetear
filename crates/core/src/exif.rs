@@ -864,18 +864,44 @@ mod tests {
         assert_eq!(read_head(&unknown), (Exif::default(), false));
     }
 
-    /// A HEIF and an AVIF say the size they are shown at, their own turn done, from the head as
-    /// from the file.
+    /// A HEIF and an AVIF say the size they are shown at, their own crop and turn done, from the head
+    /// as from the file. libheif 1.21 and glycin's loader show an AVIF with each of these crops so.
     #[test]
-    fn a_heifs_size_is_its_primary_pictures_turned_as_it_says() {
+    fn a_heifs_size_is_its_primary_pictures_cropped_and_turned_as_it_says() {
         let dir = tempfile::tempdir().unwrap();
-        for (name, brand, quarters, size) in [
-            ("IMG_1.HEIC", b"heic", 0, (4032, 3024)),
-            ("IMG_2.HEIC", b"heic", 3, (3024, 4032)),
-            ("IMG_3.avif", b"avif", 2, (4032, 3024)),
+        let turn = |quarters: u8| crate::raw::boxed(b"irot", &[&[quarters]]);
+        // The two sides and where the crop lies, each a fraction.
+        let crop = |sides: [u32; 4]| {
+            let numbers = [&sides[..], &[0, 1, 0, 1]].concat();
+            let numbers = numbers.into_iter().flat_map(u32::to_be_bytes);
+            crate::raw::boxed(b"clap", &[&numbers.collect::<Vec<u8>>()])
+        };
+        let upright = turn(0);
+        for (name, brand, shown, size) in [
+            ("IMG_1.HEIC", b"heic", [&upright, &upright], (4032, 3024)),
+            ("IMG_2.HEIC", b"heic", [&upright, &turn(3)], (3024, 4032)),
+            ("IMG_3.avif", b"avif", [&turn(2), &upright], (4032, 3024)),
+            (
+                "IMG_4.avif",
+                b"avif",
+                [&crop([600, 1, 400, 1]), &turn(1)],
+                (400, 600),
+            ),
+            (
+                "IMG_5.HEIC",
+                b"heic",
+                [&turn(1), &crop([400, 1, 600, 1])],
+                (400, 600),
+            ),
+            (
+                "IMG_6.HEIC",
+                b"heic",
+                [&crop([1201, 2, 1801, 3]), &upright],
+                (601, 600),
+            ),
         ] {
             let path = dir.path().join(name);
-            let bytes = crate::testing::heif(brand, quarters);
+            let bytes = crate::testing::heif(brand, shown.map(Vec::as_slice));
             std::fs::write(&path, &bytes).unwrap();
             let whole = read(&path).unwrap();
             let shown = (whole.width, whole.height);

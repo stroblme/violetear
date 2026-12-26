@@ -384,16 +384,16 @@ pub fn orf(taken: &str) -> Vec<u8> {
 }
 
 /// A HEIF, or an AVIF where `brand` says so, without a picture in it, whose primary item is
-/// 4032 × 3024 and shown turned by `quarters` of a turn, beside a thumbnail that is not.
-pub fn heif(brand: &[u8; 4], quarters: u8) -> Vec<u8> {
+/// 4032 × 3024 and shown as the two boxes of `shown` say in turn, beside a thumbnail that is not.
+pub fn heif(brand: &[u8; 4], shown: [&[u8]; 2]) -> Vec<u8> {
     let boxed = crate::raw::boxed;
     let size = |w: u32, h: u32| boxed(b"ispe", &[&[0; 4], &w.to_be_bytes(), &h.to_be_bytes()]);
-    let turn = boxed(b"irot", &[&[quarters]]);
-    let properties = boxed(b"ipco", &[&size(320, 240), &turn, &size(4032, 3024)]);
+    let properties = [&size(320, 240), shown[1], shown[0], &size(4032, 3024)];
+    let properties = boxed(b"ipco", &properties);
     // The items by their number, each with how many properties it has and which, a must marked.
     let of = boxed(
         b"ipma",
-        &[&[0; 4], &[0, 0, 0, 2, 0, 1, 1, 1, 0, 7, 2, 3, 0x82]],
+        &[&[0; 4], &[0, 0, 0, 2, 0, 1, 1, 1, 0, 7, 3, 4, 0x83, 0x82]],
     );
     let meta = [
         &[0; 4][..],
