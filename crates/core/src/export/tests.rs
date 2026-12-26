@@ -641,19 +641,65 @@ fn a_cancelled_batch_starts_no_file() {
     assert!(!out.exists());
 }
 
-/// A batch saves as many files at once as the memory holds, one at least and one per core at
-/// most.
+/// The files a batch saves at once never reserve more than its room, but for one larger than all
+/// of it, which runs alone, and none is left out.
 #[test]
-fn a_batch_takes_as_many_files_as_the_memory_holds() {
-    let file = 24_000_000 * PEAK_PER_PIXEL;
-    assert_eq!(
-        files_at_once(Some(4 * file + file / 2), Some(24_000_000), 8),
-        4
+fn a_batch_starts_a_file_once_the_room_left_holds_its_peak() {
+    let peaks = [3, 3, 8, 1, 20, 2, 5, 5, 4, 9, 1, 1];
+    let turns = Turns::new(10);
+    let started = Mutex::new((Vec::new(), 0, 0));
+    std::thread::scope(|scope| {
+        for _ in 0..4 {
+            scope.spawn(|| {
+                while let Some(turn) =
+                    turns.next(peaks.len(), &AtomicBool::new(false), |i| peaks[i])
+                {
+                    let mut now = started.lock().unwrap();
+                    now.0.push(turn.file);
+                    now.1 += 1;
+                    now.2 += turn.peak;
+                    assert!(now.2 <= 10 || now.1 == 1, "{} files hold {}", now.1, now.2);
+                    drop(now);
+                    std::thread::sleep(std::time::Duration::from_millis(2));
+                    let mut now = started.lock().unwrap();
+                    now.1 -= 1;
+                    now.2 -= turn.peak;
+                }
+            });
+        }
+    });
+    let mut files = started.into_inner().unwrap().0;
+    files.sort();
+    assert_eq!(files, Vec::from_iter(0..peaks.len()));
+}
+
+/// A batch cancelled while a file waits for its room lets go of it once the ones before it end.
+#[test]
+fn a_file_waiting_for_its_room_is_dropped_by_a_cancel() {
+    let (turns, cancel) = (Turns::new(10), AtomicBool::new(false));
+    let first = turns.next(2, &cancel, |_| 8).unwrap();
+    std::thread::scope(|scope| {
+        let waiting = scope.spawn(|| turns.next(2, &cancel, |_| 8).is_none());
+        std::thread::sleep(std::time::Duration::from_millis(20));
+        cancel.store(true, Ordering::Relaxed);
+        drop(first);
+        assert!(waiting.join().unwrap());
+    });
+}
+
+#[test]
+fn a_cgroup_leaves_what_its_limit_and_its_file_cache_give() {
+    let dir = tempfile::tempdir().unwrap();
+    let write = |name: &str, text: &str| std::fs::write(dir.path().join(name), text).unwrap();
+    write("memory.max", "max\n");
+    write("memory.current", "700\n");
+    write(
+        "memory.stat",
+        "anon 400\nfile 300\ninactive_file 150\nactive_file 50\n",
     );
-    assert_eq!(files_at_once(Some(4 * file), Some(48_000_000), 8), 2);
-    assert_eq!(files_at_once(Some(file / 2), Some(24_000_000), 8), 1);
-    assert_eq!(files_at_once(Some(64 * file), None, 8), 8);
-    assert_eq!(files_at_once(None, Some(24_000_000), 6), 6);
+    assert_eq!(left_in_cgroup(dir.path()), None);
+    write("memory.max", "1000\n");
+    assert_eq!(left_in_cgroup(dir.path()), Some(500));
 }
 
 #[test]

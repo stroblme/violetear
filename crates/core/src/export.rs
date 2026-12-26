@@ -13,7 +13,7 @@ use std::io::{Cursor, Seek, Write};
 use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
-use std::sync::{Mutex, PoisonError};
+use std::sync::{Condvar, Mutex, MutexGuard, PoisonError};
 
 use serde::{Deserialize, Serialize};
 use tiff::encoder::colortype::{ColorType, RGB16, RGBA16};
@@ -553,7 +553,7 @@ fn over(px: &mut [f32], color: [f32; 3], alpha: f32) {
 }
 
 /// [`export`] for each of `sources` into `dest_dir` with the adjustments `params` gives it, as
-/// many at once as the memory holds ([`files_at_once`]), each named by `opts.template` with the
+/// many at once as the memory holds ([`Turns`]), each named by `opts.template` with the
 /// format's extension, `{name}` by default, in the folders the template's `/` makes.
 ///
 /// The results come in the order of `sources`, and a name two sources share goes to the first of
@@ -582,24 +582,21 @@ pub fn export_batch(
             }
         }
     };
-    let pixels = sources.first().and_then(|source| pixels(source));
+    let turns = Turns::new(available_memory().unwrap_or(u64::MAX));
+    let peak = |i: usize| pixels(&sources[i]).unwrap_or(24_000_000) * PEAK_PER_PIXEL;
     let cores = std::thread::available_parallelism().map_or(1, |n| n.get());
-    let threads = files_at_once(available_memory(), pixels, cores);
     // Threads of their own, each taking the next file, so the stages inside each file keep the
     // whole of rayon's pool.
-    let (next, done) = (AtomicUsize::new(0), AtomicUsize::new(0));
+    let done = AtomicUsize::new(0);
     let mut results = vec![Err(Error::Cancelled); sources.len()];
     std::thread::scope(|scope| {
-        let workers: Vec<_> = (0..threads.min(sources.len()))
+        let workers: Vec<_> = (0..cores.min(sources.len()))
             .map(|_| {
                 scope.spawn(|| {
                     let mut saved = Vec::new();
-                    while !cancel.load(Ordering::Relaxed) {
-                        let i = next.fetch_add(1, Ordering::Relaxed);
-                        if i >= sources.len() {
-                            break;
-                        }
-                        saved.push((i, save(i)));
+                    while let Some(turn) = turns.next(sources.len(), cancel, peak) {
+                        saved.push((turn.file, save(turn.file)));
+                        drop(turn);
                         progress(done.fetch_add(1, Ordering::Relaxed) + 1);
                     }
                     saved
@@ -662,26 +659,120 @@ fn fits(available: u64, pixels: u64) -> Result<()> {
     )))
 }
 
-/// How many files a batch saves at once: as many as `available` bytes hold at the peak a file of
-/// `pixels` takes, a 24 MP one where its size is unknown, one at least and one per core at most.
-///
-/// ponytail: the first photo's size stands for the batch's, as one camera's photos share it, so
-/// a batch of larger photos after a small one can peak above the memory; reserving each file's
-/// peak as it starts would hold that.
-fn files_at_once(available: Option<u64>, pixels: Option<u64>, cores: usize) -> usize {
-    let peak = pixels.unwrap_or(24_000_000).max(1) * PEAK_PER_PIXEL;
-    match available {
-        Some(bytes) => usize::try_from(bytes / peak).map_or(cores, |n| n.clamp(1, cores)),
-        None => cores,
+/// A batch's files in their order, each starting once the files being saved leave its peak free of
+/// the `room` the batch has, or alone where it takes more than that.
+struct Turns {
+    /// ponytail: read once as the batch starts, so what another program takes meanwhile goes
+    /// unseen. The memory free now cannot stand in for it, as a file just started has yet to take
+    /// what it reserved.
+    room: u64,
+    line: Mutex<Line>,
+    freed: Condvar,
+}
+
+/// The next file to start with its peak once that is read, and what the files being saved have
+/// reserved.
+#[derive(Default)]
+struct Line {
+    next: usize,
+    peak: Option<u64>,
+    reserved: u64,
+}
+
+/// A file's turn, which gives back the `peak` it reserved as it is dropped, on a panic too.
+struct Turn<'a> {
+    file: usize,
+    peak: u64,
+    turns: &'a Turns,
+}
+
+impl Turns {
+    fn new(room: u64) -> Turns {
+        Turns {
+            room,
+            line: Mutex::default(),
+            freed: Condvar::new(),
+        }
+    }
+
+    fn line(&self) -> MutexGuard<'_, Line> {
+        self.line.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// Wait for the next of `files` to start, whose peak `peak` tells, `None` once none is left or
+    /// `cancel` is set. A file that waits holds back the ones after it, so smaller ones never keep
+    /// a large one waiting to the end.
+    fn next(
+        &self,
+        files: usize,
+        cancel: &AtomicBool,
+        peak: impl Fn(usize) -> u64,
+    ) -> Option<Turn<'_>> {
+        let mut line = self.line();
+        loop {
+            let file = line.next;
+            if file >= files || cancel.load(Ordering::Relaxed) {
+                return None;
+            }
+            let peak = *line.peak.get_or_insert_with(|| peak(file));
+            let reserved = line.reserved.saturating_add(peak);
+            if line.reserved == 0 || reserved <= self.room {
+                *line = Line {
+                    next: file + 1,
+                    peak: None,
+                    reserved,
+                };
+                return Some(Turn {
+                    file,
+                    peak,
+                    turns: self,
+                });
+            }
+            line = (self.freed.wait(line)).unwrap_or_else(PoisonError::into_inner);
+        }
     }
 }
 
-/// The memory the kernel holds available for new work without swapping, `MemAvailable`.
+impl Drop for Turn<'_> {
+    fn drop(&mut self) {
+        self.turns.line().reserved -= self.peak;
+        self.turns.freed.notify_all();
+    }
+}
+
+/// The memory available for new work without swapping, the kernel's `MemAvailable` or what a
+/// cgroup this process runs in, as a systemd scope or a sandbox makes one, leaves of its limit
+/// where that is less.
 pub(crate) fn available_memory() -> Option<u64> {
-    let info = std::fs::read_to_string("/proc/meminfo").ok()?;
-    let kb = info.lines().find_map(|l| l.strip_prefix("MemAvailable:"))?;
-    let kb: u64 = kb.trim().strip_suffix("kB")?.trim().parse().ok()?;
-    Some(kb * 1024)
+    let read = |path: &str| std::fs::read_to_string(path).ok();
+    let host = || {
+        let info = read("/proc/meminfo")?;
+        let kb = info.lines().find_map(|l| l.strip_prefix("MemAvailable:"))?;
+        let kb: u64 = kb.trim().strip_suffix("kB")?.trim().parse().ok()?;
+        Some(kb * 1024)
+    };
+    // Version 2's one line, whose groups' limits all hold, a parent's too.
+    let groups = Path::new("/sys/fs/cgroup");
+    let own = read("/proc/self/cgroup").unwrap_or_default();
+    let own = (own.lines().find_map(|l| l.strip_prefix("0::/"))).map(|own| groups.join(own));
+    let limits = (own.iter())
+        .flat_map(|own| own.ancestors().take_while(|dir| dir.starts_with(groups)))
+        .filter_map(left_in_cgroup);
+    host().into_iter().chain(limits).min()
+}
+
+/// What the cgroup at `dir` leaves of its `memory.max`, `None` without one. The file cache counts
+/// as left, since the kernel drops it for new work, as `MemAvailable` counts it.
+fn left_in_cgroup(dir: &Path) -> Option<u64> {
+    let read = |name| std::fs::read_to_string(dir.join(name)).ok();
+    let number = |name| read(name)?.trim().parse::<u64>().ok();
+    let (max, current) = (number("memory.max")?, number("memory.current")?);
+    let stat = read("memory.stat")?;
+    let cache: u64 = (stat.lines().filter_map(|l| l.split_once(' ')))
+        .filter(|(name, _)| ["inactive_file", "active_file"].contains(name))
+        .filter_map(|(_, bytes)| bytes.parse::<u64>().ok())
+        .sum();
+    Some((max + cache).saturating_sub(current))
 }
 
 /// What a batch's names are made from, each photo's name, capture time and camera, which
