@@ -26,7 +26,9 @@ pub(super) const PAST: Duration = Duration::from_millis(2500);
 type Win = glib::WeakRef<adw::ApplicationWindow>;
 
 /// `COLIBRI_BENCH_LOUPES`, with a library inside `/tmp`: opens two loupes, brings the grid to the
-/// front of the first one's pane and prints `bench loupes renamed behind=<name>` once that loupe
+/// front of the first one's pane and prints `bench loupes edited both=true histogram-kept=true`
+/// once an edit has reached both on one photo and the Edit pane kept its histogram as the one
+/// behind rendered another, `bench loupes renamed behind=<name>` once that loupe
 /// and its tab follow a rename with the decode kept, `bench loupes saved kept=true` where it
 /// stays on a photo another tool saved by a rename over it, which reloads, and on one gone for a
 /// moment, `bench loupes removed behind=<name> beside=<name>` once both step on past three photos
@@ -60,6 +62,47 @@ pub fn loupes(window: &Rc<Window>) {
         .await;
         beside.show(&order[2]);
         window.loupe_moved();
+
+        // Both on the photo the Edit pane edits, then the one behind on another.
+        window.panes.set_visible_child_name("edit");
+        let why = "the Edit pane never took the photo of the loupe in front";
+        soon(&win, 10, "loupes", why, || {
+            (window.edit.item().as_ref() == Some(&order[2])).then_some(())
+        })
+        .await;
+        behind.show(&order[2]);
+        let rendered = async |loupe: &Loupe, past: u64, why: &str| {
+            let shown = || (loupe.renders().1 > past).then_some(());
+            soon(&win, 10, "loupes", why, shown).await;
+        };
+        for loupe in [&behind, &beside] {
+            rendered(loupe, 0, "a loupe never rendered for the Edit pane").await;
+        }
+        let past = [&behind, &beside].map(|l| l.renders().0);
+        window.edit.change("exposure", |p| p.exposure = 0.5);
+        for (loupe, past) in [&behind, &beside].into_iter().zip(past) {
+            let why = "an edit never reached a second loupe on its photo";
+            rendered(loupe, past, why).await;
+        }
+        let (counts, past) = (window.edit.counts(), behind.renders().0);
+        behind.show(&order[1]);
+        rendered(
+            &behind,
+            past,
+            "the loupe behind never rendered its next photo",
+        )
+        .await;
+        let own = counts.is_some() && window.edit.counts() == counts;
+        println!("bench loupes edited both=true histogram-kept={own}");
+        if !own {
+            fail(
+                "loupes",
+                "the Edit pane drew the histogram of a loupe it does not edit",
+            );
+        }
+        window.edit.undo();
+        window.panes.set_visible_child_name("folders");
+
         window.grid_with(None);
         shows(&win, &window, &behind, &order[1].rel(), "the first loupe").await;
 

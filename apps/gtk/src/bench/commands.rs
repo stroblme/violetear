@@ -434,10 +434,11 @@ async fn info(window: Weak<Window>, root: PathBuf) {
 /// Forget a library in Open Recent by Delete, see Delete with text after the caret delete text
 /// instead, then pick the launch's empty library there, see it open in a second window while the
 /// first keeps the copy, and pick it again in the first to see the second raised and no third
-/// opened.
+/// opened. Last a third library is clicked with Shift held, which takes the copy's place.
 pub fn recent(window: &Rc<Window>) {
     let mut step = 0;
     let (mut other, mut gone) = (String::new(), String::new());
+    let (mut root, mut third) = (PathBuf::new(), PathBuf::new());
     let mut open: Option<Rc<Palette>> = None;
     // The palette of the last pick, which lets go of itself once it has run the row.
     let mut picked = Weak::new();
@@ -455,9 +456,12 @@ pub fn recent(window: &Rc<Window>) {
         });
     };
     poll(window, move |window| {
-        let Some(root) = ready(window, 1, "recent") else {
-            return false;
-        };
+        if step == 0 {
+            let Some(walked) = ready(window, 1, "recent") else {
+                return false;
+            };
+            root = walked;
+        }
         let windows = window.shell.windows();
         let name = |w: &Window| w.library().map(|l| l.name()).unwrap_or_default();
         let recent = || window.shell.config.borrow().recent_libraries.clone();
@@ -545,6 +549,40 @@ pub fn recent(window: &Rc<Window>) {
                 println!("bench recent raised windows={}", windows.len());
                 if windows.len() != 2 {
                     fail("recent", "picking it again opened a window");
+                }
+                third = root.with_file_name("third");
+                if let Err(e) = std::fs::create_dir_all(&third) {
+                    fail("recent", &format!("cannot make the third library: {e}"));
+                }
+                window.shell.update(|c| c.touch_library(&third));
+                // Over the second window, which X stacks above it at the same place.
+                window.window.present();
+                let recent = palette::open(window, Mode::Libraries);
+                recent.type_query("third");
+                open = Some(recent);
+                opened = Instant::now();
+            }
+            7 if opened.elapsed().as_millis() > 600 => {
+                if settled.is_none() {
+                    return false;
+                }
+                // The one row, below the entry.
+                press(
+                    "move 550 275; keydown shift; sleep 0.2; down; up; sleep 0.2; keyup shift",
+                    &pressed,
+                );
+            }
+            8 if pressed.get() => {
+                if !window.is_open(&third.display().to_string()) {
+                    return false;
+                }
+                println!(
+                    "bench recent clicked windows={} here={}",
+                    windows.len(),
+                    name(window)
+                );
+                if windows.len() != 2 {
+                    fail("recent", "Shift+click opened the library in another window");
                 }
                 return true;
             }

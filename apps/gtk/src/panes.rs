@@ -6,14 +6,17 @@
 //! [`Window::front`] and [`Window::current`] read its tab in front (`views.rs`). A tab moves to
 //! another pane by Split and Move Tab, or dragged onto another pane's bar, its middle, or an edge,
 //! which splits the pane there, and a tab let go outside every window moves to a window of its
-//! own where it can (`Window::move_apart`). The loupe may be open once in each pane, so two show
+//! own where it can (`Window::move_apart`), as one let go in another window opens its photo there
+//! (`Window::take_in`). The loupe may be open once in each pane, so two show
 //! two photos side by side, while every other view is one tab of the window.
 
 use crate::loupe::Loupe;
+use crate::shell::rel_in;
 use crate::views::page_of;
 use crate::window::Window;
 use adw::prelude::*;
 use gtk::{gdk, glib, graphene};
+use std::path::PathBuf;
 use std::rc::Rc;
 
 /// The class the drop hint is painted with (`css`).
@@ -180,6 +183,23 @@ impl Pane {
     /// The page of `child`, where it is one of this pane's.
     fn page_of(&self, child: &gtk::Widget) -> Option<adw::TabPage> {
         self.pages().into_iter().find(|p| p.child() == *child)
+    }
+
+    /// Forget the press a tab was dragged out of the bar with. Its release went to the drag, so
+    /// the bar would take the next press for the same one and drag nothing. GTK's own drag source
+    /// lets go of it as its drag begins, which libadwaita's bar does not.
+    fn forget_press(&self) {
+        let mut todo = vec![self.bar.clone().upcast::<gtk::Widget>()];
+        while let Some(widget) = todo.pop() {
+            let all = widget.observe_controllers();
+            let drags = (0..all.n_items()).filter_map(|i| all.item(i));
+            for drag in drags.filter_map(|c| c.downcast::<gtk::GestureDrag>().ok()) {
+                drag.reset();
+            }
+            todo.extend(std::iter::successors(widget.first_child(), |c| {
+                c.next_sibling()
+            }));
+        }
     }
 
     /// Let drags land on the sheet while one is under way, and nothing otherwise.
@@ -512,21 +532,37 @@ impl Window {
         let Some(from) = self.pane_of(&page) else {
             return;
         };
-        let loupes = self.loupes.borrow().clone();
-        let shown = loupes
-            .iter()
-            .find(|l| page.child() == *l.page.upcast_ref::<gtk::Widget>());
-        if let Some(item) = shown.and_then(|l| l.item()) {
-            let loupe = Loupe::new(self);
-            self.loupes.borrow_mut().push(loupe.clone());
+        if let Some(item) = self.loupe_of(&page).and_then(|l| l.item()) {
             let pane = self.new_pane(&from, side);
-            pane.tabs.append(&loupe.page);
-            self.loupe.replace(Some(loupe.clone()));
-            loupe.show(&item);
+            self.loupe_in(&pane).show(&item);
             self.loupe_moved();
             return self.focus_pane(&pane);
         }
         self.split_off(&from, side, &page);
+    }
+
+    /// The loupe whose tab `page` is.
+    fn loupe_of(&self, page: &adw::TabPage) -> Option<Rc<Loupe>> {
+        let loupes = self.loupes.borrow();
+        let shown = |l: &&Rc<Loupe>| page.child() == *l.page.upcast_ref::<gtk::Widget>();
+        loupes.iter().find(shown).cloned()
+    }
+
+    /// The loupe of `pane`, made the one in front, one with no tab or a new one opened there
+    /// where it holds none.
+    fn loupe_in(self: &Rc<Self>, pane: &Rc<Pane>) -> Rc<Loupe> {
+        self.set_active(pane);
+        let loupes = self.loupes.borrow().clone();
+        let own = (loupes.iter()).find(|l| pane.page_of(l.page.upcast_ref()).is_some());
+        let free = || loupes.iter().find(|l| self.page_of(&l.page).is_none());
+        let loupe = own.or_else(free).cloned().unwrap_or_else(|| {
+            let loupe = Loupe::new(self);
+            self.loupes.borrow_mut().push(loupe.clone());
+            loupe
+        });
+        self.tab_after_grid(&loupe.page);
+        self.loupe.replace(Some(loupe.clone()));
+        loupe
     }
 
     /// Move `page` from its pane into a new one beside `at` on `side`.
@@ -634,7 +670,9 @@ impl Window {
                 let Some(window) = weak.upgrade().filter(|w| !w.transferring()) else {
                     return;
                 };
-                if let Some(child) = child.upgrade().filter(|c| window.page_of(c).is_none()) {
+                // In no window's, as a drop in another may land before this runs.
+                let gone = |c: &gtk::Widget| c.ancestor(adw::TabView::static_type()).is_none();
+                if let Some(child) = child.upgrade().filter(gone) {
                     window.closed(&child);
                 }
                 window.close_empty();
@@ -677,18 +715,21 @@ impl Window {
                 glib::idle_add_local_once(move || {
                     if let Some(window) = weak.upgrade().filter(|w| !w.transferring()) {
                         window.close_empty();
+                        for pane in window.splits.borrow().iter() {
+                            pane.forget_press();
+                        }
                     }
                 });
             }
         });
-        // A tab let go outside every tab bar: on one of this window's drop zones, where it
-        // lands, else back where it came from, and on into a window of its own once it is there
-        // where it was let go outside every window.
+        // A tab let go outside every tab bar: on a drop zone of any window, where it lands, else
+        // back where it came from, and on into a window of its own once it is there where it was
+        // let go outside every window.
         let weak = Rc::downgrade(self);
         pane.tabs.connect_create_window(move |view| {
             let window = weak.upgrade()?;
-            if let Some((pane, _)) = window.landing.borrow().as_ref() {
-                return Some(pane.tabs.clone());
+            if let Some(tabs) = window.shell.landing() {
+                return Some(tabs);
             }
             if !window.shell.pointer_inside() {
                 window.apart.set(true);
@@ -740,9 +781,25 @@ impl Window {
         });
     }
 
+    /// Have the start page take a tab let go on it, through the column that holds it, as a page
+    /// that goes from the screen under a drop ends the drag a second time.
+    pub(crate) fn wire_start(self: &Rc<Self>) {
+        let drop = gtk::DropTarget::new(adw::TabPage::static_type(), gdk::DragAction::MOVE);
+        let weak = Rc::downgrade(self);
+        drop.connect_drop(move |_, _, _, _| {
+            let Some(window) = weak.upgrade().filter(|w| w.tabs().n_pages() == 0) else {
+                return false;
+            };
+            let pane = window.active.borrow().clone();
+            window.landing.replace(Some((pane, Zone::Here)));
+            true
+        });
+        self.column.add_controller(drop);
+    }
+
     /// Finish a tab's arrival in `pane`: the split or the move to its end a drop on a zone asked
-    /// for, the move into a window of its own a drop outside every window asked for, and a tab of
-    /// another window sent back, as one library never has two windows.
+    /// for, the move into a window of its own a drop outside every window asked for, and the photo
+    /// of a tab of another window.
     fn landed(self: &Rc<Self>, pane: &Rc<Pane>, page: &adw::TabPage) {
         let landing = self.landing.take();
         let (weak, pane, page) = (Rc::downgrade(self), pane.clone(), page.clone());
@@ -752,20 +809,19 @@ impl Window {
             let Some(window) = weak.upgrade() else {
                 return;
             };
+            let zone = landing.and_then(|(at, zone)| Rc::ptr_eq(&at, &pane).then_some(zone));
             if !window.owns(&page.child()) {
-                return window.send_back(&pane, &page);
+                return window.take_in(&pane, &page, zone.unwrap_or(Zone::Here));
             }
-            match landing {
+            match zone {
                 _ if apart => window.move_apart(&page),
-                Some((at, Zone::Split(side))) if Rc::ptr_eq(&at, &pane) => {
-                    window.split_off(&pane, side, &page)
-                }
-                Some((at, Zone::Here)) if Rc::ptr_eq(&at, &pane) => {
+                Some(Zone::Split(side)) => window.split_off(&pane, side, &page),
+                Some(Zone::Here) => {
                     pane.tabs.reorder_last(&page);
                     window.set_active(&pane);
                     window.focus_pane(&pane);
                 }
-                _ => {}
+                None => {}
             }
         });
     }
@@ -791,35 +847,80 @@ impl Window {
             || is(page_of(&self.camera, |c| &c.page))
     }
 
-    /// Send `page`, dragged into `pane` from another window, back to the window it belongs to.
-    fn send_back(&self, pane: &Rc<Pane>, page: &adw::TabPage) {
+    /// Open the photo of `page`, a loupe's tab let go on `zone` of `pane` from another window,
+    /// here and close the tab there. This window takes a photo its library or its folder holds,
+    /// and one with no library any other too, whose folder takes the place of its own unless
+    /// edits made there are not saved. Any other tab stays with a toast, as its view is of its
+    /// own window's library, and so does a photo whose edits are not saved.
+    fn take_in(self: &Rc<Self>, pane: &Rc<Pane>, page: &adw::TabPage, zone: Zone) {
         let Some(owner) = self.shell.owner_of(&page.child()) else {
             return;
         };
+        // Back first, as only its own window lets go of what the tab shows.
         let to = owner.tabs();
         pane.tabs.transfer_page(page, &to, end_of(&to, page));
-        owner.window.present();
-        owner.toast("A tab stays in its library’s window");
+        let stays = |why| {
+            owner.window.present();
+            owner.toast(why);
+        };
+        let (library, loose) = (self.library(), self.loose.get());
+        let root = library.as_ref().and_then(|l| Some(l.local()?.root()));
+        let free = library.is_none() || loose && self.edit.unsaved_count() == 0;
+        let Some((path, rel)) = owner.photo_of(page) else {
+            return stays("A tab stays in its library’s window");
+        };
+        let held = root.and_then(|root| rel_in(root, &path, loose));
+        if held.is_none() && !free {
+            return stays("A tab stays in its library’s window");
+        }
+        if owner.edit.unsaved(&rel) {
+            return stays("Save or discard its edits first");
+        }
+        let (pane, page) = (pane.clone(), page.clone());
+        self.once_written(move |window| {
+            let opened = window.opened.get();
+            if held.is_none() {
+                window.edit.discard_all();
+                window.show_file(&path);
+                // It could not, and said why.
+                if window.opened.get() == opened {
+                    return;
+                }
+            }
+            let at = match zone {
+                Zone::Split(side) if pane.tabs.n_pages() > 0 => window.new_pane(&pane, side),
+                _ => pane,
+            };
+            window.loupe_in(&at);
+            if let Some(rel) = held {
+                window.pick_photo(&rel, true);
+                // The grid comes to the front where it shows another folder for the photo.
+                window.set_active(&at);
+            }
+            window.window.present();
+            owner.close_tab(&page.child());
+        });
+    }
+
+    /// The file of the photo in the loupe whose tab `page` is, in a library here, and its name in
+    /// that library.
+    fn photo_of(&self, page: &adw::TabPage) -> Option<(PathBuf, String)> {
+        let rel = self.loupe_of(page)?.item()?.rel();
+        Some((self.library()?.local()?.root().join(&rel), rel))
     }
 
     /// Move to New Window, and a tab let go outside every window: the photo of a loupe of a
     /// library here opens in a window of its own with its folder (`Window::open_file`) and its
     /// tab closes, while any other tab, or a loupe with edits not saved, stays where it is.
     pub(crate) fn move_apart(self: &Rc<Self>, page: &adw::TabPage) {
-        let loupes = self.loupes.borrow().clone();
-        let loupe = loupes
-            .iter()
-            .find(|l| page.child() == *l.page.upcast_ref::<gtk::Widget>());
-        let item = loupe.and_then(|l| l.item());
-        let root = (self.library()).and_then(|l| Some(l.local()?.root().to_path_buf()));
-        let (Some(item), Some(root)) = (item, root) else {
+        let Some((path, rel)) = self.photo_of(page) else {
             return self.toast("Only a photo in the loupe moves to a window of its own");
         };
-        if self.edit.unsaved(&item.rel()) {
+        if self.edit.unsaved(&rel) {
             return self.toast("Save or discard its edits first");
         }
         if let Some(window) = self.shell.window_beside(self) {
-            window.show_file(&root.join(item.rel()));
+            window.show_file(&path);
             if let Some(tabs) = self.view_of(page) {
                 tabs.close_page(page);
             }

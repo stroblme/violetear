@@ -379,7 +379,9 @@ impl Loupe {
         let developing = kind == Kind::Raw
             && matches!(shown, Some(Shown::Photo { pixels: None, .. }))
             && self.decodes.on_its_way(&item);
-        window.edit.set_developing(developing);
+        if self.is_edited(&window) {
+            window.edit.set_developing(developing);
+        }
         let edited = params != Params::baseline(kind);
         if kind != Kind::Raw && !edited && !window.edit.is_open() {
             return;
@@ -414,6 +416,11 @@ impl Loupe {
             split,
             seq,
         })));
+    }
+
+    /// Whether the Edit pane edits this loupe's photo, as it does that of the one last in front.
+    fn is_edited(&self, window: &crate::window::Window) -> bool {
+        window.loupe().is_some_and(|l| std::ptr::eq(&*l, self))
     }
 
     /// Render the photo again even with the adjustments of the last render, for a histogram
@@ -466,7 +473,7 @@ impl Loupe {
         #[cfg(feature = "bench")]
         self.preview.ms.set(frame.ms);
         tracing::trace!(ms = frame.ms, "render landed");
-        if let Some(window) = self.window.upgrade() {
+        if let Some(window) = self.window.upgrade().filter(|w| self.is_edited(w)) {
             window.edit.set_histogram(&frame.histogram);
             let profile = frame.profile.as_ref().map(LensProfile::name);
             window.edit.set_lens_profile(profile);

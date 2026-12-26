@@ -469,7 +469,7 @@ impl Window {
 
     /// The tab of `page`, wherever it is, or opened in the pane in front where it is not open
     /// yet, right after the grid's where that pane holds the grid.
-    fn tab_after_grid(&self, page: &impl IsA<gtk::Widget>) -> Option<adw::TabPage> {
+    pub(crate) fn tab_after_grid(&self, page: &impl IsA<gtk::Widget>) -> Option<adw::TabPage> {
         let grid = self.grid()?;
         if let Some(tab) = self.page_of(page) {
             return Some(tab);

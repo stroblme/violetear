@@ -421,6 +421,7 @@ impl Window {
                 None => glib::Propagation::Proceed,
             });
         window.wire_pane(&first);
+        window.wire_start();
         window.connect_tabs();
         // The toggle outlives each library's grid, so it asks whichever grid is open, and its
         // choice is the config's, which every window follows.

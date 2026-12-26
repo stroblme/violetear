@@ -187,6 +187,12 @@ impl Shell {
             .cloned()
     }
 
+    /// The tab view a dragged tab was let go on, in whichever window.
+    pub(crate) fn landing(&self) -> Option<adw::TabView> {
+        let windows = self.windows.borrow();
+        (windows.iter()).find_map(|w| Some(w.landing.borrow().as_ref()?.0.tabs.clone()))
+    }
+
     /// Whether the pointer is over one of the windows, where a tab let go on nothing that takes
     /// it goes back rather than into a window of its own, after accent's. Asked of each window's
     /// surface, as the surface under the pointer on X11 is the drag's icon.
@@ -468,7 +474,7 @@ fn firsts(paths: &[PathBuf]) -> Vec<&Path> {
 
 /// Where `path` lies in the library at `root`, with `/` between folders, or in the folder of a
 /// window with no library where `loose`, which holds its own photos alone.
-fn rel_in(root: &Path, path: &Path, loose: bool) -> Option<String> {
+pub(crate) fn rel_in(root: &Path, path: &Path, loose: bool) -> Option<String> {
     let rel = path.strip_prefix(root).ok()?.to_str()?;
     (!rel.is_empty() && !(loose && rel.contains('/'))).then(|| rel.to_string())
 }

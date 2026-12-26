@@ -292,7 +292,7 @@ pub struct Palette {
     debounce: Later,
     /// The row picked, run once the dialog has closed and given the keyboard back.
     picked_row: RefCell<Option<Rc<Row>>>,
-    /// Whether the row was picked with Shift+Return, which opens a recent library in the window
+    /// Whether the row was picked with Shift held, which opens a recent library in the window
     /// it was picked in, as accent's does.
     here: Cell<bool>,
 }
@@ -414,13 +414,19 @@ impl Palette {
         let weak = Rc::downgrade(self);
         self.entry.connect_activate(move |_| {
             if let Some(palette) = weak.upgrade() {
-                palette.pick();
+                palette.pick(false);
             }
         });
         let weak = Rc::downgrade(self);
-        self.list.connect_activate(move |_, _| {
+        self.list.connect_activate(move |list, _| {
+            // A click, whose Shift the signal leaves out.
+            let seat = list.display().default_seat();
+            let held = seat
+                .and_then(|seat| seat.keyboard())
+                .map(|k| k.modifier_state());
+            let shift = held.is_some_and(|held| held.contains(gdk::ModifierType::SHIFT_MASK));
             if let Some(palette) = weak.upgrade() {
-                palette.pick();
+                palette.pick(shift);
             }
         });
         // `GtkSearchEntry` eats the first Escape to empty itself, so Escape is caught on its way
@@ -436,8 +442,7 @@ impl Palette {
                 gdk::Key::Return | gdk::Key::KP_Enter
                     if state.contains(gdk::ModifierType::SHIFT_MASK) =>
                 {
-                    palette.here.set(true);
-                    palette.pick();
+                    palette.pick(true);
                     glib::Propagation::Stop
                 }
                 gdk::Key::Escape => {
@@ -653,9 +658,11 @@ impl Palette {
         self.row(self.selection.selected())
     }
 
-    /// Close on the highlighted row, which runs once the dialog has given the keyboard back.
-    fn pick(&self) {
+    /// Close on the highlighted row, which runs once the dialog has given the keyboard back, a
+    /// library in place of the window's own where `here`.
+    fn pick(&self, here: bool) {
         if let Some(row) = self.selected() {
+            self.here.set(here);
             self.picked_row.replace(Some(row));
             self.dialog.close();
         }
@@ -850,7 +857,7 @@ impl Palette {
     /// Pick the highlighted row, as Enter does.
     #[cfg(feature = "bench")]
     pub fn enter(&self) {
-        self.pick();
+        self.pick(false);
     }
 }
 

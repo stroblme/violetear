@@ -543,7 +543,9 @@
 //!   `bench reload unedited reloaded=true banner=false` once a write over it unedited reloaded it
 //!   without asking (`reload.rs`).
 //! - `COLIBRI_BENCH_LOUPES=1` with a folder inside `/tmp`: opens a loupe behind the grid's tab and
-//!   one in a pane beside it, and prints `bench loupes renamed behind=<name>` once the one behind
+//!   one in a pane beside it, and prints `bench loupes edited both=true histogram-kept=true` once
+//!   an edit reached both on one photo and the Edit pane kept its histogram as the one behind
+//!   rendered another, `bench loupes renamed behind=<name>` once the one behind
 //!   follows a rename, `bench loupes saved kept=true` where it stays on a photo another tool saved
 //!   by a rename over it and on one gone for a moment, `bench loupes removed behind=<name>
 //!   beside=<name>` once both step on past three photos removed at once, and `bench loupes end
@@ -587,7 +589,8 @@
 //!   shows it in the loupe, presses Right, `3` and Escape there and prints `bench single
 //!   stepped=<rel> rated=3 title=<rel>` once the next photo's sidecar holds the rating, raises its
 //!   exposure in the Edit pane and saves it as Save As does, printing `bench single saved=<name>`
-//!   once it is in `edited` beside it, launches
+//!   once it is in `edited` beside it, and over the photo itself, printing `bench single
+//!   overwrote=<rel> offered=true written=true unsaved=0 reloads=0 rated=3`, launches
 //!   colibri again on a photo of the Family folder and prints `bench single handed windows=2
 //!   opened=<rel>` once a window of its own shows it, then again on the first photo and prints
 //!   `bench single same-folder windows=2 shown=<rel>` once the first window shows it. Launched
@@ -612,6 +615,12 @@
 //!   library on a host in Open Recent, again from a second window and again in the first, and
 //!   prints `bench connecting windows=1 dialogs=1` where one connection alone is on its way, then
 //!   `bench connecting again=1` once the library is asked for again after a Cancel (`remote.rs`).
+//! - `COLIBRI_BENCH_ACROSS=1` with a folder inside `/tmp`: places the start screen beside the
+//!   library's window, drags tabs between the two through `build-aux/xtest.py` and prints `bench
+//!   across <leg> here=<file> there=<files> panes=<n> loose=<bool>` for each, the photos of the
+//!   loupes the library's window and the other show, the other's panes and whether it still has no
+//!   library: `start`, `edge`, `edited`, `folder`, `compare`, `back` and `library` (`windows.rs`).
+//!   It exits 1 where a photo never opened, or a tab stayed or went that should not have.
 //! - `COLIBRI_BENCH_SHOTS=<dir>` beside `COLIBRI_BENCH_WINDOWS`, `_PANES`, `_SINGLE` or `_MAP`
 //!   writes into `<dir>` a picture of each window once a folder opened in the second, of the two
 //!   loupes side by side, of the window with no library once it stepped and once it shows the
@@ -647,8 +656,10 @@
 //!   Delete, printing `bench recent kept=true text=ib` as the text took the key. It picks the
 //!   empty library and prints `bench recent opened windows=2 here=<name> new=<name>` once it is
 //!   open in a second window while the first keeps its own, then picks it there again and prints
-//!   `bench recent raised windows=2` once its window was raised and no third one opened. It exits
-//!   1 where Delete forgot the wrong library or none, or the first window lost its library.
+//!   `bench recent raised windows=2` once its window was raised and no third one opened. A click on
+//!   a third library with Shift held then prints `bench recent clicked windows=2 here=third` once
+//!   it stands in the first window. It exits 1 where Delete forgot the wrong library or none, or
+//!   the first window lost its library before that click.
 //! - `COLIBRI_BENCH_CAMERA=1` (or `<file.png>` for a picture of the Camera tab after its FTP
 //!   upload, `<file>.idle.png` and `<file>.focused.png` of its live view before and after a click
 //!   focused, `<file>.dropdown.png` of the shutter speed's list popped up, and
@@ -985,6 +996,9 @@ pub fn install_bench_hooks(window: &Rc<Window>) {
     }
     if std::env::var_os("COLIBRI_BENCH_WINDOWS").is_some() {
         windows::windows(window);
+    }
+    if std::env::var_os("COLIBRI_BENCH_ACROSS").is_some() {
+        windows::across(window);
     }
     if std::env::var_os("COLIBRI_BENCH_SINGLE").is_some() {
         windows::single(window);

@@ -620,6 +620,12 @@ impl Pane {
         }
     }
 
+    /// The lightness counts of the histogram drawn.
+    #[cfg(feature = "bench")]
+    pub fn counts(&self) -> Option<[u32; 256]> {
+        self.shown.borrow().as_ref().map(|h| h.luma)
+    }
+
     /// Draw `histogram`, in the pane and behind the curve, or nothing with `None`.
     pub fn set_histogram(&self, histogram: Option<Histogram>) {
         self.curves.set_histogram(histogram.clone());

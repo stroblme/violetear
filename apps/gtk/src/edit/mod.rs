@@ -292,6 +292,12 @@ impl Edit {
         self.pane.show_tool(tool);
     }
 
+    /// How often each lightness stands in the histogram drawn, for `COLIBRI_BENCH_LOUPES`.
+    #[cfg(feature = "bench")]
+    pub fn counts(&self) -> Option<[u32; 256]> {
+        self.pane.counts()
+    }
+
     /// Move the pane's slider of `step` to `value`, for the editing drill.
     #[cfg(feature = "bench")]
     pub fn slide(&self, step: &str, value: f64) {
@@ -333,14 +339,15 @@ impl Edit {
         }
     }
 
-    /// `item`'s adjustments changed: mark its cell, render it if the loupe shows it and offer
-    /// Undo and Redo as its history now allows.
+    /// `item`'s adjustments changed: mark its cell, render it in each loupe that shows it and
+    /// offer Undo and Redo as its history now allows.
     fn edited(&self, item: &Item) {
         item.set_edited(self.unsaved(&item.rel()));
         let Some(window) = self.window() else {
             return;
         };
-        if let Some(loupe) = window.loupe().filter(|l| l.item().as_ref() == Some(item)) {
+        let loupes = window.loupes.borrow().clone();
+        for loupe in loupes.iter().filter(|l| l.item().as_ref() == Some(item)) {
             loupe.changed();
         }
         self.settled(item);

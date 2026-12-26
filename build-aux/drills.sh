@@ -404,13 +404,18 @@ drill_dav_loading() {
 }
 
 drill_recent() {
-	expect 'bench recent raised windows=2' "a library picked in Open Recent never opened in a window of its own, or picking it again opened another window in place of raising its own" \
+	expect 'bench recent clicked windows=2 here=third' "a library picked in Open Recent never opened in a window of its own, picking it again opened another window in place of raising its own, or one clicked with Shift held never took the place of the window's own" \
 		on_copy COLIBRI_BENCH_RECENT=1
 }
 
 drill_windows() {
 	expect 'bench windows launched raised=2 new=3' "New Window never showed one start screen, a folder opened from a window with a library never took the start screen's window or opened twice, Shift+Return in Open Recent never opened a library in the window it was picked in, or a second launch opened a library twice or not in a window of its own" \
 		on_copy COLIBRI_BENCH_WINDOWS=1
+}
+
+drill_across() {
+	expect 'bench across library here=DSCF0401.JPG there= ' "a loupe's tab dropped onto the start screen, an edge of another window's loupe or a library's bar never opened its photo there and closed, or one with an edit not saved, compare's or one of a photo the other library does not hold never went back" \
+		on_copy COLIBRI_BENCH_ACROSS=1
 }
 
 drill_single() {
@@ -439,7 +444,7 @@ drill_reload() {
 }
 
 drill_loupes() {
-	expect 'bench loupes lone front=grid' "a loupe behind another tab or beside the one in front kept the old name of a photo renamed, never reloaded one saved over, left one saved over or with edits not saved, or kept one that another tool removed" \
+	expect 'bench loupes lone front=grid' "an edit reached one of two loupes on its photo alone, the Edit pane drew the histogram of a loupe it does not edit, or a loupe behind another tab or beside the one in front kept the old name of a photo renamed, never reloaded one saved over, left one saved over or with edits not saved, or kept one that another tool removed" \
 		on_copy COLIBRI_BENCH_LOUPES=1
 }
 

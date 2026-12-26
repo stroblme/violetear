@@ -3,7 +3,8 @@
 
 use super::dialogs::poll;
 use super::loupe::xtest;
-use super::{fail, ready, soon};
+use super::{fail, quit, ready, soon};
+use crate::item::Item;
 use crate::palette::{self, Mode};
 use crate::views::Front;
 use crate::window::Window;
@@ -176,6 +177,171 @@ fn spawn_with(path: &std::path::Path) {
     }
 }
 
+/// How far right of the library's window [`across`] places the other.
+const BESIDE: f32 = 700.0;
+
+/// `COLIBRI_BENCH_ACROSS`, on a library inside `/tmp` in a window beside the start screen: a
+/// loupe's tab dragged onto the start screen, which opens its photo and closes the tab, another
+/// photo of its folder onto the right edge of the loupe there, which splits it, one with an edit
+/// not saved, which stays, and one of another folder, which takes the place of the two. Then
+/// compare's tab dragged from there onto the library's bar, which goes back, and the loupe's from
+/// beside it, which opens there, and last one handed to the window of another library, which
+/// sends it back.
+pub fn across(window: &Rc<Window>) {
+    let (window, win) = (window.clone(), window.window.downgrade());
+    glib::spawn_future_local(async move {
+        let root = super::until(&win, || {
+            ready(&window, 2, "across").filter(|_| window.panes.width() > 0)
+        })
+        .await;
+        window.shell.update(|c| c.focus_mode = false);
+        let _ = WidgetExt::activate_action(&window.window, "app.new-window", None);
+        let why = "New Window never showed the start screen";
+        let other = soon(&win, 5, "across", why, || {
+            let windows = window.shell.windows();
+            windows.get(1).filter(|w| w.window.width() > 0).cloned()
+        })
+        .await;
+        xtest(&format!(
+            "sleep 0.5; move 300 300; resize 690 760; place {BESIDE} 0; sleep 0.3; \
+             move 300 300; resize 690 760; sleep 0.5"
+        ))
+        .await;
+        let photos = |rel: &str| {
+            let names = photos_in(&root.join(rel)).into_iter();
+            let names =
+                names.filter_map(|p| p.strip_prefix(&root).ok()?.to_str().map(String::from));
+            names
+                .filter(|rel| rel.ends_with(".JPG"))
+                .collect::<Vec<_>>()
+        };
+        let (alps, coast) = (photos("2025/2025-08 Alps"), photos("2026/2026-05 Coast"));
+        let ([first, second, edited, ..], [coast, ..]) = (alps.as_slice(), coast.as_slice()) else {
+            fail("across", "too few photos in the Alps and Coast folders");
+        };
+        // Once the Edit pane holds it, which it does as its decode lands.
+        let open = async |rel: &str| {
+            window.pick_photo(rel, true);
+            let why = "the loupe never opened";
+            soon(&win, 10, "across", why, || {
+                (window.edit.item()?.rel() == rel).then_some(())
+            })
+            .await;
+            glib::timeout_future(Duration::from_millis(600)).await;
+        };
+        // What both windows come to once a drop has landed: the library's window its loupe's
+        // photo, if it has one, the other the photos of its loupes.
+        let landed = async |leg: &str, here: Option<&str>, there: &[&str]| {
+            let name = |rel: &str| rel.rsplit('/').next().unwrap_or(rel).to_string();
+            let names = |window: &Window| -> Vec<String> {
+                photos_of(window).iter().map(|rel| name(rel)).collect()
+            };
+            let wanted: Vec<String> = there.iter().map(|rel| name(rel)).collect();
+            let right = || {
+                photos_of(&window).first().map(String::as_str) == here && names(&other) == wanted
+            };
+            let start = Instant::now();
+            while !right() && start.elapsed() < Duration::from_secs(5) {
+                glib::timeout_future(Duration::from_millis(50)).await;
+            }
+            println!(
+                "bench across {leg} here={} there={} panes={} loose={}",
+                names(&window).join(","),
+                names(&other).join(","),
+                other.splits.borrow().len(),
+                other.loose.get()
+            );
+            if !right() || !other.loose.get() {
+                fail(
+                    "across",
+                    "a loupe's tab dropped into another window never opened its photo there, or one stayed or went that should not have",
+                );
+            }
+        };
+        let (mx, my) = (
+            other.window.width() as f32 / 2.0,
+            other.window.height() as f32 / 2.0,
+        );
+        let on_other = |x, y| screen(&other, BESIDE, (x, y));
+        let own = || {
+            let at = last_tab(&window, 0).unwrap_or_else(|| fail("across", "no tab shows"));
+            screen(&window, 0.0, at)
+        };
+        open(first).await;
+        xtest(&drag(own(), on_other(mx, my))).await;
+        landed("start", None, &[first]).await;
+        open(second).await;
+        xtest(&drag(own(), on_other(2.0 * mx - 40.0, my))).await;
+        landed("edge", None, &[first, second]).await;
+        open(edited).await;
+        window.edit.change("exposure", |p| p.exposure = 0.5);
+        window.edit.end_step();
+        xtest(&drag(own(), on_other(mx / 2.0, my))).await;
+        landed("edited", Some(edited), &[first, second]).await;
+        open(coast).await;
+        xtest(&drag(own(), on_other(mx / 2.0, my))).await;
+        landed("folder", None, &[coast]).await;
+        // Out of the other window's bar, where compare stands beside the loupe, as libadwaita
+        // drags no tab that is alone: compare's goes back, and the loupe's lands on the empty end
+        // of the bar of the library, which holds its photo.
+        open(edited).await;
+        let _ = WidgetExt::activate_action(&other.window, "win.compare", None);
+        glib::timeout_future(Duration::from_millis(600)).await;
+        let bar = window.splits.borrow()[0].bar.compute_bounds(&window.window);
+        let end = bar.map(|b| (b.x() + b.width() - 30.0, b.y() + b.height() / 2.0));
+        let end = end.unwrap_or_else(|| fail("across", "the library's window shows no bar"));
+        let from = |at: usize| {
+            let tabs = tabs_at(&other, 0).filter(|tabs| tabs.len() == 2);
+            let why = "compare never opened beside the loupe or never went back";
+            let tabs = tabs.unwrap_or_else(|| fail("across", why));
+            screen(&other, BESIDE, tabs[at])
+        };
+        xtest(&drag(from(1), screen(&window, 0.0, end))).await;
+        landed("compare", Some(edited), &[coast]).await;
+        xtest(&drag(from(0), screen(&window, 0.0, end))).await;
+        landed("back", Some(coast), &[]).await;
+        // Into the window of another library, as a drop on its bar hands the tab over.
+        window.open(&root.with_file_name("library"));
+        let why = "the empty library never opened in a window of its own";
+        let third = soon(&win, 10, "across", why, || {
+            window
+                .shell
+                .windows()
+                .get(2)
+                .filter(|w| w.grid().is_some())
+                .cloned()
+        })
+        .await;
+        let page = window.tabs().selected_page();
+        page.inspect(|page| window.tabs().transfer_page(page, &third.tabs(), 1));
+        landed("library", Some(coast), &[]).await;
+        if !photos_of(&third).is_empty() || window.edit.unsaved_count() != 1 {
+            fail(
+                "across",
+                "a library showed a photo it does not hold, or an edit not saved went",
+            );
+        }
+        quit(&win);
+    });
+}
+
+/// The photos the loupes of `window` show, by their tabs, and nothing for a loupe with none.
+fn photos_of(window: &Window) -> Vec<String> {
+    let (loupes, panes) = (window.loupes.borrow(), window.splits.borrow());
+    let of = |page: &gtk::Widget| {
+        let loupe = (loupes.iter()).find(|l| page == l.page.upcast_ref::<gtk::Widget>())?;
+        Some(loupe.item().map(|item| item.rel()).unwrap_or_default())
+    };
+    let pages = panes.iter().flat_map(|p| p.pages());
+    pages.filter_map(|p| of(&p.child())).collect()
+}
+
+/// `at` on `window`, which stands `right` px right of the screen's edge, on the screen.
+fn screen(window: &Window, right: f32, at: (f32, f32)) -> (f32, f32) {
+    let (dx, dy) = window.window.surface_transform();
+    (at.0 + dx as f32 + right, at.1 + dy as f32)
+}
+
 /// `COLIBRI_BENCH_START` (or `<file.png>` for a picture of each width, as `<file>.<width>.png`),
 /// on a launch with no library: the start page in a window of 360 px and of 1100 px with its
 /// frame, printed as `bench start width=<px> needs=<px> elsewhere=<beside|wrapped>`, how much it
@@ -226,11 +392,39 @@ pub fn start(window: &Rc<Window>, shot: Option<std::path::PathBuf>) {
     });
 }
 
+/// Save `item`, the photo at `path` in the loupe of a window with no library, over its original
+/// with an edit, which the file then holds, its rating kept and its own news reloading nothing.
+async fn overwritten(window: &Rc<Window>, item: &Item, path: &std::path::Path) {
+    let reloaded = || crate::loupe::RELOADS.load(std::sync::atomic::Ordering::Relaxed);
+    window.edit.change("exposure", |p| p.exposure = 1.0);
+    let (was, reloads) = (std::fs::read(path).ok(), reloaded());
+    let offered = window.listed("win.overwrite");
+    if let Err(e) = crate::edit::save::overwrite_now(window, item).await {
+        fail("single", &format!("cannot overwrite the photo: {e}"));
+    }
+    glib::timeout_future(Duration::from_millis(1500)).await;
+    let written = std::fs::read(path).ok() != was;
+    let (unsaved, reloads) = (window.edit.unsaved_count(), reloaded() - reloads);
+    let rated = colibri_core::sidecar::read(path).ok();
+    let rated = rated.and_then(|m| m.rating).unwrap_or_default();
+    println!(
+        "bench single overwrote={} offered={offered} written={written} unsaved={unsaved} reloads={reloads} rated={rated}",
+        item.rel()
+    );
+    if !offered || !written || unsaved != 0 || reloads != 0 || rated != 3 {
+        fail(
+            "single",
+            "Overwrite did not do its part in a window with no library",
+        );
+    }
+}
+
 /// `COLIBRI_BENCH_SINGLE`, on a launch that named a photo of the generated library's copy: the
 /// photo in the loupe of a window with no library, which offers no view of a whole library, steps
-/// on to the next photo of its folder and rates it into its sidecar, then a second launch on a
-/// photo of another folder, which opens in a window of its own, and one on a photo of the first
-/// folder, which the first window shows. A launch on two photos of a third folder and one of a
+/// on to the next photo of its folder, rates it into its sidecar and saves an edit of it into a
+/// folder and over itself ([`overwritten`]), then a second launch on a photo of another folder,
+/// which opens in a window of its own, and one on a photo of the first folder, which the first
+/// window shows. A launch on two photos of a third folder and one of a
 /// fourth opens a window on the first photo of each, and last a photo another tool adds to the
 /// first window's folder lands in its photos and one it writes over the photo in front reloads, and
 /// one it removes, shown in two loupes, has both step on. The photo then in front is renamed, named
@@ -337,7 +531,11 @@ pub fn single(window: &Rc<Window>) {
                 let Some(other) = other else {
                     fail("single", "no photo in the Family folder");
                 };
-                launch(&[&other]);
+                let (window, path) = (window.clone(), folder.join(item.rel()));
+                glib::spawn_future_local(async move {
+                    overwritten(&window, &item, &path).await;
+                    launch(&[&other]);
+                });
             }
             3 => {
                 let Some(new) = windows.get(1) else {
@@ -550,15 +748,21 @@ pub(super) fn keep_chrome(window: &Window) {
     }
 }
 
-/// Where on `window` the middle of the last tab of its `pane`th pane's bar stands. libadwaita's
-/// tabs are private widgets, found by their CSS name.
+/// Where on `window` the middle of the last tab of its `pane`th pane's bar stands.
 fn last_tab(window: &Window, pane: usize) -> Option<(f32, f32)> {
+    tabs_at(window, pane)?.pop()
+}
+
+/// Where on `window` the middles of the tabs of its `pane`th pane's bar stand. libadwaita's tabs
+/// are private widgets, found by their CSS name.
+fn tabs_at(window: &Window, pane: usize) -> Option<Vec<(f32, f32)>> {
     let bar = window.splits.borrow().get(pane)?.bar.clone();
     let mut tabs = Vec::new();
     let mut widgets: Vec<gtk::Widget> = vec![bar.upcast()];
     while let Some(widget) = widgets.pop() {
         if widget.css_name() == "tab" && widget.is_drawable() {
-            tabs.extend(widget.compute_bounds(&window.window).map(|b| b.center()));
+            let middle = widget.compute_bounds(&window.window).map(|b| b.center());
+            tabs.extend(middle.map(|at| (at.x(), at.y())));
         }
         let mut child = widget.first_child();
         while let Some(widget) = child {
@@ -566,13 +770,14 @@ fn last_tab(window: &Window, pane: usize) -> Option<(f32, f32)> {
             widgets.push(widget);
         }
     }
-    let last = tabs.into_iter().max_by(|a, b| a.x().total_cmp(&b.x()))?;
-    Some((last.x(), last.y()))
+    tabs.sort_by(|a, b| a.0.total_cmp(&b.0));
+    Some(tabs)
 }
 
 /// The XTEST steps of a drag from `from` to `to`, out past the drag threshold first and then in
 /// ten steps, slow enough for GTK to begin the drag, after accent's drills. The pointer comes from
-/// the sidebar, as a bar a drop just landed on begins no drag before the pointer has left it.
+/// the sidebar, as a bar a drop just landed on begins no drag before the pointer has left it, and
+/// moves once more at the end, as a drag begun by the step out of the bar has no target before.
 fn drag((x, y): (f32, f32), (tx, ty): (f32, f32)) -> String {
     let out = x + 30.0;
     let steps: String = (1..=10)
@@ -588,9 +793,11 @@ fn drag((x, y): (f32, f32), (tx, ty): (f32, f32)) -> String {
     format!(
         "move 150 700; sleep 0.3; move {x} {y}; sleep 0.3; down; sleep 0.1; move {} {y}; \
          sleep 0.05; move {} {y}; \
-         sleep 0.05; move {out} {y}; sleep 0.1; {steps}sleep 0.3; up; sleep 0.8",
+         sleep 0.05; move {out} {y}; sleep 0.1; {steps}sleep 0.2; move {} {ty}; sleep 0.2; up; \
+         sleep 0.8",
         x + 10.0,
-        x + 20.0
+        x + 20.0,
+        tx - 2.0
     )
 }
 
