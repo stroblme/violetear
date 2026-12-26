@@ -349,6 +349,7 @@ impl Camera {
             .build();
         let said = gtk::Label::builder()
             .xalign(0.0)
+            .width_chars(10)
             .ellipsize(gtk::pango::EllipsizeMode::End)
             .css_classes(["dimmed"])
             .build();
@@ -370,8 +371,12 @@ impl Camera {
             .css_classes(["suggested-action", "pill"])
             .build();
         window.toasts.leave_free(&shoot);
-        let bar = gtk::Box::builder()
-            .spacing(12)
+        // On two lines where its shortened texts do not fit on one, as in a narrow window.
+        let bar = adw::WrapBox::builder()
+            .child_spacing(6)
+            .line_spacing(6)
+            .align(1.0)
+            .wrap_policy(adw::WrapPolicy::Minimum)
             .margin_start(12)
             .margin_end(12)
             .margin_top(6)

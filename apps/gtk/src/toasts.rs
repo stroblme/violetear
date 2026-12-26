@@ -114,8 +114,8 @@ impl Toasts {
         &self.overlay
     }
 
-    /// Have the pile stand above `widget`, a button at the bottom of the window, while it shows and
-    /// the window is so narrow that a toast would cover it.
+    /// Have the pile stand above the bar that `widget` is in, a button at the bottom of the window,
+    /// while it shows and the window is so narrow that a toast would cover it.
     pub fn leave_free(&self, widget: &impl IsA<gtk::Widget>) {
         self.free.set(Some(widget.upcast_ref()));
         let overlay = self.overlay.downgrade();
@@ -292,19 +292,20 @@ impl Toasts {
     }
 }
 
-/// The part of `overlay` that `pile` stands in to leave `free` free, `None` for all of it where
-/// `free` does not show, lies beside the pile or stands too high up for it.
+/// The part of `overlay` that `pile` stands in to leave the bar `free` is in free, `None` for all of
+/// it where `free` does not show, lies beside the pile or stands too high up for it.
 fn above(
     overlay: &gtk::Overlay,
     pile: &gtk::Widget,
     free: &glib::WeakRef<gtk::Widget>,
 ) -> Option<gdk::Rectangle> {
     let free = free.upgrade().filter(|w| w.is_mapped())?;
+    let bar = free.parent()?.compute_bounds(overlay)?;
     let free = free.compute_bounds(overlay)?;
     let (width, height) = (overlay.width(), overlay.height());
     let pile = pile.measure(gtk::Orientation::Horizontal, -1).1.min(width);
     let covers = (width + pile) as f32 / 2.0 > free.x() && free.y() > height as f32 / 2.0;
-    covers.then(|| gdk::Rectangle::new(0, 0, width, free.y() as i32))
+    covers.then(|| gdk::Rectangle::new(0, 0, width, bar.y() as i32))
 }
 
 /// Slide `up` away, its timeout with it.

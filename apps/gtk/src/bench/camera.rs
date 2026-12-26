@@ -71,15 +71,17 @@ async fn connect(window: &Rc<Window>, fake: &Fake) -> Rc<Camera> {
     camera
 }
 
-/// Fail `drill` where the tab as it stands takes more than a window of 360 px has.
+/// Fail `drill` where the tab as it stands takes more than a window of 360 px has inside the frame
+/// it draws under Xvfb.
 fn fits(drill: &str, camera: &Camera) {
     let needs = camera.page.measure(gtk::Orientation::Horizontal, -1).0;
-    if needs > 360 {
+    if needs > 350 {
         fail(drill, &format!("the Camera tab needs {needs} px"));
     }
 }
 
-/// Put three toasts of two lines each up in a window of 360 px, which leave Shoot free.
+/// Put three toasts of two lines each up in a window of 360 px, which leave the bar Shoot is in
+/// free.
 async fn toasts(window: &Window, picture: Option<&Path>) {
     let (width, height) = (window.window.width(), window.window.height());
     xtest("move 200 5; resize 360 760; sleep 0.5").await;
@@ -98,11 +100,12 @@ async fn toasts(window: &Window, picture: Option<&Path>) {
     let toasts: Vec<_> = (shown.iter().filter(|w| w.css_name() == "toast"))
         .filter_map(bounds)
         .collect();
-    let free = shoot.and_then(bounds).is_some_and(|shoot| {
-        let covers = |t: &gtk::graphene::Rect| t.intersection(&shoot).is_some();
+    let bar = shoot.and_then(|shoot| shoot.parent());
+    let free = bar.as_ref().and_then(bounds).is_some_and(|bar| {
+        let covers = |t: &gtk::graphene::Rect| t.intersection(&bar).is_some();
         !toasts.iter().any(covers)
     });
-    println!("bench camera toasts={} shoot-free={free}", toasts.len());
+    println!("bench camera toasts={} bar-free={free}", toasts.len());
     if let Some(picture) = picture {
         until(&window.window.downgrade(), || {
             shot(&window.window, &picture.with_extension("toasts.png")).then_some(())
@@ -110,7 +113,7 @@ async fn toasts(window: &Window, picture: Option<&Path>) {
         .await;
     }
     if toasts.len() != 3 || !free {
-        fail("camera", "the toasts cover Shoot in a window of 360 px");
+        fail("camera", "the toasts cover the bar in a window of 360 px");
     }
     xtest(&format!("resize {width} {height}; sleep 0.3")).await;
 }
