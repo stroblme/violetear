@@ -31,9 +31,10 @@ It follows the [GNOME Human Interface Guidelines](https://developer.gnome.org/hi
   A worker that panics or fails says why on its way out (`Event::WorkerGone`), since nothing indexes or watches the library after it.
   The phone opens a library with neither the watcher nor the analysis pass (`Library::open_unwatched_at`) and walks it again on each return to the app (`Library::rescan`), which ends in `Event::Walked` even where the walk fails.
 - **The index** (`index`) is SQLite with WAL, one file a library in `~/.cache/colibri/index/`, named by a hash of the library's canonical root.
-  It holds `folders`, `photos` (each file's stat, its EXIF, its sidecar's fields, what the analysis pass measured and the blake3 hash a duplicates find read) and `tags`, indexed on a folder's order (capture time, then name) and on capture time and rating.
+  It holds `folders`, `photos` (each file's stat, its EXIF, its sidecar's fields, when it counts as taken, what the analysis pass measured and the blake3 hash a duplicates find read) and `tags`, indexed on a folder's order (capture time, then name), on the library's and on rating.
   Photos alike in capture time and name come by their folder, so two in different folders keep one order.
   An index of another schema version, or one SQLite cannot read, is deleted and built anew, which costs the same however large it is.
+  The new one takes over the blake3 hash of each file whose path, size and mtime are still the same, so a search by content finds its photos as soon as they are walked, on the phone too.
   Every write is `BEGIN IMMEDIATE`, so a second writer waits under the busy timeout and never fails at once with "database is locked".
 - **A walk reads on a pool and writes on one thread** (`walk`).
   It skips hidden entries, lists only what `Kind::of` names and puts a stamp of each photo's sidecars on its row, so a photo whose size, mtime and stamp match its row costs a stat and nothing more.
@@ -137,9 +138,10 @@ It follows the [GNOME Human Interface Guidelines](https://developer.gnome.org/hi
 - **The timeline** counts the photos a query matches on each day of their capture time, the undated apart, and sums the days into months and years.
   A file with no capture time of its own, as a RAW of a camera rawler does not know reads none, takes its partner's, the earliest of the files of its folder that share its stem.
   Every listing sorts by that time and `taken:` searches by it, so a span lists what it counts, while the file's own time stays unsaid in all that colibri writes.
-  The index looks the partner up as it answers, at about 3 µs for each such file.
-  While the grid shows stacks the window counts the stacks of the whole library instead, each once on the day of its first photo with a capture time (user decision 2026-12-16), which reads every photo at each burst of news, about 340 ms for 50,000 photos against 100 ms for the index's own count, half of them without a time, so the timeline counts one burst at a time.
-  A library on a host over ssh counts every file all the same, since its stacks would fetch every photo's row at each burst.
+  The index keeps that time in the photo's row and sets it anew with every write or removal of a partner, so a listing costs the same with half of the photos undated as with none.
+  A walk dates the partners of a whole batch at once, since a lookup for each file made the first walk of 50,000 photos a quarter slower.
+  While the grid shows stacks the window counts the stacks of the whole library instead, each once on the day of its first photo with a capture time (user decision 2026-12-16) and one burst of news at a time.
+  The index works them out itself, over ssh on the host, and reads only the path, the kind, the time and the camera of each photo for it, about 70 ms for 50,000 photos against 9 ms for its count of every file (AMCOMP at a load of 6 to 7, 2026-12-26).
 - **Duplicates** (`similar`) are files whose blake3 hashes match, and only files that share their size with another are read, an empty placeholder never.
   The index keeps each hash in the file's row until a walk writes the row again for another size or mtime, so a find reads only the files new or changed since the last, 6 ms for 2,000 files of 1 MiB found again where reading them took 190 ms.
   **Similar photos** are those whose pHashes lie at most `similar_distance` bits apart, 10 by default, a group being every photo linked to another of it by such a pair.
@@ -152,7 +154,7 @@ It follows the [GNOME Human Interface Guidelines](https://developer.gnome.org/hi
   Blurred by a Gaussian whose σ is one or two pixels, 59 of the generated library's 64 photos fall under the default, and 56 at three pixels, while the misses are its flattest photos, judged by their 8-bit steps and noise, or lie just over the default.
   Exposure is the share of pixels within 2 % of white or of black in the luma histogram and the mean luma.
   The `[quality]` table's defaults call a photo blurred under 1.0, overexposed with a quarter of it clipped or a mean over 0.85, and underexposed with a quarter crushed or a mean under 0.15, about 3 EV under an average scene.
-  They are judged at read time (`Library::quality_suspects`), so a changed threshold needs no new pass.
+  They are judged at read time (`Library::quality_suspects`), so a changed threshold needs no new pass, and each suspect brings the partners a cull of it reaches.
 - **A search is one text with qualifiers**, as `rating:>=4 tag:beach taken:2026 -flag:reject`.
   The qualifiers are `rating:`, `flag:`, `label:`, `tag:` (the tag or one nested under it), `taken:` (a year, a month, a day, a span `a..b`, the last days, weeks, months or years up to today as `last-30-days`, or `none` for a photo with no capture time), `camera:`, `path:` (a piece of the path), `folder:` (the folder or one below it, named from the root), `kind:` and, once content search is on, `shows:` (words for what the photo shows), and a `-` before one leaves out what it names.
   A qualifier with nothing after its colon yet is left out of the search, and so is a `shows:` with only blanks between its quotes, as words still to be typed search for nothing.
@@ -401,7 +403,7 @@ It follows the [GNOME Human Interface Guidelines](https://developer.gnome.org/hi
   A screen preview is shrunk in the file's own colours before the conversion, as a thumbnail is, so a 24 MP JPEG's preview at 2048 px took 0.6 s and 113 MB at its peak where shrinking after the conversion took 1.2 s and 560 MB, on AMCOMP at a load of 11 (2026-12-19).
   The JPEG decoder took 0.54 s of it, and zune-jpeg offers no decode scaled in the DCT.
   HEIF, AVIF, JPEG XL and video are refused until each has a decoder of its own, while a RAW is developed.
-  A HEIF and an AVIF state their size all the same, the `ispe` of their primary picture turned as its `irot` says, and lie upright whatever their EXIF says, as the format asks of a reader.
+  A HEIF and an AVIF state their size all the same, the `ispe` of their primary picture cropped by its `clap` and turned by its `irot` in the order it names them, and lie upright whatever their EXIF says, as the format asks of a reader.
 - **A RAW's embedded picture** (`raw`) is its thumbnail and stands in for its development in the loupe, the full-size one where it holds one, else its preview, else its thumbnail, turned by the RAW's own orientation and read through `rawler` (pure Rust, LGPL-2.1, user decision 2026-12-17), which develops it too.
   rawler reads the previews of ARW, SR2, CR2, CR3, DNG, NEF, NRW, PEF, RAF, RW2 and Hasselblad's 3FR and of no other format yet.
   A RAW that holds none it reads, as an ORF, is developed in its picture's place (`thumb::pixels`), at half its size for its thumbnail, the loupe, compare and survey, and whole for a zoom in compare.
@@ -646,7 +648,7 @@ It follows the [GNOME Human Interface Guidelines](https://developer.gnome.org/hi
   The library's events come as `event` notifications, and a link lost unasked reaches the window as `Event::WorkerGone`, whose Reopen connects again.
   The window pings every 10 s, and a host that has been pinged ends after 90 s without a line, so a link that died without closing leaves no server behind.
   A call waits 30 s from the last byte either side read, so a long answer crossing a slow link is a busy link and not a lost one, and four threads answer on the host, so a thumbnail being made never holds up a query.
-- **The methods** are `hello`, `folders`, `tags`, `photos`, `photos_under`, `timeline`, `located`, `quality_suspects`, `unanalysed`, `similar`, `duplicates`, `set_meta`, `edit_meta`, `rename_plan`, `rename_run`, `delete`, `thumbnail`, `thumbnails` and `read`, each answered by the `Library` method or the core function of its name, `rename::plan`, `rename::run` and `trash::delete` among them.
+- **The methods** are `hello`, `folders`, `tags`, `photos`, `photos_under`, `rels`, `timeline`, `located`, `quality_suspects`, `unanalysed`, `similar`, `duplicates`, `set_meta`, `edit_meta`, `rename_plan`, `rename_run`, `delete`, `thumbnail`, `thumbnails` and `read`, each answered by the `Library` method or the core function of its name, `rename::plan`, `rename::run` and `trash::delete` among them.
   A method that may work longer than a call's deadline, as a first find of duplicates reading every file that shares its size, sends an empty part every 10 s meanwhile, so the window takes the link for a busy one.
   `RemoteLibrary` offers them as `Library` does, so the window can hold either behind one type, which works out the stacks from the answer of `photos_under` alike for both.
   Its `thumbnail` and `read` answer the path of a local copy, as `thumb::thumbnail` does, since the core decodes from a path.
