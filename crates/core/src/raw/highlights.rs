@@ -26,11 +26,12 @@ const FILLED: f32 = 0.6;
 const ENOUGH: u32 = 100;
 
 /// Rebuild the blown photosites of `data`, `width` a row, whose colours `color` tells by row and
-/// column and whose sensor's white lies at the gain in `wb` of each colour. Where none is blown
-/// nothing changes.
+/// column and whose sensor's white lies at the gain in `wb` of each colour, `cpp` of them to a
+/// pixel, one in a mosaic. Where none is blown nothing changes.
 pub(super) fn rebuild(
     data: &mut [f32],
     width: usize,
+    cpp: usize,
     wb: [f32; 3],
     color: impl Fn(usize, usize) -> usize + Sync,
 ) {
@@ -66,12 +67,21 @@ pub(super) fn rebuild(
         .collect();
     let about = |row: usize, col: usize| near[row / 3 * cols + col / 3];
 
-    // The mean of each colour in the 3 × 3 photosites about one, and whether any there is blown.
+    // The mean of each colour in the 3 × 3 photosites about one, or in its pixel where that holds
+    // them all, and whether any there is blown.
     let from = &*data;
     let means = |row: usize, col: usize| {
         let (mut sum, mut n, mut any) = ([0.0f32; 3], [0u8; 3], false);
-        for r in row.saturating_sub(1)..(row + 2).min(height) {
-            for k in col.saturating_sub(1)..(col + 2).min(width) {
+        let pixel = col - col % cpp;
+        let (rows, cols) = match cpp {
+            1 => (
+                row.saturating_sub(1)..(row + 2).min(height),
+                col.saturating_sub(1)..(col + 2).min(width),
+            ),
+            _ => (row..row + 1, pixel..pixel + cpp),
+        };
+        for r in rows {
+            for k in cols.clone() {
                 let (v, c) = (from[r * width + k], color(r, k));
                 sum[c] += v;
                 n[c] += 1;
@@ -169,15 +179,20 @@ mod tests {
             .collect()
     }
 
+    fn linear(_: usize, col: usize) -> usize {
+        col % 3
+    }
+
     /// Grey light that rises across the photo stays grey past where green and then blue are
     /// blown and ends in white where red is too, while its unblown part stays to the bit.
     #[test]
     fn a_blown_grey_stays_grey_and_turns_white() {
-        for color in [bayer, xtrans] {
+        type Color = fn(usize, usize) -> usize;
+        for (cpp, color) in [(1, bayer as Color), (1, xtrans), (3, linear)] {
             let light = |col: usize| 2.4 * col as f32 / WIDTH as f32;
             let was = sensed(color, |col| [light(col); 3]);
             let mut now = was.clone();
-            rebuild(&mut now, WIDTH, GAINS, color);
+            rebuild(&mut now, WIDTH, cpp, GAINS, color);
             for (i, (now, was)) in now.iter().zip(&was).enumerate() {
                 let col = i % WIDTH;
                 if light(col) < 0.95 {
@@ -197,7 +212,7 @@ mod tests {
         let lamp = |col: usize| if col > 200 { [3.0, 0.3, 0.2] } else { [0.1; 3] };
         let was = sensed(bayer, lamp);
         let mut now = was.clone();
-        rebuild(&mut now, WIDTH, GAINS, bayer);
+        rebuild(&mut now, WIDTH, 1, GAINS, bayer);
         for (i, (now, was)) in now.iter().zip(&was).enumerate() {
             match bayer(i / WIDTH, i % WIDTH) {
                 0 => assert!(now >= was),

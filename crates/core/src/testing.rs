@@ -82,6 +82,24 @@ pub fn content_model(dir: &Path) {
 /// 14 bits over a black level of 512, under a light whose white balance [`DNG_NEUTRAL`] gives and
 /// through sRGB's primaries as its colour matrix, so it develops into the preview's colours.
 pub fn dng(preview: &[u8], orientation: u16, taken: &str) -> Vec<u8> {
+    dng_of(Sensor::Rggb, preview, orientation, taken)
+}
+
+/// What the raw of a [`dng_of`] holds of a pixel.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Sensor {
+    /// One of the three colours, by an RGGB mosaic.
+    Rggb,
+    /// All three, as a phone's ProRAW and Lightroom's denoised DNGs do, green and blue over a
+    /// black level of their own and green by its square root, with the opcode that squares it, as
+    /// a lossy DNG holds its colours on a curve.
+    Linear,
+    /// Its luminance, by a sensor without a mosaic, whose file names no colours.
+    Mono,
+}
+
+/// [`dng`]'s DNG with the raw of `sensor`.
+pub fn dng_of(sensor: Sensor, preview: &[u8], orientation: u16, taken: &str) -> Vec<u8> {
     let rgb = image::load_from_memory(preview)
         .expect("a JPEG")
         .into_rgb8();
@@ -96,12 +114,23 @@ pub fn dng(preview: &[u8], orientation: u16, taken: &str) -> Vec<u8> {
             ((v + 0.055) / 1.055).powf(2.4)
         }
     };
+    let black: &[u16] = match sensor {
+        Sensor::Linear => &[512, 600, 700],
+        _ => &[512],
+    };
     for (x, y, px) in rgb.enumerate_pixels() {
-        // RGGB: red on even rows and columns, blue on odd ones, green between.
-        let c = (y as usize & 1) + (x as usize & 1);
-        let seen = encode(px[c]) * DNG_NEUTRAL[c];
-        let level = 512.0 + seen * f32::from(DNG_WHITE - 512);
-        out.extend((level.round() as u16).to_le_bytes());
+        let light = px.0.map(encode);
+        let seen = [0, 1, 2].map(|c| light[c] * DNG_NEUTRAL[c]);
+        let samples = match sensor {
+            // Red on even rows and columns, blue on odd ones, green between.
+            Sensor::Rggb => &seen[(y as usize & 1) + (x as usize & 1)..][..1],
+            Sensor::Linear => &[seen[0], seen[1].sqrt(), seen[2]],
+            Sensor::Mono => &[0.2126 * light[0] + 0.7152 * light[1] + 0.0722 * light[2]][..],
+        };
+        for (seen, &black) in samples.iter().zip(black) {
+            let level = f32::from(black) + seen * f32::from(DNG_WHITE - black);
+            out.extend((level.round() as u16).to_le_bytes());
+        }
     }
     let bytes = out.len() as u32 - raw;
     let jpeg = out.len() as u32;
@@ -135,41 +164,52 @@ pub fn dng(preview: &[u8], orientation: u16, taken: &str) -> Vec<u8> {
     );
     // XYZ to linear sRGB under D65, IEC 61966-2-1's, as the camera's colour matrix.
     let xyz_to_srgb = [32406, -15372, -4986, -9689, 18758, 415, 557, -2040, 10570];
-    let main = ifd(
-        &mut out,
-        vec![
-            long(0x00FE, 0),
-            long(0x0100, width),
-            long(0x0101, height),
-            short(0x0102, &[16]),
-            short(0x0103, &[1]),
-            // A colour filter array.
-            short(0x0106, &[32803]),
-            ascii(0x010F, "Canon"),
-            ascii(0x0110, "Canon EOS R6"),
-            long(0x0111, raw),
-            short(0x0112, &[orientation]),
-            short(0x0115, &[1]),
-            long(0x0116, height),
-            long(0x0117, bytes),
-            long(0x014A, shown),
-            long(0x8769, exif),
-            short(0x828D, &[2, 2]),
-            (0x828E, 1, 4, vec![0, 1, 1, 2]),
-            // DNGVersion 1.4.
-            (0xC612, 1, 4, vec![1, 4, 0, 0]),
-            short(0xC61A, &[512]),
-            short(0xC61D, &[DNG_WHITE]),
-            srationals(0xC621, &xyz_to_srgb, 10000),
-            rationals(
-                0xC628,
-                &DNG_NEUTRAL.map(|v| (v * 10000.0).round() as u32),
-                10000,
-            ),
-            // D65, which the colour matrix is for.
-            short(0xC65A, &[21]),
-        ],
-    );
+    let planes = black.len();
+    // A colour filter array, or every colour of a pixel, linear.
+    let photometric = if sensor == Sensor::Rggb { 32803 } else { 34892 };
+    let mut tags = vec![
+        long(0x00FE, 0),
+        long(0x0100, width),
+        long(0x0101, height),
+        short(0x0102, &[16, 16, 16][..planes]),
+        short(0x0103, &[1]),
+        short(0x0106, &[photometric]),
+        ascii(0x010F, "Canon"),
+        ascii(0x0110, "Canon EOS R6"),
+        long(0x0111, raw),
+        short(0x0112, &[orientation]),
+        short(0x0115, &[planes as u16]),
+        long(0x0116, height),
+        long(0x0117, bytes),
+        long(0x014A, shown),
+        long(0x8769, exif),
+        short(0x828D, &[2, 2]),
+        (0x828E, 1, 4, vec![0, 1, 1, 2]),
+        // DNGVersion 1.4.
+        (0xC612, 1, 4, vec![1, 4, 0, 0]),
+        short(0xC61A, black),
+        short(0xC61D, &[DNG_WHITE; 3][..planes]),
+        srationals(0xC621, &xyz_to_srgb, 10000),
+        rationals(
+            0xC628,
+            &DNG_NEUTRAL.map(|v| (v * 10000.0).round() as u32),
+            10000,
+        ),
+        // D65, which the colour matrix is for.
+        short(0xC65A, &[21]),
+    ];
+    if sensor == Sensor::Linear {
+        // One MapPolynomial, its header, the area and the plane it maps and x² from x⁰ up.
+        let area = [0, 0, height, width, 1, 1, 1, 1, 2];
+        let words = [1, 8, 0x0103_0000, 0, 60].into_iter().chain(area);
+        let mut list: Vec<u8> = words.flat_map(u32::to_be_bytes).collect();
+        list.extend([0.0f64, 0.0, 1.0].iter().flat_map(|k| k.to_be_bytes()));
+        tags.push((0xC741, 7, list.len() as u32, list));
+    }
+    if sensor == Sensor::Mono {
+        tags.retain(|(tag, ..)| ![0xC621, 0xC628, 0xC65A].contains(tag));
+    }
+    let main = ifd(&mut out, tags);
     out[4..8].copy_from_slice(&main.to_le_bytes());
     out
 }

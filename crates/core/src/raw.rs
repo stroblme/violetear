@@ -21,7 +21,7 @@ use std::sync::Arc;
 use chrono::{FixedOffset, NaiveDateTime};
 use image::metadata::Orientation;
 use image::{DynamicImage, Rgba32FImage};
-use rawler::decoders::{Decoder, RawDecodeParams, RawMetadata};
+use rawler::decoders::{Decoder, RawDecodeParams, RawMetadata, WellKnownIFD};
 use rawler::formats::tiff::reader::TiffReader as _;
 use rawler::formats::tiff::{GenericTiffReader, IFD, Rational};
 use rawler::imgop::sensor::xtrans::markesteijn::XTransMarkesteijnDemosaic;
@@ -31,7 +31,7 @@ use rawler::lens::LensDescription;
 use rawler::pixarray::PixF32;
 use rawler::rawimage::RawPhotometricInterpretation;
 use rawler::rawsource::RawSource;
-use rawler::tags::TiffCommonTag;
+use rawler::tags::{DngTag, TiffCommonTag};
 use rawler::{RawImage, RawImageData};
 use rayon::prelude::*;
 
@@ -105,8 +105,10 @@ const LIFT: f64 = 2.0;
 /// white balance, and those blown past the sensor's white are rebuilt from the colours about them
 /// ([`highlights`]), before a demosaic fills in the colours each one lacks, RCD whole and a 2 × 2
 /// superpixel at half size, or for X-Trans Markesteijn's whole and a 3 × 3 superpixel at a third.
-/// The camera's colour matrix then takes them through XYZ into Rec.2020, one EV up ([`LIFT`]).
-/// Nothing is clipped or toned, so the pipeline gets the scene's light as the sensor saw it.
+/// A linear RAW, as a phone's or Lightroom's DNG, holds all three already, and a monochrome
+/// sensor's one stands for them. The camera's colour matrix then takes them through XYZ into
+/// Rec.2020, one EV up ([`LIFT`]). Nothing is clipped or toned, so the pipeline gets the scene's
+/// light as the sensor saw it.
 pub(crate) fn develop(path: &Path, half: bool) -> Result<Decoded> {
     let failed = |why: String| Error::Decode(format!("{}: {why}", path.display()));
     let io = |e| Error::io(path.display(), e);
@@ -119,6 +121,12 @@ pub(crate) fn develop(path: &Path, half: bool) -> Result<Decoded> {
         let decoder = rawler::get_decoder(&file).map_err(|e| e.to_string())?;
         let params = RawDecodeParams::default();
         let mut raw = (decoder.raw_image(&file, &params, false)).map_err(|e| e.to_string())?;
+        // Of a DNG alone.
+        let ifd = decoder.ifd(WellKnownIFD::Raw).ok().flatten();
+        if ifd.as_ref().is_some_and(|ifd| restarts(&file, ifd)) {
+            return Err("its lossless JPEG restarts, which is not decoded yet".to_string());
+        }
+        let curves = ifd.and_then(|ifd| curves(&ifd));
         if raw.wb_coeffs[0].is_nan()
             && let Some(wb) = kodak_balance(&file)
         {
@@ -130,7 +138,7 @@ pub(crate) fn develop(path: &Path, half: bool) -> Result<Decoded> {
             .and_then(|m| m.exif.orientation)
             .unwrap_or_else(|| raw.orientation.to_u16());
         let exif = meta.as_ref().and_then(|m| exif_of(m, &raw));
-        Ok::<_, String>((developed(raw, half)?, orientation, exif))
+        Ok::<_, String>((developed(raw, curves, half)?, orientation, exif))
     }));
     let ((pixels, size), orientation, exif) = match developed {
         Ok(developed) => developed.map_err(failed)?,
@@ -156,52 +164,84 @@ pub(crate) fn develop(path: &Path, half: bool) -> Result<Decoded> {
     })
 }
 
-/// `raw` developed as [`develop`] says, as it lies on the sensor, with its whole size.
-fn developed(mut raw: RawImage, half: bool) -> std::result::Result<(Rgba32F, (u32, u32)), String> {
+/// The polynomial of each of three colours, from its constant up, that takes a sample to its light.
+type Curves = [Vec<f32>; 3];
+
+/// `raw`, whose samples lie on `curves` where it has any, developed as [`develop`] says, as it
+/// lies on the sensor, with its whole size.
+fn developed(
+    mut raw: RawImage,
+    curves: Option<Curves>,
+    half: bool,
+) -> std::result::Result<(Rgba32F, (u32, u32)), String> {
     if raw.fuji_rotation_width.is_some() {
         return Err("its sensor is turned by 45°, which is not developed yet".to_string());
     }
-    let (matrix, daylight) = camera_to_rec2020(&raw)?;
+    // Canon's sRAW, whose black level rawler takes for a mosaic's, and the DNGs of Sigma's Foveon
+    // sensors, which their colour matrix alone leaves pale.
+    let untrue = raw.camera.mode.starts_with("sRaw") || (raw.cpp == 3 && raw.make == "SIGMA");
+    let (mosaic, cpp) = match &raw.photometric {
+        RawPhotometricInterpretation::Cfa(config) if config.cfa.is_rgb() => (Some(config), 1),
+        RawPhotometricInterpretation::LinearRaw if matches!(raw.cpp, 1 | 3) && !untrue => {
+            (None, raw.cpp)
+        }
+        // ponytail: a sensor of four colours keeps its embedded picture.
+        _ => return Err("its sensor's colours are not developed yet".to_string()),
+    };
+    // What a monochrome sensor saw stands for all three colours.
+    let mono = mosaic.is_none() && cpp == 1;
+    let (matrix, daylight) = match mono {
+        true => ([[1.0, 0.0, 0.0]; 3], [1.0; 3]),
+        false => camera_to_rec2020(&raw)?,
+    };
     let m = develop::to_f32(&matrix.map(|row| row.map(|v| v * LIFT)));
     let wb = white_balance(raw.wb_coeffs, daylight);
     let whole = Rect::new(Point::zero(), Dim2::new(raw.width, raw.height));
     let active = raw.active_area.unwrap_or(whole);
     let crop = crop(&raw, active);
     let size = (crop.d.w as u32, crop.d.h as u32);
-    let config = match &raw.photometric {
-        RawPhotometricInterpretation::Cfa(config) if config.cfa.is_rgb() => config,
-        // ponytail: a linear DNG, a 4-colour or a monochrome sensor keeps its embedded preview.
-        _ => return Err("its sensor's colours are not developed yet".to_string()),
+    // From here on the active area alone, whose corner may start within the mosaic's pattern, and
+    // a pixel that holds all its colours as a mosaic of three columns.
+    let cfa = mosaic.map(|config| config.cfa.shift(active.p.x, active.p.y));
+    let color = |row, col| match &cfa {
+        Some(cfa) => cfa.color_at(row, col),
+        None => col % cpp,
     };
-    // From here on the active area alone, whose corner may start within the mosaic's pattern.
-    let cfa = config.cfa.shift(active.p.x, active.p.y);
-    let color = |row, col| cfa.color_at(row, col);
-    let mut data = balanced(&raw, active, wb, color);
+    let mut data = balanced(&raw, curves.as_ref(), active, wb, color);
     raw.data = RawImageData::Float(Vec::new());
     let (width, height) = (active.d.w, active.d.h);
-    highlights::rebuild(&mut data, width, wb, color);
-    let rgb = match (config.sensor, half) {
-        (sensor, true) => {
-            // A Bayer block of 2 × 2 and an X-Trans block of 3 × 3 each hold all three colours.
-            let n = if sensor == SensorType::Bayer { 2 } else { 3 };
-            let mut small = crop;
-            small.scale(1.0 / n as f32);
-            let rgb = superpixel(&data, width, n, small, color);
-            let all = Rect::new(Point::zero(), small.d);
-            return Ok((rgba(&rgb, small.d.w, all, &m), size));
-        }
-        (SensorType::Bayer, false) => {
-            let pattern = [0, 1].map(|r| [0, 1].map(|c| color(r, c)));
-            rcd::demosaic(&std::mem::take(&mut data), width, height, pattern)
-        }
-        (SensorType::Xtrans, false) => {
-            let pixels = PixF32::new_with(data, width, height);
+    if !mono {
+        highlights::rebuild(&mut data, width * cpp, cpp, wb, color);
+    }
+    if half {
+        // A Bayer block of 2 × 2 and an X-Trans block of 3 × 3 each hold all three colours.
+        let n = match mosaic {
+            Some(config) if config.sensor == SensorType::Xtrans => 3,
+            _ => 2,
+        };
+        let mut small = crop;
+        small.scale(1.0 / n as f32);
+        let rgb = superpixel(&data, width * cpp, (n, n * cpp), small, color);
+        let all = Rect::new(Point::zero(), small.d);
+        return Ok((rgba(&rgb, small.d.w, all, &m), size));
+    }
+    let rgb = match mosaic {
+        None => (data.par_chunks_exact(cpp))
+            .map(|px| [0, 1, 2].map(|c| px.get(c).copied().unwrap_or(0.0)))
+            .collect(),
+        Some(config) if config.sensor == SensorType::Xtrans => {
+            let pixels = PixF32::new_with(std::mem::take(&mut data), width, height);
+            let cfa = config.cfa.shift(active.p.x, active.p.y);
             let area = Rect::new(Point::zero(), active.d);
-            XTransMarkesteijnDemosaic::new_pass_1()
-                .demosaic(&pixels, &cfa, &config.colors, area)
-                .data
+            let demosaic = XTransMarkesteijnDemosaic::new_pass_1();
+            (demosaic.demosaic(&pixels, &cfa, &config.colors, area)).data
+        }
+        Some(_) => {
+            let pattern = [0, 1].map(|r| [0, 1].map(|c| color(r, c)));
+            rcd::demosaic(&data, width, height, pattern)
         }
     };
+    drop(data);
     Ok((rgba(&rgb, width, crop, &m), size))
 }
 
@@ -214,48 +254,93 @@ fn crop(raw: &RawImage, active: Rect) -> Rect {
     }
 }
 
-/// The photosites of `raw` in `area` on a scale from its black at 0 to its white at 1, each
-/// multiplied by the gain in `wb` of its colour, which `color` tells by row and column in `area`.
+/// The photosites of `raw` in `area`, `raw.cpp` to a pixel, on a scale from its black at 0 to its
+/// white at 1, taken off their `curves`, each multiplied by the gain in `wb` of its colour, which
+/// `color` tells by row and column in `area`.
 fn balanced(
     raw: &RawImage,
+    curves: Option<&Curves>,
     area: Rect,
     wb: [f32; 3],
     color: impl Fn(usize, usize) -> usize + Sync,
 ) -> Vec<f32> {
-    // rawler's own scaling leaves out the last row of an odd height.
+    // rawler's own scaling leaves out the last row of an odd height, and a linear RAW whose black
+    // levels are more than its white ones.
     let (black, white) = (&raw.blacklevel, &raw.whitelevel.0);
     let levels: Vec<(f32, f32)> = (black.levels.iter().enumerate())
         .map(|(i, level)| {
-            let (black, white) = (level.as_f32(), white.get(i).unwrap_or(&white[0]));
-            (black, *white as f32 - black)
+            let (black, white) = (level.as_f32(), white[i % white.len()] as f32);
+            (black, white - black)
         })
         .collect();
-    let mut out = vec![0.0; area.d.w * area.d.h];
-    out.par_chunks_mut(area.d.w)
-        .enumerate()
-        .for_each(|(y, line)| {
-            let row = area.p.y + y;
-            let levels = &levels[row % black.height * black.width..][..black.width];
-            for (x, out) in line.iter_mut().enumerate() {
-                let col = area.p.x + x;
-                let at = row * raw.width + col;
-                let v = match &raw.data {
-                    RawImageData::Integer(data) => f32::from(data[at]),
-                    RawImageData::Float(data) => data[at],
-                };
-                let (black, range) = levels[col % black.width];
-                *out = (v - black).max(0.0) / range * wb[color(y, x)];
-            }
-        });
+    let across = black.width * black.cpp;
+    let [width, left, stride] = [area.d.w, area.p.x, raw.width].map(|w| w * raw.cpp);
+    let mut out = vec![0.0; width * area.d.h];
+    out.par_chunks_mut(width).enumerate().for_each(|(y, line)| {
+        let row = area.p.y + y;
+        let levels = &levels[row % black.height * across..][..across];
+        for (x, out) in line.iter_mut().enumerate() {
+            let at = row * stride + left + x;
+            let v = match &raw.data {
+                RawImageData::Integer(data) => f32::from(data[at]),
+                RawImageData::Float(data) => data[at],
+            };
+            let (black, range) = levels[(left + x) % across];
+            let (v, c) = ((v - black).max(0.0) / range, color(y, x));
+            let light = curves.map_or(v, |curves| {
+                curves[c].iter().rfold(0.0, |sum, k| sum * v + k)
+            });
+            *out = light * wb[c];
+        }
+    });
     out
 }
 
-/// The photosites `cfa`, `width` a row, shrunk by `n` over `crop`, which counts blocks of `n` × `n`,
-/// each block one pixel of the mean of each colour in it, which `color` tells by row and column.
+/// Whether the raw picture of the DNG `file`, which `ifd` describes, is a lossless JPEG that
+/// restarts along the way, as Samsung's phones write one, which rawler decodes into noise.
+fn restarts(file: &RawSource, ifd: &IFD) -> bool {
+    let first = |tag: TiffCommonTag| ifd.get_entry(tag).map(|entry| entry.force_usize(0));
+    let at = first(TiffCommonTag::TileOffsets).or(first(TiffCommonTag::StripOffsets));
+    let jpeg = (at.filter(|_| first(TiffCommonTag::Compression) == Some(7)))
+        .and_then(|at| file.buf().get(at..));
+    // Its restart interval, before the scan starts.
+    (jpeg.unwrap_or_default().windows(2))
+        .take_while(|marker| marker != b"\xff\xda")
+        .any(|marker| marker == b"\xff\xdd")
+}
+
+/// The curves a lossy DNG keeps its 8 bits on, which rawler leaves to its caller, from the
+/// `MapPolynomial` opcodes of the second list in `ifd`, as dcraw reads them.
+fn curves(ifd: &IFD) -> Option<Curves> {
+    const MAP_POLYNOMIAL: usize = 8;
+    let list = ifd.get_entry(DngTag::OpcodeList2)?.get_data();
+    let long = |at: usize| Some(u32::from_be_bytes(*list.get(at..)?.first_chunk()?) as usize);
+    let (mut curves, mut at) = (None, 4);
+    for _ in 0..long(0)? {
+        if long(at)? == MAP_POLYNOMIAL {
+            let (plane, planes, degree) = (long(at + 32)?, long(at + 36)?, long(at + 48)?);
+            let curve = (list.get(at + 52..)?.as_chunks().0.iter())
+                .take(degree + 1)
+                .map(|&k| f64::from_be_bytes(k) as f32);
+            let curve: Vec<f32> = curve.collect();
+            (curves.get_or_insert_with(|| [0; 3].map(|_| vec![0.0, 1.0])))
+                .iter_mut()
+                .skip(plane)
+                .take(planes)
+                .for_each(|of| of.clone_from(&curve));
+        }
+        at += 16 + long(at + 12)?;
+    }
+    curves
+}
+
+/// The photosites `cfa`, `width` a row, shrunk over `crop`, which counts blocks of `down` ×
+/// `across` of them, each block one pixel of the mean of each colour in it, which `color` tells by
+/// row and column.
 fn superpixel(
     cfa: &[f32],
     width: usize,
-    n: usize,
+    (down, across): (usize, usize),
     crop: Rect,
     color: impl Fn(usize, usize) -> usize + Sync,
 ) -> Vec<[f32; 3]> {
@@ -263,11 +348,11 @@ fn superpixel(
     out.par_chunks_mut(crop.d.w)
         .enumerate()
         .for_each(|(y, line)| {
-            let row = n * (crop.p.y + y);
+            let row = down * (crop.p.y + y);
             for (x, px) in line.iter_mut().enumerate() {
-                let col = n * (crop.p.x + x);
+                let col = across * (crop.p.x + x);
                 let (mut sum, mut count) = ([0.0f32; 3], [0u8; 3]);
-                for (dy, dx) in (0..n).flat_map(|dy| (0..n).map(move |dx| (dy, dx))) {
+                for (dy, dx) in (0..down).flat_map(|dy| (0..across).map(move |dx| (dy, dx))) {
                     let c = color(row + dy, col + dx);
                     sum[c] += cfa[(row + dy) * width + col + dx];
                     count[c] += 1;
@@ -386,7 +471,7 @@ pub(crate) fn size(path: &Path) -> Result<(u32, u32)> {
     let raw = read(path, |file, decoder, _| {
         decoder.raw_image(file, &params, true)
     })?;
-    Ok(((raw.width / raw.cpp.max(1)) as u32, raw.height as u32))
+    Ok((raw.width as u32, raw.height as u32))
 }
 
 /// The size the RAW at `path` develops into as it lies on the sensor, read without its photosites
@@ -672,6 +757,7 @@ fn fill(meta: &RawMetadata) -> Exif {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::testing::Sensor;
     use rawler::exif::ExifGPS;
 
     #[test]
@@ -727,10 +813,10 @@ mod tests {
         out
     }
 
-    /// The generator's DNG holds its preview's colours as an RGGB sensor records them, so the
+    /// The generator's DNG holds its preview's colours as a sensor records them, so the
     /// development, whole and at half size, gives each quadrant's middle the colour the JPEG
     /// decodes to one EV up, its white balance, black and white levels and colour matrix undone,
-    /// turned upright by its orientation.
+    /// turned upright by its orientation. A monochrome sensor's comes out grey.
     #[test]
     fn a_dng_develops_into_the_colours_it_recorded() {
         let dir = tempfile::tempdir().unwrap();
@@ -738,10 +824,15 @@ mod tests {
         let bytes = quadrants(64, 48);
         std::fs::write(&jpeg, &bytes).unwrap();
         let want = crate::decode::decode(&jpeg).unwrap().pixels;
-        std::fs::write(&dng, crate::testing::dng(&bytes, 1, "2025:08:03 06:43:56")).unwrap();
-        for (half, scale) in [(false, 1), (true, 2)] {
+        let raws = [Sensor::Rggb, Sensor::Linear, Sensor::Mono];
+        for (sensor, (half, scale)) in
+            (raws.iter()).flat_map(|&sensor| [(false, 1), (true, 2)].map(|size| (sensor, size)))
+        {
+            let raw = crate::testing::dng_of(sensor, &bytes, 1, "2025:08:03 06:43:56");
+            std::fs::write(&dng, raw).unwrap();
             let got = develop(&dng, half).unwrap();
             assert_eq!(got.size, (64, 48));
+            assert_eq!(size(&dng).unwrap(), (64, 48));
             let (w, h) = (got.pixels.width, got.pixels.height);
             assert_eq!((w * scale, h * scale), (64, 48));
             for (x, y) in [(16, 12), (48, 12), (16, 36), (48, 36)] {
@@ -749,12 +840,16 @@ mod tests {
                     let i = 4 * (y * p.width + x) as usize;
                     p.data[i..i + 4].to_vec()
                 };
-                let (got, want) = (at(&got.pixels, x / scale, y / scale), at(&want, x, y));
+                let (got, mut want) = (at(&got.pixels, x / scale, y / scale), at(&want, x, y));
+                if sensor == Sensor::Mono {
+                    let [r, g, b] = [want[0], want[1], want[2]];
+                    want = vec![0.2627 * r + 0.678 * g + 0.0593 * b; 3];
+                }
                 for c in 0..3 {
                     let want = want[c] * LIFT as f32;
                     assert!(
                         (got[c] - want).abs() < 4e-3,
-                        "{half} {x},{y}: {got:?} for {want}"
+                        "{sensor:?} {half} {x},{y}: {got:?} for {want}"
                     );
                 }
                 assert_eq!(got[3], 1.0);
