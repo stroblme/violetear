@@ -368,6 +368,16 @@ async fn legs(window: &Rc<Window>, dav: &Dav, shots: Option<PathBuf>) {
     xtest("key Return; sleep 0.2; key Right; sleep 0.2").await;
     expect("Enter left the closest", selected() == ["scarlet.jpg"]);
 
+    // A stack opened stays open as a closer shot of it lands, which then heads it.
+    let burst = grid.items().find(|i| name(i) == "shot_2.dng");
+    grid.toggle_stacks(burst.as_slice());
+    let opened = "red.jpg,scarlet.jpg,shot_2.dng×3,shot_1.dng,shot_3.dng,rose.jpg";
+    order("opened", opened).await;
+    let taken = "2025:05:01 10:00:04";
+    write("shot_4.dng", testing::dng(&plain([230, 28, 25]), 1, taken));
+    let closer = "red.jpg,scarlet.jpg,shot_4.dng×4,shot_1.dng,shot_2.dng,shot_3.dng,rose.jpg";
+    order("closer", closer).await;
+
     // A library elsewhere, in a window of its own, offers nothing and says why it finds nothing.
     let served = std::env::temp_dir().join("release/red.jpg");
     let _ = std::fs::write(served, plain([255, 0, 0]));

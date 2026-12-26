@@ -178,6 +178,28 @@ pub fn rows(stacks: &[Stack], opened: &HashSet<String>) -> Vec<Row> {
     rows
 }
 
+/// The top of the stack of `stacks` that the photo at `rel` lies in.
+pub fn top_of(stacks: &[Stack], rel: &str) -> Option<String> {
+    let mut stacks = stacks.iter();
+    let stack = stacks.find(|s| s.photos.iter().any(|p| p.rel == rel))?;
+    Some(stack.top().rel.clone())
+}
+
+/// Have `opened` name the stacks it holds by their tops in `stacks`, as another photo of a stack
+/// heads it once it is the closest of a search by content.
+pub fn follow_tops(opened: &mut HashSet<String>, stacks: &[Stack]) {
+    if opened.is_empty() {
+        return;
+    }
+    for stack in stacks.iter().filter(|s| s.photos.len() > 1) {
+        // Each photo looked for, as two stacks opened may be one now.
+        let held = (stack.photos.iter()).filter(|p| opened.remove(&p.rel));
+        if held.count() > 0 {
+            opened.insert(stack.top().rel.clone());
+        }
+    }
+}
+
 /// Whether the photos at `a` and `b` are partners, the files of one folder that share a stem, as
 /// `stack` pairs them.
 fn partners_by_name(a: &str, b: &str) -> bool {
@@ -232,6 +254,27 @@ mod tests {
                 row("c", 0, true),
                 row("d", 0, false)
             ]
+        );
+    }
+
+    #[test]
+    fn a_stack_opened_stays_open_under_another_top() {
+        let stack = |rels: &[&str]| Stack {
+            photos: rels.iter().map(|rel| photo(rel)).collect(),
+        };
+        let set =
+            |rels: &[&str]| -> HashSet<String> { rels.iter().map(|r| r.to_string()).collect() };
+        let mut opened = set(&["a", "d", "elsewhere"]);
+        follow_tops(
+            &mut opened,
+            &[stack(&["c", "a", "b"]), stack(&["d"]), stack(&["e", "f"])],
+        );
+        assert_eq!(opened, set(&["c", "d", "elsewhere"]));
+        follow_tops(&mut opened, &[stack(&["a", "b", "c", "d"])]);
+        assert_eq!(
+            opened,
+            set(&["a", "elsewhere"]),
+            "two stacks opened are one"
         );
     }
 

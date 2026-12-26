@@ -640,6 +640,9 @@ impl Grid {
         let closest = ranks(&asked);
         let was = self.shown.replace(asked);
         let other = (&was.0, &was.1) != (&self.shown.borrow().0, &self.shown.borrow().1);
+        stacks::follow_tops(&mut self.opened.borrow_mut(), &stacks);
+        let revealed = self.revealed.take();
+        (self.revealed).replace(revealed.map(|rel| stacks::top_of(&stacks, &rel).unwrap_or(rel)));
         self.answer.replace(stacks);
         self.answered.set(ticket);
         self.busy.take();
@@ -878,9 +881,7 @@ impl Grid {
     /// a row of the Folders pane picks it. A stack opened so before closes again, unless `rel`
     /// lies in it.
     pub fn reveal(&self, rel: &str) -> Option<Item> {
-        let top = (self.answer.borrow().iter())
-            .find(|stack| stack.photos.iter().any(|p| p.rel == rel))
-            .map(|stack| stack.top().rel.clone());
+        let top = stacks::top_of(&self.answer.borrow(), rel);
         if let Some(was) = self.revealed.take() {
             if top.as_ref() == Some(&was) {
                 self.revealed.replace(Some(was));
