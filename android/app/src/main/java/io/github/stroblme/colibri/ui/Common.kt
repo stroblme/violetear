@@ -4,6 +4,7 @@ import android.content.Context
 import android.content.Intent
 import android.net.Uri
 import android.provider.Settings
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -41,6 +42,9 @@ fun Context.openAppPage() = startActivity(Intent(Settings.ACTION_APPLICATION_DET
 /** List rows draw on the page, on no card of their own (docs/MOBILE_DESIGN.md). */
 @Composable
 fun flatRow() = ListItemDefaults.colors(containerColor = MaterialTheme.colorScheme.surface)
+
+/** How what a finger caused moves, short and with Android's own easing. */
+internal fun <T> moves() = tween<T>(200)
 
 /** The gutter every screen keeps at its sides. */
 val Gutter: Dp = 16.dp

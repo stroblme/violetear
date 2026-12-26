@@ -1,7 +1,6 @@
 package io.github.stroblme.colibri.ui
 
 import android.app.Activity
-import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
@@ -43,6 +42,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.MutableState
 import androidx.compose.runtime.State
 import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableFloatStateOf
@@ -108,12 +108,21 @@ import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.withContext
 
 /**
- * The photo at [open] full screen, swiped sideways through the list the grid shows, each reported
- * to [onShow]. It lies on black in both themes, since a white page around a photo makes it look
- * darker than it is.
+ * The photo at [open] full screen, as far as it [grow]s there, swiped sideways through the list the
+ * grid shows, each reported to [onShow]. [aim] brings the tile of one into sight for it to go back
+ * to. It lies on black in both themes, since a white page around a photo makes it look darker than
+ * it is.
  */
 @Composable
-fun PhotoScreen(model: LibraryModel, state: LibraryState, open: String, onShow: (String) -> Unit, onClose: (String) -> Unit) {
+internal fun PhotoScreen(
+    model: LibraryModel,
+    state: LibraryState,
+    open: String,
+    grow: Grow,
+    onShow: (String) -> Unit,
+    onClose: () -> Unit,
+    aim: suspend (PhotoRow) -> Unit,
+) {
     val photos = state.photos
     val pager = rememberPagerState(photos.indexOfFirst { it.rel == open }.coerceAtLeast(0)) { photos.size }
     // The list may change around the photo in view, which stays in view. The first list counts as a
@@ -159,8 +168,13 @@ fun PhotoScreen(model: LibraryModel, state: LibraryState, open: String, onShow: 
             opening = false
         }
     }
-    BackHandler { onClose(photo.rel) }
-    BlackScreen(bars)
+    // The grid goes along behind the photo, so the tile is there by the time Back is asked for.
+    LaunchedEffect(pager.settledPage) { if (grow.part == 1f) aim(photo) }
+    GrowBack(grow, aim = {
+        pager.rests()
+        aim(photos[pager.currentPage])
+    }, onClose)
+    BlackScreen(bars || grow.closing, grow)
 
     val context = LocalContext.current
     // One muted leaves the next one muted too, until Photo closes.
@@ -193,7 +207,7 @@ fun PhotoScreen(model: LibraryModel, state: LibraryState, open: String, onShow: 
         }
     }
 
-    Box(Modifier.fillMaxSize().background(Color.Black)) {
+    Box(Modifier.fillMaxSize().blackens(grow)) {
         HorizontalPager(
             state = pager,
             key = { photos.getOrNull(it)?.rel ?: it },
@@ -207,6 +221,7 @@ fun PhotoScreen(model: LibraryModel, state: LibraryState, open: String, onShow: 
                     model,
                     it,
                     root.resolve(it.rel),
+                    grow,
                     current,
                     clip.takeIf { _ -> current && it.rel == photo.rel },
                     player.takeIf { current },
@@ -216,7 +231,7 @@ fun PhotoScreen(model: LibraryModel, state: LibraryState, open: String, onShow: 
                 )
             }
         }
-        AnimatedVisibility(bars, enter = fadeIn(), exit = fadeOut()) {
+        AnimatedVisibility(bars, Modifier.comes(grow), enter = fadeIn(), exit = fadeOut()) {
             Column(Modifier.fillMaxWidth().background(Shade).statusBarsPadding().padding(horizontal = Gutter, vertical = 8.dp)) {
                 Text(photo.rel.substringAfterLast('/'), color = Color.White, style = MaterialTheme.typography.titleMedium, maxLines = 1)
                 val motion = if (clip != null) "Motion" else ""
@@ -230,7 +245,7 @@ fun PhotoScreen(model: LibraryModel, state: LibraryState, open: String, onShow: 
                 )
             }
         }
-        AnimatedVisibility(bars, Modifier.align(Alignment.BottomCenter), enter = fadeIn(), exit = fadeOut()) {
+        AnimatedVisibility(bars, Modifier.align(Alignment.BottomCenter).comes(grow), enter = fadeIn(), exit = fadeOut()) {
             // The light theme's accent would hardly show on the black.
             ColibriTheme(dark = true) {
                 Column {
@@ -258,7 +273,7 @@ fun PhotoScreen(model: LibraryModel, state: LibraryState, open: String, onShow: 
             deleting = null
             model.trash(listOf(asked))
             // The pager shows the next one in its place, or the one before the last.
-            if (photos.all { it.rel == asked.rel }) onClose(asked.rel)
+            if (photos.all { it.rel == asked.rel }) onClose()
         }
     }
     if (details) DetailsPanel(model, photo.rel, onClose = { details = false })
@@ -268,18 +283,25 @@ fun PhotoScreen(model: LibraryModel, state: LibraryState, open: String, onShow: 
 val Shade = Color.Black.copy(alpha = 0.6f)
 private val Muted = Color.White.copy(alpha = 0.7f)
 
-/** The system's bars in white over the black, hidden with the photo's own, and as the theme has them once it closes. */
+/** How many screens on black there are, one of which may go as another comes. */
+private var blacks = 0
+
+/** The system's bars in white over the black, hidden with the photo's own, and as the theme has them once it closes or [grow] shows more of what lies below. */
 @Composable
-fun BlackScreen(bars: Boolean) {
+internal fun BlackScreen(bars: Boolean, grow: Grow? = null) {
     val view = LocalView.current
     val window = (view.context as Activity).window
     val insets = remember { WindowCompat.getInsetsController(window, view) }
     val dark = isSystemInDarkTheme()
     // Again with each change of the configuration, as `enableEdgeToEdge` then gives them the theme's.
-    DisposableEffect(LocalConfiguration.current) {
+    val black by remember(grow) { derivedStateOf { grow == null || grow.part > 0.5f } }
+    DisposableEffect(LocalConfiguration.current, black) {
+        if (!black) return@DisposableEffect onDispose {}
+        blacks++
         insets.isAppearanceLightStatusBars = false
         insets.isAppearanceLightNavigationBars = false
         onDispose {
+            if (--blacks > 0) return@onDispose
             insets.isAppearanceLightStatusBars = !dark
             insets.isAppearanceLightNavigationBars = !dark
         }
@@ -298,7 +320,8 @@ private fun clipOf(photo: PhotoRow, root: File): Video? {
 }
 
 /**
- * One photo of the pager, fitted to the screen until a pinch or a double tap zooms it, with its
+ * One photo of the pager, fitted to the screen until a pinch or a double tap zooms it, as far out
+ * of its tile as [grow] says, with its
  * [clip] in its place while a finger rests on it. A video has its [player] while it is in front,
  * which [onPlay] starts, and is not zoomed.
  */
@@ -307,6 +330,7 @@ private fun Page(
     model: LibraryModel,
     photo: PhotoRow,
     file: File,
+    grow: Grow,
     current: Boolean,
     clip: Video?,
     player: Player?,
@@ -374,8 +398,8 @@ private fun Page(
             .then(gestures),
         contentAlignment = Alignment.Center,
     ) {
-        if (bitmap == null && decoded && !video) Text("This phone cannot show this file", color = Muted, style = MaterialTheme.typography.bodyMedium)
-        Box(Modifier.fillMaxSize().zoomed(zoom), contentAlignment = Alignment.Center) {
+        if (bitmap == null && decoded && !video) Text("This phone cannot show this file", Modifier.comes(grow), color = Muted, style = MaterialTheme.typography.bodyMedium)
+        Box(Modifier.fillMaxSize().zoomed(zoom, grow, ::shown), contentAlignment = Alignment.Center) {
             if (bitmap != null) {
                 val whole = remember(bitmap) { Part(bitmap) }
                 Canvas(Modifier.fillMaxSize()) { for (part in listOfNotNull(whole, sharp)) draw(part, shown(size)) }
@@ -390,7 +414,7 @@ private fun Page(
             if (moving != null) Frames(moving, bitmap?.run { width.toFloat() / height } ?: moving.ratio ?: 1f)
         }
         if (video && player?.playing != true) {
-            IconButton(onPlay, Modifier.background(Shade, MaterialTheme.shapes.extraLarge)) {
+            IconButton(onPlay, Modifier.comes(grow).background(Shade, MaterialTheme.shapes.extraLarge)) {
                 Icon(painterResource(R.drawable.ic_play), "Play", Modifier.size(32.dp), tint = Color.White)
             }
         }
@@ -440,15 +464,17 @@ internal data class Zoom(val scale: Float = 1f, val offset: Offset = Offset.Zero
         return Zoom(to, Offset(moved.x.coerceIn(-x, x), moved.y.coerceIn(-y, y)))
     }
 
-    /** What the [screen] shows of a photo that takes [shown] of it unzoomed, in fractions of the photo. */
+    /** Where a photo lies that takes [shown] of the [screen] unzoomed. */
+    fun lies(shown: Size, screen: Size): Rect = (shown * scale).let { Rect(corner(screen, it) + offset, it) }
+
+    /** What the [screen] shows of it, in fractions of the photo. */
     fun part(shown: Size, screen: Size): Rect {
-        val now = shown * scale
-        val corner = corner(screen, now) + offset
+        val now = lies(shown, screen)
         return Rect(
-            maxOf(0f, -corner.x / now.width),
-            maxOf(0f, -corner.y / now.height),
-            minOf(1f, (screen.width - corner.x) / now.width),
-            minOf(1f, (screen.height - corner.y) / now.height),
+            maxOf(0f, -now.left / now.width),
+            maxOf(0f, -now.top / now.height),
+            minOf(1f, (screen.width - now.left) / now.width),
+            minOf(1f, (screen.height - now.top) / now.height),
         )
     }
 }

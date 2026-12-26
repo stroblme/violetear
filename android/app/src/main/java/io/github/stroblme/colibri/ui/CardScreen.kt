@@ -10,6 +10,7 @@ import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.WindowInsets
@@ -19,11 +20,13 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
-import androidx.compose.foundation.layout.navigationBars
+import androidx.compose.foundation.layout.navigationBarsIgnoringVisibility
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBarsIgnoringVisibility
 import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.GridItemSpan
 import androidx.compose.foundation.lazy.grid.LazyGridState
@@ -53,11 +56,11 @@ import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.layout.onPlaced
 import androidx.compose.ui.platform.LocalWindowInfo
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.semantics.contentDescription
@@ -100,11 +103,13 @@ private const val RESTS = 300L
  * The photos on the camera's card under their days, one of them full screen or a selection of them,
  * whose JPEGs are fetched into [model]'s library.
  */
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun CardScreen(state: RemoteState, model: LibraryModel, snackbar: SnackbarHostState, onClose: () -> Unit) {
     val card = state.card ?: Card()
     val library by model.state.collectAsState()
     val grid = rememberLazyGridState()
+    val grow = remember { Grow() }
     // The numbers name other photos once the card is opened anew.
     var open by remember(card.opened) { mutableStateOf<UInt?>(null) }
     var selected by remember(card.opened) { mutableStateOf(emptySet<UInt>()) }
@@ -118,10 +123,10 @@ fun CardScreen(state: RemoteState, model: LibraryModel, snackbar: SnackbarHostSt
     LaunchedEffect(card.opened, card.news) { if (card.news > 0) Remote.list(again = false, model::shots) }
     LaunchedEffect(library.photos) { Remote.list(again = true, model::shots) }
 
-    /** The photos in sight by their places, the one opened with those beside it. */
-    fun sight(): List<Int> = when (opened) {
-        null -> grid.layoutInfo.visibleItemsInfo.mapNotNull { (card.cells.getOrNull(it.index) as? Cell.Photo)?.at }
-        else -> listOf(opened, opened + 1, opened - 1).filter { it in card.shots.indices }
+    /** The photos in sight by their places, first the one opened and those beside it, whose tiles are there for it to go back to. */
+    fun sight(): List<Int> {
+        val beside = if (opened == null) emptyList() else listOf(opened, opened + 1, opened - 1).filter { it in card.shots.indices }
+        return beside + (grid.layoutInfo.visibleItemsInfo.mapNotNull { (card.cells.getOrNull(it.index) as? Cell.Photo)?.at } - beside.toSet())
     }
     val scope = rememberCoroutineScope()
     LifecycleStartEffect(card.shots, opened) {
@@ -144,16 +149,10 @@ fun CardScreen(state: RemoteState, model: LibraryModel, snackbar: SnackbarHostSt
     }
 
     BackHandler { if (selected.isNotEmpty()) selected = emptySet() else onClose() }
-    if (opened != null) {
-        CardPhoto(state, card.shots, opened, snackbar, onShow = { open = it }) {
-            open = null
-            grid.show(card.cells, it)
-        }
-        return
-    }
-    Surface {
+    Surface(Modifier.below(grow, opened != null)) {
         Box(Modifier.fillMaxSize()) {
-            Column(Modifier.fillMaxSize().statusBarsPadding()) {
+            // As in the library, so the grid does not move under a photo.
+            Column(Modifier.fillMaxSize().windowInsetsPadding(WindowInsets.statusBarsIgnoringVisibility)) {
                 ScreenBar("Photos on the card") { Action(R.drawable.ic_close, "Close", onClick = onClose) }
                 // Only where whoever looks waits for it, and its room stays.
                 Box(Modifier.fillMaxWidth().height(4.dp)) {
@@ -165,13 +164,13 @@ fun CardScreen(state: RemoteState, model: LibraryModel, snackbar: SnackbarHostSt
                             if (card.problem != null) Problem(card.problem) else if (card.end && !card.listing) Caption("No photos")
                         }
                     } else {
-                        CardGrid(card, grid, selected, onOpen = { open = it }, onSelect = { selected = it })
+                        CardGrid(card, grid, grow, selected, onOpen = { open = it }, onSelect = { selected = it })
                     }
                     Waiting(state)
                 }
             }
             Column(Modifier.align(Alignment.BottomCenter)) {
-                SnackbarHost(snackbar)
+                if (opened == null) SnackbarHost(snackbar)
                 Foot(state.fetch, "${chosen.size} selected, ${megabytes(chosen)}".takeIf { chosen.isNotEmpty() }) {
                     Remote.fetch(chosen)
                     selected = emptySet()
@@ -179,23 +178,30 @@ fun CardScreen(state: RemoteState, model: LibraryModel, snackbar: SnackbarHostSt
             }
         }
     }
+    if (opened != null) {
+        CardPhoto(state, card.shots, opened, grow, snackbar, onShow = { open = it }, onClose = { open = null }) { at ->
+            grid.show(card.cells, at)
+            card.shots[at].let { grow.aim(grid, it.number.toInt(), shows(it)) }
+        }
+    }
 }
 
 /**
- * [card]'s photos as the library's grid shows its own. A tap opens one, or picks it while any is
- * [selected], which a long press starts, and a finger that goes on from there picks the JPEGs it passes.
+ * [card]'s photos as the library's grid shows its own. A tap opens one, which [grow] takes out of its
+ * tile, or picks it while any is [selected], which a long press starts, and a finger that goes on from there picks the JPEGs it passes.
  */
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
-private fun CardGrid(card: Card, grid: LazyGridState, selected: Set<UInt>, onOpen: (UInt) -> Unit, onSelect: (Set<UInt>) -> Unit) {
+private fun CardGrid(card: Card, grid: LazyGridState, grow: Grow, selected: Set<UInt>, onOpen: (UInt) -> Unit, onSelect: (Set<UInt>) -> Unit) {
     val (columns, pinch) = rememberColumns(KEY, COLUMNS)
     val (sweep, follow) = rememberSweep(grid, card.cells, card.shots, selected, onSelect) { shot -> shot.number.takeIf { shot.jpeg != null } }
     // As large held sideways as upright.
     val across = LocalWindowInfo.current.containerSize.run { (columns * width.toFloat() / minOf(width, height)).roundToInt() }
     LazyVerticalGrid(
         columns = GridCells.Fixed(across),
-        modifier = pinch.fillMaxSize().then(follow),
+        modifier = pinch.fillMaxSize().onPlaced { grow.area = it }.then(follow),
         state = grid,
-        contentPadding = PaddingValues(bottom = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding() + FootRoom),
+        contentPadding = PaddingValues(bottom = WindowInsets.navigationBarsIgnoringVisibility.asPaddingValues().calculateBottomPadding() + FootRoom),
         cacheWindow = Ahead,
         horizontalArrangement = Arrangement.spacedBy(Gap),
         verticalArrangement = Arrangement.spacedBy(Gap),
@@ -212,10 +218,14 @@ private fun CardGrid(card: Card, grid: LazyGridState, selected: Set<UInt>, onOpe
                     val shot = card.shots[cell.at]
                     CardTile(
                         shot,
+                        grow,
                         shot.number in selected,
                         onTap = {
                             when {
-                                selected.isEmpty() -> onOpen(shot.number)
+                                selected.isEmpty() -> {
+                                    grow.begin(grid, shot.number.toInt(), shows(shot))
+                                    onOpen(shot.number)
+                                }
                                 shot.jpeg == null -> Remote.said(ONLY_JPEG)
                                 shot.number in selected -> onSelect(selected - shot.number)
                                 else -> onSelect(selected + shot.number)
@@ -232,11 +242,11 @@ private fun CardGrid(card: Card, grid: LazyGridState, selected: Set<UInt>, onOpe
 
 /** One photo's tile, whose picture is drawn as it comes, with nothing laid out again. */
 @Composable
-private fun CardTile(shot: CardShot, selected: Boolean, onTap: () -> Unit, onHold: () -> Unit) = Box(
+private fun CardTile(shot: CardShot, grow: Grow, selected: Boolean, onTap: () -> Unit, onHold: () -> Unit) = Box(
     Modifier.aspectRatio(1f)
-        .clip(MaterialTheme.shapes.extraSmall)
+        .tile(grow, shot.number.toInt(), MaterialTheme.shapes.extraSmall)
         .background(if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outlineVariant)
-        .drawBehind { Remote.preview(shot)?.let { cropped(it, selected, if (shot.jpeg == null) 0.4f else 1f) } }
+        .drawBehind { Remote.preview(shot)?.let { cropped(it, selected, shows(shot)) } }
         .combinedClickable(onLongClick = onHold, onLongClickLabel = "Select", onClick = onTap)
         .semantics {
             contentDescription = shot.name
@@ -256,6 +266,9 @@ private fun CardTile(shot: CardShot, selected: Boolean, onTap: () -> Unit, onHol
         )
     }
 }
+
+/** How much of [shot] its tile shows. */
+private fun shows(shot: CardShot) = if (shot.jpeg == null) DIM else 1f
 
 /** What marks [shot] in words, `null` for one there is only to fetch. */
 private fun mark(shot: CardShot): String? = if (shot.jpeg == null) "${kind(shot)} alone" else "In the library".takeIf { shot.held }
@@ -301,11 +314,21 @@ private fun Foot(fetch: Fetch?, chosen: String?, enabled: Boolean = true, color:
 }
 
 /**
- * The photo [at] its place among [shots] full screen on black, swiped sideways, each reported to
- * [onShow] by its number. Its small preview stands there until the large one comes.
+ * The photo [at] its place among [shots] full screen on black, as far as it [grow]s there, swiped
+ * sideways, each reported to [onShow] by its number. Its small preview stands there until the large
+ * one comes, and [aim] brings the tile of one into sight for it to go back to.
  */
 @Composable
-private fun CardPhoto(state: RemoteState, shots: List<CardShot>, at: Int, snackbar: SnackbarHostState, onShow: (UInt) -> Unit, onClose: (Int) -> Unit) {
+private fun CardPhoto(
+    state: RemoteState,
+    shots: List<CardShot>,
+    at: Int,
+    grow: Grow,
+    snackbar: SnackbarHostState,
+    onShow: (UInt) -> Unit,
+    onClose: () -> Unit,
+    aim: suspend (Int) -> Unit,
+) {
     val pager = rememberPagerState(at) { shots.size }
     val shot = shots[pager.currentPage.coerceAtMost(shots.lastIndex)]
     var bars by remember { mutableStateOf(true) }
@@ -317,15 +340,19 @@ private fun CardPhoto(state: RemoteState, shots: List<CardShot>, at: Int, snackb
         Remote.largePreview(shot)
     }
     DisposableEffect(Unit) { onDispose { Remote.largePreview(null) } }
-    BackHandler { onClose(pager.currentPage) }
-    BlackScreen(bars)
+    LaunchedEffect(pager.settledPage) { if (grow.part == 1f) aim(pager.settledPage) }
+    GrowBack(grow, aim = {
+        pager.rests()
+        aim(pager.currentPage)
+    }, onClose)
+    BlackScreen(bars || grow.closing, grow)
     // The light theme's accent would hardly show on the black.
     ColibriTheme(dark = true) {
-        Box(Modifier.fillMaxSize().background(Color.Black)) {
+        Box(Modifier.fillMaxSize().blackens(grow)) {
             HorizontalPager(pager, key = { shots[it].number.toInt() }, beyondViewportPageCount = 1, pageSpacing = 16.dp, userScrollEnabled = !zoomed) { page ->
-                Preview(shots[page], page == pager.settledPage, { zoomed = it }) { bars = !bars }
+                Preview(shots[page], grow, page == pager.settledPage, { zoomed = it }) { bars = !bars }
             }
-            AnimatedVisibility(bars, enter = fadeIn(), exit = fadeOut()) {
+            AnimatedVisibility(bars, Modifier.comes(grow), enter = fadeIn(), exit = fadeOut()) {
                 Column {
                     Column(Modifier.fillMaxWidth().background(Shade).statusBarsPadding().padding(horizontal = Gutter, vertical = 8.dp)) {
                         Text(shot.name, color = Color.White, style = MaterialTheme.typography.titleMedium, maxLines = 1)
@@ -336,7 +363,7 @@ private fun CardPhoto(state: RemoteState, shots: List<CardShot>, at: Int, snackb
             }
             Column(Modifier.align(Alignment.BottomCenter)) {
                 SnackbarHost(snackbar)
-                AnimatedVisibility(bars, enter = fadeIn(), exit = fadeOut()) {
+                AnimatedVisibility(bars, Modifier.comes(grow), enter = fadeIn(), exit = fadeOut()) {
                     Column {
                         Box(Modifier.fillMaxWidth().height(4.dp)) { if (Remote.awaited != null) LinearProgressIndicator(Modifier.fillMaxWidth()) }
                         val said = if (shot.jpeg == null) ONLY_JPEG else megabytes(listOf(shot))
@@ -353,14 +380,14 @@ private fun CardPhoto(state: RemoteState, shots: List<CardShot>, at: Int, snackb
  * place of the small one to the pixel, zoomed or not.
  */
 @Composable
-private fun Preview(shot: CardShot, current: Boolean, onZoomed: (Boolean) -> Unit, onTap: () -> Unit) {
+private fun Preview(shot: CardShot, grow: Grow, current: Boolean, onZoomed: (Boolean) -> Unit, onTap: () -> Unit) {
     val zoom = rememberZoom(shot.number, current, onZoomed)
     fun shown(screen: Size): Size {
         val picture = Remote.preview(shot, larger = true) ?: return screen
         val own = picture.width.toFloat() / picture.height
         return Size(lies(own, shot.shape) ?: own, 1f).fitting(screen)
     }
-    Canvas(Modifier.fillMaxSize().semantics { contentDescription = shot.name }.zooms(shot.number, zoom, ::shown, onTap).zoomed(zoom)) {
+    Canvas(Modifier.fillMaxSize().semantics { contentDescription = shot.name }.zooms(shot.number, zoom, ::shown, onTap).zoomed(zoom, grow, ::shown)) {
         val picture = Remote.preview(shot, larger = true) ?: return@Canvas
         val shown = shown(size)
         drawImage(picture.asImageBitmap(), dstOffset = corner(size, shown).round(), dstSize = shown.toIntSize())

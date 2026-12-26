@@ -10,13 +10,14 @@ import androidx.compose.foundation.gestures.calculateZoom
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.asPaddingValues
 import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.navigationBars
+import androidx.compose.foundation.layout.navigationBarsIgnoringVisibility
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.grid.GridCells
@@ -40,7 +41,6 @@ import androidx.compose.runtime.snapshotFlow
 import androidx.compose.runtime.snapshots.Snapshot
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.RoundRect
@@ -53,6 +53,7 @@ import androidx.compose.ui.graphics.drawscope.clipPath
 import androidx.compose.ui.graphics.drawscope.inset
 import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.onPlaced
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.res.painterResource
@@ -87,21 +88,24 @@ private val Slop = 16.dp
 internal val Ahead = LazyLayoutCacheWindow(aheadFraction = 0.5f, behindFraction = 0.25f, isNonScrollCachingEnabled = false)
 
 /** How round a tile's corners are, the theme's `extraSmall` (user decision 2026-12-25). */
-private val Corner = 8.dp
+internal val Corner = 8.dp
 
 /** The gap between two tiles. */
 internal val Gap = 2.dp
 
 /**
  * [state]'s photos as square tiles under their capture days, scrolled as [grid] says and [way]
- * learns. A tap opens one, or selects it while any is [selected], which a long press starts, and a
- * finger that goes on from there selects the photos it passes.
+ * learns. A tap opens one, which [grow] takes out of its tile, or selects it while any is
+ * [selected], which a long press starts, and a finger that goes on from there selects the photos it
+ * passes.
  */
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
-fun Grid(
+internal fun Grid(
     state: LibraryState,
     grid: LazyGridState,
     way: Way,
+    grow: Grow,
     pictures: Pictures,
     selected: Set<String>,
     onOpen: (String) -> Unit,
@@ -110,9 +114,9 @@ fun Grid(
     val (columns, pinch) = rememberColumns(KEY, COLUMNS)
     val (sweep, follow) = rememberSweep(grid, state.cells, state.photos, selected, onSelect) { it.rel }
     KeepPlace(state, grid)
-    BoxWithConstraints(Modifier.fillMaxSize().then(pinch)) {
+    BoxWithConstraints(Modifier.fillMaxSize().onPlaced { grow.area = it }.then(pinch)) {
         val edge = constraints.maxWidth / columns
-        val foot = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding() + BarRoom
+        val foot = WindowInsets.navigationBarsIgnoringVisibility.asPaddingValues().calculateBottomPadding() + BarRoom
         val (header, gap) = with(LocalDensity.current) { MaterialTheme.typography.labelMedium.lineHeight.roundToPx() + 32.dp.roundToPx() to Gap.roundToPx() }
         val tops = remember(state.cells, columns, constraints.maxWidth, header) {
             // The grid gives what a row's width leaves over to its first tiles, so its height is rounded up.
@@ -149,11 +153,15 @@ fun Grid(
                             photo,
                             state.root.orEmpty(),
                             edge,
+                            grow,
                             pictures,
                             photo.rel in selected,
                             onTap = {
                                 when {
-                                    selected.isEmpty() -> onOpen(photo.rel)
+                                    selected.isEmpty() -> {
+                                        grow.begin(grid, photo.rel, shows(photo))
+                                        onOpen(photo.rel)
+                                    }
                                     photo.rel in selected -> onSelect(selected - photo.rel)
                                     else -> onSelect(selected + photo.rel)
                                 }
@@ -215,11 +223,8 @@ private fun Cell.key(photos: List<PhotoRow>): String = when (this) {
     is Cell.Photo -> photos[at].rel
 }
 
-/** Bring the photo [at] its place among those [cells] show into view where it is not, as Back from it does. */
-fun LazyGridState.show(cells: List<Cell>, at: Int) {
-    val cell = cells.indexOf(Cell.Photo(at))
-    if (cell >= 0 && layoutInfo.visibleItemsInfo.none { it.index == cell }) requestScrollToItem(cell)
-}
+/** How much of [photo] its tile shows. */
+internal fun shows(photo: PhotoRow): Float = if (photo.flag == Flag.REJECT) DIM else 1f
 
 /**
  * Keep the first photo in view where it is as the list changes around it, however many land above
@@ -253,6 +258,7 @@ private fun Tile(
     photo: PhotoRow,
     root: String,
     edge: Int,
+    grow: Grow,
     pictures: Pictures,
     selected: Boolean,
     onTap: () -> Unit,
@@ -271,11 +277,11 @@ private fun Tile(
     Box(
         Modifier
             .aspectRatio(1f)
-            .clip(MaterialTheme.shapes.extraSmall)
+            .tile(grow, photo.rel, MaterialTheme.shapes.extraSmall)
             .background(if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outlineVariant)
             .drawBehind {
                 // One selected lies inset on the accent, which shows whatever its colours are.
-                picture.value?.let { cropped(it, selected, if (photo.flag == Flag.REJECT) 0.4f else 1f) }
+                picture.value?.let { cropped(it, selected, shows(photo)) }
             }
             .combinedClickable(onLongClick = onHold, onLongClickLabel = "Select", onClick = onTap)
             .semantics {

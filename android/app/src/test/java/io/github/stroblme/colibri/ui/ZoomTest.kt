@@ -32,6 +32,15 @@ class ZoomTest {
     }
 
     @Test
+    fun `a photo comes out of its tile as the tile crops it and goes to where a zoom has it`() {
+        val tile = Rect(700f, 300f, 1000f, 600f)
+        val from = covering(tile, shown, screen)
+        assertEquals("as high as the tile and past it to both sides", Rect(600f, 300f, 1100f, 600f), from.lies(shown, screen))
+        val zoom = Zoom(3f, Offset(200f, -100f))
+        assertEquals(listOf(from, Zoom(1.75f, Offset(275f, -325f)), zoom), listOf(0f, 0.5f, 1f).map { lerp(from, zoom, it) })
+    }
+
+    @Test
     fun `a photo is turned upright by its EXIF and back to how its file holds it`() {
         // The top of the file's left half, which each orientation puts into another corner.
         val stored = Rect(0f, 0f, 0.5f, 0.25f)
