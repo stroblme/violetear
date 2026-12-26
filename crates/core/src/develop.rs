@@ -859,6 +859,83 @@ mod tests {
         }
     }
 
+    /// A photo without colour comes out with red, green and blue equal in every pixel, whether it
+    /// was taken out of it or never there, in a preview, a part and what a save writes.
+    #[test]
+    fn a_photo_without_colour_comes_out_grey() {
+        let grey = |bytes: &[u8]| {
+            bytes
+                .as_chunks::<4>()
+                .0
+                .iter()
+                .all(|p| p[0] == p[1] && p[1] == p[2])
+        };
+        let grey16 = |v: &[u16]| {
+            v.as_chunks::<4>()
+                .0
+                .iter()
+                .all(|p| p[0] == p[1] && p[1] == p[2])
+        };
+        let colourful = paint(320, 200, |x, y| {
+            let (x, y) = (x as f32 / 319.0, y as f32 / 199.0);
+            [
+                x * x,
+                y * y * 0.9 + 0.01 * noise(x.to_bits(), 3, 1),
+                0.7 * x * (1.0 - y),
+            ]
+        });
+        // Every 8-bit level of a grey JPEG as the decoder hands it out.
+        let levels = image::RgbImage::from_fn(256, 8, |x, _| image::Rgb([x as u8; 3]));
+        let levels = Rgba32F {
+            width: 256,
+            height: 8,
+            data: crate::color::to_linear(&levels.into(), &mut None),
+        };
+        let mut black_and_white = Params::default();
+        black_and_white.color.saturation = -1.0;
+        black_and_white.tone.contrast = 0.15;
+        let graded = Params {
+            exposure: 0.37,
+            detail: busy().detail,
+            tone: busy().tone,
+            color: Color {
+                vibrance: 1.0,
+                saturation: 1.0,
+                ..Color::default()
+            },
+            rolloff: 0.4,
+            geometry: Geometry {
+                straighten: 1.5,
+                ..Geometry::default()
+            },
+            ..Params::default()
+        };
+        for (name, input, params) in [
+            ("taken out", &colourful, &black_and_white),
+            ("never there", &levels, &graded),
+        ] {
+            let mut pipeline = Pipeline::new(input.clone());
+            let shown = pipeline.render(params).clone();
+            assert!(grey(&crate::color::to_srgb8(&shown)), "a preview, {name}");
+            let out = [20, 2, 100, 4];
+            let mut part = Pipeline::part(input, 1.0, LensInfo::default(), params, out).unwrap();
+            assert!(
+                grey(&crate::color::to_srgb8(part.render(params))),
+                "a part, {name}"
+            );
+            let mut saved = input.clone();
+            apply(&mut saved, params, &LensInfo::default());
+            assert!(
+                grey(&crate::color::to_srgb8_exact(&saved)),
+                "an 8-bit save, {name}"
+            );
+            assert!(
+                grey16(&crate::color::to_srgb16(&saved)),
+                "a 16-bit save, {name}"
+            );
+        }
+    }
+
     #[test]
     fn plus_one_ev_doubles_linear_values_below_the_rolloff() {
         let input = Rgba32F {

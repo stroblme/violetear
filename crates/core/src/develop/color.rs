@@ -85,8 +85,12 @@ pub(super) struct Oklab {
 }
 
 impl Oklab {
+    /// The cone responses are scaled so that white has all three at 1, each row's sum, since
+    /// Ottosson fitted them to a white a shade off Rec.2020's, under which a colour whose chroma
+    /// was taken out came back 0.1 % off grey, a level in one pixel of ten.
     pub(super) fn new() -> Oklab {
-        let to_lms = mul(&XYZ_TO_LMS, &REC2020_TO_XYZ);
+        let to_lms =
+            mul(&XYZ_TO_LMS, &REC2020_TO_XYZ).map(|row| row.map(|v| v / row.iter().sum::<f64>()));
         Oklab {
             to_lms: to_f32(&to_lms),
             to_lab: to_f32(&LMS_TO_LAB),

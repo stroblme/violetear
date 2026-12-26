@@ -279,7 +279,14 @@ pub(crate) fn to_srgb16(pixels: &Rgba32F) -> Vec<u16> {
     to_srgb(pixels, true, |v| (v * 65535.0).round() as u16)
 }
 
-/// `pixels` converted to sRGB, clipped to 0–1 and quantised value by value.
+/// How far a colour's channels may lie apart in linear light and still count as none, as a share
+/// of the largest, or of [`GREY_FLOOR`] below it. It is about one 16-bit level at white and half
+/// one at black, and what the engine's f32 maths leaves of a grey stays under it.
+const GREY: f32 = 3e-5;
+const GREY_FLOOR: f32 = 0.02;
+
+/// `pixels` converted to sRGB, clipped to 0–1 and quantised value by value, a pixel without colour
+/// to three equal values, which the noise in its last digits could round apart otherwise.
 fn to_srgb<T: Copy + Default + Send>(
     pixels: &Rgba32F,
     precise: bool,
@@ -299,8 +306,14 @@ fn to_srgb<T: Copy + Default + Send>(
             transform
                 .transform(linear, &mut encoded)
                 .expect("whole pixels");
-            for (o, v) in out.iter_mut().zip(encoded) {
-                *o = quantise(v.clamp(0.0, 1.0));
+            let pixels = (encoded.as_chunks_mut::<4>().0.iter_mut()).zip(linear.as_chunks::<4>().0);
+            for (out, (encoded, &[r, g, b, _])) in out.as_chunks_mut::<4>().0.iter_mut().zip(pixels)
+            {
+                let (low, high) = (r.min(g).min(b), r.max(g).max(b));
+                if high - low <= GREY * high.max(GREY_FLOOR) {
+                    (encoded[0], encoded[2]) = (encoded[1], encoded[1]);
+                }
+                *out = encoded.map(|v| quantise(v.clamp(0.0, 1.0)));
             }
         });
     out
