@@ -2,7 +2,8 @@
 //! LensFun profile, and a manual vignetting amount.
 //!
 //! The profile is looked up in LensFun's database by the camera and lens the EXIF names, or by a
-//! camera with a fixed lens alone, as darktable's lens correction module looks it up, through the
+//! camera with a fixed lens alone, as darktable's lens correction module looks it up
+//! (`src/iop/lens.cc`, GPL-3.0-or-later), through the
 //! `lensfun` crate, a pure-Rust port of the library (LGPL-3.0) with its database (CC-BY-SA 3.0, by
 //! the LensFun contributors).
 //! Each output pixel finds where its light fell, the distortion model mapping it into the source
@@ -110,8 +111,8 @@ pub(super) fn database() -> Option<&'static lensfun::Database> {
     DATABASE.get_or_init(read).as_ref()
 }
 
-/// The profile of the lens `info` names, or of its camera's fixed lens where it names none, `None`
-/// where LensFun holds none. The database is read on the first call.
+/// The profile of the lens `info` names, or of its camera's fixed lens where it names none or one
+/// LensFun does not know, `None` where LensFun holds none. The database is read on the first call.
 pub(super) fn find(info: &LensInfo) -> Option<Profile> {
     if info.lens.is_empty() && info.model.is_empty() {
         return None;
@@ -121,13 +122,11 @@ pub(super) fn find(info: &LensInfo) -> Option<Profile> {
         .find_cameras(Some(&info.make), &info.model)
         .into_iter()
         .next();
-    let lens = match info.lens.is_empty() {
-        true => fixed_lens(database, camera?, info)?,
-        false => database
-            .find_lenses(camera, &info.lens)
-            .into_iter()
-            .next()?,
+    let named = match info.lens.as_str() {
+        "" => None,
+        name => database.find_lenses(camera, name).into_iter().next(),
     };
+    let lens = named.or_else(|| fixed_lens(database, camera?, info))?;
     // A prime's focal length goes without saying, a zoom's does not.
     let prime = (lens.focal_min == lens.focal_max).then_some(lens.focal_min);
     Some(Profile {
@@ -142,6 +141,10 @@ pub(super) fn find(info: &LensInfo) -> Option<Profile> {
 /// own, whose name starts in lower case, and only one lens on it leaves no doubt. The camera's name
 /// has to be the photo's to the letter, as the lookup also returns similar ones, and a lens
 /// calibrated at one focal length has to be the photo's, since a phone gives all its cameras one name.
+///
+/// A lens to clip onto a phone, as the only ones LensFun holds for the Galaxy S7 edge and the
+/// Note 8 are, is no built-in one. Its photos have the phone's own focal length, so only its name
+/// says so.
 fn fixed_lens<'a>(
     database: &'a lensfun::Database,
     camera: &lensfun::Camera,
@@ -154,8 +157,14 @@ fn fixed_lens<'a>(
     let [lens] = database.find_lenses(Some(camera), "")[..] else {
         return None;
     };
+    if lens.model.contains("wide angle lens") {
+        return None;
+    }
     let focal = info.focal_mm?;
-    let (least, most) = range(lens.calib_distortion.iter().map(|c| c.focal));
+    let calibrated = (lens.calib_distortion.iter().map(|c| c.focal))
+        .chain(lens.calib_tca.iter().map(|c| c.focal))
+        .chain(lens.calib_vignetting.iter().map(|c| c.focal));
+    let (least, most) = range(calibrated);
     (least < most || (focal / least - 1.0).abs() < 0.1).then_some(lens)
 }
 
@@ -602,6 +611,58 @@ mod tests {
         assert_eq!(name("samsung", "SM-G991B", 5.4), None);
         assert_eq!(name("SONY", "DSC-RX100M99", 8.8), None);
         assert_eq!(name("Canon", "Canon EOS R6", 24.0), None);
+    }
+
+    /// Every camera of the database with a mount and a lens of its own gets that lens whether its
+    /// EXIF names none or one LensFun does not know, but for the two whose only lens is one to clip
+    /// on. The three whose lens was calibrated on a sensor more than 4 % smaller get none, as
+    /// LensFun's own rule for the crop factor has it, since the calibration says nothing of the
+    /// corners a larger sensor sees.
+    #[test]
+    fn a_fixed_lens_camera_gets_its_only_lens_whatever_its_exif_names() {
+        let database = database().unwrap();
+        let (mut found, mut without) = (0, Vec::new());
+        for camera in &database.cameras {
+            let own = (database.lenses.iter()).filter(|l| l.mounts.contains(&camera.mount));
+            let own: Vec<_> = own.collect();
+            let [lens] = own[..] else { continue };
+            if !camera.mount.starts_with(|c: char| c.is_ascii_lowercase()) {
+                continue;
+            }
+            let focal = (lens.calib_distortion.first().map(|c| c.focal))
+                .or(lens.calib_tca.first().map(|c| c.focal))
+                .or(lens.calib_vignetting.first().map(|c| c.focal));
+            let named = |name: &str| {
+                find(&LensInfo {
+                    make: camera.maker.clone(),
+                    model: camera.model.clone(),
+                    lens: name.into(),
+                    focal_mm: focal,
+                    ..LensInfo::default()
+                })
+                .map(|p| p.lens.model.as_str())
+            };
+            let got = [named(""), named("24-70mm F1.8-2.8")];
+            assert_eq!(got[0], got[1], "{}", camera.model);
+            match got[0] {
+                Some(got) => {
+                    assert_eq!(got, lens.model);
+                    found += 1;
+                }
+                None => without.push(camera.model.as_str()),
+            }
+        }
+        assert_eq!(found, 352);
+        assert_eq!(
+            without,
+            [
+                "Canon DIGITAL IXUS 95 IS",
+                "Kodak CX7525 Zoom Digital Camera",
+                "D-Lux 3",
+                "SM-G935F",
+                "SM-N950U",
+            ]
+        );
     }
 
     #[test]
