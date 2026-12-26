@@ -482,7 +482,7 @@ fn an_older_index_reads_each_file_again_in_a_few_parts() {
         &[0; (70 << 10) - 8],
     ]
     .concat();
-    write("MVI_2.MP4", &[media.repeat(9), clip].concat()).unwrap();
+    write("MVI_2.MP4", &[media.repeat(40), clip].concat()).unwrap();
     // 2025-08-03 06:43:56 UTC again, and a camera's own clock.
     let mkv = colibri_core::testing::mkv(775_896_236_000_000_000);
     let avi = colibri_core::testing::avi("Sun Aug  3 08:43:56 2025");
@@ -570,6 +570,49 @@ fn an_older_index_reads_each_file_again_in_a_few_parts() {
     dav.forget();
     assert!(library.walk().unwrap().is_none());
     assert_eq!(dav.requests().len(), 1);
+}
+
+/// A long clip's movie box holds a table of some hundred kilobytes for each of its tracks, and
+/// the camera's own box with the local time stands behind them all, while one in fragments holds
+/// nothing but media after its movie box, so none of them is asked for.
+#[test]
+fn a_long_clip_states_the_time_it_states_on_the_disk() {
+    let boxed = |kind: &[u8], body: &[u8]| {
+        [&(body.len() as u32 + 8).to_be_bytes()[..], kind, body].concat()
+    };
+    let track = boxed(b"trak", &boxed(b"mdia", &vec![0; 100 << 10]));
+    let xml =
+        br#"<NonRealTimeMeta><CreationDate value="2025-08-03T12:28:56+05:45"/></NonRealTimeMeta>"#;
+    let stated = [
+        &[0; 4][..],
+        &boxed(b"hdlr", &[0; 25]),
+        &boxed(b"xml ", &[&[0; 4], &xml[..]].concat()),
+    ];
+    let said = [vec![track; 9], vec![boxed(b"meta", &stated.concat())]].concat();
+    let scratch = tempfile::tempdir_in("/tmp").unwrap();
+    let root = scratch.path().join("library");
+    std::fs::create_dir_all(&root).unwrap();
+    let clip = colibri_core::testing::mp4(3_837_048_236, &said);
+    std::fs::write(root.join("C0001.MP4"), clip).unwrap();
+    let fragment = [boxed(b"moof", &[0; 90]), boxed(b"mdat", &[0; 70 << 10])].concat();
+    let clip = colibri_core::testing::mp4(3_837_048_236, &[]);
+    std::fs::write(root.join("C0002.MP4"), [clip, fragment.repeat(20)].concat()).unwrap();
+    let dav = Dav::start(&root, true);
+    let cache = scratch.path().join("cache");
+    let (library, events) =
+        DavLibrary::open_with(&dav.url, "test", "secret", &cache, HOUR).unwrap();
+    wait(&events, |e| *e == Event::Walked);
+    let photos = library.photos_under("", &Query::default()).unwrap();
+    let here = |name: &str| colibri_core::exif::read(&root.join(name)).unwrap();
+    // Nepal's, which no machine that tests this stands in.
+    assert_eq!(here("C0001.MP4").zone.unwrap().to_string(), "+05:45");
+    for photo in photos {
+        assert!(photo.exif.taken.is_some());
+        assert_eq!(photo.exif, here(&photo.rel));
+    }
+    let requests = dav.requests();
+    let parts = requests.iter().filter(|r| r.path.contains("C0002"));
+    assert_eq!(parts.count(), 2, "its head and its movie box");
 }
 
 #[test]

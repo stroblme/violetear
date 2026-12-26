@@ -192,7 +192,8 @@ fn spelled(text: &str) -> Option<NaiveDateTime> {
     time.filter(|time| likely(&time.and_utc()))
 }
 
-/// The boxes in `within` by their kind and where their bodies lie, up to one that does not fit.
+/// The boxes in `within` by their kind and where their bodies lie, up to one that does not fit or
+/// the first fragment of a movie in fragments, which hold its media alone, one behind the other.
 fn boxes(file: &mut (impl Read + Seek), within: Range<u64>) -> Vec<([u8; 4], Range<u64>)> {
     let mut found = Vec::new();
     let mut at = within.start;
@@ -200,6 +201,7 @@ fn boxes(file: &mut (impl Read + Seek), within: Range<u64>) -> Vec<([u8; 4], Ran
         && found.len() < MOST
         && let Some((kind, body)) = box_at(file, at)
         && body.end <= within.end
+        && &kind != b"moof"
     {
         at = body.end;
         found.push((kind, body));

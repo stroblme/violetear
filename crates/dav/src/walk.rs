@@ -48,10 +48,11 @@ const HEAD: u64 = 64 << 10;
 /// read wherever they lie.
 const GROWN: u64 = 1 << 20;
 
-/// The parts of [`HEAD`] bytes a video or a TIFF is read in at most, half a megabyte of it. A
-/// video's head, its movie box, what lies after a long track in that and a camera's own box behind
-/// it take four or five, and one whose movie box they do not reach stays undated.
-pub(crate) const PARTS: usize = 8;
+/// The parts of [`HEAD`] bytes a video or a TIFF is read in at most, two megabytes of it. A
+/// video's head, its movie box, what lies after each long track in that and a camera's own box
+/// behind it take four or five of most, and of a long clip one more for each track it has beside.
+/// One whose movie box they do not reach stays undated.
+pub(crate) const PARTS: usize = 32;
 
 /// What a walk wrote, as it told it: the photos whose rows it wrote, read first, and those whose
 /// rows it deleted.
