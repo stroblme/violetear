@@ -610,7 +610,7 @@ fn photos_in(folder: &std::path::Path) -> Vec<std::path::PathBuf> {
 }
 
 /// Launch colibri again on `paths`, which hands them to this instance.
-fn launch(paths: &[&std::path::Path]) {
+pub(super) fn launch(paths: &[&std::path::Path]) {
     let exe = std::env::current_exe().unwrap_or_default();
     if let Err(e) = std::process::Command::new(exe).args(paths).spawn() {
         fail("single", &format!("cannot launch colibri again: {e}"));

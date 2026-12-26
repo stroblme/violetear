@@ -105,6 +105,14 @@ impl Window {
             }
             return true;
         }
+        // A folder a second launch names while the window asks what to give up, a window that
+        // closes among them, opens in a window of its own, so the question stands as it was.
+        if self.asks() && !crate::shell::elsewhere(address) && !self.is_open(address) {
+            if let Some(beside) = self.shell.window_beside(self) {
+                go(&beside);
+            }
+            return false;
+        }
         let replace = self.here.get() && self.library().is_some() && !self.is_open(address);
         if crate::shell::elsewhere(address) {
             self.replace.set(replace);

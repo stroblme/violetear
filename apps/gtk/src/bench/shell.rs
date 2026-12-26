@@ -445,6 +445,12 @@ async fn leave(window: &Rc<Window>) {
     if shell(window, Some(31)).await.is_none() {
         return fail(window, "the second sleep never ran");
     }
+    if !launched(window, &root).await {
+        return fail(
+            window,
+            "a folder a second launch named over a question never opened, or took the question or a shell with it",
+        );
+    }
     // A library elsewhere that lands while the window asks is let go with a word.
     let served = Dav::start(&root, true);
     let address = served.url.trim_end_matches('/');
@@ -583,6 +589,36 @@ async fn leave(window: &Rc<Window>) {
         );
     }
     quit(&window.window.downgrade());
+}
+
+/// Name the folder `root` to a second launch while `window`, closing, asks about its two shells,
+/// and answer whether it opened in a window of its own, closed again here, with the question left
+/// standing and both shells kept.
+async fn launched(window: &Rc<Window>, root: &Path) -> bool {
+    window.window.close();
+    let Some(asks) = question(window).await else {
+        return false;
+    };
+    super::windows::launch(&[root]);
+    let address = root.display().to_string();
+    let open = until(Duration::from_secs(10), || {
+        window.shell.window_of(&address).filter(|_| WALKED.get())
+    });
+    let open = open.await;
+    let stands = window.window.visible_dialog().as_ref() == Some(asks.upcast_ref());
+    if let Some(open) = &open {
+        open.window.close();
+    }
+    answer(&asks, "cancel");
+    let closed = until(Duration::from_secs(5), || {
+        (window.shell.windows().len() == 1).then_some(())
+    });
+    let closed = closed.await.is_some() && settled(window).await.is_some();
+    // The walk the last step waits for is that of the folder opened in this window.
+    WALKED.set(false);
+    let (beside, kept) = (open.is_some(), window.terminals().len());
+    println!("bench shell launched beside={beside} stands={stands} kept={kept}");
+    beside && stands && closed && kept == 2 && window.library().is_none()
 }
 
 /// Ask for the library at `address`, one elsewhere, in place of the one open, as Shift+Return

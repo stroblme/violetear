@@ -292,7 +292,8 @@
 //!   `bench shell ended held=<n> recorded=<n> tabs=<n>` as the holder and the state directory list
 //!   what is left, ending the holder with `fuser -k` on its lock. `hold` runs the query and stays, for a picture.
 //!   `leave`, `quit` and `idle` start without a library on a copy named `copy` in the scratch
-//!   directory and print `bench shell landing=<question> kept=<n> library=<bool>` as a library
+//!   directory and print `bench shell launched beside=<bool> stands=<bool> kept=<n>` as a second
+//!   launch names a folder while the closing window asks, `bench shell landing=<question> kept=<n> library=<bool>` as a library
 //!   elsewhere lands over their shells, `bench shell leave closing=<question> opening=<question>
 //!   kept=<n> library=<bool> opened=<bool> tabs=<n>` and `bench shell closing <question>` as the window
 //!   closes and a library opens over their shells, and without `colibri-cli` `bench shell cancelled
