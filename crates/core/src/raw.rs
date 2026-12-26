@@ -21,9 +21,9 @@ use std::sync::Arc;
 use chrono::{FixedOffset, NaiveDateTime};
 use image::metadata::Orientation;
 use image::{DynamicImage, Rgba32FImage};
-use rawler::decoders::{Decoder, RawDecodeParams, RawMetadata, WellKnownIFD};
+use rawler::decoders::{Decoder, FormatHint, RawDecodeParams, RawMetadata, WellKnownIFD};
 use rawler::formats::tiff::reader::TiffReader as _;
-use rawler::formats::tiff::{GenericTiffReader, IFD, Rational};
+use rawler::formats::tiff::{GenericTiffReader, IFD, Rational, Value};
 use rawler::imgop::sensor::xtrans::markesteijn::XTransMarkesteijnDemosaic;
 use rawler::imgop::sensor::{Demosaic, SensorType};
 use rawler::imgop::{Dim2, Point, Rect};
@@ -31,8 +31,8 @@ use rawler::lens::LensDescription;
 use rawler::pixarray::PixF32;
 use rawler::rawimage::RawPhotometricInterpretation;
 use rawler::rawsource::RawSource;
-use rawler::tags::{DngTag, TiffCommonTag};
-use rawler::{RawImage, RawImageData};
+use rawler::tags::{DngTag, ExifTag, TiffCommonTag};
+use rawler::{CFA, RawImage, RawImageData};
 use rayon::prelude::*;
 
 use crate::decode::{Decoded, Rgba32F, Source};
@@ -127,10 +127,17 @@ pub(crate) fn develop(path: &Path, half: bool) -> Result<Decoded> {
             return Err("its lossless JPEG restarts, which is not decoded yet".to_string());
         }
         let curves = ifd.and_then(|ifd| curves(&ifd));
-        if raw.wb_coeffs[0].is_nan()
+        let hint = decoder.format_hint();
+        if (raw.wb_coeffs[0].is_nan() || hint == FormatHint::KDC)
             && let Some(wb) = kodak_balance(&file)
         {
             raw.wb_coeffs = wb;
+        }
+        if matches!(hint, FormatHint::KDC | FormatHint::ORF)
+            && let RawPhotometricInterpretation::Cfa(config) = &mut raw.photometric
+            && let Some(cfa) = mosaic(&file)
+        {
+            config.cfa = cfa;
         }
         let meta = decoder.raw_metadata(&file, &params).ok();
         // The metadata's, as the embedded preview is turned by.
@@ -397,19 +404,47 @@ fn white_balance(coeffs: [f32; 4], daylight: [f32; 3]) -> [f32; 3] {
     gains.map(|v| v / least)
 }
 
-/// The white balance of the Kodak DCR in `file`, which rawler reads only where Kodak's software
-/// wrote one, so four of five samples come without. The camera notes the preset it was set to and
-/// a level each of red, green and blue for every preset, as dcraw reads them.
+/// The white balance of the Kodak DCR or KDC in `file`, which rawler reads of a DCR only where
+/// Kodak's software wrote one, so four of five samples come without, and of a KDC from a place that
+/// not every camera keeps it in. The camera notes the preset it was set to and a level each of red,
+/// green and blue for every preset, as dcraw reads them.
 fn kodak_balance(file: &RawSource) -> Option<[f32; 4]> {
-    const PRESET: u16 = 1020;
-    const LEVELS: u16 = 2120;
     let tiff = GenericTiffReader::new_with_buffer(file.buf(), 0, 0, None).ok()?;
-    let at = (tiff.root_ifd().get_entry(TiffCommonTag::KodakIFD)?).force_u32(0);
-    let notes = IFD::new(&mut file.reader(), at, 0, 0, tiff.get_endian(), &[]).ok()?;
-    let preset = notes.get_entry(PRESET)?.force_u16(0);
-    let levels = notes.get_entry(LEVELS.checked_add(preset)?)?;
-    let [r, g, b] = [0, 1, 2].map(|c| 2048.0 / levels.force_f32(c));
+    let notes = |tag: TiffCommonTag| {
+        let at = tiff.root_ifd().get_entry(tag)?.force_u32(0);
+        IFD::new(&mut file.reader(), at, 0, 0, tiff.get_endian(), &[]).ok()
+    };
+    let gains = if let Some(notes) = notes(TiffCommonTag::KodakIFD) {
+        const PRESET: u16 = 1020;
+        const LEVELS: u16 = 2120;
+        let preset = notes.get_entry(PRESET)?.force_u16(0);
+        let levels = notes.get_entry(LEVELS.checked_add(preset)?)?;
+        [0, 1, 2].map(|c| 2048.0 / levels.force_f32(c))
+    } else {
+        const PRESET: u16 = 64013;
+        const GAINS: [u16; 7] = [64037, 64040, 64039, 64041, 0, 0, 64042];
+        let notes = notes(TiffCommonTag::KdcIFD)?;
+        let preset = notes.get_entry(PRESET)?.force_usize(0);
+        let gains = notes.get_entry(*GAINS.get(preset)?)?;
+        [0, 1, 2].map(|c| gains.force_f32(c))
+    };
+    let [r, g, b] = gains;
     Some([r, g, b, f32::NAN])
+}
+
+/// The mosaic the ORF or KDC in `file` says its sensor has, in the EXIF's `CFAPattern` or in
+/// Kodak's own. rawler goes by a table of cameras, which is wrong for an E-10 and a Z981 and for
+/// the high-resolution shots of an E-M5 II and a PEN-F.
+fn mosaic(file: &RawSource) -> Option<CFA> {
+    const KODAKS: u16 = 64777;
+    let tiff = GenericTiffReader::new_with_buffer(file.buf(), 0, 0, None).ok()?;
+    let colors = match tiff.find_first_ifd_with_tag(ExifTag::CFAPattern) {
+        // After how many colours it repeats across and down.
+        Some(exif) => exif.get_entry(ExifTag::CFAPattern)?.get_data().get(4..)?,
+        None => (tiff.find_first_ifd_with_tag(KODAKS)?.get_entry(KODAKS)?).get_data(),
+    };
+    let bayer = colors.len() == 4 && colors.iter().all(|&color| color < 3);
+    bayer.then(|| CFA::new_from_tag(&Value::Byte(colors.to_vec())))
 }
 
 /// The matrix from the camera's white-balanced colours to linear Rec.2020, from its D65 colour
@@ -882,35 +917,69 @@ mod tests {
         assert_eq!(unnamed, [2.0, 1.0, 1.5], "daylight's");
     }
 
-    /// A Kodak's directory of notes as its DCRs hold it, set to its second preset.
+    /// A big-endian TIFF of `entries`, a tag, its type, count and value or where that lies, with a
+    /// second directory of `notes` at byte 256 and `data` at 512.
+    fn tiff(entries: &[[u32; 4]], notes: &[[u32; 4]], data: &[u8]) -> Vec<u8> {
+        let mut out = b"MM\0*\0\0\0\x08".to_vec();
+        for (at, directory) in [(8, entries), (256, notes)] {
+            out.resize(at, 0);
+            out.extend((directory.len() as u16).to_be_bytes());
+            for &[tag, ty, count, value] in directory {
+                out.extend([tag as u16, ty as u16].iter().flat_map(|v| v.to_be_bytes()));
+                out.extend([count, value].iter().flat_map(|v| v.to_be_bytes()));
+            }
+        }
+        out.resize(512, 0);
+        [&out, data].concat()
+    }
+
+    /// A Kodak's directory of notes as its DCRs hold it and as its KDCs do, set to the second and
+    /// to the last preset, whose tags do not follow the presets' order.
     #[test]
     fn a_kodaks_white_balance_is_its_presets() {
-        let entry = |tag: u16, ty: u16, count: u32, value: u32| {
-            [
-                &tag.to_be_bytes()[..],
-                &ty.to_be_bytes(),
-                &count.to_be_bytes(),
-                &value.to_be_bytes(),
-            ]
-            .concat()
+        let [short, long, rational] = [3, 4, 5];
+        let levels = [1024, 1, 2048, 1, 1365, 1].map(u32::to_be_bytes).concat();
+        let dcr = tiff(
+            &[[0x8290, long, 1, 256]],
+            &[
+                [1020, short, 1, 1 << 16],
+                [2120, rational, 3, 0],
+                [2121, rational, 3, 512],
+            ],
+            &levels,
+        );
+        let gains = [0x2_0000, 0x1_0000, 0x1_8000]
+            .map(u32::to_be_bytes)
+            .concat();
+        let kdc = tiff(
+            &[[0xFE00, long, 1, 256]],
+            &[
+                [64013, 1, 1, 6 << 24],
+                [64041, long, 3, 0],
+                [64042, long, 3, 512],
+            ],
+            &gains,
+        );
+        for file in [dcr, kdc] {
+            let wb = kodak_balance(&RawSource::new_from_slice(&file)).unwrap();
+            let [r, g, b] = white_balance(wb, [1.0; 3]);
+            assert_eq!((r, g), (2.0, 1.0));
+            assert!((b - 1.5).abs() < 1e-2, "{b}");
+        }
+    }
+
+    /// The EXIF's pattern says how often it repeats before its colours, and Kodak's says them alone.
+    #[test]
+    fn a_mosaic_is_the_one_its_file_names() {
+        let named = |entry, data: &[u8]| {
+            let file = tiff(&[entry], &[], data);
+            mosaic(&RawSource::new_from_slice(&file)).map(|cfa| cfa.name)
         };
-        let levels = |rgb: [u32; 3]| rgb.map(|v| [v.to_be_bytes(), 1u32.to_be_bytes()]).concat();
-        let file = [
-            &b"MM\0*\0\0\0\x08\0\x01"[..],
-            &entry(0x8290, 4, 1, 26),
-            &[0; 4],
-            &[0, 3],
-            &entry(1020, 3, 1, 1 << 16),
-            &entry(2120, 5, 3, 68),
-            &entry(2121, 5, 3, 92),
-            &[0; 4],
-            &levels([1, 1, 1]).concat(),
-            &levels([1024, 2048, 1365]).concat(),
-        ]
-        .concat();
-        let wb = kodak_balance(&RawSource::new_from_slice(&file)).unwrap();
-        assert_eq!((wb[0], wb[1]), (2.0, 1.0));
-        assert!((wb[2] - 1.5).abs() < 1e-2);
+        let exif = [0xA302, 7, 8, 512];
+        let grbg = Some("GRBG".to_string());
+        assert_eq!(named(exif, &[0, 2, 0, 2, 1, 0, 2, 1]), grbg);
+        assert_eq!(named(exif, &[0, 2, 0, 2, 9, 0, 2, 1]), None);
+        assert_eq!(named([64777, 1, 4, 0x0100_0201], &[]), grbg);
     }
 
     /// rawler reads of the generator's DNG what kamadak-exif does, its camera under the name the
