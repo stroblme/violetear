@@ -5,9 +5,10 @@
 //! module (ashift) models a tilted camera with its rotation and lens shift, and the keystone is
 //! the projective map with the bottom row `(kx, ky, 1)` (Hartley and Zisserman, Multiple View
 //! Geometry, 2.3). Both keep the centre and its scale, so the output has the source's resolution
-//! there. The warped photo is cut to the largest centred axis-aligned rectangle inside it, as
-//! ashift's "largest area" cropping does, unless an explicit crop is set, which is cut at the
-//! frame's edges and shrunk about its centre until it fits inside the warped photo.
+//! there. A straightened photo is cut to the largest axis-aligned rectangle about its centre, and a
+//! keystone keeps that rectangle's aspect, the photo's own where nothing is straightened, and
+//! looks for the place where it fits largest, as ashift's cropping searches it. An explicit crop
+//! is cut at the frame's edges and shrunk about its centre until it fits inside the warped photo.
 //!
 //! A warp is sampled with Catmull-Rom bicubic interpolation in linear light, which passes through
 //! the samples and softens a small straighten less than bilinear does, at 16 taps a pixel. Alpha
@@ -36,8 +37,8 @@ pub struct Geometry {
     /// Degrees clockwise, from −45 to 45.
     pub straighten: f32,
     pub perspective: Perspective,
-    /// The part kept, normalised to the turned frame before any crop, `None` for the largest
-    /// rectangle inside the warped photo.
+    /// The part kept, normalised to the turned frame before any crop, `None` for the largest that
+    /// lies inside the warped photo.
     pub crop: Option<Crop>,
 }
 
@@ -237,10 +238,29 @@ pub(super) fn source_of(
     [low(xs), low(ys), high(xs), high(ys)]
 }
 
+/// The uncropped output of a `width` × `height` photo under `geometry` in the turned frame, as `[x,
+/// y, width, height]` normalised to it.
+pub(super) fn uncropped(width: u32, height: u32, geometry: &Geometry) -> [f32; 4] {
+    let whole = Geometry {
+        crop: None,
+        ..*geometry
+    };
+    let Plan {
+        size: (w, h),
+        at: [x, y],
+        frame: [tw, th],
+        ..
+    } = plan(width, height, &whole);
+    [x / tw, y / th, f64::from(w) / tw, f64::from(h) / th].map(|v| v as f32)
+}
+
 /// What a geometry does to a photo of a given size.
 struct Plan {
     /// The output's width and height.
     size: (u32, u32),
+    /// Its top left corner in the turned frame, and the frame's width and height.
+    at: [f64; 2],
+    frame: [f64; 2],
     /// An output pixel's coordinates to the source's, both from the top left corner with pixel
     /// centres at halves.
     to_source: Mat,
@@ -283,6 +303,8 @@ fn plan(width: u32, height: u32, g: &Geometry) -> Plan {
     .fold(translate(0.0, 0.0), |m, next| mul(&m, next));
     Plan {
         size: ((x1 - x0) as u32, (y1 - y0) as u32),
+        at: [x0, y0],
+        frame: [tw, th],
         to_source,
     }
 }
@@ -308,31 +330,25 @@ fn warp(g: &Geometry, width: f64, height: f64) -> Mat {
 /// The rectangle kept, as `[left, top, right, bottom]` about the turned frame's centre.
 fn kept(g: &Geometry, forward: &Mat, width: f64, height: f64) -> [f64; 4] {
     let (hw, hh) = (width / 2.0, height / 2.0);
-    // The warped photo's edges and the frame's own, each as a half-plane n·p ≤ c.
-    let corners = [[-hw, -hh], [hw, -hh], [hw, hh], [-hw, hh]].map(|p| project(forward, p));
-    let mut planes = vec![
-        [1.0, 0.0, hw],
-        [-1.0, 0.0, hw],
-        [0.0, 1.0, hh],
-        [0.0, -1.0, hh],
-    ];
-    for (i, a) in corners.iter().enumerate() {
-        let b = corners[(i + 1) % 4];
-        let normal = [b[1] - a[1], a[0] - b[0]];
-        let c = normal[0] * a[0] + normal[1] * a[1];
-        // The centre lies inside, so the sign of `c` says which side that is.
-        let sign = c.signum();
-        planes.push([sign * normal[0], sign * normal[1], c.abs()]);
-    }
-
-    let [ax, ay] = if g.warps() {
-        largest(&planes)
-    } else {
-        [hw, hh]
+    let planes = planes(forward, hw, hh);
+    let auto = || {
+        if !g.warps() {
+            return [-hw, -hh, hw, hh];
+        }
+        let level = Geometry {
+            perspective: Perspective::default(),
+            ..*g
+        };
+        let half = largest(&self::planes(&warp(&level, width, height), hw, hh));
+        let ([x, y], scale) = match level == *g {
+            true => ([0.0, 0.0], 1.0),
+            false => roomiest(&planes, half, [hw, hh]),
+        };
+        let [w, h] = half.map(|v| scale * v);
+        [x - w, y - h, x + w, y + h]
     };
-    let auto = [-ax, -ay, ax, ay];
     let Some(crop) = g.crop else {
-        return auto;
+        return auto();
     };
     let (x, y) = (
         f64::from(crop.x) * width - hw,
@@ -353,7 +369,7 @@ fn kept(g: &Geometry, forward: &Mat, width: f64, height: f64) -> [f64; 4] {
     )
     .min(1.0);
     if scale <= 0.0 {
-        return auto;
+        return auto();
     }
     let half = [scale * (right - left) / 2.0, scale * (bottom - top) / 2.0];
     [
@@ -364,12 +380,33 @@ fn kept(g: &Geometry, forward: &Mat, width: f64, height: f64) -> [f64; 4] {
     ]
 }
 
+/// The edges of the photo warped by `forward` and of the frame of half extents `hw` and `hh`, each
+/// as a half-plane n·p ≤ c about the frame's centre.
+fn planes(forward: &Mat, hw: f64, hh: f64) -> [[f64; 3]; 8] {
+    let corners = [[-hw, -hh], [hw, -hh], [hw, hh], [-hw, hh]].map(|p| project(forward, p));
+    let edge = |i: usize| {
+        let (a, b) = (corners[i], corners[(i + 1) % 4]);
+        let normal = [b[1] - a[1], a[0] - b[0]];
+        let c = normal[0] * a[0] + normal[1] * a[1];
+        // The centre lies inside, so the sign of `c` says which side that is.
+        let sign = c.signum();
+        [sign * normal[0], sign * normal[1], c.abs()]
+    };
+    [
+        [1.0, 0.0, hw],
+        [-1.0, 0.0, hw],
+        [0.0, 1.0, hh],
+        [0.0, -1.0, hh],
+        edge(0),
+        edge(1),
+        edge(2),
+        edge(3),
+    ]
+}
+
 /// The half width and height of the largest rectangle centred on the origin inside `planes`.
 /// Its area along the boundary is unimodal in the angle of its corner, since the planes bound a
 /// convex region, so a golden-section search finds it.
-///
-/// ponytail: centred, so a keystone, whose largest rectangle sits off the centre, keeps a little
-/// less than it could. darktable's ashift searches the centre too, with a simplex.
 fn largest(planes: &[[f64; 3]]) -> [f64; 2] {
     let corner = |angle: f64| {
         let (sin, cos) = angle.sin_cos();
@@ -391,6 +428,52 @@ fn largest(planes: &[[f64; 3]]) -> [f64; 2] {
         }
     }
     corner((a + b) / 2.0)
+}
+
+/// Where a rectangle of the shape of `half` fits largest inside `planes`, and how many times `half`
+/// it is there, in a frame of the half extents `hw` and `hh`.
+///
+/// Each step away from the centre costs a little of the size, by the square of how many half
+/// diagonals of the frame it lies out. A photo straightened past about 20° leaves its crop free to
+/// slide between two of its sides, and without that cost the first touch of a keystone would throw
+/// it from one end to the other. It gives up nothing in most cases and 3 % of the area at most up
+/// to 15°.
+fn roomiest(planes: &[[f64; 3]; 8], half: [f64; 2], [hw, hh]: [f64; 2]) -> ([f64; 2], f64) {
+    // How large a plane lets the rectangle be falls evenly along its normal, `c - x·p`.
+    let room = planes.map(|[nx, ny, c]| {
+        let out = nx.abs() * half[0] + ny.abs() * half[1];
+        [nx / out, ny / out, c / out]
+    });
+    let cost = 1.0 / (hw * hw + hh * hh);
+    let value = |[x, y]: [f64; 2]| {
+        let least = room.iter().map(|[a, b, c]| c - a * x - b * y);
+        least.fold(f64::INFINITY, f64::min) - cost * (x * x + y * y)
+    };
+    let mut best = [0.0, 0.0];
+    let mut consider = |centre| {
+        if value(centre) > value(best) {
+            best = centre;
+        }
+    };
+    // The best place is held by one plane, by two that leave the same room or by three, so it is
+    // the best of a plane's own best place, of the nearest to that on the line where another
+    // leaves the same room, and of where two such lines cross. Parallel ones give no number,
+    // which is never better.
+    for (i, p) in room.iter().enumerate() {
+        let own = [p[0], p[1]].map(|v| -v / (2.0 * cost));
+        consider(own);
+        for (j, q) in room[..i].iter().enumerate() {
+            let [a, b, c] = std::array::from_fn(|k| p[k] - q[k]);
+            let off = (c - a * own[0] - b * own[1]) / (a * a + b * b);
+            consider([own[0] + off * a, own[1] + off * b]);
+            for r in &room[..j] {
+                let [d, e, f] = std::array::from_fn(|k| p[k] - r[k]);
+                let det = a * e - b * d;
+                consider([(c * e - b * f) / det, (a * f - c * d) / det]);
+            }
+        }
+    }
+    (best, reach(planes, best, half))
 }
 
 /// How many times `half` the rectangle centred at `centre` can be before a corner leaves one of
@@ -728,6 +811,99 @@ mod tests {
             (f64::from(gw) - want.0).abs() <= 1.0 && (f64::from(gh) - want.1).abs() <= 1.0,
             "{gw}×{gh} for {want:?}"
         );
+    }
+
+    /// The uncropped output's edges in the turned frame, as `[left, top, right, bottom]` of its
+    /// width and height.
+    fn edges(size: (u32, u32), g: &Geometry) -> [f32; 4] {
+        let [x, y, w, h] = crate::develop::crop::region(size, g);
+        [x, y, x + w, y + h]
+    }
+
+    /// A vertical keystone narrows the photo steadily towards one end, so the largest crop at its
+    /// aspect sits flush with the other. With `q` the keystone at the half height, a crop of `s`
+    /// times the photo's sides is as wide as the photo where it ends at `s = (1 + q) / (1 + 2q)`.
+    #[test]
+    fn a_keystone_keeps_the_largest_crop_at_the_photos_aspect_wherever_it_lies() {
+        let (w, h) = (6000, 4000);
+        for vertical in [0.05, 0.3, 0.6, 1.0, -0.6] {
+            let g = Geometry {
+                perspective: Perspective {
+                    vertical,
+                    horizontal: 0.0,
+                },
+                ..Geometry::default()
+            };
+            let half_diagonal = 6000f64.hypot(4000.0) / 2.0;
+            let q = 0.5 * f64::from(vertical.abs()) * 2000.0 / half_diagonal;
+            let s = ((1.0 + q) / (1.0 + 2.0 * q)) as f32;
+            let side = (1.0 - s) / 2.0;
+            let want = match vertical > 0.0 {
+                true => [side, 0.0, 1.0 - side, s],
+                false => [side, 1.0 - s, 1.0 - side, 1.0],
+            };
+            let got = edges((w, h), &g);
+            for (a, b) in got.iter().zip(want) {
+                assert!((a - b).abs() < 5e-4, "{vertical}: {got:?} for {want:?}");
+            }
+        }
+    }
+
+    /// As a slider moves, the crop's edges move about as fast as it does and never jump, above all
+    /// where a keystone sets in on a photo straightened so far that its crop touches only two of
+    /// the photo's sides and could lie anywhere between the others. No crop holds an empty corner,
+    /// and none keeps less than the largest centred one but for a hair where two strong keystones
+    /// meet a far straighten.
+    #[test]
+    fn the_crop_moves_steadily_with_every_slider() {
+        const STEPS: i32 = 30;
+        let turned = |straighten: f32, vertical: f32, horizontal: f32| Geometry {
+            straighten,
+            perspective: Perspective {
+                vertical,
+                horizontal,
+            },
+            ..Geometry::default()
+        };
+        type Sweep = (&'static str, fn(f32) -> [f32; 3]);
+        let sweeps: [Sweep; 9] = [
+            ("vertical", |v| [0.0, v, 0.0]),
+            ("vertical, straightened", |v| [6.0, v, 0.2]),
+            ("vertical, straightened far", |v| [25.0, v, 0.0]),
+            ("vertical, straightened to the end", |v| [-45.0, v, 0.0]),
+            ("horizontal", |v| [0.0, 0.0, v]),
+            ("horizontal, straightened far", |v| [30.0, 0.0, v]),
+            ("straighten", |v| [45.0 * v, 0.0, 0.0]),
+            ("straighten, a touch of keystone", |v| [45.0 * v, 0.02, 0.0]),
+            ("straighten, keystoned", |v| [45.0 * v, 0.3, -0.5]),
+        ];
+        for size in [(3000, 2000), (2000, 3000), (3200, 1800)] {
+            for (name, at) in &sweeps {
+                let mut before: Option<[f32; 4]> = None;
+                for i in -STEPS..=STEPS {
+                    let [straighten, vertical, horizontal] = at(i as f32 / STEPS as f32);
+                    let g = turned(straighten, vertical, horizontal);
+                    let now = edges(size, &g);
+                    if let Some(before) = before {
+                        let moved = (now.iter().zip(before)).map(|(a, b)| (a - b).abs());
+                        let moved = moved.fold(0.0, f32::max);
+                        assert!(moved < 0.06, "{name} at step {i} of {size:?}: {moved}");
+                    }
+                    before = Some(now);
+                    let (w, h) = (size.0 as f32, size.1 as f32);
+                    for corner in [[0.0, 0.0], [1.0, 0.0], [1.0, 1.0], [0.0, 1.0]] {
+                        let [u, v] = to_source(size.0, size.1, &g, corner);
+                        let out = (-u).max(u - 1.0) * w;
+                        let out = out.max((-v).max(v - 1.0) * h);
+                        assert!(out < 1.0, "{name} at step {i} of {size:?}: {out} px empty");
+                    }
+                    let (fw, fh) = (f64::from(size.0), f64::from(size.1));
+                    let [cx, cy] = largest(&planes(&warp(&g, fw, fh), fw / 2.0, fh / 2.0));
+                    let area = f64::from((now[2] - now[0]) * w * (now[3] - now[1]) * h);
+                    assert!(area > 0.98 * 4.0 * cx * cy, "{name} at step {i}: {area}");
+                }
+            }
+        }
     }
 
     #[test]

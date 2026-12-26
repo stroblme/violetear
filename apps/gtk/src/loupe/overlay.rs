@@ -3,8 +3,8 @@
 //!
 //! Every point is the engine's own, so nothing here is in screen pixels once a drag ends. The
 //! crop is normalised to the turned frame, which the crop tool shows uncropped, where a warp
-//! leaves the largest centred rectangle of it (`crop::region`). Discs sit on the source, normalised to
-//! its width and height with radii in its short edge, and reach the screen through
+//! leaves the largest rectangle inside the photo (`crop::region`). Discs sit on the source,
+//! normalised to its width and height with radii in its short edge, and reach the screen through
 //! `geometry::from_source` and back through `geometry::to_source`.
 
 use super::Loupe;

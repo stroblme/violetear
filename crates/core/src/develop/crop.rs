@@ -1,11 +1,11 @@
 //! The crop tool's rules, which the desktop's loupe and the phone's editor share: where the crop lies
 //! on the photo shown uncropped, which of its edges a press takes, and how a drag moves them.
 //!
-//! A crop is normalised to the turned frame, of which a warp leaves the largest centred rectangle
-//! to show ([`region`]), and no drag takes the crop out of that.
+//! A crop is normalised to the turned frame, of which a warp leaves the largest rectangle inside
+//! the photo to show ([`region`]), and no drag takes the crop out of that.
 
 use super::Geometry;
-use super::geometry::{Crop, frame_size};
+use super::geometry::{Crop, uncropped};
 
 /// The crop's aspects, a width over a height, `None` for free and 0 for the photo's own.
 pub const ASPECTS: [(&str, Option<f32>); 7] = [
@@ -46,17 +46,10 @@ pub fn turned((w, h): (u32, u32), geometry: &Geometry) -> (u32, u32) {
 }
 
 /// Where the uncropped output of a `size` photo under `geometry` lies in the turned frame the crop
-/// is normalised to, as `[x, y, width, height]`: all of it, or under a warp the largest centred
-/// rectangle.
+/// is normalised to, as `[x, y, width, height]`: all of it, or under a warp the largest rectangle
+/// inside the photo.
 pub fn region(size: (u32, u32), geometry: &Geometry) -> [f32; 4] {
-    let g = Geometry {
-        crop: None,
-        ..*geometry
-    };
-    let (fw, fh) = frame_size(size.0, size.1, &g);
-    let (tw, th) = turned(size, &g);
-    let (rw, rh) = (fw as f32 / tw as f32, fh as f32 / th as f32);
-    [(1.0 - rw) / 2.0, (1.0 - rh) / 2.0, rw, rh]
+    uncropped(size.0, size.1, geometry)
 }
 
 /// Where `crop` lies on the uncropped output of a `size` photo under `geometry`, as `[left, top,
@@ -366,6 +359,40 @@ mod tests {
             inside(crop(0.0, 0.0, 1.0, 0.5), region),
             crop(0.25, 0.25, 0.5, 0.25)
         );
+    }
+
+    /// Under a keystone the uncropped photo lies off the frame's centre, and a crop of all of it
+    /// cuts to the same pixels.
+    #[test]
+    fn a_crop_of_the_whole_region_is_the_uncropped_photo() {
+        let size = (6000, 4000);
+        let mut geometry = Geometry {
+            rotate: 1,
+            straighten: 4.0,
+            ..Geometry::default()
+        };
+        geometry.perspective.vertical = 0.7;
+        let [x, y, w, h] = region(size, &geometry);
+        assert!(y + h / 2.0 < 0.49, "{y} {h}");
+        let cropped = Geometry {
+            crop: Some(of(size, &geometry)),
+            ..geometry
+        };
+        let corners = |g: &Geometry| {
+            [[0.0, 0.0], [1.0, 1.0]]
+                .map(|p| crate::develop::geometry::to_source(size.0, size.1, g, p))
+        };
+        for (a, b) in corners(&cropped)
+            .iter()
+            .flatten()
+            .zip(corners(&geometry).iter().flatten())
+        {
+            assert!((a - b).abs() < 3e-4, "{a} for {b}");
+        }
+        // The largest crop of a picked aspect lies inside it.
+        let square = fitted(size, &geometry, 1.0);
+        assert!(square.x >= x - 1e-6 && square.x + square.width <= x + w + 1e-6);
+        assert!(square.y >= y - 1e-6 && square.y + square.height <= y + h + 1e-6);
     }
 
     /// A 3:2 lock on a landscape photo turned a quarter, which turned its crop to 2:3 along.
