@@ -2,7 +2,7 @@
 //! tools after, a save of an edited photo, and a batch saved with an export preset.
 
 use super::dialogs::poll;
-use super::{WALKED, after_paint, fail, ms, only_in_tmp, quit, shot, soon};
+use super::{WALKED, after_paint, fail, ms, only_in_tmp, quit, shot, soon, until};
 use crate::edit::save;
 use crate::loupe::{Loupe, Tool};
 use crate::window::Window;
@@ -645,11 +645,13 @@ pub fn preset_export(window: &Rc<Window>) {
 /// Print what Save as Preset… offers in the batch dialog of the library opened again, with a
 /// picture at `shot` of a name partly typed, as `bench preset-export named=<label>
 /// typed=<label> offered=<names>`, its button with the preset's name and with `We` typed and the
-/// names offered for that, then the preset the dialog starts at, and the one it starts at once
-/// that preset is deleted, as `bench preset-export remembered=<name> deleted=<name>`. It exits 1
-/// unless they are `_Overwrite`, `_Save`, [`WEB`], [`WEB`] and None.
+/// names offered for that, then the note Save As shows for a photo in Display P3, which the preset
+/// saves in sRGB, as `bench preset-export space note="<text>"` ([`space_note`]), then the preset
+/// the dialog starts at, and the one it starts at once that preset is deleted, as `bench
+/// preset-export remembered=<name> deleted=<name>`. It exits 1 unless they are `_Overwrite`,
+/// `_Save`, [`WEB`], [`WEB`] and None.
 fn preset_remembered(window: &Rc<Window>, shot: Option<PathBuf>) {
-    let mut asked = false;
+    let (mut asked, mut noting) = (false, false);
     poll(window, move |window| {
         let Some(grid) = window.grid().filter(|_| WALKED.get()) else {
             return false;
@@ -663,6 +665,12 @@ fn preset_remembered(window: &Rc<Window>, shot: Option<PathBuf>) {
             save_again(window, shot.as_deref());
         }
         if !SAVED_AGAIN.get() {
+            return false;
+        }
+        if !std::mem::replace(&mut noting, true) {
+            glib::spawn_future_local(space_note(window.clone(), shot.clone()));
+        }
+        if !SPACE_NOTED.get() {
             return false;
         }
         let starts = |window: &Rc<Window>| {
@@ -760,9 +768,69 @@ fn save_again(window: &Rc<Window>, shot: Option<&Path>) {
     });
 }
 
+/// Open Save As, which starts at the preset saved with last, on a photo in Display P3 written
+/// beside the grid's first, and print the note it shows under the preset once it knows that space,
+/// with pictures of the dialog in the light and the dark theme and in a window 360 px wide at
+/// `<shot>.space-{light,dark,narrow}.png`.
+async fn space_note(window: Rc<Window>, shot: Option<PathBuf>) {
+    let win = window.window.downgrade();
+    let failed = |why: &str| -> ! { fail("preset-export", why) };
+    let (Some(grid), Some(root)) = (
+        window.grid(),
+        (window.library()).and_then(|l| Some(l.local()?.root().to_path_buf())),
+    ) else {
+        failed("the library here has no grid");
+    };
+    let Some(first) = grid.items().next() else {
+        failed("the grid is empty");
+    };
+    let rel = Path::new(&first.rel()).with_file_name("p3.jpg");
+    let rel = rel.to_string_lossy().into_owned();
+    let pixels =
+        image::RgbImage::from_fn(96, 64, |x, y| image::Rgb([x as u8 * 2, y as u8 * 3, 90]));
+    let p3 = colibri_core::testing::jpeg_in(&pixels, Some(&colibri_core::testing::display_p3()));
+    std::fs::write(root.join(&rel), p3).unwrap_or_else(|e| failed(&e.to_string()));
+    let never = "the grid never listed the photo in Display P3";
+    let item = soon(&win, 10, "preset-export", never, || {
+        grid.items().find(|i| i.rel() == rel)
+    })
+    .await;
+    grid.select_items(&[item]);
+    let Some(output) = save::save_as(&window) else {
+        failed("Save As did not open");
+    };
+    let never = "Save As never said that the preset saves in sRGB";
+    let note = soon(&win, 10, "preset-export", never, || output.space_note()).await;
+    println!("bench preset-export space note={note:?}");
+    if let Some(shot) = shot {
+        let picture = async |name: &str| {
+            glib::timeout_future(std::time::Duration::from_millis(700)).await;
+            let path = shot.with_extension(format!("space-{name}.png"));
+            until(&win, || super::shot(&window.window, &path).then_some(())).await;
+        };
+        use colibri_core::config::Theme;
+        for (theme, name) in [(Theme::Light, "light"), (Theme::Dark, "dark")] {
+            crate::theme::apply(theme);
+            picture(name).await;
+        }
+        let (width, height) = (window.window.width(), window.window.height());
+        super::loupe::xtest("move 200 5; resize 360 760; sleep 0.5").await;
+        picture("narrow").await;
+        super::loupe::xtest(&format!("resize {width} {height}; sleep 0.3")).await;
+        crate::theme::apply(Theme::default());
+    }
+    if let Some(dialog) = window.window.visible_dialog() {
+        dialog.force_close();
+    }
+    let _ = std::fs::remove_file(root.join(&rel));
+    SPACE_NOTED.set(true);
+}
+
 thread_local! {
     /// Whether Save as Preset… of the preset export drill's second launch has closed again.
     static SAVED_AGAIN: Cell<bool> = const { Cell::new(false) };
+    /// Whether Save As has shown its note on the colour space and closed again.
+    static SPACE_NOTED: Cell<bool> = const { Cell::new(false) };
 }
 
 /// `COLIBRI_BENCH_BATCH_STOP`, on a library of thousands of photos: save them all through the
@@ -774,7 +842,7 @@ pub fn batch_stop(window: &Rc<Window>) {
     // The photos are links of one, a single stack otherwise.
     window.stacks.set_active(false);
     glib::spawn_future_local(async move {
-        let root = super::until(&win, || super::ready(&window, 1000, "batch-stop")).await;
+        let root = until(&win, || super::ready(&window, 1000, "batch-stop")).await;
         for way in ["cancel", "palette"] {
             let Some(grid) = window.grid() else {
                 fail("batch-stop", "the window shows no grid");

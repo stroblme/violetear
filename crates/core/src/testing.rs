@@ -105,6 +105,22 @@ pub fn camera_jpeg(pixels: &image::RgbImage, fraction: &str) -> Vec<u8> {
     encode(pixels, Some(tiff.into_inner()))
 }
 
+/// Display P3 as moxcms encodes it, a colour space of a photo's own that a save keeps.
+pub fn display_p3() -> Vec<u8> {
+    moxcms::ColorProfile::new_display_p3().encode().unwrap()
+}
+
+/// `pixels` as a JPEG tagged with `icc` where one is given.
+pub fn jpeg_in(pixels: &image::RgbImage, icc: Option<&[u8]>) -> Vec<u8> {
+    let mut out = Vec::new();
+    let mut encoder = image::codecs::jpeg::JpegEncoder::new_with_quality(&mut out, 90);
+    if let Some(icc) = icc {
+        image::ImageEncoder::set_icc_profile(&mut encoder, icc.to_vec()).unwrap();
+    }
+    pixels.write_with_encoder(encoder).unwrap();
+    out
+}
+
 /// `jpeg` with `pictures` after its end, each with its MP type, as a camera files its previews
 /// beside a photo (CIPA DC-007): an index in an APP2 behind the EXIF, which says where each lies
 /// from its own TIFF header on.

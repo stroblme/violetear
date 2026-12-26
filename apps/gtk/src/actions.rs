@@ -300,7 +300,7 @@ fn run(window: &Rc<Window>, name: &str, target: Option<&glib::Variant>) {
             Some(term) => term.paste(),
             None => window.edit.paste(&current()),
         },
-        "save-as" => edit::save::save_as(window),
+        "save-as" => drop(edit::save::save_as(window)),
         "overwrite" => edit::save::overwrite(window),
         "batch" => drop(edit::save::batch(window)),
         "stop" => window.busy.halt(),

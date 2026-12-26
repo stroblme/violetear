@@ -1331,3 +1331,30 @@ fn timings() {
         println!("bench export-24mp-{name} {ms:.0} ms");
     }
 }
+
+#[test]
+fn own_space_says_whether_a_save_without_a_preset_keeps_the_photos_space() {
+    let dir = tempfile::tempdir().unwrap();
+    let pixels = image::RgbImage::from_pixel(32, 24, image::Rgb([200, 80, 40]));
+    let p3 = crate::testing::display_p3();
+    let srgb = color::srgb_profile();
+    for (name, icc, own) in [
+        ("p3.jpg", Some(&p3), true),
+        ("srgb.jpg", Some(&srgb), false),
+        ("plain.jpg", None, false),
+    ] {
+        let source = dir.path().join(name);
+        let jpeg = crate::testing::jpeg_in(&pixels, icc.map(Vec::as_slice));
+        std::fs::write(&source, jpeg).unwrap();
+        let dest = dir.path().join(format!("saved-{name}"));
+        export(
+            &source,
+            &Params::default(),
+            &dest,
+            &ExportOptions::default(),
+        )
+        .unwrap();
+        let kept = icc_and_size(&dest).0 != Some(color::srgb_profile());
+        assert_eq!((own_space(&source), kept), (own, own), "{name}");
+    }
+}

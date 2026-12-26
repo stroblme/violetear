@@ -98,6 +98,10 @@ pub struct Output {
     save: gtk::Button,
     /// The newest plan landed, and whether its save would write over a file.
     planned: RefCell<Option<(Plan, bool)>>,
+    /// Says under the preset that a preset saves in sRGB, while one is picked for a photo in a
+    /// colour space of its own (`own_space`), which Save As learns once the dialog is up.
+    space: gtk::Label,
+    own_space: Cell<bool>,
     /// What the batch's names are made from, read by the first plan for all while the dialog is
     /// open.
     fields: Arc<NameFields>,
@@ -215,6 +219,14 @@ impl Output {
                 .sync_create()
                 .build();
         }
+        let space = gtk::Label::builder()
+            .label("Presets save in sRGB, and None keeps the photo’s own color space.")
+            .visible(false)
+            .xalign(0.0)
+            .wrap(true)
+            .margin_top(6)
+            .css_classes(["caption", "dimmed"])
+            .build();
         let output = Rc::new(Output {
             folder: Rc::new(RefCell::new(folder)),
             preset,
@@ -238,6 +250,8 @@ impl Output {
             example,
             save: save.clone(),
             planned: RefCell::default(),
+            space,
+            own_space: Cell::new(false),
             fields: Arc::default(),
             mark_shape: Cell::new((Watermark::default().size, Watermark::default().margin)),
             ticket: Cell::new(0),
@@ -259,6 +273,7 @@ impl Output {
         self.preset.connect_selected_notify(move |_| {
             if let Some(output) = weak.upgrade() {
                 output.pick();
+                output.note_space();
             }
         });
         let weak = Rc::downgrade(self);
@@ -329,6 +344,7 @@ impl Output {
     pub fn add_to(&self, page: &adw::PreferencesPage) {
         let preset = adw::PreferencesGroup::new();
         preset.add(&self.preset);
+        preset.add(&self.space);
         let batch = matches!(self.target, Target::Batch(_));
         let template = adw::PreferencesGroup::builder().visible(batch).build();
         let file = adw::PreferencesGroup::new();
@@ -409,6 +425,17 @@ impl Output {
             metadata: METADATA[(self.metadata.selected() as usize).min(2)].1,
             watermark,
         }
+    }
+
+    /// Take whether the photo is in a colour space of its own, which a preset turns into sRGB.
+    pub fn knows_space(&self, own: bool) {
+        self.own_space.set(own);
+        self.note_space();
+    }
+
+    fn note_space(&self) {
+        let shown = self.own_space.get() && self.preset.selected() > 0;
+        self.space.set_visible(shown);
     }
 
     /// The options the rows save with, in sRGB where an export preset is picked and in the
@@ -701,6 +728,12 @@ impl Output {
     #[cfg(feature = "bench")]
     pub fn picked(&self) -> Option<String> {
         self.chosen().map(|p| p.name)
+    }
+
+    /// The note under the preset where it shows, as the preset export drill reads it.
+    #[cfg(feature = "bench")]
+    pub fn space_note(&self) -> Option<String> {
+        self.space.is_visible().then(|| self.space.label().into())
     }
 
     /// Pick the preset `name`, as the preset export drill does.

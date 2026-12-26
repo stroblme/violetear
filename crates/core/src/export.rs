@@ -844,6 +844,15 @@ pub fn taken(dest: &Path) -> bool {
         .any(|path| matches!(etag(path), Ok(Some(_))))
 }
 
+/// Whether the photo at `path` is in a colour space of its own, one other than sRGB, which a save
+/// with no export preset keeps and one with a preset turns into sRGB, read as [`export`] reads it.
+// ponytail: decodes the photo whole, shrunk only after, as a header's profile would differ from a
+// save's for a PNG's cICP or gAMA, so read those apart if a large photo makes it late.
+pub fn own_space(path: &Path) -> bool {
+    let raw = Kind::of(path) == Some(Kind::Raw);
+    !raw && decode::decode_scaled(path, 1).is_ok_and(|d| d.icc.and_then(Space::of).is_some())
+}
+
 /// The colour profile a photo embeds as it is stored, `None` for one with none or that does not
 /// read, which a save of colibri's always tags with one.
 pub(crate) fn profile(photo: &[u8]) -> Option<Vec<u8>> {

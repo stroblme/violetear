@@ -135,15 +135,13 @@ pub(super) fn numbered(source: &Path, folder: &Path, ext: &str) -> String {
 }
 
 /// Ask where to save the edited photo, or the one photo in front where none is edited, and as
-/// what, then save it there.
-pub fn save_as(window: &Rc<Window>) {
+/// what, then save it there, answering the dialog's rows.
+pub fn save_as(window: &Rc<Window>) -> Option<Rc<Output>> {
     let current = || match window.current().as_slice() {
         [item] if colibri_core::decode::decodes(item.rel().as_ref()) => Some(item.clone()),
         _ => None,
     };
-    let Some(item) = window.edit.item().or_else(current) else {
-        return;
-    };
+    let item = window.edit.item().or_else(current)?;
     let rel = item.rel();
     let library = window.library();
     let local = library.as_ref().and_then(|l| l.local());
@@ -164,7 +162,20 @@ pub fn save_as(window: &Rc<Window>) {
     let target = Target::One(name.unwrap_or_default(), local.map(|_| source));
     let output = Output::new(window, folder, target, &save);
     output.add_to(&page);
-    let weak = Rc::downgrade(window);
+    if let Some(library) = library.clone() {
+        let (weak, rel) = (Rc::downgrade(&output), rel.clone());
+        glib::spawn_future_local(async move {
+            let own = off_thread("space", move || {
+                library
+                    .file(&rel)
+                    .is_ok_and(|path| export::own_space(&path))
+            });
+            if let (Some(own), Some(output)) = (own.await, weak.upgrade()) {
+                output.knows_space(own);
+            }
+        });
+    }
+    let (weak, rows) = (Rc::downgrade(window), output.clone());
     save.connect_clicked(glib::clone!(
         #[weak]
         dialog,
@@ -200,6 +211,7 @@ pub fn save_as(window: &Rc<Window>) {
         }
     ));
     dialog.present(Some(&window.window));
+    Some(rows)
 }
 
 /// Ask before the edited photo is saved over its original, then save it.
