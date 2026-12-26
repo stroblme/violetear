@@ -59,6 +59,10 @@ Around that sit a gallery over a library folder, a remote control for the camera
 - Settings is a plain page with the theme, which follows the system or is always light or dark, and at its foot the way to the licences with the app's version and its own licence.
   Android keeps the theme for the app (`UiModeManager.setApplicationNightMode`) and draws the start's splash in it, so nothing flashes, and the app's preferences keep it for the page to show.
 - A setting comes with what it sets, so the camera adds its own later.
+- "Search by Content" is one switch, with one line below it that says how it stands (user decisions 2026-12-25).
+  Off, it names the size of the download, then how much of it came or that it waits for a Wi-Fi, and once the model is there how many photos of the open library are indexed.
+  A download that fails turns the switch off again and leaves its reason in that line.
+  Turning it off stops the download and the job and keeps the files that came.
 
 ### Licences
 
@@ -72,7 +76,7 @@ Around that sit a gallery over a library folder, a remote control for the camera
 
 ### The place in photos
 
-- Under the theme, "Camera" holds one switch, "Add the place to photos", with one line below it that says how it stands, and the notification says the same line.
+- In Settings "Camera" holds one switch, "Add the place to photos", with one line below it that says how it stands, and the notification says the same line.
 - Turning it on walks through what is missing, one page for each thing with at most one sentence why, and ends at the pairing with the names the camera's own menu uses.
   Creators' App comes first there, since a camera takes its place from one app only.
 - Location all the time is asked for on a page of its own, because the camera is switched on while the phone is in a pocket and the app is closed.
@@ -166,6 +170,12 @@ Around that sit a gallery over a library folder, a remote control for the camera
   Each is one qualifier of the query language, which narrows the grid under the pill's own words.
   With words typed already it joins them, and the whole text is the title then, so it can be changed again.
   Back takes the keyboard away and brings the list back.
+- While words are typed and Search by Content is on, "Photos That Show “…”" stands before those searches, and it lists the photos that look closest to the words.
+  A `shows:` typed by hand does the same, and either stays there to be changed.
+  Held sideways it stands beside the field, since the keyboard leaves no room above it.
+- Such a search has its closest match first under the one heading "Closest matches", since days say nothing of its order, so the scroller names no day and the photo steps in the same order.
+  Until its words are worked out, the bar of a walk runs and "Searching…" stands in place of the grid.
+  Where it finds nothing it says how many photos are not indexed yet, and while the switch is off it offers Settings.
 - RAW is not among them, since `kind:raw` lists the RAW of a pair without its JPEG, so a rating or Delete would miss the JPEG.
 
 ### Camera
@@ -265,7 +275,7 @@ Around that sit a gallery over a library folder, a remote control for the camera
 - **Storage** is all-files access (`MANAGE_EXTERNAL_STORAGE`) and real paths, since the Storage Access Framework is 25 to 50 times slower and cannot see a folder that exists already.
   The Libraries screen asks for it with its reason and reads it again as the app returns from Android's settings.
   The app leaves itself out of backups and of the transfer to a new phone (`android:allowBackup` and the data extraction rules), so nothing leaves the phone but what is shared and what goes to the camera, which is the position, its own login and what controls it.
-- **The network** is there for reaching the camera and for nothing else (user decision 2026-12-24), so no other part of the app opens a connection.
+- **The network** is there for reaching the camera (user decision 2026-12-24) and for one download, the model of Search by Content once it is turned on, so no other part of the app opens a connection.
 - **The FFI** is one crate, `android/ffi`, a `cdylib` alone, since adding `rlib` makes cargo skip LTO without a word, and it wraps the core directly, as only Android needs it.
   Its records hold what a screen shows and no more, so a photo crosses as its path, its partners', its capture day, its rating and its marks, and Details reads the rest of the one photo it shows.
 - **Pictures** are made by Android's own decoder (`ImageDecoder`), which took 240 ms and 10 MB for a tile of a 33 MP JPEG on the emulator where the core took 620 ms and 105 MB, and 340 ms where the core took 560 ms for a full screen, both turning the photo upright and reading its colour profile.
@@ -278,6 +288,22 @@ Around that sit a gallery over a library folder, a remote control for the camera
   A 33 MP JPEG's tile was back from there in 36 to 64 ms where the whole photo took 340 to 520 ms, medians on the emulator with the host at a load of 20 to 50 (2026-12-26).
   Those of videos and of photos smaller than a tile are made again each time.
   The rows half a screen ahead are made while a frame has time left, and a picture that lands is only drawn, with nothing composed or laid out again.
+- **The model of Search by Content** is fetched by Android's `DownloadManager` (`content/Content.kt`), which goes on without the app, takes up what broke off, shows the download and brings no HTTP client into the app.
+  It waits for a Wi-Fi that is not metered, and its request names neither the phone nor the app.
+  Each file comes under a name of its own and gets its real one from the core, which checks its hash, so what lies there under its name is whole.
+  They lie in the app's own folder on shared storage, `content/model`, which `adb push` reaches and other apps do not, and files put there by hand count as downloaded ones do.
+  One `ContentModel` serves the job, the screens and every library, and it goes with the switch.
+  Its text part loads as the search field takes the focus and goes as the app leaves the front.
+  On the emulator that took the app's native memory from 31 MB to between 316 and 395 and back to 42, which was 58 without asking Android's allocator for what it holds back (2026-12-26).
+- **The photos are indexed** by a job of Android's `JobScheduler` (`content/IndexJob.kt`) while the phone charges and lies idle, in each library used before, the last opened first.
+  It is called once in six hours for the photos that came meanwhile, and one with nothing to do loads no part of the model.
+  Android may end it after ten minutes and ends it as the phone is used, and it calls it again half a minute later or once the phone lies idle again.
+  It goes on where it was, as each photo's vector is kept at once.
+  The job is still there after a restart of the phone, where one that was cut off may wait for the next six hours, while a forced stop of the app ends it until the app is opened again.
+  Four threads at the priority of background work share one `ContentPass` over the pictures `ImageDecoder` makes, 512 pixels long or up to twice that, in sRGB and not multiplied by their alpha.
+  The vectors made from them had a median cosine of 0.99 with those of the core's own decoder, for a turned JPEG, a HEIC, a PNG and a photo in a wide gamut alike, and of 0.96 for a half transparent PNG (2026-12-26).
+  A photo whose data the decoder refuses is not tried again until its file changes, while one that did not fit the memory waits for the next run.
+  An open search by content lists its photos again as the job goes on, once in three seconds at most.
 - **Movement** changes how layers are drawn and lays nothing out again where it can, and a photo's own page draws it all the way from its tile (`ui/Grow.kt`).
   Compose's shared elements were tried first and took the UI thread a median of 62 ms a frame, where a scroll takes 20 and this takes 1 to 5, and they drew the page stretched on the way back (2026-12-26).
   Two windows that move at once halve the frames of both, so a page under a panel that slides off changes in one frame.
@@ -317,7 +343,7 @@ Around that sit a gallery over a library folder, a remote control for the camera
   On the emulator each of the 17 pictures a second that came was drawn, and the app stayed at 45 MB over five minutes.
 - **Errors** cross as `ColibriException.Failed` with the core's sentence, which reads as the end of "Cannot <what>: <why>".
   UniFFI catches a panic in a call, which Kotlin throws as an `InternalException` with the panic's message, while a panic on the library's worker ends it with `Event.WorkerGone` and its reason.
-- **No watcher** runs, and no analysis pass, since inotify loses events on shared storage and the pass decodes four whole photos at once (`Library::open_unwatched_at`).
+- **No watcher** runs, and no analysis pass with a library open, since inotify loses events on shared storage and the pass decodes four whole photos at once (`Library::open_unwatched_at`).
   The phone walks the library again whenever the app comes back to the front, and once more after a walk running then, since a walk lists its folders before it reads them and a photo landing meanwhile could be missed.
   Several returns during one walk ask for one more walk, and a library whose worker ended is opened again instead.
 - **Events** are drained by a blocking `next_events` on `Dispatchers.IO`, half a second at a time, and narrowed to a walk's end, a change and the worker's end, and a batch with a walk's end or a change lists the photos again.
@@ -359,7 +385,7 @@ Around that sit a gallery over a library folder, a remote control for the camera
 
   | Permission | Why |
   | --- | --- |
-  | `INTERNET` | to reach the camera over the Wi-Fi or the hotspot, which it covers for an app that targets Android 16 |
+  | `INTERNET` | to reach the camera over the Wi-Fi or the hotspot, which it covers for an app that targets Android 16, and to download the model of Search by Content |
   | `POST_NOTIFICATIONS` | to show the notification while the camera is connected, which the user may refuse |
   | `FOREGROUND_SERVICE` with its type `CONNECTED_DEVICE` | to let photos land in the background |
   | `CHANGE_WIFI_MULTICAST_STATE` | to run that service without a Bluetooth permission, as Android asks for one of a list and this one gives the least |
@@ -367,6 +393,7 @@ Around that sit a gallery over a library folder, a remote control for the camera
 
   A target of Android 17 needs `ACCESS_LOCAL_NETWORK` too, which is asked for like Nearby devices and which Android tells an app with a lower target not to declare.
 
+- **Search by Content** needs `RECEIVE_BOOT_COMPLETED` beside `INTERNET`, so that its job is still there after a restart, and Android asks the user for neither.
 - **The release build is minified** by R8, and `app/proguard-rules.pro` keeps what JNA reaches by name.
 - **The library** is linked for 16 KB pages and stored uncompressed and page-aligned, in one APK for each ABI, arm64-v8a for phones and x86_64 for the emulator.
 
