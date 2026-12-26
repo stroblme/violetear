@@ -23,7 +23,7 @@ pub fn clip(photo: &mut (impl Read + Seek)) -> Option<Range<u64>> {
     (video && &bytes_at::<8>(photo, clip.start)?[4..] == b"ftyp").then_some(clip)
 }
 
-fn bytes_at<const N: usize>(file: &mut (impl Read + Seek), at: u64) -> Option<[u8; N]> {
+pub(crate) fn bytes_at<const N: usize>(file: &mut (impl Read + Seek), at: u64) -> Option<[u8; N]> {
     let mut bytes = [0; N];
     file.seek(SeekFrom::Start(at)).ok()?;
     file.read_exact(&mut bytes).ok()?;
@@ -76,19 +76,26 @@ fn said<'a>(node: Node<'a, '_>, ns: &str, name: &str) -> Option<&'a str> {
 
 /// What the `mpvd` box of a HEIF holds, one of those the file is a row of.
 fn boxed(heif: &mut (impl Read + Seek)) -> Option<Range<u64>> {
-    let mut at = 0u64;
+    let mut at = 0;
     loop {
-        let [a, b, c, d, kind @ ..] = bytes_at::<8>(heif, at)?;
-        let (head, len) = match u32::from_be_bytes([a, b, c, d]) {
-            1 => (16, u64::from_be_bytes(bytes_at(heif, at + 8)?)),
-            len => (8, u64::from(len)),
-        };
-        let end = at.checked_add(len).filter(|_| len >= head)?;
+        let (kind, body) = box_at(heif, at)?;
         if &kind == b"mpvd" {
-            return Some(at + head..end);
+            return Some(body);
         }
-        at = end;
+        at = body.end;
     }
+}
+
+/// The kind of the ISO box at `at` and where its body lies, which may be past the end of `file`.
+/// `None` where no box starts or it says it is shorter than its own head.
+pub(crate) fn box_at(file: &mut (impl Read + Seek), at: u64) -> Option<([u8; 4], Range<u64>)> {
+    let [a, b, c, d, kind @ ..] = bytes_at::<8>(file, at)?;
+    let (head, len) = match u32::from_be_bytes([a, b, c, d]) {
+        1 => (16, u64::from_be_bytes(bytes_at(file, at + 8)?)),
+        len => (8, u64::from(len)),
+    };
+    let end = at.checked_add(len).filter(|_| len >= head)?;
+    Some((kind, at + head..end))
 }
 
 #[cfg(test)]

@@ -113,7 +113,9 @@ fn bursts(photos: Vec<Photo>, burst_gap: Duration) -> Vec<Vec<Stack>> {
             top.exif.make.clone(),
             top.exif.model.clone(),
         );
-        let burst = top.exif.taken.and_then(|taken| {
+        // A video started as the shutter closed is no shot of the burst.
+        let taken = top.exif.taken.filter(|_| top.kind != Kind::Video);
+        let burst = taken.and_then(|taken| {
             let joined = match last.get(&camera) {
                 Some(&(at, before)) if taken - before <= gap => at,
                 _ => bursts.len(),
@@ -167,6 +169,7 @@ mod tests {
             photo("Alps/DSCF0001.JPG", "X-T4", Some("10:00:01")),
             photo("Alps/IMG_0102.JPG", "R6", Some("10:00:01")),
             photo("Alps/IMG_0103.JPG", "R6", Some("10:00:02")),
+            photo("Alps/MVI_0104.MP4", "R6", Some("10:00:03")),
             photo("Alps/IMG_0104.JPG", "R6", Some("10:00:05")),
             photo("Lisbon/DSC00001.ARW", "A7C", Some("10:00:05")),
             photo("Lisbon/DSC00001.HIF", "A7C", Some("10:00:05")),
@@ -187,6 +190,7 @@ mod tests {
                     "Alps/IMG_0103.JPG"
                 ],
                 vec!["Alps/DSCF0001.JPG"],
+                vec!["Alps/MVI_0104.MP4"],
                 vec!["Alps/IMG_0104.JPG"],
                 vec!["Lisbon/DSC00001.HIF", "Lisbon/DSC00001.ARW"],
                 vec!["Lisbon/IMG_0105.JPG"],

@@ -332,17 +332,29 @@ fn files(dir: &Path) -> Vec<std::path::PathBuf> {
     found
 }
 
-/// An index from before colibri knew `.hif` and read a CR3's head lists its folders again, though
-/// none of their etags moved, and reads their CR3s again, while one of this build costs a reopen
-/// one request.
+/// An index from before colibri read when a video was filmed is built anew with the etags it holds,
+/// so its files are read again though none of them moved, each in a few parts, a video whose movie
+/// box lies behind a megabyte of media among them, while one of this build costs a reopen one
+/// request.
 #[test]
-fn an_older_index_finds_the_files_its_build_passed_over() {
+fn an_older_index_reads_each_file_again_in_a_few_parts() {
     let scratch = tempfile::tempdir_in("/tmp").unwrap();
     let root = scratch.path().join("library");
     std::fs::create_dir_all(root.join("a")).unwrap();
-    std::fs::write(root.join("a/DSC00001.HIF"), b"heif").unwrap();
+    let write = |name: &str, bytes: &[u8]| std::fs::write(root.join("a").join(name), bytes);
+    write("DSC00001.HIF", b"heif").unwrap();
     let cr3 = colibri_core::testing::cr3("2025:08:03 06:43:56");
-    std::fs::write(root.join("a/IMG_1.CR3"), cr3).unwrap();
+    write("IMG_1.CR3", &cr3).unwrap();
+    // 2025-08-03 06:43:56 UTC, and as much of it behind boxes too many to step over.
+    let clip = colibri_core::testing::mp4(3_837_048_236, &[]);
+    write("MVI_1.MP4", &clip).unwrap();
+    let media = [
+        &(70u32 << 10).to_be_bytes()[..],
+        b"mdat",
+        &[0; (70 << 10) - 8],
+    ]
+    .concat();
+    write("MVI_2.MP4", &[media.repeat(9), clip].concat()).unwrap();
     let dav = Dav::start(&root, true);
     let cache = scratch.path().join("cache");
     let open = || {
@@ -353,25 +365,40 @@ fn an_older_index_finds_the_files_its_build_passed_over() {
     };
     let library = open();
     (library.index().connection())
-        .execute_batch(
-            "ALTER TABLE dav_listed RENAME TO dav_folders;
-             DELETE FROM photos WHERE rel LIKE '%.HIF'; DELETE FROM dav_files WHERE rel LIKE '%.HIF';
-             UPDATE photos SET taken = NULL;",
-        )
+        .execute_batch("UPDATE photos SET taken = NULL; PRAGMA user_version = 7;")
         .unwrap();
     drop(library);
     dav.forget();
     let library = open();
     let photos = library.photos_under("", &Query::default()).unwrap();
-    let dated: Vec<_> = (photos.iter())
+    let mut dated: Vec<_> = (photos.iter())
         .map(|p| (p.rel.as_str(), p.exif.taken.is_some()))
         .collect();
-    assert_eq!(dated, [("a/DSC00001.HIF", false), ("a/IMG_1.CR3", true)]);
-    let read: Vec<_> = (dav.requests().into_iter())
-        .filter(|r| r.method == "GET" && r.path.contains("IMG_1.CR3"))
-        .map(|r| r.header("range").map(String::from))
-        .collect();
-    assert_eq!(read, [Some("bytes=0-65535".to_string())], "its head alone");
+    dated.sort();
+    assert_eq!(
+        dated,
+        [
+            ("a/DSC00001.HIF", false),
+            ("a/IMG_1.CR3", true),
+            ("a/MVI_1.MP4", true),
+            ("a/MVI_2.MP4", false)
+        ]
+    );
+    let requests = dav.requests();
+    let read = |name: &str| -> Vec<String> {
+        (requests.iter())
+            .filter(|r| r.method == "GET" && r.path.contains(name))
+            .map(|r| r.header("range").unwrap().to_string())
+            .collect()
+    };
+    assert_eq!(read("IMG_1.CR3"), ["bytes=0-65535"], "its head alone");
+    let movie = 24 + (8 + (1 << 20));
+    let last = std::fs::metadata(root.join("a/MVI_1.MP4")).unwrap().len() - 1;
+    assert_eq!(
+        read("MVI_1.MP4"),
+        ["bytes=0-65535".to_string(), format!("bytes={movie}-{last}")]
+    );
+    assert_eq!(read("MVI_2.MP4").len(), crate::walk::PARTS);
     dav.forget();
     assert!(library.walk().unwrap().is_none());
     assert_eq!(dav.requests().len(), 1);

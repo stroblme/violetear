@@ -363,16 +363,16 @@ fn get(shared: &Shared, rel: &str, file: &Path, request: &Request) -> Answer {
         std::fs::write(file, changed).unwrap();
     }
     let headers = vec![("ETag", tag)];
-    let range = request
-        .header("range")
-        .and_then(|r| r.strip_prefix("bytes=0-"));
-    match range.and_then(|last| last.parse::<usize>().ok()) {
-        Some(last) => {
+    let range = (request.header("range"))
+        .and_then(|r| r.strip_prefix("bytes=")?.split_once('-'))
+        .and_then(|(at, last)| Some((at.parse::<usize>().ok()?, last.parse::<usize>().ok()?)));
+    match range {
+        Some((at, last)) => {
             let end = (last + 1).min(bytes.len());
             let mut headers = headers;
-            let range = format!("bytes 0-{}/{}", end - 1, bytes.len());
+            let range = format!("bytes {at}-{}/{}", end - 1, bytes.len());
             headers.push(("Content-Range", range));
-            (206, headers, bytes[..end].to_vec())
+            (206, headers, bytes[at..end].to_vec())
         }
         None => (200, headers, bytes),
     }

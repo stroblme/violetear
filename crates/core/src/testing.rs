@@ -239,6 +239,36 @@ pub fn cr3(taken: &str) -> Vec<u8> {
     .concat()
 }
 
+/// A video as a phone writes one, its movie box after a megabyte of media, filmed at `created` as
+/// a movie box counts it, in seconds since 1904 in UTC, 1920 × 1080 on its side, with `said` as
+/// the boxes that say the rest.
+pub fn mp4(created: u32, said: &[Vec<u8>]) -> Vec<u8> {
+    let boxed = crate::raw::boxed;
+    // A track's box, which ends in its matrix and its size, the first of them a sound's.
+    let track = |matrix: [i32; 9], size: [u32; 2]| {
+        let matrix = matrix.map(i32::to_be_bytes).concat();
+        let size = size.map(|v| (v << 16).to_be_bytes()).concat();
+        let head = boxed(b"tkhd", &[&[0; 40], &matrix, &size]);
+        boxed(b"trak", &[&head, &boxed(b"mdia", &[&[0; 40]])])
+    };
+    let one = 1 << 16;
+    let tracks = [
+        track([one, 0, 0, 0, one, 0, 0, 0, 1 << 30], [0, 0]),
+        track(
+            [0, one, 0, -one, 0, 0, 1080 << 16, 0, 1 << 30],
+            [1920, 1080],
+        ),
+    ];
+    let head = boxed(b"mvhd", &[&[0; 4], &created.to_be_bytes(), &[0; 92]]);
+    let movie = [&head[..], &tracks.concat(), &said.concat()];
+    [
+        boxed(b"ftyp", &[b"isom\0\0\x02\0isommp42"]),
+        boxed(b"mdat", &[&vec![0xA5; 1 << 20]]),
+        boxed(b"moov", &movie),
+    ]
+    .concat()
+}
+
 /// A TIFF field: its tag, type and count, and its value's bytes, little-endian.
 type Field = (u16, u16, u32, Vec<u8>);
 

@@ -133,12 +133,12 @@ impl Meta {
     }
 }
 
-/// What the file says about itself, read from its embedded EXIF.
+/// What the file says about itself, read from its embedded EXIF or a video's boxes.
 #[derive(Debug, Clone, PartialEq, Default, serde::Serialize, serde::Deserialize)]
 pub struct Exif {
     /// The camera's clock, in no zone.
     pub taken: Option<NaiveDateTime>,
-    /// The zone `taken` was in, where the EXIF names it (`OffsetTimeOriginal`).
+    /// The zone `taken` was in, where the EXIF names it (`OffsetTimeOriginal`) or a video does.
     #[serde(with = "zone")]
     pub zone: Option<FixedOffset>,
     pub make: String,

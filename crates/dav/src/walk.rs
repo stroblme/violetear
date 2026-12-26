@@ -11,6 +11,7 @@
 use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
 use std::ffi::OsString;
+use std::io::{self, Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Mutex, OnceLock};
@@ -19,25 +20,19 @@ use colibri_api::transfer::SESSIONS;
 use colibri_api::{Error, Result};
 use colibri_core::index::{self, File, Index, Stat};
 use colibri_core::sidecar::{self, Store};
-use colibri_core::{Event, Exif, Kind, Meta, exif};
+use colibri_core::{Event, Exif, Kind, Meta, exif, video};
 use rusqlite::{OptionalExtension, params};
 
 use crate::http::{Entry, Server};
 use crate::{Coming, lock};
 
 /// The walk's own tables: the etag of each folder whose rows are in, and of each photo with the
-/// stamp of its sidecars and Nextcloud's id of it.
-///
-/// `dav_folders` held the folders' etags until colibri knew `.hif` and read a CR3's head. It goes,
-/// so that each folder is listed again, the unmoved ones too, and each CR3 in it read again, as
-/// its stamp then differs.
+/// stamp of its sidecars and Nextcloud's id of it. An index of an older schema goes with them, so
+/// what a build newly reads of a file is read of each.
 pub(crate) const TABLES: &str = "
 CREATE TABLE IF NOT EXISTS dav_listed(rel TEXT PRIMARY KEY, etag TEXT NOT NULL) WITHOUT ROWID;
 CREATE TABLE IF NOT EXISTS dav_files(rel TEXT PRIMARY KEY, etag TEXT NOT NULL, xmp INTEGER,
     fileid INTEGER) WITHOUT ROWID;
-UPDATE dav_files SET xmp = IIF(xmp IS NULL, 0, NULL) WHERE rel LIKE '%.cr3'
-    AND EXISTS (SELECT 1 FROM sqlite_schema WHERE name = 'dav_folders');
-DROP TABLE IF EXISTS dav_folders;
 ";
 
 /// Photos per write transaction, each told of once it is in, so a first walk lands its photos
@@ -51,6 +46,11 @@ const HEAD: u64 = 64 << 10;
 
 /// The bytes read where the head ended inside its metadata, as much as the core reads of a TIFF.
 const GROWN: u64 = 1 << 20;
+
+/// The parts of [`HEAD`] bytes a video is read in at most, half a megabyte of it. Its head, its
+/// movie box, what lies after a long track in that and a camera's own box behind it take four or
+/// five, and one whose movie box they do not reach stays undated.
+pub(crate) const PARTS: usize = 8;
 
 /// What a walk wrote, as it told it: the photos whose rows it wrote, read first, and those whose
 /// rows it deleted.
@@ -358,10 +358,9 @@ fn read(server: &Server, photo: &Found) -> Result<Option<(Exif, Meta)>> {
     let (rel, size) = (&photo.entry.rel, photo.entry.size);
     let skipped = |e: &dyn std::fmt::Display| tracing::warn!("{rel} is read at the next walk: {e}");
     let exif = match photo.kind {
-        // The core reads none from a video, nor anything from an empty placeholder.
-        Kind::Video => Exif::default(),
+        // An empty placeholder.
         _ if size == 0 => Exif::default(),
-        _ => match head(server, rel, size) {
+        kind => match if kind == Kind::Video { filmed } else { head }(server, rel, size) {
             Ok(exif) => exif,
             Err(e @ (Error::Lost(_) | Error::Refused(_) | Error::Login(_))) => return Err(e),
             Err(e) => {
@@ -393,9 +392,75 @@ fn read(server: &Server, photo: &Found) -> Result<Option<(Exif, Meta)>> {
 /// The EXIF of the file at `rel`, `size` bytes long, from a ranged read of its head grown once
 /// where that ended inside its metadata.
 fn head(server: &Server, rel: &str, size: u64) -> Result<Exif> {
-    match exif::read_head(&server.head(rel, HEAD)?) {
-        (_, true) if size > HEAD => Ok(exif::read_head(&server.head(rel, GROWN)?).0),
+    match exif::read_head(&server.part(rel, 0, HEAD)?) {
+        (_, true) if size > HEAD => Ok(exif::read_head(&server.part(rel, 0, GROWN)?).0),
         (exif, _) => Ok(exif),
+    }
+}
+
+/// What the video at `rel`, `size` bytes long, says of itself, from [`PARTS`] ranged reads at most.
+fn filmed(server: &Server, rel: &str, size: u64) -> Result<Exif> {
+    let mut parts = Parts {
+        server,
+        rel,
+        size,
+        at: 0,
+        read: Vec::new(),
+        failed: None,
+    };
+    let exif = video::read(&mut parts);
+    parts.failed.map_or(Ok(exif), Err)
+}
+
+/// A video on the server, read where the core seeks in it, [`HEAD`] bytes at a time.
+struct Parts<'a> {
+    server: &'a Server,
+    rel: &'a str,
+    size: u64,
+    at: u64,
+    /// Each part read, by where it starts.
+    read: Vec<(u64, Vec<u8>)>,
+    /// Why the server sent no part, which the core takes for the video's end.
+    failed: Option<Error>,
+}
+
+impl Parts<'_> {
+    /// What the parts read hold from where the core reads on.
+    fn held(&self) -> Option<&[u8]> {
+        self.read.iter().find_map(|(start, part)| {
+            let from = usize::try_from(self.at.checked_sub(*start)?).ok()?;
+            part.get(from..).filter(|rest| !rest.is_empty())
+        })
+    }
+}
+
+impl Read for Parts<'_> {
+    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+        let more = self.at < self.size && self.failed.is_none() && self.read.len() < PARTS;
+        if self.held().is_none() && more {
+            let len = HEAD.min(self.size - self.at);
+            match self.server.part(self.rel, self.at, len) {
+                // A server that sends no part further on is asked for none again.
+                Ok(part) if part.is_empty() => self.size = self.at,
+                Ok(part) => self.read.push((self.at, part)),
+                Err(e) => self.failed = Some(e),
+            }
+        }
+        let n = self.held().unwrap_or_default().read(buf)?;
+        self.at += n as u64;
+        Ok(n)
+    }
+}
+
+impl Seek for Parts<'_> {
+    fn seek(&mut self, to: SeekFrom) -> io::Result<u64> {
+        let to = match to {
+            SeekFrom::Start(at) => Some(at),
+            SeekFrom::End(by) => self.size.checked_add_signed(by),
+            SeekFrom::Current(by) => self.at.checked_add_signed(by),
+        };
+        self.at = to.ok_or(io::ErrorKind::InvalidInput)?;
+        Ok(self.at)
     }
 }
 

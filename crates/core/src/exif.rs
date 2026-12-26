@@ -1,8 +1,9 @@
 //! A photo's embedded EXIF: capture time, camera, lens, exposure, GPS and orientation.
 //!
 //! `kamadak-exif` reads it from JPEG, TIFF and the TIFF-based raws, PNG, WebP and HEIF, and
-//! `rawler` from a RAW it cannot read, as a CR3, a RAF, an ORF or an RW2. A file neither reads, a
-//! video or a placeholder among them, has no EXIF, which is no error.
+//! `rawler` from a RAW it cannot read, as a CR3, a RAF, an ORF or an RW2. A video says the same of
+//! itself in its boxes (`video`). A file none of them reads, a placeholder among them, has no EXIF,
+//! which is no error.
 
 mod dimensions;
 
@@ -15,7 +16,7 @@ use ::exif::{Context, In, Reader, Tag, Value};
 use chrono::{FixedOffset, NaiveDateTime};
 
 use crate::photo::{Exif, Kind};
-use crate::{Error, Result, raw};
+use crate::{Error, Result, raw, video};
 
 /// How much of a TIFF is read first, since a raw keeps its EXIF near the start of tens of
 /// megabytes and the crate reads a whole TIFF into memory.
@@ -28,6 +29,9 @@ const TIFF_HEAD: u64 = 1 << 20;
 pub fn read(path: &Path) -> Result<Exif> {
     let file = File::open(path).map_err(|e| Error::io(path.display(), e))?;
     let mut file = BufReader::new(file);
+    if Kind::of(path) == Some(Kind::Video) {
+        return Ok(video::read(&mut file));
+    }
     let mut out = match parse(&mut file) {
         Ok(exif) => fill(&exif),
         Err(e) if Kind::of(path) == Some(Kind::Raw) => raw::exif(path).unwrap_or_else(|raw| {
@@ -541,6 +545,24 @@ mod tests {
         for cut in [16, 40, 300] {
             assert_eq!(read_head(&bytes[..cut]), (Exif::default(), true), "{cut}");
         }
+    }
+
+    /// A video says when it was filmed and where, and lies upright, whatever its extension's case.
+    #[test]
+    fn a_videos_time_and_place_come_from_its_movie_box() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("PXL_1.MP4");
+        let place = crate::raw::boxed(b"\xa9xyz", &[b"\0\x12\x15\xc7+46.5742+008.0131/"]);
+        let place = crate::raw::boxed(b"udta", &[&place]);
+        // 2025-08-03 06:43:56 UTC.
+        std::fs::write(&path, crate::testing::mp4(3_837_048_236, &[place])).unwrap();
+        let read = read(&path).unwrap();
+        let (taken, zone) = (read.taken.unwrap(), read.zone.unwrap());
+        let utc = taken.and_local_timezone(zone).unwrap().to_utc();
+        assert_eq!(utc.to_string(), "2025-08-03 06:43:56 UTC");
+        assert_eq!(read.gps, Some((46.5742, 8.0131)));
+        let size = (read.width, read.height, read.orientation);
+        assert_eq!(size, (1080, 1920, 1));
     }
 
     #[test]

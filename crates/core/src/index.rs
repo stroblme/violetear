@@ -30,8 +30,9 @@ pub use vectors::{Vector, content_path_in, put_hash, put_vector};
 
 /// Bump on any change to [`SCHEMA`], or to what a walk reads into a row, since a row whose stat
 /// stays is never read again: an index of another version is deleted and built anew. 6 read the
-/// EXIF of the RAWs kamadak-exif cannot read through rawler, and 7 came with RAW development.
-const SCHEMA_VERSION: i64 = 7;
+/// EXIF of the RAWs kamadak-exif cannot read through rawler, 7 came with RAW development, and 8
+/// reads when a video was filmed.
+const SCHEMA_VERSION: i64 = 8;
 
 const SCHEMA: &str = r#"
 -- Every folder the walk kept, the root being ''.
@@ -49,7 +50,7 @@ CREATE TABLE photos(
     xmp_mtime_ns INTEGER,
     -- Milliseconds since 1970 as if the capture time were UTC, since EXIF names no zone.
     taken        INTEGER,
-    -- Seconds east of UTC the capture time was in, NULL where EXIF names no zone.
+    -- Seconds east of UTC the capture time was in, NULL where the file names no zone.
     zone         INTEGER,
     make         TEXT NOT NULL,
     model        TEXT NOT NULL,

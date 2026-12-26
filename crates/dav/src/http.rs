@@ -181,18 +181,22 @@ impl Server {
         listing(&text, &self.base_path)
     }
 
-    /// The first `len` bytes of the file at `rel`, fewer of a shorter file.
-    pub fn head(&self, rel: &str, len: u64) -> Result<Vec<u8>> {
+    /// The `len` bytes from `at` on of the file at `rel`, fewer where it ends before them.
+    pub fn part(&self, rel: &str, at: u64, len: u64) -> Result<Vec<u8>> {
         let request = (self.request("GET", &self.url(rel)))
-            .header("Range", format!("bytes=0-{}", len - 1))
+            .header("Range", format!("bytes={at}-{}", at + len - 1))
             .body(());
         let mut response = self.send(rel, request)?;
-        let mut head = Vec::new();
-        // A server that ignores the range sends all of the file, of which the head is read alone.
+        let mut part = Vec::new();
+        // A server that ignores the range sends all of the file, of which the head is read alone
+        // and no part further on.
+        if at > 0 && response.status() != 206 {
+            return Ok(part);
+        }
         (response.body_mut().as_reader().take(len))
-            .read_to_end(&mut head)
+            .read_to_end(&mut part)
             .map_err(|e| self.lost(e))?;
-        Ok(head)
+        Ok(part)
     }
 
     /// The file at `rel` and the etag it was sent at, `None` where nothing is there.

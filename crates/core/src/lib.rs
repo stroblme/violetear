@@ -32,6 +32,7 @@ pub mod stack;
 pub mod testing;
 pub mod thumb;
 pub mod trash;
+pub mod video;
 mod walk;
 mod watch;
 
