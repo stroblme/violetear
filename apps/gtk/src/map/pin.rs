@@ -243,7 +243,9 @@ fn connect(
             if let Some(window) = weak.upgrade() {
                 select(&window, &rels, None);
             }
-            crate::menu::popup(&marker, &crate::menu::photo_menu(), None);
+            // At the frame, which the marker's layout may draw past it.
+            let frame = marker.first_child().unwrap_or(marker);
+            crate::menu::popup(&frame, &crate::menu::photo_menu(), None);
             return glib::Propagation::Stop;
         }
         let Some(window) = weak.upgrade() else {

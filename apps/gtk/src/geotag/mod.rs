@@ -55,7 +55,7 @@ pub struct Geotag {
     summary: gtk::Label,
     misses: gtk::ListBox,
     map: shumate::SimpleMap,
-    path: shumate::PathLayer,
+    /// The photos placed, over the track's line ([`line`]).
     dots: shumate::MarkerLayer,
     items: Vec<Item>,
     track: RefCell<Vec<Point>>,
@@ -230,16 +230,14 @@ impl Geotag {
             scale.set_visible(false);
         }
         map.set_size_request(MAP_SIZE.0, MAP_SIZE.1);
-        // A preview that fits itself to the track, which a scroll down the dialog passes over.
+        // A preview that fits itself to the track, which a scroll down the dialog and the keyboard
+        // pass over, as its line is drawn for that one view.
         map.set_can_target(false);
+        map.set_can_focus(false);
         map.set_overflow(gtk::Overflow::Hidden);
         map.add_css_class("card");
         let viewport = map.viewport().expect("a map has a viewport");
-        let path = shumate::PathLayer::new(&viewport);
-        path.set_stroke_width(3.0);
-        path.set_stroke_color(Some(&adw::StyleManager::default().accent_color_rgba()));
         let dots = shumate::MarkerLayer::new_full(&viewport, gtk::SelectionMode::None);
-        map.add_overlay_layer(&path);
         map.add_overlay_layer(&dots);
         let summary = gtk::Label::builder()
             .xalign(0.0)
@@ -288,7 +286,6 @@ impl Geotag {
             summary,
             misses,
             map,
-            path,
             dots,
             items,
             track: RefCell::default(),
@@ -396,6 +393,8 @@ impl Geotag {
     fn refuse(&self, why: &str) {
         self.file.set_subtitle(why);
         self.track.borrow_mut().clear();
+        // A plan on its way by the track before never lands.
+        self.ticket.set(self.ticket.get() + 1);
         self.planned.take();
         self.preview.set_visible(false);
         self.apply.set_sensitive(false);
@@ -416,12 +415,6 @@ impl Geotag {
         };
         self.file
             .set_subtitle(&format!("{} to {}, {points}", at(first), at(last)));
-        self.path.remove_all();
-        let step = track.len().div_ceil(DRAWN);
-        for point in track.iter().step_by(step) {
-            let node = shumate::Coordinate::new_full(point.gps.lat, point.gps.lon);
-            self.path.add_node(&node);
-        }
         let places: Vec<(f64, f64)> = track.iter().map(|p| (p.gps.lat, p.gps.lon)).collect();
         let size = (f64::from(MAP_SIZE.0), f64::from(MAP_SIZE.1));
         if let Some((lat, lon, zoom)) = crate::map::fit(&places, size.0, size.1, crate::map::CLOSE)
@@ -491,7 +484,7 @@ impl Geotag {
     }
 
     /// Show `planned`: how many photos it places and why the others stay, with the photos placed
-    /// as dots on the small map.
+    /// as dots on the track's line on the small map.
     fn show(&self, planned: Planned) {
         let mut lines = vec![match planned.placed.len() {
             0 => "No photo will be placed".to_string(),
@@ -527,7 +520,20 @@ impl Geotag {
         self.dots.remove_all();
         let placed = &planned.placed;
         let viewport = self.map.viewport().expect("a map has a viewport");
-        let (middle, _) = crate::map::world(viewport.latitude(), viewport.longitude());
+        let (lat, lon) = (viewport.latitude(), viewport.longitude());
+        let places: Vec<(f64, f64)> = (self.track.borrow().iter())
+            .map(|p| (p.gps.lat, p.gps.lon))
+            .collect();
+        // One marker on the preview's middle, as libshumate's path layer ends at the antimeridian.
+        let course = course(&places, (lat, lon), viewport.zoom_level());
+        let marker = shumate::Marker::builder()
+            .child(&line(course))
+            .latitude(lat)
+            .longitude(lon)
+            .can_target(false)
+            .build();
+        self.dots.add_marker(&marker);
+        let (middle, _) = crate::map::world(lat, lon);
         for gps in placed.iter().step_by(placed.len().div_ceil(DOTS).max(1)) {
             let dot = gtk::Box::builder()
                 .width_request(10)
@@ -658,6 +664,12 @@ impl Geotag {
             .collect()
     }
 
+    /// Whether the small map shows the track's line, for the geotag drill.
+    #[cfg(feature = "bench")]
+    pub fn draws_line(&self) -> bool {
+        (self.dots.first_child()).is_some_and(|line| line.is_mapped())
+    }
+
     /// The last photo the plan shown places, for the geotag drill.
     #[cfg(feature = "bench")]
     pub fn last_placed(&self) -> Option<String> {
@@ -698,8 +710,59 @@ fn spin_in(widget: &gtk::Widget) -> Option<gtk::SpinButton> {
     None
 }
 
+/// Where a preview at `zoom` with `middle` in its middle draws `places`, in pixels from there, each
+/// on the copy of the world nearest it, past the antimeridian too.
+fn course(places: &[(f64, f64)], middle: (f64, f64), zoom: f64) -> Vec<(f64, f64)> {
+    let (mx, my) = crate::map::world(middle.0, middle.1);
+    let scale = 2f64.powf(zoom);
+    (places.iter().step_by(places.len().div_ceil(DRAWN).max(1)))
+        .map(|&(lat, lon)| crate::map::world(lat, lon))
+        .map(|(x, y)| ((crate::map::across(x, mx) - mx) * scale, (y - my) * scale))
+        .collect()
+}
+
+/// The line through `points`, in pixels from the middle of the area it is drawn on, which is just
+/// short of the preview, as libshumate hides a marker as tall or as wide as its map.
+fn line(points: Vec<(f64, f64)>) -> gtk::DrawingArea {
+    let area = gtk::DrawingArea::builder()
+        .content_width(MAP_SIZE.0 - 2)
+        .content_height(MAP_SIZE.1 - 2)
+        .build();
+    area.set_draw_func(move |_, cr, w, h| {
+        cr.set_source_color(&adw::StyleManager::default().accent_color_rgba());
+        cr.set_line_width(3.0);
+        for (x, y) in &points {
+            cr.line_to(f64::from(w) / 2.0 + x, f64::from(h) / 2.0 + y);
+        }
+        // An error stays in the context, whose owner reads it.
+        let _ = cr.stroke();
+    });
+    area
+}
+
 /// The dots' CSS: a disc in the accent colour with a white rim.
 pub fn css() -> &'static str {
     ".colibri-place-dot { border-radius: 99px; background-color: var(--accent-bg-color); \
        border: 2px solid white; box-shadow: 0 1px 2px alpha(black, 0.4); }"
+}
+
+#[cfg(test)]
+mod tests {
+    /// A track across the antimeridian stays on the preview, from its west to its east.
+    #[test]
+    fn a_track_across_the_antimeridian_is_drawn_the_short_way() {
+        let track = [
+            (-17.0, 179.0),
+            (-17.5, 179.9),
+            (-17.5, -179.9),
+            (-18.0, -179.0),
+        ];
+        let (lat, lon, zoom) = crate::map::fit(&track, 520.0, 200.0, crate::map::CLOSE).unwrap();
+        let xs = super::course(&track, (lat, lon), zoom)
+            .into_iter()
+            .map(|p| p.0);
+        assert!(xs.clone().is_sorted() && xs.clone().all(|x| x.abs() < 260.0));
+        assert!((xs.sum::<f64>()).abs() < 1.0);
+        assert!(super::course(&[], (lat, lon), zoom).is_empty());
+    }
 }

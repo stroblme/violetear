@@ -425,6 +425,10 @@ pub fn geotag(window: &Rc<Window>) {
                     );
                     std::process::exit(1);
                 }
+                if !dialog.as_ref().is_some_and(|d| d.draws_line()) {
+                    eprintln!("bench geotag: the small map shows no line of the track");
+                    std::process::exit(1);
+                }
                 // A photo gone before the write, which the others go on past.
                 let gone = dialog.as_ref().and_then(|d| d.last_placed());
                 if let Some(gone) = &gone {
