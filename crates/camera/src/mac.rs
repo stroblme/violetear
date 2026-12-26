@@ -4,12 +4,14 @@
 //!
 //! The table names the address of a device this machine talked to lately. Where none it names
 //! answers, one empty UDP datagram to each address of the networks this machine is on directly
-//! over Ethernet or Wi-Fi has the kernel ask each by ARP, and the table is read again.
+//! over Ethernet or Wi-Fi, a bridge over its Ethernet included, has the kernel ask each by ARP,
+//! and the table is read again.
 //! The table keeps an address for a while after its device left, so an address is taken only once
 //! the camera's SSH port answers there. A connection to an address the table names goes to the MAC
 //! it names, so only the camera holding that address now answers it.
 
 use crate::{Error, Result};
+use std::ffi::OsStr;
 use std::io::ErrorKind;
 use std::net::{IpAddr, Ipv4Addr, SocketAddr, TcpStream, UdpSocket};
 use std::path::Path;
@@ -140,7 +142,8 @@ fn networks() -> Vec<(Ipv4Addr, Ipv4Addr)> {
                 return None;
             };
             let (net, gateway, mask) = (hex(net)?, hex(gateway)?, hex(mask)?);
-            if !gateway.is_unspecified() || mask.is_unspecified() || !physical(iface) {
+            let on = || physical(Path::new("/sys/class/net"), iface);
+            if !gateway.is_unspecified() || mask.is_unspecified() || !on() {
                 return None;
             }
             let own = own(net)?;
@@ -156,13 +159,20 @@ fn hex(field: &str) -> Option<Ipv4Addr> {
     Some(Ipv4Addr::from(number.to_ne_bytes()))
 }
 
-/// Whether the interface `name` is a device's Ethernet or Wi-Fi, which a bridge, a container's
-/// link or a VPN's tunnel is not, having no device behind it or being no Ethernet.
-fn physical(name: &str) -> bool {
-    let dir = Path::new("/sys/class/net").join(name);
-    // ARPHRD_ETHER, which Wi-Fi is as well.
-    let ether = std::fs::read_to_string(dir.join("type")).is_ok_and(|t| t.trim() == "1");
-    ether && dir.join("device").exists()
+/// Whether the interface `name` of `interfaces` (`/sys/class/net`) is a device's Ethernet or Wi-Fi,
+/// or a bridge with such a port, whose address the bridge then holds. A container's link, a VPN's
+/// tunnel and a bridge over none but those are not, having no device behind them or being no
+/// Ethernet.
+fn physical(interfaces: &Path, name: &str) -> bool {
+    let device = |name: &OsStr| {
+        let dir = interfaces.join(name);
+        // ARPHRD_ETHER, which Wi-Fi is as well.
+        let ether = std::fs::read_to_string(dir.join("type")).is_ok_and(|t| t.trim() == "1");
+        ether && dir.join("device").exists()
+    };
+    let ports = std::fs::read_dir(interfaces.join(name).join("brif"));
+    device(name.as_ref())
+        || (ports.into_iter().flatten().flatten()).any(|port| device(&port.file_name()))
 }
 
 /// This machine's own address on the network `net`, the one a datagram there leaves from, which
@@ -252,6 +262,38 @@ IP address       HW type     Flags       HW address            Mask     Device
         let twice = vec![first, second, first, second];
         assert_eq!(seek(3), (Some(first), true, twice[..3].to_vec()));
         assert_eq!(seek(5), (None, true, twice));
+    }
+
+    #[test]
+    fn a_bridge_is_physical_by_a_port_that_is() {
+        let tree = tempfile::tempdir().unwrap();
+        // Each with its type, whether a device is behind it, and its ports where it is a bridge.
+        let interfaces: [(&str, &str, bool, &[&str]); 9] = [
+            ("enp3s0", "1", true, &[]),
+            ("br0", "1", false, &["vnet0", "enp3s0"]),
+            ("vnet0", "1", false, &[]),
+            ("virbr0", "1", false, &["vnet1"]),
+            ("vnet1", "1", false, &[]),
+            ("docker0", "1", false, &[]),
+            ("tap0", "1", false, &[]),
+            ("tun0", "65534", false, &[]),
+            ("wwan0", "65534", true, &[]),
+        ];
+        for (name, kind, device, ports) in interfaces {
+            let dir = tree.path().join(name);
+            std::fs::create_dir(&dir).unwrap();
+            std::fs::write(dir.join("type"), format!("{kind}\n")).unwrap();
+            if device {
+                std::fs::create_dir(dir.join("device")).unwrap();
+            }
+            for port in ports {
+                std::fs::create_dir_all(dir.join("brif").join(port)).unwrap();
+            }
+        }
+        let mut names = interfaces.map(|(name, ..)| name).to_vec();
+        names.push("gone");
+        names.retain(|name| physical(tree.path(), name));
+        assert_eq!(names, ["enp3s0", "br0"]);
     }
 
     #[test]
