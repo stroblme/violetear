@@ -316,21 +316,16 @@ impl PhotoLibrary {
     }
 
     /// The photos `query` finds in the whole library, in the desktop's query language, every one
-    /// for `""`, newest first, those with no capture time last. One that [`ranks`](content::ranks)
-    /// comes with the closest match first, whatever the days, and fails as
-    /// [`ColibriError::ContentOff`] without a model.
+    /// for `""`, newest first, those with no capture time last. A pair is found whole as soon as one
+    /// of its files is. A query that [`ranks`](content::ranks) comes with the closest match first,
+    /// whatever the days, and fails as [`ColibriError::ContentOff`] without a model.
     pub fn photos(&self, query: String) -> Answer<Vec<PhotoRow>> {
         let query = Query::parse(&query);
-        let photos = self.inner.photos_under("", &query)?;
-        if query::ranks(&query) {
-            let pairs = stack::closest_partners(photos).into_iter();
-            return Ok(pairs.map(PhotoRow::of).collect());
+        let mut pairs = self.inner.pairs(&query)?;
+        if !query::ranks(&query) {
+            pairs.reverse();
         }
-        let pairs = stack::partners(photos).into_iter().rev();
-        let mut rows: Vec<PhotoRow> = pairs.map(PhotoRow::of).collect();
-        // A file without a time stands by its partner's, though the query may not match that one.
-        rows.sort_by(|a, b| b.day.cmp(&a.day));
-        Ok(rows)
+        Ok(pairs.into_iter().map(PhotoRow::of).collect())
     }
 
     /// Have a `shows:` answered with `model` from now on, or with `None` fail again. The vectors are
@@ -519,8 +514,47 @@ mod tests {
         assert!(library.rate(vec!["gone.jpg".to_string()], 1).is_err());
     }
 
-    /// The grid has one header a day, so a RAW listed under its partner's time and without it, as
-    /// `kind:raw` lists one, does not stand between the days.
+    /// A search that one file of a pair matches lists the pair as the library does, so what is done to
+    /// it there reaches both files.
+    #[test]
+    fn a_search_one_file_of_a_pair_matches_shows_the_pair() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().join("library");
+        if !colibri_core::testing::generate(&root) {
+            return;
+        }
+        let library = PhotoLibrary::open(text(&root), text(&dir.path().join("cache"))).unwrap();
+        walked(&library);
+        let raw = "2025/2025-08 Alps/IMG_0106.CR3".to_string();
+        let meta = Meta {
+            tags: vec!["one sidecar".to_string()],
+            ..Default::default()
+        };
+        library.inner.set_meta(&raw, &meta).unwrap();
+        library.rate(vec![raw.clone()], 5).unwrap();
+        library.flag(vec![raw.clone()], Flag::Pick).unwrap();
+        let all = library.photos(String::new()).unwrap();
+        for query in [
+            "kind:raw",
+            "-kind:raw",
+            "rating:5 path:0106",
+            "-rating:5",
+            "flag:pick",
+            "-flag:pick",
+            "tag:\"one sidecar\"",
+            "-tag:\"one sidecar\"",
+            "0106.CR3",
+        ] {
+            let found = library.photos(query.to_string()).unwrap();
+            let pair = found.iter().find(|row| row.partners.contains(&raw));
+            assert!(pair.is_some(), "{query}: {found:?}");
+            let listed: Vec<_> = all.iter().filter(|row| found.contains(row)).collect();
+            assert_eq!(found.iter().collect::<Vec<_>>(), listed, "{query}");
+        }
+    }
+
+    /// The grid has one header a day, so a RAW without a time of its own stands under its partner's
+    /// day, also where a search finds the RAW alone.
     #[test]
     fn each_day_comes_once_and_the_undated_last() {
         use colibri_core::testing::{cr3, mp4};
@@ -542,7 +576,7 @@ mod tests {
         };
         let day = |day: u8| Some(format!("2025-08-0{day}"));
         assert_eq!(days(""), [day(5), day(3), day(1), None]);
-        assert_eq!(days("kind:raw"), [day(5), day(1), None, None]);
+        assert_eq!(days("kind:raw"), days(""));
     }
 
     /// A folder that is not there is refused with the core's sentence.

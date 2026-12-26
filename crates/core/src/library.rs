@@ -25,6 +25,7 @@ use crate::photo::{Gps, Kind, Meta, Photo};
 use crate::quality::{Suspect, Thresholds};
 use crate::query::{Query, Term};
 use crate::similar::{self, Alike};
+use crate::stack::Stack;
 use crate::walk::{self, Walked};
 use crate::watch::{News, Watcher};
 use crate::{Error, Result, paths, sidecar};
@@ -301,6 +302,12 @@ impl Library {
     /// whole library.
     pub fn photos_under(&self, folder: &str, q: &Query) -> Result<Vec<Photo>> {
         self.index_for(q)?.photos(folder, true, q)
+    }
+
+    /// The photos of the whole library that `q` matches, each with all its partners as the phone
+    /// lists it ([`Index::pairs`]).
+    pub fn pairs(&self, q: &Query) -> Result<Vec<Stack>> {
+        self.index_for(q)?.pairs(q)
     }
 
     /// The photo at `rel` as the index holds it, `None` where it has no row.

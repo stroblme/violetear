@@ -123,9 +123,10 @@ It follows the [GNOME Human Interface Guidelines](https://developer.gnome.org/hi
   `Source` adds them for every listing but the Folders pane's own, from a copy of the config's tables the process keeps for the workers that list, and a hidden folder or one inside it lists its own photos.
   Restore Defaults keeps them.
 - **Stacks** (`stack`) are worked out from the photos a query returns each time it runs, so nothing about them is stored and a stack holds only what the query matched.
-  Partners stack first under their rendered file, the JPEG of a RAW+JPEG pair, and sit where it does, so a RAW without a capture time of its own sits beside its JPEG, and the phone's grid stops there (`stack::partners`).
+  Partners stack first under their rendered file, the JPEG of a RAW+JPEG pair, and sit where it does, so a RAW without a capture time of its own sits beside its JPEG, and the phone's grid stops there.
   A burst then chains the stacks of one folder and one camera whose tops were taken at most `burst_gap_s` apart, a second by default, its first shot on top, and a video joins none.
-  A search by content stacks its photos the same way and then puts each stack where its closest photo stands, with that photo or the rendered file beside it on top (`stack::closest`), and the phone's grid does so with its pairs alone (`stack::closest_partners`).
+  A search by content stacks its photos the same way and then puts each stack where its closest photo stands, with that photo or the rendered file beside it on top (`stack::closest`), and the phone's grid does so with its pairs alone.
+  The phone lists a pair whole where a query matches only one of its files, which the index reads by itself and with no more of each file than a tile shows (`Index::pairs`).
 - **A video's capture time** (`video`) comes from the boxes of an MP4, MOV, M4V or 3GP, the `DateUTC` of an MKV or a WebM and the `IDIT` of an AVI, by a small reader of colibri's own that seeks from one to the next and never reads the media.
   A local time stated with its zone goes first and its wall clock stands as it is, an iPhone's `com.apple.quicktime.creationdate` or the `CreationDate` in the XML a Sony camera adds.
   Else the movie box's creation time counts, which is in UTC and is put on this machine's clock as it stood at that date, or on the host's in a library over ssh.

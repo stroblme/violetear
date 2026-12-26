@@ -10,7 +10,7 @@ mod filter;
 mod suggest;
 mod vectors;
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::{Path, PathBuf};
 
 use chrono::{DateTime, Datelike, FixedOffset, NaiveDate, NaiveDateTime};
@@ -291,6 +291,63 @@ impl Index {
         let mut stmt = self.conn.prepare_cached(&sql)?;
         let rows = stmt.query_map(rusqlite::params_from_iter(values), photo)?;
         Ok(rows.collect::<rusqlite::Result<_>>()?)
+    }
+
+    /// The photos of the whole library that `q` matches, each once with all its partners, whether
+    /// `q` matches those too or not, its rendered file on top. They come by the capture time of their
+    /// tops, the undated first, or with a `shows:` where [`photos`](Self::photos) has the closest file
+    /// of each. A file holds its path, kind, size, times, stars and flag alone, all a tile shows, since
+    /// whole rows of the files a search did not match took longer than the search.
+    pub fn pairs(&self, q: &Query) -> Result<Vec<Stack>> {
+        // One transaction, as each statement outside of one locks the file anew, which takes twice
+        // as long as looking up a pair.
+        let _read = self.conn.unchecked_transaction()?;
+        let (cond, values, closest) = self.scope("", true, q)?;
+        let mut stmt = self.conn.prepare_cached(&format!(
+            "SELECT rel FROM photos WHERE {cond} ORDER BY {closest}{TAKEN}, name, folder"
+        ))?;
+        let found = stmt.query_map(rusqlite::params_from_iter(values), |r| r.get(0))?;
+        let found: Vec<String> = found.collect::<rusqlite::Result<_>>()?;
+        let mut stmt = self.conn.prepare_cached(
+            "SELECT rel, kind, size, mtime_ns, taken, rating, flag FROM photos
+             WHERE rel > ?1 || '.' AND rel < ?1 || '/'",
+        )?;
+        let mut seen = HashSet::new();
+        let mut pairs = Vec::new();
+        for rel in &found {
+            if !seen.insert(stem(rel)) {
+                continue;
+            }
+            let files = stmt.query_map([stem(rel)], |r| {
+                let rating: u8 = r.get(5)?;
+                Ok(Photo {
+                    rel: r.get(0)?,
+                    kind: kind_of(r.get(1)?),
+                    size: r.get::<_, i64>(2)? as u64,
+                    mtime_ns: r.get(3)?,
+                    exif: Exif {
+                        taken: r.get::<_, Option<i64>>(4)?.and_then(taken),
+                        ..Default::default()
+                    },
+                    meta: Meta {
+                        rating: (rating > 0).then_some(rating),
+                        flag: flag_of(r.get(6)?),
+                        ..Default::default()
+                    },
+                })
+            })?;
+            let mut photos: Vec<Photo> = files.collect::<rusqlite::Result<_>>()?;
+            // `a.b.jpg` lies among the files of `a` too.
+            photos.retain(|p| stem(&p.rel) == stem(rel));
+            let first = photos.iter().filter_map(|p| p.exif.taken).min();
+            photos.sort_by_key(|p| (p.kind != Kind::Image, p.exif.taken.or(first)));
+            pairs.push(Stack { photos });
+        }
+        if closest.is_empty() {
+            // The file found may be from another time than the top.
+            pairs.sort_by_key(|pair| pair.photos.iter().find_map(|p| p.exif.taken));
+        }
+        Ok(pairs)
     }
 
     /// How many photos `q` matches on each day, in `folder` and every folder below it, `""`
@@ -818,6 +875,11 @@ fn photo(r: &rusqlite::Row) -> rusqlite::Result<Photo> {
     })
 }
 
+/// The path of a photo up to its extension, which its partners share.
+fn stem(rel: &str) -> &str {
+    rel.rsplit_once('.').map_or(rel, |(stem, _)| stem)
+}
+
 fn taken(ms: i64) -> Option<NaiveDateTime> {
     DateTime::from_timestamp_millis(ms).map(|t| t.naive_utc())
 }
@@ -1020,6 +1082,41 @@ pub(crate) mod tests {
         let stacks = crate::stack::stacks(photos, std::time::Duration::from_secs(1));
         let stacked = Timeline::of_stacks(&stacks);
         assert_eq!((stacked.days, stacked.undated), (vec![(day, 2)], 1));
+    }
+
+    #[test]
+    fn a_search_that_one_file_of_a_pair_matches_finds_the_whole_pair() {
+        let cache = tempfile::tempdir().unwrap();
+        let mut index = Index::open_at(&cache.path().join("i.db")).unwrap();
+        for (rel, second) in [
+            ("a/1.JPG", Some(0)),
+            // Started before the next photo and written after it.
+            ("a/1.MOV", Some(2)),
+            ("a/2.CR3", None),
+            ("a/2.JPG", Some(1)),
+            // Neither the stem nor the folder is the pair's.
+            ("a/2.b.JPG", Some(3)),
+            ("b/2.JPG", Some(4)),
+        ] {
+            let day = NaiveDate::from_ymd_opt(2025, 8, 3).unwrap();
+            let taken = second.and_then(|s| day.and_hms_opt(10, 0, s));
+            let exif = Exif {
+                taken,
+                ..Default::default()
+            };
+            put_image(&mut index, rel, &exif);
+        }
+        let found = |q: &str| -> Vec<String> {
+            let pairs = index.pairs(&Query::parse(q)).unwrap();
+            let rels = |pair: Stack| pair.photos.into_iter().map(|p| p.rel).collect::<Vec<_>>();
+            pairs.into_iter().map(|p| rels(p).join(" ")).collect()
+        };
+        let all = ["a/1.JPG a/1.MOV", "a/2.JPG a/2.CR3", "a/2.b.JPG", "b/2.JPG"];
+        assert_eq!(found(""), all);
+        assert_eq!(found("-kind:image"), all[..2]);
+        assert_eq!(found("kind:raw"), all[1..2]);
+        assert_eq!(found("-kind:raw"), all);
+        assert_eq!(found("path:a/2"), all[1..3]);
     }
 
     /// A photo of the camera's card is known by its size and the second it was taken, which the

@@ -214,6 +214,7 @@ impl ContentPass {
 mod tests {
     use super::*;
     use crate::{Event, PhotoLibrary};
+    use colibri_core::photo::Meta;
     use colibri_core::testing;
     use std::time::{Duration, SystemTime};
     use tempfile::TempDir;
@@ -347,6 +348,18 @@ mod tests {
         blue.sort_by(|a, b| a.rel.cmp(&b.rel));
         assert_eq!([&blue[0].rel, &blue[1].rel], ["alone.dng", "pair.jpg"]);
         assert_eq!(blue[1].partners, ["pair.dng"]);
+
+        // The RAW's tag goes before what is closest, and its pair stands where it does.
+        let red = Meta {
+            tags: vec!["red".to_string()],
+            ..Default::default()
+        };
+        library.inner.set_meta("pair.dng", &red).unwrap();
+        assert_eq!(found(&library, "shows:red"), ["pair.jpg", "red.png"]);
+        library
+            .inner
+            .set_meta("pair.dng", &Meta::default())
+            .unwrap();
 
         // One more photo, and one that only went by another name.
         phone.plain("later.png", [220, 20, 20], 0);

@@ -29,18 +29,16 @@ impl Stack {
 }
 
 /// `photos`, in capture order as the index returns them, with partners alone stacked, each stack
-/// where its rendered file is, as the phone shows a RAW+JPEG pair.
-pub fn partners(photos: Vec<Photo>) -> Vec<Stack> {
+/// where its rendered file is.
+fn partners(photos: Vec<Photo>) -> Vec<Stack> {
     let mut pairs = paired(photos);
     // A CR3 reads no capture time, so a pair sits where its rendered file does.
     pairs.sort_by_key(|pair| pair[0].0);
-    unplaced(pairs)
-}
-
-/// `photos`, the closest first as the index returns a search by content, with partners alone
-/// stacked, each stack where its closest file is.
-pub fn closest_partners(photos: Vec<Photo>) -> Vec<Stack> {
-    unplaced(paired(photos))
+    (pairs.into_iter())
+        .map(|pair| Stack {
+            photos: pair.into_iter().map(|(_, photo)| photo).collect(),
+        })
+        .collect()
 }
 
 /// `photos` with the partners of each together, its rendered file first, and each photo's place in
@@ -66,14 +64,6 @@ fn paired(photos: Vec<Photo>) -> Vec<Vec<(usize, Photo)>> {
         }
     }
     pairs
-}
-
-fn unplaced(pairs: Vec<Vec<(usize, Photo)>>) -> Vec<Stack> {
-    (pairs.into_iter())
-        .map(|pair| Stack {
-            photos: pair.into_iter().map(|(_, photo)| photo).collect(),
-        })
-        .collect()
 }
 
 /// `photos`, in capture order as the index returns them, as stacks in the order of their tops.
@@ -232,17 +222,6 @@ mod tests {
                 .map(|s| s.photos.iter().map(|p| p.rel.clone()).collect())
                 .collect()
         };
-        // Without its bursts each pair alone stands where its closest file does.
-        assert_eq!(
-            rels(&closest_partners(photos.clone())),
-            [
-                vec!["Alps/late.JPG"],
-                vec!["Alps/IMG_0102.JPG", "Alps/IMG_0102.CR3"],
-                vec!["Alps/early.JPG"],
-                vec!["Alps/IMG_0103.JPG"],
-                vec!["Alps/IMG_0101.JPG"],
-            ]
-        );
         assert_eq!(
             rels(&closest(photos, Duration::from_secs(1))),
             [

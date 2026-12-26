@@ -39,6 +39,7 @@ Around that sit a gallery over a library folder, a remote control for the camera
   The tiles grow and shrink with the fingers, a row takes one more or one fewer on the way, and what lies under the fingers stays there.
   Once they lift, the grid goes on to the number that is nearer.
 - A RAW+JPEG pair is one tile, its JPEG, as the desktop's closed stack is, so its rating and its flag reach both sidecars, a share sends the JPEG and Delete takes both files.
+  A search shows the whole pair as soon as one of its files matches, so all of this reaches there what it reaches without a search (user decision 2026-12-26).
   The shots of a burst stay apart, since the phone has nothing yet to open a burst with.
 - Stars, a flag and a RAW or video mark show on a tile only where they are set, in white on a veil of black that reads over any photo, and a rejected photo is dimmed too.
 - A thumb at the right edge shows while the grid scrolls and for a moment after, and a drag takes it through the whole library with the day it is at beside it (user request 2026-12-23).

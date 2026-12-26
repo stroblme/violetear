@@ -12,7 +12,7 @@ use std::path::{Path, PathBuf};
 use rusqlite::functions::FunctionFlags;
 use rusqlite::{Connection, ErrorCode, Transaction, params};
 
-use super::{Index, delete_db, lock_folder};
+use super::{Index, delete_db, lock_folder, stem};
 #[cfg(feature = "content")]
 use super::{Lacking, TAKEN};
 use crate::{Error, Result};
@@ -102,11 +102,7 @@ impl Index {
             | FunctionFlags::SQLITE_INNOCUOUS;
         self.conn
             .create_scalar_function("stem", 1, flags, |ctx| {
-                let rel = ctx.get_raw(0).as_str()?;
-                Ok(rel
-                    .rsplit_once('.')
-                    .map_or(rel, |(stem, _)| stem)
-                    .to_string())
+                Ok(stem(ctx.get_raw(0).as_str()?).to_string())
             })
             .map_err(failed)?;
         self.conn
