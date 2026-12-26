@@ -307,9 +307,10 @@ async fn picture(window: &Rc<Window>, shots: &Path, name: &str) {
 /// of colour bars after a second of black, and print `bench frame clip=<w>x<h> bars=true
 /// placeholder=missing cached=true` once the clip's cell shows a frame, its leftmost bar unlike its
 /// rightmost, that the shared cache holds as its thumbnail, while the zero-byte video keeps the
-/// broken-image sign and is noted as failed. Then take the thumbnail out of the cache, survey the
-/// clip beside a photo and print `bench frame survey painted=2` once both show. A folder in place
-/// of `1` takes a picture of the grid into it.
+/// broken-image sign and is noted as failed. Zoom the grid in and print `bench frame zoomed
+/// clip=<w>x<h>` once the clip's cell shows a larger one. Then take its thumbnails out of the
+/// cache, survey the clip beside a photo and print `bench frame survey painted=2` once both show.
+/// A folder in place of `1` takes pictures of the grid at both sizes into it.
 pub fn frame(window: &Rc<Window>, shots: PathBuf) {
     let window = window.clone();
     glib::spawn_future_local(async move {
@@ -348,7 +349,23 @@ pub fn frame(window: &Rc<Window>, shots: PathBuf) {
         }
         picture(&window, &shots, "frame-grid.png").await;
 
-        let _ = cached.map(std::fs::remove_file);
+        let size = window.shell.config.borrow().grid_size;
+        window.size_grid(384);
+        let why = "the zoomed clip's cell never showed a frame at the size it draws";
+        let zoomed = soon(&win, 20, "frame", why, || {
+            let held = item(CLIP)?.thumbnail().map(|t| (t.width(), t.height()));
+            held.filter(|held| held.0 > w as i32)
+        })
+        .await;
+        println!("bench frame zoomed clip={}x{}", zoomed.0, zoomed.1);
+        picture(&window, &shots, "frame-zoomed.png").await;
+        window.size_grid(size);
+
+        // Both of its sizes, so survey has none to show.
+        let clip = root.join(FAMILY).join(CLIP);
+        while let Some((png, _)) = colibri_core::thumb::held(&thumbnails, &clip, edge) {
+            std::fs::remove_file(png).unwrap_or_else(|e| fail("frame", &e.to_string()));
+        }
         let photo = "IMG_0302.JPG";
         let pair: Vec<_> = [CLIP, photo].into_iter().filter_map(item).collect();
         crate::survey::open_on(&window, pair);

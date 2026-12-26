@@ -88,9 +88,10 @@ async fn thumbnail(window: &Window, path: PathBuf, edge: u32) -> Option<gdk::Tex
         if std::fs::metadata(&asked).is_ok_and(|m| m.len() == 0) {
             thumb::fail(&root, &asked);
         }
-        match thumb::thumbnail(&root, &asked, edge) {
-            Ok(png) => Some(read(png)),
-            Err(_) => thumb::failed(&root, &asked).then_some(None),
+        match thumb::held(&root, &asked, edge) {
+            Some((png, true)) => Some(read(png)),
+            // A smaller one stands in until this one is made.
+            _ => thumb::failed(&root, &asked).then_some(None),
         }
     });
     if let Some(held) = held.await? {

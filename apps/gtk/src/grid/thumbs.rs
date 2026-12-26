@@ -87,15 +87,24 @@ impl Thumbs {
     }
 
     /// Have the thumbnail of `item`'s video made of its frame where the cache was found to hold
-    /// none, while a cell shows it.
+    /// none, or only a smaller one than the cells want, while a cell shows it.
+    ///
+    /// ponytail: a video smaller than its cell is looked for in the cache again each time a cell
+    /// comes to show it, as its thumbnail never grows to the size asked for.
     fn frame(&self, item: &Item) {
-        let window = self.window.upgrade().filter(|_| item.missing());
-        let Some(window) = window.filter(|_| item.photo().kind == Kind::Video) else {
+        let edge = self.edge.get();
+        let lacks = move |item: &Item| {
+            let size = colibri_core::thumb::size_for(edge) as i32;
+            let smaller = |held: gdk::Texture| held.width().max(held.height()) < size;
+            item.missing() || item.thumbnail().is_some_and(smaller)
+        };
+        let video = item.photo().kind == Kind::Video;
+        let Some(window) = (self.window.upgrade()).filter(|_| video && lacks(item)) else {
             return;
         };
         let asked = item.clone();
-        let wanted = move || (asked.is_shown() && asked.missing()).then(|| asked.rel());
-        let made = frames::make(&window, self.edge.get(), wanted);
+        let wanted = move || (asked.is_shown() && lacks(&asked)).then(|| asked.rel());
+        let made = frames::make(&window, edge, wanted);
         let item = item.clone();
         glib::spawn_future_local(async move {
             if let Ok(texture) = made.await {
@@ -251,7 +260,12 @@ impl Thumbs {
                     continue;
                 }
                 match texture {
-                    Some(texture) => item.set_thumbnail(Some(texture)),
+                    Some(texture) => {
+                        item.set_thumbnail(Some(texture));
+                        if let Some(thumbs) = thumbs.upgrade() {
+                            thumbs.frame(item);
+                        }
+                    }
                     // Dropped as its cell let it go, so asked again once one shows it.
                     None if flags[at].load(Ordering::Relaxed) => {
                         item.ask(false);
