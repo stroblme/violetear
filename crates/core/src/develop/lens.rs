@@ -1,9 +1,10 @@
 //! Lens correction of distortion, transverse chromatic aberration and vignetting from the photo's
 //! LensFun profile, and a manual vignetting amount.
 //!
-//! The profile is looked up in LensFun's database by the camera and lens the EXIF names, as
-//! darktable's lens correction module looks it up, through the `lensfun` crate, a pure-Rust port
-//! of the library (LGPL-3.0) with its database (CC-BY-SA 3.0, by the LensFun contributors).
+//! The profile is looked up in LensFun's database by the camera and lens the EXIF names, or by a
+//! camera with a fixed lens alone, as darktable's lens correction module looks it up, through the
+//! `lensfun` crate, a pure-Rust port of the library (LGPL-3.0) with its database (CC-BY-SA 3.0, by
+//! the LensFun contributors).
 //! Each output pixel finds where its light fell, the distortion model mapping it into the source
 //! for green and the TCA model mapping that point on for red and blue, in the order LensFun's
 //! subpixel geometry distortion composes them. Each channel is sampled there with Catmull-Rom
@@ -109,10 +110,10 @@ pub(super) fn database() -> Option<&'static lensfun::Database> {
     DATABASE.get_or_init(read).as_ref()
 }
 
-/// The profile of the lens `info` names, `None` where LensFun holds none. The database is read
-/// on the first call.
+/// The profile of the lens `info` names, or of its camera's fixed lens where it names none, `None`
+/// where LensFun holds none. The database is read on the first call.
 pub(super) fn find(info: &LensInfo) -> Option<Profile> {
-    if info.lens.is_empty() {
+    if info.lens.is_empty() && info.model.is_empty() {
         return None;
     }
     let database = database()?;
@@ -120,10 +121,13 @@ pub(super) fn find(info: &LensInfo) -> Option<Profile> {
         .find_cameras(Some(&info.make), &info.model)
         .into_iter()
         .next();
-    let lens = database
-        .find_lenses(camera, &info.lens)
-        .into_iter()
-        .next()?;
+    let lens = match info.lens.is_empty() {
+        true => fixed_lens(database, camera?, info)?,
+        false => database
+            .find_lenses(camera, &info.lens)
+            .into_iter()
+            .next()?,
+    };
     // A prime's focal length goes without saying, a zoom's does not.
     let prime = (lens.focal_min == lens.focal_max).then_some(lens.focal_min);
     Some(Profile {
@@ -132,6 +136,32 @@ pub(super) fn find(info: &LensInfo) -> Option<Profile> {
         focal: info.focal_mm.or(prime)?,
         aperture: info.aperture,
     })
+}
+
+/// The lens built into `camera`, a compact or a phone. LensFun gives such a camera a mount of its
+/// own, whose name starts in lower case, and only one lens on it leaves no doubt. The camera's name
+/// has to be the photo's to the letter, as the lookup also returns similar ones, and a lens
+/// calibrated at one focal length has to be the photo's, since a phone gives all its cameras one name.
+fn fixed_lens<'a>(
+    database: &'a lensfun::Database,
+    camera: &lensfun::Camera,
+    info: &LensInfo,
+) -> Option<&'a lensfun::Lens> {
+    let own_mount = camera.mount.starts_with(|c: char| c.is_ascii_lowercase());
+    if !own_mount || !camera.model.eq_ignore_ascii_case(&info.model) {
+        return None;
+    }
+    let [lens] = database.find_lenses(Some(camera), "")[..] else {
+        return None;
+    };
+    let focal = info.focal_mm?;
+    let (least, most) = range(lens.calib_distortion.iter().map(|c| c.focal));
+    (least < most || (focal / least - 1.0).abs() < 0.1).then_some(lens)
+}
+
+/// The least and the largest of `focals`.
+fn range(focals: impl Iterator<Item = f32>) -> (f32, f32) {
+    focals.fold((f32::MAX, f32::MIN), |(a, b), f| (a.min(f), b.max(f)))
 }
 
 /// `src`, the part `frame` says of its photo, corrected as `lens` and its `profile` say, into
@@ -190,7 +220,7 @@ struct Correction {
     modifier: Option<lensfun::Modifier>,
     distortion: bool,
     tca: bool,
-    vignetting: bool,
+    vignetting: Option<lensfun::Modifier>,
     manual: f32,
     /// What the output's distances from the centre are divided by before they are corrected.
     scale: f32,
@@ -209,7 +239,7 @@ impl Correction {
             modifier: None,
             distortion: false,
             tca: false,
-            vignetting: false,
+            vignetting: None,
             manual: lens.manual_vignetting,
             scale: 1.0,
             // LensFun's pixel coordinates put pixel centres at whole numbers.
@@ -218,13 +248,19 @@ impl Correction {
         if let Some(p) = profile {
             // LensFun's `reverse` set false corrects the photo and true imitates the lens, which the
             // tests below pin down.
-            let mut m = lensfun::Modifier::new(p.lens, p.focal, p.crop, width, height, false);
+            let at = |focal| lensfun::Modifier::new(p.lens, focal, p.crop, width, height, false);
+            let mut m = at(p.focal);
             correction.distortion = lens.distortion && m.enable_distortion_correction(p.lens);
             correction.tca = lens.tca && m.enable_tca_correction(p.lens);
-            correction.vignetting = lens.vignetting
-                && p.aperture
-                    .is_some_and(|f| m.enable_vignetting_correction(p.lens, f, DISTANCE));
             correction.modifier = Some(m);
+            // Beyond the calibrated focal lengths LensFun takes the nearest one's distortion and TCA
+            // but goes on weighting the vignetting's by their distance, so its own is held to them.
+            let (least, most) = range(p.lens.calib_vignetting.iter().map(|c| c.focal));
+            let mut m = at(p.focal.max(least).min(most));
+            correction.vignetting = p
+                .aperture
+                .filter(|&f| lens.vignetting && m.enable_vignetting_correction(p.lens, f, DISTANCE))
+                .map(|_| m);
         }
         if correction.distortion {
             correction.scale = correction.auto_scale();
@@ -274,7 +310,7 @@ impl Correction {
         if let Some(m) = self.modifier.as_ref().filter(|_| self.tca) {
             m.apply_subpixel_distortion(gx, gy, 1, 1, &mut out[..6]);
         }
-        if let Some(m) = self.modifier.as_ref().filter(|_| self.vignetting) {
+        if let Some(m) = &self.vignetting {
             m.apply_color_modification_f32(&mut out[6..], gx, gy, 1, 1, 1);
         }
         let r2 = ((gx - cx).powi(2) + (gy - cy).powi(2)) / (cx * cx + cy * cy);
@@ -493,6 +529,79 @@ mod tests {
         };
         apply(&manual, None, &Frame::of(&grey), &grey, &mut out);
         assert!((at(&out, 0, 0) - 0.1).abs() < 1e-6, "{}", at(&out, 0, 0));
+    }
+
+    /// A profile at a focal length it holds no calibration near takes its nearest calibrated one.
+    #[test]
+    fn a_focal_length_beyond_the_profile_takes_the_nearest_calibrated_one() {
+        let lens = Lens {
+            enabled: true,
+            ..Lens::default()
+        };
+        let sources = |focal: f32| {
+            let info = LensInfo {
+                focal_mm: Some(focal),
+                ..canon()
+            };
+            Correction::new(&lens, find(&info).as_ref(), 300, 200).sources(290.0, 10.0)
+        };
+        for (beyond, nearest) in [(16.0, 24.0), (150.0, 105.0)] {
+            let (got, want) = (sources(beyond), sources(nearest));
+            for i in 0..7 {
+                assert!(
+                    (got[i] - want[i]).abs() < 1e-3,
+                    "{beyond}: {got:?} {want:?}"
+                );
+            }
+        }
+    }
+
+    /// LensFun's header defines its linear TCA model by `r_d = r_u · k`, `r_u` the corrected
+    /// photo's distance from the centre and `r_d` the one in the photo as shot, with a `k` for red
+    /// and one for blue. The database's are 1.0002511 and 1.0000958 for the RF 24-105 at 24 mm, so
+    /// red and blue are taken from farther out than green.
+    #[test]
+    fn red_and_blue_are_taken_from_where_the_tca_model_puts_them() {
+        let lens = Lens {
+            enabled: true,
+            distortion: false,
+            vignetting: false,
+            ..Lens::default()
+        };
+        let correction = Correction::new(&lens, find(&canon()).as_ref(), 6000, 4000);
+        let [cx, cy] = [2999.5, 1999.5];
+        for (x, y) in [(5999.0, 3999.0), (0.0, 1999.5), (4000.0, 100.0)] {
+            let s = correction.sources(x, y);
+            for (c, k) in [(0, 1.000_251), (1, 1.0), (2, 1.000_095_8)] {
+                let want = [cx + (x - cx) * k, cy + (y - cy) * k];
+                for axis in 0..2 {
+                    let got = s[2 * c + axis];
+                    assert!((got - want[axis]).abs() < 0.01, "{c}: {got} {want:?}");
+                }
+            }
+        }
+    }
+
+    /// A compact or a phone whose EXIF names no lens has the one LensFun holds for its body, but
+    /// not the one of another camera of the same phone.
+    #[test]
+    fn a_camera_with_a_fixed_lens_needs_no_lens_name() {
+        let name = |make: &str, model: &str, focal: f32| {
+            find(&LensInfo {
+                make: make.into(),
+                model: model.into(),
+                focal_mm: Some(focal),
+                ..LensInfo::default()
+            })
+            .map(|p| p.lens.model.as_str())
+        };
+        let sony = name("SONY", "DSC-RX100M3", 8.8);
+        assert_eq!(sony, Some("DSC-RX100 III & compatibles"));
+        let ultrawide = name("samsung", "SM-G991B", 2.2);
+        assert_eq!(ultrawide, Some("Samsung Galaxy S21 ultrawide"));
+        assert_eq!(name("samsung", "SM-G991B", 5.4), None);
+        assert_eq!(name("SONY", "DSC-RX100M99", 8.8), None);
+        assert_eq!(name("Canon", "Canon EOS R6", 24.0), None);
     }
 
     #[test]
