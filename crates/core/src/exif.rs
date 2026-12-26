@@ -765,7 +765,7 @@ mod tests {
         );
     }
 
-    /// The camera's name comes as rawler cleans it, from the head as from the file.
+    /// The camera's name comes as the file has it, from the head as from the file.
     #[test]
     fn a_cr3s_head_reads_as_the_file_does() {
         let dir = tempfile::tempdir().unwrap();
@@ -774,7 +774,10 @@ mod tests {
         std::fs::write(&path, &bytes).unwrap();
         let whole = read(&path).unwrap();
         assert_eq!(whole.taken.unwrap().to_string(), "2025-08-03 06:43:56");
-        assert_eq!((whole.model.as_str(), whole.orientation), ("EOS R6", 6));
+        assert_eq!(
+            (whole.model.as_str(), whole.orientation),
+            ("Canon EOS R6", 6)
+        );
         assert_eq!(whole.gps, Some((46.5, 8.25)));
         assert!(bytes.len() > 64 << 10);
         assert_eq!(read_head(&bytes[..64 << 10]), (whole, false));
@@ -793,6 +796,7 @@ mod tests {
         let whole = read(&path).unwrap();
         assert_eq!(whole.taken.unwrap().to_string(), "2025-08-03 06:43:56");
         assert_eq!((whole.model.as_str(), whole.orientation), ("E-M1", 6));
+        assert_eq!(whole.make, "OLYMPUS IMAGING CORP.");
         assert!(bytes.len() > 64 << 10);
         assert_eq!(read_head(&bytes[..64 << 10]), (whole, false));
         let unknown = [b"FUJIFILMCCD-RAW ", &[0; 100][..]].concat();

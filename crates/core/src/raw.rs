@@ -11,7 +11,7 @@
 mod rcd;
 
 use std::fs::File;
-use std::io::Read as _;
+use std::io::{Cursor, Read as _};
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::path::Path;
 use std::sync::Arc;
@@ -44,6 +44,12 @@ const HEAD: u64 = 8 << 20;
 
 /// The box a CR3 starts with, after its length.
 const CR3: &[u8] = b"ftypcrx ";
+
+/// What a RAF starts with.
+const RAF: &[u8] = b"FUJIFILM";
+
+/// What an ORF and an RW2 start with, a TIFF but for its mark.
+const MARKED: [&[u8]; 4] = [b"IIU\0", b"IIRO", b"IIRS", b"MMOR"];
 
 /// `path`'s largest embedded picture as it is stored, the full-size one where rawler finds one,
 /// else its preview, else its thumbnail, with the orientation the RAW's metadata gives it. `None`
@@ -357,7 +363,7 @@ fn exif_of(meta: &RawMetadata, raw: &RawImage) -> Option<Vec<u8>> {
     use rawler::formats::tiff::{DirectoryWriter, TiffWriter};
     let mut meta = meta.clone();
     meta.exif.orientation = Some(1);
-    let mut out = std::io::Cursor::new(Vec::new());
+    let mut out = Cursor::new(Vec::new());
     let mut tiff = TiffWriter::new(&mut out).ok()?;
     let (mut root, mut exif) = (DirectoryWriter::new(), DirectoryWriter::new());
     meta.write_exif_tags(&mut tiff, &mut root, &mut exif).ok()?;
@@ -402,12 +408,43 @@ pub(crate) fn exif(path: &Path) -> Result<Exif> {
     if start.get(4..12) == Some(CR3)
         && let Some(meta) = cr3_head(&start).and_then(said).filter(settled)
     {
-        return Ok(fill(&meta));
+        return Ok(named(fill(&meta), &start));
     }
     let params = RawDecodeParams::default();
-    Ok(fill(&read(path, |file, decoder, _| {
-        decoder.raw_metadata(file, &params)
-    })?))
+    let meta = read(path, |file, decoder, _| decoder.raw_metadata(file, &params))?;
+    Ok(named(fill(&meta), &start))
+}
+
+/// `exif` with the camera under the name `head`, the RAW's first bytes, has for it, as the JPEG
+/// of the same shot says it, where rawler cleans it, as `EOS R6` for `Canon EOS R6`. A CR3 names
+/// it in a TIFF in a box, a RAF in the EXIF of the JPEG it holds and an ORF or an RW2 in its own
+/// first directory.
+fn named(exif: Exif, head: &[u8]) -> Exif {
+    let own = || {
+        let mut tiff = if head.get(4..12) == Some(CR3) {
+            let at = head.windows(4).position(|name| name == b"CMT1")? + 4;
+            head[at..].to_vec()
+        } else if head.starts_with(RAF) {
+            let jpeg = u32::from_be_bytes(*head.get(84..)?.first_chunk()?) as usize;
+            // After the JPEG's mark, its first segment's and that one's length and name.
+            head.get(jpeg.checked_add(12)?..)?.to_vec()
+        } else {
+            head.to_vec()
+        };
+        if MARKED.iter().any(|mark| tiff.starts_with(mark)) {
+            let mark = if tiff[0] == b'M' { b"\0*" } else { b"*\0" };
+            tiff[2..4].copy_from_slice(mark);
+        }
+        crate::exif::read_tiff(&mut Cursor::new(tiff)).filter(|own| !own.model.is_empty())
+    };
+    match own() {
+        Some(Exif { make, model, .. }) => Exif {
+            make,
+            model,
+            ..exif
+        },
+        None => exif,
+    }
 }
 
 /// An ISO box of `kind` around `body`, as a CR3 is made of.
@@ -426,10 +463,9 @@ pub(crate) fn boxed(kind: &[u8; 4], body: &[&[u8]]) -> Vec<u8> {
 /// 2 MiB in, which rawler takes in with the rest, so zeros stand for what follows the head.
 pub(crate) fn head(head: &[u8]) -> Option<(Exif, bool)> {
     const PADDED: usize = 4 << 20;
-    let others = [&b"FUJIFILM"[..], b"IIU\0", b"IIRO", b"IIRS", b"MMOR"];
     let file = if head.get(4..12) == Some(CR3) {
         cr3_head(head)
-    } else if others.iter().any(|start| head.starts_with(start)) {
+    } else if head.starts_with(RAF) || MARKED.iter().any(|mark| head.starts_with(mark)) {
         let mut padded = head.to_vec();
         padded.resize(head.len().max(PADDED), 0);
         Some(padded)
@@ -439,7 +475,8 @@ pub(crate) fn head(head: &[u8]) -> Option<(Exif, bool)> {
     let Some(file) = file else {
         return Some((Exif::default(), true));
     };
-    Some((said(file).map_or_else(Exif::default, |m| fill(&m)), false))
+    let exif = said(file).map_or_else(Exif::default, |meta| named(fill(&meta), head));
+    Some((exif, false))
 }
 
 /// What rawler reads of `file`, a RAW's first bytes made whole.
@@ -515,8 +552,8 @@ fn read<T>(
     }
 }
 
-/// colibri's fields of rawler's `meta`, where the camera comes under the names rawler cleans it
-/// to, as `Sony` for `SONY`, and the size is left to the file's header.
+/// colibri's fields of rawler's `meta`, where the camera comes under the name rawler cleans it to,
+/// which [`named`] sets right, and the size is left to the file's header.
 fn fill(meta: &RawMetadata) -> Exif {
     let exif = &meta.exif;
     let real = |r: Option<Rational>| r.filter(|r| r.d != 0).map(|r| r.n as f32 / r.d as f32);
@@ -752,6 +789,22 @@ mod tests {
         let exposure = (exif.focal_mm, exif.aperture, exif.exposure_s, exif.iso);
         assert_eq!(exposure, (Some(105.0), Some(4.0), Some(0.004), Some(400)));
         assert_eq!(crate::exif::read(&raw).unwrap().camera(), exif.camera());
+    }
+
+    /// A RAF names its camera as the JPEG it holds does, wherever that starts, and one without a
+    /// JPEG keeps the name it came under.
+    #[test]
+    fn a_raf_names_its_camera_as_its_jpeg_does() {
+        let jpeg = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/IMG_0104.JPG");
+        let mut raf = [&b"FUJIFILMCCD-RAW "[..], &[0; 132]].concat();
+        raf[84..88].copy_from_slice(&148u32.to_be_bytes());
+        let cleaned = || Exif {
+            model: "EOS R6".into(),
+            ..Exif::default()
+        };
+        assert_eq!(named(cleaned(), &raf), cleaned());
+        raf.extend(std::fs::read(jpeg).unwrap());
+        assert_eq!(named(cleaned(), &raf).model, "Canon EOS R6");
     }
 
     /// A CR3 cut short at its end reads from its head, which shows that no more of it is read,

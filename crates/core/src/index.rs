@@ -32,7 +32,8 @@ pub use vectors::{Vector, content_path_in, put_hash, put_vector};
 /// stays is never read again: an index of another version is deleted and built anew. 6 read the
 /// EXIF of the RAWs kamadak-exif cannot read through rawler, 7 came with RAW development, 8
 /// reads when a video was filmed, 9 the copyright notice, 10 measures the RAWs that hold no
-/// preview, and 11 reads when an MKV, a WebM and an AVI were filmed.
+/// preview, and 11 reads when an MKV, a WebM and an AVI were filmed and names a RAW's camera as its
+/// file does.
 const SCHEMA_VERSION: i64 = 11;
 
 const SCHEMA: &str = r#"
