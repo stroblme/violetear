@@ -1,6 +1,6 @@
 //! The drills of what stands in for a file colibri does not decode: `COLIBRI_BENCH_RAW`, a RAW's
-//! cell and loupe from its embedded preview, and `COLIBRI_BENCH_FRAME`, a video's cell from its
-//! first frame.
+//! cell and loupe from its embedded preview, and `COLIBRI_BENCH_FRAME`, a video's cell and its tile
+//! in survey from one of its frames.
 
 use super::{fail, quit, ready, soon, until};
 use crate::decodes::Shown;
@@ -304,10 +304,12 @@ async fn picture(window: &Rc<Window>, shots: &Path, name: &str) {
 }
 
 /// `COLIBRI_BENCH_FRAME`: show the Family folder, whose first video `make drills` made a real clip
-/// of colour bars, and print `bench frame clip=<w>x<h> bars=true placeholder=missing cached=true`
-/// once the clip's cell shows a frame, its leftmost bar unlike its rightmost, that the shared
-/// cache holds as its thumbnail, while the zero-byte video keeps the broken-image sign and is
-/// noted as failed. A folder in place of `1` takes a picture of the grid into it.
+/// of colour bars after a second of black, and print `bench frame clip=<w>x<h> bars=true
+/// placeholder=missing cached=true` once the clip's cell shows a frame, its leftmost bar unlike its
+/// rightmost, that the shared cache holds as its thumbnail, while the zero-byte video keeps the
+/// broken-image sign and is noted as failed. Then take the thumbnail out of the cache, survey the
+/// clip beside a photo and print `bench frame survey painted=2` once both show. A folder in place
+/// of `1` takes a picture of the grid into it.
 pub fn frame(window: &Rc<Window>, shots: PathBuf) {
     let window = window.clone();
     glib::spawn_future_local(async move {
@@ -345,6 +347,18 @@ pub fn frame(window: &Rc<Window>, shots: PathBuf) {
             );
         }
         picture(&window, &shots, "frame-grid.png").await;
+
+        let _ = cached.map(std::fs::remove_file);
+        let photo = "IMG_0302.JPG";
+        let pair: Vec<_> = [CLIP, photo].into_iter().filter_map(item).collect();
+        crate::survey::open_on(&window, pair);
+        let why = "survey never showed a frame of the clip beside the photo";
+        soon(&win, 20, "frame", why, || {
+            let (_, painted, tiles) = window.survey.borrow().as_ref()?.laid();
+            (painted == 2 && tiles == 2).then_some(())
+        })
+        .await;
+        println!("bench frame survey painted=2");
         quit(&win);
     });
 }

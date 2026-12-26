@@ -125,6 +125,18 @@ fn note(failed: &Path, keys: &[(&str, String)]) {
     }
 }
 
+/// Whether the picture of `rgba` shows nothing, as a video's frame does before it fades in: each
+/// colour's variance over its pixels is no more than GNOME's video thumbnailer calls boring.
+pub fn plain(rgba: &[u8]) -> bool {
+    const BORING: f64 = 256.0;
+    let pixels = rgba.len() as f64 / 4.0;
+    (0..3).all(|c| {
+        let values = || (rgba.iter().skip(c).step_by(4)).map(|&v| f64::from(v));
+        let mean = values().sum::<f64>() / pixels;
+        values().map(|v| (v - mean).powi(2)).sum::<f64>() / pixels <= BORING
+    })
+}
+
 /// Write `rgba`, `width` × `height` sRGB pixels with straight alpha that something outside the
 /// core made of `path`, as GTK's media makes a video's frame, as its thumbnail at the spec's
 /// smallest size that holds `edge_px`, shrunk to fit it.
@@ -700,6 +712,15 @@ mod tests {
         let mut made = made.into_inner().unwrap();
         made.sort();
         assert!(made[0].1.is_ok() && made[1].1 == Err(true), "{made:?}");
+    }
+
+    #[test]
+    fn a_frame_of_one_colour_is_plain() {
+        assert!(plain(&[12, 200, 3, 255].repeat(64)));
+        assert!(plain(&[[0, 0, 0, 255], [9, 9, 9, 255]].concat().repeat(32)));
+        assert!(!plain(
+            &[[0, 0, 0, 255], [0, 90, 0, 255]].concat().repeat(32)
+        ));
     }
 
     #[test]

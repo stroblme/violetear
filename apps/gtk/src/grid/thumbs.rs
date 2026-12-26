@@ -7,17 +7,21 @@
 //! GTK binds first. Each texture is made on the worker too. A photo of the batch on its way whose
 //! cell lets it go is dropped as its turn comes and asked for again once a cell shows it. A photo
 //! no cell shows keeps its texture among the last [`KEEP`] such photos, so scrolling back is
-//! instant while the memory stays bounded.
+//! instant while the memory stays bounded. A video the cache holds no thumbnail of has one made of
+//! its frame (`frames.rs`).
 
+use super::frames;
 use crate::item::Item;
 use crate::source::Source;
 use crate::window::Window;
 use crate::work::off_thread;
+use colibri_core::Kind;
 use futures_channel::mpsc::UnboundedReceiver;
 use gtk::prelude::*;
 use gtk::{gdk, glib};
 use std::cell::{Cell, RefCell};
 use std::collections::VecDeque;
+use std::path::Path;
 use std::rc::{Rc, Weak};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -79,6 +83,26 @@ impl Thumbs {
     pub fn bound(self: &Rc<Self>, item: &Item, cell: &impl IsA<gtk::Widget>) {
         item.shown(true);
         self.ask(item, Some(cell.upcast_ref()));
+        self.frame(item);
+    }
+
+    /// Have the thumbnail of `item`'s video made of its frame where the cache was found to hold
+    /// none, while a cell shows it.
+    fn frame(&self, item: &Item) {
+        let window = self.window.upgrade().filter(|_| item.missing());
+        let Some(window) = window.filter(|_| item.photo().kind == Kind::Video) else {
+            return;
+        };
+        let asked = item.clone();
+        let wanted = move || (asked.is_shown() && asked.missing()).then(|| asked.rel());
+        let made = frames::make(&window, self.edge.get(), wanted);
+        let item = item.clone();
+        glib::spawn_future_local(async move {
+            if let Ok(texture) = made.await {
+                item.set_thumbnail(Some(&texture));
+                item.set_missing(false);
+            }
+        });
     }
 
     /// A cell no longer shows `item`.
@@ -237,7 +261,12 @@ impl Thumbs {
                             thumbs.dropped.set(thumbs.dropped.get() + 1);
                         }
                     }
-                    None => item.set_missing(true),
+                    None => {
+                        item.set_missing(true);
+                        if let Some(thumbs) = thumbs.upgrade() {
+                            thumbs.frame(item);
+                        }
+                    }
                 }
             }
             if let Some(thumbs) = thumbs.upgrade() {
@@ -252,15 +281,38 @@ impl Thumbs {
     }
 }
 
-/// Read the thumbnails of `rels` at `edge` pixels from `source` on a worker, each sent with its
-/// path as it lands, `None` for a photo that has none. A RAW lands twice where the cache holds a
-/// smaller one, which comes first.
+/// Read the thumbnails of `rels` at `edge` pixels from `source`, `window`'s library, on a worker,
+/// each sent with its path as it lands, `None` for a photo that has none. A RAW lands twice where
+/// a smaller one stands in first, and a video again once one is made of its frame.
 pub fn read(
+    window: &Rc<Window>,
     source: Arc<Source>,
     rels: Vec<String>,
     edge: u32,
 ) -> UnboundedReceiver<(String, Option<gdk::Texture>)> {
-    read_while(source, rels, edge, |_| true)
+    let (tx, rx) = futures_channel::mpsc::unbounded();
+    let (mut landed, window) = (
+        read_while(source, rels, edge, |_| true),
+        Rc::downgrade(window),
+    );
+    glib::spawn_future_local(async move {
+        while let Ok((rel, texture)) = landed.recv().await {
+            let missing = texture.is_none() && Kind::of(Path::new(&rel)) == Some(Kind::Video);
+            let _ = tx.unbounded_send((rel.clone(), texture));
+            let Some(window) = window.upgrade().filter(|_| missing) else {
+                continue;
+            };
+            let (asked, view) = (rel.clone(), tx.clone());
+            let wanted = move || (!view.is_closed()).then(|| asked.clone());
+            let (made, tx) = (frames::make(&window, edge, wanted), tx.clone());
+            glib::spawn_future_local(async move {
+                if let Ok(texture) = made.await {
+                    let _ = tx.unbounded_send((rel, Some(texture)));
+                }
+            });
+        }
+    });
+    rx
 }
 
 /// [`read`], dropping each photo that `wanted` no longer wants as its turn comes, which comes

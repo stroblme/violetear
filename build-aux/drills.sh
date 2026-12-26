@@ -72,12 +72,14 @@ import_close() {
 }
 
 # on_clip [VAR=value…]: a launch on a scratch copy whose first video is a real clip of ten seconds,
-# H.264 with silent Opus in MP4, or a line saying the video drill is skipped where GStreamer
-# cannot encode one. Its sound goes to a fake sink, never to the user's sound server.
+# the first of them black, H.264 with silent Opus in MP4, or a line saying the video drill is
+# skipped where GStreamer cannot encode one. Its sound goes to a fake sink, never to the user's sound server.
 on_clip() {
 	env "$@" GST_PLUGIN_FEATURE_RANK=fakeaudiosink:MAX sh -c 'cp -r "$0" "$HEADLESS_DIR/copy" && \
-		{ gst-launch-1.0 -q videotestsrc num-buffers=300 ! video/x-raw,format=I420,width=640,height=360 ! \
-			x264enc ! mux. audiotestsrc wave=silence samplesperbuffer=960 num-buffers=500 ! opusenc ! mux. \
+		{ gst-launch-1.0 -q concat name=shots ! x264enc key-int-max=30 ! mux. \
+			videotestsrc pattern=black num-buffers=30 ! video/x-raw,format=I420,width=640,height=360 ! shots. \
+			videotestsrc num-buffers=270 ! video/x-raw,format=I420,width=640,height=360 ! shots. \
+			audiotestsrc wave=silence samplesperbuffer=960 num-buffers=500 ! opusenc ! mux. \
 			mp4mux name=mux ! filesink location="$HEADLESS_DIR/copy/2026/2026-01 Family/PXL_20260101_150300000.mp4" \
 			>/dev/null 2>&1 || { echo "bench video skipped: gst-launch-1.0 cannot encode H.264 and Opus into MP4 here"; exit 0; }; } && \
 		exec timeout 60 "$1" "$HEADLESS_DIR/copy"' "$library" "$colibri"
@@ -411,7 +413,7 @@ drill_raw() {
 }
 
 drill_frame() {
-	expect 'bench frame clip=.* cached=true\|bench video skipped' "a video's cell never showed a frame of it from the shared cache, or the empty placeholder showed one" \
+	expect 'bench frame clip=.* cached=true\|bench video skipped' "a video's cell never showed a frame of it from the shared cache or showed the black one it starts with, the empty placeholder showed one, or survey never had one made" \
 		on_clip COLIBRI_BENCH_FRAME=1
 }
 

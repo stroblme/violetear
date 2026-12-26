@@ -701,9 +701,10 @@
 //! - `COLIBRI_BENCH_FRAME=1` (or a folder for a picture of the grid) with a folder inside `/tmp`
 //!   whose first video `make drills` made a real clip of: shows the Family folder and prints
 //!   `bench frame clip=<w>x<h> bars=true placeholder=missing cached=true` once the clip's cell
-//!   shows its first frame of colour bars, which the shared cache holds as its thumbnail, while
-//!   the empty placeholder keeps the broken-image sign and is noted in the cache's `fail/`
-//!   (`previews.rs`).
+//!   shows a frame of its colour bars, which the shared cache holds as its thumbnail, past the
+//!   black it starts with, while the empty placeholder keeps the broken-image sign and is noted in
+//!   the cache's `fail/`, and `bench frame survey painted=2` once survey, with the thumbnail gone
+//!   from the cache, has had one made too (`previews.rs`).
 
 mod camera;
 mod commands;

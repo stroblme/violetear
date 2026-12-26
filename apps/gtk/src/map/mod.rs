@@ -571,13 +571,13 @@ impl Map {
         let rels: Vec<String> = (rels.into_iter())
             .filter(|rel| textures.insert(rel.clone(), None).is_none())
             .collect();
-        let Some(source) = self.window.upgrade().and_then(|w| w.library()) else {
+        let Some(window) = self.window.upgrade() else {
             return;
         };
-        if rels.is_empty() {
+        let Some(source) = window.library().filter(|_| !rels.is_empty()) else {
             return;
-        }
-        let mut rx = crate::grid::thumbs::read(source, rels, THUMB);
+        };
+        let mut rx = crate::grid::thumbs::read(&window, source, rels, THUMB);
         let window = self.window.clone();
         glib::spawn_future_local(async move {
             while let Ok((rel, texture)) = rx.recv().await {

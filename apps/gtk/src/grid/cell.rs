@@ -7,7 +7,6 @@
 //! stack's top carries its count in a button that opens and closes it, and the cells of an open
 //! stack are tinted.
 
-use super::frames::Frames;
 use super::thumbs::Thumbs;
 use crate::badges::Badges;
 use crate::item::Item;
@@ -70,11 +69,9 @@ impl Cells {
 /// The cells' factory, `open` opening or closing the stack a cell's count button belongs to and
 /// `menu` opening a photo's menu on a right click at a point of its cell, each cell made at the
 /// size `cells` says. Binding a photo puts the cell's handlers on it and unbinding takes them off
-/// again, which GTK does before it frees a cell, as it may not tell the list item so. A video the
-/// cache holds no thumbnail of asks `frames` for one of its frames.
+/// again, which GTK does before it frees a cell, as it may not tell the list item so.
 pub fn factory(
     thumbs: &Rc<Thumbs>,
-    frames: &Rc<Frames>,
     cells: &Rc<Cells>,
     open: impl Fn(&Item) + 'static,
     menu: impl Fn(&Item, &gtk::Widget, (f64, f64)) + 'static,
@@ -99,25 +96,23 @@ pub fn factory(
         list_item.set_child(Some(&cell.root));
         cell
     };
-    let (thumbs_bound, frames) = (thumbs.clone(), frames.clone());
+    let thumbs_bound = thumbs.clone();
     let bind = move |list_item: &gtk::ListItem, cell: &Rc<Cell>| {
         let Some(item) = list_item.item().and_downcast::<Item>() else {
             return;
         };
         cell.show(&item);
         cell.show_thumbnail(&item);
-        frames.ask(&item, cell.edge());
         let weak = Rc::downgrade(cell);
         let redraw = move |item: &Item| {
             if let Some(cell) = weak.upgrade() {
                 cell.show(item);
             }
         };
-        let (weak, frames) = (Rc::downgrade(cell), frames.clone());
+        let weak = Rc::downgrade(cell);
         let repaint = move |item: &Item| {
             if let Some(cell) = weak.upgrade() {
                 cell.show_thumbnail(item);
-                frames.ask(item, cell.edge());
             }
         };
         let handlers = vec![
@@ -231,11 +226,6 @@ impl Cell {
             count,
             shown: RefCell::default(),
         }
-    }
-
-    /// What the cell reads its thumbnail at: its square at the display's scale.
-    fn edge(&self) -> u32 {
-        edge_of(self.square.edge(), self.root.scale_factor())
     }
 
     /// The photo the cell shows, for the count's button and the menu.

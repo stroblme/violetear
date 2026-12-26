@@ -900,7 +900,8 @@ impl Camera {
                 adjustment.set_value(adjustment.upper());
             }
         });
-        let mut thumbs = crate::grid::thumbs::read(source.clone(), vec![rel.clone()], THUMB);
+        let mut thumbs =
+            crate::grid::thumbs::read(window, source.clone(), vec![rel.clone()], THUMB);
         let tile = picture.downgrade();
         glib::spawn_future_local(async move {
             while let (Ok((_, texture)), Some(picture)) = (thumbs.recv().await, tile.upgrade()) {
@@ -908,7 +909,7 @@ impl Camera {
             }
         });
         // The stage shows the newest shot, whichever of their thumbnails comes first.
-        let mut thumbs = crate::grid::thumbs::read(source, vec![rel], STAGE);
+        let mut thumbs = crate::grid::thumbs::read(window, source, vec![rel], STAGE);
         let (weak, nth) = (Rc::downgrade(self), self.landed.get());
         glib::spawn_future_local(async move {
             while let Ok((_, texture)) = thumbs.recv().await {

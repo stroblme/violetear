@@ -3,7 +3,7 @@
 //! decoded whole for a zoom past that preview. A RAW is its largest embedded picture, or its
 //! development where it holds none, as its thumbnail is made (`thumb::pixels`), and a file the
 //! core cannot decode is read as GDK reads it, else as its thumbnail, else held as the reason it
-//! cannot be shown.
+//! cannot be shown. A video that has no thumbnail yet has one made of its frame.
 //!
 //! The loupe, compare and survey each hold their own, told of each decode as it lands, and the
 //! loupe's keeps each preview in linear light too, which the editor renders from. A photo of a
@@ -20,6 +20,7 @@
 //! once and queues the rest in the order asked, as each holds its photo's whole pixels while it
 //! reads them.
 
+use crate::grid::frames;
 use crate::item::Item;
 use crate::source::Source;
 use crate::window::Window;
@@ -316,6 +317,17 @@ impl Decodes {
             };
             decodes.running.set(decodes.running.get() - 1);
             decodes.next();
+            let mut loaded = loaded.flatten();
+            let window = decodes.window.upgrade();
+            if let (Some((loaded @ Err(_), _)), Some(window)) = (&mut loaded, window)
+                && item.photo().kind == Kind::Video
+            {
+                let (asked, dropped) = (item.clone(), dropped.clone());
+                let wanted = move || (!dropped.load(Ordering::Relaxed)).then(|| asked.rel());
+                if let Ok(texture) = frames::make(&window, edge, wanted).await {
+                    *loaded = Ok((texture, false, None, None));
+                }
+            }
             if !decodes.answered(&item, &dropped) {
                 return;
             }
@@ -324,7 +336,7 @@ impl Decodes {
             if item.rel() != rel {
                 return decodes.decode(&item, edge);
             }
-            let (loaded, stamp) = match loaded.flatten() {
+            let (loaded, stamp) = match loaded {
                 Some((loaded, stamp)) => (Some(loaded), Some(stamp)),
                 None => (None, None),
             };
