@@ -1145,12 +1145,35 @@ async fn settings(window: &Rc<Window>, camera: &Rc<Camera>, fake: &Fake, picture
     };
     let never = "the strip never followed the camera's dial and lens";
     let (shutter, aperture, listed) = soon(&win, 10, "camera", never, followed).await;
-    // The shutter speeds, more than the list shows at once, pop up with the one selected in view.
+    // The shutter speeds, more than the list shows at once, pop up with the one selected in the
+    // middle from the first frame painted on.
     let list = (camera.open(SHUTTER_SPEED))
         .unwrap_or_else(|| fail("camera", "the shutter speed's dropdown popped up no list"));
-    let never = "the shutter speed's list never showed the speed selected";
-    let (row, rows) = soon(&win, 10, "camera", never, || selected_in_view(&list)).await;
-    println!("bench camera opened shutter row={row} rows={rows} in-view=true");
+    let painted = Rc::new(Cell::new(None));
+    let first = painted.clone();
+    list.connect_map(move |list| {
+        let (weak, first) = (list.downgrade(), first.clone());
+        let Some(clock) = list.frame_clock() else {
+            return;
+        };
+        clock.connect_after_paint(move |_| {
+            let sized = |l: &gtk::ListView| l.vadjustment().is_some_and(|a| a.page_size() > 0.0);
+            if first.get().is_none()
+                && let Some(list) = weak.upgrade().filter(sized)
+            {
+                first.set(Some(selected_in_middle(&list)));
+            }
+        });
+    });
+    let never = "the shutter speed's list was never painted";
+    let shown = soon(&win, 10, "camera", never, || painted.get()).await;
+    let Some((row, rows)) = shown else {
+        fail(
+            "camera",
+            "the shutter speed's list was painted first with the speed selected out of its middle",
+        );
+    };
+    println!("bench camera opened shutter row={row} rows={rows} in-middle=true");
     let popover = (list.ancestor(gtk::Popover::static_type())).and_downcast::<gtk::Popover>();
     if let (Some(picture), Some(popover)) = (picture, &popover) {
         let path = picture.with_extension("dropdown.png");
@@ -1175,9 +1198,9 @@ async fn settings(window: &Rc<Window>, camera: &Rc<Camera>, fake: &Fake, picture
     }
 }
 
-/// The selected row of `list` and how many rows it holds, once that row shows whole while the
-/// rows do not all fit.
-fn selected_in_view(list: &gtk::ListView) -> Option<(u32, u32)> {
+/// The selected row of `list` and how many rows it holds, where that row shows in the middle, or as
+/// near to it as the list's ends allow, while the rows do not all fit.
+fn selected_in_middle(list: &gtk::ListView) -> Option<(u32, u32)> {
     let selection = list.model().and_downcast::<gtk::SingleSelection>()?;
     let adjustment = list.vadjustment()?;
     if adjustment.upper() <= adjustment.page_size() {
@@ -1187,8 +1210,14 @@ fn selected_in_view(list: &gtk::ListView) -> Option<(u32, u32)> {
     while let Some(row) = child {
         if row.state_flags().contains(gtk::StateFlags::SELECTED) {
             let bounds = row.compute_bounds(list)?;
+            let off = (bounds.center().y() - list.height() as f32 / 2.0).abs();
+            let (at, end) = (
+                adjustment.value(),
+                adjustment.upper() - adjustment.page_size(),
+            );
             let whole = bounds.y() >= 0.0 && bounds.y() + bounds.height() <= list.height() as f32;
-            return whole.then(|| (selection.selected(), selection.n_items()));
+            let middle = off <= bounds.height() || (whole && (at <= 0.0 || at >= end));
+            return middle.then(|| (selection.selected(), selection.n_items()));
         }
         child = row.next_sibling();
     }

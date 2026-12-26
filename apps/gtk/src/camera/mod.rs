@@ -1257,28 +1257,43 @@ pub(crate) fn close_page(
     glib::Propagation::Stop
 }
 
-/// Bring the choice selected into view each time `dropdown` pops its list up, which GTK leaves
-/// where it was, at the top at first (user decision 2026-12-23), the keyboard going on from there.
+/// Bring the choice selected to the middle of the list each time `dropdown` pops it up, as near as
+/// its ends allow, where GTK leaves the list as it was, at the top at first (user decision
+/// 2026-12-23), the keyboard going on from there.
 fn scroll_to_selected(dropdown: &gtk::DropDown) {
     let Some(list) = descendant::<gtk::ListView>(dropdown.upcast_ref()) else {
         return;
     };
     let dropdown = dropdown.downgrade();
     list.connect_map(move |list| {
-        let dropdown = dropdown.clone();
-        // Once the list has its size, as before that it has no rows to scroll to.
-        // ponytail: so its first popup shows a frame at its top; scrolling in the frame clock's
-        // layout phase would spare that frame.
-        list.add_tick_callback(move |list, _| {
-            if list.vadjustment().is_none_or(|a| a.page_size() <= 0.0) {
-                return glib::ControlFlow::Continue;
+        let Some(clock) = list.frame_clock() else {
+            return;
+        };
+        let (weak, dropdown) = (list.downgrade(), dropdown.clone());
+        let handler = Rc::new(Cell::new(None));
+        let own = handler.clone();
+        // Before that the list has no size to scroll in, while what is asked for in this phase is
+        // laid out before the frame is painted.
+        handler.set(Some(clock.connect_layout(move |clock| {
+            let list = weak.upgrade().filter(|list| list.is_mapped());
+            if let Some(list) = &list {
+                let Some(rows) = list.vadjustment().filter(|rows| rows.page_size() > 0.0) else {
+                    return;
+                };
+                let chosen = dropdown.upgrade().map(|d| (d.selected(), d.model()));
+                if let Some((at, Some(model))) = chosen
+                    && at != gtk::INVALID_LIST_POSITION
+                {
+                    // The rows are of one height.
+                    let row = rows.upper() / f64::from(model.n_items());
+                    rows.set_value((f64::from(at) + 0.5) * row - rows.page_size() / 2.0);
+                    list.scroll_to(at, gtk::ListScrollFlags::FOCUS, None);
+                }
             }
-            let at = dropdown.upgrade().map(|d| d.selected());
-            if let Some(at) = at.filter(|&at| at != gtk::INVALID_LIST_POSITION) {
-                list.scroll_to(at, gtk::ListScrollFlags::FOCUS, None);
+            if let Some(own) = own.take() {
+                clock.disconnect(own);
             }
-            glib::ControlFlow::Break
-        });
+        })));
     });
 }
 
