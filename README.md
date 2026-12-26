@@ -66,6 +66,23 @@ make uninstall  # remove them again
 `make install` needs no sudo, while `PREFIX=/usr/local` installs for every user and `DESTDIR` stages the files for a package.
 If you want to open libraries on a remote host, run `make server` before `make install`, which builds the small server Colibri uploads there.
 
+If you would rather have a package that your distribution keeps track of, build one for the system you are on, a `.deb` on Debian and Ubuntu or an `.rpm` on Fedora and openSUSE.
+It lands in `target/dist` beside a second one with the debug symbols, which you only need to report a crash.
+To build one for another distribution, `build-aux/native-package.sh` does it in a container and tries it out there.
+
+```sh
+make server deb  # Debian and Ubuntu
+sudo apt install ./target/dist/colibri_*.deb
+sudo apt remove colibri  # take it away again
+
+make server rpm  # Fedora and openSUSE, needs rpm-build
+sudo dnf install ./target/dist/rpm/RPMS/*/colibri-[0-9]*.rpm  # or zypper install --allow-unsigned-rpm
+sudo dnf remove colibri  # or zypper remove
+```
+
+Your photos, their sidecars and your settings stay where they are when Colibri goes.
+On Fedora and openSUSE, HEVC videos need the codecs of RPM Fusion or Packman, as the distributions leave them out.
+
 `colibri <folder>` opens a library, and without a folder Colibri reopens the last one.
 If you would like to look around before you open your own photos, `make library` generates a small one to try it on.
 
